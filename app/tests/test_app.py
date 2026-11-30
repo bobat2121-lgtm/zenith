@@ -2796,6 +2796,7 @@ NEAR_AUX = [
 ]
 SHELF = "Just below your line"
 RAISED_FLASH = "Raised: now in For You"
+RAISED_HIDDEN_FLASH = "Raised: now in For You. Turn off Unlabeled only to see it."
 
 
 class NearMissFunctions(unittest.TestCase):
@@ -2930,6 +2931,41 @@ class NearMissPages(AppBase):
                 self.run_app()
                 self.assertEqual(self.api.posts[-1][1]["label"], "medium")
                 self.assertEqual(self.toasts(), [("Labeled Medium", ":material/check:")])
+
+    def test_a_nm_2_raise_with_unlabeled_only_says_where_the_card_went(self):
+        # For You with Unlabeled only: the raised card is in For You, but the list on screen leaves
+        # labelled cards out, so the flash says how to see it.
+        for page, first, second in (("cov", 7201, 7202), ("aux", 7601, None)):
+            with self.subTest(page=page):
+                self.setUp()
+                self.with_shelf()
+                self.run_app() if page == "cov" else self.open_aux()
+                self.at.toggle(key=f"{page}-unlabeled").set_value(True)
+                self.run_app()
+                path = "/v1/feed" if page == "cov" else "/v1/aux/feed"
+                self.assertEqual(self.api.feed_calls(path)[-1], {"min_score": 70, "limit": 40, "unlabeled": "1", "state": "graded"})
+                self.at.button(key=f"{page}-near-{first}").click()
+                self.run_app()
+                self.assertEqual(self.api.posts[-1][1]["label"], "medium")
+                self.assertEqual(self.toasts(), [(RAISED_HIDDEN_FLASH, ":material/check:")])
+                self.assertNotIn(str(first), self.keyed(f"znear-{page}-"))
+                if second is None:
+                    continue
+                # Unlabeled only off again: the raised card is in the list on screen, the plain flash.
+                self.at.toggle(key=f"{page}-unlabeled").set_value(False)
+                self.run_app()
+                self.at.button(key=f"{page}-near-{second}").click()
+                self.run_app()
+                self.assertEqual(self.toasts(), [(RAISED_FLASH, ":material/check:")])
+        # Without raise_on nothing claims For You, Unlabeled only or not.
+        self.setUp()
+        self.with_shelf(raise_on=False)
+        self.run_app()
+        self.at.toggle(key="cov-unlabeled").set_value(True)
+        self.run_app()
+        self.at.button(key="cov-near-7201").click()
+        self.run_app()
+        self.assertEqual(self.toasts(), [("Labeled Medium", ":material/check:")])
 
     def test_a_nm_2_refused_raise_is_reported(self):
         self.with_shelf()

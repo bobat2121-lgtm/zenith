@@ -2077,8 +2077,21 @@ def _on_raise(page: FeedPage, it: dict) -> None:
     except Exception as e:  # noqa: BLE001
         _flash(f"Not raised: {e}", error=True)
         return
-    # An older zenith-core or RAISE_OWN_CARD=off: the label is stored, the card does not move.
-    _flash("Raised: now in For You" if raise_on_now() else "Labeled Medium")
+    if not raise_on_now():
+        # An older zenith-core or RAISE_OWN_CARD=off: the label is stored, the card does not move.
+        _flash("Labeled Medium")
+    elif shown_unlabeled(page):
+        # Unlabeled only leaves labelled cards out of the list on screen: say how to see the card.
+        _flash("Raised: now in For You. Turn off Unlabeled only to see it.")
+    else:
+        _flash("Raised: now in For You")
+
+
+def shown_unlabeled(page: FeedPage) -> bool:
+    """Whether the shown list leaves labelled cards out (Unlabeled only), read from the query
+    the feed last ran, as shown_floor reads the Signal."""
+    sig = st.session_state.get(f"{page.kind}-sig") or ((), ())
+    return dict(sig[0]).get("unlabeled") == "1"
 
 
 def card_key(page: FeedPage, it: dict) -> str:
