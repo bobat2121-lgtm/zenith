@@ -4,6 +4,11 @@
 //         submit answers among them, with notes of 300, 401, 1,200 and 9,000 characters), and of /v1/item,
 //         /p/item, /v1/search and /p/search, with the SHA-256 of the SQL texts each view prepared. It was recorded
 //         on the commit before the note was kept (FW_RECORD=1 prints a fresh record); later commits only compare.
+//   FW-1: the grader routes answer the recorded bytes with FULL_WHY at any value and with LEDGER_RECORD=off; with
+//         FULL_WHY off every view answers the recorded bytes and prepares the recorded SQL.
+//   FW-6: with FULL_WHY on and no note kept, /v1/item is the recorded answer plus the new keys; /p/item is unchanged.
+//   FW-8: with FULL_WHY on, Search is the recorded answer plus why_more on rows cut at 280 characters (and a link on
+//         the page); with no cut row it answers the recorded bytes.
 // The Worker runs from a temp copy of worker/src whose bundle is synthetic: covered.json names TST, TS2 and TSTX only,
 // aux-sources.json one synthetic source, and the relations and calendar bundles are empty, so a sync of the real
 // bundle never changes these digests. Synthetic rows only (example.com, syn_* sources and run ids). Fixed clock
