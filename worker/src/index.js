@@ -82,6 +82,8 @@ import { portal } from "./portal.js";
 import { searchRoute } from "./search.js";
 // Phase 3 Part B: the Company page's data (company.js; reads news-monitor-db, SELECT only).
 import { companyRoute } from "./company.js";
+// Grade ledger (GL-B2): the item record, every grade and label of one news row (item-record.js; SELECT only).
+import { itemRoute } from "./item-record.js";
 
 // Exported for the /v1 auth walk (test/v1-auth-walk.test.js); no behaviour change.
 export const ALLOW = {
@@ -145,6 +147,8 @@ export const ALLOW = {
   // Phase 2: rare finds (register and original rows at or above a score floor; rarity.js).
   "GET /v1/rare": ["app", "admin"],
   "GET /v1/search": ["admin"],
+  // Grade ledger (GL-B2): the item record (item-record.js), read-only.
+  "GET /v1/item": ["app", "admin"],
 };
 
 async function readJson(request) {
@@ -768,6 +772,7 @@ export default {
       case "POST /v1/admin/golden": return goldenLoad(env, await readJson(request), who);
       case "GET /v1/rare": return rareRoute(env, url, { muted: MUTED_SQL, universe: IN_UNIVERSE });
       case "GET /v1/search": return searchRoute(env, url, { tickers: COVERED.tickers, muted: MUTED_SQL });
+      case "GET /v1/item": return itemRoute(env, url, { tickers: COVERED.tickers, muted: MUTED_SQL, who });
     }
     return json({ error: "not found" }, 404);
   },

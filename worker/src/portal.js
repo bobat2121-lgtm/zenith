@@ -24,6 +24,7 @@ import { companyView } from "./portal-company.js";
 import { competitorsPage, industryPage, rarePage } from "./views-page.js";
 import { briefView } from "./portal-brief.js";
 import { pushRoute } from "./push-routes.js";
+import { itemView } from "./portal-item.js";
 
 // One line per view; each later part replaces its own line (and adds one import).
 export const VIEWS = {
@@ -35,6 +36,7 @@ export const VIEWS = {
   rare: rarePage,
   search: searchView,
   brief: briefView,
+  item: itemView,
 };
 
 // Every path the portal serves: { method, path } plus how it is handled. A path
@@ -49,6 +51,7 @@ export const ROUTES = [
   { method: "GET", path: "/p/rare", view: "rare" },
   { method: "GET", path: "/p/search", view: "search" },
   { method: "GET", path: "/p/brief", view: "brief" },
+  { method: "GET", path: "/p/item", view: "item" },
   { method: "POST", path: "/p/api/feedback", api: "coverage" },
   { method: "POST", path: "/p/api/aux-feedback", api: "aux" },
   { method: "GET", path: "/p/api/push/key", push: "key" },

@@ -62,7 +62,7 @@ test("S1: every ROUTES path and variant, every method, both modes, without crede
         if (r.method === "GET") for (const v of variants(r.path)) { paths.add(`HEAD ${v}`); paths.add(`POST ${v}`); }
         else for (const v of variants(r.path)) paths.add(`GET ${v}`);
       }
-      for (const extra of ["GET /p/nope", "GET /p//today", "GET /p/today/", "GET /P/today", "GET /p%2ftoday", "GET /p/c/TST/x", "PUT /p/today"]) paths.add(extra);
+      for (const extra of ["GET /p/nope", "GET /p//today", "GET /p/today/", "GET /P/today", "GET /p%2ftoday", "GET /p/c/TST/x", "PUT /p/today", "GET /p/item?kind=coverage&id=1"]) paths.add(extra);
       assert.ok(paths.size >= 60, `${paths.size} method and path pairs`);
       for (const key of paths) {
         const [method, path] = key.split(" ");

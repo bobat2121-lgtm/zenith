@@ -1,0 +1,274 @@
+// Grade ledger (GL-B2): the item record, one permanent page per news row.
+//   GET /v1/item?kind=coverage|aux&id=<integer> (app, admin) and the portal's /p/item (portal-item.js).
+// Every grade ever stored for the item (current, superseded and retracted; every ticker; the same
+// news row in the other pipeline as `twin`), every label, and the state, skip, story-copy,
+// duplicate and audit facts that exist today. Nothing records a state change yet, so
+// history.recorded says "current state only". Read-only: SELECT statements only, no write.
+// Rules:
+//   - The status of a grade comes from grade-current.js (the one definition of "current").
+//   - Every read binds the caller's universe (grade-current.js ledgerUniverse): another universe's
+//     item is 404 with the unknown-item text, and none of its grades, labels, story copies,
+//     duplicates or audit lines is ever listed.
+//   - Text is quoted, never served whole: the first 420 characters of the stored excerpt and its
+//     length; the aux page text only by status and length. Columns are listed by name.
+//   - No silent cap: each list carries a truncated or *_more flag when its read hit the cap.
+//   - hidden_by lists why the item is hidden from For You and Today, computed from fields the
+//     reads already return (no extra statement), in the feeds' own rules.
+//   - Story copies, duplicates, audit lines and input stamps each read inside their own
+//     try/catch: a failure empties that part and never fails the record. Input stamps (STAMP_SQL)
+//     are lane A's tables and arrive in a later PR; until then no stamp statement runs.
+// Imports lib.js and grade-current.js only (the portal import rule, S18, allows both).
+import { json, HELD_SQL } from "./lib.js";
+import { coverageStatusSql, auxStatusSql, ledgerUniverse } from "./grade-current.js";
+
+export const RECORD_CAPS = { grades: 200, labels: 200, copies: 20, dups: 20, audit: 25, quote: 600, snippet: 420 };
+// The input-stamp reader's statement per pipeline (one SELECT over a json_each list of grade ids).
+// null: no stamp table yet, so no statement runs and the record says stamps "not_recorded".
+export const STAMP_SQL = { coverage: null, aux: null };
+export const ITEM_KINDS = ["coverage", "aux"];
+export const BAD_QUERY = "kind must be coverage or aux, id an integer";
+export const RECORDED_TEXT = "current state only";
+const ID_RE = /^\d{1,12}$/;
+const NO_MUTE = "(SELECT NULL WHERE 0)";
+const C = RECORD_CAPS;
+
+// { kind, id } from a URLSearchParams, or null when kind or id is malformed (no statement runs).
+export function parseItemQuery(params) {
+  const kind = params?.get?.("kind");
+  const id = params?.get?.("id");
+  if (!ITEM_KINDS.includes(kind) || typeof id !== "string" || !ID_RE.test(id)) return null;
+  return { kind, id: Number(id) };
+}
+
+// --- Statements ------------------------------------------------------------------------------------
+const mutedIn = (muted) => (typeof muted === "string" && muted ? muted : NO_MUTE);
+
+// R1: the coverage item.
+const itemSql = (muted) => `SELECT i.id, i.nm_rowid, i.ticker, i.source_key, i.role, i.affects, i.category, i.title, i.url, i.published,
+       i.nm_first_seen, i.ingested_at, i.state, i.skip_reason, i.attempts, i.admit, i.released_at, i.story_of, i.grade_id, i.headline,
+       i.headline_tag, i.headline_at, i.excerpt_status, i.excerpt_source, i.excerpt_at, i.excerpt_cap, length(i.excerpt) AS excerpt_chars,
+       substr(i.excerpt, 1, ${C.snippet}) AS snippet, ${HELD_SQL("i.")} AS held, (i.source_key IN ${mutedIn(muted)}) AS muted_source
+  FROM items i WHERE i.id = ?1 AND i.universe_id = ?2`;
+// R1a: the aux item.
+const auxItemSql = (muted) => `SELECT i.id, i.nm_rowid, i.source_key, i.entity_key, i.entity_name, i.status, i.url, i.title, i.published,
+       i.category, i.nm_first_seen, i.ingested_at, i.state, i.skip_reason, i.attempts, i.admit, i.released_at, i.story_of, i.coverage_subject,
+       i.affects, i.grade_id, i.headline, i.headline_tag, i.headline_at, i.excerpt_status, length(i.excerpt) AS excerpt_chars,
+       substr(i.excerpt, 1, ${C.snippet}) AS snippet, i.page_status, i.page_at, length(i.page_excerpt) AS page_chars,
+       ${HELD_SQL("i.")} AS held, (i.source_key IN ${mutedIn(muted)}) AS muted_source
+  FROM aux_items i WHERE i.id = ?1 AND i.universe_id = ?2`;
+// R2: every coverage grade of an item, with its status.
+export const GRADES_SQL = `SELECT g.id AS grade_id, g.ticker, g.run_id, g.rubric_version, g.model, g.score, g.band, g.rung, g.event_type,
+       g.status_label, g.magnitude_usd, g.magnitude_pct, g.thesis_drivers, g.why, g.note_hook, g.confidence, g.read_source, g.flags,
+       g.dup_of, g.graded_at, ${coverageStatusSql("g", "i")} AS status
+  FROM grades g CROSS JOIN items i ON i.id = g.item_id
+ WHERE g.item_id = ?1 AND g.universe_id = ?2 ORDER BY g.id DESC LIMIT ${C.grades + 1}`;
+// R2a: every aux grade of an item, with its status.
+export const AUX_GRADES_SQL = `SELECT g.id AS grade_id, g.run_id, g.entity, g.covered_ticker, g.score, g.band, g.event_type, g.why,
+       g.reads_through, g.flags, g.confidence, g.read_source, g.dup_of, g.rubric_version, g.model, g.graded_at, ${auxStatusSql("g", "a")} AS status
+  FROM aux_grades g CROSS JOIN aux_items a ON a.id = g.item_id
+ WHERE g.item_id = ?1 AND g.universe_id = ?2 ORDER BY g.id DESC LIMIT ${C.grades + 1}`;
+// R3 / R3a: every label of an item.
+export const LABELS_SQL = `SELECT f.id AS feedback_id, f.label, f.reason, f.note, f.grade_id, f.ticker, f.created_at
+  FROM feedback f WHERE f.item_id = ?1 AND f.universe_id = ?2 ORDER BY f.id DESC LIMIT ${C.labels + 1}`;
+export const AUX_LABELS_SQL = `SELECT f.id AS feedback_id, f.label, f.reason, f.note, f.grade_id, f.created_at
+  FROM aux_feedback f WHERE f.item_id = ?1 AND f.universe_id = ?2 ORDER BY f.id DESC LIMIT ${C.labels + 1}`;
+// R4: the story copies of this item (rows whose story_of is this item).
+export const COPIES_SQL = `SELECT c.id AS item_id, c.state, c.skip_reason, c.nm_first_seen AS first_seen
+  FROM items c WHERE c.story_of = ?1 AND c.universe_id = ?2 ORDER BY c.id LIMIT ${C.copies + 1}`;
+export const AUX_COPIES_SQL = `SELECT c.id AS item_id, c.state, c.skip_reason, c.nm_first_seen AS first_seen
+  FROM aux_items c WHERE c.story_of = ?1 AND c.universe_id = ?2 ORDER BY c.id LIMIT ${C.copies + 1}`;
+// R5 / R5a: grades that name this item as the copy they duplicate (coverage dup_of is text).
+export const DUPS_SQL = `SELECT g.id AS grade_id, g.item_id, g.ticker, g.graded_at
+  FROM grades g WHERE g.dup_of = ?1 AND g.universe_id = ?2 ORDER BY g.id DESC LIMIT ${C.dups + 1}`;
+export const AUX_DUPS_SQL = `SELECT g.id AS grade_id, g.item_id, g.graded_at
+  FROM aux_grades g WHERE g.dup_of = ?1 AND g.universe_id = ?2 ORDER BY g.id DESC LIMIT ${C.dups + 1}`;
+// R6a: audit lines whose target is the item itself ("Grade it"; aux labels).
+export const AUDIT_SQL = `SELECT id, at, actor, via, action FROM audit_log
+ WHERE target_kind = ?1 AND target_id = ?2 AND universe_id = ?3 ORDER BY id DESC LIMIT ${C.audit + 1}`;
+// R6b: coverage label audit lines, stored as "<id>:<TICKER>" (";" is the character after ":").
+export const AUDIT_LABEL_SQL = `SELECT id, at, actor, via, action FROM audit_log
+ WHERE target_kind = ?1 AND target_id >= ?2 AND target_id < ?3 AND universe_id = ?4 ORDER BY id DESC LIMIT ${C.audit + 1}`;
+// R7: the same news row in the other pipeline (nm_rowid is unique in both tables).
+export const AUX_TWIN_SQL = "SELECT a.id, a.state, a.skip_reason FROM aux_items a WHERE a.nm_rowid = ?1 AND a.universe_id = ?2";
+export const COVERAGE_TWIN_SQL = "SELECT c.id, c.ticker, c.state, c.skip_reason, c.role FROM items c WHERE c.nm_rowid = ?1 AND c.universe_id = ?2";
+
+// --- Shaping ---------------------------------------------------------------------------------------
+function list(v) {
+  if (typeof v !== "string" || !v) return [];
+  try {
+    const x = JSON.parse(v);
+    return Array.isArray(x) ? x : [];
+  } catch {
+    return [];
+  }
+}
+const rowsOf = (res) => res?.results || [];
+const capped = (rows, cap) => ({ rows: rows.slice(0, cap), more: rows.length > cap });
+
+const coverageGrade = (g, item) => ({
+  grade_id: g.grade_id, pipeline: "coverage", ticker: g.ticker, primary: g.ticker === item.ticker, status: g.status,
+  score: g.score, band: g.band, rung: g.rung, event_type: g.event_type, status_label: g.status_label,
+  magnitude_usd: g.magnitude_usd, magnitude_pct: g.magnitude_pct, thesis_drivers: list(g.thesis_drivers), why: g.why, note_hook: g.note_hook,
+  confidence: g.confidence, read_source: g.read_source, flags: list(g.flags), dup_of: g.dup_of,
+  graded_at: g.graded_at, rubric_version: g.rubric_version, model: g.model, run_id: g.run_id, input: null,
+});
+const auxGrade = (g) => ({
+  grade_id: g.grade_id, pipeline: "aux", entity: g.entity, covered_ticker: g.covered_ticker, status: g.status,
+  score: g.score, band: g.band, event_type: g.event_type, why: g.why, reads_through: list(g.reads_through),
+  confidence: g.confidence, read_source: g.read_source, flags: list(g.flags), dup_of: g.dup_of,
+  graded_at: g.graded_at, rubric_version: g.rubric_version, model: g.model, run_id: g.run_id, input: null,
+});
+const coverageLabel = (f) => ({ feedback_id: f.feedback_id, pipeline: "coverage", label: f.label, reason: f.reason, note: f.note,
+  grade_id: f.grade_id, ticker: f.ticker, created_at: f.created_at });
+const auxLabel = (f) => ({ feedback_id: f.feedback_id, pipeline: "aux", label: f.label, reason: f.reason, note: f.note,
+  grade_id: f.grade_id, created_at: f.created_at });
+
+// A part of the record that must never fail the page: its rows, or [] on any error.
+async function optional(fn) {
+  try {
+    return await fn();
+  } catch {
+    return [];
+  }
+}
+
+// The grades and labels of one item of a pipeline (R2 + R3, or R2a + R3a).
+async function gradesAndLabels(db, kind, id, universe, item) {
+  const aux = kind === "aux";
+  const [g, f] = await Promise.all([
+    db.prepare(aux ? AUX_GRADES_SQL : GRADES_SQL).bind(id, universe).all(),
+    db.prepare(aux ? AUX_LABELS_SQL : LABELS_SQL).bind(id, universe).all(),
+  ]);
+  const grades = capped(rowsOf(g), C.grades);
+  const labels = capped(rowsOf(f), C.labels);
+  return {
+    grades: grades.rows.map((r) => (aux ? auxGrade(r) : coverageGrade(r, item))),
+    labels: labels.rows.map(aux ? auxLabel : coverageLabel),
+    truncated: { grades: grades.more, labels: labels.more },
+  };
+}
+
+// R7 and the twin's grades and labels. For an aux item the twin is the coverage row, whose state
+// and role also decide the aux "covered" hide (lib.js rivalDroppedSql / rivalOnCoverageSql).
+async function readTwin(db, kind, nmRowid, universe) {
+  if (nmRowid === null || nmRowid === undefined) return null;
+  const twinKind = kind === "aux" ? "coverage" : "aux";
+  const row = await db.prepare(twinKind === "aux" ? AUX_TWIN_SQL : COVERAGE_TWIN_SQL).bind(nmRowid, universe).first();
+  if (!row) return null;
+  const gl = await gradesAndLabels(db, twinKind, row.id, universe, { ticker: row.ticker ?? null });
+  return { kind: twinKind, item_id: row.id, state: row.state, skip_reason: row.skip_reason, role: row.role ?? null, ...gl };
+}
+
+// Audit lines: R6a (target "<id>"), and for coverage R6b (labels, "<id>:<TICKER>"); newest first.
+async function readAudit(db, kind, id, universe) {
+  const reads = [optional(async () => rowsOf(await db.prepare(AUDIT_SQL).bind(kind === "aux" ? "aux_item" : "coverage_item", String(id), universe).all()))];
+  if (kind === "coverage") {
+    reads.push(optional(async () => rowsOf(await db.prepare(AUDIT_LABEL_SQL).bind("coverage_item", `${id}:`, `${id};`, universe).all())));
+  }
+  const parts = (await Promise.all(reads)).map((rows) => capped(rows, C.audit));
+  const rows = parts.flatMap((p) => p.rows).sort((a, b) => Number(b.id) - Number(a.id));
+  return { audit: rows.map(({ at, actor, via, action }) => ({ at, actor, via, action })), more: parts.some((p) => p.more) };
+}
+
+// R8: input stamps. No statement while STAMP_SQL is null.
+async function readStamps(db, kind, gradeIds) {
+  const sql = STAMP_SQL[kind];
+  if (!sql) return "not_recorded";
+  try {
+    await db.prepare(sql).bind(JSON.stringify(gradeIds)).all();
+    return "ok";
+  } catch {
+    return "unavailable";
+  }
+}
+
+// Why the item is hidden from For You and Today, in this order, each a fixed word. Mirrors the
+// feeds' WHERE clauses (index.js feed, auxiliary.js auxFeed, portal-today.js cardsSql).
+export function hiddenBy(kind, item, current, twin) {
+  const out = [];
+  if (current?.band === "duplicate") out.push("duplicate");
+  if (item.state === "skipped") out.push("skipped");
+  if (Number(item.held) === 1) out.push("held");
+  if (Number(item.muted_source) === 1) out.push("muted_source");
+  if (kind === "aux") {
+    const rivalDropped = twin?.kind === "coverage" && twin.state === "skipped" && twin.skip_reason === "rival_no_key_account";
+    const rivalOnCoverage = twin?.kind === "coverage" && twin.state !== "skipped" && twin.role === "rival";
+    const waitingSubject = Number(item.coverage_subject) === 1 && (item.grade_id === null || item.grade_id === undefined);
+    if ((current?.band === "covered" && !rivalDropped) || waitingSubject || rivalOnCoverage) out.push("covered");
+  } else if (item.in_universe === false) {
+    out.push("not_covered");
+  }
+  return out;
+}
+
+function itemPart(kind, r, tickers) {
+  const text = { status: r.excerpt_status, source: kind === "aux" ? null : r.excerpt_source, fetched_at: kind === "aux" ? null : r.excerpt_at,
+    cap: kind === "aux" ? null : r.excerpt_cap, chars: Number(r.excerpt_chars) || 0, snippet: r.snippet ?? null };
+  const common = { source_key: r.source_key, affects: r.affects, category: r.category, title: r.title, url: r.url, published: r.published,
+    first_seen: r.nm_first_seen, ingested_at: r.ingested_at, headline: r.headline, headline_tag: r.headline_tag, headline_at: r.headline_at, text };
+  if (kind === "aux") {
+    return { entity_key: r.entity_key, entity_name: r.entity_name, status: r.status, coverage_subject: r.coverage_subject, in_universe: null,
+      ...common, page: { status: r.page_status, fetched_at: r.page_at, chars: Number(r.page_chars) || 0 } };
+  }
+  return { ticker: r.ticker, in_universe: (tickers || []).includes(r.ticker), role: r.role, ...common };
+}
+
+// loadItemRecord(db, { kind, id, tickers, muted, universe }) -> the record, or null for an unknown
+// item (or one of another universe). R1 first; the rest in parallel. Throws only when R1, R2, R3 or
+// the twin's reads throw (itemRoute answers 500).
+export async function loadItemRecord(db, { kind, id, tickers = [], muted, universe = "u1" } = {}) {
+  if (!ITEM_KINDS.includes(kind) || !Number.isInteger(id)) return null;
+  const aux = kind === "aux";
+  const r = await db.prepare(aux ? auxItemSql(muted) : itemSql(muted)).bind(id, universe).first();
+  if (!r) return null;
+  const item = itemPart(kind, r, tickers);
+  const [own, twin, copies, dups, audit] = await Promise.all([
+    gradesAndLabels(db, kind, id, universe, { ticker: r.ticker }),
+    readTwin(db, kind, r.nm_rowid, universe),
+    optional(async () => rowsOf(await db.prepare(aux ? AUX_COPIES_SQL : COPIES_SQL).bind(id, universe).all())),
+    optional(async () => rowsOf(await db.prepare(aux ? AUX_DUPS_SQL : DUPS_SQL).bind(aux ? id : String(id), universe).all())),
+    readAudit(db, kind, id, universe),
+  ]);
+  const stamps = await readStamps(db, kind, own.grades.map((g) => g.grade_id));
+  const current = own.grades.find((g) => g.grade_id === r.grade_id) || null;
+  const copiesPart = capped(copies, C.copies);
+  const dupsPart = capped(dups, C.dups);
+  return {
+    kind, item_id: r.id, universe_id: universe, item,
+    now: { state: r.state, skip_reason: r.skip_reason, attempts: r.attempts, held: Number(r.held) ? 1 : 0, admit: r.admit,
+      released_at: r.released_at, muted_source: Number(r.muted_source) ? 1 : 0, current_grade_id: r.grade_id ?? null },
+    grades: own.grades,
+    labels: own.labels,
+    history: {
+      story_of: r.story_of ?? null,
+      story_copies: copiesPart.rows.map((c) => ({ item_id: c.item_id, state: c.state, skip_reason: c.skip_reason, first_seen: c.first_seen })),
+      story_copies_more: copiesPart.more,
+      graded_duplicates: dupsPart.rows.map((d) => (aux ? { item_id: d.item_id, grade_id: d.grade_id, graded_at: d.graded_at }
+        : { item_id: d.item_id, grade_id: d.grade_id, ticker: d.ticker, graded_at: d.graded_at })),
+      graded_duplicates_more: dupsPart.more,
+      audit: audit.audit,
+      audit_more: audit.more,
+      recorded: RECORDED_TEXT,
+    },
+    hidden_by: hiddenBy(kind, { ...r, in_universe: item.in_universe }, current, twin),
+    twin: twin ? { kind: twin.kind, item_id: twin.item_id, state: twin.state, skip_reason: twin.skip_reason, grades: twin.grades,
+      labels: twin.labels, truncated: twin.truncated } : null,
+    truncated: own.truncated,
+    stamps,
+  };
+}
+
+// GET /v1/item?kind=coverage|aux&id=<n>. deps: { tickers, muted, who } (index.js passes the bundled
+// covered tickers, tuning.js MUTED_SQL and the caller). 400 with no statement for a bad query.
+export async function itemRoute(env, url, { tickers = [], muted, who } = {}) {
+  const q = parseItemQuery(url.searchParams);
+  if (!q) return json({ error: BAD_QUERY }, 400);
+  try {
+    const record = await loadItemRecord(env.DB, { kind: q.kind, id: q.id, tickers, muted, universe: ledgerUniverse(who) });
+    if (!record) return json({ error: "unknown item" }, 404);
+    return json(record);
+  } catch (e) {
+    console.error("item record failed", e?.name);
+    return json({ error: "item record unavailable" }, 500);
+  }
+}
