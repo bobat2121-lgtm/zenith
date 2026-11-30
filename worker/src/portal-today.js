@@ -18,6 +18,9 @@ import { etParts, fmtEt, fmtDay, fmtAge } from "./et.js";
 import { briefCatalysts } from "./calendar.js";
 import { CALENDAR } from "./calendar.generated.js";
 import { expectedEvery, graderStatus, openGap } from "./grader-health.js";
+// Grade ledger lane C: a raised card moves to its placed section (one more statement, T4; RAISE_OWN_CARD=off: none).
+import { raiseOn, raiseWarnOnce } from "./raise.js";
+import { raisedSql, placeToday } from "./portal-raise.js";
 
 export const TODAY_MAX_DAYS = 14;
 export const T1_LIMIT = 400;      // one statement, rejects included (sorted last)
@@ -141,29 +144,36 @@ export async function todayView(vctx) {
   const range = parseRange(url, { now, def: "today", maxDays: TODAY_MAX_DAYS });
   const showRejects = url.searchParams.get("rejects") === "1";
   const db = env.DB;
-  const [rowsRes, queue, runsRes] = await Promise.all([
+  const on = raiseOn(env);
+  const [rowsRes, queue, runsRes, raisedRes] = await Promise.all([
     db.prepare(cardsSql(tickers, muted)).bind(range.fromIso, range.toIso).all(),
     db.prepare(queueSql(tickers)).first(),
     db.prepare(RUNS_SQL).all(),
+    // Fail-open: a T4 failure (in prepare, bind or all) regroups the range's own cards only.
+    on ? Promise.resolve().then(() => db.prepare(raisedSql(tickers, muted)).bind(range.fromIso, range.toIso).all())
+      .catch((e) => { raiseWarnOnce("today", e); return null; }) : null,
   ]);
   const rows = rowsRes?.results || [];
   const q = { waiting: Number(queue?.waiting) || 0, held: Number(queue?.held) || 0, oldest: queue?.oldest || null };
   const g = graderLine(runsRes?.results || [], now, env);
-  const split = splitRows(rows);
+  const placed = placeToday(rows, raisedRes?.results || [], { on, rowBand: ROW_BAND, splitRows, limit: T1_LIMIT });
+  const split = placed.split;
   const returnTo = todayHref(range, { rejects: showRejects });
-  const card = (r) => itemCard(r, { kind: "coverage", now, returnTo });
+  const card = (r) => itemCard(r, { kind: "coverage", now, returnTo, extra: placed.extraOf(r) });
 
-  const groups = SECTIONS.map(([band, label]) => [label, split.cards.filter((r) => ROW_BAND(r) === band)]).filter(([, list]) => list.length);
-  // Rejects sort last in T1, so a reject among the rows means every non-reject row came back.
+  const groups = SECTIONS.map(([band, label]) => [label, placed.sections[band] || []]).filter(([, list]) => list.length);
+  // Rejects sort last in T1, so a reject among the rows means every non-reject row came back
+  // (T1's own rows: a raised Reject that moved out of the reject count still came back).
+  const t1Reject = rows.some((r) => ROW_BAND(r) === "reject");
   const capped = split.nonReject > split.cards.length
-    ? html`<p class="meta">Showing the first ${split.cards.length} of ${split.hitLimit && split.rejectCount === 0 ? "at least " : ""}${split.nonReject} cards; pick a shorter range for the rest.</p>` : "";
+    ? html`<p class="meta">Showing the first ${split.cards.length} of ${split.hitLimit && !t1Reject ? "at least " : ""}${split.nonReject} cards${placed.moved ? html`, plus ${placed.moved} raised by you` : ""}; pick a shorter range for the rest.</p>` : "";
   const quiet = quietNames(rows, tickers).map((t) => [t, tickerHref(t)]).filter(([, h]) => h);
 
   const body = html`<p class="meta">${range.label} · Updated ${fmtEt(now, { day: false })}</p>
 ${rangeControl(range, PATH, TODAY_MAX_DAYS, { rejects: showRejects ? "1" : null })}
 ${statusStrip(g, q, now)}
 ${groups.length ? groups.map(([label, list]) => html`<h2>${label}</h2>${list.map(card)}`) : html`<p class="empty">No cards in this range.</p>`}
-${capped}
+${capped}${placed.more_raised ? html`<p class="meta">More raised cards may exist in this range: pick a shorter range.</p>` : ""}
 ${rejectLine(split, range, showRejects)}
 ${showRejects && split.rejectCards.length ? html`<h2>Rejects</h2>${split.rejectCards.map(card)}` : ""}
 <h2>Quiet in this range</h2>

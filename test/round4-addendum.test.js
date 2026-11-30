@@ -98,7 +98,7 @@ for (const [kind, F] of Object.entries(FEEDS)) {
     assert.equal((await F.label(env, s40, "medium")).status, 200);
     assert.equal((await F.label(env, s95, "high")).status, 200);
     const after = await get(env, `${F.feed}?min_score=70`);
-    assert.deepEqual(ids(after), [claimed, pend, s95, old, s85], "the 40 leaves; the 95 is back, pinned (newest pin first)");
+    assert.deepEqual(ids(after), [claimed, pend, s95, old, s85, s40], "the 40 stays at the line, unpinned (a raise, GL-C1); the 95 is back, pinned (newest pin first)");
     assert.deepEqual([byId(after, s95).owner_pick, byId(after, s95).label], [0, "high"], "scored over the floor: not only the owner's pick");
     // Latest is unchanged by labels; To label still shows only unlabeled cards.
     const latest = await get(env, `${F.feed}?order=newest`);
