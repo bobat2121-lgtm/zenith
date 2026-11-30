@@ -128,6 +128,12 @@ export const AUDIT_LABEL_SQL = `SELECT id, at, actor, via, action FROM audit_log
 // what the twin's input stamps are compared with (title_differs).
 export const AUX_TWIN_SQL = "SELECT a.id, a.state, a.skip_reason, a.title FROM aux_items a WHERE a.nm_rowid = ?1 AND a.universe_id = ?2";
 export const COVERAGE_TWIN_SQL = "SELECT c.id, c.ticker, c.state, c.skip_reason, c.role, c.title FROM items c WHERE c.nm_rowid = ?1 AND c.universe_id = ?2";
+// Document store (DOC_STORE): the item's stored documents, newest first, metadata only (never the text); found by
+// doc_texts' unique (pipeline, item_id, sha) index.
+export const DOCS_MAX = 5;
+export const DOCS_SQL = `SELECT d.id AS doc_id, d.source_kind, d.status, d.fetched_at, d.full_chars, d.chars, d.bytes, d.truncated,
+       substr(d.sha, 1, 12) AS sha12, substr(d.excerpt_sha, 1, 12) AS excerpt12
+  FROM doc_texts d WHERE d.pipeline = ?1 AND d.item_id = ?2 AND d.universe_id = ?3 ORDER BY d.id DESC LIMIT ${DOCS_MAX + 1}`;
 
 // --- Shaping ---------------------------------------------------------------------------------------
 function list(v) {
@@ -254,6 +260,18 @@ async function readStamps(db, parts) {
   }
 }
 
+// Document store: { status: "ok", rows (at most DOCS_MAX, metadata only), more }, or "unavailable" with no rows when
+// the read throws; the rest of the record is unchanged either way.
+async function readDocs(db, kind, id, universe) {
+  try {
+    const part = capped(rowsOf(await db.prepare(DOCS_SQL).bind(kind, id, universe).all()), DOCS_MAX);
+    return { status: "ok", rows: part.rows.map((d) => ({ doc_id: d.doc_id, source_kind: d.source_kind, status: d.status, fetched_at: d.fetched_at,
+      full_chars: d.full_chars, chars: d.chars, bytes: d.bytes, truncated: d.truncated, sha12: d.sha12, excerpt12: d.excerpt12 ?? null })), more: part.more };
+  } catch {
+    return { status: "unavailable", rows: [], more: false };
+  }
+}
+
 // Why the item is hidden from For You and Today, in this order, each a fixed word. Mirrors the
 // feeds' WHERE clauses (index.js feed, auxiliary.js auxFeed, portal-today.js cardsSql).
 // DUP_FOLD: a duplicate with a guard word (dup_check) shows as its own card, so it is not hidden as a duplicate.
@@ -304,6 +322,7 @@ export async function loadItemRecord(db, { kind, id, tickers = [], muted, univer
   ]);
   const stamps = await readStamps(db, [{ kind, grades: own.grades, title: r.title },
     ...(twin?.grades.length ? [{ kind: twin.kind, grades: twin.grades, title: twin.title }] : [])]);
+  const documents = await readDocs(db, kind, id, universe); // document store (DOC_STORE)
   const current = own.grades.find((g) => g.grade_id === r.grade_id) || null;
   const copiesPart = capped(copies, C.copies);
   const dupsPart = capped(dups, C.dups);
@@ -333,6 +352,7 @@ export async function loadItemRecord(db, { kind, id, tickers = [], muted, univer
       labels: twin.labels, truncated: twin.truncated } : null,
     truncated: own.truncated,
     stamps,
+    documents,
   };
 }
 

@@ -94,6 +94,9 @@ import { companyRoute } from "./company.js";
 import { itemRoute } from "./item-record.js";
 // Grade ledger (GL-B3): the archive, every grade with no time window (archive.js; SELECT only).
 import { archiveRoute } from "./archive.js";
+// Document store (DOC_STORE): the admin metadata route and the text stages at the end of the cron tick.
+import { docRoute } from "./doc-store.js";
+import { textStages } from "./text-stages.js";
 
 // Exported for the /v1 auth walk (test/v1-auth-walk.test.js); no behaviour change.
 export const ALLOW = {
@@ -164,6 +167,7 @@ export const ALLOW = {
   "GET /v1/item": ["app", "admin"],
   // Grade ledger (GL-B3): the archive (archive.js), read-only.
   "GET /v1/archive": ["app", "admin"],
+  "GET /v1/admin/doc": ["admin"], // Document store (DOC_STORE): a stored document's metadata, never its text (doc-store.js)
 };
 
 async function readJson(request) {
@@ -835,6 +839,7 @@ export default {
       case "GET /v1/search": return searchRoute(env, url, { tickers: COVERED.tickers, muted: MUTED_SQL });
       case "GET /v1/item": return itemRoute(env, url, { tickers: COVERED.tickers, muted: MUTED_SQL, who });
       case "GET /v1/archive": return archiveRoute(env, url, { tickers: COVERED.tickers, muted: MUTED_SQL, who });
+      case "GET /v1/admin/doc": return docRoute(env, url, { who }); // Document store (DOC_STORE)
     }
     return json({ error: "not found" }, 404);
   },
@@ -879,6 +884,8 @@ export default {
         try { const r = await ledgerTick(env, { now: event.scheduledTime, ...ledgerDeps(env) }); if (r.ran) console.log("ledger", JSON.stringify(r)); }
         catch (e) { console.warn("ledger: tick unavailable", String(e?.message || e).slice(0, 200)); }
       }
+      // Document store (DOC_STORE): the text stages, last in the tick and silent (text-stages.js).
+      try { await textStages(env, { now: event.scheduledTime }); } catch (e) { console.warn("text stages unavailable", String(e?.message || e).slice(0, 200)); }
     })());
   },
 };
