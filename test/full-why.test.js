@@ -1,7 +1,8 @@
 // The grader's full note (FULL_WHY, default on): a coverage grade stores the first 400 characters of the grader's
 // why; the submit recording (ledger.js) keeps the whole note in grade_full_whys as its last step, fail-open.
 //   FW-2  what is kept: 1,200 characters kept whole; 300 none; 9,000 the first 8,000 with the full length; an item_id
-//         sent twice: the stored grade's note, never the other raw's, and neither when the stored part cannot tell
+//         sent twice: the stored grade's note, never the other raw's, and neither when the stored part cannot tell;
+//         an empty, blank or short why beside the long note never hides it
 //   FW-3  lib.js normalizeGrade stores a 401-character why as 400 (the 400 ledger.js compares with)
 //   FW-4  an aux submit never writes a row (an aux why over 400 is refused, never cut)
 //   FW-5  fail-open: the table missing or the write throwing leaves the submit answer, stamps and events as they
@@ -200,6 +201,44 @@ test("FW-2: an item_id sent twice, one grade stored and one refused or already s
     }
     assert.equal(keptFor(twin), undefined, "two notes with the same stored start: neither is kept (never a guess)");
     assert.equal(got.size, 4);
+  });
+});
+
+test("FW-2: an item_id sent twice with an empty, blank or short why next to a long note: the stored grade's note is kept and the tile counts it", async () => {
+  seq = 0;
+  await fixedClock(async () => {
+    const { whyKeptCheck } = await imp("why-kept.js");
+    const env = freshEnv();
+    const c = await claimCoverage(env, 6);
+    const [empty, short, blank, control, shortStored, same] = c.ids;
+    const head = note(1200, "w ").slice(0, 400);
+    assert.equal(head.trim(), head, "the 400-character why squashes to itself");
+    const res = await send(env, "POST", "/v1/grades", fileOf(c, [
+      covGrade(empty, { why: "" }), covGrade(empty, { why: note(1200, "e ") }),
+      covGrade(short, { score: 140, why: "Synthetic" }), covGrade(short, { why: note(1200, "p ") }),
+      covGrade(blank, { why: note(1100, "b ") }), covGrade(blank, { why: "   " }),
+      covGrade(control, { score: 140, why: note(900, "r ") }), covGrade(control, { why: note(1000, "k ") }),
+      // The stored why is the short one: the refused long note that starts with it is never its note.
+      covGrade(shortStored, { why: "Synthetic" }), covGrade(shortStored, { score: 140, why: note(1200, "q ") }),
+      // A stored 400-character why that is the long note's start: the two cannot be told apart, so neither is kept.
+      covGrade(same, { score: 140, why: note(1200, "w ") }), covGrade(same, { why: head })]));
+    assert.deepEqual([res.json.accepted, res.json.already_accepted, res.json.rejected.length], [6, 0, 6], res.text);
+    assert.match(res.text, /why is required/, "the empty and the blank why are refused");
+    const got = byGradeOf(env);
+    for (const [itemId, full] of [[empty, note(1200, "e ")], [short, note(1200, "p ")], [blank, note(1100, "b ")], [control, note(1000, "k ")]]) {
+      const g = gradeOf(env, itemId);
+      assert.equal(g.why, full.slice(0, 400), `item ${itemId} stores the first 400 characters`);
+      const r = got.get(g.id);
+      assert.ok(r, `a row for item ${itemId}`);
+      assert.deepEqual([r.raw_chars, r.stored_chars, r.body, r.sha], [full.length, 400, full, sha(full)], `item ${itemId}`);
+    }
+    assert.equal(gradeOf(env, shortStored).why, "Synthetic");
+    assert.equal(got.get(gradeOf(env, shortStored).id), undefined, "a short stored why keeps no other raw's note");
+    assert.equal(gradeOf(env, same).why, head);
+    assert.equal(got.get(gradeOf(env, same).id), undefined, "the same stored start: never a guess");
+    assert.equal(got.size, 4);
+    assert.deepEqual(await whyKeptCheck({ db: env.DB, now: NOW + 20 * MIN, universe: "u1" }),
+      { status: "ok", value: 5, expect: null, detail: { at_cap: 5, kept: 4, lost: 0 } }, "the four notes count as kept");
   });
 });
 
