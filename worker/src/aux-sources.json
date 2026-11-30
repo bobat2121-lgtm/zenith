@@ -716,6 +716,32 @@
       "status": "private",
       "lane": "private_adjacent"
     },
+    "fmcsa_census": {
+      "entity": "fmcsa",
+      "name": "FMCSA inspection and census records",
+      "status": "program",
+      "lane": "strategic_noncompany",
+      "coverage_subject": true,
+      "affects": [
+        "AUR",
+        "KDK"
+      ],
+      "record": true,
+      "register": true
+    },
+    "fmcsa_inspections": {
+      "entity": "fmcsa",
+      "name": "FMCSA inspection and census records",
+      "status": "program",
+      "lane": "strategic_noncompany",
+      "coverage_subject": true,
+      "affects": [
+        "AUR",
+        "KDK"
+      ],
+      "record": true,
+      "register": true
+    },
     "fmv_planet": {
       "entity": "fmv_planet",
       "name": "FMV (Swedish Defence Materiel Administration)",
@@ -2552,6 +2578,7 @@
     "probe_bw_legacy_feed": "ops",
     "probe_bw_pl_release": "ops",
     "probe_dvids_news_rss": "ops",
+    "probe_gao_docket": "ops",
     "probe_gnw_bot_rss": "ops",
     "probe_gnw_bot_www": "ops",
     "probe_gnw_sym_rss": "ops",

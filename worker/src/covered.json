@@ -1069,6 +1069,20 @@
         "KDK"
       ]
     },
+    "fmcsa_inspections": {
+      "role": "program",
+      "affects": [
+        "AUR",
+        "KDK"
+      ]
+    },
+    "fmcsa_census": {
+      "role": "program",
+      "affects": [
+        "AUR",
+        "KDK"
+      ]
+    },
     "oira_reviews": {
       "role": "program",
       "affects": [
