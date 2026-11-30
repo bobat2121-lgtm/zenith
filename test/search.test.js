@@ -429,7 +429,7 @@ test("S10: newest paging over shared timestamps shows every row exactly once", a
   const done = await search(d1, { q: "widget", sort: "newest", cc: "end", ca: "end" });
   assert.deepEqual(done.results, []);
   assert.equal(done.cursors, null);
-  assert.equal(done.cost.statements, 1, "only the muted list runs");
+  assert.equal(done.cost.statements, 3, "the muted list and the window's not-shown count per pipeline; no search statement runs");
 });
 
 // --- S11 ------------------------------------------------------------------------------------

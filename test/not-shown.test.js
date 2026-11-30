@@ -8,14 +8,20 @@
 //         recorded SQL (no extra statement); the grader routes are the same under every value.
 //   NS-2: on: each JSON answer deep-equals off minus not_shown (Search: its cost counts the extra
 //         statements); each page equals off minus the one "Not shown here" line.
-//   NS-3: Company causes and the archive link; the count cap.
+//   NS-3: Company causes and the archive link; the count cap; the line follows the filled counts.
 //   NS-4: Search causes (literals and the fragment over 60 mutes), every match shown or counted,
-//         links per scope and pipeline.
+//         links per scope and pipeline; the line follows the matches count.
 //   NS-5: fail-open: a failed count gives not_shown null, "count unavailable", the rest equal.
 //   NS-6: D1 limits: a 60-character term with 60 muted keys, the widest bind list, the JSON list.
 //   NS-7: query plans: Company on idx_items_ticker and idx_grades_ticker_graded; Search on the
 //         index its own statement uses.
 //   NS-8: imports: not-shown.js stays inside the portal import rule; company.js reaches no page code.
+//   NS-9: Company: a row in no section that the calendar shows as a notice is not counted.
+//   NS-10: Company: aux and also-graded rows a mute drops are counted (a twin of the name's own row once).
+//   NS-11: Search, newest paging: every page counts the same window for every pipeline searched, and
+//          a twin copy is counted on the one page whose cursor moves past it.
+//   NS-12: Search: the count cap against the database (and the cap note's row number), and a term
+//          that matches a hidden row only through its ticker.
 // The Worker runs from a temp copy of worker/src whose bundle is synthetic: covered.json names TST
 // and TS2 only, aux-sources.json two synthetic sources, and the relations and calendar bundles are
 // empty, so a sync of the real bundle never changes these digests. Synthetic rows only (example.com,
@@ -403,11 +409,17 @@ test("NS-2: on, every JSON answer is the off answer plus not_shown, and every pa
 
 test("NS-3: Company counts each cause once and links the archive from the window's first day", async () => {
   const v = await views({}, { paths: [["/v1/company?ticker=TST", "app"], ["/v1/company?ticker=TST&days=7", "admin"], ["/p/c/TST", null], ["/p/c/TST?days=7", null]] });
-  assert.deepEqual(v["/v1/company?ticker=TST"].body.not_shown, { muted: 1, muted_ungraded: 1, skipped_intake: 2, unplaced: 1, replaced: 2, capped: false, window_days: 30 });
-  assert.deepEqual(v["/v1/company?ticker=TST&days=7"].body.not_shown, { muted: 1, muted_ungraded: 1, skipped_intake: 2, unplaced: 0, replaced: 0, capped: false, window_days: 7 });
+  assert.deepEqual(v["/v1/company?ticker=TST"].body.not_shown, { muted: 1, muted_ungraded: 1, skipped_intake: 2, unplaced: 1, muted_other: 0, replaced: 2,
+    capped: false, window_days: 30 });
+  assert.deepEqual(v["/v1/company?ticker=TST&days=7"].body.not_shown, { muted: 1, muted_ungraded: 1, skipped_intake: 2, unplaced: 0, muted_other: 0, replaced: 0,
+    capped: false, window_days: 7 });
   const line = v["/p/c/TST"].body.match(LINE)[0];
-  assert.match(line, /data-muted="1" data-muted-ungraded="1" data-skipped-intake="2" data-unplaced="1" data-replaced="2"/);
-  assert.match(line, /Not shown here: 1 graded row from a muted source, 1 row in no section, 2 earlier grades replaced or retracted · 3 left out at intake \(1 from a muted source, 2 skipped for a muted source or a bad link\)/);
+  assert.match(line, /data-muted="1" data-muted-ungraded="1" data-skipped-intake="2" data-unplaced="1" data-muted-other="0" data-replaced="2"/);
+  // The muted source's ungraded row (mutedU) is waiting, state pending, so it is not called "left out at intake".
+  assert.match(line, /Not shown here: 1 graded row from a muted source, 1 ungraded row from a muted source \(waiting, held or skipped\), 1 row in no section, 2 earlier grades replaced or retracted · 2 left out at intake \(skipped for a muted source or a bad link\)/);
+  assert.doesNotMatch(line, /left out at intake \([^)]*from a muted source/);
+  // The line follows the filled counts.
+  assert.match(v["/p/c/TST"].body, /<p class="meta filled"[^>]*>[^<]*<\/p><p class="meta notshown"/);
   assert.match(line, /<a href="\/p\/archive\?ticker=TST&amp;from=2026-02-16">Every grade for TST graded on or after Mon 16 Feb in the archive<\/a>/);
   assert.match(v["/p/c/TST?days=7"].body.match(LINE)[0], /href="\/p\/archive\?ticker=TST&amp;from=2026-03-11"/);
   // The rows counted are rows the page leaves out: none of them is a card.
@@ -418,22 +430,25 @@ test("NS-3: Company counts each cause once and links the archive from the window
 
   // Nothing to count: the line says so.
   const quiet = await views({}, { seed: (env) => { cov(env, { seen: ago(HOUR) }); return {}; }, paths: [["/p/c/TST", null]] });
-  assert.match(quiet["/p/c/TST"].body.match(LINE)[0], /Not shown here: no other row is hidden in this window · <a/);
+  // It names the causes it counts and never says that nothing is hidden.
+  assert.match(quiet["/p/c/TST"].body.match(LINE)[0],
+    /Not shown here: no row in this window is muted, skipped for a muted source or a bad link, in no section or replaced · <a/);
   await fixedClock(async () => {
     seq = 0;
     const env = freshEnv();
     seedViews(env);
     // Muted keys passed in are counted the same way.
     const given = await company.companyData(env, "TST", { now: NOW, muted: ["syn_muted_news"] });
-    assert.deepEqual(given.not_shown, { muted: 1, muted_ungraded: 1, skipped_intake: 2, unplaced: 1, replaced: 2, capped: false, window_days: 30 });
+    assert.deepEqual(given.not_shown, { muted: 1, muted_ungraded: 1, skipped_intake: 2, unplaced: 1, muted_other: 0, replaced: 2, capped: false, window_days: 30 });
     // Over the cap: the count stops and says so.
     env.DB.db.exec(`WITH RECURSIVE n(k) AS (SELECT 1 UNION ALL SELECT k + 1 FROM n WHERE k < ${company.NOT_SHOWN_CAP + 1})
       INSERT INTO items (nm_rowid, source_key, ticker, url, title, nm_first_seen, nm_notified, ingested_at, state, attempts)
       SELECT 100000 + k, 'syn_tst_news', 'TST', 'https://example.com/syn/bulk/' || k, 'Synthetic bulk row', '${ago(2 * DAY)}', 1, '${ago(2 * DAY)}', 'pending', 0 FROM n`);
     const capped = await company.companyData(env, "TST", { now: NOW });
     assert.equal(capped.not_shown.capped, true);
+    // The statement reads NOT_SHOWN_CAP + 1 rows and counts every one, and the note says so.
     assert.match(String(notShown.companyLine(capped.not_shown, { ticker: "TST", fromIso: capped.from, cap: company.NOT_SHOWN_CAP })),
-      /\(counted over the first 5,000 rows\)/);
+      /\(counting stopped after 5,001 rows; there may be more\)/);
   });
 });
 
@@ -486,10 +501,12 @@ test("NS-4: Search counts duplicates, muted sources, names no longer covered and
   assert.doesNotMatch(line("q=widget&pipeline=coverage"), /pipeline=aux/);
   assert.match(line("q=widget&start=2026-03-01&end=2026-03-18"), /from=2026-03-01"/);
   assert.match(line("q=widget&source=syn_aux_wire"), /Not shown here: 1 duplicate · /);
+  // The line follows the matches count.
+  for (const p of ["q=widget", "q=widget&pipeline=aux"]) assert.match(v[`/p/search?${p}`].body, /<p class="meta">\d+ match(es)? shown, best first<\/p><p class="meta notshown"/, p);
   // The capped wording.
   const capped = String(notShown.searchLine({ coverage: { duplicate: 1001, muted: 0, outside: 0, capped: true }, twin_copies: 0 },
     { pipeline: "coverage", ticker: null, range: { key: "30d", fromIso: new Date(NOW - 30 * DAY).toISOString() }, cap: search.SEARCH_NOT_SHOWN_CAP }));
-  assert.match(capped, /1001 duplicates \(counting stops at 1,000 rows\)/);
+  assert.match(capped, /1001 duplicates \(counting stopped after 1,001 rows; there may be more\)/);
 });
 
 // A D1 stand-in that fails the count statements only: at prepare, at the read, or in the batch.
@@ -635,4 +652,161 @@ test("NS-8: not-shown.js stays inside the portal import rule, and company.js rea
   assert.ok(!fromCompany.has("not-shown.js") && !fromCompany.has("portal-html.js"), "company.js renders nothing");
   assert.ok(fromCompany.has("view-switches.js") && walk("search.js").has("view-switches.js"));
   assert.match(readFileSync(new URL("view-switches.js", SRC), "utf8"), /^export const notShownOn = \(env\) => !off\(env\?\.NOT_SHOWN\);/m);
+});
+
+// A graded coverage row with its own flags (covGrade's are fixed).
+function flaggedGrade(env, itemId, flags, score = 70) {
+  const id = Number(env.DB.db.prepare(`INSERT INTO grades (item_id, ticker, run_id, rubric_version, model, score, band, why, flags, confidence,
+      read_source, dup_of, graded_at) VALUES (?, 'TST', 'syn_run_cal', 'r-syn', 'syn-model', ?, 'digest', 'Synthetic why text', ?, 0.75, 1, NULL, ?)`)
+    .run(itemId, score, flags, ago(HOUR)).lastInsertRowid);
+  env.DB.db.prepare("UPDATE items SET state = 'graded', grade_id = ? WHERE id = ?").run(id, itemId);
+  return id;
+}
+// The cards a Company answer shows ("coverage:<id>", "aux:<id>": rows, their copies, the also-graded list).
+const key = (r) => `${r.kind}:${r.item_id}`;
+const pageIds = (data) => new Set([...Object.values(data.sections).flatMap((s) => (s.rows || []).filter((r) => r.kind === "coverage" || r.kind === "aux")
+  .flatMap((r) => [key(r), ...(r.copies || []).map(key)])), ...data.also_graded.map(key)]);
+
+test("NS-9: a row in no section that the calendar shows as a notice is not counted as in no section", async () => {
+  await fixedClock(async () => {
+    seq = 0;
+    const env = freshEnv();
+    // Two rows of a source in no channel group: one graded as a dated notice (the calendar lists it), one not.
+    const notice = cov(env, { source_key: "syn_loose_feed", title: "Synthetic investor day set for 2026-03-25", seen: ago(DAY) });
+    const plain = cov(env, { source_key: "syn_loose_feed", title: "Synthetic loose story", seen: ago(DAY) });
+    flaggedGrade(env, notice, '["reason:calendar_card"]');
+    flaggedGrade(env, plain, '["reason:material"]');
+    const data = await company.companyData(env, "TST", { now: NOW });
+    assert.ok(data.sections.calendar.rows.some((r) => r.kind === "graded_notice" && r.item_id === notice), JSON.stringify(data.sections.calendar.rows));
+    assert.ok(!data.sections.calendar.rows.some((r) => r.item_id === plain));
+    assert.ok(!pageIds(data).has(`coverage:${plain}`));
+    assert.equal(data.not_shown.unplaced, 1);
+    assert.match(String(notShown.companyLine(data.not_shown, { ticker: "TST", fromIso: data.from, cap: company.NOT_SHOWN_CAP })), /Not shown here: 1 row in no section · /);
+  });
+});
+
+test("NS-10: aux and also-graded rows a mute drops are counted, a twin of the name's own row once", async () => {
+  const { loadRelations } = await imp("relations.js");
+  // Synthwing (the two synthetic aux sources) is a competitor of TST, so the page reads its aux rows.
+  const rel = loadRelations({ relations: { basis: "files", peers: { synthwing: { name: "Synthwing", status: "private", reads: [{ ticker: "TST", direction: "-" }] } },
+    rivals: {}, key_accounts: {} }, version: "rel-syn-ns", covered: SYN_COVERED, aux: SYN_AUX, match: {}, industry: {}, isRecordSource: () => false });
+  await fixedClock(async () => {
+    seq = 0;
+    const env = freshEnv();
+    mute(env, "syn_aux_muted");
+    mute(env, "syn_muted_news");
+    const ids = {};
+    ids.auxGraded = aux(env, { source_key: "syn_aux_muted", title: "Synthetic muted aux graded", seen: ago(5 * HOUR) });
+    auxGrade(env, ids.auxGraded, 66, "borderline");
+    ids.auxWaiting = aux(env, { source_key: "syn_aux_muted", title: "Synthetic muted aux waiting", seen: ago(4 * HOUR) });
+    // A muted coverage row of TST (the statement counts it) and its aux twin (not counted again).
+    ids.own = cov(env, { source_key: "syn_muted_news", title: "Synthetic muted own story", seen: ago(6 * HOUR), nm_rowid: 8001 });
+    covGrade(env, ids.own, { score: 72 });
+    ids.ownTwin = aux(env, { source_key: "syn_muted_news", title: "Synthetic muted own story", seen: ago(6 * HOUR), nm_rowid: 8001 });
+    // Another name's item graded for TST in its primary run: one from a muted source, one not.
+    ids.also = cov(env, { ticker: "TS2", source_key: "syn_muted_news", title: "Synthetic muted also story", seen: ago(7 * HOUR) });
+    covGrade(env, ids.also, { score: 60, run_id: "syn_run_m", at: ago(6 * HOUR) });
+    covGrade(env, ids.also, { ticker: "TST", score: 74, run_id: "syn_run_m", at: ago(6 * HOUR) });
+    ids.alsoShown = cov(env, { ticker: "TS2", source_key: "syn_ts2_news", title: "Synthetic also story", seen: ago(8 * HOUR) });
+    covGrade(env, ids.alsoShown, { score: 61, run_id: "syn_run_n", at: ago(7 * HOUR) });
+    covGrade(env, ids.alsoShown, { ticker: "TST", score: 75, run_id: "syn_run_n", at: ago(7 * HOUR) });
+
+    const data = await company.companyData(env, "TST", { now: NOW, rel });
+    assert.deepEqual(data.not_shown, { muted: 1, muted_ungraded: 0, skipped_intake: 0, unplaced: 0, muted_other: 3, replaced: 0, capped: false, window_days: 30 });
+    const on = pageIds(data);
+    for (const k of ["auxGraded", "auxWaiting", "ownTwin"]) assert.ok(!on.has(`aux:${ids[k]}`), `${k} is not on the page`);
+    for (const k of ["own", "also"]) assert.ok(!on.has(`coverage:${ids[k]}`), `${k} is not on the page`);
+    assert.deepEqual(data.also_graded.map((r) => r.item_id), [ids.alsoShown]);
+    const line = String(notShown.companyLine(data.not_shown, { ticker: "TST", fromIso: data.from, cap: company.NOT_SHOWN_CAP }));
+    assert.match(line, /Not shown here: 1 graded row from a muted source, 3 auxiliary or also-graded rows from muted sources · /);
+    // With nothing muted the counted rows reach the page's placement: the also-graded row shows.
+    const open = await company.companyData(env, "TST", { now: NOW, rel, muted: [] });
+    assert.equal(open.not_shown.muted_other, 0);
+    assert.ok(open.also_graded.some((r) => r.item_id === ids.also));
+  });
+});
+
+// Follows a search's Next cursors to the end.
+async function allPages(env, params, deps) {
+  const pages = [];
+  let cur = {};
+  for (let k = 0; k < 50; k++) {
+    const p = new URLSearchParams(params);
+    for (const key of ["cc", "ca"]) if (cur[key]) p.set(key, cur[key]);
+    const r = await search.searchRows(env, p, deps);
+    assert.equal(r.error, undefined, JSON.stringify(r));
+    pages.push(r);
+    if (!r.cursors) return pages;
+    cur = r.cursors;
+  }
+  throw new Error("no last page");
+}
+
+test("NS-11: newest paging: every page counts the same window for every pipeline searched, and a twin copy is counted once", async () => {
+  await fixedClock(async () => {
+    seq = 0;
+    const env = freshEnv();
+    seedViews(env);
+    const deps = { tickers: SYN_COVERED.tickers, muted: MUTED_SQL, now: NOW };
+    const pages = await allPages(env, { q: "widget", sort: "newest", limit: "3" }, deps);
+    assert.ok(pages.length >= 5, `${pages.length} pages`);
+    // Some page runs one pipeline only (the other's cursor is at its end), and still counts both.
+    assert.ok(pages.slice(1).some((p, k) => Object.values(pages[k].cursors || {}).includes("end")), "a page with one pipeline at its end");
+    const c = pages[0].not_shown;
+    for (const p of pages) {
+      assert.deepEqual({ coverage: p.not_shown.coverage, aux: p.not_shown.aux }, { coverage: c.coverage, aux: c.aux });
+      const line = String(notShown.searchLine(p.not_shown, { pipeline: p.pipeline, ticker: p.ticker, range: p.range, cap: search.SEARCH_NOT_SHOWN_CAP }));
+      assert.match(line, /Not shown here: 2 duplicates, 3 from muted sources, 1 for a name no longer covered/, line);
+    }
+    // Every stored match is shown on one page, counted hidden, or counted as a twin copy on one page.
+    const from = new Date(NOW - 30 * DAY).toISOString();
+    const stored = env.DB.rows(`SELECT (SELECT COUNT(*) FROM items WHERE nm_first_seen >= ?1 AND instr(lower(title), 'widget') > 0)
+      + (SELECT COUNT(*) FROM aux_items WHERE nm_first_seen >= ?1 AND instr(lower(title), 'widget') > 0) AS n`, from)[0].n;
+    const shown = pages.flatMap((p) => p.results.map((r) => `${r.pipeline}:${r.item_id}`));
+    assert.equal(new Set(shown).size, shown.length, "no row is shown twice");
+    const twins = pages.map((p) => p.not_shown.twin_copies);
+    assert.equal(twins.reduce((a, b) => a + b, 0), 1, twins.join(","));
+    assert.equal(shown.length + c.coverage.duplicate + c.coverage.muted + c.coverage.outside + c.aux.duplicate + c.aux.muted + 1, stored);
+  });
+});
+
+// n rows of a name no longer covered, titled "Widget ...", first seen two days ago.
+const bulkOutside = (env, n, base) => env.DB.db.exec(`WITH RECURSIVE n(k) AS (SELECT 1 UNION ALL SELECT k + 1 FROM n WHERE k < ${n})
+  INSERT INTO items (nm_rowid, source_key, ticker, url, title, nm_first_seen, nm_notified, ingested_at, state, attempts)
+  SELECT ${base} + k, 'syn_gone_news', 'SYNQX', 'https://example.com/syn/gone/' || (${base} + k), 'Widget bulk uncovered row', '${ago(2 * DAY)}', 1,
+    '${ago(2 * DAY)}', 'pending', 0 FROM n`);
+
+test("NS-12: Search: the count cap against the database, and a term that matches a hidden row only through its ticker", async () => {
+  const deps = { tickers: SYN_COVERED.tickers, muted: MUTED_SQL, now: NOW };
+  const CAP = search.SEARCH_NOT_SHOWN_CAP;
+  await fixedClock(async () => {
+    // Over the cap: the statement reads CAP + 1 hidden rows, counts each, and says it stopped there.
+    const env = freshEnv();
+    bulkOutside(env, CAP + 11, 200000);
+    const r = await search.searchRows(env, new URLSearchParams({ q: "widget", pipeline: "coverage" }), deps);
+    assert.deepEqual(r.results, []);
+    assert.deepEqual(r.not_shown.coverage, { duplicate: 0, muted: 0, outside: CAP + 1, capped: true });
+    const line = String(notShown.searchLine(r.not_shown, { pipeline: r.pipeline, ticker: r.ticker, range: r.range, cap: CAP }));
+    assert.match(line, /Not shown here: 1001 for names no longer covered \(counting stopped after 1,001 rows; there may be more\)/);
+    const stated = Number(/counting stopped after ([\d,]+) rows/.exec(line)[1].replace(/,/g, ""));
+    assert.equal(stated, r.not_shown.coverage.outside, "the note names the rows the count covers");
+    // At the cap exactly: every hidden row is counted and the count is not capped.
+    const at = freshEnv();
+    bulkOutside(at, CAP, 300000);
+    const exact = await search.searchRows(at, new URLSearchParams({ q: "widget", pipeline: "coverage" }), deps);
+    assert.deepEqual(exact.not_shown.coverage, { duplicate: 0, muted: 0, outside: CAP, capped: false });
+    assert.doesNotMatch(String(notShown.searchLine(exact.not_shown, { pipeline: "coverage", ticker: null, range: exact.range, cap: CAP })), /counting stopped/);
+  });
+  await fixedClock(async () => {
+    // q=TST matches TST's rows through their ticker only: the shown row, and its duplicate, which is counted.
+    seq = 0;
+    const env = freshEnv();
+    const shownId = cov(env, { title: "Synthetic coverage item", seen: ago(3 * HOUR) });
+    covGrade(env, shownId, { score: 75 });
+    const dupId = cov(env, { title: "Synthetic coverage item again", seen: ago(2 * HOUR) });
+    covGrade(env, dupId, { score: null, dup_of: String(shownId) });
+    const r = await search.searchRows(env, new URLSearchParams({ q: "TST" }), deps);
+    assert.deepEqual(r.results.map((x) => [x.item_id, x.hit]), [[shownId, "ticker"]]);
+    assert.deepEqual(r.not_shown.coverage, { duplicate: 1, muted: 0, outside: 0, capped: false });
+  });
 });
