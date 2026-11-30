@@ -15,6 +15,8 @@ import { heartbeatChecks } from "./delivery.js";
 import { headlinesWaiting } from "./headlines.js";
 import { json, nowIso, universeSql, HELD_SQL, LEASE_MINUTES, audit } from "./lib.js";
 import { budgetSettings, releasedToday, heldCounts, utcDayStart, fastPathCounts } from "./budget.js";
+// INTAKE_DEFAULTS: the no-ceiling budget values when a GATE_* secret is unset (intake-gates.js).
+import { gateEnv } from "./intake-gates.js";
 import { isRecordSource } from "./records.js";
 import { storyKeys, storyDedupOn, STORY_WINDOW_DAYS } from "./story.js";
 // Phase 2: the golden-set replay line (replay.js replayOps).
@@ -342,7 +344,7 @@ export async function ops(env, { now = Date.now() } = {}) {
   const held = await heldCounts(db);
   const released = await releasedToday(db, now);
   const releasedNow = [...released.values()].reduce((a, b) => a + b, 0);
-  const budget = budgetSettings(env);
+  const budget = budgetSettings(gateEnv(env));
   // Phase 1: grader health. The cadence comes from the last 11 runs whatever
   // their age, so a long outage cannot empty the window.
   const recent = (await db.prepare("SELECT started_at, last_seen_at FROM runs ORDER BY started_at DESC LIMIT 11").all()).results || [];

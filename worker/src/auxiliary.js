@@ -19,6 +19,8 @@ import { BATCH, MAX_BATCHES, newsRows, feedFields, getMeta, setMeta, initialCurs
   coverageOwner } from "./ingest.js";
 import { isOfficialRecord } from "./records.js";
 import { budgetSettings, fastPathCounter } from "./budget.js";
+// INTAKE_STALE_LINE, INTAKE_DEFAULTS: the 21-day late line and the no-ceiling budget values (intake-gates.js).
+import { gateEnv, staleLineOn } from "./intake-gates.js";
 import { WARGOV_HOLD_MINUTES } from "./wargov.js";
 import { textClass, visibleBudgets, classBudgets, auxTextShown, LEGACY_BUDGET } from "./text-class.js";
 import { AUX_TEXT_HOLD_MINUTES } from "./aux-text.js";
@@ -94,16 +96,17 @@ export async function ingestAux(env) {
   }
   const muted = await mutedSources(db);
   // Phase 1: the per-source fast-path cap, counted across both tables (budget.js).
-  const fastCap = budgetSettings(env).fast_cap;
+  // INTAKE_DEFAULTS: an unset GATE_FAST_CAP reads as the no-ceiling value. INTAKE_STALE_LINE: the late line, for the real gate call only.
+  const fastCap = budgetSettings(gateEnv(env)).fast_cap, lateLine = staleLineOn(env);
   // Phase 2: exact-key story dedup (story.js); STORY_DEDUP=off writes keys and holds nothing.
   const dedupOn = storyDedupOn(env);
   // Phase 2: the feed excerpt's budget by text class (2,500 unless TEXT_BUDGETS=class).
   const budgets = visibleBudgets(env);
   // Phase 0 gates (d): once, before the scan, the waiting aux copies of rows Coverage owns leave the queue.
   const ownerCleanup = await auxOwnerCleanup(db);
-  const main = await scanAux(db, news, { cursorKey: "aux_nm_cursor", cursor, muted, fastCap, dedupOn, budgets });
-  const subjects = await catchUp(db, news, main.cursor, "aux_cs_cursor", { muted, fastCap, dedupOn, budgets, only: (route) => route.coverage_subject === true });
-  const rivals = await catchUp(db, news, main.cursor, "aux_rv_cursor", { muted, fastCap, dedupOn, budgets, rivalCatchUp: true });
+  const main = await scanAux(db, news, { cursorKey: "aux_nm_cursor", cursor, muted, fastCap, dedupOn, budgets, lateLine });
+  const subjects = await catchUp(db, news, main.cursor, "aux_cs_cursor", { muted, fastCap, dedupOn, budgets, lateLine, only: (route) => route.coverage_subject === true });
+  const rivals = await catchUp(db, news, main.cursor, "aux_rv_cursor", { muted, fastCap, dedupOn, budgets, lateLine, rivalCatchUp: true });
   return { ...main, owner_cleanup: ownerCleanup, coverage_subject_catch_up: subjects, rival_catch_up: rivals };
 }
 
@@ -164,7 +167,7 @@ export function rivalGate(r) {
 // keeps the cursor in meta cursorKey with each window. done: the scan reached
 // `end`. rivalCatchUp: rival rows only, as the aux_rv_cursor catch-up above.
 async function scanAux(db, news, { cursorKey, cursor, end = null, only = () => true, muted = new Set(), rivalCatchUp = false, fastCap = 0, dedupOn = true,
-  budgets = LEGACY_BUDGET }) {
+  budgets = LEGACY_BUDGET, lateLine = false }) {
   const bounded = end !== null;
   let scanned = 0, matched = 0, inserted = 0, skipped = 0, parkedEarlier = 0, fromFeed = 0, moved = 0, held = 0, done = false, storyHeld = 0, storySwapped = 0;
   for (let b = 0; b < MAX_BATCHES; b++) {
@@ -233,7 +236,8 @@ async function scanAux(db, news, { cursorKey, cursor, end = null, only = () => t
       const { r, route, feed } = e;
       // The arrival gate (lib.js arrivalGate) with the Auxiliary rules: no
       // record exception past 21 days (auxiliary.md section 5).
-      const gate = arrivalGate(r, gateContext(r, "aux", first, park, { capped: fast.capped(r) }));
+      // INTAKE_STALE_LINE: not for a muted source, whose late row keeps stale_on_arrival (so Left out's Grade it still takes it).
+      const gate = arrivalGate(r, gateContext(r, "aux", first, park, { capped: fast.capped(r), lateLine: lateLine && !muted.has(r.source_key) }));
       let reason = skipOf(r, gate);
       const d = story.decide(e, reason ? null : gate.admit);
       if (!reason && d.action === "hold") reason = "story_dup";

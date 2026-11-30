@@ -34,7 +34,7 @@ const rescue = (env, body, role = "admin") => request(worker, env, "POST", "/v1/
 const state = (env, table, id) => ({ ...env.DB.rows(`SELECT state, skip_reason, admit, released_at, attempts FROM ${table} WHERE id = ?`, id)[0] });
 
 test("rescue dry_run: counts distinct news rows, picks the owning pipeline by coverageOwner, never a row whose twin is shown", async () => {
-  const env = newEnv();
+  const env = newEnv({ INTAKE_DEFAULTS: "off" });
   // A coverage-owned FPDS row, skipped on both sides (stored on Aux before one pipeline): only the Coverage copy.
   const n1 = ++nm;
   const fpdsCov = addItem(env, { nm_rowid: n1, source_key: "fpds_pl", ticker: "PL", title: "Contract notice: Planet Labs PBC", published: ago(18), role: "customer" });
