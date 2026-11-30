@@ -2252,7 +2252,9 @@ def feed(page: FeedPage, base: tuple, picked: tuple, guide, run) -> None:
         st.warning(f"{page.title} feed unavailable: {e}")
         return
     show_label_guide(guide, run)
-    fetched = len(items)
+    # Duplicates shown on their own (dup_check, DUP_FOLD) come outside the server's limit: only the other cards
+    # say whether a full page came back.
+    fetched = sum(1 for i in items if not i.get("dup_check"))
     kept: dict = {}
     if to_label or for_you:
         # Cards labelled since this list opened stay in place (the server now leaves them out),

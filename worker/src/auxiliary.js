@@ -789,13 +789,15 @@ export async function auxFeed(env, url, opts = {}) {
   }
   if (!fold) return json({ items: rows, next_before_id: next, raise_on: tuned });
   // DUP_FOLD: guard rows in the base order (not counted in limit; the cursor is the base rows'), then the fold.
-  const items = alone ? mergeGuardRows(rows, alone, { full: rows.length === limit, key: (r) => order.get(Number(r.item_id)) ?? 0 }) : rows;
+  // dups_alone_cut: the guard-rows read hit its cap with more of them due on this page.
+  const merged = alone ? mergeGuardRows(rows, alone, { full: rows.length === limit, key: (r) => order.get(Number(r.item_id)) ?? 0 }) : { items: rows, cut: false };
+  const items = merged.items;
   const folds = await loadFolds(env.DB, "aux", items.map((r) => r.item_id), { muted: MUTED_SQL });
   for (const r of items) {
     const dups = foldOf(folds, r.item_id, "aux");
     if (dups) r.dups = dups;
   }
-  return json({ items, next_before_id: next, raise_on: tuned, ...(folds?.cut ? { dups_cut: true } : {}) });
+  return json({ items, next_before_id: next, raise_on: tuned, ...(folds?.cut ? { dups_cut: true } : {}), ...(merged.cut ? { dups_alone_cut: true } : {}) });
 }
 
 // Records a label against the item's current grade. "Too high" / "too low"

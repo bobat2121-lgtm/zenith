@@ -1,6 +1,7 @@
 // Duplicates under their original (DUP_FOLD, worker/src/dup-fold.js; on unless "off"), seen through the views.
 //   DF-3  superset: a full page walk of every feed query, fold on against off
 //   DF-3b one request at limit 1, 40, 50 and 200: the base rows and the cursor are the off answer's
+//   DF-3c a grade landing between the two feed reads; DF-3d more guard rows than the read's cap
 //   DF-4  the fold: only duplicates that would show count; the newest five, and more
 //   DF-5  every guard word shows on its own; valid originals (a Digest, a Lead, one waiting) carry their duplicates
 //   DF-6  fail-open: the fold read, the guard-rows read and portal Today's read each fail alone
@@ -90,15 +91,15 @@ function aux(env, over = {}) {
   const it = { source_key: "syn_src_aux", seen: ago(3 * HOUR), state: "pending", ...over };
   const id = Number(env.DB.db.prepare(`INSERT INTO aux_items (nm_rowid, source_key, entity_key, entity_name, status, url, title, published, category,
       nm_first_seen, ingested_at, state, attempts, coverage_subject) VALUES (?, ?, 'synthwing', 'Synthwing', 'private', ?, ?, ?, NULL, ?, ?, ?, 0, 0)`)
-    .run(20_000 + n, it.source_key, `https://example.com/syn/a/${n}`, `Synthetic aux card ${n}`, ago(4 * HOUR), it.seen, it.seen, it.state).lastInsertRowid);
+    .run(it.rowid ?? 20_000 + n, it.source_key, `https://example.com/syn/a/${n}`, `Synthetic aux card ${n}`, ago(4 * HOUR), it.seen, it.seen, it.state).lastInsertRowid);
   if (it.held) env.DB.db.prepare("UPDATE aux_items SET admit = 'seed_window', released_at = NULL WHERE id = ?").run(id);
   return id;
 }
-function auxGrade(env, itemId, score, dupOf = null) {
+function auxGrade(env, itemId, score, dupOf = null, runId = "syn_aux_1") {
   const band = score == null ? "duplicate" : score >= 90 ? "lead" : score >= 70 ? "digest" : score >= 40 ? "borderline" : "reject";
   const id = Number(env.DB.db.prepare(`INSERT INTO aux_grades (item_id, run_id, entity, covered_ticker, score, band, why, reads_through, flags,
-      confidence, read_source, dup_of, graded_at) VALUES (?, 'syn_aux_1', 'Synthwing', NULL, ?, ?, 'Synthetic aux why', '[]', '["reason:material"]', 0.7, 1, ?, ?)`)
-    .run(itemId, score, band, dupOf, ago(HOUR)).lastInsertRowid);
+      confidence, read_source, dup_of, graded_at) VALUES (?, ?, 'Synthwing', NULL, ?, ?, 'Synthetic aux why', '[]', '["reason:material"]', 0.7, 1, ?, ?)`)
+    .run(itemId, runId, score, band, dupOf, ago(HOUR)).lastInsertRowid);
   env.DB.db.prepare("UPDATE aux_items SET state = 'graded', grade_id = ? WHERE id = ?").run(id, itemId);
   return id;
 }
@@ -154,6 +155,13 @@ function seed(extra = {}) {
   dup("d2", String(c.o2), { ticker: T2 });
   for (let k = 6; k < 10; k++) card(`f${k}`, [45, 58, 79, 86][k - 6]);
   card("w1"); card("w2");
+  // Never on their own: an old duplicate grade of a missing original that a newer grade replaced (now scored; now a
+  // duplicate of a card that carries it), and duplicates of a Reject original whose own row is skipped, held or muted.
+  dup("xM", "999999"); g.xM_new = covGrade(env, c.xM, { score: 61, run_id: "syn_run_2" });
+  dup("xF", "999999"); g.xF_new = covGrade(env, c.xF, { score: null, dup_of: String(c.oW), run_id: "syn_run_2" });
+  dup("xRs", String(c.oR)); skip(env, "items", c.xRs);
+  dup("xRh", String(c.oR), { held: true });
+  dup("xRm", String(c.oR), { source_key: "syn_muted" });
   const acard = (k, score, over = {}) => { a[k] = aux(env, { seen: at(), ...over }); if (score !== undefined) ag[k] = auxGrade(env, a[k], score); return a[k]; };
   const adup = (k, of, over = {}, w = null) => { a[k] = aux(env, { seen: at(), ...over }); ag[k] = auxGrade(env, a[k], null, of); if (w) auxWord[k] = w; return a[k]; };
   for (let k = 0; k < 4; k++) acard(`f${k}`, [57, 73, 81, 66][k]);
@@ -177,6 +185,17 @@ function seed(extra = {}) {
   adup("dHm", a.oM, {}, "target_hidden");
   for (let k = 4; k < 8; k++) acard(`f${k}`, [48, 71, 90, 52][k - 4]);
   acard("w1");
+  // The same rows that never show on their own, in the aux pipeline (oV carries xF's newer grade).
+  acard("oV", 68);
+  adup("xM", 777777); ag.xM_new = auxGrade(env, a.xM, 61, null, "syn_aux_2");
+  adup("xF", 777777); ag.xF_new = auxGrade(env, a.xF, null, a.oV, "syn_aux_2");
+  adup("xRs", a.oR); skip(env, "aux_items", a.xRs);
+  adup("xRh", a.oR, { held: true });
+  adup("xRm", a.oR, { source_key: "syn_muted" });
+  // Stored late: the newest ids, the oldest arrival order (nm_rowid below every other row), and between the two a
+  // duplicate shown on its own above a base card by nm_rowid but below it by id.
+  adup("dLate", 888888, { rowid: 19_995 }, "missing");
+  acard("fLate", 64, { rowid: 19_990 });
   return { env, c, g, a, ag, word, auxWord };
 }
 
@@ -217,6 +236,9 @@ test("DF-3: superset: a full page walk of every feed query with the fold on hold
       for (const r of extra) assert.ok(typeof r.dup_check === "string" && r.dup_check, `${f}?${q}: an added card is a duplicate shown on its own`);
       guarded += extra.length;
       if (q.includes("include_duplicates")) assert.deepEqual(onIds, offIds, `${f}?${q}: the same rows with include_duplicates=1`);
+      // A ticker view shows a duplicate on its own only through the grade it shows for that ticker.
+      const tk = /ticker=([A-Z]+)/.exec(q)?.[1];
+      if (tk) for (const r of extra) assert.equal(r.grade_ticker, tk, `${f}?${q}: guard row ${r.item_id} is ${tk}'s`);
     }
   }
   // Latest walks every duplicate shown on its own, in both pipelines, whatever the page size.
@@ -237,6 +259,7 @@ test("DF-3b: one request, both feeds, every query at limit 1, 40, 50 and 200: th
       const on = await getJson(w.env, url(f, q, `limit=${limit}`)), was = await getJson(off, url(f, q, `limit=${limit}`));
       const tag = `${f}?${q} limit ${limit}`;
       const onIds = new Set(on.items.map((r) => r.item_id));
+      assert.equal(onIds.size, on.items.length, `${tag}: each card once`);
       for (const r of was.items) assert.ok(onIds.has(r.item_id), `${tag}: card ${r.item_id} kept`);
       const base = q.includes("include_duplicates") ? on.items : on.items.filter((r) => !r.dup_check);
       assert.deepEqual(base.map(strip), was.items.map(strip), `${tag}: the base rows`);
@@ -245,6 +268,57 @@ test("DF-3b: one request, both feeds, every query at limit 1, 40, 50 and 200: th
       assert.ok(!("dups_cut" in on), tag);
     }
   }
+}));
+
+test("DF-3c: a grade committed between the base read and the guard-rows read: the card shows once, as the base read had it", () => frozen(async () => {
+  const w = seed();
+  // A card waiting at the top of Latest is graded a duplicate of a Reject card just before the guard-rows read runs.
+  const race = (isGuard, write) => {
+    let done = false;
+    return { ...wrap(w.env.DB), prepare(sql) { if (!done && isGuard(sql)) { done = true; write(); } return w.env.DB.prepare(sql); } };
+  };
+  const x = cov(w.env, { seen: ago(MIN) });
+  const covDb = race((s) => s.includes("FROM grades g INDEXED BY idx_grades_band_graded"), () => covGrade(w.env, x, { score: null, dup_of: String(w.c.oR) }));
+  const on = await getJson({ ...w.env, DB: covDb }, "/v1/feed?order=newest&limit=40");
+  assert.deepEqual(on.items.filter((r) => r.item_id === x).map((r) => [r.state, r.dup_check]), [["pending", undefined]]);
+  assert.equal(new Set(on.items.map((r) => r.item_id)).size, on.items.length);
+  // Once graded, the next request shows it on its own.
+  assert.equal((await getJson(w.env, "/v1/feed?order=newest&limit=40")).items.find((r) => r.item_id === x).dup_check, "target_reject");
+  const ax = aux(w.env, { seen: ago(MIN) });
+  const auxDb = race((s) => s.includes("FROM aux_grades g CROSS JOIN aux_items i"), () => auxGrade(w.env, ax, null, w.a.oR));
+  const auxOn = await getJson({ ...w.env, DB: auxDb }, "/v1/aux/feed?order=newest&limit=40");
+  assert.deepEqual(auxOn.items.filter((r) => r.item_id === ax).map((r) => [r.state, r.dup_check]), [["pending", undefined]]);
+  assert.equal(new Set(auxOn.items.map((r) => r.item_id)).size, auxOn.items.length);
+}));
+
+test("DF-3d: more duplicates shown on their own than the guard-rows read returns: the page says so (dups_alone_cut); none past the cap is shown twice", () => frozen(async () => {
+  seq = 0;
+  const env = { DB: zenithDb(), NEWS: newsDb(), ...TOKENS };
+  const plain = Array.from({ length: 60 }, (_, k) => { const id = cov(env, { seen: ago(9 * HOUR - k * MIN) }); covGrade(env, id, { score: 50 }); return id; });
+  const extra = DF.GUARD_ROWS_CAP + 5;
+  const dups = Array.from({ length: extra }, (_, k) => { const id = cov(env, { seen: ago(8 * HOUR - k * MIN) }); covGrade(env, id, { score: null, dup_of: "999999" }); return id; });
+  const first = await getJson(env, "/v1/feed?order=newest&limit=50");
+  assert.equal(first.items.filter((r) => !r.dup_check).length, 50);
+  assert.equal(first.items.filter((r) => r.dup_check).length, DF.GUARD_ROWS_CAP);
+  assert.deepEqual(first.items.filter((r) => r.dup_check).map((r) => r.item_id), dups.slice(-DF.GUARD_ROWS_CAP).reverse(), "the newest, in order");
+  assert.equal(first.dups_alone_cut, true);
+  assert.equal(first.next_before_id, plain[10]);
+  const second = await getJson(env, `/v1/feed?order=newest&limit=50&before_id=${first.next_before_id}`);
+  assert.deepEqual(second.items.map((r) => r.item_id), plain.slice(0, 10).reverse());
+  assert.ok(!("dups_alone_cut" in second));
+  // Under the cap, or with the fold off: no key.
+  assert.ok(!("dups_alone_cut" in (await getJson(env, "/v1/feed?order=newest&limit=50&before_id=" + dups[10]))));
+  assert.ok(!("dups_alone_cut" in (await getJson({ ...env, ...OFF }, "/v1/feed?order=newest&limit=50"))));
+  // The merge alone: a guard row already among the base rows is dropped; the cap is noted only when a row past it would be kept.
+  const key = (r) => r.item_id;
+  const base = [{ item_id: 9, pinned: 0 }, { item_id: 5, pinned: 0 }];
+  assert.deepEqual(DF.mergeGuardRows(base, [{ item_id: 9, pinned: 0 }, { item_id: 7, pinned: 0 }], { full: true, key }),
+    { items: [base[0], { item_id: 7, pinned: 0 }, base[1]], cut: false });
+  const many = Array.from({ length: DF.GUARD_ROWS_CAP + 1 }, (_, k) => ({ item_id: 1000 - k, pinned: 0 }));
+  assert.equal(DF.mergeGuardRows(base, many, { full: true, key }).cut, true);
+  assert.equal(DF.mergeGuardRows(base, many, { full: true, key }).items.length, 2 + DF.GUARD_ROWS_CAP);
+  assert.equal(DF.mergeGuardRows([{ item_id: 900, pinned: 0 }], many, { full: true, key }).cut, false, "the row past the cap sorts below the page");
+  assert.equal(DF.mergeGuardRows([{ item_id: 900, pinned: 0 }], many, { full: false, key }).cut, true, "a short page keeps every row");
 }));
 
 test("DF-4: the fold: only a duplicate that would show counts (not muted, skipped, held or superseded); 7 duplicates give the newest 5 and more", () => frozen(async () => {
@@ -267,13 +341,16 @@ test("DF-4: the fold: only a duplicate that would show counts (not muted, skippe
   assert.equal(acard(w.a.o1).dups.n, 1);
   assert.deepEqual([acard(w.a.o7).dups.n, acard(w.a.o7).dups.items.length, acard(w.a.o7).dups.more], [7, 5, true]);
   // groupFolds and foldOf: the cap, a non-http url.
-  const rows = Array.from({ length: DF.FOLD_CAP + 1 }, (_, k) => ({ of_id: "5", item_id: k, grade_id: k, ticker: "TST", url: k ? "https://example.com/x" : "javascript:x" }));
+  const rows = Array.from({ length: DF.FOLD_CAP + 1 }, (_, k) => ({ of_id: "5", item_id: 10_000 + k, grade_id: k, ticker: "TST", url: k ? "https://example.com/x" : "javascript:x" }));
   const folds = DF.groupFolds(rows);
   assert.equal(folds.cut, true);
   const f = DF.foldOf(folds, 5);
   assert.deepEqual([f.n, f.items.length, f.more, f.items[0].url, f.items[1].url], [DF.FOLD_CAP, 5, true, null, "https://example.com/x"]);
   assert.equal(DF.foldOf(folds, 6), null);
   assert.equal(DF.foldOf(null, 5), null);
+  // A duplicate that names itself never folds under itself (coverage of_id is text, aux an integer).
+  assert.deepEqual(DF.foldOf(DF.groupFolds([{ of_id: "7", item_id: 7, grade_id: 2 }, { of_id: "7", item_id: 8, grade_id: 1 }]), 7).items.map((x) => x.item_id), [8]);
+  assert.equal(DF.foldOf(DF.groupFolds([{ of_id: 7, item_id: 7, grade_id: 2 }]), 7, "aux"), null);
 }));
 
 test("DF-5: each guard word shows on its own, flagged; a Digest, a Lead and a waiting original carry their duplicates; a High-labelled duplicate of a missing item is in For You", () => frozen(async () => {
@@ -293,6 +370,18 @@ test("DF-5: each guard word shows on its own, flagged; a Digest, a Lead and a wa
     assert.ok(by.get(w.c[o]).dups.items.some((x) => x.item_id === w.c[d]), `${d} folds under ${o}`);
   }
   assert.equal(by.get(w.c.oU).band, "digest", "the undated Lead shows as a Digest");
+  // A duplicate that names itself shows on its own and does not fold under itself.
+  assert.equal(by.get(w.c.dS).dups, undefined, "self: no dups key");
+  // Only the grade a view shows, on a row it shows: a superseded duplicate grade and the hidden duplicates of a Reject
+  // original never show on their own (xM shows once, by its newer grade; xF folds under oW).
+  for (const [f, rows, ids, words] of [["/v1/feed", latest.items, w.c, w.word], ["/v1/aux/feed", (await getJson(w.env, "/v1/aux/feed?order=newest&limit=200")).items, w.a, w.auxWord]]) {
+    const n = (id) => rows.filter((r) => r.item_id === id).length;
+    assert.deepEqual([n(ids.xM), rows.find((r) => r.item_id === ids.xM).band, rows.find((r) => r.item_id === ids.xM).dup_check], [1, "borderline", undefined], f);
+    for (const k of ["xF", "xRs", "xRh", "xRm"]) assert.equal(n(ids[k]), 0, `${f}: ${k}`);
+    assert.deepEqual(rows.filter((r) => r.dup_check).map((r) => r.item_id).sort((x, y) => x - y), Object.keys(words).map((k) => ids[k]).sort((x, y) => x - y), f);
+    assert.equal(rows.find((r) => r.item_id === ids.dS).dups, undefined, `${f}: self`);
+  }
+  assert.ok(by.get(w.c.oW).dups.items.some((x) => x.item_id === w.c.xF), "xF's current grade folds under oW");
   // For You (the default, pinned Leads first): the Lead carries its duplicate; the owner's High shows a duplicate of a missing item.
   const fy = await getJson(w.env, "/v1/feed?min_score=70&limit=200");
   const fyBy = new Map(fy.items.map((r) => [r.item_id, r]));
@@ -451,6 +540,18 @@ test("DF-8: the item record: dup_check, current on graded duplicates, hidden_by,
   assert.match(offPage, /This card is hidden from For You and Today \(duplicate\)/);
   const o4Page = mainOf((await send(w.env, `/p/item?kind=coverage&id=${w.c.o4}`, { cookie })).text);
   assert.ok(o4Page.includes(`Item ${w.c.d4x}</a> ${T}, grade ${w.g.d4x}, no longer current</li>`), o4Page);
+  // The sentence is about the card: only on the item's current grade, and only when no view hides the item. A superseded
+  // duplicate grade keeps its word in the record (xF), as does a skipped, held or muted duplicate.
+  const xF = await rec(w.env, "coverage", w.c.xF);
+  assert.deepEqual(xF.grades.map((x) => [x.grade_id, x.dup_check]), [[w.g.xF_new, null], [w.g.xF, "missing"]]);
+  assert.deepEqual((await rec(w.env, "coverage", w.c.xRs)).hidden_by, ["skipped"]);
+  for (const [kind, id] of [["coverage", w.c.xF], ["coverage", w.c.xM], ["coverage", w.c.xRs], ["coverage", w.c.xRh], ["coverage", w.c.xRm],
+    ["aux", w.a.xF], ["aux", w.a.xRs]]) {
+    const p = mainOf((await send(w.env, `/p/item?kind=${kind}&id=${id}`, { cookie })).text);
+    assert.match(p, /duplicate of (item )?/, `${kind} ${id}`);
+    assert.doesNotMatch(p, /Shown as its own card/, `${kind} ${id}`);
+  }
+  assert.match(mainOf((await send(w.env, `/p/item?kind=aux&id=${w.a.dR}`, { cookie })).text), /Shown as its own card, flagged: its original is graded Reject\./);
 }));
 
 // --- DF-9, DF-10 -----------------------------------------------------------------------------------

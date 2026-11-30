@@ -3505,6 +3505,24 @@ class DupFoldCard(AppBase):
         self.assertIn("Duplicate of a card not shown", cards[1])
         self.assertNotIn("Duplicate of a card not shown", cards[0] + cards[2])
 
+    def test_df_a4_duplicates_shown_on_their_own_do_not_count_toward_load_more(self):
+        # zenith-core returns them outside its limit: 30 cards plus 10 of them is a short page.
+        def page(n_base):
+            base = [dict(COVERAGE_ITEMS[0], item_id=100 + i, pinned=0, label=None) for i in range(n_base, 0, -1)]
+            alone = [dict(COVERAGE_ITEMS[0], item_id=200 + i, pinned=0, label=None, band="duplicate", score=None,
+                          dup_check="missing") for i in range(10, 0, -1)]
+            return alone + base
+        self.api.items["/v1/feed"] = page(30)
+        self.run_app()
+        self.assertEqual(len(self.cards()), 40)
+        self.assertEqual([b.key for b in self.at.button if b.key == "cov-more"], [])
+        # A full page of cards still offers more.
+        self.api.items["/v1/feed"] = page(40)
+        zf.get_json.clear()
+        self.run_app()
+        self.assertEqual(len(self.cards()), 50)
+        self.assertEqual([b.key for b in self.at.button if b.key == "cov-more"], ["cov-more"])
+
     def test_df_a3_an_answer_without_the_keys_draws_no_expander(self):
         self.run_app()
         self.assertFalse([e for e in self.at.expander if e.label.endswith("of this card")])
