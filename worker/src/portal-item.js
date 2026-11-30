@@ -40,7 +40,12 @@ export const INPUT_TEXT = {
   changed_after: `${BEFORE} The stored text was fetched after this grade, so what the grader saw is not known.`,
 };
 export const INPUT_SUMMARY = { served: "What the grader was given", probable: "Probable input" };
-export const TITLE_ONLY = "Graded on the title only.";
+// No quote: NO_EXCERPT when the stamp records an input with no excerpt (a hash and 0 characters; a
+// coverage item may still have carried its AUTONOMY LINES block, so the page never says "title only");
+// TEXT_NOT_STORED when the record says text was given (chars > 0) but its copy is missing, or the
+// input row itself is gone.
+export const NO_EXCERPT = "No excerpt was given with this item.";
+export const TEXT_NOT_STORED = "The text of this input is not stored, so it cannot be quoted.";
 export const TEXT_SUMMARY = "Stored text now. Not tied to a grade until input stamps exist.";
 export const STATE_NOTE = "State changes are not recorded yet: this is the current state only.";
 
@@ -118,8 +123,9 @@ function dupLine(g) {
 const num = (n) => String(Math.max(0, Math.trunc(Number(n) || 0))).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
 
 // What the grade was made from. No stamp (or level none): the fixed NO_STAMP line. Else the level's
-// sentence and its facts; a level that may be quoted adds a <details> block with the quote as text
-// (or TITLE_ONLY when the grader was given no text). changed_after carries no quote: none is shown.
+// sentence and its facts; a level that may be quoted adds a <details> block with the quote as text,
+// or with no quote NO_EXCERPT (the stamp records no text) or TEXT_NOT_STORED (it records text, or no
+// input row, but no copy came back). changed_after carries no quote: none is shown.
 function inputPart(g) {
   const s = g.input;
   const text = s && typeof s.level === "string" && Object.hasOwn(INPUT_TEXT, s.level) ? INPUT_TEXT[s.level] : undefined;
@@ -128,10 +134,12 @@ function inputPart(g) {
   const facts = filled([`level ${s.level}`, s.hash ? `input ${s.hash}` : "", s.title_differs ? "the title has changed since" : ""]);
   if (!QUOTED_LEVELS.includes(s.level)) return html`<p class="meta">${sentence}</p><p class="meta">${facts.join(" · ")}</p>`;
   const quoted = typeof s.quote === "string" && s.quote !== "";
-  const shown = quoted ? Math.min(s.quote.length, Number(s.chars) || s.quote.length) : 0;
-  const size = quoted ? `${num(shown)} of ${num(Number(s.chars) || s.quote.length)} characters shown` : "";
+  const chars = Math.max(0, Math.trunc(Number(s.chars) || 0));
+  const size = quoted ? `${num(Math.min(s.quote.length, chars || s.quote.length))} of ${num(chars || s.quote.length)} characters shown`
+    : chars > 0 ? `${num(chars)} ${chars === 1 ? "character" : "characters"}` : "";
+  const none = chars === 0 && s.hash ? NO_EXCERPT : TEXT_NOT_STORED;
   const summary = s.level.startsWith("probable") ? INPUT_SUMMARY.probable : INPUT_SUMMARY.served;
-  return html`<p class="meta">${sentence}</p><details><summary>${summary}</summary>${quoted ? html`<p>${s.quote}</p>` : html`<p class="meta">${TITLE_ONLY}</p>`}<p class="meta">${
+  return html`<p class="meta">${sentence}</p><details><summary>${summary}</summary>${quoted ? html`<p>${s.quote}</p>` : html`<p class="meta">${none}</p>`}<p class="meta">${
     filled([size, ...facts]).join(" · ")}</p></details>`;
 }
 

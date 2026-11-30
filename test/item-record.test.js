@@ -487,14 +487,15 @@ const L = await imp("ledger.js");
 const { backfillInputs } = await imp("ledger-backfill.js");
 const portalMod = await imp("portal.js");
 const { STAMP_SQL, QUOTED_LEVELS } = await imp("item-record.js");
-const { NO_STAMP, INPUT_TEXT, TITLE_ONLY } = await imp("portal-item.js");
+const { NO_STAMP, INPUT_TEXT, NO_EXCERPT, TEXT_NOT_STORED } = await imp("portal-item.js");
 const { fmtEt } = await imp("et.js");
 const MIGRATIONS = new URL("../worker/migrations/", import.meta.url);
 const STAMP_TABLES = ["grade_stamps", "claim_inputs", "ledger_texts"];
 
 let claimN = 0;
 // A served (claim / run) or late stamp for one grade: the item as a claim served it, its texts, the
-// claim_inputs row and the grade_stamps row. o: { text, title, tie, at }.
+// claim_inputs row and the grade_stamps row. o: { text, title, tie, at, lines } (lines: a coverage
+// item's AUTONOMY LINES block).
 async function served(db, pipeline, gradeId, o = {}) {
   const aux = pipeline === "aux";
   const g = db.db.prepare(`SELECT item_id, universe_id, run_id${aux ? "" : ", ticker"} FROM ${aux ? "aux_grades" : "grades"} WHERE id = ?`).get(gradeId);
@@ -504,7 +505,7 @@ async function served(db, pipeline, gradeId, o = {}) {
     ? { item_id: g.item_id, source_key: "syn_aux_src", entity_key: "synthwing", title: o.title ?? now.title, url: "https://example.com/syn/served",
       excerpt: text, excerpt_status: text ? "ok" : null }
     : { item_id: g.item_id, ticker: g.ticker, source_key: "syn_src", title: o.title ?? now.title, url: "https://example.com/syn/served",
-      excerpt: text, excerpt_status: text ? "ok" : null, admit: null };
+      excerpt: text, excerpt_status: text ? "ok" : null, admit: null, ...(o.lines ? { autonomy_lines: o.lines } : {}) };
   const s = await L.stampItem(it);
   const when = o.at ?? at(130);
   for (const t of s.texts) {
@@ -618,7 +619,7 @@ test("IR-20: the twin's grades carry their own stamps; late, none, title-only an
   assert.equal(byId(ax.twin.grades)[gLate].input.level, "served_late");
   // The page, one card per grade of both pipelines.
   const cards = cardsOf(await page(db, "coverage", id), rec);
-  assert.ok(cards.get(`coverage:${gServed}`).includes(INPUT_TEXT.served) && cards.get(`coverage:${gServed}`).includes(TITLE_ONLY));
+  assert.ok(cards.get(`coverage:${gServed}`).includes(INPUT_TEXT.served) && cards.get(`coverage:${gServed}`).includes(`<p class="meta">${NO_EXCERPT}</p>`));
   assert.ok(cards.get(`coverage:${gLate}`).includes(INPUT_TEXT.served_late));
   for (const g of [gNone, gMissing]) {
     assert.ok(cards.get(`coverage:${g}`).includes(`<p class="meta">${NO_STAMP}</p>`), String(g));
@@ -684,6 +685,82 @@ test("IR-20: stamps written by lane A's own code read back: a real claim and sub
   // The backfill stamped only the grades at or below its cut-over; the new grade is tied to its claim.
   const ties = db.db.prepare("SELECT grade_id, tie FROM grade_stamps ORDER BY grade_id").all().map((x) => [x.grade_id, x.tie]);
   assert.deepEqual(ties, [[gTitle, "probable"], [gFeed, "probable"], [gSame, "probable"], [gLater, "probable"], [newest.grade_id, "claim"]]);
+});
+
+test("IR-20: no quote reads as no excerpt only when the stamp records no text: a text row lost by a failed claim batch, a missing text or input row, autonomy lines", async () => {
+  // (a) Through the Worker's own claim and submit: the claim's first batch (every text row and the
+  // first stamps) fails, the next one lands, so ten stamps point at texts that were never stored.
+  const db = new D1();
+  let failed = 0;
+  const dbx = { prepare: (sql) => db.prepare(sql), exec: (sql) => db.exec(sql), db: db.db,
+    batch: async (stmts) => {
+      if (!failed && stmts.some((x) => x.sql === L.LEDGER_SQL.S2_TEXT)) { failed += 1; throw new Error("synthetic batch failure"); }
+      return db.batch(stmts);
+    } };
+  const env = { DB: dbx, ...TOKENS };
+  for (let k = 0; k < 25; k += 1) item(db, { ticker: COVERED_T, excerpt: unitText(`lost${k}`, 540), excerpt_status: "ok" });
+  const waits = [];
+  const ctx = { waitUntil: (p) => { waits.push(p); } };
+  const post = async (path, body) => {
+    const r = await worker.fetch(new Request(`https://zenith.example.com${path}`, { method: "POST", body: JSON.stringify(body),
+      headers: { authorization: `Bearer ${TOKENS.GRADER_TOKEN}`, "content-type": "application/json" } }), env, ctx);
+    assert.equal(r.status, 200, path);
+    return r.json();
+  };
+  const c = await post("/v1/queue/claim", { run_id: "syn_lost_run", limit: 25 });
+  assert.equal(c.items.length, 25);
+  await Promise.all(waits.splice(0));
+  assert.equal(failed, 1);
+  const s = await post("/v1/grades", { claim_id: c.claim_id, run_id: "syn_lost_run", grades: c.items.map((x) => ({ item_id: x.item_id, score: 72,
+    why: "Synthetic reason", read_source: true, confidence: 0.7, flags: ["reason:material"] })) });
+  assert.equal(s.accepted, 25);
+  await Promise.all(waits);
+  const lost = db.db.prepare(`SELECT c.item_id FROM grade_stamps s JOIN claim_inputs c ON c.id = s.input_id LEFT JOIN ledger_texts t ON t.sha = c.text_sha
+     WHERE c.text_chars > 0 AND t.sha IS NULL ORDER BY c.item_id`).all().map((x) => x.item_id);
+  assert.equal(lost.length, 10, "stamps tied to a text that was never stored");
+  const card = async (id, want) => {
+    const r = await get({ DB: db, ...TOKENS }, `/v1/item?kind=coverage&id=${id}`, BEARER.app);
+    assert.equal(r.body.stamps, "ok");
+    const input = r.body.grades[0].input;
+    assert.deepEqual([input.level, input.chars, input.quote], want);
+    return { input, card: cardsOf(await page(db, "coverage", id), r.body).get(`coverage:${r.body.grades[0].grade_id}`) };
+  };
+  const a = await card(lost[0], ["served", 540, null]);
+  assert.equal(typeof a.input.hash, "string");
+  assert.doesNotMatch(a.card, /title only/i, "the record says 540 characters were given");
+  assert.ok(a.card.includes(`<p class="meta">${INPUT_TEXT.served}</p>`));
+  assert.ok(a.card.includes(`<p class="meta">${TEXT_NOT_STORED}</p>`) && !a.card.includes(NO_EXCERPT));
+  assert.ok(a.card.includes(`540 characters · level served · input ${a.input.hash}`));
+  // (b) A stamp of 1,200 characters whose text row is gone, and a stamp whose input row is gone.
+  const db2 = new D1();
+  const gText = grade(db2, item(db2), { run: "syn_r1" });
+  const gInput = grade(db2, item(db2), { run: "syn_r2" });
+  await served(db2, "coverage", gText, { text: unitText("gone", 1200) });
+  await served(db2, "coverage", gInput, { text: unitText("row", 300) });
+  db2.db.prepare("DELETE FROM ledger_texts WHERE sha = (SELECT c.text_sha FROM claim_inputs c JOIN grade_stamps s ON s.input_id = c.id WHERE s.grade_id = ?)").run(gText);
+  db2.db.prepare("DELETE FROM claim_inputs WHERE id = (SELECT input_id FROM grade_stamps WHERE grade_id = ?)").run(gInput);
+  const one = async (g) => {
+    const rec = await record(db2, "coverage", db2.db.prepare("SELECT item_id FROM grades WHERE id = ?").get(g).item_id);
+    return { input: rec.grades[0].input, card: cardsOf(await page(db2, "coverage", rec.item_id), rec).get(`coverage:${g}`) };
+  };
+  const t = await one(gText);
+  assert.deepEqual([t.input.level, t.input.chars, t.input.quote], ["served", 1200, null]);
+  assert.doesNotMatch(t.card, /title only/i);
+  assert.ok(t.card.includes(`<p class="meta">${TEXT_NOT_STORED}</p>`) && t.card.includes("1,200 characters · level served"));
+  const i = await one(gInput);
+  assert.deepEqual([i.input.level, i.input.hash, i.input.chars, i.input.quote], ["served", null, 0, null]);
+  assert.doesNotMatch(i.card, /title only/i, "no input row: nothing says what was given");
+  assert.ok(i.card.includes(`<p class="meta">${TEXT_NOT_STORED}</p>`) && !i.card.includes(NO_EXCERPT));
+  // (c) A coverage item served with its AUTONOMY LINES block and no excerpt: no text is quoted, and
+  // the page does not say the grade was made from the title only.
+  const db3 = new D1();
+  const gLines = grade(db3, item(db3), { run: "syn_r1" });
+  await served(db3, "coverage", gLines, { lines: "AUTONOMY LINES: Synthetic line [1,000]" });
+  const rec3 = await record(db3, "coverage", db3.db.prepare("SELECT item_id FROM grades WHERE id = ?").get(gLines).item_id);
+  assert.deepEqual([rec3.grades[0].input.chars, rec3.grades[0].input.quote, typeof rec3.grades[0].input.hash], [0, null, "string"]);
+  const c3 = cardsOf(await page(db3, "coverage", rec3.item_id), rec3).get(`coverage:${gLines}`);
+  assert.doesNotMatch(c3, /title only/i);
+  assert.ok(c3.includes(`<p class="meta">${NO_EXCERPT}</p>`) && !c3.includes(TEXT_NOT_STORED));
 });
 
 test("IR-21: a 2,500-character text gives a 600-character quote and chars 2500; no field holds character 601 onward", async () => {
