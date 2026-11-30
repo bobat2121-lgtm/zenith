@@ -309,7 +309,7 @@ const BASE = {
 };
 
 test("NS-0: the recorded digests are the views' and the grader routes' answers before the counts existed", async () => {
-  const views = await viewDigests({ NOT_SHOWN: "off" });
+  const views = await viewDigests({ NOT_SHOWN: "off", FULL_WHY: "off" }); // FULL_WHY off: Search selects one more column with it on
   const grader = graderDigests(await graderAnswers({ NOT_SHOWN: "off" }));
   if (process.env.NS_RECORD === "1") console.log(JSON.stringify({ views, grader }, null, 1));
   assert.ok(Object.keys(BASE.views).length >= 30 && Object.keys(BASE.grader).length >= 12, "every view and grader route is recorded");
@@ -349,7 +349,7 @@ async function views(extra = {}, { seed = seedViews, paths = viewPaths(), wrap =
 }
 
 test("NS-1: NOT_SHOWN off answers the recorded bytes and prepares the recorded SQL; the grader routes never change", async () => {
-  for (const value of ["off", "OFF", " Off "]) assert.deepEqual(await viewDigests({ NOT_SHOWN: value }), BASE.views, `NOT_SHOWN=${JSON.stringify(value)}`);
+  for (const value of ["off", "OFF", " Off "]) assert.deepEqual(await viewDigests({ NOT_SHOWN: value, FULL_WHY: "off" }), BASE.views, `NOT_SHOWN=${JSON.stringify(value)}`); // FULL_WHY off
   const offAnswers = await graderAnswers({ NOT_SHOWN: "off" });
   for (const value of [undefined, "off", "on", "ON", " off ", "", "1", "no"]) {
     const got = await graderAnswers(value === undefined ? {} : { NOT_SHOWN: value });

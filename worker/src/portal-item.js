@@ -7,7 +7,8 @@
 //   2. Grades (N): every grade of both pipelines, newest first, with status, rubric version,
 //      model, run and time, and what it was made from: one fixed sentence for the trust level of
 //      its input stamp and, where the level allows a quote, a <details> block with at most 600
-//      characters of the text, its length and the short hash.
+//      characters of the text, its length and the short hash. With FULL_WHY on, a grade whose stored why keeps only
+//      the first 400 characters of the grader's note adds a <details> block with the full note (item-record.js why_full).
 //   3. Labels (N): every label of both pipelines, newest first.
 //   4. Record: state, gate, times, the stored text now (a 420-character snippet), the headline,
 //      story copies, items graded as duplicates of this one, audit lines; the current state only.
@@ -18,7 +19,7 @@
 import { html, itemCard, safeHref, tickerHref } from "./portal-html.js";
 import { denied } from "./portal-stub.js";
 import { fmtEt } from "./et.js";
-import { loadItemRecord, parseItemQuery, QUOTED_LEVELS, dupFoldOn, DUP_CHECK_TEXT } from "./item-record.js"; // DUP_FOLD: the switch, the guard words
+import { loadItemRecord, parseItemQuery, QUOTED_LEVELS, dupFoldOn, DUP_CHECK_TEXT, fullWhyOn } from "./item-record.js"; // DUP_FOLD, FULL_WHY: the switches, the guard words
 import { ledgerUniverse } from "./grade-current.js";
 
 const PATH = "/p/item";
@@ -145,6 +146,16 @@ function inputPart(g) {
     filled([size, ...facts]).join(" · ")}</p></details>`;
 }
 
+// FULL_WHY: the grader's full note under the stored why, when the record kept one (item-record.js why_full); else nothing.
+export const FULL_WHY_SUMMARY = (chars, stored) => `Full grader note (${num(chars)} characters; cards show the first ${num(stored)})`;
+function fullWhyPart(g) {
+  const w = g.why_full;
+  if (!w || typeof w.text !== "string" || !w.text) return "";
+  const chars = Math.max(0, Math.trunc(Number(w.chars) || 0));
+  const cut = w.text.length < chars ? html`<p class="meta">The first ${num(w.text.length)} characters are kept.</p>` : "";
+  return html`<details><summary>${FULL_WHY_SUMMARY(chars, w.stored_chars)}</summary><p>${w.text}</p>${cut}</details>`;
+}
+
 function gradeCard(g, ctx) {
   const aux = g.pipeline === "aux";
   const badges = [g.status, aux ? "Auxiliary" : g.primary ? "own ticker" : "other ticker"].filter(Boolean);
@@ -157,7 +168,7 @@ function gradeCard(g, ctx) {
 <div class="top">${aux ? html`<span class="tk">${g.entity || ""}</span>` : tickerTag(g.ticker, ctx)}${
   g.score === null || g.score === undefined ? "" : html`<span class="score">${g.score}</span>`}${g.band ? html`<span class="band">${g.band}</span>` : ""}${
   g.event_type ? html`<span class="ev">${g.event_type}</span>` : ""}${badges.map((b) => html`<span class="badge">${b}</span>`)}</div>
-${g.why ? html`<p class="why">${g.why}</p>` : ""}${!aux && g.note_hook ? html`<p class="hook">${g.note_hook}</p>` : ""}
+${g.why ? html`<p class="why">${g.why}</p>` : ""}${fullWhyPart(g)}${!aux && g.note_hook ? html`<p class="hook">${g.note_hook}</p>` : ""}
 <p class="meta">${meta1.join(" · ")}</p>
 ${meta2.length ? html`<p class="meta">${meta2.join(" · ")}</p>` : ""}${dupLine(g)}
 ${inputPart(g)}
@@ -228,7 +239,7 @@ export async function itemView(vctx) {
   if (!q) return NOT_FOUND;
   const ctx = { now: vctx.now ?? Date.now(), tickers: Array.isArray(vctx.tickers) ? vctx.tickers : [] };
   const rec = await loadItemRecord(vctx.env.DB, { kind: q.kind, id: q.id, tickers: ctx.tickers, muted: vctx.muted, universe: ledgerUniverse(vctx.who),
-    fold: dupFoldOn(vctx.env) }); // DUP_FOLD
+    fold: dupFoldOn(vctx.env), fullWhy: fullWhyOn(vctx.env) }); // DUP_FOLD, FULL_WHY
   if (!rec) return NOT_FOUND;
   const grades = [...rec.grades, ...list(rec.twin?.grades)].sort(newestFirst);
   const labels = [...rec.labels, ...list(rec.twin?.labels)].sort(newestFirst);

@@ -339,7 +339,7 @@ test("DF-0: the fixture holds the grader routes' and the views' digests recorded
   assert.ok(T && T2, "two plain covered tickers");
   assert.ok(!COVERED.tickers.includes("SYNQX"), "the no-longer-covered probe is not a covered ticker");
   const grader = await graderDigests({ DUP_FOLD: "off" });
-  const views = await viewDigests({ DUP_FOLD: "off" });
+  const views = await viewDigests({ DUP_FOLD: "off", FULL_WHY: "off" }); // FULL_WHY off: the full note adds to the item record
   if (process.env.DF_RECORD === "1") writeFileSync(FIXTURE, `${JSON.stringify({ about: ABOUT, grader, views }, null, 1)}\n`);
   const want = recorded();
   assert.equal(want.about, ABOUT);
@@ -360,7 +360,7 @@ test("DF-1: every grader route answers the recorded bytes with DUP_FOLD unset, o
 test("DF-2: with DUP_FOLD off every view answers the recorded bytes and prepares the recorded SQL texts", async () => {
   const want = recorded().views;
   for (const value of ["off", "OFF", " Off "]) {
-    const got = await viewDigests({ DUP_FOLD: value });
+    const got = await viewDigests({ DUP_FOLD: value, FULL_WHY: "off" }); // FULL_WHY off: the full note adds to the item record
     assert.deepEqual(Object.keys(got).sort(), Object.keys(want).sort(), `the same views, DUP_FOLD=${JSON.stringify(value)}`);
     for (const [view, digest] of Object.entries(want)) assert.deepEqual(got[view], digest, `${view} DUP_FOLD=${JSON.stringify(value)}`);
   }

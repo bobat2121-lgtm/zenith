@@ -22,14 +22,18 @@
 //     began whose stored text was fetched after it ("changed_after") gets no quote. A grade with no
 //     stamp row keeps input null. Any error of the stamp read gives stamps "unavailable" and input
 //     null on every grade; the rest of the record is unchanged.
+//   - Full grader notes (FULL_WHY, WHY_FULL_SQL): each grade carries why_full, the grader's whole why when its
+//     stored why keeps only the first 400 characters ({ chars, stored_chars, text }), else null; fullwhys is "ok",
+//     or "unavailable" when the read throws (then every why_full is null and the rest is unchanged).
 // Imports lib.js, grade-current.js, dup-fold.js and view-switches.js only (the portal import rule, S18, allows all four).
 import { json, HELD_SQL } from "./lib.js";
 import { coverageStatusSql, auxStatusSql, ledgerUniverse } from "./grade-current.js";
 // DUP_FOLD: the feeds' duplicate guard (dup-fold.js imports lib.js only; view-switches.js nothing). The item page
 // (portal-item.js) takes the switch and the guard words from here.
 import { dupGuardSql, DUP_CHECK_TEXT } from "./dup-fold.js";
-import { dupFoldOn } from "./view-switches.js";
+import { dupFoldOn, fullWhyOn } from "./view-switches.js";
 export { dupFoldOn, DUP_CHECK_TEXT };
+export { fullWhyOn }; // FULL_WHY: the item page takes the switch from here
 
 export const RECORD_CAPS = { grades: 200, labels: 200, copies: 20, dups: 20, audit: 25, quote: 600, snippet: 420 };
 // R8: the input-stamp reader's statement per pipeline, one SELECT over a json_each list of grade ids
@@ -118,6 +122,10 @@ UNION ALL
 SELECT * FROM (SELECT 'dup' AS part, g.id AS grade_id, NULL AS dup_check, (d.grade_id IS g.id) AS current
   FROM ${t} ON d.id = g.item_id WHERE g.id IN (SELECT value FROM json_each(?3)) AND g.universe_id = ?2 LIMIT ${C.dups + 1})`;
 }
+// R9 (FULL_WHY): the grader's full why of each listed coverage grade that has one (?1 pipeline, ?2 a JSON list of at
+// most 200 grade ids), on the unique (pipeline, grade_id) index. Aux grades never have one (a longer aux why is refused).
+export const WHY_FULL_SQL = `SELECT grade_id, raw_chars, stored_chars, body FROM grade_full_whys
+ WHERE pipeline = ?1 AND grade_id IN (SELECT value FROM json_each(?2)) LIMIT ${C.grades + 1}`;
 // R6a: audit lines whose target is the item itself ("Grade it"; aux labels).
 export const AUDIT_SQL = `SELECT id, at, actor, via, action FROM audit_log
  WHERE target_kind = ?1 AND target_id = ?2 AND universe_id = ?3 ORDER BY id DESC LIMIT ${C.audit + 1}`;
@@ -223,6 +231,26 @@ async function readDupChecks(db, kind, id, universe, dupRows, { tickers, muted }
   }
 }
 
+// R9 (FULL_WHY): sets why_full on every grade of the lists ({ chars, stored_chars, text }, or null) with one read of
+// the coverage grades' ids (none: no read). "ok", or "unavailable" when the read throws: then every why_full is null.
+async function readFullWhys(db, lists) {
+  const all = lists.flat();
+  for (const g of all) g.why_full = null;
+  const ids = all.filter((g) => g.pipeline === "coverage").map((g) => Number(g.grade_id));
+  if (!ids.length) return "ok";
+  try {
+    const byId = new Map(rowsOf(await db.prepare(WHY_FULL_SQL).bind("coverage", JSON.stringify(ids)).all()).map((r) => [Number(r.grade_id), r]));
+    for (const g of all) {
+      const r = g.pipeline === "coverage" ? byId.get(Number(g.grade_id)) : undefined;
+      if (r) g.why_full = { chars: Number(r.raw_chars) || 0, stored_chars: Number(r.stored_chars) || 0, text: String(r.body ?? "") };
+    }
+    return "ok";
+  } catch {
+    for (const g of all) g.why_full = null;
+    return "unavailable";
+  }
+}
+
 // One grade's `input` from its stamp row. hash: the first 12 characters. quote: only for a level
 // whose text may be quoted, else null. title_differs: the title recorded with the input is not the
 // item's title now.
@@ -289,7 +317,7 @@ function itemPart(kind, r, tickers) {
 // loadItemRecord(db, { kind, id, tickers, muted, universe }) -> the record, or null for an unknown
 // item (or one of another universe). R1 first; the rest in parallel. Throws only when R1, R2, R3 or
 // the twin's reads throw (itemRoute answers 500).
-export async function loadItemRecord(db, { kind, id, tickers = [], muted, universe = "u1", fold = false } = {}) {
+export async function loadItemRecord(db, { kind, id, tickers = [], muted, universe = "u1", fold = false, fullWhy = false } = {}) {
   if (!ITEM_KINDS.includes(kind) || !Number.isInteger(id)) return null;
   const aux = kind === "aux";
   const r = await db.prepare(aux ? auxItemSql(muted) : itemSql(muted)).bind(id, universe).first();
@@ -311,12 +339,15 @@ export async function loadItemRecord(db, { kind, id, tickers = [], muted, univer
   const dupRead = fold ? await readDupChecks(db, kind, id, universe, dupsPart.rows, { tickers, muted }) : null;
   if (fold) for (const g of own.grades) g.dup_check = dupRead?.checks.get(Number(g.grade_id)) ?? null;
   const withCurrent = (d, row) => (fold ? { ...row, current: dupRead?.current.get(Number(d.grade_id)) ?? null } : row);
+  // FULL_WHY: the grader's full why on each grade, the item's and its twin's (one read, fail-open).
+  const fullwhys = fullWhy ? await readFullWhys(db, [own.grades, twin?.grades || []]) : null;
   return {
     kind, item_id: r.id, universe_id: universe, item,
     now: { state: r.state, skip_reason: r.skip_reason, attempts: r.attempts, held: Number(r.held) ? 1 : 0, admit: r.admit,
       released_at: r.released_at, muted_source: Number(r.muted_source) ? 1 : 0, current_grade_id: r.grade_id ?? null },
     grades: own.grades,
     labels: own.labels,
+    ...(fullwhys === null ? {} : { fullwhys }), // FULL_WHY
     history: {
       story_of: r.story_of ?? null,
       story_copies: copiesPart.rows.map((c) => ({ item_id: c.item_id, state: c.state, skip_reason: c.skip_reason, first_seen: c.first_seen })),
@@ -343,7 +374,8 @@ export async function itemRoute(env, url, { tickers = [], muted, who } = {}) {
   if (!q) return json({ error: BAD_QUERY }, 400);
   try {
     // DUP_FOLD: the guard word and current, on unless "off".
-    const record = await loadItemRecord(env.DB, { kind: q.kind, id: q.id, tickers, muted, universe: ledgerUniverse(who), fold: dupFoldOn(env) });
+    const record = await loadItemRecord(env.DB, { kind: q.kind, id: q.id, tickers, muted, universe: ledgerUniverse(who), fold: dupFoldOn(env),
+      fullWhy: fullWhyOn(env) }); // FULL_WHY
     if (!record) return json({ error: "unknown item" }, 404);
     return json(record);
   } catch (e) {

@@ -142,6 +142,10 @@ function snippetLine(r, terms) {
     segs.map((s) => (s.mark ? html`<mark>${s.text}</mark>` : s.text))}</p>`;
 }
 
+// FULL_WHY: under a card whose grader note Search cut (search.js why_more), a link to the item page, which shows it whole.
+export const FULL_NOTE_LINK = "Full note on the item page";
+const fullNoteLine = (r) => (r.why_more === 1
+  ? html`<p class="meta"><a href="${`/p/item?kind=${r.pipeline === "aux" ? "aux" : "coverage"}&id=${Number(r.item_id)}`}">${FULL_NOTE_LINK}</a></p>` : "");
 function card(r, terms, now, returnTo) {
   const aux = r.pipeline === "aux";
   const row = aux
@@ -155,7 +159,7 @@ function card(r, terms, now, returnTo) {
   if (r.also_graded_for) meta.push(`graded for ${r.also_graded_for}`);
   const chip = statusChip(r);
   return html`${itemCard(row, { kind: aux ? "aux" : "coverage", now, returnTo, extra: { badges: chip ? [chip] : [], meta } })}
-${snippetLine(r, terms)}`;
+${snippetLine(r, terms)}${fullNoteLine(r)}`;
 }
 
 function results(result, cur, now) {

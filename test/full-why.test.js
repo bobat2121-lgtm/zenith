@@ -6,6 +6,8 @@
 //   FW-5  fail-open: the table missing or the write throwing leaves the submit answer, stamps and events as they
 //         are; a retry adds no row
 //   FW-5b the full-note write delayed past the recording's timer: the run facts and the rule manifest are written
+//   FW-6  the item record: why_full on each grade (and the twin's), fullwhys; a read failure gives "unavailable" and
+//         changes nothing else; the item page's full-note block; the read is one unique-index search
 //   FW-9  the migration: additive, applies twice and alone on the files before it; the CHECK refuses an 8,001-char body
 // The Worker runs from a temp copy of worker/src whose bundle is synthetic (covered.json names TST, TS2 and TSTX
 // only). Synthetic rows only (example.com, syn_* sources and run ids). Fixed clock (mock.timers, Date only).
@@ -17,7 +19,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { zenithDb, FakeD1 } from "./helpers/worker-env.js";
-import { TOKENS } from "./helpers/portal.js";
+import { TOKENS, sessionCookie, spyDb } from "./helpers/portal.js";
 
 const SRC = new URL("../worker/src/", import.meta.url);
 const MIGRATIONS = new URL("../worker/migrations/", import.meta.url);
@@ -55,6 +57,7 @@ async function loadSynthetic() {
 }
 const { imp, worker } = await loadSynthetic();
 const L = await imp("ledger.js");
+const IR = await imp("item-record.js");
 const { normalizeGrade } = await imp("lib.js");
 
 // A fixed "now": a Wednesday, 12:00 ET (EDT).
@@ -87,6 +90,11 @@ async function send(env, method, path, body, role = "grader") {
   const out = { status: r.status, text: await r.text() };
   await Promise.all(pending);
   return { ...out, json: JSON.parse(out.text) };
+}
+async function page(env, path) {
+  const r = await worker.fetch(new Request(`https://zenith.example.com${path}`, { headers: { cookie: await sessionCookie(env, NOW) } }), env,
+    { waitUntil: () => {} });
+  return { status: r.status, text: /<main>.*<\/main>/s.exec(await r.text())?.[0] ?? "" };
 }
 
 let seq = 0;
@@ -215,6 +223,10 @@ function wrapDb(db, hooks) {
   return new Proxy(db, {
     get(t, k) {
       if (k === "batch") return (stmts) => hooks.batch?.(stmts) ?? t.batch(stmts);
+      // prepare: true makes every grade_full_whys statement fail when it runs.
+      if (k === "prepare" && hooks.prepare) {
+        return (sql) => (/grade_full_whys/.test(sql) ? { bind: () => ({ all: () => Promise.reject(new Error("synthetic read failure")) }) } : t.prepare(sql));
+      }
       const v = t[k];
       return typeof v === "function" ? v.bind(t) : v;
     },
@@ -330,4 +342,101 @@ test("FW-9: the full-note migration is additive, applies twice and alone on the 
   assert.throws(() => ins({ grade_id: 6, sha: "short" }), /CHECK/);
   assert.throws(() => ins({ grade_id: 7, universe_id: null }), /NOT NULL/);
   assert.throws(() => ins({ grade_id: 1 }), /UNIQUE/);
+});
+
+// --- FW-6 ----------------------------------------------------------------------------------------
+// Coverage grades with notes of 1,200 (and a 700 cross-ticker grade), 300, 9,000 and one with markup; an aux item
+// that is the same news row as the first coverage item; and one aux item with no twin.
+const MARKUP = `${note(450, "m ")} <b>bold</b> & "quoted"`;
+async function recordFixture(extra = {}) {
+  const env = freshEnv(extra);
+  const c = await claimCoverage(env, 4);
+  const res = await send(env, "POST", "/v1/grades", fileOf(c, [covGrade(c.ids[0], { why: note(1200, "a ") }), covGrade(`${c.ids[0]}#TSTX`, { score: 71, why: note(700, "x ") }),
+    covGrade(c.ids[1], { why: note(300, "b ") }), covGrade(c.ids[2], { score: 64, why: note(9000, "c ") }), covGrade(c.ids[3], { score: 59, why: MARKUP })]));
+  assert.equal(res.json.accepted, 5, res.text);
+  const nm = rows(env, "SELECT nm_rowid FROM items WHERE id = ?", c.ids[0])[0].nm_rowid;
+  const twin = Number(env.DB.db.prepare(`INSERT INTO aux_items (nm_rowid, source_key, entity_key, entity_name, status, url, title, published, category,
+      nm_first_seen, ingested_at, state, attempts, coverage_subject, excerpt, excerpt_status) VALUES (?, 'syn_aux_wire', 'synthwing', 'Synthwing', 'private',
+      'https://example.com/syn/aux/twin', 'Synthetic twin', ?, NULL, ?, ?, 'pending', 0, 0, NULL, NULL)`).run(nm, ago(5 * HOUR), ago(2 * HOUR), ago(2 * HOUR)).lastInsertRowid);
+  const lone = aux(env);
+  return { env, c, twin, lone };
+}
+const item = (env, kind, id) => send(env, "GET", `/v1/item?kind=${kind}&id=${id}`, undefined, "app");
+const gradeIn = (rec, ticker) => rec.grades.find((g) => g.ticker === ticker);
+// The record without the two full-note keys.
+const strip = (rec) => {
+  const plain = (gs) => gs.map((g) => Object.fromEntries(Object.entries(g).filter(([k]) => k !== "why_full")));
+  const out = Object.fromEntries(Object.entries(rec).filter(([k]) => k !== "fullwhys"));
+  return { ...out, grades: plain(rec.grades), twin: rec.twin && { ...rec.twin, grades: plain(rec.twin.grades) } };
+};
+
+test("FW-6: the item record carries each grade's full note (why_full) and fullwhys; a failed read gives unavailable and nothing else changes", async () => {
+  seq = 0;
+  await fixedClock(async () => {
+    const { env, c, twin, lone } = await recordFixture();
+    const a = (await item(env, "coverage", c.ids[0])).json;
+    assert.equal(a.fullwhys, "ok");
+    const keys = Object.keys(a);
+    assert.deepEqual(keys.slice(keys.indexOf("labels"), keys.indexOf("labels") + 3), ["labels", "fullwhys", "history"]);
+    assert.deepEqual(gradeIn(a, "TST").why_full, { chars: 1200, stored_chars: 400, text: note(1200, "a ") });
+    assert.deepEqual(gradeIn(a, "TSTX").why_full, { chars: 700, stored_chars: 400, text: note(700, "x ") });
+    assert.equal(gradeIn(a, "TST").why, note(1200, "a ").slice(0, 400), "the stored why is unchanged");
+    assert.equal(gradeIn((await item(env, "coverage", c.ids[1])).json, "TST").why_full, null, "300 characters: nothing kept");
+    assert.deepEqual(gradeIn((await item(env, "coverage", c.ids[2])).json, "TST").why_full, { chars: 9000, stored_chars: 400, text: note(9000, "c ").slice(0, 8000) });
+    // The aux twin of a coverage row lists that row's grades with their full notes; an aux item alone reads nothing.
+    const t = (await item(env, "aux", twin)).json;
+    assert.equal(t.fullwhys, "ok");
+    assert.deepEqual(t.twin.grades.map((g) => g.why_full?.chars ?? null).sort(), [1200, 700]);
+    const spy = spyDb(env.DB);
+    const l = (await item({ ...env, DB: spy }, "aux", lone)).json;
+    assert.deepEqual([l.fullwhys, spy.seen.some((x) => /grade_full_whys/.test(x))], ["ok", false]);
+    // FULL_WHY off: neither key, no read.
+    const offSpy = spyDb(env.DB);
+    const off = (await item({ ...env, DB: offSpy, FULL_WHY: "off" }, "coverage", c.ids[0])).json;
+    assert.equal("fullwhys" in off, false);
+    assert.ok(off.grades.every((g) => !("why_full" in g)));
+    assert.equal(offSpy.seen.some((x) => /grade_full_whys/.test(x)), false);
+    assert.deepEqual(strip(a), off, "on is off plus the two keys");
+    // A failed read (the statement throws, or the table is gone): fullwhys unavailable, every why_full null, the rest equal.
+    for (const fail of [(db) => wrapDb(db, { prepare: true }), (db) => { db.exec("DROP TABLE IF EXISTS grade_full_whys"); return db; }]) {
+      const e = { ...env, DB: fail(env.DB) };
+      const r = (await item(e, "coverage", c.ids[0])).json;
+      assert.equal(r.fullwhys, "unavailable");
+      assert.ok(r.grades.every((g) => g.why_full === null));
+      assert.deepEqual(strip(r), off);
+      const p = await page(e, `/p/item?kind=coverage&id=${c.ids[0]}`);
+      assert.equal(p.status, 200);
+      assert.doesNotMatch(p.text, /Full grader note/);
+    }
+  });
+});
+
+test("FW-6: the item page shows the full note right under the stored why, escaped, with its length; nothing for a grade with none or with FULL_WHY off", async () => {
+  seq = 0;
+  await fixedClock(async () => {
+    const { env, c } = await recordFixture();
+    const p1 = await page(env, `/p/item?kind=coverage&id=${c.ids[0]}`);
+    assert.equal(p1.status, 200);
+    assert.ok(p1.text.includes(`<details><summary>Full grader note (1,200 characters; cards show the first 400)</summary><p>${note(1200, "a ")}</p></details>`));
+    assert.ok(p1.text.includes(`<details><summary>Full grader note (700 characters; cards show the first 400)</summary><p>${note(700, "x ")}</p></details>`));
+    assert.ok(p1.text.includes(`<p class="why">${note(1200, "a ").slice(0, 400)}</p><details><summary>Full grader note (1,200`), "right under the stored why");
+    const p3 = await page(env, `/p/item?kind=coverage&id=${c.ids[2]}`);
+    assert.ok(p3.text.includes(`<p>${note(9000, "c ").slice(0, 8000)}</p><p class="meta">The first 8,000 characters are kept.</p></details>`));
+    assert.match(p3.text, /Full grader note \(9,000 characters; cards show the first 400\)/);
+    const p4 = await page(env, `/p/item?kind=coverage&id=${c.ids[3]}`);
+    assert.ok(p4.text.includes(" &lt;b&gt;bold&lt;/b&gt; &amp; &quot;quoted&quot;</p></details>"), "the note is escaped");
+    assert.ok(!p4.text.includes("<b>bold</b>"));
+    assert.doesNotMatch((await page(env, `/p/item?kind=coverage&id=${c.ids[1]}`)).text, /Full grader note/, "300 characters: no block");
+    const off = await page({ ...env, FULL_WHY: "off" }, `/p/item?kind=coverage&id=${c.ids[0]}`);
+    assert.doesNotMatch(off.text, /Full grader note/);
+    assert.equal(off.text, p1.text.replace(/<details><summary>Full grader note[^]*?<\/details>/g, ""), "the page with FULL_WHY off is the page without the blocks");
+  });
+});
+
+test("FW-6: the full-note read searches grade_full_whys by its unique (pipeline, grade_id) key, never a scan", () => {
+  const d = zenithDb();
+  const plan = d.db.prepare(`EXPLAIN QUERY PLAN ${IR.WHY_FULL_SQL}`).all("coverage", JSON.stringify([1, 2, 3])).map((r) => r.detail);
+  assert.ok(plan.some((l) => /SEARCH grade_full_whys USING INDEX sqlite_autoindex_grade_full_whys_1 \(pipeline=\? AND grade_id=\?\)/.test(l)), plan.join(" | "));
+  assert.ok(!plan.some((l) => /SCAN grade_full_whys/.test(l)), plan.join(" | "));
+  assert.match(IR.WHY_FULL_SQL, /LIMIT 201$/);
 });

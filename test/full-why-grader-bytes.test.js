@@ -349,3 +349,60 @@ test("FW-1: with FULL_WHY off (any case or spacing) every view answers the recor
     for (const [view, digest] of Object.entries(BASE.views)) assert.deepEqual(got[view], digest, `${view} FULL_WHY=${JSON.stringify(value)}`);
   }
 });
+
+// --- FULL_WHY on: the views grow, nothing goes ---------------------------------------------------
+const jsonOf = (r) => JSON.parse(r.text.split("\n").slice(2).join("\n"));
+const dropKeys = (v, keys) => (Array.isArray(v) ? v.map((x) => dropKeys(x, keys))
+  : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).filter(([k]) => !keys.includes(k)).map(([k, x]) => [k, dropKeys(x, keys)])) : v);
+const LINK = /<p class="meta"><a href="\/p\/item\?kind=(coverage|aux)&amp;id=\d+">Full note on the item page<\/a><\/p>/g;
+
+test("FW-6: with FULL_WHY on and no note kept, /v1/item is the recorded answer plus why_full null on every grade and fullwhys ok; /p/item is the recorded page", async () => {
+  const off = await viewAnswers({ FULL_WHY: "off" });
+  for (const extra of [{}, { FULL_WHY: "on" }]) {
+    const on = await viewAnswers(extra);
+    for (const key of Object.keys(BASE.views).filter((k) => k.includes("/item?"))) {
+      if (key.startsWith("/p/")) {
+        assert.equal(`${on[key].status} ${sha(normalize(on[key].text))}`, BASE.views[key].body, key);
+        continue;
+      }
+      const got = jsonOf(on[key]), want = jsonOf(off[key]);
+      assert.equal(got.fullwhys, "ok", key);
+      const grades = [...got.grades, ...(got.twin?.grades || [])];
+      assert.ok(grades.length > 0 || key.includes("<wait>"), key);
+      for (const g of grades) assert.equal(g.why_full, null, `${key} grade ${g.grade_id}`);
+      assert.deepEqual(dropKeys(got, ["why_full", "fullwhys"]), want, `${key}: the recorded answer plus the new keys`);
+      assert.equal(`${off[key].status} ${sha(normalize(off[key].text))}`, BASE.views[key].body, key);
+      assert.equal((on[key].sql.match(/FROM grade_full_whys/g) || []).length, key.includes("<wait>") || key.includes("aux&id=<long>") ? 0 : 1,
+        `${key}: one read when the record lists a coverage grade`);
+    }
+  }
+});
+
+test("FW-8: Search with FULL_WHY on flags why_more only on rows whose note is over 280 characters; with no cut row it answers the recorded bytes", async () => {
+  const off = await viewAnswers({ FULL_WHY: "off" });
+  const on = await viewAnswers({});
+  // The seed's notes over 280 characters (search.js shows the first 280): cap, cut, twin; aux long and twin.
+  const longNote = /^Synthetic grader note (cap|cut|twin|aux|aux twin) part 1 /;
+  let flagged = 0;
+  for (const q of SEARCHES) {
+    const api = `/v1/search?${q}`, page = `/p/search?${q}`;
+    const got = jsonOf(on[api]), want = jsonOf(off[api]);
+    assert.deepEqual(dropKeys(got, ["why_more"]), want, `${api}: the recorded answer plus why_more`);
+    assert.ok(!want.results.some((r) => "why_more" in r), `${api}: never with FULL_WHY off`);
+    for (const r of got.results) {
+      assert.equal(r.why_more, typeof r.why === "string" && longNote.test(r.why) ? 1 : undefined, `${api} item ${r.item_id}`);
+    }
+    const cut = got.results.filter((r) => r.why_more === 1);
+    flagged += cut.length;
+    // The page: the recorded page plus one link under each cut card, to that card's item page.
+    assert.equal(on[page].text.replace(LINK, ""), off[page].text, `${page}: the recorded page plus the links`);
+    assert.deepEqual([...on[page].text.matchAll(LINK)].map((m) => m[0]),
+      cut.map((r) => `<p class="meta"><a href="/p/item?kind=${r.pipeline}&amp;id=${r.item_id}">Full note on the item page</a></p>`), page);
+    for (const key of [api, page]) {
+      if (!cut.length) assert.equal(`${on[key].status} ${sha(normalize(on[key].text))}`, BASE.views[key].body, `${key}: no cut row, the recorded bytes`);
+    }
+    if (/gadget|nomatchword/.test(q)) assert.equal(cut.length, 0, `${q}: no cut row`);
+    else if (!q.includes("limit=3")) assert.ok(cut.length > 0, `${q}: a cut row`);
+  }
+  assert.ok(flagged >= 10, `rows flagged: ${flagged}`);
+});
