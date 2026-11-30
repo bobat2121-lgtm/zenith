@@ -75,9 +75,10 @@ const tagged = (title, tickers) => {
   const m = LEAD_GROUP.exec(title);
   return Boolean(m) && m[1].split("/").some((t) => tickers.has(t.trim().toUpperCase()));
 };
-// A title token, or two adjacent tokens ("Form 4", "SC 13D"), that is an SEC form name; outer punctuation
-// of each token is dropped ("(8-K)" reads 8-K).
-const EDGE = /^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu;
+// A title token, or two adjacent tokens ("Form 4", "SC 13D"), that is an SEC form name. Only enclosing
+// brackets and a trailing ":", "," or ";" are dropped ("(8-K)" and "8-K:" read 8-K); "$25", "25%", "25."
+// and "'25" keep their marks, so a marked money, percent or year figure never reads as a form name.
+const EDGE = /^[([]+|[)\]:,;]+$/g;
 const secForm = (title) => {
   const tokens = title.split(/\s+/).map((t) => t.replace(EDGE, "")).filter(Boolean);
   return tokens.some((t, k) => SEC_FORM_RE.test(t) || (k + 1 < tokens.length && SEC_FORM_RE.test(`${t} ${tokens[k + 1]}`)));

@@ -265,7 +265,13 @@ test("GT-1: exact scores and hit codes on synthetic rows", () => {
     ["old press clamps at 0", "coverage", row({ published: pubAt(200) }), 0, ["c:press", "old"]],
     ["exactly 21 days is fresh", "coverage", row({ published: pubAt(21) }), 15, ["c:press", "fresh"]],
     ["just past 21 days is neither", "coverage", row({ published: iso(Date.parse(seenAt) - 21 * DAY - MIN) }), 5, ["c:press"]],
-    ["a two-word form and a bracketed one", "coverage", row({ title: "Form 4 filed (10-Q) next" }), 15, ["c:press", "form"]],
+    ["a two-word form alone", "coverage", row({ title: "Form 4 filed" }), 15, ["c:press", "form"]],
+    ["a bracketed form", "coverage", row({ title: "Synthetic quarterly report (10-Q) next" }), 15, ["c:press", "form"]],
+    ["a form before a comma", "coverage", row({ title: "Synthetic issuer files 8-K, names a director" }), 15, ["c:press", "form"]],
+    ["a dollar figure that reads as a form name is money only", "coverage", row({ title: "Synthetic issuer wins $25 million order" }), 15, ["c:press", "money"]],
+    ["a percent that reads as a form name is a percent only", "coverage", row({ title: "Synthetic issuer revenue up 25%" }), 10, ["c:press", "pct"]],
+    ["a figure before a full stop is not a form", "coverage", row({ title: "Synthetic issuer shares rise 25." }), 5, ["c:press"]],
+    ["a year after an apostrophe is not a form", "coverage", row({ title: "Synthetic issuer Q3 '25 results" }), 5, ["c:press"]],
     ["a lower-case form name is not a form", "coverage", row({ title: "form 4 of the plan" }), 5, ["c:press"]],
     ["a tag outside the covered tickers", "coverage", row({ title: "[ZZZ] Synthetic update" }), 5, ["c:press"]],
     ["a covered name inside a longer word is not a name", "coverage", row({ title: "Testmarkets open lower" }), 5, ["c:press"]],
@@ -411,6 +417,31 @@ test("GT-4: the daily sweep scores a row skipped after the pass went by, coverag
   assert.deepEqual(triageRows(env, "aux").map((r) => [r.item_id, r.skip_reason]), [[aux[3], "muted_source"]]);
   const twice = await intakeStages(env, { now: SWEEP_AT + 2 * DAY });
   assert.deepEqual([twice.triage.coverage.written, twice.triage.aux.written, twice.triage.coverage.scanned], [0, 0, 0]);
+});
+
+test("GT-4: the sweep and the backfill rescore every row scored under another version once, coverage and aux; a second run writes 0", async () => {
+  const env = freshEnv();
+  const cov = addRows(env, 30);
+  const aux = addRows(env, 12, { table: "aux_items" });
+  const other = T.triageCatalog({ covered: SYN_COVERED, match: SYN_MATCH, core: "## 6. Score floors\n\n| `sprocket_delivery` | a floor | 70 |\n" });
+  assert.notEqual(other.version, SYN.version);
+  const versions = (p) => [...new Set(triageRows(env, p).map((r) => r.version))];
+  for (const [p, ids] of [["coverage", cov], ["aux", aux]]) {
+    assert.equal((await T.triageSweep(env.DB, p, { cat: SYN })).written, ids.length, p);
+    assert.deepEqual(versions(p), [SYN.version], p);
+    // The sweep, at a new version: each row once, then nothing.
+    const s = await T.triageSweep(env.DB, p, { cat: other });
+    assert.deepEqual([s.scanned, s.written, s.done], [ids.length, ids.length, true], p);
+    assert.deepEqual([triageRows(env, p).map((r) => r.item_id), versions(p)], [ids, [other.version]], p);
+    assert.deepEqual([(await T.triageSweep(env.DB, p, { cat: other })).written, (await T.triageUnscoredPage(env.DB, p, { cat: other })).scanned], [0, 0], p);
+  }
+  // The backfill (the bundled catalog's version) rescores rows of another version, then writes 0.
+  for (const [p, ids] of [["coverage", cov], ["aux", aux]]) {
+    const r = await backfill(env, { pipeline: p, dry_run: false });
+    assert.deepEqual([r.status, r.json.scanned, r.json.written, r.json.done], [200, ids.length, ids.length, true], p);
+    assert.deepEqual(versions(p), [T.triageVersion()], p);
+    assert.deepEqual([(await backfill(env, { pipeline: p, dry_run: false })).json.written], [0], p);
+  }
 });
 
 // --- GT-5: the backfill ------------------------------------------------------------------------------
@@ -676,5 +707,10 @@ test("GT-9: the triage tile: ok on a clean system; warn while skipped rows over 
     await C.runChecks(env, { now: NOW, day: "2026-11-23", dry: false });
     const app = JSON.parse((await send(env, "GET", "/v1/ledger", undefined, "app")).text).tiles.find((x) => x.id === "triage");
     assert.deepEqual(app, { id: "triage", label: "Every skipped row has a triage score", status: "ok", value: 0, expect: 0 });
+    // A score of another version is not a current score: the row waits again and is not counted scored.
+    env.DB.db.prepare("UPDATE skip_triage SET version = 't1-00000000' WHERE pipeline = 'coverage' AND item_id = ?").run(ids["c-stale"]);
+    const stale = (await C.runChecks(env, { now: NOW, day: "2026-11-23" })).rows.find((r) => r.check_id === "triage");
+    assert.deepEqual([stale.status, stale.value, stale.detail.coverage.skipped, stale.detail.coverage.scored, stale.detail.coverage.waiting, stale.detail.aux.waiting],
+      ["warn", 1, 10, 8, 1, 0]);
   });
 });
