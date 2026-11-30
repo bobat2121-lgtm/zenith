@@ -12,6 +12,9 @@ import test, { mock } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { hookJsonImports, zenithDb, newsDb, TOKENS } from "./helpers/worker-env.js";
+// GB-A1 to GB-A5 (added with ledger.js).
+import { readFileSync, readdirSync } from "node:fs";
+import { FakeD1 } from "./helpers/worker-env.js";
 
 hookJsonImports();
 const { default: worker } = await import("../worker/src/index.js");
@@ -261,6 +264,142 @@ test("GB-A0: the four rubric routes equal JSON built from rubric.generated.js (c
       assert.equal(r.text, JSON.stringify(body), p);
       assert.equal(r.ct, "application/json; charset=utf-8", p);
       assert.equal(r.cc, "no-store", p);
+    }
+  });
+});
+
+// --- GB-A1 to GB-A5: the ledger on, the ledger off and no ctx answer the same -------------------
+const MIGRATIONS = new URL("../worker/migrations/", import.meta.url);
+const LEDGER_FILES = ["0030_grade_ledger.sql", "0033_ledger_evidence_seal.sql"];
+const LEDGER_RE = /\b(ledger_texts|rule_manifests|claim_inputs|grade_stamps|grade_events|grade_submissions|run_facts|grader_reads|ledger_checks)\b/;
+// A database from every migration file except the two ledger files: the ledger tables are missing.
+function dbWithoutLedger() {
+  const d1 = new FakeD1();
+  for (const f of readdirSync(MIGRATIONS).filter((f) => f.endsWith(".sql") && !LEDGER_FILES.includes(f)).sort()) d1.exec(readFileSync(new URL(f, MIGRATIONS), "utf8"));
+  return d1;
+}
+// A D1 wrapper that lists every SQL text prepared through it.
+function recording(db) {
+  const seen = [];
+  return new Proxy(db, {
+    get(t, k) {
+      if (k === "seen") return seen;
+      if (k === "prepare") return (sql) => { seen.push(sql); return t.prepare(sql); };
+      const v = t[k];
+      return typeof v === "function" ? v.bind(t) : v;
+    },
+  });
+}
+const full = (r) => `${r.status}\n${r.ct}\n${r.cc}\n${r.text}`;
+async function quietly(fn) {
+  const warn = mock.method(console, "warn", () => {});
+  try { return await fn(); } finally { warn.mock.restore(); }
+}
+const ledgerRows = (dbs) => dbs.reduce((n, d) => n + ["claim_inputs", "grade_stamps", "grader_reads", "grade_submissions"]
+  .reduce((m, t) => m + d.rows(`SELECT COUNT(*) AS n FROM ${t}`)[0].n, 0), 0);
+
+test("GB-A1: ledger on with a ctx, LEDGER_RECORD=off and no ctx give every grader route the same status, headers and body", async () => {
+  const dbs = [];
+  const on = await answers({ db: () => { const d = zenithDb(); dbs.push(d); return d; } });
+  const off = await answers({ env: { LEDGER_RECORD: "off" } });
+  const none = await answers({ withCtx: false });
+  assert.deepEqual(Object.keys(on).sort(), Object.keys(GB_A0).sort());
+  for (const k of Object.keys(on)) {
+    assert.equal(full(off[k]), full(on[k]), `${k}: off`);
+    assert.equal(full(none[k]), full(on[k]), `${k}: no ctx`);
+    assert.equal(digest(on[k]), GB_A0[k], `${k}: the base digest`);
+  }
+  assert.ok(ledgerRows(dbs) > 0, "the ledger recorded in the first environment");
+  // The rubric routes, in the three environments.
+  await frozen(async () => {
+    for (const p of Object.keys(rubricWant())) {
+      const a = await call(newEnv(), "GET", p);
+      assert.equal(full(await call(newEnv({ LEDGER_RECORD: "off" }), "GET", p)), full(a), p);
+      assert.equal(full(await call(newEnv(), "GET", p, undefined, { withCtx: false })), full(a), p);
+    }
+  });
+});
+
+test("GB-A2: with the ledger tables missing the three environments still answer the base bytes", async () => {
+  await quietly(async () => {
+    const on = await answers({ db: dbWithoutLedger });
+    const off = await answers({ db: dbWithoutLedger, env: { LEDGER_RECORD: "off" } });
+    const none = await answers({ db: dbWithoutLedger, withCtx: false });
+    for (const k of Object.keys(GB_A0)) {
+      assert.equal(digest(on[k]), GB_A0[k], k);
+      assert.equal(full(off[k]), full(on[k]), k);
+      assert.equal(full(none[k]), full(on[k]), k);
+    }
+    for (const [p, [status, body]] of Object.entries(rubricWant())) {
+      const r = await call(newEnv({ DB: dbWithoutLedger() }), "GET", p);
+      assert.deepEqual([r.status, r.text], [status, JSON.stringify(body)], p);
+    }
+  });
+});
+
+test("GB-A3: with no ctx a claim and a submit prepare no statement naming a ledger table; with one, the handlers' own statements are the same list", async () => {
+  const flow = async (withCtx) => frozen(async () => {
+    rowid = 0;
+    const env = newEnv();
+    const db = recording(env.DB);
+    env.DB = db;
+    const ids = [item(env, { excerpt: "Synthetic excerpt text." }), item(env)];
+    const ax = aux(env);
+    const c = await call(env, "POST", "/v1/queue/claim", { limit: 10, run_id: "syn_run_gb3" }, { withCtx });
+    const cid = JSON.parse(c.text).claim_id;
+    await call(env, "POST", "/v1/grades", { claim_id: cid, run_id: "syn_run_gb3", grades: [cg(ids[0]), cg(ids[1], { score: 150 })] }, { withCtx });
+    const a = await call(env, "POST", "/v1/aux/claim", { limit: 10, run_id: "syn_run_gb3_aux" }, { withCtx });
+    await call(env, "POST", "/v1/aux/grades", { claim_id: JSON.parse(a.text).claim_id, run_id: "syn_run_gb3_aux", grades: [ag(ax)] }, { withCtx });
+    return db.seen;
+  });
+  const plain = await flow(false);
+  assert.ok(plain.length > 0);
+  assert.deepEqual(plain.filter((s) => LEDGER_RE.test(s)), []);
+  const withLedger = await flow(true);
+  assert.ok(withLedger.some((s) => LEDGER_RE.test(s)), "the ledger wrote with a ctx");
+  assert.deepEqual(withLedger.filter((s) => !LEDGER_RE.test(s)), plain);
+});
+
+test("GB-A4: the replay and headline cases, the grader handlers, replay.js, auxiliary.js and headlines.js hold no ledger code", () => {
+  const read = (f) => readFileSync(new URL(`../worker/src/${f}`, import.meta.url), "utf8");
+  const index = read("index.js");
+  const lines = index.split("\n");
+  for (const route of ["POST /v1/replay/claim", "POST /v1/replay/grades", "GET /v1/replay", "POST /v1/admin/replay", "POST /v1/admin/golden",
+    "POST /v1/headlines/claim", "POST /v1/headlines"]) {
+    const hit = lines.filter((l) => l.includes(`case "${route}":`));
+    assert.equal(hit.length, 1, route);
+    assert.doesNotMatch(hit[0], /ledger/i, route);
+  }
+  // The grader handlers themselves are not edited: no ledger name inside their bodies.
+  for (const fn of ["claim", "submitGrades", "labels", "recent", "stats", "rubric"]) {
+    const m = new RegExp(`\\n(?:async )?function ${fn}\\(([\\s\\S]*?)\\n}\\n`).exec(index);
+    assert.ok(m, fn);
+    assert.doesNotMatch(m[1], /ledger/i, fn);
+  }
+  for (const f of ["replay.js", "auxiliary.js", "headlines.js"]) assert.doesNotMatch(read(f), /ledger/i, f);
+});
+
+test("GB-A5: an admin submit: the ledger clone and the audit clone both work, the body equals the no-ledger body, one grade_override row", async () => {
+  await frozen(async () => {
+    const run = async (withCtx, pipeline) => {
+      rowid = 0;
+      const env = newEnv();
+      let body;
+      if (pipeline === "aux") { const a = aux(env), b = aux(env); body = { run_id: "syn_run_admin", grades: [ag(a), ag(b, { score: 30 })] }; }
+      else { const a = item(env), b = item(env); body = { grades: [cg(a), cg(b, { score: 150 })] }; }
+      const r = await call(env, "POST", pipeline === "aux" ? "/v1/aux/grades" : "/v1/grades", body, { role: "admin", withCtx });
+      return { env, r };
+    };
+    const audit = (env) => env.DB.rows("SELECT action, target_kind, after_json FROM audit_log WHERE action = 'grade_override'").map((x) => ({ ...x }));
+    for (const pipeline of ["coverage", "aux"]) {
+      const led = await run(true, pipeline), plain = await run(false, pipeline);
+      assert.equal(full(led.r), full(plain.r), pipeline);
+      assert.equal(JSON.parse(led.r.text).accepted, 1, pipeline);
+      assert.equal(audit(led.env).length, 1, pipeline);
+      assert.deepEqual(audit(led.env), audit(plain.env), pipeline);
+      assert.equal(led.env.DB.rows("SELECT COUNT(*) AS n FROM grade_stamps WHERE via = 'admin'")[0].n, 1, pipeline);
+      assert.equal(led.env.DB.rows("SELECT COUNT(*) AS n FROM grade_submissions WHERE outcome = 'rejected'")[0].n, 1, pipeline);
+      assert.equal(plain.env.DB.rows("SELECT COUNT(*) AS n FROM grade_stamps")[0].n, 0, pipeline);
     }
   });
 });
