@@ -1911,9 +1911,13 @@ def raise_on_now() -> bool:
 
 
 def shown_floor(page: FeedPage):
-    """The Signal floor of the list the card was shown in: For You's min_score, else None."""
+    """The For You floor a raise is worded against: the shown list's min_score in For You,
+    else (Latest, To label) the Signal kept for this page; None before the slider was drawn."""
     sig = st.session_state.get(f"{page.kind}-sig") or ((), ())
-    return dict(sig[0]).get("min_score")
+    floor = dict(sig[0]).get("min_score")
+    if floor is None:
+        floor = st.session_state.get(f"{page.kind}-signal")
+    return floor if isinstance(floor, int) and not isinstance(floor, bool) else None
 
 
 # ---- labels -------------------------------------------------------------------
@@ -2101,7 +2105,7 @@ def _more(limit_key: str) -> None:
 # A timedelta (not "120s") keeps Streamlit from importing pandas, whose native
 # DLLs are blocked by Windows Application Control on this machine.
 @st.fragment(run_every=timedelta(seconds=120))
-def feed(page: FeedPage, base: tuple, picked: tuple) -> None:
+def feed(page: FeedPage, base: tuple, picked: tuple, guide) -> None:
     _show_flash()
     limit_key, sig_key = f"{page.kind}-limit", f"{page.kind}-sig"
     # A new sort, signal or filter starts again from one page of cards.
@@ -2115,8 +2119,10 @@ def feed(page: FeedPage, base: tuple, picked: tuple) -> None:
     try:
         items = fetch_items(page, {**dict(base), "limit": limit}, picked)
     except Exception as e:  # noqa: BLE001
+        show_label_guide(guide, raise_on_now())
         st.warning(f"{page.title} feed unavailable: {e}")
         return
+    show_label_guide(guide, raise_on_now())
     fetched = len(items)
     kept: dict = {}
     if to_label or for_you:
@@ -2162,12 +2168,14 @@ def _metrics(page: FeedPage, stats: dict) -> None:
         st.caption(f"Last auxiliary ingest {ago(last)} ago" if last else "No auxiliary ingest yet")
 
 
-def show_label_guide(raise_on: bool) -> None:
+def show_label_guide(guide, raise_on: bool) -> None:
     """The "How labels work" popover: what each label does, in plain words (our own text),
-    worded by the feed's raise_on."""
-    for name, text in label_guide(raise_on):
-        st.markdown(f"**{name}:** {text}")
-    st.caption(label_guide_footer(raise_on))
+    worded by the feed's raise_on. feed() draws it into its placeholder (guide) after each
+    answer: a label click and the 120 s refresh rerun only that fragment."""
+    with guide.container():
+        for name, text in label_guide(raise_on):
+            st.markdown(f"**{name}:** {text}")
+        st.caption(label_guide_footer(raise_on))
 
 
 def health_strip() -> None:
@@ -2245,7 +2253,7 @@ def render(page: FeedPage) -> None:
     mode = ctl.segmented_control("Sort", MODES, default=MODES[0], required=True, key=f"{page.kind}-mode",
                                  label_visibility="collapsed", width="content", persist_state="session") or MODES[0]
     with ctl.popover("How labels work", width="content"):
-        # Filled after the feed has answered, so its words follow this run's raise_on.
+        # Filled by feed() after each answer, so its words follow the latest raise_on.
         guide = st.empty()
     if page.kind == "cov":
         health_strip()
@@ -2282,9 +2290,7 @@ def render(page: FeedPage) -> None:
     if page.kind == "cov":
         # The shown companies: the filter's picks, else every covered ticker.
         site_changes(picked or options)
-    feed(page, tuple(sorted(feed_params(mode, min_score, unlabeled).items())), tuple(picked))
-    with guide.container():
-        show_label_guide(raise_on_now())
+    feed(page, tuple(sorted(feed_params(mode, min_score, unlabeled).items())), tuple(picked), guide)
 
 
 # ---- Tuning page ------------------------------------------------------------------

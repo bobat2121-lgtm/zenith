@@ -17,7 +17,7 @@ APP = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(APP))
 
 import zenith_feed as zf  # noqa: E402
-from streamlit.testing.v1 import AppTest  # noqa: E402
+from streamlit.testing.v1 import AppTest, local_script_runner  # noqa: E402
 
 API = "https://zenith.test"
 TOKEN = "app-test-token"
@@ -2627,9 +2627,79 @@ class RaisePages(AppBase):
         self.assertEqual(self.label_medium(key), [RAISED_HIGH_FLOOR_TOAST.format("Medium")])
         self.at.segmented_control(key="cov-mode").set_value("Latest")
         self.run_app()
+        self.assertEqual(self.at.session_state["cov-signal"], 80)
         self.at.segmented_control(key=key).set_value("too_low")
         self.run_app()
-        self.assertEqual([t.value for t in self.at.toast], [RAISED_TOAST.format("Too low")])
+        # Latest has no floor of its own: the toast reads the For You Signal (Tight 80+), where a card ranked 70 is not shown.
+        self.assertEqual([t.value for t in self.at.toast], [RAISED_HIGH_FLOOR_TOAST.format("Too low")])
+
+    def test_a_rc_2_toast_in_latest_and_to_label_reads_the_signal(self):
+        self.with_raise_card(True)
+        second = dict(copy.deepcopy(RAISE_COV), item_id=7002, grade_id=7102, title="TST synthetic second note")
+        self.api.items["/v1/feed"].append(second)
+        self.run_app()
+        # The Signal left at Balanced 70+: Latest's toast says your For You line (70).
+        self.at.segmented_control(key="cov-mode").set_value("Latest")
+        self.run_app()
+        self.assertEqual(self.label_medium(zf.card_key(zf.COVERAGE, RAISE_COV)), [RAISED_TOAST.format("Medium")])
+        # Lead 90+: in To label too, a card ranked 70 shows only at the lower settings.
+        self.at.segmented_control(key="cov-mode").set_value("For You")
+        self.run_app()
+        self.at.select_slider(key="cov-signal").set_value(90)
+        self.run_app()
+        self.at.segmented_control(key="cov-mode").set_value("To label")
+        self.run_app()
+        self.assertEqual(self.api.feed_calls("/v1/feed")[-1]["sort"], "to_label")
+        self.assertEqual(self.label_medium(zf.card_key(zf.COVERAGE, second)), [RAISED_HIGH_FLOOR_TOAST.format("Medium")])
+
+    def test_a_rc_2_demoted_card_toast_uses_the_for_you_score(self):
+        # A demoted source's card graded 80 ranks 65 in For You: a Medium raises it to the line.
+        self.with_raise_card(True)
+        self.api.items["/v1/feed"][-1].update(score=80, band="digest", demoted=1)
+        self.run_app()
+        self.assertEqual(self.label_medium(zf.card_key(zf.COVERAGE, RAISE_COV)), [RAISED_TOAST.format("Medium")])
+
+    def test_a_rc_5_picked_names_follow_the_core(self):
+        # With names picked, every answer's raise_on counts (one answer per name).
+        self.with_raise_card(True)
+        self.run_app()
+        self.assert_guide(True)
+        self.api.raise_on = False
+        zf.get_json.clear()
+        self.at.multiselect(key="cov-filter").set_value(["RCAT", "UMAC"])
+        self.run_app()
+        self.assertEqual(sorted(c.get("ticker") for c in self.api.feed_calls("/v1/feed")[-2:]), ["RCAT", "UMAC"])
+        self.assert_guide(False)
+        self.assertEqual(self.at.segmented_control(key=zf.card_key(zf.COVERAGE, RAISE_COV)).help, zf.LABEL_HELP_PLAIN)
+        self.api.raise_on = True
+        zf.get_json.clear()
+        self.run_app()
+        self.assert_guide(True)
+        self.assertEqual(self.at.segmented_control(key=zf.card_key(zf.COVERAGE, RAISE_COV)).help, zf.LABEL_HELP)
+
+    def fragment_rerun(self):
+        """Rerun only feed(), as a label click or the 120 s refresh does in the browser
+        (AppTest.run() reruns the whole app)."""
+        ids = list(self.at._fragment_storage._fragments)
+        self.assertEqual(len(ids), 1)  # feed() is the page's only fragment
+        real = local_script_runner.RerunData
+        with mock.patch.object(local_script_runner, "RerunData",
+                               lambda **kw: real(**kw, fragment_id_queue=list(ids), is_auto_rerun=True)):
+            self.run_app()
+        self.assertEqual(self.metrics(), {})  # the sidebar did not run: a fragment-only rerun
+
+    def test_a_rc_5_guide_follows_the_core_on_a_fragment_rerun(self):
+        # The guide is drawn by feed(), so a fragment-only rerun rewords it with the help and the toast.
+        self.with_raise_card(True)
+        self.run_app()
+        self.assert_guide(True)
+        key = zf.card_key(zf.COVERAGE, RAISE_COV)
+        for raise_on in (False, True):
+            self.api.raise_on = raise_on
+            zf.get_json.clear()
+            self.fragment_rerun()
+            self.assert_guide(raise_on)
+            self.assertEqual(self.at.segmented_control(key=key).help, zf.label_help(raise_on))
 
     def test_a_rc_2_note_save_toast_follows_raise_on(self):
         self.with_raise_card(True)
