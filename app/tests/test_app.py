@@ -290,7 +290,9 @@ class FakeApi:
                        "/v1/brief": copy.deepcopy(BRIEF), "/v1/calendar": copy.deepcopy(CALENDAR),
                        "/v1/news-ops": copy.deepcopy(NEWS_OPS), "/v1/recall": copy.deepcopy(RECALL),
                        # Grade ledger GL-C4: the near-miss shelf, empty unless a test fills it.
-                       "/v1/near-miss": {"kind": "coverage", "items": [], "more": False}}
+                       "/v1/near-miss": {"kind": "coverage", "items": [], "more": False},
+                       # Grade ledger GL-C6: the ledger tiles on the Tuning page (LEDGER, with its tests).
+                       "/v1/ledger": copy.deepcopy(LEDGER)}
         self.candidates = copy.deepcopy(EXPANSION)
         self.gets, self.posts = [], []
         self.post_status = 200
@@ -3167,3 +3169,265 @@ class NearMissPages(AppBase):
         self.fragment_rerun()
         self.assertEqual(len(self.api.feed_calls("/v1/near-miss")), 1)
         self.assertEqual(len(self.api.feed_calls("/v1/feed")), 2)
+
+
+# ---- grade ledger GL-C6: the ledger tiles, the valve sentences and the Archive link on Tuning ----
+# Synthetic counts only, in the shape zenith-core's GET /v1/ledger answers the app token: tiles
+# carry id, label, status, value and expect (no detail); valve and runs hold numbers only.
+LEDGER = {
+    "day": "2026-01-09", "ran_at": "2026-01-10T00:50:07.000Z", "stale": False, "status": "warn",
+    "tiles": [
+        {"id": "seal", "label": "Grades and labels are sealed", "status": "ok", "value": 10, "expect": 10},
+        {"id": "evidence_seal", "label": "Evidence tables sealed (applied after 3 clean days)", "status": "warn",
+         "value": 0, "expect": 12},
+        {"id": "counts", "label": "Row counts never fall", "status": "ok", "value": 0, "expect": 0},
+        {"id": "runs", "label": "Grading runs recorded", "status": "ok", "value": 7, "expect": None},
+        {"id": "valve_coverage", "label": "Coverage For You shows every card it should", "status": "ok", "value": 0, "expect": 0},
+        {"id": "valve_aux", "label": "Auxiliary For You shows every card it should", "status": "ok", "value": 0, "expect": 0},
+    ],
+    "valve": {
+        "coverage": {"floor": 70, "window_days": 14, "untuned": 30, "shown": 32, "added": 3, "added_raised": 3, "added_lifted": 0,
+                     "added_other": 0, "removed_noise": 1, "removed_demote": 0, "removed_other": 0, "muted_hidden": 1,
+                     "base": {"graded_70": 34, "shown_expected": 30, "duplicate": 0, "held": 2, "skipped_with_grade": 1,
+                              "outside_universe": 0, "muted": 1, "duplicate_any": 4},
+                     "day": {"untuned": 3, "shown": 3, "added": 0}, "pages": {"tuned": 1, "untuned": 1}, "reread": 0},
+        "aux": {"floor": 70, "window_days": 14, "untuned": 20, "shown": 20, "added": 0, "added_raised": 0, "added_lifted": 0,
+                "added_other": 0, "removed_noise": 0, "removed_demote": 0, "removed_other": 0, "muted_hidden": 0,
+                "base": {"graded_70": 26, "shown_expected": 20, "duplicate": 0, "held": 0, "skipped_with_grade": 0,
+                         "outside_universe": 0, "muted": 0, "duplicate_any": 0, "covered": 5, "rival_twin": 1},
+                "day": {"untuned": 2, "shown": 2, "added": 0}, "pages": {"tuned": 1, "untuned": 1}, "reread": 0},
+    },
+    "runs": {"coverage": {"runs": 2, "accepted": 9}, "aux": {"runs": 1, "accepted": 4}, "reads": {}, "chars_per_grade": 1234},
+    "history": [{"day": "2026-01-09", "status": "warn"}],
+}
+LEDGER_NONE = {"day": None, "ran_at": None, "stale": False, "status": "none", "tiles": [], "valve": {"coverage": {}, "aux": {}},
+               "runs": {"coverage": {}, "aux": {}, "reads": {}, "chars_per_grade": None}, "history": []}
+LEDGER_LINES = [
+    "Ledger checks: a warning · ran Jan 10 00:50 UTC",
+    "Grades and labels are sealed: ok (10 of 10)",
+    "Evidence tables sealed (applied after 3 clean days): a warning (0 of 12)",
+    "Row counts never fall: ok (0, should be 0)",
+    "Grading runs recorded: ok",
+    "Coverage For You shows every card it should: ok (0, should be 0)",
+    "Auxiliary For You shows every card it should: ok (0, should be 0)",
+    "Coverage: For You shows 32 cards (14 days). The grader's scores alone would show 30. You raised 3. "
+    "Your Noise, Demote and Mute hide 2. Nothing else hides any.",
+    "Coverage, not in For You: 4 duplicates, 2 held, 1 graded but skipped.",
+    "Auxiliary: For You shows 20 cards (14 days). The grader's scores alone would show 20. You raised 0. "
+    "Your Noise, Demote and Mute hide 0. Nothing else hides any.",
+    "Auxiliary, not in For You: 5 covered names, 1 rival twin.",
+    "About 1,234 characters served per grade (roughly 308 tokens).",
+]
+ARCHIVE = ("Archive (every grade)", f"{API}/p/archive")
+
+
+class LedgerFunctions(unittest.TestCase):
+    def test_a_lg_1_ledger_lines_ok_warn_red_and_error_tiles(self):
+        data = copy.deepcopy(LEDGER)
+        data["status"] = "red"
+        data["tiles"][2].update(status="red", value=1)
+        data["tiles"][5].update(status="error", value=None, expect=None)
+        self.assertEqual(zf.ledger_lines(data), [
+            "Ledger checks: a problem · ran Jan 10 00:50 UTC",
+            "Grades and labels are sealed: ok (10 of 10)",
+            # The evidence seal warns by design until its triggers are applied: one plain line, like any other.
+            "Evidence tables sealed (applied after 3 clean days): a warning (0 of 12)",
+            "Row counts never fall: a problem (1, should be 0)",
+            "Grading runs recorded: ok",
+            "Coverage For You shows every card it should: ok (0, should be 0)",
+            "Auxiliary For You shows every card it should: the check could not run",
+        ])
+        self.assertEqual(zf.ledger_lines(dict(data, status="error"))[0], "Ledger checks: a check could not run · ran Jan 10 00:50 UTC")
+        self.assertEqual(zf.ledger_report(LEDGER), LEDGER_LINES)
+        # A tile the app cannot read is left out; an unknown status says so; a tile named only by its id keeps it.
+        odd = {"status": "ok", "ran_at": None, "tiles": [
+            None, "x", {"status": "ok"}, {"check_id": "seal", "status": "ok", "value": 10, "expect": 10},
+            {"id": "backup", "label": "The local copy is whole", "status": "stale", "value": True, "expect": 1},
+            {"label": "Syn check", "status": ["red"], "value": "3", "expect": 0}, {"label": "Syn other", "status": "later"}]}
+        self.assertEqual(zf.ledger_lines(odd), ["Ledger checks: ok", "seal: ok (10 of 10)", "The local copy is whole: out of date",
+                                                "Syn check: unknown", "Syn other: unknown"])
+        # Anything but a ledger answer: no lines, so the page shows one caption instead.
+        for bad in (None, [], "x", {}, {"status": "ok"}, {"tiles": []}, {"status": 1, "tiles": []}, {"status": "ok", "tiles": {}}):
+            self.assertEqual(zf.ledger_lines(bad), [])
+            self.assertEqual(zf.ledger_report(bad), [])
+
+    def test_a_lg_2_valve_sentence_numbers_lift_and_warnings(self):
+        v = copy.deepcopy(LEDGER["valve"]["coverage"])
+        self.assertEqual(zf.valve_sentence("Coverage", v), LEDGER_LINES[7])
+        # The lift is named only above 0, and a lifted card is never counted as raised by you.
+        self.assertEqual(zf.valve_sentence("Coverage", dict(v, shown=34, added=5, added_lifted=2)),
+                         "Coverage: For You shows 34 cards (14 days). The grader's scores alone would show 30. You raised 3. "
+                         "Your tuning lifted 2. Your Noise, Demote and Mute hide 2. Nothing else hides any.")
+        # Something else hid cards, and For You shows fewer than the independent count: both warnings, no "nothing else".
+        bad = dict(v, shown=31, removed_other=2, untuned=28)
+        self.assertEqual(zf.valve_sentence("Coverage", bad),
+                         "Coverage: For You shows 31 cards (14 days). The grader's scores alone would show 28. You raised 3. "
+                         "Your Noise, Demote and Mute hide 2. Warning: 2 cards at 70 or more are hidden by something else. "
+                         "Warning: For You shows 28 of the 30 cards it should.")
+        self.assertIn("Warning: 1 card at 70 or more is hidden by something else.",
+                      zf.valve_sentence("Coverage", dict(v, removed_other=1)))
+        self.assertNotIn("Nothing else", zf.valve_sentence("Coverage", dict(v, removed_other=1)))
+        only_base = zf.valve_sentence("Auxiliary", dict(LEDGER["valve"]["aux"], untuned=21))
+        self.assertTrue(only_base.endswith("Your Noise, Demote and Mute hide 0. Warning: For You shows 21 of the 20 cards it should."))
+        # An older zenith-core: no added_raised (added is used) and no base (no claim about anything else).
+        old = {k: v[k] for k in ("floor", "window_days", "untuned", "shown", "added", "removed_noise", "removed_demote",
+                                 "removed_other", "muted_hidden")}
+        self.assertEqual(zf.valve_sentence("Coverage", old),
+                         "Coverage: For You shows 32 cards (14 days). The grader's scores alone would show 30. You raised 3. "
+                         "Your Noise, Demote and Mute hide 2.")
+        # Missing or unusable numbers read as 0.
+        self.assertEqual(zf.valve_sentence("Auxiliary", {"shown": 1, "untuned": "x", "added_raised": None, "base": "x"}),
+                         "Auxiliary: For You shows 1 card (14 days). The grader's scores alone would show 0. You raised 0. "
+                         "Your Noise, Demote and Mute hide 0.")
+
+    def test_a_lg_3_report_never_raises(self):
+        # A line that cannot be built leaves the whole section to its caption rather than fail the page.
+        with mock.patch.object(zf, "valve_sentence", side_effect=RuntimeError("synthetic failure")):
+            self.assertEqual(zf.ledger_report(LEDGER), [])
+
+    def test_a_lg_4_stale_and_none_wording(self):
+        stale = dict(LEDGER, status="stale", stale=True)
+        self.assertEqual(zf.ledger_lines(stale)[0],
+                         "Ledger checks: stale: the daily check has not run for over a day · ran Jan 10 00:50 UTC")
+        self.assertEqual(zf.ledger_report(LEDGER_NONE), ["Ledger checks: no check has run yet"])
+        # A valve with no row (an empty object) draws no sentence; no characters line without a number.
+        self.assertEqual(zf.ledger_report(dict(LEDGER, valve={"coverage": {}, "aux": {}}, runs={"chars_per_grade": None})),
+                         LEDGER_LINES[:7])
+        self.assertIsNone(zf.chars_line({"runs": {"chars_per_grade": True}}))
+        self.assertEqual(zf.chars_line({"runs": {"chars_per_grade": 3}}), "About 3 characters served per grade (roughly 0 tokens).")
+
+    def test_a_lg_6_valve_causes_only_above_zero(self):
+        self.assertEqual(zf.valve_causes("Coverage", LEDGER["valve"]["coverage"]), LEDGER_LINES[8])
+        self.assertEqual(zf.valve_causes("Auxiliary", LEDGER["valve"]["aux"]), LEDGER_LINES[10])
+        one = {"base": {"duplicate_any": 1, "held": 0, "skipped_with_grade": 2, "outside_universe": 3, "muted": 9, "duplicate": 9}}
+        self.assertEqual(zf.valve_causes("Coverage", one),
+                         "Coverage, not in For You: 1 duplicate, 2 graded but skipped, 3 for names no longer covered.")
+        zero = {"base": {k: 0 for k in ("duplicate_any", "held", "skipped_with_grade", "outside_universe", "covered", "rival_twin")}}
+        for v in ({}, {"base": None}, {"base": []}, zero, {"base": {"muted": 4, "shown_expected": 9}}, None):
+            self.assertIsNone(zf.valve_causes("Coverage", v))
+        self.assertEqual(zf.ARCHIVE_PATH, "/p/archive")
+
+
+class LedgerPages(AppBase):
+    def open_tuning(self):
+        # The grader strip says "N min ago": a last run hours back keeps two runs' pages equal.
+        self.api.routes["/v1/ops"]["grader"]["last_run_at"] = iso(2.5)
+        self.run_app()
+        self.at.switch_page("views/tuning.py")
+        start = len(self.api.gets)
+        self.run_app()
+        self.tuning_gets = [g for g, _, _ in self.api.gets[start:]]
+        return self.at
+
+    def texts(self) -> list[str]:
+        return [t.value for t in self.at.text]
+
+    def captions(self) -> list[str]:
+        return [c.value for c in self.at.caption]
+
+    def links(self) -> list[tuple[str, str]]:
+        return [(b.value, b.proto.url) for b in self.at.main.link_button]
+
+    def others(self, lines=()) -> dict:
+        """Everything the Tuning page draws outside its Ledger section."""
+        skip = set(lines)
+        alerts = [(kind, e.value) for kind in ("error", "warning", "info", "success") for e in getattr(self.at, kind)]
+        return {"markdown": [m.value for m in self.at.markdown], "text": [t for t in self.texts() if t not in skip],
+                "caption": [c for c in self.captions() if not c.startswith("Ledger ")], "button": [b.key for b in self.at.button],
+                "link": [x for x in self.links() if x != ARCHIVE], "alerts": alerts, "toast": [t.value for t in self.at.toast],
+                "gets": [g for g in self.tuning_gets if g != "/v1/ledger"]}
+
+    def page_without_ledger(self) -> dict:
+        """The Tuning page as it was before the Ledger section (its heading aside), on a fresh app."""
+        self.setUp()
+        with mock.patch.object(zf, "tuning_ledger", lambda: None):
+            self.open_tuning()
+        self.assertEqual(self.links(), [])
+        page = self.others()
+        self.setUp()
+        return page
+
+    def test_a_lg_1_ledger_section_after_grader_and_before_recall(self):
+        self.open_tuning()
+        md = [m.value for m in self.at.markdown]
+        self.assertLess(md.index("##### Grader"), md.index("##### Ledger"))
+        self.assertLess(md.index("##### Ledger"), md.index("##### Recall"))
+        texts = self.texts()
+        start = texts.index(LEDGER_LINES[0])
+        self.assertEqual(texts[start:start + len(LEDGER_LINES)], LEDGER_LINES)
+        self.assertEqual(self.links(), [ARCHIVE])
+        # One new GET, after the Grader section (its /v1/ops answer is the banner's, from the cache) and before Recall.
+        self.assertEqual(self.api.feed_calls("/v1/ledger"), [{}])
+        self.assertEqual(self.tuning_gets, ["/v1/calibration", "/v1/expansion/candidates", "/v1/source-yield", "/v1/left-out",
+                                            "/v1/ledger", "/v1/recall"])
+        self.assertNotIn("pandas", sys.modules)
+
+    def test_a_lg_3_route_missing_keeps_the_archive_link_and_every_other_section(self):
+        before = self.page_without_ledger()
+        self.api.missing.add("/v1/ledger")
+        self.open_tuning()
+        self.assertIn("Ledger not available yet.", self.captions())
+        self.assertEqual(self.links(), [ARCHIVE])
+        self.assertEqual(self.others(), before)
+        self.assertFalse(any(t.startswith("Ledger checks") for t in self.texts()))
+
+    def test_a_lg_3_errors_and_other_shapes_show_one_caption(self):
+        before = self.page_without_ledger()
+
+        def broken(params):
+            raise zf.requests.ConnectionError("synthetic failure")
+        cases = [(broken, "Ledger unavailable: synthetic failure."), ([], "Ledger not available yet."),
+                 ({"status": "ok"}, "Ledger not available yet."), ({"status": "ok", "tiles": "x"}, "Ledger not available yet."),
+                 ({"error": "synthetic"}, "Ledger not available yet.")]
+        for route, caption in cases:
+            with self.subTest(route="error" if callable(route) else route):
+                self.setUp()
+                self.api.routes["/v1/ledger"] = route
+                self.open_tuning()
+                self.assertEqual([c for c in self.captions() if c.startswith("Ledger ")], [caption])
+                self.assertEqual(self.links(), [ARCHIVE])
+                self.assertEqual(self.others(), before)
+                self.assertFalse(any(t.startswith("Ledger checks") for t in self.texts()))
+
+    def test_a_lg_3_a_red_tile_only_informs(self):
+        before = self.page_without_ledger()
+        red = copy.deepcopy(LEDGER)
+        red["status"] = "red"
+        red["tiles"][4].update(status="red", value=2)
+        red["valve"]["coverage"].update(removed_other=2, shown=30)
+        red["tiles"].append({"id": "journal", "label": "No item lost to repeated rejects", "status": "error",
+                             "value": None, "expect": None})
+        self.api.routes["/v1/ledger"] = red
+        self.open_tuning()
+        lines = zf.ledger_report(red)
+        self.assertIn("Coverage For You shows every card it should: a problem (2, should be 0)", lines)
+        self.assertIn("No item lost to repeated rejects: the check could not run", lines)
+        self.assertTrue(any("Warning: 2 cards at 70 or more are hidden by something else." in x for x in lines))
+        start = self.texts().index(lines[0])
+        self.assertEqual(self.texts()[start:start + len(lines)], lines)
+        # No banner, alert or toast of its own, and every other section as before.
+        self.assertEqual(self.others(lines), before)
+
+    def test_a_lg_4_none_and_stale_on_the_page(self):
+        self.api.routes["/v1/ledger"] = LEDGER_NONE
+        self.open_tuning()
+        self.assertIn("Ledger checks: no check has run yet", self.texts())
+        self.assertFalse(any(t.startswith(("Coverage:", "Auxiliary:", "About ")) for t in self.texts()))
+        self.assertEqual(self.links(), [ARCHIVE])
+        self.setUp()
+        self.api.routes["/v1/ledger"] = dict(LEDGER, status="stale", stale=True)
+        self.open_tuning()
+        self.assertIn("Ledger checks: stale: the daily check has not run for over a day · ran Jan 10 00:50 UTC", self.texts())
+
+    def test_a_lg_5_hostile_label_is_plain_text(self):
+        hostile = copy.deepcopy(LEDGER)
+        hostile["tiles"][0]["label"] = "<script>alert(1)</script> <b>Syn\nseal</b>"
+        self.api.routes["/v1/ledger"] = hostile
+        self.open_tuning()
+        self.assertIn("<script>alert(1)</script> <b>Syn seal</b>: ok (10 of 10)", self.texts())
+        self.assertFalse(any("alert(1)" in m.value for m in self.at.markdown))
+        self.assertFalse(any("alert(1)" in c for c in self.captions()))
+
+    def test_a_lg_6_archive_link_goes_to_the_portal_archive(self):
+        self.open_tuning()
+        self.assertEqual(self.links(), [("Archive (every grade)", f"{API}/p/archive")])

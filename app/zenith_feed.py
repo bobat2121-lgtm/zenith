@@ -8,7 +8,8 @@ nothing is drawn when it cannot answer).
 Tuning reads /v1/calibration, /v1/expansion/candidates, /v1/source-yield,
 /v1/left-out and /v1/ops and writes /v1/expansion/decide (approve, reject,
 reopen), /v1/source-prefs and /v1/left-out/grade; it also reads /v1/recall
-(counts only). The Coverage page shows /v1/ops as its grader strip and
+(counts only) and /v1/ledger (the daily ledger checks, counts only), and links to
+the portal's /p/archive. The Coverage page shows /v1/ops as its grader strip and
 /v1/news-ops as its ops strip. Brief reads /v1/brief and /v1/calendar. Every page
 (Coverage, Brief, Auxiliary, Tuning) also reads /v1/ops for the grader banner at
 the top. A route an older zenith-core lacks shows "not available yet".
@@ -2682,6 +2683,159 @@ def tuning_expansion() -> None:
         expansion_row(row, covered)
 
 
+# ---- Tuning page: the ledger (zenith-core GET /v1/ledger, unit tested) ----------------
+# The daily checks of the grade record and the For You valve, one plain line each, and the
+# way into the portal's archive. A tile only informs: nothing here hides or changes a card.
+# An older zenith-core (404), an error or an answer of another shape shows one caption, and
+# every other Tuning section is unchanged.
+ARCHIVE_PATH = "/p/archive"
+LEDGER_HEAD = {"ok": "ok", "warn": "a warning", "red": "a problem", "error": "a check could not run",
+               "stale": "stale: the daily check has not run for over a day", "none": "no check has run yet"}
+LEDGER_STATUS = {"ok": "ok", "warn": "a warning", "red": "a problem", "error": "the check could not run",
+                 "stale": "out of date"}
+LEDGER_PIPES = (("coverage", "Coverage"), ("aux", "Auxiliary"))
+LEDGER_LABEL_MAX = 160
+# Why a card at the floor or above is not in For You, from the valve's independent count:
+# (key, one, many). The auxiliary count adds covered names and rival twins.
+VALVE_CAUSES = (("duplicate_any", "duplicate", "duplicates"), ("held", "held", "held"),
+                ("skipped_with_grade", "graded but skipped", "graded but skipped"),
+                ("outside_universe", "for names no longer covered", "for names no longer covered"),
+                ("covered", "covered name", "covered names"), ("rival_twin", "rival twin", "rival twins"))
+
+
+def _count(value) -> int | None:
+    """A whole-number count from the answer, or None (missing, a bool, text, not finite)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        return int(value)
+    except (ValueError, OverflowError):
+        return None
+
+
+def _count_of(d, key: str) -> int:
+    """d[key] as a count; a missing or unusable value reads as 0."""
+    n = _count(d.get(key)) if isinstance(d, dict) else None
+    return n if n is not None else 0
+
+
+def ledger_lines(data) -> list[str]:
+    """ "Ledger checks: ok · ran Nov 29 00:50 UTC", then one line per tile: what it checks and
+    ok, a warning or a problem, with its count ("Grades and labels are sealed: ok (10 of 10)").
+    [] for anything but a /v1/ledger answer (no answer, another shape)."""
+    if not isinstance(data, dict) or not isinstance(data.get("status"), str) or not isinstance(data.get("tiles"), list):
+        return []
+    status = data["status"]
+    head = f"Ledger checks: {LEDGER_HEAD.get(status, 'unknown')}"
+    if status != "none" and data.get("ran_at"):
+        head += f" · ran {_clip(utc_text(data['ran_at']), 40)}"
+    lines = [head]
+    for t in data["tiles"]:
+        if not isinstance(t, dict):
+            continue
+        what = _clip(t.get("label") or t.get("id") or t.get("check_id") or "", LEDGER_LABEL_MAX)
+        if not what:
+            continue
+        status = t.get("status")
+        line = f"{what}: {LEDGER_STATUS.get(status, 'unknown') if isinstance(status, str) else 'unknown'}"
+        value, expect = _count(t.get("value")), _count(t.get("expect"))
+        if value is not None and expect is not None:
+            # A check that counts problems expects 0; one that counts parts expects all of them.
+            line += f" ({value} of {expect})" if expect else f" ({value}, should be 0)"
+        lines.append(line)
+    return lines
+
+
+def valve_sentence(name: str, v) -> str:
+    """The valve in words: what For You shows over the window, what the grader's scores alone
+    would show, what the owner's raises added, and what hides cards; a warning when anything
+    else hid a card or For You shows fewer than the independent count says it should. Missing
+    numbers read as 0; an older zenith-core without added_raised gives added."""
+    v = v if isinstance(v, dict) else {}
+    untuned = _count_of(v, "untuned")
+    raised = _count_of(v, "added_raised") if "added_raised" in v else _count_of(v, "added")
+    lifted = _count_of(v, "added_lifted")
+    other = _count_of(v, "removed_other")
+    floor = _count_of(v, "floor") or 70
+    days = _count_of(v, "window_days") or 14
+    hide = _count_of(v, "removed_noise") + _count_of(v, "removed_demote") + _count_of(v, "muted_hidden")
+    out = [f"{name}: For You shows {_plural(_count_of(v, 'shown'), 'card')} ({days} days).",
+           f"The grader's scores alone would show {untuned}.", f"You raised {raised}."]
+    if lifted > 0:
+        out.append(f"Your tuning lifted {lifted}.")
+    out.append(f"Your Noise, Demote and Mute hide {hide}.")
+    base = v.get("base") if isinstance(v.get("base"), dict) else {}
+    expected = _count(base.get("shown_expected"))
+    if other > 0:
+        are = "is" if other == 1 else "are"
+        out.append(f"Warning: {_plural(other, 'card')} at {floor} or more {are} hidden by something else.")
+    if expected is not None and expected != untuned:
+        out.append(f"Warning: For You shows {untuned} of the {expected} cards it should.")
+    if other == 0 and expected == untuned:
+        out.append("Nothing else hides any.")
+    return " ".join(out)
+
+
+def valve_causes(name: str, v) -> str | None:
+    """ "Coverage, not in For You: 2 duplicates, 1 held." from the valve's independent count,
+    only the causes above 0; None when there is no count or every cause is 0."""
+    base = v.get("base") if isinstance(v, dict) else None
+    if not isinstance(base, dict):
+        return None
+    parts = []
+    for key, one, many in VALVE_CAUSES:
+        n = _count_of(base, key)
+        if n > 0:
+            parts.append(f"{n} {one if n == 1 else many}")
+    return f"{name}, not in For You: {', '.join(parts)}." if parts else None
+
+
+def chars_line(data) -> str | None:
+    """ "About 1,234 characters served per grade (roughly 308 tokens).", or None without a count."""
+    runs = data.get("runs") if isinstance(data, dict) else None
+    n = _count(runs.get("chars_per_grade")) if isinstance(runs, dict) else None
+    if n is None or n < 0:
+        return None
+    return f"About {n:,} characters served per grade (roughly {n // 4:,} tokens)."
+
+
+def ledger_report(data) -> list[str]:
+    """Every line of the Ledger section: the checks, the two valve sentences and their causes
+    (when the answer holds them) and the characters line. [] when the answer is not usable;
+    never raises."""
+    try:
+        lines = ledger_lines(data)
+        if not lines:
+            return []
+        valve = data.get("valve") if isinstance(data.get("valve"), dict) else {}
+        for key, name in LEDGER_PIPES:
+            v = valve.get(key)
+            if isinstance(v, dict) and ("shown" in v or "untuned" in v):
+                lines.append(valve_sentence(name, v))
+                causes = valve_causes(name, v)
+                if causes:
+                    lines.append(causes)
+        chars = chars_line(data)
+        if chars:
+            lines.append(chars)
+        return lines
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def tuning_ledger() -> None:
+    """Tuning page: the Archive link first, always (the portal asks for sign-in without a
+    session), then the ledger as plain text. Counts and fixed labels only."""
+    st.link_button("Archive (every grade)", f"{api_base()}{ARCHIVE_PATH}")
+    data, why = optional_json("/v1/ledger")
+    lines = ledger_report(data)
+    if not lines:
+        st.caption(f"Ledger {why or 'not available yet'}.")
+        return
+    for line in lines:
+        st.text(line)
+
+
 def render_tuning() -> None:
     grader_banner()
     with st.sidebar:
@@ -2703,6 +2857,9 @@ def render_tuning() -> None:
     tuning_left_out()
     st.markdown("##### Grader")
     tuning_grader()
+    # Grade ledger: the daily checks, the valve and the Archive link.
+    st.markdown("##### Ledger")
+    tuning_ledger()
     # Zenith show (phase 0): the recall scoreboard, last.
     st.markdown("##### Recall")
     tuning_recall()
