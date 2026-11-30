@@ -8,8 +8,8 @@
 //         FULL_WHY off every view answers the recorded bytes and prepares the recorded SQL.
 //   FW-6: with FULL_WHY on and no note kept, /v1/item is the recorded answer plus the new keys; /p/item is unchanged.
 //   FW-8: with FULL_WHY on, Search is the recorded answer plus why_more on rows cut at 280 characters (and a link on
-//         the page); with no cut row it answers the recorded bytes. Notes of exactly 280 and 281 characters, on
-//         their own rows, pin where the cut starts.
+//         the page); with no cut row it answers the recorded bytes. Notes of exactly 280 characters and of one
+//         more, on their own rows, pin where the cut starts.
 // The Worker runs from a temp copy of worker/src whose bundle is synthetic: covered.json names TST, TS2 and TSTX only,
 // aux-sources.json one synthetic source, and the relations and calendar bundles are empty, so a sync of the real
 // bundle never changes these digests. Synthetic rows only (example.com, syn_* sources and run ids). Fixed clock
@@ -413,34 +413,35 @@ test("FW-8: Search with FULL_WHY on flags why_more only on rows whose note is ov
   assert.ok(flagged >= 10, `rows flagged: ${flagged}`);
 });
 
-test("FW-8: why_more starts at 281 characters: a stored note of exactly 280 is shown whole, one of 281 is cut (coverage and aux)", async () => {
+test("FW-8: why_more starts one character past 280: a stored note of exactly 280 is shown whole, one a character longer is cut (coverage and aux)", async () => {
   seq = 0;
   await fixedClock(async () => {
-    // Its own rows (the recorded seed is untouched): notes of exactly 280 and 281 characters in each pipeline.
+    // Its own rows (the recorded seed is untouched): notes of exactly 280 characters and of one more, in each pipeline.
+    const SHOWN = 280; // search.js shows the first 280 characters of a note
     const env = freshEnv();
     const at = {}, over = {};
     at.coverage = cov(env, { title: "Sprocket order at the boundary", seen: ago(2 * HOUR) });
-    covGrade(env, at.coverage, { why: note(280, "edge ") });
+    covGrade(env, at.coverage, { why: note(SHOWN, "edge ") });
     over.coverage = cov(env, { title: "Sprocket order past the boundary", seen: ago(3 * HOUR) });
-    covGrade(env, over.coverage, { why: note(281, "edge ") });
+    covGrade(env, over.coverage, { why: note(SHOWN + 1, "edge ") });
     at.aux = aux(env, { title: "Sprocket aux at the boundary", seen: ago(4 * HOUR) });
-    auxGrade(env, at.aux, 61, "borderline", note(280, "aux edge "));
+    auxGrade(env, at.aux, 61, "borderline", note(SHOWN, "aux edge "));
     over.aux = aux(env, { title: "Sprocket aux past the boundary", seen: ago(5 * HOUR) });
-    auxGrade(env, over.aux, 62, "borderline", note(281, "aux edge "));
+    auxGrade(env, over.aux, 62, "borderline", note(SHOWN + 1, "aux edge "));
 
     const api = await send(env, "GET", "/v1/search?q=sprocket", undefined, "admin");
     assert.equal(api.status, 200, api.text);
     const results = JSON.parse(api.text).results;
     const row = (p, id) => results.find((r) => r.pipeline === p && r.item_id === id);
     for (const p of ["coverage", "aux"]) {
-      assert.equal(row(p, at[p]).why.length, 280, `${p}: the 280-character note is shown whole`);
-      assert.equal("why_more" in row(p, at[p]), false, `${p}: 280 characters, no why_more`);
-      assert.equal(row(p, over[p]).why.length, 280, `${p}: the 281-character note is shown cut`);
-      assert.equal(row(p, over[p]).why_more, 1, `${p}: 281 characters, why_more`);
+      assert.equal(row(p, at[p]).why.length, SHOWN, `${p}: a note of exactly ${SHOWN} characters is shown whole`);
+      assert.equal("why_more" in row(p, at[p]), false, `${p}: exactly ${SHOWN} characters, no why_more`);
+      assert.equal(row(p, over[p]).why.length, SHOWN, `${p}: a note one character longer is shown cut`);
+      assert.equal(row(p, over[p]).why_more, 1, `${p}: one character over, why_more`);
     }
     const page = await send(env, "GET", "/p/search?q=sprocket", undefined, null, { cookie: await sessionCookie(env, NOW), "sec-fetch-site": "same-origin" });
     assert.equal(page.status, 200);
     assert.deepEqual([...mainOf(page.text).matchAll(LINK)].map((m) => [m[1], Number(m[0].match(/id=(\d+)/)[1])]).sort(),
-      [["aux", over.aux], ["coverage", over.coverage]], "one link, under each 281-character card only");
+      [["aux", over.aux], ["coverage", over.coverage]], "one link, under each card whose note is one character over only");
   });
 });
