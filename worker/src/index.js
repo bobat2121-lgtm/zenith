@@ -71,6 +71,7 @@ import { recallRoute, recallLoad } from "./recall.js";
 // Grade ledger lane C: a raise (High, Medium, Too low) moves its own card in For You (raise.js).
 import { raiseOn, raiseRank, raiseMark, raiseWarnOnce } from "./raise.js";
 import { nearMissRoute } from "./near-miss.js"; // Grade ledger GL-C3: the near-miss shelf
+import { liftOn, loadLift, liftSql, cardLift, liftPreview } from "./lift.js"; // Grade ledger GL-C5: the gentle lift (RAISE_LIFT=on only)
 // Phase 2: the golden-set replay harness (migration 0018).
 import { replayClaim, replaySubmit, replayRoute, adminReplay, goldenLoad } from "./replay.js";
 // Phase 2: the read-time rarity class (rarity.js); nothing is stored.
@@ -131,6 +132,7 @@ export const ALLOW = {
   "GET /v1/left-out": ["app", "admin"],
   "POST /v1/left-out/grade": ["app", "admin"],
   "GET /v1/near-miss": ["app", "admin"], // Grade ledger GL-C3: unlabelled cards just below the line (near-miss.js)
+  "GET /v1/admin/lift-preview": ["admin"], // Grade ledger GL-C5: what the lift would move (lift.js), read-only
   // Source-expansion approve queue for the Tuning page (expansion.js).
   "GET /v1/expansion/candidates": ["app", "admin"],
   "POST /v1/expansion/decide": ["app", "admin"],
@@ -363,6 +365,9 @@ async function feed(env, url, opts = {}) {
   // bands and alerts are unchanged.
   const forYou = q.get("order") !== "newest" && !toLabel;
   const SCORE = forYou ? `(g.score - CASE WHEN i.source_key IN ${DEMOTED_SQL} THEN ${DEMOTE_POINTS} ELSE 0 END)` : "g.score";
+  // Grade ledger GL-C5, RAISE_LIFT=on only (lift.js): in For You an unlabelled card of a source or company the owner
+  // raised 3+ times ranks up to 8 points higher, never to 90. tuning=off and the fail-open pass build the text without it.
+  const lift = forYou && !opts.plain && q.get("tuning") !== "off" && liftOn(env) ? await loadLift(env) : null;
   // The owner's latest label (lf, joined below) overrides For You placement (Z13, lib.js ownerRank).
   // Grade ledger lane C: Medium and Too low rank the card at max(score, 70) (raise.js); tuning=off,
   // RAISE_OWN_CARD=off or the fail-open pass (opts.plain) build today's text exactly.
@@ -394,7 +399,9 @@ async function feed(env, url, opts = {}) {
   const floor = q.get("min_score") !== null && Number.isFinite(minScore) ? minScore : null;
   if (floor !== null) {
     // For You: the owner's High is in whatever the score or state; Noise is out whatever the score.
-    where.push(forYou ? `(${owner.high} OR (${tuned ? owner.score : SCORE} >= ? AND NOT ${owner.noise}))` : `${SCORE} >= ?`);
+    // GL-C5: the lift is added where it can change a card, the floor (it stops at 89, so no pin moves).
+    const fy = tuned ? owner.score : SCORE;
+    where.push(forYou ? `(${owner.high} OR (${lift ? liftSql(lift, { pipeline: "coverage", score: fy, label: "lf.label", source: "i.source_key", company: "COALESCE(g.ticker, i.ticker)" }) : fy} >= ? AND NOT ${owner.noise}))` : `${SCORE} >= ?`);
     binds.push(floor);
   }
   const state = q.get("state");
@@ -421,8 +428,9 @@ async function feed(env, url, opts = {}) {
     ORDER BY ${toLabel ? `${TO_LABEL_ORDER}, i.id DESC` : "pinned DESC, i.id DESC"} LIMIT ?`;
   // Fail-open: if the tuned statement throws, answer with today's text (raise_on false).
   let res;
-  try { res = await env.DB.prepare(sql).bind(...pinBinds, ...joinBinds, ...binds, limit).all(); } catch (e) { if (!tuned) throw e; raiseWarnOnce("feed", e); return feed(env, url, { plain: true }); }
+  try { res = await env.DB.prepare(sql).bind(...pinBinds, ...joinBinds, ...binds, limit).all(); } catch (e) { if (!tuned && !lift) throw e; raiseWarnOnce("feed", e); return feed(env, url, { plain: true }); }
   const rows = res.results || [];
+  const liftField = liftOn(env);
   for (const r of rows) {
     r.thesis_drivers = r.thesis_drivers ? JSON.parse(r.thesis_drivers) : [];
     r.flags = r.flags ? JSON.parse(r.flags) : [];
@@ -432,6 +440,8 @@ async function feed(env, url, opts = {}) {
     // In For You only because of the owner's High (Z13): the app's "Your pick".
     r.owner_pick = forYou ? ownerPick(r, floor, DEMOTE_POINTS) : 0;
     Object.assign(r, raiseMark(r, { forYou, floor, demotePoints: DEMOTE_POINTS, tuned }));
+    // GL-C5: with RAISE_LIFT=on every row says what the lift added (0 when none); unset, no key.
+    if (liftField) r.lifted = lift ? cardLift({ pipeline: "coverage", label: r.label, score: r.score, source_key: r.source_key, ticker: r.grade_ticker ?? r.ticker }, lift) : 0;
     // The event date, when it is older than news-monitor's first sighting.
     r.event_date = olderEventDate(r.published, r.first_seen);
     // A bill item's autonomy lines (bill-lines.js): groups, rows and totals, or
@@ -766,6 +776,7 @@ export default {
       case "GET /v1/left-out": return leftOut(env, url);
       case "POST /v1/left-out/grade": return leftOutGrade(env, await readJson(request), who);
       case "GET /v1/near-miss": return nearMissRoute(env, url, { tickers: COVERED.tickers, muted: MUTED_SQL });
+      case "GET /v1/admin/lift-preview": return liftPreview(env, url, { tickers: COVERED.tickers, muted: MUTED_SQL, demoted: DEMOTED_SQL, demotePoints: DEMOTE_POINTS });
       case "GET /v1/expansion/candidates": return expansionCandidates(env, url);
       case "POST /v1/expansion/decide": return expansionDecide(env, await readJson(request), role, who);
       case "POST /v1/expansion/compiled": return expansionCompiled(env, await readJson(request), role, who);

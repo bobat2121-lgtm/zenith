@@ -13,10 +13,13 @@
 // cross-ticker grade at 40-69 are not on the shelf). The feed's hides apply: skipped,
 // held, muted source, outside the universe; on aux also the duplicate, covered and
 // rival-twin bands. The mute fragment and the universe are passed in (the views.js
-// pattern), so this module imports lib.js only and portal modules may import it.
+// pattern), so this module imports lib.js and lift.js only and portal modules may import it.
 // Kill switch: NEAR_MISS=off (secret): the route answers an empty list with no D1 call
 // and Today draws no strip.
+// GL-C5, RAISE_LIFT=on only: each item gains `lifted` (lift.js; 0 when none), a badge field.
+// The statement, the cards and their order are the same: the lift never removes a shelf card.
 import { json, nowIso, universeSql, HELD_SQL, auxBandShownSql, olderEventDate } from "./lib.js";
+import { liftOn, loadLift, cardLift } from "./lift.js";
 
 export const NEAR_MIN = 40;           // the borderline line (lib.js BANDS)
 export const NEAR_MAX = 69;           // just under the digest line
@@ -112,9 +115,11 @@ export async function nearMissRoute(env, url, deps = {}) {
   if (p.tickers) binds.push(JSON.stringify(p.tickers));
   const rows = (await env.DB.prepare(sql).bind(...binds).all()).results || [];
   const items = rows.slice(0, p.limit);
+  const lift = liftOn(env) ? await loadLift(env, { now }) : null;
   for (const r of items) {
     if (p.kind === "aux") r.reads_through = parseList(r.reads_through);
     r.event_date = olderEventDate(r.published, r.first_seen);
+    if (liftOn(env)) r.lifted = lift ? cardLift({ pipeline: p.kind, score: r.score, source_key: r.source_key, ticker: r.grade_ticker ?? r.ticker, entity_key: r.entity_key }, lift) : 0;
   }
   return json({ ...head, items, more: rows.length > p.limit });
 }

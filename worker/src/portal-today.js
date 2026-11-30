@@ -25,6 +25,8 @@ import { raiseOn, raiseWarnOnce } from "./raise.js";
 // Grade ledger GL-C3: the near-miss strip just above Elsewhere (one more statement on ranges under 14 days; NEAR_MISS=off: none).
 import { raisedSql, placeToday, shelfRows, shelfStrip } from "./portal-raise.js";
 import { ledgerMode, recordLink, archiveItem, shelfMore, loadNotShown, notShownLine, shownFromWindow } from "./portal-today-ledger.js";
+// Grade ledger GL-C5, RAISE_LIFT=on only: a lifted card moves to its placed section with a badge (two label reads, cached).
+import { liftOn, loadLift } from "./lift.js";
 
 export const TODAY_MAX_DAYS = 14;
 export const T1_LIMIT = 400;      // one statement, rejects included (sorted last)
@@ -160,11 +162,12 @@ export async function todayView(vctx) {
     // The near-miss strip: the 14 days before the range (fail-open: no strip).
     shelfRows(db, env, { tickers, muted, now, from: range.fromIso }),
   ]);
+  const lift = liftOn(env) ? await loadLift(env, { now }).catch(() => null) : null;
   const hidden = ledger === "all" ? await loadNotShown(db, tickers, muted, range, SHOWN_BAND) : null;
   const rows = rowsRes?.results || [];
   const q = { waiting: Number(queue?.waiting) || 0, held: Number(queue?.held) || 0, oldest: queue?.oldest || null };
   const g = graderLine(runsRes?.results || [], now, env);
-  const placed = placeToday(rows, raisedRes?.results || [], { on, rowBand: ROW_BAND, splitRows, limit: T1_LIMIT });
+  const placed = placeToday(rows, raisedRes?.results || [], { on, rowBand: ROW_BAND, splitRows, limit: T1_LIMIT, lift });
   const split = placed.split;
   const returnTo = todayHref(range, { rejects: showRejects });
   const card = (r) => itemCard(r, { kind: "coverage", now, returnTo, extra: placed.extraOf(r) });
@@ -175,7 +178,7 @@ export async function todayView(vctx) {
   // (T1's own rows: a raised Reject that moved out of the reject count still came back).
   const t1Reject = rows.some((r) => ROW_BAND(r) === "reject");
   const capped = split.nonReject > split.cards.length
-    ? html`<p class="meta">Showing the first ${split.cards.length} of ${split.hitLimit && !t1Reject ? "at least " : ""}${split.nonReject} cards${placed.moved ? html`, plus ${placed.moved} raised by you` : ""}; pick a shorter range for the rest.</p>` : "";
+    ? html`<p class="meta">Showing the first ${split.cards.length} of ${split.hitLimit && !t1Reject ? "at least " : ""}${split.nonReject} cards${placed.moved ? html`, plus ${placed.moved} raised by you` : ""}${placed.lifted ? html`, plus ${placed.lifted} lifted by your tuning` : ""}; pick a shorter range for the rest.</p>` : "";
   const quiet = quietNames(rows, tickers).map((t) => [t, tickerHref(t)]).filter(([, h]) => h);
 
   const body = html`<p class="meta">${range.label} · Updated ${fmtEt(now, { day: false })}</p>
@@ -188,7 +191,7 @@ ${showRejects && split.rejectCards.length ? html`<h2>Rejects</h2>${split.rejectC
 <h2>Quiet in this range</h2>
 ${quiet.length ? html`<p class="meta">No card at ${QUIET_MIN} or more.</p><ul class="names quiet">${quiet.map(([t, h]) => html`<li><a href="${h}">${t}</a></li>`)}</ul>`
     : html`<p class="empty">Every covered name has a card at ${QUIET_MIN} or more.</p>`}
-${comingUp(tickers, now)}${shelfStrip(shelfRes, { now, returnTo, more: shelfMore(ledger) })}
+${comingUp(tickers, now)}${shelfStrip(shelfRes, { now, returnTo, more: shelfMore(ledger), lift })}
 <h2>Elsewhere</h2>
 <ul class="names"><li><a href="/p/competitors">Competitors</a></li><li><a href="/p/industry">Industry</a></li><li><a href="/p/rare">Rare finds</a></li>${ledger ? archiveItem() : ""}</ul>`;
   return { title: "Today", active: "today", body };
