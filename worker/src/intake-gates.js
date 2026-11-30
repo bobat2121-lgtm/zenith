@@ -7,7 +7,14 @@
 //                      days (lib.js arrivalGate, ctx.lateLine). Off: today's
 //                      14-day gate. Only the real gate call of each ingest
 //                      passes it, never the story dedup's live test, so such a
-//                      row gets no story keys and never holds a fresher copy.
+//                      row gets no story keys and never holds a fresher copy;
+//                      nor for a muted source (its late row keeps
+//                      stale_on_arrival). A group is a burst once
+//                      ARCHIVE_SEED_MIN of its candidates are in one window or
+//                      already stored, so a group split across ingest windows
+//                      can have its first ARCHIVE_SEED_MIN - 1 rows admitted;
+//                      they stay admitted (the park statement never parks a
+//                      dated row inside 21 days), the later rows stay stale.
 //   INTAKE_DEFAULTS    on (default) | off. On, a GATE_* secret that is unset
 //                      or blank reads as the no-ceiling value (NO_CEILING); a
 //                      set secret always wins. Off: budget.js's own defaults.

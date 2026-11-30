@@ -236,7 +236,8 @@ async function scanAux(db, news, { cursorKey, cursor, end = null, only = () => t
       const { r, route, feed } = e;
       // The arrival gate (lib.js arrivalGate) with the Auxiliary rules: no
       // record exception past 21 days (auxiliary.md section 5).
-      const gate = arrivalGate(r, gateContext(r, "aux", first, park, { capped: fast.capped(r), lateLine }));
+      // INTAKE_STALE_LINE: not for a muted source, whose late row keeps stale_on_arrival (so Left out's Grade it still takes it).
+      const gate = arrivalGate(r, gateContext(r, "aux", first, park, { capped: fast.capped(r), lateLine: lateLine && !muted.has(r.source_key) }));
       let reason = skipOf(r, gate);
       const d = story.decide(e, reason ? null : gate.admit);
       if (!reason && d.action === "hold") reason = "story_dup";
