@@ -53,9 +53,13 @@ const AUTO_INDEXES = ["sqlite_autoindex_ledger_texts_1", "sqlite_autoindex_grade
 const AT = "2026-01-15T00:00:00.000Z";
 const files = () => readdirSync(MIGRATIONS).filter((f) => f.endsWith(".sql")).sort();
 const text = (f) => readFileSync(new URL(f, MIGRATIONS), "utf8");
-function build(list, extra = {}) {
+// `seedAfter`: insert the seed() rows right after that file, so later files run on tables that hold rows, as on live.
+function build(list, extra = {}, { seedAfter } = {}) {
   const d1 = new FakeD1();
-  for (const f of list) d1.exec(extra[f] ?? text(f));
+  for (const f of list) {
+    d1.exec(extra[f] ?? text(f));
+    if (f === seedAfter) seed(d1);
+  }
   return d1;
 }
 const without = (...names) => files().filter((f) => !names.includes(f));
@@ -221,7 +225,15 @@ test("LS-5: 0030 is idempotent: a second run changes nothing and does not throw"
 const SEALED_ROWS = [...GRADE_TABLES, ...EVIDENCE]; // no UPDATE, DELETE or upsert-update
 const NO_DELETE = [...SEALED_ROWS, ...ITEM_TABLES];
 const Q = `["\`\\[]?`; // an optional identifier quote
+const S = `(?:${Q}\\w+["\`\\]]?\\s*\\.\\s*)?`; // an optional schema prefix (main.feedback, "main"."feedback")
 const alt = (names) => names.join("|");
+// ON CONFLICT ... DO UPDATE: the target is the nearest INTO before it, without quotes or schema prefix.
+function doUpdateTargets(src) {
+  return [...src.matchAll(/\bDO\s+UPDATE\b/gi)].map((m) => {
+    const into = [...src.slice(Math.max(0, m.index - 4000), m.index).matchAll(/\bINTO\s+(\S+)/gi)].pop();
+    return into ? into[1].replace(/\(.*$/, "").split(".").pop().replace(/^["`[]|["`\]]$/g, "").toLowerCase() : "";
+  });
+}
 
 // Findings for one source file's text (worker code, scripts, the grader).
 function lintSource(src) {
@@ -229,33 +241,30 @@ function lintSource(src) {
   const find = (re, what) => { for (const m of src.matchAll(re)) out.push(`${what}: ${m[0].replace(/\s+/g, " ").slice(0, 80)}`); };
   find(/\bOR\s+REPLACE\b/gi, "OR REPLACE");
   find(/\bREPLACE\s+INTO\b/gi, "REPLACE INTO");
-  find(new RegExp(`\\bUPDATE\\s+(?:OR\\s+\\w+\\s+)?${Q}(?:${alt(SEALED_ROWS)})(?![\\w$])`, "gi"), "UPDATE of a sealed table");
-  find(new RegExp(`\\bDELETE\\s+FROM\\s+${Q}(?:${alt(NO_DELETE)})(?![\\w$])`, "gi"), "DELETE of a sealed table");
-  // ON CONFLICT ... DO UPDATE: the target is the nearest INTO before it.
-  for (const m of src.matchAll(/\bDO\s+UPDATE\b/gi)) {
-    const into = [...src.slice(Math.max(0, m.index - 4000), m.index).matchAll(/\bINTO\s+(\S+)/gi)].pop();
-    const target = into ? into[1].replace(/^["`[]|["`\]]$/g, "").replace(/\(.*$/, "").toLowerCase() : "";
-    if (SEALED_ROWS.includes(target)) out.push(`ON CONFLICT DO UPDATE on ${target}`);
-  }
+  find(new RegExp(`\\bUPDATE\\s+(?:OR\\s+\\w+\\s+)?${S}${Q}(?:${alt(SEALED_ROWS)})(?![\\w$])`, "gi"), "UPDATE of a sealed table");
+  find(new RegExp(`\\bDELETE\\s+FROM\\s+${S}${Q}(?:${alt(NO_DELETE)})(?![\\w$])`, "gi"), "DELETE of a sealed table");
+  for (const target of doUpdateTargets(src)) if (SEALED_ROWS.includes(target)) out.push(`ON CONFLICT DO UPDATE on ${target}`);
   return out;
 }
 
 // Findings for one migration file (comments stripped). Grade and label tables: no row change and no DDL that
-// could drop or rebuild them. items / aux_items stay updatable: no DELETE and no DDL. No seal trigger dropped.
+// could drop or rebuild them (upsert-update included). items / aux_items stay updatable: no DELETE and no DDL.
+// No seal trigger dropped. Every table name may carry a schema prefix.
 function lintMigration(sql) {
   const src = stripComments(sql);
   const out = [];
   const find = (re, what) => { for (const m of src.matchAll(re)) out.push(`${what}: ${m[0].replace(/\s+/g, " ").slice(0, 80)}`); };
   const ddl = alt([...GRADE_TABLES, ...ITEM_TABLES]);
   const rows = alt(GRADE_TABLES);
-  find(new RegExp(`\\bDROP\\s+TABLE\\s+(?:IF\\s+EXISTS\\s+)?${Q}(?:${ddl})(?!\\w)`, "gi"), "DROP TABLE");
-  find(/\bDROP\s+TRIGGER\s+(?:IF\s+EXISTS\s+)?["`[]?\w*_no_(?:update|delete)(?!\w)/gi, "DROP TRIGGER of a seal");
-  find(new RegExp(`\\bALTER\\s+TABLE\\s+${Q}(?:${ddl})${Q}\\s+(?:RENAME|DROP)\\b`, "gi"), "RENAME / DROP COLUMN");
-  find(new RegExp(`\\bRENAME\\s+TO\\s+${Q}(?:${ddl})(?!\\w)`, "gi"), "RENAME TO a sealed name");
-  find(new RegExp(`\\bUPDATE\\s+(?:OR\\s+\\w+\\s+)?${Q}(?:${rows})(?!\\w)`, "gi"), "UPDATE");
-  find(new RegExp(`\\bDELETE\\s+FROM\\s+${Q}(?:${ddl})(?!\\w)`, "gi"), "DELETE FROM");
-  find(new RegExp(`\\bREPLACE\\s+INTO\\s+${Q}(?:${rows})(?!\\w)`, "gi"), "REPLACE INTO");
-  find(new RegExp(`\\bINSERT\\s+OR\\s+REPLACE\\s+INTO\\s+${Q}(?:${rows})(?!\\w)`, "gi"), "INSERT OR REPLACE");
+  find(new RegExp(`\\bDROP\\s+TABLE\\s+(?:IF\\s+EXISTS\\s+)?${S}${Q}(?:${ddl})(?!\\w)`, "gi"), "DROP TABLE");
+  find(new RegExp(`\\bDROP\\s+TRIGGER\\s+(?:IF\\s+EXISTS\\s+)?${S}${Q}\\w*_no_(?:update|delete)(?!\\w)`, "gi"), "DROP TRIGGER of a seal");
+  find(new RegExp(`\\bALTER\\s+TABLE\\s+${S}${Q}(?:${ddl})${Q}\\s+(?:RENAME|DROP)\\b`, "gi"), "RENAME / DROP COLUMN");
+  find(new RegExp(`\\bRENAME\\s+TO\\s+${S}${Q}(?:${ddl})(?!\\w)`, "gi"), "RENAME TO a sealed name");
+  find(new RegExp(`\\bUPDATE\\s+(?:OR\\s+\\w+\\s+)?${S}${Q}(?:${rows})(?!\\w)`, "gi"), "UPDATE");
+  find(new RegExp(`\\bDELETE\\s+FROM\\s+${S}${Q}(?:${ddl})(?!\\w)`, "gi"), "DELETE FROM");
+  find(new RegExp(`\\bREPLACE\\s+INTO\\s+${S}${Q}(?:${rows})(?!\\w)`, "gi"), "REPLACE INTO");
+  find(new RegExp(`\\bINSERT\\s+OR\\s+REPLACE\\s+INTO\\s+${S}${Q}(?:${rows})(?!\\w)`, "gi"), "INSERT OR REPLACE");
+  for (const target of doUpdateTargets(src)) if (GRADE_TABLES.includes(target)) out.push(`ON CONFLICT DO UPDATE on ${target}`);
   return out;
 }
 
@@ -290,6 +299,8 @@ test("LS-6: lint: no REPLACE anywhere and no row change of a sealed table in wor
     "\"DELETE FROM grader_reads\"",
     "`INSERT INTO feedback (id, label) VALUES (?, ?)\n  ON CONFLICT (id) DO UPDATE SET label = excluded.label`",
     "`INSERT${x ? \"\" : \" OR IGNORE\"} INTO grade_stamps (pipeline, grade_id) VALUES (?, ?) ON CONFLICT DO UPDATE SET at = ?`",
+    "`UPDATE main.grades SET x = 1`", "\"DELETE FROM main.aux_items WHERE id = ?\"",
+    "`INSERT INTO \"main\".\"feedback\" (id) VALUES (?) ON CONFLICT (id) DO UPDATE SET label = ?`",
   ];
   for (const s of bad) assert.ok(lintSource(s).length > 0, `the lint flags: ${s}`);
   // ... and passes what stays allowed.
@@ -318,10 +329,21 @@ test("LS-6: lint: no migration after the frozen 24 drops, rebuilds or rewrites a
     "UPDATE grades SET band = 'lead';", "UPDATE aux_feedback SET label = 'low';", "DELETE FROM aux_feedback;", "DELETE FROM items WHERE id = 1;",
     "REPLACE INTO grades (id) VALUES (1);", "INSERT OR REPLACE INTO feedback (id) VALUES (1);",
     "CREATE TRIGGER t AFTER INSERT ON runs BEGIN UPDATE grades SET why = NULL; END;",
+    // Upsert-update on a grade or label table (LS-2 shows the seal aborts it).
+    "INSERT INTO feedback (id) VALUES (1) ON CONFLICT (id) DO UPDATE SET label = 'x';",
+    "INSERT INTO feedback (id, item_id, label, created_at) SELECT id, item_id, label, created_at FROM feedback WHERE true\n  ON CONFLICT (id) DO UPDATE SET label = excluded.label;",
+    "INSERT INTO main.aux_grades (item_id, run_id) VALUES (1, 'syn_run_1') ON CONFLICT (item_id, run_id) DO UPDATE SET why = NULL;",
+    // A schema prefix on the table name.
+    "UPDATE main.grades SET band = 'lead';", "UPDATE main.feedback SET label = label;", "UPDATE \"main\".\"aux_feedback\" SET label = 'low';",
+    "INSERT OR REPLACE INTO main.feedback (id) VALUES (1);", "REPLACE INTO main.grades (id) VALUES (1);",
+    "DELETE FROM main.items WHERE id = 1;", "DELETE FROM main.aux_items WHERE id > 0;", "DROP TABLE main.feedback;",
+    "DROP TABLE IF EXISTS [main].[aux_grades];", "ALTER TABLE main.feedback RENAME TO syn_old;", "DROP TRIGGER IF EXISTS main.grades_no_update;",
   ];
   for (const s of bad) assert.ok(lintMigration(s).length > 0, `the lint flags: ${s}`);
   const good = [
     text(FILE), "ALTER TABLE feedback ADD COLUMN syn_score INTEGER;", "UPDATE items SET state = 'pending';",
+    "UPDATE main.items SET state = 'pending';", "INSERT INTO feedback (item_id, label, created_at) VALUES (1, 'high', 'x') ON CONFLICT DO NOTHING;",
+    "INSERT INTO aux_items (nm_rowid) VALUES (1) ON CONFLICT (nm_rowid) DO UPDATE SET coverage_subject = 1;",
     "CREATE INDEX IF NOT EXISTS syn_idx ON grades(band, graded_at);", "-- UPDATE grades SET x = 1 (a comment)\nSELECT 1;",
     "CREATE TRIGGER IF NOT EXISTS syn_no_update BEFORE UPDATE ON grades BEGIN SELECT RAISE(ABORT, 'x'); END;",
   ];
@@ -388,10 +410,14 @@ function sealTriggersFor(list) {
   if (list.includes(EVIDENCE_SEAL_FILE)) for (const t of EVIDENCE) names.push(`${t}_no_update`, `${t}_no_delete`);
   return names;
 }
+// Both builds hold one row in each sealed table from the last frozen file on, as live does, so a later file
+// that changes a row already there aborts on the live-order build.
+const SEED_AFTER = FROZEN[FROZEN.length - 1];
 function compareOrders(list, extra = {}) {
-  const byName = build([...list].sort(), extra);
+  assert.ok(list.includes(SEED_AFTER), "the seed point is in the list");
   let live;
-  assert.doesNotThrow(() => { live = build(liveOrder(list), extra); }, "the live-order build applies");
+  assert.doesNotThrow(() => { live = build(liveOrder(list), extra, { seedAfter: SEED_AFTER }); }, "the live-order build applies");
+  const byName = build([...list].sort(), extra, { seedAfter: SEED_AFTER });
   assert.deepEqual(master(live), master(byName), "name order and live order give the same schema");
   for (const d1 of [byName, live]) {
     const have = d1.rows("SELECT name FROM sqlite_master WHERE type = 'trigger'").map((r) => r.name);
@@ -407,6 +433,16 @@ test("LS-10: live order: the frozen 24, then 0030 and up, then any other file gi
   // What the test is for: a later file numbered under 0030 that passes in name order and breaks on live.
   const rebuild = `CREATE TABLE feedback_syn AS SELECT * FROM feedback; DROP TABLE feedback; ALTER TABLE feedback_syn RENAME TO feedback;`;
   assert.throws(() => compareOrders([...list, "0027_syn.sql"], { "0027_syn.sql": rebuild }), assert.AssertionError, "a rebuild of a sealed table drops its triggers on live");
-  const rows = "INSERT INTO items (id, nm_rowid, source_key, ticker, url, title, nm_first_seen, ingested_at) VALUES (9, 9, 'syn_src', 'TS2', 'https://example.com/syn-9', 'Synthetic item 9', '2026-01-15', '2026-01-15'); DELETE FROM items WHERE id = 9;";
-  assert.throws(() => compareOrders([...list, "0027_syn.sql"], { "0027_syn.sql": rows }), assert.AssertionError, "a row delete aborts on live");
+  // A later file that changes a row already in a sealed table (live has rows there before 0030).
+  const changes = {
+    "an update": ["UPDATE feedback SET label = label;", "feedback is append-only"],
+    "an upsert-update": ["INSERT INTO feedback (id, item_id, label, created_at) SELECT id, item_id, label, created_at FROM feedback WHERE true ON CONFLICT (id) DO UPDATE SET label = excluded.label;", "feedback is append-only"],
+    "a schema-prefixed update": ["UPDATE main.feedback SET label = label;", "feedback is append-only"],
+    "a schema-prefixed delete": ["DELETE FROM main.aux_items WHERE id > 0;", "aux_items rows are never deleted"],
+  };
+  for (const [what, [sql, abort]] of Object.entries(changes)) {
+    assert.throws(() => compareOrders([...list, "0027_syn.sql"], { "0027_syn.sql": sql }),
+      (e) => e instanceof assert.AssertionError && e.message.includes("the live-order build applies") && e.message.includes(abort),
+      `${what} of a sealed row aborts on live`);
+  }
 });
