@@ -199,24 +199,33 @@ export async function backfillInputs(env, body) {
     for (const p of plan) { tally[TIER_KEY[p.tier]] += 1; stamped += 1; }
   } else {
     // Texts first, each batch on its own; then each grade's input and stamp, side by side in one batch.
-    for (const part of chunk(fresh, TEXTS_PER_BATCH)) {
-      await db.batch(part.map(([sha, text]) => db.prepare(LEDGER_SQL.S2_TEXT).bind(sha, "input", text.length, text, at)));
-    }
-    for (const part of chunk(plan, ROWS_PER_BATCH)) {
-      const stmts = [];
-      for (const p of part) {
-        const { r } = p;
-        stmts.push(pipeline === "aux"
-          ? db.prepare(B2.aux).bind(r.universe_id, p.tier, r.item_id, p.subject == null ? null : String(p.subject), r.grade_id, at, p.meta, p.sha, p.chars,
-            r.excerpt_status ?? null)
-          : db.prepare(B2.coverage).bind(r.universe_id, p.tier, r.item_id, p.subject == null ? null : String(p.subject), r.grade_id, at, p.meta, p.sha, p.chars,
-            r.excerpt_status ?? null, r.excerpt_cap ?? null));
-        stmts.push(db.prepare(B3[pipeline]).bind(r.grade_id, at));
+    // A page is several batch calls and the ones before a failure stay written: a failure then answers an
+    // error that still counts what landed (failed: 1, so index.js audits it) and names the same page again.
+    let textsNew = 0;
+    try {
+      for (const part of chunk(fresh, TEXTS_PER_BATCH)) {
+        await db.batch(part.map(([sha, text]) => db.prepare(LEDGER_SQL.S2_TEXT).bind(sha, "input", text.length, text, at)));
+        textsNew += part.length;
       }
-      const res = await db.batch(stmts);
-      part.forEach((p, k) => {
-        if (changesOf(res?.[2 * k + 1]) > 0) { tally[TIER_KEY[p.tier]] += 1; stamped += 1; }
-      });
+      for (const part of chunk(plan, ROWS_PER_BATCH)) {
+        const stmts = [];
+        for (const p of part) {
+          const { r } = p;
+          stmts.push(pipeline === "aux"
+            ? db.prepare(B2.aux).bind(r.universe_id, p.tier, r.item_id, p.subject == null ? null : String(p.subject), r.grade_id, at, p.meta, p.sha, p.chars,
+              r.excerpt_status ?? null)
+            : db.prepare(B2.coverage).bind(r.universe_id, p.tier, r.item_id, p.subject == null ? null : String(p.subject), r.grade_id, at, p.meta, p.sha, p.chars,
+              r.excerpt_status ?? null, r.excerpt_cap ?? null));
+          stmts.push(db.prepare(B3[pipeline]).bind(r.grade_id, at));
+        }
+        const res = await db.batch(stmts);
+        part.forEach((p, k) => {
+          if (changesOf(res?.[2 * k + 1]) > 0) { tally[TIER_KEY[p.tier]] += 1; stamped += 1; }
+        });
+      }
+    } catch (e) {
+      return { error: `ledger backfill_inputs failed: ${String(e?.message ?? e).slice(0, 200)}`, action: "backfill_inputs", pipeline, dry_run: false,
+        max_grade_id: cut, scanned: rows.length, stamped, ...tally, texts_new: textsNew, failed: 1, next_after_id: after, done: false };
     }
   }
   return {

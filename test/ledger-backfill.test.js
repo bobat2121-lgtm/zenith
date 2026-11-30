@@ -224,6 +224,54 @@ test("LB-2: idempotent: a second full run stamps 0 and writes 0 rows; a page int
   assert.equal(s3.for_grade_id, t3.title);
 });
 
+test("LB-2b: a page of several batch calls that fails part way answers 400 with the counts that landed; the real call is audited; the sums still add up", async () => {
+  const env = newEnv();
+  const SENT = "SYNSENTINELPB";
+  const graded = iso(-20 * HOUR);
+  for (let k = 0; k < 50; k++) {
+    const excerpt = k % 3 === 0 ? null : `${SENT} text ${k}`;
+    addGrade(env, addItem(env, { title: `${SENT} title ${k}`, excerpt, excerpt_at: k % 3 === 2 ? iso(-21 * HOUR) : null }), { at: graded, pointer: true });
+  }
+  const cut = maxId(env, "grades");
+  const want = one(env, TIER_SQL.coverage, cut);
+  assert.equal(want.n, 50);
+  // The second input-and-stamp batch call of the page (grades 21 to 40) fails once.
+  let pairs = 0;
+  const denv = { ...env, DB: wrap(env.DB, { batch: (stmts) => (stmts.some((s) => /INSERT INTO claim_inputs/.test(s.sql)) && ++pairs === 2
+    ? Promise.reject(new Error("syn transient")) : null) }) };
+  const broken = await inputs(denv, "coverage", cut, { dry_run: false });
+  assert.equal(broken.status, 400, broken.text);
+  assert.match(broken.json.error, /^ledger backfill_inputs failed: syn transient/);
+  assert.equal(count(env, "grade_stamps"), 20, "the first batch call landed");
+  assert.deepEqual([broken.json.action, broken.json.pipeline, broken.json.dry_run, broken.json.stamped, broken.json.failed, broken.json.next_after_id,
+    broken.json.done], ["backfill_inputs", "coverage", false, 20, 1, 0, false], "the error counts what landed and names the same page again");
+  const landed = Object.fromEntries(q(env, "SELECT tier, COUNT(*) AS n FROM claim_inputs WHERE kind = 'probable' GROUP BY tier").map((r) => [r.tier, r.n]));
+  assert.deepEqual([broken.json.title, broken.json.feed, broken.json.unchanged, broken.json.changed_after],
+    [landed.probable_title ?? 0, landed.probable_feed ?? 0, landed.probable_unchanged ?? 0, landed.changed_after ?? 0], "tiers of what landed");
+  assert.equal(broken.json.texts_new, count(env, "ledger_texts"));
+  for (const bad of [SENT, "TST", "example.com", "syn_"]) assert.ok(!broken.text.includes(bad), `answer holds ${bad}`);
+  const done = await inputs(denv, "coverage", cut, { dry_run: false });
+  assert.equal(done.status, 200, done.text);
+  assert.deepEqual([done.json.stamped, done.json.done], [30, true]);
+  // The two answers together equal the independent tier count taken before the run, tier by tier.
+  const got = tiersOf([broken.json, done.json]);
+  assert.deepEqual(got, { n: want.n, title: want.title, feed: want.feed, unchanged: want.unchanged, changed_after: want.changed_after });
+  assert.equal(count(env, "grade_stamps"), 50);
+  // One audit row per real call, the failed one included; numbers only.
+  const audits = q(env, "SELECT target_id, after_json FROM audit_log WHERE action = 'admin_run' ORDER BY id");
+  assert.deepEqual(audits.map((x) => x.target_id), ["ledger-backfill_inputs", "ledger-backfill_inputs"]);
+  const after = audits.map((x) => JSON.parse(x.after_json));
+  assert.deepEqual(after.map((x) => [x.stamped, x.failed]), [[20, 1], [30, undefined]]);
+  for (const x of audits) {
+    for (const bad of [SENT, "TST", "example.com", "syn_"]) assert.ok(!x.after_json.includes(bad), `audit holds ${bad}`);
+    for (const v of Object.values(JSON.parse(x.after_json))) assert.equal(typeof v, "number");
+  }
+  // An error before any write of a real run (here a bad cut-over) is still a plain error with no audit row.
+  const other = await inputs(env, "coverage", cut + 1, { dry_run: false });
+  assert.deepEqual([other.status, Object.keys(other.json)], [400, ["error"]]);
+  assert.equal(count(env, "audit_log"), 2);
+});
+
 test("LB-3: a grade with a served stamp is skipped; superseded and cross-ticker grades are stamped", async () => {
   const env = newEnv();
   // Old history: an own-ticker regrade (the older grade is superseded) and a cross-ticker grade.

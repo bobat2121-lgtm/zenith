@@ -743,11 +743,12 @@ export default {
       case "GET /v1/news-ops": return newsOps(env);
       case "GET /v1/recall": return recallRoute(env, url, role);
       case "POST /v1/admin/recall": return recallLoad(env, await readJson(request), who);
-      // Grade ledger: the admin backfills (ledger-admin.js). Dry unless dry_run is false; a real run is audited, counts only.
+      // Grade ledger: the admin backfills (ledger-admin.js). Dry unless dry_run is false; a real run is audited, counts only,
+      // also one that failed part way (its 400 answer carries dry_run false and the counts of what landed).
       case "POST /v1/admin/ledger": {
         const r = await ledgerAdmin(env, await readJson(request));
-        if (r.error) return json(r, 400);
-        return json(r.dry_run === false ? await auditRun(env, who, `ledger-${r.action}`, r) : r);
+        const out = r.dry_run === false ? await auditRun(env, who, `ledger-${r.action}`, r) : r;
+        return json(out, r.error ? 400 : 200);
       }
       // Phase 2: the golden-set replay (replay.js).
       case "POST /v1/replay/claim": return json(await replayClaim(env, await readJson(request)));
