@@ -55,7 +55,8 @@ function cardBadges(rec, current) {
   if (rec.now.state === "skipped") b.push(`skipped: ${rec.now.skip_reason || "no reason"}`);
   if (rec.now.held) b.push("held");
   if (rec.now.muted_source) b.push("muted source");
-  if (!current) b.push("waiting for a grade");
+  // Only a pending or claimed row is ever claimed for a grade (claimable.js); a skipped row is not waiting.
+  if (!current && (rec.now.state === "pending" || rec.now.state === "claimed")) b.push("waiting for a grade");
   if (rec.hidden_by.includes("duplicate")) b.push("duplicate");
   if (rec.hidden_by.includes("covered")) b.push("covered");
   return b;
