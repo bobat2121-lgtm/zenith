@@ -716,6 +716,32 @@
       "status": "private",
       "lane": "private_adjacent"
     },
+    "fmcsa_census": {
+      "entity": "fmcsa",
+      "name": "FMCSA inspection and census records",
+      "status": "program",
+      "lane": "strategic_noncompany",
+      "coverage_subject": true,
+      "affects": [
+        "AUR",
+        "KDK"
+      ],
+      "record": true,
+      "register": true
+    },
+    "fmcsa_inspections": {
+      "entity": "fmcsa",
+      "name": "FMCSA inspection and census records",
+      "status": "program",
+      "lane": "strategic_noncompany",
+      "coverage_subject": true,
+      "affects": [
+        "AUR",
+        "KDK"
+      ],
+      "record": true,
+      "register": true
+    },
     "fmv_planet": {
       "entity": "fmv_planet",
       "name": "FMV (Swedish Defence Materiel Administration)",
@@ -1200,6 +1226,20 @@
     "legistar_elpaso": {
       "entity": "legistar_elpaso",
       "name": "El Paso City Council",
+      "status": "program",
+      "lane": "strategic_noncompany",
+      "coverage_subject": true,
+      "affects": [
+        "AXON",
+        "SERV",
+        "EVLV",
+        "XTRAF"
+      ],
+      "record": true
+    },
+    "legistar_fanout": {
+      "entity": "legistar_fanout",
+      "name": "City and county councils (Legistar fan-out)",
       "status": "program",
       "lane": "strategic_noncompany",
       "coverage_subject": true,

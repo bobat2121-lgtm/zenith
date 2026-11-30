@@ -1069,6 +1069,29 @@
         "KDK"
       ]
     },
+    "fmcsa_inspections": {
+      "role": "program",
+      "affects": [
+        "AUR",
+        "KDK"
+      ]
+    },
+    "fmcsa_census": {
+      "role": "program",
+      "affects": [
+        "AUR",
+        "KDK"
+      ]
+    },
+    "legistar_fanout": {
+      "role": "customer",
+      "affects": [
+        "AXON",
+        "SERV",
+        "EVLV",
+        "XTRAF"
+      ]
+    },
     "grrr_policy": {
       "role": "program",
       "affects": [
