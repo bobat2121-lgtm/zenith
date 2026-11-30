@@ -58,7 +58,10 @@ DOWN_REASONS = [v for v, _ in REASONS[:6]]
 UP_REASONS = ["missed_detail"]
 SIGNALS = {60: "Broad 60+", 70: "Balanced 70+", 80: "Tight 80+", 90: "Lead 90+"}
 # What each label does (the "How labels work" popover; plain text, our own words).
-LABEL_GUIDE = [
+# Two versions: the feed answers raise_on (true while a Medium or Too low raises its own
+# card to the 70 line). Without it (an older zenith-core, or the raise switched off) the
+# app shows the _PLAIN text, so the words always match what the feed did.
+LABEL_GUIDE_PLAIN = [
     ("High", "must see. Always shows in For You, whatever the score. Teaches the grader to score items like this 80+."),
     ("Medium", "worth knowing. Teaches the grader that items like this belong around 60-89. Where the card shows doesn't change."),
     ("Low", "minor. Teaches the grader 30-69. Where the card shows doesn't change."),
@@ -66,11 +69,36 @@ LABEL_GUIDE = [
     ("Too high / Too low", "the score is off in that direction. Teaches the grader. Where the card shows doesn't change."),
     ("Reason (optional)", "tells the grader why, e.g. stale, wrong company or marketing."),
 ]
+LABEL_GUIDE = [
+    ("High", "must see. Shows in For You whatever the score, unless the card is a duplicate, skipped, held or from a "
+             "muted source, and pins like a Lead while recent. Marked \"Raised by you\"; the grader's score stays on "
+             "the card. Teaches the grader to score items like this 80+."),
+    ("Medium", "worth knowing. Raises this card into For You at the Balanced 70+ and Broad 60+ settings, marked "
+               "\"Raised by you\"; the grader's score stays on the card. Teaches the grader that items like this "
+               "belong around 60-89."),
+    ("Low", "minor. Teaches the grader 30-69. Where the card shows doesn't change."),
+    ("Noise", "not useful. Removes the card from For You. Teaches the grader to score items like this under 30."),
+    ("Too low", "the score should be higher. Raises this card into For You like Medium. Teaches the grader."),
+    ("Too high", "the score should be lower. Teaches the grader. Where the card shows doesn't change."),
+    ("Reason (optional)", "tells the grader why, e.g. stale, wrong company or marketing."),
+]
 LABEL_GUIDE_FOOTER = ("A label never rewrites this card's score. Every hourly grader run reads your labels from the last "
                       "30 days and applies them to similar new items. You can change a label any time; the latest one counts.")
+# The footer's last sentence, shown only while the feed answers raise_on.
+LABEL_GUIDE_RAISE_NOTE = "A raise moves only its own card."
 # The label control's tooltip: the guide, shortened.
-LABEL_HELP = ("High: always in For You. Noise: out of For You. Medium, Low, Too high, Too low: the card stays where it is. "
-              "Every label teaches the grader on its hourly run; it never rewrites this card's score.")
+LABEL_HELP_PLAIN = ("High: always in For You. Noise: out of For You. Medium, Low, Too high, Too low: the card stays where it is. "
+                    "Every label teaches the grader on its hourly run; it never rewrites this card's score.")
+LABEL_HELP = ("High: always in For You. Medium and Too low: raised to your For You line (70). Noise: out of For You. "
+              "Low and Too high: the card stays where it is. Every label teaches the grader on its hourly run; it never "
+              "rewrites this card's score.")
+# A Medium or Too low ranks its card at this line (zenith-core raise.js RAISE_RANK).
+RAISE_LINE = 70
+RAISE_LABELS = ("medium", "too_low")
+# For You ranks a demoted source's cards this many points lower (zenith-core tuning.js DEMOTE_POINTS).
+DEMOTE_POINTS = 15
+# Session key: whether the last feed answer was built with the raise in effect.
+RAISE_ON = "raise_on"
 PAGE_SIZE = 40
 MAX_LIMIT = 200
 # Band names double as CSS classes, so only these reach a class attribute.
@@ -106,7 +134,9 @@ def feed_params(mode: str, min_score: int | None, unlabeled: bool) -> dict:
     For You: graded at or above the Signal floor, recent Leads pinned first (the
     API's default); zenith-core also keeps every card you labelled High (graded or
     not, recent ones pinned, owner_pick when only your label put it there) and drops
-    every card you labelled Noise. Latest: newest first, everything not skipped, pending included.
+    every card you labelled Noise. When the feed answers raise_on, a card you labelled
+    Medium or Too low also ranks at the 70 line, so it shows at Balanced 70+ and Broad 60+.
+    Latest: newest first, everything not skipped, pending included.
     To label: graded cards you have not labelled, the ones that teach the grader most
     first (sort=to_label); Unlabeled only is implied.
     """
@@ -136,19 +166,56 @@ def label_choices(it: dict) -> list[str]:
     return [v for v, _ in LABELS] + ([v for v, _ in DIRECTIONAL] if it.get("score") is not None else [])
 
 
-def label_toast(label: str) -> str:
-    """What a label click did, in the toast: High pins, Noise removes, the rest teach."""
-    text = LABEL_TEXT.get(label, label)
+def label_guide(raise_on: bool) -> list[tuple[str, str]]:
+    """The "How labels work" rows: the raise wording only while the feed answers raise_on."""
+    return LABEL_GUIDE if raise_on else LABEL_GUIDE_PLAIN
+
+
+def label_guide_footer(raise_on: bool) -> str:
+    return f"{LABEL_GUIDE_FOOTER} {LABEL_GUIDE_RAISE_NOTE}" if raise_on else LABEL_GUIDE_FOOTER
+
+
+def label_help(raise_on: bool) -> str:
+    """The label control's tooltip, worded like the guide."""
+    return LABEL_HELP if raise_on else LABEL_HELP_PLAIN
+
+
+def feed_raise_on(answers) -> bool:
+    """True only when every feed answer of one load says raise_on (missing reads false)."""
+    answers = list(answers)
+    return bool(answers) and all(isinstance(a, dict) and bool(a.get("raise_on")) for a in answers)
+
+
+def for_you_score(it: dict):
+    """The card's For You score: the grader's score, less DEMOTE_POINTS for a demoted source."""
+    score = it.get("score")
+    if not isinstance(score, (int, float)) or isinstance(score, bool):
+        return None
+    return score - (DEMOTE_POINTS if it.get("demoted") else 0)
+
+
+def label_toast(label: str, text: str | None = None, *, raise_on: bool = False, score=None, floor=None) -> str:
+    """What a label click did, in the toast: High pins, Noise removes, the rest teach.
+    While the feed answers raise_on, Medium and Too low say whether they raised the card:
+    only one under the 70 line (score: its For You score) moves, and at Tight 80+ or
+    Lead 90+ (floor) a card ranked 70 shows only at the lower settings."""
+    text = text or LABEL_TEXT.get(label, label)
     if label == "high":
         return f"Labeled {text}: pinned to For You"
     if label == "noise":
         return f"Labeled {text}: removed from For You"
+    if raise_on and label in RAISE_LABELS:
+        if score is not None and score >= RAISE_LINE:
+            return f"Labeled {text}"
+        if floor is not None and floor > RAISE_LINE:
+            return f"Labeled {text}: raised to 70. Shows at Balanced 70+ and Broad 60+"
+        return f"Labeled {text}: raised to your For You line (70)"
     return f"Labeled {text}: the grader will learn from it"
 
 
-def note_toast(before: str | None, label: str) -> str:
+def note_toast(before: str | None, label: str, **raise_kw) -> str:
     """The toast after Save in "Why it matters": what the label did too, when the note changed it."""
-    return "Saved" if before == label else f"Saved · {label_toast(label)}"
+    return "Saved" if before == label else f"Saved · {label_toast(label, **raise_kw)}"
 
 
 def reason_choices(label: str | None) -> list[str]:
@@ -436,8 +503,18 @@ def card_html(page: FeedPage, it: dict) -> str:
     age = f'<span class="z-age" title="first seen {html.escape(str(seen or ""), quote=True)}">{html.escape(ago(seen))}</span>' if seen else ""
     # The event date, when it is older than news-monitor's first sighting.
     event = f'<span class="z-age">· event {html.escape(short_date(it["event_date"]))}</span>' if it.get("event_date") else ""
-    # In For You only because of the owner's High (zenith-core owner_pick).
-    pick = '<span class="z-badge pick">Your pick</span>' if it.get("owner_pick") else ""
+    # Your label put the card above the grader's score (zenith-core raised). An older
+    # zenith-core sends only owner_pick: in For You only because of the owner's High.
+    if it.get("raised"):
+        tip = html.escape("Your label put this card above the grader's score. The grader's score is unchanged.", quote=True)
+        pick = f'<span class="z-badge raised" title="{tip}">{html.escape("Raised by you")}</span>'
+    else:
+        pick = '<span class="z-badge pick">Your pick</span>' if it.get("owner_pick") else ""
+    # Lifted by tuning (zenith-core lifted, points above the grader's score); none until the lift is on.
+    lifted = it.get("lifted")
+    if isinstance(lifted, (int, float)) and not isinstance(lifted, bool) and lifted > 0:
+        tip = html.escape("You raised three or more similar cards. Upward only.", quote=True)
+        pick += f'<span class="z-badge raised" title="{tip}">{html.escape(f"Lifted by your tuning +{lifted:g}")}</span>'
     head = (f'<b class="z-name">{name}</b><span class="z-badge src">{html.escape(tag)}</span>'
             f'{band_badge(it)}{pick}{age}{event}{extra}')
     title_text = html.escape(link_text(it))
@@ -1819,9 +1896,24 @@ def post_label(page: FeedPage, it: dict, label: str, note: str | None = None, re
 
 def fetch_items(page: FeedPage, params: dict, picked: tuple) -> list[dict]:
     if not picked:
-        return get_json(page.feed_path, tuple(sorted(params.items())))["items"]
-    return merge_items((get_json(page.feed_path, tuple(sorted({**params, page.filter_param: p}.items())))["items"]
-                        for p in picked), params.get("sort"))
+        data = get_json(page.feed_path, tuple(sorted(params.items())))
+        # The guide, the label help and the toast follow the feed's raise_on.
+        st.session_state[RAISE_ON] = feed_raise_on([data])
+        return data["items"]
+    answers = [get_json(page.feed_path, tuple(sorted({**params, page.filter_param: p}.items()))) for p in picked]
+    st.session_state[RAISE_ON] = feed_raise_on(answers)
+    return merge_items((a["items"] for a in answers), params.get("sort"))
+
+
+def raise_on_now() -> bool:
+    """The last feed answer's raise_on (false before any feed has answered)."""
+    return bool(st.session_state.get(RAISE_ON))
+
+
+def shown_floor(page: FeedPage):
+    """The Signal floor of the list the card was shown in: For You's min_score, else None."""
+    sig = st.session_state.get(f"{page.kind}-sig") or ((), ())
+    return dict(sig[0]).get("min_score")
 
 
 # ---- labels -------------------------------------------------------------------
@@ -1874,7 +1966,12 @@ def _on_label(page: FeedPage, it: dict, key: str) -> None:
         return
     st.session_state[seen] = value
     _remember(page, it, key, value, None, "")
-    _flash(label_toast(value))
+    _flash(label_toast(value, **_raise_kw(page, it)))
+
+
+def _raise_kw(page: FeedPage, it: dict) -> dict:
+    # What the toast needs to say whether a Medium or Too low raised this card.
+    return {"raise_on": raise_on_now(), "score": for_you_score(it), "floor": shown_floor(page)}
 
 
 def _on_reason(page: FeedPage, it: dict, key: str, rkey: str) -> None:
@@ -1911,7 +2008,7 @@ def _on_note(page: FeedPage, it: dict, key: str) -> None:
     st.session_state[f"{key}:srv"] = value
     st.session_state[f"{key}:note"] = ""
     _remember(page, it, key, value, reason, note)
-    _flash(note_toast(before, value))
+    _flash(note_toast(before, value, **_raise_kw(page, it)))
 
 
 def card_key(page: FeedPage, it: dict) -> str:
@@ -1964,7 +2061,7 @@ def render_card(page: FeedPage, it: dict) -> None:
     # One wrapping row (not fixed columns): each button keeps its word on one
     # line, and on a narrow screen the row breaks onto a second line inside the card.
     row = st.container(horizontal=True, gap="small", vertical_alignment="center", key=f"zlabels-{key}")
-    row.segmented_control("Label", choices, format_func=LABEL_TEXT.get, required=True, key=key, help=LABEL_HELP,
+    row.segmented_control("Label", choices, format_func=LABEL_TEXT.get, required=True, key=key, help=label_help(raise_on_now()),
                           label_visibility="collapsed", width="content", on_change=_on_label, args=(page, it, key))
     with row.popover("Why it matters", width="content"):
         st.text_area("Your note", key=f"{key}:note", placeholder="One line on why this matters (or doesn't)")
@@ -2065,11 +2162,12 @@ def _metrics(page: FeedPage, stats: dict) -> None:
         st.caption(f"Last auxiliary ingest {ago(last)} ago" if last else "No auxiliary ingest yet")
 
 
-def label_guide() -> None:
-    """The "How labels work" popover: what each label does, in plain words (our own text)."""
-    for name, text in LABEL_GUIDE:
+def show_label_guide(raise_on: bool) -> None:
+    """The "How labels work" popover: what each label does, in plain words (our own text),
+    worded by the feed's raise_on."""
+    for name, text in label_guide(raise_on):
         st.markdown(f"**{name}:** {text}")
-    st.caption(LABEL_GUIDE_FOOTER)
+    st.caption(label_guide_footer(raise_on))
 
 
 def health_strip() -> None:
@@ -2147,7 +2245,8 @@ def render(page: FeedPage) -> None:
     mode = ctl.segmented_control("Sort", MODES, default=MODES[0], required=True, key=f"{page.kind}-mode",
                                  label_visibility="collapsed", width="content", persist_state="session") or MODES[0]
     with ctl.popover("How labels work", width="content"):
-        label_guide()
+        # Filled after the feed has answered, so its words follow this run's raise_on.
+        guide = st.empty()
     if page.kind == "cov":
         health_strip()
         grader_strip()
@@ -2184,6 +2283,8 @@ def render(page: FeedPage) -> None:
         # The shown companies: the filter's picks, else every covered ticker.
         site_changes(picked or options)
     feed(page, tuple(sorted(feed_params(mode, min_score, unlabeled).items())), tuple(picked))
+    with guide.container():
+        show_label_guide(raise_on_now())
 
 
 # ---- Tuning page ------------------------------------------------------------------

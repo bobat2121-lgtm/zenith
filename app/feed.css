@@ -44,6 +44,8 @@ a { color: var(--z-red-text) !important; }
 .z-badge.duplicate, .z-badge.covered, .z-badge.other { color: var(--z-faint); border-style: dotted; }
 .z-badge.also { color: var(--z-text); }
 .z-badge.pick { border-color: var(--z-red-text); color: var(--z-text); }
+/* "Raised by you" and "Lifted by your tuning": the same look as "Your pick". */
+.z-badge.raised { border-color: var(--z-red-text); color: var(--z-text); }
 .z-badge.src { font-weight: 600; }
 
 /* One hairline between cards (keyed card containers carry st-key-zcard-*). */

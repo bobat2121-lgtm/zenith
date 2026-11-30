@@ -296,6 +296,7 @@ class FakeApi:
         self.missing: set[str] = set()
         self.old_feed = False  # True: a feed from before round 4, without my_reason
         self.by_ticker: dict[str, list[dict]] | None = None  # /v1/feed?ticker= answers, per ticker
+        self.raise_on = None  # None: the feeds answer no raise_on key (a zenith-core before it)
 
     def get(self, url, headers=None, params=None, timeout=None):
         path = url.removeprefix(API)
@@ -328,7 +329,10 @@ class FakeApi:
             # For You (Z13): a card whose latest label is Noise leaves it.
             last = {(b["item_id"], b.get("ticker")): b.get("label") for p, b, _ in self.posts if p.endswith("/feedback")}
             items = [i for i in items if last.get((i["item_id"], i.get("grade_ticker") or i.get("ticker"))) != "noise"]
-        return Resp({"items": items, "next_before_id": None})
+        answer = {"items": items, "next_before_id": None}
+        if path in ("/v1/feed", "/v1/aux/feed") and self.raise_on is not None:
+            answer["raise_on"] = self.raise_on
+        return Resp(answer)
 
     def post(self, url, headers=None, json=None, timeout=None):
         path = url.removeprefix(API)
@@ -1640,7 +1644,8 @@ class AddendumPages(AppBase):
 
     def test_label_control_has_the_short_help(self):
         self.run_app()
-        self.assertEqual(self.at.segmented_control(key="cov-lbl-11-RCAT").help, zf.LABEL_HELP)
+        # FakeApi's feed answers carry no raise_on (a zenith-core before it): today's help.
+        self.assertEqual(self.at.segmented_control(key="cov-lbl-11-RCAT").help, zf.LABEL_HELP_PLAIN)
         self.assertIn("High: always in For You", zf.LABEL_HELP)
         self.assertIn("Noise: out of For You", zf.LABEL_HELP)
 
@@ -2401,3 +2406,248 @@ class ShowPages(AppBase):
         self.api.missing.add("/v1/recall")
         self.open_page("tuning")
         self.assertIn("Recall not available yet.", self.captions())
+
+
+# ---- grade ledger GL-C2: raise wording and marks, chosen by the feed's raise_on ----------
+# Synthetic fixtures only: TST, syn_* source keys, example.com links.
+RAISE_COV = {"item_id": 7001, "ticker": "TST", "grade_ticker": "TST", "grade_id": 7101, "source_key": "syn_a",
+             "title": "TST synthetic contract note", "url": "https://example.com/tst-1", "first_seen": iso(3),
+             "state": "graded", "score": 45, "band": "borderline", "why": "Synthetic follow-on order.", "pinned": 0,
+             "label": None, "owner_pick": 0, "raised": 0, "raised_in": 0}
+RAISE_AUX = {"item_id": 7501, "entity": "Syn Robotics", "entity_key": "syn_robotics", "status": "private",
+             "source_key": "syn_b", "title": "Syn Robotics synthetic update", "url": "https://example.com/syn-b",
+             "first_seen": iso(4), "state": "graded", "score": 52, "band": "borderline", "why": "Synthetic partner news.",
+             "pinned": 0, "reads_through": [], "label": None, "owner_pick": 0, "raised": 0, "raised_in": 0}
+RAISED_TOAST = "Labeled {}: raised to your For You line (70)"
+RAISED_HIGH_FLOOR_TOAST = "Labeled {}: raised to 70. Shows at Balanced 70+ and Broad 60+"
+PLAIN_TOAST = "Labeled {}: the grader will learn from it"
+
+
+class RaiseFunctions(unittest.TestCase):
+    def test_a_rc_1_label_guide_names_every_label(self):
+        names = [n for n, _ in zf.LABEL_GUIDE]
+        self.assertEqual(names, ["High", "Medium", "Low", "Noise", "Too low", "Too high", "Reason (optional)"])
+        guide = dict(zf.LABEL_GUIDE)
+        self.assertIn("For You", guide["Medium"])
+        self.assertIn("For You", guide["Too low"])
+        self.assertIn("Raised by you", guide["Medium"])
+        # The hides still win over High (the item page says so too).
+        self.assertIn("unless the card is a duplicate, skipped, held or from a muted source", guide["High"])
+        self.assertIn("Where the card shows doesn't change", guide["Low"])
+        self.assertIn("Where the card shows doesn't change", guide["Too high"])
+        for text in (zf.LABEL_HELP, zf.LABEL_HELP_PLAIN):
+            self.assertIn("High: always in For You", text)
+            self.assertIn("Noise: out of For You", text)
+        self.assertIn("Medium and Too low: raised to your For You line (70)", zf.LABEL_HELP)
+        # Today's words are kept under the _PLAIN names.
+        self.assertIn("Where the card shows doesn't change", dict(zf.LABEL_GUIDE_PLAIN)["Medium"])
+        self.assertIn("Medium, Low, Too high, Too low: the card stays where it is", zf.LABEL_HELP_PLAIN)
+        self.assertIs(zf.label_guide(True), zf.LABEL_GUIDE)
+        self.assertIs(zf.label_guide(False), zf.LABEL_GUIDE_PLAIN)
+        self.assertEqual(zf.label_help(True), zf.LABEL_HELP)
+        self.assertEqual(zf.label_help(False), zf.LABEL_HELP_PLAIN)
+        self.assertEqual(zf.label_guide_footer(False), zf.LABEL_GUIDE_FOOTER)
+        self.assertEqual(zf.label_guide_footer(True), f"{zf.LABEL_GUIDE_FOOTER} A raise moves only its own card.")
+        self.assertNotIn("A raise", zf.LABEL_GUIDE_FOOTER)
+
+    def test_a_rc_2_label_toast_follows_raise_on_score_and_floor(self):
+        for label, text in (("medium", "Medium"), ("too_low", "Too low")):
+            for floor in (70, 60, None):
+                for score in (45, 69, None):
+                    self.assertEqual(zf.label_toast(label, raise_on=True, score=score, floor=floor), RAISED_TOAST.format(text))
+            for floor in (80, 90):
+                self.assertEqual(zf.label_toast(label, raise_on=True, score=45, floor=floor),
+                                 RAISED_HIGH_FLOOR_TOAST.format(text))
+            for floor in (60, 70, 80, 90, None):
+                for score in (70, 85):  # at or above the line: nothing moved
+                    self.assertEqual(zf.label_toast(label, raise_on=True, score=score, floor=floor), f"Labeled {text}")
+            # Without raise_on (an older zenith-core, the kill switch, a fallback): today's text.
+            self.assertEqual(zf.label_toast(label), PLAIN_TOAST.format(text))
+            self.assertEqual(zf.label_toast(label, raise_on=False, score=45, floor=70), PLAIN_TOAST.format(text))
+            self.assertEqual(zf.label_toast(label, text, raise_on=True, score=45, floor=70), RAISED_TOAST.format(text))
+        for raise_on in (True, False):
+            for score, floor in ((45, 70), (95, 90), (None, None)):
+                kw = {"raise_on": raise_on, "score": score, "floor": floor}
+                self.assertEqual(zf.label_toast("high", **kw), "Labeled High: pinned to For You")
+                self.assertEqual(zf.label_toast("noise", **kw), "Labeled Noise: removed from For You")
+                self.assertEqual(zf.label_toast("low", **kw), PLAIN_TOAST.format("Low"))
+                self.assertEqual(zf.label_toast("too_high", **kw), PLAIN_TOAST.format("Too high"))
+        # The toast reads the card's For You score: a demoted source's card counts 15 lower.
+        self.assertEqual(zf.for_you_score({"score": 80, "demoted": 1}), 65)
+        self.assertEqual(zf.for_you_score({"score": 80, "demoted": 0}), 80)
+        self.assertEqual(zf.for_you_score({"score": 80}), 80)
+        self.assertIsNone(zf.for_you_score({"score": None}))
+        self.assertIsNone(zf.for_you_score({}))
+        self.assertIsNone(zf.for_you_score({"score": True}))
+        demoted = zf.for_you_score({"score": 80, "demoted": 1})
+        self.assertEqual(zf.label_toast("medium", raise_on=True, score=demoted, floor=70), RAISED_TOAST.format("Medium"))
+        # The note's Save toast words its label the same way.
+        self.assertEqual(zf.note_toast(None, "medium", raise_on=True, score=45, floor=70),
+                         f"Saved · {RAISED_TOAST.format('Medium')}")
+        self.assertEqual(zf.note_toast("medium", "medium", raise_on=True, score=45, floor=70), "Saved")
+        self.assertEqual(zf.note_toast(None, "medium"), f"Saved · {PLAIN_TOAST.format('Medium')}")
+
+    def test_a_rc_5_feed_raise_on_reads_every_answer(self):
+        self.assertFalse(zf.feed_raise_on([]))
+        self.assertFalse(zf.feed_raise_on([{"items": []}]))  # an older zenith-core: no key
+        self.assertFalse(zf.feed_raise_on([{"items": [], "raise_on": False}]))
+        self.assertTrue(zf.feed_raise_on([{"items": [], "raise_on": True}]))
+        # Several picked names: the raise wording only when every answer had it in effect.
+        self.assertTrue(zf.feed_raise_on([{"raise_on": True}, {"raise_on": True}]))
+        self.assertFalse(zf.feed_raise_on([{"raise_on": True}, {"raise_on": False}]))
+        self.assertFalse(zf.feed_raise_on([{"raise_on": True}, {"items": []}]))
+        self.assertFalse(zf.feed_raise_on([None]))
+
+    def test_a_rc_3_card_html_marks_raised_and_lifted_cards(self):
+        for page, base in ((zf.COVERAGE, RAISE_COV), (zf.AUXILIARY, RAISE_AUX)):
+            raised = zf.card_html(page, dict(base, raised=1, owner_pick=1))
+            self.assertIn('<span class="z-badge raised" title="Your label put this card above the grader&#x27;s score. '
+                          'The grader&#x27;s score is unchanged.">Raised by you</span>', raised)
+            self.assertNotIn("Your pick", raised)
+            self.assertIn(f"{base['score']} · borderline", raised)  # the grader's score stays on the card
+            # An older zenith-core sends owner_pick only.
+            older = zf.card_html(page, dict(base, raised=None, owner_pick=1))
+            self.assertIn('<span class="z-badge pick">Your pick</span>', older)
+            self.assertNotIn("Raised by you", older)
+            older = {k: v for k, v in base.items() if k not in ("raised", "raised_in")}
+            self.assertIn("Your pick", zf.card_html(page, dict(older, owner_pick=1)))
+            self.assertNotIn("Raised by you", zf.card_html(page, older))
+            self.assertNotIn("Your pick", zf.card_html(page, base))
+            lifted = zf.card_html(page, dict(base, lifted=4))
+            self.assertIn('<span class="z-badge raised" title="You raised three or more similar cards. Upward only.">'
+                          'Lifted by your tuning +4</span>', lifted)
+            self.assertNotIn("Raised by you", lifted)
+            self.assertIn("Lifted by your tuning +2.5<", zf.card_html(page, dict(base, lifted=2.5)))
+            both = zf.card_html(page, dict(base, raised=1, lifted=3))
+            self.assertLess(both.index("Raised by you"), both.index("Lifted by your tuning +3"))
+            for value in (0, None, -2, True, "4", float("nan")):
+                self.assertNotIn("Lifted", zf.card_html(page, dict(base, lifted=value)))
+            self.assertNotIn("Lifted", zf.card_html(page, base))
+            hostile = zf.card_html(page, dict(base, raised=1, lifted=1, title="<script>alert(1)</script> syn",
+                                               why="<b>bold</b>"))
+            self.assertNotIn("<script>", hostile)
+            self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt; syn", hostile)
+            self.assertIn("&lt;b&gt;bold&lt;/b&gt;", hostile)
+
+    def test_a_rc_3_raised_badge_looks_like_your_pick(self):
+        self.assertEqual(css_rule(".z-badge.raised {").split("{", 1)[1].strip(),
+                         css_rule(".z-badge.pick {").split("{", 1)[1].strip())
+
+
+class RaisePages(AppBase):
+    def guide_text(self) -> str:
+        return "\n".join([m.value for m in self.at.markdown] + [c.value for c in self.at.caption])
+
+    def assert_guide(self, raise_on: bool):
+        text = self.guide_text()
+        shown, other = (zf.LABEL_GUIDE, zf.LABEL_GUIDE_PLAIN) if raise_on else (zf.LABEL_GUIDE_PLAIN, zf.LABEL_GUIDE)
+        for name, line in shown:
+            self.assertIn(f"**{name}:** {line}", text)
+        for name, line in other:
+            if (name, line) not in shown:
+                self.assertNotIn(f"**{name}:** {line}", text)
+        self.assertIn(zf.label_guide_footer(raise_on), [c.value for c in self.at.caption])
+        self.assertEqual(raise_on, "A raise moves only its own card." in text)
+
+    def with_raise_card(self, raise_on):
+        self.api.raise_on = raise_on
+        self.api.items["/v1/feed"].append(copy.deepcopy(RAISE_COV))
+        self.api.items["/v1/aux/feed"].append(copy.deepcopy(RAISE_AUX))
+
+    def label_medium(self, key: str) -> list[str]:
+        self.at.segmented_control(key=key).set_value("medium")
+        self.run_app()
+        return [t.value for t in self.at.toast]
+
+    def test_a_rc_4_no_pandas_with_raised_cards(self):
+        self.with_raise_card(True)
+        self.api.items["/v1/feed"][-1].update(raised=1, raised_in=1, lifted=3)
+        self.run_app()
+        card = [c for c in self.cards() if "TST synthetic contract note" in c]
+        self.assertEqual(len(card), 1)
+        self.assertIn("Raised by you", card[0])
+        self.assertIn("Lifted by your tuning +3", card[0])
+        self.assertEqual(sum("Raised by you" in c for c in self.cards()), 1)
+        self.assertNotIn("pandas", sys.modules)
+
+    def test_a_rc_5_older_core_keeps_todays_wording(self):
+        self.with_raise_card(None)  # no raise_on key at all
+        self.run_app()
+        self.assert_guide(False)
+        key = zf.card_key(zf.COVERAGE, RAISE_COV)
+        self.assertEqual(self.at.segmented_control(key=key).help, zf.LABEL_HELP_PLAIN)
+        self.assertEqual(self.label_medium(key), [PLAIN_TOAST.format("Medium")])
+
+    def test_a_rc_5_kill_switch_keeps_todays_wording(self):
+        self.with_raise_card(False)  # RAISE_OWN_CARD=off, tuning=off or a fallback pass
+        self.run_app()
+        self.assert_guide(False)
+        key = zf.card_key(zf.COVERAGE, RAISE_COV)
+        self.assertEqual(self.at.segmented_control(key=key).help, zf.LABEL_HELP_PLAIN)
+        self.assertEqual(self.label_medium(key), [PLAIN_TOAST.format("Medium")])
+        self.open_aux()
+        self.assert_guide(False)
+        self.assertEqual(self.label_medium(zf.card_key(zf.AUXILIARY, RAISE_AUX)), [PLAIN_TOAST.format("Medium")])
+
+    def test_a_rc_5_raise_on_shows_the_new_wording(self):
+        self.with_raise_card(True)
+        self.run_app()  # one run: the guide is drawn after the feed has answered
+        self.assert_guide(True)
+        key = zf.card_key(zf.COVERAGE, RAISE_COV)
+        self.assertEqual(self.at.segmented_control(key=key).help, zf.LABEL_HELP)
+        self.assertEqual(self.label_medium(key), [RAISED_TOAST.format("Medium")])
+        # A card already at or above the line: nothing moved, so the toast says only the label.
+        self.assertEqual(self.label_medium(zf.card_key(zf.COVERAGE, COVERAGE_ITEMS[0])), ["Labeled Medium"])
+        self.open_aux()
+        self.assert_guide(True)
+        aux_key = zf.card_key(zf.AUXILIARY, RAISE_AUX)
+        self.assertEqual(self.at.segmented_control(key=aux_key).help, zf.LABEL_HELP)
+        self.at.segmented_control(key=aux_key).set_value("too_low")
+        self.run_app()
+        self.assertEqual([t.value for t in self.at.toast], [RAISED_TOAST.format("Too low")])
+
+    def test_a_rc_5_the_wording_follows_the_core_back(self):
+        # After a rollback the next feed answer says raise_on: false and the old words return.
+        self.with_raise_card(True)
+        self.run_app()
+        self.assert_guide(True)
+        self.api.raise_on = False
+        zf.get_json.clear()
+        self.run_app()
+        self.assert_guide(False)
+        self.assertEqual(self.at.segmented_control(key=zf.card_key(zf.COVERAGE, RAISE_COV)).help, zf.LABEL_HELP_PLAIN)
+
+    def test_a_rc_2_toast_at_tight_signal_and_in_latest(self):
+        self.with_raise_card(True)
+        self.run_app()
+        self.at.select_slider(key="cov-signal").set_value(80)
+        self.run_app()
+        self.assertEqual(self.api.feed_calls("/v1/feed")[-1], {"min_score": 80, "limit": 40})
+        key = zf.card_key(zf.COVERAGE, RAISE_COV)
+        self.assertEqual(self.label_medium(key), [RAISED_HIGH_FLOOR_TOAST.format("Medium")])
+        self.at.segmented_control(key="cov-mode").set_value("Latest")
+        self.run_app()
+        self.at.segmented_control(key=key).set_value("too_low")
+        self.run_app()
+        self.assertEqual([t.value for t in self.at.toast], [RAISED_TOAST.format("Too low")])
+
+    def test_a_rc_2_note_save_toast_follows_raise_on(self):
+        self.with_raise_card(True)
+        self.run_app()
+        key = zf.card_key(zf.COVERAGE, RAISE_COV)
+        self.at.text_area(key=f"{key}:note").input("Synthetic note")
+        self.at.radio(key=f"{key}:nl").set_value("medium")
+        self.run_app()
+        self.at.button(key=f"{key}:save").click()
+        self.run_app()
+        self.assertEqual(self.api.posts[-1][1]["label"], "medium")
+        self.assertEqual([t.value for t in self.at.toast], [f"Saved · {RAISED_TOAST.format('Medium')}"])
+
+    def test_a_rc_3_raised_card_shows_raised_by_you_not_your_pick(self):
+        self.with_raise_card(True)
+        self.api.items["/v1/aux/feed"][-1].update(raised=1, raised_in=1, owner_pick=1, label="medium")
+        self.open_aux()
+        card = [c for c in self.cards() if "Syn Robotics synthetic update" in c][0]
+        self.assertIn('<span class="z-badge raised"', card)
+        self.assertIn("Raised by you", card)
+        self.assertNotIn("Your pick", card)
