@@ -11,6 +11,8 @@
 // statement. The quiet list and the calendar are computed in memory (0 rows).
 // The mute fragment arrives as vctx.muted (index.js passes tuning.js MUTED_SQL),
 // so this module never imports tuning.js (the portal import rule, S18).
+// Grade ledger GL-E1 (portal-today-ledger.js), LEDGER_TODAY unset: off. "links": a record link under each
+// card, an Archive link and the strip's archive link (no statement); "1": also the "not shown" line (one more).
 import { html, parseRange, rangeControl, itemCard, tickerHref } from "./portal-html.js";
 import { denied } from "./portal-stub.js";
 import { HELD_SQL, universeSql } from "./lib.js";
@@ -22,6 +24,7 @@ import { expectedEvery, graderStatus, openGap } from "./grader-health.js";
 import { raiseOn, raiseWarnOnce } from "./raise.js";
 // Grade ledger GL-C3: the near-miss strip just above Elsewhere (one more statement on ranges under 14 days; NEAR_MISS=off: none).
 import { raisedSql, placeToday, shelfRows, shelfStrip } from "./portal-raise.js";
+import { ledgerMode, recordLink, archiveItem, shelfMore, loadNotShown, notShownLine, shownFromWindow } from "./portal-today-ledger.js";
 
 export const TODAY_MAX_DAYS = 14;
 export const T1_LIMIT = 400;      // one statement, rejects included (sorted last)
@@ -145,6 +148,7 @@ export async function todayView(vctx) {
   const range = parseRange(url, { now, def: "today", maxDays: TODAY_MAX_DAYS });
   const showRejects = url.searchParams.get("rejects") === "1";
   const db = env.DB;
+  const ledger = ledgerMode(env);
   const on = raiseOn(env);
   const [rowsRes, queue, runsRes, raisedRes, shelfRes] = await Promise.all([
     db.prepare(cardsSql(tickers, muted)).bind(range.fromIso, range.toIso).all(),
@@ -156,6 +160,7 @@ export async function todayView(vctx) {
     // The near-miss strip: the 14 days before the range (fail-open: no strip).
     shelfRows(db, env, { tickers, muted, now, from: range.fromIso }),
   ]);
+  const hidden = ledger === "all" ? await loadNotShown(db, tickers, muted, range, SHOWN_BAND) : null;
   const rows = rowsRes?.results || [];
   const q = { waiting: Number(queue?.waiting) || 0, held: Number(queue?.held) || 0, oldest: queue?.oldest || null };
   const g = graderLine(runsRes?.results || [], now, env);
@@ -163,6 +168,7 @@ export async function todayView(vctx) {
   const split = placed.split;
   const returnTo = todayHref(range, { rejects: showRejects });
   const card = (r) => itemCard(r, { kind: "coverage", now, returnTo, extra: placed.extraOf(r) });
+  const cardL = ledger ? (r) => html`${card(r)}${recordLink(r)}` : card;
 
   const groups = SECTIONS.map(([band, label]) => [label, placed.sections[band] || []]).filter(([, list]) => list.length);
   // Rejects sort last in T1, so a reject among the rows means every non-reject row came back
@@ -175,15 +181,15 @@ export async function todayView(vctx) {
   const body = html`<p class="meta">${range.label} · Updated ${fmtEt(now, { day: false })}</p>
 ${rangeControl(range, PATH, TODAY_MAX_DAYS, { rejects: showRejects ? "1" : null })}
 ${statusStrip(g, q, now)}
-${groups.length ? groups.map(([label, list]) => html`<h2>${label}</h2>${list.map(card)}`) : html`<p class="empty">No cards in this range.</p>`}
+${groups.length ? groups.map(([label, list]) => html`<h2>${label}</h2>${list.map(cardL)}`) : html`<p class="empty">No cards in this range.</p>`}
 ${capped}${placed.more_raised ? html`<p class="meta">More raised cards may exist in this range: pick a shorter range.</p>` : ""}
-${rejectLine(split, range, showRejects)}
-${showRejects && split.rejectCards.length ? html`<h2>Rejects</h2>${split.rejectCards.map(card)}` : ""}
+${rejectLine(split, range, showRejects)}${ledger === "all" ? notShownLine(hidden, shownFromWindow(placed.sections, range, ROW_BAND), range) : ""}
+${showRejects && split.rejectCards.length ? html`<h2>Rejects</h2>${split.rejectCards.map(cardL)}` : ""}
 <h2>Quiet in this range</h2>
 ${quiet.length ? html`<p class="meta">No card at ${QUIET_MIN} or more.</p><ul class="names quiet">${quiet.map(([t, h]) => html`<li><a href="${h}">${t}</a></li>`)}</ul>`
     : html`<p class="empty">Every covered name has a card at ${QUIET_MIN} or more.</p>`}
-${comingUp(tickers, now)}${shelfStrip(shelfRes, { now, returnTo, more: { href: "/p/today?range=14d", text: "Borderline cards of the last 14 days (first 150 cards)" } })}
+${comingUp(tickers, now)}${shelfStrip(shelfRes, { now, returnTo, more: shelfMore(ledger) })}
 <h2>Elsewhere</h2>
-<ul class="names"><li><a href="/p/competitors">Competitors</a></li><li><a href="/p/industry">Industry</a></li><li><a href="/p/rare">Rare finds</a></li></ul>`;
+<ul class="names"><li><a href="/p/competitors">Competitors</a></li><li><a href="/p/industry">Industry</a></li><li><a href="/p/rare">Rare finds</a></li>${ledger ? archiveItem() : ""}</ul>`;
   return { title: "Today", active: "today", body };
 }
