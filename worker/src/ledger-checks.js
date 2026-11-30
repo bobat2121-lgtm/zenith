@@ -31,6 +31,11 @@ export const REPORTED = Object.freeze(["backup", "reachable"]);
 // Shown like REPORTED, stale when the newest is over 9 days old; not in REPORTED, so the report action cannot write them.
 export const WEEKLY = Object.freeze(["recall_edgar", "recall_sample"]);
 const WEEKLY_STALE_MS = 9 * 86_400_000;
+// A weekly id missing from the 14-day read: one read of both ids over the last 60 days (a primary-key range, so
+// GET /v1/ledger never walks the whole table); a weekly tile shows, stale, until its newest row is 60 days old.
+export const WEEKLY_READ_DAYS = 60;
+export const WEEKLY_NEWEST_SQL = `SELECT day, check_id, status, value, expect, detail_json, ran_at FROM ledger_checks
+ WHERE universe_id = ?1 AND day >= ?2 AND check_id IN (${WEEKLY.map((id) => `'${id}'`).join(", ")}) ORDER BY day DESC LIMIT 200`;
 const LABEL = Object.freeze({
   seal: "Grades and labels are sealed",
   evidence_seal: "Evidence tables sealed (applied after 3 clean days)",
@@ -711,10 +716,16 @@ export async function ledgerRoute(env, url, who) {
     rows = await all(env.DB, SQL.tiles, universe, dayOf(now - HISTORY_DAYS * DAY));
     // No 'ran' or 'backup' row in the 14 days: one primary-key read for the newest before them, so a long silence
     // reads stale (not "none") and the backup tile keeps its stale mark.
-    for (const id of ["ran", "backup", ...WEEKLY]) { // RECALL_CHECK: a weekly tile past the 14 days still shows, stale
+    for (const id of ["ran", "backup"]) {
       if (rows.some((r) => r.check_id === id)) continue;
       const r = await first(env.DB, SQL.newest, universe, id);
       if (r) older.push(r);
+    }
+    // RECALL_CHECK: a weekly tile past the 14 days still shows, stale (one read bounded to WEEKLY_READ_DAYS).
+    const absent = WEEKLY.filter((id) => !rows.some((r) => r.check_id === id));
+    if (absent.length) {
+      const weekly = await all(env.DB, WEEKLY_NEWEST_SQL, universe, dayOf(now - WEEKLY_READ_DAYS * DAY));
+      for (const id of absent) { const r = weekly.find((x) => x.check_id === id); if (r) older.push(r); }
     }
   } catch (e) {
     if (/no such table/i.test(String(e?.message ?? e))) return json(EMPTY());

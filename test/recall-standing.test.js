@@ -29,8 +29,8 @@
 //   GR-4b  sec-parties' pause: no fetch, tile warn sec_paused, the next window runs; the news-monitor read
 //          carries LIMIT 5000 and reads its primary key.
 //   GR-5   the Monday windows and the done mark; RECALL_CHECK=off sends no statement; the weekly tiles in
-//          GET /v1/ledger (after the reported ones, stale after 9 days, shown past the 14 days); the report
-//          action cannot write them.
+//          GET /v1/ledger (after the reported ones, stale after 9 days, shown past the 14 days through one read
+//          bounded to 60 days); the report action cannot write them.
 //   GR-6   the sample: deterministic, at most 5 per class and pipeline, the triage score joined, one pick per
 //          week; outcomes after Grade it and a grade; the tile warns on a sampled row graded 40 or more.
 //   GR-7   fail-open: tables missing, a fetch that throws, the cron with the tables missing.
@@ -565,10 +565,11 @@ test("GR-4: without CONTACT_EMAIL nothing is fetched and no lease is taken (tile
 });
 
 test("GR-4: a body is read up to 4 MB (the day counts capped); a 404 is a day with no index; a failure or a redirect stops the run's fetches and the tile is error", async () => {
+  assert.equal(M.RECALL_INDEX_MAX, 4 * 1024 * 1024, "the cap is 4 MB");
   {
     const env = freshEnv();
     seedCiks(env);
-    const pad = "9990009|SYNTHETIC PADDING|8-K|20261130|edgar/data/9990009/9990000000-26-000000.txt\n".repeat(Math.ceil(M.RECALL_INDEX_MAX / 80));
+    const pad ="9990009|SYNTHETIC PADDING|8-K|20261130|edgar/data/9990009/9990000000-26-000000.txt\n".repeat(Math.ceil(M.RECALL_INDEX_MAX / 80));
     const big = `${indexText([line(9990001, "8-K", DAYS[0], accN(1))])}${pad}${line(9990001, "10-Q", DAYS[0], accN(2))}\n`;
     assert.ok(Buffer.byteLength(big) > M.RECALL_INDEX_MAX);
     const { out } = await withFetch((url) => (dayOfUrl(url) === DAYS[0] ? { text: big } : { status: 404 }), () => run(env, W, NOW));
@@ -703,6 +704,11 @@ test("GR-5: GET /v1/ledger shows the weekly tiles after the reported ones with f
   ]);
   assert.deepEqual([g.stale, g.status], [false, "warn"], "a weekly finding shows in the roll-up");
   assert.deepEqual((await get("admin", "?detail=1")).tiles.at(-2).detail, { week: wk, filings: 9 });
+  // The 9-day line: 8.9 days since the run keeps the stored status; 9.1 days is stale.
+  for (const [age, want] of [[8.9, ["warn", "ok"]], [9.1, ["stale", "stale"]]]) {
+    env.DB.db.prepare("UPDATE ledger_checks SET ran_at = ? WHERE check_id LIKE 'recall%'").run(iso(now - age * DAY));
+    assert.deepEqual((await get()).tiles.slice(-2).map((t) => t.status), want, `${age} days since the run`);
+  }
   // Over 9 days since the run: stale (a warning in the roll-up).
   env.DB.db.prepare("UPDATE ledger_checks SET ran_at = ? WHERE check_id LIKE 'recall%'").run(iso(now - 10 * DAY));
   g = await get();
@@ -718,6 +724,59 @@ test("GR-5: GET /v1/ledger shows the weekly tiles after the reported ones with f
     const r = await send(env, "POST", "/v1/admin/ledger", { action: "report", check_id: id, day: yday, status: "ok", value: 1, expect: 0 }, "admin");
     assert.equal(r.status, 400, id);
   }
+});
+
+test("GR-5: GET /v1/ledger reads weekly ids missing from the 14 days with one statement on a 60-day primary-key range; none when both are in the 14 days; a tile shows, stale, until its newest row is 60 days old", async () => {
+  const env = freshEnv();
+  const db = env.DB;
+  const now = Date.now();
+  const dayAgo = (n) => iso(now - n * DAY).slice(0, 10);
+  const put = (day, id, value, ranAt = iso(now - HOUR)) => db.db.prepare(`INSERT INTO ledger_checks (universe_id, day, check_id, status, value, expect,
+      detail_json, ran_at, ms) VALUES ('u1', ?, ?, 'ok', ?, 0, NULL, ?, 1) ON CONFLICT (universe_id, day, check_id) DO UPDATE SET value = excluded.value,
+      ran_at = excluded.ran_at`).run(day, id, value, ranAt);
+  for (const id of C.CHECKS) put(dayAgo(1), id, 0);
+  put(dayAgo(1), "ran", C.CHECKS.length);
+  put(dayAgo(1), "backup", 1);
+  const probe = async () => {
+    const seen = [];
+    env.DB = spyDb(db, { onPrepare: (sql) => seen.push(sql) });
+    try {
+      const g = JSON.parse((await send(env, "GET", "/v1/ledger", undefined, "app")).text);
+      return { g, probes: seen.filter((s) => /FROM ledger_checks/.test(s) && s !== C.CHECK_SQL.tiles) };
+    } finally { env.DB = db; }
+  };
+  const weeklyTiles = (g) => g.tiles.filter((t) => C.WEEKLY.includes(t.id)).map((t) => [t.id, t.status, t.value]);
+  // No weekly row: one statement for both ids, a primary-key range on (universe_id, day), no sort; no tile.
+  let { g, probes } = await probe();
+  assert.equal(probes.length, 1, probes.join(" | "));
+  const p = plan(db.db, probes[0]);
+  assert.ok(p.some((d) => /^SEARCH ledger_checks USING PRIMARY KEY \(universe_id=\? AND day>\?\)/.test(d)) && !p.some((d) => /TEMP B-TREE/.test(d)), p.join(" | "));
+  assert.deepEqual(weeklyTiles(g), []);
+  // Both ids in the 14 days: no extra read.
+  put(dayAgo(8), "recall_edgar", 3, iso(now - 2 * DAY));
+  put(dayAgo(8), "recall_sample", 12, iso(now - 2 * DAY));
+  ({ g, probes } = await probe());
+  assert.deepEqual([probes.length, weeklyTiles(g)], [0, [["recall_edgar", "ok", 3], ["recall_sample", "ok", 12]]]);
+  // One id in the 14 days, the other older: the read gives only the missing id, its newest row, stale.
+  db.db.exec("DELETE FROM ledger_checks WHERE check_id = 'recall_sample'");
+  put(dayAgo(30), "recall_sample", 7, iso(now - 30 * DAY));
+  put(dayAgo(37), "recall_sample", 5, iso(now - 37 * DAY));
+  ({ g, probes } = await probe());
+  assert.deepEqual([probes.length, weeklyTiles(g)], [1, [["recall_edgar", "ok", 3], ["recall_sample", "stale", 7]]]);
+  // Both older than the 14 days: each id's newest row in the 60 days, stale.
+  db.db.exec("DELETE FROM ledger_checks WHERE check_id LIKE 'recall%'");
+  put(dayAgo(20), "recall_edgar", 4, iso(now - 20 * DAY));
+  put(dayAgo(27), "recall_edgar", 6, iso(now - 27 * DAY));
+  put(dayAgo(34), "recall_sample", 9, iso(now - 34 * DAY));
+  ({ g, probes } = await probe());
+  assert.deepEqual([probes.length, weeklyTiles(g)], [1, [["recall_edgar", "stale", 4], ["recall_sample", "stale", 9]]]);
+  // At 59 days still shown; at 61 days past the read, not shown.
+  db.db.exec("DELETE FROM ledger_checks WHERE check_id LIKE 'recall%'");
+  put(dayAgo(59), "recall_edgar", 2, iso(now - 59 * DAY));
+  put(dayAgo(61), "recall_sample", 8, iso(now - 61 * DAY));
+  ({ g } = await probe());
+  assert.deepEqual(weeklyTiles(g), [["recall_edgar", "stale", 2]]);
+  assert.equal(C.WEEKLY_READ_DAYS, 60);
 });
 
 // --- GR-6: the sample -----------------------------------------------------------------------------------------
