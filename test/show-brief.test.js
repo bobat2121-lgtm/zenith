@@ -161,7 +161,10 @@ test("an agenda dated today and decided today keeps its Next 7 days line, tagged
   const agenda = r.body.catalysts.find((e) => e.kind === "council_agenda");
   assert.ok(agenda?.closed, JSON.stringify(r.body.catalysts));
   const lines = textLines(r);
-  const next = lines[lines.indexOf("**Next 7 days**") + 1];
+  // The agenda's own line, not the first line of the block: on a day with another
+  // catalyst dated today (a weekly calendar line on Mondays) that one sorts first.
+  const next = lines.slice(lines.indexOf("**Next 7 days**") + 1).find((l) => l.includes("City Council"));
+  assert.ok(next, "the agenda has a Next 7 days line");
   assert.match(next, / · decided: 20\d\d-\d\d-\d\d City Council: APPROVED \\\(carried 6-1\\\)$/);
   assert.doesNotMatch(next, /council agenda$/);
 });
