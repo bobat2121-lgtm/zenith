@@ -279,6 +279,9 @@ test("FW-5b: with the full-note write held past the recording's timer, the stamp
   seq = 0;
   const env = freshEnv();
   const c = await fixedClock(() => claimCoverage(env, 2));
+  // The claim's own recording registered the rule manifest: empty it, so only the submit's recording can write it.
+  env.DB.exec("DELETE FROM rule_manifests");
+  assert.equal(count(env, "rule_manifests"), 0);
   const state = { held: 0, at: null };
   const db = wrapDb(env.DB, { batch: (stmts) => {
     if (!isFullWhy(stmts)) return undefined;
@@ -296,7 +299,7 @@ test("FW-5b: with the full-note write held past the recording's timer, the stamp
     for (let k = 0; k < 200 && !state.held; k++) await new Promise((ok) => setImmediate(ok));
     assert.equal(state.held, 1, "the full-note write was reached");
     assert.deepEqual(state.at, { stamps: 2, submits: 1, manifest: state.at.manifest });
-    assert.ok(state.at.manifest > 0, "the rule manifest is written before the full note");
+    assert.ok(state.at.manifest > 0, "the submit's recording writes the rule manifest before the full note");
     mock.timers.tick(15_000);
     await Promise.all(pending);
   }, ["Date", "setTimeout"]);
