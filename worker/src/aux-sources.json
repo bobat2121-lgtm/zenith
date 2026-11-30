@@ -977,6 +977,27 @@
         "PL"
       ]
     },
+    "govinfo_committee_reports": {
+      "entity": "govinfo_crpt",
+      "name": "Congressional committee reports",
+      "status": "program",
+      "lane": "strategic_noncompany",
+      "coverage_subject": true,
+      "affects": [
+        "UMAC",
+        "RCAT",
+        "PUSA",
+        "ONDS",
+        "DPRO",
+        "PL",
+        "SATL",
+        "AUR",
+        "KDK"
+      ],
+      "record": true,
+      "register": true,
+      "group_routed": true
+    },
     "greyorange": {
       "entity": "greyorange",
       "name": "GreyOrange Inc.",
