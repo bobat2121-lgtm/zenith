@@ -3060,6 +3060,10 @@ class NearMissPages(AppBase):
 
     def test_a_nm_6_the_shelf_does_not_disturb_the_feed(self):
         # The feed's cards, their order and their markup are the same with an empty shelf and a full one.
+        # One shelf card is also a feed card (the shelf lists an item under its own ticker's grade, the
+        # feed can show it under another ticker's): the feed still draws it, so nothing is deduped away.
+        both = {"cov": dict(NEAR_COV[0], item_id=11, ticker="TS2", grade_ticker="TS2", grade_id=7303),
+                "aux": dict(NEAR_AUX[0], item_id=501, grade_id=7702)}
         for page in ("cov", "aux"):
             with self.subTest(page=page):
                 self.setUp()
@@ -3068,9 +3072,11 @@ class NearMissPages(AppBase):
                 empty = self.feed_cards(page)
                 self.assertIsNone(self.shelf())
                 self.setUp()
-                self.with_shelf()
+                self.with_shelf(cov=NEAR_COV + [both["cov"]], aux=NEAR_AUX + [both["aux"]])
                 self.run_app() if page == "cov" else self.open_aux()
                 self.assertIsNotNone(self.shelf())
+                self.assertIn(str(both[page]["item_id"]), self.keyed(f"znear-{page}-"))
+                self.assertIn(str(both[page]["item_id"]), [i for i, _ in empty])
                 self.assertEqual(self.feed_cards(page), empty)
                 self.assertEqual(len(empty), 3 if page == "cov" else 2)
                 # The shelf sits above the cards, in its own keyed containers.
