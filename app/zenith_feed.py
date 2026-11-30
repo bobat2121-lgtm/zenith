@@ -2537,15 +2537,54 @@ def _grade_left(kind: str, item_id: int) -> None:
     _flash("Queued: the next grader run grades it")
 
 
+# TRIAGE: Left out's order. "triage" asks zenith-core for sort=triage: every skipped row of any date and
+# reason, highest report-only triage score first (the score admits nothing; Grade it is unchanged).
+LEFT_ORDERS = {"newest": f"Newest, last {LEFT_DAYS} days", "triage": "Most likely to matter, all dates"}
+TRIAGE_HIT_RE = re.compile(r"[a-z0-9_]{1,12}(?::[a-z0-9_]{1,12})?")
+
+
+def triage_caption(it: dict) -> str | None:
+    """'Triage score 72 · c:record · own · name' for a ranked Left out item; None without a score (an older zenith-core)."""
+    t = it.get("triage") if isinstance(it, dict) else None
+    score = t.get("score") if isinstance(t, dict) else None
+    if isinstance(score, bool) or not isinstance(score, (int, float)):
+        return None
+    hits = t.get("hits") if isinstance(t.get("hits"), list) else []
+    codes = [h for h in hits if isinstance(h, str) and TRIAGE_HIT_RE.fullmatch(h)][:12]
+    return " · ".join([f"Triage score {int(score)}", *codes])
+
+
+def left_out_ranked_html(data: dict) -> str:
+    """Skipped rows per reason over every date, and the rows not scored yet. Escaped."""
+    counts = data.get("counts") if isinstance(data.get("counts"), dict) else {}
+    rows = sorted(((str(k), _num(v)) for k, v in counts.items() if _num(v) > 0), key=lambda r: (-r[1], r[0]))
+    shown = " · ".join(f"{html.escape(skip_text(k))} {n}" for k, n in rows) or "nothing"
+    out = f'<div class="z-health">Skipped, all dates: {shown}</div>'
+    unscored = _num(data.get("unscored"))
+    if unscored > 0:
+        out += f'<div class="z-health">Not scored yet (the next triage pass scores them): {unscored}</div>'
+    return out
+
+
 def tuning_left_out() -> None:
     kind = st.segmented_control("Kind", list(LEFT_KINDS), format_func=LEFT_KINDS.get, default="coverage", required=True,
                                 key="tune-left-kind", label_visibility="collapsed") or "coverage"
-    base = (("days", LEFT_DAYS), ("kind", kind), ("limit", LEFT_SHOW))
+    order = st.segmented_control("Order", list(LEFT_ORDERS), format_func=LEFT_ORDERS.get, default="newest", required=True,
+                                 key="tune-left-order", label_visibility="collapsed") or "newest"
+    base = ((("kind", kind), ("limit", LEFT_SHOW), ("sort", "triage")) if order == "triage"
+            else (("days", LEFT_DAYS), ("kind", kind), ("limit", LEFT_SHOW)))
     data, why = optional_json("/v1/left-out", base)
     if data is None:
         st.caption(f"Left out {why}.")
         return
-    st.markdown(left_out_counts_html(data.get("counts")), unsafe_allow_html=True)
+    if order == "triage" and data.get("available") is False:
+        st.caption("Triage scores are not stored yet: nothing to rank.")
+        return
+    # An older zenith-core ignores sort=triage and answers its newest-first list.
+    ranked = order == "triage" and data.get("sort") == "triage"
+    if order == "triage" and not ranked:
+        st.caption(f"Ranking needs a newer zenith-core: newest first, last {LEFT_DAYS} days.")
+    st.markdown(left_out_ranked_html(data) if ranked else left_out_counts_html(data.get("counts")), unsafe_allow_html=True)
     rows, seed = left_out_counts(data.get("counts"))
     options = [""] + [k for k, _ in rows] + (["archive_seed"] if seed else [])
     # Keep a picked reason selectable when the other kind has none of it.
@@ -2553,7 +2592,7 @@ def tuning_left_out() -> None:
     if picked and picked not in options:
         options.append(picked)
     reason = st.selectbox("Skip reason", options, key="tune-left-reason",
-                          format_func=lambda r: skip_text(r) if r else "All reasons (archive seed apart)")
+                          format_func=lambda r: skip_text(r) if r else ("All reasons" if ranked else "All reasons (archive seed apart)"))
     if reason:
         data, why = optional_json("/v1/left-out", base + (("reason", reason),))
         if data is None:
@@ -2561,12 +2600,15 @@ def tuning_left_out() -> None:
             return
     items = [i for i in data.get("items") or [] if isinstance(i, dict)][:LEFT_SHOW]
     if not items:
-        st.caption(f"Nothing left out for this reason in the last {LEFT_DAYS} days.")
+        st.caption("Nothing left out for this reason." if ranked else f"Nothing left out for this reason in the last {LEFT_DAYS} days.")
     for n, it in enumerate(items):
         item_id = it.get("id")
         # The position keeps the key unique when items have no id.
         with st.container(border=True, key=f"zcard-left-{kind}-{n}-{widget_slug(item_id)}"):
             st.markdown(left_out_item_html(it), unsafe_allow_html=True)
+            caption = triage_caption(it) if ranked else None
+            if caption:
+                st.caption(caption)
             blocked = left_blocked(it)
             if blocked:
                 st.markdown(f'<div class="z-health">Can\'t grade it: {html.escape(blocked)}</div>', unsafe_allow_html=True)
