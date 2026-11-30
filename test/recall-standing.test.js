@@ -25,7 +25,12 @@
 //   GR-3b  600 filings: every bound JSON at most 60,000 bytes and 200 rows, every row written; the re-check too.
 //   GR-4   fetch rules: only www.sec.gov daily-index URLs, the SEC User-Agent, no redirect, secPace; none
 //          without CONTACT_EMAIL; a busy lease skips; the lease is given back; the 4 MB cap; 404 is no index;
-//          a failure stops the run's fetches and the tile is error.
+//          a failure stops the run's fetches and the tile is error. A 403 (a market holiday answers one) is held:
+//          no index when a later request of the run answered 200, else one probe of the run's last 200 day decides
+//          (at most 6 requests); no 200 in the run, a failed probe, or a failure that stopped the run: failed.
+//          A 403 with a Location header or a followed redirect, a 3xx and a 429 stop the run as before. The
+//          probe's body is cancelled unread; its timeout is 10 s; with less than that and a 5 s margin left on
+//          the run's lease there is no probe (failed); the run gives back only the lease it took.
 //   GR-4b  sec-parties' pause: no fetch, tile warn sec_paused, the next window runs; the news-monitor read
 //          carries LIMIT 5000 and reads its primary key.
 //   GR-5   the Monday windows and the done mark; RECALL_CHECK=off sends no statement; the weekly tiles in
@@ -49,7 +54,7 @@ const R = await import("../worker/src/rubric.generated.js");
 const M = await import("../worker/src/recall-standing.js");
 const C = await import("../worker/src/ledger-checks.js");
 const T = await import("../worker/src/triage.js");
-const { secUserAgent } = await import("../worker/src/excerpt.js");
+const { secUserAgent, takeSecLease } = await import("../worker/src/excerpt.js");
 const { PAUSE_META } = await import("../worker/src/sec-parties.js");
 const { default: COVERED } = await import("../worker/src/covered.json", { with: { type: "json" } });
 
@@ -250,13 +255,13 @@ function seedCiks(env) {
   addRow(env, { source: "edgar_syn_two", url: secUrl(9990002, accN(9002)), seen: old, ticker: "TS2" });
   addRow(env, { source: "edgar_syn_three", url: secUrl(9990003, accN(9003)), seen: old });
 }
-// globalThis.fetch replaced for fn: handler(url, n) answers { status, text } or a Response, or throws.
+// globalThis.fetch replaced for fn: handler(url, n, init) answers { status, text } or a Response, or throws.
 async function withFetch(handler, fn) {
   const calls = [];
   const real = globalThis.fetch;
   globalThis.fetch = async (url, init = {}) => {
     calls.push({ url: String(url), init, t: Date.now() });
-    const out = await handler(String(url), calls.length);
+    const out = await handler(String(url), calls.length, init);
     return out instanceof Response ? out : new Response(out.text ?? "", { status: out.status ?? 200, headers: { "content-type": "text/plain" } });
   };
   try { return { out: await fn(), calls }; } finally { globalThis.fetch = real; }
@@ -439,7 +444,7 @@ test("GR-3: each filing is stored (with the lag), collected only or missed; the 
     other: { stored: 0, collected_only: 0, missed: 1 },
   });
   assert.deepEqual([e.detail.week, e.detail.ciks, e.detail.no_cik, e.detail.days, e.detail.filings, e.detail.lag_days_max, e.detail.recheck],
-    [W, 3, 0, { ok: 4, none: 1, failed: 0, capped: 0 }, 8, 1, { rows: 0, risen: 0 }]);
+    [W, 3, 0, { ok: 4, none: 1, failed: 0, capped: 0, none_403: 0 }, 8, 1, { rows: 0, risen: 0 }]);
   assert.deepEqual(out.days.map((d) => [d.day, d.http, d.status, d.filings]), [[DAYS[0], 200, "ok", 1], [DAYS[1], 200, "ok", 1], [DAYS[2], 200, "ok", 2],
     [DAYS[3], 404, "none", 0], [DAYS[4], 200, "ok", 4]]);
   assert.deepEqual([out.filings, out.written, out.ciks, out.no_cik, out.dry_run], [8, 8, 3, 0, false]);
@@ -574,7 +579,7 @@ test("GR-4: a body is read up to 4 MB (the day counts capped); a 404 is a day wi
     assert.ok(Buffer.byteLength(big) > M.RECALL_INDEX_MAX);
     const { out } = await withFetch((url) => (dayOfUrl(url) === DAYS[0] ? { text: big } : { status: 404 }), () => run(env, W, NOW));
     assert.deepEqual(out.days.map((d) => [d.http, d.status, d.filings]), [[200, "capped", 1], [404, "none", 0], [404, "none", 0], [404, "none", 0], [404, "none", 0]]);
-    assert.deepEqual([out.edgar.status, out.edgar.detail.days], ["warn", { ok: 0, none: 4, failed: 0, capped: 1 }]);
+    assert.deepEqual([out.edgar.status, out.edgar.detail.days], ["warn", { ok: 0, none: 4, failed: 0, capped: 1, none_403: 0 }]);
     assert.deepEqual(rowsOf(env, "SELECT accession FROM recall_filings").map((r) => r.accession), [accN(1)], "the line past 4 MB is not read");
   }
   for (const [label, bad] of [["a 500", { status: 500, text: "Synthetic server error" }], ["a redirect", { status: 301, text: "" }]]) {
@@ -582,7 +587,7 @@ test("GR-4: a body is read up to 4 MB (the day counts capped); a 404 is a day wi
     const { out, calls } = await withFetch((url, n) => (n === 2 ? bad : byDay(files)(url)), () => run(env, W, NOW));
     assert.equal(calls.length, 2, `${label}: the run stops fetching`);
     assert.deepEqual(out.days.map((d) => [d.http, d.status]), [[200, "ok"], [bad.status, "failed"], [null, "failed"], [null, "failed"], [null, "failed"]], label);
-    assert.deepEqual([out.edgar.status, out.edgar.detail.days], ["error", { ok: 1, none: 0, failed: 4, capped: 0 }], label);
+    assert.deepEqual([out.edgar.status, out.edgar.detail.days], ["error", { ok: 1, none: 0, failed: 4, capped: 0, none_403: 0 }], label);
     assert.equal(rowsOf(env, "SELECT COUNT(*) AS n FROM recall_filings")[0].n, 1, `${label}: the first day's rows are written`);
     assert.equal(metaOf(env, "sec_refresh_until"), null, label);
     assert.equal(await M.weekDone(env.DB, W), false, `${label}: the next window tries again`);
@@ -596,6 +601,281 @@ test("GR-4: the requests are paced by secPace, at least 150 ms apart", async () 
   assert.equal(calls.length, 5);
   const gaps = calls.slice(1).map((c, k) => c.t - calls[k].t);
   assert.ok(gaps.every((g) => g >= 140), JSON.stringify(gaps));
+});
+
+// --- GR-4: a 403 -----------------------------------------------------------------------------------------------
+// Each weekday's index holds one 8-K of 9990001, stored in zenith: a day that is read adds one stored filing.
+const hAcc = (k) => accN(700 + k);
+const holidayFiles = Object.fromEntries(DAYS.map((d, k) => [d, indexText([line(9990001, "8-K", d, hAcc(k))])]));
+function holidayEnv() {
+  const env = freshEnv();
+  seedCiks(env);
+  for (const [k, d] of DAYS.entries()) addRow(env, { source: "edgar_syn_one", url: secUrl(9990001, hAcc(k)), state: "pending", seen: at(d, 15) });
+  return env;
+}
+// The n-th request answers codes[n - 1]: 200 (that day's index from files), another status with an empty body,
+// or a function of the URL and the request's init (a Response, an answer, or a throw). A request past the list
+// throws.
+const answers = (codes, files = holidayFiles) => (url, n, init) => {
+  if (n > codes.length) throw new Error(`synthetic: request ${n} was not expected`);
+  const c = codes[n - 1];
+  if (typeof c === "function") return c(url, init);
+  return c === 200 ? { text: files[dayOfUrl(url)] } : { status: c, text: "" };
+};
+// One real run of the week with those answers, every request paced (counted).
+async function holiday(codes) {
+  const env = holidayEnv();
+  let paced = 0;
+  const { out, calls } = await withFetch(answers(codes), () => run(env, W, NOW, { pace: async () => { paced += 1; } }));
+  return { env, out, calls, paced, done: await M.weekDone(env.DB, W) };
+}
+const daysOf = (out) => out.days.map((d) => [d.http, d.status, d.filings]);
+const OK = [200, "ok", 1];
+const UNTRIED = [null, "failed", 0];
+const urls = (days) => days.map((d) => M.dailyIndexUrl(d));
+const counts = (ok, none, failed, none403) => ({ ok, none, failed, capped: 0, none_403: none403 });
+
+test("GR-4: a 403 with a later 200 in the run (a market holiday) is a day with no index: the next day is read, the tile is ok, the week done, 5 requests", async () => {
+  const r = await holiday([200, 200, 200, 403, 200]);
+  assert.deepEqual(r.calls.map((c) => c.url), urls(DAYS));
+  assert.equal(r.paced, 5);
+  assert.deepEqual(daysOf(r.out), [OK, OK, OK, [403, "none", 0], OK]);
+  assert.deepEqual([r.out.edgar.status, r.out.edgar.value, r.out.edgar.detail.days, r.out.filings], ["ok", 0, counts(4, 1, 0, 1), 4]);
+  assert.deepEqual(rowsOf(r.env, "SELECT accession, status FROM recall_filings ORDER BY accession"),
+    [0, 1, 2, 4].map((k) => ({ accession: hAcc(k), status: "stored" })), "the day after the 403 is read");
+  assert.equal(r.done, true);
+  assert.deepEqual(rowsOf(r.env, "SELECT status FROM ledger_checks WHERE check_id = 'recall_edgar'"), [{ status: "ok" }]);
+  assert.equal(metaOf(r.env, "sec_refresh_until"), null, "the lease is given back");
+  // A 403 on the first weekday, then four 200s: the same judgment.
+  const first = await holiday([403, 200, 200, 200, 200]);
+  assert.equal(first.calls.length, 5);
+  assert.deepEqual(daysOf(first.out), [[403, "none", 0], OK, OK, OK, OK]);
+  assert.deepEqual([first.out.edgar.status, first.out.edgar.detail.days, first.done], ["ok", counts(4, 1, 0, 1), true]);
+});
+
+test("GR-4: a 403 on the last weekday: one probe requests again the last day that answered 200 (paced, same rules, body unread); a 200 makes it no index (6 requests), any other answer failed", async () => {
+  const probeBody = indexText([line(9990001, "8-K", DAYS[3], hAcc(3)), line(9990002, "10-K", DAYS[3], accN(799))]);
+  // The probe answers a streamed 200 whose source counts its pulls and cancels (highWaterMark 0: nothing is
+  // pulled until the body is read).
+  let pulls = 0, cancels = 0;
+  const streamed = () => new Response(new ReadableStream({
+    pull(c) { pulls += 1; c.enqueue(new TextEncoder().encode(probeBody)); c.close(); },
+    cancel() { cancels += 1; },
+  }, { highWaterMark: 0 }), { status: 200, headers: { "content-type": "text/plain" } });
+  const r = await holiday([200, 200, 200, 200, 403, streamed]);
+  assert.deepEqual(r.calls.map((c) => c.url), urls([...DAYS, DAYS[3]]));
+  assert.equal(r.paced, 6);
+  for (const c of r.calls) {
+    assert.ok(M.isDailyIndexUrl(c.url), c.url);
+    assert.deepEqual([c.init.headers["user-agent"], c.init.redirect], ["zenith-core ops@example.com", "manual"]);
+  }
+  assert.deepEqual(daysOf(r.out), [OK, OK, OK, OK, [403, "none", 0]]);
+  assert.deepEqual([r.out.edgar.status, r.out.edgar.detail.days, r.out.filings, r.done], ["ok", counts(4, 1, 0, 1), 4, true]);
+  assert.deepEqual({ pulls, cancels }, { pulls: 0, cancels: 1 }, "the probe's body is cancelled unread");
+  assert.equal(rowsOf(r.env, "SELECT COUNT(*) AS n FROM recall_filings")[0].n, 4, "the probe's body is not read");
+  assert.equal(metaOf(r.env, "sec_refresh_until"), null);
+  const boom = () => { throw new Error("synthetic network failure"); };
+  for (const [label, probe] of [["a 403", 403], ["a 404", 404], ["a 429", 429], ["a 500", 500], ["a 301", 301], ["a throw", boom]]) {
+    const f = await holiday([200, 200, 200, 200, 403, probe]);
+    assert.equal(f.calls.length, 6, label);
+    assert.deepEqual(daysOf(f.out), [OK, OK, OK, OK, [403, "failed", 0]], label);
+    assert.deepEqual([f.out.edgar.status, f.out.edgar.detail.days, f.done], ["error", counts(4, 0, 1, 0), false], label);
+  }
+});
+
+// A request that never answers: it rejects when its signal aborts. reached(signal) runs once it is made.
+const silent = (reached) => (url, init) => new Promise((_, reject) => {
+  init.signal.addEventListener("abort", () => reject(new Error(`synthetic: aborted (${init.signal.reason})`)));
+  reached(init.signal);
+});
+// Runs codes under mock timers (setTimeout only); the request built by silent() is aborted only once its own
+// timer runs out: at ms, not a millisecond before.
+async function abortedAt(codes, ms) {
+  const env = holidayEnv();
+  let signal = null, made;
+  const making = new Promise((res) => { made = res; });
+  const list = codes.map((c) => (c === "silent" ? silent((s) => { signal = s; made(); }) : c));
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const running = withFetch(answers(list), () => run(env, W, NOW));
+    await making;
+    mock.timers.tick(ms - 1);
+    const before = signal.aborted;
+    mock.timers.tick(1);
+    const after = signal.aborted;
+    mock.timers.runAll(); // a longer timer ends the request too, so a wrong timeout fails the test, never hangs it
+    const { out, calls } = await running;
+    return { env, out, calls, before, after, done: await M.weekDone(env.DB, W) };
+  } finally { mock.timers.reset(); }
+}
+
+test("GR-4: the probe has its own timeout, 10 s (it reads no body), a day's request keeps 20 s: a probe with no answer is aborted at 10 s and the held day is failed", async () => {
+  assert.deepEqual([M.RECALL_PROBE_MS, M.RECALL_FETCH_MS, M.RECALL_LEASE_MARGIN_MS], [10_000, 20_000, 5_000]);
+  const p = await abortedAt([200, 200, 200, 200, 403, "silent"], M.RECALL_PROBE_MS);
+  assert.deepEqual([p.before, p.after], [false, true], "the probe is aborted at its own timeout");
+  assert.equal(p.calls.length, 6);
+  assert.deepEqual(daysOf(p.out), [OK, OK, OK, OK, [403, "failed", 0]]);
+  assert.deepEqual([p.out.edgar.status, p.out.edgar.detail.days, p.done], ["error", counts(4, 0, 1, 0), false]);
+  assert.equal(metaOf(p.env, "sec_refresh_until"), null);
+  // A day's request with no answer runs to 20 s (the probe's timeout is not used for it) and stops the run.
+  const d = await abortedAt(["silent"], M.RECALL_FETCH_MS);
+  assert.deepEqual([d.before, d.after, d.calls.length], [false, true, 1]);
+  assert.deepEqual(daysOf(d.out), [UNTRIED, UNTRIED, UNTRIED, UNTRIED, UNTRIED]);
+  assert.deepEqual([d.out.edgar.status, d.done], ["error", false]);
+});
+
+test("GR-4: a run whose earlier requests used up the lease makes no probe (less than the probe's timeout and the 5 s margin left): the held day is failed, the tile error, the week not done; a lease another reader took after it ran out is kept", async () => {
+  const need = M.RECALL_PROBE_MS + M.RECALL_LEASE_MARGIN_MS;
+  // The fifth request (the last weekday's 403) moves the clock so that left ms remain on the run's lease; then,
+  // when other is set, another SEC reader takes the lease (it ran out).
+  async function leaseRun(left, { other = false } = {}) {
+    const env = holidayEnv();
+    let end = null, otherLease = null;
+    const codes = [200, 200, 200, 200, 403, 200];
+    mock.timers.enable({ apis: ["Date"], now: NOW });
+    try {
+      const handler = async (url, n, init) => {
+        if (n === 1) end = Date.parse(metaOf(env, "sec_refresh_until"));
+        if (n === 5) {
+          mock.timers.tick(end - left - Date.now());
+          if (other) {
+            assert.equal(await takeSecLease(env.DB, new Date().toISOString()), true, "the run's lease ran out");
+            otherLease = metaOf(env, "sec_refresh_until");
+          }
+        }
+        return answers(codes)(url, n, init);
+      };
+      const { out, calls } = await withFetch(handler, () => run(env, W, NOW));
+      return { env, out, calls, end, otherLease, done: await M.weekDone(env.DB, W) };
+    } finally { mock.timers.reset(); }
+  }
+  // Exactly the probe's timeout and the margin left: the probe goes.
+  const enough = await leaseRun(need);
+  assert.equal(enough.end, NOW + 120_000, "the lease ran from the run's take");
+  assert.deepEqual(enough.calls.map((c) => c.url), urls([...DAYS, DAYS[3]]));
+  assert.deepEqual([daysOf(enough.out)[4], enough.out.edgar.status, enough.done], [[403, "none", 0], "ok", true]);
+  assert.equal(metaOf(enough.env, "sec_refresh_until"), null);
+  // A millisecond less: no probe, the held day failed, the tile error, the week not done, the lease given back.
+  const short = await leaseRun(need - 1);
+  assert.deepEqual(short.calls.map((c) => c.url), urls(DAYS), "no probe");
+  assert.deepEqual(daysOf(short.out), [OK, OK, OK, OK, [403, "failed", 0]]);
+  assert.deepEqual([short.out.edgar.status, short.out.edgar.detail.days, short.done], ["error", counts(4, 0, 1, 0), false]);
+  assert.deepEqual(rowsOf(short.env, "SELECT status FROM ledger_checks WHERE check_id = 'recall_edgar'"), [{ status: "error" }]);
+  assert.equal(metaOf(short.env, "sec_refresh_until"), null);
+  // The lease ran out during the run and another reader took it: no probe, and the run gives back only its own.
+  const gone = await leaseRun(-1_000, { other: true });
+  assert.equal(gone.calls.length, 5, "no probe");
+  assert.deepEqual([daysOf(gone.out)[4], gone.out.edgar.status, gone.done], [[403, "failed", 0], "error", false]);
+  assert.ok(gone.otherLease > new Date(gone.end).toISOString(), gone.otherLease);
+  assert.equal(metaOf(gone.env, "sec_refresh_until"), gone.otherLease, "the other reader's lease is kept");
+});
+
+test("GR-4: two 403s in a row with a 200 after them are both days with no index, with no probe; a 404 after a 403 does not judge it", async () => {
+  const r = await holiday([200, 403, 403, 200, 200]);
+  assert.deepEqual(r.calls.map((c) => c.url), urls(DAYS));
+  assert.deepEqual(daysOf(r.out), [OK, [403, "none", 0], [403, "none", 0], OK, OK]);
+  assert.deepEqual([r.out.edgar.status, r.out.edgar.detail.days, r.done], ["ok", counts(3, 2, 0, 2), true]);
+  // 403, 404, 403 between two 200s: the 200 after them judges both 403s.
+  const mixed = await holiday([200, 403, 404, 403, 200]);
+  assert.equal(mixed.calls.length, 5);
+  assert.deepEqual(daysOf(mixed.out), [OK, [403, "none", 0], [404, "none", 0], [403, "none", 0], OK]);
+  assert.deepEqual([mixed.out.edgar.status, mixed.out.edgar.detail.days], ["ok", counts(2, 3, 0, 2)]);
+  // Only 404s after the 403: the probe of the first day decides.
+  const tail = await holiday([200, 403, 404, 404, 404, 200]);
+  assert.deepEqual(tail.calls.map((c) => c.url), urls([...DAYS, DAYS[0]]));
+  assert.deepEqual(daysOf(tail.out), [OK, [403, "none", 0], [404, "none", 0], [404, "none", 0], [404, "none", 0]]);
+  assert.deepEqual([tail.out.edgar.status, tail.out.edgar.detail.days, tail.done], ["ok", counts(1, 4, 0, 1), true]);
+});
+
+test("GR-4: three 403s to the end of the week and a probe that answers 403 are a refusal: all three failed, the tile error, the week not done", async () => {
+  const r = await holiday([200, 200, 403, 403, 403, 403]);
+  assert.deepEqual(r.calls.map((c) => c.url), urls([...DAYS, DAYS[1]]));
+  assert.equal(r.paced, 6);
+  assert.deepEqual(daysOf(r.out), [OK, OK, [403, "failed", 0], [403, "failed", 0], [403, "failed", 0]]);
+  assert.deepEqual([r.out.edgar.status, r.out.edgar.detail.days, r.done], ["error", counts(2, 0, 3, 0), false]);
+  assert.deepEqual(rowsOf(r.env, "SELECT status FROM ledger_checks WHERE check_id = 'recall_edgar'"), [{ status: "error" }]);
+  assert.equal(rowsOf(r.env, "SELECT COUNT(*) AS n FROM recall_filings")[0].n, 2, "the days read are written");
+  assert.equal(metaOf(r.env, "sec_refresh_until"), null);
+});
+
+test("GR-4: a 403 on every weekday: no day answered 200, so no probe; all failed, the tile error, 5 requests; a 403 among 404s alone is failed too", async () => {
+  const r = await holiday([403, 403, 403, 403, 403]);
+  assert.deepEqual(r.calls.map((c) => c.url), urls(DAYS));
+  assert.deepEqual(daysOf(r.out), DAYS.map(() => [403, "failed", 0]));
+  assert.deepEqual([r.out.edgar.status, r.out.edgar.detail.days, r.done], ["error", counts(0, 0, 5, 0), false]);
+  const s = await holiday([404, 403, 404, 404, 404]);
+  assert.equal(s.calls.length, 5);
+  assert.deepEqual(daysOf(s.out), [[404, "none", 0], [403, "failed", 0], [404, "none", 0], [404, "none", 0], [404, "none", 0]]);
+  assert.deepEqual([s.out.edgar.status, s.out.edgar.detail.days, s.done], ["error", counts(0, 4, 1, 0), false]);
+});
+
+test("GR-4: a 429, a 5xx or a throw stops the run at once as before, with no probe: a held 403 with no 200 after it is failed, one with a 200 after it stays no index", async () => {
+  const boom = () => { throw new Error("synthetic network failure"); };
+  for (const [label, codes, days, want] of [
+    ["a 429 on day 2", [200, 429], [OK, [429, "failed", 0], UNTRIED, UNTRIED, UNTRIED], counts(1, 0, 4, 0)],
+    ["a 403, then a 429", [200, 403, 429], [OK, [403, "failed", 0], [429, "failed", 0], UNTRIED, UNTRIED], counts(1, 0, 4, 0)],
+    ["a 403, a 200, then a 429", [200, 403, 200, 429], [OK, [403, "none", 0], OK, [429, "failed", 0], UNTRIED], counts(2, 1, 2, 1)],
+    ["a 403, then a 503", [200, 403, 503], [OK, [403, "failed", 0], [503, "failed", 0], UNTRIED, UNTRIED], counts(1, 0, 4, 0)],
+    ["a 403, then a throw", [200, 403, boom], [OK, [403, "failed", 0], UNTRIED, UNTRIED, UNTRIED], counts(1, 0, 4, 0)],
+  ]) {
+    const r = await holiday(codes);
+    assert.equal(r.calls.length, codes.length, `${label}: no request after the failure`);
+    assert.deepEqual(daysOf(r.out), days, label);
+    assert.deepEqual([r.out.edgar.status, r.out.edgar.detail.days, r.done], ["error", want, false], label);
+    assert.equal(metaOf(r.env, "sec_refresh_until"), null, label);
+  }
+});
+
+test("GR-4: a 403 with a Location header, a 403 after a followed redirect and a 3xx are failures that stop the run as before", async () => {
+  const located = () => new Response("", { status: 403, headers: { location: "https://example.com/syn/elsewhere" } });
+  const followed = () => {
+    const r = new Response("", { status: 403 });
+    Object.defineProperty(r, "redirected", { value: true });
+    return r;
+  };
+  for (const [label, codes, days, want] of [
+    ["a 403 with a Location header", [200, 403, 200, located], [OK, [403, "none", 0], OK, [403, "failed", 0], UNTRIED], counts(2, 1, 2, 1)],
+    ["a 403 after a followed redirect", [200, 200, followed], [OK, OK, [403, "failed", 0], UNTRIED, UNTRIED], counts(2, 0, 3, 0)],
+    ["a 302 after a held 403", [200, 403, 302], [OK, [403, "failed", 0], [302, "failed", 0], UNTRIED, UNTRIED], counts(1, 0, 4, 0)],
+  ]) {
+    const r = await holiday(codes);
+    assert.equal(r.calls.length, codes.length, `${label}: no request after the failure`);
+    assert.deepEqual(daysOf(r.out), days, label);
+    assert.deepEqual([r.out.edgar.status, r.out.edgar.detail.days, r.done], ["error", want, false], label);
+  }
+});
+
+test("GR-4: a recall_check dry run with a 403 on the last weekday reports a real run's statuses (the probe included, 6 requests) and writes nothing but the SEC lease", async () => {
+  const W9 = M.weekOf(Date.now());
+  const D9 = M.weekDays(W9);
+  const files = Object.fromEntries(D9.map((d, k) => [d, indexText([line(9990001, "8-K", d, acc(80 + k))])]));
+  const build = () => {
+    const env = freshEnv();
+    addRow(env, { source: EDGAR, url: secUrl(9990001, acc(90)), seen: iso(Date.parse(`${W9}T00:00:00.000Z`) - 60 * DAY), ticker: TK });
+    return env;
+  };
+  const codes = [200, 200, 200, 200, 403, 200];
+  const env = build();
+  const tables = () => Object.fromEntries(env.DB.rows("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+    .map(({ name }) => [name, env.DB.rows(`SELECT * FROM "${name}"`).map((r) => JSON.stringify(r)).sort()]));
+  const before = tables();
+  const writes = [];
+  const spied = { ...env, DB: spyDb(env.DB, { onBind: (sql, a) => { if (!/^\s*SELECT/i.test(sql)) writes.push([sql, a[0]]); } }) };
+  const dry = await withFetch(answers(codes, files), () => send(spied, "POST", "/v1/admin/ledger", { action: "recall_check" }, "admin"));
+  assert.equal(dry.out.status, 200, dry.out.text);
+  const b = JSON.parse(dry.out.text);
+  assert.deepEqual(dry.calls.map((c) => c.url), urls([...D9, D9[3]]));
+  assert.deepEqual([b.dry_run, b.week, b.days.map((d) => [d.http, d.status]), b.edgar.detail.days, b.written],
+    [true, W9, [[200, "ok"], [200, "ok"], [200, "ok"], [200, "ok"], [403, "none"]], counts(4, 1, 0, 1), 0]);
+  assert.deepEqual(tables(), before, "a dry run leaves every table as it was");
+  assert.ok(writes.length === 2 && writes.every(([, key]) => key === "sec_refresh_until"), JSON.stringify(writes.map(([s, k]) => [s.slice(0, 30), k])));
+  // A real run of the same answers in a twin database: the same statuses and counts, and the week done.
+  const twin = build();
+  const real = await withFetch(answers(codes, files), () => M.runRecall(twin, { week: W9, now: Date.now(), dry: false, pace: noPace }));
+  assert.equal(real.calls.length, 6);
+  assert.deepEqual(real.out.days, b.days);
+  assert.deepEqual([real.out.edgar.status, real.out.edgar.detail.days], [b.edgar.status, b.edgar.detail.days]);
+  assert.equal(await M.weekDone(twin.DB, W9), true);
 });
 
 // --- GR-4b: sec-parties' pause --------------------------------------------------------------------------------
@@ -901,7 +1181,7 @@ test("GR-7: a fetch that throws: that day and the rest are failed, the tile is e
   assert.equal(calls.length, 1);
   assert.deepEqual(out, { ran: true, week: W, edgar: { status: "error", value: 0 }, sample: { status: "ok", value: 0 } });
   const d = JSON.parse(rowsOf(env, "SELECT detail_json FROM ledger_checks WHERE check_id = 'recall_edgar'")[0].detail_json);
-  assert.deepEqual(d.days, { ok: 0, none: 0, failed: 5, capped: 0 });
+  assert.deepEqual(d.days, { ok: 0, none: 0, failed: 5, capped: 0, none_403: 0 });
   assert.equal(metaOf(env, "sec_refresh_until"), null);
 });
 
