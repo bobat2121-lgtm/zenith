@@ -1,0 +1,21 @@
+{
+ "about": "GT-0 (test/triage.test.js): GET /v1/left-out and grader route digests over one synthetic set of skipped rows, recorded before the triage score",
+ "leftOut": {
+  "/v1/left-out": "200 ece9b244fe8df826f7bfbcd540e92c4008e5aef14b1af1a12fb251285d91f65a",
+  "/v1/left-out?kind=aux": "200 7e0f4202cc30edfb9ea65f0bcf3275ecabe7b4aaa17510b7c5deeaf6f38df24a",
+  "/v1/left-out?kind=coverage&reason=archive_seed": "200 d7522156673b61e8c88a2745c6be11b4b76db0d9a767f9e0948865f88f3967bd",
+  "/v1/left-out?kind=aux&reason=archive_seed": "200 00bf9d0a25eb877afa16bf0aa7ded4474b00173c021e2dd80196f5b6fd4033a6",
+  "/v1/left-out?kind=coverage&reason=stale_on_arrival&days=30": "200 3b35c88a92be6e01e9f577092d53d643b6c7cea96930a55ffce2664696e7f8d8",
+  "/v1/left-out?kind=coverage&days=90&limit=3": "200 0ea8ba27ae3eeb602fcebc080ffe2971bcdbc9a6be3123803f8f225bfa4d0951",
+  "/v1/left-out?kind=coverage&sort=newest": "200 ece9b244fe8df826f7bfbcd540e92c4008e5aef14b1af1a12fb251285d91f65a"
+ },
+ "routes": {
+  "GET /v1/stats": "200 8a282f9c02c846458e7acca23b893df26c6131de1e58f31bb50a074df34d4483",
+  "GET /v1/labels": "200 18e4cb141d1d4991afd7ec4d51fd8d0d26878a8dfbe03a8387f5cb6ff4fbc69d",
+  "GET /v1/recent?ticker=TKR": "200 b7f80f9ebaf14f6a3d0c30a95d68f503ef0d7350e2da13f1f1d8abf570528303",
+  "GET /v1/aux/labels": "200 94dc3b36674235da9884802cf9beceb4a84149772322034c68359f401d12508e",
+  "GET /v1/aux/recent": "200 b9a42be8c78b8704c2301b11bf31005bd13bcbfe532f97650800c544927a1ade",
+  "POST /v1/queue/claim": "200 43fff46854d026790e969f8efbbe6d4c0417e086bd4d9f2386c8e6258d90e3fa",
+  "POST /v1/aux/claim": "200 1182c62d18c80f8bfa94e2d95afa7be871bdc6ee223c00ba98c4452c46331134"
+ }
+}

@@ -3,13 +3,18 @@
 //   backfill_inputs, backfill_events: ledger-backfill.js (dry run unless dry_run is false)
 //   reconcile: every daily check for one day (ledger-checks.js; dry run unless dry_run is false)
 //   report: one row for the backup or reachable tile (ledger-checks.js; always writes, so always audited)
+//   triage_backfill: one page of skipped rows scored by triage.js (dry run unless dry_run is false)
+//   recall_check: the weekly recall check for one week (recall-standing.js; dry run unless dry_run is false)
 // Every answer is { error } (index.js answers 400) or carries action and dry_run (a boolean), so a
 // real run is always audited under ledger-<action>. A real run that failed part way answers 400 with
 // error, action, dry_run false and the counts of what landed, and is audited too. Counts only.
 import { backfillInputs, backfillEvents } from "./ledger-backfill.js";
 import { reconcile, reportCheck } from "./ledger-checks.js";
+import { triageBackfill } from "./triage.js"; // TRIAGE: triage_backfill
+import { recallCheck } from "./recall-standing.js"; // RECALL_CHECK: recall_check
 
-const ACTIONS = { backfill_inputs: backfillInputs, backfill_events: backfillEvents, reconcile, report: reportCheck };
+const ACTIONS = { backfill_inputs: backfillInputs, backfill_events: backfillEvents, reconcile, report: reportCheck, triage_backfill: triageBackfill,
+  recall_check: recallCheck };
 
 // deps: what an action needs from index.js (reconcile: the feeds, tickers and muted list of the valve count;
 // none of the backfills needs any).
