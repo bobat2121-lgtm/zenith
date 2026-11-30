@@ -245,7 +245,7 @@ test("GC-6: a bad alias throws; the module has no import, no Worker global and n
     "ledgerUniverse", "primaryRunSql"]);
 });
 
-// The item record's grade read (lane B R2), held here as a copy until the item record lands;
+// The item record's grade read (GL-B2), held here as a copy until the item record lands;
 // its own plan test then checks the real string.
 const R2 = `SELECT g.id AS grade_id, g.ticker, g.run_id, g.rubric_version, g.model, g.score, g.band, g.rung, g.event_type, g.status_label,
     g.magnitude_usd, g.magnitude_pct, g.thesis_drivers, g.why, g.note_hook, g.confidence, g.read_source, g.flags, g.dup_of, g.graded_at,
