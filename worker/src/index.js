@@ -63,6 +63,7 @@ import { coverageClaimableSql } from "./claimable.js";
 // Grade ledger (migration 0030; ledger.js): what a claim served and what a submit stored, written after the response.
 import { ledgerClaim, ledgerSubmit, ledgerSubmitFailed, ledgerRead } from "./ledger.js";
 import { ledgerAdmin } from "./ledger-admin.js";
+import { isLedgerTick, ledgerTick, ledgerRoute } from "./ledger-checks.js";
 import { ops, getSourcePrefs, postSourcePrefs, sourceYield, leftOut, leftOutGrade, MUTED_SQL, DEMOTED_SQL, DEMOTE_POINTS } from "./tuning.js";
 // Zenith show (phase 0)
 import { newsOps } from "./source-signals.js";
@@ -139,6 +140,7 @@ export const ALLOW = {
   "POST /v1/admin/recall": ["admin"],
   // Grade ledger: backfills and the daily checks (ledger-admin.js).
   "POST /v1/admin/ledger": ["admin"],
+  "GET /v1/ledger": ["app", "admin"],
   // Phase 2: the golden-set replay (replay.js). The grader claims and grades frozen
   // test items in idle runs; the app sees counts and a verdict only.
   "POST /v1/replay/claim": ["grader", "admin"],
@@ -674,6 +676,13 @@ async function auditGradeOverride(env, who, kind, res) {
   return res;
 }
 
+// Grade ledger: what the daily checks need from this file (the valve count calls the feeds themselves).
+const ledgerDeps = (env) => ({
+  tickers: COVERED.tickers, muted: MUTED_SQL,
+  feeds: { coverage: (qs) => feed(env, new URL(`https://zenith.internal/v1/feed?${qs}`)),
+           aux: (qs) => auxFeed(env, new URL(`https://zenith.internal/v1/aux/feed?${qs}`)) },
+});
+
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
@@ -761,13 +770,14 @@ export default {
       case "GET /v1/news-ops": return newsOps(env);
       case "GET /v1/recall": return recallRoute(env, url, role);
       case "POST /v1/admin/recall": return recallLoad(env, await readJson(request), who);
-      // Grade ledger: the admin backfills (ledger-admin.js). Dry unless dry_run is false; a real run is audited, counts only,
+      // Grade ledger: the admin backfills and daily checks (ledger-admin.js). Dry unless dry_run is false; a real run is audited, counts only,
       // also one that failed part way (its 400 answer carries dry_run false and the counts of what landed).
       case "POST /v1/admin/ledger": {
-        const r = await ledgerAdmin(env, await readJson(request));
+        const r = await ledgerAdmin(env, await readJson(request), ledgerDeps(env));
         const out = r.dry_run === false ? await auditRun(env, who, `ledger-${r.action}`, r) : r;
         return json(out, r.error ? 400 : 200);
       }
+      case "GET /v1/ledger": return ledgerRoute(env, url, who);
       // Phase 2: the golden-set replay (replay.js).
       case "POST /v1/replay/claim": return json(await replayClaim(env, await readJson(request)));
       case "POST /v1/replay/grades": return replaySubmit(env, await readJson(request), role);
@@ -815,6 +825,12 @@ export default {
       // SEC party extraction into the expansion queue (Part B), last: it takes the
       // SEC lease after the excerpt pass has finished, and stops on 403/429.
       try { console.log("sec parties", JSON.stringify(await secParties(env))); } catch (e) { console.error("sec parties failed", e?.stack || e); }
+      // Grade ledger: the daily reconciliation, in three short windows from 00:50 UTC (ledger-checks.js).
+      // Outside them: no D1 call and no log line.
+      if (isLedgerTick(event.scheduledTime)) {
+        try { const r = await ledgerTick(env, { now: event.scheduledTime, ...ledgerDeps(env) }); if (r.ran) console.log("ledger", JSON.stringify(r)); }
+        catch (e) { console.warn("ledger: tick unavailable", String(e?.message || e).slice(0, 200)); }
+      }
     })());
   },
 };

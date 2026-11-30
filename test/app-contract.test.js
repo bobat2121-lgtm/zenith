@@ -243,6 +243,8 @@ async function ok(method, path, body) {
   assert.equal(r.status, 200, `${method} ${path} for the app: ${r.status} ${JSON.stringify(r.body).slice(0, 300)}`);
   return r.body;
 }
+// Grade ledger GL-A4: the ledger tiles (ledger-checks.js); the app calls it from GL-C6 on.
+CONTRACT["/v1/ledger"] = async () => { const b = await ok("GET", "/v1/ledger"); has(b, ["status", "tiles"], "ledger"); assert.ok(Array.isArray(b.tiles)); };
 
 // Worker routes the contract already checks before the app calls them (round 5:
 // the Tuning page's Expansion queue lands in its own part). Once the app calls
@@ -252,6 +254,7 @@ test("the app's /v1 paths are exactly the ones this contract checks", () => {
   assert.deepEqual(appPaths, Object.keys(CONTRACT).filter((p) => !AHEAD_OF_APP.has(p) || appPaths.includes(p)).sort());
   for (const p of appPaths) assert.ok(p in CONTRACT, `the app calls ${p}`);
 });
+AHEAD_OF_APP.add("/v1/ledger"); // Grade ledger GL-A4
 
 for (const [path, check] of Object.entries(CONTRACT)) {
   test(`app contract: ${path} is served to the app token with the fields the app reads`, check);
