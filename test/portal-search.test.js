@@ -240,6 +240,7 @@ test("V6: every link carries q exactly, and source only when the link sets it", 
   assert.equal(String(viewMod.namesBlock({ q, companies: [], names: [], sources: [] })), "");
 });
 
+// Under D1's limits: as LIKE '%term%', the 28 two-byte characters were a 58-byte pattern D1 refused (500).
 test("V6: the label forms' return path is one safeReturn keeps: '*' is encoded, an over-long link is shortened", async () => {
   const { safeReturn } = await imp("portal-html.js");
   const returnOf = (text) => unescape(/<input type="hidden" name="return" value="([^"]+)">/.exec(text)[1]);

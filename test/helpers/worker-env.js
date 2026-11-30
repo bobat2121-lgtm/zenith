@@ -1,10 +1,11 @@
 // Test harness: an in-memory D1 stand-in over node:sqlite (prepare/bind/all/
-// first/run/batch), the zenith-db migrations, and a loader hook so the Worker's
-// plain `import X from "./covered.json"` works under Node (wrangler bundles it).
+// first/run/batch) under D1's limits (test/helpers/d1-limits.js), the zenith-db
+// migrations, and a loader hook so the Worker's plain
+// `import X from "./covered.json"` works under Node (wrangler bundles it).
 import { registerHooks } from "node:module";
 import { readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { DatabaseSync } from "node:sqlite";
+import { D1Sqlite } from "./d1-limits.js";
 
 let hooked = false;
 export function hookJsonImports() {
@@ -43,7 +44,7 @@ class Stmt {
 }
 
 export class FakeD1 {
-  constructor() { this.db = new DatabaseSync(":memory:"); }
+  constructor() { this.db = new D1Sqlite(); }
   prepare(sql) { return new Stmt(this.db, sql); }
   exec(sql) { this.db.exec(sql); }
   async batch(stmts) {

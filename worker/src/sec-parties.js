@@ -453,10 +453,13 @@ async function tablesReady(db) {
 const ITEM_COLS = "id, source_key, ticker, url, title, role, nm_first_seen";
 
 // A later item with the same URL as an earlier SEC-source item is the same
-// filing (two sources can list it): it is not read twice.
-async function firstWithUrl(db, url) {
-  const ph = SEC_SOURCES.map(() => "?").join(",");
-  const r = await db.prepare(`SELECT MIN(id) AS id FROM items WHERE source_key IN (${ph}) AND url = ?`).bind(...SEC_SOURCES, url).first();
+// filing (two sources can list it): it is not read twice. The source list is
+// one JSON value, not one ? per key: it grows with the catalog, and D1 refuses
+// a statement over 100 bound parameters. The plan is the same (the covering
+// idx_items_source_url, source_key and url).
+export async function firstWithUrl(db, url, sources = SEC_SOURCES) {
+  const r = await db.prepare("SELECT MIN(id) AS id FROM items WHERE source_key IN (SELECT value FROM json_each(?1)) AND url = ?2")
+    .bind(JSON.stringify(sources), url).first();
   return r?.id ?? null;
 }
 
