@@ -380,6 +380,7 @@ test("feed: entity matches the shown name or the entity key; unlabeled hides lab
   assert.deepEqual(await feedIds(env, "?entity=shield%20ai%20(private)&order=newest"), [waiting, f.lead], "the routed name finds graded items too");
   assert.deepEqual(await feedIds(env, "?entity=Shield%20AI&min_score=70"), [f.lead], "For You still needs a score");
   assert.deepEqual(await feedIds(env, "?entity=Shield"), [], "a partial name is not a match");
+  env.DB.db.exec("DROP TRIGGER IF EXISTS aux_items_no_delete");
   env.DB.db.prepare("DELETE FROM aux_items WHERE id = ?").run(waiting);
   assert.deepEqual(await feedIds(env, "?entity=Red%20Cat&include_covered=1"), [f.covered]);
   assert.deepEqual(await feedIds(env, "?entity=Waymo"), []);

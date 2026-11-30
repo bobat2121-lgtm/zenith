@@ -576,6 +576,7 @@ test("GET candidates: about from the grader, else about_fallback from the newest
   const ax = addAux(env, { title: "Genesis AI raises $105M seed" });
   addAuxGrade(env, ax);
   env.DB.db.prepare("UPDATE aux_items SET headline = ? WHERE id = ?").run("Genesis AI raises $105M seed for robot foundation models.", ax);
+  env.DB.db.exec("DROP TRIGGER IF EXISTS aux_grades_no_update");
   env.DB.db.prepare("UPDATE aux_grades SET why = ? WHERE item_id = ?").run("x ".repeat(200), ax);
   await upsertSightings(env.DB, [relation({ name: "Genesis AI", origin: "aux_entity", relation: null, subject: null, tickers: [], kind: "aux", item_id: ax })]);
   // SEC: an ungraded filing item, its party and the filing title.

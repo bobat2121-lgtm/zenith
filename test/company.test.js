@@ -600,6 +600,7 @@ test("T13: filled counts under the three rules; reference lists never count (B-F
   assert.deepEqual(filledSections(d), ["own", "filings", "rivals", "calendar"]);
   assert.equal(d.filled_count, 4);
   assert.equal(d.filled_excluding_reject_count, 4);
+  db.exec("DROP TRIGGER IF EXISTS grades_no_update");
   await db.prepare("UPDATE grades SET score = 20, band = 'reject' WHERE item_id = ?").bind(rival).run();
   d = await data({ DB: db }, NOREG);
   assert.equal(d.filled_count, 4);

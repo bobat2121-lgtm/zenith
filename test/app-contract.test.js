@@ -188,6 +188,7 @@ const CONTRACT = {
   // Zenith show (phase 0): the Brief page, the Coverage ops strip and the Tuning recall section.
   "/v1/brief": async () => {
     // The seeded grades are 68, under the brief's 70 floor: lift one so the row fields are checked.
+    env.DB.db.exec("DROP TRIGGER IF EXISTS grades_no_update");
     env.DB.db.prepare("UPDATE grades SET score = 75, band = 'digest' WHERE id = (SELECT MIN(id) FROM grades WHERE run_id = 'run-contract')").run();
     const b = await ok("GET", `/v1/brief?since=${encodeURIComponent(new Date(Date.now() - 24 * HOUR).toISOString())}`);
     has(b, ["kind", "generated_at", "from", "to", "window", "leads_digests", "counterparty", "waiting", "catalysts", "health", "to_label"], "brief");
@@ -237,6 +238,8 @@ const CONTRACT = {
     assert.ok(!("events" in b2), "the app token never gets the event list");
   },
 };
+// Grade ledger GL-C3: the near-miss shelf (near-miss.js); the app calls it from GL-C4 on.
+CONTRACT["/v1/near-miss"] = async () => { for (const kind of ["coverage", "aux"]) { const b = await ok("GET", `/v1/near-miss?kind=${kind}`); has(b, ["kind", "items", "more", "max_score"], `near-miss ${kind}`); assert.ok(Array.isArray(b.items)); } };
 async function ok(method, path, body) {
   const r = await app(method, path, body);
   assert.equal(r.status, 200, `${method} ${path} for the app: ${r.status} ${JSON.stringify(r.body).slice(0, 300)}`);
@@ -247,6 +250,7 @@ async function ok(method, path, body) {
 // the Tuning page's Expansion queue lands in its own part). Once the app calls
 // one, it is checked like any other path.
 const AHEAD_OF_APP = new Set(["/v1/expansion/candidates", "/v1/expansion/decide", "/v1/expansion/compiled"]);
+AHEAD_OF_APP.add("/v1/near-miss"); // Grade ledger GL-C3
 test("the app's /v1 paths are exactly the ones this contract checks", () => {
   assert.deepEqual(appPaths, Object.keys(CONTRACT).filter((p) => !AHEAD_OF_APP.has(p) || appPaths.includes(p)).sort());
   for (const p of appPaths) assert.ok(p in CONTRACT, `the app calls ${p}`);
