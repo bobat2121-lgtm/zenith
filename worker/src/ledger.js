@@ -344,7 +344,7 @@ SELECT g.universe_id, 'coverage', g.id, g.item_id, g.run_id, ?4, g.n, ?5, ?6, ?7
 ON CONFLICT (pipeline, grade_id) DO NOTHING`;
 // S10 for a grade whose raw the submit answer cannot name (its item_id sent twice, one grade stored and one refused or
 // already stored): the same write, kept only when the stored why is exactly what this note stores. S10's binds, and
-// ?8 the note's first 400 characters (the text lib.js normalizeGrade stores for it).
+// ?8 the note's first 400 characters as the database stores them (storedStart: the text lib.js normalizeGrade stores).
 export const S10_FULL_WHY_MATCH = `WITH g AS (SELECT id, universe_id, item_id, run_id, length(why) AS n, why FROM grades
             WHERE id = (SELECT MAX(id) FROM grades WHERE item_id = ?1 AND ticker = ?2 AND run_id IS ?3))
 INSERT INTO grade_full_whys (universe_id, pipeline, grade_id, item_id, run_id, raw_chars, stored_chars, body, sha, at)
@@ -354,6 +354,11 @@ export const FULL_WHY_STORED = 400; // lib.js normalizeGrade stores the first 40
 export const FULL_WHY_MAX = 8_000; // grade_full_whys.body keeps at most this many characters
 // The why as lib.js normalizeGrade squashes it (its clip without the cut), or null.
 const squashed = (v) => (v == null ? null : String(v).replace(/\s+/g, " ").trim());
+// A note's first 400 characters as the database stores them. A lone surrogate (an astral character cut at 400, or one
+// sent alone) is stored as U+FFFD, so two notes whose starts differ only there store the same why and must compare
+// equal here; and the start bound for the match is this same text. A store that kept the lone half instead would
+// match nothing: the note is then not kept, never kept against the wrong grade.
+const storedStart = (s) => s.slice(0, FULL_WHY_STORED).toWellFormed();
 // One S10 statement for a stored coverage grade, or null when its why fits the stored 400 characters, or when the
 // body's CHECK would refuse it (SQLite's length() stops at U+0000, so a body that starts with one counts as empty):
 // one refused statement would roll back the batch the submit's other notes share.
@@ -361,16 +366,16 @@ export async function fullWhyStmt(db, f, itemId, ticker, raw, sql = S10_FULL_WHY
   const full = squashed(raw?.why);
   if (full === null || full.length <= FULL_WHY_STORED || full.startsWith("\u0000")) return null;
   const binds = [itemId, ticker, f.runId, full.length, full.slice(0, FULL_WHY_MAX), await sha256Hex(full), f.at];
-  if (sql === S10_FULL_WHY_MATCH) binds.push(full.slice(0, FULL_WHY_STORED));
+  if (sql === S10_FULL_WHY_MATCH) binds.push(storedStart(full));
   return db.prepare(sql).bind(...binds);
 }
 // The notes over 400 characters among the raws sent under one item_id, when the answer cannot say which was stored.
-// A note is left out when another raw of that item_id stores the same first 400 characters: never a guess. An empty
-// or blank why stores nothing (normalizeGrade refuses it), so it is never a candidate.
+// A note is left out when another raw of that item_id stores the same first 400 characters (compared as stored, so a
+// different astral character cut at 400 is no difference): never a guess. An empty or blank why stores nothing
+// (normalizeGrade refuses it), so it is never a candidate.
 function sentNotes(sent) {
-  const stored = (s) => s.slice(0, FULL_WHY_STORED);
   const notes = [...new Set((sent || []).map((r) => squashed(r?.why)).filter((s) => s))];
-  return notes.filter((t) => t.length > FULL_WHY_STORED && !notes.some((s) => s !== t && stored(s) === stored(t)));
+  return notes.filter((t) => t.length > FULL_WHY_STORED && !notes.some((s) => s !== t && storedStart(s) === storedStart(t)));
 }
 // The last step of a coverage submit's recording: every full why in its own batch calls. Never throws.
 async function keepFullWhys(db, f, kept) {
