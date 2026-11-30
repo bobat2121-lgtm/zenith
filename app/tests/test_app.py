@@ -3447,3 +3447,65 @@ class LedgerPages(AppBase):
     def test_a_lg_6_archive_link_goes_to_the_portal_archive(self):
         self.open_tuning()
         self.assertEqual(self.links(), [("Archive (every grade)", f"{API}/p/archive")])
+
+
+# ---- Duplicates under their original (zenith-core DUP_FOLD: dups, dup_check) ------------------
+SYN_DUPS = {"n": 7, "more": True, "items": [
+    {"item_id": 901, "grade_id": 9901, "ticker": "TST", "source_key": "syn_src_a", "title": "Synthetic copy <b>one</b>",
+     "url": "https://example.com/syn/901", "first_seen": iso(2), "alone": None},
+    {"item_id": 902, "grade_id": 9902, "ticker": "TST", "source_key": "syn_src_b", "title": "", "url": None,
+     "first_seen": iso(30), "alone": "target_reject"},
+]}
+
+
+class DupFoldFunctions(unittest.TestCase):
+    def test_df_a1_expander_lines_from_dups(self):
+        label, lines = zf.dup_lines({"item_id": 900, "dups": SYN_DUPS})
+        self.assertEqual(label, "7 duplicates of this card")
+        self.assertEqual(lines, ["Synthetic copy <b>one</b> · syn_src_a · 2h ago", "(untitled) · syn_src_b · 1d ago · also shown on its own",
+                                 "5 more not listed"])
+        one = {"n": 1, "more": False, "items": [SYN_DUPS["items"][0]]}
+        self.assertEqual(zf.dup_lines({"dups": one}), ("1 duplicate of this card", ["Synthetic copy <b>one</b> · syn_src_a · 2h ago"]))
+        for bad in (None, {}, {"n": 0, "items": []}, {"n": True, "items": []}, {"n": "2"}, []):
+            self.assertEqual(zf.dup_lines({"dups": bad}), (None, []), repr(bad))
+        self.assertEqual(zf.dup_lines({}), (None, []))
+
+    def test_df_a2_badge_from_dup_check(self):
+        it = dict(COVERAGE_ITEMS[2], item_id=903, ticker="TST", grade_ticker="TST", band="duplicate", score=None, dup_check="target_reject")
+        out = zf.card_html(zf.COVERAGE, it)
+        self.assertIn('<span class="z-badge dup" title="Its original is graded Reject.">Duplicate of a card not shown</span>', out)
+        unknown = zf.card_html(zf.COVERAGE, dict(it, dup_check='syn_<word>"'))
+        self.assertIn('title="Its original is not shown as a card.">Duplicate of a card not shown</span>', unknown)
+        self.assertNotIn("syn_<word>", unknown)
+        aux = zf.card_html(zf.AUXILIARY, dict(AUX_ITEMS[1], band="duplicate", dup_check="missing"))
+        self.assertIn('title="Its original is not stored.">Duplicate of a card not shown', aux)
+
+    def test_df_a3_cards_without_the_keys_are_unchanged(self):
+        for page, items in ((zf.COVERAGE, COVERAGE_ITEMS), (zf.AUXILIARY, AUX_ITEMS)):
+            for it in items:
+                plain = zf.card_html(page, it)
+                self.assertNotIn("Duplicate of a card not shown", plain)
+                # The fold is an expander under the card: the card's own HTML is the same with it.
+                self.assertEqual(zf.card_html(page, dict(it, dups=SYN_DUPS)), plain)
+                self.assertEqual(zf.card_html(page, dict(it, dup_check=None)), plain)
+                self.assertEqual(zf.card_html(page, dict(it, dup_check="")), plain)
+
+
+class DupFoldCard(AppBase):
+    def test_df_a1_the_feed_draws_the_expander_and_the_badge(self):
+        self.api.items["/v1/feed"][0]["dups"] = copy.deepcopy(SYN_DUPS)
+        self.api.items["/v1/feed"][1]["dup_check"] = "target_hidden"
+        self.run_app()
+        exp = [e for e in self.at.expander if e.label.endswith("of this card")]
+        self.assertEqual([e.label for e in exp], ["7 duplicates of this card"])
+        self.assertEqual([t.value for t in exp[0].text], ["Synthetic copy <b>one</b> · syn_src_a · 2h ago",
+                                                         "(untitled) · syn_src_b · 1d ago · also shown on its own", "5 more not listed"])
+        self.assertFalse(any("Synthetic copy" in m.value for m in exp[0].markdown))
+        cards = self.cards()
+        self.assertIn("Duplicate of a card not shown", cards[1])
+        self.assertNotIn("Duplicate of a card not shown", cards[0] + cards[2])
+
+    def test_df_a3_an_answer_without_the_keys_draws_no_expander(self):
+        self.run_app()
+        self.assertFalse([e for e in self.at.expander if e.label.endswith("of this card")])
+        self.assertFalse(any("Duplicate of a card not shown" in c for c in self.cards()))
