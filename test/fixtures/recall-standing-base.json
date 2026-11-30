@@ -1,0 +1,16 @@
+{
+ "about": "GR-0 (test/recall-standing.test.js): GET /v1/recall and grader route digests over one synthetic set, recorded before the weekly recall check",
+ "recall": {
+  "app /v1/recall": "200 44d8a89e19a24d8c32c752fad9ad81793968ae62d6af5cc81b6e37262a9cf302",
+  "admin /v1/recall?events=1": "200 b077c1d5868873a715de7709c63abbb4a8198b1a48b4f1ddb97d36221e8b29a7"
+ },
+ "routes": {
+  "GET /v1/stats": "200 5e09795eb6e8050c3a9a6bce2e5551fe20bb966efd87ec245388b0d35cecfada",
+  "GET /v1/labels": "200 18e4cb141d1d4991afd7ec4d51fd8d0d26878a8dfbe03a8387f5cb6ff4fbc69d",
+  "GET /v1/recent?ticker=TKR": "200 b2635399112e9ff1676fb77434030e3ef8c4386d21aa44fa4709bcd0eec1bbde",
+  "GET /v1/aux/labels": "200 94dc3b36674235da9884802cf9beceb4a84149772322034c68359f401d12508e",
+  "GET /v1/aux/recent": "200 d18b75295eef1087aefbf721e0be9417c4f068d097ff947ca31a8493110302ba",
+  "POST /v1/queue/claim": "200 3c2767ed3044c7377fb5208dd63fdc7cc5364d0800ff58236fbd15877a1fd9cc",
+  "POST /v1/aux/claim": "200 192ec69b81358609b09ed4db8fa931ec080b09210b7233d515bab3a2e2f02e6b"
+ }
+}
