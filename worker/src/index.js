@@ -32,6 +32,8 @@
 //           POST /v1/admin/golden (the golden set; expectations live only in zenith-db)
 //   portal: /p/* (the phone and desktop portal behind its own sign-in gate) and /s/* (its public
 //           manifest and icons; no data); portal.js. /p never reaches the bearer-token roles below
+//   ledger: fail-open records of every claim, grade and grader read (ledger.js; migration 0030);
+//           no response changes
 import COVERED from "./covered.json";
 import { RUBRIC_VERSION, CORE, COMPANIES, PEERS, AUX_RUBRIC, AUX_RUBRIC_VERSION, INDUSTRY } from "./rubric.generated.js";
 import { ingest } from "./ingest.js";
@@ -58,6 +60,8 @@ import { secParties } from "./sec-parties.js";
 import { billLinesPass, HOLD_MINUTES, blockText, parseStored } from "./bill-lines.js";
 // Phase 2: the coverage claimable predicate (claimable.js), shared with the golden-set replay.
 import { coverageClaimableSql } from "./claimable.js";
+// Grade ledger (migration 0030; ledger.js): what a claim served and what a submit stored, written after the response.
+import { ledgerClaim, ledgerSubmit, ledgerSubmitFailed, ledgerRead } from "./ledger.js";
 import { ops, getSourcePrefs, postSourcePrefs, sourceYield, leftOut, leftOutGrade, MUTED_SQL, DEMOTED_SQL, DEMOTE_POINTS } from "./tuning.js";
 // Zenith show (phase 0)
 import { newsOps } from "./source-signals.js";
@@ -670,14 +674,22 @@ export default {
     // Phase 1: who acts, for the audit log (lib.js audit).
     const who = whoFor(role, request);
     switch (routeKey) {
-      case "POST /v1/queue/claim": return json(await claim(env, await readJson(request)));
+      case "POST /v1/queue/claim": {
+        const body = await readJson(request);
+        const out = await claim(env, body);
+        ledgerClaim(env, ctx, "coverage", body, out, who); // Grade ledger: after the response, never throws
+        return json(out);
+      }
       case "POST /v1/grades": {
-        const res = await submitGrades(env, await readJson(request), role);
+        const body = await readJson(request);
+        let res;
+        try { res = await submitGrades(env, body, role); } catch (e) { ledgerSubmitFailed(env, ctx, "coverage", body, e, who); throw e; }
+        ledgerSubmit(env, ctx, "coverage", body, res, who); // Grade ledger: reads a clone, never throws
         return role === "admin" ? auditGradeOverride(env, who, "coverage_grades", res) : res;
       }
-      case "GET /v1/labels": return labels(env, url);
-      case "GET /v1/recent": return recent(env, url);
-      case "GET /v1/rubric": return rubric(url);
+      case "GET /v1/labels": return ledgerRead(env, ctx, "labels", url, await labels(env, url), who);
+      case "GET /v1/recent": return ledgerRead(env, ctx, "recent", url, await recent(env, url), who);
+      case "GET /v1/rubric": return ledgerRead(env, ctx, "rubric", url, rubric(url), who);
       case "GET /v1/feed": return feed(env, url);
       case "POST /v1/feedback": return feedback(env, await readJson(request), who);
       case "GET /v1/stats": return stats(env);
@@ -693,13 +705,21 @@ export default {
         const r = await storyBackfill(env, await readJson(request));
         return r.error ? json(r, 400) : json(await auditRun(env, who, "story-backfill", r));
       }
-      case "POST /v1/aux/claim": return json(await auxClaim(env, await readJson(request)));
+      case "POST /v1/aux/claim": {
+        const body = await readJson(request);
+        const out = await auxClaim(env, body);
+        ledgerClaim(env, ctx, "aux", body, out, who); // Grade ledger: after the response, never throws
+        return json(out);
+      }
       case "POST /v1/aux/grades": {
-        const res = await submitAuxGrades(env, await readJson(request), role);
+        const body = await readJson(request);
+        let res;
+        try { res = await submitAuxGrades(env, body, role); } catch (e) { ledgerSubmitFailed(env, ctx, "aux", body, e, who); throw e; }
+        ledgerSubmit(env, ctx, "aux", body, res, who); // Grade ledger: reads a clone, never throws
         return role === "admin" ? auditGradeOverride(env, who, "aux_grades", res) : res;
       }
-      case "GET /v1/aux/recent": return auxRecent(env, url);
-      case "GET /v1/aux/labels": return auxLabels(env, url);
+      case "GET /v1/aux/recent": return ledgerRead(env, ctx, "aux_recent", url, await auxRecent(env, url), who);
+      case "GET /v1/aux/labels": return ledgerRead(env, ctx, "aux_labels", url, await auxLabels(env, url), who);
       case "GET /v1/aux/feed": return auxFeed(env, url);
       case "POST /v1/aux/feedback": return auxFeedback(env, await readJson(request), who);
       case "POST /v1/admin/aux-ingest": return json(await auditRun(env, who, "aux-ingest", await ingestAux(env)));
