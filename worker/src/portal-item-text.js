@@ -1,6 +1,8 @@
 // Portal: the item page's stored-document lines (portal-item.js recordPart), from item-record.js's
 // `documents` part. The document store never serves text: each line says what was kept (kind,
 // status, when, size, short hashes), one line per document, nothing when the item has none.
+// The cut-record lines (leftOutPart), from the record's `cuts` part: what each stored excerpt left
+// out, as counts and the cut's short headings, one line per record, nothing when there is none.
 // Every value goes through `html` interpolation. Imports portal-html.js only (the portal import rule, S18).
 import { html } from "./portal-html.js";
 
@@ -21,5 +23,24 @@ export function documentsPart(rec, when = (s) => String(s ?? "")) {
     return html`<p class="meta">${parts.filter(Boolean).join(" · ")}</p>`;
   });
   if (d.more) lines.push(html`<p class="meta">More documents are stored; showing the newest ${rows.length}.</p>`);
+  return lines;
+}
+
+// Cut record (CUT_MANIFEST). rec: the item record. An array of lines (empty when there is nothing to say).
+export const CUTS_UNAVAILABLE = "The cut record could not be read.";
+const plural = (n, one, many = `${one}s`) => `${num(n)} ${Math.trunc(Number(n) || 0) === 1 ? one : many}`;
+export function leftOutPart(rec) {
+  const k = rec?.cuts;
+  if (!k || typeof k !== "object") return [];
+  if (k.status !== "ok") return [html`<p class="meta">${CUTS_UNAVAILABLE}</p>`];
+  const rows = Array.isArray(k.rows) ? k.rows : [];
+  const lines = rows.map((r) => {
+    const items = Array.isArray(r.items_out_list) ? r.items_out_list.map(String) : [];
+    const headings = Array.isArray(r.headings) ? r.headings.map(String) : [];
+    const out = [plural(r.figs_out, "figure"), items.length ? `filing items ${items.join(", ")}` : "", plural(r.sent_long, "long figure sentence")].filter(Boolean);
+    const cut = headings.length ? `; cut at ${headings.map((h) => `"${h}"`).join(", ")}` : "";
+    return html`<p class="meta">What the excerpt left out: kept ${num(r.chars_out)} of ${num(r.chars_in)} characters; ${out.join(", ")} not shown${cut}.</p>`;
+  });
+  if (k.more) lines.push(html`<p class="meta">More cut records are stored; showing the newest ${rows.length}.</p>`);
   return lines;
 }

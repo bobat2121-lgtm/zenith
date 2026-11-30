@@ -134,6 +134,13 @@ export const DOCS_MAX = 5;
 export const DOCS_SQL = `SELECT d.id AS doc_id, d.source_kind, d.status, d.fetched_at, d.full_chars, d.chars, d.bytes, d.truncated,
        substr(d.sha, 1, 12) AS sha12, substr(d.excerpt_sha, 1, 12) AS excerpt12
   FROM doc_texts d WHERE d.pipeline = ?1 AND d.item_id = ?2 AND d.universe_id = ?3 ORDER BY d.id DESC LIMIT ${DOCS_MAX + 1}`;
+// Cut record (CUT_MANIFEST): what each stored excerpt of the item left out, newest first, counts and short headings only;
+// found by doc_cuts_item (pipeline, item_id, id).
+export const CUTS_MAX = 5;
+export const CUTS_SQL = `SELECT k.id AS cut_id, k.doc_id, k.at, k.source_kind, k.budget, k.chars_in, k.chars_out, k.anchored, k.tail_chars, k.tail_sections,
+       k.sent_total, k.sent_kept, k.sent_long, k.figs_doc, k.figs_out, k.items_doc, k.items_out, k.cut_any, k.rebuilt,
+       substr(k.excerpt_sha, 1, 12) AS excerpt12, k.detail_json
+  FROM doc_cuts k WHERE k.pipeline = ?1 AND k.item_id = ?2 AND k.universe_id = ?3 ORDER BY k.id DESC LIMIT ${CUTS_MAX + 1}`;
 
 // --- Shaping ---------------------------------------------------------------------------------------
 function list(v) {
@@ -272,6 +279,33 @@ async function readDocs(db, kind, id, universe) {
   }
 }
 
+// Cut record: { status: "ok", rows (at most CUTS_MAX: the counts, the filing items left out, the tail headings, rebuilt,
+// the excerpt's short hash), more }, or "unavailable" with no rows when the read throws; the rest of the record is
+// unchanged either way.
+function cutDetail(s) {
+  try {
+    const d = JSON.parse(s);
+    return d && typeof d === "object" ? d : {};
+  } catch {
+    return {};
+  }
+}
+const strings = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === "string") : []);
+async function readCuts(db, kind, id, universe) {
+  try {
+    const part = capped(rowsOf(await db.prepare(CUTS_SQL).bind(kind, id, universe).all()), CUTS_MAX);
+    return { status: "ok", rows: part.rows.map((k) => {
+      const d = cutDetail(k.detail_json);
+      return { cut_id: k.cut_id, doc_id: k.doc_id, at: k.at, source_kind: k.source_kind, budget: k.budget, chars_in: k.chars_in, chars_out: k.chars_out,
+        anchored: k.anchored ?? null, tail_chars: k.tail_chars, tail_sections: k.tail_sections, sent_total: k.sent_total, sent_kept: k.sent_kept,
+        sent_long: k.sent_long, figs_doc: k.figs_doc, figs_out: k.figs_out, items_doc: k.items_doc, items_out: k.items_out,
+        items_out_list: strings(d.items?.out), headings: strings(d.tail?.headings), cut_any: k.cut_any, rebuilt: k.rebuilt, excerpt12: k.excerpt12 };
+    }), more: part.more };
+  } catch {
+    return { status: "unavailable", rows: [], more: false };
+  }
+}
+
 // Why the item is hidden from For You and Today, in this order, each a fixed word. Mirrors the
 // feeds' WHERE clauses (index.js feed, auxiliary.js auxFeed, portal-today.js cardsSql).
 // DUP_FOLD: a duplicate with a guard word (dup_check) shows as its own card, so it is not hidden as a duplicate.
@@ -323,6 +357,7 @@ export async function loadItemRecord(db, { kind, id, tickers = [], muted, univer
   const stamps = await readStamps(db, [{ kind, grades: own.grades, title: r.title },
     ...(twin?.grades.length ? [{ kind: twin.kind, grades: twin.grades, title: twin.title }] : [])]);
   const documents = await readDocs(db, kind, id, universe); // document store (DOC_STORE)
+  const cuts = await readCuts(db, kind, id, universe); // cut record (CUT_MANIFEST)
   const current = own.grades.find((g) => g.grade_id === r.grade_id) || null;
   const copiesPart = capped(copies, C.copies);
   const dupsPart = capped(dups, C.dups);
@@ -353,6 +388,7 @@ export async function loadItemRecord(db, { kind, id, tickers = [], muted, univer
     truncated: own.truncated,
     stamps,
     documents,
+    cuts,
   };
 }
 

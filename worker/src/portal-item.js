@@ -20,7 +20,7 @@ import { denied } from "./portal-stub.js";
 import { fmtEt } from "./et.js";
 import { loadItemRecord, parseItemQuery, QUOTED_LEVELS, dupFoldOn, DUP_CHECK_TEXT } from "./item-record.js"; // DUP_FOLD: the switch, the guard words
 import { ledgerUniverse } from "./grade-current.js";
-import { documentsPart } from "./portal-item-text.js"; // document store (DOC_STORE)
+import { documentsPart, leftOutPart } from "./portal-item-text.js"; // document store (DOC_STORE), cut record (CUT_MANIFEST)
 
 const PATH = "/p/item";
 const NOT_FOUND = { title: "Item", active: "", body: html`<p class="empty">No such item.</p>`, status: 404 };
@@ -201,6 +201,7 @@ function recordPart(rec) {
       plural(Number(it.page.chars) || 0, "character")]).join(" · ")}</p>`);
   }
   lines.push(...documentsPart(rec, when)); // document store (DOC_STORE): one line per stored document, metadata only
+  lines.push(...leftOutPart(rec)); // cut record (CUT_MANIFEST): what each stored excerpt left out
   lines.push(it.headline ? html`<p class="meta">Headline: ${it.headline}${it.headline_tag ? ` (${it.headline_tag})` : ""}. The current headline; earlier ones are not kept.</p>`
     : html`<p class="meta">No headline yet.</p>`);
   if (h.story_of !== null && h.story_of !== undefined) {
