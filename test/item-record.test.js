@@ -314,7 +314,13 @@ test("IR-11: schema growth, a missing audit_log and a thrown read", async () => 
   label(db, id, "medium", "TST", g);
   auditRow(db, "coverage_item", `${id}:TST`);
   const before = await record(db, "coverage", id);
-  db.exec("ALTER TABLE feedback ADD COLUMN owner_score INTEGER; ALTER TABLE feedback ADD COLUMN undo_of INTEGER; ALTER TABLE grades ADD COLUMN extra_syn TEXT");
+  // Order-proof: owner_score and undo_of stand in for a later migration's feedback columns and are
+  // added only when that migration is not already in worker/migrations; the syn_* columns are
+  // always added, so the growth is exercised either way.
+  const has = (table, col) => db.db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === col);
+  for (const col of ["owner_score", "undo_of"]) if (!has("feedback", col)) db.exec(`ALTER TABLE feedback ADD COLUMN ${col} INTEGER`);
+  db.exec("ALTER TABLE feedback ADD COLUMN syn_extra_a INTEGER; ALTER TABLE feedback ADD COLUMN syn_extra_b TEXT; ALTER TABLE grades ADD COLUMN extra_syn TEXT");
+  assert.ok(has("feedback", "owner_score") && has("feedback", "undo_of") && has("feedback", "syn_extra_a"), "the columns are there");
   assert.deepEqual(await record(db, "coverage", id), before, "new columns change nothing");
   db.exec("DROP TABLE audit_log");
   const noAudit = await record(db, "coverage", id);

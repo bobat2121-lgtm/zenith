@@ -32,6 +32,8 @@
 //           POST /v1/admin/golden (the golden set; expectations live only in zenith-db)
 //   portal: /p/* (the phone and desktop portal behind its own sign-in gate) and /s/* (its public
 //           manifest and icons; no data); portal.js. /p never reaches the bearer-token roles below
+//   ledger: fail-open records of every claim, grade and grader read (ledger.js; migration 0030);
+//           no response changes
 import COVERED from "./covered.json";
 import { RUBRIC_VERSION, CORE, COMPANIES, PEERS, AUX_RUBRIC, AUX_RUBRIC_VERSION, INDUSTRY } from "./rubric.generated.js";
 import { ingest } from "./ingest.js";
@@ -58,10 +60,15 @@ import { secParties } from "./sec-parties.js";
 import { billLinesPass, HOLD_MINUTES, blockText, parseStored } from "./bill-lines.js";
 // Phase 2: the coverage claimable predicate (claimable.js), shared with the golden-set replay.
 import { coverageClaimableSql } from "./claimable.js";
+// Grade ledger (migration 0030; ledger.js): what a claim served and what a submit stored, written after the response.
+import { ledgerClaim, ledgerSubmit, ledgerSubmitFailed, ledgerRead } from "./ledger.js";
+import { ledgerAdmin } from "./ledger-admin.js";
 import { ops, getSourcePrefs, postSourcePrefs, sourceYield, leftOut, leftOutGrade, MUTED_SQL, DEMOTED_SQL, DEMOTE_POINTS } from "./tuning.js";
 // Zenith show (phase 0)
 import { newsOps } from "./source-signals.js";
 import { recallRoute, recallLoad } from "./recall.js";
+// Grade ledger lane C: a raise (High, Medium, Too low) moves its own card in For You (raise.js).
+import { raiseOn, raiseRank, raiseMark, raiseWarnOnce } from "./raise.js";
 // Phase 2: the golden-set replay harness (migration 0018).
 import { replayClaim, replaySubmit, replayRoute, adminReplay, goldenLoad } from "./replay.js";
 // Phase 2: the read-time rarity class (rarity.js); nothing is stored.
@@ -130,6 +137,8 @@ export const ALLOW = {
   // Zenith show (phase 0): the recall scoreboard (recall.js); the event list is loaded by admin only.
   "GET /v1/recall": ["app", "admin"],
   "POST /v1/admin/recall": ["admin"],
+  // Grade ledger: backfills and the daily checks (ledger-admin.js).
+  "POST /v1/admin/ledger": ["admin"],
   // Phase 2: the golden-set replay (replay.js). The grader claims and grades frozen
   // test items in idle runs; the app sees counts and a verdict only.
   "POST /v1/replay/claim": ["grader", "admin"],
@@ -331,7 +340,7 @@ const PIN_LEAD_HOURS = 72;
 // leaves the app with its old items (owner, 2026-11-23).
 const IN_UNIVERSE = universeSql(COVERED.tickers);
 
-async function feed(env, url) {
+async function feed(env, url, opts = {}) {
   const q = url.searchParams;
   const limit = Math.max(1, Math.min(200, Number(q.get("limit")) || 50));
   const toLabel = q.get("sort") === "to_label";
@@ -351,7 +360,11 @@ async function feed(env, url) {
   const forYou = q.get("order") !== "newest" && !toLabel;
   const SCORE = forYou ? `(g.score - CASE WHEN i.source_key IN ${DEMOTED_SQL} THEN ${DEMOTE_POINTS} ELSE 0 END)` : "g.score";
   // The owner's latest label (lf, joined below) overrides For You placement (Z13, lib.js ownerRank).
-  const owner = ownerRank(SCORE, "lf.label");
+  // Grade ledger lane C: Medium and Too low rank the card at max(score, 70) (raise.js); tuning=off,
+  // RAISE_OWN_CARD=off or the fail-open pass (opts.plain) build today's text exactly.
+  const tuned = !opts.plain && q.get("tuning") !== "off" && raiseOn(env);
+  const base = ownerRank(SCORE, "lf.label");
+  const owner = tuned ? raiseRank(base, SCORE, "lf.label") : base;
   // CASE, not a bare comparison: an ungraded item (g.band NULL) is 0, not NULL.
   // Phase 0 gates (e): an undated card never pins as a fresh Lead, unless the owner marked it High.
   const PINNED = pinHours > 0
@@ -377,7 +390,7 @@ async function feed(env, url) {
   const floor = q.get("min_score") !== null && Number.isFinite(minScore) ? minScore : null;
   if (floor !== null) {
     // For You: the owner's High is in whatever the score or state; Noise is out whatever the score.
-    where.push(forYou ? `(${owner.high} OR (${SCORE} >= ? AND NOT ${owner.noise}))` : `${SCORE} >= ?`);
+    where.push(forYou ? `(${owner.high} OR (${tuned ? owner.score : SCORE} >= ? AND NOT ${owner.noise}))` : `${SCORE} >= ?`);
     binds.push(floor);
   }
   const state = q.get("state");
@@ -402,7 +415,10 @@ async function feed(env, url) {
     LEFT JOIN feedback lf ON lf.id = (SELECT MAX(f.id) FROM feedback f WHERE ${LABEL_OF})
     ${where.length ? "WHERE " + where.join(" AND ") : ""}
     ORDER BY ${toLabel ? `${TO_LABEL_ORDER}, i.id DESC` : "pinned DESC, i.id DESC"} LIMIT ?`;
-  const rows = (await env.DB.prepare(sql).bind(...pinBinds, ...joinBinds, ...binds, limit).all()).results || [];
+  // Fail-open: if the tuned statement throws, answer with today's text (raise_on false).
+  let res;
+  try { res = await env.DB.prepare(sql).bind(...pinBinds, ...joinBinds, ...binds, limit).all(); } catch (e) { if (!tuned) throw e; raiseWarnOnce("feed", e); return feed(env, url, { plain: true }); }
+  const rows = res.results || [];
   for (const r of rows) {
     r.thesis_drivers = r.thesis_drivers ? JSON.parse(r.thesis_drivers) : [];
     r.flags = r.flags ? JSON.parse(r.flags) : [];
@@ -411,6 +427,7 @@ async function feed(env, url) {
     r.my_label = r.label;
     // In For You only because of the owner's High (Z13): the app's "Your pick".
     r.owner_pick = forYou ? ownerPick(r, floor, DEMOTE_POINTS) : 0;
+    Object.assign(r, raiseMark(r, { forYou, floor, demotePoints: DEMOTE_POINTS, tuned }));
     // The event date, when it is older than news-monitor's first sighting.
     r.event_date = olderEventDate(r.published, r.first_seen);
     // A bill item's autonomy lines (bill-lines.js): groups, rows and totals, or
@@ -422,7 +439,7 @@ async function feed(env, url) {
     const last = rows[rows.length - 1];
     next = last.pinned ? -last.item_id : last.item_id;
   }
-  return json({ items: rows, next_before_id: next });
+  return json({ items: rows, next_before_id: next, raise_on: tuned });
 }
 
 // Records a label against the grade being shown: grade_id, or ticker (that
@@ -678,14 +695,22 @@ export default {
     // Phase 1: who acts, for the audit log (lib.js audit).
     const who = whoFor(role, request);
     switch (routeKey) {
-      case "POST /v1/queue/claim": return json(await claim(env, await readJson(request)));
+      case "POST /v1/queue/claim": {
+        const body = await readJson(request);
+        const out = await claim(env, body);
+        ledgerClaim(env, ctx, "coverage", body, out, who); // Grade ledger: after the response, never throws
+        return json(out);
+      }
       case "POST /v1/grades": {
-        const res = await submitGrades(env, await readJson(request), role);
+        const body = await readJson(request);
+        let res;
+        try { res = await submitGrades(env, body, role); } catch (e) { ledgerSubmitFailed(env, ctx, "coverage", body, e, who); throw e; }
+        ledgerSubmit(env, ctx, "coverage", body, res, who); // Grade ledger: reads a clone, never throws
         return role === "admin" ? auditGradeOverride(env, who, "coverage_grades", res) : res;
       }
-      case "GET /v1/labels": return labels(env, url);
-      case "GET /v1/recent": return recent(env, url);
-      case "GET /v1/rubric": return rubric(url);
+      case "GET /v1/labels": return ledgerRead(env, ctx, "labels", url, await labels(env, url), who);
+      case "GET /v1/recent": return ledgerRead(env, ctx, "recent", url, await recent(env, url), who);
+      case "GET /v1/rubric": return ledgerRead(env, ctx, "rubric", url, rubric(url), who);
       case "GET /v1/feed": return feed(env, url);
       case "POST /v1/feedback": return feedback(env, await readJson(request), who);
       case "GET /v1/stats": return stats(env);
@@ -701,13 +726,21 @@ export default {
         const r = await storyBackfill(env, await readJson(request));
         return r.error ? json(r, 400) : json(await auditRun(env, who, "story-backfill", r));
       }
-      case "POST /v1/aux/claim": return json(await auxClaim(env, await readJson(request)));
+      case "POST /v1/aux/claim": {
+        const body = await readJson(request);
+        const out = await auxClaim(env, body);
+        ledgerClaim(env, ctx, "aux", body, out, who); // Grade ledger: after the response, never throws
+        return json(out);
+      }
       case "POST /v1/aux/grades": {
-        const res = await submitAuxGrades(env, await readJson(request), role);
+        const body = await readJson(request);
+        let res;
+        try { res = await submitAuxGrades(env, body, role); } catch (e) { ledgerSubmitFailed(env, ctx, "aux", body, e, who); throw e; }
+        ledgerSubmit(env, ctx, "aux", body, res, who); // Grade ledger: reads a clone, never throws
         return role === "admin" ? auditGradeOverride(env, who, "aux_grades", res) : res;
       }
-      case "GET /v1/aux/recent": return auxRecent(env, url);
-      case "GET /v1/aux/labels": return auxLabels(env, url);
+      case "GET /v1/aux/recent": return ledgerRead(env, ctx, "aux_recent", url, await auxRecent(env, url), who);
+      case "GET /v1/aux/labels": return ledgerRead(env, ctx, "aux_labels", url, await auxLabels(env, url), who);
       case "GET /v1/aux/feed": return auxFeed(env, url);
       case "POST /v1/aux/feedback": return auxFeedback(env, await readJson(request), who);
       case "POST /v1/admin/aux-ingest": return json(await auditRun(env, who, "aux-ingest", await ingestAux(env)));
@@ -728,6 +761,13 @@ export default {
       case "GET /v1/news-ops": return newsOps(env);
       case "GET /v1/recall": return recallRoute(env, url, role);
       case "POST /v1/admin/recall": return recallLoad(env, await readJson(request), who);
+      // Grade ledger: the admin backfills (ledger-admin.js). Dry unless dry_run is false; a real run is audited, counts only,
+      // also one that failed part way (its 400 answer carries dry_run false and the counts of what landed).
+      case "POST /v1/admin/ledger": {
+        const r = await ledgerAdmin(env, await readJson(request));
+        const out = r.dry_run === false ? await auditRun(env, who, `ledger-${r.action}`, r) : r;
+        return json(out, r.error ? 400 : 200);
+      }
       // Phase 2: the golden-set replay (replay.js).
       case "POST /v1/replay/claim": return json(await replayClaim(env, await readJson(request)));
       case "POST /v1/replay/grades": return replaySubmit(env, await readJson(request), role);

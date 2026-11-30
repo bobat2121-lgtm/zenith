@@ -148,6 +148,14 @@ test("PI-3: hostile strings render as entities; a javascript: URL is not a link;
   grade(env, ok, { score: null, band: "duplicate", dup_of: String(id) });
   const r2 = main((await open(env, `/p/item?kind=coverage&id=${ok}`)).text);
   assert.ok(r2.includes(`duplicate of item <a href="/p/item?kind=coverage&amp;id=${id}">${id}</a>`), "a numeric dup_of links to that item");
+  // The dropped-ticker card has its own URL guard: a javascript: URL is not a link and the title is text.
+  const dropped = item(env, { ticker: "TSTX", title: bad[0], url: bad[2] });
+  grade(env, dropped, { score: 81 });
+  const md = main((await open(env, `/p/item?kind=coverage&id=${dropped}`)).text);
+  assert.match(md, /<span class="badge">no longer covered<\/span>/);
+  assert.doesNotMatch(md, /href="javascript:/i);
+  assert.doesNotMatch(md, /<script/);
+  assert.ok(md.includes("<h3>&lt;script&gt;alert(1)&lt;/script&gt;</h3>"), "the title is plain text");
 });
 
 // --- PI-4 ----------------------------------------------------------------------------------------
@@ -273,4 +281,20 @@ test("PI-8: a hidden item prints the fixed sentence with its reason above the ca
   const shown = main((await open(env, `/p/item?kind=coverage&id=${canon}`)).text);
   assert.doesNotMatch(shown, /class="meta hid"/);
   assert.doesNotMatch(shown, /hidden from For You/);
+});
+
+test("PI-8: 'waiting for a grade' shows only on a pending or claimed row with no grade; a skipped story copy with no grade has none", async () => {
+  const env = sessionEnv();
+  const canon = item(env);
+  grade(env, canon);
+  const copy = item(env, { state: "skipped", skip_reason: "story_dup" });
+  env.DB.db.prepare("UPDATE items SET story_of = ? WHERE id = ?").run(canon, copy);
+  const pending = item(env);
+  const claimed = item(env, { state: "claimed" });
+  const WAIT = '<span class="badge">waiting for a grade</span>';
+  const mc = main((await open(env, `/p/item?kind=coverage&id=${copy}`)).text);
+  assert.ok(mc.includes('<span class="badge">skipped: story_dup</span>'));
+  assert.ok(!mc.includes(WAIT), "a skipped row is never claimed, so it is not waiting");
+  for (const id of [pending, claimed]) assert.ok(main((await open(env, `/p/item?kind=coverage&id=${id}`)).text).includes(WAIT), `item ${id}`);
+  assert.ok(!main((await open(env, `/p/item?kind=coverage&id=${canon}`)).text).includes(WAIT), "a graded row is not waiting");
 });

@@ -89,12 +89,15 @@ function fixture(d1, { n = 160, seed = 7, unpointed = 0 } = {}) {
     }
   }
   // Items with own-ticker grades and no pointer (a state submitGrades never leaves, held
-  // here so the predicate is proven 0 or 1 even then).
+  // here so the predicate is proven 0 or 1 even then). Every third one is graded in a NULL
+  // run: with no pointer the primary run is NULL too, the one state where the
+  // "g.ticker != i.ticker" guard keeps an own-ticker grade from matching the cross branch.
   for (let j = 0; j < unpointed; j++) {
     const own = pick(pool);
+    const run = j % 3 === 0 ? null : `syn_run_u${j}`;
     id = item(own, ++k);
-    grade(id, own, `syn_run_u${j}`, T0 + k * 60_000);
-    if (rnd() < 0.5) grade(id, pick(pool.filter((t) => t !== own)), `syn_run_u${j}`, T0 + k * 60_000);
+    grade(id, own, run, T0 + k * 60_000);
+    if (rnd() < 0.5) grade(id, pick(pool.filter((t) => t !== own)), run, T0 + k * 60_000);
   }
   return d1;
 }
@@ -158,10 +161,19 @@ test("GC-2: brief and push parity: coverageCurrentSql = brief.js CURRENT_GRADE =
   assert.equal(tally["retracted/own"] || 0, 0, "an own-ticker grade is never retracted (the pointer is the newest own grade)");
 });
 
-test("GC-3: the predicate is 0 or 1 on every row, items with no pointer included; NOT <predicate> returns exactly the non-current rows", () => {
+test("GC-3: the predicate is 0 or 1 on every row, items with no pointer included, and equals the brief and push copies there; NOT <predicate> returns exactly the non-current rows", () => {
   const d1 = fixture(zenithDb(), { unpointed: 12 });
   const rows = gradeRows(d1);
-  for (const r of rows) assert.ok(r.mine === 0 || r.mine === 1, `grade ${r.id}: ${r.mine}`);
+  for (const r of rows) {
+    assert.ok(r.mine === 0 || r.mine === 1, `grade ${r.id}: ${r.mine}`);
+    assert.equal(Boolean(r.mine), Boolean(r.brief), `grade ${r.id}: brief`);
+    assert.equal(Boolean(r.mine), Boolean(r.push), `grade ${r.id}: push`);
+  }
+  // An item with no pointer whose own-ticker grade has a NULL run: the ticker guard decides it.
+  const guard = d1.rows(`SELECT g.id, ${C.coverageStatusSql("g", "i")} AS status FROM grades g JOIN items i ON i.id = g.item_id
+    WHERE i.grade_id IS NULL AND g.ticker = i.ticker AND g.run_id IS NULL`);
+  assert.ok(guard.length > 0, "unpointed items with a NULL-run own-ticker grade");
+  for (const r of guard) assert.equal(r.status, "retracted", `grade ${r.id}: an own-ticker grade off the pointer is never current`);
   // The rows where a bare predicate (no IS 1) is NULL exist in this fixture, so the wrap is exercised.
   assert.ok(rows.some((r) => r.brief === null), "the fixture holds rows where the unwrapped form is NULL");
   assert.ok(d1.rows("SELECT COUNT(*) AS n FROM items i WHERE i.grade_id IS NULL AND EXISTS (SELECT 1 FROM grades g WHERE g.item_id = i.id)")[0].n > 0,
