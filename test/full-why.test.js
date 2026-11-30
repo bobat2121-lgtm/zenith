@@ -3,8 +3,9 @@
 //   FW-2  what is kept: 1,200 characters kept whole; 300 none; 9,000 the first 8,000 with the full length; an item_id
 //         sent twice: the stored grade's note, never the other raw's, and neither when the stored part cannot tell;
 //         an empty, blank or short why beside the long note never hides it; two starts that differ only in an
-//         astral character cut at 400 are stored alike (U+FFFD), so neither is kept; generated double sends: a kept
-//         note is always the stored grade's
+//         astral character cut at 400 are stored alike (U+FFFD), so neither is kept; starts are told apart only up
+//         to a U+0000 (a database could cut bound text there); generated double sends: a kept note is always the
+//         stored grade's
 //   FW-2b two admin submits with no run id for one item, the first's full-note write landing in time, late or last:
 //         a note is kept only on the grade it produced; notes with the same stored start, or a file that sends one
 //         item_id twice, keep none that could be another's; the write reads its grades by index
@@ -253,6 +254,7 @@ test("FW-2: an item_id sent twice with an empty, blank or short why next to a lo
 const SMILE = "\u{1F600}", ROBOT = "\u{1F916}";
 const squash = (v) => String(v).replace(/\s+/g, " ").trim(); // lib.js normalizeGrade's clip without the cut
 const storedStart = (s) => s.slice(0, 400).toWellFormed(); // what the stored why holds
+const startKey = (s) => storedStart(s).split("\u0000", 1)[0]; // the stored start up to its first U+0000
 
 test("FW-2: an item_id sent twice whose notes differ only in an astral character cut at 400 keeps neither note, in either order; one such note alone is kept whole", async () => {
   seq = 0;
@@ -296,6 +298,31 @@ test("FW-2: an item_id sent twice whose notes differ only in an astral character
   });
 });
 
+test("FW-2: an item_id sent twice whose notes are alike up to a U+0000 in the stored 400 and differ after it keeps neither note; a different start before it keeps the stored one", async () => {
+  seq = 0;
+  await fixedClock(async () => {
+    const env = freshEnv();
+    const c = await claimCoverage(env, 3);
+    const [refusedFirst, storedFirst, apart] = c.ids;
+    const head = `${note(100, "z ")}\u0000`;
+    const a = `${head}${note(900, "a ")}`, b = `${head}${note(800, "b ")}`, d = `${note(100, "d ")}\u0000${note(900, "a ")}`;
+    assert.notEqual(storedStart(a), storedStart(b), "node:sqlite stores two different starts");
+    const res = await send(env, "POST", "/v1/grades", fileOf(c, [
+      covGrade(refusedFirst, { score: 140, why: a }), covGrade(refusedFirst, { why: b }),
+      covGrade(storedFirst, { why: a }), covGrade(storedFirst, { score: 140, why: b }),
+      covGrade(apart, { score: 140, why: a }), covGrade(apart, { why: d })]));
+    assert.deepEqual([res.json.accepted, res.json.rejected.length], [3, 3], res.text);
+    const got = byGradeOf(env);
+    assert.equal(gradeOf(env, refusedFirst).why, storedStart(b));
+    assert.equal(gradeOf(env, storedFirst).why, storedStart(a));
+    for (const itemId of [refusedFirst, storedFirst]) assert.equal(got.get(gradeOf(env, itemId).id), undefined, `item ${itemId}: neither is kept`);
+    const r = got.get(gradeOf(env, apart).id);
+    assert.ok(r, "starts that differ before the U+0000: the stored note is kept");
+    assert.deepEqual([r.raw_chars, r.sha], [d.length, sha(d)]);
+    assert.equal(got.size, 1);
+  });
+});
+
 // A seeded generator (mulberry32): a failing case names its seed and number, and repeats.
 function seeded(seed) {
   let a = seed >>> 0;
@@ -319,7 +346,7 @@ test("FW-2: generated double sends (shared starts of many lengths, whitespace ru
   // The raw why: some single spaces become runs, and maybe a run at either end (the squash gives the text back).
   const rawOf = (s) => `${r() < 0.2 ? pick(RUNS) : ""}${s.replace(/ /g, () => (r() < 0.25 ? pick(RUNS) : " "))}${r() < 0.2 ? pick(RUNS) : ""}`;
   const withAstral = (s) => (r() < 0.6 ? (() => { const p = 398 + Math.floor(r() * 5); return `${s.slice(0, p)}${pick(ASTRAL)}${s.slice(p)}`; })() : s);
-  const tally = { cases: 0, kept: 0, ambiguous: 0, short: 0 };
+  const tally = { cases: 0, kept: 0, ambiguous: 0, short: 0, nulCut: 0 };
   for (let round = 0; round < 3; round++) {
     seq = 0;
     await fixedClock(async () => {
@@ -352,17 +379,21 @@ test("FW-2: generated double sends (shared starts of many lengths, whitespace ru
           assert.equal(row.body, k.stored.slice(0, 8000).toWellFormed(), `${label}: the kept note is the stored grade's`);
           assert.equal(row.raw_chars, k.stored.length, label);
         }
-        const ambiguous = k.stored !== k.other && storedStart(k.stored) === storedStart(k.other);
+        // Starts are told apart only up to a U+0000 (ledger.js startKey): a database that cut bound text there could not.
+        const ambiguous = k.stored !== k.other && startKey(k.stored) === startKey(k.other);
         const want = k.stored.length > 400 && !k.stored.startsWith("\u0000") && !ambiguous;
         assert.equal(Boolean(row), want, `${label}: kept when, and only when, the stored start names one note`);
         tally.cases += 1;
         if (row) tally.kept += 1;
         if (ambiguous && k.stored.length > 400) tally.ambiguous += 1;
+        if (ambiguous && k.stored.length > 400 && storedStart(k.stored) !== storedStart(k.other)) tally.nulCut += 1;
         if (k.stored.length <= 400) tally.short += 1;
       });
     });
   }
-  assert.ok(tally.cases >= 55 && tally.kept >= 10 && tally.ambiguous >= 5 && tally.short >= 3, JSON.stringify(tally));
+  // Most shared starts of 120 or more hold a U+0000 (one piece in twelve), so few notes are kept: nulCut counts the pairs
+  // told apart only after a U+0000, now kept by neither.
+  assert.ok(tally.cases >= 55 && tally.kept >= 5 && tally.ambiguous >= 5 && tally.short >= 3 && tally.nulCut >= 5, JSON.stringify(tally));
 });
 
 test("FW-3: lib.js normalizeGrade stores a 401-character why as its first 400 characters, the length the full-note write compares with", () => {

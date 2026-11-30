@@ -358,6 +358,10 @@ const squashed = (v) => (v == null ? null : String(v).replace(/\s+/g, " ").trim(
 // equal here; and the start bound for the match is this same text. A store that kept the lone half instead would
 // match nothing: the note is then not kept, never kept against the wrong grade.
 const storedStart = (s) => s.slice(0, FULL_WHY_STORED).toWellFormed();
+// The stored start up to its first U+0000, for telling two notes apart: should a database cut bound text at a U+0000,
+// two notes that differ only after it would store, and bind, the same why. Compared this way they are one start, so
+// neither is kept (no row, never the wrong one). The tests run on node:sqlite, which keeps the whole text.
+const startKey = (s) => storedStart(s).split("\u0000", 1)[0];
 // One S10 statement for a stored coverage grade, or null when its why fits the stored 400 characters, or when the
 // body's CHECK would refuse it (SQLite's length() stops at U+0000, so a body that starts with one counts as empty):
 // one refused statement would roll back the batch the submit's other notes share.
@@ -369,11 +373,11 @@ export async function fullWhyStmt(db, f, itemId, ticker, raw) {
 }
 // The notes over 400 characters among the raws sent under one item_id, when the answer cannot say which was stored.
 // A note is left out when another raw of that item_id stores the same first 400 characters (compared as stored, so a
-// different astral character cut at 400 is no difference): never a guess. An empty or blank why stores nothing
-// (normalizeGrade refuses it), so it is never a candidate.
+// different astral character cut at 400 is no difference, and only up to a U+0000): never a guess. An empty or blank
+// why stores nothing (normalizeGrade refuses it), so it is never a candidate.
 function sentNotes(sent) {
   const notes = [...new Set((sent || []).map((r) => squashed(r?.why)).filter((s) => s))];
-  return notes.filter((t) => t.length > FULL_WHY_STORED && !notes.some((s) => s !== t && storedStart(s) === storedStart(t)));
+  return notes.filter((t) => t.length > FULL_WHY_STORED && !notes.some((s) => s !== t && startKey(s) === startKey(t)));
 }
 // The last step of a coverage submit's recording: every full why in its own batch calls. Never throws.
 // A raw the answer names is the stored grade's. With none named, the candidates of sentNotes are tried only under a
