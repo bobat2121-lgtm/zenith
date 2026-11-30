@@ -67,6 +67,8 @@ import { ops, getSourcePrefs, postSourcePrefs, sourceYield, leftOut, leftOutGrad
 // Zenith show (phase 0)
 import { newsOps } from "./source-signals.js";
 import { recallRoute, recallLoad } from "./recall.js";
+// Grade ledger lane C: a raise (High, Medium, Too low) moves its own card in For You (raise.js).
+import { raiseOn, raiseRank, raiseMark, raiseWarnOnce } from "./raise.js";
 // Phase 2: the golden-set replay harness (migration 0018).
 import { replayClaim, replaySubmit, replayRoute, adminReplay, goldenLoad } from "./replay.js";
 // Phase 2: the read-time rarity class (rarity.js); nothing is stored.
@@ -330,7 +332,7 @@ const PIN_LEAD_HOURS = 72;
 // leaves the app with its old items (owner, 2026-11-23).
 const IN_UNIVERSE = universeSql(COVERED.tickers);
 
-async function feed(env, url) {
+async function feed(env, url, opts = {}) {
   const q = url.searchParams;
   const limit = Math.max(1, Math.min(200, Number(q.get("limit")) || 50));
   const toLabel = q.get("sort") === "to_label";
@@ -350,7 +352,11 @@ async function feed(env, url) {
   const forYou = q.get("order") !== "newest" && !toLabel;
   const SCORE = forYou ? `(g.score - CASE WHEN i.source_key IN ${DEMOTED_SQL} THEN ${DEMOTE_POINTS} ELSE 0 END)` : "g.score";
   // The owner's latest label (lf, joined below) overrides For You placement (Z13, lib.js ownerRank).
-  const owner = ownerRank(SCORE, "lf.label");
+  // Grade ledger lane C: Medium and Too low rank the card at max(score, 70) (raise.js); tuning=off,
+  // RAISE_OWN_CARD=off or the fail-open pass (opts.plain) build today's text exactly.
+  const tuned = !opts.plain && q.get("tuning") !== "off" && raiseOn(env);
+  const base = ownerRank(SCORE, "lf.label");
+  const owner = tuned ? raiseRank(base, SCORE, "lf.label") : base;
   // CASE, not a bare comparison: an ungraded item (g.band NULL) is 0, not NULL.
   // Phase 0 gates (e): an undated card never pins as a fresh Lead, unless the owner marked it High.
   const PINNED = pinHours > 0
@@ -376,7 +382,7 @@ async function feed(env, url) {
   const floor = q.get("min_score") !== null && Number.isFinite(minScore) ? minScore : null;
   if (floor !== null) {
     // For You: the owner's High is in whatever the score or state; Noise is out whatever the score.
-    where.push(forYou ? `(${owner.high} OR (${SCORE} >= ? AND NOT ${owner.noise}))` : `${SCORE} >= ?`);
+    where.push(forYou ? `(${owner.high} OR (${tuned ? owner.score : SCORE} >= ? AND NOT ${owner.noise}))` : `${SCORE} >= ?`);
     binds.push(floor);
   }
   const state = q.get("state");
@@ -401,7 +407,10 @@ async function feed(env, url) {
     LEFT JOIN feedback lf ON lf.id = (SELECT MAX(f.id) FROM feedback f WHERE ${LABEL_OF})
     ${where.length ? "WHERE " + where.join(" AND ") : ""}
     ORDER BY ${toLabel ? `${TO_LABEL_ORDER}, i.id DESC` : "pinned DESC, i.id DESC"} LIMIT ?`;
-  const rows = (await env.DB.prepare(sql).bind(...pinBinds, ...joinBinds, ...binds, limit).all()).results || [];
+  // Fail-open: if the tuned statement throws, answer with today's text (raise_on false).
+  let res;
+  try { res = await env.DB.prepare(sql).bind(...pinBinds, ...joinBinds, ...binds, limit).all(); } catch (e) { if (!tuned) throw e; raiseWarnOnce("feed", e); return feed(env, url, { plain: true }); }
+  const rows = res.results || [];
   for (const r of rows) {
     r.thesis_drivers = r.thesis_drivers ? JSON.parse(r.thesis_drivers) : [];
     r.flags = r.flags ? JSON.parse(r.flags) : [];
@@ -410,6 +419,7 @@ async function feed(env, url) {
     r.my_label = r.label;
     // In For You only because of the owner's High (Z13): the app's "Your pick".
     r.owner_pick = forYou ? ownerPick(r, floor, DEMOTE_POINTS) : 0;
+    Object.assign(r, raiseMark(r, { forYou, floor, demotePoints: DEMOTE_POINTS, tuned }));
     // The event date, when it is older than news-monitor's first sighting.
     r.event_date = olderEventDate(r.published, r.first_seen);
     // A bill item's autonomy lines (bill-lines.js): groups, rows and totals, or
@@ -421,7 +431,7 @@ async function feed(env, url) {
     const last = rows[rows.length - 1];
     next = last.pinned ? -last.item_id : last.item_id;
   }
-  return json({ items: rows, next_before_id: next });
+  return json({ items: rows, next_before_id: next, raise_on: tuned });
 }
 
 // Records a label against the grade being shown: grade_id, or ticker (that
