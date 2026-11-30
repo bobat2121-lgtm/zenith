@@ -62,6 +62,9 @@ import { billLinesPass, HOLD_MINUTES, blockText, parseStored } from "./bill-line
 import { coverageClaimableSql } from "./claimable.js";
 // INTAKE_DEFAULTS, COVERAGE_DRAIN: the no-ceiling budget values and the oldest-first claim drain (intake-gates.js).
 import { gateEnv, coverageDrain, drainCompare, DRAIN_ORDER } from "./intake-gates.js";
+// TRIAGE: the ranked Left out (left-out-rank.js) and the intake cron stages (intake-stages.js).
+import { leftOutRanked } from "./left-out-rank.js";
+import { intakeStages } from "./intake-stages.js";
 // Grade ledger (migration 0030; ledger.js): what a claim served and what a submit stored, written after the response.
 import { ledgerClaim, ledgerSubmit, ledgerSubmitFailed, ledgerRead } from "./ledger.js";
 import { ledgerAdmin } from "./ledger-admin.js";
@@ -777,7 +780,7 @@ export default {
       case "GET /v1/source-prefs": return getSourcePrefs(env);
       case "POST /v1/source-prefs": return postSourcePrefs(env, await readJson(request), who);
       case "GET /v1/source-yield": return sourceYield(env, url);
-      case "GET /v1/left-out": return leftOut(env, url);
+      case "GET /v1/left-out": return url.searchParams.get("sort") === "triage" ? leftOutRanked(env, url) : leftOut(env, url); // TRIAGE: sort=triage ranks
       case "POST /v1/left-out/grade": return leftOutGrade(env, await readJson(request), who);
       case "GET /v1/near-miss": return nearMissRoute(env, url, { tickers: COVERED.tickers, muted: MUTED_SQL });
       case "GET /v1/admin/lift-preview": return liftPreview(env, url, { tickers: COVERED.tickers, muted: MUTED_SQL, demoted: DEMOTED_SQL, demotePoints: DEMOTE_POINTS });
@@ -844,6 +847,8 @@ export default {
       // SEC party extraction into the expansion queue (Part B), last: it takes the
       // SEC lease after the excerpt pass has finished, and stops on 403/429.
       try { console.log("sec parties", JSON.stringify(await secParties(env))); } catch (e) { console.error("sec parties failed", e?.stack || e); }
+      // TRIAGE: the intake stages (intake-stages.js): silent, fail-open.
+      try { await intakeStages(env, { now: event.scheduledTime }); } catch (e) { console.warn("intake stages unavailable", String(e?.message || e).slice(0, 200)); }
       // Grade ledger: the daily reconciliation, in three short windows from 00:50 UTC (ledger-checks.js).
       // Outside them: no D1 call and no log line.
       if (isLedgerTick(event.scheduledTime)) {

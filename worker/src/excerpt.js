@@ -167,8 +167,8 @@ export function splitSentences(text) {
   return out;
 }
 
-const MONEY_RE = /(?:US\$|C\$|A\$|NT\$|\$|€|£|¥)\s?\d|\b\d[\d,]*(?:\.\d+)?\s?(?:million|billion|thousand|trillion|mn|bn)\b|\b\d[\d,]*(?:\.\d+)?\s?[MB]\b/i;
-const PCT_RE = /\d(?:[\d,.]*\d)?\s?(?:%|percent\b|per cent\b|bps\b|basis points\b)/i;
+export const MONEY_RE = /(?:US\$|C\$|A\$|NT\$|\$|€|£|¥)\s?\d|\b\d[\d,]*(?:\.\d+)?\s?(?:million|billion|thousand|trillion|mn|bn)\b|\b\d[\d,]*(?:\.\d+)?\s?[MB]\b/i;
+export const PCT_RE = /\d(?:[\d,.]*\d)?\s?(?:%|percent\b|per cent\b|bps\b|basis points\b)/i;
 const DATE_RE = /\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2}(?:st|nd|rd|th)?(?:,?\s+\d{4})?|\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}:\d{2}\s*(?:[ap]\.?m\.?)?/gi;
 const NUM_RE = /\b\d[\d,]*(?:\.\d+)?\b/g;
 
