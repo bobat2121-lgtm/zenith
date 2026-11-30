@@ -194,6 +194,6 @@ ${grades.length ? grades.map((g) => gradeCard(g, ctx)) : html`<p class="empty">N
 <h2>Labels (${labels.length})</h2>
 ${labels.length ? labels.map((f) => labelLine(f, scores)) : html`<p class="empty">No label yet.</p>`}${cutLabels ? html`<p class="meta">More labels are stored; showing the newest.</p>` : ""}
 <h2>Record</h2>
-${recordPart(rec).map((line) => html`${line}${"\n"}`)}`;
+${recordPart(rec).map((line) => html`${line}${"\n"}`)}<p class="meta"><a href="/p/archive">Archive</a>: every grade, with no time window.</p>`;
   return { title: `Item ${rec.item_id}`, active: "", body };
 }

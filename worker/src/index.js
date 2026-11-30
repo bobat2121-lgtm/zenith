@@ -84,6 +84,8 @@ import { searchRoute } from "./search.js";
 import { companyRoute } from "./company.js";
 // Grade ledger (GL-B2): the item record, every grade and label of one news row (item-record.js; SELECT only).
 import { itemRoute } from "./item-record.js";
+// Grade ledger (GL-B3): the archive, every grade with no time window (archive.js; SELECT only).
+import { archiveRoute } from "./archive.js";
 
 // Exported for the /v1 auth walk (test/v1-auth-walk.test.js); no behaviour change.
 export const ALLOW = {
@@ -149,6 +151,8 @@ export const ALLOW = {
   "GET /v1/search": ["admin"],
   // Grade ledger (GL-B2): the item record (item-record.js), read-only.
   "GET /v1/item": ["app", "admin"],
+  // Grade ledger (GL-B3): the archive (archive.js), read-only.
+  "GET /v1/archive": ["app", "admin"],
 };
 
 async function readJson(request) {
@@ -773,6 +777,7 @@ export default {
       case "GET /v1/rare": return rareRoute(env, url, { muted: MUTED_SQL, universe: IN_UNIVERSE });
       case "GET /v1/search": return searchRoute(env, url, { tickers: COVERED.tickers, muted: MUTED_SQL });
       case "GET /v1/item": return itemRoute(env, url, { tickers: COVERED.tickers, muted: MUTED_SQL, who });
+      case "GET /v1/archive": return archiveRoute(env, url, { tickers: COVERED.tickers, muted: MUTED_SQL, who });
     }
     return json({ error: "not found" }, 404);
   },
