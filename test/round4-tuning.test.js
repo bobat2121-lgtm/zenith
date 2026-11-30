@@ -144,7 +144,7 @@ test("Z3 runGaps and graderStatus", () => {
 });
 
 test("Z3 GET /v1/ops: last run, 24 h count, gaps over 2 h in 7 days, status, heartbeat checks and backlog", async () => {
-  const env = newEnv();
+  const env = newEnv({ INTAKE_DEFAULTS: "off" });
   assert.equal((await get(env, "/v1/ops", "grader")).status, 403);
   const empty = (await get(env, "/v1/ops")).body;
   assert.equal(empty.grader.status, "down");

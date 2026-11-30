@@ -155,12 +155,12 @@ test("env GATE_BUDGET_TOTAL / GATE_BUDGET_PER_SOURCE / GATE_QUEUE_GUARD / GATE_F
   addAux(g);
   addAux(g, held());
   assert.equal((await releaseHeld(g)).released.aux, 0);
-  const ops = (await request(worker, newEnv({ GATE_BUDGET_TOTAL: "7" }), "GET", "/v1/ops", { role: "app" })).body;
+  const ops = (await request(worker, newEnv({ GATE_BUDGET_TOTAL: "7", INTAKE_DEFAULTS: "off" }), "GET", "/v1/ops", { role: "app" })).body;
   assert.deepEqual(ops.grader.backlog.budget, { total: 7, per_source: 5, guard: 60, fast_cap: 10 });
 });
 
 test("held rows are not waiting: ops backlog, stats by_state, oldestPending and heartbeat queue_stale exclude them; ops reports coverage_held, aux_held, released_today, double_graded_24h", async () => {
-  const env = newEnv();
+  const env = newEnv({ INTAKE_DEFAULTS: "off" });
   const now = Date.now();
   // Held rows are the oldest waiting rows; only one fresh row each.
   addItem(env, held({ nm_first_seen: iso(5 * HOUR) }));
@@ -542,7 +542,7 @@ test("B-T28 the 5-minute cron runs storyOrphans on the 00:00 tick and not on oth
 });
 
 test("B-T29 rescue drops a pick with a live exact copy and reports has_live_copy; a rescued row gets its keys, and a later copy of it is held", async () => {
-  const env = storyEnv();
+  const env = storyEnv({ INTAKE_STALE_LINE: "off" });
   seedPolls(env, "volvo_autonomous", "aur_rel");
   // Skipped stale rows (18 days late, inside the rubric's 21 days), and a live copy of the first.
   const s1 = nmRow(env, { source_key: "volvo_autonomous", first_seen: iso(3 * DAY), published: iso(21 * DAY) });

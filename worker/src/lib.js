@@ -746,6 +746,8 @@ export function arrivalGate(row, ctx = {}) {
   }
   if (age <= STALE_DAYS) return plain(false);                     // the fast path (the admissions above aside)
   if ((ctx.seed || ctx.record) && age <= LATE_WINDOW_DAYS) return { reason: null, admit: ctx.record ? "record_late" : "seed_window" };
+  // ctx.lateLine (INTAKE_STALE_LINE, intake-gates.js): a row inside the rubric's 21-day line, outside a burst group, takes the fast path.
+  if (ctx.lateLine && !ctx.burst && age <= LATE_WINDOW_DAYS) return plain(false);
   if (ctx.pipeline === "coverage" && ctx.record && !ctx.burst && age <= RECORD_LOOKBACK_DAYS) return { reason: null, admit: "record_late" };
   return { reason: ctx.seed && ctx.burst ? "archive_seed" : "stale_on_arrival", admit: null };
 }

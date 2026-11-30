@@ -18,6 +18,20 @@
 // properties, never named here; two covered tickers are written TST and TS2
 // and the rubric versions r-VERSION and a-VERSION before hashing. Fixed clock
 // (mock.timers, Date only) and a fixed crypto.randomUUID for the claims.
+//
+// Then the intake gate switches (intake-gates.js), each against that record:
+//   GG-1, GG-1b, GG-10  INTAKE_STALE_LINE: a dated row 14 to 21 days late
+//                       outside a burst group takes the fast path, in the pure
+//                       gate and through both ingests; a burst group keeps
+//                       today's decision; such a row gets no story keys.
+//   GG-2, GG-3          the window with the switch unset differs from the
+//                       record only in those rows, with existing values only.
+//   GG-4, GG-4b, GG-5   INTAKE_DEFAULTS: unset GATE_* secrets read as the
+//                       no-ceiling values (budget display, intake fast cap,
+//                       the cron's release); off restores budget.js's defaults.
+//   GG-6, GG-7, GG-8,   COVERAGE_DRAIN (off by default): off or unset, no probe
+//   GG-9                and the record's bytes; on, a backlog is claimed and
+//                       kept first, oldest first; a failing probe is today's order.
 import test, { mock } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -30,6 +44,9 @@ const { ingest } = await import("../worker/src/ingest.js");
 const { ingestAux } = await import("../worker/src/auxiliary.js");
 const { isRecordSource, isRegisterSource, isFpdsSource } = await import("../worker/src/records.js");
 const { auxRoute } = await import("../worker/src/aux-route.js");
+const { arrivalGate, LATE_WINDOW_DAYS, STALE_DAYS } = await import("../worker/src/lib.js");
+const B = await import("../worker/src/budget.js");
+const G = await import("../worker/src/intake-gates.js");
 const R = await import("../worker/src/rubric.generated.js");
 const { default: COVERED } = await import("../worker/src/covered.json", { with: { type: "json" } });
 const { default: AUX } = await import("../worker/src/aux-sources.json", { with: { type: "json" } });
@@ -222,4 +239,366 @@ test("GG-0: the claim answers and the gate window's stored decisions equal the r
   assert.deepEqual(Object.keys(claims).sort(), Object.keys(w.claims).sort(), "the same claim scenarios");
   for (const [name, d] of Object.entries(w.claims)) assert.equal(claims[name], d, name);
   assert.deepEqual(gate, w.gate);
+});
+
+// --- INTAKE_STALE_LINE -----------------------------------------------------------------------------
+const SKIPS = ["bad_url", "rival_no_key_account", "tag_outside_affects", "stale_on_arrival", "archive_seed", "undated_burst", "muted_source", "story_dup",
+  "on_coverage", "grading_failed"];
+const ADMITS = ["record_late", "seed_window", "seed_fresh", "vote", "register", "record_fresh", "source_cap", "rescue"];
+const GATE_AT = Date.parse("2026-11-23T10:00:00.000Z");
+const gateRow = (days) => ({ source_key: "syn_src_gate", published: days == null ? null : iso(GATE_AT - days * DAY), first_seen: iso(GATE_AT) });
+const FLAGS = ["record", "seed", "burst", "ownLane", "sec", "fpds", "decision", "register", "capped"];
+// Every combination of the gate's flags, in both pipelines.
+const contexts = () => {
+  const out = [];
+  for (const pipeline of ["coverage", "aux"]) {
+    for (let m = 0; m < 1 << FLAGS.length; m++) out.push({ pipeline, ...Object.fromEntries(FLAGS.map((f, i) => [f, Boolean(m & (1 << i))])) });
+  }
+  return out;
+};
+const AGES = [null, 0, 10, 14, 14.1, 18, 21, 21.1, 22, 60, 120, 121];
+
+test("GG-1: lateLine admits 14.1, 18 and 21.0-day rows that are not seed, record or burst (admit NULL, or register / vote / source_cap); 21.1 stays stale", () => {
+  assert.deepEqual([STALE_DAYS, LATE_WINDOW_DAYS], [14, 21]);
+  for (const pipeline of ["coverage", "aux"]) {
+    const ctx = { pipeline, lateLine: true };
+    for (const d of [14.1, 18, 21]) {
+      assert.deepEqual(arrivalGate(gateRow(d), ctx), { reason: null, admit: null }, `${pipeline} ${d}`);
+      assert.deepEqual(arrivalGate(gateRow(d), { ...ctx, ownLane: true }), { reason: null, admit: null });
+      assert.deepEqual(arrivalGate(gateRow(d), { ...ctx, register: true }), { reason: null, admit: "register" });
+      assert.deepEqual(arrivalGate(gateRow(d), { ...ctx, decision: true }), { reason: null, admit: "vote" });
+      assert.deepEqual(arrivalGate(gateRow(d), { ...ctx, capped: true }), { reason: null, admit: "source_cap" });
+      assert.deepEqual(arrivalGate(gateRow(d), { ...ctx, capped: true, ownLane: true }), { reason: null, admit: null }, "an own-lane row is never capped");
+      assert.deepEqual(arrivalGate(gateRow(d), { ...ctx, fpds: true }), { reason: null, admit: null }, "a dated FPDS row is not record_fresh");
+      assert.deepEqual(arrivalGate(gateRow(d), { ...ctx, burst: true }), { reason: "stale_on_arrival", admit: null }, "a burst group keeps today's decision");
+      // Seed and record rows keep their own admissions.
+      assert.deepEqual(arrivalGate(gateRow(d), { ...ctx, seed: true }), { reason: null, admit: "seed_window" });
+      assert.deepEqual(arrivalGate(gateRow(d), { ...ctx, record: true }), { reason: null, admit: "record_late" });
+      assert.deepEqual(arrivalGate(gateRow(d), { pipeline }), { reason: "stale_on_arrival", admit: null }, "without lateLine: today's gate");
+    }
+    for (const d of [21.1, 22, 60]) assert.deepEqual(arrivalGate(gateRow(d), ctx), { reason: "stale_on_arrival", admit: null }, `${pipeline} ${d}`);
+    assert.deepEqual(arrivalGate(gateRow(21.1), { ...ctx, seed: true, burst: true }), { reason: "archive_seed", admit: null });
+  }
+});
+
+test("GG-1: lateLine false is today's gate for every flag combination and age; lateLine true changes only 14-21-day rows outside seed, record and burst", () => {
+  let changed = 0;
+  for (const ctx of contexts()) {
+    for (const d of AGES) {
+      const today = arrivalGate(gateRow(d), ctx);
+      assert.deepEqual(arrivalGate(gateRow(d), { ...ctx, lateLine: false }), today);
+      const late = arrivalGate(gateRow(d), { ...ctx, lateLine: true });
+      const inLine = d != null && d > STALE_DAYS && d <= LATE_WINDOW_DAYS && !ctx.seed && !ctx.record && !ctx.burst;
+      if (!inLine) assert.deepEqual(late, today, JSON.stringify({ ctx, d }));
+      else {
+        assert.equal(today.reason, "stale_on_arrival", "the rows the line admits were stale");
+        // The fast path's own decision for the same flags at 0 days.
+        assert.deepEqual(late, arrivalGate(gateRow(0), ctx), JSON.stringify({ ctx, d }));
+        changed++;
+      }
+      for (const r of [today, late]) {
+        assert.ok(r.reason == null || SKIPS.includes(r.reason), r.reason);
+        assert.ok(r.admit == null || ADMITS.includes(r.admit), r.admit);
+      }
+    }
+  }
+  assert.ok(changed > 0);
+});
+
+// One source's rows at one first_seen, dated `days` before it, after an earlier poll.
+function groupNews(env, pick, n, days, tag) {
+  const ins = env.NEWS.db.prepare("INSERT INTO items (source_key, url, title, published, category, first_seen, notified) VALUES (?, ?, ?, ?, NULL, ?, 1)");
+  ins.run(PICK[pick], `https://example.com/syn/group/${tag}/poll`, `Synthetic group ${tag} first poll notice`, iso(EARLIER), iso(EARLIER));
+  for (let k = 0; k < n; k++) {
+    ins.run(PICK[pick], `https://example.com/syn/group/${tag}/${k}`, `Synthetic group ${tag} row ${k} update notice`, iso(SEEN - days * DAY), iso(SEEN));
+  }
+}
+const groupStates = (env, table, tag) => env.DB.rows(`SELECT url, state, skip_reason, admit FROM ${table} ORDER BY nm_rowid`)
+  .filter((r) => new RegExp(`/group/${tag}/\\d+$`).test(r.url)).map((r) => `${r.state}|${r.skip_reason ?? "-"}|${r.admit ?? "-"}`);
+
+test("GG-1b: through both ingests, 5 dated 16-day rows of one later poll (a burst group) stay stale_on_arrival; 4 such rows are admitted", async () => {
+  for (const [n, want] of [[5, "skipped|stale_on_arrival|-"], [4, "pending|-|-"]]) {
+    const env = gateEnv0();
+    groupNews(env, "cp", n, 16, "cov");
+    groupNews(env, "aux", n, 16, "aux");
+    await ingest(env);
+    await ingestAux(env);
+    assert.deepEqual(groupStates(env, "items", "cov"), Array(n).fill(want), `coverage, ${n} rows`);
+    assert.deepEqual(groupStates(env, "aux_items", "aux"), Array(n).fill(want), `aux, ${n} rows`);
+  }
+});
+
+test("GG-10: a late-line row stored pending has no story keys; a fresh copy of it first seen a day later is stored pending, not story_dup", async () => {
+  const run = async (lateDays) => {
+    const env = gateEnv0();
+    const ins = env.NEWS.db.prepare("INSERT INTO items (source_key, url, title, published, category, first_seen, notified) VALUES (?, ?, ?, ?, NULL, ?, 1)");
+    for (const p of ["cp", "aux"]) ins.run(PICK[p], `https://example.com/syn/story/${p}/poll`, `Synthetic story ${p} first poll notice`, iso(EARLIER), iso(EARLIER));
+    for (const p of ["cp", "aux"]) {
+      ins.run(PICK[p], `https://example.com/syn/story/${p}/first`, "Synthetic robotics maker opens a second plant", iso(SEEN - lateDays * DAY), iso(SEEN));
+    }
+    await ingest(env);
+    await ingestAux(env);
+    for (const p of ["cp", "aux"]) {
+      ins.run(PICK[p], `https://example.com/syn/story/${p}/copy`, "Synthetic robotics maker opens a second plant", iso(SEEN + DAY), iso(SEEN + DAY));
+    }
+    await ingest(env);
+    await ingestAux(env);
+    const row = (table, p, which) => ({ ...env.DB.rows(`SELECT state, skip_reason, admit, story_key, story_of FROM ${table} WHERE url = ?`,
+      `https://example.com/syn/story/${p}/${which}`)[0] });
+    return { cov: [row("items", "cp", "first"), row("items", "cp", "copy")], aux: [row("aux_items", "aux", "first"), row("aux_items", "aux", "copy")] };
+  };
+  const late = await run(18);
+  for (const kind of ["cov", "aux"]) {
+    const [first, copy] = late[kind];
+    assert.deepEqual([first.state, first.skip_reason, first.admit, first.story_key], ["pending", null, null, null], `${kind}: the late row`);
+    assert.deepEqual([copy.state, copy.skip_reason, copy.story_of], ["pending", null, null], `${kind}: its fresh copy`);
+  }
+  // The same pair with a fresh first row: the copy is held, so the keys would have matched.
+  const fresh = await run(0);
+  for (const kind of ["cov", "aux"]) assert.equal(fresh[kind][1].skip_reason, "story_dup", kind);
+});
+
+// The window's rows whose decision the late line changes, and what each becomes.
+const LATE_LINE_CHANGES = {
+  "coverage:own-14.5d": "pending|-|-", "coverage:own-18d": "pending|-|-", "coverage:own-21d": "pending|-|-",
+  "coverage:cp-14.5d": "pending|-|-", "coverage:cp-18d": "pending|-|-", "coverage:cp-21d": "pending|-|-",
+  "coverage:mute-18d": "skipped|muted_source|-",
+  "aux:aux-14.5d": "pending|-|-", "aux:aux-18d": "pending|-|-", "aux:aux-21d": "pending|-|-",
+  "aux:rival-18d": "pending|-|-",
+};
+
+test("GG-2: both ingests with INTAKE_STALE_LINE unset (or an unknown value): the record except the 14-21-day rows outside seed, record and burst, now admitted", async () => {
+  const w = want().gate;
+  for (const extra of [{}, { INTAKE_STALE_LINE: "maybe" }, { INTAKE_STALE_LINE: " ON " }]) {
+    const got = await gateWindow(extra);
+    assert.deepEqual(Object.keys(got), Object.keys(w), "the same rows, stored in the same order");
+    const diff = Object.fromEntries(Object.keys(w).filter((k) => got[k] !== w[k]).map((k) => [k, got[k]]));
+    assert.deepEqual(diff, LATE_LINE_CHANGES, JSON.stringify(extra));
+    for (const k of Object.keys(LATE_LINE_CHANGES)) assert.match(w[k], /^skipped\|stale_on_arrival\|/, `${k} was stale`);
+  }
+  // Off, in any case and spacing: the record byte for byte (the GG-0 test runs the same call).
+  assert.deepEqual(await gateWindow({ INTAKE_STALE_LINE: " Off " }), w);
+});
+
+test("GG-3: with the switches at their defaults every stored admit and skip_reason is an existing value", async () => {
+  const got = await gateWindow();
+  for (const t of Object.values(got)) {
+    const [state, reason, admit] = t.split("|");
+    assert.ok(["pending", "skipped"].includes(state), t);
+    assert.ok(reason === "-" || SKIPS.includes(reason), t);
+    assert.ok(admit === "-" || ADMITS.includes(admit), t);
+  }
+});
+
+// --- INTAKE_DEFAULTS ---------------------------------------------------------------------------------
+const NO_CEILING = { total: 1_000_000, per_source: 1_000_000, guard: 120, fast_cap: 0 };
+const BUDGET_JS = { total: 20, per_source: 5, guard: 60, fast_cap: 10 };
+
+test("GG-4: budgetSettings(gateEnv(env)) reads unset or blank GATE_* secrets as 1,000,000 / 1,000,000 / 120 / 0; a set secret wins; INTAKE_DEFAULTS=off gives budget.js's defaults", async () => {
+  assert.deepEqual([B.GATE_BUDGET_TOTAL, B.GATE_BUDGET_PER_SOURCE, B.GATE_QUEUE_GUARD, B.GATE_FAST_CAP], [20, 5, 60, 10], "budget.js constants unchanged");
+  assert.deepEqual(B.budgetSettings({}), BUDGET_JS, "budget.js alone is unchanged");
+  assert.deepEqual(B.budgetSettings(G.gateEnv({})), NO_CEILING);
+  assert.deepEqual(B.budgetSettings(G.gateEnv(undefined)), NO_CEILING);
+  assert.deepEqual(B.budgetSettings(G.gateEnv({ GATE_BUDGET_TOTAL: " ", GATE_FAST_CAP: "" })), NO_CEILING, "blank reads as unset");
+  assert.deepEqual(B.budgetSettings(G.gateEnv({ GATE_BUDGET_TOTAL: "7", GATE_FAST_CAP: "3" })), { ...NO_CEILING, total: 7, fast_cap: 3 }, "a set secret wins");
+  assert.deepEqual(B.budgetSettings(G.gateEnv({ GATE_QUEUE_GUARD: "0" })), { ...NO_CEILING, guard: 0 }, "a set 0 wins too");
+  for (const off of ["off", " OFF ", "Off"]) assert.deepEqual(B.budgetSettings(G.gateEnv({ INTAKE_DEFAULTS: off })), BUDGET_JS, off);
+  for (const other of ["on", "nope", "0", ""]) assert.deepEqual(B.budgetSettings(G.gateEnv({ INTAKE_DEFAULTS: other })), NO_CEILING, `unknown value ${JSON.stringify(other)}`);
+  // A copy keeps every binding, never edits the original, and is the original when nothing is missing.
+  const db = zenithDb();
+  const env = { DB: db, NEWS: "syn_news", GATE_BUDGET_TOTAL: "9" };
+  const g = G.gateEnv(env);
+  assert.notEqual(g, env);
+  assert.equal(g.DB, db);
+  assert.equal(g.NEWS, "syn_news");
+  assert.deepEqual(Object.keys(env), ["DB", "NEWS", "GATE_BUDGET_TOTAL"]);
+  const full = { DB: db, GATE_BUDGET_TOTAL: "1", GATE_BUDGET_PER_SOURCE: "2", GATE_QUEUE_GUARD: "3", GATE_FAST_CAP: "4" };
+  assert.equal(G.gateEnv(full), full);
+  assert.deepEqual(B.budgetSettings(G.gateEnv(full)), { total: 1, per_source: 2, guard: 3, fast_cap: 4 }, "the four secrets set: nothing changes");
+});
+
+test("GG-4: /v1/ops and the rescue and story_release answers report the no-ceiling budget when the secrets are unset; INTAKE_DEFAULTS=off reports budget.js's", async () => {
+  for (const [extra, budget, left] of [[{}, NO_CEILING, 1_000_000], [{ INTAKE_DEFAULTS: "off" }, BUDGET_JS, 20],
+    [{ GATE_BUDGET_TOTAL: "7", GATE_BUDGET_PER_SOURCE: "2", GATE_QUEUE_GUARD: "9", GATE_FAST_CAP: "1" }, { total: 7, per_source: 2, guard: 9, fast_cap: 1 }, 7]]) {
+    const env = { DB: zenithDb(), NEWS: newsDb(), ...TOKENS, ...extra };
+    const ops = await send(env, "GET", "/v1/ops", undefined, "app");
+    assert.equal(ops.status, 200);
+    assert.deepEqual(JSON.parse(ops.text).grader.backlog.budget, budget, JSON.stringify(extra));
+    for (const mode of ["rescue", "story_release"]) {
+      const r = await send(env, "POST", "/v1/admin/requeue", { mode, since: "2026-11-01", dry_run: true }, "admin");
+      assert.equal(r.status, 200, r.text);
+      assert.equal(JSON.parse(r.text).budget_left_today, left, `${mode} ${JSON.stringify(extra)}`);
+    }
+  }
+});
+
+test("GG-4b: with no GATE_* secrets 11 fresh rows of one non-own-lane source store admit NULL in both pipelines; with INTAKE_DEFAULTS=off the 11th is source_cap", async () => {
+  for (const [extra, last] of [[{}, null], [{ INTAKE_DEFAULTS: "off" }, "source_cap"]]) {
+    const env = gateEnv0(extra);
+    const ins = env.NEWS.db.prepare("INSERT INTO items (source_key, url, title, published, category, first_seen, notified) VALUES (?, ?, ?, ?, NULL, ?, 1)");
+    for (const p of ["cp", "aux"]) {
+      ins.run(PICK[p], `https://example.com/syn/cap/${p}/poll`, `Synthetic cap ${p} first poll notice`, iso(EARLIER), iso(EARLIER));
+      for (let k = 0; k < 11; k++) {
+        const seen = iso(SEEN + k * MIN);
+        ins.run(PICK[p], `https://example.com/syn/cap/${p}/${k}`, `Synthetic cap ${p} row ${k} update notice`, seen, seen);
+      }
+    }
+    await ingest(env);
+    await ingestAux(env);
+    for (const [p, table] of [["cp", "items"], ["aux", "aux_items"]]) {
+      const admits = env.DB.rows(`SELECT url, admit FROM ${table} ORDER BY nm_rowid`).filter((r) => new RegExp(`/syn/cap/${p}/\\d+$`).test(r.url)).map((r) => r.admit);
+      assert.deepEqual(admits, [...Array(10).fill(null), last], `${table} ${JSON.stringify(extra)}`);
+    }
+  }
+});
+
+// The cron on a Sunday 15:00Z (outside the stored brief's window and the 00:00 tick), offline.
+async function tick(env) {
+  const real = globalThis.fetch;
+  globalThis.fetch = async () => new Response("offline", { status: 404 });
+  const pending = [];
+  try {
+    await worker.scheduled({ cron: "*/5 * * * *", scheduledTime: Date.UTC(2026, 0, 4, 15, 0) }, env, { waitUntil: (p) => { pending.push(p); } });
+    await Promise.all(pending);
+  } finally { globalThis.fetch = real; }
+}
+
+test("GG-5: a cron tick with no GATE_* secrets releases 30 held rows of one source; with INTAKE_DEFAULTS=off, 5", async () => {
+  for (const [extra, released] of [[{}, 30], [{ INTAKE_DEFAULTS: "off" }, 5]]) {
+    const env = { DB: zenithDb(), NEWS: newsDb(), ...TOKENS, ...extra };
+    const seen = iso(Date.UTC(2026, 0, 4, 9, 0));
+    for (let k = 0; k < 30; k++) {
+      env.DB.db.prepare(`INSERT INTO items (nm_rowid, source_key, ticker, url, title, published, category, nm_first_seen, nm_notified, ingested_at, state, attempts,
+          excerpt, excerpt_status, admit) VALUES (?, 'syn_src_held', ?, ?, ?, ?, NULL, ?, 1, ?, 'pending', 0, 'Synthetic held text.', 'ok', 'seed_fresh')`)
+        .run(5000 + k, T, `https://example.com/syn/held/${k}`, `Synthetic held row ${k} update notice`, seen, seen, seen);
+    }
+    await tick(env);
+    assert.equal(env.DB.rows("SELECT COUNT(*) AS n FROM items WHERE released_at IS NOT NULL")[0].n, released, JSON.stringify(extra));
+  }
+});
+
+// --- COVERAGE_DRAIN ----------------------------------------------------------------------------------
+const recorder = (seen) => (env) => {
+  const prepare = env.DB.prepare.bind(env.DB);
+  env.DB.prepare = (sql) => { seen.push(sql); return prepare(sql); };
+};
+const COVERAGE = CLAIM_SCENARIOS.filter((s) => s.kind === "coverage");
+const scenario = (name) => CLAIM_SCENARIOS.find((s) => s.name === name);
+
+test("GG-6: COVERAGE_DRAIN unset, off or an unknown value: every coverage claim answers the record's bytes and no probe statement is prepared", async () => {
+  const w = want().claims;
+  for (const extra of [{}, { COVERAGE_DRAIN: "off" }, { COVERAGE_DRAIN: "yes" }, { COVERAGE_DRAIN: "true" }, { COVERAGE_DRAIN: "1" }, { COVERAGE_DRAIN_HOURS: "12" }]) {
+    for (const s of COVERAGE) {
+      const seen = [];
+      assert.equal(digest(await claimOnce(s, extra, recorder(seen))), w[s.name], `${s.name} ${JSON.stringify(extra)}`);
+      assert.ok(seen.length > 0);
+      assert.ok(!seen.includes(G.DRAIN_PROBE_SQL) && !seen.some((q) => q.includes(G.DRAIN_ORDER)), `no probe and no drain order: ${s.name}`);
+    }
+  }
+});
+
+test("GG-6: COVERAGE_DRAIN=on: with no backlog the record's bytes; with one, the 3 old rows and the first 17 fresh rows of today's order, the answer still newest first", async () => {
+  const w = want().claims;
+  for (const on of ["on", " ON "]) {
+    for (const name of ["coverage NB", "coverage NB max_chars"]) {
+      const seen = [];
+      assert.equal(digest(await claimOnce(scenario(name), { COVERAGE_DRAIN: on }, recorder(seen))), w[name], name);
+      assert.ok(seen.includes(G.DRAIN_PROBE_SQL), "the probe ran");
+    }
+  }
+  const r = await claimOnce(scenario("coverage BL"), { COVERAGE_DRAIN: "on" });
+  assert.equal(r.status, 200);
+  assert.notEqual(digest(r), w["coverage BL"]);
+  const body = JSON.parse(r.text);
+  const ages = body.items.map((it) => NOW - Date.parse(it.first_seen));
+  assert.equal(body.items.length, 20);
+  assert.deepEqual(ages.filter((a) => a > 6 * HOUR), OLD_HOURS.map((h) => h * HOUR), "the 3 old rows, last in the newest-first answer");
+  // Today's order among the fresh rows: rows with an excerpt first, then newest first (fresh row k is first seen k * 10 minutes ago).
+  const first17 = Array.from({ length: 25 }, (_, i) => i + 1).sort((a, b) => (a % 3 === 0) - (b % 3 === 0) || a - b).slice(0, 17);
+  assert.deepEqual(ages.filter((a) => a <= 6 * HOUR), first17.sort((a, b) => a - b).map((k) => k * 10 * MIN), "the first 17 fresh rows of today's order");
+  assert.deepEqual(ages, [...ages].sort((a, b) => a - b), "newest first");
+  assert.equal(body.remaining, 8);
+  // COVERAGE_DRAIN_HOURS moves the cutoff: at 20 hours only the 30-hour row is backlog, so the 18-hour row (no excerpt) waits;
+  // the 7-hour row (with an excerpt) still comes in today's order. An out-of-range value reads as 6.
+  const h20 = JSON.parse((await claimOnce(scenario("coverage BL"), { COVERAGE_DRAIN: "on", COVERAGE_DRAIN_HOURS: "20" })).text);
+  assert.deepEqual(h20.items.map((it) => NOW - Date.parse(it.first_seen)).filter((a) => a > 6 * HOUR), [7 * HOUR, 30 * HOUR]);
+  for (const bad of ["0", "73", "x", "6.5"]) {
+    const b = JSON.parse((await claimOnce(scenario("coverage BL"), { COVERAGE_DRAIN: "on", COVERAGE_DRAIN_HOURS: bad })).text);
+    assert.deepEqual(b.items.map((it) => it.item_id), body.items.map((it) => it.item_id), bad);
+  }
+  assert.deepEqual([G.drainHours({}), G.drainHours({ COVERAGE_DRAIN_HOURS: "1" }), G.drainHours({ COVERAGE_DRAIN_HOURS: "72" }),
+    G.drainHours({ COVERAGE_DRAIN_HOURS: " 12 " })], [6, 1, 72, 12]);
+});
+
+test("GG-7: COVERAGE_DRAIN=on: the old rows survive the max_chars trim; the trimmed rows go back to the queue with the attempt refunded", async () => {
+  let env;
+  const r = await claimOnce(scenario("coverage BL max_chars"), { COVERAGE_DRAIN: "on" }, (e) => { env = e; });
+  assert.equal(r.status, 200);
+  const body = JSON.parse(r.text);
+  assert.ok(body.trimmed > 0, "the budget trims");
+  const ages = body.items.map((it) => NOW - Date.parse(it.first_seen));
+  assert.deepEqual(ages.filter((a) => a > 6 * HOUR), OLD_HOURS.map((h) => h * HOUR), "every old row kept");
+  const kept = new Set(body.items.map((it) => it.item_id));
+  const claimedAt = env.DB.rows("SELECT id, state, claim_id, attempts FROM items WHERE attempts > 0 OR claim_id IS NOT NULL");
+  assert.deepEqual(claimedAt.map((x) => x.id).sort((a, b) => a - b), [...kept].sort((a, b) => a - b), "only the kept rows hold a claim or an attempt");
+  // The kept rows are the head of the claim order over every claimable row.
+  const all = env.DB.rows("SELECT id AS item_id, nm_first_seen AS first_seen, excerpt_status FROM items").map((x) => ({ ...x }));
+  const order = all.sort(G.drainCompare(ago(6 * HOUR))).map((x) => x.item_id);
+  assert.deepEqual(order.slice(0, kept.size).sort((a, b) => a - b), [...kept].sort((a, b) => a - b));
+});
+
+test("GG-7: drainCompare matches the claim's SQL order on the same rows", () => {
+  const db = zenithDb();
+  claimRows({ DB: db }, "coverage", true);
+  const cutoff = ago(6 * HOUR);
+  const cols = "id AS item_id, nm_first_seen AS first_seen, excerpt_status";
+  const sql = db.rows(`SELECT ${cols} FROM items ORDER BY ${G.DRAIN_ORDER}`.replaceAll("?6", "?1"), cutoff).map((x) => x.item_id);
+  const js = db.rows(`SELECT ${cols} FROM items`).map((x) => ({ ...x })).sort(G.drainCompare(cutoff)).map((x) => x.item_id);
+  assert.deepEqual(js, sql);
+  assert.equal(sql.length, 28);
+});
+
+test("GG-8: the aux claim answers the record's bytes with every intake switch set either way", async () => {
+  const w = want().claims;
+  for (const extra of [{ COVERAGE_DRAIN: "on" }, { COVERAGE_DRAIN: "on", INTAKE_STALE_LINE: "off", INTAKE_DEFAULTS: "off" }]) {
+    for (const s of CLAIM_SCENARIOS.filter((x) => x.kind === "aux")) assert.equal(digest(await claimOnce(s, extra)), w[s.name], `${s.name} ${JSON.stringify(extra)}`);
+  }
+});
+
+test("GG-9: a failing drain probe is today's order (200, the record's bytes) and warns once", async () => {
+  const w = want().claims;
+  const warn = mock.method(console, "warn", () => {});
+  try {
+    for (const name of ["coverage BL", "coverage BL max_chars"]) {
+      const r = await claimOnce(scenario(name), { COVERAGE_DRAIN: "on" }, (env) => {
+        const prepare = env.DB.prepare.bind(env.DB);
+        env.DB.prepare = (sql) => { if (sql === G.DRAIN_PROBE_SQL) throw new Error("D1_ERROR: synthetic probe failure"); return prepare(sql); };
+      });
+      assert.equal(r.status, 200);
+      assert.equal(digest(r), w[name], name);
+    }
+    assert.equal(warn.mock.calls.filter((c) => String(c.arguments[0]).startsWith("coverage drain")).length, 1);
+  } finally { warn.mock.restore(); }
+});
+
+test("GG-9: unknown switch values read as the defaults; coverageDrain sends no statement unless on", async () => {
+  for (const v of [undefined, "", "on", "ON", "yes", "0", "of"]) assert.equal(G.staleLineOn({ INTAKE_STALE_LINE: v }), true, String(v));
+  for (const v of ["off", " OFF ", "Off"]) assert.equal(G.staleLineOn({ INTAKE_STALE_LINE: v }), false, v);
+  assert.equal(G.staleLineOn(undefined), true);
+  const calls = [];
+  const db = { prepare: (sql) => { calls.push(sql); return { bind: () => ({ first: async () => null }) }; } };
+  for (const v of [undefined, "", "off", "yes", "true", "1", "onn"]) {
+    assert.deepEqual(await G.coverageDrain({ COVERAGE_DRAIN: v }, db, iso(NOW)), { backlog: false, cutoff: null }, String(v));
+  }
+  assert.equal(calls.length, 0);
+  assert.deepEqual(await G.coverageDrain({ COVERAGE_DRAIN: " On " }, db, iso(NOW)), { backlog: false, cutoff: ago(6 * HOUR) });
+  assert.deepEqual(calls, [G.DRAIN_PROBE_SQL]);
+});
+
+test("GG-9: the drain probe binds 3 parameters and reads pending and claimed rows through indexes (no SCAN items)", () => {
+  const db = zenithDb();
+  const plan = db.rows(`EXPLAIN QUERY PLAN ${G.DRAIN_PROBE_SQL}`, iso(NOW), ago(30 * MIN), ago(6 * HOUR)).map((r) => r.detail);
+  assert.ok(plan.length > 0);
+  assert.ok(!plan.some((d) => /^SCAN items\b/.test(d)), plan.join(" / "));
+  assert.deepEqual([...new Set(G.DRAIN_PROBE_SQL.match(/\?\d+/g))].sort(), ["?1", "?2", "?3"]);
 });

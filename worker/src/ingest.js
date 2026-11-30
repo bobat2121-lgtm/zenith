@@ -20,6 +20,8 @@ import { textClass, visibleBudgets } from "./text-class.js";
 import { mutedSources } from "./tuning.js";
 import { isOfficialRecord, isFpdsSource, isRegisterSource, groupAffects } from "./records.js";
 import { budgetSettings, fastPathCounter } from "./budget.js";
+// INTAKE_STALE_LINE, INTAKE_DEFAULTS: the 21-day late line and the no-ceiling budget values (intake-gates.js).
+import { gateEnv, staleLineOn } from "./intake-gates.js";
 import { storyPlanner, storyDedupOn, hasFeedText, storyOfSql, storyOfArgs, swapStatement } from "./story.js";
 
 // Windowing, shared with the auxiliary ingest (auxiliary.js).
@@ -153,11 +155,13 @@ export const isDecisionRow = (r) => String(r?.source_key ?? "").startsWith("legi
 // The gate's context for one row (lib.js arrivalGate). fpds: an FPDS source
 // (records.js isFpdsSource). decision: a Legistar decision row. register: a
 // register source (records.js isRegisterSource; phase 2). capped: the row's
-// source is at the day's fast-path cap (budget.js fastPathCounter).
-export function gateContext(r, pipeline, first, park, { capped = false } = {}) {
+// source is at the day's fast-path cap (budget.js fastPathCounter). lateLine:
+// the rubric's 21-day line (INTAKE_STALE_LINE, intake-gates.js), passed only
+// by each ingest's real gate call.
+export function gateContext(r, pipeline, first, park, { capped = false, lateLine = false } = {}) {
   return { pipeline, record: isOfficialRecord(r), seed: isSeedRow(r, first), burst: park.has(archiveGroupKey(r.source_key, r.first_seen)),
     ownLane: isOwnLane(r.source_key), sec: isSecItem(r), fpds: isFpdsSource(r.source_key), decision: isDecisionRow(r),
-    register: isRegisterSource(r.source_key), capped };
+    register: isRegisterSource(r.source_key), capped, lateLine };
 }
 
 // The park UPDATE for a group that is a burst in this window: parks what the
@@ -292,7 +296,8 @@ export async function ingest(env) {
   let scanned = 0, inserted = 0, skipped = 0, parkedEarlier = 0, fromFeed = 0, held = 0, storyHeld = 0, storySwapped = 0, groupUnknown = 0;
   // A muted source's rows are stored skipped (source prefs, tuning.js).
   const muted = await mutedSources(db);
-  const fastCap = budgetSettings(env).fast_cap;
+  // INTAKE_DEFAULTS: an unset GATE_FAST_CAP reads as the no-ceiling value. INTAKE_STALE_LINE: the late line, for the real gate call only.
+  const fastCap = budgetSettings(gateEnv(env)).fast_cap, lateLine = staleLineOn(env);
   const dedupOn = storyDedupOn(env);
   const budgets = visibleBudgets(env);
   for (let b = 0; b < MAX_BATCHES; b++) {
@@ -339,7 +344,7 @@ export async function ingest(env) {
       const { r, route, feed } = e;
       // The arrival gate (lib.js arrivalGate): the stale gate, archive bursts,
       // and the admissions held for the daily grading budget (budget.js).
-      const gate = arrivalGate(r, gateContext(r, "coverage", first, park, { capped: fast.capped(r) }));
+      const gate = arrivalGate(r, gateContext(r, "coverage", first, park, { capped: fast.capped(r), lateLine }));
       let reason = skipOf(r, route, gate);
       // A copy the gate admitted, whose canonical is claimable, takes no budget slot.
       const d = story.decide(e, reason ? null : gate.admit);
