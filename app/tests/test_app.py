@@ -288,7 +288,9 @@ class FakeApi:
                        "/v1/expansion/candidates": self.expansion,
                        # Zenith show (phase 0)
                        "/v1/brief": copy.deepcopy(BRIEF), "/v1/calendar": copy.deepcopy(CALENDAR),
-                       "/v1/news-ops": copy.deepcopy(NEWS_OPS), "/v1/recall": copy.deepcopy(RECALL)}
+                       "/v1/news-ops": copy.deepcopy(NEWS_OPS), "/v1/recall": copy.deepcopy(RECALL),
+                       # Grade ledger GL-C4: the near-miss shelf, empty unless a test fills it.
+                       "/v1/near-miss": {"kind": "coverage", "items": [], "more": False}}
         self.candidates = copy.deepcopy(EXPANSION)
         self.gets, self.posts = [], []
         self.post_status = 200
@@ -2772,3 +2774,396 @@ class RaisePages(AppBase):
         self.assertEqual(self.at.segmented_control(key=zf.card_key(zf.AUXILIARY, RAISE_AUX)).help, zf.LABEL_HELP_PLAIN)
         self.run_app()
         self.assert_guide(False)
+
+
+# ---- grade ledger GL-C4: the near-miss shelf ("Just below your line") with one-tap Raise ------
+# Synthetic fixtures only: TST, TS2, syn_* source keys, example.com links.
+NEAR_COV = [
+    {"item_id": 7201, "ticker": "TST", "grade_ticker": "TST", "grade_id": 7301, "source_key": "syn_a", "role": None,
+     "title": "TST synthetic supplier note", "url": "https://example.com/tst-near-1", "published": None,
+     "first_seen": iso(30), "headline": None, "headline_tag": None, "score": 64, "band": "borderline",
+     "event_type": "contract", "why": "Synthetic small order.", "confidence": 0.6, "read_source": 1, "event_date": None},
+    {"item_id": 7202, "ticker": "TS2", "grade_ticker": "TS2", "grade_id": 7302, "source_key": "syn_c", "role": None,
+     "title": "TS2 synthetic site visit", "url": "https://example.com/ts2-near-2", "published": None,
+     "first_seen": iso(50), "headline": None, "headline_tag": None, "score": 48, "band": "borderline",
+     "event_type": "other", "why": "Synthetic visit.", "confidence": 0.7, "read_source": 1, "event_date": None},
+]
+NEAR_AUX = [
+    {"item_id": 7601, "entity": "Syn Dynamics", "entity_key": "syn_dynamics", "status": "private", "source_key": "syn_d",
+     "title": "Syn Dynamics synthetic hire", "url": "https://example.com/syn-d", "published": None, "first_seen": iso(40),
+     "headline": None, "headline_tag": None, "grade_id": 7701, "score": 55, "band": "borderline", "event_type": "people",
+     "why": "Synthetic hire.", "reads_through": [], "confidence": 0.6, "read_source": 1, "event_date": None},
+]
+SHELF = "Just below your line"
+RAISED_FLASH = "Raised: now in For You"
+RAISED_HIDDEN_FLASH = "Raised: now in For You. Turn off Unlabeled only to see it."
+
+
+class NearMissFunctions(unittest.TestCase):
+    def test_a_nm_1_near_miss_params(self):
+        cov = {"kind": "coverage", "max_score": 69, "limit": 12}
+        self.assertEqual(zf.near_miss_params(zf.COVERAGE, 70, ()), cov)
+        self.assertEqual(zf.near_miss_params(zf.COVERAGE, 60, ()), dict(cov, max_score=59))
+        # Tight 80+ and Lead 90+: no shelf (a Raise ranks the card 70, under the Signal).
+        for floor in (80, 90):
+            self.assertIsNone(zf.near_miss_params(zf.COVERAGE, floor, ()))
+            self.assertIsNone(zf.near_miss_params(zf.AUXILIARY, floor, ()))
+        # Latest and To label: no Signal, no shelf.
+        self.assertIsNone(zf.near_miss_params(zf.COVERAGE, None, ()))
+        self.assertIsNone(zf.near_miss_params(zf.AUXILIARY, None, ()))
+        self.assertEqual(zf.near_miss_params(zf.AUXILIARY, 70, ()), {"kind": "aux", "max_score": 69, "limit": 12})
+        self.assertEqual(zf.near_miss_params(zf.AUXILIARY, 60, ()), {"kind": "aux", "max_score": 59, "limit": 12})
+        # Auxiliary with a Names pick: the shelf has no name filter, so no shelf.
+        self.assertIsNone(zf.near_miss_params(zf.AUXILIARY, 70, ("Syn Dynamics",)))
+        # Coverage with companies picked: their tickers, sorted.
+        self.assertEqual(zf.near_miss_params(zf.COVERAGE, 70, ("TST", "TS2")), dict(cov, tickers="TS2,TST"))
+        self.assertEqual(zf.near_miss_params(zf.COVERAGE, 60, ("TST",)), dict(cov, max_score=59, tickers="TST"))
+        self.assertEqual(zf.NEAR_MORE_PATH, "/p/today?range=14d")
+
+    def test_a_nm_3_near_miss_cards_draw_nothing_for_an_unusable_answer(self):
+        for data in (None, {}, {"items": None}, {"items": "x"}, {"kind": "coverage", "items": [], "more": False, "off": True}, []):
+            self.assertEqual(zf.near_miss_cards(zf.COVERAGE, data), [])
+        rows = [dict(NEAR_COV[0]), {"title": "no id"}, "not a row", dict(NEAR_COV[1], item_id=True),
+                dict(NEAR_COV[1], item_id="7202"), dict(NEAR_COV[1]), dict(NEAR_COV[0], title="the same item again")]
+        cards = zf.near_miss_cards(zf.COVERAGE, {"items": rows})
+        self.assertEqual([it["item_id"] for it, _ in cards], [7201, 7202])  # the answer's order, once per item
+        self.assertIn("TST synthetic supplier note", cards[0][1])
+        self.assertIn("64 · borderline", cards[0][1])  # the grader's score and band, as on a feed card
+        hostile = zf.near_miss_cards(zf.COVERAGE, {"items": [dict(NEAR_COV[0], title="<script>alert(1)</script> syn",
+                                                                       why="<b>bold</b>")]})[0][1]
+        self.assertNotIn("<script>", hostile)
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt; syn", hostile)
+        self.assertIn("&lt;b&gt;bold&lt;/b&gt;", hostile)
+        self.assertIn("Syn Dynamics", zf.near_miss_cards(zf.AUXILIARY, {"items": NEAR_AUX})[0][1])
+        # A card that cannot be drawn leaves the whole shelf out rather than fail the page.
+        with mock.patch.object(zf, "card_html", side_effect=RuntimeError("synthetic failure")):
+            self.assertEqual(zf.near_miss_cards(zf.COVERAGE, {"items": NEAR_COV}), [])
+
+
+class NearMissPages(AppBase):
+    def with_shelf(self, raise_on=True, more=False, cov=NEAR_COV, aux=NEAR_AUX):
+        """FakeApi answers /v1/near-miss as zenith-core does: unlabelled cards up to max_score,
+        the coverage ones filtered by tickers; a card labelled here leaves the shelf."""
+        self.api.raise_on = raise_on
+
+        def route(params):
+            kind, top = params.get("kind", "coverage"), int(params.get("max_score", 69))
+            done = {b["item_id"] for p, b, _ in self.api.posts if p.endswith("/feedback")}
+            rows = [r for r in (aux if kind == "aux" else cov) if r["item_id"] not in done and r["score"] <= top]
+            if params.get("tickers"):
+                rows = [r for r in rows if r["ticker"] in params["tickers"].split(",")]
+            return {"kind": kind, "days": 14, "min_score": 40, "max_score": top,
+                    "items": copy.deepcopy(rows[:int(params.get("limit", 12))]), "more": more}
+        self.api.routes["/v1/near-miss"] = route
+
+    def shelf(self):
+        found = [e for e in self.at.expander if e.label.startswith(SHELF)]
+        self.assertLessEqual(len(found), 1)
+        return found[0] if found else None
+
+    def keyed(self, prefix: str) -> list[str]:
+        """The keys (after prefix) of the keyed containers on the page, in page order."""
+        return [str(n.key)[len(prefix):] for n in self.at.main
+                if hasattr(n, "children") and str(getattr(n, "key", None) or "").startswith(prefix)]
+
+    def feed_cards(self, kind: str = "cov") -> list[tuple[str, str]]:
+        """(item id, card HTML) of the feed's cards as rendered, in order (never the shelf's)."""
+        out = []
+        for n in self.at.main:
+            key = str(getattr(n, "key", None) or "")
+            if hasattr(n, "children") and key.startswith(f"zcard-{kind}-"):
+                html = [m.value for m in n.markdown if 'class="z-card' in m.value]
+                out.append((key.removeprefix(f"zcard-{kind}-"), html[0]))
+        return out
+
+    def toasts(self) -> list[tuple[str, str]]:
+        return [(t.value, t.proto.icon) for t in self.at.toast]
+
+    def test_a_nm_2_shelf_lists_cards_and_raise_posts_medium(self):
+        self.with_shelf()
+        self.run_app()
+        shelf = self.shelf()
+        self.assertEqual(shelf.label, f"{SHELF} · 2")
+        self.assertFalse(shelf.proto.expanded)  # collapsed: the page opens as before
+        self.assertEqual([c.value for c in shelf.caption],
+                         ["Graded 40-69 in the last 14 days, not labelled, not in For You. "
+                          "Raise puts a card in For You as Medium."])
+        self.assertEqual(self.keyed("znear-cov-"), ["7201", "7202"])
+        cards = [m.value for m in shelf.markdown if 'class="z-card' in m.value]
+        self.assertEqual(len(cards), 2)
+        self.assertIn("TST synthetic supplier note", cards[0])
+        self.assertIn("TS2 synthetic site visit", cards[1])
+        self.assertEqual([(b.label, b.key) for b in shelf.button], [("Raise", "cov-near-7201"), ("Raise", "cov-near-7202")])
+        self.assertEqual(len(self.at.warning), 0)
+        self.assertEqual(len(shelf.link_button), 0)  # no "more" unless the answer says so
+        self.at.button(key="cov-near-7201").click()
+        self.run_app()
+        self.assertEqual(self.api.posts[-1][:2], ("/v1/feedback", {"item_id": 7201, "label": "medium", "note": None,
+                                                                   "ticker": "TST", "grade_id": 7301}))
+        self.assertEqual(len(self.api.posts), 1)
+        self.assertEqual(self.toasts(), [(RAISED_FLASH, ":material/check:")])
+        # The cached GETs were cleared: the shelf asked again and the raised card has left it.
+        self.assertEqual(len(self.api.feed_calls("/v1/near-miss")), 2)
+        self.assertEqual(self.shelf().label, f"{SHELF} · 1")
+        self.assertEqual(self.keyed("znear-cov-"), ["7202"])
+        self.assertNotIn("pandas", sys.modules)
+
+    def test_a_nm_2_auxiliary_raise_posts_aux_feedback(self):
+        self.with_shelf()
+        self.open_aux()
+        self.assertEqual(self.api.feed_calls("/v1/near-miss")[-1], {"kind": "aux", "limit": 12, "max_score": 69})
+        self.assertEqual(self.shelf().label, f"{SHELF} · 1")
+        self.assertIn("Syn Dynamics synthetic hire", "".join(m.value for m in self.shelf().markdown))
+        self.at.button(key="aux-near-7601").click()
+        self.run_app()
+        self.assertEqual(self.api.posts[-1][:2], ("/v1/aux/feedback", {"item_id": 7601, "label": "medium"}))
+        self.assertEqual(self.toasts(), [(RAISED_FLASH, ":material/check:")])
+        self.assertIsNone(self.shelf())  # the shelf's only card is labelled: nothing left to draw
+
+    def test_a_nm_2_raise_without_raise_on_says_labeled_medium(self):
+        # An older zenith-core (no raise_on) or RAISE_OWN_CARD=off: the label is stored, the card does not move.
+        for raise_on in (False, None):
+            with self.subTest(raise_on=raise_on):
+                self.setUp()
+                self.with_shelf(raise_on=raise_on)
+                self.run_app()
+                self.at.button(key="cov-near-7202").click()
+                self.run_app()
+                self.assertEqual(self.api.posts[-1][1]["label"], "medium")
+                self.assertEqual(self.toasts(), [("Labeled Medium", ":material/check:")])
+
+    def test_a_nm_2_caption_follows_raise_on(self):
+        # What the caption says a Raise does follows the raise_on of the feed drawn on the same run,
+        # the first run included (the shelf is drawn before the feed answers).
+        note = "Graded 40-69 in the last 14 days, not labelled, not in For You. "
+        puts, labels = note + "Raise puts a card in For You as Medium.", note + "Raise labels a card Medium."
+        for raise_on, text in ((True, puts), (False, labels), (None, labels)):
+            with self.subTest(raise_on=raise_on):
+                self.setUp()
+                self.with_shelf(raise_on=raise_on)
+                self.run_app()
+                self.assertEqual([c.value for c in self.shelf().caption], [text])
+        # The core switches the raise off, then on again: the caption changes on the run that reads it.
+        self.setUp()
+        self.with_shelf(raise_on=True)
+        self.run_app()
+        for raise_on, text in ((False, labels), (True, puts)):
+            self.api.raise_on = raise_on
+            zf.get_json.clear()
+            self.run_app()
+            self.assertEqual([c.value for c in self.shelf().caption], [text])
+        self.assertEqual(zf.near_miss_caption(59, False),
+                         "Graded 40-59 in the last 14 days, not labelled, not in For You. Raise labels a card Medium.")
+        # The Auxiliary page words it the same way.
+        self.setUp()
+        self.with_shelf(raise_on=False)
+        self.open_aux()
+        self.assertEqual([c.value for c in self.shelf().caption], [labels])
+
+    def test_a_nm_2_raise_with_unlabeled_only_says_where_the_card_went(self):
+        # For You with Unlabeled only: the raised card is in For You, but the list on screen leaves
+        # labelled cards out, so the flash says how to see it.
+        for page, first, second in (("cov", 7201, 7202), ("aux", 7601, None)):
+            with self.subTest(page=page):
+                self.setUp()
+                self.with_shelf()
+                self.run_app() if page == "cov" else self.open_aux()
+                self.at.toggle(key=f"{page}-unlabeled").set_value(True)
+                self.run_app()
+                path = "/v1/feed" if page == "cov" else "/v1/aux/feed"
+                self.assertEqual(self.api.feed_calls(path)[-1], {"min_score": 70, "limit": 40, "unlabeled": "1", "state": "graded"})
+                self.at.button(key=f"{page}-near-{first}").click()
+                self.run_app()
+                self.assertEqual(self.api.posts[-1][1]["label"], "medium")
+                self.assertEqual(self.toasts(), [(RAISED_HIDDEN_FLASH, ":material/check:")])
+                self.assertNotIn(str(first), self.keyed(f"znear-{page}-"))
+                if second is None:
+                    continue
+                # Unlabeled only off again: the raised card is in the list on screen, the plain flash.
+                self.at.toggle(key=f"{page}-unlabeled").set_value(False)
+                self.run_app()
+                self.at.button(key=f"{page}-near-{second}").click()
+                self.run_app()
+                self.assertEqual(self.toasts(), [(RAISED_FLASH, ":material/check:")])
+        # Without raise_on nothing claims For You, Unlabeled only or not.
+        self.setUp()
+        self.with_shelf(raise_on=False)
+        self.run_app()
+        self.at.toggle(key="cov-unlabeled").set_value(True)
+        self.run_app()
+        self.at.button(key="cov-near-7201").click()
+        self.run_app()
+        self.assertEqual(self.toasts(), [("Labeled Medium", ":material/check:")])
+
+    def test_a_nm_2_refused_raise_is_reported(self):
+        self.with_shelf()
+        self.api.post_errors["/v1/feedback"] = (400, "synthetic refusal")
+        self.run_app()
+        self.at.button(key="cov-near-7201").click()
+        self.run_app()
+        self.assertEqual(self.toasts(), [("Not raised: synthetic refusal", ":material/error:")])
+        self.assertEqual(self.keyed("znear-cov-"), ["7201", "7202"])  # nothing was labelled: the card stays
+
+    def test_a_nm_2_more_link_goes_to_fourteen_days_of_today(self):
+        self.with_shelf(more=True)
+        self.run_app()
+        shelf = self.shelf()
+        self.assertEqual(shelf.label, f"{SHELF} · 2+")
+        self.assertEqual([(b.value, b.proto.url) for b in shelf.link_button],
+                         [("More below your line", f"{API}/p/today?range=14d")])
+
+    def test_a_nm_3_no_shelf_when_the_route_cannot_answer(self):
+        # Today's page: what the app draws without the route. Every failure draws exactly that page.
+        self.api.missing.add("/v1/near-miss")
+        self.run_app()
+        before = self.feed_cards()
+        self.assertEqual(len(before), 3)
+
+        def broken(params):
+            raise RuntimeError("synthetic connection failure")
+        answers = {"a 404 (an older zenith-core)": None, "a failed request": broken,
+                   "the switch off": {"kind": "coverage", "days": 14, "min_score": 40, "max_score": 69, "items": NEAR_COV,
+                                      "more": True, "off": True},
+                   "an unexpected answer": {"kind": "coverage", "items": "x"}}
+        for what, answer in answers.items():
+            with self.subTest(what):
+                self.setUp()
+                if answer is None:
+                    self.api.missing.add("/v1/near-miss")
+                else:
+                    self.api.routes["/v1/near-miss"] = answer
+                self.run_app()
+                self.assertEqual(len(self.api.feed_calls("/v1/near-miss")), 1)
+                self.assertIsNone(self.shelf())
+                self.assertEqual(self.keyed("znear-"), [])
+                self.assertEqual((len(self.at.warning), len(self.at.error)), (0, 0))
+                self.assertEqual(self.feed_cards(), before)
+                # Tight 80+: no caption either, since there is no shelf at Balanced 70+ to point to.
+                self.at.select_slider(key="cov-signal").set_value(80)
+                self.run_app()
+                self.assertFalse([c.value for c in self.at.caption if c.value.startswith(SHELF)])
+                self.assertEqual((len(self.at.warning), len(self.at.error)), (0, 0))
+
+    def test_a_nm_4_stats_first_then_one_feed_and_one_shelf_call(self):
+        self.with_shelf()
+        self.run_app()
+        path, _, headers = self.api.gets[0]
+        self.assertEqual((path, headers["authorization"]), ("/v1/stats", f"Bearer {TOKEN}"))
+        self.assertEqual(self.api.feed_calls("/v1/feed"), [{"min_score": 70, "limit": 40}])
+        self.assertEqual(self.api.feed_calls("/v1/near-miss"), [{"kind": "coverage", "limit": 12, "max_score": 69}])
+        self.assertEqual(self.api.feed_calls("/v1/aux/feed"), [])
+
+    def test_a_nm_5_no_shelf_at_tight_and_lead(self):
+        self.with_shelf()
+        self.run_app()
+        self.assertIsNotNone(self.shelf())
+        feed_ids = [i for i, _ in self.feed_cards()]
+        for floor, top in ((80, 79), (90, 89)):
+            with self.subTest(floor=floor):
+                calls = len(self.api.feed_calls("/v1/near-miss"))
+                zf.get_json.clear()  # any shelf request would reach FakeApi
+                self.at.select_slider(key="cov-signal").set_value(floor)
+                self.run_app()
+                self.assertEqual(self.api.feed_calls("/v1/feed")[-1], {"min_score": floor, "limit": 40})
+                self.assertEqual(len(self.api.feed_calls("/v1/near-miss")), calls)
+                self.assertIsNone(self.shelf())
+                self.assertEqual(self.keyed("znear-"), [])
+                self.assertIn("Just below your line is shown at Balanced 70+ and Broad 60+. "
+                              f"Cards graded 70 to {top} are in Latest.", [c.value for c in self.at.caption])
+                self.assertEqual([i for i, _ in self.feed_cards()], feed_ids)
+        self.at.select_slider(key="cov-signal").set_value(70)
+        self.run_app()
+        self.assertEqual(self.shelf().label, f"{SHELF} · 2")
+        self.assertFalse([c.value for c in self.at.caption if c.value.startswith(f"{SHELF} is shown")])
+        # Broad 60+: the shelf ends at 59.
+        self.at.select_slider(key="cov-signal").set_value(60)
+        self.run_app()
+        self.assertEqual(self.api.feed_calls("/v1/near-miss")[-1], {"kind": "coverage", "limit": 12, "max_score": 59})
+        self.assertEqual(self.shelf().label, f"{SHELF} · 1")
+        self.assertIn("Graded 40-59 in the last 14 days", self.shelf().caption[0].value)
+        # The Auxiliary page says the same at Lead 90+.
+        self.open_aux()
+        self.at.select_slider(key="aux-signal").set_value(90)
+        self.run_app()
+        self.assertIsNone(self.shelf())
+        self.assertIn("Just below your line is shown at Balanced 70+ and Broad 60+. Cards graded 70 to 89 are in Latest.",
+                      [c.value for c in self.at.caption])
+
+    def test_a_nm_5_no_shelf_outside_for_you_or_with_names_picked(self):
+        self.api.stats["tickers"] = ["TST", "TS2"]
+        self.api.stats["aux"]["entities"] = [{"name": "Syn Dynamics", "n": 1}]
+        self.with_shelf()
+        self.run_app()
+        calls = len(self.api.feed_calls("/v1/near-miss"))
+        for mode in ("Latest", "To label"):
+            zf.get_json.clear()
+            self.at.segmented_control(key="cov-mode").set_value(mode)
+            self.run_app()
+            self.assertIsNone(self.shelf())
+            self.assertFalse([c.value for c in self.at.caption if c.value.startswith(SHELF)])
+        self.assertEqual(len(self.api.feed_calls("/v1/near-miss")), calls)
+        # Coverage with companies picked: the shelf asks for those tickers only.
+        self.at.segmented_control(key="cov-mode").set_value("For You")
+        self.at.multiselect(key="cov-filter").set_value(["TST", "TS2"])
+        self.run_app()
+        self.assertEqual(self.api.feed_calls("/v1/near-miss")[-1],
+                         {"kind": "coverage", "limit": 12, "max_score": 69, "tickers": "TS2,TST"})
+        self.assertEqual(self.keyed("znear-cov-"), ["7201", "7202"])
+        self.at.multiselect(key="cov-filter").set_value(["TST"])
+        self.run_app()
+        self.assertEqual(self.api.feed_calls("/v1/near-miss")[-1]["tickers"], "TST")
+        self.assertEqual(self.keyed("znear-cov-"), ["7201"])  # only the picked company's card
+        # Auxiliary with a name picked: no shelf request.
+        self.open_aux()
+        calls = len(self.api.feed_calls("/v1/near-miss"))
+        zf.get_json.clear()
+        self.at.multiselect(key="aux-filter").set_value(["Syn Dynamics"])
+        self.run_app()
+        self.assertEqual(len(self.api.feed_calls("/v1/near-miss")), calls)
+        self.assertIsNone(self.shelf())
+
+    def test_a_nm_6_the_shelf_does_not_disturb_the_feed(self):
+        # The feed's cards, their order and their markup are the same with an empty shelf and a full one.
+        # One shelf card is also a feed card (the shelf lists an item under its own ticker's grade, the
+        # feed can show it under another ticker's): the feed still draws it, so nothing is deduped away.
+        both = {"cov": dict(NEAR_COV[0], item_id=11, ticker="TS2", grade_ticker="TS2", grade_id=7303),
+                "aux": dict(NEAR_AUX[0], item_id=501, grade_id=7702)}
+        for page in ("cov", "aux"):
+            with self.subTest(page=page):
+                self.setUp()
+                self.with_shelf(cov=[], aux=[])
+                self.run_app() if page == "cov" else self.open_aux()
+                empty = self.feed_cards(page)
+                self.assertIsNone(self.shelf())
+                self.setUp()
+                self.with_shelf(cov=NEAR_COV + [both["cov"]], aux=NEAR_AUX + [both["aux"]])
+                self.run_app() if page == "cov" else self.open_aux()
+                self.assertIsNotNone(self.shelf())
+                self.assertIn(str(both[page]["item_id"]), self.keyed(f"znear-{page}-"))
+                self.assertIn(str(both[page]["item_id"]), [i for i, _ in empty])
+                self.assertEqual(self.feed_cards(page), empty)
+                self.assertEqual(len(empty), 3 if page == "cov" else 2)
+                # The shelf sits above the cards, in its own keyed containers.
+                keys = [str(n.key) for n in self.at.main if hasattr(n, "children")
+                        and str(getattr(n, "key", None) or "").startswith(("znear-", "zcard-"))]
+                self.assertTrue(keys[0].startswith("znear-"))
+                self.assertEqual([k for k in keys if k.startswith("zcard-")], [f"zcard-{page}-{i}" for i, _ in empty])
+
+    def fragment_rerun(self):
+        """Rerun only feed(), as a label click or the 120 s refresh does in the browser."""
+        ids = list(self.at._fragment_storage._fragments)
+        self.assertEqual(len(ids), 1)  # feed() is the page's only fragment
+        real = local_script_runner.RerunData
+        with mock.patch.object(local_script_runner, "RerunData",
+                               lambda **kw: real(**kw, fragment_id_queue=list(ids), is_auto_rerun=True)):
+            self.run_app()
+        self.assertEqual(self.metrics(), {})  # the sidebar did not run: a fragment-only rerun
+
+    def test_the_refresh_of_the_cards_does_not_ask_the_shelf(self):
+        # One shelf GET per full run: the 120 s refresh and a label click rerun feed() only.
+        self.with_shelf()
+        self.run_app()
+        zf.get_json.clear()
+        self.fragment_rerun()
+        self.assertEqual(len(self.api.feed_calls("/v1/near-miss")), 1)
+        self.assertEqual(len(self.api.feed_calls("/v1/feed")), 2)
