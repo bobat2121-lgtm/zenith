@@ -23,8 +23,10 @@
 //   GU-2        a 3-window run: one write; the counts sum to the rows neither table stores; the stored
 //               rows equal the switch-off run's; nm_rowids keeps the first 50 ids across two runs; every
 //               bound JSON is at most 60,000 bytes.
-//   GU-3, GU-4  a re-added URL is counted same_url (not when Auxiliary stores it); a replayed window adds 0.
-//   GU-5, GU-5b fail-open: the table missing, or a write that never answers (8-second timer).
+//   GU-3, GU-4  a re-added URL is counted same_url (a Coverage-owned counterparty's too; not when Auxiliary
+//               stores it); a replayed window adds 0.
+//   GU-5, GU-5b fail-open: the table missing, or a write that never answers (8-second timer); a run that
+//               throws in a later window still counts the windows it committed.
 //   GU-6        INTAKE_TRACE=off: no statement names the table, in ingest or in the tile.
 //   GU-7        the intake tile: ok, red, partial, lag, over, error; the other tiles unchanged; query plans.
 //   GU-8, GU-9  the grader routes with the switch either way; /v1/ledger gives the app counts only.
@@ -359,18 +361,25 @@ test("GU-2: every bound JSON of the write is at most 60,000 bytes; 600 sources o
 });
 
 // --- GU-3, GU-4: a re-added URL, a replayed window ---------------------------------------------------
-test("GU-3: a row news-monitor added again under the same URL is folded by Coverage and counted same_url; a rival's re-added URL that Auxiliary stores is not counted", async () => {
+test("GU-3: a row news-monitor added again under the same URL is folded by Coverage and counted same_url, a Coverage-owned counterparty's too; a rival's re-added URL that Auxiliary stores is not counted", async () => {
   const env = baseEnv();
-  const cases = [["own-0d", PICK.own, 0], ["own-again", PICK.own, 0, "own-0d"], ["rival-0d", PICK.rival, 0], ["rival-again", PICK.rival, 0, "rival-0d"]];
+  const cases = [["own-0d", PICK.own, 0], ["own-again", PICK.own, 0, "own-0d"], ["rival-0d", PICK.rival, 0], ["rival-again", PICK.rival, 0, "rival-0d"],
+    ["cp-0d", PICK.cp, 0], ["cp-again", PICK.cp, 0, "cp-0d"]];
   const labels = windowNews(env, cases, { tag: "again" });
   await ingest(env);
   await ingestAux(env);
   const got = byLabel(env, labels);
-  assert.deepEqual(Object.keys(got), ["own-again"]);
+  assert.deepEqual(Object.keys(got).sort(), ["cp-again", "own-again"]);
   assert.deepEqual([got["own-again"].reason, got["own-again"].n, got["own-again"].source], ["same_url", 1, PICK.own]);
   assert.equal(env.DB.rows("SELECT COUNT(*) AS n FROM items WHERE url = ?", "https://example.com/syn/again/own-0d")[0].n, 1, "Coverage keeps the first row");
-  const rivalAgain = Number(Object.keys(labels).find((id) => labels[id] === "rival-again"));
-  assert.equal(env.DB.rows("SELECT COUNT(*) AS n FROM aux_items WHERE nm_rowid = ?", rivalAgain)[0].n, 1, "Auxiliary stores the rival's copy");
+  const idOf = (label) => Number(Object.keys(labels).find((id) => labels[id] === label));
+  assert.equal(env.DB.rows("SELECT COUNT(*) AS n FROM aux_items WHERE nm_rowid = ?", idOf("rival-again"))[0].n, 1, "Auxiliary stores the rival's copy");
+  // A counterparty source auxRoute also names: Coverage owns its rows, so Auxiliary never stores the fold either.
+  assert.ok(auxRoute(PICK.cp) != null, "auxRoute names the counterparty source");
+  assert.deepEqual([got["cp-again"].reason, got["cp-again"].n, got["cp-again"].source], ["same_url", 1, PICK.cp]);
+  for (const table of ["items", "aux_items"]) {
+    assert.equal(env.DB.rows(`SELECT COUNT(*) AS n FROM ${table} WHERE nm_rowid = ?`, idOf("cp-again"))[0].n, 0, `${table} does not hold the counterparty's fold`);
+  }
 });
 
 test("GU-4: a window replayed after a cursor reset adds 0: the same counts and ids, and no stored row is counted as a fold", async () => {
@@ -434,6 +443,35 @@ test("GU-5b: a trace write that never answers: ingest returns at the 8-second ti
     mock.timers.reset();
     warn.mock.restore();
   }
+});
+
+test("GU-5: an ingest that throws in its second window still counts the first window's rows and rethrows the same error; after the next run the day's tile reads ok", async () => {
+  await fixedClock(async () => {
+    const env = baseEnv();
+    env.DB.db.prepare("INSERT INTO meta (key, value) VALUES ('intake_trace_since', ?)").run("2026-11-01T00:00:00.000Z");
+    bulkNews(env, RUN1());
+    const news = env.NEWS, boom = new Error("synthetic window read failure");
+    let windows = 0;
+    env.NEWS = spyDb(news, { onPrepare: (sql) => { if (sql.startsWith("SELECT MAX(rowid) AS hi") && ++windows === 2) throw boom; } });
+    const { warns } = await warnsOf(() => assert.rejects(ingest(env), (e) => e === boom, "the window's own error"));
+    env.NEWS = news;
+    assert.deepEqual(warns, []);
+    assert.equal(env.DB.rows("SELECT value FROM meta WHERE key = 'nm_cursor'")[0].value, "400", "window 1 committed");
+    // Window 1's rows no pipeline stores, counted by the run that threw.
+    const unrouted = new Set(["site_syn", "probe_syn", MANAGED, PICK.excluded, EDGAR]);
+    const first = traceRows(env);
+    assert.equal(first.reduce((k, x) => k + x.n, 0), RUN1().slice(0, 400).filter((k) => unrouted.has(k)).length);
+    assert.ok(first.every((x) => x.last_rowid <= 400), "window 1 only");
+    // The next run takes windows 2 and 3; the day then balances.
+    const r = await ingest(env);
+    await ingestAux(env);
+    assert.equal(r.cursor, 1000);
+    const stored = new Set(env.DB.rows("SELECT nm_rowid FROM items UNION SELECT nm_rowid FROM aux_items").map((x) => x.nm_rowid));
+    const missing = news.db.prepare("SELECT rowid AS id FROM items").all().filter((x) => !stored.has(x.id)).length;
+    assert.equal(traceRows(env).reduce((k, x) => k + x.n, 0), missing);
+    const tile = (await C.runChecks(env, { now: NOW, day: D })).rows.find((x) => x.check_id === "intake");
+    assert.deepEqual([tile.status, tile.value, tile.detail.collected, tile.detail.reason], ["ok", 0, 1000, undefined]);
+  });
 });
 
 // --- GU-6: the switch off --------------------------------------------------------------------------------

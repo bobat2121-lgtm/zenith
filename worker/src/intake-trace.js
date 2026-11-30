@@ -3,8 +3,9 @@
 // on a day is stored (on Coverage or Auxiliary) or counted here.
 //   ingest: ingest.js notes each window's rows that neither pipeline stores in one in-memory tally
 //           (noteUnrouted: pure, no D1) and, after its window loop, makes one write for the whole run
-//           (traceUnrouted) under an 8-second timer. The cursors are written before it; a failed or slow
-//           write warns once and never stops ingest or throws.
+//           (traceUnrouted) under an 8-second timer, also when a later window throws (the windows already
+//           committed are counted; the error then propagates unchanged). The cursors are written before it;
+//           a failed or slow write warns once and never stops ingest or throws.
 //   tile  : intakeCheck(c), run by ledger-checks.js for one UTC day. Counts only.
 // Coverage stores a row whose source is covered or a counterparty and whose route has a ticker
 // (ingest.js routeRow); Auxiliary stores one auxRoute names that Coverage does not own (auxiliary.js
