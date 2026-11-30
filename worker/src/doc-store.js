@@ -16,12 +16,16 @@
 //            (items.excerpt_at, aux_items.page_at; a refused write keeps no document), one row per
 //            item and distinct text (ON CONFLICT DO NOTHING). All of one call inside one KEEP_TIMER
 //            race. Never throws; a failure warns once and is counted.
+//   cuts     each kept document whose read gave an excerpt gets its cut record (cut-manifest.js, switch
+//            CUT_MANIFEST) in the same batch: what the excerpt left out. A manifest that throws, or a cut
+//            row the database refuses, keeps the document alone.
 //   route    GET /v1/admin/doc?kind=coverage|aux&item_id=N (admin only): metadata, newest 20.
 // Switch (Worker secret): DOC_STORE=off writes nothing and makes no keeper D1 or NEWS call.
 import { json, nowIso } from "./lib.js";
 import { sha256Hex } from "./ledger.js";
 import { ledgerUniverse } from "./grade-current.js";
-import { takeKept, docStoreOn } from "./excerpt.js";
+import { takeKept, docStoreOn, EXCERPT_CHARS } from "./excerpt.js";
+import { cutManifest, cutManifestOn } from "./cut-manifest.js";
 
 export { docStoreOn };
 export const CAP_CHARS = 60_000;
@@ -124,6 +128,16 @@ export const DOC_SQL = Object.freeze({
   aux_feed: `${INSERT}\nSELECT a.universe_id, 'aux', a.id, ${VALUES} FROM aux_items a WHERE a.id = ?1 AND a.excerpt_status = 'feed'\n${UPSERT}`,
 });
 
+// Cut record (CUT_MANIFEST): one doc_cuts row per kept document and excerpt, tied to the document row by
+// (pipeline, item_id, sha); ON CONFLICT DO NOTHING. ?1 pipeline, ?2 item id, ?3 the document's sha, ?4 excerpt_sha,
+// ?5 at, ?6 v, ?7 budget, ?8 chars_in, ?9 chars_out, ?10 anchored, ?11 tail_chars, ?12 tail_sections, ?13 sent_total,
+// ?14 sent_kept, ?15 sent_long, ?16 figs_doc, ?17 figs_out, ?18 items_doc, ?19 items_out, ?20 cut_any, ?21 rebuilt, ?22 detail_json.
+export const CUT_SQL = `INSERT INTO doc_cuts (universe_id, pipeline, item_id, doc_id, excerpt_sha, at, v, source_kind, budget, chars_in, chars_out, anchored,
+  tail_chars, tail_sections, sent_total, sent_kept, sent_long, figs_doc, figs_out, items_doc, items_out, cut_any, rebuilt, detail_json)
+SELECT d.universe_id, d.pipeline, d.item_id, d.id, ?4, ?5, ?6, d.source_kind, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22
+  FROM doc_texts d WHERE d.pipeline = ?1 AND d.item_id = ?2 AND d.sha = ?3
+ON CONFLICT (doc_id, excerpt_sha) DO NOTHING`;
+
 const warned = new Set();
 function warnOnce(stage, e) {
   try {
@@ -139,8 +153,24 @@ async function rowOf(e) {
   const sql = DOC_SQL[`${e.pipeline}${e.feed ? "_feed" : ""}`];
   if (!sql) throw new Error(`unknown pipeline ${String(e.pipeline).slice(0, 20)}`);
   const excerptSha = typeof e.excerpt === "string" && e.excerpt ? await sha256Hex(e.excerpt) : null;
-  return { sql, args: [e.item_id, t.kind, String(e.status), String(e.at), await sha256Hex(t.full), t.full.length, t.chars, t.bytes, t.truncated, excerptSha,
-    JSON.stringify(t.parts), t.body] };
+  const sha = await sha256Hex(t.full);
+  return { sql, args: [e.item_id, t.kind, String(e.status), String(e.at), sha, t.full.length, t.chars, t.bytes, t.truncated, excerptSha,
+    JSON.stringify(t.parts), t.body], sha, excerptSha, fullChars: t.full.length };
+}
+
+// Cut record (CUT_MANIFEST): the bound values of the entry's doc_cuts row, or null with the switch off, without an
+// excerpt, or when the manifest throws (the document is then kept alone).
+function cutOf(env, e, row) {
+  if (!row.excerptSha || !cutManifestOn(env)) return null;
+  try {
+    const budget = [e.budget, e.cap].find((b) => Number.isInteger(b) && b > 0) ?? EXCERPT_CHARS;
+    const m = cutManifest(e.doc, e.excerpt, { title: e.title ?? "", budget, full_chars: row.fullChars });
+    return [e.pipeline, e.item_id, row.sha, row.excerptSha, String(e.at), m.v, m.budget, m.chars_in, m.chars_out, m.anchored, m.tail_chars, m.tail_sections,
+      m.sent_total, m.sent_kept, m.sent_long, m.figs_doc, m.figs_out, m.items_doc, m.items_out, m.cut_any, m.rebuilt, m.detail_json];
+  } catch (err) {
+    warnOnce("cut record", err);
+    return null;
+  }
 }
 
 // Writes the given entries, one batch each, inside one timer race. Never throws.
@@ -154,8 +184,15 @@ export async function keepFetched(env, docs, now = Date.now(), { timeoutMs = KEE
       for (const e of docs) {
         if (out.timed_out) return;
         try {
-          const { sql, args } = await rowOf(e);
-          const [r] = await env.DB.batch([env.DB.prepare(sql).bind(...args)]);
+          const row = await rowOf(e);
+          const doc = env.DB.prepare(row.sql).bind(...row.args);
+          const cut = cutOf(env, e, row); // cut record (CUT_MANIFEST): in the document's batch
+          let r;
+          if (!cut) [r] = await env.DB.batch([doc]);
+          else {
+            try { [r] = await env.DB.batch([doc, env.DB.prepare(CUT_SQL).bind(...cut)]); }
+            catch (err) { warnOnce("cut record", err); [r] = await env.DB.batch([doc]); }
+          }
           if (r?.meta?.changes > 0) out.kept++; else out.same++;
         } catch (err) {
           out.failed++;
@@ -173,6 +210,17 @@ export async function keepFetched(env, docs, now = Date.now(), { timeoutMs = KEE
 }
 
 // --- Feed keeper -----------------------------------------------------------------------------------
+// Cut record: ingest builds a feed excerpt at the row's text class budget (text-class.js, loaded when used as
+// enrich() does); 2,500 when that cannot be read. A budget changed since shows as rebuilt = 0.
+async function feedBudgetOf(env) {
+  try {
+    const { textClass, visibleBudgets } = await import("./text-class.js");
+    const budgets = visibleBudgets(env);
+    return (row) => budgets[textClass(row)] ?? EXCERPT_CHARS;
+  } catch {
+    return () => EXCERPT_CHARS;
+  }
+}
 async function feedKeeper(env, pipeline, at, opts) {
   const table = pipeline === "aux" ? "aux_items" : "items";
   const key = FEED_CURSOR[pipeline];
@@ -188,7 +236,7 @@ async function feedKeeper(env, pipeline, at, opts) {
     const next = feeds.length > FEED_PER_TICK ? take[take.length - 1] : Number(page[page.length - 1].id);
     if (take.length) {
       out.feed = take.length;
-      const rows = (await env.DB.prepare(`SELECT id, nm_rowid, excerpt FROM ${table} WHERE id IN (${take.map((_, k) => `?${k + 1}`).join(", ")}) AND excerpt_status = 'feed'`)
+      const rows = (await env.DB.prepare(`SELECT id, nm_rowid, excerpt, title, source_key, url FROM ${table} WHERE id IN (${take.map((_, k) => `?${k + 1}`).join(", ")}) AND excerpt_status = 'feed'`)
         .bind(...take).all()).results || [];
       const rowids = [...new Set(rows.map((r) => Number(r.nm_rowid)).filter(Number.isSafeInteger))];
       const bodies = new Map();
@@ -198,10 +246,12 @@ async function feedKeeper(env, pipeline, at, opts) {
         for (const r of found) bodies.set(Number(r.nm_rowid), r.body);
       }
       const docs = [];
+      const budgetOf = cutManifestOn(env) ? await feedBudgetOf(env) : () => null; // cut record: the budget ingest built the excerpt with
       for (const r of rows) {
         const body = bodies.get(Number(r.nm_rowid));
         if (typeof body !== "string" || !body.trim()) continue;
-        docs.push({ pipeline, item_id: Number(r.id), at, status: "feed", excerpt: r.excerpt, feed: true, doc: { kind: "feed", text: body } });
+        docs.push({ pipeline, item_id: Number(r.id), at, status: "feed", excerpt: r.excerpt, feed: true, doc: { kind: "feed", text: body },
+          title: r.title ?? null, budget: budgetOf(r) });
       }
       const k = await keepFetched(env, docs, at, opts);
       out.kept = k.kept;

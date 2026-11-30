@@ -332,11 +332,11 @@ async function viewDigests(extra = {}) {
   });
 }
 
-// The item record gained parts after this recording: the document store's `documents` key and its metadata read.
+// The item record gained parts after this recording: the document store's `documents` key and the cut record's `cuts` key, each with one metadata read.
 // Each has its own tests. They are taken out before the digest, so the recording still pins every other byte and
 // every statement the views prepared when it was made.
-const LATER_KEYS = ["documents"];
-const LATER_READS = [/\bFROM doc_texts\b/];
+const LATER_KEYS = ["documents", "cuts"];
+const LATER_READS = [/\bFROM doc_texts\b/, /\bFROM doc_cuts\b/];
 function asRecorded(path, text) {
   if (!path.startsWith("/v1/item?")) return text;
   const record = JSON.parse(text);
