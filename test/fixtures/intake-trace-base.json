@@ -1,0 +1,29 @@
+{
+ "about": "GU-0 (test/intake-trace.test.js): stored rows of one synthetic ingest window and the grader route digests after it, recorded before the intake trace",
+ "stored": {
+  "coverage:poll-0": "pending|-|-",
+  "coverage:poll-1": "pending|-|seed_fresh",
+  "coverage:poll-2": "skipped|rival_no_key_account|-",
+  "coverage:own-0d": "pending|-|-",
+  "coverage:own-30d": "skipped|stale_on_arrival|-",
+  "coverage:cp-0d": "pending|-|-",
+  "coverage:rival-0d": "skipped|rival_no_key_account|-",
+  "aux:poll-2": "pending|-|seed_fresh",
+  "aux:poll-3": "pending|-|seed_fresh",
+  "aux:poll-4": "pending|-|seed_fresh",
+  "aux:rival-0d": "pending|-|-",
+  "aux:aux-0d": "pending|-|-",
+  "aux:unknown-0d": "pending|-|-",
+  "meta:nm_cursor": "19",
+  "meta:aux_nm_cursor": "19"
+ },
+ "routes": {
+  "GET /v1/stats": "200 dc0b37132156cf74beb20ca1659804c7e9a86ee892d3bf13ace67a0c62ffa14b",
+  "GET /v1/labels": "200 18e4cb141d1d4991afd7ec4d51fd8d0d26878a8dfbe03a8387f5cb6ff4fbc69d",
+  "GET /v1/recent?ticker=TKR": "200 e9e03a8d5fe53516b53b8e584e9851203df31838271cdbaa3599011f1329a2cb",
+  "GET /v1/aux/labels": "200 94dc3b36674235da9884802cf9beceb4a84149772322034c68359f401d12508e",
+  "GET /v1/aux/recent": "200 79d27077a66a3f5f9168a180bcb15e093045020774cbe76c4e396c10e77d9e5b",
+  "POST /v1/queue/claim": "200 601e79af3e54ceb8b84556590c9c00d1ba1c0b4d72ed26d558d3b8a40f6a6720",
+  "POST /v1/aux/claim": "200 87261a2202c20bb36a3d9167f9588d327191097286ec0331ce1293b89058044b"
+ }
+}
