@@ -16,6 +16,8 @@ const args = (n) => [`SELECT max(${list(n, (k) => k)}) AS n`, []];
 const sqlBytes = (n) => [`SELECT '${"x".repeat(n - "SELECT '' AS n".length)}' AS n`, []];
 const columns = (n) => [`CREATE TABLE wide${n} (${list(n, (k) => `c${k}`)})`, []];
 const resultColumns = (n) => [`SELECT ${list(n, (k) => k)}`, []];
+const orderTerms = (n) => [`SELECT a FROM t ORDER BY ${list(n, (k) => `a + ${k}`)}`, []];
+const groupTerms = (n) => [`SELECT count(*) AS n FROM t GROUP BY ${list(n, (k) => `a + ${k}`)}`, []];
 // [the limit's name, a statement of size n]: run at the limit, then one over it.
 const CASES = [
   ["LIKE or GLOB pattern over 50 bytes", like, D1_LIMITS.likePatternLength],
@@ -25,6 +27,8 @@ const CASES = [
   ["SQL statement over 100,000 bytes", sqlBytes, D1_LIMITS.sqlLength],
   ["over 100 columns", columns, D1_LIMITS.column],
   ["over 100 columns", resultColumns, D1_LIMITS.column],
+  ["over 100 ORDER BY or GROUP BY terms (the column limit)", orderTerms, D1_LIMITS.column],
+  ["over 100 ORDER BY or GROUP BY terms (the column limit)", groupTerms, D1_LIMITS.column],
 ];
 const seeded = (db) => { db.exec("CREATE TABLE t (a TEXT); INSERT INTO t VALUES ('x');"); return db; };
 const isLimit = (name) => (e) => e.d1Limit === name && e.message.startsWith("D1_ERROR: ") && e.message.endsWith(`[D1 limit: ${name}]`);

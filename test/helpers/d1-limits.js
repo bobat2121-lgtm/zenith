@@ -24,6 +24,7 @@ const NAMED = [
   [/too many SQL variables|variable number must be between/i, `over ${D1_LIMITS.variableNumber} bound parameters in one statement`],
   [/too many arguments on function/i, `over ${D1_LIMITS.functionArg} arguments to one SQL function`],
   [/too many columns/i, `over ${D1_LIMITS.column} columns`],
+  [/too many terms in (ORDER|GROUP) BY/i, `over ${D1_LIMITS.column} ORDER BY or GROUP BY terms (the column limit)`],
 ];
 
 // The limit an error came from, or null. `sql` tells a too-long statement from
