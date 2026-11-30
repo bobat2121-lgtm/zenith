@@ -2555,14 +2555,17 @@ def triage_caption(it: dict) -> str | None:
 
 
 def left_out_ranked_html(data: dict) -> str:
-    """Skipped rows per reason over every date, and the rows not scored yet. Escaped."""
+    """Skipped rows per reason over every date, and the rows without a current-version score. Escaped.
+    The hourly pass scores only rows skipped after its mark; a row skipped later, or one holding a score of
+    an older version, waits for the daily sweep at 00:40 UTC (or the triage_backfill action)."""
     counts = data.get("counts") if isinstance(data.get("counts"), dict) else {}
     rows = sorted(((str(k), _num(v)) for k, v in counts.items() if _num(v) > 0), key=lambda r: (-r[1], r[0]))
     shown = " · ".join(f"{html.escape(skip_text(k))} {n}" for k, n in rows) or "nothing"
     out = f'<div class="z-health">Skipped, all dates: {shown}</div>'
     unscored = _num(data.get("unscored"))
     if unscored > 0:
-        out += f'<div class="z-health">Not scored yet (the next triage pass scores them): {unscored}</div>'
+        out += (f'<div class="z-health">Not scored yet at the current version: {unscored} (the hourly triage pass scores new rows;'
+                ' the daily sweep at 00:40 UTC scores the rest)</div>')
     return out
 
 
