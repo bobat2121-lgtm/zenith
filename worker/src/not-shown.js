@@ -20,38 +20,41 @@ function dayOf(isoString) {
 }
 const archiveHref = (params) => `/p/archive?${new URLSearchParams(Object.entries(params).filter(([, v]) => v))}`;
 const since = (day) => (day ? ` graded on or after ${fmtDay(day)}` : "");
-// " (counted over the first 5,000 rows)", or " (count capped)" without a cap.
-const capNote = (cap, lead) => (Number.isInteger(cap) && cap > 0 ? ` (${lead} ${cap.toLocaleString("en-US")} rows)` : " (count capped)");
+// A capped count: " (counting stopped after 5,001 rows; there may be more)". cap is the count's cap: its
+// statement reads cap + 1 rows to see that it is capped, and the counts cover every row it read.
+const capNote = (cap) => (Number.isInteger(cap) && cap >= 0
+  ? ` (counting stopped after ${(cap + 1).toLocaleString("en-US")} rows; there may be more)` : " (count capped; there may be more)");
 
 // companyLine(ns, { ticker, fromIso, cap }): the Company page's paragraph. ns: the data's not_shown
-// (null: "count unavailable"); fromIso: the window start; cap: the rows the count reads at most.
-// Only causes above 0 are printed. The link opens the name's grades from the window's first day.
+// (null: "count unavailable"); fromIso: the window start; cap: the count's cap (capNote). Only causes
+// above 0 are printed; with none, the line names the causes it counts (never "nothing is hidden").
+// A muted source's ungraded rows are waiting, held or skipped, so they are not called "left out at
+// intake". The link opens the name's grades from the window's first day.
 export function companyLine(ns, { ticker, fromIso, cap }) {
   const day = dayOf(fromIso);
   const link = html` · <a href="${archiveHref({ ticker, from: day })}">Every grade for ${ticker}${since(day)} in the archive</a>`;
   if (!ns) return html`<p class="meta notshown">Not shown here: count unavailable${link}</p>`;
   const c = { muted: whole(ns.muted), muted_u: whole(ns.muted_ungraded), intake: whole(ns.skipped_intake), unplaced: whole(ns.unplaced),
-    replaced: whole(ns.replaced) };
+    other: whole(ns.muted_other), replaced: whole(ns.replaced) };
   const parts = [
     c.muted ? count(c.muted, "graded row from a muted source", "graded rows from muted sources") : "",
+    c.muted_u ? count(c.muted_u, "ungraded row from a muted source (waiting, held or skipped)", "ungraded rows from muted sources (waiting, held or skipped)") : "",
+    c.other ? count(c.other, "auxiliary or also-graded row from a muted source", "auxiliary or also-graded rows from muted sources") : "",
     c.unplaced ? count(c.unplaced, "row in no section", "rows in no section") : "",
     c.replaced ? count(c.replaced, "earlier grade replaced or retracted", "earlier grades replaced or retracted") : "",
   ].filter(Boolean);
-  const left = c.muted_u + c.intake;
-  const intake = left ? `${left} left out at intake (${[
-    c.muted_u ? count(c.muted_u, "from a muted source", "from muted sources") : "",
-    c.intake ? `${c.intake} skipped for a muted source or a bad link` : "",
-  ].filter(Boolean).join(", ")})` : "";
-  const text = [parts.length ? parts.join(", ") : "no other row is hidden in this window", intake].filter(Boolean).join(" · ");
-  const capped = ns.capped ? capNote(cap, "counted over the first") : "";
+  const intake = c.intake ? `${c.intake} left out at intake (skipped for a muted source or a bad link)` : "";
+  const none = "no row in this window is muted, skipped for a muted source or a bad link, in no section or replaced";
+  const text = [parts.length ? parts.join(", ") : intake ? "" : none, intake].filter(Boolean).join(" · ");
+  const capped = ns.capped ? capNote(cap) : "";
   return html`<p class="meta notshown" data-muted="${c.muted}" data-muted-ungraded="${c.muted_u}" data-skipped-intake="${c.intake}" data-unplaced="${
-    c.unplaced}" data-replaced="${c.replaced}">Not shown here: ${text}${capped}${link}</p>`;
+    c.unplaced}" data-muted-other="${c.other}" data-replaced="${c.replaced}">Not shown here: ${text}${capped}${link}</p>`;
 }
 
 // searchLine(ns, { pipeline, ticker, range, cap }): Search's paragraph. ns: the result's not_shown
 // (null: "count unavailable"); pipeline "all", "coverage" or "aux"; range: the search's range (its
-// start day for a custom range, else the ET day its window starts); cap: the hidden rows counted
-// at most per pipeline. Links: the pipelines searched, and their duplicates, from that day.
+// start day for a custom range, else the ET day its window starts); cap: the per-pipeline count's
+// cap (capNote). Links: the pipelines searched, and their duplicates, from that day.
 export function searchLine(ns, { pipeline, ticker, range, cap }) {
   const day = range?.key === "custom" && DAY_RE.test(range.start || "") ? range.start : dayOf(range?.fromIso);
   const links = [];
@@ -73,7 +76,7 @@ export function searchLine(ns, { pipeline, ticker, range, cap }) {
     c.outside ? count(c.outside, "for a name no longer covered", "for names no longer covered") : "",
     c.twin ? count(c.twin, "copy of a row stored in both pipelines (shown once)", "copies of rows stored in both pipelines (shown once)") : "",
   ].filter(Boolean);
-  const capped = cov.capped || aux.capped ? capNote(cap, "counting stops at") : "";
+  const capped = cov.capped || aux.capped ? capNote(cap) : "";
   return html`<p class="meta notshown" data-duplicate="${c.duplicate}" data-muted="${c.muted}" data-outside="${c.outside}" data-twin-copies="${
     c.twin}">Not shown here: ${parts.length ? parts.join(", ") : "no other match is hidden"}${capped}${links}</p>`;
 }

@@ -34,7 +34,9 @@
 //     MUTED_SQL fragment index.js passes (this module never imports tuning.js,
 //     which reaches delivery.js and discord.js).
 //   - with NOT_SHOWN on (view-switches.js), one more batch after the search counts, per
-//     pipeline that ran, the rows its statement leaves out (hiddenStatement), fail-open.
+//     pipeline the search covers, the rows its statement leaves out over the whole window
+//     (hiddenStatement), fail-open. Every page of a newest search counts the same window,
+//     so the count reads the window while the page's own statement may stop at limit + 1.
 //   - with FULL_WHY on (view-switches.js), each statement also selects why_cut (the grade's
 //     why is longer than the 280 characters shown), and a cut row carries why_more: 1.
 //
@@ -323,12 +325,13 @@ export function hiddenStatement(pipeline, q, deps = {}) {
   return { pipeline, sql, binds };
 }
 
-// The "not shown here" counts of a search (NOT_SHOWN): one hidden-row count per pipeline that ran,
-// in one batch after the search, plus the copies dropped when one row is stored in both pipelines.
-// null on any error (logged by its class name only); never throws.
-async function hiddenCounts(db, q, d, ran, dropped, cost) {
+// The "not shown here" counts of a search (NOT_SHOWN): one hidden-row count per pipeline the search
+// covers (also one whose newest cursor is at its end, so every page counts the same window), in one
+// batch after the search, plus twins: the copies this page dropped when one row is stored in both
+// pipelines. null on any error (logged by its class name only); never throws.
+async function hiddenCounts(db, q, d, twins, cost) {
   try {
-    const stmts = ran.map((p) => hiddenStatement(p, q, d));
+    const stmts = ["coverage", "aux"].filter((p) => q.pipeline === "all" || q.pipeline === p).map((p) => hiddenStatement(p, q, d));
     const got = {};
     if (stmts.length) {
       const res = await db.batch(stmts.map((s) => db.prepare(s.sql).bind(...s.binds)));
@@ -344,7 +347,7 @@ async function hiddenCounts(db, q, d, ran, dropped, cost) {
       ...(got.coverage ? { coverage: { duplicate: n(got.coverage.duplicate), muted: n(got.coverage.muted), outside: n(got.coverage.outside),
         capped: capped(got.coverage) } } : {}),
       ...(got.aux ? { aux: { duplicate: n(got.aux.duplicate), muted: n(got.aux.muted), capped: capped(got.aux) } } : {}),
-      twin_copies: dropped.size,
+      twin_copies: twins,
     };
   } catch (e) {
     console.warn("search: not-shown count unavailable", e?.name);
@@ -509,10 +512,9 @@ export async function searchRows(env, params, deps = {}) {
   const best = q.sort === "best" ? bestOrder(q.terms) : null;
   const dropped = droppedCopies(fetched.coverage, fetched.aux, Boolean(best));
   const ran = new Set(stmts.map((s) => s.pipeline));
-  // "Not shown here" counts (NOT_SHOWN): absent when off, null when the count failed.
-  const notShown = notShownOn(env) ? await hiddenCounts(env.DB, q, d, [...ran], dropped, cost) : undefined;
 
   let shown = [];
+  let twins = dropped.size; // NOT_SHOWN: the copies this page drops (newest: the ones its cursor moves past)
   let cursors = null;
   const truncated = { coverage: false, aux: false };
   if (best) {
@@ -549,7 +551,10 @@ export async function searchRows(env, params, deps = {}) {
       truncated[pipeline] = next[key] !== "end";
     }
     cursors = next.cc === "end" && next.ca === "end" ? null : next;
+    twins = [...consumed.coverage, ...consumed.aux].filter((r) => dropped.has(r)).length; // NOT_SHOWN
   }
+  // "Not shown here" counts (NOT_SHOWN): absent when off, null when the count failed.
+  const notShown = notShownOn(env) ? await hiddenCounts(env.DB, q, d, twins, cost) : undefined;
 
   // Labels for the shown ids (one statement, both tables; latest label first).
   // Each table has its own id sequence, so each arm has its own LIMIT (M20).
