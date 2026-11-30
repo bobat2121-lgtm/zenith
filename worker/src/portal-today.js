@@ -13,6 +13,10 @@
 // so this module never imports tuning.js (the portal import rule, S18).
 // Grade ledger GL-E1 (portal-today-ledger.js), LEDGER_TODAY unset: off. "links": a record link under each
 // card, an Archive link and the strip's archive link (no statement); "1": also the "not shown" line (one more).
+// DUP_FOLD (dup-fold.js; on unless "off"): one more statement (T6) after the others: the duplicates of the
+// page's cards fold under each card in a <details class="dups"> block, and a duplicate first seen in the range
+// whose original cannot carry it shows in "Duplicates shown on their own", after Borderline. T1 is unchanged; a
+// T6 failure gives the page without the fold.
 import { html, parseRange, rangeControl, itemCard, tickerHref } from "./portal-html.js";
 import { denied } from "./portal-stub.js";
 import { HELD_SQL, universeSql } from "./lib.js";
@@ -27,6 +31,9 @@ import { raisedSql, placeToday, shelfRows, shelfStrip } from "./portal-raise.js"
 import { ledgerMode, recordLink, archiveItem, shelfMore, loadNotShown, notShownLine, shownFromWindow } from "./portal-today-ledger.js";
 // Grade ledger GL-C5, RAISE_LIFT=on only: a lifted card moves to its placed section with a badge (two label reads, cached).
 import { liftOn, loadLift } from "./lift.js";
+// DUP_FOLD: duplicates under their original (dup-fold.js).
+import { dupFoldOn } from "./view-switches.js";
+import { dupGuardSql, shownDupSql, groupFolds, foldOf, readRows, DUP_CHECK_TEXT } from "./dup-fold.js";
 
 export const TODAY_MAX_DAYS = 14;
 export const T1_LIMIT = 400;      // one statement, rejects included (sorted last)
@@ -63,6 +70,49 @@ const queueSql = (tickers) => `SELECT SUM(CASE WHEN ${HELD_SQL()} THEN 0 ELSE 1 
   FROM items WHERE state IN ('pending','claimed') AND ticker IN ${universeSql(tickers)}`;
 
 const RUNS_SQL = `SELECT started_at, last_seen_at FROM runs ORDER BY started_at DESC LIMIT ${RUNS_WINDOW}`;
+
+// T6 (DUP_FOLD): two arms of the same columns, each LIMIT DUPS_LIMIT. "fold": the shown duplicates of the page's
+// cards (?3, a JSON list of their ids as text; plan idx_grades_dup_of). "alone": the duplicates first seen in the
+// range (?1, ?2) whose original cannot carry them (the guard word is the alone column; plan
+// idx_grades_band_graded, band and graded_at). Both keep Today's own hides for the duplicate's own row.
+export const DUPS_LIMIT = 401;
+export function dupsSql(tickers, muted) {
+  const o = { pipeline: "coverage", g: "g", d: "i", universe: universeSql(tickers), muted };
+  const guard = dupGuardSql(o);
+  const label = "(SELECT f.label FROM feedback f WHERE f.item_id = i.id AND f.ticker = COALESCE(g.ticker, i.ticker) ORDER BY f.id DESC LIMIT 1)";
+  const cols = (arm, lbl) => `'${arm}' AS arm, g.dup_of AS of_id, i.id, i.id AS item_id, g.id AS grade_id, COALESCE(g.ticker, i.ticker) AS ticker,
+       g.ticker AS grade_ticker, i.title, i.url, i.source_key, i.role, i.nm_first_seen, i.nm_first_seen AS first_seen, i.published, g.score,
+       ${SHOWN_BAND} AS band, g.why, g.note_hook, g.event_type, g.read_source, ${lbl} AS label, NULLIF(${guard}, '') AS alone`;
+  return `SELECT * FROM (SELECT ${cols("fold", "NULL")}
+  FROM grades g JOIN items i ON i.id = g.item_id
+ WHERE g.dup_of IN (SELECT value FROM json_each(?3)) AND +g.band = 'duplicate' AND ${shownDupSql(o)}
+ ORDER BY g.dup_of, g.id DESC LIMIT ${DUPS_LIMIT})
+UNION ALL
+SELECT * FROM (SELECT ${cols("alone", label)}
+  FROM grades g INDEXED BY idx_grades_band_graded CROSS JOIN items i ON i.id = g.item_id
+ WHERE g.band = 'duplicate' AND g.graded_at >= ?1 AND i.nm_first_seen >= ?1 AND i.nm_first_seen < ?2 AND ${shownDupSql(o)}
+   AND NULLIF(${guard}, '') IS NOT NULL
+ ORDER BY i.nm_first_seen DESC, i.id DESC LIMIT ${DUPS_LIMIT})`;
+}
+
+// T6 read: { folds (dup-fold.js groupFolds), alone (rows), aloneMore }, or null on any error.
+async function loadDups(db, tickers, muted, range, ids) {
+  const rows = await readRows(db, dupsSql(tickers, muted), [range.fromIso, range.toIso, JSON.stringify(ids.map(String))], "today");
+  if (!rows) return null;
+  const fold = rows.filter((r) => r.arm === "fold"), alone = rows.filter((r) => r.arm === "alone");
+  return { folds: groupFolds(fold.slice(0, DUPS_LIMIT - 1)), alone: alone.slice(0, DUPS_LIMIT - 1), aloneMore: alone.length >= DUPS_LIMIT };
+}
+
+// The fold block under one card: how many, the newest few as links to their item pages.
+function dupsBlock(f, id, now) {
+  const line = (d) => {
+    const seen = Date.parse(d.first_seen || "");
+    const facts = [d.source_key || "", Number.isFinite(seen) ? `${fmtAge(now - seen)} ago` : "", d.alone ? "also shown on its own" : ""].filter(Boolean);
+    return html`<li><a href="${`/p/item?kind=coverage&id=${Number(d.item_id)}`}">${d.title || "(untitled)"}</a>${facts.length ? ` · ${facts.join(" · ")}` : ""}</li>`;
+  };
+  return html`<details class="dups"><summary>${plural(f.n, "duplicate")} of this card</summary><ul class="names">${f.items.map(line)}</ul>${
+    f.more ? html`<p class="meta">${f.n - f.items.length} more on <a href="${`/p/item?kind=coverage&id=${Number(id)}`}">this item's page</a>.</p>` : ""}</details>`;
+}
 
 // Grader health as ops() computes it: the cadence from the newest runs by start,
 // and `last` = the greatest last_seen_at among them.
@@ -163,7 +213,6 @@ export async function todayView(vctx) {
     shelfRows(db, env, { tickers, muted, now, from: range.fromIso }),
   ]);
   const lift = liftOn(env) ? await loadLift(env, { now }).catch(() => null) : null;
-  const hidden = ledger === "all" ? await loadNotShown(db, tickers, muted, range, SHOWN_BAND) : null;
   const rows = rowsRes?.results || [];
   const q = { waiting: Number(queue?.waiting) || 0, held: Number(queue?.held) || 0, oldest: queue?.oldest || null };
   const g = graderLine(runsRes?.results || [], now, env);
@@ -180,14 +229,27 @@ export async function todayView(vctx) {
   const capped = split.nonReject > split.cards.length
     ? html`<p class="meta">Showing the first ${split.cards.length} of ${split.hitLimit && !t1Reject ? "at least " : ""}${split.nonReject} cards${placed.moved ? html`, plus ${placed.moved} raised by you` : ""}${placed.lifted ? html`, plus ${placed.lifted} lifted by your tuning` : ""}; pick a shorter range for the rest.</p>` : "";
   const quiet = quietNames(rows, tickers).map((t) => [t, tickerHref(t)]).filter(([, h]) => h);
+  // DUP_FOLD: T6 after the others (it needs the page's cards); null (off, or any error) leaves the page as it was.
+  const shownCards = [...Object.values(placed.sections).flat(), ...(showRejects ? split.rejectCards : [])];
+  const dups = dupFoldOn(env) ? await loadDups(db, tickers, muted, range, shownCards.map((r) => r.id)) : null;
+  const cardF = dups ? (r) => { const f = foldOf(dups.folds, r.id); return html`${cardL(r)}${f ? dupsBlock(f, r.id, now) : ""}`; } : cardL;
+  const aloneCard = (r) => html`${itemCard(r, { kind: "coverage", now, returnTo, extra: { badges: ["duplicate of a card not shown"],
+    meta: [`shown on its own: ${DUP_CHECK_TEXT[r.alone] || r.alone}`] } })}${ledger ? recordLink(r) : ""}`;
+  const aloneSection = dups?.alone.length ? html`<h2>Duplicates shown on their own</h2>
+<p class="meta">Each was graded a duplicate of a card this page cannot show under it.</p>${dups.alone.map(aloneCard)}${
+  dups.aloneMore ? html`<p class="meta">More may exist in this range: pick a shorter range.</p>` : ""}` : "";
+  const shownSections = groups.length ? groups.map(([label, list]) => html`<h2>${label}</h2>${list.map(cardF)}`) : [html`<p class="empty">No cards in this range.</p>`];
+  if (aloneSection) shownSections.splice(groups.length ? groups.filter(([label]) => label !== "Waiting for a grade").length : 1, 0, aloneSection);
+  // The not-shown read runs after T6, so it stays the statement just before the view counter.
+  const hidden = ledger === "all" ? await loadNotShown(db, tickers, muted, range, SHOWN_BAND) : null;
 
   const body = html`<p class="meta">${range.label} · Updated ${fmtEt(now, { day: false })}</p>
 ${rangeControl(range, PATH, TODAY_MAX_DAYS, { rejects: showRejects ? "1" : null })}
 ${statusStrip(g, q, now)}
-${groups.length ? groups.map(([label, list]) => html`<h2>${label}</h2>${list.map(cardL)}`) : html`<p class="empty">No cards in this range.</p>`}
+${shownSections}
 ${capped}${placed.more_raised ? html`<p class="meta">More raised cards may exist in this range: pick a shorter range.</p>` : ""}
-${rejectLine(split, range, showRejects)}${ledger === "all" ? notShownLine(hidden, shownFromWindow(placed.sections, range, ROW_BAND), range) : ""}
-${showRejects && split.rejectCards.length ? html`<h2>Rejects</h2>${split.rejectCards.map(cardL)}` : ""}
+${rejectLine(split, range, showRejects)}${ledger === "all" ? notShownLine(hidden, shownFromWindow(placed.sections, range, ROW_BAND), range, { fold: Boolean(dups) }) : ""}
+${showRejects && split.rejectCards.length ? html`<h2>Rejects</h2>${split.rejectCards.map(cardF)}` : ""}
 <h2>Quiet in this range</h2>
 ${quiet.length ? html`<p class="meta">No card at ${QUIET_MIN} or more.</p><ul class="names quiet">${quiet.map(([t, h]) => html`<li><a href="${h}">${t}</a></li>`)}</ul>`
     : html`<p class="empty">Every covered name has a card at ${QUIET_MIN} or more.</p>`}

@@ -1,0 +1,25 @@
+// Portal: the item page's stored-document lines (portal-item.js recordPart), from item-record.js's
+// `documents` part. The document store never serves text: each line says what was kept (kind,
+// status, when, size, short hashes), one line per document, nothing when the item has none.
+// Every value goes through `html` interpolation. Imports portal-html.js only (the portal import rule, S18).
+import { html } from "./portal-html.js";
+
+export const DOCS_UNAVAILABLE = "The stored documents could not be read.";
+const KIND_TEXT = { page: "page", sec: "filing", pdf: "PDF", fedreg: "Federal Register record", feed: "feed text" };
+const num = (n) => String(Math.max(0, Math.trunc(Number(n) || 0))).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+
+// rec: the item record; when(iso): the page's time format. An array of lines (empty when there is nothing to say).
+export function documentsPart(rec, when = (s) => String(s ?? "")) {
+  const d = rec?.documents;
+  if (!d || typeof d !== "object") return [];
+  if (d.status !== "ok") return [html`<p class="meta">${DOCS_UNAVAILABLE}</p>`];
+  const rows = Array.isArray(d.rows) ? d.rows : [];
+  const lines = rows.map((r) => {
+    const size = Number(r.truncated) === 1 ? `${num(r.chars)} of ${num(r.full_chars)} characters kept (cut at the cap)` : `${num(r.chars)} characters`;
+    const parts = [`Stored document: ${KIND_TEXT[r.source_kind] || String(r.source_kind ?? "")}`, r.status ? `status ${r.status}` : "",
+      r.fetched_at ? `fetched ${when(r.fetched_at)}` : "", size, r.sha12 ? `text ${r.sha12}` : "", r.excerpt12 ? `excerpt ${r.excerpt12}` : ""];
+    return html`<p class="meta">${parts.filter(Boolean).join(" · ")}</p>`;
+  });
+  if (d.more) lines.push(html`<p class="meta">More documents are stored; showing the newest ${rows.length}.</p>`);
+  return lines;
+}

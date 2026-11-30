@@ -74,6 +74,9 @@ import { recallRoute, recallLoad } from "./recall.js";
 import { raiseOn, raiseRank, raiseMark, raiseWarnOnce } from "./raise.js";
 import { nearMissRoute } from "./near-miss.js"; // Grade ledger GL-C3: the near-miss shelf
 import { liftOn, loadLift, liftSql, cardLift, liftPreview } from "./lift.js"; // Grade ledger GL-C5: the gentle lift (RAISE_LIFT=on only)
+// DUP_FOLD: duplicates under their original in the feeds (dup-fold.js; on unless "off").
+import { dupGuardSql, guardRowsSql, readRows, mergeGuardRows, loadFolds, foldOf, DUP_HIDE_SQL } from "./dup-fold.js";
+import { dupFoldOn } from "./view-switches.js";
 // Phase 2: the golden-set replay harness (migration 0018).
 import { replayClaim, replaySubmit, replayRoute, adminReplay, goldenLoad } from "./replay.js";
 // Phase 2: the read-time rarity class (rarity.js); nothing is stored.
@@ -91,6 +94,9 @@ import { companyRoute } from "./company.js";
 import { itemRoute } from "./item-record.js";
 // Grade ledger (GL-B3): the archive, every grade with no time window (archive.js; SELECT only).
 import { archiveRoute } from "./archive.js";
+// Document store (DOC_STORE): the admin metadata route and the text stages at the end of the cron tick.
+import { docRoute } from "./doc-store.js";
+import { textStages } from "./text-stages.js";
 
 // Exported for the /v1 auth walk (test/v1-auth-walk.test.js); no behaviour change.
 export const ALLOW = {
@@ -161,6 +167,7 @@ export const ALLOW = {
   "GET /v1/item": ["app", "admin"],
   // Grade ledger (GL-B3): the archive (archive.js), read-only.
   "GET /v1/archive": ["app", "admin"],
+  "GET /v1/admin/doc": ["admin"], // Document store (DOC_STORE): a stored document's metadata, never its text (doc-store.js)
 };
 
 async function readJson(request) {
@@ -376,6 +383,9 @@ async function feed(env, url, opts = {}) {
   // Grade ledger lane C: Medium and Too low rank the card at max(score, 70) (raise.js); tuning=off,
   // RAISE_OWN_CARD=off or the fail-open pass (opts.plain) build today's text exactly.
   const tuned = !opts.plain && q.get("tuning") !== "off" && raiseOn(env);
+  // DUP_FOLD (dup-fold.js): duplicates fold under their original; one whose original cannot carry it shows on its
+  // own, flagged. Off, or the fail-open passes (noFold, plain), build today's text and rows exactly.
+  const fold = !opts.plain && !opts.noFold && dupFoldOn(env);
   const base = ownerRank(SCORE, "lf.label");
   const owner = tuned ? raiseRank(base, SCORE, "lf.label") : base;
   // CASE, not a bare comparison: an ungraded item (g.band NULL) is 0, not NULL.
@@ -398,7 +408,8 @@ async function feed(env, url, opts = {}) {
     else if (pinHours > 0) { where.push("i.id < ?", `${PINNED} = 0`); binds.push(before, pinSince); }
     else { where.push("i.id < ?"); binds.push(Math.abs(before)); }
   }
-  if (q.get("include_duplicates") !== "1") where.push("(g.band IS NULL OR g.band != 'duplicate')");
+  const withDups = q.get("include_duplicates") === "1";
+  if (!withDups) where.push(DUP_HIDE_SQL);
   const minScore = Number(q.get("min_score"));
   const floor = q.get("min_score") !== null && Number.isFinite(minScore) ? minScore : null;
   if (floor !== null) {
@@ -418,24 +429,34 @@ async function feed(env, url, opts = {}) {
     where.push("i.state = 'graded'", "g.score IS NOT NULL", "i.nm_first_seen >= ?");
     binds.push(nowIso(Date.now() - TO_LABEL_DAYS * 86_400_000));
   }
-  const sql = `SELECT ${ITEM_COLS}, i.headline, i.headline_tag, substr(i.excerpt, 1, 420) AS snippet, g.id AS grade_id, g.ticker AS grade_ticker, g.score,
+  const cols = `${ITEM_COLS}, i.headline, i.headline_tag, substr(i.excerpt, 1, 420) AS snippet, g.id AS grade_id, g.ticker AS grade_ticker, g.score,
       CASE WHEN g.band = 'lead' AND i.published IS NULL THEN 'digest' ELSE g.band END AS band, g.band AS stored_band, g.rung,
       g.event_type, g.status_label, g.magnitude_usd, g.magnitude_pct, g.thesis_drivers, g.why, g.note_hook, g.confidence, g.read_source,
       g.flags, g.graded_at, g.rubric_version, g.model, g.dup_of, ${PINNED} AS pinned, (i.source_key IN ${DEMOTED_SQL}) AS demoted,
       (SELECT group_concat(gx.ticker || ':' || COALESCE(gx.score, 'dup'), ',') FROM grades gx
         WHERE gx.item_id = i.id AND g.id IS NOT NULL AND gx.ticker != g.ticker AND gx.run_id IS g.run_id
           AND gx.ticker IN ${IN_UNIVERSE}) AS also,
-      lf.label AS label, lf.note AS label_note, lf.reason AS my_reason, i.bill_lines
+      lf.label AS label, lf.note AS label_note, lf.reason AS my_reason, i.bill_lines`;
+  const labelJoin = `LEFT JOIN feedback lf ON lf.id = (SELECT MAX(f.id) FROM feedback f WHERE ${LABEL_OF})`;
+  // DUP_FOLD: the guard word of a duplicate (dup-fold.js); in the base select only with include_duplicates=1.
+  const guard = fold ? dupGuardSql({ pipeline: "coverage", g: "g", d: "i", universe: IN_UNIVERSE, muted: MUTED_SQL }) : "";
+  const sql = `SELECT ${cols}${fold && withDups ? `, NULLIF(${guard}, '') AS dup_check` : ""}
     FROM items i ${gradeJoin}
-    LEFT JOIN feedback lf ON lf.id = (SELECT MAX(f.id) FROM feedback f WHERE ${LABEL_OF})
+    ${labelJoin}
     ${where.length ? "WHERE " + where.join(" AND ") : ""}
     ORDER BY ${toLabel ? `${TO_LABEL_ORDER}, i.id DESC` : "pinned DESC, i.id DESC"} LIMIT ?`;
-  // Fail-open: if the tuned statement throws, answer with today's text (raise_on false).
+  // Fail-open: if the tuned statement throws, answer with today's text (raise_on false); with DUP_FOLD on, first
+  // without the fold (raised and lifted cards kept), then today's text.
   let res;
-  try { res = await env.DB.prepare(sql).bind(...pinBinds, ...joinBinds, ...binds, limit).all(); } catch (e) { if (!tuned && !lift) throw e; raiseWarnOnce("feed", e); return feed(env, url, { plain: true }); }
+  try { res = await env.DB.prepare(sql).bind(...pinBinds, ...joinBinds, ...binds, limit).all(); } catch (e) { if (!tuned && !lift && !fold) throw e; raiseWarnOnce("feed", e); return feed(env, url, fold ? { ...opts, noFold: true } : { plain: true }); }
   const rows = res.results || [];
+  // DUP_FOLD: the duplicates shown on their own, a second fail-open statement outside LIMIT (none for sort=to_label:
+  // a duplicate has no score). The base's filters and paging; the grade the base shows, written as a condition.
+  const alone = fold && !withDups && !toLabel ? await readRows(env.DB, guardRowsSql({ pipeline: "coverage", select: cols,
+    shown: ticker ? `g.id = ${SHOWN_GRADE}` : "i.grade_id = g.id", joins: labelJoin, where: where.filter((w) => w !== DUP_HIDE_SQL), guard }),
+  [...pinBinds, ...joinBinds, ...binds], "feed guard rows") : null;
   const liftField = liftOn(env);
-  for (const r of rows) {
+  for (const r of alone?.length ? [...rows, ...alone] : rows) {
     r.thesis_drivers = r.thesis_drivers ? JSON.parse(r.thesis_drivers) : [];
     r.flags = r.flags ? JSON.parse(r.flags) : [];
     r.pinned = r.pinned ? 1 : 0;
@@ -451,13 +472,25 @@ async function feed(env, url, opts = {}) {
     // A bill item's autonomy lines (bill-lines.js): groups, rows and totals, or
     // its read status; null for every other item.
     r.bill_lines = parseStored(r.bill_lines);
+    // DUP_FOLD: dup_check only where a duplicate has a word.
+    if (fold && r.dup_check == null) delete r.dup_check;
   }
   let next = null;
   if (rows.length === limit && !toLabel) {
     const last = rows[rows.length - 1];
     next = last.pinned ? -last.item_id : last.item_id;
   }
-  return json({ items: rows, next_before_id: next, raise_on: tuned });
+  if (!fold) return json({ items: rows, next_before_id: next, raise_on: tuned });
+  // DUP_FOLD: guard rows in the base order (not counted in limit; the cursor is the base rows'), then the fold.
+  // dups_alone_cut: the guard-rows read hit its cap with more of them due on this page.
+  const merged = alone?.length ? mergeGuardRows(rows, alone, { full: rows.length === limit, key: (r) => r.item_id }) : { items: rows, cut: false };
+  const items = merged.items;
+  const folds = await loadFolds(env.DB, "coverage", items.map((r) => r.item_id), { universe: IN_UNIVERSE, muted: MUTED_SQL });
+  for (const r of items) {
+    const dups = foldOf(folds, r.item_id, "coverage");
+    if (dups) r.dups = dups;
+  }
+  return json({ items, next_before_id: next, raise_on: tuned, ...(folds?.cut ? { dups_cut: true } : {}), ...(merged.cut ? { dups_alone_cut: true } : {}) });
 }
 
 // Records a label against the grade being shown: grade_id, or ticker (that
@@ -806,6 +839,7 @@ export default {
       case "GET /v1/search": return searchRoute(env, url, { tickers: COVERED.tickers, muted: MUTED_SQL });
       case "GET /v1/item": return itemRoute(env, url, { tickers: COVERED.tickers, muted: MUTED_SQL, who });
       case "GET /v1/archive": return archiveRoute(env, url, { tickers: COVERED.tickers, muted: MUTED_SQL, who });
+      case "GET /v1/admin/doc": return docRoute(env, url, { who }); // Document store (DOC_STORE)
     }
     return json({ error: "not found" }, 404);
   },
@@ -850,6 +884,8 @@ export default {
         try { const r = await ledgerTick(env, { now: event.scheduledTime, ...ledgerDeps(env) }); if (r.ran) console.log("ledger", JSON.stringify(r)); }
         catch (e) { console.warn("ledger: tick unavailable", String(e?.message || e).slice(0, 200)); }
       }
+      // Document store (DOC_STORE): the text stages, last in the tick and silent (text-stages.js).
+      try { await textStages(env, { now: event.scheduledTime }); } catch (e) { console.warn("text stages unavailable", String(e?.message || e).slice(0, 200)); }
     })());
   },
 };

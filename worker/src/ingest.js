@@ -365,7 +365,8 @@ async function ingestWindows(env, trace) {
       const { r, route, feed } = e;
       // The arrival gate (lib.js arrivalGate): the stale gate, archive bursts,
       // and the admissions held for the daily grading budget (budget.js).
-      const gate = arrivalGate(r, gateContext(r, "coverage", first, park, { capped: fast.capped(r), lateLine }));
+      // INTAKE_STALE_LINE: not for a muted source, whose late row keeps stale_on_arrival (so Left out's Grade it still takes it).
+      const gate = arrivalGate(r, gateContext(r, "coverage", first, park, { capped: fast.capped(r), lateLine: lateLine && !muted.has(r.source_key) }));
       let reason = skipOf(r, route, gate);
       // A copy the gate admitted, whose canonical is claimable, takes no budget slot.
       const d = story.decide(e, reason ? null : gate.admit);

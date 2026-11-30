@@ -59,7 +59,7 @@ async function crossGrade(env, id, grade) {
 // and the near-miss strip with more than 12 cards (so its "more" link shows).
 async function tnFixture() {
   serial = 0;
-  const env = sessionEnv();
+  const env = sessionEnv({ DUP_FOLD: "off" }); // DUP_FOLD=off: the base's duplicate hide (the fold: test/dup-fold.test.js)
   mute(env, "syn_m");
   const ids = {};
   ids.lead = await item(env, {}, { score: 93 });

@@ -108,7 +108,7 @@ for (const [kind, F] of Object.entries(FEEDS)) {
   });
 
   test(`Z13 ${kind}: the usual hides win over the owner's High`, async () => {
-    const env = newEnv();
+    const env = { ...newEnv(), DUP_FOLD: "off" }; // DUP_FOLD=off: the base's duplicate hide (the fold: test/dup-fold.test.js)
     const muted = F.add(env, F.other); F.grade(env, muted, { score: 40 });
     const dup = F.add(env); F.grade(env, dup, { score: null });
     const skipped = F.add(env, { state: "skipped", skip_reason: "stale_on_arrival" });

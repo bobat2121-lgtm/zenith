@@ -24,7 +24,7 @@
 //
 // AUX_TEXT_PER_TICK=0 stops the pass (and lifts the claim hold).
 import { nowIso, HELD_SQL } from "./lib.js";
-import { fetchExcerpt, secLeaseHeld, RETRYABLE, REFUSED, MAX_TRIES, FORBIDDEN_TRIES, RETRY_MINUTES, NO_CONTACT_WAIT_MINUTES } from "./excerpt.js";
+import { fetchExcerpt, secLeaseHeld, RETRYABLE, REFUSED, MAX_TRIES, FORBIDDEN_TRIES, RETRY_MINUTES, NO_CONTACT_WAIT_MINUTES, stashReads } from "./excerpt.js";
 import { textClass, auxTextPerTick, auxTextPress, TEXT_BUDGET, NO_FETCH_HOSTS, noFetch } from "./text-class.js";
 import { regDomain, hostOf } from "./domain.js";
 
@@ -103,9 +103,10 @@ export async function enrichAuxText(env, { now = Date.now(), noFetchHosts = NO_F
   }
   const results = [];
   for (let i = 0; i < take.length; i += CONCURRENCY) {
-    results.push(...await Promise.all(take.slice(i, i + CONCURRENCY).map(({ row, cls }) =>
-      fetchExcerpt(env, { ...row, role: "aux", excerpt_tries: row.page_tries || 0 }, { pdfBudget: { left: 0 }, budget: TEXT_BUDGET[cls], noFetch: policy })
-        .then((r) => ({ row, ...r })))));
+    results.push(...await Promise.all(take.slice(i, i + CONCURRENCY).map(({ row, cls }) => {
+      const it = { ...row, role: "aux", excerpt_tries: row.page_tries || 0 }; // document store: the read's document is noted on it
+      return fetchExcerpt(env, it, { pdfBudget: { left: 0 }, budget: TEXT_BUDGET[cls], noFetch: policy }).then((r) => ({ row, it, ...r }));
+    })));
   }
   // tried: rows a request was made for; retry: of those, rows given another
   // try; ok and blocked: final results. A no-fetch host counts in policy, a
@@ -121,5 +122,6 @@ export async function enrichAuxText(env, { now = Date.now(), noFetchHosts = NO_F
     else if (r.status === "blocked") out.blocked++;
   }
   if (stmts.length) await db.batch(stmts);
+  stashReads(results, { pipeline: "aux", at, env }); // document store (DOC_STORE): written at the end of the tick
   return out;
 }

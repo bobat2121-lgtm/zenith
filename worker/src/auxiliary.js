@@ -31,6 +31,9 @@ import { json, nowIso, bandFor, chunk, isHttpUrl, archiveGroupKey, archiveSeedGr
   HELD_SQL, capUndated, audit } from "./lib.js";
 import { mutedSources, MUTED_SQL, DEMOTED_SQL, DEMOTE_POINTS } from "./tuning.js";
 import { auxEntitySighting, upsertAfterGrades, relationSightings } from "./expansion.js";
+// DUP_FOLD: duplicates under their original in the aux feed (dup-fold.js; on unless "off").
+import { dupGuardSql, guardRowsSql, readRows, mergeGuardRows, auxOrderKeys, loadFolds, foldOf, DUP_HIDE_SQL } from "./dup-fold.js";
+import { dupFoldOn } from "./view-switches.js";
 // Raise-first tuning: a raise (High, Medium, Too low) moves its own card in For You (raise.js).
 import { raiseOn, raiseRank, raiseMark, raiseWarnOnce } from "./raise.js";
 // Raise-first tuning, the gentle lift of similar cards (lift.js): RAISE_LIFT=on only.
@@ -236,7 +239,8 @@ async function scanAux(db, news, { cursorKey, cursor, end = null, only = () => t
       const { r, route, feed } = e;
       // The arrival gate (lib.js arrivalGate) with the Auxiliary rules: no
       // record exception past 21 days (auxiliary.md section 5).
-      const gate = arrivalGate(r, gateContext(r, "aux", first, park, { capped: fast.capped(r), lateLine }));
+      // INTAKE_STALE_LINE: not for a muted source, whose late row keeps stale_on_arrival (so Left out's Grade it still takes it).
+      const gate = arrivalGate(r, gateContext(r, "aux", first, park, { capped: fast.capped(r), lateLine: lateLine && !muted.has(r.source_key) }));
       let reason = skipOf(r, gate);
       const d = story.decide(e, reason ? null : gate.admit);
       if (!reason && d.action === "hold") reason = "story_dup";
@@ -691,6 +695,9 @@ export async function auxFeed(env, url, opts = {}) {
   // Raise-first tuning: Medium and Too low rank the card at max(score, 70) (raise.js); tuning=off,
   // RAISE_OWN_CARD=off or the fail-open pass (opts.plain) build today's text exactly.
   const tuned = !opts.plain && q.get("tuning") !== "off" && raiseOn(env);
+  // DUP_FOLD (dup-fold.js): duplicates fold under their original; one whose original cannot carry it shows on its
+  // own, flagged. Off, or the fail-open passes (noFold, plain), build today's text and rows exactly.
+  const fold = !opts.plain && !opts.noFold && dupFoldOn(env);
   const base = ownerRank(SCORE, "lf.label");
   const owner = tuned ? raiseRank(base, SCORE, "lf.label") : base;
   // CASE, not a bare comparison: an ungraded item (g.band NULL) is 0, not NULL.
@@ -713,7 +720,8 @@ export async function auxFeed(env, url, opts = {}) {
     else if (pinHours > 0) { where.push(BEFORE, `${PINNED} = 0`); binds.push(before, pinSince); }
     else { where.push(BEFORE); binds.push(Math.abs(before)); }
   }
-  if (q.get("include_duplicates") !== "1") where.push("(g.band IS NULL OR g.band != 'duplicate')");
+  const withDups = q.get("include_duplicates") === "1";
+  if (!withDups) where.push(DUP_HIDE_SQL);
   if (q.get("include_covered") !== "1") {
     where.push(`(g.band IS NULL OR g.band != 'covered' OR ${RIVAL_DROPPED})`, "(i.coverage_subject = 0 OR i.grade_id IS NOT NULL)", `NOT ${RIVAL_ON_COVERAGE}`);
   }
@@ -737,21 +745,32 @@ export async function auxFeed(env, url, opts = {}) {
     where.push("i.state = 'graded'", "g.score IS NOT NULL", "i.nm_first_seen >= ?");
     binds.push(nowIso(Date.now() - TO_LABEL_DAYS * 86_400_000));
   }
-  const sql = `SELECT i.id AS item_id, COALESCE(g.entity, i.entity_name) AS entity, i.entity_key, i.status, i.source_key, i.title, i.url, i.published,
+  const cols = `i.id AS item_id, COALESCE(g.entity, i.entity_name) AS entity, i.entity_key, i.status, i.source_key, i.title, i.url, i.published,
       i.nm_first_seen AS first_seen, i.state, i.skip_reason, i.headline, i.headline_tag, substr(i.excerpt, 1, 420) AS snippet,
       g.id AS grade_id, g.score, CASE WHEN g.band = 'lead' AND i.published IS NULL THEN 'digest' ELSE g.band END AS band, g.band AS stored_band, g.event_type, g.why, g.reads_through, g.confidence, g.read_source, g.flags, g.covered_ticker, g.dup_of,
       g.graded_at, ${PINNED} AS pinned, (i.source_key IN ${DEMOTED_SQL}) AS demoted,
-      lf.label AS label, lf.note AS label_note, lf.reason AS my_reason
+      lf.label AS label, lf.note AS label_note, lf.reason AS my_reason`;
+  const labelJoin = "LEFT JOIN aux_feedback lf ON lf.id = (SELECT MAX(f.id) FROM aux_feedback f WHERE f.item_id = i.id)";
+  // DUP_FOLD: the guard word of a duplicate (dup-fold.js); in the base select only with include_duplicates=1.
+  const guard = fold ? dupGuardSql({ pipeline: "aux", g: "g", d: "i", muted: MUTED_SQL }) : "";
+  const sql = `SELECT ${cols}${fold && withDups ? `, NULLIF(${guard}, '') AS dup_check` : ""}
     FROM aux_items i LEFT JOIN aux_grades g ON g.id = i.grade_id
-    LEFT JOIN aux_feedback lf ON lf.id = (SELECT MAX(f.id) FROM aux_feedback f WHERE f.item_id = i.id)
+    ${labelJoin}
     ${where.length ? "WHERE " + where.join(" AND ") : ""}
     ORDER BY ${toLabel ? `${TO_LABEL_ORDER}, i.nm_rowid DESC` : "pinned DESC, i.nm_rowid DESC"} LIMIT ?`;
-  // Fail-open: if the tuned statement throws, answer with today's text (raise_on false).
+  // Fail-open: if the tuned statement throws, answer with today's text (raise_on false); with DUP_FOLD on, first
+  // without the fold (raised and lifted cards kept), then today's text.
   let res;
-  try { res = await env.DB.prepare(sql).bind(...pinBinds, ...binds, limit).all(); } catch (e) { if (!tuned && !lift) throw e; raiseWarnOnce("aux feed", e); return auxFeed(env, url, { plain: true }); }
+  try { res = await env.DB.prepare(sql).bind(...pinBinds, ...binds, limit).all(); } catch (e) { if (!tuned && !lift && !fold) throw e; raiseWarnOnce("aux feed", e); return auxFeed(env, url, fold ? { ...opts, noFold: true } : { plain: true }); }
   const rows = res.results || [];
+  // DUP_FOLD: the duplicates shown on their own, a second fail-open statement outside LIMIT (none for sort=to_label),
+  // with the base's filters and paging; their place in the base order needs each row's nm_rowid (one more read).
+  let alone = fold && !withDups && !toLabel ? await readRows(env.DB, guardRowsSql({ pipeline: "aux", select: cols, shown: "i.grade_id = g.id",
+    joins: labelJoin, where: where.filter((w) => w !== DUP_HIDE_SQL), guard }), [...pinBinds, ...binds], "aux feed guard rows") : null;
+  const order = alone?.length ? await auxOrderKeys(env.DB, [...rows, ...alone].map((r) => r.item_id)) : null;
+  if (!order) alone = null;
   const liftField = liftOn(env);
-  for (const r of rows) {
+  for (const r of alone ? [...rows, ...alone] : rows) {
     r.reads_through = parseList(r.reads_through);
     r.flags = parseList(r.flags);
     r.pinned = r.pinned ? 1 : 0;
@@ -764,13 +783,25 @@ export async function auxFeed(env, url, opts = {}) {
     if (liftField) r.lifted = lift ? cardLift({ pipeline: "aux", label: r.label, score: r.score, source_key: r.source_key, entity_key: r.entity_key }, lift) : 0;
     // The event date, when it is older than news-monitor's first sighting.
     r.event_date = olderEventDate(r.published, r.first_seen);
+    // DUP_FOLD: dup_check only where a duplicate has a word.
+    if (fold && r.dup_check == null) delete r.dup_check;
   }
   let next = null;
   if (rows.length === limit && !toLabel) {
     const last = rows[rows.length - 1];
     next = last.pinned ? -last.item_id : last.item_id;
   }
-  return json({ items: rows, next_before_id: next, raise_on: tuned });
+  if (!fold) return json({ items: rows, next_before_id: next, raise_on: tuned });
+  // DUP_FOLD: guard rows in the base order (not counted in limit; the cursor is the base rows'), then the fold.
+  // dups_alone_cut: the guard-rows read hit its cap with more of them due on this page.
+  const merged = alone ? mergeGuardRows(rows, alone, { full: rows.length === limit, key: (r) => order.get(Number(r.item_id)) ?? 0 }) : { items: rows, cut: false };
+  const items = merged.items;
+  const folds = await loadFolds(env.DB, "aux", items.map((r) => r.item_id), { muted: MUTED_SQL });
+  for (const r of items) {
+    const dups = foldOf(folds, r.item_id, "aux");
+    if (dups) r.dups = dups;
+  }
+  return json({ items, next_before_id: next, raise_on: tuned, ...(folds?.cut ? { dups_cut: true } : {}), ...(merged.cut ? { dups_alone_cut: true } : {}) });
 }
 
 // Records a label against the item's current grade. "Too high" / "too low"
