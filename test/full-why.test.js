@@ -921,3 +921,30 @@ test("FW-7: a kept note whose stored 400 hold astral characters or a U+0000 coun
   });
 });
 
+test("FW-7: unsure also counts a double send whose shared stored start holds an astral character or a U+0000 (SQLite's length() under 400); at_cap and lost keep the 400-character test", async () => {
+  seq = 0;
+  await fixedClock(async () => {
+    const env = freshEnv();
+    const c = await claimCoverage(env, 4);
+    const [control, astral, nul, short] = c.ids;
+    const em = `${SMILE}${note(1000, "x ")}`, z = `${note(100, "z ")}\u0000${note(900, "z ")}`;
+    const res = await send(env, "POST", "/v1/grades", fileOf(c, [covGrade(control, { why: note(1000, "k ") }),
+      covGrade(astral, { score: 140, why: `${em} ${note(500, "y3 ")}` }), covGrade(astral, { why: `${em.slice(0, 900)} ${note(600, "y4 ")}` }),
+      covGrade(nul, { score: 140, why: `${z} ${note(500, "y5 ")}` }), covGrade(nul, { why: `${z} ${note(600, "y6 ")}` }),
+      covGrade(short, { why: note(300, "s ") }), covGrade(short, { score: 140, why: note(300, "s2 ") })]));
+    assert.deepEqual([res.json.accepted, res.json.rejected.length], [4, 3], res.text);
+    assert.deepEqual([...byGradeOf(env).keys()], [gradeOf(env, control).id], "only the control note is kept");
+    const shape = (itemId) => rows(env, "SELECT length(why) AS n, length(CAST(why AS BLOB)) AS bytes FROM grades WHERE id = ?", gradeOf(env, itemId).id)[0];
+    assert.deepEqual([shape(astral), shape(nul), shape(short)], [{ n: 399, bytes: 402 }, { n: 100, bytes: 400 }, { n: 300, bytes: 300 }]);
+    for (const itemId of [astral, nul, short]) assert.equal(stampOf(env, gradeOf(env, itemId).id).raw_why_chars, null, `item ${itemId}: the raw is not named`);
+    // A note whose stored start holds an astral character, named, stored with FULL_WHY off: not kept, and (the limit
+    // in why-kept.js) neither at the cap nor lost.
+    const off = cov(env);
+    await send({ ...env, FULL_WHY: "off" }, "POST", "/v1/grades", { grades: [covGrade(off, { why: `${em} ${note(500, "y7 ")}` })] }, "admin");
+    assert.deepEqual(shape(off), { n: 399, bytes: 402 });
+    assert.equal(stampOf(env, gradeOf(env, off).id).raw_why_chars, em.length + 501);
+    assert.deepEqual((await tile(env, NOW + 5 * MIN)).detail, { at_cap: 1, kept: 1, lost: 0, unsure: 0 }, "young stamps wait");
+    assert.deepEqual(await tile(env, NOW + 20 * MIN), { status: "warn", value: 1, expect: null, detail: { at_cap: 1, kept: 1, lost: 0, unsure: 2 } },
+      "the astral and the U+0000 double sends are unsure; the short one is not");
+  });
+});
