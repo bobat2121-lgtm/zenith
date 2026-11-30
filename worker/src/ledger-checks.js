@@ -22,10 +22,11 @@ import { triageCheck } from "./triage.js"; // TRIAGE: the triage tile
 import { LEDGER_CURRENT_SQL } from "./ledger-backfill.js";
 import { textKeptCheck, textCutsCheck } from "./text-checks.js"; // document store (DOC_STORE), cut record (CUT_MANIFEST): text tiles
 import { json, nowIso, universeSql, HELD_SQL, rivalDroppedSql, rivalOnCoverageSql } from "./lib.js";
+import { whyKeptCheck } from "./why-kept.js"; // FULL_WHY: the why_kept tile
 
 // The checks, in the order they run (partition reads what events and retractions wrote).
 export const CHECKS = Object.freeze(["seal", "evidence_seal", "counts", "conservation", "events", "retractions", "partition", "stamps",
-  "versions", "journal", "runs", "valve_coverage", "valve_aux", "text_kept", "intake", "triage", "text_cuts"]);
+  "versions", "journal", "runs", "valve_coverage", "valve_aux", "text_kept", "intake", "triage", "text_cuts", "why_kept"]);
 // Rows written by POST /v1/admin/ledger {action: "report"} (the backup tool, the reachability check).
 export const REPORTED = Object.freeze(["backup", "reachable"]);
 // RECALL_CHECK: rows the weekly recall check writes (recall-standing.js), dated by the Monday of the week it checked.
@@ -59,6 +60,7 @@ const LABEL = Object.freeze({
   text_kept: "Every fetched text is kept",
   text_cuts: "Graded items whose excerpt left out a figure or a filing item",
   backup: "The local copy is whole",
+  why_kept: "Grader notes kept in full", // FULL_WHY
   reachable: "Every grade can be reached",
 });
 
@@ -604,6 +606,7 @@ const RUNNERS = {
   text_cuts: textCutsCheck, // cut record (CUT_MANIFEST)
   seal: sealCheck, evidence_seal: evidenceSealCheck, counts: countsCheck, conservation: conservationCheck, events: eventsCheck,
   retractions: retractionsCheck, partition: partitionCheck, stamps: stampsCheck, versions: versionsCheck, journal: journalCheck, runs: runsCheck,
+  why_kept: whyKeptCheck, // FULL_WHY (why-kept.js)
   valve_coverage: (c) => valveCheck(c, "coverage"), valve_aux: (c) => valveCheck(c, "aux"),
   intake: intakeCheck,
   triage: triageCheck,

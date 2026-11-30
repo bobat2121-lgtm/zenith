@@ -37,6 +37,8 @@
 //     pipeline the search covers, the rows its statement leaves out over the whole window
 //     (hiddenStatement), fail-open. Every page of a newest search counts the same window,
 //     so the count reads the window while the page's own statement may stop at limit + 1.
+//   - with FULL_WHY on (view-switches.js), each statement also selects why_cut (the grade's
+//     why is longer than the 280 characters shown), and a cut row carries why_more: 1.
 //
 // No writes, no news-monitor-db read, no query text in logs: an error is logged as its
 // class name only, never q or the message.
@@ -45,7 +47,7 @@ import AUX from "./aux-sources.json";
 import { COVERED_NAMES } from "./rubric.generated.js";
 import { json, universeSql } from "./lib.js";
 import { parseRange } from "./portal-html.js";
-import { notShownOn } from "./view-switches.js"; // NOT_SHOWN
+import { notShownOn, fullWhyOn } from "./view-switches.js"; // NOT_SHOWN, FULL_WHY
 
 export const SEARCH_DEFAULT_RANGE = "30d";
 export const SEARCH_MAX_DAYS = 90;
@@ -235,17 +237,19 @@ function statement(pipeline, q, d, cursor) {
   if (q.status === "graded") where.push(cov || q.entity || q.source ? `+${a}.state = 'graded'` : "a.state = 'graded'");
   if (pCur) where.push(`(${a}.nm_first_seen < ${pCur[0]} OR (${a}.nm_first_seen = ${pCur[0]} AND ${a}.id < ${pCur[1]}))`);
 
+  // FULL_WHY (q.whyCut): one more column, whether the grade's why is longer than the 280 characters selected.
+  const whyCut = q.whyCut ? ", length(g.why) > 280 AS why_cut" : "";
   const select = cov
     ? `SELECT i.id AS item_id, i.nm_rowid, i.ticker, i.source_key, i.role, i.title, i.headline, i.url, i.published,
        i.nm_first_seen AS first_seen, i.state, i.skip_reason, (i.admit IS NOT NULL AND i.released_at IS NULL) AS held,
        g.id AS grade_id, g.ticker AS grade_ticker, g.score, g.band, g.event_type, g.read_source,
-       substr(g.why, 1, 280) AS why, substr(g.note_hook, 1, 200) AS note_hook, ${hitSql(COVERAGE_HIT)},
+       substr(g.why, 1, 280) AS why${whyCut}, substr(g.note_hook, 1, 200) AS note_hook, ${hitSql(COVERAGE_HIT)},
        substr(i.excerpt, max(1, instr(lower(i.excerpt), ?4) - 100), 280) AS ex_snip, ${tierSql("i")} AS tier
   FROM items i LEFT JOIN grades g ON g.id = i.grade_id`
     : `SELECT a.id AS item_id, a.nm_rowid, a.entity_key, COALESCE(g.entity, a.entity_name) AS entity, a.entity_name,
        a.status AS entity_status, a.source_key, a.title, a.headline, a.url, a.published, a.nm_first_seen AS first_seen, a.state,
        a.skip_reason, (a.admit IS NOT NULL AND a.released_at IS NULL) AS held, g.id AS grade_id, g.score, g.band, g.event_type,
-       g.covered_ticker, substr(g.why, 1, 280) AS why, ${hitSql(AUX_HIT)},
+       g.covered_ticker, substr(g.why, 1, 280) AS why${whyCut}, ${hitSql(AUX_HIT)},
        CASE WHEN instr(lower(COALESCE(a.page_excerpt, '')), ?4) > 0
             THEN substr(a.page_excerpt, max(1, instr(lower(a.page_excerpt), ?4) - 100), 280)
             ELSE substr(a.excerpt, max(1, instr(lower(a.excerpt), ?4) - 100), 280) END AS ex_snip,
@@ -471,6 +475,7 @@ function shape(r, q, labels) {
     why: r.why ?? null, note_hook: cov ? r.note_hook ?? null : null,
     label: labels.get(`${r.pipeline}:${r.item_id}:${cov ? r.grade_ticker ?? r.ticker : ""}`) ?? null,
   });
+  if (Number(r.why_cut) === 1) out.why_more = 1; // FULL_WHY: the note above is cut; the item page shows it whole
   if (cov && q.ticker && r.ticker !== q.ticker) out.also_graded_for = q.ticker;
   return out;
 }
@@ -492,6 +497,7 @@ export async function searchRows(env, params, deps = {}) {
   cost.statements++;
   cost.rows_read += muted.rows_read;
   q.mutedKeys = muted.keys;
+  q.whyCut = fullWhyOn(env); // FULL_WHY
 
   const stmts = buildStatements(q, d);
   const fetched = { coverage: [], aux: [] };
