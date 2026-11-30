@@ -17,7 +17,8 @@
 //     lowered (termNeedle): the term as literal text, A-Z in either case, every
 //     other character exact. That is the match `column LIKE '%term%'` made with
 //     % _ \ escaped, but D1 refuses a LIKE pattern over 50 bytes (a term of 49
-//     ASCII characters), and instr has no pattern limit;
+//     ASCII characters), and instr has no pattern limit. A term holding U+0000
+//     keeps the match LIKE gave it (termMatchSql);
 //   - every value is bound with a numbered ?NNN placeholder (never an anonymous
 //     ?), in a fixed order: ?1 from, ?2 to, ?3 limit, ?4 first term lowercased,
 //     then one needle per term, one ticker literal per term that is a covered
@@ -155,8 +156,22 @@ export function parseQuery(params, deps = {}) {
 // --- SQL -------------------------------------------------------------------------------------
 // A term's bound needle: A-Z lowered and nothing else, as SQLite's built-in
 // lower() and LIKE fold case (ASCII only). JS toLowerCase would also fold
-// non-ASCII letters, which LIKE never did.
-export const termNeedle = (t) => String(t).replace(/[A-Z]+/g, (s) => s.toLowerCase());
+// non-ASCII letters, which LIKE never did. A term holding U+0000 is cut there
+// (termMatchSql).
+export const termNeedle = (t) => String(t).split("\0", 1)[0].replace(/[A-Z]+/g, (s) => s.toLowerCase());
+// The SQL that is true when column `col` matches `term`, `needle` being the
+// placeholder bound to termNeedle(term): instr(lower(col), needle) > 0, the
+// match `col LIKE '%term%'` made with % _ \ escaped. Only a hand-made URL
+// (?q=...%00) sends a term holding U+0000, and for it LIKE matched differently:
+// it read its pattern and the text as C strings, so '%ab\0cd%' was '%ab', true
+// when the text up to its own first U+0000 ends with "ab" ('%\0...' was '%',
+// any text). The second form keeps that match: the first "ab" + U+0000 in
+// lower(col) || char(0) is the one that ends at the text's first U+0000.
+export function termMatchSql(col, needle, term) {
+  if (!String(term).includes("\0")) return `instr(lower(${col}), ${needle}) > 0`;
+  const text = `lower(${col}) || char(0)`, at = `instr(${text}, ${needle} || char(0))`;
+  return `(${at} > 0 AND ${at} + length(${needle}) = instr(${text}, char(0)))`;
+}
 // Graded Lead/Digest 0, Borderline 1, other graded 2, waiting or held 3, skipped 4.
 const tierSql = (a) => `CASE WHEN ${a}.state = 'graded' AND g.band IN ('lead','digest') THEN 0
                WHEN ${a}.state = 'graded' AND g.band = 'borderline' THEN 1
@@ -198,7 +213,7 @@ function statement(pipeline, q, d, cursor) {
   const cols = cov ? ["i.title", "i.headline", "i.excerpt", "g.why", "g.note_hook"]
     : ["a.title", "a.headline", "a.excerpt", "a.page_excerpt", "a.entity_name", "g.why", "g.entity"];
   needles.forEach((needle, k) => {
-    const ors = cols.map((c) => `instr(lower(${c}), ${needle}) > 0`);
+    const ors = cols.map((c) => termMatchSql(c, needle, q.terms[k]));
     if (tick[k]) ors.push(`i.ticker = ${tick[k]}`);
     where.push(`(${ors.join(" OR ")})`);
   });
