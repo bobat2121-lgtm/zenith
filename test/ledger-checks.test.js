@@ -1,6 +1,6 @@
 // Grade ledger GL-A4: the daily reconciliation (ledger-checks.js). The cron stage in three short windows
 // a day, the checks and their two insert-only repairs, the valve count against an independent count by
-// cause, GET /v1/ledger, and the reconcile and report actions of POST /v1/admin/ledger. Tests LC-1 to LC-14.
+// cause, GET /v1/ledger, and the reconcile and report actions of POST /v1/admin/ledger. Tests LC-1 to LC-15.
 // Synthetic rows only: TST / TS2 / TSTX tickers on rows written straight into the test database, syn_*
 // sources and run ids, example.com URLs, "Synthetic item N" titles. The valve fixtures and the
 // claim-and-submit flows need covered tickers: they are taken from the bundled covered.json at run time;
@@ -925,4 +925,46 @@ test("LC-12: a young grade is left alone: stored 1 minute before the check it ge
   await runAt(env, Date.parse(older.n.graded_at) + 16 * MIN);
   assert.deepEqual({ ...one(env, "SELECT tie, via FROM grade_stamps WHERE pipeline = 'coverage' AND grade_id = ?", older.n.id) }, { tie: "late", via: "reconcile" });
   assert.equal(one(env, "SELECT source FROM grade_events WHERE by_grade_id = ?", older.n.id).source, "reconcile");
+});
+
+// D1 refuses a LIKE or GLOB pattern over 50 bytes; the test database does not enforce that, so this lint checks the literals.
+// Patterns bound at run time (search terms) are not covered here.
+test("LC-15: no LIKE or GLOB literal in the Worker is over D1's 50 bytes, and the graded_at form check is the same rule in three short patterns", async () => {
+  const { readdirSync } = await import("node:fs");
+  const { DatabaseSync } = await import("node:sqlite");
+  const D1_PATTERN_MAX = 50;
+  const dir = new URL("../worker/src/", import.meta.url);
+  let seen = 0;
+  for (const f of readdirSync(dir).filter((x) => x.endsWith(".js") && !x.includes(".generated."))) {
+    const text = readFileSync(new URL(f, dir), "utf8");
+    for (const m of text.matchAll(/\b(?:GLOB|LIKE)\s+'([^']*)'/gi)) {
+      seen += 1;
+      if (m[1].includes("${")) continue; // an interpolated pattern is checked by value below
+      assert.ok(Buffer.byteLength(m[1]) <= D1_PATTERN_MAX, `${f}: a ${Buffer.byteLength(m[1])}-byte pattern`);
+    }
+  }
+  assert.ok(seen > 0, "the scan found patterns to check");
+  const F = C.GRADED_AT_FORM;
+  for (const k of ["date", "time", "millis"]) assert.ok(Buffer.byteLength(F[k]) <= D1_PATTERN_MAX, k);
+  for (const pipe of ["coverage", "aux"]) for (const k of ["date", "time", "millis"]) assert.ok(C.CHECK_SQL.form[pipe].includes(`'${F[k]}'`), `${pipe} ${k}`);
+
+  // The split check counts exactly the values the one long pattern refused.
+  const good = ["2026-01-02T03:04:05.678Z", "1999-12-31T23:59:59.000Z"];
+  const bad = ["2026-01-02T03:04:05Z", "2026-01-02T03:04:05.678", "2026-01-02 03:04:05.678Z", "2026-1-02T03:04:05.678Z", "2026-01-02T03:04:05.67Z",
+    "2026-01-02T03:04:05.6789Z", "x026-01-02T03:04:05.678Z", "2026-01-02T03:04:05.678Zx", "2026-01-02T03-04-05.678Z", "2026-01-02T03:04:05,678Z", "", "20260102T030405678Z"];
+  const full = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+  for (const v of good) assert.match(v, full);
+  for (const v of bad) assert.doesNotMatch(v, full);
+  for (const [pipe, table] of [["coverage", "grades"], ["aux", "aux_grades"]]) {
+    const db = new DatabaseSync(":memory:");
+    db.exec(`CREATE TABLE ${table} (id INTEGER PRIMARY KEY, graded_at TEXT NOT NULL)`);
+    const ins = db.prepare(`INSERT INTO ${table} (graded_at) VALUES (?)`);
+    for (const v of [...good, ...bad]) ins.run(v);
+    assert.equal(db.prepare(C.CHECK_SQL.form[pipe]).get().n, bad.length, pipe);
+    for (const v of bad) {
+      db.exec(`DELETE FROM ${table}`); ins.run(v);
+      assert.equal(db.prepare(C.CHECK_SQL.form[pipe]).get().n, 1, `${pipe}: ${JSON.stringify(v)} is refused`);
+    }
+    db.close();
+  }
 });

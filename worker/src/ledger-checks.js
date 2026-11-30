@@ -84,7 +84,17 @@ const STAMP_COLS = "INSERT INTO grade_stamps (pipeline, grade_id, universe_id, i
 const stateSql = (t) => `SELECT COUNT(*) AS n, COALESCE(MAX(id), 0) AS max_id, TOTAL(state = 'graded') AS graded, TOTAL(state = 'skipped') AS skipped,
        TOTAL(state IN ('pending','claimed')) AS waiting, TOTAL(state = 'graded' AND grade_id IS NULL) AS graded_no_grade,
        TOTAL(state = 'skipped' AND skip_reason IS NULL) AS skipped_no_reason, TOTAL(grade_id IS NOT NULL) AS with_grade FROM ${t}`;
-const formSql = (t) => `SELECT COUNT(*) AS n FROM ${t} WHERE graded_at NOT GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9]Z'`;
+// graded_at in the form YYYY-MM-DDTHH:MM:SS.mmmZ (24 characters). Three short patterns, not one:
+// D1 refuses a LIKE or GLOB pattern over 50 bytes ("pattern too complex"), which the local SQLite does not.
+export const GRADED_AT_FORM = Object.freeze({
+  length: 24,
+  date: "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T*",
+  time: "[0-9][0-9]:[0-9][0-9]:[0-9][0-9].*",
+  millis: "[0-9][0-9][0-9]Z",
+});
+const formSql = (t) => `SELECT COUNT(*) AS n FROM ${t} WHERE NOT (length(graded_at) = ${GRADED_AT_FORM.length}
+   AND graded_at GLOB '${GRADED_AT_FORM.date}' AND substr(graded_at, 12) GLOB '${GRADED_AT_FORM.time}'
+   AND substr(graded_at, 21) GLOB '${GRADED_AT_FORM.millis}')`;
 
 // Own-ticker superseded events. ?1 lo, ?2 now minus 15 minutes (count); ?1 lo, ?2 now, ?3 now minus 15 minutes (repair).
 const EVENTS = {
