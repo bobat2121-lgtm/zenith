@@ -675,8 +675,8 @@ test("DS-K1: text_kept is ok when every read of the day with text has a kept doc
   await keep(reads[2], 2);
   t = await tile();
   assert.deepEqual([t.status, t.value, t.expect], ["ok", 3, 3]);
-  // In the daily run: one of its checks, its label on GET /v1/ledger.
-  assert.ok(C.CHECKS.includes("text_kept"));
+  // In the daily run: right after the first thirteen checks (later checks follow it), its label on GET /v1/ledger.
+  assert.equal(C.CHECKS[13], "text_kept");
   const r = await C.runChecks(env, { now: Date.now(), day, dry: false, deps: {} });
   assert.deepEqual(r.rows.find((x) => x.check_id === "text_kept").status, "ok");
   const v = await worker.fetch(new Request("https://zenith.test/v1/ledger", { headers: { authorization: `Bearer ${TOKENS.APP_TOKEN}` } }), env);
