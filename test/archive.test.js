@@ -304,7 +304,7 @@ test("AR-2: each filter equals a brute-force filter of every row in code", async
 });
 
 // --- AR-3 --------------------------------------------------------------------------------------------
-test("AR-3: the scan cap: sparse superseded grades come back on partial pages with a cursor; no scan reads more than 200 rows", async () => {
+test("AR-3: the scan cap: sparse superseded grades come back on partial pages with a cursor; no scan binds a LIMIT above 200", async () => {
   const db = new D1();
   const want = [];
   let regraded = null;
@@ -366,6 +366,51 @@ test("AR-4: the plans of the real strings: each coverage scan reads its covering
   }
   assert.throws(() => scanSql("aux", "ticker"), TypeError);
   assert.throws(() => scanSql("grades; DROP", "none"), TypeError);
+});
+
+// The rows a scan reads when its cursor sits in a group of grades that share one graded_at (one
+// submission stores all its grades at one time). The index range is on graded_at only, so the
+// group's grades at or above the cursor's id are read and refused one by one: the scan reads its
+// LIMIT plus those, never more. A counted twin of the real string (same plan) shows it.
+test("AR-3: a cursor inside one submission's graded_at: the scan's rows are exact, and it reads at most its LIMIT plus that group's grades at or above the cursor id", () => {
+  const db = new D1();
+  const it = item(db);
+  const all = [];
+  for (let k = 0; k < 200; k++) all.push({ id: grade(db, it, { run: `syn_old_${k}`, at: iso(BASE + k * 1000) }), at: iso(BASE + k * 1000) });
+  const T = iso(BASE + 86_400_000);
+  const group = [];
+  for (let k = 0; k < 120; k++) group.push(grade(db, it, { run: `syn_grp_${k}`, at: T }));
+  for (const id of group) all.push({ id, at: T });
+  all.sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : b.id - a.id));
+  let tested = 0;
+  db.db.function("syn_seen", (x) => { tested++; return x; });
+  for (const driver of ["none", "ticker", "band"]) {
+    const real = scanSql("coverage", driver);
+    // Only a row at the upper graded_at reaches the id test (the OR stops at "graded_at < ?1").
+    const counted = real.replace("g.id < ?2", "syn_seen(g.id) < ?2");
+    assert.notEqual(counted, real);
+    assert.deepEqual(planLines(db, counted), planLines(db, real), `${driver}: the counted twin runs the same plan`);
+    const extra = driver === "ticker" ? ["TST"] : driver === "band" ? ["digest"] : [];
+    const cases = [[group[0], 51], [group[5], 51], [group[119], 51], [group[0], 200], [group[60], 200], [group[0], 1]];
+    for (const [cursor, lim] of cases) {
+      const want = all.filter((r) => r.at < T || r.id < cursor).slice(0, lim).map((r) => r.id);
+      const what = `${driver} cursor ${group.indexOf(cursor)} LIMIT ${lim}`;
+      assert.deepEqual(db.db.prepare(real).all(T, cursor, "", lim, ...extra).map((r) => r.id), want, what);
+      tested = 0;
+      const rows = db.db.prepare(counted).all(T, cursor, "", lim, ...extra);
+      assert.deepEqual(rows.map((r) => r.id), want, what);
+      const above = group.filter((id) => id >= cursor).length;
+      const keptAtT = rows.filter((r) => r.graded_at === T).length;
+      assert.equal(tested - keptAtT, above, `${what}: the group's grades at or above the cursor are read and refused`);
+      const read = tested + rows.filter((r) => r.graded_at < T).length;
+      assert.equal(read, rows.length + above, what);
+      assert.ok(read <= lim + group.length, `${what}: read ${read}`);
+    }
+    // The worst case: a cursor at the group's lowest id reads the whole group, then its LIMIT.
+    tested = 0;
+    const worst = db.db.prepare(counted).all(T, group[0], "", 51, ...extra);
+    assert.equal(tested + worst.filter((r) => r.graded_at < T).length, 51 + 120, driver);
+  }
 });
 
 // --- AR-5 --------------------------------------------------------------------------------------------

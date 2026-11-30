@@ -5,8 +5,12 @@
 // ticker, covered or dropped), band, from and to (ET days, inclusive, on graded time), and
 // current (1 = current only, 0 = superseded or retracted only). Read-only: SELECT only, no write.
 // Rules:
-//   - Two statements a page. A1 (the scan) holds only predicates its index covers, so its LIMIT
-//     is a true bound on the rows it reads (at most 200). A2 (the hydrate) reads those ids by
+//   - Two statements a page. A1 (the scan) holds only predicates its covering index answers, and
+//     its LIMIT (at most 200) bounds the rows it returns. The rows it reads are that LIMIT plus the
+//     grades stored at its upper graded_at with an id at or above the upper id: the index range is
+//     on graded_at only, so it reads those and refuses them one by one. One grade submission stores
+//     all its grades at one graded_at (at most 120 coverage, 80 aux), so a scan whose cursor sits in
+//     such a group reads at most LIMIT + 120 rows. A2 (the hydrate) reads those ids by
 //     primary key, binds the caller's universe and applies the filters no index serves (band
 //     under a ticker; current). A2 is skipped when A1 finds nothing.
 //   - A page with such a residual filter may hold fewer than `limit` rows and still have a
