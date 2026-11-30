@@ -13,7 +13,7 @@
 //   FW-5b the full-note write delayed past the recording's timer: the run facts and the rule manifest are written
 //   FW-6  the item record: why_full on each grade (and the twin's), fullwhys; a read failure gives "unavailable" and
 //         changes nothing else; the item page's full-note block; the read is one unique-index search
-//   FW-7  the why_kept tile: counts, ok / warn, its place in the daily checks, its plan
+//   FW-7  the why_kept tile: counts (at the cap, kept, lost, unsure), ok / warn, its place in the daily checks, its plan
 //   FW-9  the migration: additive, applies twice and alone on the files before it; the CHECK refuses an 8,001-char body
 // The Worker runs from a temp copy of worker/src whose bundle is synthetic (covered.json names TST, TS2 and TSTX
 // only). Synthetic rows only (example.com, syn_* sources and run ids). Fixed clock (mock.timers, Date only).
@@ -239,8 +239,9 @@ test("FW-2: an item_id sent twice with an empty, blank or short why next to a lo
     assert.equal(gradeOf(env, same).why, head);
     assert.equal(got.get(gradeOf(env, same).id), undefined, "the same stored start: never a guess");
     assert.equal(got.size, 4);
+    // The same stored start was sent twice: the recording could not tell which note was stored, so the tile flags it.
     assert.deepEqual(await whyKeptCheck({ db: env.DB, now: NOW + 20 * MIN, universe: "u1" }),
-      { status: "ok", value: 5, expect: null, detail: { at_cap: 5, kept: 4, lost: 0 } }, "the four notes count as kept");
+      { status: "warn", value: 5, expect: null, detail: { at_cap: 5, kept: 4, lost: 0, unsure: 1 } }, "the four notes count as kept");
   });
 });
 
@@ -662,7 +663,7 @@ test("FW-7: the why_kept tile counts grades at the 400 cap, kept notes and lost 
   seq = 0;
   await fixedClock(async () => {
     const clean = freshEnv();
-    assert.deepEqual(await tile(clean, NOW), { status: "ok", value: 0, expect: null, detail: { at_cap: 0, kept: 0, lost: 0 } }, "nothing to judge is ok");
+    assert.deepEqual(await tile(clean, NOW), { status: "ok", value: 0, expect: null, detail: { at_cap: 0, kept: 0, lost: 0, unsure: 0 } }, "nothing to judge is ok");
 
     // Kept: 1,200, 9,000 and the 700 cross-ticker note; 300 and the spaced note are under the cap; 400 is at the cap, nothing cut.
     const env = freshEnv();
@@ -670,18 +671,18 @@ test("FW-7: the why_kept tile counts grades at the 400 cap, kept notes and lost 
     await send(env, "POST", "/v1/grades", fileOf(c, [covGrade(c.ids[0], { why: note(1200, "a ") }), covGrade(`${c.ids[0]}#TSTX`, { score: 71, why: note(700, "x ") }),
       covGrade(c.ids[1], { why: note(300, "b ") }), covGrade(c.ids[2], { score: 64, why: note(9000, "c ") }), covGrade(c.ids[3], { why: SPACED }),
       covGrade(c.ids[4], { why: note(400, "e ") })]));
-    assert.deepEqual(await tile(env, NOW + 20 * MIN), { status: "ok", value: 4, expect: null, detail: { at_cap: 4, kept: 3, lost: 0 } });
+    assert.deepEqual(await tile(env, NOW + 20 * MIN), { status: "ok", value: 4, expect: null, detail: { at_cap: 4, kept: 3, lost: 0, unsure: 0 } });
 
     // Lost: a note over 400 stored with FULL_WHY off. Within 15 minutes of its stamp it is not counted yet.
     const id = cov(env);
     const admin = await send({ ...env, FULL_WHY: "off" }, "POST", "/v1/grades", { grades: [covGrade(id, { why: note(650, "f ") })] }, "admin");
     assert.equal(admin.json.accepted, 1);
-    assert.deepEqual((await tile(env, NOW + 5 * MIN)).detail, { at_cap: 5, kept: 3, lost: 0 }, "a young stamp waits");
-    assert.deepEqual(await tile(env, NOW + 20 * MIN), { status: "warn", value: 5, expect: null, detail: { at_cap: 5, kept: 3, lost: 1 } });
+    assert.deepEqual((await tile(env, NOW + 5 * MIN)).detail, { at_cap: 5, kept: 3, lost: 0, unsure: 0 }, "a young stamp waits");
+    assert.deepEqual(await tile(env, NOW + 20 * MIN), { status: "warn", value: 5, expect: null, detail: { at_cap: 5, kept: 3, lost: 1, unsure: 0 } });
     // A grade at the cap with no submit stamp (graded before records began) is never counted lost.
     env.DB.db.prepare(`INSERT INTO grades (item_id, ticker, run_id, rubric_version, model, score, band, why, flags, confidence, read_source, graded_at)
       VALUES (?, 'TST', 'syn_run_old', 'r-syn', 'syn-model', 60, 'borderline', ?, '["reason:material"]', 0.7, 1, ?)`).run(cov(env), note(400, "g "), ago(HOUR));
-    assert.deepEqual((await tile(env, NOW + 20 * MIN)).detail, { at_cap: 6, kept: 3, lost: 1 });
+    assert.deepEqual((await tile(env, NOW + 20 * MIN)).detail, { at_cap: 6, kept: 3, lost: 1, unsure: 0 });
   });
 });
 
@@ -698,7 +699,7 @@ test("FW-7: the tile runs in the daily checks with its label; a missing table wr
     const day = new Date(NOW).toISOString().slice(0, 10);
     const r = await LC.runChecks(env, { now: NOW + 3 * HOUR, day, dry: true, deps: {} });
     const row = r.rows.find((x) => x.check_id === "why_kept");
-    assert.deepEqual([row.status, row.value, row.detail], ["ok", 1, { at_cap: 1, kept: 1, lost: 0 }]);
+    assert.deepEqual([row.status, row.value, row.detail], ["ok", 1, { at_cap: 1, kept: 1, lost: 0, unsure: 0 }]);
     const others = (rs) => rs.rows.filter((x) => x.check_id !== "why_kept" && x.check_id !== "ran").map((x) => [x.check_id, x.status, x.value]);
     env.DB.exec("DROP TABLE grade_full_whys");
     const gone = await LC.runChecks(env, { now: NOW + 3 * HOUR, day, dry: true, deps: {} });
@@ -719,7 +720,92 @@ test("FW-7: the tile runs in the daily checks with its label; a missing table wr
 test("FW-7: the tile reads grades once, finds the stamp and the kept note by their unique keys, and counts the kept table", () => {
   const d = zenithDb();
   const plan = d.db.prepare(`EXPLAIN QUERY PLAN ${WK.WHY_KEPT_SQL}`).all("u1", new Date(NOW).toISOString()).map((r) => r.detail);
-  assert.deepEqual(plan.filter((l) => /^SCAN /.test(l)), ["SCAN g", "SCAN grade_full_whys"], plan.join(" | "));
+  // Table scans only (a one-row subquery read back is not one).
+  assert.deepEqual(plan.filter((l) => /^SCAN (?!\()/.test(l)), ["SCAN g", "SCAN grade_full_whys"], plan.join(" | "));
   assert.ok(plan.some((l) => /SEARCH s USING (COVERING )?INDEX sqlite_autoindex_grade_stamps_1 \(pipeline=\? AND grade_id=\?\)/.test(l)), plan.join(" | "));
   assert.ok(plan.some((l) => /SEARCH f USING (COVERING )?INDEX sqlite_autoindex_grade_full_whys_1 \(pipeline=\? AND grade_id=\?\)/.test(l)), plan.join(" | "));
+  // The kept grade ids by the unique index, once; the first kept row by its id; the first why_kept tile by the primary key.
+  assert.ok(plan.some((l) => /SEARCH grade_full_whys USING COVERING INDEX sqlite_autoindex_grade_full_whys_1 \(pipeline=\?\)/.test(l)), plan.join(" | "));
+  assert.ok(plan.some((l) => /SEARCH grade_full_whys USING INTEGER PRIMARY KEY \(rowid=\?\)/.test(l)), plan.join(" | "));
+  assert.ok(plan.some((l) => /SEARCH ledger_checks USING PRIMARY KEY \(universe_id=\?\)/.test(l)), plan.join(" | "));
+  assert.ok(!plan.some((l) => /TEMP B-TREE/.test(l)), plan.join(" | "));
+});
+
+// Two raws of one item_id whose notes share their first 400 characters, one refused: the stored note cannot be named.
+const twinFile = (c, itemId, tag) => fileOf(c, [covGrade(itemId, { score: 140, why: note(1000, tag) }), covGrade(itemId, { why: note(1300, tag) })]);
+const stampOf = (env, gradeId) => rows(env, "SELECT via, raw_why_chars FROM grade_stamps WHERE pipeline = 'coverage' AND grade_id = ?", gradeId)[0];
+// An at-cap coverage grade written straight to the table (no submit, so no stamp), graded at `at`.
+const rawGrade = (env, at) => Number(env.DB.db.prepare(`INSERT INTO grades (item_id, ticker, run_id, rubric_version, model, score, band, why, flags, confidence,
+    read_source, graded_at) VALUES (?, 'TST', 'syn_run_old', 'r-syn', 'syn-model', 60, 'borderline', ?, '["reason:material"]', 0.7, 1, ?)`)
+  .run(cov(env), note(1000, "o ").slice(0, 400), at).lastInsertRowid);
+
+test("FW-7: a grade at the cap whose submit stamp could not name its raw counts unsure and warns, from the first sign of the kept table on; backfilled and check-written stamps never count", async () => {
+  seq = 0;
+  await fixedClock(async () => {
+    const day = new Date(NOW).toISOString().slice(0, 10);
+    const env = freshEnv();
+    // Before any kept row and any why_kept tile: not counted (the stamp may predate the table).
+    const c1 = await claimCoverage(env, 1, "syn_run_u1");
+    await send(env, "POST", "/v1/grades", twinFile(c1, c1.ids[0], "t "));
+    const early = gradeOf(env, c1.ids[0]);
+    assert.deepEqual(stampOf(env, early.id), { via: "grader", raw_why_chars: null }, "the stamp could not name the raw");
+    assert.equal(byGradeOf(env).size, 0, "neither note is kept");
+    assert.deepEqual(await tile(env, NOW + 20 * MIN), { status: "ok", value: 1, expect: null, detail: { at_cap: 1, kept: 0, lost: 0, unsure: 0 } });
+
+    // The daily checks write a why_kept tile: the table exists from then on.
+    mock.timers.tick(HOUR);
+    await LC.runChecks(env, { now: Date.now(), day, dry: false, deps: {} });
+    assert.equal(rows(env, "SELECT status FROM ledger_checks WHERE check_id = 'why_kept'")[0].status, "ok");
+    mock.timers.tick(HOUR);
+    const c2 = await claimCoverage(env, 1, "syn_run_u2");
+    await send(env, "POST", "/v1/grades", twinFile(c2, c2.ids[0], "u "));
+    assert.equal(stampOf(env, gradeOf(env, c2.ids[0]).id).raw_why_chars, null);
+    const t2 = Date.now();
+    assert.deepEqual((await tile(env, t2 + 5 * MIN)).detail, { at_cap: 2, kept: 0, lost: 0, unsure: 0 }, "a young stamp waits");
+    assert.deepEqual(await tile(env, t2 + 20 * MIN), { status: "warn", value: 2, expect: null, detail: { at_cap: 2, kept: 0, lost: 0, unsure: 1 } });
+
+    // A backfilled stamp and a check-written one: raw_why_chars NULL, at the cap, no kept row, after the table; never unsure.
+    const backfilled = rawGrade(env, new Date(t2 - HOUR).toISOString());
+    const B = await imp("ledger-backfill.js");
+    const bf = await B.backfillInputs(env, { pipeline: "coverage", max_grade_id: backfilled, dry_run: false });
+    assert.equal(bf.error, undefined, JSON.stringify(bf));
+    const late = rawGrade(env, new Date(t2 - HOUR).toISOString());
+    mock.timers.tick(HOUR);
+    // The next day's checks (a re-run of the same day would rewrite its why_kept tile's time).
+    await LC.runChecks(env, { now: Date.now(), day: new Date(NOW + 24 * HOUR).toISOString().slice(0, 10), dry: false, deps: {} });
+    assert.deepEqual([stampOf(env, backfilled), stampOf(env, late)], [{ via: "backfill", raw_why_chars: null }, { via: "reconcile", raw_why_chars: null }]);
+    assert.deepEqual(await tile(env, Date.now() + 20 * MIN), { status: "warn", value: 4, expect: null, detail: { at_cap: 4, kept: 0, lost: 0, unsure: 1 } });
+
+    // A kept note is never unsure.
+    const c3 = await claimCoverage(env, 1, "syn_run_u3");
+    await send(env, "POST", "/v1/grades", fileOf(c3, [covGrade(c3.ids[0], { why: note(1200, "k ") })]));
+    assert.deepEqual((await tile(env, Date.now() + 20 * MIN)).detail, { at_cap: 5, kept: 1, lost: 0, unsure: 1 });
+  });
+});
+
+test("FW-7: the first kept row also marks the table's start: an unsure grade stamped before it is not counted, one after it is", async () => {
+  seq = 0;
+  await fixedClock(async () => {
+    const env = freshEnv();
+    const c = await claimCoverage(env, 3, "syn_run_u4");
+    await send(env, "POST", "/v1/grades", twinFile(c, c.ids[0], "t "));
+    mock.timers.tick(HOUR);
+    await send(env, "POST", "/v1/grades", fileOf(c, [covGrade(c.ids[1], { why: note(900, "k ") })]));
+    mock.timers.tick(HOUR);
+    await send(env, "POST", "/v1/grades", twinFile(c, c.ids[2], "u "));
+    assert.deepEqual(await tile(env, Date.now() + 20 * MIN), { status: "warn", value: 3, expect: null, detail: { at_cap: 3, kept: 1, lost: 0, unsure: 1 } });
+  });
+});
+
+test("FW-7: a kept note whose stored 400 hold astral characters or a U+0000 counts at the cap, so kept never exceeds at_cap", async () => {
+  seq = 0;
+  await fixedClock(async () => {
+    const env = freshEnv();
+    const c = await claimCoverage(env, 2);
+    const astral = `${ROBOT.repeat(10)} ${note(1000, "a ")}`, nul = `${note(100, "n ")}\u0000${note(900, "n ")}`;
+    await send(env, "POST", "/v1/grades", fileOf(c, [covGrade(c.ids[0], { why: astral }), covGrade(c.ids[1], { why: nul })]));
+    assert.equal(byGradeOf(env).size, 2, "both notes are kept");
+    assert.deepEqual(rows(env, "SELECT length(why) AS n FROM grades ORDER BY id").map((r) => r.n), [390, 100], "SQLite's length() of the stored 400");
+    assert.deepEqual(await tile(env, NOW + 20 * MIN), { status: "ok", value: 2, expect: null, detail: { at_cap: 2, kept: 2, lost: 0, unsure: 0 } });
+  });
 });
