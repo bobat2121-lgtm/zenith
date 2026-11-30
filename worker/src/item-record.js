@@ -22,9 +22,14 @@
 //     began whose stored text was fetched after it ("changed_after") gets no quote. A grade with no
 //     stamp row keeps input null. Any error of the stamp read gives stamps "unavailable" and input
 //     null on every grade; the rest of the record is unchanged.
-// Imports lib.js and grade-current.js only (the portal import rule, S18, allows both).
+// Imports lib.js, grade-current.js, dup-fold.js and view-switches.js only (the portal import rule, S18, allows all four).
 import { json, HELD_SQL } from "./lib.js";
 import { coverageStatusSql, auxStatusSql, ledgerUniverse } from "./grade-current.js";
+// DUP_FOLD: the feeds' duplicate guard (dup-fold.js imports lib.js only; view-switches.js nothing). The item page
+// (portal-item.js) takes the switch and the guard words from here.
+import { dupGuardSql, DUP_CHECK_TEXT } from "./dup-fold.js";
+import { dupFoldOn } from "./view-switches.js";
+export { dupFoldOn, DUP_CHECK_TEXT };
 
 export const RECORD_CAPS = { grades: 200, labels: 200, copies: 20, dups: 20, audit: 25, quote: 600, snippet: 420 };
 // R8: the input-stamp reader's statement per pipeline, one SELECT over a json_each list of grade ids
@@ -100,6 +105,19 @@ export const DUPS_SQL = `SELECT g.id AS grade_id, g.item_id, g.ticker, g.graded_
   FROM grades g WHERE g.dup_of = ?1 AND g.universe_id = ?2 ORDER BY g.id DESC LIMIT ${C.dups + 1}`;
 export const AUX_DUPS_SQL = `SELECT g.id AS grade_id, g.item_id, g.graded_at
   FROM aux_grades g WHERE g.dup_of = ?1 AND g.universe_id = ?2 ORDER BY g.id DESC LIMIT ${C.dups + 1}`;
+// R5b (DUP_FOLD): one read, two arms. "check": the guard word of each duplicate grade of this item (?1 item, ?2
+// universe), the feeds' own guard (dup-fold.js dupGuardSql): set when the duplicate shows as its own card. "dup":
+// whether each grade of R5's list is its item's current grade (?3, a JSON list of grade ids).
+export function dupCheckSql(kind, { tickers = [], muted } = {}) {
+  const aux = kind === "aux";
+  const guard = dupGuardSql({ pipeline: aux ? "aux" : "coverage", g: "g", d: "d", tickers, muted: mutedIn(muted) });
+  const t = aux ? "aux_grades g CROSS JOIN aux_items d" : "grades g CROSS JOIN items d";
+  return `SELECT * FROM (SELECT 'check' AS part, g.id AS grade_id, NULLIF(${guard}, '') AS dup_check, NULL AS current
+  FROM ${t} ON d.id = g.item_id WHERE g.item_id = ?1 AND g.universe_id = ?2 AND +g.band = 'duplicate' LIMIT ${C.grades + 1})
+UNION ALL
+SELECT * FROM (SELECT 'dup' AS part, g.id AS grade_id, NULL AS dup_check, (d.grade_id IS g.id) AS current
+  FROM ${t} ON d.id = g.item_id WHERE g.id IN (SELECT value FROM json_each(?3)) AND g.universe_id = ?2 LIMIT ${C.dups + 1})`;
+}
 // R6a: audit lines whose target is the item itself ("Grade it"; aux labels).
 export const AUDIT_SQL = `SELECT id, at, actor, via, action FROM audit_log
  WHERE target_kind = ?1 AND target_id = ?2 AND universe_id = ?3 ORDER BY id DESC LIMIT ${C.audit + 1}`;
@@ -110,6 +128,19 @@ export const AUDIT_LABEL_SQL = `SELECT id, at, actor, via, action FROM audit_log
 // what the twin's input stamps are compared with (title_differs).
 export const AUX_TWIN_SQL = "SELECT a.id, a.state, a.skip_reason, a.title FROM aux_items a WHERE a.nm_rowid = ?1 AND a.universe_id = ?2";
 export const COVERAGE_TWIN_SQL = "SELECT c.id, c.ticker, c.state, c.skip_reason, c.role, c.title FROM items c WHERE c.nm_rowid = ?1 AND c.universe_id = ?2";
+// Document store (DOC_STORE): the item's stored documents, newest first, metadata only (never the text); found by
+// doc_texts' unique (pipeline, item_id, sha) index.
+export const DOCS_MAX = 5;
+export const DOCS_SQL = `SELECT d.id AS doc_id, d.source_kind, d.status, d.fetched_at, d.full_chars, d.chars, d.bytes, d.truncated,
+       substr(d.sha, 1, 12) AS sha12, substr(d.excerpt_sha, 1, 12) AS excerpt12
+  FROM doc_texts d WHERE d.pipeline = ?1 AND d.item_id = ?2 AND d.universe_id = ?3 ORDER BY d.id DESC LIMIT ${DOCS_MAX + 1}`;
+// Cut record (CUT_MANIFEST): what each stored excerpt of the item left out, newest first, counts and short headings only;
+// found by doc_cuts_item (pipeline, item_id, id).
+export const CUTS_MAX = 5;
+export const CUTS_SQL = `SELECT k.id AS cut_id, k.doc_id, k.at, k.source_kind, k.budget, k.chars_in, k.chars_out, k.anchored, k.tail_chars, k.tail_sections,
+       k.sent_total, k.sent_kept, k.sent_long, k.figs_doc, k.figs_out, k.items_doc, k.items_out, k.cut_any, k.rebuilt,
+       substr(k.excerpt_sha, 1, 12) AS excerpt12, k.detail_json
+  FROM doc_cuts k WHERE k.pipeline = ?1 AND k.item_id = ?2 AND k.universe_id = ?3 ORDER BY k.id DESC LIMIT ${CUTS_MAX + 1}`;
 
 // --- Shaping ---------------------------------------------------------------------------------------
 function list(v) {
@@ -189,6 +220,22 @@ async function readAudit(db, kind, id, universe) {
   return { audit: rows.map(({ at, actor, via, action }) => ({ at, actor, via, action })), more: parts.some((p) => p.more) };
 }
 
+// R5b (DUP_FOLD): { checks: Map(grade id -> word), current: Map(grade id -> 0/1) }, or null on any error (then
+// every dup_check and current is null and hidden_by keeps "duplicate").
+async function readDupChecks(db, kind, id, universe, dupRows, { tickers, muted }) {
+  try {
+    const res = await db.prepare(dupCheckSql(kind, { tickers, muted })).bind(id, universe, JSON.stringify(dupRows.map((d) => Number(d.grade_id)))).all();
+    const checks = new Map(), current = new Map();
+    for (const r of rowsOf(res)) {
+      if (r.part === "check" && r.dup_check) checks.set(Number(r.grade_id), r.dup_check);
+      if (r.part === "dup") current.set(Number(r.grade_id), Number(r.current) ? 1 : 0);
+    }
+    return { checks, current };
+  } catch {
+    return null;
+  }
+}
+
 // One grade's `input` from its stamp row. hash: the first 12 characters. quote: only for a level
 // whose text may be quoted, else null. title_differs: the title recorded with the input is not the
 // item's title now.
@@ -220,11 +267,51 @@ async function readStamps(db, parts) {
   }
 }
 
+// Document store: { status: "ok", rows (at most DOCS_MAX, metadata only), more }, or "unavailable" with no rows when
+// the read throws; the rest of the record is unchanged either way.
+async function readDocs(db, kind, id, universe) {
+  try {
+    const part = capped(rowsOf(await db.prepare(DOCS_SQL).bind(kind, id, universe).all()), DOCS_MAX);
+    return { status: "ok", rows: part.rows.map((d) => ({ doc_id: d.doc_id, source_kind: d.source_kind, status: d.status, fetched_at: d.fetched_at,
+      full_chars: d.full_chars, chars: d.chars, bytes: d.bytes, truncated: d.truncated, sha12: d.sha12, excerpt12: d.excerpt12 ?? null })), more: part.more };
+  } catch {
+    return { status: "unavailable", rows: [], more: false };
+  }
+}
+
+// Cut record: { status: "ok", rows (at most CUTS_MAX: the counts, the filing items left out, the tail headings, rebuilt,
+// the excerpt's short hash), more }, or "unavailable" with no rows when the read throws; the rest of the record is
+// unchanged either way.
+function cutDetail(s) {
+  try {
+    const d = JSON.parse(s);
+    return d && typeof d === "object" ? d : {};
+  } catch {
+    return {};
+  }
+}
+const strings = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === "string") : []);
+async function readCuts(db, kind, id, universe) {
+  try {
+    const part = capped(rowsOf(await db.prepare(CUTS_SQL).bind(kind, id, universe).all()), CUTS_MAX);
+    return { status: "ok", rows: part.rows.map((k) => {
+      const d = cutDetail(k.detail_json);
+      return { cut_id: k.cut_id, doc_id: k.doc_id, at: k.at, source_kind: k.source_kind, budget: k.budget, chars_in: k.chars_in, chars_out: k.chars_out,
+        anchored: k.anchored ?? null, tail_chars: k.tail_chars, tail_sections: k.tail_sections, sent_total: k.sent_total, sent_kept: k.sent_kept,
+        sent_long: k.sent_long, figs_doc: k.figs_doc, figs_out: k.figs_out, items_doc: k.items_doc, items_out: k.items_out,
+        items_out_list: strings(d.items?.out), headings: strings(d.tail?.headings), cut_any: k.cut_any, rebuilt: k.rebuilt, excerpt12: k.excerpt12 };
+    }), more: part.more };
+  } catch {
+    return { status: "unavailable", rows: [], more: false };
+  }
+}
+
 // Why the item is hidden from For You and Today, in this order, each a fixed word. Mirrors the
 // feeds' WHERE clauses (index.js feed, auxiliary.js auxFeed, portal-today.js cardsSql).
+// DUP_FOLD: a duplicate with a guard word (dup_check) shows as its own card, so it is not hidden as a duplicate.
 export function hiddenBy(kind, item, current, twin) {
   const out = [];
-  if (current?.band === "duplicate") out.push("duplicate");
+  if (current?.band === "duplicate" && !current.dup_check) out.push("duplicate");
   if (item.state === "skipped") out.push("skipped");
   if (Number(item.held) === 1) out.push("held");
   if (Number(item.muted_source) === 1) out.push("muted_source");
@@ -254,7 +341,7 @@ function itemPart(kind, r, tickers) {
 // loadItemRecord(db, { kind, id, tickers, muted, universe }) -> the record, or null for an unknown
 // item (or one of another universe). R1 first; the rest in parallel. Throws only when R1, R2, R3 or
 // the twin's reads throw (itemRoute answers 500).
-export async function loadItemRecord(db, { kind, id, tickers = [], muted, universe = "u1" } = {}) {
+export async function loadItemRecord(db, { kind, id, tickers = [], muted, universe = "u1", fold = false } = {}) {
   if (!ITEM_KINDS.includes(kind) || !Number.isInteger(id)) return null;
   const aux = kind === "aux";
   const r = await db.prepare(aux ? auxItemSql(muted) : itemSql(muted)).bind(id, universe).first();
@@ -269,9 +356,15 @@ export async function loadItemRecord(db, { kind, id, tickers = [], muted, univer
   ]);
   const stamps = await readStamps(db, [{ kind, grades: own.grades, title: r.title },
     ...(twin?.grades.length ? [{ kind: twin.kind, grades: twin.grades, title: twin.title }] : [])]);
+  const documents = await readDocs(db, kind, id, universe); // document store (DOC_STORE)
+  const cuts = await readCuts(db, kind, id, universe); // cut record (CUT_MANIFEST)
   const current = own.grades.find((g) => g.grade_id === r.grade_id) || null;
   const copiesPart = capped(copies, C.copies);
   const dupsPart = capped(dups, C.dups);
+  // DUP_FOLD: the guard word on each grade, current on each graded duplicate (one read, fail-open).
+  const dupRead = fold ? await readDupChecks(db, kind, id, universe, dupsPart.rows, { tickers, muted }) : null;
+  if (fold) for (const g of own.grades) g.dup_check = dupRead?.checks.get(Number(g.grade_id)) ?? null;
+  const withCurrent = (d, row) => (fold ? { ...row, current: dupRead?.current.get(Number(d.grade_id)) ?? null } : row);
   return {
     kind, item_id: r.id, universe_id: universe, item,
     now: { state: r.state, skip_reason: r.skip_reason, attempts: r.attempts, held: Number(r.held) ? 1 : 0, admit: r.admit,
@@ -282,7 +375,7 @@ export async function loadItemRecord(db, { kind, id, tickers = [], muted, univer
       story_of: r.story_of ?? null,
       story_copies: copiesPart.rows.map((c) => ({ item_id: c.item_id, state: c.state, skip_reason: c.skip_reason, first_seen: c.first_seen })),
       story_copies_more: copiesPart.more,
-      graded_duplicates: dupsPart.rows.map((d) => (aux ? { item_id: d.item_id, grade_id: d.grade_id, graded_at: d.graded_at }
+      graded_duplicates: dupsPart.rows.map((d) => withCurrent(d, aux ? { item_id: d.item_id, grade_id: d.grade_id, graded_at: d.graded_at }
         : { item_id: d.item_id, grade_id: d.grade_id, ticker: d.ticker, graded_at: d.graded_at })),
       graded_duplicates_more: dupsPart.more,
       audit: audit.audit,
@@ -294,6 +387,8 @@ export async function loadItemRecord(db, { kind, id, tickers = [], muted, univer
       labels: twin.labels, truncated: twin.truncated } : null,
     truncated: own.truncated,
     stamps,
+    documents,
+    cuts,
   };
 }
 
@@ -303,7 +398,8 @@ export async function itemRoute(env, url, { tickers = [], muted, who } = {}) {
   const q = parseItemQuery(url.searchParams);
   if (!q) return json({ error: BAD_QUERY }, 400);
   try {
-    const record = await loadItemRecord(env.DB, { kind: q.kind, id: q.id, tickers, muted, universe: ledgerUniverse(who) });
+    // DUP_FOLD: the guard word and current, on unless "off".
+    const record = await loadItemRecord(env.DB, { kind: q.kind, id: q.id, tickers, muted, universe: ledgerUniverse(who), fold: dupFoldOn(env) });
     if (!record) return json({ error: "unknown item" }, 404);
     return json(record);
   } catch (e) {

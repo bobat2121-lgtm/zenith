@@ -429,7 +429,7 @@ test("S10: newest paging over shared timestamps shows every row exactly once", a
   const done = await search(d1, { q: "widget", sort: "newest", cc: "end", ca: "end" });
   assert.deepEqual(done.results, []);
   assert.equal(done.cursors, null);
-  assert.equal(done.cost.statements, 1, "only the muted list runs");
+  assert.equal(done.cost.statements, 3, "the muted list and the window's not-shown count per pipeline; no search statement runs");
 });
 
 // --- S11 ------------------------------------------------------------------------------------
@@ -449,18 +449,18 @@ test("S11: ticker, entity, source and pipeline scopes", async () => {
   assert.equal(t.results.find((x) => x.item_id === other).also_graded_for, "TST");
   assert.equal(t.results.find((x) => x.item_id === own).also_graded_for, undefined);
   assert.ok(t.results.every((x) => x.pipeline === "coverage"));
-  assert.equal(t.cost.statements, 3, "muted list, the coverage statement and labels: no aux statement");
+  assert.equal(t.cost.statements, 4, "muted list, the coverage statement, labels and its not-shown count: no aux statement");
   const tq = S.parseQuery(params({ q: "widget", ticker: "TST" }), deps());
   assert.deepEqual(S.buildStatements(tq, deps()).map((s) => s.pipeline), ["coverage"]);
   assert.match((await search(d1, { q: "widget", ticker: "ZZQ" })).error, /covered ticker/);
 
   const e = await search(d1, { q: "widget", entity: "gizmo" });
   assert.deepEqual(titles(e), ["Widget aux two"]);
-  assert.equal(e.cost.statements, 3, "muted list, the aux statement and labels: coverage not run");
+  assert.equal(e.cost.statements, 4, "muted list, the aux statement, labels and its not-shown count: coverage not run");
   assert.deepEqual(titles(await search(d1, { q: "widget", source: "acm_ir" })).sort(), ["Widget cross", "Widget not TST"]);
   const a = await search(d1, { q: "widget", pipeline: "aux" });
   assert.deepEqual(titles(a).sort(), ["Widget aux one", "Widget aux two"]);
-  assert.equal(a.cost.statements, 3);
+  assert.equal(a.cost.statements, 4);
 });
 
 // --- S12 ------------------------------------------------------------------------------------
@@ -556,7 +556,7 @@ test("S15: searching writes nothing", async () => {
   assert.equal(changes(), before);
   assert.equal(last.results.find((x) => x.pipeline === "coverage").label, "high", "labels shown");
   assert.equal(last.results.find((x) => x.pipeline === "aux").label, "noise");
-  assert.equal(last.cost.statements, 4, "muted list, two search statements, labels");
+  assert.equal(last.cost.statements, 6, "muted list, two search statements, labels, two not-shown counts");
 
   // feedback and aux_feedback have separate id sequences: many coverage relabels
   // (higher ids) do not push an aux label out of the cap.
@@ -571,7 +571,7 @@ test("S15: searching writes nothing", async () => {
   const many = await search(d2, { q: "widget" });
   assert.equal(many.results.find((x) => x.pipeline === "aux").label, "noise", "the aux label survives");
   assert.equal(many.results.find((x) => x.pipeline === "coverage").label, "high", "the latest coverage label wins");
-  assert.equal(many.cost.statements, 4, "labels stay one statement");
+  assert.equal(many.cost.statements, 6, "labels stay one statement");
 });
 
 // --- S16 ------------------------------------------------------------------------------------

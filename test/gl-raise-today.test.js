@@ -236,7 +236,7 @@ const RC_T5 = {
 };
 async function t5Fixture() {
   serial = 0;
-  const env = sessionEnv();
+  const env = sessionEnv({ DUP_FOLD: "off" }); // DUP_FOLD=off: the base's duplicate hide (the fold: test/dup-fold.test.js)
   const rej = await item(env, {}, { score: 20 });
   await item(env, {}, { score: 15 });
   const border = await item(env, {}, { score: 55 });

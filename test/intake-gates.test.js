@@ -23,15 +23,19 @@
 //   GG-1, GG-1b, GG-10  INTAKE_STALE_LINE: a dated row 14 to 21 days late
 //                       outside a burst group takes the fast path, in the pure
 //                       gate and through both ingests; a burst group keeps
-//                       today's decision; such a row gets no story keys.
+//                       today's decision (split across two ingest runs: its
+//                       first 4 rows stay admitted); such a row gets no story keys.
 //   GG-2, GG-3          the window with the switch unset differs from the
-//                       record only in those rows, with existing values only.
+//                       record only in those rows, with existing values only;
+//                       a muted source's late row keeps stale_on_arrival.
 //   GG-4, GG-4b, GG-5   INTAKE_DEFAULTS: unset GATE_* secrets read as the
 //                       no-ceiling values (budget display, intake fast cap,
 //                       the cron's release); off restores budget.js's defaults.
 //   GG-6, GG-7, GG-8,   COVERAGE_DRAIN (off by default): off or unset, no probe
 //   GG-9                and the record's bytes; on, a backlog is claimed and
-//                       kept first, oldest first; a failing probe is today's order.
+//                       kept first, oldest first (also when the limit or the
+//                       max_chars budget cannot take all of it); a failing
+//                       probe is today's order.
 import test, { mock } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -44,7 +48,7 @@ const { ingest } = await import("../worker/src/ingest.js");
 const { ingestAux } = await import("../worker/src/auxiliary.js");
 const { isRecordSource, isRegisterSource, isFpdsSource } = await import("../worker/src/records.js");
 const { auxRoute } = await import("../worker/src/aux-route.js");
-const { arrivalGate, LATE_WINDOW_DAYS, STALE_DAYS } = await import("../worker/src/lib.js");
+const { arrivalGate, LATE_WINDOW_DAYS, STALE_DAYS, ARCHIVE_SEED_MIN } = await import("../worker/src/lib.js");
 const B = await import("../worker/src/budget.js");
 const G = await import("../worker/src/intake-gates.js");
 const R = await import("../worker/src/rubric.generated.js");
@@ -306,10 +310,11 @@ test("GG-1: lateLine false is today's gate for every flag combination and age; l
 });
 
 // One source's rows at one first_seen, dated `days` before it, after an earlier poll.
-function groupNews(env, pick, n, days, tag) {
+// from > 0: more rows of the same group (row numbers from `from`), no new poll.
+function groupNews(env, pick, n, days, tag, from = 0) {
   const ins = env.NEWS.db.prepare("INSERT INTO items (source_key, url, title, published, category, first_seen, notified) VALUES (?, ?, ?, ?, NULL, ?, 1)");
-  ins.run(PICK[pick], `https://example.com/syn/group/${tag}/poll`, `Synthetic group ${tag} first poll notice`, iso(EARLIER), iso(EARLIER));
-  for (let k = 0; k < n; k++) {
+  if (from === 0) ins.run(PICK[pick], `https://example.com/syn/group/${tag}/poll`, `Synthetic group ${tag} first poll notice`, iso(EARLIER), iso(EARLIER));
+  for (let k = from; k < from + n; k++) {
     ins.run(PICK[pick], `https://example.com/syn/group/${tag}/${k}`, `Synthetic group ${tag} row ${k} update notice`, iso(SEEN - days * DAY), iso(SEEN));
   }
 }
@@ -325,6 +330,30 @@ test("GG-1b: through both ingests, 5 dated 16-day rows of one later poll (a burs
     await ingestAux(env);
     assert.deepEqual(groupStates(env, "items", "cov"), Array(n).fill(want), `coverage, ${n} rows`);
     assert.deepEqual(groupStates(env, "aux_items", "aux"), Array(n).fill(want), `aux, ${n} rows`);
+  }
+});
+
+// The bound on a group that straddles ingest windows: a group is a burst once ARCHIVE_SEED_MIN of its
+// archive candidates are in one window or already stored, so the rows before that stay admitted (the
+// park statement never parks a dated row inside 21 days) and every later row keeps today's decision.
+test("GG-1b: a burst group split across two ingest runs (4 rows, then 4) keeps its first 4 rows admitted and the other 4 stale_on_arrival; off, all 8 stale", async () => {
+  assert.equal(ARCHIVE_SEED_MIN, 5);
+  const admitted = ARCHIVE_SEED_MIN - 1;
+  for (const [extra, head] of [[{}, "pending|-|-"], [{ INTAKE_STALE_LINE: "off" }, "skipped|stale_on_arrival|-"]]) {
+    const env = gateEnv0(extra);
+    groupNews(env, "cp", admitted, 16, "cov");
+    groupNews(env, "aux", admitted, 16, "aux");
+    await ingest(env);
+    await ingestAux(env);
+    groupNews(env, "cp", 4, 16, "cov", admitted);
+    groupNews(env, "aux", 4, 16, "aux", admitted);
+    const cov = await ingest(env);
+    const aux = await ingestAux(env);
+    assert.equal(cov.archive_parked_after_insert, 0, "coverage: no admitted row parked");
+    assert.equal(aux.archive_parked_after_insert, 0, "aux: no admitted row parked");
+    const want = [...Array(admitted).fill(head), ...Array(4).fill("skipped|stale_on_arrival|-")];
+    assert.deepEqual(groupStates(env, "items", "cov"), want, `coverage ${JSON.stringify(extra)}`);
+    assert.deepEqual(groupStates(env, "aux_items", "aux"), want, `aux ${JSON.stringify(extra)}`);
   }
 });
 
@@ -362,12 +391,11 @@ test("GG-10: a late-line row stored pending has no story keys; a fresh copy of i
 const LATE_LINE_CHANGES = {
   "coverage:own-14.5d": "pending|-|-", "coverage:own-18d": "pending|-|-", "coverage:own-21d": "pending|-|-",
   "coverage:cp-14.5d": "pending|-|-", "coverage:cp-18d": "pending|-|-", "coverage:cp-21d": "pending|-|-",
-  "coverage:mute-18d": "skipped|muted_source|-",
   "aux:aux-14.5d": "pending|-|-", "aux:aux-18d": "pending|-|-", "aux:aux-21d": "pending|-|-",
   "aux:rival-18d": "pending|-|-",
 };
 
-test("GG-2: both ingests with INTAKE_STALE_LINE unset (or an unknown value): the record except the 14-21-day rows outside seed, record and burst, now admitted", async () => {
+test("GG-2: both ingests with INTAKE_STALE_LINE unset (or an unknown value): the record except the 14-21-day rows outside seed, record, burst and muted sources, now admitted", async () => {
   const w = want().gate;
   for (const extra of [{}, { INTAKE_STALE_LINE: "maybe" }, { INTAKE_STALE_LINE: " ON " }]) {
     const got = await gateWindow(extra);
@@ -378,6 +406,25 @@ test("GG-2: both ingests with INTAKE_STALE_LINE unset (or an unknown value): the
   }
   // Off, in any case and spacing: the record byte for byte (the GG-0 test runs the same call).
   assert.deepEqual(await gateWindow({ INTAKE_STALE_LINE: " Off " }), w);
+});
+
+test("GG-2: a muted source's 18-day row keeps stale_on_arrival in both pipelines, so Left out's Grade it sends it back to pending as before", async () => {
+  for (const extra of [{}, { INTAKE_STALE_LINE: "off" }]) {
+    const env = gateEnv0(extra);
+    env.DB.db.prepare("INSERT INTO source_prefs (source_key, action, note, updated_at) VALUES (?, 'mute', 'Synthetic mute', ?)").run(PICK.aux, iso(EARLIER));
+    groupNews(env, "mute", 1, 18, "mcov");
+    groupNews(env, "aux", 1, 18, "maux");
+    await ingest(env);
+    await ingestAux(env);
+    for (const [kind, table, tag] of [["coverage", "items", "mcov"], ["aux", "aux_items", "maux"]]) {
+      assert.deepEqual(groupStates(env, table, tag), ["skipped|stale_on_arrival|-"], `${kind} ${JSON.stringify(extra)}`);
+      const id = env.DB.rows(`SELECT id, url FROM ${table}`).find((r) => r.url.endsWith(`/group/${tag}/0`)).id;
+      const r = await send(env, "POST", "/v1/left-out/grade", { kind, id }, "app");
+      assert.equal(r.status, 200, `${kind}: ${r.text}`);
+      assert.equal(JSON.parse(r.text).was, "stale_on_arrival", kind);
+      assert.deepEqual(groupStates(env, table, tag).map((t) => t.split("|")[0]), ["pending"], kind);
+    }
+  }
 });
 
 test("GG-3: with the switches at their defaults every stored admit and skip_reason is an existing value", async () => {
@@ -556,6 +603,36 @@ test("GG-7: drainCompare matches the claim's SQL order on the same rows", () => 
   const js = db.rows(`SELECT ${cols} FROM items`).map((x) => ({ ...x })).sort(G.drainCompare(cutoff)).map((x) => x.item_id);
   assert.deepEqual(js, sql);
   assert.equal(sql.length, 28);
+});
+
+// A deeper backlog: 6 rows first seen 8 to 18 hours ago (the 18-hour one without an excerpt, the others
+// with 1,440 characters each) and 3 fresh rows with short excerpts, all with COVERAGE_DRAIN=on.
+const DEEP_HOURS = [8, 10, 12, 14, 16, 18];
+async function deepClaim(body) {
+  return fixedClock(async () => {
+    const env = { DB: zenithDb(), NEWS: newsDb(), ...TOKENS, COVERAGE_DRAIN: "on" };
+    const add = (n, seenMs, excerpt) => env.DB.db.prepare(`INSERT INTO items (nm_rowid, source_key, ticker, url, title, published, category, nm_first_seen,
+        nm_notified, ingested_at, state, attempts, excerpt, excerpt_status) VALUES (?, 'syn_src_claim', ?, ?, ?, ?, NULL, ?, 1, ?, 'pending', 0, ?, ?)`)
+      .run(3000 + n, T, `https://example.com/syn/deep/${n}`, `Synthetic deep backlog row ${n}`, ago(seenMs + HOUR), ago(seenMs), ago(seenMs), excerpt,
+        excerpt ? "ok" : null);
+    DEEP_HOURS.forEach((h, k) => add(k, h * HOUR, h === 18 ? null : "Synthetic backlog text. ".repeat(60)));
+    [10, 20, 30].forEach((m, k) => add(10 + k, m * MIN, "Synthetic fresh text."));
+    const r = await send(env, "POST", "/v1/queue/claim", { run_id: "syn_run_gates_deep", model: "syn-model", ...body });
+    assert.equal(r.status, 200, r.text);
+    return JSON.parse(r.text).items.map((it) => (NOW - Date.parse(it.first_seen)) / HOUR).sort((a, b) => a - b);
+  });
+}
+
+test("GG-6: COVERAGE_DRAIN=on with more backlog than the limit claims the oldest backlog rows (oldest first before the excerpt rule)", async () => {
+  assert.deepEqual(await deepClaim({ limit: 2 }), [16, 18]);
+  assert.deepEqual(await deepClaim({ limit: 4 }), [12, 14, 16, 18]);
+  assert.deepEqual(await deepClaim({ limit: 7 }), [1 / 6, 8, 10, 12, 14, 16, 18], "then the newest fresh row");
+});
+
+test("GG-7: COVERAGE_DRAIN=on: when max_chars cannot keep every backlog row, the trim keeps the oldest ones", async () => {
+  // Costs (excerpt + 200): 18 h 200, 16 h 1,640, 14 h 1,640, 12 h 1,640 (5,120 > 5,000: trimmed with the rest).
+  assert.deepEqual(await deepClaim({ limit: 6, max_chars: 5000 }), [14, 16, 18]);
+  assert.deepEqual(await deepClaim({ limit: 9, max_chars: 5000 }), [14, 16, 18]);
 });
 
 test("GG-8: the aux claim answers the record's bytes with every intake switch set either way", async () => {

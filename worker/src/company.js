@@ -23,6 +23,7 @@
 //   Q4   source_state (+ open ops_alerts) of the channel keys       (NEWS)
 //   Q4m  universe_managed_health of managed keys Q2e reached          (NEWS)
 //   Q6   series_points of the name, with the series' _total lines    (NEWS)
+//   QN   the "not shown here" counts, one read after the batch, fail-open (NOT_SHOWN), idx_items_ticker
 // The aux reads say `state != 'skipped'` (never an IN list of the other
 // states): only that form implies the partial indexes' WHERE (migration 0023).
 //
@@ -37,6 +38,8 @@ import { CALENDAR, CALENDAR_VERSION } from "./calendar.generated.js";
 import { COVERED_NAMES } from "./rubric.generated.js";
 import { loadRelations } from "./relations.js";
 import { addDays, etParts } from "./et.js";
+import { notShownOn } from "./view-switches.js"; // NOT_SHOWN
+import { coverageCurrentSql } from "./grade-current.js";
 
 // The nine sections, in the audit's order.
 export const SECTIONS = ["own", "filings", "ownership", "registers", "series", "rivals", "key_accounts", "calendar", "source_health"];
@@ -244,11 +247,43 @@ const Q6_SQL = `SELECT series, subject, period, value, label, record_url, observ
     OR (subject IN ('_total','_companies') AND period >= ?2 AND series IN (SELECT series FROM series_points WHERE ticker = ?1))
  ORDER BY series, subject, period DESC LIMIT ${LIMITS.q6}`;
 
+// QN, the "not shown here" counts (NOT_SHOWN; the line is not-shown.js companyLine): the name's
+// coverage rows in the window that the page drops without a word, by cause (a muted source, graded
+// or not; skipped at intake as muted_source or bad_url, which Q1 leaves out), and its grades in the
+// window that are no longer current (replaced or retracted, grade-current.js). Rows in no section (less
+// the ones the calendar shows as notices) and the aux and also-graded rows a mute drops are counted
+// while the batch's rows are placed (no read). ?1 ticker, ?2 window start (first seen; graded time
+// for the grades), ?3 JSON list of the muted keys QM read. At most NOT_SHOWN_CAP + 1 rows counted.
+export const NOT_SHOWN_CAP = 5000;
+const QN_SQL = `SELECT TOTAL(c = 'muted') AS muted, TOTAL(c = 'muted_u') AS muted_ungraded, TOTAL(c = 'intake') AS skipped_intake, COUNT(*) AS rows,
+       (SELECT COUNT(*) FROM grades s JOIN items x ON x.id = s.item_id
+         WHERE s.ticker = ?1 AND s.graded_at >= ?2 AND NOT ${coverageCurrentSql("s", "x")}) AS replaced
+  FROM (SELECT CASE WHEN i.source_key IN (SELECT value FROM json_each(?3)) THEN (CASE WHEN g.id IS NULL THEN 'muted_u' ELSE 'muted' END)
+                    WHEN i.state = 'skipped' AND i.skip_reason IN ('muted_source','bad_url') THEN 'intake' END AS c
+          FROM items i LEFT JOIN grades g ON g.id = i.grade_id
+         WHERE i.ticker = ?1 AND i.nm_first_seen >= ?2 LIMIT ${NOT_SHOWN_CAP + 1})`;
+export const NOT_SHOWN_SQL = QN_SQL;
+
 // The statements as text, for the plan test (test/company-plan.test.js).
 export const COMPANY_SQL = { QM: QM_SQL, Q1: Q1_SQL, Q2: Q2_SQL, Q2E: Q2E_SQL, Q3: Q3_SQL, Q4: Q4_SQL, Q4M: Q4M_SQL, Q6: Q6_SQL };
 
 const missingTable = (e) => /no such (table|column)/i.test(String(e?.message || e));
 const rowsRead = (r) => Number(r?.meta?.rows_read) || 0;
+
+// QN (NOT_SHOWN): { counts, rows_read }, or null on any error. Never throws.
+async function notShownCounts(db, T, fromIso, mutedSet) {
+  try {
+    const res = await db.prepare(QN_SQL).bind(T, fromIso, JSON.stringify([...mutedSet])).all();
+    const r = res?.results?.[0];
+    if (!r) return null;
+    const n = (v) => Math.max(0, Math.trunc(Number(v)) || 0);
+    return { counts: { muted: n(r.muted), muted_ungraded: n(r.muted_ungraded), skipped_intake: n(r.skipped_intake), replaced: n(r.replaced),
+      capped: n(r.rows) > NOT_SHOWN_CAP }, rows_read: rowsRead(res) };
+  } catch {
+    console.warn("company: not-shown count unavailable");
+    return null;
+  }
+}
 
 // --- The data ---------------------------------------------------------------------------------------
 
@@ -296,6 +331,9 @@ export async function companyData(env, ticker, { days = DEFAULT_DAYS, now = Date
   });
   if (got.qm && got.qm.length >= LIMITS.qm) truncated.muted = true;
   const mutedSet = mutedGiven ? new Set(muted) : new Set((got.qm || []).map((r) => r.source_key));
+  // "Not shown here" counts (NOT_SHOWN): one read after the batch; null when it fails, absent when off.
+  const notShown = notShownOn(env) ? await notShownCounts(env.DB, T, iso(fromMs), mutedSet) : undefined;
+  if (notShown) reads.zenith += notShown.rows_read;
 
   // Council agendas (calendar.js, unchanged code, its own two reads) for a name with legistar channels.
   let agendas = [];
@@ -326,6 +364,9 @@ export async function companyData(env, ticker, { days = DEFAULT_DAYS, now = Date
 
   // Q1: the name's coverage rows (partition steps 1-7; first match wins).
   const shownRowids = new Set();
+  const unplaced = new Set(); // ids of rows in no section, for the "not shown here" counts (NOT_SHOWN)
+  let mutedOther = 0; // aux and also-graded rows a mute drops (NOT_SHOWN)
+  const ownRowids = new Set((got.q1 || []).map((r) => r.nm_rowid).filter((v) => v !== null && v !== undefined)); // NOT_SHOWN
   for (const r of got.q1 || []) {
     if (mutedSet.has(r.source_key) || !inWindow(r)) continue;
     const key = r.source_key;
@@ -336,7 +377,7 @@ export async function companyData(env, ticker, { days = DEFAULT_DAYS, now = Date
     else if (r.role === "rival") sec = "rivals";
     else if (isRecordSource(key)) sec = "registers";
     else if (KA_ROLES.has(r.role)) sec = "key_accounts";
-    if (!sec) continue;
+    if (!sec) { unplaced.add(r.id); continue; }
     const held = r.admit !== null && r.admit !== undefined && (r.released_at === null || r.released_at === undefined);
     const shown = r.state !== "skipped" && !held;
     // The ownership strip also lists dated filings stored skipped ("on record, not graded").
@@ -360,7 +401,11 @@ export async function companyData(env, ticker, { days = DEFAULT_DAYS, now = Date
     if (seenAux.has(r.id)) continue;
     seenAux.add(r.id);
     if (via === "entity" && r.source_key) (String(r.source_key).startsWith("managed_") ? managedKeys : entitySources).add(r.source_key);
-    if (mutedSet.has(r.source_key) || !inWindow(r)) continue;
+    if (mutedSet.has(r.source_key) || !inWindow(r)) {
+      // NOT_SHOWN: a muted row in the window, unless it is the twin of the name's own row (QN counts that one).
+      if (mutedSet.has(r.source_key) && inWindow(r) && !ownRowids.has(r.nm_rowid)) mutedOther++;
+      continue;
+    }
     const group = via === "source" ? ch.groupOf.get(r.source_key) || "rivals" : "rivals";
     // 8. The coverage copy stands for a twin that is shown there.
     if (r.nm_rowid !== null && r.nm_rowid !== undefined && shownRowids.has(r.nm_rowid)) continue;
@@ -401,7 +446,10 @@ export async function companyData(env, ticker, { days = DEFAULT_DAYS, now = Date
   for (const r of got.q3 || []) {
     if (!(COVERED.tickers || []).includes(r.item_ticker)) continue;
     if (r.run_id === null || r.run_id === undefined || r.run_id !== r.primary_run) continue;
-    if (mutedSet.has(r.source_key) || !inWindow(r)) continue;
+    if (mutedSet.has(r.source_key) || !inWindow(r)) {
+      if (mutedSet.has(r.source_key) && inWindow(r)) mutedOther++; // NOT_SHOWN
+      continue;
+    }
     alsoGraded.push({ kind: "coverage", id: r.item_id, item_id: r.item_id, ticker: r.item_ticker, grade_ticker: T, source_key: r.source_key,
       title: r.title, url: isHttpUrl(r.url) ? r.url : null, published: r.published || null, nm_first_seen: r.nm_first_seen,
       undated: !r.published, score: r.score, band: r.band === "lead" && !r.published ? "digest" : r.band, stored_band: r.band, why: r.why,
@@ -437,6 +485,7 @@ export async function companyData(env, ticker, { days = DEFAULT_DAYS, now = Date
 
   // Calendar: sheet entries, graded notices from Q1's rows, council agendas.
   const cal = calendarRows(T, got.q1 || [], agendas, mutedSet, { today, days });
+  for (const e of cal.rows) unplaced.delete(e.item_id); // NOT_SHOWN: a row the calendar shows is not "in no section"
   sections.calendar.rows = cal.rows;
   sections.calendar.counted = cal.counted;
   if (cal.counted > 0) fill.calendar = { strict: true, strict_no_reject: true, lenient: true };
@@ -499,6 +548,10 @@ export async function companyData(env, ticker, { days = DEFAULT_DAYS, now = Date
     filled_lenient_count: countOf("lenient"),
     truncated,
     reads,
+    // NOT_SHOWN: absent when off, null when the count failed.
+    ...(notShown === undefined ? {} : { not_shown: notShown && { muted: notShown.counts.muted, muted_ungraded: notShown.counts.muted_ungraded,
+      skipped_intake: notShown.counts.skipped_intake, unplaced: unplaced.size, muted_other: mutedOther, replaced: notShown.counts.replaced,
+      capped: notShown.counts.capped, window_days: days } }),
   };
 }
 

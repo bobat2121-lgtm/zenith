@@ -288,7 +288,21 @@ export function routeFor(r, cp, match = MATCH, media = MEDIA_MATCH, aux) {
   return routeCp(r?.title, cp, match, media);
 }
 
+// INTAKE_TRACE: one tally for the run; the run's one write follows the window loop on every exit, after the
+// cursors and under a timer, so a throw in a later window still counts the windows already committed.
+// traceUnrouted never throws (intake-trace.js), so the loop's own error propagates unchanged.
 export async function ingest(env) {
+  const trace = traceOn(env) ? newTally(env) : null;
+  let out, unrouted = 0;
+  try {
+    out = await ingestWindows(env, trace);
+  } finally {
+    if (trace) unrouted = await traceUnrouted(env, trace, nowIso());
+  }
+  return unrouted > 0 ? { ...out, unrouted } : out;
+}
+
+async function ingestWindows(env, trace) {
   const db = env.DB;
   const news = env.NEWS;
   let cursor = Number(await getMeta(db, "nm_cursor"));
@@ -303,8 +317,8 @@ export async function ingest(env) {
   const fastCap = budgetSettings(gateEnv(env)).fast_cap, lateLine = staleLineOn(env);
   const dedupOn = storyDedupOn(env);
   const budgets = visibleBudgets(env);
-  // INTAKE_TRACE: one tally for the run; the auxiliary ingest stores a row auxRoute names and Coverage does not own.
-  const trace = traceOn(env) ? newTally(env) : null, auxStores = (r) => auxRoute(r.source_key) != null && !coverageOwner(r).owns;
+  // INTAKE_TRACE: the auxiliary ingest stores a row auxRoute names and Coverage does not own.
+  const auxStores = (r) => auxRoute(r.source_key) != null && !coverageOwner(r).owns;
   for (let b = 0; b < MAX_BATCHES; b++) {
     // Find the window end first so the cursor can advance past unmatched rows.
     const win = await news.prepare("SELECT MAX(rowid) AS hi, COUNT(*) AS n FROM (SELECT rowid FROM items WHERE rowid > ? ORDER BY rowid LIMIT ?)")
@@ -351,7 +365,8 @@ export async function ingest(env) {
       const { r, route, feed } = e;
       // The arrival gate (lib.js arrivalGate): the stale gate, archive bursts,
       // and the admissions held for the daily grading budget (budget.js).
-      const gate = arrivalGate(r, gateContext(r, "coverage", first, park, { capped: fast.capped(r), lateLine }));
+      // INTAKE_STALE_LINE: not for a muted source, whose late row keeps stale_on_arrival (so Left out's Grade it still takes it).
+      const gate = arrivalGate(r, gateContext(r, "coverage", first, park, { capped: fast.capped(r), lateLine: lateLine && !muted.has(r.source_key) }));
       let reason = skipOf(r, route, gate);
       // A copy the gate admitted, whose canonical is claimable, takes no budget slot.
       const d = story.decide(e, reason ? null : gate.admit);
@@ -389,8 +404,6 @@ export async function ingest(env) {
     cursor = win.hi;
     if (win.n < BATCH) break;
   }
-  // INTAKE_TRACE: the run's one write, after the cursors, under a timer; never throws (intake-trace.js).
-  const unrouted = trace ? await traceUnrouted(env, trace, nowIso()) : 0;
   return { cursor, scanned, inserted, skipped_on_arrival: skipped, archive_parked_after_insert: parkedEarlier, feed_excerpts: fromFeed, held,
-    story_held: storyHeld, story_swapped: storySwapped, group_unknown: groupUnknown, ...(unrouted > 0 ? { unrouted } : {}) };
+    story_held: storyHeld, story_swapped: storySwapped, group_unknown: groupUnknown };
 }

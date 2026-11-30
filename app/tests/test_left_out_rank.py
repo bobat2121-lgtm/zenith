@@ -63,7 +63,8 @@ class TriageHelpers(unittest.TestCase):
     def test_ranked_counts_have_no_window(self):
         out = zf.left_out_ranked_html({"counts": {"archive_seed": 2, "stale_on_arrival": 5, "x<y": 1}, "unscored": 4})
         self.assertIn(f"Skipped, all dates: {zf.skip_text('stale_on_arrival')} 5 · Archive seed 2 · x&lt;y 1</div>", out)
-        self.assertIn("Not scored yet (the next triage pass scores them): 4", out)
+        self.assertIn("Not scored yet at the current version: 4 (the hourly triage pass scores new rows; the daily sweep at 00:40 UTC scores"
+                      " the rest)</div>", out)
         self.assertNotIn("<y", out)
         self.assertNotIn("Not scored yet", zf.left_out_ranked_html({"counts": {}, "unscored": 0}))
         self.assertIn("Skipped, all dates: nothing", zf.left_out_ranked_html({}))
@@ -98,7 +99,8 @@ class LeftOutOrderPages(ta.AppBase):
         self.assertEqual(self.api.feed_calls("/v1/left-out")[-1], {"kind": "coverage", "limit": 20, "sort": "triage"})
         text = self.page_text()
         self.assertIn(f"Skipped, all dates: Archive seed 1 · {zf.skip_text('stale_on_arrival')} 1</div>", text)
-        self.assertIn("Not scored yet (the next triage pass scores them): 3", text)
+        self.assertIn("Not scored yet at the current version: 3 (the hourly triage pass scores new rows; the daily sweep at 00:40 UTC scores"
+                      " the rest)", text)
         cards = self.left_cards()
         self.assertEqual(len(cards), 2, "the archive seed row is listed too")
         self.assertIn("Synthco &lt;wins&gt; a contract</a>", cards[0])

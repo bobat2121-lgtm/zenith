@@ -1,0 +1,21 @@
+{
+ "note": "status and sha256 of each grader route's normalised response text (synthetic rows).",
+ "routes": {
+  "GET /v1/labels": "200 3fb5c5dfd44deb3f54b60be2bd15ad8bf81b2cb1ac28e2e75a2adaafab908c7e",
+  "GET /v1/labels?since=2026-03-18T15%3A25%3A00.000Z&limit=2": "200 c993129006ec5b73046d07e00069279a08ed4490545e8c6f57e2bdca1defb37a",
+  "GET /v1/recent?ticker=TST": "200 00f382b7efcb54edd8a82249eae62ac114bfd86d9a532514cdc8cbf45463c12e",
+  "GET /v1/recent?ticker=TST&days=1&limit=3": "200 d54011221bd8de71372b732c6258ebaad666d4660b6d90aa4f49ba2a8ba0e94c",
+  "GET /v1/aux/recent": "200 2964de82c3552e2a90732098a96ffcbdc580d5da479e3786731e18cf67d816f6",
+  "GET /v1/aux/recent?entity=Synthco&days=1": "200 28133f534ff23c059a701c9772e3876abe9716bdba19b7cf1f2422153facd67c",
+  "GET /v1/aux/labels": "200 c9cc1e82455770bb519dea366e4949f538a71e215c392072e9ad75fae5cba2e2",
+  "GET /v1/stats": "200 c156345491d6d398b9f0aa3b7654a34c174412977df155101b2a0322ca5a852f",
+  "POST /v1/queue/claim": "200 9f47ac27e25c73e31daf78bdbb8ef0eaccc3b661d25ea7c2f459c361dd79e99f",
+  "POST /v1/grades": "200 ab2d0cbbb5d9458d470a1d59d97aef28590cf6a21ef58a18f53e9559b5e3486b",
+  "POST /v1/aux/claim": "200 a7b51c39cec4f3abe82dd97d4946e02586bc3aa3d55438b5e90007ce1e71aafb",
+  "POST /v1/aux/grades": "200 90f070304ac904e53129ef1c877ba98241f89ca66ff4fa71ac2e34513bc81620",
+  "POST /v1/headlines/claim": "200 19c99139bf90cb83010597f4ab11e2f3afe7803e13adc39a447dbb6a136e76bf",
+  "POST /v1/headlines": "200 4c809cb8947d74ba83ebfdcc222e2f3b320f6a65da11d4abb1e71398835abecd",
+  "POST /v1/replay/claim": "200 ab520dac6ade23178b5eea667e25c0347a77911381aeefd509dca492e1cef7ea",
+  "POST /v1/replay/grades": "200 504f17efd25616e253b2910c0699d38ef5617cdefa2d331f40b55839f5fdece8"
+ }
+}
