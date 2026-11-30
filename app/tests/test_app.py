@@ -3026,6 +3026,8 @@ class NearMissPages(AppBase):
                       [c.value for c in self.at.caption])
 
     def test_a_nm_5_no_shelf_outside_for_you_or_with_names_picked(self):
+        self.api.stats["tickers"] = ["TST", "TS2"]
+        self.api.stats["aux"]["entities"] = [{"name": "Syn Dynamics", "n": 1}]
         self.with_shelf()
         self.run_app()
         calls = len(self.api.feed_calls("/v1/near-miss"))
@@ -3038,16 +3040,20 @@ class NearMissPages(AppBase):
         self.assertEqual(len(self.api.feed_calls("/v1/near-miss")), calls)
         # Coverage with companies picked: the shelf asks for those tickers only.
         self.at.segmented_control(key="cov-mode").set_value("For You")
-        self.at.multiselect(key="cov-filter").set_value(["UMAC", "RCAT"])
+        self.at.multiselect(key="cov-filter").set_value(["TST", "TS2"])
         self.run_app()
         self.assertEqual(self.api.feed_calls("/v1/near-miss")[-1],
-                         {"kind": "coverage", "limit": 12, "max_score": 69, "tickers": "RCAT,UMAC"})
-        self.assertIsNone(self.shelf())  # no shelf card of those companies
+                         {"kind": "coverage", "limit": 12, "max_score": 69, "tickers": "TS2,TST"})
+        self.assertEqual(self.keyed("znear-cov-"), ["7201", "7202"])
+        self.at.multiselect(key="cov-filter").set_value(["TST"])
+        self.run_app()
+        self.assertEqual(self.api.feed_calls("/v1/near-miss")[-1]["tickers"], "TST")
+        self.assertEqual(self.keyed("znear-cov-"), ["7201"])  # only the picked company's card
         # Auxiliary with a name picked: no shelf request.
         self.open_aux()
         calls = len(self.api.feed_calls("/v1/near-miss"))
         zf.get_json.clear()
-        self.at.multiselect(key="aux-filter").set_value(["Anduril"])
+        self.at.multiselect(key="aux-filter").set_value(["Syn Dynamics"])
         self.run_app()
         self.assertEqual(len(self.api.feed_calls("/v1/near-miss")), calls)
         self.assertIsNone(self.shelf())
