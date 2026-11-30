@@ -418,6 +418,28 @@ test("the same filing listed by two sources is read once", async () => {
   assert.equal(meta(env, CURSOR_META), "2");
 });
 
+test("the same-filing lookup binds the SEC source list as one value: 150 SEC sources stay under D1's 100 bound parameters", async () => {
+  // The list grows with the catalog (every covered edgar_* source); as one ? per key it would
+  // pass D1's 100 bound parameters at 100 keys and fail every item of the pass.
+  const env = newEnv();
+  const sources = Array.from({ length: 150 }, (_, k) => `edgar_syn${String.fromCharCode(97 + Math.floor(k / 26), 97 + (k % 26))}`);
+  const url = "https://www.example.com/filings/1";
+  const calls = [];
+  const db = { prepare: (sql) => { const st = env.DB.prepare(sql); return { bind: (...b) => { calls.push({ sql, b }); return st.bind(...b); } }; } };
+  assert.equal(await S.firstWithUrl(db, url, sources), null);
+  addItem(env, { source_key: "syn_other", ticker: "TST", url, title: "Not an SEC source" });
+  const first = addItem(env, { source_key: sources[149], ticker: "TST", url, title: "TST 8-K" });
+  addItem(env, { source_key: sources[0], ticker: "TST", url, title: "TST 8-K" });
+  addItem(env, { source_key: sources[3], ticker: "TST", url: "https://www.example.com/filings/2", title: "TST 10-Q" });
+  assert.equal(await S.firstWithUrl(db, url, sources), first);
+  assert.equal(await S.firstWithUrl(db, url), null, "the bundled catalog holds none of these keys");
+  for (const { sql, b } of calls) {
+    assert.equal(b.length, 2, "the source list and the URL");
+    const plan = env.DB.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...b).map((r) => r.detail).join(" | ");
+    assert.match(plan, /^SEARCH items USING COVERING INDEX idx_items_source_url \(source_key=\? AND url=\?\)/, plan);
+  }
+});
+
 // --- Cursor, tables, lease ------------------------------------------------------
 test("cursor: the first run starts at MAX(id) plus the seed; an older item is never read", async () => {
   const env = newEnv();
