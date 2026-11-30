@@ -5,7 +5,9 @@
 //      when the item is hidden from For You and Today, one fixed sentence above it says why and
 //      that a label does not show it. A dropped ticker's item gets a plain card with no form.
 //   2. Grades (N): every grade of both pipelines, newest first, with status, rubric version,
-//      model, run and time.
+//      model, run and time, and what it was made from: one fixed sentence for the trust level of
+//      its input stamp and, where the level allows a quote, a <details> block with at most 600
+//      characters of the text, its length and the short hash.
 //   3. Labels (N): every label of both pipelines, newest first.
 //   4. Record: state, gate, times, the stored text now (a 420-character snippet), the headline,
 //      story copies, items graded as duplicates of this one, audit lines; the current state only.
@@ -16,7 +18,7 @@
 import { html, itemCard, safeHref, tickerHref } from "./portal-html.js";
 import { denied } from "./portal-stub.js";
 import { fmtEt } from "./et.js";
-import { loadItemRecord, parseItemQuery } from "./item-record.js";
+import { loadItemRecord, parseItemQuery, QUOTED_LEVELS } from "./item-record.js";
 import { ledgerUniverse } from "./grade-current.js";
 
 const PATH = "/p/item";
@@ -27,6 +29,18 @@ const HIDE_TEXT = { duplicate: "duplicate", held: "held for the daily budget", m
 export const HIDDEN_LEAD = "This card is hidden from For You and Today";
 export const HIDDEN_LABEL = "A label here is recorded and teaches the grader; it does not show the card.";
 export const NO_STAMP = "No input stamp recorded for this grade.";
+// The sentence for each input level (item-record.js `input.level`). A level not listed reads NO_STAMP.
+const BEFORE = "Graded before records began.";
+export const INPUT_TEXT = {
+  served: "What the grader was given, recorded when it was served.",
+  served_late: "Recorded when it was served; tied to this grade by the daily check.",
+  probable_title: `${BEFORE} Most likely graded on the title only.`,
+  probable_unchanged: (on) => `${BEFORE} Probable input: the stored text as it stood on ${on}. Not a record of what was served.`,
+  probable_feed: (on) => `${BEFORE} Probable input: the stored text as it stood on ${on}. Not a record of what was served.`,
+  changed_after: `${BEFORE} The stored text was fetched after this grade, so what the grader saw is not known.`,
+};
+export const INPUT_SUMMARY = { served: "What the grader was given", probable: "Probable input" };
+export const TITLE_ONLY = "Graded on the title only.";
 export const TEXT_SUMMARY = "Stored text now. Not tied to a grade until input stamps exist.";
 export const STATE_NOTE = "State changes are not recorded yet: this is the current state only.";
 
@@ -101,6 +115,26 @@ function dupLine(g) {
   return html`<p class="meta">duplicate of item <a href="${itemHref(g.pipeline, s)}">${Number(s)}</a></p>`;
 }
 
+const num = (n) => String(Math.max(0, Math.trunc(Number(n) || 0))).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+
+// What the grade was made from. No stamp (or level none): the fixed NO_STAMP line. Else the level's
+// sentence and its facts; a level that may be quoted adds a <details> block with the quote as text
+// (or TITLE_ONLY when the grader was given no text). changed_after carries no quote: none is shown.
+function inputPart(g) {
+  const s = g.input;
+  const text = s && typeof s.level === "string" && Object.hasOwn(INPUT_TEXT, s.level) ? INPUT_TEXT[s.level] : undefined;
+  if (!text) return html`<p class="meta">${NO_STAMP}</p>`;
+  const sentence = typeof text === "function" ? text(when(s.stamped_at) || "an unknown date") : text;
+  const facts = filled([`level ${s.level}`, s.hash ? `input ${s.hash}` : "", s.title_differs ? "the title has changed since" : ""]);
+  if (!QUOTED_LEVELS.includes(s.level)) return html`<p class="meta">${sentence}</p><p class="meta">${facts.join(" · ")}</p>`;
+  const quoted = typeof s.quote === "string" && s.quote !== "";
+  const shown = quoted ? Math.min(s.quote.length, Number(s.chars) || s.quote.length) : 0;
+  const size = quoted ? `${num(shown)} of ${num(Number(s.chars) || s.quote.length)} characters shown` : "";
+  const summary = s.level.startsWith("probable") ? INPUT_SUMMARY.probable : INPUT_SUMMARY.served;
+  return html`<p class="meta">${sentence}</p><details><summary>${summary}</summary>${quoted ? html`<p>${s.quote}</p>` : html`<p class="meta">${TITLE_ONLY}</p>`}<p class="meta">${
+    filled([size, ...facts]).join(" · ")}</p></details>`;
+}
+
 function gradeCard(g, ctx) {
   const aux = g.pipeline === "aux";
   const badges = [g.status, aux ? "Auxiliary" : g.primary ? "own ticker" : "other ticker"].filter(Boolean);
@@ -116,7 +150,7 @@ function gradeCard(g, ctx) {
 ${g.why ? html`<p class="why">${g.why}</p>` : ""}${!aux && g.note_hook ? html`<p class="hook">${g.note_hook}</p>` : ""}
 <p class="meta">${meta1.join(" · ")}</p>
 ${meta2.length ? html`<p class="meta">${meta2.join(" · ")}</p>` : ""}${dupLine(g)}
-<p class="meta">${NO_STAMP}</p>
+${inputPart(g)}
 </article>`;
 }
 

@@ -15,16 +15,34 @@
 //   - hidden_by lists why the item is hidden from For You and Today, computed from fields the
 //     reads already return (no extra statement), in the feeds' own rules.
 //   - Story copies, duplicates, audit lines and input stamps each read inside their own
-//     try/catch: a failure empties that part and never fails the record. Input stamps (STAMP_SQL)
-//     are lane A's tables and arrive in a later PR; until then no stamp statement runs.
+//     try/catch: a failure empties that part and never fails the record.
+//   - Input stamps (STAMP_SQL, lane A's grade_stamps, claim_inputs and ledger_texts): each grade
+//     carries `input`, what it was made from: the trust level, a short hash, when the input was
+//     recorded, and a quote of at most 600 characters of the text. A grade graded before records
+//     began whose stored text was fetched after it ("changed_after") gets no quote. A grade with no
+//     stamp row keeps input null. Any error of the stamp read gives stamps "unavailable" and input
+//     null on every grade; the rest of the record is unchanged.
 // Imports lib.js and grade-current.js only (the portal import rule, S18, allows both).
 import { json, HELD_SQL } from "./lib.js";
 import { coverageStatusSql, auxStatusSql, ledgerUniverse } from "./grade-current.js";
 
 export const RECORD_CAPS = { grades: 200, labels: 200, copies: 20, dups: 20, audit: 25, quote: 600, snippet: 420 };
-// The input-stamp reader's statement per pipeline (one SELECT over a json_each list of grade ids).
-// null: no stamp table yet, so no statement runs and the record says stamps "not_recorded".
-export const STAMP_SQL = { coverage: null, aux: null };
+// R8: the input-stamp reader's statement per pipeline, one SELECT over a json_each list of grade ids
+// (at most 200, so at most 200 rows: one stamp per grade). level: served (tied at submit to the
+// stamp of its claim or of an earlier claim of the same run), served_late (tied by the daily
+// check), the backfill's tier for a grade graded before records began (probable_title,
+// probable_unchanged, probable_feed, changed_after), none (a stamp row with no input). No row: no
+// stamp. The title is always inline in meta_json (only long texts are moved out), so it is text.
+const stampSql = (pipeline) => `SELECT s.grade_id, COALESCE(c.payload_sha, c.text_sha) AS input_hash, c.at AS stamped_at,
+       CASE s.tie WHEN 'claim' THEN 'served' WHEN 'run' THEN 'served' WHEN 'late' THEN 'served_late'
+                  WHEN 'probable' THEN c.tier ELSE 'none' END AS level,
+       c.excerpt_status, c.text_chars AS chars, substr(t.body, 1, ${RECORD_CAPS.quote}) AS quote, json_extract(c.meta_json, '$.title') AS title
+  FROM grade_stamps s LEFT JOIN claim_inputs c ON c.id = s.input_id LEFT JOIN ledger_texts t ON t.sha = c.text_sha
+ WHERE s.pipeline = '${pipeline}' AND s.grade_id IN (SELECT value FROM json_each(?1)) LIMIT ${RECORD_CAPS.grades + 1}`;
+export const STAMP_SQL = { coverage: stampSql("coverage"), aux: stampSql("aux") };
+// The levels whose stored text may be quoted. changed_after: the text was fetched after the grade,
+// so it is not what the grader saw and is never quoted; probable_title and none have no text.
+export const QUOTED_LEVELS = ["served", "served_late", "probable_unchanged", "probable_feed"];
 export const ITEM_KINDS = ["coverage", "aux"];
 export const BAD_QUERY = "kind must be coverage or aux, id an integer";
 export const RECORDED_TEXT = "current state only";
@@ -88,9 +106,10 @@ export const AUDIT_SQL = `SELECT id, at, actor, via, action FROM audit_log
 // R6b: coverage label audit lines, stored as "<id>:<TICKER>" (";" is the character after ":").
 export const AUDIT_LABEL_SQL = `SELECT id, at, actor, via, action FROM audit_log
  WHERE target_kind = ?1 AND target_id >= ?2 AND target_id < ?3 AND universe_id = ?4 ORDER BY id DESC LIMIT ${C.audit + 1}`;
-// R7: the same news row in the other pipeline (nm_rowid is unique in both tables).
-export const AUX_TWIN_SQL = "SELECT a.id, a.state, a.skip_reason FROM aux_items a WHERE a.nm_rowid = ?1 AND a.universe_id = ?2";
-export const COVERAGE_TWIN_SQL = "SELECT c.id, c.ticker, c.state, c.skip_reason, c.role FROM items c WHERE c.nm_rowid = ?1 AND c.universe_id = ?2";
+// R7: the same news row in the other pipeline (nm_rowid is unique in both tables). Its title is
+// what the twin's input stamps are compared with (title_differs).
+export const AUX_TWIN_SQL = "SELECT a.id, a.state, a.skip_reason, a.title FROM aux_items a WHERE a.nm_rowid = ?1 AND a.universe_id = ?2";
+export const COVERAGE_TWIN_SQL = "SELECT c.id, c.ticker, c.state, c.skip_reason, c.role, c.title FROM items c WHERE c.nm_rowid = ?1 AND c.universe_id = ?2";
 
 // --- Shaping ---------------------------------------------------------------------------------------
 function list(v) {
@@ -156,7 +175,7 @@ async function readTwin(db, kind, nmRowid, universe) {
   const row = await db.prepare(twinKind === "aux" ? AUX_TWIN_SQL : COVERAGE_TWIN_SQL).bind(nmRowid, universe).first();
   if (!row) return null;
   const gl = await gradesAndLabels(db, twinKind, row.id, universe, { ticker: row.ticker ?? null });
-  return { kind: twinKind, item_id: row.id, state: row.state, skip_reason: row.skip_reason, role: row.role ?? null, ...gl };
+  return { kind: twinKind, item_id: row.id, state: row.state, skip_reason: row.skip_reason, role: row.role ?? null, title: row.title ?? null, ...gl };
 }
 
 // Audit lines: R6a (target "<id>"), and for coverage R6b (labels, "<id>:<TICKER>"); newest first.
@@ -170,12 +189,31 @@ async function readAudit(db, kind, id, universe) {
   return { audit: rows.map(({ at, actor, via, action }) => ({ at, actor, via, action })), more: parts.some((p) => p.more) };
 }
 
-// R8: input stamps. No statement while STAMP_SQL is null.
-async function readStamps(db, kind, gradeIds) {
-  const sql = STAMP_SQL[kind];
-  if (!sql) return "not_recorded";
+// One grade's `input` from its stamp row. hash: the first 12 characters. quote: only for a level
+// whose text may be quoted, else null. title_differs: the title recorded with the input is not the
+// item's title now.
+function inputOf(s, titleNow) {
+  const level = typeof s.level === "string" && s.level ? s.level : "none";
+  const quote = QUOTED_LEVELS.includes(level) && typeof s.quote === "string" && s.quote !== "" ? s.quote : null;
+  return {
+    level, hash: typeof s.input_hash === "string" ? s.input_hash.slice(0, 12) : null, stamped_at: s.stamped_at ?? null,
+    excerpt_status: s.excerpt_status ?? null, chars: Number(s.chars) || 0, quote,
+    title_differs: typeof s.title === "string" && s.title !== (titleNow ?? null),
+  };
+}
+
+// R8: input stamps, set as `input` on the grades of each part ({ kind, grades, title }: the item's
+// own grades, and the twin's when it has any, so every grade the page lists gets its stamp). One
+// statement per part. "ok", or "unavailable" when any read throws: then no grade gets an input.
+async function readStamps(db, parts) {
   try {
-    await db.prepare(sql).bind(JSON.stringify(gradeIds)).all();
+    const found = await Promise.all(parts.map(async ({ kind, grades }) =>
+      rowsOf(await db.prepare(STAMP_SQL[kind]).bind(JSON.stringify(grades.map((g) => g.grade_id))).all())));
+    const sets = parts.map(({ grades, title }, k) => {
+      const byId = new Map(found[k].map((s) => [Number(s.grade_id), s]));
+      return grades.map((g) => [g, byId.has(Number(g.grade_id)) ? inputOf(byId.get(Number(g.grade_id)), title) : null]);
+    });
+    for (const [g, input] of sets.flat()) g.input = input;
     return "ok";
   } catch {
     return "unavailable";
@@ -229,7 +267,8 @@ export async function loadItemRecord(db, { kind, id, tickers = [], muted, univer
     optional(async () => rowsOf(await db.prepare(aux ? AUX_DUPS_SQL : DUPS_SQL).bind(aux ? id : String(id), universe).all())),
     readAudit(db, kind, id, universe),
   ]);
-  const stamps = await readStamps(db, kind, own.grades.map((g) => g.grade_id));
+  const stamps = await readStamps(db, [{ kind, grades: own.grades, title: r.title },
+    ...(twin?.grades.length ? [{ kind: twin.kind, grades: twin.grades, title: twin.title }] : [])]);
   const current = own.grades.find((g) => g.grade_id === r.grade_id) || null;
   const copiesPart = capped(copies, C.copies);
   const dupsPart = capped(dups, C.dups);
