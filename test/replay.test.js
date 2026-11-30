@@ -125,7 +125,7 @@ test("T3: replay/claim reasons in order, then a claim when every check is clear"
   env.DB.db.exec("UPDATE replay_queue SET state = 'pending', claim_id = NULL, claimed_until = NULL, attempts = 0");
   addAuxRow(env);
   assert.equal((await rclaim(env)).reason, "live_aux");
-  env.DB.db.exec("DELETE FROM aux_items");
+  env.DB.db.exec("DROP TRIGGER IF EXISTS aux_items_no_delete; DELETE FROM aux_items");
   const ins = env.DB.db.prepare("INSERT INTO replay_grades (replay_id, golden_id, ticker, pass, band, graded_at) VALUES ('rp-old', ?, 'RCAT', 1, 'reject', ?)");
   for (let i = 0; i < 20; i++) ins.run(1000 + i, iso());
   assert.equal((await rclaim(env)).reason, "daily_cap");

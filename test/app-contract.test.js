@@ -188,6 +188,7 @@ const CONTRACT = {
   // Zenith show (phase 0): the Brief page, the Coverage ops strip and the Tuning recall section.
   "/v1/brief": async () => {
     // The seeded grades are 68, under the brief's 70 floor: lift one so the row fields are checked.
+    env.DB.db.exec("DROP TRIGGER IF EXISTS grades_no_update");
     env.DB.db.prepare("UPDATE grades SET score = 75, band = 'digest' WHERE id = (SELECT MIN(id) FROM grades WHERE run_id = 'run-contract')").run();
     const b = await ok("GET", `/v1/brief?since=${encodeURIComponent(new Date(Date.now() - 24 * HOUR).toISOString())}`);
     has(b, ["kind", "generated_at", "from", "to", "window", "leads_digests", "counterparty", "waiting", "catalysts", "health", "to_label"], "brief");
