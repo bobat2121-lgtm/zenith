@@ -18,6 +18,7 @@ sys.path.insert(0, str(APP))
 
 import zenith_feed as zf  # noqa: E402
 from streamlit.testing.v1 import AppTest, local_script_runner  # noqa: E402
+from streamlit.testing.v1.element_tree import Block  # noqa: E402
 
 API = "https://zenith.test"
 TOKEN = "app-test-token"
@@ -3211,10 +3212,10 @@ LEDGER_LINES = [
     "Coverage For You shows every card it should: ok (0, should be 0)",
     "Auxiliary For You shows every card it should: ok (0, should be 0)",
     "Coverage: For You shows 32 cards (14 days). The grader's scores alone would show 30. You raised 3. "
-    "Your Noise, Demote and Mute hide 2. Nothing else hides any.",
+    "Your Noise, Demote and Mute hide 2.",
     "Coverage, not in For You: 4 duplicates, 2 held, 1 graded but skipped.",
     "Auxiliary: For You shows 20 cards (14 days). The grader's scores alone would show 20. You raised 0. "
-    "Your Noise, Demote and Mute hide 0. Nothing else hides any.",
+    "Your Noise, Demote and Mute hide 0.",
     "Auxiliary, not in For You: 5 covered names, 1 rival twin.",
     "About 1,234 characters served per grade (roughly 308 tokens).",
 ]
@@ -3257,8 +3258,8 @@ class LedgerFunctions(unittest.TestCase):
         # The lift is named only above 0, and a lifted card is never counted as raised by you.
         self.assertEqual(zf.valve_sentence("Coverage", dict(v, shown=34, added=5, added_lifted=2)),
                          "Coverage: For You shows 34 cards (14 days). The grader's scores alone would show 30. You raised 3. "
-                         "Your tuning lifted 2. Your Noise, Demote and Mute hide 2. Nothing else hides any.")
-        # Something else hid cards, and For You shows fewer than the independent count: both warnings, no "nothing else".
+                         "Your tuning lifted 2. Your Noise, Demote and Mute hide 2.")
+        # Something else hid cards, and For You shows fewer than the independent count: both warnings.
         bad = dict(v, shown=31, removed_other=2, untuned=28)
         self.assertEqual(zf.valve_sentence("Coverage", bad),
                          "Coverage: For You shows 31 cards (14 days). The grader's scores alone would show 28. You raised 3. "
@@ -3266,10 +3267,9 @@ class LedgerFunctions(unittest.TestCase):
                          "Warning: For You shows 28 of the 30 cards it should.")
         self.assertIn("Warning: 1 card at 70 or more is hidden by something else.",
                       zf.valve_sentence("Coverage", dict(v, removed_other=1)))
-        self.assertNotIn("Nothing else", zf.valve_sentence("Coverage", dict(v, removed_other=1)))
         only_base = zf.valve_sentence("Auxiliary", dict(LEDGER["valve"]["aux"], untuned=21))
         self.assertTrue(only_base.endswith("Your Noise, Demote and Mute hide 0. Warning: For You shows 21 of the 20 cards it should."))
-        # An older zenith-core: no added_raised (added is used) and no base (no claim about anything else).
+        # An older zenith-core: no added_raised (added is used) and no base.
         old = {k: v[k] for k in ("floor", "window_days", "untuned", "shown", "added", "removed_noise", "removed_demote",
                                  "removed_other", "muted_hidden")}
         self.assertEqual(zf.valve_sentence("Coverage", old),
@@ -3328,6 +3328,17 @@ class LedgerPages(AppBase):
     def links(self) -> list[tuple[str, str]]:
         return [(b.value, b.proto.url) for b in self.at.main.link_button]
 
+    def ledger_section(self) -> list[tuple[str, object]]:
+        """The Ledger section in page order: every element after its heading, up to the next heading."""
+        nodes = [n for n in self.at.main if not isinstance(n, Block)]
+        start = next(i for i, n in enumerate(nodes) if n.type == "markdown" and n.value == "##### Ledger")
+        out = []
+        for n in nodes[start + 1:]:
+            if n.type == "markdown" and str(n.value).startswith("#####"):
+                break
+            out.append((n.type, (n.value, n.proto.url) if n.type == "link_button" else n.value))
+        return out
+
     def others(self, lines=()) -> dict:
         """Everything the Tuning page draws outside its Ledger section."""
         skip = set(lines)
@@ -3356,6 +3367,8 @@ class LedgerPages(AppBase):
         start = texts.index(LEDGER_LINES[0])
         self.assertEqual(texts[start:start + len(LEDGER_LINES)], LEDGER_LINES)
         self.assertEqual(self.links(), [ARCHIVE])
+        # The Archive link first, always: straight under the heading, then the ledger lines and nothing else.
+        self.assertEqual(self.ledger_section(), [("link_button", ARCHIVE)] + [("text", x) for x in LEDGER_LINES])
         # One new GET, after the Grader section (its /v1/ops answer is the banner's, from the cache) and before Recall.
         self.assertEqual(self.api.feed_calls("/v1/ledger"), [{}])
         self.assertEqual(self.tuning_gets, ["/v1/calibration", "/v1/expansion/candidates", "/v1/source-yield", "/v1/left-out",
@@ -3368,6 +3381,7 @@ class LedgerPages(AppBase):
         self.open_tuning()
         self.assertIn("Ledger not available yet.", self.captions())
         self.assertEqual(self.links(), [ARCHIVE])
+        self.assertEqual(self.ledger_section(), [("link_button", ARCHIVE), ("caption", "Ledger not available yet.")])
         self.assertEqual(self.others(), before)
         self.assertFalse(any(t.startswith("Ledger checks") for t in self.texts()))
 
@@ -3386,6 +3400,7 @@ class LedgerPages(AppBase):
                 self.open_tuning()
                 self.assertEqual([c for c in self.captions() if c.startswith("Ledger ")], [caption])
                 self.assertEqual(self.links(), [ARCHIVE])
+                self.assertEqual(self.ledger_section(), [("link_button", ARCHIVE), ("caption", caption)])
                 self.assertEqual(self.others(), before)
                 self.assertFalse(any(t.startswith("Ledger checks") for t in self.texts()))
 
@@ -3414,6 +3429,7 @@ class LedgerPages(AppBase):
         self.assertIn("Ledger checks: no check has run yet", self.texts())
         self.assertFalse(any(t.startswith(("Coverage:", "Auxiliary:", "About ")) for t in self.texts()))
         self.assertEqual(self.links(), [ARCHIVE])
+        self.assertEqual(self.ledger_section(), [("link_button", ARCHIVE), ("text", "Ledger checks: no check has run yet")])
         self.setUp()
         self.api.routes["/v1/ledger"] = dict(LEDGER, status="stale", stale=True)
         self.open_tuning()

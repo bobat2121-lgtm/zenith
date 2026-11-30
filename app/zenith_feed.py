@@ -2771,8 +2771,6 @@ def valve_sentence(name: str, v) -> str:
         out.append(f"Warning: {_plural(other, 'card')} at {floor} or more {are} hidden by something else.")
     if expected is not None and expected != untuned:
         out.append(f"Warning: For You shows {untuned} of the {expected} cards it should.")
-    if other == 0 and expected == untuned:
-        out.append("Nothing else hides any.")
     return " ".join(out)
 
 
