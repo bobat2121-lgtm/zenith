@@ -334,6 +334,42 @@ test("LR-7: the stamp carries the headline the submit wrote; a grade with no hea
   await auxSubmit(env, { claim_id: ac.json.claim_id, run_id: "syn_run_lr7a", grades: [ag(a, { headline: "Synthetic aux headline for a card", tag: "News" })] });
   const sa = stampOf(env, "aux", one(env, "SELECT id FROM aux_grades WHERE item_id = ?", a).id);
   assert.deepEqual([sa.headline, sa.headline_tag], ["Synthetic aux headline for a card", "News"]);
+
+  // A headline the item kept from an earlier grade is not this submit's: a regrade with no headline, a
+  // #TICKER grade whose headline the handler does not write (the item has one), and an aux regrade with
+  // no headline all get NULL, although the item still carries the first headline.
+  const env2 = newEnv();
+  const first = "Synthetic headline from the first grade", auxFirst = "Synthetic aux headline from the first grade";
+  const [z, b] = await frozen(async () => {
+    const z = item(env2), b = auxItem(env2);
+    const c1 = await claim(env2, "syn_run_lr7b");
+    assert.deepEqual(c1.json.items.map((i) => i.item_id), [z]);
+    assert.equal((await submit(env2, { claim_id: c1.json.claim_id, run_id: "syn_run_lr7b", grades: [cg(z, { headline: first, tag: "News" })] })).json.accepted, 1);
+    const bc = await auxClaim(env2, "syn_run_lr7d");
+    assert.equal((await auxSubmit(env2, { claim_id: bc.json.claim_id, run_id: "syn_run_lr7d", grades: [ag(b, { headline: auxFirst, tag: "News" })] })).json.accepted, 1);
+    return [z, b];
+  });
+  await frozen(async () => {
+    assert.equal((await call(env2, "POST", "/v1/admin/requeue", { role: "admin", body: { item_ids: [z] } })).status, 200);
+    const c2 = await claim(env2, "syn_run_lr7c");
+    assert.deepEqual(c2.json.items.map((i) => i.item_id), [z]);
+    assert.equal((await submit(env2, { claim_id: c2.json.claim_id, run_id: "syn_run_lr7c", grades: [cg(z, { score: 62 })] })).json.accepted, 1);
+    const ab = await auxSubmit(env2, { run_id: "syn_run_lr7e", grades: [ag(b, { score: 55, band: "borderline" })] }, { role: "admin" });
+    assert.equal(ab.json.accepted, 1);
+  }, NOW + HOUR);
+  await frozen(async () => {
+    const c3 = await claim(env2, "syn_run_lr7c");
+    const s3 = await submit(env2, { claim_id: c3.json.claim_id, run_id: "syn_run_lr7c", grades: [cross(z, { headline: "Synthetic headline the item does not take", tag: "News" })] });
+    assert.equal(s3.json.accepted, 1, "the same-run path accepts it");
+  }, NOW + 2 * HOUR);
+  assert.equal(one(env2, "SELECT headline FROM items WHERE id = ?", z).headline, first, "the item keeps the first grade's headline");
+  assert.equal(one(env2, "SELECT headline FROM aux_items WHERE id = ?", b).headline, auxFirst);
+  for (const tk of [T, T2]) {
+    const s = stampOf(env2, "coverage", gradeOf(env2, z, tk).id);
+    assert.deepEqual([s.headline, s.headline_tag], [null, null], `${tk}: this submit wrote no headline`);
+  }
+  const sb = stampOf(env2, "aux", one(env2, "SELECT MAX(id) AS id FROM aux_grades WHERE item_id = ?", b).id);
+  assert.deepEqual([sb.run_id, sb.headline, sb.headline_tag], ["syn_run_lr7e", null, null]);
 });
 
 test("LR-8: each refused grade and each 400 leaves one journal row with the error the grader got and the raw object; the response is unchanged", async () => {
@@ -374,6 +410,54 @@ test("LR-8: each refused grade and each 400 leaves one journal row with the erro
   assert.deepEqual([ra.outcome, ra.pipeline, ra.item_id, ra.error], ["rejected", "aux", got.ay, got.as.json.rejected[0].error]);
   assert.deepEqual([rar.outcome, rar.pipeline, rar.run_id, rar.error], ["request_rejected", "aux", null, got.abad.json.error]);
   assert.equal(one(env, "SELECT rejected, accepted FROM run_facts WHERE pipeline = 'coverage'").rejected, 2);
+
+  // Run facts at submit add up per run (submits, accepted, rejected, already), both pipelines. A long
+  // asserted version and model are clipped to 40 and 60, a long item ref to 80 and a long error to 500.
+  const env3 = newEnv();
+  const longVersion = `r-syn-${"v".repeat(60)}`, longModel = `syn-model-${"m".repeat(80)}`, longRef = `syn_ref_${"x".repeat(100)}`;
+  const [p1, p2, p3] = [item(env3), item(env3), item(env3)];
+  const fc = await claim(env3, "syn_run_lr8f", { rubric_version: longVersion, model: longModel });
+  const head = { claim_id: fc.json.claim_id, run_id: "syn_run_lr8f", rubric_version: longVersion, model: longModel };
+  const f1 = await submit(env3, { ...head, grades: [cg(p1), cg(p2), cg(p3, { score: 150 }), cg(longRef)] });
+  assert.deepEqual([f1.json.accepted, f1.json.already_accepted, f1.json.rejected.length], [2, 0, 2]);
+  const f2 = await submit(env3, { ...head, grades: [cg(p1), cg(p3, { score: 150 })] });
+  assert.deepEqual([f2.json.accepted, f2.json.already_accepted, f2.json.rejected.length], [0, 1, 1]);
+  assert.deepEqual(q(env3, `SELECT claims, submits, accepted, rejected, already, length(asserted_version) AS av, length(model) AS m
+    FROM run_facts WHERE pipeline = 'coverage' AND run_id = 'syn_run_lr8f'`), [{ claims: 1, submits: 2, accepted: 2, rejected: 3, already: 1, av: 40, m: 60 }]);
+  assert.deepEqual(q(env3, "SELECT asserted_version FROM grade_stamps ORDER BY id").map((r) => r.asserted_version), [longVersion.slice(0, 40), longVersion.slice(0, 40)]);
+  assert.deepEqual(q(env3, "SELECT item_ref, item_id, length(asserted_version) AS av, length(model) AS m FROM grade_submissions ORDER BY id"), [
+    { item_ref: String(p3), item_id: p3, av: 40, m: 60 }, { item_ref: longRef.slice(0, 80), item_id: null, av: 40, m: 60 }, { item_ref: String(p3), item_id: p3, av: 40, m: 60 }]);
+  const outside = await submit(env3, { claim_id: `syn_claim_${"c".repeat(600)}`, run_id: "syn_run_lr8g", grades: [cg(item(env3))] });
+  assert.ok(outside.json.rejected[0].error.length > 500);
+  assert.equal(one(env3, "SELECT error FROM grade_submissions WHERE run_id = 'syn_run_lr8g'").error, outside.json.rejected[0].error.slice(0, 500));
+  const [x1, x2, x3] = [auxItem(env3), auxItem(env3), auxItem(env3)];
+  const xc = await auxClaim(env3, "syn_run_lr8h");
+  const xhead = { claim_id: xc.json.claim_id, run_id: "syn_run_lr8h" };
+  const g1 = await auxSubmit(env3, { ...xhead, grades: [ag(x1), ag(x2), ag(x3, { score: 30 })] });
+  assert.deepEqual([g1.json.accepted, g1.json.already_accepted, g1.json.rejected.length], [2, 0, 1]);
+  const g2 = await auxSubmit(env3, { ...xhead, grades: [ag(x1), ag(x3, { score: 30 })] });
+  assert.deepEqual([g2.json.accepted, g2.json.already_accepted, g2.json.rejected.length], [0, 1, 1]);
+  assert.deepEqual(q(env3, "SELECT claims, submits, accepted, rejected, already FROM run_facts WHERE pipeline = 'aux'"),
+    [{ claims: 1, submits: 2, accepted: 2, rejected: 2, already: 1 }]);
+});
+
+test("LR-8: one item graded twice in a file, one stored and one refused: neither row guesses the raw object; two refused keep their own", async () => {
+  const env = newEnv();
+  const n = item(env), m = item(env);
+  const c = await claim(env, "syn_run_lr8d");
+  const kept = cg(n, { why: "Synthetic valid reason" }), refused = cg(n, { score: 150, why: "x" });
+  const s = await submit(env, { claim_id: c.json.claim_id, run_id: "syn_run_lr8d", grades: [kept, refused] });
+  assert.deepEqual([s.json.accepted, s.json.rejected.length, s.json.rejected[0].item_id], [1, 1, n]);
+  const j = q(env, "SELECT item_id, error, raw_json, raw_chars, raw_sha FROM grade_submissions");
+  assert.deepEqual(j, [{ item_id: n, error: s.json.rejected[0].error, raw_json: null, raw_chars: 0, raw_sha: null }]);
+  const st = stampOf(env, "coverage", gradeOf(env, n).id);
+  assert.deepEqual([st.tie, st.raw_chars, st.raw_why_chars], ["claim", null, null]);
+  // Both refused: the list keeps the file's order, so each row holds its own raw object.
+  const r1 = cg(m, { score: 150, why: "Synthetic first" }), r2 = cg(m, { score: 160, why: "Synthetic second" });
+  const s2 = await submit(env, { claim_id: c.json.claim_id, run_id: "syn_run_lr8d", grades: [r1, r2] });
+  assert.equal(s2.json.rejected.length, 2);
+  assert.deepEqual(q(env, "SELECT raw_json, raw_sha FROM grade_submissions WHERE item_id = ? ORDER BY id", m),
+    [{ raw_json: JSON.stringify(r1), raw_sha: sha(JSON.stringify(r1)) }, { raw_json: JSON.stringify(r2), raw_sha: sha(JSON.stringify(r2)) }]);
 });
 
 // --- LR-9, LR-10: reads and rule texts ---------------------------------------------------------
@@ -463,6 +547,17 @@ test("LR-9: each grader read leaves a hashed row with the ids returned; stamps t
   const r = one(env, "SELECT * FROM grader_reads WHERE route = 'rubric' ORDER BY id DESC LIMIT 1");
   assert.deepEqual([r.key, r.body_sha], ["peers", R.PEERS ? sha(R.PEERS) : null]);
   assert.equal(await res.text(), JSON.stringify({ rubric_version: "r-syn", peers: "synthetic" }));
+
+  // The clips: ids_json holds the first 200 ids of a longer list; query the first 300 characters.
+  const env4 = newEnv();
+  const add = env4.DB.db.prepare("INSERT INTO feedback (item_id, label, ticker, created_at) VALUES (?, 'high', ?, ?)");
+  for (let k = 0; k < 201; k++) add.run(item(env4, { state: "graded" }), T, iso(-MIN));
+  const path = `/v1/labels?limit=250&syn_pad=${"p".repeat(400)}`;
+  const many = await call(env4, "GET", path);
+  assert.equal(many.json.labels.length, 201);
+  const lr = one(env4, "SELECT * FROM grader_reads");
+  assert.deepEqual([lr.n_rows, lr.query], [201, path.slice("/v1/labels".length, "/v1/labels".length + 300)]);
+  assert.deepEqual(JSON.parse(lr.ids_json), many.json.labels.slice(0, 200).map((l) => l.feedback_id));
 });
 
 test("LR-10: the rubric's text behind each hash is registered once per version; a second isolate writes nothing new", async () => {
@@ -858,11 +953,14 @@ test("LR: SEAL_TRIGGERS, EVIDENCE_SEAL_TRIGGERS and LEDGER_TABLES name the objec
   assert.deepEqual([...L.EVIDENCE_SEAL_TRIGGERS].sort(), evidence.flatMap((t) => [`${t}_no_update`, `${t}_no_delete`]).sort());
 });
 
-test("LR: matchRejected pairs each rejected entry with the first unused raw grade of the same item_id", () => {
+test("LR: matchRejected pairs the k-th entry of an item_id with its k-th raw grade, and none when that item_id's grades are split across outcomes", () => {
   const grades = [{ item_id: 1, a: 1 }, { item_id: "2#X", a: 2 }, { item_id: 1, a: 3 }, null, { item_id: 9 }];
   const out = L.matchRejected(grades, [{ item_id: 1, error: "e1" }, { item_id: 1, error: "e2" }, { item_id: null, error: "e3" }, { item_id: 5, error: "e4" }]);
   assert.deepEqual(out.map((p) => p.index), [0, 2, 3, null]);
   assert.equal(out[1].raw, grades[2]);
   assert.equal(out[3].raw, null);
   assert.deepEqual(L.matchRejected("nope", [{ item_id: 1 }]).map((p) => p.raw), [null]);
+  // Two raw grades of item 1, one entry here (the other is in another list): which one is unknown.
+  assert.deepEqual(L.matchRejected(grades, [{ item_id: 1, error: "e1" }, { item_id: "2#X", error: "e2" }]).map((p) => p.index), [null, 1]);
+  assert.deepEqual(L.matchRejected([{ item_id: 7, a: 1 }, { item_id: 7, a: 2 }], [{ item_id: 7 }]).map((p) => p.raw), [null]);
 });
