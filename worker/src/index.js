@@ -62,6 +62,7 @@ import { billLinesPass, HOLD_MINUTES, blockText, parseStored } from "./bill-line
 import { coverageClaimableSql } from "./claimable.js";
 // Grade ledger (migration 0030; ledger.js): what a claim served and what a submit stored, written after the response.
 import { ledgerClaim, ledgerSubmit, ledgerSubmitFailed, ledgerRead } from "./ledger.js";
+import { ledgerAdmin } from "./ledger-admin.js";
 import { ops, getSourcePrefs, postSourcePrefs, sourceYield, leftOut, leftOutGrade, MUTED_SQL, DEMOTED_SQL, DEMOTE_POINTS } from "./tuning.js";
 // Zenith show (phase 0)
 import { newsOps } from "./source-signals.js";
@@ -130,6 +131,8 @@ export const ALLOW = {
   // Zenith show (phase 0): the recall scoreboard (recall.js); the event list is loaded by admin only.
   "GET /v1/recall": ["app", "admin"],
   "POST /v1/admin/recall": ["admin"],
+  // Grade ledger: backfills and the daily checks (ledger-admin.js).
+  "POST /v1/admin/ledger": ["admin"],
   // Phase 2: the golden-set replay (replay.js). The grader claims and grades frozen
   // test items in idle runs; the app sees counts and a verdict only.
   "POST /v1/replay/claim": ["grader", "admin"],
@@ -740,6 +743,12 @@ export default {
       case "GET /v1/news-ops": return newsOps(env);
       case "GET /v1/recall": return recallRoute(env, url, role);
       case "POST /v1/admin/recall": return recallLoad(env, await readJson(request), who);
+      // Grade ledger: the admin backfills (ledger-admin.js). Dry unless dry_run is false; a real run is audited, counts only.
+      case "POST /v1/admin/ledger": {
+        const r = await ledgerAdmin(env, await readJson(request));
+        if (r.error) return json(r, 400);
+        return json(r.dry_run === false ? await auditRun(env, who, `ledger-${r.action}`, r) : r);
+      }
       // Phase 2: the golden-set replay (replay.js).
       case "POST /v1/replay/claim": return json(await replayClaim(env, await readJson(request)));
       case "POST /v1/replay/grades": return replaySubmit(env, await readJson(request), role);
