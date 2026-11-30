@@ -29,6 +29,11 @@ from urllib.parse import quote_plus, urlparse
 import requests
 import streamlit as st
 
+# This file's mtime and size when this copy was loaded. streamlit_app.py compares it with the file
+# on disk on every run and loads the file again when they differ (a push the host did not load).
+_loaded_from = os.stat(__file__)
+LOADED_STAT = (_loaded_from.st_mtime_ns, _loaded_from.st_size)
+
 
 def setting(name: str) -> str:
     try:
@@ -2252,7 +2257,9 @@ def feed(page: FeedPage, base: tuple, picked: tuple, guide, run) -> None:
         st.warning(f"{page.title} feed unavailable: {e}")
         return
     show_label_guide(guide, run)
-    fetched = len(items)
+    # Duplicates shown on their own (dup_check, DUP_FOLD) come outside the server's limit: only the other cards
+    # say whether a full page came back.
+    fetched = sum(1 for i in items if not i.get("dup_check"))
     kept: dict = {}
     if to_label or for_you:
         # Cards labelled since this list opened stay in place (the server now leaves them out),

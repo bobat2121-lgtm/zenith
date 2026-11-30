@@ -325,10 +325,24 @@ async function viewDigests(extra = {}) {
       const portal = path.startsWith("/p/");
       const r = portal ? await send(e, "GET", path, undefined, null, { cookie }) : await send(e, "GET", path, undefined, "app");
       assert.equal(r.status, 200, `${key}: ${r.text.slice(0, 200)}`);
-      out[key] = { body: `${r.status} ${sha(normalize(portal ? mainOf(r.text) : `${r.ct}\n${r.cc}\n${r.text}`))}`, sql: sha(normalize(spy.seen.join("\n;\n"))) };
+      out[key] = { body: `${r.status} ${sha(normalize(portal ? mainOf(r.text) : `${r.ct}\n${r.cc}\n${asRecorded(path, r.text)}`))}`,
+        sql: sha(normalize(spy.seen.filter((sql) => !LATER_READS.some((re) => re.test(sql))).join("\n;\n"))) };
     }
     return out;
   });
+}
+
+// The item record gained parts after this recording: the document store's `documents` key and its metadata read.
+// Each has its own tests. They are taken out before the digest, so the recording still pins every other byte and
+// every statement the views prepared when it was made.
+const LATER_KEYS = ["documents"];
+const LATER_READS = [/\bFROM doc_texts\b/];
+function asRecorded(path, text) {
+  if (!path.startsWith("/v1/item?")) return text;
+  const record = JSON.parse(text);
+  assert.equal(JSON.stringify(record), text, "the item record is compact JSON, so taking a key out changes nothing else");
+  for (const key of LATER_KEYS) delete record[key];
+  return JSON.stringify(record);
 }
 
 function recorded() {
