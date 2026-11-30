@@ -328,19 +328,33 @@ test("LC-2: a tick writes one row per check and the 'ran' row last for yesterday
   assert.equal((await C.ledgerTick({ ...newEnv(), LEDGER_CHECKS: "0" }, { now: TICK, ...depsOf(env) })).ran, true);
 });
 
+// The evidence-seal triggers this schema holds: none until their migration is in worker/migrations, then all.
+const evidenceSealed = (env) => one(env, `SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'trigger' AND name IN (${L.EVIDENCE_SEAL_TRIGGERS.map((n) => `'${n}'`).join(", ")})`).n;
+
 test("LC-3: a clean system is all ok (the evidence seal warns until its migration); then one fault at a time turns its own check", async () => {
   const fresh = async () => cleanEnv();
   {
     const { env, tickAt } = await fresh();
     // The day the grades were stored (the cron checks yesterday; reconcile may name any day).
     const r = await runAt(env, tickAt, { day: dayOf(newestGradedAt(env)) });
+    const sealed = evidenceSealed(env);
+    assert.ok([0, L.EVIDENCE_SEAL_TRIGGERS.length].includes(sealed), `evidence seal triggers: ${sealed}`);
     const want = Object.fromEntries([...C.CHECKS, "ran"].map((id) => [id, "ok"]));
-    want.evidence_seal = "warn";
+    want.evidence_seal = sealed === L.EVIDENCE_SEAL_TRIGGERS.length ? "ok" : "warn";
     assert.deepEqual(statuses(r), want, JSON.stringify(r.rows.filter((x) => x.status !== "ok").map((x) => [x.check_id, x.detail])));
     const s = byId(r);
-    assert.deepEqual([s.seal.value, s.seal.expect, s.evidence_seal.value, s.evidence_seal.expect], [10, 10, 0, 12]);
+    assert.deepEqual([s.seal.value, s.seal.expect, s.evidence_seal.value, s.evidence_seal.expect], [10, 10, sealed, 12]);
     assert.equal(s.runs.value, 3, "three grades accepted that day");
     assert.ok(s.runs.detail.chars_per_grade > 0, "characters served per grade");
+  }
+  { // the evidence seal: warn with none of its triggers, ok with all 12, whichever migrations this tree holds
+    const { env, tickAt } = await fresh();
+    const seal = async (t) => { const e = byId(await runAt(env, t)).evidence_seal; return [e.status, e.value, e.expect]; };
+    for (const n of L.EVIDENCE_SEAL_TRIGGERS) env.DB.db.exec(`DROP TRIGGER IF EXISTS ${n}`);
+    assert.deepEqual(await seal(tickAt), ["warn", 0, 12]);
+    env.DB.db.exec("CREATE TABLE syn_seal_stand_in (x INTEGER)");
+    for (const n of L.EVIDENCE_SEAL_TRIGGERS) env.DB.db.exec(`CREATE TRIGGER ${n} BEFORE DELETE ON syn_seal_stand_in BEGIN SELECT 1; END`);
+    assert.deepEqual(await seal(tickAt + DAY), ["ok", 12, 12]);
   }
   { // a seal trigger dropped
     const { env, tickAt } = await fresh();
@@ -385,6 +399,42 @@ test("LC-3: a clean system is all ok (the evidence seal warns until its migratio
     addGrade(env, addItem(env), { run: "syn_run_never_claimed", at: iso(t - 3 * HOUR), pointer: true });
     s = byId(await runAt(env, t));
     assert.deepEqual([s.stamps.status, s.stamps.value], ["red", 1]);
+  }
+  { // an aux regrade whose submit-time event was withheld: repaired as 'reconcile', warn
+    const { env, tickAt } = await fresh();
+    const a = one(env, "SELECT id, grade_id FROM aux_items WHERE grade_id IS NOT NULL LIMIT 1");
+    const n = addAuxGrade(env, a.id, { run: "syn_run_aux_regrade", at: iso(tickAt - 2 * HOUR - MIN) });
+    const s = byId(await runAt(env, tickAt));
+    assert.deepEqual([s.events.status, s.events.value, s.events.detail.aux.repaired, s.events.detail.aux.still_missing], ["warn", 0, 1, 0]);
+    assert.deepEqual({ ...one(env, "SELECT pipeline, kind, item_id, ticker, grade_id, by_grade_id, source FROM grade_events WHERE pipeline = 'aux' AND by_grade_id = ?", n) },
+      { pipeline: "aux", kind: "superseded", item_id: a.id, ticker: null, grade_id: a.grade_id, by_grade_id: n, source: "reconcile" });
+  }
+  { // a replaced grade with no event that no repair reaches (both grades before the cut-over): partition warn, then red once
+    // the events backfill is recorded
+    const env = newEnv();
+    const item = addItem(env);
+    addGrade(env, item, { run: "syn_run_old1", at: iso(Date.now() - 50 * HOUR), pointer: true });
+    addGrade(env, item, { run: "syn_run_old2", at: iso(Date.now() - 49 * HOUR), pointer: true });
+    setCutover(env, one(env, "SELECT MAX(id) AS n FROM grades").n, 0);
+    let s = byId(await runAt(env, Date.now()));
+    assert.deepEqual([s.events.status, s.partition.status, s.partition.value, s.partition.detail.coverage.unclassified], ["ok", "warn", 1, 1]);
+    env.DB.db.prepare("INSERT INTO meta (key, value) VALUES ('ledger_events_backfilled:coverage', ?)").run(iso(Date.now()));
+    s = byId(await runAt(env, Date.now() + DAY));
+    assert.deepEqual([s.partition.status, s.partition.value, s.partition.detail.coverage.events_backfilled], ["red", 1, 1]);
+  }
+  { // an item whose grade was rejected and which then ran out of attempts (skipped as grading_failed): journal red, with its id
+    const { env, tickAt } = await fresh();
+    const x = claimable(env);
+    const c = await send(env, "POST", "/v1/queue/claim", { role: "grader", body: { run_id: "syn_run_rejected", limit: 10, model: "syn-model" }, ctx: "rec" });
+    assert.equal(c.status, 200, c.text);
+    const sub = await send(env, "POST", "/v1/grades", { role: "grader", ctx: "rec",
+      body: { claim_id: c.json.claim_id, run_id: "syn_run_rejected", model: "syn-model", rubric_version: R.RUBRIC_VERSION, grades: [cg(x, { score: 150 })] } });
+    assert.equal(sub.json.rejected.length, 1, sub.text);
+    const rejectedAt = one(env, "SELECT at FROM grade_submissions WHERE item_id = ?", x).at;
+    env.DB.db.prepare("UPDATE items SET state = 'skipped', skip_reason = 'grading_failed' WHERE id = ?").run(x);
+    const s = byId(await runAt(env, tickAt, { day: rejectedAt.slice(0, 10) }));
+    assert.deepEqual([s.journal.status, s.journal.value, s.journal.detail.lost, s.journal.detail.items, s.journal.detail.rejects_day],
+      ["red", 1, { coverage: 1, aux: 0 }, { coverage: [x], aux: [] }, 1]);
   }
 });
 
@@ -728,6 +778,40 @@ test("LC-8: GET /v1/ledger: shape and fixed labels; worst status of the newest d
   const st = (await send(env, "GET", "/v1/ledger", { role: "app" })).json;
   assert.deepEqual([st.stale, st.status], [true, "stale"]);
 
+  // Every check ok and a fresh 'ran' row: a stale backup tile is a warning in the roll-up ("stale" is the 'ran' rule
+  // alone), and it stays on its tile however old the last report is, inside the 14-day history or not.
+  const allOk = () => {
+    const e = newEnv();
+    for (const id of C.CHECKS) putRow(e, today, id, "ok", { value: 0, expect: 0 });
+    putRow(e, today, "ran", "ok", { value: 13, expect: 13, ranAt: iso(Date.now() - HOUR) });
+    return e;
+  };
+  for (const [age, tileStatus, status] of [[1, "ok", "ok"], [10, "stale", "warn"], [16, "stale", "warn"], [40, "stale", "warn"]]) {
+    const e = allOk();
+    putRow(e, dayOf(Date.now() - age * DAY), "backup", "ok", { value: 1, expect: 1, ranAt: iso(Date.now() - age * DAY) });
+    const g = (await send(e, "GET", "/v1/ledger", { role: "app" })).json;
+    assert.deepEqual([g.stale, g.status, g.tiles.length, g.tiles.at(-1).id, g.tiles.at(-1).status], [false, status, C.CHECKS.length + 1, "backup", tileStatus], `${age} days`);
+  }
+  // A tick that stopped part way (check rows, no 'ran' row): not "none"; the newest day's rows are the tiles, stale.
+  {
+    const e = newEnv();
+    const part = C.CHECKS.slice(0, 11);
+    for (const id of part) putRow(e, today, id, id === "seal" ? "red" : "ok", { value: 0, expect: 0 });
+    const g = (await send(e, "GET", "/v1/ledger", { role: "app" })).json;
+    assert.deepEqual([g.day, g.ran_at, g.stale, g.status], [today, null, true, "stale"]);
+    assert.deepEqual(g.tiles.map((t) => [t.id, t.status]), part.map((id) => [id, id === "seal" ? "red" : "ok"]));
+    assert.deepEqual(g.history, [{ day: today, status: "red" }]);
+  }
+  // No row in 14 days, a 'ran' row before them: stale, not "none".
+  {
+    const e = newEnv();
+    const lastDay = dayOf(Date.now() - 20 * DAY), lastAt = iso(Date.now() - 19 * DAY);
+    for (const id of C.CHECKS) putRow(e, lastDay, id, "ok", { ranAt: lastAt });
+    putRow(e, lastDay, "ran", "ok", { value: 13, expect: 13, ranAt: lastAt });
+    const g = (await send(e, "GET", "/v1/ledger", { role: "app" })).json;
+    assert.deepEqual([g.day, g.ran_at, g.stale, g.status, g.tiles, g.history], [lastDay, lastAt, true, "stale", [], []]);
+  }
+
   assert.equal((await send(env, "GET", "/v1/ledger", { role: "grader" })).status, 403);
   assert.equal((await send(env, "GET", "/v1/ledger", { role: null })).status, 401);
   const old = newEnv();
@@ -746,6 +830,11 @@ test("LC-9: reconcile: a dry run writes nothing and returns the same tiles as th
   assert.equal(snap(), was, "a dry run writes nothing");
   assert.deepEqual([dry.json.action, dry.json.dry_run, dry.json.day, dry.json.tiles.length], ["reconcile", true, day, C.CHECKS.length]);
   assert.ok(dry.json.tiles.every((t) => "detail" in t), "the admin answer carries each tile's detail");
+  // Every check ran: the route hands the valve its feeds, tickers and muted list (index.js ledgerDeps).
+  assert.deepEqual(dry.json.tiles.filter((t) => t.status === "error").map((t) => [t.id, t.detail]), []);
+  assert.deepEqual(["valve_coverage", "valve_aux"].map((id) => dry.json.tiles.find((t) => t.id === id).status), ["ok", "ok"]);
+  for (const p of ["coverage", "aux"]) assert.equal(typeof dry.json.valve[p].base?.shown_expected, "number", p);
+  assert.equal(dry.json.valve.coverage.untuned, dry.json.valve.coverage.base.shown_expected);
   const real = await send(env, "POST", "/v1/admin/ledger", { body: { action: "reconcile", dry_run: false } });
   assert.equal(real.status, 200, real.text);
   const pick = (b) => b.tiles.map(({ id, status, value, expect }) => ({ id, status, value, expect }));
@@ -800,6 +889,9 @@ test("LC-11: plans: the new-grade statements drive grades by primary key range; 
   }
   assert.ok(plan(S.tiles).some((d) => /^SEARCH ledger_checks USING PRIMARY KEY \(universe_id=\? AND day>\?\)/.test(d)), plan(S.tiles).join(" | "));
   assert.ok(plan(S.done).some((d) => /^SEARCH ledger_checks USING PRIMARY KEY \(universe_id=\? AND day=\? AND check_id=\?\)/.test(d)));
+  // The newest 'ran' or 'backup' row before the 14 days: the key in day order, newest first, no sort.
+  const newest = plan(S.newest);
+  assert.ok(newest.some((d) => /^SEARCH ledger_checks USING PRIMARY KEY \(universe_id=\?\)/.test(d)) && !newest.some((d) => /TEMP B-TREE/.test(d)), newest.join(" | "));
   // Writes: inserts into ledger tables and meta only; no UPDATE, DELETE or REPLACE anywhere in the module.
   const src = readFileSync(new URL("../worker/src/ledger-checks.js", import.meta.url), "utf8");
   assert.doesNotMatch(src, /\b(UPDATE\s+(?!SET\b)\w+|DELETE\s+FROM|REPLACE\s+INTO|OR\s+REPLACE)\b/i);

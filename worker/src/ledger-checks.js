@@ -243,6 +243,8 @@ ON CONFLICT (universe_id, day, check_id) DO UPDATE SET status = excluded.status,
   detail_json = excluded.detail_json, ran_at = excluded.ran_at, ms = excluded.ms`,
   done: "SELECT 1 AS ok FROM ledger_checks WHERE universe_id = ?1 AND day = ?2 AND check_id = 'ran'",
   tiles: "SELECT day, check_id, status, value, expect, detail_json, ran_at FROM ledger_checks WHERE universe_id = ?1 AND day >= ?2 ORDER BY day DESC, check_id LIMIT 400",
+  // The newest row of one id with no day bound: 'ran' or 'backup' when the 14-day read holds none.
+  newest: "SELECT day, check_id, status, value, expect, detail_json, ran_at FROM ledger_checks WHERE universe_id = ?1 AND check_id = ?2 ORDER BY day DESC LIMIT 1",
   prevCounts: "SELECT day, detail_json FROM ledger_checks WHERE universe_id = ?1 AND check_id = 'counts' AND day < ?2 ORDER BY day DESC LIMIT 1",
   lookbackCounts: "SELECT day, detail_json FROM ledger_checks WHERE universe_id = ?1 AND check_id = 'counts' AND day <= ?2 ORDER BY day DESC LIMIT 1",
   metaGet: "SELECT value FROM meta WHERE key = ?1",
@@ -626,22 +628,31 @@ export async function ledgerTick(env, { now, ...deps } = {}) {
 
 // --- The answer: GET /v1/ledger and the reconcile action --------------------------------------
 // rows: { day, check_id, status, value, expect, detail (object) | detail_json, ran_at }, newest day first.
-function view(rows, { now, detail = false, stale: staleAllowed = true }) {
+// older: the newest 'ran' and 'backup' rows from before the 14-day read, when it holds none of that id.
+function view(rows, { now, detail = false, stale: staleAllowed = true, older = [] }) {
   const detailOf = (r) => (r.detail !== undefined ? r.detail : parse(r.detail_json));
   const ran = rows.find((r) => r.check_id === "ran");
+  const lastRan = ran ?? older.find((r) => r.check_id === "ran");
+  // The tiles' day: the newest day with a 'ran' row; with none in the read (a tick that stopped part way),
+  // the newest day with a check row.
+  const day = ran ? ran.day : rows.find((r) => CHECKS.includes(r.check_id))?.day ?? lastRan?.day ?? null;
   const tile = (r, status = r.status) => ({ id: r.check_id, label: LABEL[r.check_id], status, value: intOrNull(r.value), expect: intOrNull(r.expect),
     ...(detail ? { detail: detailOf(r) } : {}) });
   const tiles = [];
-  if (ran) for (const id of CHECKS) { const r = rows.find((x) => x.day === ran.day && x.check_id === id); if (r) tiles.push(tile(r)); }
+  if (day) for (const id of CHECKS) { const r = rows.find((x) => x.day === day && x.check_id === id); if (r) tiles.push(tile(r)); }
   for (const id of REPORTED) {
-    const r = rows.find((x) => x.check_id === id);
+    const r = rows.find((x) => x.check_id === id) ?? older.find((x) => x.check_id === id);
     if (!r) continue;
     const old = id === "backup" && now - Date.parse(r.ran_at) > BACKUP_STALE_MS;
     tiles.push(tile(r, old ? "stale" : r.status));
   }
-  const stale = Boolean(ran) && staleAllowed && now - Date.parse(ran.ran_at) > STALE_MS;
-  const status = !ran ? "none" : stale ? "stale" : worst(tiles.map((t) => t.status));
-  const of = (id) => { const r = ran && rows.find((x) => x.day === ran.day && x.check_id === id); return r ? detailOf(r) : null; };
+  // "none" only when no row exists. Stale (plan check 7): the newest 'ran' row is over 26 hours old, or rows
+  // exist and none of the last 14 days is a 'ran' row (a missing row is an alarm too).
+  const any = rows.length > 0 || older.length > 0;
+  const stale = staleAllowed && any && (!ran || now - Date.parse(ran.ran_at) > STALE_MS);
+  // The roll-up: red > error > warn > ok. A stale backup tile counts as warn: the status "stale" is the 'ran' rule alone.
+  const status = !any ? "none" : stale ? "stale" : worst(tiles.map((t) => (t.status === "stale" ? "warn" : t.status)));
+  const of = (id) => { const r = day && rows.find((x) => x.day === day && x.check_id === id); return r ? detailOf(r) : null; };
   const runs = of("runs");
   const history = [];
   for (const r of rows) {
@@ -650,7 +661,7 @@ function view(rows, { now, detail = false, stale: staleAllowed = true }) {
     if (h) h.status = worst([h.status, r.status]); else history.push({ day: r.day, status: r.status });
   }
   return {
-    day: ran ? ran.day : null, ran_at: ran ? ran.ran_at : null, stale, status, tiles,
+    day, ran_at: lastRan ? lastRan.ran_at : null, stale, status, tiles,
     valve: { coverage: countsOnly(of("valve_coverage")) || {}, aux: countsOnly(of("valve_aux")) || {} },
     runs: { coverage: countsOnly(runs?.coverage) || {}, aux: countsOnly(runs?.aux) || {}, reads: countsOnly(runs?.reads) || {},
       chars_per_grade: Number.isFinite(runs?.chars_per_grade) ? runs.chars_per_grade : null },
@@ -665,14 +676,23 @@ const EMPTY = () => ({ day: null, ran_at: null, stale: false, status: "none", ti
 export async function ledgerRoute(env, url, who) {
   const now = Date.now();
   const detail = who?.actor === "admin" && url.searchParams.get("detail") === "1";
+  const universe = universeFor(who);
   let rows;
+  const older = [];
   try {
-    rows = await all(env.DB, SQL.tiles, universeFor(who), dayOf(now - HISTORY_DAYS * DAY));
+    rows = await all(env.DB, SQL.tiles, universe, dayOf(now - HISTORY_DAYS * DAY));
+    // No 'ran' or 'backup' row in the 14 days: one primary-key read for the newest before them, so a long silence
+    // reads stale (not "none") and the backup tile keeps its stale mark.
+    for (const id of ["ran", "backup"]) {
+      if (rows.some((r) => r.check_id === id)) continue;
+      const r = await first(env.DB, SQL.newest, universe, id);
+      if (r) older.push(r);
+    }
   } catch (e) {
     if (/no such table/i.test(String(e?.message ?? e))) return json(EMPTY());
     throw e;
   }
-  return json(view(rows, { now, detail }));
+  return json(view(rows, { now, detail, older }));
 }
 
 // POST /v1/admin/ledger {action: "reconcile", day?: "YYYY-MM-DD" (default yesterday UTC), dry_run}. Dry unless
