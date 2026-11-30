@@ -8,9 +8,12 @@ from __future__ import annotations
 import ast
 import copy
 import importlib
+import logging
 import os
 import re
 import sys
+import threading
+import time
 import types
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -3532,7 +3535,7 @@ class StaleModulePages(AppBase):
         self.assertEqual(new.LOADED_STAT, (now.st_mtime_ns, now.st_size))
         self.assertEqual(len(self.cards()), 3)
 
-    def test_a_sm_4_a_failed_load_keeps_the_old_copy_and_logs_why(self):
+    def test_a_sm_4_a_failed_load_keeps_a_usable_old_copy_and_logs_why(self):
         boom = RuntimeError("synthetic read failure")
         # A copy with every name, from an older file: the app carries on with it.
         old = self.old_copy(stamp=(0, 0))
@@ -3544,14 +3547,66 @@ class StaleModulePages(AppBase):
         self.assertEqual(len(self.cards()), 3)
         self.assertIn("zenith_feed", logs.records[0].getMessage())
         self.assertIs(logs.records[0].exc_info[1], boom)
-        # A copy without begin_run: the import below the guard fails as it did live, and the log keeps why.
+        # A copy without begin_run cannot serve this script, so it is not put back: the import below the
+        # guard reads the file itself (a broken file would show its own error there), and the log keeps why.
         old = self.old_copy("begin_run")
         spy, calls = self.loads(fail=boom)
         with spy, self.assertLogs("zenith.app", "WARNING") as logs:
-            self.at.run()
-        self.assertIs(sys.modules["zenith_feed"], old)
-        self.assertIn("cannot import name 'begin_run' from 'zenith_feed'", " ".join(e.value for e in self.at.exception))
+            self.run_app()
+        self.assertEqual(calls, ["zenith_feed"])
+        self.assertIsNot(sys.modules["zenith_feed"], old)
+        self.assertTrue(callable(sys.modules["zenith_feed"].begin_run))
+        self.assertEqual(len(self.cards()), 3)
         self.assertIs(logs.records[0].exc_info[1], boom)
+
+    def guard(self):
+        """load_fresh as the entry script defines it, to call from more than one thread at once."""
+        fn = next(n for n in ast.parse((APP / "streamlit_app.py").read_text(encoding="utf-8")).body
+                  if isinstance(n, ast.FunctionDef) and n.name == "load_fresh")
+        ns = {"importlib": importlib, "logging": logging, "os": os, "sys": sys, "threading": threading}
+        exec(compile(ast.Module(body=[fn], type_ignores=[]), "streamlit_app.py", "exec"), ns)
+        return ns["load_fresh"]
+
+    def test_a_sm_9_a_copy_another_run_is_still_importing_is_left_alone(self):
+        # Two tabs opening right after a push: the other session's run is part-way through importing the
+        # file, so its copy has no begin_run yet. Dropping it here would break that import.
+        half = self.old_copy("begin_run", "setting")
+        half.__spec__ = types.SimpleNamespace(_initializing=True)
+        spy, calls = self.loads()
+        with spy:
+            self.guard()("zenith_feed", "api_base", "begin_run", "setting")
+        self.assertEqual(calls, [])
+        self.assertIs(sys.modules["zenith_feed"], half)
+
+    def test_a_sm_10_two_runs_that_find_the_same_stale_copy_load_it_once(self):
+        old = self.old_copy("begin_run")
+        guard, real, calls, errors = self.guard(), importlib.import_module, [], []
+        both = threading.Barrier(2)
+
+        def slow(name, package=None):
+            if name == "zenith_feed":
+                calls.append(name)
+                time.sleep(0.2)  # the other run reaches the guard while this load is under way
+            return real(name, package)
+
+        def run():
+            try:
+                both.wait(5)
+                guard("zenith_feed", "api_base", "begin_run", "setting")
+                exec("from zenith_feed import api_base, begin_run, setting", {})
+            except BaseException as e:  # noqa: BLE001
+                errors.append(e)
+
+        with mock.patch.object(importlib, "import_module", slow), self.assertNoLogs("zenith.app", "WARNING"):
+            threads = [threading.Thread(target=run) for _ in range(2)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(30)
+        self.assertEqual(errors, [])
+        self.assertEqual(calls, ["zenith_feed"])
+        self.assertIsNot(sys.modules["zenith_feed"], old)
+        self.assertTrue(callable(sys.modules["zenith_feed"].begin_run))
 
     def test_a_sm_5_pages_get_the_fresh_copy_in_the_same_run(self):
         # st.navigation(...).run() runs the page inside the entry script's run, after the guard: a copy

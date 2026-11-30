@@ -22,6 +22,7 @@ import importlib
 import logging
 import os
 import sys
+import threading
 from pathlib import Path
 
 import streamlit as st
@@ -36,22 +37,37 @@ def load_fresh(name: str, *names: str) -> None:
     'begin_run'"). Stale: the copy's LOADED_STAT (its file's mtime and size when it was loaded; a
     copy from before this guard has none) is not the file's now, or the copy lacks one of `names`.
     A stale copy is dropped from sys.modules and the file imported again, as Streamlit itself does
-    for a file it saw change. A normal run costs one stat. Never raises an error: when anything
-    fails, the old copy stays, the reason goes to the log, and the import below runs as it always did.
+    for a file it saw change. A normal run costs one stat.
+
+    Several sessions run this at once, each on its own thread. A copy another run is still importing
+    is left alone (the import below waits for it), and runs that find the same stale copy take turns
+    on a lock kept on that copy (this script runs again on every rerun, so it cannot hold the lock
+    itself): the first loads the file, the rest see the copy was replaced and do nothing.
+
+    Never raises an error. When the load fails the reason goes to the log; the old copy goes back
+    only if it has every one of `names`, and otherwise the import below reads the file itself and
+    shows the real error.
     """
     old = sys.modules.get(name)
     if old is None:
         return  # not loaded in this process yet: the import below reads the file on disk
+    if getattr(getattr(old, "__spec__", None), "_initializing", False):
+        return  # another run is importing it right now: the import below waits until that is done
     try:
         disk = os.stat(old.__file__)
         if getattr(old, "LOADED_STAT", None) == (disk.st_mtime_ns, disk.st_size) and all(hasattr(old, n) for n in names):
             return
-        sys.modules.pop(name, None)  # pop, not del: another session's run may have dropped it already
-        importlib.import_module(name)
+        with vars(old).setdefault("_RELOAD_LOCK", threading.Lock()):  # dict.setdefault: one lock per copy
+            if sys.modules.get(name) is not old:
+                return  # another run replaced (or dropped) this copy while this one waited
+            try:
+                sys.modules.pop(name, None)
+                importlib.import_module(name)
+            finally:
+                if all(hasattr(old, n) for n in names):
+                    sys.modules.setdefault(name, old)  # a failed import leaves no copy: put the old one back
     except Exception:  # noqa: BLE001
-        logging.getLogger("zenith.app").warning("Could not load %s again; the loaded copy stays", name, exc_info=True)
-    finally:
-        sys.modules.setdefault(name, old)  # a failed import leaves no copy: put the old one back
+        logging.getLogger("zenith.app").warning("Could not load %s again", name, exc_info=True)
 
 
 # Before the first import from zenith_feed. The pages (views/) run inside this script's run, from
