@@ -99,6 +99,9 @@ RAISE_LABELS = ("medium", "too_low")
 DEMOTE_POINTS = 15
 # Session key: whether the last feed answer was built with the raise in effect.
 RAISE_ON = "raise_on"
+# Session key: the number of the current full app run (begin_run). A fragment-only rerun
+# keeps it, so feed() can tell whether its label guide placeholder is still the latest one.
+FULL_RUN = "full_run"
 PAGE_SIZE = 40
 MAX_LIMIT = 200
 # Band names double as CSS classes, so only these reach a class attribute.
@@ -1910,6 +1913,12 @@ def raise_on_now() -> bool:
     return bool(st.session_state.get(RAISE_ON))
 
 
+def begin_run() -> None:
+    """Count a full app run. streamlit_app.py calls it first, so a run that stops early
+    (st.stop, an error) still counts; a fragment-only rerun never runs that script."""
+    st.session_state[FULL_RUN] = st.session_state.get(FULL_RUN, 0) + 1
+
+
 def shown_floor(page: FeedPage):
     """The For You floor a raise is worded against: the shown list's min_score in For You,
     else (Latest, To label) the Signal kept for this page; None before the slider was drawn."""
@@ -2105,7 +2114,7 @@ def _more(limit_key: str) -> None:
 # A timedelta (not "120s") keeps Streamlit from importing pandas, whose native
 # DLLs are blocked by Windows Application Control on this machine.
 @st.fragment(run_every=timedelta(seconds=120))
-def feed(page: FeedPage, base: tuple, picked: tuple, guide) -> None:
+def feed(page: FeedPage, base: tuple, picked: tuple, guide, run) -> None:
     _show_flash()
     limit_key, sig_key = f"{page.kind}-limit", f"{page.kind}-sig"
     # A new sort, signal or filter starts again from one page of cards.
@@ -2119,10 +2128,10 @@ def feed(page: FeedPage, base: tuple, picked: tuple, guide) -> None:
     try:
         items = fetch_items(page, {**dict(base), "limit": limit}, picked)
     except Exception as e:  # noqa: BLE001
-        show_label_guide(guide, raise_on_now())
+        show_label_guide(guide, run)
         st.warning(f"{page.title} feed unavailable: {e}")
         return
-    show_label_guide(guide, raise_on_now())
+    show_label_guide(guide, run)
     fetched = len(items)
     kept: dict = {}
     if to_label or for_you:
@@ -2168,10 +2177,18 @@ def _metrics(page: FeedPage, stats: dict) -> None:
         st.caption(f"Last auxiliary ingest {ago(last)} ago" if last else "No auxiliary ingest yet")
 
 
-def show_label_guide(guide, raise_on: bool) -> None:
+def show_label_guide(guide, run) -> None:
     """The "How labels work" popover: what each label does, in plain words (our own text),
-    worded by the feed's raise_on. feed() draws it into its placeholder (guide) after each
-    answer: a label click and the 120 s refresh rerun only that fragment."""
+    worded by the last feed answer's raise_on. feed() fills it after each answer, into the
+    placeholder (guide) that render() made in full run `run`.
+    A label click and the 120 s refresh rerun only feed(), with the placeholder of the last
+    full run that called it, and Streamlit accepts that write only while no later full run
+    has started. A later run that ended before feed() (/v1/stats down, an error in render())
+    leaves no fresh placeholder: the guide is left as it was until the next full run, and
+    the cards still draw."""
+    if run != st.session_state.get(FULL_RUN):
+        return
+    raise_on = raise_on_now()
     with guide.container():
         for name, text in label_guide(raise_on):
             st.markdown(f"**{name}:** {text}")
@@ -2253,7 +2270,7 @@ def render(page: FeedPage) -> None:
     mode = ctl.segmented_control("Sort", MODES, default=MODES[0], required=True, key=f"{page.kind}-mode",
                                  label_visibility="collapsed", width="content", persist_state="session") or MODES[0]
     with ctl.popover("How labels work", width="content"):
-        # Filled by feed() after each answer, so its words follow the latest raise_on.
+        # Filled by feed() (show_label_guide), so its words follow the latest raise_on.
         guide = st.empty()
     if page.kind == "cov":
         health_strip()
@@ -2290,7 +2307,8 @@ def render(page: FeedPage) -> None:
     if page.kind == "cov":
         # The shown companies: the filter's picks, else every covered ticker.
         site_changes(picked or options)
-    feed(page, tuple(sorted(feed_params(mode, min_score, unlabeled).items())), tuple(picked), guide)
+    feed(page, tuple(sorted(feed_params(mode, min_score, unlabeled).items())), tuple(picked), guide,
+         st.session_state.get(FULL_RUN))
 
 
 # ---- Tuning page ------------------------------------------------------------------

@@ -2721,3 +2721,54 @@ class RaisePages(AppBase):
         self.assertIn('<span class="z-badge raised"', card)
         self.assertIn("Raised by you", card)
         self.assertNotIn("Your pick", card)
+
+    # A full run can end before feed() is drawn: /v1/stats down (st.stop() in the sidebar), or an
+    # error in render() after the guide's placeholder. The fragment stored by the full run before
+    # it still reruns on the 120 s refresh or a label click; Streamlit has no slot for the old
+    # placeholder then, so feed() leaves the guide as it was and the cards still render.
+    def test_a_rc_5_fragment_rerun_after_a_full_run_stopped_before_the_feed(self):
+        self.with_raise_card(True)
+        self.run_app()
+        self.assert_guide(True)
+        key = zf.card_key(zf.COVERAGE, RAISE_COV)
+        self.api.missing.add("/v1/stats")
+        # Twice, and raise_on flips each time: a stopped run, then a fragment-only rerun.
+        for raise_on in (False, True):
+            zf.get_json.clear()
+            self.run_app()
+            self.assertIn("API unavailable", " ".join(e.value for e in self.at.error))
+            self.assertEqual(self.cards(), [])
+            self.api.raise_on = raise_on
+            zf.get_json.clear()
+            self.fragment_rerun()
+            self.assertEqual(sum("TST synthetic contract note" in c for c in self.cards()), 1)
+            self.assertEqual(self.at.segmented_control(key=key).help, zf.label_help(raise_on))
+        # A label click on that list is another fragment-only rerun.
+        self.at.segmented_control(key=key).set_value("medium")
+        self.fragment_rerun()
+        self.assertEqual(self.api.posts[-1][1]["label"], "medium")
+        self.assertEqual([t.value for t in self.at.toast], [RAISED_TOAST.format("Medium")])
+        # The next full run draws the guide again, worded by the latest answer.
+        self.api.missing.discard("/v1/stats")
+        self.api.raise_on = False
+        zf.get_json.clear()
+        self.run_app()
+        self.assert_guide(False)
+        self.fragment_rerun()
+        self.assert_guide(False)
+
+    def test_a_rc_5_fragment_rerun_after_a_full_run_that_raised_before_the_feed(self):
+        self.with_raise_card(True)
+        self.open_aux()
+        self.assert_guide(True)
+        with mock.patch.object(zf, "_metrics", side_effect=RuntimeError("synthetic failure")):
+            self.at.run()
+        self.assertIn("synthetic failure", " ".join(e.value for e in self.at.exception))
+        self.assertEqual(self.cards(), [])
+        self.api.raise_on = False
+        zf.get_json.clear()
+        self.fragment_rerun()
+        self.assertEqual(sum("Syn Robotics synthetic update" in c for c in self.cards()), 1)
+        self.assertEqual(self.at.segmented_control(key=zf.card_key(zf.AUXILIARY, RAISE_AUX)).help, zf.LABEL_HELP_PLAIN)
+        self.run_app()
+        self.assert_guide(False)
