@@ -17,13 +17,15 @@
 // an independent count by cause, so a new hide inside the feed's own WHERE turns the tile red.
 // Kill switch (Worker secret): LEDGER_CHECKS=off returns before any database call.
 import { SEAL_TRIGGERS, EVIDENCE_SEAL_TRIGGERS, universeFor } from "./ledger.js";
+import { intakeCheck, traceOn } from "./intake-trace.js"; // INTAKE_TRACE: the intake tile
 import { LEDGER_CURRENT_SQL } from "./ledger-backfill.js";
+import { textKeptCheck, textCutsCheck } from "./text-checks.js"; // document store (DOC_STORE), cut record (CUT_MANIFEST): text tiles
 import { json, nowIso, universeSql, HELD_SQL, rivalDroppedSql, rivalOnCoverageSql } from "./lib.js";
 import { whyKeptCheck } from "./why-kept.js"; // FULL_WHY: the why_kept tile
 
 // The checks, in the order they run (partition reads what events and retractions wrote).
 export const CHECKS = Object.freeze(["seal", "evidence_seal", "counts", "conservation", "events", "retractions", "partition", "stamps",
-  "versions", "journal", "runs", "valve_coverage", "valve_aux", "why_kept"]);
+  "versions", "journal", "runs", "valve_coverage", "valve_aux", "text_kept", "intake", "text_cuts", "why_kept"]);
 // Rows written by POST /v1/admin/ledger {action: "report"} (the backup tool, the reachability check).
 export const REPORTED = Object.freeze(["backup", "reachable"]);
 const LABEL = Object.freeze({
@@ -40,7 +42,10 @@ const LABEL = Object.freeze({
   runs: "Grading runs recorded",
   valve_coverage: "Coverage For You shows every card it should",
   valve_aux: "Auxiliary For You shows every card it should",
+  intake: "Every collected row is stored or counted as unrouted",
   ran: "The daily check ran",
+  text_kept: "Every fetched text is kept",
+  text_cuts: "Graded items whose excerpt left out a figure or a filing item",
   backup: "The local copy is whole",
   why_kept: "Grader notes kept in full", // FULL_WHY
   reachable: "Every grade can be reached",
@@ -584,10 +589,13 @@ async function valveCheck(c, pipe) {
 }
 
 const RUNNERS = {
+  text_kept: textKeptCheck, // document store (DOC_STORE)
+  text_cuts: textCutsCheck, // cut record (CUT_MANIFEST)
   seal: sealCheck, evidence_seal: evidenceSealCheck, counts: countsCheck, conservation: conservationCheck, events: eventsCheck,
   retractions: retractionsCheck, partition: partitionCheck, stamps: stampsCheck, versions: versionsCheck, journal: journalCheck, runs: runsCheck,
   why_kept: whyKeptCheck, // FULL_WHY (why-kept.js)
   valve_coverage: (c) => valveCheck(c, "coverage"), valve_aux: (c) => valveCheck(c, "aux"),
+  intake: intakeCheck,
 };
 
 async function writeRow(c, row) {
@@ -603,7 +611,8 @@ async function writeRow(c, row) {
 // Every check of CHECKS for one UTC day, then the 'ran' row. dry: compute and write nothing (no repair either).
 // deps: { tickers, muted, feeds: { coverage, aux } } from index.js (the valve count).
 export async function runChecks(env, { now = Date.now(), day, dry = true, deps = {} } = {}) {
-  const c = { db: env.DB, now: Number(now), day: day ?? dayOf(Number(now) - DAY), dry: dry !== false, deps, universe: universeFor(), writeFailed: 0 };
+  const c = { db: env.DB, news: env.NEWS, trace: traceOn(env), now: Number(now), day: day ?? dayOf(Number(now) - DAY), dry: dry !== false, deps, universe: universeFor(),
+    writeFailed: 0 };
   const start = Date.now();
   const rows = [];
   for (const id of CHECKS) {

@@ -395,7 +395,7 @@ test("ops: grades_today classes a re-grade, a budgeted first grade, a fast-path 
 });
 
 test("ops: released_by_source_today lists per-source releases with the per_source cap", async () => {
-  const env = newEnv();
+  const env = newEnv({ INTAKE_DEFAULTS: "off" });
   addRuns(env, endingAt(HALF, NOW - 5 * MIN));
   const rel = (add, key, n, when = ago(HOUR)) => { for (let i = 0; i < n; i++) add(env, { source_key: key, admit: "seed_fresh", released_at: when }); };
   rel(addItem, "synthetic_a", 4);

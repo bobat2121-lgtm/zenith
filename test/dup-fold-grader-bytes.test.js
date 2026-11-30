@@ -325,10 +325,28 @@ async function viewDigests(extra = {}) {
       const portal = path.startsWith("/p/");
       const r = portal ? await send(e, "GET", path, undefined, null, { cookie }) : await send(e, "GET", path, undefined, "app");
       assert.equal(r.status, 200, `${key}: ${r.text.slice(0, 200)}`);
-      out[key] = { body: `${r.status} ${sha(normalize(portal ? mainOf(r.text) : `${r.ct}\n${r.cc}\n${r.text}`))}`, sql: sha(normalize(spy.seen.join("\n;\n"))) };
+      out[key] = { body: `${r.status} ${sha(normalize(portal ? mainOf(r.text) : `${r.ct}\n${r.cc}\n${asRecorded(path, r.text)}`))}`,
+        sql: sha(normalize(spy.seen.filter((sql) => !LATER_READS.some((re) => re.test(sql))).join("\n;\n"))) };
     }
     return out;
   });
+}
+
+// The item record gained parts after this recording: the document store's `documents` key and the cut record's `cuts` key, each with one metadata read,
+// and the full grader notes (FULL_WHY): the `fullwhys` key, `why_full` on each grade (the item's and its twin's) and
+// one read of grade_full_whys.
+// Each has its own tests. They are taken out before the digest, so the recording still pins every other byte and
+// every statement the views prepared when it was made.
+const LATER_KEYS = ["documents", "cuts", "fullwhys"];
+const LATER_GRADE_KEYS = ["why_full"];
+const LATER_READS = [/\bFROM doc_texts\b/, /\bFROM doc_cuts\b/, /\bFROM grade_full_whys\b/];
+function asRecorded(path, text) {
+  if (!path.startsWith("/v1/item?")) return text;
+  const record = JSON.parse(text);
+  assert.equal(JSON.stringify(record), text, "the item record is compact JSON, so taking a key out changes nothing else");
+  for (const key of LATER_KEYS) delete record[key];
+  for (const g of [...(record.grades || []), ...(record.twin?.grades || [])]) for (const key of LATER_GRADE_KEYS) delete g[key];
+  return JSON.stringify(record);
 }
 
 function recorded() {
@@ -339,7 +357,7 @@ test("DF-0: the fixture holds the grader routes' and the views' digests recorded
   assert.ok(T && T2, "two plain covered tickers");
   assert.ok(!COVERED.tickers.includes("SYNQX"), "the no-longer-covered probe is not a covered ticker");
   const grader = await graderDigests({ DUP_FOLD: "off" });
-  const views = await viewDigests({ DUP_FOLD: "off", FULL_WHY: "off" }); // FULL_WHY off: the full note adds to the item record
+  const views = await viewDigests({ DUP_FOLD: "off" });
   if (process.env.DF_RECORD === "1") writeFileSync(FIXTURE, `${JSON.stringify({ about: ABOUT, grader, views }, null, 1)}\n`);
   const want = recorded();
   assert.equal(want.about, ABOUT);
@@ -360,7 +378,7 @@ test("DF-1: every grader route answers the recorded bytes with DUP_FOLD unset, o
 test("DF-2: with DUP_FOLD off every view answers the recorded bytes and prepares the recorded SQL texts", async () => {
   const want = recorded().views;
   for (const value of ["off", "OFF", " Off "]) {
-    const got = await viewDigests({ DUP_FOLD: value, FULL_WHY: "off" }); // FULL_WHY off: the full note adds to the item record
+    const got = await viewDigests({ DUP_FOLD: value });
     assert.deepEqual(Object.keys(got).sort(), Object.keys(want).sort(), `the same views, DUP_FOLD=${JSON.stringify(value)}`);
     for (const [view, digest] of Object.entries(want)) assert.deepEqual(got[view], digest, `${view} DUP_FOLD=${JSON.stringify(value)}`);
   }

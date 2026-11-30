@@ -570,7 +570,7 @@ test("FW-7: the tile runs in the daily checks with its label; a missing table wr
   seq = 0;
   await fixedClock(async () => {
     assert.ok(LC.CHECKS.includes("why_kept"));
-    assert.equal(LC.CHECKS.at(-1), "why_kept");
+    assert.equal(LC.CHECKS[16], "why_kept");
     const env = freshEnv();
     const c = await claimCoverage(env, 1);
     await send(env, "POST", "/v1/grades", fileOf(c, [covGrade(c.ids[0], { why: note(1200, "a ") })]));

@@ -85,12 +85,13 @@ export function foldSql({ pipeline = "coverage", universe, muted } = {}) {
 }
 
 // Fold rows grouped by the original's id: { byId: Map(String(id) -> rows, newest first), cut } where
-// cut says the read hit FOLD_CAP.
+// cut says the read hit FOLD_CAP. A duplicate that names itself shows on its own (self), never under itself.
 export function groupFolds(rows) {
   const list = Array.isArray(rows) ? rows : [];
   const byId = new Map();
   for (const r of list.slice(0, FOLD_CAP)) {
     const k = String(r.of_id);
+    if (k === String(r.item_id)) continue;
     if (!byId.has(k)) byId.set(k, []);
     byId.get(k).push(r);
   }
@@ -128,14 +129,15 @@ export function foldOf(folds, itemId, pipeline = "coverage") {
 // The duplicates a feed shows on their own: the feed's own select list, its grade join written as a
 // condition (shown), its label join, and every other condition of its WHERE (paging included), for
 // duplicate grades whose guard is not ''. Coverage plans on idx_grades_band_graded (band=?), then
-// each item by its primary key; aux reads aux_grades first (no band index on it yet).
+// each item by its primary key; aux reads aux_grades first (no band index on it yet). One row past
+// GUARD_ROWS_CAP is read, so the merge can tell when the cap cut the page.
 export function guardRowsSql({ pipeline = "coverage", select, shown, joins = "", where = [], guard }) {
   const aux = pipeline === "aux";
   return `SELECT ${select}, NULLIF(${guard}, '') AS dup_check
     FROM ${aux ? "aux_grades g CROSS JOIN aux_items i" : "grades g INDEXED BY idx_grades_band_graded CROSS JOIN items i"} ON i.id = g.item_id
     ${joins}
     WHERE ${["g.band = 'duplicate'", shown, ...where, `NULLIF(${guard}, '') IS NOT NULL`].join(" AND ")}
-    ORDER BY pinned DESC, ${aux ? "i.nm_rowid" : "i.id"} DESC LIMIT ${GUARD_ROWS_CAP}`;
+    ORDER BY pinned DESC, ${aux ? "i.nm_rowid" : "i.id"} DESC LIMIT ${GUARD_ROWS_CAP + 1}`;
 }
 
 // Runs one statement; its rows, or null on any error.
@@ -156,14 +158,20 @@ export async function auxOrderKeys(db, ids) {
   return rows ? new Map(rows.map((r) => [Number(r.id), Number(r.nm_rowid)])) : null;
 }
 
-// Guard rows into a feed page in the feed's order (pinned first, then key, newest first). A full
-// page keeps only the guard rows that sort above its last row (the next page holds the rest); a
-// short page keeps them all. The base rows keep their order and count.
+// Guard rows into a feed page in the feed's order (pinned first, then key, newest first): { items, cut }.
+// A full page keeps only the guard rows that sort above its last row (the next page holds the rest); a
+// short page keeps them all. A guard row whose item is already a base row (graded between the two
+// reads) is dropped: the base row stays. extra: the guard read in its order, up to GUARD_ROWS_CAP + 1
+// rows; the first GUARD_ROWS_CAP are used, and cut says the row past them would have been kept (more
+// duplicates shown on their own belong on this page than it carries). The base rows keep their order and count.
 export function mergeGuardRows(base, extra, { full, key }) {
   const above = (a, b) => (a.pinned !== b.pinned ? a.pinned > b.pinned : key(a) > key(b));
   const last = base[base.length - 1];
-  const keep = full && last ? extra.filter((r) => above(r, last)) : extra;
-  if (!keep.length) return base;
+  const fits = (r) => !full || !last || above(r, last);
+  const cut = extra.length > GUARD_ROWS_CAP && fits(extra[GUARD_ROWS_CAP]);
+  const ids = new Set(base.map((r) => r.item_id));
+  const keep = extra.slice(0, GUARD_ROWS_CAP).filter((r) => fits(r) && !ids.has(r.item_id));
+  if (!keep.length) return { items: base, cut };
   const out = [];
   let j = 0;
   for (const r of base) {
@@ -171,5 +179,5 @@ export function mergeGuardRows(base, extra, { full, key }) {
     out.push(r);
   }
   while (j < keep.length) out.push(keep[j++]);
-  return out;
+  return { items: out, cut };
 }

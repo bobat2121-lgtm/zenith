@@ -22,7 +22,7 @@ const EARLIER = "2026-11-20T08:00:00.000Z";
 const at = (day, k) => `${day}T${String(1 + Math.floor(k / 60)).padStart(2, "0")}:${String(k % 60).padStart(2, "0")}:00.000Z`;
 const plain = (rows) => rows.map((r) => ({ ...r }));
 const newEnv = (extra = {}) => {
-  const env = { DB: zenithDb(), NEWS: newsDb(), ...TOKENS, ...extra };
+  const env = { DB: zenithDb(), NEWS: newsDb(), ...TOKENS, INTAKE_DEFAULTS: "off", ...extra };
   env.DB.db.prepare("INSERT INTO meta (key, value) VALUES ('nm_cursor', '0'), ('aux_nm_cursor', '0'), ('aux_cs_cursor', 'done'), ('aux_rv_cursor', 'done')").run();
   return env;
 };
@@ -194,7 +194,7 @@ test("aux ingest applies the same cap", async () => {
 test("REGRESSION an aux catch-up counts rows it finds already stored once, from the DB count only", async () => {
   // An existing zenith-db mid rival catch-up (aux_rv_cursor not done): the main
   // scan already stored 6 of a rival source's day-A rows; 5 more are not stored.
-  const env = { DB: zenithDb(), NEWS: newsDb(), ...TOKENS };
+  const env = { DB: zenithDb(), NEWS: newsDb(), ...TOKENS, INTAKE_DEFAULTS: "off" };
   const key = "pixxel";
   nm(env, { source_key: key, first_seen: EARLIER, title: "Pixxel earlier news" });
   for (let k = 0; k < 11; k++) nm(env, { source_key: key, first_seen: at(DAY_A, k), title: `Pixxel launches satellite ${k}` });

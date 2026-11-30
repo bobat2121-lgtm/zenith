@@ -179,7 +179,7 @@ test("B-T18 a held seed_fresh canonical plus a later fast-path media copy: the h
 });
 
 test("B-T19 not held: a copy of a skipped row, a copy 15 days later, an own release after a media copy; a stale copy keeps stale_on_arrival and gets no keys", async () => {
-  const env = newEnv();
+  const env = newEnv({ INTAKE_STALE_LINE: "off" });
   seed(env, "volvo_autonomous", "aur_rel", "rcat_rel");
   const stale = nm(env, { source_key: "volvo_autonomous", first_seen: ago(3 * DAY), published: ago(33 * DAY), title: "Acme Robotics opens a plant in Ohio" });
   const after = nm(env, { source_key: "aur_rel", first_seen: ago(DAY), title: "Acme Robotics opens a plant in Ohio" });

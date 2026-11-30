@@ -20,7 +20,12 @@ import { textClass, visibleBudgets } from "./text-class.js";
 import { mutedSources } from "./tuning.js";
 import { isOfficialRecord, isFpdsSource, isRegisterSource, groupAffects } from "./records.js";
 import { budgetSettings, fastPathCounter } from "./budget.js";
+// INTAKE_STALE_LINE, INTAKE_DEFAULTS: the 21-day late line and the no-ceiling budget values (intake-gates.js).
+import { gateEnv, staleLineOn } from "./intake-gates.js";
 import { storyPlanner, storyDedupOn, hasFeedText, storyOfSql, storyOfArgs, swapStatement } from "./story.js";
+// INTAKE_TRACE: the news-monitor rows neither pipeline stores, counted once a run (intake-trace.js).
+import { traceOn, newTally, noteUnrouted, traceUnrouted } from "./intake-trace.js";
+import { auxRoute } from "./aux-route.js";
 
 // Windowing, shared with the auxiliary ingest (auxiliary.js).
 export const BATCH = 400;
@@ -153,11 +158,13 @@ export const isDecisionRow = (r) => String(r?.source_key ?? "").startsWith("legi
 // The gate's context for one row (lib.js arrivalGate). fpds: an FPDS source
 // (records.js isFpdsSource). decision: a Legistar decision row. register: a
 // register source (records.js isRegisterSource; phase 2). capped: the row's
-// source is at the day's fast-path cap (budget.js fastPathCounter).
-export function gateContext(r, pipeline, first, park, { capped = false } = {}) {
+// source is at the day's fast-path cap (budget.js fastPathCounter). lateLine:
+// the rubric's 21-day line (INTAKE_STALE_LINE, intake-gates.js), passed only
+// by each ingest's real gate call.
+export function gateContext(r, pipeline, first, park, { capped = false, lateLine = false } = {}) {
   return { pipeline, record: isOfficialRecord(r), seed: isSeedRow(r, first), burst: park.has(archiveGroupKey(r.source_key, r.first_seen)),
     ownLane: isOwnLane(r.source_key), sec: isSecItem(r), fpds: isFpdsSource(r.source_key), decision: isDecisionRow(r),
-    register: isRegisterSource(r.source_key), capped };
+    register: isRegisterSource(r.source_key), capped, lateLine };
 }
 
 // The park UPDATE for a group that is a burst in this window: parks what the
@@ -281,7 +288,21 @@ export function routeFor(r, cp, match = MATCH, media = MEDIA_MATCH, aux) {
   return routeCp(r?.title, cp, match, media);
 }
 
+// INTAKE_TRACE: one tally for the run; the run's one write follows the window loop on every exit, after the
+// cursors and under a timer, so a throw in a later window still counts the windows already committed.
+// traceUnrouted never throws (intake-trace.js), so the loop's own error propagates unchanged.
 export async function ingest(env) {
+  const trace = traceOn(env) ? newTally(env) : null;
+  let out, unrouted = 0;
+  try {
+    out = await ingestWindows(env, trace);
+  } finally {
+    if (trace) unrouted = await traceUnrouted(env, trace, nowIso());
+  }
+  return unrouted > 0 ? { ...out, unrouted } : out;
+}
+
+async function ingestWindows(env, trace) {
   const db = env.DB;
   const news = env.NEWS;
   let cursor = Number(await getMeta(db, "nm_cursor"));
@@ -292,15 +313,19 @@ export async function ingest(env) {
   let scanned = 0, inserted = 0, skipped = 0, parkedEarlier = 0, fromFeed = 0, held = 0, storyHeld = 0, storySwapped = 0, groupUnknown = 0;
   // A muted source's rows are stored skipped (source prefs, tuning.js).
   const muted = await mutedSources(db);
-  const fastCap = budgetSettings(env).fast_cap;
+  // INTAKE_DEFAULTS: an unset GATE_FAST_CAP reads as the no-ceiling value. INTAKE_STALE_LINE: the late line, for the real gate call only.
+  const fastCap = budgetSettings(gateEnv(env)).fast_cap, lateLine = staleLineOn(env);
   const dedupOn = storyDedupOn(env);
   const budgets = visibleBudgets(env);
+  // INTAKE_TRACE: the auxiliary ingest stores a row auxRoute names and Coverage does not own.
+  const auxStores = (r) => auxRoute(r.source_key) != null && !coverageOwner(r).owns;
   for (let b = 0; b < MAX_BATCHES; b++) {
     // Find the window end first so the cursor can advance past unmatched rows.
     const win = await news.prepare("SELECT MAX(rowid) AS hi, COUNT(*) AS n FROM (SELECT rowid FROM items WHERE rowid > ? ORDER BY rowid LIMIT ?)")
       .bind(cursor, BATCH).first();
     if (!win || win.hi == null) break;
-    const rows = (await newsRows(news, cursor, win.hi)).filter((r) => SOURCE_KEYS.has(r.source_key));
+    const scannedRows = await newsRows(news, cursor, win.hi); // INTAKE_TRACE: the whole window, before the source filter
+    const rows = scannedRows.filter((r) => SOURCE_KEYS.has(r.source_key));
     const now = nowIso();
     const stmts = [];
     const routed = rows.map((r) => ({ r, route: routeRow(r) })).filter((x) => x.route?.ticker);
@@ -335,11 +360,13 @@ export async function ingest(env) {
     });
     const story = await storyPlanner(db, "coverage", entries, { on: dedupOn });
     const holds = [], swaps = [];
+    const inserts = []; // INTAKE_TRACE: [nm_rowid, statement index] of each INSERT
     for (const e of entries) {
       const { r, route, feed } = e;
       // The arrival gate (lib.js arrivalGate): the stale gate, archive bursts,
       // and the admissions held for the daily grading budget (budget.js).
-      const gate = arrivalGate(r, gateContext(r, "coverage", first, park, { capped: fast.capped(r) }));
+      // INTAKE_STALE_LINE: not for a muted source, whose late row keeps stale_on_arrival (so Left out's Grade it still takes it).
+      const gate = arrivalGate(r, gateContext(r, "coverage", first, park, { capped: fast.capped(r), lateLine: lateLine && !muted.has(r.source_key) }));
       let reason = skipOf(r, route, gate);
       // A copy the gate admitted, whose canonical is claimable, takes no budget slot.
       const d = story.decide(e, reason ? null : gate.admit);
@@ -350,6 +377,7 @@ export async function ingest(env) {
       if (!reason && !admit) fast.add(r);
       if (feed.status) fromFeed++;
       if (d.action === "hold") holds.push(stmts.length);
+      inserts.push([r.nm_rowid, stmts.length]);
       stmts.push(db.prepare(
         `INSERT OR IGNORE INTO items (nm_rowid, source_key, ticker, url, title, published, category, nm_first_seen, nm_notified, ingested_at, state, skip_reason, role, affects,
            excerpt, excerpt_status, excerpt_at, excerpt_source, excerpt_fallback, admit, story_key, story_of)
@@ -366,6 +394,7 @@ export async function ingest(env) {
     stmts.push(setMeta(db, "nm_cursor", win.hi));
     stmts.push(setMeta(db, "last_ingest_at", now));
     const res = await db.batch(stmts);
+    noteUnrouted(trace, scannedRows, { inserts, results: res, auxStores }); // INTAKE_TRACE: pure, no D1
     const swapSet = new Set(swaps);
     inserted += res.slice(updates, n).reduce((k, r, j) => k + (swapSet.has(updates + j) ? 0 : r.meta?.changes || 0), 0);
     storyHeld += holds.reduce((k, j) => k + (res[j]?.meta?.changes || 0), 0);

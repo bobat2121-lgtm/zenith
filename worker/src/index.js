@@ -60,6 +60,8 @@ import { secParties } from "./sec-parties.js";
 import { billLinesPass, HOLD_MINUTES, blockText, parseStored } from "./bill-lines.js";
 // Phase 2: the coverage claimable predicate (claimable.js), shared with the golden-set replay.
 import { coverageClaimableSql } from "./claimable.js";
+// INTAKE_DEFAULTS, COVERAGE_DRAIN: the no-ceiling budget values and the oldest-first claim drain (intake-gates.js).
+import { gateEnv, coverageDrain, drainCompare, DRAIN_ORDER } from "./intake-gates.js";
 // Grade ledger (migration 0030; ledger.js): what a claim served and what a submit stored, written after the response.
 import { ledgerClaim, ledgerSubmit, ledgerSubmitFailed, ledgerRead } from "./ledger.js";
 import { ledgerAdmin } from "./ledger-admin.js";
@@ -92,6 +94,9 @@ import { companyRoute } from "./company.js";
 import { itemRoute } from "./item-record.js";
 // Grade ledger (GL-B3): the archive, every grade with no time window (archive.js; SELECT only).
 import { archiveRoute } from "./archive.js";
+// Document store (DOC_STORE): the admin metadata route and the text stages at the end of the cron tick.
+import { docRoute } from "./doc-store.js";
+import { textStages } from "./text-stages.js";
 
 // Exported for the /v1 auth walk (test/v1-auth-walk.test.js); no behaviour change.
 export const ALLOW = {
@@ -162,6 +167,7 @@ export const ALLOW = {
   "GET /v1/item": ["app", "admin"],
   // Grade ledger (GL-B3): the archive (archive.js), read-only.
   "GET /v1/archive": ["app", "admin"],
+  "GET /v1/admin/doc": ["admin"], // Document store (DOC_STORE): a stored document's metadata, never its text (doc-store.js)
 };
 
 async function readJson(request) {
@@ -189,12 +195,14 @@ async function claim(env, body) {
   // autonomy lines are being read, at most HOLD_MINUTES after ingest (bill-lines.js).
   // Phase 0 gates: a held row (admitted, not yet released by budget.js) is never claimed.
   // Phase 2: the predicate lives in claimable.js (string-identical), shared with the replay's live check.
+  // COVERAGE_DRAIN=on only: with a backlog (rows first seen before the cutoff) those come first, oldest first; else the same text.
+  const drain = await coverageDrain(env, env.DB, now);
   await env.DB.prepare(
     `UPDATE items SET state='claimed', claim_id=?1, claimed_until=?2, attempts=attempts+1
       WHERE id IN (SELECT id FROM items WHERE ${coverageClaimableSql("?3", "?5")}
-                    ORDER BY (excerpt_status IS NULL), nm_first_seen DESC, id DESC LIMIT ?4)
+                    ORDER BY ${drain.backlog ? DRAIN_ORDER : "(excerpt_status IS NULL), nm_first_seen DESC, id DESC"} LIMIT ?4)
         AND (state='pending' OR (state='claimed' AND claimed_until < ?3))`,
-  ).bind(claimId, until, now, limit, nowIso(Date.now() - HOLD_MINUTES * 60_000)).run();
+  ).bind(claimId, until, now, limit, nowIso(Date.now() - HOLD_MINUTES * 60_000), ...(drain.backlog ? [drain.cutoff] : [])).run();
   let items = (await env.DB.prepare(
     `SELECT ${ITEM_COLS}, i.excerpt, i.excerpt_status, i.bill_lines, i.admit FROM items i WHERE i.claim_id = ? ORDER BY i.nm_first_seen DESC`,
   ).bind(claimId).all()).results || [];
@@ -207,7 +215,7 @@ async function claim(env, body) {
   let trimmed = 0;
   if (maxChars && items.length > 1) {
     const desc = (a, b) => (a < b ? 1 : a > b ? -1 : 0);
-    const order = [...items].sort((a, b) => (a.excerpt_status == null) - (b.excerpt_status == null)
+    const order = [...items].sort(drain.backlog ? drainCompare(drain.cutoff) : (a, b) => (a.excerpt_status == null) - (b.excerpt_status == null)
       || desc(a.first_seen ?? "", b.first_seen ?? "") || Number(b.item_id) - Number(a.item_id));
     const keep = new Set();
     let used = 0;
@@ -474,13 +482,15 @@ async function feed(env, url, opts = {}) {
   }
   if (!fold) return json({ items: rows, next_before_id: next, raise_on: tuned });
   // DUP_FOLD: guard rows in the base order (not counted in limit; the cursor is the base rows'), then the fold.
-  const items = alone?.length ? mergeGuardRows(rows, alone, { full: rows.length === limit, key: (r) => r.item_id }) : rows;
+  // dups_alone_cut: the guard-rows read hit its cap with more of them due on this page.
+  const merged = alone?.length ? mergeGuardRows(rows, alone, { full: rows.length === limit, key: (r) => r.item_id }) : { items: rows, cut: false };
+  const items = merged.items;
   const folds = await loadFolds(env.DB, "coverage", items.map((r) => r.item_id), { universe: IN_UNIVERSE, muted: MUTED_SQL });
   for (const r of items) {
     const dups = foldOf(folds, r.item_id, "coverage");
     if (dups) r.dups = dups;
   }
-  return json({ items, next_before_id: next, raise_on: tuned, ...(folds?.cut ? { dups_cut: true } : {}) });
+  return json({ items, next_before_id: next, raise_on: tuned, ...(folds?.cut ? { dups_cut: true } : {}), ...(merged.cut ? { dups_alone_cut: true } : {}) });
 }
 
 // Records a label against the grade being shown: grade_id, or ticker (that
@@ -673,12 +683,12 @@ async function requeue(env, body, who) {
   // Phase 0 gates: turns skipped rows into held rows for the daily budget (budget.js). Not before 2026-11-29; dry_run first.
   // rescueSkipped writes its own audit row (its ids span both tables).
   if (body?.mode === "rescue") {
-    const r = await rescueSkipped(env, body, { who });
+    const r = await rescueSkipped(gateEnv(env), body, { who }); // INTAKE_DEFAULTS: the budget it reports
     return json(r, r.error ? 400 : 200);
   }
   // Phase 2: story_dup copies back as held rows (budget.js storyRelease), the dedup rollback; writes its own audit row.
   if (body?.mode === "story_release") {
-    const r = await storyRelease(env, body, { who });
+    const r = await storyRelease(gateEnv(env), body, { who }); // INTAKE_DEFAULTS: the budget it reports
     return json(r, r.error ? 400 : 200);
   }
   if (body?.mode) return json({ error: "mode must be late_flags, sec_excerpts, rescue or story_release (or pass item_ids)" }, 400);
@@ -829,6 +839,7 @@ export default {
       case "GET /v1/search": return searchRoute(env, url, { tickers: COVERED.tickers, muted: MUTED_SQL });
       case "GET /v1/item": return itemRoute(env, url, { tickers: COVERED.tickers, muted: MUTED_SQL, who });
       case "GET /v1/archive": return archiveRoute(env, url, { tickers: COVERED.tickers, muted: MUTED_SQL, who });
+      case "GET /v1/admin/doc": return docRoute(env, url, { who }); // Document store (DOC_STORE)
     }
     return json({ error: "not found" }, 404);
   },
@@ -854,7 +865,8 @@ export default {
         try { console.log("story orphans", JSON.stringify(await storyOrphans(env, { now: event.scheduledTime }))); } catch (e) { console.error("story orphans failed", e?.stack || e); }
       }
       // Phase 0 gates: release held rows under the daily grading budget (budget.js).
-      try { console.log("gate budget", JSON.stringify(await releaseHeld(env))); } catch (e) { console.error("gate budget failed", e?.stack || e); }
+      // INTAKE_DEFAULTS: an unset GATE_* secret reads as the no-ceiling value (intake-gates.js).
+      try { console.log("gate budget", JSON.stringify(await releaseHeld(gateEnv(env)))); } catch (e) { console.error("gate budget failed", e?.stack || e); }
       // Phase 2 Part A: shadow read of aux record and issuer pages (aux-text.js); AUX_TEXT_PER_TICK=0 stops it.
       try { console.log("aux text", JSON.stringify(await enrichAuxText(env))); } catch (e) { console.error("aux text failed", e?.stack || e); }
       // One-time aux-entity backfill into the expansion queue (D4); a no-op once done.
@@ -872,6 +884,8 @@ export default {
         try { const r = await ledgerTick(env, { now: event.scheduledTime, ...ledgerDeps(env) }); if (r.ran) console.log("ledger", JSON.stringify(r)); }
         catch (e) { console.warn("ledger: tick unavailable", String(e?.message || e).slice(0, 200)); }
       }
+      // Document store (DOC_STORE): the text stages, last in the tick and silent (text-stages.js).
+      try { await textStages(env, { now: event.scheduledTime }); } catch (e) { console.warn("text stages unavailable", String(e?.message || e).slice(0, 200)); }
     })());
   },
 };

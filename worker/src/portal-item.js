@@ -21,6 +21,7 @@ import { denied } from "./portal-stub.js";
 import { fmtEt } from "./et.js";
 import { loadItemRecord, parseItemQuery, QUOTED_LEVELS, dupFoldOn, DUP_CHECK_TEXT, fullWhyOn } from "./item-record.js"; // DUP_FOLD, FULL_WHY: the switches, the guard words
 import { ledgerUniverse } from "./grade-current.js";
+import { documentsPart, leftOutPart } from "./portal-item-text.js"; // document store (DOC_STORE), cut record (CUT_MANIFEST)
 
 const PATH = "/p/item";
 const NOT_FOUND = { title: "Item", active: "", body: html`<p class="empty">No such item.</p>`, status: 404 };
@@ -114,9 +115,12 @@ function tickerTag(t, ctx) {
   return h ? html`<a class="tk" href="${h}">${t}</a>` : html`<span class="tk">${t || ""}</span>`;
 }
 
-// DUP_FOLD: a duplicate grade with a guard word (item-record.js dup_check) adds one sentence: it shows as its own card.
-function dupLine(g) {
-  const alone = typeof g.dup_check === "string" && g.dup_check ? html`<p class="meta">Shown as its own card, flagged: ${DUP_CHECK_TEXT[g.dup_check] || g.dup_check}.</p>` : "";
+// DUP_FOLD: the grade the card shows (ctx.aloneGrade: the item's current grade, set only when no view hides the item),
+// a duplicate with a guard word (item-record.js dup_check), adds one sentence: it shows as its own card. Any other
+// grade keeps its word in the record only.
+function dupLine(g, ctx) {
+  const alone = typeof g.dup_check === "string" && g.dup_check && ctx.aloneGrade === `${g.pipeline}:${g.grade_id}`
+    ? html`<p class="meta">Shown as its own card, flagged: ${DUP_CHECK_TEXT[g.dup_check] || g.dup_check}.</p>` : "";
   if (g.dup_of === null || g.dup_of === undefined || g.dup_of === "") return alone;
   const s = String(g.dup_of);
   if (!/^\d{1,12}$/.test(s)) return html`<p class="meta">duplicate of ${s}</p>${alone}`;
@@ -170,7 +174,7 @@ function gradeCard(g, ctx) {
   g.event_type ? html`<span class="ev">${g.event_type}</span>` : ""}${badges.map((b) => html`<span class="badge">${b}</span>`)}</div>
 ${g.why ? html`<p class="why">${g.why}</p>` : ""}${fullWhyPart(g)}${!aux && g.note_hook ? html`<p class="hook">${g.note_hook}</p>` : ""}
 <p class="meta">${meta1.join(" · ")}</p>
-${meta2.length ? html`<p class="meta">${meta2.join(" · ")}</p>` : ""}${dupLine(g)}
+${meta2.length ? html`<p class="meta">${meta2.join(" · ")}</p>` : ""}${dupLine(g, ctx)}
 ${inputPart(g)}
 </article>`;
 }
@@ -207,6 +211,8 @@ function recordPart(rec) {
     lines.push(html`<p class="meta">${filled([`Page text: status ${it.page.status || "none"}`, it.page.fetched_at ? `fetched ${when(it.page.fetched_at)}` : "",
       plural(Number(it.page.chars) || 0, "character")]).join(" · ")}</p>`);
   }
+  lines.push(...documentsPart(rec, when)); // document store (DOC_STORE): one line per stored document, metadata only
+  lines.push(...leftOutPart(rec)); // cut record (CUT_MANIFEST): what each stored excerpt left out
   lines.push(it.headline ? html`<p class="meta">Headline: ${it.headline}${it.headline_tag ? ` (${it.headline_tag})` : ""}. The current headline; earlier ones are not kept.</p>`
     : html`<p class="meta">No headline yet.</p>`);
   if (h.story_of !== null && h.story_of !== undefined) {
@@ -241,6 +247,8 @@ export async function itemView(vctx) {
   const rec = await loadItemRecord(vctx.env.DB, { kind: q.kind, id: q.id, tickers: ctx.tickers, muted: vctx.muted, universe: ledgerUniverse(vctx.who),
     fold: dupFoldOn(vctx.env), fullWhy: fullWhyOn(vctx.env) }); // DUP_FOLD, FULL_WHY
   if (!rec) return NOT_FOUND;
+  // DUP_FOLD: the one grade whose guard word is said as "shown as its own card".
+  ctx.aloneGrade = rec.hidden_by.length || rec.now.current_grade_id == null ? null : `${rec.kind}:${rec.now.current_grade_id}`;
   const grades = [...rec.grades, ...list(rec.twin?.grades)].sort(newestFirst);
   const labels = [...rec.labels, ...list(rec.twin?.labels)].sort(newestFirst);
   const scores = new Map(grades.map((g) => [`${g.pipeline}:${g.grade_id}`, g.score]));
