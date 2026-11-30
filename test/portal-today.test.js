@@ -53,7 +53,7 @@ async function item(env, over = {}, grade = null) {
 
 // --- T-1 ---------------------------------------------------------------------------------
 test("T-1: lead, digest, borderline and waiting in that order; an undated lead is a Digest; held, skipped, duplicate, muted and outside rows are absent", async () => {
-  const env = sessionEnv();
+  const env = sessionEnv({ DUP_FOLD: "off" }); // DUP_FOLD=off: the base's duplicate hide (the fold: test/dup-fold.test.js)
   const lead = await item(env, { published: ago(2 * HOUR) }, { score: 93 });
   const digest = await item(env, { published: ago(2 * HOUR) }, { score: 75 });
   const border = await item(env, { published: ago(2 * HOUR) }, { score: 55 });
@@ -195,7 +195,7 @@ test("T-6: Coming up lists a sheet entry dated tomorrow; one open makes exactly 
   const entry = { ticker: "TST", kind: "catalyst", start: tomorrow, end: tomorrow, precision: "day", text: "Synthetic catalyst <b>x</b>" };
   CALENDAR.push(entry, { ...entry, ticker: "TSTX", text: "Outside the universe" });
   try {
-    const base = sessionEnv();
+    const base = sessionEnv({ DUP_FOLD: "off" }); // DUP_FOLD=off: the base's duplicate hide (the fold: test/dup-fold.test.js)
     await item(base, {}, { score: 75 });
     await item(base, {}, { score: 12 });
     for (const path of ["/p/today", "/p/today?rejects=1", "/p/today?range=14d", "/p/today?range=14d&rejects=1"]) {
@@ -219,7 +219,7 @@ test("T-6: Coming up lists a sheet entry dated tomorrow; one open makes exactly 
       assert.match(coming, /<a href="\/p\/brief">Full calendar<\/a>/);
     }
     // The same six statements when no reject is in range.
-    const clean = sessionEnv();
+    const clean = sessionEnv({ DUP_FOLD: "off" }); // DUP_FOLD=off: the base's duplicate hide (the fold: test/dup-fold.test.js)
     await item(clean, {}, { score: 75 });
     for (const path of ["/p/today", "/p/today?rejects=1"]) {
       const spy = spyDb(clean.DB);
