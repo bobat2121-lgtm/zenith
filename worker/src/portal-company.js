@@ -13,12 +13,13 @@
 // cards). Links are built from parsed values with URLSearchParams; the raw query
 // string is never echoed. The view fails closed (403, no statement) unless
 // vctx.auth?.ok === true, and sets no headers.
-// Imports portal-html.js, portal-stub.js, company.js and et.js only (the portal
+// Imports portal-html.js, portal-stub.js, company.js, not-shown.js and et.js only (the portal
 // import rule, S18: company.js is the one module that may read news-monitor-db).
 import { html, itemCard, safeHref, tickerHref, TICKER_RE } from "./portal-html.js";
 import { denied } from "./portal-stub.js";
-import { companyData, redactError, SECTIONS, SECTION_ROWS, MAX_DAYS, DEFAULT_DAYS } from "./company.js";
+import { companyData, redactError, SECTIONS, SECTION_ROWS, MAX_DAYS, DEFAULT_DAYS, NOT_SHOWN_CAP } from "./company.js";
 import { etParts, addDays, fmtDay, fmtEt } from "./et.js";
+import { companyLine } from "./not-shown.js"; // NOT_SHOWN
 
 export const DAY_LINKS = [7, 14, 30];
 export const ERROR_CLIP = 80;
@@ -259,6 +260,9 @@ function section(name, data, ctx) {
     filled ? html`<p class="meta">${filled}</p>` : ""}${truncatedNote(name, data)}${inner}</section>`;
 }
 
+// The "Not shown here" line (NOT_SHOWN): only when the data carries not_shown (absent when off).
+const notShownLine = (data, T) => ("not_shown" in data ? companyLine(data.not_shown, { ticker: T, fromIso: data.from, cap: NOT_SHOWN_CAP }) : "");
+
 // --- The view -----------------------------------------------------------------------------------------
 
 export async function companyView(vctx) {
@@ -278,7 +282,7 @@ export async function companyView(vctx) {
 <nav class="presets" aria-label="Window">${dayLinks}</nav>
 <p><a href="${BRIEF_PATH}">Full calendar</a> · <a href="${searchHref(T)}">Search this company</a></p>
 <p class="quiet" data-new="${data.quiet?.new_24h ?? 0}">${data.quiet?.text || ""}</p>
-${counts}
+${counts}${notShownLine(data, T)}
 ${SECTIONS.map((name) => section(name, data, ctx))}`;
   return { title: T, active: "companies", body };
 }

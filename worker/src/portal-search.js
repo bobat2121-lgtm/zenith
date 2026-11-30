@@ -14,10 +14,11 @@
 //   - Highlighting matches on the raw text (search.js highlight) and escapes each
 //     segment, so a term never lands inside an HTML entity.
 //   - A failure is logged by its class name only, never q or the message.
-// Imports portal-html.js, portal-stub.js and search.js only (the portal import rule, S18).
+// Imports portal-html.js, portal-stub.js, search.js and not-shown.js only (the portal import rule, S18).
 import { html, parseRange, rangeControl, itemCard, tickerHref, safeReturn, RANGE_PRESETS } from "./portal-html.js";
 import { denied } from "./portal-stub.js";
-import { searchRows, highlight, SEARCH_DEFAULT_RANGE, SEARCH_MAX_DAYS, SEARCH_SCOPED_MAX_DAYS, SEARCH_MAX_Q, SEARCH_LIMIT, SEARCH_MAX_TERMS } from "./search.js";
+import { searchRows, highlight, SEARCH_DEFAULT_RANGE, SEARCH_MAX_DAYS, SEARCH_SCOPED_MAX_DAYS, SEARCH_MAX_Q, SEARCH_LIMIT, SEARCH_MAX_TERMS, SEARCH_NOT_SHOWN_CAP } from "./search.js";
+import { searchLine } from "./not-shown.js"; // NOT_SHOWN
 
 const PATH = "/p/search";
 const RUN_SITES = new Set(["same-origin", "none"]);
@@ -172,8 +173,11 @@ function results(result, cur, now) {
     const href = searchHref({ ...cur, cc: result.cursors.cc || "", ca: result.cursors.ca || "" });
     next = html`<p><a href="${href}" rel="next">Next</a></p>`;
   }
+  // The "Not shown here" line (NOT_SHOWN): only when the result carries not_shown (absent when off).
+  const notShown = "not_shown" in result ? searchLine(result.not_shown, { pipeline: result.pipeline, ticker: result.ticker, range: result.range,
+    cap: SEARCH_NOT_SHOWN_CAP }) : "";
   return html`<h2>Results for “${result.q}”</h2>
-<p class="meta">${n ? `${n} ${n === 1 ? "match" : "matches"} shown${best ? ", best first" : ", newest first"}` : "No matches."}</p>
+<p class="meta">${n ? `${n} ${n === 1 ? "match" : "matches"} shown${best ? ", best first" : ", newest first"}` : "No matches."}</p>${notShown}
 ${lines}
 ${result.results.map((r) => card(r, result.terms, now, returnTo))}
 ${next}`;
