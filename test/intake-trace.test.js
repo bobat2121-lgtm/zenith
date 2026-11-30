@@ -552,7 +552,7 @@ test("GU-7: the intake tile: ok when collected = stored + unrouted or nothing wa
     assert.deepEqual(r.others, base.others, `${what}: the other tiles`);
   }
   // The checks' own bookkeeping counts the new id.
-  assert.equal(C.CHECKS.at(-1), "intake");
+  assert.equal(C.CHECKS[14], "intake");
 });
 
 test("GU-7: the tile's and the write's statements read by index: no full scan of items, aux_items or intake_unrouted; news-monitor by one covering index scan", () => {
