@@ -22,7 +22,10 @@ from pathlib import Path
 
 import streamlit as st
 
-from zenith_feed import api_base, setting
+from zenith_feed import api_base, begin_run, setting
+
+# First: a full run counts even when it stops early (the feed's label guide reads it).
+begin_run()
 
 st.set_page_config(page_title="Zenith", page_icon="⚡", layout="centered")
 
