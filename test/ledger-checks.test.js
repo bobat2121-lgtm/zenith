@@ -1,6 +1,6 @@
 // Grade ledger GL-A4: the daily reconciliation (ledger-checks.js). The cron stage in three short windows
 // a day, the checks and their two insert-only repairs, the valve count against an independent count by
-// cause, GET /v1/ledger, and the reconcile and report actions of POST /v1/admin/ledger. Tests LC-1 to LC-14.
+// cause, GET /v1/ledger, and the reconcile and report actions of POST /v1/admin/ledger. Tests LC-1 to LC-15.
 // Synthetic rows only: TST / TS2 / TSTX tickers on rows written straight into the test database, syn_*
 // sources and run ids, example.com URLs, "Synthetic item N" titles. The valve fixtures and the
 // claim-and-submit flows need covered tickers: they are taken from the bundled covered.json at run time;
@@ -927,8 +927,9 @@ test("LC-12: a young grade is left alone: stored 1 minute before the check it ge
   assert.equal(one(env, "SELECT source FROM grade_events WHERE by_grade_id = ?", older.n.id).source, "reconcile");
 });
 
-// D1 refuses a LIKE or GLOB pattern over 50 bytes; node:sqlite does not, so only this lint can catch one before a deploy.
-test("LC-15: no LIKE or GLOB pattern in the Worker is over D1's 50 bytes, and the graded_at form check is the same rule in three short patterns", async () => {
+// D1 refuses a LIKE or GLOB pattern over 50 bytes; the test database does not enforce that, so this lint checks the literals.
+// Patterns bound at run time (search terms) are not covered here.
+test("LC-15: no LIKE or GLOB literal in the Worker is over D1's 50 bytes, and the graded_at form check is the same rule in three short patterns", async () => {
   const { readdirSync } = await import("node:fs");
   const { DatabaseSync } = await import("node:sqlite");
   const D1_PATTERN_MAX = 50;
