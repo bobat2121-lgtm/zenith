@@ -13,12 +13,17 @@
 // /p/api/feedback and the shell's existing submit handler). One more statement, none on a
 // 14-day range or with NEAR_MISS=off; a failure draws no strip. It adds a section and
 // changes nothing else on the page.
+// GL-C5, RAISE_LIFT=on only (lift.js; the caller passes the lift, else null and nothing here
+// changes): an unlabelled card the lift takes into a higher band moves to that section, out of
+// the card cap like a raised card; every lifted card carries "lifted by your tuning +N". The
+// strip keeps every card and only adds that badge.
 // No import reaches tuning.js, index.js or auxiliary.js (the portal import rule, S18).
 import { RAISE_RANK, placedBand, raiseWarnOnce } from "./raise.js";
 import { HELD_SQL, universeSql } from "./lib.js";
 import { html, safeHref, safeReturn, tickerHref } from "./portal-html.js";
 import { fmtAge } from "./et.js";
 import { nearMissOn, shelfSql, shelfFrom, NEAR_MAX } from "./near-miss.js";
+import { cardLift, liftedBand } from "./lift.js";
 
 // At most this many cards raised in the range but first seen before it; T4 reads one more,
 // so a full answer says "more raised cards may exist".
@@ -50,16 +55,16 @@ const placeScore = (r) => {
   return rank === null ? s : Math.max(s ?? rank, rank);
 };
 // a sorts before b: higher placement score, then higher id.
-const ahead = (a, b) => {
-  const ka = placeScore(a) ?? -Infinity, kb = placeScore(b) ?? -Infinity;
+const ahead = (a, b, key = placeScore) => {
+  const ka = key(a) ?? -Infinity, kb = key(b) ?? -Infinity;
   return ka !== kb ? ka > kb : Number(a.id) > Number(b.id);
 };
 // Inserts the moved cards into a section without reordering its own cards.
-function merge(list, add) {
+function merge(list, add, key = placeScore) {
   const out = [];
   let j = 0;
   for (const r of list) {
-    while (j < add.length && ahead(add[j], r)) out.push(add[j++]);
+    while (j < add.length && ahead(add[j], r, key)) out.push(add[j++]);
     out.push(r);
   }
   while (j < add.length) out.push(add[j++]);
@@ -71,42 +76,61 @@ function bySection(cards, rowBand) {
   return sections;
 }
 
-// placeToday(rows, raisedRows, { on, rowBand, splitRows, limit }) -> { split, sections, moved, more_raised, extraOf }
+// placeToday(rows, raisedRows, { on, rowBand, splitRows, limit, lift }) -> { split, sections, moved, lifted, more_raised, extraOf }
 //   rows: T1's rows; raisedRows: T4's rows (empty when T4 failed: the range's own cards,
 //   which carry their labels, are still regrouped). split: portal-today.js splitRows of
 //   the cards that did not move (the reject count and list, the cap), with hitLimit from
-//   T1's own length. sections: band -> cards in order. moved: how many cards moved.
-//   on false: exactly today's result.
-export function placeToday(rows, raisedRows, { on, rowBand, splitRows, limit }) {
-  if (!on) {
+//   T1's own length. sections: band -> cards in order. moved: how many cards a raise moved.
+//   lift (GL-C5, lift.js loadLift; null unless RAISE_LIFT=on): an unlabelled card of the
+//   range whose lifted score reaches a higher band moves there (lifted: how many did).
+//   on false and no lift: exactly today's result.
+export function placeToday(rows, raisedRows, { on, rowBand, splitRows, limit, lift = null }) {
+  if (!on && !lift) {
     const split = splitRows(rows);
-    return { split, sections: bySection(split.cards, rowBand), moved: 0, more_raised: false, extraOf: () => ({}) };
+    return { split, sections: bySection(split.cards, rowBand), moved: 0, lifted: 0, more_raised: false, extraOf: () => ({}) };
   }
   const seen = new Set(rows.map((r) => r.id));
   const extra = [];
-  for (const r of raisedRows || []) {
+  for (const r of on ? raisedRows || [] : []) {
     if (extra.length >= RAISED_EXTRA_CAP) break;
     if (seen.has(r.id)) continue;
     seen.add(r.id);
     extra.push(r);
   }
-  const moved = [...rows, ...extra].filter((r) => placedBand(rowBand(r), r.label) !== rowBand(r));
-  const movedIds = new Set(moved.map((r) => r.id));
+  const raisedTo = (r) => (on ? placedBand(rowBand(r), r.label) : rowBand(r));
+  const moved = [...rows, ...extra].filter((r) => raisedTo(r) !== rowBand(r));
+  const raisedIds = new Set(moved.map((r) => r.id));
+  // GL-C5: the lift of each unlabelled card of the range (a labelled card is never lifted).
+  const lifts = new Map();
+  if (lift) {
+    for (const r of rows) {
+      const a = cardLift({ pipeline: "coverage", label: r.label, score: r.score, source_key: r.source_key, ticker: r.grade_ticker ?? r.ticker }, lift);
+      if (a > 0) lifts.set(r.id, a);
+    }
+  }
+  const liftedTo = (r) => (lifts.has(r.id) ? liftedBand(rowBand(r), Number(r.score) + lifts.get(r.id)) : rowBand(r));
+  const liftMoved = rows.filter((r) => !raisedIds.has(r.id) && liftedTo(r) !== rowBand(r));
+  const all = liftMoved.length ? [...moved, ...liftMoved] : moved;
+  const movedIds = new Set(all.map((r) => r.id));
   const split = splitRows(rows.filter((r) => !movedIds.has(r.id)));
   split.hitLimit = rows.length >= limit;
   const sections = bySection(split.cards, rowBand);
+  const target = (r) => (raisedIds.has(r.id) ? raisedTo(r) : liftedTo(r));
+  // A card the lift moved sorts by its lifted score; every other card by placeScore.
+  const key = (r) => (lifts.has(r.id) && movedIds.has(r.id) ? Number(r.score) + lifts.get(r.id) : placeScore(r));
   const add = {};
-  for (const r of moved) (add[placedBand(rowBand(r), r.label)] ||= []).push(r);
+  for (const r of all) (add[target(r)] ||= []).push(r);
   for (const [band, list] of Object.entries(add)) {
-    list.sort((a, b) => (ahead(a, b) ? -1 : ahead(b, a) ? 1 : 0));
-    sections[band] = merge(sections[band] || [], list);
+    list.sort((a, b) => (ahead(a, b, key) ? -1 : ahead(b, a, key) ? 1 : 0));
+    sections[band] = merge(sections[band] || [], list, key);
   }
   const badge = { badges: ["raised by you"] };
   return {
-    split, sections, moved: moved.length, more_raised: (raisedRows || []).length > RAISED_EXTRA_CAP,
-    extraOf: (r) => (movedIds.has(r.id) ? badge : {}),
+    split, sections, moved: moved.length, lifted: liftMoved.length, more_raised: on && (raisedRows || []).length > RAISED_EXTRA_CAP,
+    extraOf: (r) => (raisedIds.has(r.id) ? badge : lifts.has(r.id) ? { badges: [liftBadge(lifts.get(r.id))] } : {}),
   };
 }
+const liftBadge = (n) => `lifted by your tuning +${n}`;
 
 // --- GL-C3: the near-miss strip ---------------------------------------------------------------
 export const SHELF_CAP = 12;
@@ -127,7 +151,7 @@ export function shelfRows(db, env, { tickers, muted, now, from }) {
 
 // One compact card: the grader's ticker, score, band and event, the title, why, source
 // and age, and one Raise button (label medium on the shown grade's ticker).
-export function shelfCard(row, { now = Date.now(), returnTo = "/p/today" } = {}) {
+export function shelfCard(row, { now = Date.now(), returnTo = "/p/today", lifted = 0 } = {}) {
   const n = Number(row.item_id ?? row.id);
   const itemId = Number.isInteger(n) ? n : "";
   const t = row.grade_ticker || row.ticker || "";
@@ -139,7 +163,8 @@ export function shelfCard(row, { now = Date.now(), returnTo = "/p/today" } = {})
   return html`<article class="card near" id="n${itemId}">
 <div class="top">${tHref ? html`<a class="tk" href="${tHref}">${t}</a>` : html`<span class="tk">${t}</span>`}${
   row.score === null || row.score === undefined ? "" : html`<span class="score">${row.score}</span>`}${
-  row.band ? html`<span class="band">${row.band}</span>` : ""}${row.event_type ? html`<span class="ev">${row.event_type}</span>` : ""}</div>
+  row.band ? html`<span class="band">${row.band}</span>` : ""}${row.event_type ? html`<span class="ev">${row.event_type}</span>` : ""}${
+  lifted > 0 ? html`<span class="badge">${liftBadge(lifted)}</span>` : ""}</div>
 <h3>${href ? html`<a href="${href}" target="_blank" rel="noopener noreferrer">${title}</a>` : title}</h3>
 ${row.why ? html`<p class="why">${row.why}</p>` : ""}
 <p class="meta">${meta.join(" · ")}</p>
@@ -152,13 +177,15 @@ ${row.why ? html`<p class="why">${row.why}</p>` : ""}
 </form></article>`;
 }
 
-// shelfStrip(rows, { now, returnTo, more: { href, text } }) -> markup, or "" with no rows.
+// shelfStrip(rows, { now, returnTo, more: { href, text }, lift }) -> markup, or "" with no rows.
 // It starts with a newline and sits on the template line before <h2>Elsewhere</h2>, so
 // removing it leaves the page as it was. A row beyond SHELF_CAP prints the "more" line.
-export function shelfStrip(rows, { now = Date.now(), returnTo = "/p/today", more = null } = {}) {
+// lift (GL-C5, null unless RAISE_LIFT=on): the same cards, a lifted one with its badge.
+export function shelfStrip(rows, { now = Date.now(), returnTo = "/p/today", more = null, lift = null } = {}) {
   const list = Array.isArray(rows) ? rows : [];
   if (!list.length) return "";
-  const cards = list.slice(0, SHELF_CAP).map((r) => shelfCard(r, { now, returnTo }));
+  const lifted = (r) => (lift ? cardLift({ pipeline: "coverage", score: r.score, source_key: r.source_key, ticker: r.grade_ticker ?? r.ticker }, lift) : 0);
+  const cards = list.slice(0, SHELF_CAP).map((r) => shelfCard(r, { now, returnTo, lifted: lifted(r) }));
   const moreLine = list.length > SHELF_CAP && more && typeof more.href === "string"
     ? html`
 <p class="meta">More below your line: <a href="${more.href}">${more.text}</a></p>` : "";

@@ -31,6 +31,8 @@ import { mutedSources, MUTED_SQL, DEMOTED_SQL, DEMOTE_POINTS } from "./tuning.js
 import { auxEntitySighting, upsertAfterGrades, relationSightings } from "./expansion.js";
 // Raise-first tuning: a raise (High, Medium, Too low) moves its own card in For You (raise.js).
 import { raiseOn, raiseRank, raiseMark, raiseWarnOnce } from "./raise.js";
+// Raise-first tuning, the gentle lift of similar cards (lift.js): RAISE_LIFT=on only.
+import { liftOn, loadLift, liftSql, cardLift } from "./lift.js";
 
 export const AUX_BACKFILL_DAYS = 14;
 export const AUX_MAX_CLAIM = 40;
@@ -679,6 +681,9 @@ export async function auxFeed(env, url, opts = {}) {
   // lower for pinning and min_score, as in /v1/feed.
   const forYou = q.get("order") !== "newest" && !toLabel;
   const SCORE = forYou ? `(g.score - CASE WHEN i.source_key IN ${DEMOTED_SQL} THEN ${DEMOTE_POINTS} ELSE 0 END)` : "g.score";
+  // The gentle lift, RAISE_LIFT=on only (lift.js): in For You an unlabelled card of a source or entity the owner
+  // raised 3+ times ranks up to 8 points higher, never to 90. tuning=off and the fail-open pass build the text without it.
+  const lift = forYou && !opts.plain && q.get("tuning") !== "off" && liftOn(env) ? await loadLift(env) : null;
   // The owner's latest label (lf, joined below) overrides For You placement (Z13, lib.js ownerRank).
   // Raise-first tuning: Medium and Too low rank the card at max(score, 70) (raise.js); tuning=off,
   // RAISE_OWN_CARD=off or the fail-open pass (opts.plain) build today's text exactly.
@@ -713,7 +718,9 @@ export async function auxFeed(env, url, opts = {}) {
   const floor = q.get("min_score") !== null && q.get("min_score") !== "" && Number.isFinite(minScore) ? minScore : null;
   if (floor !== null) {
     // For You: the owner's High is in whatever the score or state; Noise is out whatever the score.
-    where.push(forYou ? `(${owner.high} OR (${tuned ? owner.score : SCORE} >= ? AND NOT ${owner.noise}))` : `${SCORE} >= ?`);
+    // The lift is added where it can change a card, the floor (it stops at 89, so no pin moves).
+    const fy = tuned ? owner.score : SCORE;
+    where.push(forYou ? `(${owner.high} OR (${lift ? liftSql(lift, { pipeline: "aux", score: fy, label: "lf.label", source: "i.source_key", company: "i.entity_key" }) : fy} >= ? AND NOT ${owner.noise}))` : `${SCORE} >= ?`);
     binds.push(floor);
   }
   const state = q.get("state");
@@ -738,8 +745,9 @@ export async function auxFeed(env, url, opts = {}) {
     ORDER BY ${toLabel ? `${TO_LABEL_ORDER}, i.nm_rowid DESC` : "pinned DESC, i.nm_rowid DESC"} LIMIT ?`;
   // Fail-open: if the tuned statement throws, answer with today's text (raise_on false).
   let res;
-  try { res = await env.DB.prepare(sql).bind(...pinBinds, ...binds, limit).all(); } catch (e) { if (!tuned) throw e; raiseWarnOnce("aux feed", e); return auxFeed(env, url, { plain: true }); }
+  try { res = await env.DB.prepare(sql).bind(...pinBinds, ...binds, limit).all(); } catch (e) { if (!tuned && !lift) throw e; raiseWarnOnce("aux feed", e); return auxFeed(env, url, { plain: true }); }
   const rows = res.results || [];
+  const liftField = liftOn(env);
   for (const r of rows) {
     r.reads_through = parseList(r.reads_through);
     r.flags = parseList(r.flags);
@@ -749,6 +757,8 @@ export async function auxFeed(env, url, opts = {}) {
     // In For You only because of the owner's High (Z13): the app's "Your pick".
     r.owner_pick = forYou ? ownerPick(r, floor, DEMOTE_POINTS) : 0;
     Object.assign(r, raiseMark(r, { forYou, floor, demotePoints: DEMOTE_POINTS, tuned }));
+    // With RAISE_LIFT=on every row says what the lift added (0 when none); unset, no key.
+    if (liftField) r.lifted = lift ? cardLift({ pipeline: "aux", label: r.label, score: r.score, source_key: r.source_key, entity_key: r.entity_key }, lift) : 0;
     // The event date, when it is older than news-monitor's first sighting.
     r.event_date = olderEventDate(r.published, r.first_seen);
   }
