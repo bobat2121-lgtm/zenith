@@ -91,7 +91,7 @@ const pref = (env, key, action) => env.DB.db.prepare("INSERT INTO source_prefs (
 // unlabelled cards in and before Today's range that a lift would move, badge or leave alone.
 function seed(A, B) {
   serial = 0;
-  const env = sessionEnv();
+  const env = sessionEnv({ DUP_FOLD: "off" }); // DUP_FOLD=off: the base's duplicate hide (the fold: test/dup-fold.test.js)
   pref(env, "syn_m", "mute");
   pref(env, "syn_d", "demote");
   const c = {};

@@ -1,0 +1,170 @@
+{
+ "about": "DF-0 (test/dup-fold-grader-bytes.test.js): status and SHA-256 of each grader route and of each view the fold touches, synthetic rows, recorded before the fold existed",
+ "grader": {
+  "GET /v1/labels": "200 93c03e47ca122af71623d46c874c2e98398c286f326ac48045513235c2f3a9bf",
+  "GET /v1/labels?since=2026-03-18T15%3A25%3A00.000Z&limit=2": "200 506d6774ffd77bf381d0a1e59c09a4107bd4ffec2e3d2fb27ec6c422da7cb004",
+  "GET /v1/recent?ticker=TST": "200 d96d83e0abbb496d994fee33c59b045163c3ed7c2b7f6b63a23241e8abdf8099",
+  "GET /v1/recent?ticker=TST&days=1&limit=2": "200 040c800fefc8dedec3b153d9608fd97683f822bb5a411da590a93839661e7ed0",
+  "GET /v1/recent": "400 f0c814f78b4beaded878a1a6d6dcb5182ad0b6b2ecb26e8e8e4ea150e1b46e7e",
+  "GET /v1/aux/recent": "200 aada7b9ae3148b64ca0af365eee6ee9e8bba388d3cec1ac2f3f4460313cab77e",
+  "GET /v1/aux/recent?entity=Synthwing&days=1": "200 9bd1a2df38800ddbd276d1fe80375a485dad961015c3413f4ce8b5705f973794",
+  "GET /v1/aux/labels": "200 2ab243e2d313b7fa73b44194e28037b4c994fa05de578098584de407c2066819",
+  "GET /v1/aux/labels?days=1&limit=1": "200 44c6c0a3a12cff0356932e52fbd1e9094223e3647a33ac9dc63641a1bde74d5e",
+  "GET /v1/stats": "200 986e64772eb05425410bd89d53a62095e5e166419b42e66d2292d7ba644d9700",
+  "POST /v1/replay/claim (none armed)": "200 23837a524723814032f66ce345bcff53a5b3624ccf1984ed4f917f701d07babb",
+  "POST /v1/queue/claim": "200 8959072a76b3317fa2ffe4c2e8f937037ab9d7b180317d9b3245122fcc5278e6",
+  "POST /v1/grades": "200 31fdf7d1312893d067fc5074c8a8059fd49119cbaec1c93a6bcfef05eaa6c2dd",
+  "POST /v1/grades (resubmitted)": "200 04b3d880294a10cc23694fd6e6db671bb325bc345e7218ef84bfa8ffd9a216c2",
+  "POST /v1/grades (400 no claim)": "400 e4fc2e837c47afb82391f1b645d43c65a6972da5f1ee91cfa6455f43de871f3a",
+  "POST /v1/grades (admin)": "200 9b1bbb2d019962120ffb8962339cd9b87963836b6862d56d2e159305056edd97",
+  "POST /v1/aux/claim": "200 3f640be8e826466cbbb3dc6542969548570924852c8aa3b787d05d350e628615",
+  "POST /v1/aux/grades": "200 76c0911e79a7dda6d1d63f0269354fe606606b8f8cc77fdfc8bb6721e1edbeea",
+  "POST /v1/aux/grades (resubmitted)": "200 d2370b686a626a6f6f24f6d69493b3f5325f814082dd441fe22df2cc05951235",
+  "POST /v1/headlines/claim": "200 cbc591058f3da71799e9777e4bd633e94c4bd4eb0ebb3498b1cf3be7f9fd3c8b",
+  "POST /v1/headlines": "200 9f94f00072fcf04cb34f446b162d3215f50095bde8be3c96da4b181fb2d46191",
+  "POST /v1/replay/claim": "200 1b31b31ea4b74c871636f21414bf6749188d009c28f969a3b30ca4ed02a39a3e",
+  "POST /v1/replay/grades": "200 cbba6a89b011da7c35aad8970c0673e15b7fd419fbbb02ce429a24c76dabea2f",
+  "GET /v1/rubric": "200 ea9cb8f331b57ce95a299f81575e78ea6abbd40c8b44d07c38bfbb45291f0c72",
+  "GET /v1/rubric/TST": "200 2b3bfc3db17cc1199eb29c724ee298cd92e87a9087ad1ff1f6416faea20baba9",
+  "GET /v1/rubric/peers": "200 15c232e055ca4d0723463bf50730408b47ceed9f56fd3d74d76fd94aae57adf4",
+  "GET /v1/rubric/aux": "200 cb7914fa3d71d1dbbd3828e4ded854f6b6d49d1b7526a42664d69c56e0fc6b63"
+ },
+ "views": {
+  "/v1/feed?min_score=70": {
+   "body": "200 a436711a1df5feffdb57102c664f487312b28f51a145c9602bf57ee5e4c4811c",
+   "sql": "2d521d8cc31962183725099f85b79df4c883931c95a70c68cee6e618ff65919c"
+  },
+  "/v1/feed?min_score=60": {
+   "body": "200 9bf156ef949c98eac6afe312c0d2ec3c6d357dc456d4b27239b455acd5364a67",
+   "sql": "2d521d8cc31962183725099f85b79df4c883931c95a70c68cee6e618ff65919c"
+  },
+  "/v1/feed?order=newest": {
+   "body": "200 ba5104936f6378a07ca6e13f0d3df9a0d31c0efc3c90183dde87374b53941a8b",
+   "sql": "59e7bebfe8d55a6b46fbb6ce642bfee9a4836ae6a4ae19801ed61c63ddc70eea"
+  },
+  "/v1/feed?order=newest&limit=3": {
+   "body": "200 f8f3d988c92bf2364a9f6af82e948de426073389d1a698e907f1ba6b5355cb23",
+   "sql": "59e7bebfe8d55a6b46fbb6ce642bfee9a4836ae6a4ae19801ed61c63ddc70eea"
+  },
+  "/v1/feed?unlabeled=1&order=newest": {
+   "body": "200 2524175a95a9b03ace18d4fbbec0084bdeb1ba6099fa64351c53ec6fdfcee164",
+   "sql": "b7918d5a0add0719166d55fcfb01b0757aaeda02e19e818124ecf7c6388a3891"
+  },
+  "/v1/feed?sort=to_label": {
+   "body": "200 d19677f5bec84f41a604357386a21e649fba3504c5822dfb4976e2162ac87b4b",
+   "sql": "08a7d8086ea68f801df83e0d12ed6c58e031f48a852c132136190750cb8cb465"
+  },
+  "/v1/feed?include_duplicates=1&order=newest": {
+   "body": "200 bf12336c7ccb1f1e19ed60f7252d00fb93f7dcaa1e52306ab8e6c2d4e36fdc63",
+   "sql": "1e5cbf1f1bec8167d914bd4260a73463f28f822f6ed58b55e6cb7d3d1cd68cff"
+  },
+  "/v1/feed?include_duplicates=1&min_score=60": {
+   "body": "200 519ee85196f8e6cd29f3cdc578c776787058243cd9b34c8358fe5d24c158dd3e",
+   "sql": "e812bc03c40575289e0e1af9516371806203cf2eb03aafc4720a6c6d64feabd0"
+  },
+  "/v1/feed?": {
+   "body": "200 e2ba3f1923705343c6a22911aa794e94dbf2f406e7725d67941ae51aa9a78804",
+   "sql": "1cb6c00ebd05a42f43f00ad7b1482581bcd4d8c387dfa1addab19b513df10799"
+  },
+  "/v1/feed?ticker=TICKER&order=newest": {
+   "body": "200 6717e7cd96df10fcd1e9699392bdb217ec74ac0f0ce1f4a490890320d364c946",
+   "sql": "cf74c5f3056c674bfc24956e1d1ce9e9e993610abffd97255f1c35c6266991cd"
+  },
+  "/v1/feed?ticker=TICKER&min_score=60": {
+   "body": "200 a436711a1df5feffdb57102c664f487312b28f51a145c9602bf57ee5e4c4811c",
+   "sql": "6ae0466b83c7fab311743172f6ac80133415125eed8d335f57f77135d168eb36"
+  },
+  "/v1/aux/feed?min_score=70": {
+   "body": "200 bf306d212417ac4edb84c8b461246e900bac979674bd058528cda2a8abbcf5c0",
+   "sql": "72893d3f5c2cafc85aabc4a9bf5c69caf2cc41a7b6ad2c1793bd332835be5ee3"
+  },
+  "/v1/aux/feed?min_score=60": {
+   "body": "200 bf306d212417ac4edb84c8b461246e900bac979674bd058528cda2a8abbcf5c0",
+   "sql": "72893d3f5c2cafc85aabc4a9bf5c69caf2cc41a7b6ad2c1793bd332835be5ee3"
+  },
+  "/v1/aux/feed?order=newest": {
+   "body": "200 d45318bdc90660198a8c3c8c3fbcae84c887ef4169a284cd639b0fae922bc3d8",
+   "sql": "1bf4e7d766159bcad379053bbbf1d31a5869d5876c6a9eae660addd84c57b81e"
+  },
+  "/v1/aux/feed?order=newest&limit=3": {
+   "body": "200 4e51f964c8ccffd0bfcfef0f2eaa076c3dd3dc8b4868fdf51a940bc4afd284ca",
+   "sql": "1bf4e7d766159bcad379053bbbf1d31a5869d5876c6a9eae660addd84c57b81e"
+  },
+  "/v1/aux/feed?unlabeled=1&order=newest": {
+   "body": "200 70d139fecff69f348097580f12e293afa38ebd14a36d510e57ae8a8a7186aa23",
+   "sql": "ad026493ddde23f3f98833b622968d0953f7e8acb076c3604440f2614de8e69b"
+  },
+  "/v1/aux/feed?sort=to_label": {
+   "body": "200 4955bdc1db2f00b44eb26f932e323109a9dc7044dcdd44ae015ed2b968c27236",
+   "sql": "f1f6e44a180f29e5169645d7555ed68ac9938890dd4a9727e189586bf5313023"
+  },
+  "/v1/aux/feed?include_duplicates=1&order=newest": {
+   "body": "200 3c9a36beb13e4b327d9f6c482912b1cb3b20c2bceb0d0b7c94bdfd7dd0a01617",
+   "sql": "93a6f173b1f039a6d7b0b3b508231a007b5088232a1f90d9b9622a974cd8bafb"
+  },
+  "/v1/aux/feed?include_duplicates=1&min_score=60": {
+   "body": "200 bf306d212417ac4edb84c8b461246e900bac979674bd058528cda2a8abbcf5c0",
+   "sql": "939c9abd6229fa5989de7aee3168092f6d12686ac32b696b36c123704d4250ed"
+  },
+  "/v1/aux/feed?": {
+   "body": "200 d45318bdc90660198a8c3c8c3fbcae84c887ef4169a284cd639b0fae922bc3d8",
+   "sql": "3bef61dfabdb336ddd7a2a88bab9d01d200a4fe90b198b2334415930019fa126"
+  },
+  "/v1/aux/feed?entity=synthwing&order=newest": {
+   "body": "200 d45318bdc90660198a8c3c8c3fbcae84c887ef4169a284cd639b0fae922bc3d8",
+   "sql": "344ba1afa36f6ef6ff7d4275e35da9b0c7dcd09e88ff6aff106977b9db83457c"
+  },
+  "/p/today": {
+   "body": "200 f8a1a74268d0706e5c876f8bdf17cec5d95e4afe781d3a25df89c71c252da7d8",
+   "sql": "d32b8b7e863b1cc0df86e2ecb2ba8960e444de4d0e0c0d0768ad169837642539"
+  },
+  "/p/today?range=14d": {
+   "body": "200 07bea51ec2538133932cc07cd79d8161587eabe58f395126fff37e8ede840af4",
+   "sql": "28fe5da79000542b1f8403bd948e67c37b358b1cf810eafab5efeedecbcb33d4"
+  },
+  "/p/today?rejects=1": {
+   "body": "200 1f947bc47c21c41dc94c6105945c5c3caf2bddc196bc25aa134d13414233e149",
+   "sql": "d32b8b7e863b1cc0df86e2ecb2ba8960e444de4d0e0c0d0768ad169837642539"
+  },
+  "/v1/item?kind=coverage&id=<o1>": {
+   "body": "200 03d333ec9b324452a7035aa573bc1f3a7bba0033f95716e05c07a1cfa7968895",
+   "sql": "51851d4dc216e88524c3758a5c67734e760d211f211b807b1ddd82140c5f693b"
+  },
+  "/p/item?kind=coverage&id=<o1>": {
+   "body": "200 8edd5a8782bf141d89ea34d832652d85f28337071c57a7249e57efd2f815839f",
+   "sql": "05491a754b907ccdaa172e306f62a0d9994e2e0dded6cee5814b21ff5de6e3bc"
+  },
+  "/v1/item?kind=coverage&id=<dR>": {
+   "body": "200 7c45582b87749830dc86558bb740861d9f751e84258e195c65fa2eef345ea733",
+   "sql": "51851d4dc216e88524c3758a5c67734e760d211f211b807b1ddd82140c5f693b"
+  },
+  "/p/item?kind=coverage&id=<dR>": {
+   "body": "200 2a2f4e20174f6cd45bfa8fa075a306f532481fb534717341e986c3983063f3a1",
+   "sql": "05491a754b907ccdaa172e306f62a0d9994e2e0dded6cee5814b21ff5de6e3bc"
+  },
+  "/v1/item?kind=coverage&id=<d1a>": {
+   "body": "200 2eb91ee292a78e7ff84ab60d3e7b9b32bdbbc4103d8285d884c8ea623462d92b",
+   "sql": "51851d4dc216e88524c3758a5c67734e760d211f211b807b1ddd82140c5f693b"
+  },
+  "/p/item?kind=coverage&id=<d1a>": {
+   "body": "200 f828f22ba76f4ea815786b81b2102815045139e7834a7f6b3f59f87f9ccfca47",
+   "sql": "05491a754b907ccdaa172e306f62a0d9994e2e0dded6cee5814b21ff5de6e3bc"
+  },
+  "/v1/item?kind=aux&id=<aux o1>": {
+   "body": "200 56c3ee0e3e9269a0a0d11a3bbdedfea8616058cfe2312982c1b482a916f72b10",
+   "sql": "528c129af90289a0935cba5ab4a963c051d1654bf61cf74ca7b29263b86c1c59"
+  },
+  "/p/item?kind=aux&id=<aux o1>": {
+   "body": "200 5184ed73afa0fc6b9378d17012537a177da5ce538a1ac1a363907132a4d3d77c",
+   "sql": "57827922f271d43c45ee2fe9a224bcdb5ce80ed72f71b8acfe710d194f24c988"
+  },
+  "/v1/item?kind=aux&id=<aux dR>": {
+   "body": "200 b95dc7aebe5e6d4b99dc7d9f292870a6f3c6c1545ced9b88a9e171ac6e12b244",
+   "sql": "528c129af90289a0935cba5ab4a963c051d1654bf61cf74ca7b29263b86c1c59"
+  },
+  "/p/item?kind=aux&id=<aux dR>": {
+   "body": "200 f92dad8af24cd1540736226d2fe440954a20bc9a5f771e9dcfb4cc0ab492b977",
+   "sql": "57827922f271d43c45ee2fe9a224bcdb5ce80ed72f71b8acfe710d194f24c988"
+  }
+ }
+}

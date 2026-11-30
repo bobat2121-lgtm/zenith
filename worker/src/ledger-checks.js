@@ -20,11 +20,12 @@ import { SEAL_TRIGGERS, EVIDENCE_SEAL_TRIGGERS, universeFor } from "./ledger.js"
 import { intakeCheck, traceOn } from "./intake-trace.js"; // INTAKE_TRACE: the intake tile
 import { triageCheck } from "./triage.js"; // TRIAGE: the triage tile
 import { LEDGER_CURRENT_SQL } from "./ledger-backfill.js";
+import { textKeptCheck, textCutsCheck } from "./text-checks.js"; // document store (DOC_STORE), cut record (CUT_MANIFEST): text tiles
 import { json, nowIso, universeSql, HELD_SQL, rivalDroppedSql, rivalOnCoverageSql } from "./lib.js";
 
 // The checks, in the order they run (partition reads what events and retractions wrote).
 export const CHECKS = Object.freeze(["seal", "evidence_seal", "counts", "conservation", "events", "retractions", "partition", "stamps",
-  "versions", "journal", "runs", "valve_coverage", "valve_aux", "intake", "triage"]);
+  "versions", "journal", "runs", "valve_coverage", "valve_aux", "text_kept", "intake", "triage", "text_cuts"]);
 // Rows written by POST /v1/admin/ledger {action: "report"} (the backup tool, the reachability check).
 export const REPORTED = Object.freeze(["backup", "reachable"]);
 const LABEL = Object.freeze({
@@ -44,6 +45,8 @@ const LABEL = Object.freeze({
   intake: "Every collected row is stored or counted as unrouted",
   triage: "Every skipped row has a triage score",
   ran: "The daily check ran",
+  text_kept: "Every fetched text is kept",
+  text_cuts: "Graded items whose excerpt left out a figure or a filing item",
   backup: "The local copy is whole",
   reachable: "Every grade can be reached",
 });
@@ -586,6 +589,8 @@ async function valveCheck(c, pipe) {
 }
 
 const RUNNERS = {
+  text_kept: textKeptCheck, // document store (DOC_STORE)
+  text_cuts: textCutsCheck, // cut record (CUT_MANIFEST)
   seal: sealCheck, evidence_seal: evidenceSealCheck, counts: countsCheck, conservation: conservationCheck, events: eventsCheck,
   retractions: retractionsCheck, partition: partitionCheck, stamps: stampsCheck, versions: versionsCheck, journal: journalCheck, runs: runsCheck,
   valve_coverage: (c) => valveCheck(c, "coverage"), valve_aux: (c) => valveCheck(c, "aux"),
