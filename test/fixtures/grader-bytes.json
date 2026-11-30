@@ -1,0 +1,30 @@
+{
+ "about": "GB-B1 (test/grader-routes-bytes.test.js): status and SHA-256 of each grader route's answer, synthetic rows, recorded on lane B's base commit",
+ "digests": {
+  "GET /v1/labels": "200 aedea6def02180efe5a2468743ebcadf51ca5e23277e66624be12b51ba4f6439",
+  "GET /v1/labels?since=2026-05-12T13%3A55%3A00.000Z&limit=2": "200 5cf201db875dd0b157e17dd1266767d080c03c1fbaf25f3f8a2f7557fe1fb790",
+  "GET /v1/recent?ticker=TST": "200 00da7b2b40dda4ca6ba5f4e25d70cd859a087c2b787e93b83ce561775ddf0bf9",
+  "GET /v1/recent?ticker=TST&days=1&limit=2": "200 2ae87686bd167a7e757e8b95fc45aa1254137579fec9869ae0170a14fb86ea0c",
+  "GET /v1/recent": "400 f0c814f78b4beaded878a1a6d6dcb5182ad0b6b2ecb26e8e8e4ea150e1b46e7e",
+  "GET /v1/aux/recent": "200 e59bca803175952e914402921e7bacf08fc7ab69285230f1d77e9aed966217d6",
+  "GET /v1/aux/recent?entity=Synthwing&days=1": "200 6be5c0b8d20d1ef1c78a5a595f33a6fc8b1109da4e2223a01706f174e1f939da",
+  "GET /v1/aux/labels": "200 c0eeff8c3dc1da9b99fa8c422629fe6f2b59a9f8a9ca67d20893941fdd9db462",
+  "GET /v1/aux/labels?days=1&limit=1": "200 4a62bb0e3757374501af7706ada9b6845532561fc5df32b16370a063dcd6eef2",
+  "GET /v1/stats": "200 8df66d2943832b5828d978f1caf6ffe3481e1499c351548cdeafaaf8c1569c1e",
+  "POST /v1/replay/claim (none armed)": "200 23837a524723814032f66ce345bcff53a5b3624ccf1984ed4f917f701d07babb",
+  "POST /v1/queue/claim": "200 ec8126e6d42ea7627957fd28b4133814684d1338757a5bff193733cd345eca23",
+  "POST /v1/grades": "200 cb594427da0ed55ae69f9699b8addfb8ad05ed79630cbf5195ba678dcb2a8452",
+  "POST /v1/grades (resubmitted)": "200 ddcb17e96cf849b62879a1517ce0e6cc09604d70d8bad8ff253a8b913f29af03",
+  "POST /v1/grades (400 no claim)": "400 e4fc2e837c47afb82391f1b645d43c65a6972da5f1ee91cfa6455f43de871f3a",
+  "POST /v1/grades (400 not an array)": "400 27886c3381810576fdf8031366f80bda01e51827629f8d3b8056440093e19468",
+  "POST /v1/grades (admin)": "200 07ca01ced76357784290f969efeece6cc3e830e4e1734bdce94e95e3cb8e9770",
+  "POST /v1/aux/claim": "200 d8d8e06ff35c242a3857c855580f87dd31b9944a8d09715f0dafdedaf05d7a70",
+  "POST /v1/aux/grades": "200 706642b6df068b3abecd9537f68f1cc89e9c3d8376b8ad286f42b7007470b2b6",
+  "POST /v1/aux/grades (resubmitted)": "200 c09a9fc6849e7ddd08578f558fb7c1547c7fcef1a570395b9b56d4d03ea0c161",
+  "POST /v1/aux/grades (400)": "400 9a362216372be1ae178479d609702f8a66ec075c85a67217fa16162127801a04",
+  "POST /v1/headlines/claim": "200 0d00c2f587f3c9173c6e18b7f7b9ef29b15d9a9259a5be5a134b5a4c8b9fb4de",
+  "POST /v1/headlines": "200 c2b29fc64242f340b7681a17859e3a3e7ca7ff43c3aaf5f705e060ce2fbe498e",
+  "POST /v1/replay/claim": "200 1b31b31ea4b74c871636f21414bf6749188d009c28f969a3b30ca4ed02a39a3e",
+  "POST /v1/replay/grades": "200 cbba6a89b011da7c35aad8970c0673e15b7fd419fbbb02ce429a24c76dabea2f"
+ }
+}
