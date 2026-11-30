@@ -20,9 +20,19 @@
 //           writes nothing else.
 // sec.gov rules: no request without CONTACT_EMAIL (secUserAgent); none while the SEC lease is held
 // elsewhere or while sec-parties.js has paused SEC reads after a 403 or 429 (meta PAUSE_META); one reader
-// at a time (the lease, given back in finally); requests paced by secPace(); only the daily-index URLs of
-// www.sec.gov, no redirect followed; a body read up to 4 MB; a 404 is a day with no index (a holiday); any
-// other failure stops that run's fetches (the next window tries again).
+// at a time (the lease, given back in finally: only the lease this run took); requests paced by secPace(); only
+// the daily-index URLs of www.sec.gov, no redirect followed; a body read up to 4 MB; at most 6 requests a run
+// (the 5 days and one probe).
+// A 404 is a day with no index. A 403 is how www.sec.gov answers for a day with no index too (a market holiday),
+// but also how it refuses a reader, so a 403 does not stop the run: the day is held and the next weekday is read.
+// Once the week's fetches are done, a held day is a day with no index only if a request made after it in the
+// same run answered 200. When none did (no 200 came after the 403), one probe requests again the run's most
+// recent day that answered 200 (its body unread, a 10 s timeout): a 200 makes the held days no index, anything
+// else makes them failed; with no day of the run answering 200 there is no probe and the held days are failed
+// (a refusal). Nor is there a probe when less than its timeout and a 5 s margin is left on the lease this run
+// took: the held days are failed (the next window tries again).
+// A 403 with a Location header or after a followed redirect, a 3xx, a 429, a 5xx, a timeout or a thrown error
+// is a failure that stops that run's remaining fetches, the probe included (the next window tries again).
 // Nothing is hidden, re-pended or graded; recall_events (recall.js, the owner's audit) is never touched.
 // Every bound JSON is at most 60,000 bytes and 200 rows a statement. The stage never logs; a failure warns
 // once and never throws.
@@ -30,7 +40,7 @@
 // unset or any other value is on.
 import COVERED from "./covered.json";
 import { nowIso } from "./lib.js";
-import { secUserAgent, secPace, takeSecLease, releaseSecLease } from "./excerpt.js";
+import { secUserAgent, secPace, takeSecLease, releaseSecLease, secLeaseUntil } from "./excerpt.js";
 import { PAUSE_META } from "./sec-parties.js";
 import { textClass, TEXT_CLASSES } from "./text-class.js";
 import { fnv1a } from "./triage.js";
@@ -45,6 +55,8 @@ export const RECALL_FAMILIES = Object.freeze(["current", "periodic", "offering",
 export const RECALL_COUNTED = Object.freeze(["current", "periodic", "offering"]); // families whose losses the tile counts
 export const RECALL_INDEX_MAX = 4 * 1024 * 1024; // bytes of one daily index read
 export const RECALL_FETCH_MS = 20_000;
+export const RECALL_PROBE_MS = 10_000; // the probe's timeout (it reads no body)
+export const RECALL_LEASE_MARGIN_MS = 5_000; // left on the lease past the probe's timeout, or no probe
 export const RECALL_ROWS_MAX = 5_000; // LIMIT of each item read
 export const RECALL_JSON_MAX = 60_000; // bytes of bound JSON per statement
 export const RECALL_CHUNK_ROWS = 200; // rows per statement
@@ -163,18 +175,21 @@ async function readCapped(body, limit) {
   return { buf, capped };
 }
 
-// One day's index: { day, http, status: ok | capped | none (404) | failed, text? }. pace: tests only.
-export async function fetchDailyIndex(day, ua, { pace = secPace } = {}) {
+// One day's index: { day, http, status: ok | capped | none (404) | held (a 403 with no Location header and no
+// followed redirect; edgarPart judges it) | failed, text? }. read false (the probe): a 200's body is given back
+// unread. timeout: ms before the request is aborted. pace: tests only.
+export async function fetchDailyIndex(day, ua, { pace = secPace, read = true, timeout = RECALL_FETCH_MS } = {}) {
   const url = dailyIndexUrl(day);
   if (!isDailyIndexUrl(url)) return { day, http: null, status: "failed" };
   await pace();
   const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort("timeout"), RECALL_FETCH_MS);
+  const timer = setTimeout(() => ctl.abort("timeout"), timeout);
   try {
     const r = await fetch(url, { headers: { "user-agent": ua, accept: "text/plain" }, redirect: "manual", signal: ctl.signal });
-    if (r.status !== 200) {
+    if (r.status !== 200 || !read) {
       try { await r.body?.cancel(); } catch { /* done */ }
-      return { day, http: r.status, status: r.status === 404 ? "none" : "failed" };
+      const held = r.status === 403 && !r.redirected && !r.headers.get("location");
+      return { day, http: r.status, status: r.status === 200 ? "ok" : r.status === 404 ? "none" : held ? "held" : "failed" };
     }
     const { buf, capped } = await readCapped(r.body, RECALL_INDEX_MAX);
     return { day, http: 200, status: capped ? "capped" : "ok", text: new TextDecoder().decode(buf) };
@@ -359,18 +374,33 @@ export async function edgarPart(env, { week, now, dry = true, covered = COVERED,
   out.no_cik = noCik.length;
   if (!ciks.size) return { ...out, tile: skippedTile(week, "no_cik", { ciks: 0, no_cik: noCik.length }) };
   // The lease runs on the clock (a late tick still holds it for its full span), as sec-parties.js takes it.
-  if (!await takeSecLease(db, nowIso())) return { ...out, tile: skippedTile(week, "lease_busy", { ciks: ciks.size, no_cik: noCik.length }) };
+  const leaseAt = nowIso();
+  if (!await takeSecLease(db, leaseAt)) return { ...out, tile: skippedTile(week, "lease_busy", { ciks: ciks.size, no_cik: noCik.length }) };
+  const leaseUntil = secLeaseUntil(leaseAt);
   const fetched = [];
   try {
     const ua = secUserAgent(env);
-    let stop = false;
+    let stop = false, lastOk = null, held = [];
     for (const day of weekDays(week)) {
       const r = stop ? { day, http: null, status: "failed" } : await fetchDailyIndex(day, ua, { pace });
       if (r.status === "failed") stop = true;
+      else if (r.http === 200) {
+        // A 200 after a held day: that day had no index.
+        lastOk = day;
+        for (const h of held) h.status = "none";
+        held = [];
+      } else if (r.status === "held") held.push(r);
       fetched.push(r);
     }
+    // 403s with no 200 after them: one probe of the run's most recent day that answered 200, unless a failure
+    // stopped the run, no day answered 200, or the lease has too little left for the probe to end under it.
+    if (held.length) {
+      const room = Date.parse(leaseUntil) - Date.now() >= RECALL_PROBE_MS + RECALL_LEASE_MARGIN_MS;
+      const probe = !stop && lastOk && room ? await fetchDailyIndex(lastOk, ua, { pace, read: false, timeout: RECALL_PROBE_MS }) : null;
+      for (const h of held) h.status = probe?.http === 200 ? "none" : "failed";
+    }
   } finally {
-    try { await releaseSecLease(db); } catch (e) { recallWarnOnce(db, "lease", e); }
+    try { await releaseSecLease(db, leaseUntil); } catch (e) { recallWarnOnce(db, "lease", e); }
   }
   const filings = [];
   const seen = new Set();
@@ -414,8 +444,12 @@ export async function edgarPart(env, { week, now, dry = true, covered = COVERED,
   const families = Object.fromEntries(RECALL_FAMILIES.map((f) => [f, { stored: 0, collected_only: 0, missed: 0 }]));
   for (const r of rows) families[r.family][r.status] += 1;
   const value = RECALL_COUNTED.reduce((n, f) => n + families[f].collected_only + families[f].missed, 0);
-  const days = { ok: 0, none: 0, failed: 0, capped: 0 };
-  for (const d of fetched) days[d.status] += 1;
+  // none_403: the days counted none that answered 403 (judged by a later 200 or the probe).
+  const days = { ok: 0, none: 0, failed: 0, capped: 0, none_403: 0 };
+  for (const d of fetched) {
+    days[d.status] += 1;
+    if (d.status === "none" && d.http === 403) days.none_403 += 1;
+  }
   const lags = rows.filter((r) => r.status === "stored" && r.lag_days != null).map((r) => r.lag_days);
   const detail = { week, ciks: ciks.size, no_cik: noCik.length, days, filings: rows.length, families,
     lag_days_max: lags.length ? Math.max(...lags) : null, recheck: { rows: earlier.length, risen: risen.length },

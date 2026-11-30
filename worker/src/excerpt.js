@@ -1088,15 +1088,20 @@ const DUE_SQL = (p = "") => `(${p}excerpt_next_at IS NULL OR ${p}excerpt_next_at
 
 // The SEC lease: one sec.gov reader at a time beside the cron's excerpt pass
 // (the admin refresh below, and the SEC parties pass in sec-parties.js).
+// secLeaseUntil(now): the end of a lease taken at now (the value takeSecLease writes).
+export const secLeaseUntil = (now) => nowIso(Date.parse(now) + SEC_LEASE_MS);
 // Taken only when free or expired; true when this caller now holds it.
 export async function takeSecLease(db, now = nowIso()) {
   const lease = await db.prepare(
     `INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE meta.value <= ?3`,
-  ).bind(SEC_LEASE_KEY, nowIso(Date.parse(now) + SEC_LEASE_MS), now).run();
+  ).bind(SEC_LEASE_KEY, secLeaseUntil(now), now).run();
   return Boolean(lease.meta?.changes);
 }
-export async function releaseSecLease(db) {
-  await db.prepare("DELETE FROM meta WHERE key = ?").bind(SEC_LEASE_KEY).run();
+// until (optional, secLeaseUntil of the caller's take): only that lease is given back, never one another
+// reader took after it ran out. Without it the lease is given back whoever holds it.
+export async function releaseSecLease(db, until) {
+  if (until == null) await db.prepare("DELETE FROM meta WHERE key = ?").bind(SEC_LEASE_KEY).run();
+  else await db.prepare("DELETE FROM meta WHERE key = ?1 AND value = ?2").bind(SEC_LEASE_KEY, until).run();
 }
 
 export async function secLeaseHeld(env, now) {
