@@ -27,6 +27,10 @@ export const CHECKS = Object.freeze(["seal", "evidence_seal", "counts", "conserv
   "versions", "journal", "runs", "valve_coverage", "valve_aux", "intake", "triage"]);
 // Rows written by POST /v1/admin/ledger {action: "report"} (the backup tool, the reachability check).
 export const REPORTED = Object.freeze(["backup", "reachable"]);
+// RECALL_CHECK: rows the weekly recall check writes (recall-standing.js), dated by the Monday of the week it checked.
+// Shown like REPORTED, stale when the newest is over 9 days old; not in REPORTED, so the report action cannot write them.
+export const WEEKLY = Object.freeze(["recall_edgar", "recall_sample"]);
+const WEEKLY_STALE_MS = 9 * 86_400_000;
 const LABEL = Object.freeze({
   seal: "Grades and labels are sealed",
   evidence_seal: "Evidence tables sealed (applied after 3 clean days)",
@@ -43,6 +47,8 @@ const LABEL = Object.freeze({
   valve_aux: "Auxiliary For You shows every card it should",
   intake: "Every collected row is stored or counted as unrouted",
   triage: "Every skipped row has a triage score",
+  recall_edgar: "Covered names' SEC filings were collected",
+  recall_sample: "Weekly sample of skipped rows by source class",
   ran: "The daily check ran",
   backup: "The local copy is whole",
   reachable: "Every grade can be reached",
@@ -663,6 +669,11 @@ function view(rows, { now, detail = false, stale: staleAllowed = true, older = [
     const old = id === "backup" && now - Date.parse(r.ran_at) > BACKUP_STALE_MS;
     tiles.push(tile(r, old ? "stale" : r.status));
   }
+  // RECALL_CHECK: the weekly tiles, after the reported ones.
+  for (const id of WEEKLY) {
+    const r = rows.find((x) => x.check_id === id) ?? older.find((x) => x.check_id === id);
+    if (r) tiles.push(tile(r, now - Date.parse(r.ran_at) > WEEKLY_STALE_MS ? "stale" : r.status));
+  }
   // "none" only when no row exists. Stale (plan check 7): the newest 'ran' row is over 26 hours old, or rows
   // exist and none of the last 14 days is a 'ran' row (a missing row is an alarm too).
   const any = rows.length > 0 || older.length > 0;
@@ -700,7 +711,7 @@ export async function ledgerRoute(env, url, who) {
     rows = await all(env.DB, SQL.tiles, universe, dayOf(now - HISTORY_DAYS * DAY));
     // No 'ran' or 'backup' row in the 14 days: one primary-key read for the newest before them, so a long silence
     // reads stale (not "none") and the backup tile keeps its stale mark.
-    for (const id of ["ran", "backup"]) {
+    for (const id of ["ran", "backup", ...WEEKLY]) { // RECALL_CHECK: a weekly tile past the 14 days still shows, stale
       if (rows.some((r) => r.check_id === id)) continue;
       const r = await first(env.DB, SQL.newest, universe, id);
       if (r) older.push(r);
