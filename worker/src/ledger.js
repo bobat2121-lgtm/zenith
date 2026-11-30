@@ -14,8 +14,11 @@
 // with no ctx records nothing. Kill switches (Worker secrets): LEDGER_RECORD=off records nothing;
 // LEDGER_READS=off keeps claims and submits but not the read log.
 // Writes are inserts into the ledger tables and the run_facts counters only.
+// FULL_WHY (view-switches.js, on unless "off"): the submit recording's last step keeps the grader's whole why of each
+// coverage grade whose stored why holds only its first 400 characters, in grade_full_whys (insert-only).
 import { nowIso, chunk, parseItemRef } from "./lib.js";
 import { RUBRIC_VERSION, CORE, COMPANIES, PEERS, MATCH, AUX_RUBRIC_VERSION, AUX_RUBRIC } from "./rubric.generated.js";
+import { fullWhyOn } from "./view-switches.js"; // FULL_WHY
 
 // The 10 seal triggers of 0030, the 12 evidence triggers of the later evidence seal, the 9 tables of 0030.
 export const SEAL_TRIGGERS = [
@@ -332,6 +335,33 @@ VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)`;
 export const LEDGER_SQL = { S1_MANIFEST_COUNT, S_RULE_TEXT, S_MANIFEST, S2_TEXT, S3_STAMP, S4_CLAIM, S4_SUBMIT, S5_COVERAGE, S5_AUX, S6_COVERAGE, S6_AUX,
   S7_JOURNAL, S9_READ };
 
+// S10 the grader's full why, coverage (FULL_WHY): written only when the grade's stored why is shorter than the full text.
+// ?1 item id, ?2 ticker, ?3 run id, ?4 full length, ?5 first 8,000 chars, ?6 sha256 of full, ?7 now
+export const S10_FULL_WHY = `WITH g AS (SELECT id, universe_id, item_id, run_id, length(why) AS n FROM grades
+            WHERE id = (SELECT MAX(id) FROM grades WHERE item_id = ?1 AND ticker = ?2 AND run_id IS ?3))
+INSERT INTO grade_full_whys (universe_id, pipeline, grade_id, item_id, run_id, raw_chars, stored_chars, body, sha, at)
+SELECT g.universe_id, 'coverage', g.id, g.item_id, g.run_id, ?4, g.n, ?5, ?6, ?7 FROM g WHERE g.n < ?4
+ON CONFLICT (pipeline, grade_id) DO NOTHING`;
+export const FULL_WHY_STORED = 400; // lib.js normalizeGrade stores the first 400 characters of a coverage why
+export const FULL_WHY_MAX = 8_000; // grade_full_whys.body keeps at most this many characters
+// The why as lib.js normalizeGrade squashes it (its clip without the cut), or null.
+const squashed = (v) => (v == null ? null : String(v).replace(/\s+/g, " ").trim());
+// One S10 statement for a stored coverage grade, or null when its why fits the stored 400 characters.
+export async function fullWhyStmt(db, f, itemId, ticker, raw) {
+  const full = squashed(raw?.why);
+  if (full === null || full.length <= FULL_WHY_STORED) return null;
+  return db.prepare(S10_FULL_WHY).bind(itemId, ticker, f.runId, full.length, full.slice(0, FULL_WHY_MAX), await sha256Hex(full), f.at);
+}
+// The last step of a coverage submit's recording: every full why in its own batch calls. Never throws.
+async function keepFullWhys(db, f, kept) {
+  const stage = `${f.pipeline} full why`;
+  try {
+    const stmts = [];
+    for (const k of kept) { const s = await fullWhyStmt(db, f, k.id, k.ticker, k.raw); if (s) stmts.push(s); }
+    if (stmts.length) await runChunks(db, stmts, stage);
+  } catch (e) { warnOnce(stage, e); }
+}
+
 // A raw value as stored in the journal: the JSON text clipped to RAW_MAX; size and hash of the whole text.
 async function rawOf(v) {
   const s = v == null ? undefined : JSON.stringify(v);
@@ -430,6 +460,7 @@ async function recordSubmit(env, f, reqBody, status, text) {
   const pairs = matchRejected(grades, rejected);
   const since = nowIso(Date.parse(f.at) - READ_WINDOW_MS);
   const stamps = [], events = [], journal = [];
+  const kept = [], keepWhy = f.pipeline === "coverage" && fullWhyOn(env); // FULL_WHY: the grades whose full why is kept last
   for (const { entry: result, raw } of matchRejected(grades, results)) {
     const want = result?.item_id ?? null;
     const rawChars = raw == null ? null : JSON.stringify(raw)?.length ?? null;
@@ -446,6 +477,7 @@ async function recordSubmit(env, f, reqBody, status, text) {
       stamps.push(db.prepare(S5_COVERAGE).bind(id, result.ticker, f.runId, f.stampVia, f.claimId, f.asserted, f.serverVersion, f.versionMatch,
         rawChars, rawWhy, f.at, since, f.universe));
       events.push(db.prepare(S6_COVERAGE).bind(id, result.ticker, f.runId, "submit", f.at));
+      if (keepWhy) kept.push({ id, ticker: result.ticker, raw }); // FULL_WHY
     }
   }
   for (const p of pairs) journal.push(await journalStmt(db, f, "rejected", p.entry ?? {}, p.raw));
@@ -455,6 +487,7 @@ async function recordSubmit(env, f, reqBody, status, text) {
       Number(body.already_accepted) || 0, f.model, f.asserted, f.serverVersion), stage);
   }
   await manifestLast(env, f.universe);
+  if (kept.length) await keepFullWhys(db, f, kept); // FULL_WHY: last, so a slow write never delays the records above
 }
 
 // The submit handler threw: one exception row. The caller rethrows err; this never throws.

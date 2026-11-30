@@ -199,8 +199,8 @@ const RUBRIC_ROUTES = ["/v1/rubric", "/v1/rubric/TST", "/v1/rubric/peers", "/v1/
 const covFileGrade = (id, over = {}) => ({ item_id: id, score: 78, why: "Synthetic reason", read_source: true, confidence: 0.8, flags: ["reason:material"], ...over });
 const auxFileGrade = (id, over = {}) => ({ item_id: id, entity: "Synthwing", score: 74, band: "digest", event_type: "contract", why: "Synthetic aux reason",
   reads_through: [], flags: ["reason:material"], confidence: 0.8, read_source: true, dup_of: null, covered_ticker: null, ...over });
-// The coverage grades file: notes of 1,200, 300, 9,000 and 401 characters, a 900-character note that squashes to
-// under 400, a cross-ticker grade with a long note, and one refused grade.
+// The coverage grades file: notes of 1,200, 300, 9,000 and 401 characters, a whitespace-heavy note of 903 raw
+// characters that squashes to 768, a cross-ticker grade with a long note, and one refused grade.
 function coverageFile(cid, ids, run = "syn_run_fw") {
   return { claim_id: cid, run_id: run, model: "syn-model", grades: [
     covFileGrade(ids[0], { why: note(1200, "a "), headline: "Synthetic headline for the first card", tag: "News" }),
@@ -218,6 +218,7 @@ function auxFile(cid, ids, run = "syn_run_fw_aux") {
     auxFileGrade(ids[2], { score: 61, band: "borderline", why: note(300, "aux c ") })] };
 }
 
+let lastKept = null; // rows of grade_full_whys after the last graderAnswers run (null: no such table)
 async function graderAnswers(extra = {}) {
   seq = 0;
   return fixedClock(async () => {
@@ -244,6 +245,8 @@ async function graderAnswers(extra = {}) {
     out["POST /v1/aux/grades (resubmitted)"] = await send(w, "POST", "/v1/aux/grades", af);
     out["POST /v1/headlines/claim"] = await send(w, "POST", "/v1/headlines/claim", { limit: 10 });
     for (const p of ["/v1/recent?ticker=TST", "/v1/labels", "/v1/aux/recent", "/v1/stats"]) out[`GET ${p} (after the submits)`] = await send(w, "GET", p);
+    lastKept = w.DB.rows("SELECT COUNT(*) AS n FROM sqlite_master WHERE name = 'grade_full_whys'")[0].n
+      ? w.DB.rows("SELECT COUNT(*) AS n FROM grade_full_whys")[0].n : null;
     return out;
   });
 }
@@ -323,3 +326,26 @@ test("FW-0: the recorded digests are the grader routes', the submit answers' and
   assert.deepEqual(grader, BASE.grader);
 });
 
+test("FW-1: every grader route and both submit answers answer the recorded bytes with FULL_WHY unset, off, on or any other value, and with LEDGER_RECORD=off", async () => {
+  const rubric = (a) => Object.fromEntries(RUBRIC_ROUTES.map((p) => [p, digestOf(a[`GET ${p}`])]));
+  const first = rubric(await graderAnswers({ FULL_WHY: "off" }));
+  assert.equal(lastKept, 0, "FULL_WHY=off keeps no note");
+  for (const extra of [{}, { FULL_WHY: "on" }, { FULL_WHY: "OFF" }, { FULL_WHY: " off " }, { FULL_WHY: "" }, { FULL_WHY: "1" },
+    { LEDGER_RECORD: "off" }, { LEDGER_RECORD: "off", FULL_WHY: "on" }]) {
+    const a = await graderAnswers(extra);
+    const on = !/^off$/i.test(String(extra.FULL_WHY ?? "").trim()) && extra.LEDGER_RECORD !== "off";
+    assert.equal(lastKept, on ? 6 : 0, `notes kept, ${JSON.stringify(extra)}`);
+    const got = graderDigests(a);
+    assert.deepEqual(Object.keys(got).sort(), Object.keys(BASE.grader).sort(), `the same routes, ${JSON.stringify(extra)}`);
+    for (const [route, digest] of Object.entries(BASE.grader)) assert.equal(got[route], digest, `${route} ${JSON.stringify(extra)}`);
+    assert.deepEqual(rubric(a), first, `the rubric routes, ${JSON.stringify(extra)}`);
+  }
+});
+
+test("FW-1: with FULL_WHY off (any case or spacing) every view answers the recorded bytes and prepares the recorded SQL texts", async () => {
+  for (const value of ["off", "OFF", " Off "]) {
+    const got = viewDigests(await viewAnswers({ FULL_WHY: value }));
+    assert.deepEqual(Object.keys(got).sort(), Object.keys(BASE.views).sort(), `the same views, FULL_WHY=${JSON.stringify(value)}`);
+    for (const [view, digest] of Object.entries(BASE.views)) assert.deepEqual(got[view], digest, `${view} FULL_WHY=${JSON.stringify(value)}`);
+  }
+});
