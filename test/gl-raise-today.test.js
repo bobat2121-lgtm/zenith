@@ -255,7 +255,8 @@ test("RC-T5: RAISE_OWN_CARD=off: three data statements and the markup of the bas
   const got = {};
   for (const path of ["/p/today", "/p/today?range=7d&rejects=1"]) {
     const spy = spyDb(env.DB);
-    const r = await open(off({ ...env, DB: spy }), path);
+    // GL-C3: the near-miss strip has its own switch (NEAR_MISS); with both off, Today is main's.
+    const r = await open(off({ ...env, DB: spy, NEAR_MISS: "off" }), path);
     assert.equal(r.status, 200);
     assert.equal(spy.seen.length, 4, `${path}: T1, T2, T3 and the view counter`);
     assert.ok(!spy.seen.some((s) => s.includes("/* gl-c */")));

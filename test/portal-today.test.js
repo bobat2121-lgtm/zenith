@@ -1,6 +1,6 @@
 // Phase 3 PR-PA3: the Today view (/p/today). T-1 filters and band sections, T-2 the
 // range, T-3 grader status equal to /v1/ops, T-4 the queue equal to /v1/ops, T-5 the
-// quiet list, T-6 the calendar and exactly five statements per open, T-7 the card and
+// quiet list, T-6 the calendar and exactly six statements per open (five on 14 days), T-7 the card and
 // reject caps, T-8 the label forms. Synthetic fixtures only (ticker TST and TST*
 // names injected as the universe; T-3/T-4 pick a covered ticker from the bundled
 // covered.json at run time, because ops() counts the bundled universe).
@@ -190,7 +190,7 @@ test("T-5: the quiet list holds every covered name with no card at 60 or more, a
 });
 
 // --- T-6 ---------------------------------------------------------------------------------
-test("T-6: Coming up lists a sheet entry dated tomorrow; one open makes exactly five statements (T1, T2, T3, T4, W1)", async () => {
+test("T-6: Coming up lists a sheet entry dated tomorrow; one open makes exactly six statements (T1, T2, T3, T4, N1, W1), five on a 14-day range", async () => {
   const tomorrow = addDays(etParts(NOW).date, 1);
   const entry = { ticker: "TST", kind: "catalyst", start: tomorrow, end: tomorrow, precision: "day", text: "Synthetic catalyst <b>x</b>" };
   CALENDAR.push(entry, { ...entry, ticker: "TSTX", text: "Outside the universe" });
@@ -203,19 +203,22 @@ test("T-6: Coming up lists a sheet entry dated tomorrow; one open makes exactly 
       const env = { ...base, DB: spy };
       const r = await open(env, path);
       assert.equal(r.status, 200, path);
-      assert.equal(spy.seen.length, 5, `${path}: ${spy.seen.length} statements`);
+      // Grade ledger GL-C3: N1, the near-miss strip's statement, skipped on a 14-day range.
+      const shelf = !path.includes("range=14d");
+      assert.equal(spy.seen.length, shelf ? 6 : 5, `${path}: ${spy.seen.length} statements`);
       assert.match(spy.seen[0], /FROM items i LEFT JOIN grades g/);
       assert.match(spy.seen[1], /FROM items WHERE state IN \('pending','claimed'\)/);
       assert.match(spy.seen[2], /FROM runs ORDER BY started_at DESC LIMIT 11/);
       // Grade ledger GL-C1: T4, the cards raised in the range (portal-raise.js).
       assert.match(spy.seen[3], /FROM feedback f JOIN items i/);
-      assert.match(spy.seen[4], /INSERT INTO portal_views/);
+      if (shelf) assert.match(spy.seen[4], /g\.score BETWEEN 40 AND/);
+      assert.match(spy.seen[shelf ? 5 : 4], /INSERT INTO portal_views/);
       const coming = section(r.text, "Coming up (7 days)");
       assert.match(coming, /TST<\/a>: Synthetic catalyst &lt;b&gt;x&lt;\/b&gt;/, path);
       assert.doesNotMatch(coming, /Outside the universe/);
       assert.match(coming, /<a href="\/p\/brief">Full calendar<\/a>/);
     }
-    // The same five statements when no reject is in range.
+    // The same six statements when no reject is in range.
     const clean = sessionEnv();
     await item(clean, {}, { score: 75 });
     for (const path of ["/p/today", "/p/today?rejects=1"]) {
@@ -223,7 +226,7 @@ test("T-6: Coming up lists a sheet entry dated tomorrow; one open makes exactly 
       const r = await open({ ...clean, DB: spy }, path);
       assert.equal(r.status, 200, path);
       assert.match(r.text, /No rejects in this range/, path);
-      assert.equal(spy.seen.length, 5, `${path} (no rejects): ${spy.seen.length} statements`);
+      assert.equal(spy.seen.length, 6, `${path} (no rejects): ${spy.seen.length} statements`);
     }
   } finally {
     CALENDAR.splice(CALENDAR.indexOf(entry), 2);

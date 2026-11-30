@@ -7,9 +7,18 @@
 // order within its section.
 // Reads: one statement (T4, raisedSql), bound like T1 (?1 range start, ?2 range end),
 // with the same columns as T1 so portal-html.js itemCard renders its rows.
-// Imports raise.js and lib.js only (the portal import rule, S18).
-import { RAISE_RANK, placedBand } from "./raise.js";
+// GL-C3, the near-miss strip ("Just below your line", just above Elsewhere): unlabelled
+// cards graded 40-69, first seen in the 14 days before the range (near-miss.js shelfSql),
+// newest first, up to SHELF_CAP compact cards with one Raise button (a Medium label through
+// /p/api/feedback and the shell's existing submit handler). One more statement, none on a
+// 14-day range or with NEAR_MISS=off; a failure draws no strip. It adds a section and
+// changes nothing else on the page.
+// No import reaches tuning.js, index.js or auxiliary.js (the portal import rule, S18).
+import { RAISE_RANK, placedBand, raiseWarnOnce } from "./raise.js";
 import { HELD_SQL, universeSql } from "./lib.js";
+import { html, safeHref, safeReturn, tickerHref } from "./portal-html.js";
+import { fmtAge } from "./et.js";
+import { nearMissOn, shelfSql, shelfFrom, NEAR_MAX } from "./near-miss.js";
 
 // At most this many cards raised in the range but first seen before it; T4 reads one more,
 // so a full answer says "more raised cards may exist".
@@ -97,4 +106,64 @@ export function placeToday(rows, raisedRows, { on, rowBand, splitRows, limit }) 
     split, sections, moved: moved.length, more_raised: (raisedRows || []).length > RAISED_EXTRA_CAP,
     extraOf: (r) => (movedIds.has(r.id) ? badge : {}),
   };
+}
+
+// --- GL-C3: the near-miss strip ---------------------------------------------------------------
+export const SHELF_CAP = 12;
+
+// shelfRows(db, env, { tickers, muted, now, from }) -> null, or a promise of up to
+// SHELF_CAP + 1 rows (null when the statement fails). null without a D1 call when
+// NEAR_MISS=off or when the range starts at or before the strip's window (14 days back).
+// The statement is prepared in a microtask, so it comes after the statements prepared
+// before it in the same Promise.all.
+export function shelfRows(db, env, { tickers, muted, now, from }) {
+  const start = shelfFrom(now);
+  if (!nearMissOn(env) || typeof from !== "string" || !(start < from)) return null;
+  return Promise.resolve()
+    .then(() => db.prepare(shelfSql(tickers, muted)).bind(start, from, NEAR_MAX, SHELF_CAP + 1).all())
+    .then((r) => r?.results || [])
+    .catch((e) => { raiseWarnOnce("shelf", e); return null; });
+}
+
+// One compact card: the grader's ticker, score, band and event, the title, why, source
+// and age, and one Raise button (label medium on the shown grade's ticker).
+export function shelfCard(row, { now = Date.now(), returnTo = "/p/today" } = {}) {
+  const n = Number(row.item_id ?? row.id);
+  const itemId = Number.isInteger(n) ? n : "";
+  const t = row.grade_ticker || row.ticker || "";
+  const tHref = tickerHref(t);
+  const href = safeHref(row.url);
+  const title = row.title || row.headline || "(untitled)";
+  const seen = Date.parse(row.first_seen || row.nm_first_seen || "");
+  const meta = [row.source_key || "", Number.isFinite(seen) ? `${fmtAge(now - seen)} ago` : ""].filter((x) => typeof x === "string" && x !== "");
+  return html`<article class="card near" id="n${itemId}">
+<div class="top">${tHref ? html`<a class="tk" href="${tHref}">${t}</a>` : html`<span class="tk">${t}</span>`}${
+  row.score === null || row.score === undefined ? "" : html`<span class="score">${row.score}</span>`}${
+  row.band ? html`<span class="band">${row.band}</span>` : ""}${row.event_type ? html`<span class="ev">${row.event_type}</span>` : ""}</div>
+<h3>${href ? html`<a href="${href}" target="_blank" rel="noopener noreferrer">${title}</a>` : title}</h3>
+${row.why ? html`<p class="why">${row.why}</p>` : ""}
+<p class="meta">${meta.join(" · ")}</p>
+<form class="lbl" method="post" action="/p/api/feedback" data-endpoint="/p/api/feedback" data-item="${itemId}" data-ticker="${t}">
+<button type="submit" class="nodefault" disabled hidden tabindex="-1" aria-hidden="true"></button>
+<input type="hidden" name="item_id" value="${itemId}"><input type="hidden" name="ticker" value="${t}">
+<input type="hidden" name="return" value="${safeReturn(returnTo)}"><input type="hidden" name="note" value="">
+<div class="btns"><button type="submit" name="label" value="medium">Raise</button></div>
+<p class="status" aria-live="polite"></p>
+</form></article>`;
+}
+
+// shelfStrip(rows, { now, returnTo, more: { href, text } }) -> markup, or "" with no rows.
+// It starts with a newline and sits on the template line before <h2>Elsewhere</h2>, so
+// removing it leaves the page as it was. A row beyond SHELF_CAP prints the "more" line.
+export function shelfStrip(rows, { now = Date.now(), returnTo = "/p/today", more = null } = {}) {
+  const list = Array.isArray(rows) ? rows : [];
+  if (!list.length) return "";
+  const cards = list.slice(0, SHELF_CAP).map((r) => shelfCard(r, { now, returnTo }));
+  const moreLine = list.length > SHELF_CAP && more && typeof more.href === "string"
+    ? html`
+<p class="meta">More below your line: <a href="${more.href}">${more.text}</a></p>` : "";
+  return html`
+<h2>Just below your line</h2>
+<p class="meta">Graded 40-69 in the last 14 days, not labelled, older than this range. Newest first.</p>
+${cards}${moreLine}`;
 }
