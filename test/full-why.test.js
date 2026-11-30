@@ -1,6 +1,7 @@
 // The grader's full note (FULL_WHY, default on): a coverage grade stores the first 400 characters of the grader's
 // why; the submit recording (ledger.js) keeps the whole note in grade_full_whys as its last step, fail-open.
-//   FW-2  what is kept: 1,200 characters kept whole; 300 none; 9,000 the first 8,000 with the full length
+//   FW-2  what is kept: 1,200 characters kept whole; 300 none; 9,000 the first 8,000 with the full length; an item_id
+//         sent twice: the stored grade's note, never the other raw's, and neither when the stored part cannot tell
 //   FW-3  lib.js normalizeGrade stores a 401-character why as 400 (the 400 ledger.js compares with)
 //   FW-4  an aux submit never writes a row (an aux why over 400 is refused, never cut)
 //   FW-5  fail-open: the table missing or the write throwing leaves the submit answer, stamps and events as they
@@ -174,6 +175,33 @@ test("FW-2: a why of 1,200 characters is kept whole next to the stored 400; 300 
   });
 });
 const byGradeOf = (env) => new Map(kept(env).map((r) => [r.grade_id, r]));
+
+test("FW-2: an item_id sent twice, one grade stored and one refused or already stored: the stored grade's note is kept, never the other's", async () => {
+  seq = 0;
+  await fixedClock(async () => {
+    const env = freshEnv();
+    const c = await claimCoverage(env, 5);
+    const [stored, refused, alone, second, twin] = c.ids;
+    // twin: two notes that share their first 400 characters, so the stored why cannot tell them apart.
+    const res = await send(env, "POST", "/v1/grades", fileOf(c, [
+      covGrade(stored, { why: note(1200, "a ") }), covGrade(stored, { score: 140, why: note(900, "z ") }),
+      covGrade(alone, { why: note(800, "c ") }),
+      covGrade(refused, { score: 140, why: note(1000, "r ") }), covGrade(refused, { why: note(1100, "s ") }),
+      covGrade(second, { why: note(700, "f ") }), covGrade(second, { why: note(950, "g ") }),
+      covGrade(twin, { score: 140, why: note(1000, "t ") }), covGrade(twin, { why: note(1300, "t ") })]));
+    assert.deepEqual([res.json.accepted, res.json.already_accepted, res.json.rejected.length], [5, 1, 3], res.text);
+    const got = byGradeOf(env);
+    const keptFor = (itemId) => got.get(gradeOf(env, itemId).id);
+    for (const [itemId, full] of [[stored, note(1200, "a ")], [alone, note(800, "c ")], [refused, note(1100, "s ")], [second, note(700, "f ")]]) {
+      assert.equal(gradeOf(env, itemId).why, full.slice(0, 400));
+      const r = keptFor(itemId);
+      assert.ok(r, `a row for item ${itemId}`);
+      assert.deepEqual([r.raw_chars, r.stored_chars, r.body, r.sha], [full.length, 400, full, sha(full)], `item ${itemId}`);
+    }
+    assert.equal(keptFor(twin), undefined, "two notes with the same stored start: neither is kept (never a guess)");
+    assert.equal(got.size, 4);
+  });
+});
 
 test("FW-3: lib.js normalizeGrade stores a 401-character why as its first 400 characters, the length the full-note write compares with", () => {
   const item = { id: 1, ticker: "TST" };

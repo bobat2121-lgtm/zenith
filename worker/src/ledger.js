@@ -342,6 +342,13 @@ export const S10_FULL_WHY = `WITH g AS (SELECT id, universe_id, item_id, run_id,
 INSERT INTO grade_full_whys (universe_id, pipeline, grade_id, item_id, run_id, raw_chars, stored_chars, body, sha, at)
 SELECT g.universe_id, 'coverage', g.id, g.item_id, g.run_id, ?4, g.n, ?5, ?6, ?7 FROM g WHERE g.n < ?4
 ON CONFLICT (pipeline, grade_id) DO NOTHING`;
+// S10 for a grade whose raw the submit answer cannot name (its item_id sent twice, one grade stored and one refused or
+// already stored): the same write, kept only when the stored why is the start of this note. Same binds as S10.
+export const S10_FULL_WHY_MATCH = `WITH g AS (SELECT id, universe_id, item_id, run_id, length(why) AS n, why FROM grades
+            WHERE id = (SELECT MAX(id) FROM grades WHERE item_id = ?1 AND ticker = ?2 AND run_id IS ?3))
+INSERT INTO grade_full_whys (universe_id, pipeline, grade_id, item_id, run_id, raw_chars, stored_chars, body, sha, at)
+SELECT g.universe_id, 'coverage', g.id, g.item_id, g.run_id, ?4, g.n, ?5, ?6, ?7 FROM g WHERE g.n < ?4 AND g.why = substr(?5, 1, g.n)
+ON CONFLICT (pipeline, grade_id) DO NOTHING`;
 export const FULL_WHY_STORED = 400; // lib.js normalizeGrade stores the first 400 characters of a coverage why
 export const FULL_WHY_MAX = 8_000; // grade_full_whys.body keeps at most this many characters
 // The why as lib.js normalizeGrade squashes it (its clip without the cut), or null.
@@ -349,17 +356,26 @@ const squashed = (v) => (v == null ? null : String(v).replace(/\s+/g, " ").trim(
 // One S10 statement for a stored coverage grade, or null when its why fits the stored 400 characters, or when the
 // body's CHECK would refuse it (SQLite's length() stops at U+0000, so a body that starts with one counts as empty):
 // one refused statement would roll back the batch the submit's other notes share.
-export async function fullWhyStmt(db, f, itemId, ticker, raw) {
+export async function fullWhyStmt(db, f, itemId, ticker, raw, sql = S10_FULL_WHY) {
   const full = squashed(raw?.why);
   if (full === null || full.length <= FULL_WHY_STORED || full.startsWith("\u0000")) return null;
-  return db.prepare(S10_FULL_WHY).bind(itemId, ticker, f.runId, full.length, full.slice(0, FULL_WHY_MAX), await sha256Hex(full), f.at);
+  return db.prepare(sql).bind(itemId, ticker, f.runId, full.length, full.slice(0, FULL_WHY_MAX), await sha256Hex(full), f.at);
+}
+// The notes over 400 characters among the raws sent under one item_id, when the answer cannot say which was stored.
+// A note whose stored start another of them could share is left out: never a guess.
+function sentNotes(sent) {
+  const notes = [...new Set((sent || []).map((r) => squashed(r?.why)).filter((s) => s !== null))];
+  return notes.filter((t) => t.length > FULL_WHY_STORED && !notes.some((s) => s !== t && t.startsWith(s.slice(0, FULL_WHY_STORED))));
 }
 // The last step of a coverage submit's recording: every full why in its own batch calls. Never throws.
 async function keepFullWhys(db, f, kept) {
   const stage = `${f.pipeline} full why`;
   try {
     const stmts = [];
-    for (const k of kept) { const s = await fullWhyStmt(db, f, k.id, k.ticker, k.raw); if (s) stmts.push(s); }
+    for (const k of kept) {
+      const tries = k.raw ? [[k.raw, S10_FULL_WHY]] : sentNotes(k.sent).map((why) => [{ why }, S10_FULL_WHY_MATCH]);
+      for (const [raw, sql] of tries) { const s = await fullWhyStmt(db, f, k.id, k.ticker, raw, sql); if (s) stmts.push(s); }
+    }
     if (stmts.length) await runChunks(db, stmts, stage);
   } catch (e) { warnOnce(stage, e); }
 }
@@ -479,7 +495,8 @@ async function recordSubmit(env, f, reqBody, status, text) {
       stamps.push(db.prepare(S5_COVERAGE).bind(id, result.ticker, f.runId, f.stampVia, f.claimId, f.asserted, f.serverVersion, f.versionMatch,
         rawChars, rawWhy, f.at, since, f.universe));
       events.push(db.prepare(S6_COVERAGE).bind(id, result.ticker, f.runId, "submit", f.at));
-      if (keepWhy) kept.push({ id, ticker: result.ticker, raw }); // FULL_WHY
+      // FULL_WHY. sent: with no raw named, every raw sent under this item_id (S10_FULL_WHY_MATCH keeps the stored one's note).
+      if (keepWhy) kept.push({ id, ticker: result.ticker, raw, sent: raw == null ? grades.filter((g) => (g?.item_id ?? null) === want) : null });
     }
   }
   for (const p of pairs) journal.push(await journalStmt(db, f, "rejected", p.entry ?? {}, p.raw));
