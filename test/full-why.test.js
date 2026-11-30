@@ -4,7 +4,8 @@
 //   FW-3  lib.js normalizeGrade stores a 401-character why as 400 (the 400 ledger.js compares with)
 //   FW-4  an aux submit never writes a row (an aux why over 400 is refused, never cut)
 //   FW-5  fail-open: the table missing or the write throwing leaves the submit answer, stamps and events as they
-//         are; a retry adds no row
+//         are; a retry adds no row; a note the body CHECK would refuse is skipped, never taking the submit's
+//         other notes with it
 //   FW-5b the full-note write delayed past the recording's timer: the run facts and the rule manifest are written
 //   FW-6  the item record: why_full on each grade (and the twin's), fullwhys; a read failure gives "unavailable" and
 //         changes nothing else; the item page's full-note block; the read is one unique-index search
@@ -272,6 +273,27 @@ test("FW-5: fail-open: with the table missing or its write throwing the submit a
   } finally {
     warn.mock.restore();
     err.mock.restore();
+  }
+});
+
+test("FW-5: a note the table's CHECK would refuse (it starts with U+0000, which SQLite counts as empty) is skipped; the other notes of that submit are kept", async () => {
+  seq = 0;
+  const warn = mock.method(console, "warn", () => {});
+  try {
+    await fixedClock(async () => {
+      const env = freshEnv();
+      const c = await claimCoverage(env, 4);
+      const bad = `\u0000${note(900, "n ")}`, inner = `${note(500, "m ")}\u0000${note(300, "m ")}`;
+      const res = await send(env, "POST", "/v1/grades", fileOf(c, [covGrade(c.ids[0], { why: note(1200, "a ") }), covGrade(c.ids[1], { why: bad }),
+        covGrade(c.ids[2], { why: note(800, "c ") }), covGrade(c.ids[3], { why: inner })]));
+      assert.equal(res.json.accepted, 4, res.text);
+      assert.equal(count(env, "grade_stamps"), 4, "the stamps are written");
+      // A U+0000 inside a note leaves its body non-empty to SQLite: that note is kept.
+      assert.deepEqual(kept(env).map((r) => [r.item_id, r.raw_chars]), [[c.ids[0], 1200], [c.ids[2], 800], [c.ids[3], 801]]);
+      assert.equal(await L.fullWhyStmt(env.DB, { runId: c.run, at: new Date(NOW).toISOString() }, c.ids[1], "TST", { why: bad }), null);
+    });
+  } finally {
+    warn.mock.restore();
   }
 });
 

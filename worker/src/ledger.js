@@ -346,10 +346,12 @@ export const FULL_WHY_STORED = 400; // lib.js normalizeGrade stores the first 40
 export const FULL_WHY_MAX = 8_000; // grade_full_whys.body keeps at most this many characters
 // The why as lib.js normalizeGrade squashes it (its clip without the cut), or null.
 const squashed = (v) => (v == null ? null : String(v).replace(/\s+/g, " ").trim());
-// One S10 statement for a stored coverage grade, or null when its why fits the stored 400 characters.
+// One S10 statement for a stored coverage grade, or null when its why fits the stored 400 characters, or when the
+// body's CHECK would refuse it (SQLite's length() stops at U+0000, so a body that starts with one counts as empty):
+// one refused statement would roll back the batch the submit's other notes share.
 export async function fullWhyStmt(db, f, itemId, ticker, raw) {
   const full = squashed(raw?.why);
-  if (full === null || full.length <= FULL_WHY_STORED) return null;
+  if (full === null || full.length <= FULL_WHY_STORED || full.startsWith("\u0000")) return null;
   return db.prepare(S10_FULL_WHY).bind(itemId, ticker, f.runId, full.length, full.slice(0, FULL_WHY_MAX), await sha256Hex(full), f.at);
 }
 // The last step of a coverage submit's recording: every full why in its own batch calls. Never throws.
