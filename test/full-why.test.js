@@ -5,6 +5,9 @@
 //         an empty, blank or short why beside the long note never hides it; two starts that differ only in an
 //         astral character cut at 400 are stored alike (U+FFFD), so neither is kept; generated double sends: a kept
 //         note is always the stored grade's
+//   FW-2b two admin submits with no run id for one item, the first's full-note write landing in time, late or last:
+//         a note is kept only on the grade it produced; notes with the same stored start, or a file that sends one
+//         item_id twice, keep none that could be another's; the write reads its grades by index
 //   FW-3  lib.js normalizeGrade stores a 401-character why as 400 (the 400 ledger.js compares with)
 //   FW-4  an aux submit never writes a row (an aux why over 400 is refused, never cut)
 //   FW-5  fail-open: the table missing or the write throwing leaves the submit answer, stamps and events as they
@@ -516,6 +519,114 @@ test("FW-5b: with the full-note write held past the recording's timer, the stamp
   assert.equal(count(env, "grade_stamps"), 2);
 });
 
+// --- FW-2b ---------------------------------------------------------------------------------------
+// Two admin submits with no run id for one item (each stores a new grade): the full-note write runs after the
+// response, so by then the item's latest grade can be the other submit's. order says when the first submit's
+// full-note write lands: "in time" (before the second submit is sent), "late" (after the second submit's grade is
+// stored, before the second's own write) or "last" (after the second's own write). held: the first submit's
+// recording reached a full-note write (a file whose raw cannot be named under no run id has none).
+async function twoAdminSubmits(env, first, second, order) {
+  const at = { held: false };
+  let release, done;
+  const gate = new Promise((ok) => { release = ok; });
+  const firstDone = new Promise((ok) => { done = ok; });
+  const db1 = order === "in time" ? env.DB : wrapDb(env.DB, { batch: (stmts) => (isFullWhy(stmts)
+    ? (async () => { at.held = true; await gate; try { return await env.DB.batch(stmts); } finally { done(); } })() : undefined) });
+  const db2 = order === "late" ? wrapDb(env.DB, { batch: (stmts) => (isFullWhy(stmts)
+    ? (async () => { release(); await firstDone; return env.DB.batch(stmts); })() : undefined) })
+    : order === "last" ? wrapDb(env.DB, { batch: (stmts) => (isFullWhy(stmts)
+      ? (async () => { const r = await env.DB.batch(stmts); release(); await firstDone; return r; })() : undefined) }) : env.DB;
+  const p1 = [];
+  const r1 = await worker.fetch(requestOf("POST", "/v1/grades", { model: "syn-model", grades: first }, "admin"), { ...env, DB: db1 },
+    { waitUntil: (p) => { p1.push(p); } });
+  assert.equal(r1.status, 200);
+  const a1 = await r1.json();
+  const recorded = Promise.all(p1).then(() => done()); // with no full-note write, the first recording ends unheld
+  if (order === "in time") await recorded;
+  else for (let k = 0; k < 200 && !at.held; k++) await new Promise((ok) => setImmediate(ok));
+  const a2 = await send({ ...env, DB: db2 }, "POST", "/v1/grades", { model: "syn-model", grades: second }, "admin");
+  await recorded;
+  return { a1, a2: a2.json, held: at.held };
+}
+const ORDERS = ["in time", "late", "last"];
+const keptBodies = (env) => kept(env).map((r) => ({ grade_id: r.grade_id, raw_chars: r.raw_chars, sha: r.sha }));
+const keptAs = (gradeId, full) => ({ grade_id: gradeId, raw_chars: full.length, sha: sha(full) });
+
+test("FW-2b: two admin submits with no run id for one item: a late full-note write never lands on the other submit's grade, in any order", async () => {
+  for (const order of ORDERS) {
+    seq = 0;
+    await fixedClock(async () => {
+      const env = freshEnv();
+      const id = cov(env);
+      const A = note(1200, "ra "), B = note(900, "rb ");
+      const { a1, a2, held } = await twoAdminSubmits(env, [covGrade(id, { why: A })], [covGrade(id, { score: 79, why: B })], order);
+      assert.deepEqual([a1.accepted, a2.accepted, held], [1, 1, order !== "in time"], order);
+      const [g1, g2] = rows(env, "SELECT id, why FROM grades WHERE item_id = ? ORDER BY id", id);
+      assert.deepEqual([g1.why, g2.why], [A.slice(0, 400), B.slice(0, 400)], order);
+      // In time, each grade keeps its own note. Late or last, the first submit's note matches no stored why of the
+      // latest grade, so it is not kept; the second submit's note is kept on its own grade.
+      const want = order === "in time" ? [keptAs(g1.id, A), keptAs(g2.id, B)] : [keptAs(g2.id, B)];
+      assert.deepEqual(keptBodies(env).sort((x, y) => x.grade_id - y.grade_id), want, order);
+      assert.deepEqual(rows(env, "SELECT grade_id, raw_why_chars FROM grade_stamps WHERE pipeline = 'coverage' ORDER BY grade_id").map((r) => r.raw_why_chars),
+        [1200, 900], `${order}: the stamps are unchanged`);
+    });
+  }
+});
+
+test("FW-2b: two admin submits with no run id whose notes share their stored 400 characters keep no row that could be the other's", async () => {
+  const { whyKeptCheck } = await imp("why-kept.js");
+  for (const order of ORDERS) {
+    seq = 0;
+    await fixedClock(async () => {
+      const env = freshEnv();
+      const id = cov(env);
+      const head = note(400, "h ");
+      const A = `${head} ${note(800, "sa ")}`, B = `${head} ${note(500, "sb ")}`;
+      assert.equal(storedStart(A), storedStart(B), "the two notes store the same why");
+      const { held } = await twoAdminSubmits(env, [covGrade(id, { why: A })], [covGrade(id, { score: 79, why: B })], order);
+      assert.equal(held, order !== "in time", order);
+      const [g1, g2] = rows(env, "SELECT id, why FROM grades WHERE item_id = ? ORDER BY id", id);
+      assert.deepEqual([g1.why, g2.why], [head, head], order);
+      // In time, the first note is kept on the first grade; the second grade's why is the earlier grade's, so the
+      // second note is not kept (it could be the first's). Late or last, neither is kept.
+      assert.deepEqual(keptBodies(env), order === "in time" ? [keptAs(g1.id, A)] : [], order);
+      // Flag only: a note over 400 with no row counts lost on the tile once its stamp is 15 minutes old.
+      const t = await whyKeptCheck({ db: env.DB, now: NOW + 20 * MIN, universe: "u1" });
+      assert.equal(t.status, "warn", order);
+      assert.equal(t.detail.lost, order === "in time" ? 1 : 2, order);
+    });
+  }
+});
+
+test("FW-2b: an admin file with no run id that sends an item_id twice keeps no note, even when a later submit's grade stores the other raw's start", async () => {
+  for (const order of ORDERS) {
+    seq = 0;
+    await fixedClock(async () => {
+      const env = freshEnv();
+      const id = cov(env);
+      const R = note(1100, "rr "), P = note(1000, "pp "), N = `${R.slice(0, 400)} ${note(700, "nn ")}`;
+      // The first file: R refused (score 140), P stored, under one item_id: the answer cannot name the stored raw.
+      // The second submit's note N starts as R does.
+      const { a1, a2, held } = await twoAdminSubmits(env, [covGrade(id, { score: 140, why: R }), covGrade(id, { why: P })], [covGrade(id, { score: 79, why: N })], order);
+      assert.deepEqual([a1.accepted, a1.rejected.length, a2.accepted], [1, 1, 1], order);
+      assert.equal(held, false, `${order}: the first file writes no full note`);
+      const [g1, g2] = rows(env, "SELECT id, why FROM grades WHERE item_id = ? ORDER BY id", id);
+      assert.deepEqual([g1.why, g2.why], [P.slice(0, 400), R.slice(0, 400)], order);
+      assert.deepEqual(keptBodies(env), [keptAs(g2.id, N)], `${order}: R is never kept on the second grade; P is not kept either`);
+    });
+  }
+});
+
+test("FW-2b: the full-note write reads the item's latest grade and its earlier ones by index, never a scan", () => {
+  const d = zenithDb();
+  for (const run of [null, "syn_run_plan"]) {
+    const plan = d.db.prepare(`EXPLAIN QUERY PLAN ${L.S10_FULL_WHY}`).all(1, "TST", run, 900, "x", "a".repeat(64), new Date(NOW).toISOString(), "x")
+      .map((r) => r.detail);
+    assert.ok(!plan.some((l) => /^SCAN /.test(l)), plan.join(" | "));
+    assert.ok(plan.some((l) => /^SEARCH o USING (COVERING )?INDEX \w+ \(.*item_id=\?.*rowid<\?\)/.test(l)), plan.join(" | "));
+  }
+});
+
 // --- FW-9 ----------------------------------------------------------------------------------------
 const FILES = readdirSync(MIGRATIONS).filter((f) => f.endsWith(".sql")).sort();
 const FILE = FILES.find((f) => /_full_why\.sql$/.test(f));
@@ -809,3 +920,4 @@ test("FW-7: a kept note whose stored 400 hold astral characters or a U+0000 coun
     assert.deepEqual(await tile(env, NOW + 20 * MIN), { status: "ok", value: 2, expect: null, detail: { at_cap: 2, kept: 2, lost: 0, unsure: 0 } });
   });
 });
+

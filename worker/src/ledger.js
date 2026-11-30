@@ -335,20 +335,19 @@ VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)`;
 export const LEDGER_SQL = { S1_MANIFEST_COUNT, S_RULE_TEXT, S_MANIFEST, S2_TEXT, S3_STAMP, S4_CLAIM, S4_SUBMIT, S5_COVERAGE, S5_AUX, S6_COVERAGE, S6_AUX,
   S7_JOURNAL, S9_READ };
 
-// S10 the grader's full why, coverage (FULL_WHY): written only when the grade's stored why is shorter than the full text.
-// ?1 item id, ?2 ticker, ?3 run id, ?4 full length, ?5 first 8,000 chars, ?6 sha256 of full, ?7 now
-export const S10_FULL_WHY = `WITH g AS (SELECT id, universe_id, item_id, run_id, length(why) AS n FROM grades
-            WHERE id = (SELECT MAX(id) FROM grades WHERE item_id = ?1 AND ticker = ?2 AND run_id IS ?3))
-INSERT INTO grade_full_whys (universe_id, pipeline, grade_id, item_id, run_id, raw_chars, stored_chars, body, sha, at)
-SELECT g.universe_id, 'coverage', g.id, g.item_id, g.run_id, ?4, g.n, ?5, ?6, ?7 FROM g WHERE g.n < ?4
-ON CONFLICT (pipeline, grade_id) DO NOTHING`;
-// S10 for a grade whose raw the submit answer cannot name (its item_id sent twice, one grade stored and one refused or
-// already stored): the same write, kept only when the stored why is exactly what this note stores. S10's binds, and
-// ?8 the note's first 400 characters as the database stores them (storedStart: the text lib.js normalizeGrade stores).
-export const S10_FULL_WHY_MATCH = `WITH g AS (SELECT id, universe_id, item_id, run_id, length(why) AS n, why FROM grades
+// S10 the grader's full why, coverage (FULL_WHY): written to the latest grade of the item, ticker and run only when
+// that grade's stored why is exactly what this note stores and is shorter than the full text, and no earlier grade of
+// that item, ticker and run stores the same why. The write runs after the response, so with no run id (an admin
+// submit) a later submit's grade can be the latest by then: its why differs from this note's start (no row), or it is
+// the same (the earlier grade, this submit's own, is there: no row). A run id has one grade per item and ticker (the
+// idx_grades_once index), so for the grader the earlier-grade test never refuses. Never a guess: no row instead.
+// ?1 item id, ?2 ticker, ?3 run id, ?4 full length, ?5 first 8,000 chars, ?6 sha256 of full, ?7 now, ?8 the note's first
+// 400 characters as the database stores them (storedStart: the text lib.js normalizeGrade stores)
+export const S10_FULL_WHY = `WITH g AS (SELECT id, universe_id, item_id, run_id, length(why) AS n, why FROM grades
             WHERE id = (SELECT MAX(id) FROM grades WHERE item_id = ?1 AND ticker = ?2 AND run_id IS ?3))
 INSERT INTO grade_full_whys (universe_id, pipeline, grade_id, item_id, run_id, raw_chars, stored_chars, body, sha, at)
 SELECT g.universe_id, 'coverage', g.id, g.item_id, g.run_id, ?4, g.n, ?5, ?6, ?7 FROM g WHERE g.n < ?4 AND g.why = ?8
+   AND NOT EXISTS (SELECT 1 FROM grades o WHERE o.item_id = ?1 AND o.ticker = ?2 AND o.run_id IS ?3 AND o.id < g.id AND o.why = g.why)
 ON CONFLICT (pipeline, grade_id) DO NOTHING`;
 export const FULL_WHY_STORED = 400; // lib.js normalizeGrade stores the first 400 characters of a coverage why
 export const FULL_WHY_MAX = 8_000; // grade_full_whys.body keeps at most this many characters
@@ -362,12 +361,11 @@ const storedStart = (s) => s.slice(0, FULL_WHY_STORED).toWellFormed();
 // One S10 statement for a stored coverage grade, or null when its why fits the stored 400 characters, or when the
 // body's CHECK would refuse it (SQLite's length() stops at U+0000, so a body that starts with one counts as empty):
 // one refused statement would roll back the batch the submit's other notes share.
-export async function fullWhyStmt(db, f, itemId, ticker, raw, sql = S10_FULL_WHY) {
+export async function fullWhyStmt(db, f, itemId, ticker, raw) {
   const full = squashed(raw?.why);
   if (full === null || full.length <= FULL_WHY_STORED || full.startsWith("\u0000")) return null;
-  const binds = [itemId, ticker, f.runId, full.length, full.slice(0, FULL_WHY_MAX), await sha256Hex(full), f.at];
-  if (sql === S10_FULL_WHY_MATCH) binds.push(storedStart(full));
-  return db.prepare(sql).bind(...binds);
+  return db.prepare(S10_FULL_WHY).bind(itemId, ticker, f.runId, full.length, full.slice(0, FULL_WHY_MAX), await sha256Hex(full), f.at,
+    storedStart(full));
 }
 // The notes over 400 characters among the raws sent under one item_id, when the answer cannot say which was stored.
 // A note is left out when another raw of that item_id stores the same first 400 characters (compared as stored, so a
@@ -378,13 +376,16 @@ function sentNotes(sent) {
   return notes.filter((t) => t.length > FULL_WHY_STORED && !notes.some((s) => s !== t && storedStart(s) === storedStart(t)));
 }
 // The last step of a coverage submit's recording: every full why in its own batch calls. Never throws.
+// A raw the answer names is the stored grade's. With none named, the candidates of sentNotes are tried only under a
+// run id: with none (an admin submit), a later submit's grade can be the latest by the time this runs, and its stored
+// why can be another candidate's start, while this submit's own grade stores a different one. No row then.
 async function keepFullWhys(db, f, kept) {
   const stage = `${f.pipeline} full why`;
   try {
     const stmts = [];
     for (const k of kept) {
-      const tries = k.raw ? [[k.raw, S10_FULL_WHY]] : sentNotes(k.sent).map((why) => [{ why }, S10_FULL_WHY_MATCH]);
-      for (const [raw, sql] of tries) { const s = await fullWhyStmt(db, f, k.id, k.ticker, raw, sql); if (s) stmts.push(s); }
+      const tries = k.raw ? [k.raw] : f.runId ? sentNotes(k.sent).map((why) => ({ why })) : [];
+      for (const raw of tries) { const s = await fullWhyStmt(db, f, k.id, k.ticker, raw); if (s) stmts.push(s); }
     }
     if (stmts.length) await runChunks(db, stmts, stage);
   } catch (e) { warnOnce(stage, e); }
@@ -505,7 +506,7 @@ async function recordSubmit(env, f, reqBody, status, text) {
       stamps.push(db.prepare(S5_COVERAGE).bind(id, result.ticker, f.runId, f.stampVia, f.claimId, f.asserted, f.serverVersion, f.versionMatch,
         rawChars, rawWhy, f.at, since, f.universe));
       events.push(db.prepare(S6_COVERAGE).bind(id, result.ticker, f.runId, "submit", f.at));
-      // FULL_WHY. sent: with no raw named, every raw sent under this item_id (S10_FULL_WHY_MATCH keeps the stored one's note).
+      // FULL_WHY. sent: with no raw named, every raw sent under this item_id (keepFullWhys: S10 keeps the stored one's note).
       if (keepWhy) kept.push({ id, ticker: result.ticker, raw, sent: raw == null ? grades.filter((g) => (g?.item_id ?? null) === want) : null });
     }
   }
