@@ -60,6 +60,8 @@ import { secParties } from "./sec-parties.js";
 import { billLinesPass, HOLD_MINUTES, blockText, parseStored } from "./bill-lines.js";
 // Phase 2: the coverage claimable predicate (claimable.js), shared with the golden-set replay.
 import { coverageClaimableSql } from "./claimable.js";
+// INTAKE_DEFAULTS, COVERAGE_DRAIN: the no-ceiling budget values and the oldest-first claim drain (intake-gates.js).
+import { gateEnv, coverageDrain, drainCompare, DRAIN_ORDER } from "./intake-gates.js";
 // Grade ledger (migration 0030; ledger.js): what a claim served and what a submit stored, written after the response.
 import { ledgerClaim, ledgerSubmit, ledgerSubmitFailed, ledgerRead } from "./ledger.js";
 import { ledgerAdmin } from "./ledger-admin.js";
@@ -189,12 +191,14 @@ async function claim(env, body) {
   // autonomy lines are being read, at most HOLD_MINUTES after ingest (bill-lines.js).
   // Phase 0 gates: a held row (admitted, not yet released by budget.js) is never claimed.
   // Phase 2: the predicate lives in claimable.js (string-identical), shared with the replay's live check.
+  // COVERAGE_DRAIN=on only: with a backlog (rows first seen before the cutoff) those come first, oldest first; else the same text.
+  const drain = await coverageDrain(env, env.DB, now);
   await env.DB.prepare(
     `UPDATE items SET state='claimed', claim_id=?1, claimed_until=?2, attempts=attempts+1
       WHERE id IN (SELECT id FROM items WHERE ${coverageClaimableSql("?3", "?5")}
-                    ORDER BY (excerpt_status IS NULL), nm_first_seen DESC, id DESC LIMIT ?4)
+                    ORDER BY ${drain.backlog ? DRAIN_ORDER : "(excerpt_status IS NULL), nm_first_seen DESC, id DESC"} LIMIT ?4)
         AND (state='pending' OR (state='claimed' AND claimed_until < ?3))`,
-  ).bind(claimId, until, now, limit, nowIso(Date.now() - HOLD_MINUTES * 60_000)).run();
+  ).bind(claimId, until, now, limit, nowIso(Date.now() - HOLD_MINUTES * 60_000), ...(drain.backlog ? [drain.cutoff] : [])).run();
   let items = (await env.DB.prepare(
     `SELECT ${ITEM_COLS}, i.excerpt, i.excerpt_status, i.bill_lines, i.admit FROM items i WHERE i.claim_id = ? ORDER BY i.nm_first_seen DESC`,
   ).bind(claimId).all()).results || [];
@@ -207,7 +211,7 @@ async function claim(env, body) {
   let trimmed = 0;
   if (maxChars && items.length > 1) {
     const desc = (a, b) => (a < b ? 1 : a > b ? -1 : 0);
-    const order = [...items].sort((a, b) => (a.excerpt_status == null) - (b.excerpt_status == null)
+    const order = [...items].sort(drain.backlog ? drainCompare(drain.cutoff) : (a, b) => (a.excerpt_status == null) - (b.excerpt_status == null)
       || desc(a.first_seen ?? "", b.first_seen ?? "") || Number(b.item_id) - Number(a.item_id));
     const keep = new Set();
     let used = 0;
@@ -675,12 +679,12 @@ async function requeue(env, body, who) {
   // Phase 0 gates: turns skipped rows into held rows for the daily budget (budget.js). Not before 2026-11-29; dry_run first.
   // rescueSkipped writes its own audit row (its ids span both tables).
   if (body?.mode === "rescue") {
-    const r = await rescueSkipped(env, body, { who });
+    const r = await rescueSkipped(gateEnv(env), body, { who }); // INTAKE_DEFAULTS: the budget it reports
     return json(r, r.error ? 400 : 200);
   }
   // Phase 2: story_dup copies back as held rows (budget.js storyRelease), the dedup rollback; writes its own audit row.
   if (body?.mode === "story_release") {
-    const r = await storyRelease(env, body, { who });
+    const r = await storyRelease(gateEnv(env), body, { who }); // INTAKE_DEFAULTS: the budget it reports
     return json(r, r.error ? 400 : 200);
   }
   if (body?.mode) return json({ error: "mode must be late_flags, sec_excerpts, rescue or story_release (or pass item_ids)" }, 400);
@@ -856,7 +860,8 @@ export default {
         try { console.log("story orphans", JSON.stringify(await storyOrphans(env, { now: event.scheduledTime }))); } catch (e) { console.error("story orphans failed", e?.stack || e); }
       }
       // Phase 0 gates: release held rows under the daily grading budget (budget.js).
-      try { console.log("gate budget", JSON.stringify(await releaseHeld(env))); } catch (e) { console.error("gate budget failed", e?.stack || e); }
+      // INTAKE_DEFAULTS: an unset GATE_* secret reads as the no-ceiling value (intake-gates.js).
+      try { console.log("gate budget", JSON.stringify(await releaseHeld(gateEnv(env)))); } catch (e) { console.error("gate budget failed", e?.stack || e); }
       // Phase 2 Part A: shadow read of aux record and issuer pages (aux-text.js); AUX_TEXT_PER_TICK=0 stops it.
       try { console.log("aux text", JSON.stringify(await enrichAuxText(env))); } catch (e) { console.error("aux text failed", e?.stack || e); }
       // One-time aux-entity backfill into the expansion queue (D4); a no-op once done.

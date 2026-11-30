@@ -5,9 +5,16 @@ Run from the repository root:
 """
 from __future__ import annotations
 
+import ast
 import copy
+import importlib
+import logging
+import os
 import re
 import sys
+import threading
+import time
+import types
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -3527,3 +3534,234 @@ class DupFoldCard(AppBase):
         self.run_app()
         self.assertFalse([e for e in self.at.expander if e.label.endswith("of this card")])
         self.assertFalse(any("Duplicate of a card not shown" in c for c in self.cards()))
+
+
+# ---- stale-module guard: a push the host ran without loading zenith_feed again ------------------
+# Live failure (Streamlit Community Cloud, after a push that added begin_run): the host reran the new
+# streamlit_app.py while the process still held the old zenith_feed in sys.modules, and the app showed
+# "ImportError: cannot import name 'begin_run' from 'zenith_feed'" until a manual reboot.
+class StaleModulePages(AppBase):
+    fragment_rerun = RaisePages.fragment_rerun
+    with_raise_card = RaisePages.with_raise_card
+    assert_guide = RaisePages.assert_guide
+    guide_text = RaisePages.guide_text
+
+    def setUp(self):
+        super().setUp()
+        # Each test leaves this module's zenith_feed in sys.modules, whatever copy the app loaded.
+        self.addCleanup(sys.modules.__setitem__, "zenith_feed", zf)
+
+    def old_copy(self, *drop: str, stamp=None) -> types.ModuleType:
+        """Put a copy loaded before a push in sys.modules: zenith_feed's names without `drop`, __file__ the
+        real file, LOADED_STAT `stamp` (None: no stamp, as a copy loaded before the guard existed)."""
+        old = types.ModuleType("zenith_feed")
+        old.__dict__.update({k: v for k, v in vars(zf).items() if k not in (*drop, "LOADED_STAT")})
+        if stamp is not None:
+            old.LOADED_STAT = stamp
+        sys.modules["zenith_feed"] = old
+        return old
+
+    def push(self):
+        """A push rewrites zenith_feed.py under the running process: its mtime moves on (put back after)."""
+        now = os.stat(zf.__file__)
+        self.addCleanup(os.utime, zf.__file__, ns=(now.st_atime_ns, now.st_mtime_ns))
+        os.utime(zf.__file__, ns=(now.st_atime_ns, now.st_mtime_ns + 2_000_000_000))
+
+    def loads(self, fail: Exception | None = None):
+        """A patch of importlib.import_module that counts the loads of zenith_feed (or fails them)."""
+        real, calls = importlib.import_module, []
+
+        def spy(name, package=None):
+            if name == "zenith_feed":
+                calls.append(name)
+                if fail is not None:
+                    raise fail
+            return real(name, package)
+        return mock.patch.object(importlib, "import_module", spy), calls
+
+    def test_a_sm_1_the_live_failure_heals_without_a_reboot(self):
+        old = self.old_copy("begin_run")  # loaded before begin_run (and the guard) existed
+        # Without the guard this run fails: ImportError: cannot import name 'begin_run' from 'zenith_feed'.
+        self.run_app()
+        self.assertIn("#### Coverage Universe", self.page_text())
+        self.assertEqual(len(self.cards()), 3)
+        new = sys.modules["zenith_feed"]
+        self.assertIsNot(new, old)
+        self.assertIsNot(new, zf)
+        self.assertTrue(callable(new.begin_run))
+        self.assertEqual(self.at.session_state[zf.FULL_RUN], 1)
+
+    def test_a_sm_2_a_normal_run_loads_nothing_again(self):
+        spy, calls = self.loads()
+        with spy:
+            self.run_app()
+            self.run_app()
+            self.at.switch_page("views/tuning.py")
+            self.run_app()
+        self.assertEqual(calls, [])
+        self.assertIs(sys.modules["zenith_feed"], zf)
+
+    def test_a_sm_3_a_changed_file_is_loaded_again_once(self):
+        self.run_app()
+        self.push()
+        spy, calls = self.loads()
+        with spy:
+            self.run_app()
+            self.run_app()
+        self.assertEqual(calls, ["zenith_feed"])
+        new = sys.modules["zenith_feed"]
+        self.assertIsNot(new, zf)
+        now = os.stat(zf.__file__)
+        self.assertEqual(new.LOADED_STAT, (now.st_mtime_ns, now.st_size))
+        self.assertEqual(len(self.cards()), 3)
+
+    def test_a_sm_4_a_failed_load_keeps_a_usable_old_copy_and_logs_why(self):
+        boom = RuntimeError("synthetic read failure")
+        # A copy with every name, from an older file: the app carries on with it.
+        old = self.old_copy(stamp=(0, 0))
+        spy, calls = self.loads(fail=boom)
+        with spy, self.assertLogs("zenith.app", "WARNING") as logs:
+            self.run_app()
+        self.assertEqual(calls, ["zenith_feed"])
+        self.assertIs(sys.modules["zenith_feed"], old)
+        self.assertEqual(len(self.cards()), 3)
+        self.assertIn("zenith_feed", logs.records[0].getMessage())
+        self.assertIs(logs.records[0].exc_info[1], boom)
+        # A copy without begin_run cannot serve this script, so it is not put back: the import below the
+        # guard reads the file itself (a broken file would show its own error there), and the log keeps why.
+        old = self.old_copy("begin_run")
+        spy, calls = self.loads(fail=boom)
+        with spy, self.assertLogs("zenith.app", "WARNING") as logs:
+            self.run_app()
+        self.assertEqual(calls, ["zenith_feed"])
+        self.assertIsNot(sys.modules["zenith_feed"], old)
+        self.assertTrue(callable(sys.modules["zenith_feed"].begin_run))
+        self.assertEqual(len(self.cards()), 3)
+        self.assertIs(logs.records[0].exc_info[1], boom)
+
+    def guard(self):
+        """load_fresh as the entry script defines it, to call from more than one thread at once."""
+        fn = next(n for n in ast.parse((APP / "streamlit_app.py").read_text(encoding="utf-8")).body
+                  if isinstance(n, ast.FunctionDef) and n.name == "load_fresh")
+        ns = {"importlib": importlib, "logging": logging, "os": os, "sys": sys, "threading": threading}
+        exec(compile(ast.Module(body=[fn], type_ignores=[]), "streamlit_app.py", "exec"), ns)
+        return ns["load_fresh"]
+
+    def test_a_sm_9_a_copy_another_run_is_still_importing_is_left_alone(self):
+        # Two tabs opening right after a push: the other session's run is part-way through importing the
+        # file, so its copy has no begin_run yet. Dropping it here would break that import.
+        half = self.old_copy("begin_run", "setting")
+        half.__spec__ = types.SimpleNamespace(_initializing=True)
+        spy, calls = self.loads()
+        with spy:
+            self.guard()("zenith_feed", "api_base", "begin_run", "setting")
+        self.assertEqual(calls, [])
+        self.assertIs(sys.modules["zenith_feed"], half)
+
+    def test_a_sm_10_two_runs_that_find_the_same_stale_copy_load_it_once(self):
+        old = self.old_copy("begin_run")
+        guard, real, calls, errors = self.guard(), importlib.import_module, [], []
+        both = threading.Barrier(2)
+
+        def slow(name, package=None):
+            if name == "zenith_feed":
+                calls.append(name)
+                time.sleep(0.2)  # the other run reaches the guard while this load is under way
+            return real(name, package)
+
+        def run():
+            try:
+                both.wait(5)
+                guard("zenith_feed", "api_base", "begin_run", "setting")
+                exec("from zenith_feed import api_base, begin_run, setting", {})
+            except BaseException as e:  # noqa: BLE001
+                errors.append(e)
+
+        with mock.patch.object(importlib, "import_module", slow), self.assertNoLogs("zenith.app", "WARNING"):
+            threads = [threading.Thread(target=run) for _ in range(2)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(30)
+        self.assertEqual(errors, [])
+        self.assertEqual(calls, ["zenith_feed"])
+        self.assertIsNot(sys.modules["zenith_feed"], old)
+        self.assertTrue(callable(sys.modules["zenith_feed"].begin_run))
+
+    def test_a_sm_5_pages_get_the_fresh_copy_in_the_same_run(self):
+        # st.navigation(...).run() runs the page inside the entry script's run, after the guard: a copy
+        # that lacks only a page's function is loaded again before that page runs.
+        self.old_copy("render_brief", "render_tuning", stamp=(0, 0))
+        self.at.switch_page("views/tuning.py")
+        self.run_app()
+        self.assertIn("#### Tuning", self.page_text())
+        for page, head in (("views/brief.py", "#### Brief"), ("views/auxiliary.py", "#### Auxiliary Names"),
+                           ("views/coverage.py", "#### Coverage Universe")):
+            self.at.switch_page(page)
+            self.run_app()
+            self.assertIn(head, self.page_text())
+
+    def test_a_sm_6_a_live_session_carries_on_across_the_load(self):
+        self.with_raise_card(True)
+        self.run_app()
+        key = zf.card_key(zf.COVERAGE, RAISE_COV)
+        runs, stats = self.at.session_state[zf.FULL_RUN], len(self.api.feed_calls("/v1/stats"))
+        self.push()
+        self.run_app()
+        new = sys.modules["zenith_feed"]
+        self.assertIsNot(new, zf)
+        self.assertEqual(self.at.session_state[zf.FULL_RUN], runs + 1)  # session state carries on
+        # get_json's st.cache_data answers too: Streamlit keys the cache by module, name and source, not by copy.
+        self.assertEqual(len(self.api.feed_calls("/v1/stats")), stats)
+        self.assert_guide(True)
+        # The 120 s refresh: a fragment-only rerun runs the new copy's feed() (same fragment id, one fragment).
+        with mock.patch.object(new, "fetch_items", wraps=new.fetch_items) as fetch:
+            self.fragment_rerun()
+        self.assertEqual(fetch.call_count, 1)
+        self.assertEqual(sum("TST synthetic contract note" in c for c in self.cards()), 1)
+        # A label click after it: the new copy's callback posts, clears the cache and toasts.
+        self.at.segmented_control(key=key).set_value("medium")
+        with mock.patch.object(new, "post_label", wraps=new.post_label) as post:
+            self.fragment_rerun()
+        self.assertEqual(post.call_count, 1)
+        self.assertEqual(self.api.posts[-1][1]["label"], "medium")
+        self.assertEqual([t.value for t in self.at.toast], [RAISED_TOAST.format("Medium")])
+        self.run_app()
+        self.assertGreater(len(self.api.feed_calls("/v1/stats")), stats)
+
+    def test_a_sm_7_the_first_click_after_a_push_runs_the_old_callback_then_heals(self):
+        self.with_raise_card(True)
+        self.run_app()
+        key = zf.card_key(zf.COVERAGE, RAISE_COV)
+        self.push()
+        # Streamlit runs the click's callback (the old copy's) before the script; the guard then loads again.
+        self.at.segmented_control(key=key).set_value("medium")
+        with mock.patch.object(zf, "post_label", wraps=zf.post_label) as post:
+            self.run_app()
+        self.assertEqual(post.call_count, 1)
+        self.assertIsNot(sys.modules["zenith_feed"], zf)
+        self.assertEqual(self.api.posts[-1][1]["label"], "medium")
+        self.assertEqual([t.value for t in self.at.toast], [RAISED_TOAST.format("Medium")])
+        self.fragment_rerun()
+        self.assertEqual(sum("TST synthetic contract note" in c for c in self.cards()), 1)
+
+    def test_a_sm_8_the_guard_covers_every_app_module_the_app_imports(self):
+        # Every module from the app folder that the entry script, a page or zenith_feed imports is checked
+        # by the guard, for the names the entry script imports from it, before that import.
+        def tree(path: Path) -> ast.Module:
+            return ast.parse(path.read_text(encoding="utf-8"))
+        local = set()
+        for path in [APP / "streamlit_app.py", APP / "zenith_feed.py", *sorted((APP / "views").glob("*.py"))]:
+            for node in ast.walk(tree(path)):
+                if isinstance(node, ast.Import):
+                    local |= {a.name for a in node.names if (APP / f"{a.name}.py").is_file()}
+                elif isinstance(node, ast.ImportFrom) and node.module and (APP / f"{node.module}.py").is_file():
+                    local.add(node.module)
+        self.assertEqual(local, {"zenith_feed"})
+        entry = tree(APP / "streamlit_app.py")
+        guards = [n for n in ast.walk(entry) if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "load_fresh"]
+        imports = [n for n in entry.body if isinstance(n, ast.ImportFrom) and n.module == "zenith_feed"]
+        self.assertEqual(len(imports), 1)
+        self.assertEqual([[a.value for a in g.args] for g in guards], [["zenith_feed", *(a.name for a in imports[0].names)]])
+        self.assertLess(guards[0].lineno, imports[0].lineno)
+        self.assertTrue(hasattr(zf, "LOADED_STAT"))
