@@ -1083,6 +1083,37 @@
         "KDK"
       ]
     },
+    "oira_reviews": {
+      "role": "program",
+      "affects": [
+        "UMAC",
+        "RCAT",
+        "PUSA",
+        "ONDS",
+        "DPRO",
+        "PL",
+        "SATL",
+        "AUR",
+        "KDK",
+        "GRRR"
+      ],
+      "group_routed": true
+    },
+    "govinfo_committee_reports": {
+      "role": "program",
+      "affects": [
+        "UMAC",
+        "RCAT",
+        "PUSA",
+        "ONDS",
+        "DPRO",
+        "PL",
+        "SATL",
+        "AUR",
+        "KDK"
+      ],
+      "group_routed": true
+    },
     "legistar_fanout": {
       "role": "customer",
       "affects": [
