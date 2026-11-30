@@ -18,11 +18,47 @@ same names as environment variables.
 """
 from __future__ import annotations
 
+import importlib
+import logging
+import os
+import sys
 from pathlib import Path
 
 import streamlit as st
 
-from zenith_feed import api_base, begin_run, setting
+
+def load_fresh(name: str, *names: str) -> None:
+    """Load the app module `name` again when this process holds a stale copy of it.
+
+    After a push the host reruns this script from the new files, but the process can keep the old
+    copy of a module in sys.modules (Streamlit drops it only for a session that was open when the
+    file changed), and the import below then fails on any name added since ("cannot import name
+    'begin_run'"). Stale: the copy's LOADED_STAT (its file's mtime and size when it was loaded; a
+    copy from before this guard has none) is not the file's now, or the copy lacks one of `names`.
+    A stale copy is dropped from sys.modules and the file imported again, as Streamlit itself does
+    for a file it saw change. A normal run costs one stat. Never raises an error: when anything
+    fails, the old copy stays, the reason goes to the log, and the import below runs as it always did.
+    """
+    old = sys.modules.get(name)
+    if old is None:
+        return  # not loaded in this process yet: the import below reads the file on disk
+    try:
+        disk = os.stat(old.__file__)
+        if getattr(old, "LOADED_STAT", None) == (disk.st_mtime_ns, disk.st_size) and all(hasattr(old, n) for n in names):
+            return
+        sys.modules.pop(name, None)  # pop, not del: another session's run may have dropped it already
+        importlib.import_module(name)
+    except Exception:  # noqa: BLE001
+        logging.getLogger("zenith.app").warning("Could not load %s again; the loaded copy stays", name, exc_info=True)
+    finally:
+        sys.modules.setdefault(name, old)  # a failed import leaves no copy: put the old one back
+
+
+# Before the first import from zenith_feed. The pages (views/) run inside this script's run, from
+# st.navigation(...).run() below, so they get the same fresh copy. A fragment-only rerun runs neither
+# this script nor a page: only the fragment function the last full run stored.
+load_fresh("zenith_feed", "api_base", "begin_run", "setting")
+from zenith_feed import api_base, begin_run, setting  # noqa: E402
 
 # First: a full run counts even when it stops early (the feed's label guide reads it).
 begin_run()

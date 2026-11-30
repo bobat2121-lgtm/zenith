@@ -29,6 +29,11 @@ from urllib.parse import quote_plus, urlparse
 import requests
 import streamlit as st
 
+# This file's mtime and size when this copy was loaded. streamlit_app.py compares it with the file
+# on disk on every run and loads the file again when they differ (a push the host did not load).
+_loaded_from = os.stat(__file__)
+LOADED_STAT = (_loaded_from.st_mtime_ns, _loaded_from.st_size)
+
 
 def setting(name: str) -> str:
     try:
