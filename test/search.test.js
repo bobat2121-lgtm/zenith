@@ -4,6 +4,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import { hookJsonImports, zenithDb, FakeD1, TOKENS } from "./helpers/worker-env.js";
 import { NOW, HOUR, DAY, ago, deps, MUTED_FIX, addCov, gradeCov, addAux, gradeAux, mute, planOf, spy } from "./helpers/search-fixtures.js";
 
@@ -614,6 +615,172 @@ test("S17: Workers observability stays off for zenith-core (URLs carry q)", () =
   const toml = readFileSync(new URL("../worker/wrangler.toml", import.meta.url), "utf8");
   assert.doesNotMatch(toml, /^\s*\[observability[\].]/m);
   assert.doesNotMatch(toml, /^\s*observability\s*=/m);
+});
+
+// --- S18-S20: D1's LIKE pattern limit -------------------------------------------------------
+// The search matched with `column LIKE '%term%' ESCAPE '\'` (% _ \ escaped) until D1 refused
+// it live: D1 refuses a LIKE or GLOB pattern over 50 bytes, so a term of 49 ASCII, 25 two-byte
+// or 17 CJK characters answered 500. The test databases enforce that limit
+// (test/helpers/d1-limits.js). The match is now instr(lower(column), needle) > 0; these tests
+// keep the LIKE form as the reference.
+const likePattern = (t) => `%${t.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+const D1_PATTERN_MAX = 50;
+// A built statement as it was: each needle predicate back to an escaped LIKE, each needle bind
+// back to its pattern. Needles are ?5 to ?(4 + terms); ?4 (hit and snippet) stays as it is.
+function likeStatement(s, terms) {
+  const isNeedle = (n) => n >= 5 && n <= 4 + terms.length;
+  let swapped = 0;
+  const sql = s.sql.replace(/instr\(lower\(([a-z]\.[a-z_]+)\), \?(\d+)\) > 0/g, (m, col, n) => {
+    assert.ok(isNeedle(Number(n)), `${m} is a needle predicate`);
+    swapped++;
+    return `${col} LIKE ?${n} ESCAPE '\\'`;
+  });
+  assert.equal(swapped, terms.length * (s.pipeline === "coverage" ? 5 : 7), "every column of every term");
+  const binds = s.binds.map((b, k) => (isNeedle(k + 1) ? likePattern(terms[k - 4]) : b));
+  return { ...s, sql, binds };
+}
+const rowsOf = (d1, s) => d1.db.prepare(s.sql).all(...s.binds);
+// A seeded generator (mulberry32), so a failure replays.
+const seeded = (a) => () => {
+  a = (a + 0x6d2b79f5) | 0;
+  let t = Math.imul(a ^ (a >>> 15), 1 | a);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+};
+
+test("S18: long terms run under D1's limits and find what LIKE found: 49, 60 and 300 ASCII characters, 25 two-byte, 17 CJK, % and _", async () => {
+  const A49 = "Synthetic widget order expands the TST test lines";
+  const A60 = "Synthetic widget order expands the TST test line in Northern";
+  const TWO = "äöüéèàçñ".repeat(4).slice(0, 25);
+  const CJK = "合成部品の受注が試験工場で拡大し新規".slice(0, 17);
+  const PCT = "%_".repeat(13);
+  assert.deepEqual([A49.length, A60.length, TWO.length, CJK.length, PCT.length], [49, 60, 25, 17, 26]);
+  const cases = [
+    // q, its one term, a title holding the term, a title that must not match.
+    { q: `"${A49}"`, term: A49, hit: `Note: ${A49.toUpperCase()}.`, miss: `Note: ${A49.slice(0, -1)}.` },
+    { q: `"${A60}"`, term: A60, hit: `${A60.toLowerCase()} (update)`, miss: A60.replace("Northern", "Southern") },
+    { q: "w".repeat(300), term: "w".repeat(60), hit: `Code ${"W".repeat(70)}`, miss: `Code ${"w".repeat(59)}` },
+    // LIKE folded A-Z only: an upper-case ä is another character.
+    { q: TWO, term: TWO, hit: `Größe ${TWO} Ende`, miss: `Größe ${TWO.toUpperCase()} Ende` },
+    { q: CJK, term: CJK, hit: `速報 ${CJK}。`, miss: `速報 ${CJK.slice(0, -1)}。` },
+    // % and _ are literal characters, never wildcards.
+    { q: PCT, term: PCT, hit: `Code ${PCT} end`, miss: `Code ${"%x".repeat(13)} end` },
+  ];
+  for (const { q, term, hit, miss } of cases) {
+    const d1 = zenithDb();
+    const cov = await addCov(d1, { title: hit });
+    await addCov(d1, { title: miss });
+    const aux = await addAux(d1, { page_excerpt: `Page text. ${hit}` });
+    await addAux(d1, { title: miss, page_excerpt: `Page text. ${miss}` });
+    assert.ok(Buffer.byteLength(likePattern(term)) > D1_PATTERN_MAX, `${term}: over D1's pattern limit as LIKE`);
+
+    const r = await search(d1, { q });
+    assert.deepEqual(r.terms, [term]);
+    assert.deepEqual(r.results.map((x) => `${x.pipeline}:${x.item_id}:${x.hit}`).sort(), [`aux:${aux}:page_excerpt`, `coverage:${cov}:title`], term);
+    for (const x of r.results) assert.ok(x.snippet.toLowerCase().includes(term.toLowerCase()), `${x.pipeline}: the snippet holds the term`);
+
+    // The LIKE form of the same statements: D1 refuses it on these rows.
+    const pq = S.parseQuery(params({ q }), deps());
+    for (const s of S.buildStatements(pq, deps())) {
+      assert.throws(() => rowsOf(d1, likeStatement(s, pq.terms)), (e) => /LIKE or GLOB pattern over 50 bytes/.test(e.d1Limit), `${s.pipeline}: the LIKE form is refused`);
+    }
+
+    const res = await S.searchRoute({ DB: d1 }, new URL(`https://zenith.test/v1/search?${params({ q })}`), deps());
+    assert.equal(res.status, 200, term);
+    assert.equal((await res.json()).results.length, 2);
+  }
+});
+
+test("S19: instr(lower(column), termNeedle(term)) > 0 matches exactly what the escaped LIKE '%term%' matched (randomised, on SQLite without D1's limits)", () => {
+  // No limits on purpose: the reference LIKE must also run on the patterns D1 refuses.
+  const raw = new DatabaseSync(":memory:");
+  const st = raw.prepare(String.raw`SELECT (?1 LIKE ?2 ESCAPE '\') AS l, (instr(lower(?1), ?3) > 0) AS i`);
+  const same = (col, term) => {
+    const r = st.get(col, likePattern(term), S.termNeedle(term));
+    assert.equal(r.i, r.l, `${JSON.stringify(col)} / ${JSON.stringify(term)}`);
+    return r.l;
+  };
+  const rand = seeded(20261130);
+  const pick = (a) => a[Math.floor(rand() * a.length)];
+  // ASCII letters, digits, the LIKE metacharacters, quotes, and letters whose case JS folds but
+  // SQLite does not (ä Ä ß ẞ İ ı, the Kelvin sign, Σ σ ς), CJK, an emoji and two kinds of space.
+  const ALPHA = [..."aAbBwWzZ09 %_\\'\".-", ..."äÄéÉßẞİıKKkΣσς日本語", "😀", " ", "\t"];
+  const str = (n) => Array.from({ length: n }, () => pick(ALPHA)).join("");
+  const flip = (s) => [...s].map((c) => (rand() < 0.5 ? c : c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase())).join("");
+  let n = 0, hits = 0, long = 0;
+  for (let k = 0; k < 6000; k++) {
+    const col = rand() < 0.05 ? null : str(Math.floor(rand() * 90));
+    let term;
+    if (col && col.length >= 2 && rand() < 0.6) {
+      const cps = [...col];
+      const a = Math.floor(rand() * (cps.length - 1));
+      term = cps.slice(a, a + 2 + Math.floor(rand() * 60)).join("");
+      if (rand() < 0.5) term = flip(term);
+    } else term = str(2 + Math.floor(rand() * 40));
+    term = term.slice(0, 60); // splitTerms' cap
+    n++;
+    if (same(col, term)) hits++;
+    if (Buffer.byteLength(likePattern(term)) > D1_PATTERN_MAX) long++;
+  }
+  assert.ok(hits > 1000 && n - hits > 1000 && long > 1000, `${hits} matches, ${n - hits} misses, ${long} patterns over 50 bytes`);
+  for (const [col, term, want] of [["A 50% STAKE", "50% stake", 1], ["a 50x stake", "50% stake", 0], ["code a_b", "A_B", 1], ["code axb", "a_b", 0],
+    ["x\\y", "\\", 1], ["Größe", "GRÖSSE", 0], ["ÄPFEL", "äpfel", 0], ["K", "k", 0], [null, "ab", null]]) {
+    assert.equal(same(col, term), want, `${col} / ${term}`);
+  }
+  // The one difference, U+0000, which only a crafted URL (?q=%00) can send: LIKE reads its
+  // pattern and the text as C strings and stops at the first U+0000; instr reads every byte.
+  assert.deepEqual({ ...st.get("xxab", likePattern("ab\0cd"), "ab\0cd") }, { l: 1, i: 0 });
+  raw.close();
+});
+
+test("S20: every built statement returns the same rows, in the same order and by the same plan, as its LIKE form (randomised corpus, terms D1 accepted)", async () => {
+  const d1 = zenithDb();
+  const rand = seeded(1130);
+  const pick = (a) => a[Math.floor(rand() * a.length)];
+  const WORDS = ["widget", "Widget", "WIDGET", "acme", "Gizmo", "plant", "order", "50%", "a_b", "x_y", "back\\slash", "it's", "Größe", "GRÖSSE",
+    "äpfel", "Äpfel", "café", "CAFÉ", "合成部品", "受注", "😀", "naïve"];
+  const text = () => Array.from({ length: 1 + Math.floor(rand() * 8) }, () => pick(WORDS)).join(rand() < 0.8 ? " " : "");
+  const maybe = () => (rand() < 0.5 ? text() : null);
+  const rows = [];
+  for (let k = 0; k < 80; k++) {
+    const seen = ago((1 + Math.floor(rand() * 40)) * 12 * HOUR);
+    const c = await addCov(d1, { ticker: pick(["TST", "ACM"]), title: text(), headline: maybe(), excerpt: maybe(), nm_first_seen: seen,
+      state: pick(["pending", "skipped"]) });
+    if (rand() < 0.6) await gradeCov(d1, c, { score: Math.floor(rand() * 100), why: text(), note_hook: maybe() });
+    const a = await addAux(d1, { title: text(), headline: maybe(), excerpt: maybe(), page_excerpt: maybe(), nm_first_seen: seen,
+      entity_name: pick(["Plainco", "Widget Works", "Gizmo Labs"]), state: pick(["pending", "skipped"]) });
+    if (rand() < 0.6) await gradeAux(d1, a, { score: Math.floor(rand() * 100), why: text(), entity: pick(["Plainco", "Widget Holdings"]) });
+    rows.push({ c, a, seen });
+  }
+  const termOf = () => {
+    const cps = [...text()];
+    const at = Math.floor(rand() * Math.max(1, cps.length - 2));
+    let t = cps.slice(at, at + 2 + Math.floor(rand() * 12)).join("").trim();
+    if (rand() < 0.5) t = t.replace(/[a-z]/gi, (ch) => (rand() < 0.5 ? ch.toUpperCase() : ch.toLowerCase()));
+    return /\s/.test(t) ? `"${t}"` : t;
+  };
+  let compared = 0, found = 0, skipped = 0;
+  for (let k = 0; k < 250; k++) {
+    const sort = pick(["best", "newest"]);
+    const o = { q: Array.from({ length: 1 + Math.floor(rand() * 3) }, termOf).join(" "), sort, status: pick(["all", "graded"]),
+      pipeline: pick(["all", "all", "coverage", "aux"]) };
+    if (sort === "newest") {
+      o.limit = String(3 + Math.floor(rand() * 8));
+      if (rand() < 0.5) { const r = pick(rows); o.cc = `${r.seen}~${r.c}`; o.ca = `${r.seen}~${r.a}`; }
+    }
+    const q = S.parseQuery(params(o), deps());
+    if (q.error) continue;
+    if (q.terms.some((t) => Buffer.byteLength(likePattern(t)) > D1_PATTERN_MAX)) { skipped++; continue; }
+    for (const s of S.buildStatements(q, deps())) {
+      const like = likeStatement(s, q.terms);
+      const got = rowsOf(d1, s);
+      assert.deepEqual(got, rowsOf(d1, like), JSON.stringify(o));
+      assert.equal(planOf(d1, s), planOf(d1, like), `the same plan: ${JSON.stringify(o)}`);
+      compared++;
+      if (got.length) found++;
+    }
+  }
+  assert.ok(compared > 250 && found > 100, `${compared} statements compared, ${found} with rows, ${skipped} queries over the limit skipped`);
 });
 
 // --- highlight ------------------------------------------------------------------------------

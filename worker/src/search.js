@@ -1,5 +1,5 @@
-// Phase 3 search (Part D): one bounded LIKE search over both pipelines' stored
-// text, ranked in SQL, plus a no-read names block from the bundled catalog.
+// Phase 3 search (Part D): one bounded substring search over both pipelines'
+// stored text, ranked in SQL, plus a no-read names block from the bundled catalog.
 //   GET /v1/search (admin only; index.js): the same function as JSON, with
 //   cost.rows_read, for the deploy's live cost checks. The portal's Search view
 //   (portal-search.js, PR-D2) calls searchRows with the viewer's context.
@@ -12,11 +12,17 @@
 //   - the window is a range on nm_first_seen (idx_items_seen / aux_items_seen);
 //     unscoped searches are at most SEARCH_MAX_DAYS, scoped ones (ticker,
 //     entity or source, each bounded by its own index) SEARCH_SCOPED_MAX_DAYS;
-//   - terms are ANDed, the columns of one term ORed; every value is bound with
-//     a numbered ?NNN placeholder (never an anonymous ?), in a fixed order:
-//     ?1 from, ?2 to, ?3 limit, ?4 first term lowercased, then one LIKE pattern
-//     per term, one ticker literal per term that is a covered ticker (coverage
-//     only), the scope value, the newest cursor (2) and the muted keys;
+//   - terms are ANDed, the columns of one term ORed. A column matches a term
+//     when instr(lower(column), needle) > 0, the needle being the term with A-Z
+//     lowered (termNeedle): the term as literal text, A-Z in either case, every
+//     other character exact. That is the match `column LIKE '%term%'` made with
+//     % _ \ escaped, but D1 refuses a LIKE pattern over 50 bytes (a term of 49
+//     ASCII characters), and instr has no pattern limit;
+//   - every value is bound with a numbered ?NNN placeholder (never an anonymous
+//     ?), in a fixed order: ?1 from, ?2 to, ?3 limit, ?4 first term lowercased,
+//     then one needle per term, one ticker literal per term that is a covered
+//     ticker (coverage only), the scope value, the newest cursor (2) and the
+//     muted keys;
 //   - sort=best orders by tier (graded Lead/Digest, Borderline, other graded,
 //     waiting or held, skipped), then newest, LIMIT 51; sort=newest orders by
 //     the window index itself (no temp B-tree) and pages with a compound
@@ -147,8 +153,10 @@ export function parseQuery(params, deps = {}) {
 }
 
 // --- SQL -------------------------------------------------------------------------------------
-const ESC = String.raw`ESCAPE '\'`;
-const likePattern = (t) => `%${t.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+// A term's bound needle: A-Z lowered and nothing else, as SQLite's built-in
+// lower() and LIKE fold case (ASCII only). JS toLowerCase would also fold
+// non-ASCII letters, which LIKE never did.
+export const termNeedle = (t) => String(t).replace(/[A-Z]+/g, (s) => s.toLowerCase());
 // Graded Lead/Digest 0, Borderline 1, other graded 2, waiting or held 3, skipped 4.
 const tierSql = (a) => `CASE WHEN ${a}.state = 'graded' AND g.band IN ('lead','digest') THEN 0
                WHEN ${a}.state = 'graded' AND g.band = 'borderline' THEN 1
@@ -166,11 +174,11 @@ function statement(pipeline, q, d, cursor) {
   const cov = pipeline === "coverage";
   const a = cov ? "i" : "a";
   const newest = q.sort === "newest";
-  // Fixed bind order: from, to, limit, first term, patterns, ticker literals, scope, cursor, muted.
+  // Fixed bind order: from, to, limit, first term, needles, ticker literals, scope, cursor, muted.
   const pFrom = add(q.range.fromIso), pTo = add(q.range.toIso);
   add((newest ? q.limit : SEARCH_LIMIT) + 1);
   add(q.terms[0].toLowerCase());
-  const pats = q.terms.map((t) => add(likePattern(t)));
+  const needles = q.terms.map((t) => add(termNeedle(t)));
   const tickerOf = (t) => d.tickers.find((x) => x.toLowerCase() === t.toLowerCase()) || null;
   const tick = cov ? q.terms.map((t) => (tickerOf(t) ? add(tickerOf(t)) : null)) : [];
   const scopeVal = cov ? q.ticker || q.source : q.entity || q.source;
@@ -189,8 +197,8 @@ function statement(pipeline, q, d, cursor) {
   where.push("(g.band IS NULL OR g.band != 'duplicate')");
   const cols = cov ? ["i.title", "i.headline", "i.excerpt", "g.why", "g.note_hook"]
     : ["a.title", "a.headline", "a.excerpt", "a.page_excerpt", "a.entity_name", "g.why", "g.entity"];
-  pats.forEach((pat, k) => {
-    const ors = cols.map((c) => `${c} LIKE ${pat} ${ESC}`);
+  needles.forEach((needle, k) => {
+    const ors = cols.map((c) => `instr(lower(${c}), ${needle}) > 0`);
     if (tick[k]) ors.push(`i.ticker = ${tick[k]}`);
     where.push(`(${ors.join(" OR ")})`);
   });
