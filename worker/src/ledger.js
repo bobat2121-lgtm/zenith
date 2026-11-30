@@ -144,16 +144,23 @@ export function rebuildPayload(metaJson, textBySha) {
   return JSON.stringify(item);
 }
 
-// Pairs each rejected entry, in order, with the first not-yet-used raw grade whose item_id is strictly
-// equal to the entry's (both raw?.item_id ?? null). { entry, raw, index }; raw null and index null when none.
+// Pairs each entry of one outcome list of a submit response (rejected[], or results[]) with the raw grade
+// object it came from. Both handlers walk body.grades in order and put each raw grade in exactly one list
+// (rejected, already or results), so each list keeps the file's order. The k-th entry of an item_id
+// (strictly equal, both raw?.item_id ?? null) is the k-th raw grade of that item_id when every raw grade
+// of that item_id is in this list. When they are split across lists (one item_id sent twice, one stored
+// and one refused) the response cannot say which went where: the entry gets no raw, never a guess.
+// { entry, raw, index }; raw null and index null when none.
 export function matchRejected(grades, rejected) {
   const list = Array.isArray(grades) ? grades : [];
-  const used = new Set();
-  return (Array.isArray(rejected) ? rejected : []).map((entry) => {
-    const want = entry?.item_id ?? null;
-    const index = list.findIndex((raw, i) => !used.has(i) && (raw?.item_id ?? null) === want);
-    if (index < 0) return { entry, raw: null, index: null };
-    used.add(index);
+  const entries = Array.isArray(rejected) ? rejected : [];
+  const idOf = (x) => x?.item_id ?? null;
+  return entries.map((entry, n) => {
+    const want = idOf(entry);
+    const raws = [];
+    list.forEach((raw, i) => { if (idOf(raw) === want) raws.push(i); });
+    if (raws.length !== entries.filter((e) => idOf(e) === want).length) return { entry, raw: null, index: null };
+    const index = raws[entries.slice(0, n).filter((e) => idOf(e) === want).length];
     return { entry, raw: list[index], index };
   });
 }
@@ -421,14 +428,10 @@ async function recordSubmit(env, f, reqBody, status, text) {
   const rejected = Array.isArray(body.rejected) ? body.rejected : [];
   const results = Array.isArray(body.results) ? body.results : [];
   const pairs = matchRejected(grades, rejected);
-  const used = new Set(pairs.map((p) => p.index).filter((i) => i != null));
   const since = nowIso(Date.parse(f.at) - READ_WINDOW_MS);
   const stamps = [], events = [], journal = [];
-  for (const result of results) {
+  for (const { entry: result, raw } of matchRejected(grades, results)) {
     const want = result?.item_id ?? null;
-    const index = grades.findIndex((raw, i) => !used.has(i) && (raw?.item_id ?? null) === want);
-    if (index >= 0) used.add(index);
-    const raw = index >= 0 ? grades[index] : null;
     const rawChars = raw == null ? null : JSON.stringify(raw)?.length ?? null;
     const rawWhy = typeof raw?.why === "string" ? raw.why.length : null;
     const id = itemIdOf(f.pipeline, want);
