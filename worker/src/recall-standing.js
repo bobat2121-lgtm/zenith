@@ -20,14 +20,17 @@
 //           writes nothing else.
 // sec.gov rules: no request without CONTACT_EMAIL (secUserAgent); none while the SEC lease is held
 // elsewhere or while sec-parties.js has paused SEC reads after a 403 or 429 (meta PAUSE_META); one reader
-// at a time (the lease, given back in finally); requests paced by secPace(); only the daily-index URLs of
-// www.sec.gov, no redirect followed; a body read up to 4 MB; at most 6 requests a run (the 5 days and one probe).
+// at a time (the lease, given back in finally: only the lease this run took); requests paced by secPace(); only
+// the daily-index URLs of www.sec.gov, no redirect followed; a body read up to 4 MB; at most 6 requests a run
+// (the 5 days and one probe).
 // A 404 is a day with no index. A 403 is how www.sec.gov answers for a day with no index too (a market holiday),
 // but also how it refuses a reader, so a 403 does not stop the run: the day is held and the next weekday is read.
 // Once the week's fetches are done, a held day is a day with no index only if a request made after it in the
-// same run answered 200. When none did (the 403 was on the last weekday or weekdays), one probe requests again
-// the run's most recent day that answered 200: a 200 makes the held days no index, anything else makes them
-// failed; with no day of the run answering 200 there is no probe and the held days are failed (a refusal).
+// same run answered 200. When none did (no 200 came after the 403), one probe requests again the run's most
+// recent day that answered 200 (its body unread, a 10 s timeout): a 200 makes the held days no index, anything
+// else makes them failed; with no day of the run answering 200 there is no probe and the held days are failed
+// (a refusal). Nor is there a probe when less than its timeout and a 5 s margin is left on the lease this run
+// took: the held days are failed (the next window tries again).
 // A 403 with a Location header or after a followed redirect, a 3xx, a 429, a 5xx, a timeout or a thrown error
 // is a failure that stops that run's remaining fetches, the probe included (the next window tries again).
 // Nothing is hidden, re-pended or graded; recall_events (recall.js, the owner's audit) is never touched.
@@ -37,7 +40,7 @@
 // unset or any other value is on.
 import COVERED from "./covered.json";
 import { nowIso } from "./lib.js";
-import { secUserAgent, secPace, takeSecLease, releaseSecLease } from "./excerpt.js";
+import { secUserAgent, secPace, takeSecLease, releaseSecLease, secLeaseUntil } from "./excerpt.js";
 import { PAUSE_META } from "./sec-parties.js";
 import { textClass, TEXT_CLASSES } from "./text-class.js";
 import { fnv1a } from "./triage.js";
@@ -52,6 +55,8 @@ export const RECALL_FAMILIES = Object.freeze(["current", "periodic", "offering",
 export const RECALL_COUNTED = Object.freeze(["current", "periodic", "offering"]); // families whose losses the tile counts
 export const RECALL_INDEX_MAX = 4 * 1024 * 1024; // bytes of one daily index read
 export const RECALL_FETCH_MS = 20_000;
+export const RECALL_PROBE_MS = 10_000; // the probe's timeout (it reads no body)
+export const RECALL_LEASE_MARGIN_MS = 5_000; // left on the lease past the probe's timeout, or no probe
 export const RECALL_ROWS_MAX = 5_000; // LIMIT of each item read
 export const RECALL_JSON_MAX = 60_000; // bytes of bound JSON per statement
 export const RECALL_CHUNK_ROWS = 200; // rows per statement
@@ -172,13 +177,13 @@ async function readCapped(body, limit) {
 
 // One day's index: { day, http, status: ok | capped | none (404) | held (a 403 with no Location header and no
 // followed redirect; edgarPart judges it) | failed, text? }. read false (the probe): a 200's body is given back
-// unread. pace: tests only.
-export async function fetchDailyIndex(day, ua, { pace = secPace, read = true } = {}) {
+// unread. timeout: ms before the request is aborted. pace: tests only.
+export async function fetchDailyIndex(day, ua, { pace = secPace, read = true, timeout = RECALL_FETCH_MS } = {}) {
   const url = dailyIndexUrl(day);
   if (!isDailyIndexUrl(url)) return { day, http: null, status: "failed" };
   await pace();
   const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort("timeout"), RECALL_FETCH_MS);
+  const timer = setTimeout(() => ctl.abort("timeout"), timeout);
   try {
     const r = await fetch(url, { headers: { "user-agent": ua, accept: "text/plain" }, redirect: "manual", signal: ctl.signal });
     if (r.status !== 200 || !read) {
@@ -369,7 +374,9 @@ export async function edgarPart(env, { week, now, dry = true, covered = COVERED,
   out.no_cik = noCik.length;
   if (!ciks.size) return { ...out, tile: skippedTile(week, "no_cik", { ciks: 0, no_cik: noCik.length }) };
   // The lease runs on the clock (a late tick still holds it for its full span), as sec-parties.js takes it.
-  if (!await takeSecLease(db, nowIso())) return { ...out, tile: skippedTile(week, "lease_busy", { ciks: ciks.size, no_cik: noCik.length }) };
+  const leaseAt = nowIso();
+  if (!await takeSecLease(db, leaseAt)) return { ...out, tile: skippedTile(week, "lease_busy", { ciks: ciks.size, no_cik: noCik.length }) };
+  const leaseUntil = secLeaseUntil(leaseAt);
   const fetched = [];
   try {
     const ua = secUserAgent(env);
@@ -386,13 +393,14 @@ export async function edgarPart(env, { week, now, dry = true, covered = COVERED,
       fetched.push(r);
     }
     // 403s with no 200 after them: one probe of the run's most recent day that answered 200, unless a failure
-    // stopped the run or no day answered 200.
+    // stopped the run, no day answered 200, or the lease has too little left for the probe to end under it.
     if (held.length) {
-      const probe = !stop && lastOk ? await fetchDailyIndex(lastOk, ua, { pace, read: false }) : null;
+      const room = Date.parse(leaseUntil) - Date.now() >= RECALL_PROBE_MS + RECALL_LEASE_MARGIN_MS;
+      const probe = !stop && lastOk && room ? await fetchDailyIndex(lastOk, ua, { pace, read: false, timeout: RECALL_PROBE_MS }) : null;
       for (const h of held) h.status = probe?.http === 200 ? "none" : "failed";
     }
   } finally {
-    try { await releaseSecLease(db); } catch (e) { recallWarnOnce(db, "lease", e); }
+    try { await releaseSecLease(db, leaseUntil); } catch (e) { recallWarnOnce(db, "lease", e); }
   }
   const filings = [];
   const seen = new Set();
