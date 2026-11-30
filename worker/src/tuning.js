@@ -187,8 +187,8 @@ const LEFT = {
   aux: { table: "aux_items", name: "i.entity_name AS entity", where: "1", other: "coverage", scope: "entity_key" },
 };
 // Phase 2: a story_dup copy of a muted source waits like a muted_source row.
-const mutedWait = (it, muted) => (it.skip_reason === "muted_source" || it.skip_reason === "story_dup") && muted.has(it.source_key);
-const leftKind = (kind) => (has(LEFT, kind) ? LEFT[kind] : null);
+export const mutedWait = (it, muted) => (it.skip_reason === "muted_source" || it.skip_reason === "story_dup") && muted.has(it.source_key);
+export const leftKind = (kind) => (has(LEFT, kind) ? LEFT[kind] : null);
 // The same news-monitor item's row in the other pipeline when it shows there:
 // any coverage row not skipped, or an aux row not skipped and not graded
 // 'covered' (the aux page hides those, except a rival row's copy while its
@@ -196,7 +196,7 @@ const leftKind = (kind) => (has(LEFT, kind) ? LEFT[kind] : null);
 // the item to Coverage, and the aux feed hides the aux copy again). Rescuing
 // an item with such a twin would put it on both pages (Z11).
 // nm: the SQL of the news-monitor rowid (a bind, or the outer row's column).
-const TWIN_FROM = {
+export const TWIN_FROM = {
   coverage: (nm) => `FROM items t WHERE t.nm_rowid = ${nm} AND t.state != 'skipped'`,
   aux: (nm) => `FROM aux_items t LEFT JOIN aux_grades tg ON tg.id = t.grade_id
          WHERE t.nm_rowid = ${nm} AND t.state != 'skipped' AND (tg.band IS NULL OR tg.band != 'covered')`,
