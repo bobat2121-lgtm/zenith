@@ -70,6 +70,7 @@ import { newsOps } from "./source-signals.js";
 import { recallRoute, recallLoad } from "./recall.js";
 // Grade ledger lane C: a raise (High, Medium, Too low) moves its own card in For You (raise.js).
 import { raiseOn, raiseRank, raiseMark, raiseWarnOnce } from "./raise.js";
+import { nearMissRoute } from "./near-miss.js"; // Grade ledger GL-C3: the near-miss shelf
 // Phase 2: the golden-set replay harness (migration 0018).
 import { replayClaim, replaySubmit, replayRoute, adminReplay, goldenLoad } from "./replay.js";
 // Phase 2: the read-time rarity class (rarity.js); nothing is stored.
@@ -129,6 +130,7 @@ export const ALLOW = {
   "GET /v1/source-yield": ["app", "admin"],
   "GET /v1/left-out": ["app", "admin"],
   "POST /v1/left-out/grade": ["app", "admin"],
+  "GET /v1/near-miss": ["app", "admin"], // Grade ledger GL-C3: unlabelled cards just below the line (near-miss.js)
   // Source-expansion approve queue for the Tuning page (expansion.js).
   "GET /v1/expansion/candidates": ["app", "admin"],
   "POST /v1/expansion/decide": ["app", "admin"],
@@ -763,6 +765,7 @@ export default {
       case "GET /v1/source-yield": return sourceYield(env, url);
       case "GET /v1/left-out": return leftOut(env, url);
       case "POST /v1/left-out/grade": return leftOutGrade(env, await readJson(request), who);
+      case "GET /v1/near-miss": return nearMissRoute(env, url, { tickers: COVERED.tickers, muted: MUTED_SQL });
       case "GET /v1/expansion/candidates": return expansionCandidates(env, url);
       case "POST /v1/expansion/decide": return expansionDecide(env, await readJson(request), role, who);
       case "POST /v1/expansion/compiled": return expansionCompiled(env, await readJson(request), role, who);
