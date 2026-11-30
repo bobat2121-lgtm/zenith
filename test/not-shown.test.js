@@ -4,8 +4,20 @@
 //         SHA-256 of the SQL texts each prepared, and of the grader routes. It was recorded on the
 //         commit before the counts existed (NS_RECORD=1 prints a fresh record); later commits only
 //         compare.
+//   NS-1: NOT_SHOWN=off: every view and grader route answers the recorded bytes and prepares the
+//         recorded SQL (no extra statement); the grader routes are the same under every value.
+//   NS-2: on: each JSON answer deep-equals off minus not_shown (Search: its cost counts the extra
+//         statements); each page equals off minus the one "Not shown here" line.
+//   NS-3: Company causes and the archive link; the count cap.
+//   NS-4: Search causes (literals and the fragment over 60 mutes), every match shown or counted,
+//         links per scope and pipeline.
+//   NS-5: fail-open: a failed count gives not_shown null, "count unavailable", the rest equal.
+//   NS-6: D1 limits: a 60-character term with 60 muted keys, the widest bind list, the JSON list.
+//   NS-7: query plans: Company on idx_items_ticker and idx_grades_ticker_graded; Search on the
+//         index its own statement uses.
+//   NS-8: imports: not-shown.js stays inside the portal import rule; company.js reaches no page code.
 // The Worker runs from a temp copy of worker/src whose bundle is synthetic: covered.json names TST
-// and TS2 only, aux-sources.json one synthetic source, and the relations and calendar bundles are
+// and TS2 only, aux-sources.json two synthetic sources, and the relations and calendar bundles are
 // empty, so a sync of the real bundle never changes these digests. Synthetic rows only (example.com,
 // syn_* sources and run ids). Fixed clock (mock.timers, Date only) and a fixed crypto.randomUUID.
 // Every request passes a ctx whose waitUntil promises are awaited. Portal pages hash their <main>.
@@ -303,4 +315,324 @@ test("NS-0: the recorded digests are the views' and the grader routes' answers b
   assert.ok(Object.keys(BASE.views).length >= 30 && Object.keys(BASE.grader).length >= 12, "every view and grader route is recorded");
   assert.deepEqual(views, BASE.views);
   assert.deepEqual(grader, BASE.grader);
+});
+
+// --- The counts ----------------------------------------------------------------------------------
+const company = await imp("company.js");
+const search = await imp("search.js");
+const notShown = await imp("not-shown.js");
+const switches = await imp("view-switches.js");
+const { MUTED_SQL } = await imp("tuning.js");
+
+const LINE = /<p class="meta notshown"[^>]*>.*?<\/p>/gs;
+const withoutLine = (text) => text.replace(LINE, "");
+const isJson = (path) => path.startsWith("/v1/");
+
+// Each view's answer (JSON parsed, or the page's <main>) and the SQL texts it prepared.
+async function views(extra = {}, { seed = seedViews, paths = viewPaths(), wrap = (db) => db } = {}) {
+  seq = 0;
+  return fixedClock(async () => {
+    const env = freshEnv(extra);
+    const ids = seed(env);
+    const cookie = await sessionCookie(env, NOW);
+    const out = {};
+    for (const [path, role] of paths) {
+      const spy = spyDb(wrap(env.DB));
+      const e = { ...env, DB: spy };
+      const page = path.startsWith("/p/");
+      const r = page ? await send(e, "GET", path, undefined, null, { cookie, "sec-fetch-site": "same-origin" }) : await send(e, "GET", path, undefined, role);
+      assert.equal(r.status, 200, `${path}: ${r.text.slice(0, 300)}`);
+      out[path] = { body: page ? mainOf(r.text) : JSON.parse(r.text), sql: spy.seen, ids };
+    }
+    return out;
+  });
+}
+
+test("NS-1: NOT_SHOWN off answers the recorded bytes and prepares the recorded SQL; the grader routes never change", async () => {
+  for (const value of ["off", "OFF", " Off "]) assert.deepEqual(await viewDigests({ NOT_SHOWN: value }), BASE.views, `NOT_SHOWN=${JSON.stringify(value)}`);
+  const offAnswers = await graderAnswers({ NOT_SHOWN: "off" });
+  for (const value of [undefined, "off", "on", "ON", " off ", "", "1", "no"]) {
+    const got = await graderAnswers(value === undefined ? {} : { NOT_SHOWN: value });
+    assert.deepEqual(graderDigests(got), BASE.grader, `NOT_SHOWN=${JSON.stringify(value)}`);
+    for (const p of RUBRIC_ROUTES) assert.equal(digestOf(got[`GET ${p}`]), digestOf(offAnswers[`GET ${p}`]), `${p} NOT_SHOWN=${JSON.stringify(value)}`);
+  }
+  // The switch: on unless "off" (trimmed, any case).
+  for (const [v, on] of [[undefined, true], ["", true], ["on", true], ["1", true], ["false", true], ["off", false], [" OFF ", false], ["Off", false]]) {
+    assert.equal(switches.notShownOn({ NOT_SHOWN: v }), on, JSON.stringify(v));
+  }
+  assert.equal(switches.notShownOn(undefined), true);
+});
+
+test("NS-2: on, every JSON answer is the off answer plus not_shown, and every page is the off page plus one line", async () => {
+  const off = await views({ NOT_SHOWN: "off" });
+  for (const extra of [{}, { NOT_SHOWN: "on" }, { NOT_SHOWN: "yes" }]) {
+    const on = await views(extra);
+    for (const [path] of viewPaths()) {
+      const a = on[path].body, b = off[path].body;
+      if (isJson(path)) {
+        assert.ok("not_shown" in a && a.not_shown !== null, `${path}: not_shown`);
+        assert.ok(!("not_shown" in b), `${path}: off has no not_shown`);
+        const { not_shown: ns, ...rest } = a;
+        if (path.startsWith("/v1/search")) {
+          const ran = ["coverage", "aux"].filter((k) => k in ns).length;
+          assert.equal(rest.cost.statements, b.cost.statements + ran, `${path}: one count per pipeline that ran`);
+          assert.equal(rest.cost.rows_read, b.cost.rows_read);
+          assert.deepEqual({ ...rest, cost: null }, { ...b, cost: null }, path);
+        } else {
+          assert.deepEqual(rest, b, path);
+        }
+      } else {
+        assert.equal((a.match(LINE) || []).length, 1, `${path}: one line`);
+        assert.equal(withoutLine(a), b, path);
+      }
+      // The view's own statements are unchanged, in order; the count is the only new read (Search: one
+      // statement per pipeline that ran, in one batch).
+      const added = [...on[path].sql];
+      let at = 0;
+      for (const sql of off[path].sql) {
+        const k = added.indexOf(sql, at);
+        assert.ok(k >= 0, `${path}: the view's own statement is still prepared, in order`);
+        added.splice(k, 1);
+        at = k;
+      }
+      assert.ok(added.length >= 1 && added.length <= 3, `${path}: ${added.length} new statements`);
+      for (const sql of added) assert.match(sql, /^batch$|TOTAL\(c = 'muted'\)/, path);
+    }
+  }
+});
+
+test("NS-3: Company counts each cause once and links the archive from the window's first day", async () => {
+  const v = await views({}, { paths: [["/v1/company?ticker=TST", "app"], ["/v1/company?ticker=TST&days=7", "admin"], ["/p/c/TST", null], ["/p/c/TST?days=7", null]] });
+  assert.deepEqual(v["/v1/company?ticker=TST"].body.not_shown, { muted: 1, muted_ungraded: 1, skipped_intake: 2, unplaced: 1, replaced: 2, capped: false, window_days: 30 });
+  assert.deepEqual(v["/v1/company?ticker=TST&days=7"].body.not_shown, { muted: 1, muted_ungraded: 1, skipped_intake: 2, unplaced: 0, replaced: 0, capped: false, window_days: 7 });
+  const line = v["/p/c/TST"].body.match(LINE)[0];
+  assert.match(line, /data-muted="1" data-muted-ungraded="1" data-skipped-intake="2" data-unplaced="1" data-replaced="2"/);
+  assert.match(line, /Not shown here: 1 graded row from a muted source, 1 row in no section, 2 earlier grades replaced or retracted · 3 left out at intake \(1 from a muted source, 2 skipped for a muted source or a bad link\)/);
+  assert.match(line, /<a href="\/p\/archive\?ticker=TST&amp;from=2026-02-16">Every grade for TST graded on or after Mon 16 Feb in the archive<\/a>/);
+  assert.match(v["/p/c/TST?days=7"].body.match(LINE)[0], /href="\/p\/archive\?ticker=TST&amp;from=2026-03-11"/);
+  // The rows counted are rows the page leaves out: none of them is a card.
+  const ids = v["/v1/company?ticker=TST"].ids.c;
+  const shown = new Set(Object.values(v["/v1/company?ticker=TST"].body.sections).flatMap((s) => (s.rows || []).flatMap((r) => [r.id, ...(r.copies || []).map((x) => x.id)])));
+  for (const k of ["mutedG", "mutedU", "introMute", "introBad", "loose"]) assert.ok(!shown.has(ids[k]), `${k} is not on the page`);
+  for (const k of ["lead", "digest", "dup", "form4", "k8", "rival", "buyer", "regraded"]) assert.ok(shown.has(ids[k]), `${k} is on the page`);
+
+  // Nothing to count: the line says so.
+  const quiet = await views({}, { seed: (env) => { cov(env, { seen: ago(HOUR) }); return {}; }, paths: [["/p/c/TST", null]] });
+  assert.match(quiet["/p/c/TST"].body.match(LINE)[0], /Not shown here: no other row is hidden in this window · <a/);
+  await fixedClock(async () => {
+    seq = 0;
+    const env = freshEnv();
+    seedViews(env);
+    // Muted keys passed in are counted the same way.
+    const given = await company.companyData(env, "TST", { now: NOW, muted: ["syn_muted_news"] });
+    assert.deepEqual(given.not_shown, { muted: 1, muted_ungraded: 1, skipped_intake: 2, unplaced: 1, replaced: 2, capped: false, window_days: 30 });
+    // Over the cap: the count stops and says so.
+    env.DB.db.exec(`WITH RECURSIVE n(k) AS (SELECT 1 UNION ALL SELECT k + 1 FROM n WHERE k < ${company.NOT_SHOWN_CAP + 1})
+      INSERT INTO items (nm_rowid, source_key, ticker, url, title, nm_first_seen, nm_notified, ingested_at, state, attempts)
+      SELECT 100000 + k, 'syn_tst_news', 'TST', 'https://example.com/syn/bulk/' || k, 'Synthetic bulk row', '${ago(2 * DAY)}', 1, '${ago(2 * DAY)}', 'pending', 0 FROM n`);
+    const capped = await company.companyData(env, "TST", { now: NOW });
+    assert.equal(capped.not_shown.capped, true);
+    assert.match(String(notShown.companyLine(capped.not_shown, { ticker: "TST", fromIso: capped.from, cap: company.NOT_SHOWN_CAP })),
+      /\(counted over the first 5,000 rows\)/);
+  });
+});
+
+test("NS-4: Search counts duplicates, muted sources, names no longer covered and twin copies; every match is shown or counted", async () => {
+  const paths = ["q=widget", "q=widget&ticker=TST", "q=widget&pipeline=aux", "q=nomatchword"].map((q) => [`/v1/search?${q}`, "admin"]);
+  const pages = ["q=widget", "q=widget&ticker=TST", "q=widget&pipeline=aux", "q=widget&pipeline=coverage", "q=widget&start=2026-03-01&end=2026-03-18",
+    "q=widget&source=syn_aux_wire"].map((q) => [`/p/search?${q}`, null]);
+  const v = await views({}, { paths: [...paths, ...pages] });
+  const ns = (q) => v[`/v1/search?${q}`].body.not_shown;
+  assert.deepEqual(ns("q=widget"), { coverage: { duplicate: 1, muted: 2, outside: 1, capped: false }, aux: { duplicate: 1, muted: 1, capped: false }, twin_copies: 1 });
+  assert.deepEqual(ns("q=widget&ticker=TST"), { coverage: { duplicate: 1, muted: 2, outside: 0, capped: false }, twin_copies: 0 });
+  assert.deepEqual(ns("q=widget&pipeline=aux"), { aux: { duplicate: 1, muted: 1, capped: false }, twin_copies: 0 });
+  assert.deepEqual(ns("q=nomatchword"), { coverage: { duplicate: 0, muted: 0, outside: 0, capped: false }, aux: { duplicate: 0, muted: 0, capped: false }, twin_copies: 0 });
+
+  await fixedClock(async () => {
+    seq = 0;
+    const env = freshEnv();
+    seedViews(env);
+    const deps = { tickers: SYN_COVERED.tickers, muted: MUTED_SQL, now: NOW };
+    // Every stored row that matches "widget" in the window is a result, a dropped twin copy or counted.
+    const from = new Date(NOW - 30 * DAY).toISOString();
+    const stored = env.DB.rows(`SELECT (SELECT COUNT(*) FROM items WHERE nm_first_seen >= ?1 AND instr(lower(title), 'widget') > 0)
+      + (SELECT COUNT(*) FROM aux_items WHERE nm_first_seen >= ?1 AND instr(lower(title), 'widget') > 0) AS n`, from)[0].n;
+    const r = await search.searchRows(env, new URLSearchParams({ q: "widget" }), deps);
+    const c = r.not_shown;
+    assert.ok(r.results.length < search.SEARCH_LIMIT);
+    assert.equal(r.results.length + c.coverage.duplicate + c.coverage.muted + c.coverage.outside + c.aux.duplicate + c.aux.muted + c.twin_copies, stored);
+
+    // Over 60 muted sources the statement takes the MUTED_SQL fragment and counts the same rows.
+    for (let k = 0; k < 61; k++) mute(env, `syn_extra_${String(k).padStart(2, "0")}`);
+    const many = await search.searchRows(env, new URLSearchParams({ q: "widget" }), deps);
+    assert.deepEqual(many.not_shown, c);
+    const q = search.parseQuery(new URLSearchParams({ q: "widget" }), deps);
+    q.mutedKeys = Array.from({ length: 61 }, (_, k) => `syn_k${k}`);
+    assert.ok(search.hiddenStatement("coverage", q, deps).sql.includes(`source_key IN ${MUTED_SQL}`));
+    q.mutedKeys = ["syn_k1", "syn_k2"];
+    const lit = search.hiddenStatement("aux", q, deps);
+    assert.match(lit.sql, /a\.source_key IN \(\?\d+, \?\d+\)/);
+    assert.doesNotMatch(lit.sql, /THEN 'outside'|NOT IN/, "aux has no universe arm");
+  });
+
+  const line = (p) => v[`/p/search?${p}`].body.match(LINE)[0];
+  assert.match(line("q=widget"), /Not shown here: 2 duplicates, 3 from muted sources, 1 for a name no longer covered, 1 copy of a row stored in both pipelines \(shown once\)/);
+  assert.match(line("q=widget"), /href="\/p\/archive\?from=2026-02-16">Coverage grades graded on or after Mon 16 Feb<\/a> \(<a href="\/p\/archive\?band=duplicate&amp;from=2026-02-16">duplicates<\/a>\)/);
+  assert.match(line("q=widget"), /href="\/p\/archive\?pipeline=aux&amp;from=2026-02-16">Auxiliary grades graded on or after Mon 16 Feb<\/a> \(<a href="\/p\/archive\?pipeline=aux&amp;band=duplicate&amp;from=2026-02-16">duplicates<\/a>\)/);
+  assert.match(line("q=widget&ticker=TST"), /href="\/p\/archive\?ticker=TST&amp;from=2026-02-16">TST grades graded on or after Mon 16 Feb<\/a> \(<a href="\/p\/archive\?ticker=TST&amp;band=duplicate&amp;from=2026-02-16">/);
+  assert.doesNotMatch(line("q=widget&ticker=TST"), /pipeline=aux/);
+  assert.doesNotMatch(line("q=widget&pipeline=aux"), /Coverage grades/);
+  assert.match(line("q=widget&pipeline=aux"), /Not shown here: 1 duplicate, 1 from a muted source · /);
+  assert.doesNotMatch(line("q=widget&pipeline=coverage"), /pipeline=aux/);
+  assert.match(line("q=widget&start=2026-03-01&end=2026-03-18"), /from=2026-03-01"/);
+  assert.match(line("q=widget&source=syn_aux_wire"), /Not shown here: 1 duplicate · /);
+  // The capped wording.
+  const capped = String(notShown.searchLine({ coverage: { duplicate: 1001, muted: 0, outside: 0, capped: true }, twin_copies: 0 },
+    { pipeline: "coverage", ticker: null, range: { key: "30d", fromIso: new Date(NOW - 30 * DAY).toISOString() }, cap: search.SEARCH_NOT_SHOWN_CAP }));
+  assert.match(capped, /1001 duplicates \(counting stops at 1,000 rows\)/);
+});
+
+// A D1 stand-in that fails the count statements only: at prepare, at the read, or in the batch.
+const isCount = (sql) => /TOTAL\(c = 'muted'\)/.test(String(sql));
+function failing(d1, how) {
+  return new Proxy(d1, {
+    get(t, k) {
+      if (k === "prepare") {
+        return (sql) => {
+          if (isCount(sql) && how === "prepare") throw new Error("synthetic prepare failure");
+          const s = t.prepare(sql);
+          if (!isCount(sql) || how !== "read") return s;
+          const bad = async () => { throw new Error("synthetic read failure"); };
+          return { sql, bind: () => ({ sql, all: bad, first: bad, run: bad, runSync: () => { throw new Error("synthetic read failure"); } }) };
+        };
+      }
+      if (k === "batch") return (stmts) => (stmts.some((s) => isCount(s.sql)) && how === "batch" ? Promise.reject(new Error("synthetic batch failure")) : t.batch(stmts));
+      const v = t[k];
+      return typeof v === "function" ? v.bind(t) : v;
+    },
+  });
+}
+
+test("NS-5: a failed count gives not_shown null and \"count unavailable\"; everything else answers as off", async () => {
+  const paths = [["/v1/company?ticker=TST", "app"], ["/p/c/TST", null], ["/v1/search?q=widget", "admin"], ["/p/search?q=widget", null],
+    ["/v1/search?q=widget&pipeline=aux", "admin"], ["/p/search?q=widget&ticker=TST", null]];
+  const off = await views({ NOT_SHOWN: "off" }, { paths });
+  const warn = mock.method(console, "warn", () => {});
+  try {
+    for (const how of ["prepare", "read", "batch"]) {
+      const on = await views({}, { paths, wrap: (db) => failing(db, how) });
+      // The Company count is one statement, never in a batch.
+      for (const [path] of paths.filter(([p]) => how !== "batch" || p.includes("search"))) {
+        const a = on[path].body, b = off[path].body;
+        if (isJson(path)) {
+          assert.equal(a.not_shown, null, `${how} ${path}`);
+          const { not_shown: _, ...rest } = a;
+          assert.deepEqual({ ...rest, cost: null }, { ...b, cost: null }, `${how} ${path}`);
+        } else {
+          assert.match(a.match(LINE)[0], /^<p class="meta notshown">Not shown here: count unavailable · <a href="\/p\/archive\?/, `${how} ${path}`);
+          assert.equal(withoutLine(a), b, `${how} ${path}`);
+        }
+      }
+    }
+    // Logged with a fixed text (and, for Search, the error's class name): never the query or the message.
+    assert.ok(warn.mock.calls.length >= 1);
+    for (const c of warn.mock.calls) {
+      assert.match(String(c.arguments[0]), /^(company|search): not-shown count unavailable$/);
+      assert.ok(c.arguments.slice(1).every((x) => x === "Error"), JSON.stringify(c.arguments));
+    }
+  } finally {
+    warn.mock.restore();
+  }
+});
+
+test("NS-6: D1 limits: a 60-character term with 60 muted keys, the widest bind list and the muted-key list all pass", () => {
+  const d1 = zenithDb();
+  const tickers = ["TST", "TS2", "TSA", "TSB", "TSC"];
+  const deps = { tickers, muted: MUTED_SQL, now: NOW };
+  const keys = Array.from({ length: search.SEARCH_MUTED_LITERALS }, (_, k) => `syn_muted_source_${String(k).padStart(2, "0")}`);
+  const cases = [
+    { q: "w".repeat(60) }, { q: `"${"wide term ".repeat(6).trim()}"`, status: "graded" }, { q: "TST TS2 TSA TSB TSC", ticker: "TST" },
+    { q: "TST TS2 TSA TSB TSC", source: "syn_tst_news", status: "graded" }, { q: "w".repeat(60), entity: "synthwing" },
+  ];
+  let widest = 0;
+  for (const o of cases) {
+    const q = search.parseQuery(new URLSearchParams(o), deps);
+    assert.equal(q.error, undefined, JSON.stringify(o));
+    for (const mutedKeys of [[], keys, [...keys, "syn_one_more"]]) {
+      q.mutedKeys = mutedKeys;
+      for (const pipeline of ["coverage", "aux"]) {
+        if (q.pipeline !== "all" && q.pipeline !== pipeline) continue;
+        const s = search.hiddenStatement(pipeline, q, deps);
+        widest = Math.max(widest, s.binds.length);
+        assert.ok(s.binds.length <= 73, `${s.binds.length} binds`);
+        assert.ok(Buffer.byteLength(s.sql) < 100_000);
+        assert.doesNotMatch(s.sql, /\b(LIKE|GLOB)\b/);
+        assert.equal(d1.db.prepare(s.sql).all(...s.binds).length, 1, JSON.stringify(o));
+      }
+    }
+  }
+  assert.equal(widest, 73, "2 + 5 + 5 + 1 + 60 binds");
+  // Company: the muted-key list QM can return (500 keys of 80 characters) is one JSON value under 60,000 bytes.
+  const many = Array.from({ length: 500 }, (_, k) => `syn_${String(k).padStart(3, "0")}_${"k".repeat(72)}`);
+  assert.ok(many.every((k) => k.length === 80));
+  const json = JSON.stringify(many);
+  assert.ok(Buffer.byteLength(json) < 60_000, `${Buffer.byteLength(json)} bytes`);
+  assert.ok(Buffer.byteLength(company.NOT_SHOWN_SQL) < 100_000);
+  assert.equal(d1.db.prepare(company.NOT_SHOWN_SQL).all("TST", ago(30 * DAY), json).length, 1);
+});
+
+test("NS-7: Company counts on idx_items_ticker and idx_grades_ticker_graded; Search counts on the index its own statement uses", () => {
+  const d1 = zenithDb();
+  const plan = (sql, binds) => d1.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...binds).map((r) => r.detail);
+  const SCAN = /^SCAN (items|aux_items|grades|aux_grades|i|a|g|s|x|g2|gcx|gcp)\b/;
+  const c = plan(company.NOT_SHOWN_SQL, ["TST", ago(30 * DAY), '["syn_muted_news"]']);
+  assert.ok(c.includes("SEARCH i USING INDEX idx_items_ticker (ticker=? AND nm_first_seen>?)"), c.join(" | "));
+  assert.ok(c.includes("SEARCH s USING INDEX idx_grades_ticker_graded (ticker=? AND graded_at>?)"), c.join(" | "));
+  assert.ok(c.includes("SEARCH g USING INTEGER PRIMARY KEY (rowid=?) LEFT-JOIN") && c.includes("SEARCH x USING INTEGER PRIMARY KEY (rowid=?)"), c.join(" | "));
+  for (const l of c) assert.doesNotMatch(l, SCAN, l);
+  const deps = { tickers: SYN_COVERED.tickers, muted: MUTED_SQL, now: NOW };
+  const driver = (lines) => lines.filter((l) => /^SEARCH (i|a) USING /.test(l)).map((l) => l.replace(/ LEFT-JOIN$/, ""));
+  let n = 0;
+  for (const o of [{ q: "widget" }, { q: "widget", ticker: "TST" }, { q: "widget", source: "syn_tst_news" }, { q: "widget", status: "graded" },
+    { q: "widget", pipeline: "aux", status: "graded" }, { q: "widget", entity: "synthwing" }, { q: "widget", range: "90d" }]) {
+    const q = search.parseQuery(new URLSearchParams(o), deps);
+    for (const keys of [[], ["syn_muted_news", "syn_aux_muted"], Array.from({ length: 61 }, (_, k) => `syn_k${k}`)]) {
+      q.mutedKeys = keys;
+      for (const s of search.buildStatements(q, deps)) {
+        const h = search.hiddenStatement(s.pipeline, q, deps);
+        const base = plan(s.sql, s.binds), hidden = plan(h.sql, h.binds);
+        assert.ok(driver(hidden).length >= 1, hidden.join(" | "));
+        assert.deepEqual(driver(hidden), driver(base), `${JSON.stringify(o)} ${s.pipeline}:\n${base.join(" | ")}\n${hidden.join(" | ")}`);
+        for (const l of hidden) assert.doesNotMatch(l, SCAN, `${JSON.stringify(o)} ${s.pipeline}: ${l}`);
+        n++;
+      }
+    }
+  }
+  assert.ok(n >= 30, `${n} statements compared`);
+});
+
+test("NS-8: not-shown.js stays inside the portal import rule, and company.js reaches no page code", () => {
+  const walk = (start) => {
+    const seen = new Set();
+    const go = (f) => {
+      if (seen.has(f)) return;
+      seen.add(f);
+      for (const m of readFileSync(new URL(f, SRC), "utf8").matchAll(/^\s*(?:import|export)\s[^;]*?from\s+"\.\/([^"]+\.js)"/gm)) go(m[1]);
+    };
+    go(start);
+    return seen;
+  };
+  const own = readFileSync(new URL("not-shown.js", SRC), "utf8");
+  assert.deepEqual([...own.matchAll(/^\s*import\s[^;]*?from\s+"\.\/([^"]+)"/gm)].map((m) => m[1]).sort(), ["et.js", "portal-html.js"]);
+  assert.doesNotMatch(own, /\benv\.NEWS\b|\bfetch\(|\.prepare\(|\bconsole\./);
+  const FORBIDDEN = ["delivery.js", "discord.js", "brief.js", "ingest.js", "excerpt.js", "tuning.js", "auxiliary.js", "index.js", "budget.js"];
+  for (const start of ["not-shown.js", "portal-company.js", "portal-search.js", "search.js", "company.js"]) {
+    const reached = walk(start);
+    for (const f of FORBIDDEN) assert.ok(!reached.has(f), `${start} reaches ${f}`);
+  }
+  assert.ok(walk("portal-company.js").has("not-shown.js") && walk("portal-search.js").has("not-shown.js"));
+  const fromCompany = walk("company.js");
+  assert.ok(!fromCompany.has("not-shown.js") && !fromCompany.has("portal-html.js"), "company.js renders nothing");
+  assert.ok(fromCompany.has("view-switches.js") && walk("search.js").has("view-switches.js"));
+  assert.match(readFileSync(new URL("view-switches.js", SRC), "utf8"), /^export const notShownOn = \(env\) => !off\(env\?\.NOT_SHOWN\);/m);
 });

@@ -33,6 +33,8 @@
 //     than SEARCH_MUTED_LITERALS keys the statement uses deps.muted, the
 //     MUTED_SQL fragment index.js passes (this module never imports tuning.js,
 //     which reaches delivery.js and discord.js).
+//   - with NOT_SHOWN on (view-switches.js), one more batch after the search counts, per
+//     pipeline that ran, the rows its statement leaves out (hiddenStatement), fail-open.
 //
 // No writes, no news-monitor-db read, no query text in logs: an error is logged as its
 // class name only, never q or the message.
@@ -41,6 +43,7 @@ import AUX from "./aux-sources.json";
 import { COVERED_NAMES } from "./rubric.generated.js";
 import { json, universeSql } from "./lib.js";
 import { parseRange } from "./portal-html.js";
+import { notShownOn } from "./view-switches.js"; // NOT_SHOWN
 
 export const SEARCH_DEFAULT_RANGE = "30d";
 export const SEARCH_MAX_DAYS = 90;
@@ -49,6 +52,8 @@ export const SEARCH_LIMIT = 50;
 export const SEARCH_MAX_TERMS = 5;
 export const SEARCH_MAX_Q = 120;
 export const SEARCH_MUTED_LITERALS = 60;
+// The "not shown here" count reads at most this many hidden rows per pipeline (hiddenStatement).
+export const SEARCH_NOT_SHOWN_CAP = 1000;
 const MAX_TERM = 60;
 const NEWEST_MAX = 100;
 const LABEL_ROWS = 200;
@@ -266,6 +271,83 @@ export function buildStatements(q, deps = {}) {
   return out;
 }
 
+// The rows one pipeline's search statement leaves out (a duplicate grade, a muted source, a name no
+// longer covered), counted by cause for the "not shown here" line (NOT_SHOWN): the same window,
+// terms, scope and status, with those three filters inverted, no cursor, at most
+// SEARCH_NOT_SHOWN_CAP + 1 rows. Binds, in order: from, to, one needle per term, the ticker
+// literals, the scope, the muted keys (at most 2 + 5 + 5 + 1 + 60). Aux has no universe arm.
+export function hiddenStatement(pipeline, q, deps = {}) {
+  const d = depsOf(deps);
+  const binds = [];
+  const add = (v) => { binds.push(v); return `?${binds.length}`; };
+  const cov = pipeline === "coverage";
+  const a = cov ? "i" : "a";
+  const pFrom = add(q.range.fromIso), pTo = add(q.range.toIso);
+  const needles = q.terms.map((t) => add(termNeedle(t)));
+  const tickerOf = (t) => d.tickers.find((x) => x.toLowerCase() === t.toLowerCase()) || null;
+  const tick = cov ? q.terms.map((t) => (tickerOf(t) ? add(tickerOf(t)) : null)) : [];
+  const scopeVal = cov ? q.ticker || q.source : q.entity || q.source;
+  const pScope = scopeVal ? add(scopeVal) : null;
+  const keys = q.mutedKeys || [];
+  const pMuted = keys.length && keys.length <= SEARCH_MUTED_LITERALS ? keys.map(add) : null;
+  if (keys.length && !pMuted && !d.muted) throw new Error("deps.muted is required when more than SEARCH_MUTED_LITERALS sources are muted");
+
+  const where = [`${a}.nm_first_seen >= ${pFrom} AND ${a}.nm_first_seen < ${pTo}`];
+  const cols = cov ? ["i.title", "i.headline", "i.excerpt", "g.why", "g.note_hook"]
+    : ["a.title", "a.headline", "a.excerpt", "a.page_excerpt", "a.entity_name", "g.why", "g.entity"];
+  needles.forEach((needle, k) => {
+    const ors = cols.map((c) => termMatchSql(c, needle, q.terms[k]));
+    if (tick[k]) ors.push(`i.ticker = ${tick[k]}`);
+    where.push(`(${ors.join(" OR ")})`);
+  });
+  if (cov && q.ticker) where.push(`(i.ticker = ${pScope} OR i.id IN (SELECT g2.item_id FROM grades g2 WHERE g2.ticker = ${pScope}))`);
+  else if (!cov && q.entity) where.push(`a.entity_key = ${pScope}`);
+  else if (q.source) where.push(`${a}.source_key = ${pScope}`);
+  if (q.status === "graded") where.push(cov || q.entity || q.source ? `+${a}.state = 'graded'` : "a.state = 'graded'");
+  // The search's three filters, inverted. `IS` keeps the grade a LEFT JOIN, so the window index drives.
+  const outside = cov ? `COALESCE(g.ticker, i.ticker) NOT IN ${universeSql(d.tickers)}` : null;
+  const muted = pMuted ? `${a}.source_key IN (${pMuted.join(", ")})` : keys.length ? `${a}.source_key IN ${d.muted}` : null;
+  where.push(`(${[outside, muted, "g.band IS 'duplicate'"].filter(Boolean).join(" OR ")})`);
+  const arms = `${outside ? `WHEN ${outside} THEN 'outside' ` : ""}${muted ? `WHEN ${muted} THEN 'muted' ` : ""}`;
+  const cause = arms ? `CASE ${arms}ELSE 'duplicate' END` : "'duplicate'";
+  const from = cov ? "items i LEFT JOIN grades g ON g.id = i.grade_id" : "aux_items a LEFT JOIN aux_grades g ON g.id = a.grade_id";
+  const sql = `SELECT TOTAL(c = 'duplicate') AS duplicate, TOTAL(c = 'muted') AS muted, TOTAL(c = 'outside') AS outside, COUNT(*) AS n
+  FROM (SELECT ${cause} AS c
+          FROM ${from}
+         WHERE ${where.join("\n           AND ")}
+         LIMIT ${SEARCH_NOT_SHOWN_CAP + 1})`;
+  return { pipeline, sql, binds };
+}
+
+// The "not shown here" counts of a search (NOT_SHOWN): one hidden-row count per pipeline that ran,
+// in one batch after the search, plus the copies dropped when one row is stored in both pipelines.
+// null on any error (logged by its class name only); never throws.
+async function hiddenCounts(db, q, d, ran, dropped, cost) {
+  try {
+    const stmts = ran.map((p) => hiddenStatement(p, q, d));
+    const got = {};
+    if (stmts.length) {
+      const res = await db.batch(stmts.map((s) => db.prepare(s.sql).bind(...s.binds)));
+      stmts.forEach((s, k) => {
+        cost.statements++;
+        cost.rows_read += Number(res[k]?.meta?.rows_read) || 0;
+        got[s.pipeline] = res[k]?.results?.[0] || {};
+      });
+    }
+    const n = (v) => Math.max(0, Math.trunc(Number(v)) || 0);
+    const capped = (r) => n(r.n) > SEARCH_NOT_SHOWN_CAP;
+    return {
+      ...(got.coverage ? { coverage: { duplicate: n(got.coverage.duplicate), muted: n(got.coverage.muted), outside: n(got.coverage.outside),
+        capped: capped(got.coverage) } } : {}),
+      ...(got.aux ? { aux: { duplicate: n(got.aux.duplicate), muted: n(got.aux.muted), capped: capped(got.aux) } } : {}),
+      twin_copies: dropped.size,
+    };
+  } catch (e) {
+    console.warn("search: not-shown count unavailable", e?.name);
+    return null;
+  }
+}
+
 // --- Names block (0 reads) -------------------------------------------------------------------
 export function nameMatches(q, deps = {}) {
   const d = depsOf(deps);
@@ -421,6 +503,8 @@ export async function searchRows(env, params, deps = {}) {
   const best = q.sort === "best" ? bestOrder(q.terms) : null;
   const dropped = droppedCopies(fetched.coverage, fetched.aux, Boolean(best));
   const ran = new Set(stmts.map((s) => s.pipeline));
+  // "Not shown here" counts (NOT_SHOWN): absent when off, null when the count failed.
+  const notShown = notShownOn(env) ? await hiddenCounts(env.DB, q, d, [...ran], dropped, cost) : undefined;
 
   let shown = [];
   let cursors = null;
@@ -487,6 +571,7 @@ export async function searchRows(env, params, deps = {}) {
     q: q.q, terms: q.terms, ignored_terms: q.ignored_terms, range: q.range, pipeline: q.pipeline, sort: q.sort, status: q.status,
     ticker: q.ticker, entity: q.entity, source: q.source, companies, names, sources,
     results: shown.map((r) => shape(r, q, labels)), truncated, cursors, cost,
+    ...(notShown === undefined ? {} : { not_shown: notShown }), // NOT_SHOWN
   };
 }
 
