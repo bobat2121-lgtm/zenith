@@ -86,7 +86,7 @@ const pref = (env, key, action) => env.DB.db.prepare("INSERT INTO source_prefs (
 // Every case of the raise rule and the hides, both pipelines, on one database.
 function seed() {
   rowid = 0;
-  const env = { DB: zenithDb(), NEWS: newsDb(), ...TOKENS };
+  const env = { DB: zenithDb(), NEWS: newsDb(), ...TOKENS, DUP_FOLD: "off" }; // DUP_FOLD=off: the base's duplicate hide (the fold: test/dup-fold.test.js)
   pref(env, "syn_m", "mute");
   pref(env, "syn_d", "demote");
   const c = {};
@@ -172,7 +172,7 @@ test("RC-10: under tuning=off both feeds prepare today's SQL text and answer tod
 });
 
 // --- GL-C1 behaviour ------------------------------------------------------------------------
-const newEnv = (extra = {}) => ({ DB: zenithDb(), NEWS: newsDb(), ...TOKENS, ...extra });
+const newEnv = (extra = {}) => ({ DB: zenithDb(), NEWS: newsDb(), ...TOKENS, DUP_FOLD: "off", ...extra }); // DUP_FOLD=off: the base's duplicate hide (the fold: test/dup-fold.test.js)
 const appReq = (path) => new Request(`https://zenith.test${path}`, { headers: { authorization: `Bearer ${TOKENS.APP_TOKEN}` } });
 async function getJson(env, path, w = worker) {
   const r = await w.fetch(appReq(path), env);

@@ -311,6 +311,9 @@ test("BR-1: the stored brief is byte-identical with and without 0031, and every 
 // Statements whose plan 0031 is allowed to change. Both order by (graded_at, id), a total
 // order, so their rows cannot change. No grader route prepares either of them.
 const ALLOW_0031 = {
+  // DUP_FOLD (dup-fold.js): two app-route reads written for 0031's indexes; neither runs on a grader route.
+  "dup-fold.js coverage guard rows (INDEXED BY idx_grades_band_graded)": (s) => /FROM grades g INDEXED BY idx_grades_band_graded CROSS JOIN items i ON i\.id = g\.item_id/.test(s),
+  "dup-fold.js coverage fold read (idx_grades_dup_of)": (s) => /^SELECT g\.dup_of AS of_id/.test(s) && /FROM grades g JOIN items d ON d\.id = g\.item_id/.test(s),
   "push.js Q7 (new Leads for web push; off unless PUSH_ENABLED and the VAPID keys are set)": (s) => s === Q7_SQL,
   "delivery.js pushLeads due read (the Lead push; off without DISCORD_LEAD_WEBHOOK)": (s) =>
     /LEFT JOIN deliveries d ON d\.channel = 'lead' AND d\.item_id = g\.item_id AND d\.ticker = g\.ticker/.test(s) && /ORDER BY g\.graded_at, g\.id LIMIT \?6/.test(s),

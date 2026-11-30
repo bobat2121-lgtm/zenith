@@ -105,11 +105,12 @@ function windowDay(range) {
   return DAY_RE.test(day) ? day : "";
 }
 
-// notShownLine(counts, shown, range): the "Not shown here" paragraph. counts: the row of
+// notShownLine(counts, shown, range, { fold }): the "Not shown here" paragraph. counts: the row of
 // loadNotShown, or null ("count unavailable"). shown: shownFromWindow. Only causes above 0
 // are printed; the intake count is printed whenever it is above 0, also after "no graded
-// card is hidden in this range".
-export function notShownLine(counts, shown, range) {
+// card is hidden in this range". fold (DUP_FOLD, portal-today.js): duplicates sit under their
+// originals or show on their own, and the line says so.
+export function notShownLine(counts, shown, range, { fold = false } = {}) {
   const day = windowDay(range);
   const links = html` · <a href="${day ? `/p/archive?from=${day}` : "/p/archive"}">See every grade in the archive</a> · <a href="${
     day ? `/p/archive?pipeline=aux&from=${day}` : "/p/archive?pipeline=aux"}">Auxiliary grades</a>`;
@@ -119,7 +120,7 @@ export function notShownLine(counts, shown, range) {
   const beyond = Math.max(0, n("cards") - (Math.trunc(Number(shown)) || 0));
   const u = { skipped: n("skipped_ungraded"), held: n("held_ungraded"), muted: n("muted_ungraded") };
   const graded = [
-    c.duplicate ? count(c.duplicate, "duplicate", "duplicates") : "",
+    c.duplicate ? `${count(c.duplicate, "duplicate", "duplicates")}${fold ? " (under their originals or shown on their own)" : ""}` : "",
     c.skipped ? `${c.skipped} graded but skipped` : "",
     c.held ? `${c.held} graded but held` : "",
     c.muted ? count(c.muted, "from a muted source", "from muted sources") : "",

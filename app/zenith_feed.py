@@ -520,6 +520,17 @@ def bill_lines_html(bl) -> str:
     return "".join(parts)
 
 
+# zenith-core's dup_check words (dup-fold.js), as the badge's tooltip says them.
+DUP_CHECK_TIP = {
+    "bad_ref": "Its original is not a usable item id.",
+    "missing": "Its original is not stored.",
+    "self": "It names itself as its original.",
+    "target_reject": "Its original is graded Reject.",
+    "target_duplicate": "Its original is itself a duplicate.",
+    "target_hidden": "Its original is not shown (skipped, held, muted or no longer covered).",
+}
+
+
 def card_html(page: FeedPage, it: dict) -> str:
     """Line 1: name, source/status tag, score · band, age. Line 2: the link text
     (headline - tag, else the original title; see link_text).
@@ -547,6 +558,11 @@ def card_html(page: FeedPage, it: dict) -> str:
     if isinstance(lifted, (int, float)) and not isinstance(lifted, bool) and lifted > 0:
         tip = html.escape("You raised three or more similar cards. Upward only.", quote=True)
         pick += f'<span class="z-badge raised" title="{tip}">{html.escape(f"Lifted by your tuning +{lifted:g}")}</span>'
+    # A duplicate shown on its own: its original is not a card here (zenith-core dup_check, DUP_FOLD; absent otherwise).
+    check = it.get("dup_check")
+    if isinstance(check, str) and check:
+        tip = html.escape(DUP_CHECK_TIP.get(check, "Its original is not shown as a card."), quote=True)
+        pick += f'<span class="z-badge dup" title="{tip}">Duplicate of a card not shown</span>'
     head = (f'<b class="z-name">{name}</b><span class="z-badge src">{html.escape(tag)}</span>'
             f'{band_badge(it)}{pick}{age}{event}{extra}')
     title_text = html.escape(link_text(it))
@@ -2134,12 +2150,38 @@ def excerpt_lines(it: dict) -> tuple[str | None, list[str]]:
     return label, lines
 
 
+def dup_lines(it: dict) -> tuple[str | None, list[str]]:
+    """(expander label, plain-text lines) for the duplicates folded under a card (zenith-core `dups`,
+    DUP_FOLD), or (None, []) when there are none: one line each with the title, source and age, newest
+    first, and how many more are not listed."""
+    d = it.get("dups")
+    n = d.get("n") if isinstance(d, dict) else None
+    if not isinstance(n, int) or isinstance(n, bool) or n < 1:
+        return None, []
+    items = [x for x in (d.get("items") or []) if isinstance(x, dict)]
+    lines = []
+    for x in items:
+        age = ago(x.get("first_seen"))
+        parts = [one_line(x.get("title")) or "(untitled)", one_line(x.get("source_key")), f"{age} ago" if age else "",
+                 "also shown on its own" if x.get("alone") else ""]
+        lines.append(" · ".join(p for p in parts if p))
+    if n > len(items):
+        lines.append(f"{n - len(items)} more not listed")
+    return f"{n} duplicate{'' if n == 1 else 's'} of this card", lines
+
+
 def render_card(page: FeedPage, it: dict) -> None:
     st.markdown(card_html(page, it), unsafe_allow_html=True)
     label, lines = excerpt_lines(it)
     if label:
         with st.expander(label, expanded=False):
             # Third-party and grader text: st.text, never Markdown or HTML.
+            for line in lines:
+                st.text(line)
+    # Duplicates folded under this card (DUP_FOLD): plain text, never Markdown or HTML.
+    label, lines = dup_lines(it)
+    if label:
+        with st.expander(label, expanded=False):
             for line in lines:
                 st.text(line)
     table = bill_lines_html(it.get("bill_lines")) if page.kind != "aux" else ""
@@ -2215,7 +2257,9 @@ def feed(page: FeedPage, base: tuple, picked: tuple, guide, run) -> None:
         st.warning(f"{page.title} feed unavailable: {e}")
         return
     show_label_guide(guide, run)
-    fetched = len(items)
+    # Duplicates shown on their own (dup_check, DUP_FOLD) come outside the server's limit: only the other cards
+    # say whether a full page came back.
+    fetched = sum(1 for i in items if not i.get("dup_check"))
     kept: dict = {}
     if to_label or for_you:
         # Cards labelled since this list opened stay in place (the server now leaves them out),
