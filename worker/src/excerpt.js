@@ -34,6 +34,79 @@
 import { nowIso, isHttpUrl } from "./lib.js";
 import { pdfText } from "./pdf-text.js";
 
+// --- Document store (DOC_STORE) ---------------------------------------------------------------
+// The full text a read fetched, kept privately by doc-store.js. noteDoc records it against the item
+// row object when the read gives an excerpt; enrich() and the aux reader stash their reads after the
+// excerpt batch (stashReads: synchronous, no D1 call, no hash) and the cron's last stage writes them
+// (text-stages.js; takeKept drains the queue). The admin SEC refresh keeps inline (keepReads).
+// Nothing here changes a result, an excerpt or a write.
+const READ_DOCS = new WeakMap();
+const KEEP_QUEUE = [];
+export const KEEP_QUEUE_MAX = 24; // the oldest stashed read is dropped (and counted) past this
+let keepDropped = 0;
+const KEPT_STATUS = ["ok", "pdf"];
+// DOC_STORE (Worker secret): unset or any value but "off" keeps documents.
+export const docStoreOn = (env) => String(env?.DOC_STORE ?? "").trim().toLowerCase() !== "off";
+export function noteDoc(item, doc) {
+  try { if (item && typeof item === "object" && doc) READ_DOCS.set(item, doc); } catch { /* never throws */ }
+}
+export function takeReadDoc(item) {
+  try {
+    if (!item || typeof item !== "object") return null;
+    const doc = READ_DOCS.get(item) ?? null;
+    READ_DOCS.delete(item);
+    return doc;
+  } catch { return null; }
+}
+const len = (s) => (typeof s === "string" ? s.length : 0);
+const docChars = (d) => (d.kind === "sec" ? len(d.filing) + len(d.exhibit) : d.kind === "pdf" ? (d.pages || []).reduce((n, p) => n + len(p), 0)
+  : d.kind === "fedreg" ? len(d.head) + len(d.supplementary) : len(d.text));
+// The kept reads of one batch: an ok or pdf result with an excerpt and a noted document. Each result
+// carries its item row (`item`; the aux reader's `it`). Every noted document is taken out either way.
+function keptEntries(results, { pipeline, at }) {
+  const out = [];
+  for (const r of Array.isArray(results) ? results : []) {
+    const item = r?.it ?? r?.item;
+    const doc = takeReadDoc(item);
+    if (!doc || !KEPT_STATUS.includes(r.status) || typeof r.excerpt !== "string" || !r.excerpt || item.id == null) continue;
+    out.push({ pipeline, item_id: item.id, at, status: r.status, excerpt: r.excerpt, title: item.title ?? null, budget: r.budget ?? null,
+      cap: r.cap ?? null, doc, chars: docChars(doc) });
+  }
+  return out;
+}
+export function stashReads(results, { pipeline = "coverage", at, env } = {}) {
+  try {
+    const entries = keptEntries(results, { pipeline, at });
+    if (!docStoreOn(env)) return 0;
+    for (const e of entries) {
+      KEEP_QUEUE.push(e);
+      if (KEEP_QUEUE.length > KEEP_QUEUE_MAX) { KEEP_QUEUE.shift(); keepDropped++; }
+    }
+    return entries.length;
+  } catch { return 0; }
+}
+// Up to `docs` stashed reads and `chars` input characters (always one when any waits), oldest first.
+export function takeKept({ docs = KEEP_QUEUE_MAX, chars = Infinity } = {}) {
+  const out = [];
+  let used = 0;
+  while (KEEP_QUEUE.length && out.length < docs) {
+    if (out.length && used + KEEP_QUEUE[0].chars > chars) break;
+    used += KEEP_QUEUE[0].chars;
+    out.push(KEEP_QUEUE.shift());
+  }
+  const dropped = keepDropped;
+  keepDropped = 0;
+  return { docs: out, dropped, left: KEEP_QUEUE.length };
+}
+export async function keepReads(env, results, { pipeline = "coverage", at } = {}) {
+  try {
+    const entries = keptEntries(results, { pipeline, at });
+    if (!docStoreOn(env) || !entries.length) return null;
+    const { keepFetched } = await import("./doc-store.js");
+    return await keepFetched(env, entries, Date.now());
+  } catch { return null; }
+}
+
 const PER_TICK = 18;
 const SEC_PER_TICK = 5;           // up to 3 sec.gov fetches each (filing, index, exhibit)
 const CONCURRENCY = 6;            // Workers allows 6 simultaneous outbound connections
@@ -620,7 +693,7 @@ export function fedregExcerpt(rec, supplementary = "", budget = EXCERPT_CHARS) {
   return out.slice(0, budget).trim();
 }
 
-async function fetchFedreg(num, budget = EXCERPT_CHARS) {
+async function fetchFedreg(num, budget = EXCERPT_CHARS, item = null) {
   const api = await fetchPage(fedregApiUrl(num), PAGE_UA, { accept: "application/json" });
   if (api.status !== "ok") return { status: api.status };
   let rec;
@@ -628,7 +701,10 @@ async function fetchFedreg(num, budget = EXCERPT_CHARS) {
   if (!rec || typeof rec !== "object") return { status: "skipped_empty" };
   const textUrl = govinfoUrl(rec);
   const doc = textUrl ? await fetchPage(textUrl, PAGE_UA) : null;
-  const excerpt = fedregExcerpt(rec, doc?.status === "ok" ? fedregSupplementary(doc.html) : "", budget);
+  const supplementary = doc?.status === "ok" ? fedregSupplementary(doc.html) : "";
+  const excerpt = fedregExcerpt(rec, supplementary, budget);
+  // Document store: the record's head (no budget) and the supplementary text.
+  if (excerpt.length >= MIN_BODY_CHARS) noteDoc(item, { kind: "fedreg", rec, head: fedregExcerpt(rec, "", Number.MAX_SAFE_INTEGER), supplementary });
   // Not read from any PDF the feed named: excerpt_source is cleared (the item's URL).
   return excerpt.length >= MIN_BODY_CHARS ? { status: "ok", excerpt, source: null, replaceSource: true } : { status: "skipped_empty" };
 }
@@ -807,6 +883,7 @@ async function pdfResult(env, item, doc, source, budget = EXCERPT_CHARS) {
   let read;
   try { read = await parsePdf(doc.pdf); } catch { read = { status: "error", pages: [] }; }
   const excerpt = read.status === "ok" ? pdfExcerpt(read.pages, budget) : "";
+  if (excerpt.length >= MIN_BODY_CHARS) noteDoc(item, { kind: "pdf", pages: read.pages }); // document store
   return excerpt.length >= MIN_BODY_CHARS ? { status: "pdf", excerpt, source } : { status: "pdf_unreadable", source };
 }
 
@@ -874,6 +951,7 @@ async function fetchSecExcerpt(env, item, budget = EXCERPT_CHARS) {
     if (ex.status === "ok") exText = htmlToText(ex.html);
   }
   const excerpt = secExcerpt(text, exText, budget);
+  if (excerpt.length >= MIN_BODY_CHARS) noteDoc(item, { kind: "sec", filing: text, exhibit: exText }); // document store
   return excerpt.length >= MIN_BODY_CHARS ? { status: "ok", excerpt } : { status: "skipped_empty" };
 }
 
@@ -900,7 +978,7 @@ async function readExcerpt(env, item, ctx, budget) {
     return fetchSecExcerpt(env, item, budget);
   }
   const frDoc = fedregDocNumber(item.url);
-  if (frDoc) return fetchFedreg(frDoc, budget);
+  if (frDoc) return fetchFedreg(frDoc, budget, item);
   const covered = !item.role;
   const pdfBudget = ctx.pdfBudget || { left: PDF_PER_TICK };
   // A PDF the item's feed named (a Q4 presentations feed links the deck). When
@@ -942,7 +1020,10 @@ async function pageExcerpt(env, item, url, covered, pdfBudget, budget) {
       if (doc.status === "deferred_pdf") return doc;
     }
   }
-  const { excerpt, cap } = excerptInfo(htmlToText(page.html), item.title, firstHeading(page.html), budget);
+  const text = htmlToText(page.html);
+  const heading = firstHeading(page.html);
+  const { excerpt, cap, anchored } = excerptInfo(text, item.title, heading, budget);
+  if (excerpt.length >= MIN_BODY_CHARS) noteDoc(item, { kind: "page", text, heading, anchored }); // document store
   return excerpt.length >= MIN_BODY_CHARS ? { status: "ok", excerpt, cap } : { status: "skipped_empty" };
 }
 
@@ -1048,6 +1129,7 @@ export async function enrich(env) {
   ];
   const stmts = results.map((r) => resultStatement(env, r, now));
   if (stmts.length) await env.DB.batch(stmts);
+  stashReads(results, { pipeline: "coverage", at: now, env }); // document store (DOC_STORE): written at the end of the tick
   const count = (status) => results.filter((r) => r.status === status).length;
   return { tried: results.length, ok: count("ok"), pdf: count("pdf"), pdf_unreadable: count("pdf_unreadable"), pdf_deferred: count("deferred_pdf"),
     retry: results.filter((r) => RETRYABLE(r.status)).length, blocked: count("blocked"), sec_deferred: secBusy, at: now };
@@ -1121,6 +1203,7 @@ export async function refreshSecExcerpts(env, body = {}, tickers = null) {
       items.push({ item_id: r.item.id, status: r.status, requeued: requeue });
     }
     if (stmts.length) await env.DB.batch(stmts);
+    await keepReads(env, results, { pipeline: "coverage", at: now }); // document store (DOC_STORE): kept inline, never throws
     return {
       mode: "sec_excerpts", cleared: cleared.meta?.changes || 0, processed: results.length, ok: results.filter((r) => r.status === "ok").length,
       requeued: items.filter((i) => i.requeued).length, retry: results.filter((r) => RETRYABLE(r.status)).length,
