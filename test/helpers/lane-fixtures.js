@@ -2,7 +2,7 @@
 // scripts/lane-report.mjs). Every key, ticker, title and URL here is made up
 // (keys bing_acme, widenet_x, acme_ir; tickers TST, UVW; example.com URLs);
 // times sit in 2030 at 17 minutes past the hour, so no published time is a bare date.
-import { DatabaseSync } from "node:sqlite";
+import { D1Sqlite } from "./d1-limits.js";
 
 export const BASE = Date.parse("2030-03-01T00:17:00.000Z");
 const H = 3_600_000;
@@ -90,7 +90,7 @@ CREATE TABLE discovery_hit_targets (hit_id INTEGER NOT NULL, universe_id TEXT NO
 CREATE INDEX idx_dht_pending ON discovery_hit_targets (drain_key, hit_id) WHERE emitted_at IS NULL;
 `;
 export function laneNewsDb({ wideNet = true } = {}) {
-  const db = new DatabaseSync(":memory:");
+  const db = new D1Sqlite();
   db.exec(NEWS_DDL);
   if (wideNet) db.exec(WIDE_NET_DDL);
   return db;

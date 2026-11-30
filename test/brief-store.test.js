@@ -9,7 +9,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
-import { DatabaseSync } from "node:sqlite";
+import { D1Sqlite } from "./helpers/d1-limits.js";
 import { D1, addItem, addGrade } from "./helpers/d1.js";
 import { hookJsonImports, zenithDb, newsDb, TOKENS } from "./helpers/worker-env.js";
 import { etToUtc } from "../worker/src/et.js";
@@ -80,7 +80,7 @@ test("brief store: the brief_days copy here equals migration 0022 once the branc
   assert.ok(m, "0022 creates brief_days");
   assert.equal(norm(m[0]), norm(BRIEF_DAYS_DDL));
   // And the harness already applied it.
-  const d = new DatabaseSync(":memory:");
+  const d = new D1Sqlite();
   d.exec(sql);
   assert.ok(new D1().db.prepare("SELECT name FROM sqlite_master WHERE name = 'brief_days'").get());
 });

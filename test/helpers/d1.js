@@ -1,7 +1,8 @@
 // Test-only D1 stand-in over node:sqlite, so SQL in worker modules runs against
 // the real migrations. Implements the subset zenith-core uses:
-// prepare().bind().all()/first()/run() and batch().
-import { DatabaseSync } from "node:sqlite";
+// prepare().bind().all()/first()/run() and batch(). The database enforces D1's
+// limits (test/helpers/d1-limits.js), as the Worker's D1 binding does.
+import { D1Sqlite } from "./d1-limits.js";
 import { readFileSync, readdirSync } from "node:fs";
 
 const MIGRATIONS = new URL("../../worker/migrations/", import.meta.url);
@@ -28,7 +29,7 @@ class Stmt {
 
 export class D1 {
   constructor({ migrations = true } = {}) {
-    this.db = new DatabaseSync(":memory:");
+    this.db = new D1Sqlite();
     if (migrations) {
       for (const f of readdirSync(MIGRATIONS).filter((f) => f.endsWith(".sql")).sort()) {
         this.db.exec(readFileSync(new URL(f, MIGRATIONS), "utf8"));

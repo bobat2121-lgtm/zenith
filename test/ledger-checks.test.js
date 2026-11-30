@@ -927,11 +927,11 @@ test("LC-12: a young grade is left alone: stored 1 minute before the check it ge
   assert.equal(one(env, "SELECT source FROM grade_events WHERE by_grade_id = ?", older.n.id).source, "reconcile");
 });
 
-// D1 refuses a LIKE or GLOB pattern over 50 bytes; the test database does not enforce that, so this lint checks the literals.
-// Patterns bound at run time (search terms) are not covered here.
+// D1 refuses a LIKE or GLOB pattern over 50 bytes. The test databases enforce it (test/helpers/d1-limits.js), but only
+// when a pattern is evaluated against a row, so this lint also checks every literal, reached by a test or not.
 test("LC-15: no LIKE or GLOB literal in the Worker is over D1's 50 bytes, and the graded_at form check is the same rule in three short patterns", async () => {
   const { readdirSync } = await import("node:fs");
-  const { DatabaseSync } = await import("node:sqlite");
+  const { D1Sqlite } = await import("./helpers/d1-limits.js");
   const D1_PATTERN_MAX = 50;
   const dir = new URL("../worker/src/", import.meta.url);
   let seen = 0;
@@ -956,7 +956,7 @@ test("LC-15: no LIKE or GLOB literal in the Worker is over D1's 50 bytes, and th
   for (const v of good) assert.match(v, full);
   for (const v of bad) assert.doesNotMatch(v, full);
   for (const [pipe, table] of [["coverage", "grades"], ["aux", "aux_grades"]]) {
-    const db = new DatabaseSync(":memory:");
+    const db = new D1Sqlite();
     db.exec(`CREATE TABLE ${table} (id INTEGER PRIMARY KEY, graded_at TEXT NOT NULL)`);
     const ins = db.prepare(`INSERT INTO ${table} (graded_at) VALUES (?)`);
     for (const v of [...good, ...bad]) ins.run(v);
