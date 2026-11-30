@@ -20,7 +20,8 @@ import { CALENDAR } from "./calendar.generated.js";
 import { expectedEvery, graderStatus, openGap } from "./grader-health.js";
 // Grade ledger lane C: a raised card moves to its placed section (one more statement, T4; RAISE_OWN_CARD=off: none).
 import { raiseOn, raiseWarnOnce } from "./raise.js";
-import { raisedSql, placeToday } from "./portal-raise.js";
+// Grade ledger GL-C3: the near-miss strip just above Elsewhere (one more statement on ranges under 14 days; NEAR_MISS=off: none).
+import { raisedSql, placeToday, shelfRows, shelfStrip } from "./portal-raise.js";
 
 export const TODAY_MAX_DAYS = 14;
 export const T1_LIMIT = 400;      // one statement, rejects included (sorted last)
@@ -145,13 +146,15 @@ export async function todayView(vctx) {
   const showRejects = url.searchParams.get("rejects") === "1";
   const db = env.DB;
   const on = raiseOn(env);
-  const [rowsRes, queue, runsRes, raisedRes] = await Promise.all([
+  const [rowsRes, queue, runsRes, raisedRes, shelfRes] = await Promise.all([
     db.prepare(cardsSql(tickers, muted)).bind(range.fromIso, range.toIso).all(),
     db.prepare(queueSql(tickers)).first(),
     db.prepare(RUNS_SQL).all(),
     // Fail-open: a T4 failure (in prepare, bind or all) regroups the range's own cards only.
     on ? Promise.resolve().then(() => db.prepare(raisedSql(tickers, muted)).bind(range.fromIso, range.toIso).all())
       .catch((e) => { raiseWarnOnce("today", e); return null; }) : null,
+    // The near-miss strip: the 14 days before the range (fail-open: no strip).
+    shelfRows(db, env, { tickers, muted, now, from: range.fromIso }),
   ]);
   const rows = rowsRes?.results || [];
   const q = { waiting: Number(queue?.waiting) || 0, held: Number(queue?.held) || 0, oldest: queue?.oldest || null };
@@ -179,7 +182,7 @@ ${showRejects && split.rejectCards.length ? html`<h2>Rejects</h2>${split.rejectC
 <h2>Quiet in this range</h2>
 ${quiet.length ? html`<p class="meta">No card at ${QUIET_MIN} or more.</p><ul class="names quiet">${quiet.map(([t, h]) => html`<li><a href="${h}">${t}</a></li>`)}</ul>`
     : html`<p class="empty">Every covered name has a card at ${QUIET_MIN} or more.</p>`}
-${comingUp(tickers, now)}
+${comingUp(tickers, now)}${shelfStrip(shelfRes, { now, returnTo, more: { href: "/p/today?range=14d", text: "Borderline cards of the last 14 days (first 150 cards)" } })}
 <h2>Elsewhere</h2>
 <ul class="names"><li><a href="/p/competitors">Competitors</a></li><li><a href="/p/industry">Industry</a></li><li><a href="/p/rare">Rare finds</a></li></ul>`;
   return { title: "Today", active: "today", body };
