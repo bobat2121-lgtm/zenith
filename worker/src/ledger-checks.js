@@ -28,6 +28,15 @@ export const CHECKS = Object.freeze(["seal", "evidence_seal", "counts", "conserv
   "versions", "journal", "runs", "valve_coverage", "valve_aux", "text_kept", "intake", "triage", "text_cuts"]);
 // Rows written by POST /v1/admin/ledger {action: "report"} (the backup tool, the reachability check).
 export const REPORTED = Object.freeze(["backup", "reachable"]);
+// RECALL_CHECK: rows the weekly recall check writes (recall-standing.js), dated by the Monday of the week it checked.
+// Shown like REPORTED, stale when the newest is over 9 days old; not in REPORTED, so the report action cannot write them.
+export const WEEKLY = Object.freeze(["recall_edgar", "recall_sample"]);
+const WEEKLY_STALE_MS = 9 * 86_400_000;
+// A weekly id missing from the 14-day read: one read of both ids over the last 60 days (a primary-key range, so
+// GET /v1/ledger never walks the whole table); a weekly tile shows, stale, until its newest row is 60 days old.
+export const WEEKLY_READ_DAYS = 60;
+export const WEEKLY_NEWEST_SQL = `SELECT day, check_id, status, value, expect, detail_json, ran_at FROM ledger_checks
+ WHERE universe_id = ?1 AND day >= ?2 AND check_id IN (${WEEKLY.map((id) => `'${id}'`).join(", ")}) ORDER BY day DESC LIMIT 200`;
 const LABEL = Object.freeze({
   seal: "Grades and labels are sealed",
   evidence_seal: "Evidence tables sealed (applied after 3 clean days)",
@@ -44,6 +53,8 @@ const LABEL = Object.freeze({
   valve_aux: "Auxiliary For You shows every card it should",
   intake: "Every collected row is stored or counted as unrouted",
   triage: "Every skipped row has a triage score",
+  recall_edgar: "Covered names' SEC filings were collected",
+  recall_sample: "Weekly sample of skipped rows by source class",
   ran: "The daily check ran",
   text_kept: "Every fetched text is kept",
   text_cuts: "Graded items whose excerpt left out a figure or a filing item",
@@ -668,6 +679,11 @@ function view(rows, { now, detail = false, stale: staleAllowed = true, older = [
     const old = id === "backup" && now - Date.parse(r.ran_at) > BACKUP_STALE_MS;
     tiles.push(tile(r, old ? "stale" : r.status));
   }
+  // RECALL_CHECK: the weekly tiles, after the reported ones.
+  for (const id of WEEKLY) {
+    const r = rows.find((x) => x.check_id === id) ?? older.find((x) => x.check_id === id);
+    if (r) tiles.push(tile(r, now - Date.parse(r.ran_at) > WEEKLY_STALE_MS ? "stale" : r.status));
+  }
   // "none" only when no row exists. Stale (plan check 7): the newest 'ran' row is over 26 hours old, or rows
   // exist and none of the last 14 days is a 'ran' row (a missing row is an alarm too).
   const any = rows.length > 0 || older.length > 0;
@@ -709,6 +725,12 @@ export async function ledgerRoute(env, url, who) {
       if (rows.some((r) => r.check_id === id)) continue;
       const r = await first(env.DB, SQL.newest, universe, id);
       if (r) older.push(r);
+    }
+    // RECALL_CHECK: a weekly tile past the 14 days still shows, stale (one read bounded to WEEKLY_READ_DAYS).
+    const absent = WEEKLY.filter((id) => !rows.some((r) => r.check_id === id));
+    if (absent.length) {
+      const weekly = await all(env.DB, WEEKLY_NEWEST_SQL, universe, dayOf(now - WEEKLY_READ_DAYS * DAY));
+      for (const id of absent) { const r = weekly.find((x) => x.check_id === id); if (r) older.push(r); }
     }
   } catch (e) {
     if (/no such table/i.test(String(e?.message ?? e))) return json(EMPTY());
