@@ -577,6 +577,13 @@ def near_miss_cards(page: FeedPage, data) -> list[tuple[dict, str]]:
     return cards
 
 
+def near_miss_caption(max_score: int, raise_on: bool) -> str:
+    """The shelf's caption. What a Raise does follows the feed's raise_on, as the label guide
+    does: without it (an older zenith-core, RAISE_OWN_CARD=off) a Raise only stores the label."""
+    does = "Raise puts a card in For You as Medium." if raise_on else "Raise labels a card Medium."
+    return f"Graded 40-{max_score} in the last 14 days, not labelled, not in For You. {does}"
+
+
 # ---- Coverage page: source health and site changes (unit tested) ----------------
 # From /v1/source-health and /v1/site-changes: news-monitor's EDGAR fast trigger,
 # its Worker-egress probes and its site-structure watchers. Coverage page only.
@@ -2318,29 +2325,32 @@ def near_miss(page: FeedPage, min_score: int | None, picked) -> None:
     fragment; it only adds a collapsed list and never changes the feed's cards. A failed or
     missing route (an older zenith-core answers 404), the switch off or an empty list draws
     nothing and shows no warning. At Tight 80+ and Lead 90+ there is no request and no shelf,
-    only a caption saying where those cards are, and only once the shelf has answered."""
+    only a caption saying where those cards are, and only once the shelf has answered.
+    Returns (caption placeholder, top score) when a shelf is drawn, else None: the shelf is
+    drawn before feed() reads raise_on, so render() words the caption again after feed()."""
     params = near_miss_params(page, min_score, picked)
     if params is None:
         if min_score is not None and min_score > RAISE_LINE and st.session_state.get(NEAR_OK):
             st.caption("Just below your line is shown at Balanced 70+ and Broad 60+. "
                        f"Cards graded 70 to {min_score - 1} are in Latest.")
-        return
+        return None
     data, _ = optional_json("/v1/near-miss", tuple(sorted(params.items())))
     ok = isinstance(data, dict) and isinstance(data.get("items"), list) and not data.get("off")
     st.session_state[NEAR_OK] = ok
     cards = near_miss_cards(page, data) if ok else []
     if not cards:
-        return
+        return None
     more = data.get("more") is True
     with st.expander(f"Just below your line · {len(cards)}{'+' if more else ''}", expanded=False):
-        st.caption(f"Graded 40-{params['max_score']} in the last 14 days, not labelled, not in For You. "
-                   "Raise puts a card in For You as Medium.")
+        note = st.empty()
+        note.caption(near_miss_caption(params["max_score"], raise_on_now()))
         for it, card in cards:
             with st.container(border=True, key=f"znear-{page.kind}-{it['item_id']}"):
                 st.markdown(card, unsafe_allow_html=True)
                 st.button("Raise", key=f"{page.kind}-near-{it['item_id']}", on_click=_on_raise, args=(page, it))
         if more:
             st.link_button("More below your line", f"{api_base()}{NEAR_MORE_PATH}")
+    return note, params["max_score"]
 
 
 def filter_options(page: FeedPage, stats: dict) -> tuple[list[str], dict]:
@@ -2410,9 +2420,13 @@ def render(page: FeedPage) -> None:
         # The shown companies: the filter's picks, else every covered ticker.
         site_changes(picked or options)
     # For You: the near-miss shelf, above the cards and outside feed()'s fragment.
-    near_miss(page, min_score, tuple(picked))
+    shelf = near_miss(page, min_score, tuple(picked))
     feed(page, tuple(sorted(feed_params(mode, min_score, unlabeled).items())), tuple(picked), guide,
          st.session_state.get(FULL_RUN))
+    if shelf:
+        # The shelf's caption says what a Raise does by the raise_on feed() has just read.
+        note, top = shelf
+        note.caption(near_miss_caption(top, raise_on_now()))
 
 
 # ---- Tuning page ------------------------------------------------------------------

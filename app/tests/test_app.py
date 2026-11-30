@@ -2932,6 +2932,34 @@ class NearMissPages(AppBase):
                 self.assertEqual(self.api.posts[-1][1]["label"], "medium")
                 self.assertEqual(self.toasts(), [("Labeled Medium", ":material/check:")])
 
+    def test_a_nm_2_caption_follows_raise_on(self):
+        # What the caption says a Raise does follows the raise_on of the feed drawn on the same run,
+        # the first run included (the shelf is drawn before the feed answers).
+        note = "Graded 40-69 in the last 14 days, not labelled, not in For You. "
+        puts, labels = note + "Raise puts a card in For You as Medium.", note + "Raise labels a card Medium."
+        for raise_on, text in ((True, puts), (False, labels), (None, labels)):
+            with self.subTest(raise_on=raise_on):
+                self.setUp()
+                self.with_shelf(raise_on=raise_on)
+                self.run_app()
+                self.assertEqual([c.value for c in self.shelf().caption], [text])
+        # The core switches the raise off, then on again: the caption changes on the run that reads it.
+        self.setUp()
+        self.with_shelf(raise_on=True)
+        self.run_app()
+        for raise_on, text in ((False, labels), (True, puts)):
+            self.api.raise_on = raise_on
+            zf.get_json.clear()
+            self.run_app()
+            self.assertEqual([c.value for c in self.shelf().caption], [text])
+        self.assertEqual(zf.near_miss_caption(59, False),
+                         "Graded 40-59 in the last 14 days, not labelled, not in For You. Raise labels a card Medium.")
+        # The Auxiliary page words it the same way.
+        self.setUp()
+        self.with_shelf(raise_on=False)
+        self.open_aux()
+        self.assertEqual([c.value for c in self.shelf().caption], [labels])
+
     def test_a_nm_2_raise_with_unlabeled_only_says_where_the_card_went(self):
         # For You with Unlabeled only: the raised card is in For You, but the list on screen leaves
         # labelled cards out, so the flash says how to see it.
