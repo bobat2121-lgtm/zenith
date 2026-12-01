@@ -11,7 +11,11 @@
 //            its tier; only a served stamp's texts are seen (a probable stamp is a later reconstruction).
 //   docs     the newest 2 of an item fetched at or before the grade (or linked to its served excerpt),
 //            at most 120,000 characters an item; a complete body must hash to its sha. Each carries
-//            seen_ranges: the intervals its served excerpt shows (excerptCover).
+//            seen_ranges: the intervals its served excerpt shows (excerptCover) and the windows of it
+//            served to the grader.
+//   windows  each window the more route served under the grade's claim (more_reads), at or before the
+//            grade, whose recomputed hash matches and whose row and document both belong to the grade's
+//            item: its text as a slice of the document, with the document's segments clipped to it, seen.
 //   caps     at most 120 grades a call (the rest over_budget), maxChars of text bodies a call (the
 //            remaining grades over_budget); every json_each payload under 60,000 bytes.
 //   route    GET /v1/admin/trust?kind=coverage|aux&grade_id=N (admin only): classes, counts and short
@@ -41,6 +45,8 @@ export const TEXTS_SQL = `SELECT sha, kind, body FROM ledger_texts WHERE sha IN 
 export const LINKS_SQL = `SELECT doc_id, excerpt_sha FROM doc_cuts WHERE excerpt_sha IN (SELECT value FROM json_each(?1)) AND +pipeline = ?2 LIMIT 400`;
 // 4. The items' stored documents, newest first.
 export const DOCS_SQL = `SELECT id, item_id, source_kind, fetched_at, sha, excerpt_sha, chars, truncated, parts_json, body FROM doc_texts WHERE pipeline = ?1 AND item_id IN (SELECT value FROM json_each(?2)) AND universe_id = ?3 ORDER BY id DESC LIMIT ${DOC_ROWS}`;
+// 5. The windows the more route served under the grades' claims (more_reads_claim).
+export const WINDOWS_SQL = `SELECT id, item_id, claim_id, doc_id, win, start_at, end_at, text_sha, at FROM more_reads WHERE claim_id IN (SELECT value FROM json_each(?1)) AND pipeline = ?2 AND mode = 'window' AND outcome = 'served' LIMIT 400`;
 // 6. No stamp: the item's current title and excerpt (aux also its stored page text).
 export const CURRENT_SQL = {
   coverage: "SELECT id, url, excerpt, excerpt_status, title FROM items WHERE id IN (SELECT value FROM json_each(?1)) AND universe_id = ?2 LIMIT 200",
@@ -74,6 +80,15 @@ function prefix(s, n) {
   return s.slice(0, c >= 0xd800 && c <= 0xdbff ? n - 1 : n);
 }
 const clip = (ranges, n) => ranges.map(([a, b]) => [a, Math.min(b, n)]).filter(([a, b]) => a < n && b > a);
+function merged(ranges) {
+  const out = [];
+  for (const [a, b] of ranges.slice().sort((x, y) => x[0] - y[0] || x[1] - y[1])) {
+    const last = out[out.length - 1];
+    if (last && a <= last[1]) last[1] = Math.max(last[1], b);
+    else out.push([a, b]);
+  }
+  return out;
+}
 
 async function text(trust, kind, ref, at, seen, body, segments, extra = {}) {
   return { trust, kind, ref, sha: await sha256Hex(body), chars: body.length, at: at ?? null, seen: seen ? 1 : 0, body, segments, ...extra };
@@ -203,6 +218,20 @@ export async function loadTrustSets(db, { pipeline, universe, grades = [], maxCh
       return docOk.get(d.id);
     };
 
+    // 5: windows served under the grades' claims.
+    const windowsByClaim = new Map(); // claim id → rows
+    let windowsErr = false;
+    const claimOf = (w) => w.claim_id ?? idText(w.stamp?.claim_id);
+    const claimIds = [...new Set(live.map(claimOf).filter(Boolean))];
+    try {
+      for (const list5 of chunks(claimIds)) {
+        for (const r of await all(db, WINDOWS_SQL, JSON.stringify(list5), pipeline)) {
+          if (!windowsByClaim.has(r.claim_id)) windowsByClaim.set(r.claim_id, []);
+          windowsByClaim.get(r.claim_id).push(r);
+        }
+      }
+    } catch (e) { windowsErr = true; warn(e); }
+
     // 6: current texts of the items with no stamp (and the title of a stamp that holds none).
     const current = new Map();
     let currentErr = false;
@@ -248,6 +277,22 @@ export async function loadTrustSets(db, { pipeline, universe, grades = [], maxCh
       }
       if (s && w.excerptSha && linksErr) degraded = true;
 
+      // Windows served under this grade's claim, before the grade: the row and its document both of this item,
+      // the slice hashing to the recorded hash.
+      const claim = claimOf(w);
+      if (claim && windowsErr) degraded = true;
+      const windows = [];
+      for (const r of (claim ? windowsByClaim.get(claim) || [] : []).sort((a, b) => a.id - b.id)) {
+        if (r.item_id !== w.item_id || typeof r.at !== "string" || r.at > w.graded_at) continue;
+        const d = docsByItem.get(w.item_id)?.get(r.doc_id);
+        if (!d) { if (!docsErr) degraded = true; continue; }
+        const a = safeInt(r.start_at), b = safeInt(r.end_at);
+        if (typeof d.body !== "string" || a == null || b == null || b <= a || b > d.body.length) { degraded = true; continue; }
+        const slice = d.body.slice(a, b);
+        if (await sha256Hex(slice) !== r.text_sha) { degraded = true; continue; }
+        windows.push({ r, d, a, b, slice });
+      }
+
       // Stored documents: fetched at or before the grade, or linked to the served excerpt; newest 2, 120,000 chars.
       if (docsErr) degraded = true;
       let n = 0, room = DOC_CHARS_PER_ITEM;
@@ -259,10 +304,15 @@ export async function loadTrustSets(db, { pipeline, universe, grades = [], maxCh
         const body = prefix(d.body, room);
         const opts = { source_kind: d.source_kind, parts_json: d.parts_json };
         const cover = served != null && shown ? excerptCover(d.body, served, { status, kind: d.source_kind, url }) : [];
-        const extra = { seen_ranges: clip(cover, body.length) };
+        const extra = { seen_ranges: clip(merged([...cover, ...windows.filter((x) => x.d.id === d.id).map((x) => [x.a, x.b])]), body.length) };
         if (body.length < d.body.length) extra.clipped = 1;
         texts.push(await text("worker", "doc", { doc_id: d.id }, d.fetched_at, 0, body, clip(docSegments(d.body, opts), body.length), extra));
         n++; room -= body.length;
+      }
+      for (const x of windows) {
+        const segs = docSegments(x.d.body, { source_kind: x.d.source_kind, parts_json: x.d.parts_json })
+          .map(([a, b]) => [Math.max(a, x.a) - x.a, Math.min(b, x.b) - x.a]).filter(([a, b]) => b > a);
+        texts.push(await text("worker", "window", { more_id: x.r.id }, x.r.at, 1, x.slice, segs, { doc_id: x.d.id, range: [x.a, x.b] }));
       }
 
       // No stamp: the current excerpt (and aux page text), never shown as served.

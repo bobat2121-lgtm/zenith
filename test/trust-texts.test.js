@@ -524,3 +524,84 @@ test("TT-L: no console call in trust-texts.js passes e.message or the error itse
   const seg = readFileSync(new URL("../worker/src/text-segments.js", import.meta.url), "utf8");
   assert.ok(!/console\./.test(seg) && !/^\s*import\b/m.test(seg), "text-segments.js logs nothing and imports nothing");
 });
+
+// --- Windows the more route served (more_reads) ----------------------------------------------------------
+function servedWindow(env, { itemId, docId, claimId = "syn-claim-1", start, end, body, at: when = at(8), pipeline = "coverage", key }) {
+  return Number(env.DB.db.prepare(`INSERT INTO more_reads (universe_id, pipeline, item_id, claim_id, run_id, via, at, mode, outcome, reason, doc_id, win, start_at, end_at, chars, text_sha)
+    VALUES ('u1', ?, ?, ?, 'syn_run_t', 'grader', ?, 'window', 'served', NULL, ?, 1, ?, ?, ?, ?)`)
+    .run(pipeline, itemId, claimId, when, docId, start, end, end - start, key ?? sha(body.slice(start, end))).lastInsertRowid);
+}
+const LONG = `${PARA_A}\n${"Synthetic filler line about the plan and its sites.\n".repeat(60)}${PARA_B}`;
+
+test("TT-3: windows served under the grade's claim load as seen slices of the document, for the grade's own item only", async () => {
+  const env = newEnv();
+  const a = item(env), b = item(env);
+  const ga = grade(env, a), gb = grade(env, b);
+  stamp(env, { itemId: a, title: "Synthetic served title A", excerpt: EXCERPT });
+  stamp(env, { itemId: b, title: "Synthetic served title B", excerpt: EXCERPT });
+  const da = doc(env, { itemId: a, body: LONG });
+  const db = doc(env, { itemId: b, body: BODY });
+  const mid = LONG.indexOf("Synthetic filler");
+  const wa = servedWindow(env, { itemId: a, docId: da, start: mid, end: mid + 300, body: LONG });
+  servedWindow(env, { itemId: b, docId: db, start: 0, end: 50, body: BODY });
+  servedWindow(env, { itemId: a, docId: da, start: 0, end: 40, body: LONG, at: at(11) }); // after the grade
+  servedWindow(env, { itemId: a, docId: db, start: 0, end: 50, body: BODY }); // a row of item A naming item B's document
+  servedWindow(env, { itemId: a, docId: da, start: 0, end: 40, body: LONG, claimId: "syn-claim-other" }); // another claim
+  const sets = await load(env, [g(ga, a), g(gb, b)]);
+  const A = sets.get(ga), B = sets.get(gb);
+  const winA = A.texts.filter((t) => t.kind === "window");
+  assert.equal(winA.length, 1, "only the window of A's own item and document, before the grade");
+  assert.deepEqual([winA[0].trust, winA[0].seen, winA[0].ref, winA[0].doc_id, winA[0].range, winA[0].body], ["worker", 1, { more_id: wa }, da, [mid, mid + 300], LONG.slice(mid, mid + 300)]);
+  assert.equal(winA[0].sha, sha(winA[0].body));
+  assert.deepEqual(slices(winA[0].body, winA[0].segments), [LONG.slice(mid, mid + 300)]);
+  const docA = A.texts.find((t) => t.kind === "doc");
+  assert.ok(docA.seen_ranges.some(([x, y]) => x <= mid && y >= mid + 300), "the window is a seen range of its document");
+  assert.equal(A.status, "partial", "the row naming another item's document is dropped");
+  assert.deepEqual(B.texts.filter((t) => t.kind === "window").map((t) => t.body), [BODY.slice(0, 50)]);
+  assert.equal(B.status, "ok");
+  // A window's segments are the document's, clipped: a pdf page break inside the window splits it.
+  const env2 = newEnv();
+  const c = item(env2);
+  const gc = grade(env2, c);
+  stamp(env2, { itemId: c, title: "Synthetic served title C" });
+  const pdf = `${PARA_A}\f${PARA_B}`;
+  const dc = doc(env2, { itemId: c, body: pdf, kind: "pdf" });
+  servedWindow(env2, { itemId: c, docId: dc, start: 10, end: pdf.length - 10, body: pdf });
+  const wc = (await load(env2, [g(gc, c)])).get(gc).texts.find((t) => t.kind === "window");
+  assert.deepEqual(slices(wc.body, wc.segments), [PARA_A.slice(10), PARA_B.slice(0, -10)]);
+});
+
+test("TT-4: a window whose recomputed hash differs is dropped (partial); a missing more_reads table gives no windows (partial)", async () => {
+  const env = newEnv();
+  const it = item(env);
+  const gid = grade(env, it);
+  stamp(env, { itemId: it, title: "Synthetic served title", excerpt: EXCERPT });
+  const d = doc(env, { itemId: it, body: LONG });
+  servedWindow(env, { itemId: it, docId: d, start: 0, end: 120, body: LONG, key: sha("another text") });
+  const bad = (await load(env, [g(gid, it)])).get(gid);
+  assert.equal(bad.status, "partial");
+  assert.ok(!bad.texts.some((t) => t.kind === "window"));
+  const env2 = newEnv();
+  env2.DB.exec("DROP TABLE more_reads");
+  const it2 = item(env2);
+  const g2 = grade(env2, it2);
+  stamp(env2, { itemId: it2, title: "Synthetic served title", excerpt: EXCERPT });
+  const warn = console.warn; const lines = []; console.warn = (...x) => lines.push(x);
+  let gone, none;
+  try {
+    gone = (await load(env2, [g(g2, it2)])).get(g2);
+    none = (await load(env2, [g(g2, it2, { claim_id: null, run_id: null })])).get(g2);
+  } finally { console.warn = warn; }
+  assert.equal(gone.status, "partial");
+  assert.deepEqual(gone.texts.map((t) => t.kind), ["title", "excerpt"]);
+  assert.deepEqual(lines[0], ["trust texts unavailable", "Error"]);
+  assert.equal(none.status, "ok", "a grade with no claim id looks up no windows");
+});
+
+test("TT-7: the windows statement plans on more_reads_claim, within D1 limits", () => {
+  const env = newEnv();
+  const lines = env.DB.db.prepare(`EXPLAIN QUERY PLAN ${TT.WINDOWS_SQL}`).all().map((r) => r.detail);
+  assert.ok(lines.some((l) => l.includes("USING INDEX more_reads_claim")), lines.join("\n"));
+  assert.ok(!lines.some((l) => /^SCAN (?!json_each\b)/.test(l)), lines.join("\n"));
+  assert.ok(!/\b(LIKE|GLOB)\b/i.test(TT.WINDOWS_SQL));
+});
