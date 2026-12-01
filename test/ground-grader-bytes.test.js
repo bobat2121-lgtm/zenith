@@ -292,3 +292,52 @@ test("WB-1: every grader route answers the bytes recorded before the banner exis
   assert.ok(Object.keys(recorded()).length >= 30, "every grader route is recorded");
   assertRecorded(answers, "(every switch unset)");
 });
+
+// The answer to `key` with its last key `grounding` taken out, checked to be last and the only addition.
+function withoutBanner(r, label) {
+  const body = JSON.parse(r.text);
+  const keys = Object.keys(body);
+  assert.equal(keys.at(-1), "grounding", `${label}: grounding is the last key`);
+  const { grounding, ...rest } = body;
+  assert.equal(JSON.stringify(body), r.text, `${label}: compact JSON, so taking the key out changes nothing else`);
+  return { ...r, text: JSON.stringify(rest), grounding };
+}
+
+test("WB-2: the recorded bytes and the same statements with each switch at off, OFF, garbage; GROUND_REPLAY on; the retired names on", async () => {
+  const base = await graderAnswers();
+  const sqlOf = (a) => Object.fromEntries(Object.entries(a).map(([k, r]) => [k, r.sql]));
+  const runs = [];
+  for (const name of ["FACTS_ASK", "RULES_ASK", "GROUND_CHECK", "GROUND_HOLD", "GROUND_REPLAY"]) {
+    for (const value of ["off", " OFF ", "garbage", "", "replay"]) runs.push({ [name]: value });
+  }
+  runs.push({ GROUND_REPLAY: "on" }, { GROUND_REPLAY: " ON " }, { GROUND_HOLD: "on" }, { GROUND_HOLD: "off" },
+    { GROUND_FLAGS: "on", GROUND_SHOW: "on", FACTS_BLOCK: "on", REPLAY_CHECKS: "on" },
+    { FACTS_ASK: "replay", RULES_ASK: "replay", GROUND_CHECK: "replay", GROUND_REPLAY: "on", GROUND_HOLD: "off" });
+  for (const extra of runs) {
+    const label = JSON.stringify(extra);
+    const a = await graderAnswers(extra);
+    assertRecorded(a, label);
+    assert.deepEqual(sqlOf(a), sqlOf(base), `the same statements ${label}`);
+  }
+});
+
+test("WB-2: a switch scoped to one pipeline leaves every route of the other pipeline at the recorded bytes", async () => {
+  const base = await graderAnswers();
+  const want = JSON.parse(readFileSync(FIXTURE, "utf8")).digests;
+  for (const [name, pipeline, claimKey] of [["GROUND_CHECK", "aux", "POST /v1/aux/claim"], ["GROUND_CHECK", "coverage", "POST /v1/queue/claim"],
+    ["FACTS_ASK", "aux", "POST /v1/aux/claim"], ["RULES_ASK", "coverage", "POST /v1/queue/claim"]]) {
+    const label = `${name}=${pipeline}`;
+    const a = await graderAnswers({ [name]: pipeline });
+    const got = digests(a);
+    for (const [route, digest] of Object.entries(want)) {
+      if (route !== claimKey) assert.equal(got[route], digest, `${route} ${label}`);
+    }
+    assertRubric(a, label);
+    // The scoped pipeline's claim: the recorded answer plus one last key; its statements unchanged.
+    const stripped = withoutBanner(a[claimKey], `${claimKey} ${label}`);
+    assert.equal(digestOf(stripped), want[claimKey], `${claimKey} ${label}: the recorded answer plus the banner`);
+    assert.equal(a[claimKey].sql, base[claimKey].sql, `${claimKey} ${label}: the same statements`);
+    // An empty claim never carries a banner.
+    for (const k of ["POST /v1/queue/claim (empty)", "POST /v1/aux/claim (empty)"]) assert.equal(got[k], want[k], `${k} ${label}`);
+  }
+});

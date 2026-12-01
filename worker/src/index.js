@@ -93,6 +93,7 @@ import { portal } from "./portal.js";
 import { searchRoute } from "./search.js";
 // Phase 3 Part B: the Company page's data (company.js; reads news-monitor-db, SELECT only).
 import { companyRoute } from "./company.js";
+import { withBanner } from "./ground-switch.js"; // Grounding switches: the claim banner, only when a part is in force
 // Grade ledger (GL-B2): the item record, every grade and label of one news row (item-record.js; SELECT only).
 import { itemRoute } from "./item-record.js";
 // Grade ledger (GL-B3): the archive, every grade with no time window (archive.js; SELECT only).
@@ -760,7 +761,7 @@ export default {
         const body = await readJson(request);
         const out = await claim(env, body);
         ledgerClaim(env, ctx, "coverage", body, out, who); // Grade ledger: after the response, never throws
-        return json(out);
+        return json(withBanner(env, "coverage", out)); // grounding banner: only when a part is in force
       }
       case "POST /v1/grades": {
         const body = await readJson(request);
@@ -791,7 +792,7 @@ export default {
         const body = await readJson(request);
         const out = await auxClaim(env, body);
         ledgerClaim(env, ctx, "aux", body, out, who); // Grade ledger: after the response, never throws
-        return json(out);
+        return json(withBanner(env, "aux", out)); // grounding banner: only when a part is in force
       }
       case "POST /v1/aux/grades": {
         const body = await readJson(request);
