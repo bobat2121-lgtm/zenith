@@ -276,6 +276,54 @@ function chunkRange(body, k) {
   return [a, b];
 }
 
+const isEntityNameUnit = (c) => (c >= 0x30 && c <= 0x39) || (c >= 0x61 && c <= 0x7a) || c === 0x23;
+const isJoiner = (cp) => cp >= 0 && (RE_MARK.test(String.fromCodePoint(cp)) || (cp >= 0x1160 && cp <= 0x11ff));
+
+// True when raw units [i, j) of body hold a character the fold turns into a
+// space (such a character ends any entity and any composition).
+function holdsSpace(body, i, j) {
+  for (let k = i; k < j;) {
+    const cp = body.codePointAt(k);
+    if (classOf(cp) === SPACE) return true;
+    k += cp > 0xffff ? 2 : 1;
+  }
+  return false;
+}
+
+// The C range of a chunk whose fold equals the whole text's fold, with two code
+// units of context, as [lo, hi]: a hit [a, b) is taken from the chunk only when
+// lo <= a and b <= hi. A cut can leave the rest of an entity ("53;") or a
+// combining mark at the head of a chunk, and the start of an entity ("&#5") or
+// a letter that composes with the next chunk's mark at its tail; and the two
+// units beside a hit decide the number rules. A cut preceded (or followed) by
+// a space inside the chunk changes nothing, since the space ends both.
+function reliableRange(body, a, b, C, map, ends) {
+  const n = C.length;
+  let lo = 0, hi = n;
+  if (a > 0 && !holdsSpace(body, a, map[0])) {
+    let i = 0;
+    for (let j = 0; j < Math.min(n, ENTITY_MAX + 2); j++) {
+      const c = C.charCodeAt(j);
+      if (c === 0x3b) { i = j + 1; break; }
+      if (!isEntityNameUnit(c)) break;
+    }
+    while (i < n && isJoiner(cpAt(C, i))) i += C.codePointAt(i) > 0xffff ? 2 : 1;
+    lo = i + 2;
+  }
+  if (b < body.length && !holdsSpace(body, ends[n - 1], b)) {
+    let t = n;
+    for (let j = n - 1; j >= Math.max(0, n - ENTITY_MAX - 2); j--) {
+      const c = C.charCodeAt(j);
+      if (c === 0x26) { t = j; break; }
+      if (!isEntityNameUnit(c)) break;
+    }
+    while (t > 0 && isJoiner(cpBefore(C, t))) t -= cpBefore(C, t) > 0xffff ? 2 : 1;
+    if (t > 0) t -= cpBefore(C, t) > 0xffff ? 2 : 1;
+    hi = t - 2;
+  }
+  return [lo, hi];
+}
+
 // Folds a text's body once and keeps it on text.folded = { chunks, next }.
 // { chunk: true } folds exactly one more raw chunk; returns true when the whole
 // text is folded. A text whose body is not a string counts as folded (empty).
@@ -292,7 +340,8 @@ export function prepareText(text, { chunk = false } = {}) {
       const map = folded.map, ends = folded.ends;
       for (let i = 0; i < map.length; i++) { map[i] += a; ends[i] += a; }
       const { K, kmap } = matchKey(folded.C);
-      f.chunks.push({ k: f.next, last: f.next === total - 1, C: folded.C, map, ends, K, kmap });
+      const [lo, hi] = folded.C.length ? reliableRange(body, a, b, folded.C, map, ends) : [0, 0];
+      f.chunks.push({ k: f.next, lo, hi, C: folded.C, map, ends, K, kmap });
     }
     f.next += 1;
     if (chunk) break;
@@ -376,17 +425,23 @@ function hitsIn(t, Kq) {
       if (cHi <= cLo) continue;
       const kLo = lowerBound(kmap, cLo);
       const kHi = lowerBound(kmap, cHi);
-      let pos = K.indexOf(Kq, kLo);
-      while (pos !== -1 && pos + Kq.length <= kHi && count < HITS_PER_SEGMENT) {
+      // Search only the segment's part of the key, so many segments cost no
+      // more than one.
+      const Ks = K.slice(kLo, kHi);
+      let p = Ks.indexOf(Kq);
+      while (p !== -1 && count < HITS_PER_SEGMENT) {
         count++;
+        const pos = kLo + p;
         const a = kmap[pos];
         const b = kmap[pos + Kq.length - 1] + 1;
-        const edge = (ch.k > 0 && a === 0) || (!ch.last && b === C.length);
+        // A hit near an inner chunk edge is left to the neighbour chunk,
+        // which holds it with its full context.
+        const edge = a < ch.lo || b > ch.hi;
         if (!edge && boundariesHold(C, a, b, cLo, cHi)) {
           const start = map[a], end = ends[b - 1];
           if (!byStart.has(start)) byStart.set(start, { seg: si, start, end });
         }
-        pos = K.indexOf(Kq, pos + 1);
+        p = Ks.indexOf(Kq, p + 1);
       }
     }
   });

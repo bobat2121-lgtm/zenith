@@ -127,6 +127,10 @@ test("FG-9: gradeFigures finds money, percents and dates in why, headline, note_
   assert.deepEqual(kinds, ["why:money", "why:pct", "why:date", "headline:money", "note_hook:pct", "magnitude_usd:money", "magnitude_pct:pct"]);
   assert.equal(figures[0].text, "$1.4M");
   assert.equal(figures[3].cur, "EUR");
+  // Numeric strings in the magnitude fields count, as the server stores them.
+  const s = gradeFigures({ score: 70, why: "a contract award", magnitude_usd: "280000000", magnitude_pct: "2.5" }).figures;
+  assert.deepEqual(s.map((f) => [f.field, f.value]), [["magnitude_usd", 280000000], ["magnitude_pct", 2.5]]);
+  assert.deepEqual(gradeFigures({ why: "x", magnitude_usd: "", magnitude_pct: "n/a" }).figures, []);
 });
 
 test("FG-10: never form names, Item numbers, quarters, years alone or bare counts", () => {
@@ -173,6 +177,11 @@ test("FG-13: sheet bases parse as USD; ratio_pct from a base ends derived", () =
   ];
   assert.deepEqual(judgeAll(facts, texts), ["verified", "verified_base", "derived"]);
   assert.deepEqual(judgeAll(facts.slice(0, 2), texts), ["verified", "rule_text"], "a base fact not used by a calc is rule text");
+  // The rule text's own kind label does not matter: the base line does.
+  for (const kind of ["sheet", undefined]) {
+    const relabelled = [texts[0], text("base_usd: 50_600_000             # B: synthetic", { trust: "rule", kind })];
+    assert.deepEqual(judgeAll(facts, relabelled), ["verified", "verified_base", "derived"], String(kind));
+  }
 });
 
 test("FG-14: 40 mm and 300 mm give no figure", () => {

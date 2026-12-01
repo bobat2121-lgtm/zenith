@@ -491,12 +491,15 @@ export function gradeFigures(grade) {
       }
     }
   }
-  const mu = grade.magnitude_usd;
-  if (typeof mu === "number" && Number.isFinite(mu)) {
+  // The magnitude fields are read the way the server stores them (a numeric
+  // string counts as its number; empty or not finite as none).
+  const magnitude = (v) => (v == null || v === "" || !Number.isFinite(Number(v)) ? null : Number(v));
+  const mu = magnitude(grade.magnitude_usd);
+  if (mu !== null) {
     add({ kind: "money", cur: "USD", marked: true, value: mu, range: false, field: "magnitude_usd", text: "magnitude_usd" });
   }
-  const mp = grade.magnitude_pct_of_base ?? grade.magnitude_pct;
-  if (typeof mp === "number" && Number.isFinite(mp)) {
+  const mp = magnitude(grade.magnitude_pct_of_base ?? grade.magnitude_pct);
+  if (mp !== null) {
     add({ kind: "pct", value: mp, range: false, field: "magnitude_pct", text: "magnitude_pct" });
   }
   return { figures, over };
@@ -611,7 +614,7 @@ export function judgeFacts(facts, { texts = [], findQuote, foldText, noText = fa
       const marked = NUMERIC_KINDS.has(f.kind) && (vc.base || textExpressions(fq.C).some((e) => e.kind === "money" && e.marked));
       let verdict;
       if (hit.trust === "rule") {
-        verdict = t.kind === "base" && vc.base && vc.result === "ok" && f.src === "sheet" && usedAsInput.has(k) ? "verified_base" : "rule_text";
+        verdict = vc.base && vc.result === "ok" && f.src === "sheet" && usedAsInput.has(k) ? "verified_base" : "rule_text";
       } else if (vc.result === "ok") {
         if (f.kind !== "party" && !vc.base && isBare(fq.C, vc.expr)) verdict = "bare";
         else if (hit.trust === "computed") verdict = "computed_text";

@@ -35,7 +35,9 @@ test("GS-2: kind, cur and value", () => {
   assert.deepEqual(errs(grade({ facts: [fact({ kind: "money" })] })), ["fact_cur"]);
   assert.deepEqual(errs(grade({ facts: [fact({ kind: "money", cur: "USD" })] })), ["fact_cur"]);
   assert.deepEqual(errs(grade({ facts: [fact({ kind: "money", cur: "eur" })] })), ["fact_cur"]);
-  assert.deepEqual(errs(grade({ facts: [fact({ cur: "EUR" })] })), ["fact_cur"]);
+  // cur is required only for kind money; on another kind it is ignored, never held.
+  assert.deepEqual(errs(grade({ facts: [fact({ cur: "EUR" })] })), []);
+  assert.deepEqual(errs(grade({ facts: [fact({ kind: "usd", cur: "USD" })] })), []);
   assert.deepEqual(errs(grade({ facts: [fact({ value: -1 })] })), ["fact_value"]);
   assert.deepEqual(errs(grade({ facts: [fact({ value: "1400000" })] })), ["fact_value"]);
   assert.deepEqual(errs(grade({ facts: [fact({ value: Infinity })] })), ["fact_value"]);

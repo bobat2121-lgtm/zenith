@@ -250,6 +250,22 @@ test("QM-16: a 60,000-character text folds and searches 8 quotes quickly", () =>
   assert.ok(ms < 50, `took ${ms.toFixed(1)} ms`);
 });
 
+test("QM-16: a text split into thousands of short segments searches 8 absent quotes quickly", () => {
+  const unit = "orders worth $1 m\n";
+  const body = unit.repeat(Math.ceil(120_000 / unit.length)).slice(0, 120_000);
+  const segments = [];
+  for (let i = 0; i < body.length; i += unit.length) segments.push([i, Math.min(body.length, i + unit.length)]);
+  const t = { trust: "worker", kind: "doc", body, segments, seen: 0 };
+  prepareText(t);
+  let ms = Infinity;
+  for (let run = 0; run < 3; run++) {
+    const t0 = performance.now();
+    for (let i = 0; i < 8; i++) assert.equal(findQuote(`orders worth $${i + 2} million`, [t]), null);
+    ms = Math.min(ms, performance.now() - t0);
+  }
+  assert.ok(ms < 120, `took ${ms.toFixed(1)} ms`);
+});
+
 // What the CLI does to a printed line: format characters gone, controls as spaces.
 const deleteCf = (s) => s.replace(/\p{Cf}/gu, "");
 const mapCcToSpace = (s) => s.replace(/\p{Cc}/gu, " ");
@@ -276,7 +292,7 @@ test("QM-17: N(delete Cf(map Cc to space(s))) = N(s), and squash and trim change
     const n = foldText(s).C;
     assert.equal(foldText(deleteCf(mapCcToSpace(s))).C, n, JSON.stringify(s));
     assert.equal(foldText(squash(s)).C, n, JSON.stringify(s));
-    assert.equal(foldText(`| ${s}`).C, foldText(`| ${s}`).C);
+    assert.equal(foldText(`| ${s}`).C, n ? `| ${n}` : "|", `the printed prefix is kept, not stripped: ${JSON.stringify(s)}`);
   }
 });
 
@@ -366,6 +382,46 @@ test("QM-24: chunk seams", () => {
   const key = matchKey(foldText("crews shipped 900 units").C).K;
   assert.ok(te.folded.chunks[0].K.endsWith(key), "the first chunk holds the hit at its edge");
   assert.ok(te.folded.chunks[1].K.includes(key), "the second chunk holds it away from the edge");
+  // A hit whose boundary context is cut by an inner chunk edge is not taken
+  // from that chunk: the neighbour chunk sees the whole number and refuses it.
+  const filler = (n) => longDoc(n, { seed: 7 }).replace(/[0-9.,&;$]/g, "x");
+  const at = (pos, s, len = 120_000) => {
+    const f = filler(len);
+    return `${f.slice(0, pos - 1)} ${s} ${f.slice(pos + s.length + 1)}`;
+  };
+  const comma = "The company shipped 1,234 robots to depot customers today";
+  const cb = at(CHUNK_CHARS - "The company shipped 1".length, comma);
+  assert.equal(cb[CHUNK_CHARS], ",");
+  assert.equal(find("234 robots to depot customers", cb), null, "a ',' as the first unit of a later chunk");
+  const dot = "The agency bought 12.5 thousand drones for the fleet";
+  const db = at(CHUNK_CHARS + 2_000 - 1 - "The agency bought 12".length, dot);
+  assert.equal(db[CHUNK_CHARS + 2_000 - 1], ".");
+  assert.equal(find("The agency bought 12", db), null, "a '.' as the last unit of an earlier chunk");
+  const ent = "won orders worth $1.4&#53; million in the quarter";
+  const nb = at(CHUNK_CHARS + 2_000 - 2 - "won orders worth $1.4".length, ent);
+  assert.equal(nb[CHUNK_CHARS + 2_000 - 2], "&");
+  assert.equal(find("won orders worth $1.4", nb), null, "an entity cut by the chunk end");
+  assert.ok(find("won orders worth $1.45 million", nb));
+  const longer = "won orders worth $1.45 million in the quarter";
+  const lb = at(CHUNK_CHARS + 2_000 - "won orders worth $1.4".length, longer);
+  assert.equal(find("orders worth $1.4", lb), null, "the chunk ends inside a longer number");
+  assert.ok(find("orders worth $1.45 million", lb));
+  // A text a little longer than one chunk, its quote ending at the text end.
+  const endq = "the company won orders worth $1.4 million in the quarter";
+  for (const len of [CHUNK_CHARS + 26, 2 * CHUNK_CHARS + 46, CHUNK_CHARS + 1_999]) {
+    const eb2 = filler(len - endq.length - 1) + " " + endq;
+    const h = find(endq, eb2);
+    assert.ok(h, `text of ${len} chars`);
+    assert.deepEqual([h.start, h.end], [len - endq.length, len]);
+  }
+  // A hit followed by a long run of spaces up to past the first chunk's end.
+  const sq = "crews shipped 900 units";
+  const sb0 = filler(120_000);
+  const sa = CHUNK_CHARS - 1_000;
+  const sb = `${sb0.slice(0, sa - 1)} ${sq}${" ".repeat(CHUNK_CHARS + 2_500 - sa - sq.length)}${sb0.slice(CHUNK_CHARS + 2_500)}`;
+  const hs = find(sq, sb);
+  assert.ok(hs, "a hit followed by spaces to the chunk end");
+  assert.deepEqual([hs.start, hs.end], [sa, sa + sq.length]);
   // prepareText twice folds once.
   const chunks = t.folded.chunks;
   assert.equal(prepareText(t), true);

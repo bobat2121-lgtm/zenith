@@ -135,7 +135,7 @@ function shapeErrors(raw) {
         if (!FACT_KINDS.includes(f.kind)) { err("fact_kind", `${at}.kind must be one of ${FACT_KINDS.join(", ")}`); return; }
         if (f.kind === "money") {
           if (typeof f.cur !== "string" || !/^[A-Z]{3}$/.test(f.cur) || f.cur === "USD") err("fact_cur", `${at}.cur must be three upper-case letters other than USD (use kind usd for US dollars)`);
-        } else if (f.cur !== undefined) err("fact_cur", `${at}.cur is only for kind money`);
+        }
         const v = f.value;
         if (f.kind === "usd" || f.kind === "money" || f.kind === "count") {
           if (typeof v !== "number" || !Number.isFinite(v) || v < 0) err("fact_value", `${at}.value must be a number of at least 0`);
