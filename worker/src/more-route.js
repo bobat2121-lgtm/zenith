@@ -31,6 +31,9 @@ export const CAPS = {
   map: { item: 2, claim: { coverage: 10, aux: 6, replay: 6 }, run: 30, day: 60 },
 };
 export const REFUSALS_MAX = 20; // refusal rows a claim; past it refusals are answered and not recorded
+// not_in_claim rows a UTC day for the universe: that claim id matched no lease, so the per-claim bound alone
+// would not bound them; past it they are answered and not recorded.
+export const NOT_IN_CLAIM_DAY_MAX = 100;
 export const BAD_BODY = "pipeline must be coverage, aux or replay; item_id an integer; claim_id a string";
 const PIPELINES = ["coverage", "aux", "replay"];
 const LIVE = ["coverage", "aux"];
@@ -62,10 +65,13 @@ SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'served', NULL, ?18, ?19, ?9, ?10, ?11, ?
    AND (?5 IS NULL OR (SELECT COUNT(*) FROM more_reads WHERE run_id = ?5 AND mode = ?8 AND outcome = 'served') < ?17)
    AND (SELECT COUNT(*) FROM more_reads WHERE at >= ?20 AND universe_id = ?1 AND mode = ?8 AND outcome = 'served'
           AND (pipeline = 'replay') = (?2 = 'replay')) < ?21`;
-// A refusal row, only while the claim holds fewer than ?14 refusal rows.
+// A refusal row, only while the claim holds fewer than ?14 refusal rows and, for not_in_claim, while the
+// universe holds fewer than ?16 not_in_claim rows since the UTC day start ?15.
 export const REFUSED_SQL = `INSERT INTO more_reads (universe_id, pipeline, item_id, claim_id, run_id, via, at, mode, outcome, reason, replay_id, pass, doc_id, win)
 SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'refused', ?9, ?10, ?11, ?12, ?13
- WHERE (SELECT COUNT(*) FROM more_reads WHERE claim_id = ?4 AND pipeline = ?2 AND outcome = 'refused') < ?14`;
+ WHERE (SELECT COUNT(*) FROM more_reads WHERE claim_id = ?4 AND pipeline = ?2 AND outcome = 'refused') < ?14
+   AND (?9 != 'not_in_claim' OR (SELECT COUNT(*) FROM more_reads WHERE at >= ?15 AND universe_id = ?1 AND outcome = 'refused'
+          AND reason = 'not_in_claim') < ?16)`;
 
 const notFound = () => json({ error: "not found" }, 404);
 const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -183,8 +189,9 @@ async function recordRefusal(env, q, r, { now, universe, via, warn }) {
   let timer;
   try {
     await null; // after the answer is built
-    const write = env.DB.prepare(REFUSED_SQL).bind(universe, q.pipeline, q.item_id, q.claim_id, r.run_id, via, new Date(now).toISOString(), q.mode,
-      r.reason, null, null, r.doc_id, r.win, REFUSALS_MAX).run().catch((e) => warn(e));
+    const at = new Date(now).toISOString();
+    const write = env.DB.prepare(REFUSED_SQL).bind(universe, q.pipeline, q.item_id, q.claim_id, r.run_id, via, at, q.mode,
+      r.reason, null, null, r.doc_id, r.win, REFUSALS_MAX, dayStart(at), NOT_IN_CLAIM_DAY_MAX).run().catch((e) => warn(e));
     const timeout = new Promise((resolve) => { timer = setTimeout(resolve, REFUSAL_TIMER.ms); });
     await Promise.race([write, timeout]);
   } catch (e) {

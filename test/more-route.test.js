@@ -249,6 +249,42 @@ test("MW-2: two concurrent requests at the item cap serve one", async () => {
   assert.equal(rows(env, "outcome = 'served'").length, 3);
 });
 
+// A database whose prepare calls are seen first by `hook` (the statement's text).
+function hooked(env, hook) {
+  const db = env.DB;
+  return { ...env, DB: new Proxy(db, { get(t, k) {
+    if (k === "prepare") return (q) => { hook(q); return t.prepare(q); };
+    const v = t[k]; return typeof v === "function" ? v.bind(t) : v;
+  } }) };
+}
+
+test("MW-2: a request already at a cap is refused before the document is read", async () => {
+  const env = newEnv();
+  const it = leased(env);
+  doc(env, it);
+  for (const w of [1, 2, 3]) assert.equal((await more(env, req(it, { window: w }))).body.status, "served");
+  const seen = [];
+  const spied = hooked(env, (q) => seen.push(q));
+  assert.equal((await more(spied, req(it, { window: 4 }))).body.reason, "item_cap");
+  assert.ok(seen.includes(M.COUNTS_SQL), "the caps are counted");
+  assert.ok(!seen.includes(M.DOC_SQL), "the document is never read at a cap");
+  assert.ok(!seen.includes(M.SERVED_SQL));
+});
+
+test("MW-2: the run cap holds inside the insert when the run fills between the count and the insert", async () => {
+  const env = newEnv();
+  const it = leased(env, { claim: "syn-claim-rr", run: "syn_run_rr" });
+  doc(env, it);
+  let filled = false;
+  const racing = hooked(env, (q) => {
+    if (q === M.SERVED_SQL && !filled) { filled = true; servedRows(env, 30, { run: "syn_run_rr", pipeline: "aux" }); }
+  });
+  const r = await more(racing, req(it, { claim_id: "syn-claim-rr", window: 1 }));
+  assert.ok(filled, "the insert ran after the pre-count passed");
+  assert.deepEqual([r.body.status, r.body.reason, "text" in r.body], ["refused", "run_cap", false]);
+  assert.equal(rows(env, "claim_id = 'syn-claim-rr' AND outcome = 'served'").length, 0);
+});
+
 // --- Lease and document ----------------------------------------------------------------------------
 test("MW-3: another claim, an ended lease and a graded item are refused; the admin token is held to the same rule", async () => {
   const env = newEnv();
@@ -441,6 +477,34 @@ test("MW-8: the 21st refusal of one claim is answered and writes no row; the fir
   assert.equal(rows(env, "claim_id = 'syn-claim-forged-2'").length, 1);
 });
 
+test("MW-8: not_in_claim refusals under many claim ids are bounded a UTC day for the universe; other refusals are not counted against it", async () => {
+  const env = newEnv();
+  const it = leased(env);
+  doc(env, it);
+  const max = M.NOT_IN_CLAIM_DAY_MAX;
+  for (let k = 0; k <= max + 5; k++) {
+    const r = await more(env, req(it + 1 + (k % 7), { claim_id: `syn-claim-made-${k}`, window: 1 }));
+    assert.deepEqual([r.status, r.body.status, r.body.reason], [200, "refused", "not_in_claim"]);
+  }
+  assert.equal(rows(env, "reason = 'not_in_claim'").length, max);
+  // A refusal under the item's own claim is still recorded, and a window is still served.
+  for (const w of [1, 2, 3]) assert.equal((await more(env, req(it, { window: w }))).body.status, "served");
+  assert.equal((await more(env, req(it, { window: 4 }))).body.reason, "item_cap");
+  assert.equal(rows(env, "reason = 'item_cap'").length, 1);
+  // Yesterday's and another universe's rows do not count.
+  const env2 = newEnv();
+  const it2 = leased(env2);
+  doc(env2, it2);
+  const st = env2.DB.db.prepare(`INSERT INTO more_reads (universe_id, pipeline, item_id, claim_id, via, at, mode, outcome, reason)
+    VALUES (?, 'coverage', 1, ?, 'grader', ?, 'map', 'refused', 'not_in_claim')`);
+  for (let k = 0; k < max; k++) {
+    st.run("u1", `syn-claim-old-${k}`, new Date(Date.parse(iso().slice(0, 10)) - 1).toISOString());
+    st.run("u2", `syn-claim-u2-${k}`, iso(-MIN));
+  }
+  await more(env2, req(it2, { claim_id: "syn-claim-new", window: 1 }));
+  assert.equal(rows(env2, "claim_id = 'syn-claim-new'").length, 1);
+});
+
 // --- Plans, limits and the log lint ----------------------------------------------------------------
 test("MW-P1: the cap counts plan on more_reads_claim, more_reads_run and more_reads_at; the document on its unique index; 21 parameters within D1 limits", () => {
   const env = newEnv();
@@ -452,6 +516,7 @@ test("MW-P1: the cap counts plan on more_reads_claim, more_reads_run and more_re
   const served = plan(M.SERVED_SQL);
   for (const ix of ["more_reads_claim", "more_reads_run", "more_reads_at"]) assert.ok(served.some((l) => l.includes(ix)), `${ix}\n${served.join("\n")}`);
   assert.ok(plan(M.REFUSED_SQL).some((l) => l.includes("more_reads_claim (claim_id=? AND pipeline=?)")));
+  assert.ok(plan(M.REFUSED_SQL).some((l) => l.includes("more_reads_at (at>?)")));
   assert.ok(plan(M.DOC_SQL).some((l) => l.includes("sqlite_autoindex_doc_texts_1 (pipeline=? AND item_id=?)")));
   assert.ok(plan(M.STAMP_RUN_SQL).some((l) => l.includes("claim_inputs_claim")));
   for (const k of ["coverage", "aux"]) assert.ok(plan(M.LEASE_SQL[k]).some((l) => l.includes("INTEGER PRIMARY KEY")));
@@ -461,7 +526,7 @@ test("MW-P1: the cap counts plan on more_reads_claim, more_reads_run and more_re
   }
   const maxParam = (sql) => Math.max(0, ...[...sql.matchAll(/\?(\d+)/g)].map((m) => Number(m[1])));
   assert.equal(maxParam(M.SERVED_SQL), 21);
-  assert.equal(maxParam(M.REFUSED_SQL), 14);
+  assert.equal(maxParam(M.REFUSED_SQL), 16);
   assert.equal(maxParam(M.COUNTS_SQL), 7);
 });
 
