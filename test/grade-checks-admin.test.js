@@ -376,3 +376,58 @@ test("CA-4: the route answers 401 with no token, 403 to the app and grader token
   const { ALLOW } = await import("../worker/src/index.js");
   assert.deepEqual(ALLOW["POST /v1/admin/grade-checks"], ["admin"]);
 });
+
+test("CA-5: a failing read or write in the backfill answers 503 or 200 through the route, never an uncaught error", async () => {
+  const fail = (env, match) => {
+    const real = env.DB.prepare.bind(env.DB);
+    env.DB.prepare = (sql) => {
+      if (!sql.includes(match)) return real(sql);
+      const boom = () => { throw new Error("synthetic read failure"); };
+      return { bind: () => ({ all: boom, first: boom, run: boom }), all: boom, first: boom, run: boom };
+    };
+  };
+  const warns = mock.method(console, "warn", () => {});
+  try {
+    // The past-grades read fails: 503, no row, no audit.
+    let env = freshEnv("shadow");
+    pastRows(env);
+    fail(env, "FROM grades WHERE id > ?1");
+    let r = await admin(env, { action: "backfill", pipeline: "coverage", dry_run: false });
+    assert.equal(r.status, 503, r.text);
+    assert.deepEqual(JSON.parse(r.text), { error: "grade checks unavailable" });
+    assert.equal(runs(env).length, 0);
+    // The items read fails: the grades are still checked against their texts.
+    env = freshEnv("shadow");
+    const { ids } = pastRows(env);
+    fail(env, "headline_at FROM items");
+    r = await admin(env, { action: "backfill", pipeline: "coverage", dry_run: false });
+    assert.equal(r.status, 200, r.text);
+    assert.deepEqual([JSON.parse(r.text).scanned, JSON.parse(r.text).last_id], [3, ids[2]]);
+    // Every batch and every single insert fails: 200 with written 0, and the real run is still audited.
+    env = freshEnv("shadow");
+    pastRows(env);
+    env.DB.batch = async () => { throw new Error("synthetic batch failure"); };
+    fail(env, "INSERT INTO grade_checks");
+    r = await admin(env, { action: "backfill", pipeline: "coverage", dry_run: false });
+    assert.equal(r.status, 200, r.text);
+    assert.deepEqual([JSON.parse(r.text).scanned, JSON.parse(r.text).written], [3, 0]);
+    assert.equal(checks(env).length, 0);
+    assert.equal(runs(env).length, 1);
+  } finally { warns.mock.restore(); }
+});
+
+test("CA-6: past the time budget a backfill grade's entity is not searched (error, skipped.cap), like the shadow check", async () => {
+  const env = freshEnv("shadow");
+  const { aux } = pastRows(env);
+  const real = env.DB.prepare.bind(env.DB);
+  env.DB.prepare = (sql) => (sql.includes("FROM aux_items") ? { bind: () => ({ all: async () => { throw new Error("synthetic"); } }) } : real(sql));
+  const none = async (db, { grades }) => new Map(grades.map((g) => [g.grade_id, { grade_id: g.grade_id, status: "none", texts: [] }]));
+  const warns = mock.method(console, "warn", () => {});
+  let r;
+  try { r = await GC.gradeChecksAdmin(env, { action: "backfill", pipeline: "aux", dry_run: false }, { loadTexts: none, budgetMs: -1 }); }
+  finally { warns.mock.restore(); env.DB.prepare = real; }
+  assert.deepEqual([r.body.scanned, r.body.written, r.body.last_id], [1, 1, aux]);
+  const row = env.DB.rows("SELECT * FROM grade_checks WHERE pipeline = 'aux'")[0];
+  assert.equal(row.entity, "error");
+  assert.deepEqual(JSON.parse(row.detail_json).skipped, { cap: 1 });
+});
