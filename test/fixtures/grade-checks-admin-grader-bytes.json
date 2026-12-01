@@ -1,0 +1,27 @@
+{
+ "about": "CA-B1 (test/grade-checks-admin.test.js): status and SHA-256 of each grader route's answer around admin backfills, synthetic rows, recorded on the base commit",
+ "digests": {
+  "GET /v1/labels (before)": "200 123c0747df350b2accd157e7cdf38ff8dd3f45f57c238a141a2ff36df19b1994",
+  "GET /v1/recent?ticker=TST (before)": "200 f352e425cb071cb6228cdb1bd4a61f77964a1c8e0bc5b06131b041e2243f8892",
+  "GET /v1/recent (before)": "400 f0c814f78b4beaded878a1a6d6dcb5182ad0b6b2ecb26e8e8e4ea150e1b46e7e",
+  "GET /v1/aux/recent (before)": "200 a7c7e3c196653436c5e72cf80a3f5e37045349279a8e0983f0ee386b8002f8a1",
+  "GET /v1/aux/labels (before)": "200 94dc3b36674235da9884802cf9beceb4a84149772322034c68359f401d12508e",
+  "GET /v1/stats (before)": "200 4f658e1061ae6df35257d829de5a5029fc0daa2c11423991b40fc1ad064563f4",
+  "POST /v1/queue/claim (first)": "200 959808efb31649ef843e246c7feb375f5606be17d96b2a07f6d2dd0c3ec8b31a",
+  "POST /v1/grades (first)": "200 71945a75a4d77c24e836f91c061d688ba32fcc22a763d7b7911d067eee8c9fdc",
+  "POST /v1/aux/claim": "200 ca427b18e30a4af94ae1fdd9abad65cbbdf451b95c5a4f1d27e4215974a30148",
+  "POST /v1/aux/grades": "200 706642b6df068b3abecd9537f68f1cc89e9c3d8376b8ad286f42b7007470b2b6",
+  "GET /v1/labels (after)": "200 123c0747df350b2accd157e7cdf38ff8dd3f45f57c238a141a2ff36df19b1994",
+  "GET /v1/recent?ticker=TST (after)": "200 263d814ab19b168c133ef94b8ed46bb6609cf436e4fd8329751581de04139946",
+  "GET /v1/recent (after)": "400 f0c814f78b4beaded878a1a6d6dcb5182ad0b6b2ecb26e8e8e4ea150e1b46e7e",
+  "GET /v1/aux/recent (after)": "200 460875da1517396001d054d4fe05a5fbd8384d9c39465c8e85fe616b4d797084",
+  "GET /v1/aux/labels (after)": "200 94dc3b36674235da9884802cf9beceb4a84149772322034c68359f401d12508e",
+  "GET /v1/stats (after)": "200 5716734083c2821364e582d92a5e0ffd7cdec2fecff8071e76abd8fb11142591",
+  "POST /v1/queue/claim (second)": "200 5bd9b2927effd030b5e40401ea6a3873701c7863af34cb2ec355fe51aead337d",
+  "POST /v1/grades (second)": "200 f9d80a28f1de348cccd05ace2f0ba3cedcc2883d1f5219d3541b5fff3437cd93",
+  "POST /v1/grades (second, resubmitted)": "200 71f7a407cee3f41054f73bca220f66aa766eb4d8ddf1e8311c14abbc9c410f65",
+  "POST /v1/grades (400 no claim)": "400 e4fc2e837c47afb82391f1b645d43c65a6972da5f1ee91cfa6455f43de871f3a",
+  "POST /v1/replay/claim": "200 2633ff6547e6d53306cf3c2a4e88d846c1bd171500dc44e37e97c0a6a4102267",
+  "POST /v1/replay/grades": "200 06783ffb77bb4bdf3ace99488f8ad8cb13824ee38531c2f6421e6b3a10c8772f"
+ }
+}
