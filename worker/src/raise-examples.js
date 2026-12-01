@@ -30,6 +30,7 @@ export const V = 1;
 export const IN_FORCE_LIMIT = 5000;    // in-force label rows read per pipeline by the admin route and the tile
 export const SUBJECTS_MAX = 200;
 export const GOLDEN_LIMIT = 500;
+export const KEPT_YOUNG_MS = 15 * 60_000; // the tile leaves out labels younger than this (capture runs every 5 minutes)
 const PIPELINES = Object.freeze(["coverage", "aux"]);
 
 export function raiseMode(env) {
@@ -60,19 +61,28 @@ function warnOnce(tag, e) {
 // Tests only: forget which tags warned.
 export function resetRaiseWarnings() { warned.clear(); }
 
+// The raise rule in SQL, for the labels high, medium and too_low on a grade the analyst saw.
+const RAISE_MOVED = `f.grade_id IS NOT NULL AND g.score IS NOT NULL
+   AND (f.label = 'too_low' OR (f.label = 'high' AND g.score < ${RAISE_RANK.high}) OR (f.label = 'medium' AND g.score < ${RAISE_RANK.medium}))`;
+
 export const RAISE_SQL = Object.freeze({
   // The newest captured label id of one pipeline (covering unique index).
   cursor: "SELECT COALESCE(MAX(feedback_id), 0) AS n FROM raise_examples WHERE pipeline = ?1",
-  // Raise labels after the cursor: label rows by primary-key range, item and grade by primary key.
+  // Raise labels after the cursor that moved their card: label rows by primary-key range, item and grade by primary
+  // key. The score test is raiseResidual > 0 for these three labels (High below 90, Medium below 70, Too low on any
+  // score), so every row read is one the stage writes and a label that moved nothing never holds the cursor back;
+  // exampleValues stays the authority.
   candidates: {
     coverage: `SELECT f.id AS feedback_id, f.universe_id, f.item_id, COALESCE(f.ticker, i.ticker) AS subject, NULL AS subject_name, i.source_key,
        f.label, f.grade_id, f.created_at, g.score, g.band, g.event_type, i.title, i.headline
   FROM feedback f JOIN items i ON i.id = f.item_id LEFT JOIN grades g ON g.id = f.grade_id
- WHERE f.id > ?1 AND f.label IN ('high','medium','too_low') ORDER BY f.id LIMIT ${CAPTURE_LIMIT}`,
+ WHERE f.id > ?1 AND f.label IN ('high','medium','too_low') AND ${RAISE_MOVED}
+ ORDER BY f.id LIMIT ${CAPTURE_LIMIT}`,
     aux: `SELECT f.id AS feedback_id, f.universe_id, f.item_id, i.entity_key AS subject, COALESCE(g.entity, i.entity_name) AS subject_name, i.source_key,
        f.label, f.grade_id, f.created_at, g.score, g.band, g.event_type, i.title, i.headline
   FROM aux_feedback f JOIN aux_items i ON i.id = f.item_id LEFT JOIN aux_grades g ON g.id = f.grade_id
- WHERE f.id > ?1 AND f.label IN ('high','medium','too_low') ORDER BY f.id LIMIT ${CAPTURE_LIMIT}`,
+ WHERE f.id > ?1 AND f.label IN ('high','medium','too_low') AND ${RAISE_MOVED}
+ ORDER BY f.id LIMIT ${CAPTURE_LIMIT}`,
   },
   // One per kept row, each its own batch call (19 parameters).
   insert: `INSERT INTO raise_examples (universe_id, pipeline, feedback_id, item_id, subject, subject_name, source_key, event_type, label, rank,
@@ -80,19 +90,22 @@ export const RAISE_SQL = Object.freeze({
 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
 ON CONFLICT (pipeline, feedback_id) DO NOTHING`,
   // The raise labels in force of one universe (?1): the latest label of each card (coverage: item and ticker;
-  // aux: item), with the score of the grade the analyst saw and whether it was captured.
+  // aux: item), with the score of the grade the analyst saw and whether it was captured. ?2: null, or a time; a label
+  // made at or after it is left out (the tile leaves out labels the capture stage may not have reached yet).
   inForce: {
     coverage: `SELECT f.id AS feedback_id, f.item_id, COALESCE(f.ticker, i.ticker) AS subject, i.source_key, f.label, f.grade_id, g.score,
        CASE WHEN x.id IS NULL THEN 0 ELSE 1 END AS kept
   FROM feedback f JOIN items i ON i.id = f.item_id LEFT JOIN grades g ON g.id = f.grade_id
   LEFT JOIN raise_examples x ON x.pipeline = 'coverage' AND x.feedback_id = f.id
  WHERE f.id IN (SELECT MAX(id) FROM feedback GROUP BY item_id, ticker) AND f.universe_id = ?1 AND f.label IN ('high','medium','too_low')
+   AND (?2 IS NULL OR f.created_at < ?2)
  ORDER BY f.id LIMIT ${IN_FORCE_LIMIT}`,
     aux: `SELECT f.id AS feedback_id, f.item_id, i.entity_key AS subject, i.source_key, f.label, f.grade_id, g.score,
        CASE WHEN x.id IS NULL THEN 0 ELSE 1 END AS kept
   FROM aux_feedback f JOIN aux_items i ON i.id = f.item_id LEFT JOIN aux_grades g ON g.id = f.grade_id
   LEFT JOIN raise_examples x ON x.pipeline = 'aux' AND x.feedback_id = f.id
  WHERE f.id IN (SELECT MAX(id) FROM aux_feedback GROUP BY item_id) AND f.universe_id = ?1 AND f.label IN ('high','medium','too_low')
+   AND (?2 IS NULL OR f.created_at < ?2)
  ORDER BY f.id LIMIT ${IN_FORCE_LIMIT}`,
   },
   // Golden test items that are stored cards (no LIKE: D1's pattern limit).
@@ -157,9 +170,9 @@ export async function raiseExamplesTick(env, { now = Date.now(), timerMs = CAPTU
 }
 
 // The raise labels in force of one pipeline: [{ feedback_id, item_id, subject, source_key, kept }] (residual above 0
-// on a scored grade), and cut when the read hit its limit.
-async function inForce(db, pipeline, universe) {
-  const rows = (await db.prepare(RAISE_SQL.inForce[pipeline]).bind(universe).all())?.results || [];
+// on a scored grade), and cut when the read hit its limit. before: null, or an ISO time labels must be older than.
+async function inForce(db, pipeline, universe, before = null) {
+  const rows = (await db.prepare(RAISE_SQL.inForce[pipeline]).bind(universe, before).all())?.results || [];
   const raises = rows.filter((r) => r.grade_id !== null && r.grade_id !== undefined && raiseResidual(r.label, r.score) > 0)
     .map((r) => ({ feedback_id: Number(r.feedback_id), item_id: Number(r.item_id), subject: r.subject, source_key: r.source_key, kept: Number(r.kept) === 1 }));
   return { raises, cut: rows.length >= IN_FORCE_LIMIT };
@@ -219,13 +232,16 @@ export async function raiseExamplesRoute(env, url) {
 }
 
 // The raise_kept tile. c: ledger-checks.js's run context; c.raises is raiseMode(env). expect = raises in force (both
-// pipelines), value = how many of them have a row. ok when equal, warn when fewer; never red. Off: ok, 0, 0.
+// pipelines) labelled at least KEPT_YOUNG_MS before c.now (the 00:50Z check runs before that tick's capture), value =
+// how many of them have a row. ok when equal, warn when fewer; never red. Off: ok, 0, 0.
 export async function raiseKeptCheck(c) {
   if (c?.raises !== "record" && c?.raises !== "on") return { status: "ok", value: 0, expect: 0, detail: { switch: "off" } };
   const detail = { switch: c.raises };
   let expect = 0, value = 0;
+  const now = typeof c.now === "number" && Number.isFinite(c.now) ? c.now : Date.now();
+  const before = nowIso(now - KEPT_YOUNG_MS);
   for (const p of PIPELINES) {
-    const { raises, cut } = await inForce(c.db, p, c.universe ?? RAISE_UNIVERSE);
+    const { raises, cut } = await inForce(c.db, p, c.universe ?? RAISE_UNIVERSE, before);
     const kept = raises.filter((r) => r.kept).length;
     detail[p] = { expect: raises.length, kept, missing: raises.length - kept, ...(cut ? { cut: 1 } : {}) };
     expect += raises.length;
