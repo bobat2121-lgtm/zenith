@@ -21,6 +21,7 @@ import { json } from "./lib.js";
 import { sha256Hex } from "./ledger.js";
 import { ledgerUniverse } from "./grade-current.js";
 import { moreOn, windowsOf, windowMap } from "./doc-windows.js";
+export { moreViewOn } from "./item-record.js"; // MORE_VIEW: the one switch reader, for the more_reads tile
 
 export const MORE_TIMER = { ms: 5_000 };
 export const REFUSAL_TIMER = { ms: 5_000 };
@@ -237,4 +238,24 @@ export async function moreRoute(env, body, { who, role, ctx } = {}) {
     if (typeof ctx?.waitUntil === "function") ctx.waitUntil(p);
   }
   return json(out.answer);
+}
+
+// The daily tile "What the grader read with more" (more_reads, ledger-checks.js), over one UTC day's rows for the
+// universe (more_reads_at): value = windows served; detail = characters served in windows, refusals, run-cap and
+// day-cap refusals, runs. warn when a run cap or the day cap refused a request (a cap binds: the owner may raise it),
+// else ok; never red. With MORE_VIEW off (c.moreView not true) no statement runs and the tile is ok 0 with
+// detail.off. ?1 the day's start, ?2 the next day's start, ?3 universe.
+export const MORE_READS_TILE_SQL = `SELECT COUNT(*) AS n, SUM(outcome = 'served' AND mode = 'window') AS windows,
+       SUM(CASE WHEN outcome = 'served' AND mode = 'window' THEN chars ELSE 0 END) AS chars, SUM(outcome = 'refused') AS refused,
+       SUM(reason = 'run_cap') AS run_cap, SUM(reason = 'day_cap') AS day_cap, COUNT(DISTINCT run_id) AS runs
+  FROM more_reads WHERE at >= ?1 AND at < ?2 AND universe_id = ?3`;
+const DAY_MS = 86_400_000;
+export async function moreReadsCheck(c) {
+  if (c?.moreView !== true) return { status: "ok", value: 0, expect: null, detail: { off: true } };
+  const lo = `${c.day}T00:00:00.000Z`;
+  const hi = new Date(Date.parse(lo) + DAY_MS).toISOString();
+  const r = (await c.db.prepare(MORE_READS_TILE_SQL).bind(lo, hi, c.universe).first()) || {};
+  const n = (k) => num(r[k]) ?? 0;
+  const detail = { chars: n("chars"), refused: n("refused"), run_cap: n("run_cap"), day_cap: n("day_cap"), runs: n("runs") };
+  return { status: detail.run_cap > 0 || detail.day_cap > 0 ? "warn" : "ok", value: n("windows"), expect: null, detail };
 }
