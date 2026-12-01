@@ -39,8 +39,8 @@ test("RC-2: raiseRank wraps ownerRank: Medium and Too low rank max(score, 70); H
   const line = raise.RAISE_RANK.medium;
   assert.equal(r.score, `(CASE WHEN (L IN ('medium','too_low')) THEN MAX(COALESCE(S, ${line}), ${line}) ELSE ${owner.score} END)`);
   const o = raise.raiseRank(owner, "S", "L", "lf.owner_score");
-  assert.equal(o.raised, "(L IN ('medium','too_low') AND lf.owner_score IS NULL)");
-  assert.ok(o.score.startsWith("(CASE WHEN (L IN ('medium','too_low') AND lf.owner_score IS NULL) THEN"));
+  assert.equal(o.raised, r.raised, "an owner grade never takes a card out of the raise rule");
+  assert.equal(o.score, `(CASE WHEN lf.owner_score >= 30 THEN MAX(COALESCE(${r.score}, lf.owner_score), COALESCE(S, lf.owner_score), lf.owner_score) ELSE ${r.score} END)`);
   assert.doesNotMatch(r.raised, /IS NULL/, "no owner-grade test without the 4th argument");
   // The SQL it builds: max(score, 70) for a raise, the High rule kept, NULL scores at the rank.
   const db = new D1({ migrations: false });

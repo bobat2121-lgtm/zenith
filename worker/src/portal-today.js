@@ -17,6 +17,8 @@
 // page's cards fold under each card in a <details class="dups"> block, and a duplicate first seen in the range
 // whose original cannot carry it shows in "Duplicates shown on their own", after Borderline. T1 is unchanged; a
 // T6 failure gives the page without the fold.
+// Owner grades (owner-grades.js), OWNER_GRADES=on only: T1 and T4 add the latest label's owner_score, and a card the
+// owner graded 30 or more moves to the section of max(its lifted score, its label's rank, the grade), never lower.
 import { html, parseRange, rangeControl, itemCard, tickerHref } from "./portal-html.js";
 import { denied } from "./portal-stub.js";
 import { HELD_SQL, universeSql } from "./lib.js";
@@ -49,11 +51,14 @@ const PATH = "/p/today";
 // The band /v1/feed shows (index.js feed): an undated stored lead is a Digest.
 const SHOWN_BAND = "CASE WHEN g.band = 'lead' AND i.published IS NULL THEN 'digest' ELSE g.band END";
 
-export function cardsSql(tickers, muted) {
+export function cardsSql(tickers, muted, { owner = false } = {}) {
   const mute = typeof muted === "string" && muted ? `AND i.source_key NOT IN ${muted}` : "";
+  // OWNER_GRADES=on only: the latest label's owner grade, the same subquery as the label's.
+  const ownerCol = owner ? `,
+       (SELECT f.owner_score FROM feedback f WHERE f.item_id = i.id AND f.ticker = COALESCE(g.ticker, i.ticker) ORDER BY f.id DESC LIMIT 1) AS owner_score` : "";
   return `SELECT i.id, i.ticker, i.title, i.url, i.source_key, i.role, i.state, i.nm_first_seen, i.published,
        g.ticker AS grade_ticker, g.score, ${SHOWN_BAND} AS band, g.why, g.note_hook, g.event_type, g.read_source,
-       (SELECT f.label FROM feedback f WHERE f.item_id = i.id AND f.ticker = COALESCE(g.ticker, i.ticker) ORDER BY f.id DESC LIMIT 1) AS label
+       (SELECT f.label FROM feedback f WHERE f.item_id = i.id AND f.ticker = COALESCE(g.ticker, i.ticker) ORDER BY f.id DESC LIMIT 1) AS label${ownerCol}
   FROM items i LEFT JOIN grades g ON g.id = i.grade_id
  WHERE i.nm_first_seen >= ?1 AND i.nm_first_seen < ?2 AND i.state != 'skipped' AND NOT ${HELD_SQL("i.")}
    AND (g.band IS NULL OR g.band != 'duplicate') AND COALESCE(g.ticker, i.ticker) IN ${universeSql(tickers)}
@@ -202,12 +207,16 @@ export async function todayView(vctx) {
   const db = env.DB;
   const ledger = ledgerMode(env);
   const on = raiseOn(env);
+  // Owner grades: OWNER_GRADES exactly "on" (owner-grades.js ownerGradesOn, written inline as lift.js does).
+  let owner = env?.OWNER_GRADES === "on";
+  const t1 = (own) => db.prepare(cardsSql(tickers, muted, { owner: own })).bind(range.fromIso, range.toIso).all();
   const [rowsRes, queue, runsRes, raisedRes, shelfRes] = await Promise.all([
-    db.prepare(cardsSql(tickers, muted)).bind(range.fromIso, range.toIso).all(),
+    // Fail-open (owner grades only): if T1 with the owner_score column fails, T1 again without it and no owner placement.
+    owner ? (async () => t1(true))().catch((e) => { raiseWarnOnce("today", e); owner = false; return t1(false); }) : t1(false),
     db.prepare(queueSql(tickers)).first(),
     db.prepare(RUNS_SQL).all(),
     // Fail-open: a T4 failure (in prepare, bind or all) regroups the range's own cards only.
-    on ? Promise.resolve().then(() => db.prepare(raisedSql(tickers, muted)).bind(range.fromIso, range.toIso).all())
+    on ? Promise.resolve().then(() => db.prepare(raisedSql(tickers, muted, { owner })).bind(range.fromIso, range.toIso).all())
       .catch((e) => { raiseWarnOnce("today", e); return null; }) : null,
     // The near-miss strip: the 14 days before the range (fail-open: no strip).
     shelfRows(db, env, { tickers, muted, now, from: range.fromIso }),
@@ -216,7 +225,7 @@ export async function todayView(vctx) {
   const rows = rowsRes?.results || [];
   const q = { waiting: Number(queue?.waiting) || 0, held: Number(queue?.held) || 0, oldest: queue?.oldest || null };
   const g = graderLine(runsRes?.results || [], now, env);
-  const placed = placeToday(rows, raisedRes?.results || [], { on, rowBand: ROW_BAND, splitRows, limit: T1_LIMIT, lift });
+  const placed = placeToday(rows, raisedRes?.results || [], { on, rowBand: ROW_BAND, splitRows, limit: T1_LIMIT, lift, owner });
   const split = placed.split;
   const returnTo = todayHref(range, { rejects: showRejects });
   const card = (r) => itemCard(r, { kind: "coverage", now, returnTo, extra: placed.extraOf(r) });

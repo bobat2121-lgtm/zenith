@@ -17,8 +17,11 @@
 // changes): an unlabelled card the lift takes into a higher band moves to that section, out of
 // the card cap like a raised card; every lifted card carries "lifted by your tuning +N". The
 // strip keeps every card and only adds that badge.
+// Owner grades (OWNER_GRADES=on, the caller passes owner: true; RAISE_OWN_CARD not off): a card whose latest label
+// carries an owner grade of 30 or more is placed at max(its score plus the lift it would have unlabelled, its label's
+// rank, the grade), in that score's section (never lower than its own), with "raised by you" when its section changed.
 // No import reaches tuning.js, index.js or auxiliary.js (the portal import rule, S18).
-import { RAISE_RANK, placedBand, raiseWarnOnce } from "./raise.js";
+import { RAISE_RANK, OWNER_PLACE_MIN, placedBand, raiseWarnOnce } from "./raise.js";
 import { HELD_SQL, universeSql } from "./lib.js";
 import { html, safeHref, safeReturn, tickerHref } from "./portal-html.js";
 import { fmtAge } from "./et.js";
@@ -30,12 +33,13 @@ import { cardLift, liftedBand } from "./lift.js";
 export const RAISED_EXTRA_CAP = 50;
 
 // T4: cards whose latest label (on the shown grade's ticker) is a raise made in the range.
-export function raisedSql(tickers, muted) {
+// owner (OWNER_GRADES=on only): that label row's owner grade too.
+export function raisedSql(tickers, muted, { owner = false } = {}) {
   const mute = typeof muted === "string" && muted ? `AND i.source_key NOT IN ${muted}` : "";
   return `SELECT /* gl-c */ i.id, i.ticker, i.title, i.url, i.source_key, i.role, i.state, i.nm_first_seen, i.published,
        g.ticker AS grade_ticker, g.score,
        CASE WHEN g.band = 'lead' AND i.published IS NULL THEN 'digest' ELSE g.band END AS band,
-       g.why, g.note_hook, g.event_type, g.read_source, f.label AS label, f.created_at AS raised_at
+       g.why, g.note_hook, g.event_type, g.read_source, f.label AS label, f.created_at AS raised_at${owner ? ", f.owner_score AS owner_score" : ""}
   FROM feedback f JOIN items i ON i.id = f.item_id LEFT JOIN grades g ON g.id = i.grade_id
  WHERE f.created_at >= ?1 AND f.created_at < ?2 AND f.label IN ('high','medium','too_low')
    AND f.ticker = COALESCE(g.ticker, i.ticker)
@@ -84,7 +88,8 @@ function bySection(cards, rowBand) {
 //   lift (GL-C5, lift.js loadLift; null unless RAISE_LIFT=on): an unlabelled card of the
 //   range whose lifted score reaches a higher band moves there (lifted: how many did).
 //   on false and no lift: exactly today's result.
-export function placeToday(rows, raisedRows, { on, rowBand, splitRows, limit, lift = null }) {
+//   owner (OWNER_GRADES=on): with on, a card graded 30+ by the owner is placed by ownerPlaced (never lower).
+export function placeToday(rows, raisedRows, { on, rowBand, splitRows, limit, lift = null, owner = false }) {
   if (!on && !lift) {
     const split = splitRows(rows);
     return { split, sections: bySection(split.cards, rowBand), moved: 0, lifted: 0, more_raised: false, extraOf: () => ({}) };
@@ -97,7 +102,13 @@ export function placeToday(rows, raisedRows, { on, rowBand, splitRows, limit, li
     seen.add(r.id);
     extra.push(r);
   }
-  const raisedTo = (r) => (on ? placedBand(rowBand(r), r.label) : rowBand(r));
+  // Owner grades: the placed score of a card graded 30+ (null for every other card, and with owner or on false).
+  const ownerOf = owner && on ? (r) => ownerPlaced(r, lift) : () => null;
+  const raisedTo = (r) => {
+    if (!on) return rowBand(r);
+    const p = ownerOf(r);
+    return p === null ? placedBand(rowBand(r), r.label) : liftedBand(placedBand(rowBand(r), r.label), p);
+  };
   const moved = [...rows, ...extra].filter((r) => raisedTo(r) !== rowBand(r));
   const raisedIds = new Set(moved.map((r) => r.id));
   // GL-C5: the lift of each unlabelled card of the range (a labelled card is never lifted).
@@ -116,8 +127,8 @@ export function placeToday(rows, raisedRows, { on, rowBand, splitRows, limit, li
   split.hitLimit = rows.length >= limit;
   const sections = bySection(split.cards, rowBand);
   const target = (r) => (raisedIds.has(r.id) ? raisedTo(r) : liftedTo(r));
-  // A card the lift moved sorts by its lifted score; every other card by placeScore.
-  const key = (r) => (lifts.has(r.id) && movedIds.has(r.id) ? Number(r.score) + lifts.get(r.id) : placeScore(r));
+  // A card the lift moved sorts by its lifted score, a card an owner grade placed by that placed score; every other card by placeScore.
+  const key = (r) => (lifts.has(r.id) && movedIds.has(r.id) ? Number(r.score) + lifts.get(r.id) : ownerOf(r) ?? placeScore(r));
   const add = {};
   for (const r of all) (add[target(r)] ||= []).push(r);
   for (const [band, list] of Object.entries(add)) {
@@ -131,6 +142,18 @@ export function placeToday(rows, raisedRows, { on, rowBand, splitRows, limit, li
   };
 }
 const liftBadge = (n) => `lifted by your tuning +${n}`;
+
+// ownerPlaced(row, lift) -> the placed score of a card whose latest label carries an owner grade of
+// OWNER_PLACE_MIN or more: max(score + the lift it would have unlabelled, its label's rank, the grade),
+// the score term dropped when the card has no score; null for every other card.
+export function ownerPlaced(r, lift) {
+  const o = r?.owner_score === null || r?.owner_score === undefined ? null : Number(r.owner_score);
+  if (o === null || !Number.isFinite(o) || o < OWNER_PLACE_MIN) return null;
+  const s = r.score === null || r.score === undefined ? null : Number(r.score);
+  const terms = [o, rankOf(r.label) ?? -Infinity];
+  if (s !== null) terms.push(s + cardLift({ pipeline: "coverage", label: null, score: r.score, source_key: r.source_key, ticker: r.grade_ticker ?? r.ticker }, lift));
+  return Math.max(...terms);
+}
 
 // --- GL-C3: the near-miss strip ---------------------------------------------------------------
 export const SHELF_CAP = 12;

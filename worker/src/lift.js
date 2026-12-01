@@ -19,6 +19,10 @@
 //     never reaches 90. A labelled card is never lifted (its own label decides).
 // Upward only: no view loses a card, no score, band or label is written, and the near-miss
 // shelf and the Today strip keep every card (a lifted card there gets a badge only).
+// Owner grades 1-100 (OWNER_GRADES exactly "on", checked inline here; owner-grades.js imports
+// this module): the label reads add f.owner_score (LIFT_LABELS_OWNER_SQL), and a row carrying an
+// owner grade o counts as a raise when o is above the score the owner saw, s, with residual
+// min(o - s, 20), whatever its label; o <= s is never a raise. Off: today's reads and results.
 // Imports tune-math.js, raise.js and lib.js only (the portal import rule, S18).
 import { TUNE, residualOf, gradesInForce, scopeOffset, round1 } from "./tune-math.js";
 import { RAISE_RANK, raiseWarnOnce } from "./raise.js";
@@ -40,6 +44,11 @@ const KIND = Object.freeze({ source: "source", company: "entity" });
 const CARD_CAP10 = TUNE.CARD_CAP * 10;
 
 export const liftOn = (env) => env?.RAISE_LIFT === "on";
+// The lift's parameters, as GET /v1/admin/lift-preview and GET /v1/tune/state show them.
+export const LIFT_PARAMS = Object.freeze({ k: TUNE.K, cap_source: TUNE.CAP.source, cap_company: TUNE.CAP[KIND.company], card_cap: TUNE.CARD_CAP,
+  half_life_days: TUNE.H, max_age_days: TUNE.MAX_AGE_DAYS });
+// For owner-grades.js, which reads the lift through this module only.
+export { TUNE, round1 };
 
 // L1, L2: the label rows of the last MAX_AGE_DAYS (?1), with the score of the grade the owner saw.
 export const LIFT_LABELS_SQL = Object.freeze({
@@ -50,19 +59,33 @@ export const LIFT_LABELS_SQL = Object.freeze({
   FROM aux_feedback f JOIN aux_items i ON i.id = f.item_id LEFT JOIN aux_grades g ON g.id = f.grade_id
  WHERE f.created_at >= ?1 AND f.universe_id = '${LIFT_UNIVERSE}' ORDER BY f.id DESC LIMIT ${LIFT_LABEL_LIMIT}`,
 });
+// The same reads with the owner's 1-100 grade (OWNER_GRADES=on only; it needs migration 0027).
+export const LIFT_LABELS_OWNER_SQL = Object.freeze({
+  coverage: `SELECT /* gl-c */ f.id, f.item_id, f.ticker, f.label, f.owner_score, f.created_at, f.grade_id, g.score, i.source_key
+  FROM feedback f JOIN items i ON i.id = f.item_id LEFT JOIN grades g ON g.id = f.grade_id
+ WHERE f.created_at >= ?1 AND f.universe_id = '${LIFT_UNIVERSE}' ORDER BY f.id DESC LIMIT ${LIFT_LABEL_LIMIT}`,
+  aux: `SELECT /* gl-c */ f.id, f.item_id, f.label, f.owner_score, f.created_at, f.grade_id, g.score, i.source_key, i.entity_key
+  FROM aux_feedback f JOIN aux_items i ON i.id = f.item_id LEFT JOIN aux_grades g ON g.id = f.grade_id
+ WHERE f.created_at >= ?1 AND f.universe_id = '${LIFT_UNIVERSE}' ORDER BY f.id DESC LIMIT ${LIFT_LABEL_LIMIT}`,
+});
+// OWNER_GRADES exactly "on" (owner-grades.js ownerGradesOn, written inline to keep this module's imports).
+const ownerMode = (env) => env?.OWNER_GRADES === "on";
 
 const num = (x) => (x === null || x === undefined || x === "" ? null : Number.isFinite(Number(x)) ? Number(x) : null);
 const rankOf = (label) => (typeof label === "string" && Object.hasOwn(RAISE_RANK, label) ? RAISE_RANK[label] : null);
 const pipeOf = (p) => (p === "aux" ? "aux" : "coverage");
 
 // The raise rows of one pipeline, each with its residual r > 0. Everything else is dropped here.
+// A row carrying an owner grade (the owner-grade reads only) is a raise when the grade is above
+// the score the owner saw, with r = min(o - s, TUNE.R), whatever its label.
 function raiseRows(rows, pipeline) {
   const out = [];
   for (const row of rows || []) {
-    const rank = rankOf(row?.label);
+    const o = num(row?.owner_score);
+    const rank = o === null ? rankOf(row?.label) : null;
     const s = num(row?.score);
-    if (rank === null || row.grade_id === null || row.grade_id === undefined || s === null) continue;
-    const r = Math.max(0, residualOf({ label: row.label, score: s }) ?? 0, rank - s);
+    if ((o === null && rank === null) || row.grade_id === null || row.grade_id === undefined || s === null) continue;
+    const r = o !== null ? (o > s ? Math.min(o - s, TUNE.R) : 0) : Math.max(0, residualOf({ label: row.label, score: s }) ?? 0, rank - s);
     if (!(r > 0)) continue;
     out.push({ id: Number(row.id), universe_id: LIFT_UNIVERSE, pipeline, item_id: row.item_id, ticker: pipeline === "aux" ? null : row.ticker ?? null,
       label: row.label, created_at: row.created_at, grade_id: row.grade_id, score: s, source_key: row.source_key ?? null,
@@ -128,6 +151,21 @@ export function buildLift(rows = {}, { now = Date.now() } = {}) {
   return out;
 }
 
+// scopeStats(rows, pipeline, { source, company }, { now }) -> { source: { key, lift, n_agree }, company: { ... } }:
+// one card's two scopes over label rows (L1 or L2, or their owner-grade forms), every scope counted
+// (a lift of 0 included), lift in points to one decimal; { key, lift: 0, n_agree: 0 } with no raise
+// in force. Pure: it reads nothing.
+export function scopeStats(rows, pipeline, keys = {}, { now = Date.now() } = {}) {
+  const { scopes } = pipelineScopes(rows, pipeOf(pipeline), now);
+  const one = (kind) => {
+    const v = keys?.[kind];
+    const key = v === null || v === undefined || v === "" ? null : String(v);
+    const s = key === null ? null : scopes.find((x) => x.scope_kind === kind && x.scope_key === key);
+    return { key, lift: s ? round1(s.lift) : 0, n_agree: s ? s.n_agree : 0 };
+  };
+  return { source: one("source"), company: one("company") };
+}
+
 // The SQL CASE of one scope kind, in tenths: CASE <expr> WHEN 'key' THEN 18 ... ELSE 0 END.
 function caseSql(expr, map) {
   const arms = [];
@@ -176,21 +214,24 @@ export function liftedBand(band, placed) {
   return ORDER[Math.max(i, j)];
 }
 
-// loadLift(env, { now }) -> the lift in force, or null. Two statements (L1, L2), cached per
-// D1 binding for LIFT_CACHE_MS; any failure warns once and answers null (the view is built
-// without a lift).
+// loadLift(env, { now }) -> the lift in force, or null. Two statements (L1, L2; their owner-grade
+// forms with OWNER_GRADES=on), cached per D1 binding and per mode for LIFT_CACHE_MS, so a switch
+// flip never serves the other mode's lift; any failure warns once and answers null (the view is
+// built without a lift).
 const cache = new WeakMap();
 export async function loadLift(env, { now = Date.now() } = {}) {
   const db = env?.DB;
   if (!db || typeof db !== "object" || !UNIVERSE_OK) return null;
-  const hit = cache.get(db);
+  const mode = ownerMode(env) ? "on" : "off";
+  const hit = cache.get(db)?.[mode];
   if (hit && now >= hit.at && now - hit.at < LIFT_CACHE_MS) return hit.lift;
   try {
     const since = nowIso(now - TUNE.MAX_AGE_DAYS * DAY);
-    const cov = await db.prepare(LIFT_LABELS_SQL.coverage).bind(since).all();
-    const aux = await db.prepare(LIFT_LABELS_SQL.aux).bind(since).all();
+    const sql = mode === "on" ? LIFT_LABELS_OWNER_SQL : LIFT_LABELS_SQL;
+    const cov = await db.prepare(sql.coverage).bind(since).all();
+    const aux = await db.prepare(sql.aux).bind(since).all();
     const lift = buildLift({ coverage: cov?.results || [], aux: aux?.results || [] }, { now });
-    cache.set(db, { at: now, lift });
+    cache.set(db, { ...cache.get(db), [mode]: { at: now, lift } });
     return lift;
   } catch (e) {
     raiseWarnOnce("lift", e);
@@ -246,7 +287,9 @@ export async function liftPreview(env, url, deps = {}) {
   // One day more than the lift reads, so the view of one day earlier has every label it had.
   const since = nowIso(now - (TUNE.MAX_AGE_DAYS + 1) * DAY);
   const rows = {};
-  for (const p of ["coverage", "aux"]) rows[p] = UNIVERSE_OK ? (await db.prepare(LIFT_LABELS_SQL[p]).bind(since).all()).results || [] : [];
+  // With OWNER_GRADES=on the owner-grade reads, so the preview measures the lift the views use.
+  const sql = ownerMode(env) ? LIFT_LABELS_OWNER_SQL : LIFT_LABELS_SQL;
+  for (const p of ["coverage", "aux"]) rows[p] = UNIVERSE_OK ? (await db.prepare(sql[p]).bind(since).all()).results || [] : [];
   const lift = buildLift(rows, { now });
   const dayAgo = now - DAY;
   const older = (list) => list.filter((r) => Date.parse(r.created_at) <= dayAgo);
@@ -256,7 +299,7 @@ export async function liftPreview(env, url, deps = {}) {
   const zero = () => ({ coverage: 0, aux: 0 });
   const out = {
     switch: liftOn(env) ? "on" : "off", as_of: nowIso(now), window_days: days,
-    params: { k: TUNE.K, cap_source: TUNE.CAP.source, cap_company: TUNE.CAP[KIND.company], card_cap: TUNE.CARD_CAP, half_life_days: TUNE.H, max_age_days: TUNE.MAX_AGE_DAYS },
+    params: LIFT_PARAMS,
     labels_in_force: lift.labels_in_force,
     scopes: lift.scopes.slice(0, LIFT_MAX_SCOPES),
     cards_checked: zero(), would_move: zero(), would_enter_for_you_70: zero(), would_leave_for_you_70: zero(),
