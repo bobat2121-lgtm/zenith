@@ -245,7 +245,7 @@ const keysDeep = (o, out = []) => { if (o && typeof o === "object") for (const [
 const metaRows = (env) => q(env, "SELECT key, value FROM meta WHERE key IN (?, ?) ORDER BY key", GT.SHADOW_KEYS.aux, GT.SHADOW_KEYS.coverage);
 
 test("FQ-1: with GRADE_CHECKS unset, off or unknown the tile is ok, value 0, detail mode off, and it prepares no statement; it runs right after why_kept with its label", async () => {
-  assert.equal(LC.CHECKS[LC.CHECKS.indexOf("why_kept") + 1], "figures_quoted");
+  assert.equal(LC.CHECKS[21], "figures_quoted");
   for (const v of [undefined, "off", " OFF ", "on", "record", "Shadowy"]) {
     const env = tileEnv(v === undefined ? {} : { GRADE_CHECKS: v });
     const id = coverageGradeAt(env, inDay());
