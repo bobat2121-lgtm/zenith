@@ -18,6 +18,7 @@
 // Kill switch (Worker secret): LEDGER_CHECKS=off returns before any database call.
 import { SEAL_TRIGGERS, EVIDENCE_SEAL_TRIGGERS, universeFor } from "./ledger.js";
 import { intakeCheck, traceOn } from "./intake-trace.js"; // INTAKE_TRACE: the intake tile
+import { moreReadsCheck, moreViewOn } from "./more-route.js"; // MORE_VIEW: the more_reads tile
 import { triageCheck } from "./triage.js"; // TRIAGE: the triage tile
 import { LEDGER_CURRENT_SQL } from "./ledger-backfill.js";
 import { textKeptCheck, textCutsCheck } from "./text-checks.js"; // document store (DOC_STORE), cut record (CUT_MANIFEST): text tiles
@@ -27,7 +28,8 @@ import { whyKeptCheck } from "./why-kept.js"; // FULL_WHY: the why_kept tile
 
 // The checks, in the order they run (partition reads what events and retractions wrote).
 export const CHECKS = Object.freeze(["seal", "evidence_seal", "counts", "conservation", "events", "retractions", "partition", "stamps",
-  "versions", "journal", "runs", "valve_coverage", "valve_aux", "text_kept", "intake", "triage", "text_cuts", "why_kept", "raise_kept", "raise_shown"]);
+  "versions", "journal", "runs", "valve_coverage", "valve_aux", "text_kept", "intake", "triage", "text_cuts", "why_kept", "raise_kept", "raise_shown",
+  "more_reads"]);
 // Rows written by POST /v1/admin/ledger {action: "report"} (the backup tool, the reachability check).
 export const REPORTED = Object.freeze(["backup", "reachable"]);
 // RECALL_CHECK: rows the weekly recall check writes (recall-standing.js), dated by the Monday of the week it checked.
@@ -54,6 +56,7 @@ const LABEL = Object.freeze({
   valve_coverage: "Coverage For You shows every card it should",
   valve_aux: "Auxiliary For You shows every card it should",
   intake: "Every collected row is stored or counted as unrouted",
+  more_reads: "What the grader read with more", // MORE_VIEW
   triage: "Every skipped row has a triage score",
   recall_edgar: "Covered names' SEC filings were collected",
   recall_sample: "Weekly sample of skipped rows by source class",
@@ -612,6 +615,7 @@ const RUNNERS = {
   why_kept: whyKeptCheck, // FULL_WHY (why-kept.js)
   valve_coverage: (c) => valveCheck(c, "coverage"), valve_aux: (c) => valveCheck(c, "aux"),
   intake: intakeCheck,
+  more_reads: moreReadsCheck, // MORE_VIEW (more-route.js)
   triage: triageCheck,
   raise_kept: raiseKeptCheck, // RAISE_EXAMPLES (raise-examples.js)
   raise_shown: raiseShownCheck, // RAISE_EXAMPLES (raise-examples.js)
@@ -634,6 +638,7 @@ export async function runChecks(env, { now = Date.now(), day, dry = true, deps =
     writeFailed: 0 };
   const start = Date.now();
   const rows = [];
+  c.moreView = moreViewOn(env); // MORE_VIEW: the more_reads tile reads only when on
   for (const id of CHECKS) {
     const t0 = Date.now();
     let r;

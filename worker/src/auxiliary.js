@@ -38,6 +38,7 @@ import { dupFoldOn } from "./view-switches.js";
 import { raiseOn, raiseRank, raiseMark, raiseWarnOnce } from "./raise.js";
 // Raise-first tuning, the gentle lift of similar cards (lift.js): RAISE_LIFT=on only.
 import { liftOn, loadLift, liftSql, cardLift } from "./lift.js";
+import { attachCut, cutOn } from "./cut-line.js"; // CLAIM_CUT: the cut object on claimed items (numbers only)
 
 export const AUX_BACKFILL_DAYS = 14;
 export const AUX_MAX_CLAIM = 40;
@@ -379,6 +380,7 @@ export async function auxClaim(env, body) {
     // Phase 0 gates: whether it is an official record (admit says why the gate let it in).
     it.record = isOfficialRecord(it);
   }
+  if (cutOn(env, "aux")) await attachCut(env, "aux", items, { now }); // CLAIM_CUT: what the excerpt left out
   const pending = show
     ? await env.DB.prepare(`SELECT COUNT(*) AS n FROM aux_items WHERE state IN ('pending','claimed') AND NOT ${HELD_SQL()} AND NOT ${textHoldSql("", "?1")}`).bind(holdFrom).first()
     : await env.DB.prepare(`SELECT COUNT(*) AS n FROM aux_items WHERE state IN ('pending','claimed') AND NOT ${HELD_SQL()}`).first();
