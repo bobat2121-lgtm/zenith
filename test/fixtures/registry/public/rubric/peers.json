@@ -1,0 +1,6 @@
+[
+  {"key": "tstbig", "name": "Tstbig Robotics (NYSE: TSB)", "status": "public",
+   "reads_through": [{"ticker": "TST", "direction": "-", "why": "synthetic why one"}, {"ticker": "TS2", "direction": "−", "why": "synthetic why two"}]},
+  {"key": "tstpeer", "name": "Tstpeer (TSP)", "status": "public", "reads_through": [{"ticker": "TST", "direction": "+", "why": "synthetic why three"}]},
+  {"key": "tstwing", "name": "Tstwing", "status": "private", "reads_through": []}
+]

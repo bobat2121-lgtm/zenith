@@ -1,0 +1,4 @@
+{
+  "TST": [{"key": "tstbig", "basis": "rubric/peers.json"}],
+  "TS2": [{"key": "tstpeer", "basis": "rubric/peers.json"}]
+}

@@ -1,0 +1,21 @@
+{
+  "generated_from": "synthetic",
+  "sources": {
+    "tstatlas": {"entity": "tstatlas", "name": "Tstatlas", "status": "public", "lane": "public_adjacent"},
+    "tstmart": {"entity": "tstmart", "name": "Tstmart", "status": "public", "lane": "public_adjacent"},
+    "tstpeer": {"entity": "tstpeer", "name": "Tstpeer (TSP)", "status": "public", "lane": "public_adjacent", "coverage_subject": true, "affects": ["TST"]},
+    "tst_rel": {"entity": "tst_rel", "name": "Tstco partner mentions", "status": "public", "lane": "public_adjacent", "coverage_subject": true, "affects": ["TST"]},
+    "fpds_tst": {"entity": "fpds", "name": "FPDS contracts", "status": "program", "lane": "program", "coverage_subject": true, "affects": ["TST"], "record": true},
+    "fedreg_tst": {"entity": "fedreg_tst", "name": "Federal Register", "status": "program", "lane": "program", "coverage_subject": true, "affects": ["TST"]},
+    "legistar_tstcity": {"entity": "legistar_tstcity", "name": "Tstcity Council", "status": "program", "lane": "program", "coverage_subject": true, "affects": ["TST"]},
+    "legistar_fanout": {"entity": "legistar_fanout", "name": "City and county councils (Legistar fan-out)", "status": "program", "lane": "program", "coverage_subject": true, "affects": ["TST"]},
+    "txdmv_av_authorizations": {"entity": "txdmv_av", "name": "Tst DMV AV authorizations", "status": "program", "lane": "program", "coverage_subject": true, "affects": ["TST", "TS2"], "register": true},
+    "tstpartner_press": {"entity": "tstpartner", "name": "Tstpartner Logistics", "status": "private", "lane": "private_adjacent"},
+    "tstbig_rival": {"entity": "tstbig", "name": "Tstbig Robotics (NYSE: TSB)", "status": "public", "lane": "public_adjacent"},
+    "media_tstwire": {"entity": "media_tstwire", "name": "Tstwire", "status": "private", "lane": "media"},
+    "tsb": {"entity": "tsb", "name": "Tsb news", "status": "public", "lane": "public_adjacent"},
+    "tst_peer": {"entity": "tst_peer", "name": "Tstpeer channel", "status": "public", "lane": "public_adjacent"}
+  },
+  "exclude": {},
+  "register_groups": {"prog_tst_policy": {"name": "Tst policy", "affects": ["TST", "TS2"], "from": "fedreg_tst"}}
+}

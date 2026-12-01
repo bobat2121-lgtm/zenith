@@ -131,6 +131,7 @@ export function roleFor(request, env) {
   if (tokenMatches(presented, env.ADMIN_TOKEN)) return "admin";
   if (tokenMatches(presented, env.GRADER_TOKEN)) return "grader";
   if (tokenMatches(presented, env.APP_TOKEN)) return "app";
+  if (tokenMatches(presented, env.REGISTRY_TOKEN)) return "registry";
   return null;
 }
 
@@ -144,7 +145,7 @@ export function roleFor(request, env) {
 //   wiring bug). via: "token" | "access" | "internal".
 export const AUDIT_ACTIONS = ["label", "source_pref", "left_out_grade", "expansion_approve", "expansion_reject", "expansion_reopen",
   "expansion_compiled", "requeue", "rescue", "recall_load", "admin_run", "grade_override",
-  "golden_load", "push_subscribe", "push_unsubscribe"];
+  "golden_load", "push_subscribe", "push_unsubscribe", "registry_sync", "registry_edit"];
 export const AUDIT_MAX_LIST = 500;
 export const AUDIT_MAX_BYTES = 8192;
 const rayOf = (request) => {
@@ -153,6 +154,13 @@ const rayOf = (request) => {
 
 export function whoFor(role, request) {
   return { actor: role, via: "token", request_id: rayOf(request) };
+}
+
+// The caller's universe (phase 4 I11). One analyst today; never read from a body or a query.
+export function universeOf(who) { // eslint-disable-line no-unused-vars
+  const u = "u1";
+  if (!/^u[0-9]{1,6}$/.test(u)) throw new Error("bad universe");
+  return u;
 }
 
 async function sha256hex(s) {
