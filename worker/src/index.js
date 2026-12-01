@@ -23,6 +23,7 @@
 //   app   : GET /v1/recs (app, admin: the recommendations list; RECS=on, else 409; recommend.js)
 //   admin : POST /v1/admin/recs/sec-seed (admin: queue SEC accessions; RECS=on, else 409; rec-sec-seed.js)
 //   admin : POST /v1/admin/recs/probe (admin: probe one feed; RECS=on, else 409; rec-probes.js)
+//   app   : POST /v1/recs/decide (app, admin: approve, apply, snooze, reopen, set_website, reject on open/snoozed; additive registry writes only; RECS=on, else 409; rec-decide.js)
 //   admin : POST /v1/admin/ingest, /v1/admin/enrich, /v1/admin/requeue, /v1/admin/aux-ingest (and grade without a claim),
 //           POST /v1/admin/bill-lines (one pass of the bill autonomy lines; bill-lines.js),
 //           POST /v1/admin/recall (loads the recall events; recall.js),
@@ -122,6 +123,7 @@ import { recommendTick, recsRoute } from "./recommend.js"; // Phase 4 recommenda
 import { recSecSeedRoute } from "./rec-sec-seed.js"; // Phase 4 SEC seed (admin; dark: RECS=on)
 import { recProbeRoute } from "./rec-probes.js"; // Phase 4 feed probes (admin; dark: RECS=on)
 import { recsOff } from "./rec-meta.js"; // Phase 4 recommendations switch (409 when RECS is not on)
+import { recDecide, recsOn } from "./rec-decide.js"; // Phase 4 recommendation decisions and the portal panel switch (dark: RECS=on)
 
 // Exported for the /v1 auth walk (test/v1-auth-walk.test.js); no behaviour change.
 export const ALLOW = {
@@ -177,6 +179,7 @@ export const ALLOW = {
   "GET /v1/recs": ["app", "admin"],
   "POST /v1/admin/recs/sec-seed": ["admin"],
   "POST /v1/admin/recs/probe": ["admin"],
+  "POST /v1/recs/decide": ["app", "admin"],
   // Zenith show (phase 0): the Coverage page's ops strip (news-monitor-db, SELECT only).
   "GET /v1/news-ops": ["app", "admin"],
   // Zenith show (phase 0): the recall scoreboard (recall.js); the event list is loaded by admin only.
@@ -779,7 +782,7 @@ export default {
     // Phase 3: the portal. Handlers that live here or in auxiliary.js and tuning.js arrive through deps.
     if (url.pathname === "/p" || url.pathname.startsWith("/p/") || url.pathname.startsWith("/s/")) {
       return portal(request, env, url, { feedback: (b, w) => feedback(env, b, w), auxFeedback: (b, w) => auxFeedback(env, b, w),
-        tickers: COVERED.tickers, muted: MUTED_SQL, ctx });
+        tickers: COVERED.tickers, muted: MUTED_SQL, ctx, recDecide: (b, w) => recDecide(env, b, w), recsOn: recsOn(env) });
     }
     if (url.pathname === "/m" || url.pathname.startsWith("/m/")) {
       return mobile(request, env, url, { feedback: (body, w) => feedback(env, body, w), tickers: COVERED.tickers });
@@ -868,6 +871,7 @@ export default {
       case "GET /v1/recs": return recsRoute(env, url, who);
       case "POST /v1/admin/recs/sec-seed": return recsOff(env) ?? recSecSeedRoute(env, await readJson(request), who);
       case "POST /v1/admin/recs/probe": return recsOff(env) ?? recProbeRoute(env, await readJson(request), who);
+      case "POST /v1/recs/decide": return recsOff(env) ?? recDecide(env, await readJson(request), who);
       // Zenith show (phase 0)
       case "GET /v1/news-ops": return newsOps(env);
       case "GET /v1/recall": return recallRoute(env, url, role);

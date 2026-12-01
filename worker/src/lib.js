@@ -145,7 +145,7 @@ export function roleFor(request, env) {
 //   wiring bug). via: "token" | "access" | "internal".
 export const AUDIT_ACTIONS = ["label", "source_pref", "left_out_grade", "expansion_approve", "expansion_reject", "expansion_reopen",
   "expansion_compiled", "requeue", "rescue", "recall_load", "admin_run", "grade_override",
-  "golden_load", "push_subscribe", "push_unsubscribe", "registry_sync", "registry_edit", "rec_seed"];
+  "golden_load", "push_subscribe", "push_unsubscribe", "registry_sync", "registry_edit", "rec_seed", "rec_approve", "rec_apply", "rec_reject", "rec_snooze", "rec_reopen", "rec_website"];
 export const AUDIT_MAX_LIST = 500;
 export const AUDIT_MAX_BYTES = 8192;
 const rayOf = (request) => {

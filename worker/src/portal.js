@@ -26,6 +26,7 @@ import { briefView } from "./portal-brief.js";
 import { pushRoute } from "./push-routes.js";
 import { itemView } from "./portal-item.js";
 import { archiveView } from "./portal-archive.js";
+import { recsView } from "./portal-recs.js";
 
 // One line per view; each later part replaces its own line (and adds one import).
 export const VIEWS = {
@@ -39,6 +40,7 @@ export const VIEWS = {
   brief: briefView,
   item: itemView,
   archive: archiveView,
+  recs: recsView,
 };
 
 // Every path the portal serves: { method, path } plus how it is handled. A path
@@ -55,8 +57,10 @@ export const ROUTES = [
   { method: "GET", path: "/p/brief", view: "brief" },
   { method: "GET", path: "/p/item", view: "item" },
   { method: "GET", path: "/p/archive", view: "archive" },
+  { method: "GET", path: "/p/recs", view: "recs" },
   { method: "POST", path: "/p/api/feedback", api: "coverage" },
   { method: "POST", path: "/p/api/aux-feedback", api: "aux" },
+  { method: "POST", path: "/p/api/recs/decide", recs: "decide" },
   { method: "GET", path: "/p/api/push/key", push: "key" },
   { method: "POST", path: "/p/api/push/subscribe", push: "subscribe" },
   { method: "POST", path: "/p/api/push/unsubscribe", push: "unsubscribe" },
@@ -185,7 +189,7 @@ function logout(request, url, mode) {
 async function pair(request, env, url, auth, deps, now) {
   if (auth.mode !== "session") return notFound();
   const nonce = newNonce();
-  const done = (body) => htmlResponse(page({ title: "Pair a device", active: "", body, nonce, mode: auth.mode }), nonce);
+  const done = (body) => htmlResponse(page({ title: "Pair a device", active: "", body, nonce, mode: auth.mode, recs: deps.recsOn === true }), nonce);
   if (request.method !== "POST") {
     const res = done(html`<p>A pairing code signs in one more device (for example this phone's home-screen app). It works once, for 10 minutes.</p>
 <form class="pair" method="post" action="${ROUTES.find((x) => x.pair).path}"><button type="submit">Make a pairing code</button></form>`);
@@ -245,16 +249,34 @@ async function label(kind, request, url, auth, deps) {
   return messagePage("Not saved", `Not saved: ${err}`, res.status, { link: [safeReturn(raw.return), "Back"] });
 }
 
+// --- Recommendation decisions (phase 4; dark: RECS=on) -------------------------------
+// JSON bodies only. The handler (rec-decide.js recDecide) arrives as deps.recDecide; this file never
+// imports it. With RECS off: 409 before the body is read, with no statement.
+async function recsDecide(request, url, auth, deps) {
+  if (!sameOrigin(request, url)) return forbiddenJson();
+  if (deps.recsOn !== true) return jsonP({ error: "recommendations are off" }, 409);
+  if (contentType(request) !== "json") return unsupported();
+  if (typeof deps.recDecide !== "function") return jsonP({ error: "recommendations unavailable" }, 500);
+  try {
+    const body = await readBody(request, "json");
+    return withPortalHeaders(await deps.recDecide(body, await whoForPortal(auth, request)));
+  } catch {
+    console.error("portal view failed", "recs-decide");
+    return jsonP({ error: "not saved" }, 500);
+  }
+}
+
 // --- Views --------------------------------------------------------------------------
 async function renderView(name, request, env, url, auth, deps, now) {
   const view = VIEWS[name];
   const nonce = newNonce();
   let res;
   try {
-    const vctx = { env, url, request, auth, who: await whoForPortal(auth, request), tickers: deps.tickers || [], muted: deps.muted, now, nonce };
+    const vctx = { env, url, request, auth, who: await whoForPortal(auth, request), tickers: deps.tickers || [], muted: deps.muted, now, nonce,
+      recsOn: deps.recsOn === true };
     const out = await view(vctx);
     const status = out?.status || 200;
-    const doc = page({ title: out?.title, active: out?.active ?? name, body: out?.body, nonce, mode: auth.mode });
+    const doc = page({ title: out?.title, active: out?.active ?? name, body: out?.body, nonce, mode: auth.mode, recs: deps.recsOn === true });
     res = htmlResponse(request.method === "HEAD" ? null : doc, nonce, status);
   } catch {
     console.error("portal view failed", name);
@@ -268,7 +290,7 @@ async function renderView(name, request, env, url, auth, deps, now) {
 }
 
 // --- Router -------------------------------------------------------------------------
-// deps: { feedback(body, who), auxFeedback(body, who), tickers, muted, ctx, now?, fetchImpl? }
+// deps: { feedback(body, who), auxFeedback(body, who), tickers, muted, ctx, now?, fetchImpl?, recDecide(body, who)?, recsOn? }
 export async function portal(request, env, url, deps = {}) {
   if (url.pathname.startsWith("/s/")) return staticResponse(request, url, env);
   const now = typeof deps.now === "function" ? deps.now() : Date.now();
@@ -301,6 +323,7 @@ export async function portal(request, env, url, deps = {}) {
   if (r.redirect) return redirect(pathOf(r.redirect), 302);
   if (r.pair) return pair(request, env, url, auth, deps, now);
   if (r.api) return label(r.api, request, url, auth, deps);
+  if (r.recs) return recsDecide(request, url, auth, deps);
   if (r.push) return pushRoute(r.push, request, env, url, auth, { now });
   if (r.view === "companies" && url.searchParams.has("t")) {
     const t = String(url.searchParams.get("t") || "").trim().toUpperCase();
