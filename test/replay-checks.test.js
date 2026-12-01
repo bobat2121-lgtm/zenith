@@ -6,7 +6,7 @@ import test, { mock } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { hookJsonImports, zenithDb, newsDb, TOKENS } from "./helpers/worker-env.js";
-import { SYN_SOURCES } from "./helpers/syn-quotes.js";
+import { SYN_SOURCES, FIGURE_SENTENCES } from "./helpers/syn-quotes.js";
 
 hookJsonImports();
 const GC = await import("../worker/src/grade-checks.js");
@@ -47,6 +47,8 @@ function spyEnv(env) {
 
 const EXCERPT = "Testco crews won orders worth $1.4 million from the depot network this spring.";
 const DOC = "An opening part of the stored golden page about crews and depots.\nA second order worth $2.6 million for the northern plant was signed later.";
+// A synthetic sentence with a party (the Example Agency) and a figure ($1.4 million).
+const FIGURE_SENTENCE = FIGURE_SENTENCES[0];
 const FACT = { kind: "usd", value: 1400000, quote: "crews won orders worth $1.4 million", src: "excerpt" };
 
 test("RP-1: one row per accepted replay grade, read by the primary key, from the latest pass of its golden id and ticker", async () => {
@@ -168,6 +170,51 @@ test("RP-5: the loader is called once with the replay grades' keys; ok, over_bud
   assert.deepEqual([detailOf(a).status, detailOf(b).status, detailOf(c).status], ["ok", "over_budget", "none"]);
   assert.deepEqual(rows(base).map((r) => r.universe_id), ["u-syn", "u-syn", "u-syn"]);
   assert.ok(!seen.some((sql) => /\bgolden_items\b/.test(sql)), "no golden_items statement");
+});
+
+test("RP-7: the ask is the arm's, never the live switches; golden texts stand for the Worker's own in the entity and relation checks", async () => {
+  const OFF = { FACTS_ASK: "off", RULES_ASK: "off", GROUND_CHECK: "off" };
+  const ON = { FACTS_ASK: "on", RULES_ASK: "on", GROUND_CHECK: "on", GROUND_HOLD: "on" };
+  const flagsOf = (r) => JSON.parse(r.flags_json);
+  // A treated arm with every live switch off: the arm's components set the ask and raise its flags.
+  const env = newEnv(OFF);
+  storedGrade(env, 71, { why: "Orders worth $1.4 million" });
+  storedGrade(env, 72, { why: "Synthetic why, nothing to count" });
+  const { fn } = stub({
+    "71|TST|1": { status: "ok", texts: [text("title", "Synthetic golden title for Testco Robotics", 1), text("excerpt", FIGURE_SENTENCE, 1)] },
+    "72|TST|1": { status: "ok", texts: [text("excerpt", "Crews won orders from the depot network this spring.", 1)] },
+  });
+  const grades = [
+    { item_id: 71, score: 72, why: "Orders worth $1.4 million", relations: [{ name: "Example Agency" }, { name: "Nowhere Partners" }] },
+    { item_id: 72, score: 72, why: "Synthetic why, nothing to count" },
+  ];
+  await check(env, { body: body(grades), res: answer([result(71), result(72)]), loadTexts: fn });
+  const [a, b] = rows(env);
+  assert.deepEqual(detailOf(a).ask, { facts: 1, rules: 1, check: "hold" });
+  assert.ok(flagsOf(a).includes("facts_missing"), "a figure and no facts on a facts arm");
+  assert.ok(flagsOf(a).includes("rules_missing"), "a scored grade with no cited rule on a rules arm");
+  // Entity: the golden title names the synthetic company; a golden excerpt without it is absent.
+  assert.equal(a.entity, "named");
+  assert.deepEqual(detailOf(a).entity, { verdict: "named", where: "shown" });
+  assert.equal(b.entity, "absent");
+  assert.ok(flagsOf(b).includes("entity_absent"));
+  // Relation parties are searched in the golden texts.
+  const parties = detailOf(a).facts.filter((f) => f.origin === "relation").map((f) => [f.value, f.verdict]);
+  assert.deepEqual(parties, [["Example Agency", "verified"], ["Nowhere Partners", "not_found"]]);
+
+  // A note arm (hold false) and a control arm with every live switch on.
+  for (const [arm, ask] of [
+    [{ ...ARM, components: ["check"], hold: false }, { facts: 0, rules: 0, check: "note" }],
+    [CONTROL, { facts: 0, rules: 0, check: null }],
+  ]) {
+    const e = newEnv(ON);
+    storedGrade(e, 73, { why: "Orders worth $1.4 million" });
+    await replayChecks(e, { replay_id: REPLAY, universe: "u1", arm, body: body([{ item_id: 73, score: 72, why: "Orders worth $1.4 million" }]),
+      res: answer([result(73)]), loadTexts: stub({ "73|TST|1": { status: "ok", texts: [text("excerpt", FIGURE_SENTENCE, 1)] } }).fn }, { sources: SYN_SOURCES });
+    const [r] = rows(e);
+    assert.deepEqual(detailOf(r).ask, ask);
+    assert.ok(!flagsOf(r).includes("facts_missing") && !flagsOf(r).includes("rules_missing"), "no facts or rules asked by this arm");
+  }
 });
 
 test("RP-6: fail-open: a loader that throws, a store that fails and an unreadable answer never throw", async () => {
