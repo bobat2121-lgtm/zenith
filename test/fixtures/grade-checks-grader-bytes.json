@@ -1,0 +1,21 @@
+{
+ "about": "KC-B1 (test/grade-checks-grader-bytes.test.js): status and SHA-256 of each grader route's answer, synthetic rows, recorded on the base commit",
+ "digests": {
+  "GET /v1/labels": "200 984695ac87971389c1262026b3df3843c033b4dd5b72df039875c89820106ba5",
+  "GET /v1/recent?ticker=TST": "200 28e22996e257be032a56830b121deac1e3aa51e97a95116f8b643014f6753623",
+  "GET /v1/recent": "400 f0c814f78b4beaded878a1a6d6dcb5182ad0b6b2ecb26e8e8e4ea150e1b46e7e",
+  "GET /v1/aux/recent": "200 33765a30644c23cda77e527e1d6fc83b75bd308a9112e92a917b298e26fc854c",
+  "GET /v1/aux/labels": "200 94dc3b36674235da9884802cf9beceb4a84149772322034c68359f401d12508e",
+  "GET /v1/stats": "200 cc5f2fc18bf9c57ead673ed04092c78311e2cec5e0ef8d0d46ef8347c9909a9d",
+  "POST /v1/queue/claim": "200 7656ed251b582d7d761b8da4d3f6af6af63edd54e1eb8ed10044f0e2dfd8c7f1",
+  "POST /v1/grades": "200 276ca183a9c331816ba3248685c671bfe0b6d76161c461adf7460dba7f916fe0",
+  "POST /v1/grades (resubmitted)": "200 ee8e9a0242bf8ce078b43885813e75518b30b9e7ed05ce83206355a5faf4d817",
+  "POST /v1/grades (400 no claim)": "400 e4fc2e837c47afb82391f1b645d43c65a6972da5f1ee91cfa6455f43de871f3a",
+  "POST /v1/aux/claim": "200 fe2a2683f4d37bef719ed868d4f299b6bb00f5dbb06b0c9c45a003e106c16135",
+  "POST /v1/aux/grades": "200 706642b6df068b3abecd9537f68f1cc89e9c3d8376b8ad286f42b7007470b2b6",
+  "POST /v1/headlines/claim": "200 3db22a77d5e635f67f3d85672569d4564d8a1d894cbd6740ec7eaf729d1f76eb",
+  "POST /v1/headlines": "200 68beef48f581c2ca3649be9052ab4d69e1e37fc20b1022c3f89e68580c318521",
+  "POST /v1/replay/claim": "200 d121f057333d89a41351938f9ae7efc38980b0ec1fbc2c0eaece26066edd29d3",
+  "POST /v1/replay/grades": "200 cbba6a89b011da7c35aad8970c0673e15b7fd419fbbb02ce429a24c76dabea2f"
+ }
+}
