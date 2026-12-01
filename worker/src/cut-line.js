@@ -22,13 +22,16 @@ export const ITEMS_OUT_MAX = 8;
 const ITEM_NO = /^\d{1,2}(?:\.\d{1,2})?[A-Z]?$/;
 const KINDS = ["page", "sec", "pdf", "fedreg", "feed"];
 
-// ?1 JSON array of excerpt hashes, ?2 pipeline, ?3 universe. CROSS JOIN keeps the order: doc_cuts by its
-// excerpt index, then doc_texts by primary key; the columns read stop before body. The unary plus on the
-// pipeline term keeps the planner off doc_cuts_item, whose (pipeline) prefix alone would walk a pipeline's rows.
+// ?1 JSON array of excerpt hashes, ?2 pipeline, ?3 universe, ?4 JSON array of the claimed item ids. CROSS JOIN
+// keeps the order: doc_cuts by its item index (pipeline, item_id), so only the claimed items' own cut rows are
+// read however many other items share an excerpt, then doc_texts by primary key; the columns read stop before
+// body. The unary plus on the excerpt term keeps the planner off doc_cuts_excerpt, whose rows grow with every
+// item that repeats an excerpt.
 export const CUT_ROWS_SQL = `SELECT k.id AS cut_id, k.item_id, k.excerpt_sha, k.doc_id, k.source_kind, k.chars_in, k.anchored, k.tail_sections, k.sent_long, k.figs_out,
        k.rebuilt, json_extract(k.detail_json, '$.items.out') AS items_out_list, d.chars, d.full_chars, d.truncated, d.parts_json
   FROM doc_cuts k CROSS JOIN doc_texts d ON d.id = k.doc_id
- WHERE k.excerpt_sha IN (SELECT value FROM json_each(?1)) AND +k.pipeline = ?2 AND d.universe_id = ?3
+ WHERE k.pipeline = ?2 AND k.item_id IN (SELECT value FROM json_each(?4)) AND +k.excerpt_sha IN (SELECT value FROM json_each(?1))
+   AND d.universe_id = ?3
  ORDER BY k.id DESC LIMIT 240`;
 // ?1 pipeline, ?2 JSON array of item ids, ?3 universe: the documents of the items with no cut row of their own.
 export const DOC_ROWS_SQL = `SELECT d.id AS doc_id, d.item_id, d.source_kind, d.chars, d.full_chars, d.truncated, d.parts_json
@@ -70,9 +73,11 @@ async function lookup(env, pipeline, items) {
     keys.push({ id: idOf(it?.item_id), shown: typeof excerpt === "string" && excerpt ? excerpt.length : 0,
       sha: typeof excerpt === "string" && excerpt ? await sha256Hex(excerpt) : null });
   }
-  const shas = [...new Set(keys.map((k) => k.sha).filter(Boolean))];
-  const cutRows = shas.length
-    ? (await db.prepare(CUT_ROWS_SQL).bind(JSON.stringify(shas), pipeline, universe).all()).results || []
+  const keyed = keys.filter((k) => k.id !== null && k.sha);
+  const shas = [...new Set(keyed.map((k) => k.sha))];
+  const cutIds = [...new Set(keyed.map((k) => k.id))];
+  const cutRows = keyed.length
+    ? (await db.prepare(CUT_ROWS_SQL).bind(JSON.stringify(shas), pipeline, universe, JSON.stringify(cutIds)).all()).results || []
     : [];
   const out = new Map();
   const need = [];
