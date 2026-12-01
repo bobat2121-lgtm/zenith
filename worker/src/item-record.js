@@ -136,6 +136,24 @@ export const AUDIT_LABEL_SQL = `SELECT id, at, actor, via, action FROM audit_log
 // what the twin's input stamps are compared with (title_differs).
 export const AUX_TWIN_SQL = "SELECT a.id, a.state, a.skip_reason, a.title FROM aux_items a WHERE a.nm_rowid = ?1 AND a.universe_id = ?2";
 export const COVERAGE_TWIN_SQL = "SELECT c.id, c.ticker, c.state, c.skip_reason, c.role, c.title FROM items c WHERE c.nm_rowid = ?1 AND c.universe_id = ?2";
+// Check results (CHECKS_PAGE): the shadow checks of this item's grades in its own pipeline, newest first, found by
+// grade_checks_item (pipeline, item_id, grade_id), named so the planner never walks the whole pipeline in grade order. Off (unset, "off" or any value but "on"): no statement, no `checks` key.
+// On: each kind of result shows only 14 days after its own shadow start, per pipeline (the grade's own): the auto lines
+// (figures found by value, entity, rule ids) after the pipeline's first check row; the fact verdicts and quotes after
+// meta grounding_shadow_since_<pipeline>. Both starts are read once per 10 minutes an isolate.
+export const checksPageOn = (env) => String(env?.CHECKS_PAGE ?? "").trim().toLowerCase() === "on";
+export const CHECKS_MAX = 10;
+export const CHECKS_SHADOW_MS = 14 * 86_400_000;
+export const CHECKS_MEMO_MS = 10 * 60_000;
+export const CHECKS_SINCE_KEYS = Object.freeze({ coverage: "grounding_shadow_since_coverage", aux: "grounding_shadow_since_aux" });
+export const CHECKS_SQL = `SELECT k.grade_id, k.pipeline, k.v, k.mode, k.at, k.score, k.raw, k.sent_facts, k.served_text, k.figures, k.figures_ok, k.figures_auto,
+       k.facts, k.facts_ok, k.facts_bad, k.facts_grader, k.entity, k.rules, k.rules_unknown, k.flags_json, k.detail_json
+  FROM grade_checks k INDEXED BY grade_checks_item WHERE k.pipeline = ?1 AND k.item_id = ?2 AND k.universe_id = ?3 ORDER BY k.grade_id DESC, k.v DESC LIMIT ${CHECKS_MAX + 1}`;
+// ?1 pipeline: the pipeline's auto-check start (its first check row, the earliest `at`), walked on grade_checks_at, only once
+// grade_checks_item finds one row of the pipeline: a pipeline with no check row yet answers no row without walking the others.
+export const CHECKS_START_SQL = "SELECT (SELECT at FROM grade_checks WHERE +pipeline = ?1 ORDER BY at LIMIT 1) AS at WHERE EXISTS (SELECT 1 FROM grade_checks INDEXED BY grade_checks_item WHERE pipeline = ?1)";
+// ?1 the pipeline's meta key: its fact shadow start.
+export const CHECKS_SINCE_SQL = "SELECT value FROM meta WHERE key = ?1";
 // Document store (DOC_STORE): the item's stored documents, newest first, metadata only (never the text); found by
 // doc_texts' unique (pipeline, item_id, sha) index.
 export const DOCS_MAX = 5;
@@ -314,6 +332,62 @@ async function readDocs(db, kind, id, universe) {
   }
 }
 
+// Check results (CHECKS_PAGE). The two shadow starts of a pipeline, { start, since } in ms or null, kept 10 minutes an
+// isolate (for the same database binding); a failed read is not kept.
+const checksMemo = new Map();
+const isoMs = (v) => (typeof v === "string" && v.length <= 40 && Number.isFinite(Date.parse(v)) ? Date.parse(v) : null);
+async function checksStarts(db, pipeline, now) {
+  const m = checksMemo.get(pipeline);
+  if (m && m.db === db && now >= m.t && now - m.t < CHECKS_MEMO_MS) return m;
+  const [s, f] = await Promise.all([db.prepare(CHECKS_START_SQL).bind(pipeline).first(),
+    db.prepare(CHECKS_SINCE_SQL).bind(CHECKS_SINCE_KEYS[pipeline]).first()]);
+  const out = { db, t: now, start: isoMs(s?.at), since: isoMs(f?.value) };
+  checksMemo.set(pipeline, out);
+  return out;
+}
+const word = (v, max) => (typeof v === "string" && v ? [...v].slice(0, max).join("") : null);
+const count = (v) => Math.max(0, Math.trunc(Number(v) || 0));
+// The grader's facts and the relation parties of one check (detail_json facts), as the page lists them: kind, value,
+// verdict, where found and the quote (at most 200 characters). Auto facts are the "found by value" count.
+function factChecks(d) {
+  const facts = Array.isArray(d.facts) ? d.facts : [];
+  return facts.filter((f) => f && typeof f === "object" && (f.origin === "grader" || f.origin === "relation")).slice(0, 30).map((f) => ({
+    origin: f.origin, kind: word(f.kind, 20), value: typeof f.value === "number" && Number.isFinite(f.value) ? f.value : word(f.value, 80),
+    cur: word(f.cur, 3), verdict: word(f.verdict, 24), found_in: word(f.found_in, 20), seen: f.seen === 1 || f.seen === 0 ? f.seen : null,
+    quote: word(f.quote, 200) }));
+}
+// One check row. The auto lines always; the fact verdicts, quotes and flags only once the fact shadow is over.
+function checkRow(r, facts) {
+  const d = cutDetail(r.detail_json);
+  const ids = Array.isArray(d.rules) ? d.rules.filter((x) => x && typeof x === "object" && typeof x.id === "string") : null;
+  const row = { grade_id: r.grade_id, pipeline: r.pipeline, v: r.v, mode: r.mode, at: r.at, score: r.score ?? null, served_text: count(r.served_text),
+    figures: count(r.figures), figures_auto: count(r.figures_auto), entity: word(r.entity, 20), rules: count(r.rules),
+    rules_cited: ids ? ids.filter((x) => x.origin === "cited").length : null, rules_unknown: count(r.rules_unknown) };
+  if (!facts) return row;
+  return { ...row, raw: word(r.raw, 12), sent_facts: count(r.sent_facts), figures_ok: count(r.figures_ok), facts: count(r.facts),
+    facts_ok: count(r.facts_ok), facts_bad: count(r.facts_bad), facts_grader: count(r.facts_grader),
+    flags: list(r.flags_json).filter((x) => typeof x === "string").map((x) => word(x, 40)), fact_checks: factChecks(d) };
+}
+// { status: "shadow", shown_from } while the pipeline's auto checks are younger than 14 days (shown_from null before the
+// first check row); else { status: "ok", facts_shown, facts_from, rows (at most CHECKS_MAX), more }; "unavailable" with no
+// rows when a read throws. The rest of the record is unchanged either way.
+async function readChecks(db, kind, id, universe) {
+  try {
+    const now = Date.now();
+    const g = await checksStarts(db, kind, now);
+    if (g.start === null || now - g.start < CHECKS_SHADOW_MS) {
+      return { status: "shadow", shown_from: g.start === null ? null : new Date(g.start + CHECKS_SHADOW_MS).toISOString() };
+    }
+    const facts = g.since !== null && now - g.since >= CHECKS_SHADOW_MS;
+    const part = capped(rowsOf(await db.prepare(CHECKS_SQL).bind(kind, id, universe).all()), CHECKS_MAX);
+    return { status: "ok", facts_shown: facts ? 1 : 0,
+      facts_from: facts || g.since === null ? null : new Date(g.since + CHECKS_SHADOW_MS).toISOString(),
+      rows: part.rows.map((r) => checkRow(r, facts)), more: part.more };
+  } catch {
+    return { status: "unavailable", rows: [], more: false };
+  }
+}
+
 // Cut record: { status: "ok", rows (at most CUTS_MAX: the counts, the filing items left out, the tail headings, rebuilt,
 // the excerpt's short hash), more }, or "unavailable" with no rows when the read throws; the rest of the record is
 // unchanged either way.
@@ -390,7 +464,7 @@ function itemPart(kind, r, tickers) {
 // loadItemRecord(db, { kind, id, tickers, muted, universe }) -> the record, or null for an unknown
 // item (or one of another universe). R1 first; the rest in parallel. Throws only when R1, R2, R3 or
 // the twin's reads throw (itemRoute answers 500).
-export async function loadItemRecord(db, { kind, id, tickers = [], muted, universe = "u1", fold = false, fullWhy = false, reads = false } = {}) {
+export async function loadItemRecord(db, { kind, id, tickers = [], muted, universe = "u1", fold = false, fullWhy = false, reads = false, checks: checksOn = false } = {}) {
   if (!ITEM_KINDS.includes(kind) || !Number.isInteger(id)) return null;
   const aux = kind === "aux";
   const r = await db.prepare(aux ? auxItemSql(muted) : itemSql(muted)).bind(id, universe).first();
@@ -406,6 +480,7 @@ export async function loadItemRecord(db, { kind, id, tickers = [], muted, univer
   const stamps = await readStamps(db, [{ kind, grades: own.grades, title: r.title },
     ...(twin?.grades.length ? [{ kind: twin.kind, grades: twin.grades, title: twin.title }] : [])]);
   const documents = await readDocs(db, kind, id, universe); // document store (DOC_STORE)
+  const checks = checksOn ? await readChecks(db, kind, id, universe) : null; // CHECKS_PAGE: check results, after the shadow
   const cuts = await readCuts(db, kind, id, universe); // cut record (CUT_MANIFEST)
   const moreReads = reads ? await readReads(db, kind, id, universe) : null; // MORE_VIEW: what the grader read with more
   const current = own.grades.find((g) => g.grade_id === r.grade_id) || null;
@@ -441,6 +516,7 @@ export async function loadItemRecord(db, { kind, id, tickers = [], muted, univer
     truncated: own.truncated,
     stamps,
     documents,
+    ...(checks === null ? {} : { checks }), // CHECKS_PAGE
     cuts,
     ...(moreReads === null ? {} : { reads: moreReads }), // MORE_VIEW
   };
@@ -454,7 +530,7 @@ export async function itemRoute(env, url, { tickers = [], muted, who } = {}) {
   try {
     // DUP_FOLD: the guard word and current, on unless "off".
     const record = await loadItemRecord(env.DB, { kind: q.kind, id: q.id, tickers, muted, universe: ledgerUniverse(who), fold: dupFoldOn(env),
-      fullWhy: fullWhyOn(env), reads: moreViewOn(env) }); // FULL_WHY, MORE_VIEW
+      fullWhy: fullWhyOn(env), reads: moreViewOn(env), checks: checksPageOn(env) }); // FULL_WHY, MORE_VIEW, CHECKS_PAGE
     if (!record) return json({ error: "unknown item" }, 404);
     return json(record);
   } catch (e) {
