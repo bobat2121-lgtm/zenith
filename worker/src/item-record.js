@@ -149,8 +149,9 @@ export const CHECKS_SINCE_KEYS = Object.freeze({ coverage: "grounding_shadow_sin
 export const CHECKS_SQL = `SELECT k.grade_id, k.pipeline, k.v, k.mode, k.at, k.score, k.raw, k.sent_facts, k.served_text, k.figures, k.figures_ok, k.figures_auto,
        k.facts, k.facts_ok, k.facts_bad, k.facts_grader, k.entity, k.rules, k.rules_unknown, k.flags_json, k.detail_json
   FROM grade_checks k INDEXED BY grade_checks_item WHERE k.pipeline = ?1 AND k.item_id = ?2 AND k.universe_id = ?3 ORDER BY k.grade_id DESC, k.v DESC LIMIT ${CHECKS_MAX + 1}`;
-// ?1 pipeline: the pipeline's auto-check start (its first check row, the earliest `at`), walked on grade_checks_at.
-export const CHECKS_START_SQL = "SELECT at FROM grade_checks WHERE +pipeline = ?1 ORDER BY at LIMIT 1";
+// ?1 pipeline: the pipeline's auto-check start (its first check row, the earliest `at`), walked on grade_checks_at, only once
+// grade_checks_item finds one row of the pipeline: a pipeline with no check row yet answers no row without walking the others.
+export const CHECKS_START_SQL = "SELECT (SELECT at FROM grade_checks WHERE +pipeline = ?1 ORDER BY at LIMIT 1) AS at WHERE EXISTS (SELECT 1 FROM grade_checks INDEXED BY grade_checks_item WHERE pipeline = ?1)";
 // ?1 the pipeline's meta key: its fact shadow start.
 export const CHECKS_SINCE_SQL = "SELECT value FROM meta WHERE key = ?1";
 // Document store (DOC_STORE): the item's stored documents, newest first, metadata only (never the text); found by
