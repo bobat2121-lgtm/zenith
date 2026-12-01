@@ -228,7 +228,7 @@ export async function todayView(vctx) {
   const placed = placeToday(rows, raisedRes?.results || [], { on, rowBand: ROW_BAND, splitRows, limit: T1_LIMIT, lift, owner });
   const split = placed.split;
   const returnTo = todayHref(range, { rejects: showRejects });
-  const card = (r) => itemCard(r, { kind: "coverage", now, returnTo, extra: placed.extraOf(r) });
+  const card = (r) => itemCard(r, { kind: "coverage", now, returnTo, extra: placed.extraOf(r), grade: vctx.grade ?? null });
   const cardL = ledger ? (r) => html`${card(r)}${recordLink(r)}` : card;
 
   const groups = SECTIONS.map(([band, label]) => [label, placed.sections[band] || []]).filter(([, list]) => list.length);
@@ -243,7 +243,7 @@ export async function todayView(vctx) {
   const dups = dupFoldOn(env) ? await loadDups(db, tickers, muted, range, shownCards.map((r) => r.id)) : null;
   const cardF = dups ? (r) => { const f = foldOf(dups.folds, r.id); return html`${cardL(r)}${f ? dupsBlock(f, r.id, now) : ""}`; } : cardL;
   const aloneCard = (r) => html`${itemCard(r, { kind: "coverage", now, returnTo, extra: { badges: ["duplicate of a card not shown"],
-    meta: [`shown on its own: ${DUP_CHECK_TEXT[r.alone] || r.alone}`] } })}${ledger ? recordLink(r) : ""}`;
+    meta: [`shown on its own: ${DUP_CHECK_TEXT[r.alone] || r.alone}`] }, grade: vctx.grade ?? null })}${ledger ? recordLink(r) : ""}`;
   const aloneSection = dups?.alone.length ? html`<h2>Duplicates shown on their own</h2>
 <p class="meta">Each was graded a duplicate of a card this page cannot show under it.</p>${dups.alone.map(aloneCard)}${
   dups.aloneMore ? html`<p class="meta">More may exist in this range: pick a shorter range.</p>` : ""}` : "";

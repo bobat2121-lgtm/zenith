@@ -27,6 +27,7 @@ import { pushRoute } from "./push-routes.js";
 import { itemView } from "./portal-item.js";
 import { archiveView } from "./portal-archive.js";
 import { recsView } from "./portal-recs.js";
+import { ownerScale, gradeHelp } from "./portal-grade.js";
 
 // One line per view; each later part replaces its own line (and adds one import).
 export const VIEWS = {
@@ -211,11 +212,13 @@ async function pair(request, env, url, auth, deps, now) {
 
 // --- Labels -------------------------------------------------------------------------
 // Aux labels pass the fields POST /v1/aux/feedback reads, unchanged, so both routes
-// answer every body alike (auxiliary.js auxFeedback validates).
-const auxLabelBody = (raw) => {
+// answer every body alike (auxiliary.js auxFeedback validates). owner: OWNER_GRADES=on only; a present
+// owner_score (not undefined, null or "") is passed on as well.
+const auxLabelBody = (raw, owner = false) => {
   const body = { item_id: raw.item_id, label: raw.label };
   if (raw.note !== undefined) body.note = raw.note;
   if (raw.reason !== undefined) body.reason = raw.reason;
+  if (owner === true && raw.owner_score !== undefined && raw.owner_score !== null && raw.owner_score !== "") body.owner_score = raw.owner_score;
   return body;
 };
 
@@ -227,11 +230,11 @@ async function label(kind, request, url, auth, deps) {
   if (!raw) return type === "form" ? messagePage("Not saved", "Not saved: unreadable form.", 400) : jsonP({ error: "body must be JSON" }, 400);
   let body;
   if (kind === "coverage") {
-    const parsed = parseLabelBody(raw);
+    const parsed = parseLabelBody(raw, { owner: deps.ownerOn === true });
     if (parsed.error) return type === "form" ? messagePage("Not saved", `Not saved: ${parsed.error}.`, 400) : jsonP({ error: parsed.error }, 400);
     body = parsed.body;
   } else {
-    body = auxLabelBody(raw);
+    body = auxLabelBody(raw, deps.ownerOn === true);
   }
   const handler = kind === "coverage" ? deps.feedback : deps.auxFeedback;
   if (typeof handler !== "function") return jsonP({ error: "feedback unavailable" }, 500);
@@ -273,10 +276,13 @@ async function renderView(name, request, env, url, auth, deps, now) {
   let res;
   try {
     const vctx = { env, url, request, auth, who: await whoForPortal(auth, request), tickers: deps.tickers || [], muted: deps.muted, now, nonce,
-      recsOn: deps.recsOn === true };
+      recsOn: deps.recsOn === true, grade: deps.ownerOn === true ? ownerScale() : null };
     const out = await view(vctx);
     const status = out?.status || 200;
-    const doc = page({ title: out?.title, active: out?.active ?? name, body: out?.body, nonce, mode: auth.mode, recs: deps.recsOn === true });
+    // Owner grades: the help and the owner style and script only on a page whose body holds a grade form.
+    const graded = vctx.grade !== null && String(out?.body ?? "").includes('class="ograde"');
+    const doc = page({ title: out?.title, active: out?.active ?? name, body: graded ? html`${out?.body}${gradeHelp(vctx.grade)}` : out?.body, nonce, mode: auth.mode,
+      recs: deps.recsOn === true, owner: graded });
     res = htmlResponse(request.method === "HEAD" ? null : doc, nonce, status);
   } catch {
     console.error("portal view failed", name);
@@ -290,7 +296,7 @@ async function renderView(name, request, env, url, auth, deps, now) {
 }
 
 // --- Router -------------------------------------------------------------------------
-// deps: { feedback(body, who), auxFeedback(body, who), tickers, muted, ctx, now?, fetchImpl?, recDecide(body, who)?, recsOn? }
+// deps: { feedback(body, who), auxFeedback(body, who), tickers, muted, ctx, now?, fetchImpl?, recDecide(body, who)?, recsOn?, ownerOn? }
 export async function portal(request, env, url, deps = {}) {
   if (url.pathname.startsWith("/s/")) return staticResponse(request, url, env);
   const now = typeof deps.now === "function" ? deps.now() : Date.now();

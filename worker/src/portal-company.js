@@ -102,7 +102,7 @@ function rowCard(r, ctx) {
   const meta = [r.undated ? `first seen ${etDay(r.nm_first_seen)}` : `published ${etDay(r.published)}`];
   if (r.kind === "aux" && r.channel) meta.push(r.channel);
   const kind = r.kind === "aux" ? "aux" : "coverage";
-  return html`${itemCard(r, { kind, now: ctx.now, returnTo: ctx.returnTo, extra: { badges, meta } })}${copiesList(r.copies)}`;
+  return html`${itemCard(r, { kind, now: ctx.now, returnTo: ctx.returnTo, extra: { badges, meta }, grade: ctx.grade })}${copiesList(r.copies)}`;
 }
 
 function moreLinks(name, s, ctx) {
@@ -273,7 +273,7 @@ export async function companyView(vctx) {
   const data = await companyData(vctx.env, T, { days, section: only, now, muted: vctx.muted });
   // A ticker the portal lists but company.js does not cover (a stale deploy) reads nothing.
   if (data?.error) return { title: T, active: "companies", body: html`<p class="empty">No company data for ${T}.</p>` };
-  const ctx = { T, days, section: only, now, today: etParts(now).date, returnTo: pageHref(T, { days, section: only }) };
+  const ctx = { T, days, section: only, now, today: etParts(now).date, returnTo: pageHref(T, { days, section: only }), grade: vctx.grade ?? null };
   const dayLinks = DAY_LINKS.map((d) => html`<a href="${pageHref(T, { days: d, section: only })}"${d === days ? html` aria-current="true"` : ""}>${d} days</a>`);
   const counts = html`<p class="meta filled" data-filled="${data.filled_count}" data-filled-no-reject="${data.filled_excluding_reject_count}" data-filled-lenient="${
     data.filled_lenient_count}">${data.filled_count} of ${SECTIONS.length - 1} sections filled (${data.filled_excluding_reject_count} without rejects, ${
