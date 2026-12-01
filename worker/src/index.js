@@ -114,6 +114,7 @@ import { moreRoute } from "./more-route.js"; // MORE_READS: windows of a claimed
 import { goldenDocsRoute } from "./golden-docs.js"; // Golden documents: stored documents of golden items for a grounding replay (admin capture)
 import { bindRegistry, registryRoute, entityRoute, registryCopyRoute } from "./registry.js"; // Phase 4 registry (registry.js), read-only routes
 import { registryAdmin } from "./registry-admin.js"; // Phase 4 registry writes (admin)
+import { entityTagTick } from "./tagger.js"; // Phase 4 entity tags (dark: ENTITY_TAGS=on)
 
 // Exported for the /v1 auth walk (test/v1-auth-walk.test.js); no behaviour change.
 export const ALLOW = {
@@ -922,6 +923,9 @@ export default {
       // SEC party extraction into the expansion queue (Part B), last: it takes the
       // SEC lease after the excerpt pass has finished, and stops on 403/429.
       try { console.log("sec parties", JSON.stringify(await secParties(env))); } catch (e) { console.error("sec parties failed", e?.stack || e); }
+      // Phase 4 entity tags (tagger.js): silent, bounded, fail-open; off unless ENTITY_TAGS=on.
+      try { const r = await entityTagTick(env, { now: event.scheduledTime }); if (r.ran) console.log("entity tags", JSON.stringify(r)); }
+      catch (e) { console.warn("entity tags unavailable", String(e?.message || e).slice(0, 200)); }
       // TRIAGE: the intake stages (intake-stages.js): silent, fail-open.
       try { await intakeStages(env, { now: event.scheduledTime }); } catch (e) { console.warn("intake stages unavailable", String(e?.message || e).slice(0, 200)); }
       // Grade ledger: the daily reconciliation, in three short windows from 00:50 UTC (ledger-checks.js).

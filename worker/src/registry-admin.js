@@ -15,10 +15,18 @@
 //   retire   { rows }                      the list form (rows as add's `applied`): a retired
 //            override per row, nothing deleted
 //   guard, text_safe { rows, value }       an id's guard or text_safe override
+//   tag_probe { rows }                     the entity tags of up to 50 synthetic rows ({ pipeline,
+//            source_key, title, url, ... }) or stored rows ({ pipeline, item_id }); writes nothing
+//   retag    { from_id?, pipelines?, dry_run? }  queues a retag (meta entity_tag_retag) that the
+//            entity tags cron stage works ENTITY_TAG_BATCH rows a table a tick (tagger.js); this call
+//            deletes and writes no tag. dry_run: the tags the first rows would gain and lose; no write
 // The universe of every opinion row is the caller's (universeOf(who)); a body cannot choose another.
 import { json, nowIso, audit, universeOf, candidateName, CONTROL_RE } from "./lib.js";
 import { normalizeName, normalizeRegisterName, idNorm, wordCount, phraseOf, SCOPE_OF, NAME_KINDS, STOPWORDS } from "./entity-names.js";
 import { loadRelations } from "./relations.js";
+import { loadRegistry } from "./registry.js";
+import { auxRoute } from "./aux-route.js";
+import { probeTags, probeRow, retagDryRun, tagBatch, SQL as TAG_SQL, META_KEYS } from "./tagger.js";
 
 // Open vocabularies (no CHECK in 0026): validated here; later parts extend the lists in code.
 export const ENTITY_KINDS = Object.freeze(["company", "program", "agency", "media", "feed"]);
@@ -29,7 +37,7 @@ export const EDGE_KINDS = Object.freeze(["rival", "peer", "customer", "supplier"
 export const ID_KINDS = Object.freeze(["ticker", "cik", "uei", "usdot", "usdot_name", "tax_id", "legistar_client", "lda_id", "register_id",
   "legal_name", "display_name", "alias", "term", "register_name", "negative_alias", "trap_note"]);
 export const OVERRIDE_FIELDS = Object.freeze(["same_as", "parent_key", "retired", "text_safe", "guard"]);
-export const OPS = Object.freeze(["sync", "add", "retire", "guard", "text_safe", "dry_run"]);
+export const OPS = Object.freeze(["sync", "add", "retire", "guard", "text_safe", "dry_run", "tag_probe", "retag"]);
 // Edge kinds the news-monitor copy carries as routing data (kinds only, each with its universe).
 export const AFFECT_KINDS = Object.freeze(["watch", "customer", "program", "channel_partner", "partner", "rival", "peer", "supplier"]);
 
@@ -785,6 +793,61 @@ function planOverrides(op, rows, value, universe) {
   return { ok: true, overrides, applied };
 }
 
+// --- Entity tags (tagger.js): tag_probe and retag ------------------------------------------------------------
+const PIPELINES = ["coverage", "aux"];
+const PROBE_MAX = 50;
+const ID_MAX = 2 ** 53 - 1;
+
+// tag_probe: the live tagger on supplied or stored rows. Reads only; 0 writes.
+async function tagProbe(env, body, who) {
+  const rows = body.rows;
+  if (!Array.isArray(rows) || !rows.length || rows.length > PROBE_MAX) return json({ error: `rows must be an array of 1-${PROBE_MAX}` }, 400);
+  const reg = await loadRegistry(env, { universe: universeOf(who), maxAgeMs: 0 }); // the newest version: an edit just made applies
+  if (!reg) return json({ error: "no registry loaded" }, 409);
+  const input = [];
+  for (const r of rows) {
+    if (!isObj(r) || !PIPELINES.includes(r.pipeline)) return json({ error: "each row needs pipeline coverage or aux" }, 400);
+    if (r.item_id != null) {
+      if (!Number.isInteger(r.item_id) || r.item_id < 1 || r.item_id > ID_MAX) return json({ error: "item_id must be a positive integer" }, 400);
+      const sql = r.pipeline === "coverage" ? TAG_SQL.q5r : TAG_SQL.q5br;
+      const row = (await env.DB.prepare(sql).bind(r.item_id, r.item_id, 1).all())?.results?.[0];
+      if (!row) return json({ error: `no ${r.pipeline} item ${r.item_id}` }, 404);
+      input.push({ ...row, pipeline: r.pipeline });
+      continue;
+    }
+    for (const f of ["source_key", "title"]) if (!str(r[f], f === "title" ? 1000 : 120)) return json({ error: `each synthetic row needs ${f}` }, 400);
+    if (r.url != null && typeof r.url !== "string") return json({ error: "url must be text" }, 400);
+    const route = r.pipeline === "aux" ? auxRoute(r.source_key) : null;
+    input.push(probeRow({ ...r, entity_key: r.entity_key ?? route?.entity_key ?? null,
+      coverage_subject: r.coverage_subject ?? route?.coverage_subject === true, affects: r.affects ?? (route?.affects ? route.affects.join(",") : undefined) }));
+  }
+  return json({ ok: true, version: reg.version, rows: probeTags(input, reg) });
+}
+
+// retag: queues the replace-style retag for the cron stage (meta entity_tag_retag), or with dry_run
+// answers the counts the first ENTITY_TAG_BATCH rows of each pipeline would add and remove.
+async function retagOp(env, body, who) {
+  const fromId = body.from_id ?? 0;
+  if (!Number.isInteger(fromId) || fromId < 0 || fromId > ID_MAX) return json({ error: "from_id must be an integer 0 or more" }, 400);
+  const pipelines = body.pipelines ?? PIPELINES;
+  if (!Array.isArray(pipelines) || !pipelines.length || pipelines.some((p) => !PIPELINES.includes(p))) return json({ error: "pipelines must be a list of coverage, aux" }, 400);
+  if (body.dry_run != null && typeof body.dry_run !== "boolean") return json({ error: "dry_run must be true or false" }, 400);
+  const reg = await loadRegistry(env, { universe: universeOf(who), maxAgeMs: 0 }); // the newest version: an edit just made applies
+  if (!reg) return json({ error: "no registry loaded" }, 409);
+  if (body.dry_run === true) {
+    return json({ ok: true, dry_run: true, version: reg.version, from_id: fromId, ...(await retagDryRun(env, reg, { fromId, pipelines: [...new Set(pipelines)], n: tagBatch(env) })) });
+  }
+  const max = await env.DB.prepare(TAG_SQL.maxIds).first();
+  const to = { coverage: max?.coverage ?? null, aux: max?.aux ?? null };
+  const queue = { version: reg.version, coverage: null, aux: null, to };
+  for (const p of PIPELINES) if (pipelines.includes(p) && to[p] != null && fromId <= to[p]) queue[p] = fromId;
+  await env.DB.batch([env.DB.prepare(TAG_SQL.metaPut).bind(META_KEYS.retag, JSON.stringify(queue))]);
+  const n = PIPELINES.filter((p) => queue[p] != null).length;
+  const origin = "admin";
+  await audit(env.DB, who, { action: "registry_edit", target_kind: "registry", target_id: reg.version, after: { op: "retag", origin, n } });
+  return json({ ok: true, queued: true, to });
+}
+
 // --- The route ------------------------------------------------------------------------------------------------
 // POST /v1/admin/registry (admin). deps (tests): { relations } (a loadRelations object) for the parity.
 export async function registryAdmin(env, body, who, deps = {}) {
@@ -795,7 +858,9 @@ export async function registryAdmin(env, body, who, deps = {}) {
     if (!isObj(body.bundle)) return json({ error: "bundle must be an object" }, 400);
     return sync(env, body, who, deps);
   }
-  if (body.dry_run === true) return json({ error: "dry_run applies to sync only" }, 400);
+  if (op === "tag_probe") return tagProbe(env, body, who);
+  if (op === "retag") return retagOp(env, body, who);
+  if (body.dry_run === true) return json({ error: "dry_run applies to sync and retag only" }, 400);
   const r = await registryEdit(env, { op, entities: body.entities ?? [], ids: body.ids ?? [], edges: body.edges ?? [], parents: body.parents ?? [],
     rows: body.rows ?? [], value: body.value }, who, { origin: "admin" });
   return r.ok ? json(r) : json({ error: r.error }, r.status);
