@@ -578,7 +578,7 @@ test("KC-L1: only the allowed modules name the four tables, and nothing in worke
     const src = readFileSync(new URL(f, SRC), "utf8");
     if (!allowed.has(f)) assert.ok(!tables.test(src), f);
     assert.ok(!/\b(UPDATE|DELETE\s+FROM|REPLACE\s+INTO|INSERT\s+OR\s+REPLACE\s+INTO)\s+(grade_checks|grader_texts|replay_checks|ground_submits)\b/i.test(src), f);
-    if (f === "item-record.js") assert.ok(!tables.test(src.replace(/const CHECKS_SQL = `[^`]*`;/, "")), "item-record.js names them only in CHECKS_SQL");
+    if (f === "item-record.js") assert.ok(!tables.test(src.replace(/const CHECKS_SQL = `[^`]*`;/, "").replace(/const CHECKS_START_SQL = "[^"]*";/, "")), "item-record.js names them only in CHECKS_SQL and CHECKS_START_SQL");
   }
   assert.ok(!tables.test(readFileSync(new URL("replay.js", SRC), "utf8")), "replay.js names none of them");
 });

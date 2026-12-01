@@ -19,9 +19,10 @@
 import { html, itemCard, safeHref, tickerHref } from "./portal-html.js";
 import { denied } from "./portal-stub.js";
 import { fmtEt } from "./et.js";
-import { loadItemRecord, parseItemQuery, QUOTED_LEVELS, dupFoldOn, DUP_CHECK_TEXT, fullWhyOn } from "./item-record.js"; // DUP_FOLD, FULL_WHY: the switches, the guard words
+import { loadItemRecord, parseItemQuery, QUOTED_LEVELS, dupFoldOn, DUP_CHECK_TEXT, fullWhyOn, checksPageOn } from "./item-record.js"; // DUP_FOLD, FULL_WHY, CHECKS_PAGE: the switches, the guard words
 import { ledgerUniverse } from "./grade-current.js";
 import { documentsPart, leftOutPart } from "./portal-item-text.js"; // document store (DOC_STORE), cut record (CUT_MANIFEST)
+import { checksPart } from "./portal-item-checks.js"; // CHECKS_PAGE: check results, after the shadow
 
 const PATH = "/p/item";
 const NOT_FOUND = { title: "Item", active: "", body: html`<p class="empty">No such item.</p>`, status: 404 };
@@ -213,6 +214,7 @@ function recordPart(rec) {
   }
   lines.push(...documentsPart(rec, when)); // document store (DOC_STORE): one line per stored document, metadata only
   lines.push(...leftOutPart(rec)); // cut record (CUT_MANIFEST): what each stored excerpt left out
+  lines.push(...checksPart(rec, when)); // CHECKS_PAGE: the shadow checks of the grades, never on a card
   lines.push(it.headline ? html`<p class="meta">Headline: ${it.headline}${it.headline_tag ? ` (${it.headline_tag})` : ""}. The current headline; earlier ones are not kept.</p>`
     : html`<p class="meta">No headline yet.</p>`);
   if (h.story_of !== null && h.story_of !== undefined) {
@@ -245,7 +247,7 @@ export async function itemView(vctx) {
   if (!q) return NOT_FOUND;
   const ctx = { now: vctx.now ?? Date.now(), tickers: Array.isArray(vctx.tickers) ? vctx.tickers : [] };
   const rec = await loadItemRecord(vctx.env.DB, { kind: q.kind, id: q.id, tickers: ctx.tickers, muted: vctx.muted, universe: ledgerUniverse(vctx.who),
-    fold: dupFoldOn(vctx.env), fullWhy: fullWhyOn(vctx.env) }); // DUP_FOLD, FULL_WHY
+    fold: dupFoldOn(vctx.env), fullWhy: fullWhyOn(vctx.env), checks: checksPageOn(vctx.env) }); // DUP_FOLD, FULL_WHY, CHECKS_PAGE
   if (!rec) return NOT_FOUND;
   // DUP_FOLD: the one grade whose guard word is said as "shown as its own card".
   ctx.aloneGrade = rec.hidden_by.length || rec.now.current_grade_id == null ? null : `${rec.kind}:${rec.now.current_grade_id}`;
