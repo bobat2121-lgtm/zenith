@@ -329,11 +329,11 @@ test("RX-0: every grader route answers the bytes recorded before the raise store
   assert.deepEqual(digests(await graderAnswers()), digests(before));
 });
 
-test("RX-0: the recorded bytes and the same route statements with RAISE_EXAMPLES off, record or on (and the aux switch), before and after a full cron tick", async () => {
+test("RX-0: the recorded bytes and the same route statements with RAISE_EXAMPLES off or record (and the aux switch alone), before and after a full cron tick", async () => {
   const sqlOf = (a) => Object.fromEntries(Object.entries(a).map(([k, r]) => [k, r.sql]));
   const base = { before: sqlOf(await graderAnswers()), after_tick: sqlOf(await graderAnswers({}, { withTick: true })) };
   const runs = [{ RAISE_EXAMPLES: "off" }, { RAISE_EXAMPLES: " OFF " }, { RAISE_EXAMPLES: "garbage" }, { RAISE_EXAMPLES: "record" },
-    { RAISE_EXAMPLES: " Record " }, { RAISE_EXAMPLES: "on" }, { RAISE_EXAMPLES_AUX: "on" }, { RAISE_EXAMPLES: "record", RAISE_EXAMPLES_AUX: "on" }];
+    { RAISE_EXAMPLES: " Record " }, { RAISE_EXAMPLES_AUX: "on" }];
   for (const extra of runs) {
     const label = JSON.stringify(extra);
     const before = await graderAnswers(extra);
@@ -348,6 +348,57 @@ test("RX-0: the recorded bytes and the same route statements with RAISE_EXAMPLES
       const n = (p) => env.DB.rows("SELECT COUNT(*) AS n FROM raise_examples WHERE pipeline = ?", p)[0].n;
       if (mode === "record" || mode === "on") assert.ok(n("coverage") >= 5 && n("aux") === 3, `${label}: ${n("coverage")} / ${n("aux")}`);
       else assert.deepEqual([n("coverage"), n("aux")], [0, 0], label);
+    }
+  }
+});
+
+// With a switch set that serves a block, only the live claim it serves changes: every other route (the other claim,
+// labels, recent, grades, headlines, the replay claim and grades) answers the recorded bytes, and the served claim is
+// the unserved answer plus the raise keys and the banner.
+test("RX-0: with RAISE_EXAMPLES=on, or the aux block on, only the served live claim changes, by the raise keys and the banner alone", async () => {
+  const COV = "POST /v1/queue/claim", AUX = "POST /v1/aux/claim";
+  const runs = [[{ RAISE_EXAMPLES: "on" }, [COV]], [{ RAISE_EXAMPLES: "on", RAISE_EXAMPLES_AUX: "on" }, [COV, AUX]],
+    [{ RAISE_EXAMPLES: "record", RAISE_EXAMPLES_AUX: "on" }, [AUX]]];
+  for (const withTick of [false, true]) {
+    const set = withTick ? "after_tick" : "before";
+    const base = await graderAnswers({}, { withTick });
+    const want = recorded(set);
+    for (const [extra, live] of runs) {
+      const label = `${set} ${JSON.stringify(extra)}`;
+      const got = await graderAnswers(extra, { withTick });
+      const d = digests(got);
+      assert.deepEqual(Object.keys(d).sort(), Object.keys(want).sort(), `the same routes ${label}`);
+      for (const [route, digest] of Object.entries(want)) if (!live.includes(route)) assert.equal(d[route], digest, `${route} ${label}`);
+      assertRubric(got, label);
+      for (const k of live) {
+        assert.deepEqual([got[k].status, got[k].ct, got[k].cc], [base[k].status, base[k].ct, base[k].cc], `${k} ${label}`);
+        const c = JSON.parse(got[k].text);
+        assert.ok("owner_raises" in c, `${k} serves the block ${label}`);
+        delete c.owner_raises;
+        delete c.grounding;
+        for (const i of c.items) delete i.owner_raises;
+        assert.deepEqual(c, JSON.parse(base[k].text), `${k} ${label}`);
+      }
+    }
+  }
+});
+
+// EC-0: the raises in the claim serve only with RAISE_EXAMPLES=on (coverage) or with RAISE_EXAMPLES record or on and
+// RAISE_EXAMPLES_AUX=on (aux). Every other switch set answers the recorded bytes with the same route statements.
+test("EC-0: the recorded bytes and the same route statements with RAISE_EXAMPLES unset or record, RAISE_EXAMPLES_AUX=on alone, and off with RAISE_EXAMPLES_AUX=on", async () => {
+  const sqlOf = (a) => Object.fromEntries(Object.entries(a).map(([k, r]) => [k, r.sql]));
+  const base = { before: sqlOf(await graderAnswers()), after_tick: sqlOf(await graderAnswers({}, { withTick: true })) };
+  for (const extra of [{}, { RAISE_EXAMPLES: "record" }, { RAISE_EXAMPLES_AUX: "on" }, { RAISE_EXAMPLES: "off", RAISE_EXAMPLES_AUX: "on" }]) {
+    const label = JSON.stringify(extra);
+    for (const withTick of [false, true]) {
+      const set = withTick ? "after_tick" : "before";
+      const got = await graderAnswers(extra, { withTick });
+      assertRecorded(got, set, label);
+      assert.deepEqual(sqlOf(got), base[set], `the same route statements ${set} ${label}`);
+      for (const k of ["POST /v1/queue/claim", "POST /v1/aux/claim"]) {
+        const c = JSON.parse(got[k].text);
+        assert.ok(!("owner_raises" in c) && c.items.every((i) => !("owner_raises" in i)), `${k} carries no raise key ${set} ${label}`);
+      }
     }
   }
 });

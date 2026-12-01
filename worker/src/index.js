@@ -96,7 +96,7 @@ import { companyRoute } from "./company.js";
 import { withBanner } from "./ground-switch.js"; // Grounding switches: the claim banner, only when a part is in force
 // Grade ledger (GL-B2): the item record, every grade and label of one news row (item-record.js; SELECT only).
 import { itemRoute } from "./item-record.js";
-import { raiseExamplesTick, raiseExamplesRoute } from "./raise-examples.js"; // RAISE_EXAMPLES: owner raises kept as standing examples
+import { raiseExamplesTick, raiseExamplesRoute, attachRaises } from "./raise-examples.js"; // RAISE_EXAMPLES: owner raises kept as standing examples
 // Grade ledger (GL-B3): the archive, every grade with no time window (archive.js; SELECT only).
 import { archiveRoute } from "./archive.js";
 // Document store (DOC_STORE): the admin metadata route and the text stages at the end of the cron tick.
@@ -768,6 +768,7 @@ export default {
       case "POST /v1/queue/claim": {
         const body = await readJson(request);
         const out = await claim(env, body);
+        await attachRaises(env, "coverage", out); // RAISE_EXAMPLES=on: the owner's standing raises for the claimed items; never throws
         ledgerClaim(env, ctx, "coverage", body, out, who); // Grade ledger: after the response, never throws
         return json(withBanner(env, "coverage", out)); // grounding banner: only when a part is in force
       }
@@ -799,6 +800,7 @@ export default {
       case "POST /v1/aux/claim": {
         const body = await readJson(request);
         const out = await auxClaim(env, body);
+        await attachRaises(env, "aux", out); // RAISE_EXAMPLES_AUX=on (with RAISE_EXAMPLES record or on): the same for the aux claim; never throws
         ledgerClaim(env, ctx, "aux", body, out, who); // Grade ledger: after the response, never throws
         return json(withBanner(env, "aux", out)); // grounding banner: only when a part is in force
       }
