@@ -605,3 +605,40 @@ test("TT-7: the windows statement plans on more_reads_claim, within D1 limits", 
   assert.ok(!lines.some((l) => /^SCAN (?!json_each\b)/.test(l)), lines.join("\n"));
   assert.ok(!/\b(LIKE|GLOB)\b/i.test(TT.WINDOWS_SQL));
 });
+
+test("TT-3: a grade with no claim id whose served stamp is found by its run id loads the windows of the stamp's claim", async () => {
+  const env = newEnv();
+  const a = item(env);
+  const ga = grade(env, a);
+  stamp(env, { itemId: a, title: "Synthetic served title A", excerpt: EXCERPT });
+  const da = doc(env, { itemId: a, body: LONG });
+  servedWindow(env, { itemId: a, docId: da, start: 0, end: 80, body: LONG });
+  const byClaim = (await load(env, [g(ga, a)])).get(ga);
+  const byRun = (await load(env, [g(ga, a, { claim_id: null })])).get(ga);
+  assert.deepEqual(byClaim.texts.filter((t) => t.kind === "window").map((t) => t.body), [LONG.slice(0, 80)]);
+  assert.deepEqual(byRun.texts.filter((t) => t.kind === "window").map((t) => t.body), [LONG.slice(0, 80)]);
+  assert.equal(byRun.status, "ok");
+});
+
+test("TT-4: more than 400 window rows across the claims of one call all load; a claim that alone fills the read is partial", async () => {
+  const env = newEnv();
+  const a = item(env);
+  const d = doc(env, { itemId: a, body: LONG });
+  const ids = [];
+  for (let k = 0; k < 41; k++) {
+    const gid = grade(env, a);
+    ids.push(gid);
+    for (let w = 0; w < 10; w++) servedWindow(env, { itemId: a, docId: d, start: w, end: w + 40, body: LONG, claimId: `syn-claim-w${k}` });
+  }
+  const sets = await load(env, ids.map((gid, k) => g(gid, a, { claim_id: `syn-claim-w${k}`, run_id: null })));
+  const counts = ids.map((gid) => sets.get(gid).texts.filter((t) => t.kind === "window").length);
+  assert.deepEqual(counts, Array(41).fill(10));
+  assert.ok(ids.every((gid) => sets.get(gid).status === "ok"));
+  const env2 = newEnv();
+  const b = item(env2);
+  const gb = grade(env2, b);
+  const db2 = doc(env2, { itemId: b, body: LONG });
+  for (let w = 0; w < 401; w++) servedWindow(env2, { itemId: b, docId: db2, start: 0, end: 40, body: LONG });
+  const one = (await load(env2, [g(gb, b, { run_id: null })])).get(gb);
+  assert.equal(one.status, "partial", "a claim whose windows fill the read is reported, never guessed complete");
+});

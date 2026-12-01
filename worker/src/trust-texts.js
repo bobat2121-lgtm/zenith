@@ -33,10 +33,12 @@ export const MAX_CHARS = 1_500_000;
 const JSON_BYTES = 60_000;
 const DOC_ITEMS_PER_READ = 20;
 const DOC_ROWS = 60;
+const WINDOW_ROWS = 400;
 const SHA_RE = /^[0-9a-f]{64}$/;
 
-// 1a. The served stamp of each item of one (claim_id, run_id) group: by claim id, else the newest of the run.
-export const STAMP_CLAIM_SQL = `SELECT c.id AS input_id, c.item_id, c.text_sha, c.meta_json, c.at AS served_at, c.excerpt_status FROM claim_inputs c WHERE c.id IN (SELECT COALESCE((SELECT x.id FROM claim_inputs x WHERE x.pipeline = ?1 AND x.kind = 'claim' AND x.claim_id = ?2 AND x.item_id = j.value), (SELECT MAX(x.id) FROM claim_inputs x WHERE x.pipeline = ?1 AND x.kind = 'claim' AND x.run_id = ?3 AND x.item_id = j.value)) FROM json_each(?4) j) LIMIT 200`;
+// 1a. The served stamp of each item of one (claim_id, run_id) group: by claim id, else the newest of the run
+//     (with the stamp's claim id, so a grade that has only a run id finds the windows served under it).
+export const STAMP_CLAIM_SQL = `SELECT c.id AS input_id, c.item_id, c.claim_id, c.text_sha, c.meta_json, c.at AS served_at, c.excerpt_status FROM claim_inputs c WHERE c.id IN (SELECT COALESCE((SELECT x.id FROM claim_inputs x WHERE x.pipeline = ?1 AND x.kind = 'claim' AND x.claim_id = ?2 AND x.item_id = j.value), (SELECT MAX(x.id) FROM claim_inputs x WHERE x.pipeline = ?1 AND x.kind = 'claim' AND x.run_id = ?3 AND x.item_id = j.value)) FROM json_each(?4) j) LIMIT 200`;
 // 1b. The grades 1a left without a stamp: through grade_stamps (probable stamps included, with their tier).
 export const STAMP_GRADE_SQL = `SELECT s.grade_id, s.item_id, s.claim_id, s.run_id, c.id AS input_id, c.tier, c.text_sha, c.meta_json, c.at AS served_at, c.excerpt_status FROM grade_stamps s LEFT JOIN claim_inputs c ON c.id = s.input_id WHERE s.pipeline = ?1 AND s.grade_id IN (SELECT value FROM json_each(?2)) LIMIT 200`;
 // 2. The served excerpt and autonomy texts.
@@ -46,7 +48,7 @@ export const LINKS_SQL = `SELECT doc_id, excerpt_sha FROM doc_cuts WHERE excerpt
 // 4. The items' stored documents, newest first.
 export const DOCS_SQL = `SELECT id, item_id, source_kind, fetched_at, sha, excerpt_sha, chars, truncated, parts_json, body FROM doc_texts WHERE pipeline = ?1 AND item_id IN (SELECT value FROM json_each(?2)) AND universe_id = ?3 ORDER BY id DESC LIMIT ${DOC_ROWS}`;
 // 5. The windows the more route served under the grades' claims (more_reads_claim).
-export const WINDOWS_SQL = `SELECT id, item_id, claim_id, doc_id, win, start_at, end_at, text_sha, at FROM more_reads WHERE claim_id IN (SELECT value FROM json_each(?1)) AND pipeline = ?2 AND mode = 'window' AND outcome = 'served' LIMIT 400`;
+export const WINDOWS_SQL = `SELECT id, item_id, claim_id, doc_id, win, start_at, end_at, text_sha, at FROM more_reads WHERE claim_id IN (SELECT value FROM json_each(?1)) AND pipeline = ?2 AND mode = 'window' AND outcome = 'served' LIMIT ${WINDOW_ROWS}`;
 // 6. No stamp: the item's current title and excerpt (aux also its stored page text).
 export const CURRENT_SQL = {
   coverage: "SELECT id, url, excerpt, excerpt_status, title FROM items WHERE id IN (SELECT value FROM json_each(?1)) AND universe_id = ?2 LIMIT 200",
@@ -221,11 +223,22 @@ export async function loadTrustSets(db, { pipeline, universe, grades = [], maxCh
     // 5: windows served under the grades' claims.
     const windowsByClaim = new Map(); // claim id → rows
     let windowsErr = false;
+    const windowsCut = new Set(); // claim ids whose windows fill a read on their own: partial
     const claimOf = (w) => w.claim_id ?? idText(w.stamp?.claim_id);
     const claimIds = [...new Set(live.map(claimOf).filter(Boolean))];
     try {
       for (const list5 of chunks(claimIds)) {
-        for (const r of await all(db, WINDOWS_SQL, JSON.stringify(list5), pipeline)) {
+        let rows = await all(db, WINDOWS_SQL, JSON.stringify(list5), pipeline);
+        if (rows.length >= WINDOW_ROWS) {
+          // The read hit its row cap: read each claim on its own, so no claim loses its windows.
+          rows = [];
+          for (const id of list5) {
+            const own = await all(db, WINDOWS_SQL, JSON.stringify([id]), pipeline);
+            if (own.length >= WINDOW_ROWS) windowsCut.add(id);
+            rows.push(...own);
+          }
+        }
+        for (const r of rows) {
           if (!windowsByClaim.has(r.claim_id)) windowsByClaim.set(r.claim_id, []);
           windowsByClaim.get(r.claim_id).push(r);
         }
@@ -280,7 +293,7 @@ export async function loadTrustSets(db, { pipeline, universe, grades = [], maxCh
       // Windows served under this grade's claim, before the grade: the row and its document both of this item,
       // the slice hashing to the recorded hash.
       const claim = claimOf(w);
-      if (claim && windowsErr) degraded = true;
+      if (claim && (windowsErr || windowsCut.has(claim))) degraded = true;
       const windows = [];
       for (const r of (claim ? windowsByClaim.get(claim) || [] : []).sort((a, b) => a.id - b.id)) {
         if (r.item_id !== w.item_id || typeof r.at !== "string" || r.at > w.graded_at) continue;
