@@ -178,7 +178,11 @@ test("IP-2: on, after the shadow: the item's own checks, newest first, at most 1
   // key by its primary key.
   const plan = (q) => db.db.prepare(`EXPLAIN QUERY PLAN ${q}`).all().map((r) => r.detail).join(" | ");
   assert.match(plan(IR.CHECKS_SQL), /grade_checks_item/);
-  assert.match(plan(IR.CHECKS_START_SQL), /^SEARCH grade_checks EXISTS USING COVERING INDEX grade_checks_item (pipeline=?) | .*SCAN grade_checks USING INDEX grade_checks_at$/);
+  // Every plan row that reads grade_checks, in order and word for word: an index search for the EXISTS (a SCAN of
+  // grade_checks_item, or any other access, fails), then the walk of grade_checks_at.
+  const startRows = db.db.prepare(`EXPLAIN QUERY PLAN ${IR.CHECKS_START_SQL}`).all().map((r) => r.detail).filter((d) => /\bgrade_checks\b/.test(d));
+  assert.deepEqual(startRows, ["SEARCH grade_checks EXISTS USING COVERING INDEX grade_checks_item (pipeline=?)",
+    "SCAN grade_checks USING INDEX grade_checks_at"]);
   const bare = new D1();
   for (let n = 0; n < 3; n++) check(bare, { grade_id: 800_000 + n, item_id: 800_000 + n, at: ago((20 - n) * DAY) });
   assert.equal(bare.db.prepare(IR.CHECKS_START_SQL).get("aux"), undefined, "no aux row: no start");
