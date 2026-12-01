@@ -275,8 +275,9 @@ def reason_choices(label: str | None) -> list[str]:
 
 
 def label_request(page: FeedPage, it: dict, label: str, note: str | None = None,
-                  reason: str | None = None) -> tuple[str, dict]:
-    """(path, body) of the POST that records a label (and its optional reason) for this card."""
+                  reason: str | None = None, owner_score: int | None = None) -> tuple[str, dict]:
+    """(path, body) of the POST that records a label (and its optional reason) for this card. owner_score: the
+    owner's grade a re-post of the grade's own label keeps (owner grades on only); None sends today's body."""
     if page.kind == "aux":
         # Recorded against the item's current auxiliary grade server-side.
         body = {"item_id": it["item_id"], "label": label}
@@ -289,6 +290,8 @@ def label_request(page: FeedPage, it: dict, label: str, note: str | None = None,
             body["grade_id"] = it["grade_id"]
     if reason:
         body["reason"] = reason
+    if owner_score is not None:
+        body["owner_score"] = owner_score
     return page.feedback_path, body
 
 
@@ -313,7 +316,7 @@ def scale_label_map(scale) -> list[tuple[int, str]]:
     if not isinstance(rows, list):
         return []
     return [(r[0], r[1]) for r in rows if isinstance(r, (list, tuple)) and len(r) == 2 and _int_1_100(r[0])
-            and r[1] in dict(LABELS)]
+            and isinstance(r[1], str) and r[1] in dict(LABELS)]
 
 
 def label_for(o, label_map) -> str | None:
@@ -2184,8 +2187,9 @@ def post_answer(path: str, body: dict) -> dict:
     return answer if isinstance(answer, dict) else {}
 
 
-def post_label(page: FeedPage, it: dict, label: str, note: str | None = None, reason: str | None = None) -> None:
-    post_json(*label_request(page, it, label, note, reason))
+def post_label(page: FeedPage, it: dict, label: str, note: str | None = None, reason: str | None = None,
+               owner_score: int | None = None) -> None:
+    post_json(*label_request(page, it, label, note, reason, owner_score))
 
 
 def fetch_items(page: FeedPage, params: dict, picked: tuple) -> list[dict]:
@@ -2257,14 +2261,27 @@ def _kept_key(page: FeedPage) -> str:
     return f"{page.kind}-kept"
 
 
-def _remember(page: FeedPage, it: dict, key: str, label: str | None, reason: str | None, note=None) -> None:
+def _remember(page: FeedPage, it: dict, key: str, label: str | None, reason: str | None, note=None,
+              owner_score: int | None = None) -> None:
     # To label leaves labelled cards out, and For You drops a card labelled Noise (or one
     # that was in only by your High): one labelled here stays on screen (with its new
     # label) until the sort or filter changes, so its reason can still be set.
     card = {**it, "label": label, "my_reason": reason}
     if note is not None:
         card["label_note"] = note or None
+    if owner_score is not None or "owner_score" in it:
+        # Owner grades on: the grade the server's latest row now holds (None after a label sent without one).
+        card["owner_score"] = owner_score
     st.session_state.setdefault(_kept_key(page), {})[key] = card
+
+
+def _kept_grade(it: dict, label: str | None) -> int | None:
+    """The owner's grade that a re-post of this card's label (a reason, a note) carries, so the new latest row
+    keeps it: only while owner grades are on, and only under the label stored with that grade."""
+    if st.session_state.get(OWNER_ON) is not True or label is None or it.get("label") != label:
+        return None
+    o = it.get("owner_score")
+    return o if _int_1_100(o) else None
 
 
 def _on_label(page: FeedPage, it: dict, key: str) -> None:
@@ -2292,14 +2309,15 @@ def _on_reason(page: FeedPage, it: dict, key: str, rkey: str) -> None:
     label, reason = st.session_state.get(f"{key}:srv"), st.session_state.get(rkey)
     if not label or reason == st.session_state.get(f"{rkey}:srv"):
         return
+    owner = _kept_grade(it, label)
     try:
-        post_label(page, it, label, it.get("label_note") or None, reason)
+        post_label(page, it, label, it.get("label_note") or None, reason, owner)
     except Exception as e:  # noqa: BLE001
         st.session_state[rkey] = st.session_state.get(f"{rkey}:srv")
         _flash(f"Reason not saved: {e}", error=True)
         return
     st.session_state[f"{rkey}:srv"] = reason
-    _remember(page, it, key, label, reason)
+    _remember(page, it, key, label, reason, owner_score=owner)
     _flash(f"Reason saved: {REASON_TEXT[reason]}" if reason else "Reason cleared")
 
 
@@ -2312,15 +2330,17 @@ def _on_note(page: FeedPage, it: dict, key: str) -> None:
     note = (st.session_state.get(f"{key}:note") or "").strip()
     # The saved reason goes with the note while the label it belongs to stays.
     reason = card_reason(it) if it.get("label") == value else None
+    # So does the owner's grade (owner grades on), under the label stored with it.
+    owner = _kept_grade(it, value)
     try:
-        post_label(page, it, value, note or None, reason)
+        post_label(page, it, value, note or None, reason, owner)
     except Exception as e:  # noqa: BLE001
         _flash(f"Note not saved: {e}", error=True)
         return
     st.session_state[key] = value
     st.session_state[f"{key}:srv"] = value
     st.session_state[f"{key}:note"] = ""
-    _remember(page, it, key, value, reason, note)
+    _remember(page, it, key, value, reason, note, owner)
     _flash(note_toast(before, value, **_raise_kw(page, it)))
 
 
@@ -2507,7 +2527,8 @@ def _on_grade(page: FeedPage, it: dict, key: str, value) -> None:
     st.session_state[f"{key}:srv"] = label
     st.session_state[key] = label
     st.session_state[f"{key}:og"] = o
-    _remember(page, it, key, label, None, "")
+    # The kept card holds the grade the server stored (none when it saved the label alone).
+    _remember(page, it, key, label, None, "", o if "lift" in answer else None)
     _flash(grade_toast(o, zone_of(o, zones), answer, label_map, it.get("score")))
     if "lift" not in answer:
         # A core with owner grades off saved the label alone: no grade controls until the feed says otherwise.

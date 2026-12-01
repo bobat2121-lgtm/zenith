@@ -3823,6 +3823,8 @@ class OwnerGradeFunctions(unittest.TestCase):
         self.assertIsNone(zf.label_for(50, []))
         self.assertEqual(zf.scale_label_map({"label_map": [[90, "high"], ["x", "low"], [0, "noise"], [30, "<b>"]]}), [(90, "high")])
         self.assertEqual(zf.scale_label_map({}), [])
+        # A label that is not a string is left out (an unhashable one never reaches the label lookup).
+        self.assertEqual(zf.scale_label_map({"label_map": [[90, ["high"]], [70, {"a": 1}], [1, "noise"]]}), [(1, "noise")])
         self.assertEqual(zf.scale_zones(SCALE, "cov"), SCALE["coverage"])
         self.assertEqual(zf.scale_zones(SCALE, "aux"), SCALE["aux"])
         odd = {"coverage": [{"lo": 0, "hi": 9}, {"lo": "1", "hi": 9}, {"lo": 50, "hi": 40}, {"lo": 1, "hi": 101}, None,
@@ -4053,6 +4055,8 @@ class OwnerGradePages(AppBase):
                  "503": lambda: self.api.get_errors.update({zf.SCALE_PATH: (503, {"error": "score scale unavailable"})}),
                  "no zones": lambda: self.api.routes.update({zf.SCALE_PATH: dict(SCALE, coverage=[{"lo": "1", "hi": 100}])}),
                  "no label map": lambda: self.api.routes.update({zf.SCALE_PATH: dict(SCALE, label_map=None)}),
+                 "labels not strings": lambda: self.api.routes.update(
+                     {zf.SCALE_PATH: dict(SCALE, label_map=[[90, ["high"]], [1, {"a": 1}]])}),
                  "not an object": lambda: self.api.routes.update({zf.SCALE_PATH: ["x"]})}
         for name, prepare in cases.items():
             with self.subTest(case=name):
@@ -4145,6 +4149,79 @@ class OwnerGradePages(AppBase):
         self.at.button(key=f"{COV_KEY}:og95").click()
         self.run_app()
         self.assertEqual([t.value for t in self.at.toast], ["Grade not saved: owner_score must be an integer from 1 to 100"])
+
+    def test_ag_6_no_lift_key_turns_the_grade_row_off_on_that_run(self):
+        # To label with only the graded card: after the grade the list answers no rows, so the feed cannot say
+        # the switch is off; the grade's own answer (no lift key) must, and the kept card draws no grade row.
+        self.owner_on()
+        self.api.items["/v1/feed"] = [i for i in self.api.items["/v1/feed"] if i["item_id"] == 7001]
+        self.visit("To label")
+        self.assertIn(f"{COV_KEY}:og", [s.key for s in self.at.slider])
+        self.answer = {"ok": True, "feedback_id": 2}
+        self.at.button(key=f"{COV_KEY}:og80").click()
+        self.run_app()
+        self.assertEqual(self.api.feed_calls("/v1/feed")[-1].get("sort"), "to_label")
+        self.assertEqual(sum("TST synthetic contract note" in c for c in self.cards()), 1)
+        self.assertIs(self.at.session_state[zf.OWNER_ON], False)
+        self.assertFalse(self.zone_bars())
+        self.assertFalse([s for s in self.at.slider if str(s.key).endswith(":og")])
+        self.run_app()
+        self.assertIs(self.at.session_state[zf.OWNER_ON], False)
+        self.assertFalse([s for s in self.at.slider if str(s.key).endswith(":og")])
+
+    def test_ag_7_a_reason_or_note_after_a_grade_keeps_the_grade(self):
+        self.owner_on()
+        self.run_app()
+        self.at.button(key=f"{COV_KEY}:og95").click()
+        self.run_app()
+        self.at.selectbox(key=f"{COV_KEY}:rsn-up").set_value("missed_detail")
+        self.run_app()
+        self.assertEqual(self.api.posts[-1][1], {"item_id": 7001, "label": "high", "note": None, "ticker": "TST",
+                                                 "grade_id": 7101, "reason": "missed_detail", "owner_score": 95})
+        self.assertEqual(self.at.slider(key=f"{COV_KEY}:og").value, 95)
+        # A note saved under the grade's own label keeps it too.
+        self.at.text_area(key=f"{COV_KEY}:note").input("Synthetic note")
+        self.at.radio(key=f"{COV_KEY}:nl").set_value("high")
+        self.run_app()
+        self.at.button(key=f"{COV_KEY}:save").click()
+        self.run_app()
+        self.assertEqual(self.api.posts[-1][1], {"item_id": 7001, "label": "high", "note": "Synthetic note", "ticker": "TST",
+                                                 "grade_id": 7101, "owner_score": 95})
+        # A note saved under another label is the owner's new label, sent as today (no grade).
+        self.at.text_area(key=f"{COV_KEY}:note").input("Synthetic other note")
+        self.at.radio(key=f"{COV_KEY}:nl").set_value("low")
+        self.at.button(key=f"{COV_KEY}:save").click()
+        self.run_app()
+        self.assertEqual(self.api.posts[-1][1], {"item_id": 7001, "label": "low", "note": "Synthetic other note", "ticker": "TST",
+                                                 "grade_id": 7101})
+        # Auxiliary: the same.
+        self.open_aux()
+        self.at.button(key=f"{AUX_KEY}:og95").click()
+        self.run_app()
+        self.at.selectbox(key=f"{AUX_KEY}:rsn-up").set_value("missed_detail")
+        self.run_app()
+        self.assertEqual(self.api.posts[-1][:2], ("/v1/aux/feedback", {"item_id": 7501, "label": "high", "reason": "missed_detail",
+                                                                       "owner_score": 95}))
+
+    def test_ag_7_a_plain_label_after_a_grade_drops_it_from_later_reasons(self):
+        # To label keeps the card on screen: a label picked after the grade replaced it on the server, so a reason
+        # under that label (or back under the grade's label) carries no grade.
+        self.owner_on()
+        self.visit("To label")
+        self.at.button(key=f"{COV_KEY}:og95").click()
+        self.run_app()
+        self.at.selectbox(key=f"{COV_KEY}:rsn-up").set_value("missed_detail")
+        self.run_app()
+        self.assertEqual(self.api.posts[-1][1]["owner_score"], 95)
+        self.at.segmented_control(key=COV_KEY).set_value("low")
+        self.run_app()
+        self.assertNotIn("owner_score", self.api.posts[-1][1])
+        self.at.segmented_control(key=COV_KEY).set_value("high")
+        self.run_app()
+        self.at.selectbox(key=f"{COV_KEY}:rsn-up").set_value("missed_detail")
+        self.run_app()
+        self.assertEqual(self.api.posts[-1][1], {"item_id": 7001, "label": "high", "note": None, "ticker": "TST",
+                                                 "grade_id": 7101, "reason": "missed_detail"})
 
     def test_ag_7_label_control_follows_the_grade_and_the_card_stays(self):
         self.owner_on()
