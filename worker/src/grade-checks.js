@@ -17,13 +17,15 @@
 //             lines of the graded ticker's own sheet (trust "rule"). Each text is folded once a submit, in
 //             chunks with an await and an elapsed-time check between them; past the budget the remaining
 //             facts get "error", never "verified".
+//   replay    replayChecks(): the same checks on the grades of a golden replay that runs as a grounding arm, one
+//             replay_checks row per accepted grade, with every stored text from the injected replay loader.
 //   backfill  gradeChecksAdmin() (POST /v1/admin/grade-checks, admin only): the auto checks over past grades,
 //             rows with mode 'backfill'; dry unless dry_run is false; 409 while the switch is off.
 //   logs      one console.warn a stage: a fixed tag and the error's name, never its message (a JSON parse
 //             error quotes its input) and never any text.
 import { matchRejected, sha256Hex } from "./ledger.js";
 import { ledgerUniverse } from "./grade-current.js";
-import { loadTrustSets, MAX_CHARS } from "./trust-texts.js";
+import { loadTrustSets, MAX_CHARS, GRADES_MAX } from "./trust-texts.js";
 import { excerptSegments, wholeSegment, lineSegments } from "./text-segments.js";
 import { foldText, findQuote, prepareText } from "./quote-match.js";
 import { gradeFigures, judgeFacts, coverFigures, textExpressions, figureFound, QUOTED, BAD } from "./grade-figures.js";
@@ -289,15 +291,19 @@ function flagsJson(flags) {
 
 // The checks of one grade: { params (the 31 of CHECK_SQL), verdicts, figures, entity }. off: the texts were not
 // folded (budget spent or a fold failed), so no text is searched and every grader fact is "error".
+// ctx.own (replay: "golden") names the trust class that stands for the Worker's own text; ctx.ask (replay: the
+// arm's components) replaces the switch reading; ctx.extra adds keys to the detail.
 function checkOne(ctx, g) {
-  const { pipeline, env, opts, state, backfill = false } = ctx;
+  const { pipeline, env, opts, state, backfill = false, own = "worker" } = ctx;
   const { row, raw, item, texts, status, off } = g;
   const matched = raw != null;
-  const worker = texts.filter((t) => t.trust === "worker");
+  const worker = texts.filter((t) => t.trust === own);
+  // The entity and name checks search trust "worker" only: the own class is handed to them as such.
+  const asWorker = own === "worker" ? texts : texts.map((t) => (t.trust === own ? { ...t, trust: "worker" } : t));
   // Served text: the title or excerpt the grader was shown. Without it a quote found nowhere is no_text.
   const servedText = worker.some((t) => (t.kind === "title" || t.kind === "excerpt") && t.seen === 1) ? 1 : 0;
   const noText = !servedText;
-  const ask = { facts: scoped(env?.FACTS_ASK, pipeline) ? 1 : 0, rules: scoped(env?.RULES_ASK, pipeline) ? 1 : 0, check: checkMode(env, pipeline) };
+  const ask = ctx.ask ?? { facts: scoped(env?.FACTS_ASK, pipeline) ? 1 : 0, rules: scoped(env?.RULES_ASK, pipeline) ? 1 : 0, check: checkMode(env, pipeline) };
   const flags = [];
 
   // Grader facts.
@@ -351,7 +357,7 @@ function checkOne(ctx, g) {
   const relations = matched && Array.isArray(raw.relations) ? raw.relations.filter((r) => isPlainObject(r) && typeof r.name === "string").slice(0, RELATIONS_MAX) : [];
   const relationFacts = relations.map((r, k) => {
     if (off) return { n: k, origin: "relation", kind: "party", value: prefix(r.name, 80), verdict: "error" };
-    const f = findName(r.name, worker);
+    const f = findName(r.name, asWorker.filter((t) => t.trust === "worker"));
     return { n: k, origin: "relation", kind: "party", value: prefix(r.name, 80), verdict: f.found ? (f.where === "shown" ? "verified" : "verified_unseen") : "not_found" };
   });
 
@@ -361,8 +367,8 @@ function checkOne(ctx, g) {
   let entity = { verdict: "error", where: null };
   if (!off) {
     entity = pipeline === "aux"
-      ? entityCheck({ texts, reason, aux: { entity: row.entity, entity_name: item?.entity_name ?? null, covered_ticker: row.covered_ticker }, sources: opts.sources })
-      : entityCheck({ ticker: row.ticker, texts, reason, sources: opts.sources });
+      ? entityCheck({ texts: asWorker, reason, aux: { entity: row.entity, entity_name: item?.entity_name ?? null, covered_ticker: row.covered_ticker }, sources: opts.sources })
+      : entityCheck({ ticker: row.ticker, texts: asWorker, reason, sources: opts.sources });
   }
 
   // Rules.
@@ -419,6 +425,7 @@ function checkOne(ctx, g) {
     entity,
     rules: rules.ids,
     ask,
+    ...(ctx.extra || {}),
   };
   if (over) detail.figures_over = over;
   const skipped = {};
@@ -427,12 +434,16 @@ function checkOne(ctx, g) {
   if (Object.keys(skipped).length) detail.skipped = skipped;
 
   const subject = pipeline === "aux" ? (typeof row.entity === "string" ? prefix(row.entity, 120) : null) : row.ticker ?? null;
+  const cols = { score: Number.isInteger(row.score) ? row.score : null, sent_facts: sentFacts.length ? 1 : 0,
+    figures: figures.length, figures_ok: nFigOk, figures_auto: nAuto, figures_seen: nFigSeen,
+    facts: facts.length, facts_ok: nOk, facts_bad: nBad, facts_grader: nGrader, facts_offpage: nOffpage, facts_seen: nSeen, facts_none: nNone,
+    entity: entity.verdict, mag_set: magSet, rules: rules.ids.length, rules_unknown: unknown, flags_json: flagsJson(flags), detail_json: clipDetail(detail) };
   const params = [row.universe_id, pipeline, row.id, row.item_id, subject, row.run_id ?? state.runId ?? null, CHECK_V, state.at,
-    Number.isInteger(row.score) ? row.score : null, backfill ? "none" : matched ? "matched" : "ambiguous", sentFacts.length ? 1 : 0, servedText,
+    cols.score, backfill ? "none" : matched ? "matched" : "ambiguous", cols.sent_facts, servedText,
     texts.length, texts.reduce((a, t) => a + t.body.length, 0), figures.length, nFigOk, nAuto, nFigSeen,
     facts.length, nOk, nBad, nGrader, nOffpage, nSeen, nNone, entity.verdict, magSet, rules.ids.length, unknown,
-    flagsJson(flags), clipDetail(detail)];
-  return { params, verdicts, figures, entity: entity.verdict,
+    cols.flags_json, cols.detail_json];
+  return { params, cols, verdicts, figures, entity: entity.verdict,
     counts: { figures: figures.length, figures_auto: nAuto, figures_seen: nFigSeen, served_text: servedText } };
 }
 
@@ -560,6 +571,131 @@ export async function checkSubmit(env, pipeline, reqBody, resText, opts = {}) {
     return out;
   } catch (e) {
     warn("run", e);
+    return out;
+  }
+}
+
+// --- Replay checks ----------------------------------------------------------------------------------
+// The same checks on the grades of a golden replay that runs as a grounding arm (control arms included), one
+// replay_checks row per accepted grade. Called after the replay submit has answered, by the replay after-hook,
+// with the replay id it found by claim id (never "the armed replay": after the last submit there may be none),
+// the replay's universe, the arm, the request body, a copy of the response and the replay text loader.
+// Every stored text comes from loadTexts (trust "golden": the golden title and excerpt, the usable golden
+// document and the replay windows); no golden_items row and no items row is read here (a golden id is not an
+// item id). Checked against the bundled live rubric (detail.rubric "live"): its base_ lines (trust "rule") and
+// rule ids. The grader's own passage is searched as in the live checks but not stored. The grader ask is the
+// arm's components, never the live switches. With no arm it prepares no statement.
+// Returns { written, grades }; never throws.
+export const REPLAY_FOLD_BUDGET_MS = 3_000; // inside the after-hook's 5,000 ms timer, leaving room for the writes
+export const REPLAY_STORED_SQL = "SELECT pass, score, band, rung, why, flags, graded_at FROM replay_grades WHERE replay_id = ?1 AND golden_id = ?2 AND ticker = ?3 ORDER BY pass DESC LIMIT 1";
+// INSERT for one replay grade's checks (26 columns, 26 bound parameters).
+export const REPLAY_CHECK_SQL = `INSERT INTO replay_checks (universe_id, replay_id, golden_id, ticker, pass, v, at, score, sent_facts,
+  figures, figures_ok, figures_auto, figures_seen, facts, facts_ok, facts_bad, facts_grader,
+  facts_offpage, facts_seen, facts_none, entity, mag_set, rules, rules_unknown, flags_json, detail_json)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)
+ON CONFLICT (replay_id, golden_id, ticker, pass, v) DO NOTHING`;
+
+// The arm's grader ask: facts and rules 0|1 from its components, check "hold" / "note" / null.
+function armAsk(arm) {
+  const c = Array.isArray(arm?.components) ? arm.components : [];
+  return { facts: c.includes("facts") ? 1 : 0, rules: c.includes("rules") ? 1 : 0, check: c.includes("check") ? (arm.hold ? "hold" : "note") : null };
+}
+const finiteOrNull = (v) => (Number.isFinite(v) ? v : null);
+
+export async function replayChecks(env, { replay_id, universe, arm, body, res, loadTexts } = {}, opts = {}) {
+  const t0 = Date.now();
+  const deadline = t0 + (Number.isFinite(opts.budgetMs) ? opts.budgetMs : REPLAY_FOLD_BUDGET_MS);
+  const out = { written: 0, grades: [] };
+  try {
+    if (!isPlainObject(arm) || !env?.DB) return out;
+    if (typeof replay_id !== "string" || !replay_id || replay_id.length > 200) return out;
+    if (typeof universe !== "string" || !universe || !isPlainObject(body) || !res) return out;
+    if (Number.isInteger(res.status) && res.status !== 200) return out;
+    const db = env.DB;
+    let answer;
+    try { answer = typeof res.text === "function" ? JSON.parse(await res.text()) : res; } catch (e) { warn("replay response", e); return out; }
+    if (!isPlainObject(answer)) return out;
+
+    // Pair the accepted grades with the raws; one per golden id and ticker.
+    const pairs = [];
+    const seenKey = new Set();
+    for (const p of matchRejected(Array.isArray(body.grades) ? body.grades : [], answer.results)) {
+      const golden_id = safeId(parseItemRef(p.entry?.item_id ?? null)?.id ?? NaN);
+      const ticker = typeof p.entry?.ticker === "string" && p.entry.ticker ? p.entry.ticker : null;
+      if (golden_id == null || !ticker || seenKey.has(`${golden_id}|${ticker}`)) continue;
+      seenKey.add(`${golden_id}|${ticker}`);
+      pairs.push({ golden_id, ticker, raw: p.raw ?? null });
+    }
+    if (!pairs.length) return out;
+
+    // The stored rows, by the primary-key prefix (the latest pass).
+    const work = [];
+    for (let k = 0; k < pairs.length; k += BATCH) {
+      const part = pairs.slice(k, k + BATCH);
+      let got;
+      try { got = await db.batch(part.map((p) => db.prepare(REPLAY_STORED_SQL).bind(replay_id, p.golden_id, p.ticker))); }
+      catch (e) { warn("replay grades", e); return out; }
+      part.forEach((p, n) => { const row = got?.[n]?.results?.[0]; if (row && Number.isInteger(row.pass)) work.push({ ...p, stored: row }); });
+    }
+    if (!work.length) return out;
+
+    // Texts: every one from the injected loader, keyed by golden id, ticker and pass.
+    const claimId = idText(body.claim_id);
+    const sets = new Map();
+    const keyOf = (w) => `${w.golden_id}|${w.ticker}|${w.stored.pass}`;
+    for (let k = 0; k < work.length; k += GRADES_MAX) {
+      const part = work.slice(k, k + GRADES_MAX);
+      try {
+        if (typeof loadTexts !== "function") throw new TypeError("no loader");
+        const m = await loadTexts(db, { replay_id, universe, docs_max_id: arm.docs_max_id,
+          grades: part.map((w) => ({ key: keyOf(w), golden_id: w.golden_id, graded_at: w.stored.graded_at, claim_id: claimId })), maxChars: MAX_CHARS });
+        for (const w of part) sets.set(keyOf(w), (m instanceof Map ? m.get(keyOf(w)) : null) ?? { status: "none", texts: [] });
+      } catch (e) {
+        warn("replay texts", e);
+        for (const w of part) sets.set(keyOf(w), { status: "unavailable", texts: [] });
+      }
+    }
+
+    const state = { at: nowIso(), runId: null, overBudget: false, exprs: new Map() };
+    const ctx = { pipeline: "coverage", env, opts, state, own: "golden", ask: armAsk(arm), extra: { rubric: "live" } };
+    const foldCache = new Map();
+    const sheets = opts.sources?.sheets ?? COMPANIES;
+    const stmts = [];
+    for (const w of work) {
+      try {
+        const set = sets.get(keyOf(w)) || { status: "none", texts: [] };
+        // replay_grades stores no note_hook or magnitude: they come from the matched raw (none when ambiguous).
+        const raw = w.raw;
+        const row = { id: null, universe_id: universe, item_id: w.golden_id, ticker: w.ticker, run_id: null, score: w.stored.score, band: w.stored.band,
+          rung: w.stored.rung ?? null, why: w.stored.why, flags: w.stored.flags, graded_at: w.stored.graded_at,
+          note_hook: raw && typeof raw.note_hook === "string" ? raw.note_hook : null,
+          magnitude_usd: raw ? finiteOrNull(raw.magnitude_usd) : null, magnitude_pct: raw ? finiteOrNull(raw.magnitude_pct) : null };
+        const loaded = (Array.isArray(set.texts) ? set.texts : []).filter((t) => t && typeof t.body === "string");
+        const { rule } = await extraTexts("coverage", row, null, { texts: [] }, sheets);
+        // The grader's own passage is searched only to tell grader_only apart; a replay grade has no grade id, so it is not stored.
+        const src = raw ? graderSource(raw) : null;
+        const grader = src ? [{ trust: "grader", kind: "grader", sha: await sha256Hex(src.body), body: src.body, segments: wholeSegment(src.body), seen: 0 }] : [];
+        const texts = [...loaded.filter((t) => t.trust === "golden"), ...rule, ...loaded.filter((t) => t.trust !== "golden" && t.trust !== "grader"), ...grader];
+        let folded = false;
+        if (!state.overBudget) {
+          try { folded = await prepareAll(texts, foldCache, deadline); } catch (e) { warn("replay fold", e); }
+          if (!folded && Date.now() > deadline) state.overBudget = true;
+        }
+        const r = checkOne(ctx, { row, raw, item: null, texts, status: set.status ?? "none", off: !folded });
+        const c = r.cols;
+        stmts.push(db.prepare(REPLAY_CHECK_SQL).bind(universe, replay_id, w.golden_id, w.ticker, w.stored.pass, CHECK_V, state.at, c.score, c.sent_facts,
+          c.figures, c.figures_ok, c.figures_auto, c.figures_seen, c.facts, c.facts_ok, c.facts_bad, c.facts_grader,
+          c.facts_offpage, c.facts_seen, c.facts_none, c.entity, c.mag_set, c.rules, c.rules_unknown, c.flags_json, c.detail_json));
+        out.grades.push({ golden_id: w.golden_id, ticker: w.ticker, pass: w.stored.pass, verdicts: r.verdicts.map((v) => v.verdict), entity: r.entity });
+      } catch (e) {
+        warn("replay check", e);
+      }
+    }
+    await writeAll(db, stmts);
+    out.written = stmts.length;
+    return out;
+  } catch (e) {
+    warn("replay run", e);
     return out;
   }
 }
