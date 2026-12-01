@@ -21,13 +21,13 @@ import { intakeCheck, traceOn } from "./intake-trace.js"; // INTAKE_TRACE: the i
 import { triageCheck } from "./triage.js"; // TRIAGE: the triage tile
 import { LEDGER_CURRENT_SQL } from "./ledger-backfill.js";
 import { textKeptCheck, textCutsCheck } from "./text-checks.js"; // document store (DOC_STORE), cut record (CUT_MANIFEST): text tiles
-import { raiseKeptCheck, raiseMode } from "./raise-examples.js"; // RAISE_EXAMPLES: the raise_kept tile
+import { raiseKeptCheck, raiseShownCheck, raiseMode } from "./raise-examples.js"; // RAISE_EXAMPLES: the raise_kept and raise_shown tiles
 import { json, nowIso, universeSql, HELD_SQL, rivalDroppedSql, rivalOnCoverageSql } from "./lib.js";
 import { whyKeptCheck } from "./why-kept.js"; // FULL_WHY: the why_kept tile
 
 // The checks, in the order they run (partition reads what events and retractions wrote).
 export const CHECKS = Object.freeze(["seal", "evidence_seal", "counts", "conservation", "events", "retractions", "partition", "stamps",
-  "versions", "journal", "runs", "valve_coverage", "valve_aux", "text_kept", "intake", "triage", "text_cuts", "why_kept", "raise_kept"]);
+  "versions", "journal", "runs", "valve_coverage", "valve_aux", "text_kept", "intake", "triage", "text_cuts", "why_kept", "raise_kept", "raise_shown"]);
 // Rows written by POST /v1/admin/ledger {action: "report"} (the backup tool, the reachability check).
 export const REPORTED = Object.freeze(["backup", "reachable"]);
 // RECALL_CHECK: rows the weekly recall check writes (recall-standing.js), dated by the Monday of the week it checked.
@@ -58,6 +58,7 @@ const LABEL = Object.freeze({
   recall_edgar: "Covered names' SEC filings were collected",
   recall_sample: "Weekly sample of skipped rows by source class",
   raise_kept: "Every raise is kept as a standing example", // RAISE_EXAMPLES
+  raise_shown: "Raises shown to the grader add up to raises on record", // RAISE_EXAMPLES
   ran: "The daily check ran",
   text_kept: "Every fetched text is kept",
   text_cuts: "Graded items whose excerpt left out a figure or a filing item",
@@ -613,6 +614,7 @@ const RUNNERS = {
   intake: intakeCheck,
   triage: triageCheck,
   raise_kept: raiseKeptCheck, // RAISE_EXAMPLES (raise-examples.js)
+  raise_shown: raiseShownCheck, // RAISE_EXAMPLES (raise-examples.js)
 };
 
 async function writeRow(c, row) {
