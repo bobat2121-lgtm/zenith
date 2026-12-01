@@ -16,7 +16,8 @@
 //             and aux page text, unseen, when they differ from every loaded text; plus the base_ front-matter
 //             lines of the graded ticker's own sheet (trust "rule"). Each text is folded once a submit, in
 //             chunks with an await and an elapsed-time check between them; past the budget the remaining
-//             facts get "error", never "verified".
+//             facts get "error", never "verified". Past the submit's 1,500,000-char text budget a grade's
+//             documents are skipped (skipped.docs) and its served title and excerpt are still searched.
 //   replay    replayChecks(): the same checks on the grades of a golden replay that runs as a grounding arm, one
 //             replay_checks row per accepted grade, with every stored text from the injected replay loader.
 //   backfill  gradeChecksAdmin() (POST /v1/admin/grade-checks, admin only): the auto checks over past grades,
@@ -25,13 +26,13 @@
 //             error quotes its input) and never any text.
 import { matchRejected, sha256Hex } from "./ledger.js";
 import { ledgerUniverse } from "./grade-current.js";
-import { loadTrustSets, MAX_CHARS, GRADES_MAX } from "./trust-texts.js";
+import { loadTrustSets, MAX_CHARS, GRADES_MAX, DOCS_SQL } from "./trust-texts.js";
 import { excerptSegments, wholeSegment, lineSegments } from "./text-segments.js";
-import { foldText, findQuote, prepareText } from "./quote-match.js";
+import { foldText, findQuote, prepareText, isLetter, isDigit } from "./quote-match.js";
 import { gradeFigures, judgeFacts, coverFigures, textExpressions, figureFound, QUOTED, BAD } from "./grade-figures.js";
 import { FACTS_MAX, QUOTE_MAX, SOURCE_TEXT_MIN, SOURCE_TEXT_MAX, SOURCE_URL_MAX, asksFacts, checkGrade } from "./grounding-shape.js";
 import { checkRules } from "./rule-ids.js";
-import { entityCheck, findName } from "./entity-check.js";
+import { entityCheck, TERM_MIN } from "./entity-check.js";
 import { scoped, checkMode } from "./ground-switch.js";
 import { COMPANIES } from "./rubric.generated.js";
 import { frontMatter } from "./calendar.js";
@@ -44,6 +45,8 @@ export const FOLD_BUDGET_MS = 15_000; // folding and searching stop here, leavin
 export const DETAIL_MAX = 12_000;
 export const FLAGS_MAX = 1_000;
 export const RELATIONS_MAX = 20;
+export const RELATION_NAME_MAX = 80; // the longest counterparty name the grade route keeps
+const NAME_HITS_MAX = 200;
 export const REFS_MAX = 50;
 export const REF_MAX = 40;
 export const REFS_JSON_MAX = 2_000;
@@ -58,17 +61,20 @@ const isPlainObject = (v) => v !== null && typeof v === "object" && !Array.isArr
 const norm = (v) => String(v ?? "").trim().toLowerCase();
 export const checksOn = (env) => norm(env?.GRADE_CHECKS) === "shadow";
 
-const warned = new Set();
-function warn(stage, e) {
-  try {
-    if (warned.has(stage)) return;
-    warned.add(stage);
-    console.warn("grade checks unavailable", stage, e?.name || "Error");
-  } catch { /* never throws */ }
+// One warner a run: at most one console.warn a stage in that run.
+function warner() {
+  const warned = new Set();
+  return (stage, e) => {
+    try {
+      if (warned.has(stage)) return;
+      warned.add(stage);
+      console.warn("grade checks unavailable", stage, e?.name || "Error");
+    } catch { /* never throws */ }
+  };
 }
 
 // fn's promise raced against a timer; never rejects.
-async function race(promise, ms, stage) {
+async function race(promise, ms, stage, warn) {
   let timer;
   try { await Promise.race([promise, new Promise((ok) => { timer = setTimeout(ok, ms); })]); }
   catch (e) { warn(stage, e); }
@@ -115,6 +121,7 @@ export function envelopeParams(pipeline, body, { universe, replay_id = null, at 
 
 // One ground_submits row when body.grounding is a plain object, nothing otherwise. Never throws.
 export async function recordEnvelope(env, pipeline, body, { universe, replay_id = null } = {}) {
+  const warn = warner();
   try {
     if (!isPlainObject(body) || !isPlainObject(body.grounding)) return;
     if (!["coverage", "aux", "replay"].includes(pipeline) || typeof universe !== "string" || !universe || !env?.DB) return;
@@ -128,14 +135,15 @@ export async function recordEnvelope(env, pipeline, body, { universe, replay_id 
 // After a coverage or aux grade submit: the envelope row, then (GRADE_CHECKS=shadow) the checks, each in its own
 // ctx.waitUntil with its own timer. Reads a clone of the response; never throws; returns nothing.
 export function gradeChecks(env, ctx, pipeline, reqBody, res, who) {
+  const warn = warner();
   try {
     if (!ctx || typeof ctx.waitUntil !== "function" || !res || res.status !== 200) return;
     if (isPlainObject(reqBody) && isPlainObject(reqBody.grounding)) {
-      ctx.waitUntil(race(recordEnvelope(env, pipeline, reqBody, { universe: ledgerUniverse(who) }), ENVELOPE_TIMEOUT_MS, "envelope"));
+      ctx.waitUntil(race(recordEnvelope(env, pipeline, reqBody, { universe: ledgerUniverse(who) }), ENVELOPE_TIMEOUT_MS, "envelope", warn));
     }
     if (!checksOn(env)) return;
     const copy = res.clone();
-    ctx.waitUntil(race((async () => checkSubmit(env, pipeline, reqBody, await copy.text()))(), CHECK_TIMEOUT_MS, "checks"));
+    ctx.waitUntil(race((async () => checkSubmit(env, pipeline, reqBody, await copy.text()))(), CHECK_TIMEOUT_MS, "checks", warn));
   } catch (e) {
     warn("hook", e);
   }
@@ -175,6 +183,13 @@ const itemIdOf = (pipeline, v) => (pipeline === "aux"
 const parseList = (s) => { try { const v = JSON.parse(s); return Array.isArray(v) ? v : []; } catch { return []; } };
 
 // --- Texts ----------------------------------------------------------------------------------------
+// The loader's document read with every body left out (a NULL body fails the loader's body check, so no
+// document is kept; the rest of the row still gives the source kind the served excerpt's segments use).
+export const DOCS_NO_BODY_SQL = DOCS_SQL.replace(", body FROM doc_texts ", ", NULL AS body FROM doc_texts ");
+function withoutDocBodies(db) {
+  const none = { bind: () => ({ all: async () => ({ results: [] }) }) };
+  return { prepare: (sql) => (sql !== DOCS_SQL ? db.prepare(sql) : DOCS_NO_BODY_SQL !== DOCS_SQL ? db.prepare(DOCS_NO_BODY_SQL) : none) };
+}
 const baseMemo = new Map();
 // The base_ front-matter lines of one ticker's sheet, as one text with a segment a line (trust "rule").
 function baseText(ticker, sheets) {
@@ -241,6 +256,66 @@ async function prepareAll(texts, cache, deadline) {
   return true;
 }
 
+// --- Relation names ---------------------------------------------------------------------------------
+const isWord = (cp) => isLetter(cp) || isDigit(cp);
+function cpBefore(s, i) {
+  if (i <= 0) return -1;
+  const lo = s.charCodeAt(i - 1);
+  if (lo >= 0xdc00 && lo <= 0xdfff && i >= 2) {
+    const hi = s.charCodeAt(i - 2);
+    if (hi >= 0xd800 && hi <= 0xdbff) return s.codePointAt(i - 2);
+  }
+  return lo;
+}
+
+// A relation name as a folded literal, or null when it is too short or longer than the route keeps.
+function nameKey(name) {
+  if (typeof name !== "string" || name.length > RELATION_NAME_MAX || [...name.trim()].length < TERM_MIN) return null;
+  const f = foldText(name);
+  if (!f || !f.C) return null;
+  return { C: f.C, first: isWord(f.C.codePointAt(0)), last: isWord(cpBefore(f.C, f.C.length)) };
+}
+
+function shownAt(t, start, end) {
+  if (t.seen === 1) return true;
+  return Array.isArray(t.seen_ranges) && t.seen_ranges.some((r) => Array.isArray(r) && r[0] <= start && end <= r[1]);
+}
+
+// Where a name occurs word-bounded in one prepared text (its folded chunks, so no text is folded again):
+// "seen" when a hit lies in text the grader was shown, "unseen" when hits lie only elsewhere, else null.
+// A literal indexOf, never a pattern built from the name.
+function nameIn(key, t) {
+  let any = false;
+  for (const ch of t.folded?.chunks || []) {
+    const C = ch.C;
+    let hits = 0;
+    for (let pos = C.indexOf(key.C); pos !== -1 && hits < NAME_HITS_MAX; pos = C.indexOf(key.C, pos + 1)) {
+      const end = pos + key.C.length;
+      if (pos < ch.lo || end > ch.hi) continue; // near an inner chunk edge: the neighbour chunk holds it
+      if (key.first && isWord(cpBefore(C, pos))) continue;
+      if (key.last && isWord(end < C.length ? C.codePointAt(end) : -1)) continue;
+      hits++;
+      if (shownAt(t, ch.map[pos], ch.ends[end - 1])) return "seen";
+      any = true;
+    }
+  }
+  return any ? "unseen" : null;
+}
+
+// A relation's counterparty in the Worker texts: verified (in text the grader was shown), verified_unseen
+// (only elsewhere) or not_found.
+function relationVerdict(name, worker) {
+  const key = nameKey(name);
+  if (!key) return "not_found";
+  let unseen = false;
+  for (const t of worker) {
+    const w = nameIn(key, t);
+    if (w === "seen") return "verified";
+    if (w) unseen = true;
+  }
+  return unseen ? "verified_unseen" : "not_found";
+}
+
 // --- One grade --------------------------------------------------------------------------------------
 // Per-fact shape: each grader fact checked alone by the one shape checker (earlier facts stand in as valid).
 function shapeBad(facts) {
@@ -289,8 +364,9 @@ function flagsJson(flags) {
   return JSON.stringify(out);
 }
 
-// The checks of one grade: { params (the 31 of CHECK_SQL), verdicts, figures, entity }. off: the texts were not
-// folded (budget spent or a fold failed), so no text is searched and every grader fact is "error".
+// The checks of one grade: { params (the 31 of CHECK_SQL), cols, verdicts, figures, entity, cut }. off: the texts were
+// not folded (budget spent or a fold failed), so no text is searched and every grader fact is "error". cut: the fold
+// budget ran out inside the checks, so relation names or the entity were not searched.
 // ctx.own (replay: "golden") names the trust class that stands for the Worker's own text; ctx.ask (replay: the
 // arm's components) replaces the switch reading; ctx.extra adds keys to the detail.
 function checkOne(ctx, g) {
@@ -355,17 +431,20 @@ function checkOne(ctx, g) {
 
   // Relations: each name searched in the Worker texts (auto party facts).
   const relations = matched && Array.isArray(raw.relations) ? raw.relations.filter((r) => isPlainObject(r) && typeof r.name === "string").slice(0, RELATIONS_MAX) : [];
+  // Past the fold budget the names and the entity are not searched: "error", never "verified".
+  let late = !off && Date.now() > ctx.deadline;
   const relationFacts = relations.map((r, k) => {
-    if (off) return { n: k, origin: "relation", kind: "party", value: prefix(r.name, 80), verdict: "error" };
-    const f = findName(r.name, asWorker.filter((t) => t.trust === "worker"));
-    return { n: k, origin: "relation", kind: "party", value: prefix(r.name, 80), verdict: f.found ? (f.where === "shown" ? "verified" : "verified_unseen") : "not_found" };
+    if (!late && !off && Date.now() > ctx.deadline) late = true;
+    const verdict = off || late ? "error" : relationVerdict(r.name, worker);
+    return { n: k, origin: "relation", kind: "party", value: prefix(r.name, 80), verdict };
   });
 
   // Entity.
   const gradeFlags = parseList(row.flags);
   const reason = gradeFlags.find((f) => typeof f === "string" && f.startsWith("reason:")) ?? null;
   let entity = { verdict: "error", where: null };
-  if (!off) {
+  if (!off && !late && Date.now() > ctx.deadline) late = true;
+  if (!off && !late) {
     entity = pipeline === "aux"
       ? entityCheck({ texts: asWorker, reason, aux: { entity: row.entity, entity_name: item?.entity_name ?? null, covered_ticker: row.covered_ticker }, sources: opts.sources })
       : entityCheck({ ticker: row.ticker, texts: asWorker, reason, sources: opts.sources });
@@ -430,7 +509,7 @@ function checkOne(ctx, g) {
   if (over) detail.figures_over = over;
   const skipped = {};
   if (status === "over_budget") skipped.docs = 1;
-  if (off) skipped.cap = 1;
+  if (off || late) skipped.cap = 1;
   if (Object.keys(skipped).length) detail.skipped = skipped;
 
   const subject = pipeline === "aux" ? (typeof row.entity === "string" ? prefix(row.entity, 120) : null) : row.ticker ?? null;
@@ -443,7 +522,7 @@ function checkOne(ctx, g) {
     texts.length, texts.reduce((a, t) => a + t.body.length, 0), figures.length, nFigOk, nAuto, nFigSeen,
     facts.length, nOk, nBad, nGrader, nOffpage, nSeen, nNone, entity.verdict, magSet, rules.ids.length, unknown,
     cols.flags_json, cols.detail_json];
-  return { params, cols, verdicts, figures, entity: entity.verdict,
+  return { params, cols, verdicts, figures, entity: entity.verdict, cut: late,
     counts: { figures: figures.length, figures_auto: nAuto, figures_seen: nFigSeen, served_text: servedText } };
 }
 
@@ -458,7 +537,7 @@ ON CONFLICT (pipeline, grade_id, v) DO NOTHING`;
 export const GRADER_TEXT_SQL = `INSERT INTO grader_texts (universe_id, pipeline, grade_id, item_id, class, url, sha, chars, body, at)
 VALUES (?1, ?2, ?3, ?4, 'grader', ?5, ?6, ?7, ?8, ?9) ON CONFLICT (pipeline, grade_id) DO NOTHING`;
 
-async function writeAll(db, stmts) {
+async function writeAll(db, stmts, warn) {
   for (let k = 0; k < stmts.length; k += BATCH) {
     const part = stmts.slice(k, k + BATCH);
     try { await db.batch(part); }
@@ -475,6 +554,7 @@ export async function checkSubmit(env, pipeline, reqBody, resText, opts = {}) {
   const t0 = Date.now();
   const deadline = t0 + (Number.isFinite(opts.budgetMs) ? opts.budgetMs : FOLD_BUDGET_MS);
   const out = { written: 0, grades: [] };
+  const warn = warner();
   try {
     if (pipeline !== "coverage" && pipeline !== "aux") return out;
     const db = env?.DB;
@@ -523,20 +603,34 @@ export async function checkSubmit(env, pipeline, reqBody, resText, opts = {}) {
       if (!byUniverse.has(w.row.universe_id)) byUniverse.set(w.row.universe_id, []);
       byUniverse.get(w.row.universe_id).push(w);
     }
+    const loadSets = (dbx, universe, ws) => load(dbx, { pipeline, universe, grades: ws.map((w) => ({ grade_id: w.row.id, item_id: w.row.item_id,
+      graded_at: w.row.graded_at, claim_id: claimId, run_id: runId })), maxChars: MAX_CHARS });
     for (const [universe, ws] of byUniverse) {
       try {
-        const m = await load(db, { pipeline, universe, grades: ws.map((w) => ({ grade_id: w.row.id, item_id: w.row.item_id, graded_at: w.row.graded_at,
-          claim_id: claimId, run_id: runId })), maxChars: MAX_CHARS });
+        const m = await loadSets(db, universe, ws);
         for (const w of ws) sets.set(w.row.id, m?.get(w.row.id) ?? { status: "unavailable", texts: [] });
       } catch (e) {
         warn("texts", e);
         for (const w of ws) sets.set(w.row.id, { status: "unavailable", texts: [] });
       }
+      // Past the text budget the loader answers over_budget with no text at all. Those grades are loaded again
+      // with no document body read, so their served title and excerpt are still searched; documents stay skipped.
+      const past = ws.filter((w) => sets.get(w.row.id)?.status === "over_budget");
+      if (!past.length) continue;
+      try {
+        const m = await loadSets(withoutDocBodies(db), universe, past);
+        for (const w of past) {
+          const again = m?.get(w.row.id);
+          if (again && Array.isArray(again.texts)) sets.set(w.row.id, { status: "over_budget", texts: again.texts.filter((t) => t?.kind !== "doc") });
+        }
+      } catch (e) {
+        warn("texts", e);
+      }
     }
 
     const state = { at: nowIso(), runId, overBudget: false, exprs: new Map() };
     const foldCache = new Map();
-    const ctx = { pipeline, env, opts, state };
+    const ctx = { pipeline, env, opts, state, deadline };
     const stmts = [];
     const sheets = opts.sources?.sheets ?? COMPANIES;
     for (const w of work) {
@@ -566,7 +660,7 @@ export async function checkSubmit(env, pipeline, reqBody, resText, opts = {}) {
         warn("check", e);
       }
     }
-    await writeAll(db, stmts);
+    await writeAll(db, stmts, warn);
     out.written = stmts.length;
     return out;
   } catch (e) {
@@ -606,6 +700,7 @@ export async function replayChecks(env, { replay_id, universe, arm, body, res, l
   const t0 = Date.now();
   const deadline = t0 + (Number.isFinite(opts.budgetMs) ? opts.budgetMs : REPLAY_FOLD_BUDGET_MS);
   const out = { written: 0, grades: [] };
+  const warn = warner();
   try {
     if (!isPlainObject(arm) || !env?.DB) return out;
     if (typeof replay_id !== "string" || !replay_id || replay_id.length > 200) return out;
@@ -657,7 +752,7 @@ export async function replayChecks(env, { replay_id, universe, arm, body, res, l
     }
 
     const state = { at: nowIso(), runId: null, overBudget: false, exprs: new Map() };
-    const ctx = { pipeline: "coverage", env, opts, state, own: "golden", ask: armAsk(arm), extra: { rubric: "live" } };
+    const ctx = { pipeline: "coverage", env, opts, state, deadline, own: "golden", ask: armAsk(arm), extra: { rubric: "live" } };
     const foldCache = new Map();
     const sheets = opts.sources?.sheets ?? COMPANIES;
     const stmts = [];
@@ -706,8 +801,12 @@ export async function replayChecks(env, { replay_id, universe, arm, body, res, l
 // with mode 'backfill', raw 'none' and sent_facts 0. Texts come through the grade's stamp (grade_stamps, probable
 // stamps included, each text with its tier in detail.texts). Dry unless dry_run is false; a rerun writes nothing
 // new (ON CONFLICT DO NOTHING). 409 while GRADE_CHECKS is off. Returns { status, body }; the caller audits a real
-// run. A grade whose texts would pass the call's text or time budget is left for the next call (last_id stops
-// before it), unless it is the first of the call; a grade with no readable texts is counted and gets no row.
+// run. A grade whose texts would pass the call's text or time budget, or could not be read, is left for the next
+// call (last_id stops before it), unless it is the first of the call, which is counted and gets no row then. The
+// same holds for a grade whose checks themselves run past the time budget: it gets no row (an entity or relation
+// left unsearched would stay "error" for good), and verdicts.left_late counts it when the call stops before it. A grade
+// stored less than BACKFILL_SETTLE_MS ago may still have its shadow check pending (and a row is never rewritten),
+// so the call stops before it, first or not.
 export const BACKFILL_LIMIT_MAX = 200;
 export const BACKFILL_LIMIT_DEFAULT = 50;
 export const BACKFILL_BAD = "action must be backfill; pipeline coverage or aux; from_id an integer >= 0; limit an integer 1-200; dry_run a boolean";
@@ -718,6 +817,7 @@ export const PAST_SQL = {
   aux: "SELECT id, universe_id, item_id, entity, covered_ticker, run_id, score, band, why, flags, graded_at FROM aux_grades WHERE id > ?1 ORDER BY id LIMIT ?2",
 };
 const GROUP_MAX = 120; // loadTrustSets serves at most 120 grades a call
+export const BACKFILL_SETTLE_MS = CHECK_TIMEOUT_MS + 40_000; // past the shadow check's own timer, with a margin
 
 export function backfillArgs(body) {
   const b = isPlainObject(body) ? body : {};
@@ -739,12 +839,14 @@ export async function gradeChecksAdmin(env, body, opts = {}) {
   if (!args) return { status: 400, body: { error: BACKFILL_BAD } };
   const { pipeline, fromId, limit, dryRun } = args;
   const db = env?.DB;
+  const warn = warner();
   let rows;
   try { rows = (await db.prepare(PAST_SQL[pipeline]).bind(fromId, limit).all())?.results || []; }
   catch (e) { warn("backfill grades", e); return { status: 503, body: { error: "grade checks unavailable" } }; }
 
+  const settled = Date.now() - BACKFILL_SETTLE_MS;
   const deadline = Date.now() + (Number.isFinite(opts.budgetMs) ? opts.budgetMs : FOLD_BUDGET_MS);
-  const verdicts = { figures: 0, figures_auto: 0, figures_seen: 0, no_source_text: 0, not_checked: 0, entity: {}, texts: {} };
+  const verdicts = { figures: 0, figures_auto: 0, figures_seen: 0, no_source_text: 0, not_checked: 0, left_late: 0, entity: {}, texts: {} };
   const out = { action: "backfill", dry_run: dryRun, pipeline, scanned: 0, written: 0, last_id: fromId, verdicts };
   const items = new Map();
   try { for (const r of await readChunks(db, [...new Set(rows.map((r) => r.item_id))], (n) => itemsSql(pipeline, n))) items.set(r.id, r); }
@@ -760,7 +862,7 @@ export async function gradeChecksAdmin(env, body, opts = {}) {
   const load = typeof opts.loadTexts === "function" ? opts.loadTexts : loadTrustSets;
   const sheets = opts.sources?.sheets ?? COMPANIES;
   const state = { at: nowIso(), runId: null, overBudget: false, exprs: new Map() };
-  const ctx = { pipeline, env, opts, state, backfill: true };
+  const ctx = { pipeline, env, opts, state, deadline, backfill: true };
   const foldCache = new Map();
   const stmts = [];
   let stop = false;
@@ -772,10 +874,12 @@ export async function gradeChecksAdmin(env, body, opts = {}) {
         graded_at: r.graded_at, claim_id: null, run_id: null })), maxChars: MAX_CHARS });
     } catch (e) { warn("backfill texts", e); sets = null; }
     for (const row of group.rows) {
+      // Stored too recently: its shadow check may still be writing. Left for a later call.
+      if (Date.parse(row.graded_at) > settled) { stop = true; break; }
       const first = out.scanned === 0;
       const set = sets?.get(row.id) ?? { status: "unavailable", texts: [] };
-      // Past the loader's text budget: left for the next call.
-      if (set.status === "over_budget" && !first) { stop = true; break; }
+      // Past the loader's text budget, or texts not read: left for the next call.
+      if ((set.status === "over_budget" || set.status === "unavailable") && !first) { stop = true; break; }
       try {
         const item = items.get(row.item_id) ?? null;
         const { loaded, now, rule } = await extraTexts(pipeline, row, item, set, sheets);
@@ -784,7 +888,7 @@ export async function gradeChecksAdmin(env, body, opts = {}) {
         try { folded = await prepareAll(texts, foldCache, deadline); } catch (e) { warn("backfill fold", e); }
         // Past the time budget: left for the next call.
         if (!folded && Date.now() > deadline && !first) { stop = true; break; }
-        // No texts could be read, or the first grade of the call alone passes the budget: no row (a row is never
+        // The first grade of the call has no readable texts, or alone passes the budget: no row (a row is never
         // rewritten, so a later run over the same ids can still check it), and the call moves on.
         if (set.status === "unavailable" || !folded) {
           verdicts.not_checked++;
@@ -794,6 +898,16 @@ export async function gradeChecksAdmin(env, body, opts = {}) {
           continue;
         }
         const r = checkOne(ctx, { row, raw: null, item, texts, status: set.status, off: false });
+        // The checks ran past the time budget: no row (a row is never rewritten). Left for the next call, unless it
+        // is the first of the call, which is counted like a first grade past the fold budget.
+        if (r.cut) {
+          if (!first) { verdicts.left_late++; stop = true; break; }
+          verdicts.not_checked++;
+          bump(verdicts.texts, set.status ?? "unavailable");
+          out.scanned++;
+          out.last_id = row.id;
+          continue;
+        }
         if (!dryRun) stmts.push(db.prepare(BACKFILL_SQL).bind(...r.params));
         verdicts.figures += r.counts.figures;
         verdicts.figures_auto += r.counts.figures_auto;
@@ -808,12 +922,12 @@ export async function gradeChecksAdmin(env, body, opts = {}) {
       out.last_id = row.id;
     }
   }
-  if (!dryRun) out.written = await writeCounted(db, stmts);
+  if (!dryRun) out.written = await writeCounted(db, stmts, warn);
   return { status: 200, body: out };
 }
 
 // Sends the statements in batches of BATCH and returns the rows inserted (a batch that fails is sent one by one).
-async function writeCounted(db, stmts) {
+async function writeCounted(db, stmts, warn) {
   let n = 0;
   const changes = (r) => (Number.isInteger(r?.meta?.changes) ? r.meta.changes : 0);
   for (let k = 0; k < stmts.length; k += BATCH) {

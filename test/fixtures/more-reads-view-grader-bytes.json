@@ -1,0 +1,41 @@
+{
+ "about": "RV-0 (test/more-reads-view-bytes.test.js): status and SHA-256 of each grader route's answer, and of GET /v1/item and /p/item with the SQL they prepared, with more_reads rows present, synthetic rows, recorded on the base commit",
+ "grader": {
+  "GET /v1/labels": "200 3060bd1513656322d8b8ad422dc308d6add97d964ff99cdb809d8bc70dd502b9",
+  "GET /v1/labels?since=2026-06-09T14%3A35%3A00.000Z&limit=2": "200 09d0ab68ca75342202910bb81fff1d3ece30b7513e95fde156ea445499e2faa7",
+  "GET /v1/recent?ticker=TST": "200 0c373fd678c5dc15995c9e4b8035d4a1fef4feba69b4cb4c23bbdd10ae4e6b2c",
+  "GET /v1/recent": "400 f0c814f78b4beaded878a1a6d6dcb5182ad0b6b2ecb26e8e8e4ea150e1b46e7e",
+  "GET /v1/aux/recent": "200 4f968c1a09f1cd180536ad39ab78661249dd6ea306813d302f7c61aecf1f781c",
+  "GET /v1/aux/recent?entity=Synthwing&days=1": "200 7eca513c2042231b38de74c8fcd2882a7f328a088bee895a264c189559a529c7",
+  "GET /v1/aux/labels": "200 29db0fe098cfb0b5e69aca4cfd3816166ea48837efc7a5ea0f4d6a43cf61bf3a",
+  "GET /v1/stats": "200 2b490b6a3fb5d52dcf618dd1cd67b8404d8de131abb08664d4f501a40e9a2c72",
+  "GET /v1/rubric": "200 ea9cb8f331b57ce95a299f81575e78ea6abbd40c8b44d07c38bfbb45291f0c72",
+  "GET /v1/rubric/TST": "200 2b3bfc3db17cc1199eb29c724ee298cd92e87a9087ad1ff1f6416faea20baba9",
+  "GET /v1/rubric/peers": "200 15c232e055ca4d0723463bf50730408b47ceed9f56fd3d74d76fd94aae57adf4",
+  "GET /v1/rubric/aux": "200 cb7914fa3d71d1dbbd3828e4ded854f6b6d49d1b7526a42664d69c56e0fc6b63",
+  "GET /v1/calendar": "200 c834e8a1331141a7601ab9c6bfcfe70470a48d1886ba8d7eb98de0d217f9d21d",
+  "GET /v1/calibration": "200 1e0ea1d75b00d1444cbd87a516a92fedd1b2aa3bd76e73d3d97975e85e7304fb",
+  "POST /v1/replay/claim (none armed)": "200 23837a524723814032f66ce345bcff53a5b3624ccf1984ed4f917f701d07babb",
+  "POST /v1/queue/claim": "200 868fe13b9fe7c124002b44aaaae6a25bd877e205e3fe18153d6958679b5a0811",
+  "POST /v1/more (window)": "404 f40e90bb13dbffacd75aacd94d9adb0b29714802b0ffd5d7c5b16e0bb2c07b83",
+  "POST /v1/more (map)": "404 f40e90bb13dbffacd75aacd94d9adb0b29714802b0ffd5d7c5b16e0bb2c07b83",
+  "POST /v1/grades": "200 276ca183a9c331816ba3248685c671bfe0b6d76161c461adf7460dba7f916fe0",
+  "POST /v1/grades (resubmitted)": "200 ee8e9a0242bf8ce078b43885813e75518b30b9e7ed05ce83206355a5faf4d817",
+  "POST /v1/grades (400 no claim)": "400 e4fc2e837c47afb82391f1b645d43c65a6972da5f1ee91cfa6455f43de871f3a",
+  "POST /v1/queue/claim (max_chars trims)": "200 6675a19d4abef039c31ab527e5438d18c05a94b42117bcd5599059ff15e3af8e",
+  "POST /v1/aux/claim": "200 737b1a0abb638450e4baec511477f078badb4139cc4199a8b76a035f4adabbd3",
+  "POST /v1/aux/grades": "200 7195f7b364051fd84b8b3735fff8cb43fd164f9af227717d36e480ee97a5d1f7",
+  "POST /v1/headlines/claim": "200 7cbd53b56a7f47332a385a8cfa66274e9790ca7d457c4764f5addc034f26b947",
+  "POST /v1/headlines": "200 68beef48f581c2ca3649be9052ab4d69e1e37fc20b1022c3f89e68580c318521",
+  "POST /v1/replay/claim": "200 1ce3bdf1b28a9ee3b9c54327e6143acf2a509eeda922cd7e4cdd57804a96ae79",
+  "POST /v1/replay/grades": "200 cbba6a89b011da7c35aad8970c0673e15b7fd419fbbb02ce429a24c76dabea2f"
+ },
+ "views": {
+  "GET /v1/item (coverage)": "200 76ce234efb41c4b56e3664d8c2bf2181a30303a41b053c0be4101079da06fdfc sql ed679a3be093b4429f5a6d6ea676db4f24c39c0e833a5b2f2a8a6adaa6cbe30e",
+  "GET /p/item (coverage)": "200 324e8453075636edfe97fcf041d2d159815e8de0b46308ae109f5ffa3aa4b699 sql 4f35bda7a2312d82d931aa7db977bc259358958bc0433c1cc627ad1814a7eaa1",
+  "GET /v1/item (aux)": "200 5651c9fa0e7ab317841d089d228e4bba3c394fe6269987d8c469deb697e00d1d sql 4a434deee26dfd958463ff7f59962ec4f2f5c4e5251770e2ea88a3be8ab6d99a",
+  "GET /p/item (aux)": "200 b8d3eb9f733865db248992a41e31e0cf887d5ddc4552702b60c72df2edec01c0 sql e3a13209df9a8c97059f63d1358febbd21d0e5be4738346fd25711c6025baca9",
+  "GET /v1/item (quiet)": "200 c2b7957d3dfbb538712823d9b177216b23ee2e09324febfd81f35abaa2dd7d75 sql e33d1a94888259bba0f01d8aa5f0a6e3d6be56782447358e87ac1f050034a6bb",
+  "GET /p/item (quiet)": "200 cab6ad462641828658b13fb4652f564426e7fa21b456f6c7bbda124c01cdc316 sql 2b0e9651f07e3ae5f9d8462002f583f56f4142bcbb828decfe0e3cd29dd0c346"
+ }
+}

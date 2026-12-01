@@ -245,7 +245,7 @@ const keysDeep = (o, out = []) => { if (o && typeof o === "object") for (const [
 const metaRows = (env) => q(env, "SELECT key, value FROM meta WHERE key IN (?, ?) ORDER BY key", GT.SHADOW_KEYS.aux, GT.SHADOW_KEYS.coverage);
 
 test("FQ-1: with GRADE_CHECKS unset, off or unknown the tile is ok, value 0, detail mode off, and it prepares no statement; it runs right after why_kept with its label", async () => {
-  assert.equal(LC.CHECKS[LC.CHECKS.indexOf("why_kept") + 1], "figures_quoted");
+  assert.equal(LC.CHECKS[21], "figures_quoted");
   for (const v of [undefined, "off", " OFF ", "on", "record", "Shadowy"]) {
     const env = tileEnv(v === undefined ? {} : { GRADE_CHECKS: v });
     const id = coverageGradeAt(env, inDay());
@@ -291,8 +291,12 @@ test("FQ-2: after the shadow period, value and expect come from the day's live c
     auto_all: 1, entity_absent: 1, trap_only: 0, rules_unknown: 1, shadow_since: daysBack(20), facts_days: 20, facts_ok: 2, facts_bad: 1, facts_grader: 3,
     holds: { submits: 1, sent: 3, held: 1, released: 0, noted: 2 } });
   assert.deepEqual([d.aux.checked, d.aux.with_figures, d.aux.unquoted, d.aux.trap_only, d.aux.holds], [1, 1, 1, 1, { submits: 0, sent: 0, held: 0, released: 0, noted: 0 }]);
-  // The shown holds warn when more than 10% of 20 or more sent were released (a finding, never red).
-  submitRow(env, "coverage", inDay(13), { sent: 17, held: 3, released: 3, noted: 0 });
+  // The shown holds warn when more than 10% of 20 or more sent were released (a finding, never red); exactly 10% is ok.
+  submitRow(env, "coverage", inDay(13), { sent: 17, held: 3, released: 2, noted: 0 });
+  const edge = await tile(env);
+  assert.deepEqual([edge.status, edge.detail.coverage.holds.sent, edge.detail.coverage.holds.released, edge.detail.holds_released_high],
+    ["ok", 20, 2, undefined], "2 of 20 released is not more than 10%");
+  submitRow(env, "coverage", inDay(14), { sent: 0, held: 0, released: 1, noted: 0 });
   const w = await tile(env);
   assert.deepEqual([w.status, w.detail.coverage.holds.released, w.detail.holds_released_high], ["warn", 3, 1]);
 });
@@ -340,6 +344,10 @@ test("FQ-5: plans: the day's checks and the start by the at index, coverage grad
   has(aux, /^SEARCH g USING INTEGER PRIMARY KEY/, "aux");
   assert.ok(aux.every((l) => !/^SCAN /.test(l)), aux.join("\n"));
   has(plan(S.start, 2), /grade_checks USING INDEX grade_checks_at/, "start");
+  // The start's walk by the at index runs only once the pipeline is known to have a check row: that probe is a search.
+  const any = plan(S.any, 2);
+  has(any, /^SEARCH grade_checks USING (COVERING )?INDEX (sqlite_autoindex_grade_checks_1|grade_checks_item) \(pipeline=\?\)/, "any");
+  assert.ok(any.every((l) => !/^SCAN /.test(l)), any.join("\n"));
   has(plan(S.holds, 3), /ground_submits USING INDEX ground_submits_at/, "holds");
   for (const sql of Object.values(S)) assert.ok(!/\b(LIKE|GLOB)\b/.test(sql), "no LIKE or GLOB");
 });
@@ -395,6 +403,22 @@ test("FQ-6: ok on a clean system and never error when another check throws; the 
     const row = r.rows.find((x) => x.check_id === "figures_quoted");
     assert.deepEqual([row.status, row.detail.shadow_since_unsaved], ["ok", 1]);
     assert.deepEqual(metaRows(env), []);
+  }
+  { // a tile read that never answers: the tile gives up on its own timer, so the tick goes on
+    const env = tileEnv();
+    checkRow(env, "coverage", coverageGradeAt(env, inDay()), inDay());
+    const stalled = new Proxy(env.DB, { get(t, k) {
+      const v = t[k];
+      if (k !== "prepare") return typeof v === "function" ? v.bind(t) : v;
+      return (sql) => (sql === GT.FIGURES_TILE_SQL.holds ? { bind: () => ({ all: () => new Promise(() => {}), first: () => new Promise(() => {}) }) } : t.prepare(sql));
+    } });
+    assert.ok(Number.isFinite(GT.FIGURES_TIMEOUT_MS) && GT.FIGURES_TIMEOUT_MS > 0 && GT.FIGURES_TIMEOUT_MS <= 10_000);
+    const ctx = { db: stalled, now: TICK, day: DAY_CHECKED, dry: false, universe: "u1", figures: "shadow" };
+    const late = await Promise.race([GT.figuresQuotedCheck(ctx, { timeoutMs: 30 }), new Promise((r) => setTimeout(() => r("hung"), 2_000).unref())]);
+    assert.deepEqual(late, { status: "error", value: null, expect: null, detail: { skipped: "time" } });
+    // A read that throws is still the runner's error, not a timeout.
+    const { db } = counting(env.DB, (sql) => sql === GT.FIGURES_TILE_SQL.holds);
+    await assert.rejects(GT.figuresQuotedCheck({ ...ctx, db }, { timeoutMs: 1_000 }), /synthetic failure/);
   }
 });
 
@@ -458,4 +482,18 @@ test("FQ-8: coverage checks recording for 15 days and aux for 3: the aux part is
   const h = await tile(half);
   assert.deepEqual([h.status, h.value, h.expect, h.detail.coverage.unquoted], ["ok", 1, 1, 1]);
   for (const k of ["facts_ok", "facts_bad", "facts_grader", "holds"]) assert.ok(!(k in h.detail.coverage), k);
+  // Coverage past its 14 days and aux idle (no check row ever, nothing graded): aux holds nothing back, the value is
+  // coverage's unquoted / with_figures; aux's start is never walked.
+  const idle = tileEnv();
+  checksSince(idle, "coverage", 30);
+  for (let k = 0; k < 3; k += 1) checkRow(idle, "coverage", coverageGradeAt(idle, inDay(8 + k)), inDay(8 + k), { figures: 2, figures_seen: 0 });
+  const { seen, db } = counting(idle.DB);
+  const i = await GT.figuresQuotedCheck({ db, now: TICK, day: DAY_CHECKED, dry: false, universe: "u1", figures: "shadow" });
+  assert.deepEqual([i.status, i.value, i.expect, i.detail.coverage.unquoted, i.detail.coverage.with_figures], ["ok", 3, 3, 3, 3]);
+  assert.deepEqual(i.detail.aux, { checked: 0, unchecked: 0, mode: "shadow", shadow_days: null });
+  assert.equal(seen.filter((s) => s === GT.FIGURES_TILE_SQL.start).length, 1, "the start walk for coverage only");
+  // An idle pipeline that graded with no check row is still recording health (0 of its graded), and warns.
+  auxGradeAt(idle, inDay(12));
+  const j = await tile(idle);
+  assert.deepEqual([j.status, j.value, j.expect, j.detail.not_recording], ["warn", 0, 1, 1]);
 });

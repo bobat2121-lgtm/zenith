@@ -173,10 +173,20 @@ test("IP-2: on, after the shadow: the item's own checks, newest first, at most 1
   const many = (await record(db, "coverage", f.id, { checks: true })).checks;
   assert.deepEqual([many.rows.length, many.more], [IR.CHECKS_MAX, true]);
   assert.ok(m.length && (await page(env, "coverage", f.id)).includes(P.CHECKS_MORE(10)));
-  // Plans: the rows by grade_checks_item; the start walks grade_checks_at; the meta key by its primary key.
+  // Plans: the rows by grade_checks_item; the start first looks for one row of the pipeline on grade_checks_item and only
+  // then walks grade_checks_at, so a pipeline with no check row yet reads one index entry, not the whole table; the meta
+  // key by its primary key.
   const plan = (q) => db.db.prepare(`EXPLAIN QUERY PLAN ${q}`).all().map((r) => r.detail).join(" | ");
   assert.match(plan(IR.CHECKS_SQL), /grade_checks_item/);
-  assert.match(plan(IR.CHECKS_START_SQL), /grade_checks_at/);
+  // Every plan row that reads grade_checks, in order and word for word: an index search for the EXISTS (a SCAN of
+  // grade_checks_item, or any other access, fails), then the walk of grade_checks_at.
+  const startRows = db.db.prepare(`EXPLAIN QUERY PLAN ${IR.CHECKS_START_SQL}`).all().map((r) => r.detail).filter((d) => /\bgrade_checks\b/.test(d));
+  assert.deepEqual(startRows, ["SEARCH grade_checks EXISTS USING COVERING INDEX grade_checks_item (pipeline=?)",
+    "SCAN grade_checks USING INDEX grade_checks_at"]);
+  const bare = new D1();
+  for (let n = 0; n < 3; n++) check(bare, { grade_id: 800_000 + n, item_id: 800_000 + n, at: ago((20 - n) * DAY) });
+  assert.equal(bare.db.prepare(IR.CHECKS_START_SQL).get("aux"), undefined, "no aux row: no start");
+  assert.equal(bare.db.prepare(IR.CHECKS_START_SQL).get("coverage").at, ago(20 * DAY), "the earliest coverage row");
   assert.doesNotMatch(plan(IR.CHECKS_SINCE_SQL), /\bSCAN\b/);
   // The starts are read once per 10 minutes for one database binding.
   const spy = spyDb(db);
@@ -280,7 +290,7 @@ test("IP-5: the page block: its title, one line per check, a details block with 
 test("IP-6: the guard reads the grade's own pipeline: coverage 15 days shows, aux 3 days is shadow; auto lines can show before the fact verdicts and quotes", async () => {
   const db = new D1();
   starts(db, "coverage", { auto: 15, facts: 15 });
-  starts(db, "aux", { auto: 3, facts: 3 });
+  starts(db, "aux", { auto: 3, facts: 2 }); // two different ages: shown_from follows the auto start, not the fact start
   const id = item(db);
   const g = grade(db, id);
   check(db, { grade_id: g, item_id: id });
@@ -330,6 +340,25 @@ test("IP-6: the guard reads the grade's own pipeline: coverage 15 days shows, au
   auxGrade(db4, ax4);
   assert.deepEqual((await record(db4, "aux", ax4, { checks: true })).checks, { status: "shadow", shown_from: null });
   assert.ok((await page({ DB: db4, ...TOKENS, CHECKS_PAGE: "on" }, "aux", ax4)).includes(`<p class="meta">${P.CHECKS_NOT_STARTED}</p>`));
+  // Aux auto checks 15 days old but its own fact shadow 3 days (or not started): the coverage fact shadow being over never
+  // shows aux verdicts, quotes or flags.
+  for (const auxFacts of [3, undefined]) {
+    const db6 = new D1();
+    starts(db6, "coverage", { auto: 15, facts: 15 });
+    starts(db6, "aux", { auto: 15, facts: auxFacts });
+    const ax6 = auxItem(db6);
+    const ag6 = auxGrade(db6, ax6);
+    check(db6, { pipeline: "aux", grade_id: ag6, item_id: ax6 });
+    const env6 = { DB: db6, ...TOKENS, CHECKS_PAGE: "on" };
+    const a6 = JSON.parse(await route(env6, "aux", ax6)).checks;
+    const since6 = auxFacts === undefined ? null : db6.db.prepare("SELECT value FROM meta WHERE key = 'grounding_shadow_since_aux'").get().value;
+    const from6 = since6 === null ? null : new Date(Date.parse(since6) + 14 * DAY).toISOString();
+    assert.deepEqual([a6.status, a6.facts_shown, a6.facts_from, a6.rows.map((r) => r.grade_id)], ["ok", 0, from6, [ag6]], String(auxFacts));
+    for (const k of ["fact_checks", "flags", "facts", "facts_ok", "facts_bad", "figures_ok", "raw"]) assert.ok(!Object.hasOwn(a6.rows[0], k), `${k} ${auxFacts}`);
+    const m6 = await page(env6, "aux", ax6);
+    assert.ok(m6.includes(`<p class="meta">${from6 === null ? P.FACTS_NOT_STARTED : P.FACTS_LATER(when(from6))}</p>`), String(auxFacts));
+    for (const s of [esc(MARKUP_QUOTE), "verified", "<details><summary>Facts", "figure_unquoted"]) assert.ok(!m6.slice(m6.indexOf(P.CHECKS_TITLE)).includes(s), s);
+  }
   // Just under 14 days is still shadow; the facts' own 14 days likewise.
   const db5 = new D1();
   check(db5, { grade_id: 1, item_id: 1, at: new Date(NOW - 14 * DAY + 60_000).toISOString() });

@@ -149,8 +149,9 @@ export const CHECKS_SINCE_KEYS = Object.freeze({ coverage: "grounding_shadow_sin
 export const CHECKS_SQL = `SELECT k.grade_id, k.pipeline, k.v, k.mode, k.at, k.score, k.raw, k.sent_facts, k.served_text, k.figures, k.figures_ok, k.figures_auto,
        k.facts, k.facts_ok, k.facts_bad, k.facts_grader, k.entity, k.rules, k.rules_unknown, k.flags_json, k.detail_json
   FROM grade_checks k INDEXED BY grade_checks_item WHERE k.pipeline = ?1 AND k.item_id = ?2 AND k.universe_id = ?3 ORDER BY k.grade_id DESC, k.v DESC LIMIT ${CHECKS_MAX + 1}`;
-// ?1 pipeline: the pipeline's auto-check start (its first check row, the earliest `at`), walked on grade_checks_at.
-export const CHECKS_START_SQL = "SELECT at FROM grade_checks WHERE +pipeline = ?1 ORDER BY at LIMIT 1";
+// ?1 pipeline: the pipeline's auto-check start (its first check row, the earliest `at`), walked on grade_checks_at, only once
+// grade_checks_item finds one row of the pipeline: a pipeline with no check row yet answers no row without walking the others.
+export const CHECKS_START_SQL = "SELECT (SELECT at FROM grade_checks WHERE +pipeline = ?1 ORDER BY at LIMIT 1) AS at WHERE EXISTS (SELECT 1 FROM grade_checks INDEXED BY grade_checks_item WHERE pipeline = ?1)";
 // ?1 the pipeline's meta key: its fact shadow start.
 export const CHECKS_SINCE_SQL = "SELECT value FROM meta WHERE key = ?1";
 // Document store (DOC_STORE): the item's stored documents, newest first, metadata only (never the text); found by
@@ -166,6 +167,13 @@ export const CUTS_SQL = `SELECT k.id AS cut_id, k.doc_id, k.at, k.source_kind, k
        k.sent_total, k.sent_kept, k.sent_long, k.figs_doc, k.figs_out, k.items_doc, k.items_out, k.cut_any, k.rebuilt,
        substr(k.excerpt_sha, 1, 12) AS excerpt12, k.detail_json
   FROM doc_cuts k WHERE k.pipeline = ?1 AND k.item_id = ?2 AND k.universe_id = ?3 ORDER BY k.id DESC LIMIT ${CUTS_MAX + 1}`;
+// What the grader read with the more route (MORE_VIEW): the item's more_reads rows, newest first, numbers and fixed words
+// only (never text); found by more_reads_item (pipeline, item_id, id). Read only when MORE_VIEW is on.
+export const READS_MAX = 20;
+export const READS_SQL = `SELECT at, substr(claim_id, 1, 12) AS claim12, mode, outcome, reason, doc_id, win, chars
+  FROM more_reads WHERE pipeline = ?1 AND item_id = ?2 AND universe_id = ?3 ORDER BY id DESC LIMIT ${READS_MAX + 1}`;
+// MORE_VIEW (Worker secret, trimmed, any case): "on" shows the item's more reads; unset or any other value is off.
+export const moreViewOn = (env) => String(env?.MORE_VIEW ?? "").trim().toLowerCase() === "on";
 
 // --- Shaping ---------------------------------------------------------------------------------------
 function list(v) {
@@ -407,6 +415,20 @@ async function readCuts(db, kind, id, universe) {
   }
 }
 
+// MORE_VIEW: { status: "ok", rows (at most READS_MAX: when, the claim's first 12 characters, map or window, served or
+// refused and why, the document id, the window number, the characters served), more }, or "unavailable" with no rows when
+// the read throws; the rest of the record is unchanged either way. Never text.
+const intOrNull = (v) => (v === null || v === undefined || !Number.isSafeInteger(Number(v)) ? null : Number(v));
+async function readReads(db, kind, id, universe) {
+  try {
+    const part = capped(rowsOf(await db.prepare(READS_SQL).bind(kind, id, universe).all()), READS_MAX);
+    return { status: "ok", rows: part.rows.map((r) => ({ at: r.at ?? null, claim12: r.claim12 ?? null, mode: r.mode, outcome: r.outcome, reason: r.reason ?? null,
+      doc_id: intOrNull(r.doc_id), window: intOrNull(r.win), chars: intOrNull(r.chars) ?? 0 })), more: part.more };
+  } catch {
+    return { status: "unavailable", rows: [], more: false };
+  }
+}
+
 // Why the item is hidden from For You and Today, in this order, each a fixed word. Mirrors the
 // feeds' WHERE clauses (index.js feed, auxiliary.js auxFeed, portal-today.js cardsSql).
 // DUP_FOLD: a duplicate with a guard word (dup_check) shows as its own card, so it is not hidden as a duplicate.
@@ -442,7 +464,7 @@ function itemPart(kind, r, tickers) {
 // loadItemRecord(db, { kind, id, tickers, muted, universe }) -> the record, or null for an unknown
 // item (or one of another universe). R1 first; the rest in parallel. Throws only when R1, R2, R3 or
 // the twin's reads throw (itemRoute answers 500).
-export async function loadItemRecord(db, { kind, id, tickers = [], muted, universe = "u1", fold = false, fullWhy = false, checks: checksOn = false } = {}) {
+export async function loadItemRecord(db, { kind, id, tickers = [], muted, universe = "u1", fold = false, fullWhy = false, reads = false, checks: checksOn = false } = {}) {
   if (!ITEM_KINDS.includes(kind) || !Number.isInteger(id)) return null;
   const aux = kind === "aux";
   const r = await db.prepare(aux ? auxItemSql(muted) : itemSql(muted)).bind(id, universe).first();
@@ -460,6 +482,7 @@ export async function loadItemRecord(db, { kind, id, tickers = [], muted, univer
   const documents = await readDocs(db, kind, id, universe); // document store (DOC_STORE)
   const checks = checksOn ? await readChecks(db, kind, id, universe) : null; // CHECKS_PAGE: check results, after the shadow
   const cuts = await readCuts(db, kind, id, universe); // cut record (CUT_MANIFEST)
+  const moreReads = reads ? await readReads(db, kind, id, universe) : null; // MORE_VIEW: what the grader read with more
   const current = own.grades.find((g) => g.grade_id === r.grade_id) || null;
   const copiesPart = capped(copies, C.copies);
   const dupsPart = capped(dups, C.dups);
@@ -495,6 +518,7 @@ export async function loadItemRecord(db, { kind, id, tickers = [], muted, univer
     documents,
     ...(checks === null ? {} : { checks }), // CHECKS_PAGE
     cuts,
+    ...(moreReads === null ? {} : { reads: moreReads }), // MORE_VIEW
   };
 }
 
@@ -506,7 +530,7 @@ export async function itemRoute(env, url, { tickers = [], muted, who } = {}) {
   try {
     // DUP_FOLD: the guard word and current, on unless "off".
     const record = await loadItemRecord(env.DB, { kind: q.kind, id: q.id, tickers, muted, universe: ledgerUniverse(who), fold: dupFoldOn(env),
-      fullWhy: fullWhyOn(env), checks: checksPageOn(env) }); // FULL_WHY, CHECKS_PAGE
+      fullWhy: fullWhyOn(env), reads: moreViewOn(env), checks: checksPageOn(env) }); // FULL_WHY, MORE_VIEW, CHECKS_PAGE
     if (!record) return json({ error: "unknown item" }, 404);
     return json(record);
   } catch (e) {
