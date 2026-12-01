@@ -247,6 +247,20 @@ async function ok(method, path, body) {
 }
 // Grade ledger GL-A4: the ledger tiles (ledger-checks.js); the app calls it from GL-C6 on.
 CONTRACT["/v1/ledger"] = async () => { const b = await ok("GET", "/v1/ledger"); has(b, ["status", "tiles"], "ledger"); assert.ok(Array.isArray(b.tiles)); };
+// Owner grades (owner-grades.js): the grade scale and "Your tuning"; the app asks for them only while the feeds carry owner_score.
+CONTRACT["/v1/scale"] = async () => {
+  const b = await ok("GET", "/v1/scale");
+  has(b, ["coverage", "aux", "note", "label_map"], "scale");
+  for (const k of ["coverage", "aux"]) { assert.ok(b[k].length); for (const z of b[k]) has(z, ["lo", "hi", "band", "label", "meaning", "does"], `scale.${k} zone`); }
+};
+CONTRACT["/v1/tune/state"] = async () => {
+  assert.equal((await app("GET", "/v1/tune/state")).status, 409, "with the switch unset the app gets the 409 it draws nothing for");
+  const r = await request(worker, { ...env, OWNER_GRADES: "on" }, "GET", "/v1/tune/state", { role: "app" });
+  assert.equal(r.status, 200, JSON.stringify(r.body).slice(0, 300));
+  has(r.body, ["lift_switch", "as_of", "params", "labels_in_force", "scopes", "gap"], "tune/state");
+  has(r.body.params, ["k", "max_age_days"], "tune/state.params");
+  has(r.body.gap, ["coverage", "aux"], "tune/state.gap");
+};
 
 // Worker routes the contract already checks before the app calls them (round 5:
 // the Tuning page's Expansion queue lands in its own part). Once the app calls

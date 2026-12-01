@@ -155,3 +155,15 @@ div[class*="st-key-zmode-"] button * { white-space: nowrap; }
 .z-cal { padding:.18rem 0; border-bottom:1px solid var(--z-line); font-size:.86rem; color:var(--z-soft); overflow-wrap:anywhere; }
 .z-cal a { color: var(--z-text) !important; }
 div.st-key-zcal { flex-wrap: wrap !important; row-gap: .2rem; }
+/* Owner grade: drawn only when owner grades are on */
+.z-zones { display: flex; gap: 2px; width: 100%; max-width: 100%; margin: .2rem 0 -.2rem 0; }
+.z-zone { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: center;
+  font-size: .68rem; line-height: 1.15rem; color: var(--z-dim); border: 1px solid var(--z-line); border-radius: 3px; }
+.z-zone.z-lead, .z-zone.z-digest { color: var(--z-soft); }
+.z-zone.z-on { border-color: var(--z-red-text); color: var(--z-text); font-weight: 700; }
+div[class*="st-key-zgrade-"] { flex-wrap: wrap !important; row-gap: .3rem; max-width: 100%; }
+div[class*="st-key-zgrade-"] > div { max-width: 100%; min-width: 0; }
+div[class*="st-key-zgrade-"] [data-testid="stSlider"] { flex: 1 1 100%; min-width: 0; }
+div[class*="st-key-zgrade-"] button { min-height: 1.75rem; padding: 0 .6rem; font-size: .78rem; white-space: nowrap;
+  flex: 0 0 auto; min-width: max-content; }
+div[class*="st-key-zgrade-"] button * { white-space: nowrap; }
