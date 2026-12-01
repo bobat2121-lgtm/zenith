@@ -362,8 +362,9 @@ function flagsJson(flags) {
   return JSON.stringify(out);
 }
 
-// The checks of one grade: { params (the 31 of CHECK_SQL), verdicts, figures, entity }. off: the texts were not
-// folded (budget spent or a fold failed), so no text is searched and every grader fact is "error".
+// The checks of one grade: { params (the 31 of CHECK_SQL), verdicts, figures, entity, cut }. off: the texts were not
+// folded (budget spent or a fold failed), so no text is searched and every grader fact is "error". cut: the fold
+// budget ran out inside the checks, so relation names or the entity were not searched.
 function checkOne(ctx, g) {
   const { pipeline, env, opts, state, backfill = false } = ctx;
   const { row, raw, item, texts, status, off } = g;
@@ -510,7 +511,7 @@ function checkOne(ctx, g) {
     texts.length, texts.reduce((a, t) => a + t.body.length, 0), figures.length, nFigOk, nAuto, nFigSeen,
     facts.length, nOk, nBad, nGrader, nOffpage, nSeen, nNone, entity.verdict, magSet, rules.ids.length, unknown,
     flagsJson(flags), clipDetail(detail)];
-  return { params, verdicts, figures, entity: entity.verdict,
+  return { params, verdicts, figures, entity: entity.verdict, cut: late,
     counts: { figures: figures.length, figures_auto: nAuto, figures_seen: nFigSeen, served_text: servedText } };
 }
 
@@ -664,7 +665,9 @@ export async function checkSubmit(env, pipeline, reqBody, resText, opts = {}) {
 // stamps included, each text with its tier in detail.texts). Dry unless dry_run is false; a rerun writes nothing
 // new (ON CONFLICT DO NOTHING). 409 while GRADE_CHECKS is off. Returns { status, body }; the caller audits a real
 // run. A grade whose texts would pass the call's text or time budget, or could not be read, is left for the next
-// call (last_id stops before it), unless it is the first of the call, which is counted and gets no row then. A grade
+// call (last_id stops before it), unless it is the first of the call, which is counted and gets no row then. The
+// same holds for a grade whose checks themselves run past the time budget: it gets no row (an entity or relation
+// left unsearched would stay "error" for good), and verdicts.left_late counts it when the call stops before it. A grade
 // stored less than BACKFILL_SETTLE_MS ago may still have its shadow check pending (and a row is never rewritten),
 // so the call stops before it, first or not.
 export const BACKFILL_LIMIT_MAX = 200;
@@ -706,7 +709,7 @@ export async function gradeChecksAdmin(env, body, opts = {}) {
 
   const settled = Date.now() - BACKFILL_SETTLE_MS;
   const deadline = Date.now() + (Number.isFinite(opts.budgetMs) ? opts.budgetMs : FOLD_BUDGET_MS);
-  const verdicts = { figures: 0, figures_auto: 0, figures_seen: 0, no_source_text: 0, not_checked: 0, entity: {}, texts: {} };
+  const verdicts = { figures: 0, figures_auto: 0, figures_seen: 0, no_source_text: 0, not_checked: 0, left_late: 0, entity: {}, texts: {} };
   const out = { action: "backfill", dry_run: dryRun, pipeline, scanned: 0, written: 0, last_id: fromId, verdicts };
   const items = new Map();
   try { for (const r of await readChunks(db, [...new Set(rows.map((r) => r.item_id))], (n) => itemsSql(pipeline, n))) items.set(r.id, r); }
@@ -758,6 +761,16 @@ export async function gradeChecksAdmin(env, body, opts = {}) {
           continue;
         }
         const r = checkOne(ctx, { row, raw: null, item, texts, status: set.status, off: false });
+        // The checks ran past the time budget: no row (a row is never rewritten). Left for the next call, unless it
+        // is the first of the call, which is counted like a first grade past the fold budget.
+        if (r.cut) {
+          if (!first) { verdicts.left_late++; stop = true; break; }
+          verdicts.not_checked++;
+          bump(verdicts.texts, set.status ?? "unavailable");
+          out.scanned++;
+          out.last_id = row.id;
+          continue;
+        }
         if (!dryRun) stmts.push(db.prepare(BACKFILL_SQL).bind(...r.params));
         verdicts.figures += r.counts.figures;
         verdicts.figures_auto += r.counts.figures_auto;
