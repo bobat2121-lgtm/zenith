@@ -24,6 +24,7 @@
 //   admin : POST /v1/admin/recs/sec-seed (admin: queue SEC accessions; RECS=on, else 409; rec-sec-seed.js)
 //   admin : POST /v1/admin/recs/probe (admin: probe one feed; RECS=on, else 409; rec-probes.js)
 //   app   : POST /v1/recs/decide (app, admin: approve, apply, snooze, reopen, set_website, reject on open/snoozed; additive registry writes only; RECS=on, else 409; rec-decide.js)
+//   app   : GET /v1/scale (the 1-100 grade scale; no read), GET /v1/tune/state (owner grades and the lift; OWNER_GRADES=on, else 409; owner-grades.js)
 //   admin : POST /v1/admin/ingest, /v1/admin/enrich, /v1/admin/requeue, /v1/admin/aux-ingest (and grade without a claim),
 //           POST /v1/admin/bill-lines (one pass of the bill autonomy lines; bill-lines.js),
 //           POST /v1/admin/recall (loads the recall events; recall.js),
@@ -49,7 +50,7 @@ import { ingestAux, auxClaim, submitAuxGrades, auxRecent, auxLabels, auxFeed, au
 import { enrich, refreshSecExcerpts } from "./excerpt.js";
 import { json, roleFor, nowIso, universeSql, normalizeGrade, parseItemRef, chunk, parseFloors, sightingAgeDays, olderEventDate, labelReason, ownerRank, ownerPick, TO_LABEL_DAYS, TO_LABEL_ORDER, LABELS, MAX_CLAIM, LEASE_MINUTES, MAX_ATTEMPTS, HELD_SQL } from "./lib.js";
 // Phase 1: the audit log (migration 0017): who did what, for every human or token action that changes state.
-import { audit, whoFor } from "./lib.js";
+import { audit, whoFor, universeOf } from "./lib.js";
 // Phase 0 gates: the daily grading budget (held rows) and the admin rescue.
 import { releaseHeld, rescueSkipped } from "./budget.js";
 // Phase 2: exact-key story dedup (story.js): the key backfill, orphaned copies and the copies' rollback.
@@ -82,7 +83,7 @@ import { ops, getSourcePrefs, postSourcePrefs, sourceYield, leftOut, leftOutGrad
 import { newsOps } from "./source-signals.js";
 import { recallRoute, recallLoad } from "./recall.js";
 // Grade ledger lane C: a raise (High, Medium, Too low) moves its own card in For You (raise.js).
-import { raiseOn, raiseRank, raiseMark, raiseWarnOnce } from "./raise.js";
+import { raiseOn, raiseRank, raiseMark, raiseWarnOnce, OWNER_PLACE_MIN } from "./raise.js";
 import { nearMissRoute } from "./near-miss.js"; // Grade ledger GL-C3: the near-miss shelf
 import { liftOn, loadLift, liftSql, cardLift, liftPreview } from "./lift.js"; // Grade ledger GL-C5: the gentle lift (RAISE_LIFT=on only)
 // DUP_FOLD: duplicates under their original in the feeds (dup-fold.js; on unless "off").
@@ -124,6 +125,7 @@ import { recSecSeedRoute } from "./rec-sec-seed.js"; // Phase 4 SEC seed (admin;
 import { recProbeRoute } from "./rec-probes.js"; // Phase 4 feed probes (admin; dark: RECS=on)
 import { recsOff } from "./rec-meta.js"; // Phase 4 recommendations switch (409 when RECS is not on)
 import { recDecide, recsOn } from "./rec-decide.js"; // Phase 4 recommendation decisions and the portal panel switch (dark: RECS=on)
+import { ownerGradesOn, hasOwnerScore, parseOwnerScore, ownerLiftOf, scaleRoute, tuneStateRoute, overOwnerBudget, ownerFloorSql } from "./owner-grades.js"; // Owner grades 1-100, upward only (dark: OWNER_GRADES=on)
 
 // Exported for the /v1 auth walk (test/v1-auth-walk.test.js); no behaviour change.
 export const ALLOW = {
@@ -172,6 +174,8 @@ export const ALLOW = {
   "POST /v1/left-out/grade": ["app", "admin"],
   "GET /v1/near-miss": ["app", "admin"], // Grade ledger GL-C3: unlabelled cards just below the line (near-miss.js)
   "GET /v1/admin/lift-preview": ["admin"], // Grade ledger GL-C5: what the lift would move (lift.js), read-only
+  "GET /v1/scale": ["app", "admin"],
+  "GET /v1/tune/state": ["app", "admin"],
   // Source-expansion approve queue for the Tuning page (expansion.js).
   "GET /v1/expansion/candidates": ["app", "admin"],
   "POST /v1/expansion/decide": ["app", "admin"],
@@ -428,8 +432,13 @@ async function feed(env, url, opts = {}) {
   // DUP_FOLD (dup-fold.js): duplicates fold under their original; one whose original cannot carry it shows on its
   // own, flagged. Off, or the fail-open passes (noFold, plain), build today's text and rows exactly.
   const fold = !opts.plain && !opts.noFold && dupFoldOn(env);
+  // Owner grades (owner-grades.js), OWNER_GRADES=on only: rows carry the latest label's owner_score, and on the raise
+  // path a grade of 30+ places its card at the largest of the raise rule, its lifted Claude score as if unlabelled
+  // (keep) and the grade. Off, or the fail-open pass (opts.plain), build today's text exactly.
+  const ownerOn = !opts.plain && ownerGradesOn(env);
+  const keep = ownerOn && tuned && lift && !opts.noKeep ? liftSql(lift, { pipeline: "coverage", score: SCORE, label: "NULL", source: "i.source_key", company: "COALESCE(g.ticker, i.ticker)" }) : null;
   const base = ownerRank(SCORE, "lf.label");
-  const owner = tuned ? raiseRank(base, SCORE, "lf.label") : base;
+  const owner = tuned ? raiseRank(base, SCORE, "lf.label", ownerOn ? "lf.owner_score" : null, keep) : base;
   // CASE, not a bare comparison: an ungraded item (g.band NULL) is 0, not NULL.
   // Phase 0 gates (e): an undated card never pins as a fresh Lead, unless the owner marked it High.
   const PINNED = pinHours > 0
@@ -458,7 +467,12 @@ async function feed(env, url, opts = {}) {
     // For You: the owner's High is in whatever the score or state; Noise is out whatever the score.
     // GL-C5: the lift is added where it can change a card, the floor (it stops at 89, so no pin moves).
     const fy = tuned ? owner.score : SCORE;
-    where.push(forYou ? `(${owner.high} OR (${lift ? liftSql(lift, { pipeline: "coverage", score: fy, label: "lf.label", source: "i.source_key", company: "COALESCE(g.ticker, i.ticker)" }) : fy} >= ? AND NOT ${owner.noise}))` : `${SCORE} >= ?`);
+    // Owner grades over the budget (noKeep): ownerFloorSql gives the keep statement's floor with the lift written once,
+    // so a graded card keeps its lifted score here.
+    const placedFy = !lift ? fy : opts.noKeep && ownerOn && tuned
+      ? ownerFloorSql(lift, { pipeline: "coverage", source: "i.source_key", company: "COALESCE(g.ticker, i.ticker)", score: SCORE, placed: fy, label: "lf.label", ownerScore: "lf.owner_score", placeMin: OWNER_PLACE_MIN })
+      : liftSql(lift, { pipeline: "coverage", score: fy, label: "lf.label", source: "i.source_key", company: "COALESCE(g.ticker, i.ticker)" });
+    where.push(forYou ? `(${owner.high} OR (${placedFy} >= ? AND NOT ${owner.noise}))` : `${SCORE} >= ?`);
     binds.push(floor);
   }
   const state = q.get("state");
@@ -478,7 +492,7 @@ async function feed(env, url, opts = {}) {
       (SELECT group_concat(gx.ticker || ':' || COALESCE(gx.score, 'dup'), ',') FROM grades gx
         WHERE gx.item_id = i.id AND g.id IS NOT NULL AND gx.ticker != g.ticker AND gx.run_id IS g.run_id
           AND gx.ticker IN ${IN_UNIVERSE}) AS also,
-      lf.label AS label, lf.note AS label_note, lf.reason AS my_reason, i.bill_lines`;
+      lf.label AS label, lf.note AS label_note, lf.reason AS my_reason,${ownerOn ? " lf.owner_score AS owner_score," : ""} i.bill_lines`;
   const labelJoin = `LEFT JOIN feedback lf ON lf.id = (SELECT MAX(f.id) FROM feedback f WHERE ${LABEL_OF})`;
   // DUP_FOLD: the guard word of a duplicate (dup-fold.js); in the base select only with include_duplicates=1.
   const guard = fold ? dupGuardSql({ pipeline: "coverage", g: "g", d: "i", universe: IN_UNIVERSE, muted: MUTED_SQL }) : "";
@@ -487,10 +501,13 @@ async function feed(env, url, opts = {}) {
     ${labelJoin}
     ${where.length ? "WHERE " + where.join(" AND ") : ""}
     ORDER BY ${toLabel ? `${TO_LABEL_ORDER}, i.id DESC` : "pinned DESC, i.id DESC"} LIMIT ?`;
+  // Owner grades: a statement (or its guard-rows twin) that could pass D1's size limit is built again without keep
+  // (owner-grades.js OWNER_SQL_BUDGET), not left to the plain pass.
+  if (keep && overOwnerBudget(sql, guard, guard)) { raiseWarnOnce("feed size", new Error("owner keep left out: statement over budget")); return feed(env, url, { ...opts, noKeep: true }); }
   // Fail-open: if the tuned statement throws, answer with today's text (raise_on false); with DUP_FOLD on, first
   // without the fold (raised and lifted cards kept), then today's text.
   let res;
-  try { res = await env.DB.prepare(sql).bind(...pinBinds, ...joinBinds, ...binds, limit).all(); } catch (e) { if (!tuned && !lift && !fold) throw e; raiseWarnOnce("feed", e); return feed(env, url, fold ? { ...opts, noFold: true } : { plain: true }); }
+  try { res = await env.DB.prepare(sql).bind(...pinBinds, ...joinBinds, ...binds, limit).all(); } catch (e) { if (!tuned && !lift && !fold && !ownerOn) throw e; raiseWarnOnce("feed", e); return feed(env, url, fold ? { ...opts, noFold: true } : { plain: true }); }
   const rows = res.results || [];
   // DUP_FOLD: the duplicates shown on their own, a second fail-open statement outside LIMIT (none for sort=to_label:
   // a duplicate has no score). The base's filters and paging; the grade the base shows, written as a condition.
@@ -506,7 +523,7 @@ async function feed(env, url, opts = {}) {
     r.my_label = r.label;
     // In For You only because of the owner's High (Z13): the app's "Your pick".
     r.owner_pick = forYou ? ownerPick(r, floor, DEMOTE_POINTS) : 0;
-    Object.assign(r, raiseMark(r, { forYou, floor, demotePoints: DEMOTE_POINTS, tuned }));
+    Object.assign(r, raiseMark(r, { forYou, floor, demotePoints: DEMOTE_POINTS, tuned, ownerScores: ownerOn }));
     // GL-C5: with RAISE_LIFT=on every row says what the lift added (0 when none); unset, no key.
     if (liftField) r.lifted = lift ? cardLift({ pipeline: "coverage", label: r.label, score: r.score, source_key: r.source_key, ticker: r.grade_ticker ?? r.ticker }, lift) : 0;
     // The event date, when it is older than news-monitor's first sighting.
@@ -540,8 +557,13 @@ async function feed(env, url, opts = {}) {
 // who: lib.js whoFor / whoForMobile, for the audit row.
 async function feedback(env, body, who) {
   const itemId = Number(body?.item_id);
-  const label = String(body?.label || "").toLowerCase();
+  let label = String(body?.label || "").toLowerCase();
   if (!Number.isInteger(itemId)) return json({ error: "item_id required" }, 400);
+  // Owner grades (OWNER_GRADES=on, a body carrying owner_score): the label is the grade's own (owner-grades.js).
+  // Off, or a label-only body: owner_score is never read, and everything below is today's.
+  const own = ownerGradesOn(env) && hasOwnerScore(body) ? parseOwnerScore(body) : null;
+  if (own && !own.ok) return json({ error: own.error }, 400);
+  if (own) label = own.label;
   if (!LABELS.includes(label)) return json({ error: `label must be one of ${LABELS.join(", ")}` }, 400);
   const why = labelReason(body);
   if (!why.ok) return json({ error: why.error }, 400);
@@ -571,14 +593,21 @@ async function feedback(env, body, who) {
   // The audit's before: the latest earlier label of this item under this ticker (a correction supersedes it).
   const prev = await env.DB.prepare("SELECT id, label, reason FROM feedback WHERE item_id = ? AND ticker = ? ORDER BY id DESC LIMIT 1")
     .bind(itemId, labelTicker).first();
-  const res = await env.DB.prepare("INSERT INTO feedback (item_id, label, note, grade_id, ticker, reason, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
-    .bind(itemId, label, note, grade?.id ?? null, labelTicker, why.reason, nowIso()).run();
+  const now = Date.now();
+  const res = own
+    ? await env.DB.prepare("INSERT INTO feedback (item_id, label, note, grade_id, ticker, reason, created_at, owner_score, universe_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+      .bind(itemId, label, note, grade?.id ?? null, labelTicker, why.reason, nowIso(now), own.owner_score, universeOf(who)).run()
+    : await env.DB.prepare("INSERT INTO feedback (item_id, label, note, grade_id, ticker, reason, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+      .bind(itemId, label, note, grade?.id ?? null, labelTicker, why.reason, nowIso()).run();
   await audit(env.DB, who, {
     action: "label", target_kind: "coverage_item", target_id: `${itemId}:${labelTicker}`,
     before: prev ? { feedback_id: prev.id, label: prev.label, reason: prev.reason } : null,
-    after: { feedback_id: res.meta.last_row_id, label, reason: why.reason, grade_id: grade?.id ?? null, has_note: note != null },
+    after: { feedback_id: res.meta.last_row_id, label, reason: why.reason, grade_id: grade?.id ?? null, has_note: note != null, ...(own ? { owner_score: own.owner_score } : {}) },
   });
-  return json({ ok: true, feedback_id: res.meta.last_row_id, grade_id: grade?.id ?? null, ticker: labelTicker, reason: why.reason });
+  const out = { ok: true, feedback_id: res.meta.last_row_id, grade_id: grade?.id ?? null, ticker: labelTicker, reason: why.reason };
+  // Owner grades: one read after the grade is saved, the lift it moved (null when that read fails).
+  if (own) out.lift = await ownerLiftOf(env, "coverage", res.meta.last_row_id, { now });
+  return json(out);
 }
 
 // Latest label per item and ticker (a corrected label supersedes the earlier
@@ -865,6 +894,8 @@ export default {
       case "POST /v1/left-out/grade": return leftOutGrade(env, await readJson(request), who);
       case "GET /v1/near-miss": return nearMissRoute(env, url, { tickers: COVERED.tickers, muted: MUTED_SQL });
       case "GET /v1/admin/lift-preview": return liftPreview(env, url, { tickers: COVERED.tickers, muted: MUTED_SQL, demoted: DEMOTED_SQL, demotePoints: DEMOTE_POINTS });
+      case "GET /v1/scale": return scaleRoute();
+      case "GET /v1/tune/state": return tuneStateRoute(env, url, who);
       case "GET /v1/expansion/candidates": return expansionCandidates(env, url);
       case "POST /v1/expansion/decide": return expansionDecide(env, await readJson(request), role, who);
       case "POST /v1/expansion/compiled": return expansionCompiled(env, await readJson(request), role, who);

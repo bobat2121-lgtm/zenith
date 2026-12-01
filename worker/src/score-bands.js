@@ -4,7 +4,7 @@
 // per isolate instead of keeping another copy of the numbers. The 1-100 owner
 // grade slider, GET /v1/scale and the owner-grade label mapping read it.
 // Imports only the rubric text (it stays inside the portal import walk).
-// Nothing imports this module yet (P4-F3 wires it).
+// owner-grades.js (GET /v1/scale, the owner-grade label) reads it.
 import { CORE, AUX_RUBRIC } from "./rubric.generated.js";
 
 const ROW_RE = /^\|\s*(\d{1,3})\s*-\s*(\d{1,3})\s*\|\s*\*\*([^*|]+)\*\*\s*\|([^|]*)\|(?:([^|]*)\|)?\s*$/;
@@ -59,17 +59,29 @@ export function parseBands(md) {
   return { bands, subzones };
 }
 
-export const SCORE_BANDS = Object.freeze({ coverage: parseBands(CORE), aux: parseBands(AUX_RUBRIC) });
+// Both tables are read fail-soft: index.js loads this module (owner-grades.js) with or without
+// OWNER_GRADES, so a rubric table that does not parse must never stop the Worker from loading
+// (every route and the cron). A table that does not parse is null here: the aux zones fall back
+// to the coverage ones (the cut points are the same), and with no coverage table the slider's
+// zones throw (GET /v1/scale answers 503) and the lines below are null; the owner-grade label
+// (labelFor) does not read the rubric and keeps working. test/score-bands.test.js still fails on
+// any parse error of the bundled rubric.
+const softBands = (md) => { try { return parseBands(md); } catch { return null; } };
+export const SCORE_BANDS = Object.freeze({ coverage: softBands(CORE), aux: softBands(AUX_RUBRIC) });
 
-const bandsOf = (pipeline) => SCORE_BANDS[pipeline === "aux" ? "aux" : "coverage"];
+const bandsOf = (pipeline) => {
+  const t = SCORE_BANDS[pipeline === "aux" && SCORE_BANDS.aux ? "aux" : "coverage"];
+  if (!t) throw new Error("score bands: the rubric's band table did not parse");
+  return t;
+};
 const bandLo = (name) => {
-  const b = SCORE_BANDS.coverage.bands.find((x) => x.band === name);
-  if (!b) throw new Error(`score bands: no ${name} band in the rubric`);
-  return b.lo;
+  const b = SCORE_BANDS.coverage?.bands.find((x) => x.band === name);
+  return b ? b.lo : null;
 };
 
 // The line a card scored at or above is "necessary" output: the Digest band's
 // low edge (the app's default Signal line). Tuning's line guard holds here.
+// null when the rubric has no such band (test/score-bands.test.js fails then).
 export const NECESSARY_LINE = bandLo("digest");
 // The Lead band's low edge: an owner grade at or above it pins like a Lead.
 export const LEAD_LINE = bandLo("lead");
@@ -79,8 +91,10 @@ export const isOwnerScore = (o) => Number.isInteger(o) && o >= 1 && o <= 100;
 
 // Owner grade -> the legacy label stored beside it (feedback.label keeps its
 // CHECK). Each grade lies inside its label's range (auxiliary.js LABEL_RANGE),
-// and only 90+ maps to high, so the legacy High pin matches the number.
-export const OWNER_LABEL_MAP = Object.freeze([[90, "high"], [60, "medium"], [30, "low"], [1, "noise"]]);
+// only 90+ maps to high, so the legacy High pin matches the number, and only
+// 70+ maps to medium, so a label raise (rank 70) never places a card below
+// the owner's own number.
+export const OWNER_LABEL_MAP = Object.freeze([[90, "high"], [70, "medium"], [30, "low"], [1, "noise"]]);
 export function labelFor(o) {
   if (!isOwnerScore(o)) return null;
   for (const [min, label] of OWNER_LABEL_MAP) if (o >= min) return label;
@@ -108,13 +122,13 @@ const DOES = {
 const DOES_DATA_PROBLEM = "wrong or broken item";
 
 // The fixed sentence under the slider (spec 5.2), one copy for /v1/scale, the
-// portal and the app. Its numbers are tune-math.js TUNE's AGREE_WITHIN, K,
-// MAX_STEP.card (rounded) and LINE; test/tune-math.test.js asserts they agree.
+// portal and the app. Its numbers are tune-math.js TUNE's K (as an ordinal) and MAX_STEP.card (rounded),
+// and the Noise edge of OWNER_LABEL_MAP; test/tune-math.test.js asserts they agree.
 // This module does not import tune-math.js (it imports only the rubric text).
 export const SLIDER_NOTE =
-  "Within 10 points of Claude's grade counts as agreement. Your first two grades on a source or topic never change tuning; " +
-  "from the third agreeing grade, each grade moves similar cards by at most about 5 points, " +
-  `and a card Claude scored ${NECESSARY_LINE}+ never leaves For You because of tuning until you confirm it.`;
+  "A grade above Claude's moves this card up now; a grade below never moves it down " +
+  "(1-29 takes it out of For You, as Noise does today). " +
+  "From your third agreeing raise on a source or company, similar cards rise a few points (at most about 5 per grade).";
 
 // The slider's segments, top first: each band from the rubric, with the
 // lowest band split by its sub-zones, clipped to the slider's 1-100.

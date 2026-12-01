@@ -97,8 +97,8 @@ test("T2: parseBands throws on a gap, an overlap, a short top or bottom, no sect
   assert.throws(() => SB.parseBands("## 2. Bands\n\nno table\n"), /no band rows/);
 });
 
-test("T3: labelFor maps 90/60/30/1 and every grade lies inside its label's range", () => {
-  const cases = [[100, "high"], [90, "high"], [89, "medium"], [60, "medium"], [59, "low"], [30, "low"], [29, "noise"], [1, "noise"]];
+test("T3: labelFor maps 90/70/30/1 and every grade lies inside its label's range", () => {
+  const cases = [[100, "high"], [90, "high"], [89, "medium"], [70, "medium"], [69, "low"], [60, "low"], [30, "low"], [29, "noise"], [1, "noise"]];
   for (const [o, l] of cases) assert.equal(SB.labelFor(o), l, String(o));
   for (let o = 1; o <= 100; o++) {
     const [lo, hi] = labelRange(SB.labelFor(o));

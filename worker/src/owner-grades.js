@@ -1,0 +1,147 @@
+// Owner grades on a 1-100 scale, upward only. OFF unless the secret OWNER_GRADES is exactly "on";
+// unset, empty or any other value: the label routes, the feeds, Today and the lift run today's
+// statements, and a body's owner_score is ignored as any unknown field is.
+// With it on:
+//   - POST /v1/feedback and /v1/aux/feedback accept owner_score (an integer 1-100). The label
+//     stored beside it is labelFor(owner_score) (score-bands.js), so every label reader keeps
+//     working; a label sent with it must be that label. The answer gains `lift`: how this grade
+//     moved the card's source or company toward the gentle lift (lift.js), one read.
+//   - A grade of 30 or more places its card at the larger of its own placement and the grade
+//     (raise.js raiseRank, portal-raise.js placeToday); a grade below never lowers a card.
+//     1-29 is a Noise label, today's hide.
+//   - A grade above the score the owner saw counts as a raise for the lift (lift.js).
+// Routes: GET /v1/scale (the scale, the fixed note, the label map and the lift parameters; no
+// read, the same answer with the switch off) and GET /v1/tune/state (the lift in force and the
+// weekly owner-vs-Claude gap; 409 with no read while the switch is off). Both app and admin.
+// Imports lib.js, score-bands.js and lift.js only (nothing here sends or writes).
+import { json, nowIso, universeOf } from "./lib.js";
+import { labelFor, isOwnerScore, OWNER_LABEL_MAP, SLIDER_NOTE, sliderZones } from "./score-bands.js";
+import { liftOn, liftSql, buildLift, scopeStats, LIFT_LABELS_OWNER_SQL, LIFT_MAX_SCOPES, LIFT_PARAMS, TUNE, round1 } from "./lift.js";
+
+// One mapping only: score-bands.js's, re-exported unchanged.
+export { labelFor, isOwnerScore, OWNER_LABEL_MAP } from "./score-bands.js";
+
+export const ownerGradesOn = (env) => env?.OWNER_GRADES === "on";
+export const OWNER_GRADES_OFF = "owner grades are off";
+const DAY = 86_400_000;
+export const GAP_WEEKS = 12;
+
+// D1 refuses a statement over 100,000 bytes. On the feeds the owner arm carries the card's lifted
+// score (keep) in every copy of the placement score, so near the lift's own bounds (LIFT_MAX_SCOPES
+// scopes, keys of up to 120 characters) the statement could pass that limit and fall to the plain
+// pass, which drops every raise. Over this budget the feeds build it again without keep: the owner's
+// grade, the raise rule and every lift stay: the For You floor carries a graded card's lifted score
+// through ownerFloorSql (the lift written once), so no card leaves a view on that path.
+export const OWNER_SQL_BUDGET = 90_000;
+const utf8 = new TextEncoder();
+export const overOwnerBudget = (...texts) => texts.reduce((n, t) => n + (t ? utf8.encode(t).length : 0), 0) > OWNER_SQL_BUDGET;
+
+// The For You floor's score when a feed is built without keep: the value the keep statement's floor gives,
+// with the lift written once, so a graded card's lift is not left out. score: the For You score SQL; placed:
+// raise.js raiseRank's score built without keep (never below score when score is not NULL); a card graded
+// placeMin+ counts as unlabelled for the lift, every other card as the floor's liftSql counts it.
+//   g.score NULL     -> placed (no lift, as liftSql)
+//   else             -> score + MAX(placed - score, lift) = MAX(placed, score + lift)
+// So an unlabelled card is score + lift, a card graded placeMin+ is MAX(raise rule, lifted score, grade) (the
+// keep rule), and any other labelled card is placed (its lift is 0). keep never reaches 90, so the pins built
+// without it are the same.
+export function ownerFloorSql(lift, { pipeline, score, placed, label, ownerScore, placeMin, source, company }) {
+  const add = liftSql(lift, { pipeline, score: "0", label: `(CASE WHEN ${ownerScore} >= ${placeMin} THEN NULL ELSE ${label} END)`, source, company });
+  return `(CASE WHEN g.score IS NULL THEN ${placed} ELSE ${score} + MAX(${placed} - ${score}, ${add}) END)`;
+}
+
+// The body carries an owner grade (null, undefined and "" do not).
+export const hasOwnerScore = (body) => {
+  const v = body?.owner_score;
+  return v !== undefined && v !== null && v !== "";
+};
+
+// parseOwnerScore(body) -> { ok: true, owner_score, label } | { ok: false, error }. An integer
+// 1-100 (a number, or digits as text) is accepted; the label is optional, and one that is not
+// the grade's own label is refused.
+export function parseOwnerScore(body) {
+  const v = body?.owner_score;
+  const o = typeof v === "number" ? v : typeof v === "string" && /^\s*\d{1,3}\s*$/.test(v) ? Number(v) : NaN;
+  if (!isOwnerScore(o)) return { ok: false, error: "owner_score must be an integer from 1 to 100" };
+  const label = labelFor(o);
+  const given = body?.label;
+  if (given !== undefined && given !== null && given !== "") {
+    const l = String(given).toLowerCase().slice(0, 20);
+    if (l !== label) return { ok: false, error: `label ${l} does not match owner_score ${o}, which is ${label}: send the grade alone or with its own label` };
+  }
+  return { ok: true, owner_score: o, label };
+}
+
+// After an owner grade is stored: one read of the owner-grade label rows (the new row included),
+// then the card's source and company scope before and after it. The scope reported is the one
+// with the larger lift after (then more agreeing raises, then the source). null when the read
+// fails or the new row is not in it: the grade stays saved (fail-open).
+export async function ownerLiftOf(env, pipeline, feedbackId, { now = Date.now() } = {}) {
+  try {
+    const p = pipeline === "aux" ? "aux" : "coverage";
+    const res = await env.DB.prepare(LIFT_LABELS_OWNER_SQL[p]).bind(nowIso(now - TUNE.MAX_AGE_DAYS * DAY)).all();
+    const rows = res?.results || [];
+    const id = Number(feedbackId);
+    const own = rows.find((r) => Number(r.id) === id);
+    if (!own) return null;
+    const keys = { source: own.source_key, company: p === "aux" ? own.entity_key : own.ticker };
+    const after = scopeStats(rows, p, keys, { now });
+    const before = scopeStats(rows.filter((r) => Number(r.id) !== id), p, keys, { now });
+    const a = after.source, b = after.company;
+    const kind = b.lift > a.lift || (b.lift === a.lift && b.n_agree > a.n_agree) ? "company" : "source";
+    return { scope: { kind, key: after[kind].key }, n_agree: after[kind].n_agree, of: TUNE.K, before: before[kind].lift, after: after[kind].lift, in_force: liftOn(env) };
+  } catch {
+    return null;
+  }
+}
+
+// GET /v1/scale: the slider's zones from the bundled rubric, the fixed note, the label map and
+// the lift's parameters. No read; the same answer with the switch on or off. 503 when the bundled
+// rubric's band table did not parse (score-bands.js reads it fail-soft, so the Worker still loads).
+export function scaleRoute() {
+  let zones;
+  try { zones = { coverage: sliderZones("coverage"), aux: sliderZones("aux") }; } catch { return json({ error: "score scale unavailable" }, 503); }
+  return json({ ...zones, note: SLIDER_NOTE, label_map: OWNER_LABEL_MAP, lift: LIFT_PARAMS });
+}
+
+// G1, G2: the weekly owner-vs-Claude gap, newest week first; week = the Monday (UTC) starting it.
+// ?1 the window start (GAP_WEEKS weeks back), ?2 the caller's universe (lib.js universeOf).
+export const GAP_SQL = Object.freeze({
+  coverage: `SELECT date(f.created_at, '-6 days', 'weekday 1') AS week, COUNT(*) AS n,
+       AVG(f.owner_score - g.score) AS mean_signed, AVG(ABS(f.owner_score - g.score)) AS mean_abs
+  FROM feedback f JOIN grades g ON g.id = f.grade_id
+ WHERE f.created_at >= ?1 AND f.universe_id = ?2 AND f.owner_score IS NOT NULL AND g.score IS NOT NULL
+ GROUP BY week ORDER BY week DESC LIMIT ${GAP_WEEKS}`,
+  aux: `SELECT date(f.created_at, '-6 days', 'weekday 1') AS week, COUNT(*) AS n,
+       AVG(f.owner_score - g.score) AS mean_signed, AVG(ABS(f.owner_score - g.score)) AS mean_abs
+  FROM aux_feedback f JOIN aux_grades g ON g.id = f.grade_id
+ WHERE f.created_at >= ?1 AND f.universe_id = ?2 AND f.owner_score IS NOT NULL AND g.score IS NOT NULL
+ GROUP BY week ORDER BY week DESC LIMIT ${GAP_WEEKS}`,
+});
+
+const gapRows = (res) => (res?.results || []).map((r) => ({ week: r.week, n: Number(r.n), mean_signed: round1(Number(r.mean_signed)), mean_abs: round1(Number(r.mean_abs)) }));
+
+// GET /v1/tune/state: four reads, no write. The lift as the views would compute it now (not
+// through loadLift's cache) and the weekly gap of the caller's universe. A query's universe is
+// never read.
+export async function tuneStateRoute(env, url, who, { now = Date.now() } = {}) {
+  if (!ownerGradesOn(env)) return json({ error: OWNER_GRADES_OFF }, 409);
+  const db = env.DB;
+  const since = nowIso(now - TUNE.MAX_AGE_DAYS * DAY);
+  const cov = await db.prepare(LIFT_LABELS_OWNER_SQL.coverage).bind(since).all();
+  const aux = await db.prepare(LIFT_LABELS_OWNER_SQL.aux).bind(since).all();
+  const lift = buildLift({ coverage: cov?.results || [], aux: aux?.results || [] }, { now });
+  const universe = universeOf(who);
+  const from = nowIso(now - GAP_WEEKS * 7 * DAY);
+  const g1 = await db.prepare(GAP_SQL.coverage).bind(from, universe).all();
+  const g2 = await db.prepare(GAP_SQL.aux).bind(from, universe).all();
+  return json({
+    switch: "on",
+    lift_switch: liftOn(env) ? "on" : "off",
+    as_of: lift.as_of,
+    params: LIFT_PARAMS,
+    labels_in_force: lift.labels_in_force,
+    scopes: lift.scopes.slice(0, LIFT_MAX_SCOPES),
+    gap: { coverage: gapRows(g1), aux: gapRows(g2) },
+  });
+}

@@ -28,17 +28,19 @@ import { pickText, EXCERPT_CHARS, LEAD_CHARS } from "./excerpt.js";
 import { storyPlanner, storyDedupOn, hasFeedText, storyOfSql, storyOfArgs, swapStatement } from "./story.js";
 import { json, nowIso, bandFor, chunk, isHttpUrl, archiveGroupKey, archiveSeedGroups, arrivalGate, sightingAgeDays,
   olderEventDate, normalizeHeadline, normalizeRelations, labelReason, ownerRank, ownerPick, rivalDroppedSql, rivalOnCoverageSql, auxBandShownSql, LABELS, LEASE_MINUTES, MAX_ATTEMPTS, TO_LABEL_DAYS, TO_LABEL_ORDER,
-  HELD_SQL, capUndated, audit } from "./lib.js";
+  HELD_SQL, capUndated, audit, universeOf } from "./lib.js";
 import { mutedSources, MUTED_SQL, DEMOTED_SQL, DEMOTE_POINTS } from "./tuning.js";
 import { auxEntitySighting, upsertAfterGrades, relationSightings } from "./expansion.js";
 // DUP_FOLD: duplicates under their original in the aux feed (dup-fold.js; on unless "off").
 import { dupGuardSql, guardRowsSql, readRows, mergeGuardRows, auxOrderKeys, loadFolds, foldOf, DUP_HIDE_SQL } from "./dup-fold.js";
 import { dupFoldOn } from "./view-switches.js";
 // Raise-first tuning: a raise (High, Medium, Too low) moves its own card in For You (raise.js).
-import { raiseOn, raiseRank, raiseMark, raiseWarnOnce } from "./raise.js";
+import { raiseOn, raiseRank, raiseMark, raiseWarnOnce, OWNER_PLACE_MIN } from "./raise.js";
 // Raise-first tuning, the gentle lift of similar cards (lift.js): RAISE_LIFT=on only.
 import { liftOn, loadLift, liftSql, cardLift } from "./lift.js";
 import { attachCut, cutOn } from "./cut-line.js"; // CLAIM_CUT: the cut object on claimed items (numbers only)
+// Owner grades 1-100, upward only (owner-grades.js): OWNER_GRADES=on only.
+import { ownerGradesOn, hasOwnerScore, parseOwnerScore, ownerLiftOf, overOwnerBudget, ownerFloorSql } from "./owner-grades.js";
 
 export const AUX_BACKFILL_DAYS = 14;
 export const AUX_MAX_CLAIM = 40;
@@ -700,8 +702,13 @@ export async function auxFeed(env, url, opts = {}) {
   // DUP_FOLD (dup-fold.js): duplicates fold under their original; one whose original cannot carry it shows on its
   // own, flagged. Off, or the fail-open passes (noFold, plain), build today's text and rows exactly.
   const fold = !opts.plain && !opts.noFold && dupFoldOn(env);
+  // Owner grades, OWNER_GRADES=on only, as /v1/feed: rows carry the latest label's owner_score, and on the raise path a
+  // grade of 30+ places its card at the largest of the raise rule, its lifted Claude score as if unlabelled (keep) and
+  // the grade. Off, or the fail-open pass (opts.plain), build today's text exactly.
+  const ownerOn = !opts.plain && ownerGradesOn(env);
+  const keep = ownerOn && tuned && lift && !opts.noKeep ? liftSql(lift, { pipeline: "aux", score: SCORE, label: "NULL", source: "i.source_key", company: "i.entity_key" }) : null;
   const base = ownerRank(SCORE, "lf.label");
-  const owner = tuned ? raiseRank(base, SCORE, "lf.label") : base;
+  const owner = tuned ? raiseRank(base, SCORE, "lf.label", ownerOn ? "lf.owner_score" : null, keep) : base;
   // CASE, not a bare comparison: an ungraded item (g.band NULL) is 0, not NULL.
   // Phase 0 gates (e): an undated card never pins as a fresh Lead, unless the owner marked it High.
   const PINNED = pinHours > 0
@@ -733,7 +740,12 @@ export async function auxFeed(env, url, opts = {}) {
     // For You: the owner's High is in whatever the score or state; Noise is out whatever the score.
     // The lift is added where it can change a card, the floor (it stops at 89, so no pin moves).
     const fy = tuned ? owner.score : SCORE;
-    where.push(forYou ? `(${owner.high} OR (${lift ? liftSql(lift, { pipeline: "aux", score: fy, label: "lf.label", source: "i.source_key", company: "i.entity_key" }) : fy} >= ? AND NOT ${owner.noise}))` : `${SCORE} >= ?`);
+    // Owner grades over the budget (noKeep): ownerFloorSql gives the keep statement's floor with the lift written once,
+    // so a graded card keeps its lifted score here.
+    const placedFy = !lift ? fy : opts.noKeep && ownerOn && tuned
+      ? ownerFloorSql(lift, { pipeline: "aux", source: "i.source_key", company: "i.entity_key", score: SCORE, placed: fy, label: "lf.label", ownerScore: "lf.owner_score", placeMin: OWNER_PLACE_MIN })
+      : liftSql(lift, { pipeline: "aux", score: fy, label: "lf.label", source: "i.source_key", company: "i.entity_key" });
+    where.push(forYou ? `(${owner.high} OR (${placedFy} >= ? AND NOT ${owner.noise}))` : `${SCORE} >= ?`);
     binds.push(floor);
   }
   const state = q.get("state");
@@ -751,7 +763,7 @@ export async function auxFeed(env, url, opts = {}) {
       i.nm_first_seen AS first_seen, i.state, i.skip_reason, i.headline, i.headline_tag, substr(i.excerpt, 1, 420) AS snippet,
       g.id AS grade_id, g.score, CASE WHEN g.band = 'lead' AND i.published IS NULL THEN 'digest' ELSE g.band END AS band, g.band AS stored_band, g.event_type, g.why, g.reads_through, g.confidence, g.read_source, g.flags, g.covered_ticker, g.dup_of,
       g.graded_at, ${PINNED} AS pinned, (i.source_key IN ${DEMOTED_SQL}) AS demoted,
-      lf.label AS label, lf.note AS label_note, lf.reason AS my_reason`;
+      lf.label AS label, lf.note AS label_note, lf.reason AS my_reason${ownerOn ? ", lf.owner_score AS owner_score" : ""}`;
   const labelJoin = "LEFT JOIN aux_feedback lf ON lf.id = (SELECT MAX(f.id) FROM aux_feedback f WHERE f.item_id = i.id)";
   // DUP_FOLD: the guard word of a duplicate (dup-fold.js); in the base select only with include_duplicates=1.
   const guard = fold ? dupGuardSql({ pipeline: "aux", g: "g", d: "i", muted: MUTED_SQL }) : "";
@@ -760,10 +772,13 @@ export async function auxFeed(env, url, opts = {}) {
     ${labelJoin}
     ${where.length ? "WHERE " + where.join(" AND ") : ""}
     ORDER BY ${toLabel ? `${TO_LABEL_ORDER}, i.nm_rowid DESC` : "pinned DESC, i.nm_rowid DESC"} LIMIT ?`;
+  // Owner grades: a statement (or its guard-rows twin) that could pass D1's size limit is built again without keep
+  // (owner-grades.js OWNER_SQL_BUDGET), not left to the plain pass.
+  if (keep && overOwnerBudget(sql, guard, guard)) { raiseWarnOnce("aux feed size", new Error("owner keep left out: statement over budget")); return auxFeed(env, url, { ...opts, noKeep: true }); }
   // Fail-open: if the tuned statement throws, answer with today's text (raise_on false); with DUP_FOLD on, first
   // without the fold (raised and lifted cards kept), then today's text.
   let res;
-  try { res = await env.DB.prepare(sql).bind(...pinBinds, ...binds, limit).all(); } catch (e) { if (!tuned && !lift && !fold) throw e; raiseWarnOnce("aux feed", e); return auxFeed(env, url, fold ? { ...opts, noFold: true } : { plain: true }); }
+  try { res = await env.DB.prepare(sql).bind(...pinBinds, ...binds, limit).all(); } catch (e) { if (!tuned && !lift && !fold && !ownerOn) throw e; raiseWarnOnce("aux feed", e); return auxFeed(env, url, fold ? { ...opts, noFold: true } : { plain: true }); }
   const rows = res.results || [];
   // DUP_FOLD: the duplicates shown on their own, a second fail-open statement outside LIMIT (none for sort=to_label),
   // with the base's filters and paging; their place in the base order needs each row's nm_rowid (one more read).
@@ -780,7 +795,7 @@ export async function auxFeed(env, url, opts = {}) {
     r.my_label = r.label;
     // In For You only because of the owner's High (Z13): the app's "Your pick".
     r.owner_pick = forYou ? ownerPick(r, floor, DEMOTE_POINTS) : 0;
-    Object.assign(r, raiseMark(r, { forYou, floor, demotePoints: DEMOTE_POINTS, tuned }));
+    Object.assign(r, raiseMark(r, { forYou, floor, demotePoints: DEMOTE_POINTS, tuned, ownerScores: ownerOn }));
     // With RAISE_LIFT=on every row says what the lift added (0 when none); unset, no key.
     if (liftField) r.lifted = lift ? cardLift({ pipeline: "aux", label: r.label, score: r.score, source_key: r.source_key, entity_key: r.entity_key }, lift) : 0;
     // The event date, when it is older than news-monitor's first sighting.
@@ -811,8 +826,13 @@ export async function auxFeed(env, url, opts = {}) {
 // who: lib.js whoFor, for the audit row (phase 1).
 export async function auxFeedback(env, body, who) {
   const itemId = Number(body?.item_id);
-  const label = String(body?.label || "").toLowerCase();
+  let label = String(body?.label || "").toLowerCase();
   if (!Number.isInteger(itemId)) return json({ error: "item_id required" }, 400);
+  // Owner grades (OWNER_GRADES=on, a body carrying owner_score): the label is the grade's own (owner-grades.js).
+  // Off, or a label-only body: owner_score is never read, and everything below is today's.
+  const own = ownerGradesOn(env) && hasOwnerScore(body) ? parseOwnerScore(body) : null;
+  if (own && !own.ok) return json({ error: own.error }, 400);
+  if (own) label = own.label;
   if (!LABELS.includes(label)) return json({ error: `label must be one of ${LABELS.join(", ")}` }, 400);
   const why = labelReason(body);
   if (!why.ok) return json({ error: why.error }, 400);
@@ -824,14 +844,21 @@ export async function auxFeedback(env, body, who) {
   }
   const note = body?.note ? String(body.note).slice(0, 1000) : null;
   const prev = await env.DB.prepare("SELECT id, label, reason FROM aux_feedback WHERE item_id = ? ORDER BY id DESC LIMIT 1").bind(itemId).first();
-  const res = await env.DB.prepare("INSERT INTO aux_feedback (item_id, grade_id, label, note, reason, created_at) VALUES (?, ?, ?, ?, ?, ?)")
-    .bind(itemId, item.grade_id ?? null, label, note, why.reason, nowIso()).run();
+  const now = Date.now();
+  const res = own
+    ? await env.DB.prepare("INSERT INTO aux_feedback (item_id, grade_id, label, note, reason, created_at, owner_score, universe_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+      .bind(itemId, item.grade_id ?? null, label, note, why.reason, nowIso(now), own.owner_score, universeOf(who)).run()
+    : await env.DB.prepare("INSERT INTO aux_feedback (item_id, grade_id, label, note, reason, created_at) VALUES (?, ?, ?, ?, ?, ?)")
+      .bind(itemId, item.grade_id ?? null, label, note, why.reason, nowIso()).run();
   await audit(env.DB, who, {
     action: "label", target_kind: "aux_item", target_id: String(itemId),
     before: prev ? { feedback_id: prev.id, label: prev.label, reason: prev.reason } : null,
-    after: { feedback_id: res.meta.last_row_id, label, reason: why.reason, grade_id: item.grade_id ?? null, has_note: note != null },
+    after: { feedback_id: res.meta.last_row_id, label, reason: why.reason, grade_id: item.grade_id ?? null, has_note: note != null, ...(own ? { owner_score: own.owner_score } : {}) },
   });
-  return json({ ok: true, feedback_id: res.meta.last_row_id, grade_id: item.grade_id ?? null, reason: why.reason });
+  const out = { ok: true, feedback_id: res.meta.last_row_id, grade_id: item.grade_id ?? null, reason: why.reason };
+  // Owner grades: one read after the grade is saved, the lift it moved (null when that read fails).
+  if (own) out.lift = await ownerLiftOf(env, "aux", res.meta.last_row_id, { now });
+  return json(out);
 }
 
 // The aux block of GET /v1/stats. entities: the names graded in the last 30
