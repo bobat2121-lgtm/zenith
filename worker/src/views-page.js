@@ -123,9 +123,9 @@ function budget(max = PAGE_CARDS) {
 
 const rarityBadge = (r) => (RARE.includes(r.rarity) ? `rare: ${r.rarity}` : "");
 
-function card(r, { now, returnTo, badges = [], meta = [] }) {
+function card(r, { now, returnTo, badges = [], meta = [], grade = null }) {
   const row = { ...r, nm_first_seen: r.first_seen ?? r.nm_first_seen };
-  return itemCard(row, { kind: r.pipeline === "aux" ? "aux" : "coverage", now, returnTo, extra: { badges: badges.filter(Boolean), meta: meta.filter(Boolean) } });
+  return itemCard(row, { kind: r.pipeline === "aux" ? "aux" : "coverage", now, returnTo, extra: { badges: badges.filter(Boolean), meta: meta.filter(Boolean) }, grade });
 }
 
 // Cards above the low line, then the lower-scored ones collapsed.
@@ -163,7 +163,7 @@ export async function competitorsPage(vctx, opts = {}) {
     sort: st.sort ?? "score", limitPer: PER_GROUP, ...(opts.aux ? { aux: opts.aux } : {}) }).filter((s) => st.tickers.includes(s.ticker));
   const returnTo = hrefOf(st);
   const take = budget();
-  const render = (t) => (r) => card(r, { now, returnTo,
+  const render = (t) => (r) => card(r, { now, returnTo, grade: vctx.grade ?? null,
     badges: [r.direction ? `${GLYPH[r.direction] || r.direction} for ${t}` : "", rarityBadge(r)],
     meta: [r.key_account ? `names ${r.key_account}` : r.names_company ? `names ${r.names_company}` : ""] });
   const sections = view.map((s) => {
@@ -205,7 +205,7 @@ export async function industryPage(vctx, opts = {}) {
     ...(opts.industry ? { industry: opts.industry } : {}) });
   const returnTo = hrefOf(st);
   const take = budget();
-  const render = (r) => card(r, { now, returnTo, badges: [rarityBadge(r)],
+  const render = (r) => card(r, { now, returnTo, grade: vctx.grade ?? null, badges: [rarityBadge(r)],
     meta: (r.also || []).map((a) => `Also graded for ${a.entity || "another name"}: ${a.score ?? "no score"}`) });
   // One group (an area or a kind) with its cards, collapsed low rows and its "+n more".
   const group = (title, g, t, over) => {
@@ -256,7 +256,7 @@ export async function rarePage(vctx, opts = {}) {
     const list = rows.filter((r) => r.rarity === cls).sort(byScore);
     const items = list.slice(0, take(list.length));
     return html`<section data-shelf="${cls}"><h2>${title}</h2>
-${items.length ? items.map((r) => card(r, { now, returnTo, badges: [rarityBadge(r)] })) : html`<p class="empty">Nothing at or above ${floor} in this range.</p>`}
+${items.length ? items.map((r) => card(r, { now, returnTo, grade: vctx.grade ?? null, badges: [rarityBadge(r)] })) : html`<p class="empty">Nothing at or above ${floor} in this range.</p>`}
 </section>`;
   });
   const names = [["All names", null], ...st.tickers.map((t) => [t, t])];

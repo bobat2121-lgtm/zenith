@@ -262,10 +262,18 @@ export function sameOrigin(request, url) {
 // The label body from a parsed form or JSON object (item_id, label, note,
 // ticker), as POST /m/feedback and the portal's POST /p/api/feedback build it:
 // { body } or { error } when the label is not one of MOBILE_LABELS.
-export function parseLabelBody(raw) {
+// owner: true only from the portal with OWNER_GRADES=on (portal.js passes deps.ownerOn === true). A body
+// carrying owner_score (not undefined, null or "") then keeps it, and an empty label is left out (the
+// grade names its own label; feedback() refuses a given label that disagrees). Without it, as before.
+// /m calls it without the option.
+export function parseLabelBody(raw, { owner = false } = {}) {
   const body = { item_id: Number(raw?.item_id), label: String(raw?.label || "").toLowerCase() };
   if (raw?.note && String(raw.note).trim()) body.note = String(raw.note).trim().slice(0, 1000);
   if (raw?.ticker && /^[A-Za-z.]{1,8}$/.test(String(raw.ticker))) body.ticker = String(raw.ticker).toUpperCase();
+  if (owner === true && raw?.owner_score !== undefined && raw.owner_score !== null && raw.owner_score !== "") {
+    body.owner_score = typeof raw.owner_score === "number" ? raw.owner_score : String(raw.owner_score).slice(0, 8);
+    if (body.label === "") { delete body.label; return { body }; }
+  }
   if (!MOBILE_LABELS.some(([v]) => v === body.label)) return { error: `label must be one of ${MOBILE_LABELS.map(([v]) => v).join(", ")}` };
   return { body };
 }

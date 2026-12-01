@@ -178,6 +178,93 @@ document.addEventListener("submit", function (e) {
   });
 })();`;
 
+// The owner's 1-100 grade (OWNER_GRADES=on only; page({ owner: true }) adds both). The grade form
+// sits under the label buttons in the label grid's look.
+const OWNER_STYLE = `
+.ograde{margin:10px 0 0;padding-top:8px;border-top:1px dashed var(--line)}
+.og{display:flex;align-items:center;gap:8px;font-size:14px}
+.og input{width:5.5em;min-height:44px;padding:6px 8px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--fg);font-size:16px}
+.ogr{width:100%;margin:8px 0 0;min-height:32px;accent-color:var(--acc)}
+.zl{margin:4px 0 6px;font-size:12px;color:var(--mut);overflow-wrap:anywhere}
+.obtns{display:grid;grid-template-columns:repeat(2,1fr);gap:6px}.obtns button{min-height:44px;padding:6px 4px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--fg);font-size:14px}
+.obtns .og-save{border-color:var(--acc);color:var(--acc);font-weight:600}
+@media (min-width:600px){.obtns{grid-template-columns:repeat(4,1fr)}}
+.ohelp{margin:24px 0 8px;max-width:760px;color:var(--mut);font-size:13px}.ohelp summary{min-height:44px;display:flex;align-items:center;cursor:pointer}
+.ohelp ul{padding-left:18px}
+`;
+
+// The grade without a page reload (progressive enhancement over the native form). It shows the
+// slider and the quick buttons, keeps the slider and the number box in step, names the zone from the
+// datalist, and posts { item_id, owner_score, ticker? } as JSON to the form's own label route. A saved
+// grade lights the card's label button of that grade's label. Text is set with textContent only.
+const OWNER_SCRIPT = `
+(function () {
+  var clamp = function (v) { v = Math.round(Number(v)); return v >= 1 && v <= 100 ? v : null; };
+  var zoneOf = function (form, v) {
+    var opts = form.querySelectorAll("datalist option");
+    for (var i = 0; i < opts.length; i++) if (v >= Number(opts[i].value)) return opts[i];
+    return null;
+  };
+  var nameZone = function (form, v) {
+    var z = zoneOf(form, v);
+    form.querySelector(".zl").textContent = z ? z.label + ": " + z.dataset.does : "";
+  };
+  document.querySelectorAll("form.ograde").forEach(function (form) {
+    var num = form.querySelector("input[name=owner_score]");
+    var range = form.querySelector("input.ogr");
+    range.hidden = false;
+    form.querySelectorAll("button.q").forEach(function (b) { b.hidden = false; });
+    range.addEventListener("input", function () { num.value = range.value; nameZone(form, Number(range.value)); });
+    num.addEventListener("input", function () { var v = clamp(num.value); if (v !== null) { range.value = String(v); nameZone(form, v); } });
+  });
+  document.addEventListener("submit", function (e) {
+    var form = e.target;
+    if (!form.classList || !form.classList.contains("ograde")) return;
+    e.preventDefault();
+    var btn = e.submitter;
+    var status = form.querySelector(".status");
+    var num = form.querySelector("input[name=owner_score]");
+    var given = btn && btn.dataset && btn.dataset.v ? (btn.dataset.v === "match" ? form.dataset.score : btn.dataset.v) : num.value;
+    var v = clamp(given);
+    if (v === null || String(given).trim() === "") { status.textContent = "Not saved: owner_score must be an integer from 1 to 100"; return; }
+    var body = { item_id: Number(form.dataset.item), owner_score: v };
+    if (form.dataset.ticker) body.ticker = form.dataset.ticker;
+    form.classList.add("busy");
+    var x = new XMLHttpRequest();
+    x.open("POST", form.dataset.endpoint);
+    x.setRequestHeader("content-type", "application/json");
+    x.onload = function () {
+      var j = {};
+      try { j = JSON.parse(x.responseText); } catch (_) {}
+      if (x.status >= 200 && x.status < 300) {
+        var label = "";
+        String(form.dataset.labels || "").split(",").some(function (p) { var kv = p.split(":"); if (v >= Number(kv[0])) { label = kv[1]; return true; } return false; });
+        var card = form.closest("article");
+        var lbl = card ? card.querySelector("form.lbl") : null;
+        if (lbl) lbl.querySelectorAll("button[name=label]").forEach(function (b) { b.classList.toggle("on", b.value === label); });
+        num.value = String(v);
+        form.querySelector("input.ogr").value = String(v);
+        nameZone(form, v);
+        var z = zoneOf(form, v);
+        var text = "Graded " + v + " · " + (z ? z.label.replace(/ \\d+-\\d+$/, "") : label) + ".";
+        var lift = j.lift;
+        var score = form.dataset.score === "" ? NaN : Number(form.dataset.score);
+        if (lift && lift.scope && lift.after > lift.before) {
+          text += " Similar cards on this " + lift.scope.kind + " rise +" + lift.after + (lift.in_force ? "." : " once the lift is on.");
+        } else if (lift && lift.scope && v > score && lift.n_agree < lift.of) {
+          text += " Raise " + lift.n_agree + " of " + lift.of + " on this " + lift.scope.kind + ".";
+        }
+        status.textContent = text;
+      } else {
+        status.textContent = "Not saved: " + (j.error || ("HTTP " + x.status));
+      }
+      form.classList.remove("busy");
+    };
+    x.onerror = function () { status.textContent = "Not saved: network error"; form.classList.remove("busy"); };
+    x.send(JSON.stringify(body));
+  });
+})();`;
+
 const navLink = (active) => ([key, label, href]) => html`<a href="${href}"${key === active ? html` aria-current="page"` : ""}>${label}</a>`;
 
 function footer(mode) {
@@ -193,7 +280,9 @@ function footer(mode) {
 // recs: true only with RECS=on (portal.js passes deps.recsOn === true); it appends the
 // Recommendations link to a local copy of NAV (the side nav and the phone's More list). NAV itself
 // never changes, and without it every byte is as before.
-export function page({ title, active = "", body, nonce, mode = "", bare = false, recs = false }) {
+// owner: true only when the body holds an owner-grade form (OWNER_GRADES=on); it appends OWNER_STYLE and
+// OWNER_SCRIPT, and without it every byte is as before.
+export function page({ title, active = "", body, nonce, mode = "", bare = false, recs = false, owner = false }) {
   const nav = recs === true ? [...NAV, ["recs", "Recommendations", "/p/recs"]] : NAV;
   const tabs = nav.filter(([k]) => TABS.includes(k));
   const more = nav.filter(([k]) => !TABS.includes(k));
@@ -208,13 +297,13 @@ export function page({ title, active = "", body, nonce, mode = "", bare = false,
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Zenith">
 <title>${title ? `${title} · Zenith` : "Zenith"}</title>
-<style nonce="${nonce}">${raw(STYLE)}</style></head>
+<style nonce="${nonce}">${raw(STYLE)}</style>${owner === true ? html`<style nonce="${nonce}">${raw(OWNER_STYLE)}</style>` : ""}</head>
 <body>${bare ? "" : html`<nav class="side" aria-label="Sections">${nav.map(navLink(active))}</nav>`}
 <header class="top-bar"><a class="brand" href="/p/today">Zenith</a><h1>${title || ""}</h1></header>
 <main>${body}</main>
 ${bare ? "" : html`${footer(mode)}<nav class="tabs" aria-label="Sections">${tabs.map(navLink(active))}<details${moreOpen ? html` open` : ""}><summary${
     moreOpen ? html` aria-current="page"` : ""}>More</summary><div class="more">${more.map(navLink(active))}</div></details></nav>`}
-<script nonce="${nonce}">${raw(SCRIPT)}</script></body></html>`}`;
+<script nonce="${nonce}">${raw(SCRIPT)}</script>${owner === true ? html`<script nonce="${nonce}">${raw(OWNER_SCRIPT)}</script>` : ""}</body></html>`}`;
 }
 
 export function htmlResponse(doc, nonce, status = 200, extra = {}) {
