@@ -535,3 +535,112 @@ test("cron: the pass runs last and logs its result as sec parties", async () => 
   assert.equal(order.at(-1)[0], "sec parties");
   assert.match(JSON.parse(order.at(-1)[1]).skipped, /CONTACT_EMAIL/);
 });
+
+// --- Phase 4 recommendations: the seed queue drain and the EX-99.1 read are dark (RECS=on only) -----------
+// W-RE2-6b: with RECS unset the pass fetches the same URLs and runs the same statements, binds included, as
+// before the drain existed, on a fixture whose 8-K index lists an EX-99.1 and whose rec_sec_seed queue holds
+// a synthetic accession. The digest was pinned on the pass before the change.
+const { createHash } = await import("node:crypto");
+const SYN_ACC = "000000000126000001";
+const SYN_DIR = `${A}/1/${SYN_ACC}/`;
+const SYN_INDEX = `${SYN_DIR}0000000001-26-000001-index.htm`;
+const SYN_DOC = `${SYN_DIR}tst-8k.htm`;
+const SYN_EX99 = `${SYN_DIR}tst-ex99.htm`;
+const UMAC_EX99 = UMAC_INDEX.replace(/[^/]+$/, "ex99-1.htm");
+const indexPage = (rows) => `<html><body><table class="tableFile">
+<tr><th>Seq</th><th>Description</th><th>Document</th><th>Type</th><th>Size</th></tr>
+${rows.map(([type, href], k) => `<tr><td>${k + 1}</td><td>${type}</td><td><a href="${href}">${href.split("/").pop()}</a></td><td>${type}</td><td>100</td></tr>`).join("\n")}
+</table></body></html>`;
+const SEED_PAGES = {
+  ...FIX,
+  [UMAC_EX99]: "<html><body><p>About Upgrade Energy</p><p>Upgrade Energy makes power systems. Learn more at <a href=\"https://www.upgradeenergy.test/\">upgradeenergy.test</a>.</p></body></html>",
+  [SYN_INDEX]: indexPage([["8-K", "/Archives/edgar/data/1/000000000126000001/tst-8k.htm"], ["EX-99.1", "/Archives/edgar/data/1/000000000126000001/tst-ex99.htm"]]),
+  [SYN_DOC]: "<html><body><p>Item 2.01 Completion of Acquisition or Disposition of Assets.</p><p>On March 2, 2026, the Company completed the acquisition of all of the outstanding shares of Synthco Robotics, Inc., a Delaware corporation.</p><p>Item 9.01 Financial Statements and Exhibits.</p></body></html>",
+  [SYN_EX99]: "<html><body><p>About Synthco Robotics</p><p>Synthco Robotics builds synthetic arms. See <a href=\"https://synthcorobotics.test/about\">synthcorobotics.test</a>.</p></body></html>",
+};
+const SEED_NOW = Date.parse("2026-03-18T16:00:00.000Z");
+function recordedDb(d) {
+  const log = [];
+  const wrap = (st) => ({ sql: st.sql, args: st.args, raw: st, bind: (...a) => wrap(st.bind(...a)),
+    all: () => { log.push([st.sql, st.args]); return st.all(); },
+    first: (c) => { log.push([st.sql, st.args]); return st.first(c); },
+    run: () => { log.push([st.sql, st.args]); return st.run(); } });
+  return { log, inner: d, db: d.db, rows: (...a) => d.rows(...a), exec: (s) => d.exec(s), prepare: (sql) => wrap(d.prepare(sql)),
+    batch: (stmts) => { log.push(["batch", stmts.map((s) => [s.sql, s.args])]); return d.batch(stmts.map((s) => s.raw ?? s)); } };
+}
+function seedFixture(over = {}) {
+  const env = newEnv(over);
+  startAt(env);
+  addItem(env, { id: 18, source_key: "unusual", ticker: "UMAC", url: UMAC_URL, title: "Unusual Machines, Inc.: 8-K filed 2026-10-23", nm_first_seen: "2026-10-23T21:05:00.000Z" });
+  setMeta(env, "rec_sec_seed", JSON.stringify([{ cik: "1", ticker: "TST", accession: SYN_ACC, form: "8-K", items: null, filed: "2026-03-02", primary: null, from: "seed" }]));
+  return env;
+}
+async function seedRun(env) {
+  const raw = env.DB;
+  env.DB = recordedDb(raw);
+  try {
+    const calls = await withSec(SEED_PAGES, async (c) => { await secParties(env, { now: SEED_NOW }); return c.map((x) => x.url); });
+    return { calls, log: env.DB.log };
+  } finally { env.DB = raw; }
+}
+const SEC_OFF_DIGEST = "0405313eec9ca8346f2a1f46f86dd1d49b14a5c17a65f06e42b62344e1e0ca7b";
+
+test("W-RE2-6b: with RECS unset the pass fetches and writes as before: no EX-99.1, no queue drain, the same statements and binds", async () => {
+  for (const RECS of [undefined, "off", "On"]) {
+    const env = seedFixture({ RECS });
+    const { calls, log } = await seedRun(env);
+    assert.deepEqual(calls, [UMAC_INDEX, UMAC_URL], String(RECS));
+    assert.ok(!log.some(([s]) => /rec_sec_seed|sec_seed_done|rec_touched_at/.test(JSON.stringify(s))), "no seed statement");
+    assert.equal(createHash("sha256").update(JSON.stringify({ calls, log })).digest("hex"), SEC_OFF_DIGEST, String(RECS));
+    assert.equal(meta(env, "rec_sec_seed"), JSON.stringify([{ cik: "1", ticker: "TST", accession: SYN_ACC, form: "8-K", items: null, filed: "2026-03-02", primary: null, from: "seed" }]));
+  }
+});
+
+test("W-RE2-6b: with RECS=on the same fixture reads the EX-99.1 when a slot is left and drains the queued accession", async () => {
+  const off = seedFixture();
+  await seedRun(off);
+  const env = seedFixture({ RECS: "on" });
+  const { calls } = await seedRun(env);
+  assert.deepEqual(calls, [UMAC_INDEX, UMAC_URL, UMAC_EX99, SYN_INDEX, SYN_DOC, SYN_EX99]);
+  const live = (e) => e.DB.rows("SELECT dedupe_key, name, origins, relation, subject, tickers, seen, evidence, known, status FROM expansion_candidates WHERE name = 'Upgrade Energy'");
+  assert.deepEqual(live(env), live(off), "the live filing's candidate row is written as before (the shared upsert keeps no src or site)");
+  const drained = env.DB.rows("SELECT name, seen, evidence FROM expansion_candidates WHERE name = 'Synthco Robotics'")[0];
+  assert.deepEqual(JSON.parse(drained.seen), [`sec:${SYN_ACC}`]);
+  const ev = JSON.parse(drained.evidence)[0];
+  assert.deepEqual([ev.src, ev.site, ev.accession, ev.relation], ["item_201", "https://synthcorobotics.test/", SYN_ACC, "acquired"]);
+  assert.deepEqual(env.DB.rows("SELECT accession, cik, outcome FROM sec_seed_done").map((r) => ({ ...r })), [{ accession: SYN_ACC, cik: "1", outcome: "read" }]);
+  assert.equal(meta(env, "rec_sec_seed"), null);
+  assert.equal(meta(env, "sec_refresh_until"), null, "one lease, released");
+});
+
+test("R17: an EX-99.1 About link becomes the site only when its domain carries the party's name; pickDocuments without the option is unchanged", () => {
+  const html = '<p>About Upgrade Energy</p><p>Visit <a href="https://www.prnewswire.com/x">a wire</a> or <a href="http://www.upgradeenergy.test/about">the site</a>.</p>';
+  assert.equal(S.aboutSite(html, "Upgrade Energy"), "https://www.upgradeenergy.test/");
+  assert.equal(S.aboutSite(html, "Synthco Robotics"), null, "the domain does not carry this party's name");
+  assert.equal(S.aboutSite("<p>Upgrade Energy at https://www.upgradeenergy.test/</p>", "Upgrade Energy"), null, "no About paragraph");
+  assert.equal(S.aboutSite('<p>About Upgrade Energy</p><a href="https://127.0.0.1/">x</a><a href="https://upgradeenergy.test:8443/">y</a>', "Upgrade Energy"), null);
+  const rows = indexRows(FIX[UMAC_INDEX], UMAC_INDEX);
+  assert.deepEqual(Object.keys(pickDocuments(rows, "8-K")), ["primary", "contracts", "ex21"]);
+  assert.equal(pickDocuments(rows, "8-K", { ex99: true }).ex99, UMAC_EX99);
+  assert.equal(pickDocuments(rows, "10-K", { ex99: true }).ex99, null);
+});
+
+test("W-RE2-6b: with RECS=on a failing EX-99.1 read only means no site: the live filing's candidates are written as with RECS unset; a 403 there pauses the pass after the filing", async () => {
+  for (const [code, pause] of [[500, false], [503, false], [403, true]]) {
+    const env = seedFixture({ RECS: "on" });
+    const r = await withSec(SEED_PAGES, () => secParties(env, { now: SEED_NOW }), { status: { [UMAC_EX99]: code } });
+    assert.deepEqual(rows(env).filter((x) => x.name === "Upgrade Energy").map((x) => [x.relation, x.subject]), [["acquired", "UMAC"]], String(code));
+    assert.equal(r.skipped_filings, undefined, String(code));
+    assert.equal(meta(env, TRIES_META), null, `${code}: no failed try counted`);
+    assert.equal(meta(env, CURSOR_META), "18", `${code}: the filing is done`);
+    assert.ok(r.warnings.some((w) => w.includes(UMAC_EX99)), String(code));
+    if (pause) {
+      assert.equal(r.stopped, "http_403");
+      assert.ok(meta(env, PAUSE_META));
+      assert.equal(env.DB.rows("SELECT COUNT(*) AS n FROM sec_seed_done")[0].n, 0, "the paused pass drains nothing");
+    } else {
+      assert.equal(r.stopped, null, String(code));
+      assert.equal(meta(env, PAUSE_META), null);
+    }
+  }
+});

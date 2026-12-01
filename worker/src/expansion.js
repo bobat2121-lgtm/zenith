@@ -84,13 +84,17 @@ import AUX from "./aux-sources.json";
 import { MATCH } from "./rubric.generated.js";
 import { json, nowIso, chunk, isHttpUrl, candidateName, dedupeKey, coveredTicker, normalizeAbout, LEGAL_SUFFIXES, RELATION_TYPES, audit } from "./lib.js";
 import { getMeta, setMeta } from "./ingest.js";
+// The decision core lives in expansion-decide.js (a leaf module the phase 4 recommender can import).
+// REJECT_REASONS stays defined below (the app's test reads its line in this file); expansion-decide.js
+// holds an equal copy.
+export { DECISION_ACTIONS, allowedActions, decisionRefusal, decideCandidate } from "./expansion-decide.js";
+import { DECISION_ACTIONS, allowedActions, decideCandidate } from "./expansion-decide.js";
 
 // The name helpers and the relation types live in lib.js, beside the grade
 // validators that use them (Part A); they are re-exported here for Parts B and C.
 export { candidateName, dedupeKey, coveredTicker, LEGAL_SUFFIXES, RELATION_TYPES };
 export const ORIGINS = ["grader_relation", "sec_filing", "aux_entity"];
 export const STATUSES = ["pending", "approved", "rejected", "compiled", "known"];
-export const DECISION_ACTIONS = ["approve", "reject", "reopen"];
 // D2: why the owner rejected a candidate; mirrored in the app.
 export const REJECT_REASONS = ["not_relevant", "wrong_name", "duplicate", "already_tracked", "too_small", "no_free_source"];
 export const EVIDENCE_MAX = 5;
@@ -351,10 +355,6 @@ export async function expansionBackfill(env, { now = Date.now() } = {}) {
 const DECIDED = ["rejected", "compiled"];
 const lastOf = (list) => (list.length ? list[list.length - 1] : null);
 
-// What the owner may do with a row in this status (C4).
-export function allowedActions(status) {
-  return { pending: ["approve", "reject"], approved: ["reject"], rejected: ["approve"], known: ["reopen"], compiled: [] }[status] || [];
-}
 function blockedText(row, known) {
   if (row.status === "compiled") return `compiled into the build list${row.compiled_ref ? ` as ${row.compiled_ref}` : ""}${row.compiled_at ? ` on ${row.compiled_at.slice(0, 10)}` : ""}: it takes no more decisions`;
   if (row.status === "known") return `already has its own source (${(known || []).filter((n) => !/^(sheet_term|key_account|aux_item_prefix):/.test(n)).join(", ") || "registry"}): use Not the same company to reopen it first`;
@@ -496,19 +496,6 @@ function bodyTickers(v) {
   return { ok: true, tickers: [...out].sort() };
 }
 
-// C4 as refusals: null when the action may run, else the error text.
-export function decisionRefusal(row, action) {
-  const id = row.id;
-  if (row.status === "compiled") return `candidate ${id} is compiled into the build list: it takes no more decisions`;
-  if (row.status === "known" && action !== "reopen") return `candidate ${id} already has its own source: reopen it first (Not the same company), then ${action}`;
-  if (action === "reopen" && row.status !== "known") return `only a known candidate can be reopened; candidate ${id} is ${row.status}`;
-  if (action === "approve" && row.status === "approved") return `candidate ${id} is already approved`;
-  if (action === "reject" && row.status === "rejected") return `candidate ${id} is already rejected`;
-  return null;
-}
-
-const NEXT = { approve: "approved", reject: "rejected", reopen: "pending" };
-
 // who (phase 1): lib.js whoFor, for the audit row; the decisions JSON keeps by: role.
 export async function expansionDecide(env, body, role, who) {
   const id = Number(body?.id);
@@ -524,23 +511,12 @@ export async function expansionDecide(env, body, role, who) {
   if (body?.note != null && typeof body.note !== "string") return json({ error: "note must be a string" }, 400);
   const note = clip(body?.note, 500);
   const db = env.DB;
-  let row;
-  try {
-    row = await db.prepare("SELECT id, status, tickers, decisions FROM expansion_candidates WHERE id = ?").bind(id).first();
-  } catch (e) {
-    if (isMissingTable(e)) return json({ error: NOT_YET }, 404);
-    throw e;
-  }
-  if (!row) return json({ error: `unknown candidate ${id}` }, 404);
-  const refusal = decisionRefusal(row, action);
-  if (refusal) return json({ error: refusal }, 400);
-  const tickers = action === "approve" ? (tk.tickers ?? coveredList(parse(row.tickers, []))) : tk.tickers;
-  const decision = { at: nowIso(), by: role, action, reason, note, tickers };
-  const status = NEXT[action];
-  const r = await db.prepare(
-    "UPDATE expansion_candidates SET status = ?, decisions = json_insert(decisions, '$[#]', json(?)) WHERE id = ? AND status = ?",
-  ).bind(status, JSON.stringify(decision), id, row.status).run();
-  if (!r.meta?.changes) return json({ error: `candidate ${id} changed while deciding: reload and try again` }, 400);
+  const res = await decideCandidate(db, { id, action, reason, note, tickers: tk.tickers }, role);
+  if (res.missingTable) return json({ error: NOT_YET }, 404);
+  if (!res.ok) return json({ error: res.error }, res.code);
+  const row = { status: res.was };
+  const { status, decision } = res;
+  const { tickers } = decision;
   await audit(db, who, { action: `expansion_${action}`, target_kind: "expansion_candidate", target_id: id,
     before: { status: row.status }, after: { status, reason, tickers, has_note: note != null } });
   return json({ ok: true, id, status, was: row.status, decision });
