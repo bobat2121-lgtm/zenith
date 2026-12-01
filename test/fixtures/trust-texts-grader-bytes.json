@@ -1,0 +1,24 @@
+{
+ "about": "TT-0 (test/trust-texts-grader-bytes.test.js): status and SHA-256 of each grader route's answer, synthetic rows, recorded on the base commit",
+ "digests": {
+  "GET /v1/labels": "200 bb65999228fb0c0b0c6370ec627a941c93917c5f915a5cab858c2750aa771187",
+  "GET /v1/labels?since=2026-06-09T14%3A35%3A00.000Z&limit=2": "200 caa4a7e0e64e71154b88e139b45b33f379bd99243f520ca33114d3b209628834",
+  "GET /v1/recent?ticker=TST": "200 f1c04de9e39f504a301cf4e8d008e989c5db16cd595348a58d8e51d63965bafe",
+  "GET /v1/recent": "400 f0c814f78b4beaded878a1a6d6dcb5182ad0b6b2ecb26e8e8e4ea150e1b46e7e",
+  "GET /v1/aux/recent": "200 db89e3d15820fc6cdc063f5f6b8dd429ba06802ce951f228fe67a132e02c048d",
+  "GET /v1/aux/recent?entity=Synthwing&days=1": "200 04d0b200b21f2cadc1f3c8b4705f652a7dba9aab432e392211382f638db41825",
+  "GET /v1/aux/labels": "200 665920ab1740ad08ffbf51fb9a0b164df8a89b4a243f47a2fc096302348ce240",
+  "GET /v1/stats": "200 b0ffdaa5f1c0e008fa069b2613c26388d2d1a051c51980e2b6c5ee5232bfe8a6",
+  "POST /v1/replay/claim (none armed)": "200 23837a524723814032f66ce345bcff53a5b3624ccf1984ed4f917f701d07babb",
+  "POST /v1/queue/claim": "200 a0209d1d56d7ac3b9b8a754656bf727b8c9c56afb816ff9aae2df9c1335d8db0",
+  "POST /v1/grades": "200 276ca183a9c331816ba3248685c671bfe0b6d76161c461adf7460dba7f916fe0",
+  "POST /v1/grades (resubmitted)": "200 ee8e9a0242bf8ce078b43885813e75518b30b9e7ed05ce83206355a5faf4d817",
+  "POST /v1/grades (400 no claim)": "400 e4fc2e837c47afb82391f1b645d43c65a6972da5f1ee91cfa6455f43de871f3a",
+  "POST /v1/aux/claim": "200 6657e88b3e9185d6ce9c4e98e18b4e6c4b388981178f013281cba51a11dc6e8e",
+  "POST /v1/aux/grades": "200 706642b6df068b3abecd9537f68f1cc89e9c3d8376b8ad286f42b7007470b2b6",
+  "POST /v1/headlines/claim": "200 0bc84108bd2821130800de6911e0c13dfb5fa5fc8c2e8652cfe067b2a2ef10ee",
+  "POST /v1/headlines": "200 68beef48f581c2ca3649be9052ab4d69e1e37fc20b1022c3f89e68580c318521",
+  "POST /v1/replay/claim": "200 aa08229a88cad94a1fe106229a107d858857a8fbb6767faf5aa37babaea6843a",
+  "POST /v1/replay/grades": "200 cbba6a89b011da7c35aad8970c0673e15b7fd419fbbb02ce429a24c76dabea2f"
+ }
+}
