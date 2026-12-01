@@ -18,6 +18,8 @@
 //             chunks with an await and an elapsed-time check between them; past the budget the remaining
 //             facts get "error", never "verified". Past the submit's 1,500,000-char text budget a grade's
 //             documents are skipped (skipped.docs) and its served title and excerpt are still searched.
+//   backfill  gradeChecksAdmin() (POST /v1/admin/grade-checks, admin only): the auto checks over past grades,
+//             rows with mode 'backfill'; dry unless dry_run is false; 409 while the switch is off.
 //   logs      one console.warn a stage: a fixed tag and the error's name, never its message (a JSON parse
 //             error quotes its input) and never any text.
 import { matchRejected, sha256Hex } from "./ledger.js";
@@ -206,6 +208,32 @@ function graderSource(raw) {
   return { url, body: s.text };
 }
 
+// The loaded texts of one grade, plus the item's current texts (unseen, only when they differ from every
+// loaded text) and the base_ lines of the graded ticker's own sheet: { loaded, now, rule }.
+async function extraTexts(pipeline, row, item, set, sheets) {
+  const loaded = Array.isArray(set.texts) ? set.texts.filter((t) => t && typeof t.body === "string") : [];
+  const shas = new Set(loaded.map((t) => t.sha));
+  const now = [];
+  if (item) {
+    const fields = pipeline === "aux" ? ["excerpt", "title", "page_excerpt"] : ["excerpt", "title"];
+    for (const field of fields) {
+      const v = item[field];
+      if (typeof v !== "string" || !v) continue;
+      const sha = await sha256Hex(v);
+      if (shas.has(sha)) continue;
+      shas.add(sha);
+      const segments = field === "title" ? wholeSegment(v) : excerptSegments(v, { status: item.excerpt_status ?? null, url: item.url ?? null });
+      now.push({ trust: "worker", kind: "excerpt_now", ref: { item_id: item.id, field }, sha, chars: v.length, at: null, seen: 0, body: v, segments });
+    }
+  }
+  const rule = [];
+  if (pipeline === "coverage" && typeof row.ticker === "string") {
+    const b = baseText(row.ticker, sheets);
+    if (b) rule.push({ trust: "rule", kind: "sheet", sha: await sha256Hex(b.body), body: b.body, segments: lineSegments(b.body), seen: 1 });
+  }
+  return { loaded, now, rule };
+}
+
 // Folds each text once a submit (by sha), one chunk at a time, with an await and a time check between chunks.
 // Returns false when the budget ran out.
 async function prepareAll(texts, cache, deadline) {
@@ -334,10 +362,11 @@ function flagsJson(flags) {
   return JSON.stringify(out);
 }
 
-// The checks of one grade: { params (the 31 of CHECK_SQL), verdicts, figures, entity }. off: the texts were not
-// folded (budget spent or a fold failed), so no text is searched and every grader fact is "error".
+// The checks of one grade: { params (the 31 of CHECK_SQL), verdicts, figures, entity, cut }. off: the texts were not
+// folded (budget spent or a fold failed), so no text is searched and every grader fact is "error". cut: the fold
+// budget ran out inside the checks, so relation names or the entity were not searched.
 function checkOne(ctx, g) {
-  const { pipeline, env, opts, state } = ctx;
+  const { pipeline, env, opts, state, backfill = false } = ctx;
   const { row, raw, item, texts, status, off } = g;
   const matched = raw != null;
   const worker = texts.filter((t) => t.trust === "worker");
@@ -428,12 +457,13 @@ function checkOne(ctx, g) {
   count("quote_not_found", verdicts.filter((v) => v.verdict === "not_found").length);
   count("value_mismatch", verdicts.filter((v) => v.verdict === "value_mismatch").length);
   count("quote_grader_only", nGrader);
-  if (ask.facts && !facts.length && asksFacts({ score: row.score, band: row.band }, figures)) flags.push("facts_missing");
+  // A backfill checks past grades, which were never asked for facts or rule ids.
+  if (!backfill && ask.facts && !facts.length && asksFacts({ score: row.score, band: row.band }, figures)) flags.push("facts_missing");
   count("bad_shape", verdicts.filter((v) => v.verdict === "bad_shape").length + shapeOver + sourceBad);
   if (entity.verdict === "absent") flags.push("entity_absent");
   if (entity.verdict === "trap_only") flags.push("trap_only");
   count("rule_unknown", unknown);
-  if (ask.rules && scored && !cited) flags.push("rules_missing");
+  if (!backfill && ask.rules && scored && !cited) flags.push("rules_missing");
   if (noText) flags.push("no_source_text");
 
   // Detail.
@@ -441,7 +471,8 @@ function checkOne(ctx, g) {
     v: CHECK_V,
     versions: { rubric: rules.version ?? null },
     status,
-    texts: texts.map((t) => ({ found_in: t.kind, trust: t.trust, sha12: typeof t.sha === "string" ? t.sha.slice(0, 12) : null, chars: t.body.length, seen: t.seen ? 1 : 0 })),
+    texts: texts.map((t) => ({ found_in: t.kind, trust: t.trust, sha12: typeof t.sha === "string" ? t.sha.slice(0, 12) : null, chars: t.body.length, seen: t.seen ? 1 : 0,
+      ...(backfill && typeof t.tier === "string" ? { tier: t.tier } : {}) })),
     facts: [
       ...facts.map((f, k) => {
         const v = verdicts[k];
@@ -476,11 +507,12 @@ function checkOne(ctx, g) {
 
   const subject = pipeline === "aux" ? (typeof row.entity === "string" ? prefix(row.entity, 120) : null) : row.ticker ?? null;
   const params = [row.universe_id, pipeline, row.id, row.item_id, subject, row.run_id ?? state.runId ?? null, CHECK_V, state.at,
-    Number.isInteger(row.score) ? row.score : null, matched ? "matched" : "ambiguous", sentFacts.length ? 1 : 0, servedText,
+    Number.isInteger(row.score) ? row.score : null, backfill ? "none" : matched ? "matched" : "ambiguous", sentFacts.length ? 1 : 0, servedText,
     texts.length, texts.reduce((a, t) => a + t.body.length, 0), figures.length, nFigOk, nAuto, nFigSeen,
     facts.length, nOk, nBad, nGrader, nOffpage, nSeen, nNone, entity.verdict, magSet, rules.ids.length, unknown,
     flagsJson(flags), clipDetail(detail)];
-  return { params, verdicts, figures, entity: entity.verdict };
+  return { params, verdicts, figures, entity: entity.verdict, cut: late,
+    counts: { figures: figures.length, figures_auto: nAuto, figures_seen: nFigSeen, served_text: servedText } };
 }
 
 // --- The run ----------------------------------------------------------------------------------------
@@ -593,28 +625,8 @@ export async function checkSubmit(env, pipeline, reqBody, resText, opts = {}) {
     for (const w of work) {
       try {
         const set = sets.get(w.row.id) || { status: "unavailable", texts: [] };
-        const loaded = Array.isArray(set.texts) ? set.texts.filter((t) => t && typeof t.body === "string") : [];
-        const shas = new Set(loaded.map((t) => t.sha));
-        // The item's current texts, unseen, when they differ from every loaded text.
-        const now = [];
+        const { loaded, now, rule } = await extraTexts(pipeline, w.row, w.item, set, sheets);
         const item = w.item;
-        if (item) {
-          const fields = pipeline === "aux" ? ["excerpt", "title", "page_excerpt"] : ["excerpt", "title"];
-          for (const field of fields) {
-            const v = item[field];
-            if (typeof v !== "string" || !v) continue;
-            const sha = await sha256Hex(v);
-            if (shas.has(sha)) continue;
-            shas.add(sha);
-            const segments = field === "title" ? wholeSegment(v) : excerptSegments(v, { status: item.excerpt_status ?? null, url: item.url ?? null });
-            now.push({ trust: "worker", kind: "excerpt_now", ref: { item_id: item.id, field }, sha, chars: v.length, at: null, seen: 0, body: v, segments });
-          }
-        }
-        const rule = [];
-        if (pipeline === "coverage" && typeof w.row.ticker === "string") {
-          const b = baseText(w.row.ticker, sheets);
-          if (b) rule.push({ trust: "rule", kind: "sheet", sha: await sha256Hex(b.body), body: b.body, segments: lineSegments(b.body), seen: 1 });
-        }
         const src = w.raw ? graderSource(w.raw) : null;
         const grader = [];
         if (src) {
@@ -644,4 +656,150 @@ export async function checkSubmit(env, pipeline, reqBody, resText, opts = {}) {
     warn("run", e);
     return out;
   }
+}
+
+// --- Admin backfill ---------------------------------------------------------------------------------
+// POST /v1/admin/grade-checks { action: "backfill", pipeline: "coverage"|"aux", from_id, limit, dry_run }: the auto
+// checks (figures by value, entity, implied rule ids) over past grades with id > from_id, in id order, written
+// with mode 'backfill', raw 'none' and sent_facts 0. Texts come through the grade's stamp (grade_stamps, probable
+// stamps included, each text with its tier in detail.texts). Dry unless dry_run is false; a rerun writes nothing
+// new (ON CONFLICT DO NOTHING). 409 while GRADE_CHECKS is off. Returns { status, body }; the caller audits a real
+// run. A grade whose texts would pass the call's text or time budget, or could not be read, is left for the next
+// call (last_id stops before it), unless it is the first of the call, which is counted and gets no row then. The
+// same holds for a grade whose checks themselves run past the time budget: it gets no row (an entity or relation
+// left unsearched would stay "error" for good), and verdicts.left_late counts it when the call stops before it. A grade
+// stored less than BACKFILL_SETTLE_MS ago may still have its shadow check pending (and a row is never rewritten),
+// so the call stops before it, first or not.
+export const BACKFILL_LIMIT_MAX = 200;
+export const BACKFILL_LIMIT_DEFAULT = 50;
+export const BACKFILL_BAD = "action must be backfill; pipeline coverage or aux; from_id an integer >= 0; limit an integer 1-200; dry_run a boolean";
+export const BACKFILL_SQL = CHECK_SQL.replace("'shadow'", "'backfill'");
+// Past grades in id order, by the primary key. ?1 from_id, ?2 limit.
+export const PAST_SQL = {
+  coverage: "SELECT id, universe_id, item_id, ticker, run_id, score, band, rung, why, note_hook, magnitude_usd, magnitude_pct, flags, graded_at FROM grades WHERE id > ?1 ORDER BY id LIMIT ?2",
+  aux: "SELECT id, universe_id, item_id, entity, covered_ticker, run_id, score, band, why, flags, graded_at FROM aux_grades WHERE id > ?1 ORDER BY id LIMIT ?2",
+};
+const GROUP_MAX = 120; // loadTrustSets serves at most 120 grades a call
+export const BACKFILL_SETTLE_MS = CHECK_TIMEOUT_MS + 40_000; // past the shadow check's own timer, with a margin
+
+export function backfillArgs(body) {
+  const b = isPlainObject(body) ? body : {};
+  const fromId = b.from_id === undefined ? 0 : b.from_id;
+  const limit = b.limit === undefined ? BACKFILL_LIMIT_DEFAULT : b.limit;
+  const dryRun = b.dry_run === undefined ? true : b.dry_run;
+  if (b.action !== "backfill" || (b.pipeline !== "coverage" && b.pipeline !== "aux")
+    || !Number.isSafeInteger(fromId) || fromId < 0
+    || !Number.isInteger(limit) || limit < 1 || limit > BACKFILL_LIMIT_MAX
+    || typeof dryRun !== "boolean") return null;
+  return { pipeline: b.pipeline, fromId, limit, dryRun };
+}
+
+const bump = (o, k) => { o[k] = (o[k] || 0) + 1; };
+
+export async function gradeChecksAdmin(env, body, opts = {}) {
+  if (!checksOn(env)) return { status: 409, body: { error: "GRADE_CHECKS is off" } };
+  const args = backfillArgs(body);
+  if (!args) return { status: 400, body: { error: BACKFILL_BAD } };
+  const { pipeline, fromId, limit, dryRun } = args;
+  const db = env?.DB;
+  const warn = warner();
+  let rows;
+  try { rows = (await db.prepare(PAST_SQL[pipeline]).bind(fromId, limit).all())?.results || []; }
+  catch (e) { warn("backfill grades", e); return { status: 503, body: { error: "grade checks unavailable" } }; }
+
+  const settled = Date.now() - BACKFILL_SETTLE_MS;
+  const deadline = Date.now() + (Number.isFinite(opts.budgetMs) ? opts.budgetMs : FOLD_BUDGET_MS);
+  const verdicts = { figures: 0, figures_auto: 0, figures_seen: 0, no_source_text: 0, not_checked: 0, left_late: 0, entity: {}, texts: {} };
+  const out = { action: "backfill", dry_run: dryRun, pipeline, scanned: 0, written: 0, last_id: fromId, verdicts };
+  const items = new Map();
+  try { for (const r of await readChunks(db, [...new Set(rows.map((r) => r.item_id))], (n) => itemsSql(pipeline, n))) items.set(r.id, r); }
+  catch (e) { warn("backfill items", e); }
+
+  // Groups of consecutive grades of one universe, at most GROUP_MAX each, so id order is kept.
+  const groups = [];
+  for (const r of rows) {
+    const g = groups.at(-1);
+    if (g && g.universe === r.universe_id && g.rows.length < GROUP_MAX) g.rows.push(r);
+    else groups.push({ universe: r.universe_id, rows: [r] });
+  }
+  const load = typeof opts.loadTexts === "function" ? opts.loadTexts : loadTrustSets;
+  const sheets = opts.sources?.sheets ?? COMPANIES;
+  const state = { at: nowIso(), runId: null, overBudget: false, exprs: new Map() };
+  const ctx = { pipeline, env, opts, state, deadline, backfill: true };
+  const foldCache = new Map();
+  const stmts = [];
+  let stop = false;
+  for (const group of groups) {
+    if (stop) break;
+    let sets;
+    try {
+      sets = await load(db, { pipeline, universe: group.universe, grades: group.rows.map((r) => ({ grade_id: r.id, item_id: r.item_id,
+        graded_at: r.graded_at, claim_id: null, run_id: null })), maxChars: MAX_CHARS });
+    } catch (e) { warn("backfill texts", e); sets = null; }
+    for (const row of group.rows) {
+      // Stored too recently: its shadow check may still be writing. Left for a later call.
+      if (Date.parse(row.graded_at) > settled) { stop = true; break; }
+      const first = out.scanned === 0;
+      const set = sets?.get(row.id) ?? { status: "unavailable", texts: [] };
+      // Past the loader's text budget, or texts not read: left for the next call.
+      if ((set.status === "over_budget" || set.status === "unavailable") && !first) { stop = true; break; }
+      try {
+        const item = items.get(row.item_id) ?? null;
+        const { loaded, now, rule } = await extraTexts(pipeline, row, item, set, sheets);
+        const texts = [...loaded.filter((t) => t.trust === "worker"), ...now, ...rule, ...loaded.filter((t) => t.trust !== "worker")];
+        let folded = false;
+        try { folded = await prepareAll(texts, foldCache, deadline); } catch (e) { warn("backfill fold", e); }
+        // Past the time budget: left for the next call.
+        if (!folded && Date.now() > deadline && !first) { stop = true; break; }
+        // The first grade of the call has no readable texts, or alone passes the budget: no row (a row is never
+        // rewritten, so a later run over the same ids can still check it), and the call moves on.
+        if (set.status === "unavailable" || !folded) {
+          verdicts.not_checked++;
+          bump(verdicts.texts, set.status ?? "unavailable");
+          out.scanned++;
+          out.last_id = row.id;
+          continue;
+        }
+        const r = checkOne(ctx, { row, raw: null, item, texts, status: set.status, off: false });
+        // The checks ran past the time budget: no row (a row is never rewritten). Left for the next call, unless it
+        // is the first of the call, which is counted like a first grade past the fold budget.
+        if (r.cut) {
+          if (!first) { verdicts.left_late++; stop = true; break; }
+          verdicts.not_checked++;
+          bump(verdicts.texts, set.status ?? "unavailable");
+          out.scanned++;
+          out.last_id = row.id;
+          continue;
+        }
+        if (!dryRun) stmts.push(db.prepare(BACKFILL_SQL).bind(...r.params));
+        verdicts.figures += r.counts.figures;
+        verdicts.figures_auto += r.counts.figures_auto;
+        verdicts.figures_seen += r.counts.figures_seen;
+        if (!r.counts.served_text) verdicts.no_source_text++;
+        bump(verdicts.entity, r.entity);
+        bump(verdicts.texts, set.status ?? "unavailable");
+      } catch (e) {
+        warn("backfill check", e);
+      }
+      out.scanned++;
+      out.last_id = row.id;
+    }
+  }
+  if (!dryRun) out.written = await writeCounted(db, stmts, warn);
+  return { status: 200, body: out };
+}
+
+// Sends the statements in batches of BATCH and returns the rows inserted (a batch that fails is sent one by one).
+async function writeCounted(db, stmts, warn) {
+  let n = 0;
+  const changes = (r) => (Number.isInteger(r?.meta?.changes) ? r.meta.changes : 0);
+  for (let k = 0; k < stmts.length; k += BATCH) {
+    const part = stmts.slice(k, k + BATCH);
+    try { for (const r of (await db.batch(part)) || []) n += changes(r); }
+    catch (e) {
+      warn("backfill write", e);
+      for (const s of part) { try { n += changes(await s.run()); } catch (e2) { warn("backfill write one", e2); } }
+    }
+  }
+  return n;
 }
