@@ -173,7 +173,8 @@ ${row.why ? html`<p class="why">${row.why}</p>` : ""}${!aux && row.note_hook ? h
 // gradeForm(row, { aux, itemId, shownTicker, endpoint, returnTo, scale }): the owner's 1-100 grade under a
 // card's label form, its own form, so a label button never carries owner_score. Without JavaScript the
 // number box and Grade post natively to the label route; the slider and the quick buttons stay hidden
-// until the shell's owner script shows them. Every value is escaped; no style= and no title.
+// until the shell's owner script shows them. The quick buttons carry their own value (formnovalidate), so a
+// bad number box never blocks them. Every value is escaped; no style= and no title.
 export function gradeForm(row, { aux, itemId, shownTicker, endpoint, returnTo, scale }) {
   const zones = scale[aux ? "aux" : "coverage"];
   const n = Number(row.owner_score ?? row.score ?? 50);
@@ -181,7 +182,8 @@ export function gradeForm(row, { aux, itemId, shownTicker, endpoint, returnTo, s
   const z = zones.find((x) => x.lo <= v && v <= x.hi);
   const list = `zz-${aux ? "a" : "i"}${itemId}`;
   const labels = scale.labels.map(([min, l]) => `${min}:${l}`).join(",");
-  const scored = typeof row.score === "number" && Number.isFinite(row.score);
+  // Match Claude only for a score the grade route takes (an integer 1-100); a 0 would always be refused.
+  const scored = Number.isInteger(row.score) && row.score >= 1 && row.score <= 100;
   return html`<form class="ograde" method="post" action="${endpoint}" data-endpoint="${endpoint}" data-item="${itemId}"${
     aux ? "" : html` data-ticker="${shownTicker}"`} data-score="${row.score ?? ""}" data-labels="${labels}">
 <input type="hidden" name="item_id" value="${itemId}">${aux ? "" : html`<input type="hidden" name="ticker" value="${shownTicker}">`}<input type="hidden" name="return" value="${safeReturn(returnTo)}">
@@ -189,7 +191,7 @@ export function gradeForm(row, { aux, itemId, shownTicker, endpoint, returnTo, s
 <input type="range" class="ogr" min="1" max="100" step="1" value="${v}" list="${list}" aria-label="Your grade" hidden>
 <datalist id="${list}">${zones.map((x) => html`<option value="${x.lo}" label="${x.label} ${x.lo}-${x.hi}" data-does="${x.does}">`)}</datalist>
 <p class="zl">${z ? `${z.label} ${z.lo}-${z.hi}: ${z.does}` : ""}</p>
-<div class="obtns"><button type="submit" class="og-save">Grade</button><button type="submit" class="q" data-v="95" hidden>Lead 95</button><button type="submit" class="q" data-v="80" hidden>Digest 80</button>${
-  scored ? html`<button type="submit" class="q" data-v="match" hidden>Match Claude (${row.score})</button>` : ""}</div>
+<div class="obtns"><button type="submit" class="og-save">Grade</button><button type="submit" class="q" data-v="95" formnovalidate hidden>Lead 95</button><button type="submit" class="q" data-v="80" formnovalidate hidden>Digest 80</button>${
+  scored ? html`<button type="submit" class="q" data-v="match" formnovalidate hidden>Match Claude (${row.score})</button>` : ""}</div>
 <p class="status" aria-live="polite">${row.owner_score != null ? `Your grade ${row.owner_score}` : ""}</p></form>`;
 }
