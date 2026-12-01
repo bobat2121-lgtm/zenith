@@ -1,0 +1,28 @@
+{
+ "about": "RP-B1 (test/replay-checks-grader-bytes.test.js): status and SHA-256 of each grader route's answer around replay grade submits, synthetic rows, recorded on the base commit",
+ "digests": {
+  "GET /v1/labels (before)": "200 18e4cb141d1d4991afd7ec4d51fd8d0d26878a8dfbe03a8387f5cb6ff4fbc69d",
+  "GET /v1/recent?ticker=TST (before)": "200 c67b57c9d0d079d8fcb7a3aecbeb37d667f2f53052110f2407abbf9286a82815",
+  "GET /v1/recent (before)": "400 f0c814f78b4beaded878a1a6d6dcb5182ad0b6b2ecb26e8e8e4ea150e1b46e7e",
+  "GET /v1/aux/recent (before)": "200 33765a30644c23cda77e527e1d6fc83b75bd308a9112e92a917b298e26fc854c",
+  "GET /v1/aux/labels (before)": "200 94dc3b36674235da9884802cf9beceb4a84149772322034c68359f401d12508e",
+  "GET /v1/stats (before)": "200 d79e4f793f1cfef711979b382165be6cde0df2d442575431cc7059e7f2c11f96",
+  "GET /v1/replay (before)": "200 5fceded1bc0f7c8710b025263dcf04e5687170a9486c136870a4a41f72681ac9",
+  "POST /v1/queue/claim": "200 ecb7f578c554fb7a18ff634b955871b5aeb5218e6097cce72a168c4ef0be7b1c",
+  "POST /v1/grades": "200 b119724f95fe6216d35aece7c91af12cb79be9b82382a24566524ac36b9fdb83",
+  "POST /v1/replay/claim (first)": "200 722a0abaca7b41a6381cfbb8fddcd586e1ddc2eaf612c055a1267c43ca23d59f",
+  "POST /v1/replay/grades (first)": "200 cb5010baeaa168a8b92f0aaf8b201b3662b24db8ee40139f1673ae23f3a29457",
+  "POST /v1/replay/grades (first, resubmitted)": "200 cb5010baeaa168a8b92f0aaf8b201b3662b24db8ee40139f1673ae23f3a29457",
+  "POST /v1/replay/grades (second)": "200 e3c63b54c318d1e9cfa287886821e60f3705c823f6962032e871d1fed46f8734",
+  "POST /v1/replay/grades (second, resubmitted)": "409 9b16fc63299633bc702782b40dd967dadc5fae848c1222914d4c8b2efa17bef0",
+  "POST /v1/replay/grades (400 no claim)": "409 9b16fc63299633bc702782b40dd967dadc5fae848c1222914d4c8b2efa17bef0",
+  "POST /v1/replay/claim (after)": "200 23837a524723814032f66ce345bcff53a5b3624ccf1984ed4f917f701d07babb",
+  "GET /v1/labels (after)": "200 18e4cb141d1d4991afd7ec4d51fd8d0d26878a8dfbe03a8387f5cb6ff4fbc69d",
+  "GET /v1/recent?ticker=TST (after)": "200 b2d10360a7b9bc92fa8e3884317511a5a1ce1f7fe2ee94a248d4659fbb08988c",
+  "GET /v1/recent (after)": "400 f0c814f78b4beaded878a1a6d6dcb5182ad0b6b2ecb26e8e8e4ea150e1b46e7e",
+  "GET /v1/aux/recent (after)": "200 33765a30644c23cda77e527e1d6fc83b75bd308a9112e92a917b298e26fc854c",
+  "GET /v1/aux/labels (after)": "200 94dc3b36674235da9884802cf9beceb4a84149772322034c68359f401d12508e",
+  "GET /v1/stats (after)": "200 92cde16fb47a9cda9f55fe1e13bad3b198d20cda3f4179c013be19a004cc2825",
+  "GET /v1/replay (after)": "200 2fafe9f6ea7184904e9c7011a64b51f8a753cec87ae30560655533a686eb769e"
+ }
+}
