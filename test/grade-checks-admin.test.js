@@ -290,7 +290,13 @@ test("CA-2: a grade stored through a claim is checked against its served stamp, 
   // The item's excerpt changes after the grade: the served text is still the one checked.
   env.DB.db.prepare("UPDATE items SET excerpt = ? WHERE id = ?").run("Synthetic later excerpt with nothing.", c.items[0].item_id);
   env.GRADE_CHECKS = "shadow";
-  const r = JSON.parse((await admin(env, { action: "backfill", pipeline: "coverage", dry_run: false })).text);
+  // Just stored, the grade may still have a shadow check pending: the call stops before it.
+  const early = JSON.parse((await admin(env, { action: "backfill", pipeline: "coverage", dry_run: false })).text);
+  assert.deepEqual([early.scanned, early.written, early.last_id], [0, 0, 0]);
+  // Once past the settle window it is checked.
+  mock.timers.enable({ apis: ["Date"], now: Date.now() + GC.BACKFILL_SETTLE_MS + MIN });
+  let r;
+  try { r = JSON.parse((await admin(env, { action: "backfill", pipeline: "coverage", dry_run: false })).text); } finally { mock.timers.reset(); }
   assert.deepEqual([r.scanned, r.written], [1, 1]);
   const row = checks(env)[0];
   assert.deepEqual([row.raw, row.sent_facts, row.facts, row.served_text, row.figures, row.figures_auto, row.figures_seen], ["none", 0, 0, 1, 1, 1, 1]);
@@ -313,14 +319,15 @@ test("CA-2: a call past its text or time budget stops before the next grade, so 
   const stub = async (db, { grades }) => new Map(grades.map((g, k) => [g.grade_id, { grade_id: g.grade_id, status: k === 0 ? "none" : "over_budget", texts: [] }]));
   const capped = await GC.gradeChecksAdmin(env, { action: "backfill", pipeline: "coverage", dry_run: false }, { loadTexts: stub });
   assert.deepEqual([capped.body.scanned, capped.body.written, capped.body.last_id], [1, 1, ids[0]]);
-  // The loader is asked by grade id only (no claim or run id); grades it cannot answer get no row.
+  // The loader is asked by grade id only (no claim or run id); a grade it cannot answer gets no row, and the
+  // call stops before the next one.
   const asked = [];
   const spy = async (db, a) => { asked.push(a); return new Map(); };
   const rest = await GC.gradeChecksAdmin(env, { action: "backfill", pipeline: "coverage", from_id: ids[0], dry_run: false }, { loadTexts: spy });
   assert.deepEqual(asked.map((a) => [a.pipeline, a.universe, a.grades.map((g) => [g.grade_id, g.claim_id, g.run_id])]),
     [["coverage", "u1", [[ids[1], null, null], [ids[2], null, null]]]]);
   assert.deepEqual([rest.body.scanned, rest.body.written, rest.body.last_id, rest.body.verdicts.not_checked, rest.body.verdicts.texts.unavailable],
-    [2, 0, ids[2], 2, 2]);
+    [1, 0, ids[1], 1, 1]);
   assert.equal(checks(env).length, 1);
   assert.equal(runs(env).length, 0, "the module never audits; the route does");
 });
@@ -430,4 +437,54 @@ test("CA-6: past the time budget a backfill grade's entity is not searched (erro
   const row = env.DB.rows("SELECT * FROM grade_checks WHERE pipeline = 'aux'")[0];
   assert.equal(row.entity, "error");
   assert.deepEqual(JSON.parse(row.detail_json).skipped, { cap: 1 });
+});
+
+test("CA-7: a grade whose texts are unavailable stops the call before it unless it is the first, so paging from last_id skips nothing", async () => {
+  const env = freshEnv("shadow");
+  const { ids } = pastRows(env);
+  // The loader answers the first grade and fails the rest.
+  const firstOnly = async (db, { grades }) => new Map(grades.map((g, k) => [g.grade_id, { grade_id: g.grade_id, status: k === 0 ? "none" : "unavailable", texts: [] }]));
+  const a = await GC.gradeChecksAdmin(env, { action: "backfill", pipeline: "coverage", dry_run: false }, { loadTexts: firstOnly });
+  assert.deepEqual([a.body.scanned, a.body.written, a.body.last_id, a.body.verdicts.not_checked], [1, 1, ids[0], 0]);
+  // The loader itself throws: the first grade of the call is counted with no row, and the call stops after it.
+  const warns = mock.method(console, "warn", () => {});
+  let b;
+  try { b = await GC.gradeChecksAdmin(env, { action: "backfill", pipeline: "coverage", from_id: ids[0], dry_run: false }, { loadTexts: async () => { throw new Error("synthetic"); } }); }
+  finally { warns.mock.restore(); }
+  assert.deepEqual([b.body.scanned, b.body.written, b.body.last_id, b.body.verdicts.not_checked, b.body.verdicts.texts.unavailable], [1, 0, ids[1], 1, 1]);
+  // The next call goes on from last_id and checks the rest.
+  const c = await GC.gradeChecksAdmin(env, { action: "backfill", pipeline: "coverage", from_id: b.body.last_id, dry_run: false });
+  assert.deepEqual([c.body.scanned, c.body.written, c.body.last_id], [1, 1, ids[2]]);
+});
+
+test("CA-8: a backfill run while a grade's shadow check is still pending stops before that grade, so the shadow row is kept", async () => {
+  const env = freshEnv("shadow");
+  const { ids } = pastRows(env);
+  seq = 10;
+  coverageItem(env, { seen: new Date(Date.now() - 2 * HOUR).toISOString(), excerpt: "Synthetic excerpt: the depot crews won orders worth $1.4 million." });
+  const c = JSON.parse((await send(env, "POST", "/v1/queue/claim", { limit: 1, run_id: "syn_run_ca_live", model: "syn-model", rubric_version: "r-syn-given" })).text);
+  assert.equal(c.items.length, 1);
+  // The submit answers; its shadow check is held in waitUntil, and its write waits a little.
+  const batch = env.DB.batch.bind(env.DB);
+  env.DB.batch = async (stmts) => {
+    if (stmts.some((x) => x.sql === GC.CHECK_SQL)) await new Promise((ok) => setTimeout(ok, 50));
+    return batch(stmts);
+  };
+  const pending = [];
+  const res = await worker.fetch(new Request("https://zenith.test/v1/grades", { method: "POST",
+    headers: { authorization: `Bearer ${TOKENS.GRADER_TOKEN}`, "content-type": "application/json" },
+    body: JSON.stringify({ claim_id: c.claim_id, run_id: "syn_run_ca_live", model: "syn-model", grades: [coverageFileGrade(c.items[0].item_id, {
+      facts: [{ kind: "usd", value: 1400000, quote: "depot crews won orders worth $1.4 million", src: "excerpt" }] })] }) }), env, { waitUntil: (p) => { pending.push(p); } });
+  assert.equal(res.status, 200, await res.text());
+  const fresh = Number(env.DB.rows("SELECT MAX(id) AS id FROM grades")[0].id);
+  const r = await GC.gradeChecksAdmin(env, { action: "backfill", pipeline: "coverage", dry_run: false, limit: 200 });
+  await Promise.all(pending);
+  env.DB.batch = batch;
+  assert.deepEqual([r.body.scanned, r.body.written, r.body.last_id], [3, 3, ids[2]], "the call stops before the fresh grade");
+  const row = env.DB.rows("SELECT * FROM grade_checks WHERE grade_id = ?", fresh)[0];
+  assert.deepEqual([row.mode, row.raw, row.sent_facts, row.facts, row.facts_ok], ["shadow", "matched", 1, 1, 1]);
+  // A first grade still inside the window is not written either: the call answers scanned 0 and keeps last_id.
+  const again = await GC.gradeChecksAdmin(env, { action: "backfill", pipeline: "coverage", from_id: ids[2], dry_run: false });
+  assert.deepEqual([again.body.scanned, again.body.written, again.body.last_id], [0, 0, ids[2]]);
+  assert.equal(env.DB.rows("SELECT COUNT(*) AS n FROM grade_checks WHERE grade_id = ?", fresh)[0].n, 1);
 });

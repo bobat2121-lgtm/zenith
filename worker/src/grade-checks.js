@@ -663,8 +663,10 @@ export async function checkSubmit(env, pipeline, reqBody, resText, opts = {}) {
 // with mode 'backfill', raw 'none' and sent_facts 0. Texts come through the grade's stamp (grade_stamps, probable
 // stamps included, each text with its tier in detail.texts). Dry unless dry_run is false; a rerun writes nothing
 // new (ON CONFLICT DO NOTHING). 409 while GRADE_CHECKS is off. Returns { status, body }; the caller audits a real
-// run. A grade whose texts would pass the call's text or time budget is left for the next call (last_id stops
-// before it), unless it is the first of the call; a grade with no readable texts is counted and gets no row.
+// run. A grade whose texts would pass the call's text or time budget, or could not be read, is left for the next
+// call (last_id stops before it), unless it is the first of the call, which is counted and gets no row then. A grade
+// stored less than BACKFILL_SETTLE_MS ago may still have its shadow check pending (and a row is never rewritten),
+// so the call stops before it, first or not.
 export const BACKFILL_LIMIT_MAX = 200;
 export const BACKFILL_LIMIT_DEFAULT = 50;
 export const BACKFILL_BAD = "action must be backfill; pipeline coverage or aux; from_id an integer >= 0; limit an integer 1-200; dry_run a boolean";
@@ -675,6 +677,7 @@ export const PAST_SQL = {
   aux: "SELECT id, universe_id, item_id, entity, covered_ticker, run_id, score, band, why, flags, graded_at FROM aux_grades WHERE id > ?1 ORDER BY id LIMIT ?2",
 };
 const GROUP_MAX = 120; // loadTrustSets serves at most 120 grades a call
+export const BACKFILL_SETTLE_MS = CHECK_TIMEOUT_MS + 40_000; // past the shadow check's own timer, with a margin
 
 export function backfillArgs(body) {
   const b = isPlainObject(body) ? body : {};
@@ -701,6 +704,7 @@ export async function gradeChecksAdmin(env, body, opts = {}) {
   try { rows = (await db.prepare(PAST_SQL[pipeline]).bind(fromId, limit).all())?.results || []; }
   catch (e) { warn("backfill grades", e); return { status: 503, body: { error: "grade checks unavailable" } }; }
 
+  const settled = Date.now() - BACKFILL_SETTLE_MS;
   const deadline = Date.now() + (Number.isFinite(opts.budgetMs) ? opts.budgetMs : FOLD_BUDGET_MS);
   const verdicts = { figures: 0, figures_auto: 0, figures_seen: 0, no_source_text: 0, not_checked: 0, entity: {}, texts: {} };
   const out = { action: "backfill", dry_run: dryRun, pipeline, scanned: 0, written: 0, last_id: fromId, verdicts };
@@ -730,10 +734,12 @@ export async function gradeChecksAdmin(env, body, opts = {}) {
         graded_at: r.graded_at, claim_id: null, run_id: null })), maxChars: MAX_CHARS });
     } catch (e) { warn("backfill texts", e); sets = null; }
     for (const row of group.rows) {
+      // Stored too recently: its shadow check may still be writing. Left for a later call.
+      if (Date.parse(row.graded_at) > settled) { stop = true; break; }
       const first = out.scanned === 0;
       const set = sets?.get(row.id) ?? { status: "unavailable", texts: [] };
-      // Past the loader's text budget: left for the next call.
-      if (set.status === "over_budget" && !first) { stop = true; break; }
+      // Past the loader's text budget, or texts not read: left for the next call.
+      if ((set.status === "over_budget" || set.status === "unavailable") && !first) { stop = true; break; }
       try {
         const item = items.get(row.item_id) ?? null;
         const { loaded, now, rule } = await extraTexts(pipeline, row, item, set, sheets);
@@ -742,7 +748,7 @@ export async function gradeChecksAdmin(env, body, opts = {}) {
         try { folded = await prepareAll(texts, foldCache, deadline); } catch (e) { warn("backfill fold", e); }
         // Past the time budget: left for the next call.
         if (!folded && Date.now() > deadline && !first) { stop = true; break; }
-        // No texts could be read, or the first grade of the call alone passes the budget: no row (a row is never
+        // The first grade of the call has no readable texts, or alone passes the budget: no row (a row is never
         // rewritten, so a later run over the same ids can still check it), and the call moves on.
         if (set.status === "unavailable" || !folded) {
           verdicts.not_checked++;
