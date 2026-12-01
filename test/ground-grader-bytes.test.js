@@ -137,7 +137,9 @@ const auxLabel = (env, itemId, value, gradeId, at) => env.DB.db.prepare(
   "INSERT INTO aux_feedback (item_id, label, grade_id, note, created_at) VALUES (?, ?, ?, 'Synthetic label note', ?)").run(itemId, value, gradeId, at);
 
 // --- Scenarios -----------------------------------------------------------------------------------
-const RUBRIC_ROUTES = ["/v1/rubric", "/v1/rubric/peers", "/v1/rubric/aux", "/v1/rubric/SYNQX"];
+// A ticker with a sheet in the bundled rubric (read at run time), for the sheet route.
+const SHEET = Object.keys(R.COMPANIES).sort()[0];
+const RUBRIC_ROUTES = ["/v1/rubric", `/v1/rubric/${SHEET}`, "/v1/rubric/peers", "/v1/rubric/aux", "/v1/rubric/SYNQX"];
 // Read routes over graded and labelled rows in both pipelines, and the replay claim with nothing armed.
 async function readRoutes(env) {
   const out = {};
@@ -257,6 +259,7 @@ function rubricWant() {
     "/v1/rubric": [200, { rubric_version: R.RUBRIC_VERSION, core: R.CORE, tickers: Object.keys(R.COMPANIES).sort(), has_peers: Boolean(R.PEERS) }],
     "/v1/rubric/peers": R.PEERS ? [200, { rubric_version: R.RUBRIC_VERSION, peers: R.PEERS }] : [404, { error: "no peer notes" }],
     "/v1/rubric/aux": R.AUX_RUBRIC ? [200, { rubric_version: R.AUX_RUBRIC_VERSION, aux: R.AUX_RUBRIC }] : [503, { error: "aux rubric not built" }],
+    [`/v1/rubric/${SHEET}`]: [200, { rubric_version: R.RUBRIC_VERSION, ticker: SHEET, sheet: R.COMPANIES[SHEET] }],
     "/v1/rubric/SYNQX": [404, { error: "no sheet for SYNQX" }],
   };
 }
