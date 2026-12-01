@@ -1,0 +1,552 @@
+// Grade checks: after a grade submit has answered, check each stored grade against the text the Worker
+// holds for its item, and record the result. A record only: no grade, score, flag, card, feed or response
+// byte ever changes (the checks only flag), and every write is fail-open and bounded.
+//
+//   switch    GRADE_CHECKS: unset, "off" or unknown = off (no clone, no statement, no timer); "shadow" =
+//             check every stored grade after the response.
+//   envelope  recordEnvelope(): one ground_submits row for a submit whose body carries a grounding envelope
+//             object (the grader CLI's held / released / noted counts). Not gated by GRADE_CHECKS, so turning
+//             the checker off never loses an envelope; a submit without an envelope prepares no statement.
+//   checks    per accepted grade, one grade_checks row: the grade's figures (why, headline, note_hook,
+//             magnitudes) and whether a fact or the Worker's own text holds each; each grader fact's quote
+//             searched in the Worker's texts (quote-match.js) and its value parsed (grade-figures.js); the
+//             entity named (entity-check.js); the rule ids cited (rule-ids.js). A passage the grader supplied
+//             goes to grader_texts and never verifies a quote. Facts never change a grade.
+//   texts     loadTrustSets() (trust-texts.js) by the served stamp; plus the item's current title, excerpt
+//             and aux page text, unseen, when they differ from every loaded text; plus the base_ front-matter
+//             lines of the graded ticker's own sheet (trust "rule"). Each text is folded once a submit, in
+//             chunks with an await and an elapsed-time check between them; past the budget the remaining
+//             facts get "error", never "verified".
+//   logs      one console.warn a stage: a fixed tag and the error's name, never its message (a JSON parse
+//             error quotes its input) and never any text.
+import { matchRejected, sha256Hex } from "./ledger.js";
+import { ledgerUniverse } from "./grade-current.js";
+import { loadTrustSets, MAX_CHARS } from "./trust-texts.js";
+import { excerptSegments, wholeSegment, lineSegments } from "./text-segments.js";
+import { foldText, findQuote, prepareText } from "./quote-match.js";
+import { gradeFigures, judgeFacts, coverFigures, textExpressions, figureFound, QUOTED, BAD } from "./grade-figures.js";
+import { FACTS_MAX, QUOTE_MAX, SOURCE_TEXT_MIN, SOURCE_TEXT_MAX, SOURCE_URL_MAX, asksFacts, checkGrade } from "./grounding-shape.js";
+import { checkRules } from "./rule-ids.js";
+import { entityCheck, findName } from "./entity-check.js";
+import { scoped, checkMode } from "./ground-switch.js";
+import { COMPANIES } from "./rubric.generated.js";
+import { frontMatter } from "./calendar.js";
+import { parseItemRef, nowIso } from "./lib.js";
+
+export const CHECK_V = 1;
+export const CHECK_TIMEOUT_MS = 20_000;
+export const ENVELOPE_TIMEOUT_MS = 5_000;
+export const FOLD_BUDGET_MS = 15_000; // folding and searching stop here, leaving the rest of the timer for the writes
+export const DETAIL_MAX = 12_000;
+export const FLAGS_MAX = 1_000;
+export const RELATIONS_MAX = 20;
+export const REFS_MAX = 50;
+export const REF_MAX = 40;
+export const REFS_JSON_MAX = 2_000;
+const ID_CHUNK = 90;
+const BATCH = 40;
+const SHOWN_KINDS = new Set(["title", "excerpt", "window"]);
+const SEEN_VERDICTS = new Set(["verified", "computed_text", "verified_base"]);
+const GUIDE_RE = /^[0-9a-f]{12}$/;
+
+const isPlainObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v)
+  && (Object.getPrototypeOf(v) === Object.prototype || Object.getPrototypeOf(v) === null);
+const norm = (v) => String(v ?? "").trim().toLowerCase();
+export const checksOn = (env) => norm(env?.GRADE_CHECKS) === "shadow";
+
+const warned = new Set();
+function warn(stage, e) {
+  try {
+    if (warned.has(stage)) return;
+    warned.add(stage);
+    console.warn("grade checks unavailable", stage, e?.name || "Error");
+  } catch { /* never throws */ }
+}
+
+// fn's promise raced against a timer; never rejects.
+async function race(promise, ms, stage) {
+  let timer;
+  try { await Promise.race([promise, new Promise((ok) => { timer = setTimeout(ok, ms); })]); }
+  catch (e) { warn(stage, e); }
+  finally { clearTimeout(timer); }
+}
+
+// The longest prefix of at most n UTF-16 units that does not split a surrogate pair.
+function prefix(s, n) {
+  if (s.length <= n) return s;
+  const c = s.charCodeAt(n - 1);
+  return s.slice(0, c >= 0xd800 && c <= 0xdbff ? n - 1 : n);
+}
+const idText = (v, max = 80) => (typeof v === "string" && v.length >= 1 && v.length <= max ? v : null);
+const clampInt = (v, lo, hi, dflt) => (Number.isInteger(v) ? Math.min(hi, Math.max(lo, v)) : dflt);
+
+// --- Envelope -------------------------------------------------------------------------------------
+// ?3 run id and ?4 claim id: a string of 1-80 chars, else NULL; ?5 now; ?6 attempt clamped to 1..99, else 1;
+// ?7..?10 counts clamped to 0..10000, else 0; ?11 the refs (NULL when both lists are empty); ?12 the guide hash
+// when it is 12 lower-case hex, else NULL; ?13 the replay id (pipeline 'replay' only).
+export const ENVELOPE_SQL = `INSERT INTO ground_submits (universe_id, pipeline, run_id, claim_id, at, attempt, sent, held, released, noted, refs_json, guide, replay_id)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)`;
+
+// {"held":[...],"released":[...]}: the first 50 string refs of each list, each clipped to 40 chars; while the
+// JSON is over 2,000 chars the last ref of the longer list goes. Null when both lists are empty.
+export function refsJson(refs) {
+  const list = (v) => (Array.isArray(v) ? v.filter((r) => typeof r === "string").slice(0, REFS_MAX).map((r) => prefix(r, REF_MAX)) : []);
+  const held = list(refs?.held), released = list(refs?.released);
+  let s = JSON.stringify({ held, released });
+  while (s.length > REFS_JSON_MAX && (held.length || released.length)) {
+    (held.length > released.length ? held : released.length ? released : held).pop();
+    s = JSON.stringify({ held, released });
+  }
+  return held.length || released.length ? s : null;
+}
+
+export function envelopeParams(pipeline, body, { universe, replay_id = null, at = nowIso() } = {}) {
+  const g = body.grounding;
+  const count = (v) => clampInt(v, 0, 10_000, 0);
+  return [universe, pipeline, idText(body?.run_id), idText(body?.claim_id), at, clampInt(g.attempt, 1, 99, 1),
+    count(g.sent), count(g.held), count(g.released), count(g.noted), refsJson(g.refs),
+    typeof g.guide === "string" && GUIDE_RE.test(g.guide) ? g.guide : null,
+    pipeline === "replay" ? idText(replay_id) : null];
+}
+
+// One ground_submits row when body.grounding is a plain object, nothing otherwise. Never throws.
+export async function recordEnvelope(env, pipeline, body, { universe, replay_id = null } = {}) {
+  try {
+    if (!isPlainObject(body) || !isPlainObject(body.grounding)) return;
+    if (!["coverage", "aux", "replay"].includes(pipeline) || typeof universe !== "string" || !universe || !env?.DB) return;
+    await env.DB.prepare(ENVELOPE_SQL).bind(...envelopeParams(pipeline, body, { universe, replay_id })).run();
+  } catch (e) {
+    warn("envelope", e);
+  }
+}
+
+// --- The hook -------------------------------------------------------------------------------------
+// After a coverage or aux grade submit: the envelope row, then (GRADE_CHECKS=shadow) the checks, each in its own
+// ctx.waitUntil with its own timer. Reads a clone of the response; never throws; returns nothing.
+export function gradeChecks(env, ctx, pipeline, reqBody, res, who) {
+  try {
+    if (!ctx || typeof ctx.waitUntil !== "function" || !res || res.status !== 200) return;
+    if (isPlainObject(reqBody) && isPlainObject(reqBody.grounding)) {
+      ctx.waitUntil(race(recordEnvelope(env, pipeline, reqBody, { universe: ledgerUniverse(who) }), ENVELOPE_TIMEOUT_MS, "envelope"));
+    }
+    if (!checksOn(env)) return;
+    const copy = res.clone();
+    ctx.waitUntil(race((async () => checkSubmit(env, pipeline, reqBody, await copy.text()))(), CHECK_TIMEOUT_MS, "checks"));
+  } catch (e) {
+    warn("hook", e);
+  }
+}
+
+// --- Reads ----------------------------------------------------------------------------------------
+const marks = (n, from) => Array.from({ length: n }, (_, k) => `?${k + from}`).join(", ");
+// G: the grades just stored, by idx_grades_item / aux_grades_item. Coverage: ?1 run id (IS: an admin submit has none).
+export function gradesSql(pipeline, n) {
+  return pipeline === "aux"
+    ? `SELECT id, universe_id, item_id, entity, covered_ticker, score, band, why, flags, graded_at FROM aux_grades WHERE item_id IN (${marks(n, 2)}) AND run_id = ?1`
+    : `SELECT id, universe_id, item_id, ticker, run_id, score, band, rung, why, note_hook, magnitude_usd, magnitude_pct, flags, graded_at FROM grades WHERE item_id IN (${marks(n, 2)}) AND run_id IS ?1`;
+}
+// I: the items' current text and headline.
+export function itemsSql(pipeline, n) {
+  return pipeline === "aux"
+    ? `SELECT id, title, excerpt, excerpt_status, page_excerpt, url, entity_key, entity_name, headline, headline_at FROM aux_items WHERE id IN (${marks(n, 1)})`
+    : `SELECT id, title, excerpt, excerpt_status, url, headline, headline_at FROM items WHERE id IN (${marks(n, 1)})`;
+}
+
+async function readChunks(db, ids, sqlOf, before = []) {
+  const rows = [];
+  for (let k = 0; k < ids.length; k += ID_CHUNK) {
+    const part = ids.slice(k, k + ID_CHUNK);
+    rows.push(...((await db.prepare(sqlOf(part.length)).bind(...before, ...part).all())?.results || []));
+  }
+  return rows;
+}
+
+const runIdOf = (pipeline, body) => (pipeline === "aux"
+  ? String(body?.run_id || "").trim().slice(0, 80) || null
+  : String(body?.run_id || "").slice(0, 80) || null);
+const safeId = (n) => (Number.isSafeInteger(n) && n > 0 ? n : null);
+const itemIdOf = (pipeline, v) => (pipeline === "aux"
+  ? (typeof v === "number" ? safeId(v) : typeof v === "string" && /^\s*\d+\s*$/.test(v) ? safeId(Number(v)) : null)
+  : safeId(parseItemRef(v)?.id ?? NaN));
+const parseList = (s) => { try { const v = JSON.parse(s); return Array.isArray(v) ? v : []; } catch { return []; } };
+
+// --- Texts ----------------------------------------------------------------------------------------
+const baseMemo = new Map();
+// The base_ front-matter lines of one ticker's sheet, as one text with a segment a line (trust "rule").
+function baseText(ticker, sheets) {
+  const bundled = sheets === COMPANIES;
+  if (bundled && baseMemo.has(ticker)) return baseMemo.get(ticker);
+  const lines = frontMatter(sheets?.[ticker] ?? "").split("\n").filter((l) => l.startsWith("base_") && l.includes(":"));
+  const body = lines.join("\n");
+  const out = body ? { body } : null;
+  if (bundled) baseMemo.set(ticker, out);
+  return out;
+}
+
+// The grade's own source passage, when it is well formed: { url, body }.
+function graderSource(raw) {
+  const s = Array.isArray(raw?.sources) ? raw.sources[0] : null;
+  if (!isPlainObject(s) || typeof s.text !== "string" || s.text.length < SOURCE_TEXT_MIN || s.text.length > SOURCE_TEXT_MAX) return null;
+  const url = typeof s.url === "string" && s.url.length <= SOURCE_URL_MAX && /^https?:\/\/\S+$/i.test(s.url) ? s.url : null;
+  return { url, body: s.text };
+}
+
+// Folds each text once a submit (by sha), one chunk at a time, with an await and a time check between chunks.
+// Returns false when the budget ran out.
+async function prepareAll(texts, cache, deadline) {
+  for (const t of texts) {
+    if (Date.now() > deadline) return false;
+    const hit = t.sha ? cache.get(t.sha) : null;
+    if (hit && hit.done) { t.folded = hit.folded; continue; }
+    if (hit) t.folded = hit.folded;
+    let done = prepareText(t, { chunk: true });
+    while (!done) {
+      await null;
+      if (Date.now() > deadline) break;
+      done = prepareText(t, { chunk: true });
+    }
+    if (t.sha) cache.set(t.sha, { folded: t.folded, done });
+    if (!done) return false;
+  }
+  return true;
+}
+
+// --- One grade --------------------------------------------------------------------------------------
+// Per-fact shape: each grader fact checked alone by the one shape checker (earlier facts stand in as valid).
+function shapeBad(facts) {
+  const bad = new Set();
+  const stand = { kind: "usd", value: 1, quote: "a stand-in quote", src: "excerpt" };
+  facts.forEach((f, k) => {
+    const probe = facts.slice(0, k).map(() => stand);
+    probe.push(f);
+    const { errors } = checkGrade({ facts: probe }, null);
+    if (errors.length) bad.add(k);
+  });
+  return bad;
+}
+
+function factSeen(v) {
+  return SEEN_VERDICTS.has(v.verdict) || (v.verdict === "derived" && !v.rests_on_unseen);
+}
+
+function figureValue(f) {
+  if (f.kind === "date") return [f.y ?? null, f.m ?? null, f.d ?? null];
+  return f.range ? [f.lo, f.hi] : f.value;
+}
+
+// Clips detail to DETAIL_MAX: drop parsed, then figures, then quotes past 80 chars, then { v, clipped: 1 }.
+export function clipDetail(detail) {
+  let s = JSON.stringify(detail);
+  if (s.length <= DETAIL_MAX) return s;
+  const d = { ...detail, facts: (detail.facts || []).map((f) => { const { parsed, ...rest } = f; return rest; }) };
+  s = JSON.stringify(d);
+  if (s.length <= DETAIL_MAX) return s;
+  delete d.figures;
+  s = JSON.stringify(d);
+  if (s.length <= DETAIL_MAX) return s;
+  d.facts = d.facts.map((f) => (typeof f.quote === "string" && f.quote.length > 80 ? { ...f, quote: prefix(f.quote, 80) } : f));
+  s = JSON.stringify(d);
+  if (s.length <= DETAIL_MAX) return s;
+  return JSON.stringify({ v: detail.v, clipped: 1 });
+}
+
+function flagsJson(flags) {
+  const out = [];
+  for (const f of flags) {
+    if (JSON.stringify([...out, f]).length > FLAGS_MAX) break;
+    out.push(f);
+  }
+  return JSON.stringify(out);
+}
+
+// The checks of one grade: { params (the 31 of CHECK_SQL), verdicts, figures, entity }. off: the texts were not
+// folded (budget spent or a fold failed), so no text is searched and every grader fact is "error".
+function checkOne(ctx, g) {
+  const { pipeline, env, opts, state } = ctx;
+  const { row, raw, item, texts, status, off } = g;
+  const matched = raw != null;
+  const worker = texts.filter((t) => t.trust === "worker");
+  // Served text: the title or excerpt the grader was shown. Without it a quote found nowhere is no_text.
+  const servedText = worker.some((t) => (t.kind === "title" || t.kind === "excerpt") && t.seen === 1) ? 1 : 0;
+  const noText = !servedText;
+  const ask = { facts: scoped(env?.FACTS_ASK, pipeline) ? 1 : 0, rules: scoped(env?.RULES_ASK, pipeline) ? 1 : 0, check: checkMode(env, pipeline) };
+  const flags = [];
+
+  // Grader facts.
+  const sentFacts = matched && Array.isArray(raw.facts) ? raw.facts : [];
+  const facts = sentFacts.slice(0, FACTS_MAX);
+  let verdicts;
+  if (off) verdicts = facts.map(() => ({ verdict: "error" }));
+  else {
+    verdicts = judgeFacts(facts, { texts, findQuote, foldText, noText });
+    const bad = shapeBad(facts);
+    verdicts = verdicts.map((v, k) => (bad.has(k) ? { verdict: "bad_shape" } : v));
+  }
+  const offpage = facts.map((f) => !(isPlainObject(f) && f.src === "page"));
+  const nOk = verdicts.filter((v) => QUOTED.includes(v.verdict)).length;
+  const nBad = verdicts.filter((v) => BAD.includes(v.verdict)).length;
+  const nGrader = verdicts.filter((v) => v.verdict === "grader_only").length;
+  const nOffpage = offpage.filter(Boolean).length;
+  const nSeen = verdicts.filter((v, k) => offpage[k] && factSeen(v)).length;
+  const nNone = verdicts.filter((v, k) => offpage[k] && v.verdict === "not_found").length;
+  const shapeOver = matched && raw.facts != null && (!Array.isArray(raw.facts) || raw.facts.length > FACTS_MAX) ? 1 : 0;
+
+  // Figures of the grade.
+  const headline = matched && typeof raw.headline === "string" ? raw.headline
+    : item && item.headline_at === row.graded_at ? item.headline : null;
+  const gradeText = { why: row.why, headline, note_hook: pipeline === "coverage" ? row.note_hook : null,
+    magnitude_usd: pipeline === "coverage" ? row.magnitude_usd : null, magnitude_pct: pipeline === "coverage" ? row.magnitude_pct : null };
+  const { figures, over } = gradeFigures(gradeText);
+  const cover = coverFigures(figures, facts, verdicts).covered;
+  const stated = coverFigures(figures, facts).covered;
+  const seenCover = coverFigures(figures, facts, verdicts.map((v) => (factSeen(v) ? v : { verdict: "error" }))).covered;
+  // The auto check: each figure's value in a Worker text (expressions parsed once a text a submit).
+  const auto = figures.map(() => ({ any: false, seen: false }));
+  if (!off) {
+    for (const t of worker) {
+      let exprs = state.exprs.get(t.sha);
+      if (!exprs) { exprs = textExpressions(t.body); state.exprs.set(t.sha, exprs); }
+      figures.forEach((fig, k) => {
+        if (auto[k].any && (auto[k].seen || t.seen !== 1)) return;
+        if (exprs.some((e) => figureFound(fig, e))) { auto[k].any = true; if (t.seen === 1) auto[k].seen = true; }
+      });
+    }
+  }
+  const nFigOk = cover.filter((c) => c >= 0).length;
+  const nAuto = auto.filter((a) => a.any).length;
+  const nFigSeen = figures.filter((_, k) => seenCover[k] >= 0 || auto[k].seen).length;
+  const magSet = pipeline === "coverage" && (Number.isFinite(row.magnitude_usd) || Number.isFinite(row.magnitude_pct)) ? 1 : 0;
+
+  // Relations: each name searched in the Worker texts (auto party facts).
+  const relations = matched && Array.isArray(raw.relations) ? raw.relations.filter((r) => isPlainObject(r) && typeof r.name === "string").slice(0, RELATIONS_MAX) : [];
+  const relationFacts = relations.map((r, k) => {
+    if (off) return { n: k, origin: "relation", kind: "party", value: prefix(r.name, 80), verdict: "error" };
+    const f = findName(r.name, worker);
+    return { n: k, origin: "relation", kind: "party", value: prefix(r.name, 80), verdict: f.found ? (f.where === "shown" ? "verified" : "verified_unseen") : "not_found" };
+  });
+
+  // Entity.
+  const gradeFlags = parseList(row.flags);
+  const reason = gradeFlags.find((f) => typeof f === "string" && f.startsWith("reason:")) ?? null;
+  let entity = { verdict: "error", where: null };
+  if (!off) {
+    entity = pipeline === "aux"
+      ? entityCheck({ texts, reason, aux: { entity: row.entity, entity_name: item?.entity_name ?? null, covered_ticker: row.covered_ticker }, sources: opts.sources })
+      : entityCheck({ ticker: row.ticker, texts, reason, sources: opts.sources });
+  }
+
+  // Rules.
+  const rules = checkRules(matched ? raw.rules : null, { flags: gradeFlags, rung: row.rung }, { pipeline });
+  const unknown = rules.ids.filter((r) => !r.known).length;
+  const cited = rules.ids.filter((r) => r.origin === "cited").length;
+  const scored = Number.isInteger(row.score) && norm(row.band) !== "duplicate";
+
+  // Flags: codes only, counts after a colon.
+  const count = (code, n) => { if (n > 0) flags.push(`${code}:${n}`); };
+  count("figure_unquoted", figures.length - nFigOk);
+  count("figure_unverified", figures.filter((_, k) => stated[k] >= 0 && cover[k] < 0).length);
+  count("quote_not_found", verdicts.filter((v) => v.verdict === "not_found").length);
+  count("value_mismatch", verdicts.filter((v) => v.verdict === "value_mismatch").length);
+  count("quote_grader_only", nGrader);
+  if (ask.facts && !facts.length && asksFacts({ score: row.score, band: row.band }, figures)) flags.push("facts_missing");
+  count("bad_shape", verdicts.filter((v) => v.verdict === "bad_shape").length + shapeOver);
+  if (entity.verdict === "absent") flags.push("entity_absent");
+  if (entity.verdict === "trap_only") flags.push("trap_only");
+  count("rule_unknown", unknown);
+  if (ask.rules && scored && !cited) flags.push("rules_missing");
+  if (noText) flags.push("no_source_text");
+
+  // Detail.
+  const detail = {
+    v: CHECK_V,
+    versions: { rubric: rules.version ?? null },
+    status,
+    texts: texts.map((t) => ({ found_in: t.kind, trust: t.trust, sha12: typeof t.sha === "string" ? t.sha.slice(0, 12) : null, chars: t.body.length, seen: t.seen ? 1 : 0 })),
+    facts: [
+      ...facts.map((f, k) => {
+        const v = verdicts[k];
+        const o = { n: k, origin: "grader", kind: isPlainObject(f) && typeof f.kind === "string" ? prefix(f.kind, 20) : null, verdict: v.verdict };
+        if (isPlainObject(f)) {
+          if (typeof f.value === "number" || typeof f.value === "string") o.value = typeof f.value === "string" ? prefix(f.value, 80) : f.value;
+          if (typeof f.cur === "string") o.cur = prefix(f.cur, 3);
+          if (typeof f.quote === "string") o.quote = prefix(f.quote, QUOTE_MAX);
+          if (typeof f.src === "string") o.src = prefix(f.src, 20);
+        }
+        if (v.text_index != null) {
+          o.found_in = texts[v.text_index]?.kind ?? null;
+          o.trust = v.trust ?? null;
+          o.at = [v.start, v.end];
+          o.seen = v.seen ? 1 : 0;
+        }
+        return o;
+      }),
+      ...figures.flatMap((fig, k) => (auto[k].any ? [{ n: k, origin: "auto", kind: fig.kind, value: figureValue(fig), verdict: auto[k].seen ? "verified" : "verified_unseen" }] : [])),
+      ...relationFacts,
+    ],
+    figures: figures.map((fig, k) => ({ as_written: fig.text, kind: fig.kind, value: figureValue(fig), ...(cover[k] >= 0 ? { covered_by: cover[k] } : {}), auto: auto[k].any ? 1 : 0 })),
+    entity,
+    rules: rules.ids,
+    ask,
+  };
+  if (over) detail.figures_over = over;
+  const skipped = {};
+  if (status === "over_budget") skipped.docs = 1;
+  if (off) skipped.cap = 1;
+  if (Object.keys(skipped).length) detail.skipped = skipped;
+
+  const subject = pipeline === "aux" ? (typeof row.entity === "string" ? prefix(row.entity, 120) : null) : row.ticker ?? null;
+  const params = [row.universe_id, pipeline, row.id, row.item_id, subject, row.run_id ?? state.runId ?? null, CHECK_V, state.at,
+    Number.isInteger(row.score) ? row.score : null, matched ? "matched" : "ambiguous", sentFacts.length ? 1 : 0, servedText,
+    texts.length, texts.reduce((a, t) => a + t.body.length, 0), figures.length, nFigOk, nAuto, nFigSeen,
+    facts.length, nOk, nBad, nGrader, nOffpage, nSeen, nNone, entity.verdict, magSet, rules.ids.length, unknown,
+    flagsJson(flags), clipDetail(detail)];
+  return { params, verdicts, figures, entity: entity.verdict };
+}
+
+// --- The run ----------------------------------------------------------------------------------------
+// INSERT for one grade's checks (32 columns, 31 bound parameters; mode 'shadow').
+export const CHECK_SQL = `INSERT INTO grade_checks (universe_id, pipeline, grade_id, item_id, subject, run_id, v, mode, at, score, raw, sent_facts, served_text,
+  texts, text_chars, figures, figures_ok, figures_auto, figures_seen, facts, facts_ok, facts_bad, facts_grader,
+  facts_offpage, facts_seen, facts_none, entity, mag_set, rules, rules_unknown, flags_json, detail_json)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'shadow', ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22,
+        ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31)
+ON CONFLICT (pipeline, grade_id, v) DO NOTHING`;
+export const GRADER_TEXT_SQL = `INSERT INTO grader_texts (universe_id, pipeline, grade_id, item_id, class, url, sha, chars, body, at)
+VALUES (?1, ?2, ?3, ?4, 'grader', ?5, ?6, ?7, ?8, ?9) ON CONFLICT (pipeline, grade_id) DO NOTHING`;
+
+async function writeAll(db, stmts) {
+  for (let k = 0; k < stmts.length; k += BATCH) {
+    const part = stmts.slice(k, k + BATCH);
+    try { await db.batch(part); }
+    catch (e) {
+      warn("write", e);
+      for (const s of part) { try { await s.run(); } catch (e2) { warn("write one", e2); } }
+    }
+  }
+}
+
+// The checks of one submit's stored grades. resText: the submit response's body text. opts (tests): sources
+// ({ sheets, covered, match }), budgetMs, loadTexts. Returns { written } (statements sent); never throws.
+export async function checkSubmit(env, pipeline, reqBody, resText, opts = {}) {
+  const t0 = Date.now();
+  const deadline = t0 + (Number.isFinite(opts.budgetMs) ? opts.budgetMs : FOLD_BUDGET_MS);
+  const out = { written: 0, grades: [] };
+  try {
+    if (pipeline !== "coverage" && pipeline !== "aux") return out;
+    const db = env?.DB;
+    if (!db) return out;
+    let body;
+    try { body = JSON.parse(resText); } catch (e) { warn("response", e); return out; }
+    if (!isPlainObject(body)) return out;
+    const grades = Array.isArray(reqBody?.grades) ? reqBody.grades : [];
+    const runId = runIdOf(pipeline, reqBody);
+    const claimId = idText(reqBody?.claim_id);
+    const pairs = matchRejected(grades, body.results)
+      .map((p) => ({ ...p, item_id: itemIdOf(pipeline, p.entry?.item_id ?? null), ticker: typeof p.entry?.ticker === "string" ? p.entry.ticker : null }))
+      .filter((p) => p.item_id != null && (pipeline === "aux" || p.ticker));
+    if (!pairs.length) return out;
+    if (pipeline === "aux" && !runId) return out;
+    const ids = [...new Set(pairs.map((p) => p.item_id))];
+
+    // G: the stored grades (coverage: the latest of item, ticker and run).
+    let rows;
+    try { rows = await readChunks(db, ids, (n) => gradesSql(pipeline, n), [runId]); }
+    catch (e) { warn("grades", e); return out; }
+    const byKey = new Map();
+    for (const r of rows) {
+      const key = pipeline === "aux" ? `${r.item_id}` : `${r.item_id}|${r.ticker}`;
+      if (!byKey.has(key) || byKey.get(key).id < r.id) byKey.set(key, r);
+    }
+    // I: current item text and headline (a failure leaves them out, the checks still run).
+    const items = new Map();
+    try { for (const r of await readChunks(db, ids, (n) => itemsSql(pipeline, n))) items.set(r.id, r); }
+    catch (e) { warn("items", e); }
+
+    const work = [];
+    const seenGrade = new Set();
+    for (const p of pairs) {
+      const row = byKey.get(pipeline === "aux" ? `${p.item_id}` : `${p.item_id}|${p.ticker}`);
+      if (!row || seenGrade.has(row.id)) continue;
+      seenGrade.add(row.id);
+      work.push({ row, raw: p.raw ?? null, item: items.get(row.item_id) ?? null });
+    }
+
+    // Texts, by the served stamp, grouped by the grades' universe.
+    const load = typeof opts.loadTexts === "function" ? opts.loadTexts : loadTrustSets;
+    const sets = new Map();
+    const byUniverse = new Map();
+    for (const w of work) {
+      if (!byUniverse.has(w.row.universe_id)) byUniverse.set(w.row.universe_id, []);
+      byUniverse.get(w.row.universe_id).push(w);
+    }
+    for (const [universe, ws] of byUniverse) {
+      try {
+        const m = await load(db, { pipeline, universe, grades: ws.map((w) => ({ grade_id: w.row.id, item_id: w.row.item_id, graded_at: w.row.graded_at,
+          claim_id: claimId, run_id: runId })), maxChars: MAX_CHARS });
+        for (const w of ws) sets.set(w.row.id, m?.get(w.row.id) ?? { status: "unavailable", texts: [] });
+      } catch (e) {
+        warn("texts", e);
+        for (const w of ws) sets.set(w.row.id, { status: "unavailable", texts: [] });
+      }
+    }
+
+    const state = { at: nowIso(), runId, overBudget: false, exprs: new Map() };
+    const foldCache = new Map();
+    const ctx = { pipeline, env, opts, state };
+    const stmts = [];
+    const sheets = opts.sources?.sheets ?? COMPANIES;
+    for (const w of work) {
+      try {
+        const set = sets.get(w.row.id) || { status: "unavailable", texts: [] };
+        const loaded = Array.isArray(set.texts) ? set.texts.filter((t) => t && typeof t.body === "string") : [];
+        const shas = new Set(loaded.map((t) => t.sha));
+        // The item's current texts, unseen, when they differ from every loaded text.
+        const now = [];
+        const item = w.item;
+        if (item) {
+          const fields = pipeline === "aux" ? ["excerpt", "title", "page_excerpt"] : ["excerpt", "title"];
+          for (const field of fields) {
+            const v = item[field];
+            if (typeof v !== "string" || !v) continue;
+            const sha = await sha256Hex(v);
+            if (shas.has(sha)) continue;
+            shas.add(sha);
+            const segments = field === "title" ? wholeSegment(v) : excerptSegments(v, { status: item.excerpt_status ?? null, url: item.url ?? null });
+            now.push({ trust: "worker", kind: "excerpt_now", ref: { item_id: item.id, field }, sha, chars: v.length, at: null, seen: 0, body: v, segments });
+          }
+        }
+        const rule = [];
+        if (pipeline === "coverage" && typeof w.row.ticker === "string") {
+          const b = baseText(w.row.ticker, sheets);
+          if (b) rule.push({ trust: "rule", kind: "sheet", sha: await sha256Hex(b.body), body: b.body, segments: lineSegments(b.body), seen: 1 });
+        }
+        const src = w.raw ? graderSource(w.raw) : null;
+        const grader = [];
+        if (src) {
+          const sha = await sha256Hex(src.body);
+          grader.push({ trust: "grader", kind: "grader", sha, body: src.body, segments: wholeSegment(src.body), seen: 0 });
+          stmts.push(db.prepare(GRADER_TEXT_SQL).bind(w.row.universe_id, pipeline, w.row.id, w.row.item_id, src.url, sha, src.body.length, src.body, state.at));
+        }
+        // Trust order: worker (loaded, then current), rule, computed; the grader's own text last.
+        const texts = [...loaded.filter((t) => t.trust === "worker"), ...now, ...rule, ...loaded.filter((t) => t.trust !== "worker"), ...grader];
+        // Past the budget (or when folding fails) the facts get "error" and no text is searched again.
+        let folded = false;
+        if (!state.overBudget) {
+          try { folded = await prepareAll(texts, foldCache, deadline); } catch (e) { warn("fold", e); }
+          if (!folded && Date.now() > deadline) state.overBudget = true;
+        }
+        const r = checkOne(ctx, { row: w.row, raw: w.raw, item, texts, status: set.status ?? "unavailable", off: !folded });
+        stmts.push(db.prepare(CHECK_SQL).bind(...r.params));
+        out.grades.push({ grade_id: w.row.id, verdicts: r.verdicts.map((v) => v.verdict), entity: r.entity });
+      } catch (e) {
+        warn("check", e);
+      }
+    }
+    await writeAll(db, stmts);
+    out.written = stmts.length;
+    return out;
+  } catch (e) {
+    warn("run", e);
+    return out;
+  }
+}

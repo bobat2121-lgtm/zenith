@@ -98,6 +98,7 @@ import { withBanner } from "./ground-switch.js"; // Grounding switches: the clai
 import { itemRoute } from "./item-record.js";
 // Grade ledger (GL-B3): the archive, every grade with no time window (archive.js; SELECT only).
 import { archiveRoute } from "./archive.js";
+import { gradeChecks } from "./grade-checks.js"; // Grade checks: the shadow checker after each grade submit (GRADE_CHECKS)
 // Document store (DOC_STORE): the admin metadata route and the text stages at the end of the cron tick.
 import { docRoute } from "./doc-store.js";
 import { textStages } from "./text-stages.js";
@@ -770,6 +771,7 @@ export default {
         let res;
         try { res = await submitGrades(env, body, role); } catch (e) { ledgerSubmitFailed(env, ctx, "coverage", body, e, who); throw e; }
         ledgerSubmit(env, ctx, "coverage", body, res, who); // Grade ledger: reads a clone, never throws
+        gradeChecks(env, ctx, "coverage", body, res, who); // GRADE_CHECKS: after the response, reads a clone, never throws
         return role === "admin" ? auditGradeOverride(env, who, "coverage_grades", res) : res;
       }
       case "GET /v1/labels": return ledgerRead(env, ctx, "labels", url, await labels(env, url), who);
@@ -801,6 +803,7 @@ export default {
         let res;
         try { res = await submitAuxGrades(env, body, role); } catch (e) { ledgerSubmitFailed(env, ctx, "aux", body, e, who); throw e; }
         ledgerSubmit(env, ctx, "aux", body, res, who); // Grade ledger: reads a clone, never throws
+        gradeChecks(env, ctx, "aux", body, res, who); // GRADE_CHECKS: after the response, reads a clone, never throws
         return role === "admin" ? auditGradeOverride(env, who, "aux_grades", res) : res;
       }
       case "GET /v1/aux/recent": return ledgerRead(env, ctx, "aux_recent", url, await auxRecent(env, url), who);
