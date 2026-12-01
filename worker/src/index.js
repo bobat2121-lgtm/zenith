@@ -96,6 +96,7 @@ import { companyRoute } from "./company.js";
 import { withBanner } from "./ground-switch.js"; // Grounding switches: the claim banner, only when a part is in force
 // Grade ledger (GL-B2): the item record, every grade and label of one news row (item-record.js; SELECT only).
 import { itemRoute } from "./item-record.js";
+import { raiseExamplesTick, raiseExamplesRoute, attachRaises } from "./raise-examples.js"; // RAISE_EXAMPLES: owner raises kept as standing examples
 // Grade ledger (GL-B3): the archive, every grade with no time window (archive.js; SELECT only).
 import { archiveRoute } from "./archive.js";
 import { gradeChecks } from "./grade-checks.js"; // Grade checks: the shadow checker after each grade submit (GRADE_CHECKS)
@@ -103,6 +104,8 @@ import { gradeChecks } from "./grade-checks.js"; // Grade checks: the shadow che
 import { docRoute } from "./doc-store.js";
 import { textStages } from "./text-stages.js";
 import { trustRoute } from "./trust-texts.js"; // Trust texts: one grade's texts for the quote checker; the admin route shows metadata only
+import { attachCut, cutOn } from "./cut-line.js"; // CLAIM_CUT: the cut object on claimed items (numbers only)
+import { moreRoute } from "./more-route.js"; // MORE_READS: windows of a claimed item's stored document, recorded before sent
 
 // Exported for the /v1 auth walk (test/v1-auth-walk.test.js); no behaviour change.
 export const ALLOW = {
@@ -171,10 +174,12 @@ export const ALLOW = {
   "GET /v1/search": ["admin"],
   // Grade ledger (GL-B2): the item record (item-record.js), read-only.
   "GET /v1/item": ["app", "admin"],
+  "GET /v1/admin/raise-examples": ["admin"], // RAISE_EXAMPLES: raises in force and kept, counts only (raise-examples.js)
   // Grade ledger (GL-B3): the archive (archive.js), read-only.
   "GET /v1/archive": ["app", "admin"],
   "GET /v1/admin/doc": ["admin"], // Document store (DOC_STORE): a stored document's metadata, never its text (doc-store.js)
   "GET /v1/admin/trust": ["admin"], // Trust texts: one grade's text classes, counts and short hashes, never a text (trust-texts.js)
+  "POST /v1/more": ["grader", "admin"], // the more route (MORE_READS): windows of a claimed item's stored document
 };
 
 async function readJson(request) {
@@ -256,6 +261,7 @@ async function claim(env, body) {
       if (bl.status !== "ok") it.autonomy_lines_status = bl.status === "failed" ? `failed${bl.error ? ` (${bl.error})` : ""}` : "still reading";
     }
   }
+  if (cutOn(env, "coverage")) await attachCut(env, "coverage", items, { now }); // CLAIM_CUT: what the excerpt left out
   await env.DB.prepare(
     `INSERT INTO runs (id, started_at, last_seen_at, claimed, rubric_version, model) VALUES (?, ?, ?, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET last_seen_at=excluded.last_seen_at, claimed=runs.claimed+excluded.claimed`,
@@ -763,6 +769,7 @@ export default {
       case "POST /v1/queue/claim": {
         const body = await readJson(request);
         const out = await claim(env, body);
+        await attachRaises(env, "coverage", out); // RAISE_EXAMPLES=on: the owner's standing raises for the claimed items; never throws
         ledgerClaim(env, ctx, "coverage", body, out, who); // Grade ledger: after the response, never throws
         return json(withBanner(env, "coverage", out)); // grounding banner: only when a part is in force
       }
@@ -795,6 +802,7 @@ export default {
       case "POST /v1/aux/claim": {
         const body = await readJson(request);
         const out = await auxClaim(env, body);
+        await attachRaises(env, "aux", out); // RAISE_EXAMPLES_AUX=on (with RAISE_EXAMPLES record or on): the same for the aux claim; never throws
         ledgerClaim(env, ctx, "aux", body, out, who); // Grade ledger: after the response, never throws
         return json(withBanner(env, "aux", out)); // grounding banner: only when a part is in force
       }
@@ -847,9 +855,11 @@ export default {
       case "GET /v1/rare": return rareRoute(env, url, { muted: MUTED_SQL, universe: IN_UNIVERSE });
       case "GET /v1/search": return searchRoute(env, url, { tickers: COVERED.tickers, muted: MUTED_SQL });
       case "GET /v1/item": return itemRoute(env, url, { tickers: COVERED.tickers, muted: MUTED_SQL, who });
+      case "GET /v1/admin/raise-examples": return raiseExamplesRoute(env, url); // RAISE_EXAMPLES (read-only)
       case "GET /v1/archive": return archiveRoute(env, url, { tickers: COVERED.tickers, muted: MUTED_SQL, who });
       case "GET /v1/admin/doc": return docRoute(env, url, { who }); // Document store (DOC_STORE)
       case "GET /v1/admin/trust": return trustRoute(env, url, { who }); // Trust texts (read-only)
+      case "POST /v1/more": return moreRoute(env, await readJson(request), { who, role, ctx }); // MORE_READS (more-route.js)
     }
     return json({ error: "not found" }, 404);
   },
@@ -898,6 +908,8 @@ export default {
       }
       // Document store (DOC_STORE): the text stages, last in the tick and silent (text-stages.js).
       try { await textStages(env, { now: event.scheduledTime }); } catch (e) { console.warn("text stages unavailable", String(e?.message || e).slice(0, 200)); }
+      // RAISE_EXAMPLES: keep each owner raise as a standing example; silent, fail-open (raise-examples.js).
+      try { await raiseExamplesTick(env, { now: event.scheduledTime }); } catch (e) { console.warn("raise examples unavailable", e?.name || "Error"); }
     })());
   },
 };
