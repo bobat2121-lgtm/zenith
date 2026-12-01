@@ -103,6 +103,7 @@ import { archiveRoute } from "./archive.js";
 import { docRoute } from "./doc-store.js";
 import { textStages } from "./text-stages.js";
 import { trustRoute } from "./trust-texts.js"; // Trust texts: one grade's texts for the quote checker; the admin route shows metadata only
+import { attachCut, cutOn } from "./cut-line.js"; // CLAIM_CUT: the cut object on claimed items (numbers only)
 
 // Exported for the /v1 auth walk (test/v1-auth-walk.test.js); no behaviour change.
 export const ALLOW = {
@@ -257,6 +258,7 @@ async function claim(env, body) {
       if (bl.status !== "ok") it.autonomy_lines_status = bl.status === "failed" ? `failed${bl.error ? ` (${bl.error})` : ""}` : "still reading";
     }
   }
+  if (cutOn(env, "coverage")) await attachCut(env, "coverage", items, { now }); // CLAIM_CUT: what the excerpt left out
   await env.DB.prepare(
     `INSERT INTO runs (id, started_at, last_seen_at, claimed, rubric_version, model) VALUES (?, ?, ?, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET last_seen_at=excluded.last_seen_at, claimed=runs.claimed+excluded.claimed`,
