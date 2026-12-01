@@ -5,7 +5,7 @@
 //            replay (variantOf, one primary-key read); none = `out` untouched. With an arm, on a copy of the
 //            answer: the golden cut line (goldenCut), then the owner raises (raiseReplay), then the banner from
 //            the arm (armBanner) as the last key; a control arm gets no key. After the response, one
-//            replay_ground_items row per claimed item (parts served, each listed component ok or unavailable,
+//            replay_ground_items row per claimed item (parts served, each listed cut, more or raises ok or unavailable,
 //            cut status and document, raise ids). Bounded, fail-open, never throws: a failure serves `out`.
 //   submit   groundReplayAfter(env, ctx, body, res): after a replay grades answer with status 200 and a claim id,
 //            inside one ctx.waitUntil race: the replay id and universe by claim id (replay_queue, never the
@@ -75,12 +75,11 @@ export function itemRecords(served, arm, banner) {
     if (golden === null || golden < 1 || seen.has(golden)) continue;
     seen.add(golden);
     const cut = isObj(it.cut) ? it.cut : null;
+    // Keyed only by the listed components that decorate the answer; "{}" when the arm lists none of them.
     const status = {};
     for (const c of arm.components) {
-      if (!COMPONENTS.includes(c)) continue;
       if (c === "cut" || c === "more") status[c] = cut && cut.status !== "unavailable" ? "ok" : "unavailable";
       else if (c === "raises") status[c] = raisesOk ? "ok" : "unavailable";
-      else status[c] = banner ? "ok" : "unavailable";
     }
     out.push({ golden, parts, status: JSON.stringify(status), cut_status: cut && CUT_STATUS.includes(cut.status) ? cut.status : null,
       cut_doc: cut ? safeInt(cut.doc) : null, raise_ids: raiseIds(it) });
@@ -168,8 +167,9 @@ export const REPORT_SQL = Object.freeze({
   submits: `SELECT COUNT(*) AS submits, COUNT(DISTINCT claim_id) AS claims, SUM(sent) AS sent, SUM(held) AS held, SUM(released) AS released, SUM(noted) AS noted
   FROM ground_submits WHERE at >= ?2 AND replay_id = ?1`,
   guides: "SELECT DISTINCT guide FROM ground_submits WHERE at >= ?2 AND replay_id = ?1 AND guide IS NOT NULL ORDER BY guide LIMIT 64",
+  // Banner-served claims: parts listed, or ?2 = 1 when the arm serves a banner with no parts (check or frame).
   items: `SELECT COUNT(*) AS items, COUNT(DISTINCT claim_id) AS claims,
-  COUNT(DISTINCT CASE WHEN json_array_length(parts_json) > 0 THEN claim_id END) AS banner_claims,
+  COUNT(DISTINCT CASE WHEN json_array_length(parts_json) > 0 OR ?2 = 1 THEN claim_id END) AS banner_claims,
   COUNT(DISTINCT CASE WHEN EXISTS (SELECT 1 FROM json_each(status_json) s WHERE s.value = 'unavailable') THEN golden_id END) AS unavailable_items,
   SUM(CASE WHEN raise_ids IS NOT NULL THEN 1 ELSE 0 END) AS raise_items
   FROM replay_ground_items WHERE replay_id = ?1`,
@@ -302,7 +302,7 @@ export async function replayGroundRoute(env, url) {
       guides, no_envelope_claims: num(missing?.n) };
   });
   const items = await part("items", async () => {
-    const i = await first(REPORT_SQL.items, id);
+    const i = await first(REPORT_SQL.items, id, banner0);
     const cuts = Object.fromEntries((await all(REPORT_SQL.cuts, id)).map((r) => [r.cut_status === null ? "unlisted" : String(r.cut_status), num(r.n)]));
     const raises = await first(REPORT_SQL.raises, id);
     return { items: num(i?.items), claims: num(i?.claims), banner_claims: num(i?.banner_claims), unavailable_items: num(i?.unavailable_items),

@@ -242,6 +242,8 @@ hookJsonImports();
 const GR = await import("../worker/src/ground-replay.js");
 const TT = await import("../worker/src/trust-texts.js");
 const REPLAY = await import("../worker/src/replay.js");
+const GC = await import("../worker/src/grade-checks.js");
+const RX = await import("../worker/src/raise-examples.js");
 
 const LOCAL = () => ({ live: R.RUBRIC_VERSION });
 const EXCERPTS = ["Synthetic golden excerpt: the depot crews won orders worth $2.2 million this spring.",
@@ -310,7 +312,7 @@ test("GW-3, GW-11: a claim with an arm gets the cut line, then the raises, then 
       assert.equal(r.pass, 1);
       assert.equal(r.universe_id, "u1");
       assert.equal(r.parts_json, JSON.stringify(["cut", "more", "raises", "facts"]));
-      assert.deepEqual(JSON.parse(r.status_json), { cut: "ok", more: "ok", raises: "ok", facts: "ok", check: "ok" });
+      assert.deepEqual(JSON.parse(r.status_json), { cut: "ok", more: "ok", raises: "ok" }, "keyed by the listed cut, more and raises only");
       assert.equal(r.raise_ids, null);
       assert.equal(r.cut_status, byId.get(r.golden_id).cut.status);
       assert.equal(r.cut_doc, r.golden_id === ids[0] ? doc : null);
@@ -371,11 +373,66 @@ test("GW-11: a throwing item insert changes no byte of the decorated answer; a h
   assert.equal(bad.rc.text, ok.rc.text);
   assert.deepEqual(JSON.parse(bad.rc.text).grounding, { v: 1, parts: ["facts", "rules"] });
   assert.equal(ok.rows.length, 3);
+  for (const r of ok.rows) assert.equal(r.status_json, "{}", "an arm listing none of cut, more and raises");
   assert.equal(bad.rows.length, 0);
   assert.deepEqual(bad.warns, [["grounding replay unavailable", "items", "TypeError"]]);
   const out = { claim_id: "syn-claim", replay_id: "syn-replay", items: [{ item_id: 1 }] };
   const hung = { prepare: () => ({ bind: () => ({ first: () => new Promise(() => {}) }) }) };
   assert.equal(await GR.groundReplayClaim({ GROUND_REPLAY: "on", DB: hung }, out, { waitUntil() {} }, { ms: 20 }), out);
+});
+
+test("GW-11: a failing cut read and a failing raise pool are recorded as unavailable; the served raise ids are recorded", async () => {
+  const quiet = mock.method(console, "warn", () => {});
+  const failed = await fixedClock(async () => {
+    const env = freshEnv({ GROUND_REPLAY: "on" });
+    const ids = seedReplayItems(env);
+    const doc = goldenDoc(env, ids[0], EXCERPTS[0]);
+    const replayId = await armBaseline(env);
+    armRow(env, replayId, { components: ["cut", "more", "raises", "facts"], docsMaxId: doc });
+    const prep = env.DB.prepare;
+    env.DB.prepare = (q) => { if (/FROM (golden_docs|raise_examples)\b/.test(q)) throw new TypeError("synthetic"); return prep(q); };
+    const rc = await send(env, "POST", "/v1/replay/claim", { limit: 10, run_id: "syn_run_idle", local: LOCAL() });
+    return { rc, rows: itemRows(env) };
+  }).finally(() => quiet.mock.restore());
+  assert.equal(failed.rc.status, 200, failed.rc.text);
+  const body = JSON.parse(failed.rc.text);
+  assert.ok(!("owner_raises" in body), "no raise block served");
+  for (const it of body.items) assert.deepEqual(it.cut, { status: "unavailable" });
+  assert.equal(failed.rows.length, 3);
+  for (const r of failed.rows) {
+    assert.deepEqual(JSON.parse(r.status_json), { cut: "unavailable", more: "unavailable", raises: "unavailable" });
+    assert.equal(r.cut_status, "unavailable");
+    assert.equal(r.cut_doc, null);
+    assert.equal(r.raise_ids, null);
+    assert.equal(r.parts_json, JSON.stringify(body.grounding.parts));
+  }
+  // A kept raise of the claimed company, kept before the arm's as_of: its id is recorded on the items it was served on.
+  const served = await fixedClock(async () => {
+    const env = freshEnv({ GROUND_REPLAY: "on" });
+    seedReplayItems(env);
+    const card = Number(env.DB.db.prepare(`INSERT INTO items (nm_rowid, source_key, ticker, url, title, published, category, nm_first_seen, nm_notified, ingested_at,
+        state, attempts) VALUES (70001, 'syn_src_a', 'TST', 'https://example.com/syn/raised/1', 'Synthetic raised card', ?, NULL, ?, 1, ?, 'graded', 0)`)
+      .run(ago(5 * DAY), ago(5 * DAY), ago(5 * DAY)).lastInsertRowid);
+    const fb = Number(env.DB.db.prepare("INSERT INTO feedback (item_id, label, ticker, note, created_at) VALUES (?, 'high', 'TST', 'Synthetic note', ?)")
+      .run(card, ago(4 * DAY)).lastInsertRowid);
+    env.DB.db.prepare(RX.RAISE_SQL.insert).run("u1", "coverage", fb, card, "TST", null, "syn_src_a", "contract", "high", 90, 1, 45, "borderline", 45, null,
+      "Synthetic raised title", ago(4 * DAY), ago(3 * DAY), 1);
+    const raiseId = Number(env.DB.rows("SELECT id FROM raise_examples WHERE feedback_id = ?", fb)[0].id);
+    const replayId = await armBaseline(env);
+    armRow(env, replayId, { components: ["raises"] });
+    const rc = await send(env, "POST", "/v1/replay/claim", { limit: 10, run_id: "syn_run_idle", local: LOCAL() });
+    return { rc, rows: itemRows(env), raiseId };
+  });
+  const sb = JSON.parse(served.rc.text);
+  assert.deepEqual(sb.owner_raises.examples.map((e) => e.id), [served.raiseId], served.rc.text);
+  const byGolden = new Map(sb.items.map((it) => [it.item_id, it]));
+  assert.equal(served.rows.length, 3);
+  for (const r of served.rows) {
+    assert.deepEqual(JSON.parse(r.status_json), { raises: "ok" });
+    const ids = byGolden.get(r.golden_id).owner_raises?.ids;
+    assert.equal(r.raise_ids, Array.isArray(ids) && ids.length ? JSON.stringify(ids) : null, "the raise ids as served");
+  }
+  assert.ok(served.rows.some((r) => r.raise_ids === JSON.stringify([served.raiseId])), "the served raise id is recorded");
 });
 
 // A replay with an arm, claimed and graded through the Worker; the last submit finishes the replay.
@@ -393,7 +450,7 @@ async function gradedArm(extra, { arm = { components: ["facts", "rules", "check"
       facts: [{ kind: "usd", value: 2200000, quote: "the depot crews won orders worth $2.2 million", src: "excerpt" }] })], grounding: ENVELOPE };
     const a = await send(env, "POST", "/v1/replay/grades", fileA);
     const b = await send(env, "POST", "/v1/replay/grades", { ...head, grades: [grade(ids[1], 80), grade(ids[2], 20)] });
-    return { env, replayId, claimId: c.claim_id, a, b, ids };
+    return { env, replayId, claimId: c.claim_id, a, b, ids, fileA };
   });
 }
 const strip = (r) => ({ status: r.status, ct: r.ct, cc: r.cc, text: r.text });
@@ -448,6 +505,17 @@ test("GW-4: a failing text read never gives a verified fact; a hanging database 
   const grader = rows.flatMap((r) => (JSON.parse(r.detail_json).facts || []).filter((f) => f.origin === "grader"));
   assert.ok(grader.length >= 1);
   for (const f of grader) assert.ok(!/^verified/.test(f.verdict), f.verdict);
+  // A check that cannot run (its text fold stopped by a spent budget) gives every grader fact "error", never "verified".
+  const loaded = await gradedArm({ GROUND_REPLAY: "on" });
+  const env = loaded.env;
+  const runs = [];
+  const deps = { replayChecks: async (e, args) => { const r = await GC.replayChecks(e, args, { budgetMs: -1 }); runs.push(r); return r; } };
+  const pending = [];
+  GR.groundReplayAfter(env, { waitUntil: (p) => pending.push(p) }, loaded.fileA, new Response(loaded.a.text, { status: 200 }), { deps });
+  await Promise.all(pending);
+  assert.equal(runs.length, 1);
+  // The grade with a quoted fact (whose quote the excerpt holds, verified in the run above): "error" now.
+  assert.deepEqual(runs[0].grades.map((g) => [g.golden_id, g.verdicts]), [[loaded.ids[0], ["error"]]]);
   mock.timers.enable({ apis: ["setTimeout"] });
   try {
     const hung = { prepare: () => ({ bind: () => ({ first: () => new Promise(() => {}) }) }) };
@@ -607,6 +675,31 @@ test("GW-12, GW-13: envelope-less banner claims, guide values, splits by usable 
     assert.deepEqual(c.submits.guides, ["cccccccccccc"]);
     assert.equal(c.submits.no_envelope_claims, 0);
     assert.equal(c.checks.grades, 0);
+  });
+});
+
+test("GW-12: a check or frame arm serves a banner with no parts; a raises arm serves one only when it listed parts", async () => {
+  await fixedClock(async () => {
+    const env = freshEnv();
+    const g = reportFixture(env);
+    const ins = (sql, ...a) => env.DB.db.prepare(sql).run(...a);
+    for (const [rid, components, parts] of [["syn-chk", ["check"], []], ["syn-frm", ["frame"], []], ["syn-rai", ["raises"], []], ["syn-ra2", ["raises"], ["raises"]]]) {
+      ins(`INSERT INTO replays (id, rubric_version, base_version, kind, scope, status, armed_at, n_items) VALUES (?, 'r-syn', 'r-syn', 'baseline', 'full', 'done', ?, 1)`,
+        rid, ago(2 * DAY));
+      ins(`INSERT INTO replay_ground_arms (replay_id, universe_id, components, hold, control, reference_id, as_of, docs_max_id, armed_at)
+          VALUES (?, 'u1', ?, 1, 0, 'syn-ref', ?, 0, ?)`, rid, JSON.stringify(components), ago(2 * DAY), ago(2 * DAY));
+      ins("INSERT INTO replay_queue (replay_id, golden_id, pass, state, claim_id) VALUES (?, ?, 1, 'graded', ?)", rid, g[0], `${rid}-claim`);
+      ins(`INSERT INTO replay_ground_items (universe_id, replay_id, claim_id, golden_id, pass, at, parts_json, status_json, cut_status, cut_doc, raise_ids)
+          VALUES ('u1', ?, ?, ?, 1, ?, ?, ?, NULL, NULL, NULL)`, rid, `${rid}-claim`, g[0], ago(DAY), JSON.stringify(parts),
+        components[0] !== "raises" ? "{}" : parts.length ? '{"raises":"ok"}' : '{"raises":"unavailable"}');
+    }
+    const report = async (rid) => JSON.parse((await send(env, "GET", `/v1/admin/replay-ground?replay_id=${rid}`, undefined, "admin")).text);
+    for (const [rid, n] of [["syn-chk", 1], ["syn-frm", 1], ["syn-rai", 0], ["syn-ra2", 1]]) {
+      const r = await report(rid);
+      assert.equal(r.items.banner_claims, n, `${rid}: banner_claims`);
+      assert.equal(r.submits.no_envelope_claims, n, `${rid}: no_envelope_claims`);
+      assert.equal(r.items.claims, 1);
+    }
   });
 });
 
