@@ -328,3 +328,26 @@ test("RX-0: every grader route answers the bytes recorded before the raise store
   // The same answers twice: the fixture is deterministic.
   assert.deepEqual(digests(await graderAnswers()), digests(before));
 });
+
+test("RX-0: the recorded bytes and the same route statements with RAISE_EXAMPLES off, record or on (and the aux switch), before and after a full cron tick", async () => {
+  const sqlOf = (a) => Object.fromEntries(Object.entries(a).map(([k, r]) => [k, r.sql]));
+  const base = { before: sqlOf(await graderAnswers()), after_tick: sqlOf(await graderAnswers({}, { withTick: true })) };
+  const runs = [{ RAISE_EXAMPLES: "off" }, { RAISE_EXAMPLES: " OFF " }, { RAISE_EXAMPLES: "garbage" }, { RAISE_EXAMPLES: "record" },
+    { RAISE_EXAMPLES: " Record " }, { RAISE_EXAMPLES: "on" }, { RAISE_EXAMPLES_AUX: "on" }, { RAISE_EXAMPLES: "record", RAISE_EXAMPLES_AUX: "on" }];
+  for (const extra of runs) {
+    const label = JSON.stringify(extra);
+    const before = await graderAnswers(extra);
+    assertRecorded(before, "before", label);
+    assert.deepEqual(sqlOf(before), base.before, `the same route statements before the tick ${label}`);
+    const after = await graderAnswers(extra, { withTick: true });
+    assertRecorded(after, "after_tick", label);
+    assert.deepEqual(sqlOf(after), base.after_tick, `the same route statements after the tick ${label}`);
+    // The tick kept the fixture's raises when the switch records, and nothing otherwise.
+    const mode = String(extra.RAISE_EXAMPLES ?? "").trim().toLowerCase();
+    for (const env of after.envs) {
+      const n = (p) => env.DB.rows("SELECT COUNT(*) AS n FROM raise_examples WHERE pipeline = ?", p)[0].n;
+      if (mode === "record" || mode === "on") assert.ok(n("coverage") >= 5 && n("aux") === 3, `${label}: ${n("coverage")} / ${n("aux")}`);
+      else assert.deepEqual([n("coverage"), n("aux")], [0, 0], label);
+    }
+  }
+});
