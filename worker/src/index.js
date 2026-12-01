@@ -98,7 +98,7 @@ import { withBanner } from "./ground-switch.js"; // Grounding switches: the clai
 import { itemRoute } from "./item-record.js";
 // Grade ledger (GL-B3): the archive, every grade with no time window (archive.js; SELECT only).
 import { archiveRoute } from "./archive.js";
-import { gradeChecks } from "./grade-checks.js"; // Grade checks: the shadow checker after each grade submit (GRADE_CHECKS)
+import { gradeChecks, gradeChecksAdmin } from "./grade-checks.js"; // Grade checks: the shadow checker after each grade submit (GRADE_CHECKS) and the admin backfill
 // Document store (DOC_STORE): the admin metadata route and the text stages at the end of the cron tick.
 import { docRoute } from "./doc-store.js";
 import { textStages } from "./text-stages.js";
@@ -173,6 +173,7 @@ export const ALLOW = {
   "GET /v1/item": ["app", "admin"],
   // Grade ledger (GL-B3): the archive (archive.js), read-only.
   "GET /v1/archive": ["app", "admin"],
+  "POST /v1/admin/grade-checks": ["admin"], // Grade checks: auto checks over past grades, dry unless dry_run is false; 409 while GRADE_CHECKS is off (grade-checks.js)
   "GET /v1/admin/doc": ["admin"], // Document store (DOC_STORE): a stored document's metadata, never its text (doc-store.js)
   "GET /v1/admin/trust": ["admin"], // Trust texts: one grade's text classes, counts and short hashes, never a text (trust-texts.js)
 };
@@ -848,6 +849,7 @@ export default {
       case "GET /v1/search": return searchRoute(env, url, { tickers: COVERED.tickers, muted: MUTED_SQL });
       case "GET /v1/item": return itemRoute(env, url, { tickers: COVERED.tickers, muted: MUTED_SQL, who });
       case "GET /v1/archive": return archiveRoute(env, url, { tickers: COVERED.tickers, muted: MUTED_SQL, who });
+      case "POST /v1/admin/grade-checks": { const r = await gradeChecksAdmin(env, await readJson(request)); return json(r.status === 200 && r.body.dry_run === false ? await auditRun(env, who, "grade-checks", r.body) : r.body, r.status); } // a real run is audited, counts only
       case "GET /v1/admin/doc": return docRoute(env, url, { who }); // Document store (DOC_STORE)
       case "GET /v1/admin/trust": return trustRoute(env, url, { who }); // Trust texts (read-only)
     }

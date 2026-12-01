@@ -186,3 +186,193 @@ test("CA-B1: every grader route answers the bytes recorded on the base commit, a
     for (const [route, digest] of Object.entries(want)) assert.equal(got[route], digest, `${route} (${mode})`);
   }
 });
+
+// --- The backfill route --------------------------------------------------------------------------
+const GC = await import("../worker/src/grade-checks.js");
+const admin = (env, body, role = "admin") => send(env, "POST", "/v1/admin/grade-checks", body, role);
+const runs = (env) => env.DB.rows("SELECT action, target_kind, target_id, after_json FROM audit_log WHERE action = 'admin_run' AND target_id = 'grade-checks'");
+const checks = (env) => env.DB.rows("SELECT * FROM grade_checks ORDER BY pipeline, grade_id");
+
+// Three past coverage grades with no stamp (two with a figure in their why, one item's excerpt holding the
+// figure) and one aux grade.
+function pastRows(env) {
+  seq = 0;
+  const a = coverageItem(env, { seen: ago(3 * DAY), state: "graded", excerpt: "Synthetic past excerpt: crews won orders worth $2.5 million this year." });
+  const b = coverageItem(env, { seen: ago(3 * DAY), state: "graded" });
+  const c = coverageItem(env, { seen: ago(3 * DAY), state: "graded", excerpt: "Synthetic past excerpt with no figure at all." });
+  const ids = [coverageGrade(env, a), coverageGrade(env, b, { why: "Synthetic why, up 12%" }), coverageGrade(env, c, { why: "Synthetic why with no figure", score: 30 })];
+  const x = auxItem(env, { state: "graded", excerpt: "Synthetic aux excerpt: Synthwing sales rose 12% on the year." });
+  env.DB.db.prepare(`INSERT INTO aux_grades (item_id, run_id, rubric_version, model, entity, covered_ticker, score, band, event_type, why, reads_through,
+      flags, confidence, read_source, graded_at) VALUES (?, 'syn_run_ca_aux_past', 'a-syn', 'syn-model', 'Synthwing', NULL, 74, 'digest', 'contract',
+      'Synthetic aux why, up 12%', '[]', '["reason:material"]', 0.8, 1, ?)`).run(x, ago(2 * DAY));
+  return { ids, aux: Number(env.DB.rows("SELECT MAX(id) AS id FROM aux_grades")[0].id) };
+}
+
+test("CA-1: a dry run (the default) checks the past grades in id order, answers counts and writes no row and no audit", async () => {
+  const env = freshEnv("shadow");
+  const { ids } = pastRows(env);
+  const r = await admin(env, { action: "backfill", pipeline: "coverage", from_id: 0 });
+  assert.equal(r.status, 200, r.text);
+  const body = JSON.parse(r.text);
+  assert.deepEqual(Object.keys(body), ["action", "dry_run", "pipeline", "scanned", "written", "last_id", "verdicts"]);
+  assert.equal(body.action, "backfill");
+  assert.equal(body.dry_run, true);
+  assert.equal(body.pipeline, "coverage");
+  assert.equal(body.scanned, 3);
+  assert.equal(body.written, 0);
+  assert.equal(body.last_id, ids[2]);
+  assert.equal(body.verdicts.figures, 2, "one figure in each of two whys");
+  assert.equal(body.verdicts.figures_auto, 1, "the $2.5 million is in its item's excerpt");
+  assert.equal(body.verdicts.not_checked, 0);
+  assert.equal(Object.values(body.verdicts.entity).reduce((a, n) => a + n, 0), 3);
+  for (const v of Object.values(body.verdicts.entity)) assert.equal(typeof v, "number");
+  assert.equal(checks(env).length, 0);
+  assert.equal(runs(env).length, 0);
+  // dry_run true said outright, and a page of one from an id.
+  const one = JSON.parse((await admin(env, { action: "backfill", pipeline: "coverage", from_id: ids[0], limit: 1, dry_run: true })).text);
+  assert.deepEqual([one.scanned, one.written, one.last_id], [1, 0, ids[1]]);
+  const none = JSON.parse((await admin(env, { action: "backfill", pipeline: "coverage", from_id: ids[2] })).text);
+  assert.deepEqual([none.scanned, none.written, none.last_id], [0, 0, ids[2]]);
+  assert.equal(checks(env).length, 0);
+  assert.equal(runs(env).length, 0);
+});
+
+test("CA-2: a real run writes one backfill row a grade and exactly one audit row with numeric fields only; a rerun writes nothing new", async () => {
+  const env = freshEnv("shadow");
+  env.FACTS_ASK = "on"; env.RULES_ASK = "on";
+  const { ids, aux } = pastRows(env);
+  const r = await admin(env, { action: "backfill", pipeline: "coverage", from_id: 0, limit: 200, dry_run: false });
+  assert.equal(r.status, 200, r.text);
+  const body = JSON.parse(r.text);
+  assert.deepEqual([body.dry_run, body.scanned, body.written, body.last_id], [false, 3, 3, ids[2]]);
+  const rows = checks(env);
+  assert.deepEqual(rows.map((x) => x.grade_id), ids);
+  for (const row of rows) {
+    assert.equal(row.mode, "backfill");
+    assert.equal(row.raw, "none");
+    assert.equal(row.sent_facts, 0);
+    assert.equal(row.facts, 0);
+    assert.equal(row.v, GC.CHECK_V);
+    assert.equal(row.universe_id, "u1");
+    const flags = JSON.parse(row.flags_json);
+    assert.ok(!flags.includes("facts_missing") && !flags.includes("rules_missing"), "past grades were never asked for facts or rule ids");
+    assert.ok(JSON.parse(row.detail_json).rules.every((x) => x.origin !== "cited"));
+  }
+  assert.equal(rows[0].figures, 1);
+  assert.equal(rows[0].figures_auto, 1);
+  const audit = runs(env);
+  assert.equal(audit.length, 1);
+  assert.equal(audit[0].target_kind, "job");
+  const after = JSON.parse(audit[0].after_json);
+  assert.deepEqual(after, { scanned: 3, written: 3, last_id: ids[2] });
+  // A rerun over the same ids writes nothing (its own audit row says so).
+  const again = JSON.parse((await admin(env, { action: "backfill", pipeline: "coverage", from_id: 0, dry_run: false })).text);
+  assert.deepEqual([again.scanned, again.written], [3, 0]);
+  assert.equal(checks(env).length, 3);
+  assert.equal(runs(env).length, 2);
+  // The aux pipeline.
+  const ax = JSON.parse((await admin(env, { action: "backfill", pipeline: "aux", from_id: 0, dry_run: false })).text);
+  assert.deepEqual([ax.pipeline, ax.scanned, ax.written, ax.last_id], ["aux", 1, 1, aux]);
+  const arow = env.DB.rows("SELECT * FROM grade_checks WHERE pipeline = 'aux'")[0];
+  assert.deepEqual([arow.grade_id, arow.mode, arow.raw, arow.mag_set, arow.figures_auto], [aux, "backfill", "none", 0, 1]);
+  assert.equal(runs(env).length, 3);
+});
+
+test("CA-2: a grade stored through a claim is checked against its served stamp, with the stamp's tier in detail.texts", async () => {
+  const env = freshEnv("unset");
+  seq = 0;
+  coverageItem(env, { seen: ago(3 * HOUR), excerpt: "Synthetic excerpt: the depot crews won orders worth $1.4 million." });
+  const c = JSON.parse((await send(env, "POST", "/v1/queue/claim", { limit: 1, run_id: "syn_run_ca", model: "syn-model", rubric_version: "r-syn-given" })).text);
+  const res = await send(env, "POST", "/v1/grades", { claim_id: c.claim_id, run_id: "syn_run_ca", model: "syn-model",
+    grades: [coverageFileGrade(c.items[0].item_id, { facts: [{ kind: "usd", value: 1400000, quote: "depot crews won orders worth $1.4 million", src: "excerpt" }] })] });
+  assert.equal(res.status, 200, res.text);
+  assert.equal(checks(env).length, 0, "no shadow row with the switch unset");
+  // The item's excerpt changes after the grade: the served text is still the one checked.
+  env.DB.db.prepare("UPDATE items SET excerpt = ? WHERE id = ?").run("Synthetic later excerpt with nothing.", c.items[0].item_id);
+  env.GRADE_CHECKS = "shadow";
+  const r = JSON.parse((await admin(env, { action: "backfill", pipeline: "coverage", dry_run: false })).text);
+  assert.deepEqual([r.scanned, r.written], [1, 1]);
+  const row = checks(env)[0];
+  assert.deepEqual([row.raw, row.sent_facts, row.facts, row.served_text, row.figures, row.figures_auto, row.figures_seen], ["none", 0, 0, 1, 1, 1, 1]);
+  const detail = JSON.parse(row.detail_json);
+  const served = detail.texts.filter((t) => t.found_in === "excerpt");
+  assert.equal(served.length, 1);
+  assert.deepEqual([served[0].tier, served[0].seen], ["served", 1]);
+  assert.ok(detail.texts.some((t) => t.found_in === "excerpt_now" && t.seen === 0 && !("tier" in t)), "the changed current excerpt, unseen");
+  assert.ok(detail.facts.every((f) => f.origin !== "grader"), "grader facts are not read back");
+});
+
+test("CA-2: a call past its text or time budget stops before the next grade, so the next call goes on from last_id", async () => {
+  const env = freshEnv("shadow");
+  const { ids } = pastRows(env);
+  // Past the time budget: the first grade of the call is counted with no row, and the call stops after it.
+  const late = await GC.gradeChecksAdmin(env, { action: "backfill", pipeline: "coverage", dry_run: false }, { budgetMs: -1 });
+  assert.equal(late.status, 200);
+  assert.deepEqual([late.body.scanned, late.body.written, late.body.last_id, late.body.verdicts.not_checked], [1, 0, ids[0], 1]);
+  // The loader's text budget: the second grade comes back over_budget, so the call stops at the first.
+  const stub = async (db, { grades }) => new Map(grades.map((g, k) => [g.grade_id, { grade_id: g.grade_id, status: k === 0 ? "none" : "over_budget", texts: [] }]));
+  const capped = await GC.gradeChecksAdmin(env, { action: "backfill", pipeline: "coverage", dry_run: false }, { loadTexts: stub });
+  assert.deepEqual([capped.body.scanned, capped.body.written, capped.body.last_id], [1, 1, ids[0]]);
+  // The loader is asked by grade id only (no claim or run id); grades it cannot answer get no row.
+  const asked = [];
+  const spy = async (db, a) => { asked.push(a); return new Map(); };
+  const rest = await GC.gradeChecksAdmin(env, { action: "backfill", pipeline: "coverage", from_id: ids[0], dry_run: false }, { loadTexts: spy });
+  assert.deepEqual(asked.map((a) => [a.pipeline, a.universe, a.grades.map((g) => [g.grade_id, g.claim_id, g.run_id])]),
+    [["coverage", "u1", [[ids[1], null, null], [ids[2], null, null]]]]);
+  assert.deepEqual([rest.body.scanned, rest.body.written, rest.body.last_id, rest.body.verdicts.not_checked, rest.body.verdicts.texts.unavailable],
+    [2, 0, ids[2], 2, 2]);
+  assert.equal(checks(env).length, 1);
+  assert.equal(runs(env).length, 0, "the module never audits; the route does");
+});
+
+test("CA-3: 409 while GRADE_CHECKS is off, 400 on a bad body; neither prepares a statement or writes an audit row", async () => {
+  for (const mode of ["unset", "off"]) {
+    const env = freshEnv(mode);
+    pastRows(env);
+    let prepared = 0;
+    const real = env.DB.prepare.bind(env.DB);
+    env.DB.prepare = (sql) => { prepared++; return real(sql); };
+    let r;
+    try { r = await GC.gradeChecksAdmin(env, { action: "backfill", pipeline: "coverage", dry_run: false }); } finally { env.DB.prepare = real; }
+    assert.deepEqual(r, { status: 409, body: { error: "GRADE_CHECKS is off" } });
+    assert.equal(prepared, 0);
+    const viaRoute = await admin(env, { action: "backfill", pipeline: "coverage", dry_run: false });
+    assert.equal(viaRoute.status, 409);
+    assert.deepEqual(JSON.parse(viaRoute.text), { error: "GRADE_CHECKS is off" });
+    assert.equal(checks(env).length, 0);
+    assert.equal(runs(env).length, 0);
+  }
+  const env = freshEnv("shadow");
+  pastRows(env);
+  const bad = [null, {}, { action: "fill", pipeline: "coverage" }, { action: "backfill", pipeline: "replay" },
+    { action: "backfill", pipeline: "coverage", from_id: -1 }, { action: "backfill", pipeline: "coverage", from_id: "3" },
+    { action: "backfill", pipeline: "coverage", limit: 0 }, { action: "backfill", pipeline: "coverage", limit: 201 },
+    { action: "backfill", pipeline: "coverage", limit: 2.5 }, { action: "backfill", pipeline: "coverage", dry_run: "false" },
+    { action: "backfill", pipeline: "coverage", dry_run: 0 }];
+  for (const body of bad) {
+    const r = await admin(env, body);
+    assert.equal(r.status, 400, JSON.stringify(body));
+    assert.deepEqual(JSON.parse(r.text), { error: GC.BACKFILL_BAD });
+  }
+  assert.equal(checks(env).length, 0);
+  assert.equal(runs(env).length, 0);
+  assert.equal(GC.BACKFILL_SQL, GC.CHECK_SQL.replace("'shadow'", "'backfill'"));
+  assert.equal((GC.BACKFILL_SQL.match(/\?\d+/g) || []).length, 31);
+});
+
+test("CA-4: the route answers 401 with no token, 403 to the app and grader tokens, 200 to admin", async () => {
+  const env = freshEnv("shadow");
+  pastRows(env);
+  const r = await worker.fetch(new Request("https://zenith.test/v1/admin/grade-checks", { method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ action: "backfill", pipeline: "coverage" }) }), env, { waitUntil() {} });
+  assert.equal(r.status, 401);
+  for (const role of ["app", "grader"]) {
+    const x = await admin(env, { action: "backfill", pipeline: "coverage", dry_run: false }, role);
+    assert.equal(x.status, 403, role);
+  }
+  assert.equal(checks(env).length, 0);
+  assert.equal(runs(env).length, 0);
+  assert.equal((await admin(env, { action: "backfill", pipeline: "coverage" })).status, 200);
+  const { ALLOW } = await import("../worker/src/index.js");
+  assert.deepEqual(ALLOW["POST /v1/admin/grade-checks"], ["admin"]);
+});
