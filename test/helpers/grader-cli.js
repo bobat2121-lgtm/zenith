@@ -21,8 +21,9 @@
 //                                   placed before the run (state files under .zenith/, grade files)
 //                      opts.env     extra environment (a null value removes the key)
 //                      opts.ms      time limit (default 15,000 ms): the child's stdin is closed at
-//                                   spawn, and a child still running after ms is killed and the run
-//                                   rejects with an Error carrying the normalised stdout and stderr
+//                                   spawn, and a child still running after ms is killed (SIGKILL);
+//                                   once it has exited the run rejects with an Error carrying the
+//                                   normalised stdout and stderr and exit { code, signal }
 //                      Returns { code, stdout, stderr, requests, files, raw }: every field normalised
 //                      (below); raw holds the unnormalised stdout, stderr and requests.
 //
@@ -154,21 +155,23 @@ export async function cliHarness() {
     for (const [k, v] of Object.entries(extraEnv)) { if (v == null) delete env[k]; else env[k] = v; }
     const from = requests.length;
     return new Promise((resolve, reject) => {
-      // stdin is closed from the start; a run longer than `ms` is killed and fails with its output so far.
+      // stdin is closed from the start; a run longer than `ms` is killed and fails with its output so
+      // far, but only once the child has exited (until then it still holds the checkout as its cwd).
       const p = spawn(process.execPath, [join(co.root, "grader", "zenith.mjs"), ...args], { cwd: co.root, env, stdio: ["ignore", "pipe", "pipe"] });
       const out = [], err = [];
+      let killed = null;
       const timer = setTimeout(() => {
-        p.kill();
-        const e = new Error(`the CLI did not exit within ${ms} ms`);
-        e.stdout = plain(Buffer.concat(out).toString("utf8"), co.root);
-        e.stderr = normStderr(Buffer.concat(err).toString("utf8"), co.root);
-        reject(e);
+        killed = new Error(`the CLI did not exit within ${ms} ms`);
+        killed.stdout = plain(Buffer.concat(out).toString("utf8"), co.root);
+        killed.stderr = normStderr(Buffer.concat(err).toString("utf8"), co.root);
+        p.kill("SIGKILL");
       }, ms);
       p.stdout.on("data", (d) => out.push(d));
       p.stderr.on("data", (d) => err.push(d));
       p.on("error", (e) => { clearTimeout(timer); reject(e); });
-      p.on("close", (code) => {
+      p.on("close", (code, signal) => {
         clearTimeout(timer);
+        if (killed) { killed.exit = { code, signal }; return reject(killed); }
         const stdout = Buffer.concat(out).toString("utf8");
         const stderr = Buffer.concat(err).toString("utf8");
         if (stdout.includes(TOKEN) || stderr.includes(TOKEN)) return reject(new Error("the CLI printed the grader token"));
@@ -188,7 +191,7 @@ export async function cliHarness() {
   async function close() {
     server.closeAllConnections();
     await new Promise((ok) => server.close(ok));
-    for (const d of dirs) rmSync(d, { recursive: true, force: true });
+    for (const d of dirs) rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
   return { api, port, checkout, runCli, close };

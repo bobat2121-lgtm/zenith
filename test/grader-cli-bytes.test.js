@@ -8,7 +8,7 @@
 // Header values are those of this Node's fetch: re-record only on the base commit.
 import test, { before, after } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync, rmSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { cliHarness, fixtureJson, RUN_ID, REPO } from "./helpers/grader-cli.js";
@@ -250,7 +250,11 @@ test("the harness closes the CLI's stdin and stops a CLI that never exits", { ti
     assert.match(e.message, /did not exit within 1500 ms/);
     assert.equal(e.stdout, "started\n");
     assert.equal(e.stderr, "still going");
+    // The run fails only once the killed CLI is gone, so its exit is known and the checkout it ran
+    // in is free: removing that directory at once (no retries) must work on every platform.
+    assert.deepEqual(e.exit, { code: null, signal: "SIGKILL" });
     return true;
   });
+  rmSync(co.root, { recursive: true });
   assert.ok(Date.now() - t0 < 10000);
 });
