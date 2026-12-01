@@ -7,7 +7,8 @@
 //            never verifies a quote). Text the grader wrote or browsed is never loaded.
 //   stamp    the served stamp is read by (pipeline, claim_id, item_id) in claim_inputs, else the newest
 //            stamp of the run, else through grade_stamps (backfill): grade_stamps is written after the
-//            response, concurrently with any checker that runs then.
+//            response, concurrently with any checker that runs then. Every text taken from a stamp carries
+//            its tier; only a served stamp's texts are seen (a probable stamp is a later reconstruction).
 //   docs     the newest 2 of an item fetched at or before the grade (or linked to its served excerpt),
 //            at most 120,000 characters an item; a complete body must hash to its sha. Each carries
 //            seen_ranges: the intervals its served excerpt shows (excerptCover).
@@ -32,8 +33,8 @@ const SHA_RE = /^[0-9a-f]{64}$/;
 
 // 1a. The served stamp of each item of one (claim_id, run_id) group: by claim id, else the newest of the run.
 export const STAMP_CLAIM_SQL = `SELECT c.id AS input_id, c.item_id, c.text_sha, c.meta_json, c.at AS served_at, c.excerpt_status FROM claim_inputs c WHERE c.id IN (SELECT COALESCE((SELECT x.id FROM claim_inputs x WHERE x.pipeline = ?1 AND x.kind = 'claim' AND x.claim_id = ?2 AND x.item_id = j.value), (SELECT MAX(x.id) FROM claim_inputs x WHERE x.pipeline = ?1 AND x.kind = 'claim' AND x.run_id = ?3 AND x.item_id = j.value)) FROM json_each(?4) j) LIMIT 200`;
-// 1b. The grades 1a left without a stamp: through grade_stamps (probable stamps included).
-export const STAMP_GRADE_SQL = `SELECT s.grade_id, s.item_id, s.claim_id, s.run_id, c.id AS input_id, c.text_sha, c.meta_json, c.at AS served_at, c.excerpt_status FROM grade_stamps s LEFT JOIN claim_inputs c ON c.id = s.input_id WHERE s.pipeline = ?1 AND s.grade_id IN (SELECT value FROM json_each(?2)) LIMIT 200`;
+// 1b. The grades 1a left without a stamp: through grade_stamps (probable stamps included, with their tier).
+export const STAMP_GRADE_SQL = `SELECT s.grade_id, s.item_id, s.claim_id, s.run_id, c.id AS input_id, c.tier, c.text_sha, c.meta_json, c.at AS served_at, c.excerpt_status FROM grade_stamps s LEFT JOIN claim_inputs c ON c.id = s.input_id WHERE s.pipeline = ?1 AND s.grade_id IN (SELECT value FROM json_each(?2)) LIMIT 200`;
 // 2. The served excerpt and autonomy texts.
 export const TEXTS_SQL = `SELECT sha, kind, body FROM ledger_texts WHERE sha IN (SELECT value FROM json_each(?1)) LIMIT 400`;
 // 3. Which documents a served excerpt was cut from (+pipeline keeps the plan on doc_cuts_excerpt, not every cut row of the pipeline).
@@ -120,7 +121,8 @@ export async function loadTrustSets(db, { pipeline, universe, grades = [], maxCh
         for (const ids of chunks([...new Set(ws.map((w) => w.item_id))])) {
           for (const r of await all(db, STAMP_CLAIM_SQL, pipeline, claim_id, run_id, JSON.stringify(ids))) byItem.set(r.item_id, r);
         }
-        for (const w of ws) w.stamp = byItem.get(w.item_id) || null;
+        // 1a reads kind 'claim' rows only, whose tier is always 'served'.
+        for (const w of ws) { const r = byItem.get(w.item_id); w.stamp = r ? { ...r, tier: "served" } : null; }
       } catch (e) {
         for (const w of ws) w.stampErr = true;
         warn(e);
@@ -219,6 +221,9 @@ export async function loadTrustSets(db, { pipeline, universe, grades = [], maxCh
       const texts = [];
       let degraded = false;
       const s = w.stamp;
+      // Only a served stamp's texts were shown to the grader; a probable stamp's keep their tier, unseen.
+      const shown = s?.tier === "served" ? 1 : 0;
+      const tierOf = s ? { tier: typeof s.tier === "string" ? s.tier : null } : {};
       const cur = current.get(w.item_id);
       const url = typeof w.meta?.url === "string" ? w.meta.url : cur?.url ?? null;
       const status = s ? (s.excerpt_status ?? w.meta?.excerpt_status ?? null) : cur?.excerpt_status ?? null;
@@ -228,7 +233,7 @@ export async function loadTrustSets(db, { pipeline, universe, grades = [], maxCh
 
       // Title.
       if (s && typeof w.meta?.title === "string" && w.meta.title) {
-        texts.push(await text("worker", "title", { input_id: s.input_id }, s.served_at, 1, w.meta.title, wholeSegment(w.meta.title)));
+        texts.push(await text("worker", "title", { input_id: s.input_id }, s.served_at, shown, w.meta.title, wholeSegment(w.meta.title), tierOf));
       } else if (typeof cur?.title === "string" && cur.title) {
         texts.push(await text("worker", "title", { item_id: w.item_id }, null, 0, cur.title, wholeSegment(cur.title)));
       } else if (currentErr) degraded = true;
@@ -238,7 +243,7 @@ export async function loadTrustSets(db, { pipeline, universe, grades = [], maxCh
       if (s && w.excerptSha) {
         served = bySha.get(w.excerptSha) ?? null;
         if (served != null) {
-          texts.push(await text("worker", "excerpt", { input_id: s.input_id }, s.served_at, 1, served, excerptSegments(served, { status, kind, url })));
+          texts.push(await text("worker", "excerpt", { input_id: s.input_id }, s.served_at, shown, served, excerptSegments(served, { status, kind, url }), tierOf));
         } else degraded = true;
       }
       if (s && w.excerptSha && linksErr) degraded = true;
@@ -252,7 +257,7 @@ export async function loadTrustSets(db, { pipeline, universe, grades = [], maxCh
         if (!await checkDoc(d)) { degraded = true; continue; }
         const body = prefix(d.body, room);
         const opts = { source_kind: d.source_kind, parts_json: d.parts_json };
-        const cover = served != null ? excerptCover(d.body, served, { status, kind: d.source_kind, url }) : [];
+        const cover = served != null && shown ? excerptCover(d.body, served, { status, kind: d.source_kind, url }) : [];
         const extra = { seen_ranges: clip(cover, body.length) };
         if (body.length < d.body.length) extra.clipped = 1;
         texts.push(await text("worker", "doc", { doc_id: d.id }, d.fetched_at, 0, body, clip(docSegments(d.body, opts), body.length), extra));
@@ -273,7 +278,7 @@ export async function loadTrustSets(db, { pipeline, universe, grades = [], maxCh
       // The served autonomy block: Worker-made, never verifies a quote.
       if (s && w.autonomySha) {
         const v = bySha.get(w.autonomySha);
-        if (v != null) texts.push(await text("computed", "autonomy", { input_id: s.input_id }, s.served_at, 1, v, lineSegments(v)));
+        if (v != null) texts.push(await text("computed", "autonomy", { input_id: s.input_id }, s.served_at, shown, v, lineSegments(v), tierOf));
         else degraded = true;
       }
       if (textsErr && s && (w.excerptSha || w.autonomySha)) degraded = true;

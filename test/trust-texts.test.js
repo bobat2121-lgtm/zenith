@@ -57,9 +57,19 @@ function stamp(env, { pipeline = "coverage", itemId, claimId = "syn-claim-1", ru
       text_sha, text_chars, excerpt_status) VALUES ('u1', ?, 'claim', 'served', ?, ?, ?, ?, ?, 10, ?, ?, ?, ?)`)
     .run(pipeline, itemId, claimId, runId, served, sha(`payload ${claimId} ${itemId}`), JSON.stringify(meta), textSha, excerpt?.length ?? 0, status).lastInsertRowid);
 }
-function gradeStamp(env, { pipeline = "coverage", gradeId, itemId, inputId = null, claimId = null, runId = null }) {
+function gradeStamp(env, { pipeline = "coverage", gradeId, itemId, inputId = null, claimId = null, runId = null, tie = inputId == null ? "none" : "claim" }) {
   env.DB.db.prepare(`INSERT INTO grade_stamps (pipeline, grade_id, universe_id, item_id, input_id, tie, via, run_id, claim_id, at)
-    VALUES (?, ?, 'u1', ?, ?, ?, 'grader', ?, ?, ?)`).run(pipeline, gradeId, itemId, inputId, inputId == null ? "none" : "claim", runId, claimId, at(10));
+    VALUES (?, ?, 'u1', ?, ?, ?, ?, ?, ?, ?)`).run(pipeline, gradeId, itemId, inputId, tie, tie === "probable" ? "backfill" : "grader", runId, claimId, at(10));
+}
+// A probable stamp: the backfill's reconstruction of a grade's input, recorded after the grade.
+function probable(env, { itemId, gradeId, tier, title, excerpt = null, autonomy = null, recorded = at(20) }) {
+  const meta = { item_id: itemId, title, url: "https://example.com/syn/p", excerpt_status: "ok" };
+  let textSha = null;
+  if (excerpt != null) { textSha = ledgerText(env, excerpt); meta.excerpt = { $text: textSha }; }
+  if (autonomy != null) meta.autonomy_lines = { $text: ledgerText(env, autonomy) };
+  return Number(env.DB.db.prepare(`INSERT INTO claim_inputs (universe_id, pipeline, kind, tier, item_id, for_grade_id, at, payload_chars, meta_json, text_sha,
+      text_chars, excerpt_status) VALUES ('u1', 'coverage', 'probable', ?, ?, ?, ?, 0, ?, ?, ?, 'ok')`)
+    .run(tier, itemId, gradeId, recorded, JSON.stringify(meta), textSha, excerpt?.length ?? 0).lastInsertRowid);
 }
 function doc(env, { pipeline = "coverage", itemId, body, kind = "page", fetched = at(3), excerpt = null, parts = "{}", truncated = 0, key = sha(body) }) {
   const id = Number(env.DB.db.prepare(`INSERT INTO doc_texts (universe_id, pipeline, item_id, source_kind, status, fetched_at, sha, full_chars, chars, bytes, truncated,
@@ -133,6 +143,7 @@ test("TT-9: the display classes are the contract's, and the CLI's copies (when i
   assert.equal(S.DISPLAY_SPACE.flags, "g");
   for (const ch of ["\n", "\r", "\v", "\f", "\u0085", "\u2028", "\u2029"]) assert.ok(S.DISPLAY_BREAK.test(`a${ch}b`), JSON.stringify(ch));
   assert.ok(!S.DISPLAY_BREAK.test("a\tb"));
+  // A copy must use the escaped form above: a raw U+2028 or U+2029 inside a regex literal is a syntax error.
   const cli = new URL("../grader/zenith.mjs", import.meta.url);
   const src = existsSync(cli) ? readFileSync(cli, "utf8") : "";
   for (const name of ["DISPLAY_BREAK", "DISPLAY_DROP", "DISPLAY_SPACE"]) {
@@ -217,6 +228,43 @@ test("TT-3: the served stamp is found by claim id first, then the newest of the 
   assert.equal(excerptOf(gb), "Synthetic excerpt served by claim B.", "the newest stamp of the run");
   assert.equal(sets.get(gb).texts[0].ref.input_id, inB);
   assert.equal(excerptOf(gc), "Synthetic excerpt served by claim C.", "through grade_stamps");
+  for (const id of [ga, gb, gc]) assert.deepEqual(sets.get(id).texts.map((t) => [t.kind, t.seen, t.tier]), [["title", 1, "served"], ["excerpt", 1, "served"]]);
+});
+
+test("TT-3: a probable stamp keeps its tier, and none of its texts or document ranges count as seen", async () => {
+  const env = newEnv();
+  const it = item(env);
+  const [g1, g2] = [grade(env, it, at(10)), grade(env, it, at(10))];
+  const autonomy = "AUTONOMY LINES\nsynthetic line";
+  const p1 = probable(env, { itemId: it, gradeId: g1, tier: "changed_after", title: "Synthetic probable title", excerpt: EXCERPT, autonomy });
+  const p2 = probable(env, { itemId: it, gradeId: g2, tier: "probable_unchanged", title: "Synthetic probable title", excerpt: EXCERPT });
+  gradeStamp(env, { gradeId: g1, itemId: it, inputId: p1, tie: "probable" });
+  gradeStamp(env, { gradeId: g2, itemId: it, inputId: p2, tie: "probable" });
+  doc(env, { itemId: it, body: BODY });
+  const sets = await load(env, [g(g1, it, { claim_id: null, run_id: null }), g(g2, it, { claim_id: null, run_id: null })]);
+  const s1 = sets.get(g1);
+  assert.equal(s1.status, "ok");
+  assert.deepEqual(s1.texts.map((t) => [t.trust, t.kind, t.seen, t.tier ?? "-", t.at]), [["worker", "title", 0, "changed_after", at(20)],
+    ["worker", "excerpt", 0, "changed_after", at(20)], ["worker", "doc", 0, "-", at(3)], ["computed", "autonomy", 0, "changed_after", at(20)]]);
+  assert.equal(s1.texts[1].body, EXCERPT);
+  assert.deepEqual(s1.texts[2].seen_ranges, [], "a probable excerpt shows no document range");
+  assert.deepEqual(sets.get(g2).texts.map((t) => [t.kind, t.seen, t.tier ?? "-"]), [["title", 0, "probable_unchanged"], ["excerpt", 0, "probable_unchanged"], ["doc", 0, "-"]]);
+  assert.deepEqual(sets.get(g2).texts[2].seen_ranges, []);
+});
+
+test("TT-3: when a document read hits its row cap, each item is read on its own and keeps its newest 2", async () => {
+  const env = newEnv();
+  const gs = [];
+  for (let k = 0; k < 20; k++) {
+    const id = item(env);
+    for (let d = 0; d < 4; d++) doc(env, { itemId: id, body: `Synthetic document ${d} of item ${id}.`, fetched: at(2 + d) });
+    gs.push(g(grade(env, id), id, { claim_id: null, run_id: null }));
+  }
+  const sets = await load(env, gs);
+  for (const x of gs) {
+    assert.deepEqual(sets.get(x.grade_id).texts.filter((t) => t.kind === "doc").map((t) => t.body),
+      [`Synthetic document 3 of item ${x.item_id}.`, `Synthetic document 2 of item ${x.item_id}.`], `item ${x.item_id}`);
+  }
 });
 
 test("TT-3: documents stop at 120,000 characters an item; the rest of a document is not loaded", async () => {
@@ -230,6 +278,12 @@ test("TT-3: documents stop at 120,000 characters an item; the rest of a document
   assert.deepEqual(docs.map((d) => [d.ref.doc_id, d.chars, d.clipped ?? 0]), [[9, 70_000, 0], [8, 50_000, 1]]);
   assert.deepEqual(docs[1].segments, [[0, 50_000]]);
   assert.equal(docs.reduce((a, d) => a + d.chars, 0), 120_000);
+  // The cut never splits a surrogate pair: one that would straddle it is left out whole.
+  rows.doc[1] = { ...rows.doc[1], body: `${"a".repeat(49_999)}\u{1F600}${"a".repeat(19_999)}` };
+  const split = (await loadTrustSets(db, { pipeline: "coverage", universe: "u1", grades: [g(1, 5, { claim_id: null, run_id: null })] })).get(1);
+  const d2 = split.texts.filter((t) => t.kind === "doc")[1];
+  assert.equal(d2.chars, 49_999);
+  assert.ok(!/[\ud800-\udbff]$/.test(d2.body));
 });
 
 test("TT-3: an aux grade loads its served excerpt, and with no stamp its current excerpt and page text", async () => {
@@ -290,11 +344,34 @@ test("TT-4: fail closed: no stamp, a wrong-hash text or document, failing statem
   assert.ok(lines.length >= 1 && lines.every((l) => l.length === 2 && l[0] === "trust texts unavailable" && /^[A-Za-z]+$/.test(l[1])), "a fixed tag and the error's name");
   // Past maxChars the remaining grades are over_budget, with no texts.
   const env4 = newEnv();
+  // A later grade that would still fit is over_budget too.
   const ids = [0, 1, 2].map(() => item(env4, { title: "T".repeat(30), excerpt: "E".repeat(70) }));
+  ids.push(item(env4, { title: "T".repeat(10) }));
   const gs = ids.map((id) => g(grade(env4, id), id, { claim_id: null, run_id: null }));
-  const capped = await load(env4, gs, { maxChars: 200 });
-  assert.deepEqual(gs.map((x) => capped.get(x.grade_id).status), ["ok", "ok", "over_budget"]);
+  const capped = await load(env4, gs, { maxChars: 250 });
+  assert.deepEqual(gs.map((x) => capped.get(x.grade_id).status), ["ok", "ok", "over_budget", "over_budget"]);
   assert.deepEqual(capped.get(gs[2].grade_id).texts, []);
+  assert.deepEqual(capped.get(gs[3].grade_id).texts, []);
+  // A failing link read (statement 3) makes a stamped grade partial; its texts still load.
+  const env6 = newEnv();
+  const it6 = item(env6);
+  const g6 = grade(env6, it6);
+  stamp(env6, { itemId: it6, title: "Synthetic served title", excerpt: EXCERPT });
+  const noLinks = { prepare: (sql) => { if (sql === TT.LINKS_SQL) throw new Error("syn"); return env6.DB.prepare(sql); } };
+  const warn6 = console.warn; console.warn = () => {};
+  let partial;
+  try { partial = (await loadTrustSets(noLinks, { pipeline: "coverage", universe: "u1", grades: [g(g6, it6)] })).get(g6); } finally { console.warn = warn6; }
+  assert.equal(partial.status, "partial");
+  assert.deepEqual(partial.texts.map((t) => t.kind), ["title", "excerpt"]);
+  // A grade_stamps row that names another item is not this grade's stamp: the current texts are used.
+  const env7 = newEnv();
+  const a7 = item(env7, { title: "Synthetic title of item A", excerpt: "Synthetic current excerpt of item A." });
+  const b7 = item(env7);
+  const g7 = grade(env7, a7);
+  const inB7 = stamp(env7, { itemId: b7, claimId: "syn-claim-b7", title: "Synthetic title of item B", excerpt: "Synthetic excerpt of item B." });
+  gradeStamp(env7, { gradeId: g7, itemId: b7, inputId: inB7 });
+  assert.deepEqual((await load(env7, [g(g7, a7, { claim_id: null, run_id: null })])).get(g7).texts.map((t) => [t.kind, t.seen, t.body]),
+    [["title", 0, "Synthetic title of item A"], ["excerpt_now", 0, "Synthetic current excerpt of item A."]]);
   // 121 grades: the first 120 load as usual, the 121st is over_budget with no texts.
   const env5 = newEnv();
   const many = [];
