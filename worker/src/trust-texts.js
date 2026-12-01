@@ -253,7 +253,8 @@ export async function loadTrustSets(db, { pipeline, universe, grades = [], maxCh
       let n = 0, room = DOC_CHARS_PER_ITEM;
       for (const d of docs) {
         if (n >= DOCS_PER_ITEM || room <= 0) break;
-        if (!(linked.has(d.id) || (typeof d.fetched_at === "string" && d.fetched_at <= w.graded_at))) continue;
+        // A link counts only for a served stamp: a probable stamp was rebuilt after the grade, so its links can name later fetches.
+        if (!((shown && linked.has(d.id)) || (typeof d.fetched_at === "string" && d.fetched_at <= w.graded_at))) continue;
         if (!await checkDoc(d)) { degraded = true; continue; }
         const body = prefix(d.body, room);
         const opts = { source_kind: d.source_kind, parts_json: d.parts_json };

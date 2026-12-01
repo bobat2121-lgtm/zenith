@@ -252,6 +252,21 @@ test("TT-3: a probable stamp keeps its tier, and none of its texts or document r
   assert.deepEqual(sets.get(g2).texts[2].seen_ranges, []);
 });
 
+test("TT-3: a document fetched after the grade and linked only to a probable stamp's excerpt is not loaded", async () => {
+  const env = newEnv();
+  const it = item(env);
+  const gid = grade(env, it, at(10));
+  const p = probable(env, { itemId: it, gradeId: gid, tier: "changed_after", title: "Synthetic probable title", excerpt: EXCERPT });
+  gradeStamp(env, { gradeId: gid, itemId: it, inputId: p, tie: "probable" });
+  const before = doc(env, { itemId: it, body: BODY, fetched: at(3) });
+  const after = doc(env, { itemId: it, body: `${BODY}
+A later fetch of the same page.`, fetched: at(19), excerpt: EXCERPT });
+  cutRow(env, { itemId: it, docId: after, excerpt: EXCERPT });
+  const set = (await load(env, [g(gid, it, { claim_id: null, run_id: null })])).get(gid);
+  assert.equal(set.status, "ok");
+  assert.deepEqual(set.texts.filter((x) => x.kind === "doc").map((x) => x.ref.doc_id), [before], "only the document fetched before the grade");
+});
+
 test("TT-3: when a document read hits its row cap, each item is read on its own and keeps its newest 2", async () => {
   const env = newEnv();
   const gs = [];
