@@ -1,0 +1,233 @@
+// The more route (MORE_READS, doc-windows.js): POST /v1/more serves windows of a claimed item's stored
+// document, or the document's window map, to the grader that holds the item's lease. Every window or map
+// that leaves the Worker is recorded in more_reads first, by one guarded INSERT that also enforces the caps
+// atomically (D1 runs each statement alone): served means recorded. A refusal is answered at once and
+// recorded after the response. No route returns a document body except the window text, to a lease holder.
+//
+// Switch MORE_READS (trimmed, lower-cased; unset or unknown = off): on | coverage | aux. Off for the
+// request's pipeline, every request answers exactly the bytes of an unknown path (404) with no statement;
+// the replay pipeline is not served here. A malformed body is 400 with no statement. Everything else is
+// HTTP 200 with a status, inside one MORE_TIMER race: on a timeout or an error the answer is
+// { status: "refused", reason: "unavailable" } and never carries text.
+//
+// Body { pipeline, item_id, claim_id, run_id?, doc?, window? }; no window = the window map. The body's
+// run_id is ignored: the run cap counts by the run id of the item's claim stamp (claim_inputs), so a caller
+// cannot widen it; with no stamp only the item, claim and day caps apply. The caps are counted before the
+// document is read, and again inside the INSERT. The day cap counts live pipelines and replay apart.
+//
+// Window text is untrusted data: it is returned as one JSON string and never logged; no key, number or
+// command is read from it. A caught error is logged as a fixed tag and the error's name only.
+import { json } from "./lib.js";
+import { sha256Hex } from "./ledger.js";
+import { ledgerUniverse } from "./grade-current.js";
+import { moreOn, windowsOf, windowMap } from "./doc-windows.js";
+
+export const MORE_TIMER = { ms: 5_000 };
+export const REFUSAL_TIMER = { ms: 5_000 };
+// Caps a window or a map is served under: per item of a claim, per claim, per run (all pipelines) and per
+// UTC day for the universe (live pipelines and replay counted apart).
+export const CAPS = {
+  window: { item: 3, claim: { coverage: 10, aux: 6, replay: 6 }, run: 30, day: 60 },
+  map: { item: 2, claim: { coverage: 10, aux: 6, replay: 6 }, run: 30, day: 60 },
+};
+export const REFUSALS_MAX = 20; // refusal rows a claim; past it refusals are answered and not recorded
+export const BAD_BODY = "pipeline must be coverage, aux or replay; item_id an integer; claim_id a string";
+const PIPELINES = ["coverage", "aux", "replay"];
+const LIVE = ["coverage", "aux"];
+const KINDS = ["page", "sec", "pdf", "fedreg", "feed"];
+
+// The lease: the item's claim, its end and state, and the served excerpt (for the map's excerpt share).
+export const LEASE_SQL = {
+  coverage: "SELECT universe_id, claim_id, claimed_until, state, excerpt, excerpt_status FROM items WHERE id = ?1",
+  aux: "SELECT universe_id, claim_id, claimed_until, state, excerpt, excerpt_status FROM aux_items WHERE id = ?1",
+};
+// The run id of the item's claim stamp (unique claim_inputs_claim; its partial condition is kind = 'claim').
+export const STAMP_RUN_SQL = "SELECT run_id FROM claim_inputs WHERE pipeline = ?1 AND claim_id = ?2 AND item_id = ?3 AND kind = 'claim' LIMIT 1";
+// The item's stored document: the one the cut line named (?4), else the newest.
+export const DOC_SQL = "SELECT id, source_kind, chars, full_chars, truncated, parts_json, body FROM doc_texts WHERE pipeline = ?1 AND item_id = ?2 AND universe_id = ?3 AND (?4 IS NULL OR id = ?4) ORDER BY id DESC LIMIT 1";
+// Served rows of the mode ?4: for the item in the claim, the claim, the run (none when ?5 is NULL) and the
+// UTC day from ?6 for the universe ?7, a replay request counting replay rows only and a live one live rows only.
+export const COUNTS_SQL = `SELECT
+  (SELECT COUNT(*) FROM more_reads WHERE claim_id = ?1 AND pipeline = ?2 AND item_id = ?3 AND mode = ?4 AND outcome = 'served') AS item,
+  (SELECT COUNT(*) FROM more_reads WHERE claim_id = ?1 AND pipeline = ?2 AND mode = ?4 AND outcome = 'served') AS claim,
+  (SELECT COUNT(*) FROM more_reads WHERE run_id = ?5 AND mode = ?4 AND outcome = 'served') AS run,
+  (SELECT COUNT(*) FROM more_reads WHERE at >= ?6 AND universe_id = ?7 AND mode = ?4 AND outcome = 'served'
+     AND (pipeline = 'replay') = (?2 = 'replay')) AS day`;
+// Record, then serve: one row when every cap has room, else none (21 bound parameters).
+export const SERVED_SQL = `INSERT INTO more_reads (universe_id, pipeline, item_id, claim_id, run_id, via, at, mode, outcome, reason,
+                        replay_id, pass, doc_id, win, start_at, end_at, chars, text_sha)
+SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'served', NULL, ?18, ?19, ?9, ?10, ?11, ?12, ?13, ?14
+ WHERE (SELECT COUNT(*) FROM more_reads WHERE claim_id = ?4 AND pipeline = ?2 AND item_id = ?3 AND mode = ?8 AND outcome = 'served') < ?15
+   AND (SELECT COUNT(*) FROM more_reads WHERE claim_id = ?4 AND pipeline = ?2 AND mode = ?8 AND outcome = 'served') < ?16
+   AND (?5 IS NULL OR (SELECT COUNT(*) FROM more_reads WHERE run_id = ?5 AND mode = ?8 AND outcome = 'served') < ?17)
+   AND (SELECT COUNT(*) FROM more_reads WHERE at >= ?20 AND universe_id = ?1 AND mode = ?8 AND outcome = 'served'
+          AND (pipeline = 'replay') = (?2 = 'replay')) < ?21`;
+// A refusal row, only while the claim holds fewer than ?14 refusal rows.
+export const REFUSED_SQL = `INSERT INTO more_reads (universe_id, pipeline, item_id, claim_id, run_id, via, at, mode, outcome, reason, replay_id, pass, doc_id, win)
+SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'refused', ?9, ?10, ?11, ?12, ?13
+ WHERE (SELECT COUNT(*) FROM more_reads WHERE claim_id = ?4 AND pipeline = ?2 AND outcome = 'refused') < ?14`;
+
+const notFound = () => json({ error: "not found" }, 404);
+const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+const idText = (v, max) => (typeof v === "string" && v.length >= 1 && v.length <= max ? v : null);
+const posInt = (v) => (Number.isSafeInteger(v) && v > 0 ? v : null);
+const num = (v) => { const n = Number(v); return v !== null && v !== "" && Number.isSafeInteger(n) ? n : null; };
+const absent = (v) => v === undefined || v === null;
+
+// The request, or null when the body is malformed.
+function parse(body) {
+  if (!isObj(body) || !LIVE.includes(body.pipeline)) return null;
+  const item_id = posInt(body.item_id), claim_id = idText(body.claim_id, 80);
+  if (item_id == null || claim_id == null) return null;
+  if (!absent(body.run_id) && (typeof body.run_id !== "string" || body.run_id.length > 80)) return null;
+  if (!absent(body.doc) && posInt(body.doc) == null) return null;
+  return { pipeline: body.pipeline, item_id, claim_id, doc: absent(body.doc) ? null : body.doc,
+    mode: absent(body.window) ? "map" : "window", window: body.window };
+}
+
+const capsOf = (q) => {
+  const c = CAPS[q.mode];
+  return { item: c.item, claim: c.claim[q.pipeline], run: c.run, day: c.day };
+};
+// The first cap a request has reached, or null.
+function capHit(n, caps, runId) {
+  if (n.item >= caps.item) return "item_cap";
+  if (n.claim >= caps.claim) return "claim_cap";
+  if (runId != null && n.run >= caps.run) return "run_cap";
+  if (n.day >= caps.day) return "day_cap";
+  return null;
+}
+const leftOf = (n, caps, runId) => ({ item: Math.max(0, caps.item - n.item), claim: Math.max(0, caps.claim - n.claim),
+  run: runId == null ? null : Math.max(0, caps.run - n.run) });
+const dayStart = (iso) => `${iso.slice(0, 10)}T00:00:00.000Z`;
+
+async function counts(db, q, runId, at, universe) {
+  const r = await db.prepare(COUNTS_SQL).bind(q.claim_id, q.pipeline, q.item_id, q.mode, runId, dayStart(at), universe).first();
+  return { item: num(r?.item) ?? 0, claim: num(r?.claim) ?? 0, run: num(r?.run) ?? 0, day: num(r?.day) ?? 0 };
+}
+
+// The answer and, for a refusal, the row to record: { answer, refusal: { reason, run_id, doc_id, win } | null }.
+async function serve(env, q, { now, universe, via, warn }) {
+  const db = env.DB;
+  const at = new Date(now).toISOString();
+  const refused = (reason, { run_id = null, doc_id = null, win = null, ...extra } = {}) => ({
+    answer: { status: "refused", reason, pipeline: q.pipeline, item_id: q.item_id, ...extra },
+    refusal: { reason, run_id, doc_id, win },
+  });
+  const winNo = Number.isSafeInteger(q.window) && q.window >= 1 && q.window <= 64 ? q.window : null;
+
+  // 1. The lease.
+  const lease = await db.prepare(LEASE_SQL[q.pipeline]).bind(q.item_id).first();
+  if (!lease || lease.claim_id !== q.claim_id || lease.universe_id !== universe) return refused("not_in_claim", { win: winNo });
+  if (lease.state !== "claimed" || typeof lease.claimed_until !== "string" || !(lease.claimed_until > at)) return refused("lease_ended", { win: winNo });
+  let runId = null;
+  try {
+    const s = await db.prepare(STAMP_RUN_SQL).bind(q.pipeline, q.claim_id, q.item_id).first();
+    runId = idText(s?.run_id, 80);
+  } catch (e) { warn(e); } // no stamp: the run cap does not apply
+
+  // 2. The caps, before the document is read.
+  const caps = capsOf(q);
+  const before = await counts(db, q, runId, at, universe);
+  const hit = capHit(before, caps, runId);
+  if (hit) return refused(hit, { run_id: runId, win: winNo, left: leftOf(before, caps, runId) });
+
+  // 3. The document.
+  const d = await db.prepare(DOC_SQL).bind(q.pipeline, q.item_id, universe, q.doc).first();
+  if (!d || typeof d.body !== "string" || num(d.id) == null) return refused("no_document", { run_id: runId, win: winNo });
+  const kind = KINDS.includes(d.source_kind) ? d.source_kind : null;
+  const ws = windowsOf(d.body, d.parts_json, kind);
+  const head = { pipeline: q.pipeline, item_id: q.item_id, doc: num(d.id), kind, stored: num(d.chars), truncated: num(d.truncated) === 1 ? 1 : 0, windows: ws.length };
+  let w = null, text = null, sha = null, info = null, map = null;
+  if (q.mode === "window") {
+    w = Number.isSafeInteger(q.window) ? ws.find((x) => x.n === q.window) : null;
+    if (!w) return refused("bad_window", { run_id: runId, doc_id: head.doc, win: winNo, windows: ws.length });
+    text = d.body.slice(w.start, w.end);
+    sha = await sha256Hex(text);
+    info = windowMap(d.body, d.parts_json, kind, lease.excerpt, lease.excerpt_status, { only: w.n });
+  } else {
+    map = windowMap(d.body, d.parts_json, kind, lease.excerpt, lease.excerpt_status);
+  }
+
+  // 4. Record, then serve.
+  let changes;
+  try {
+    const r = await db.prepare(SERVED_SQL).bind(universe, q.pipeline, q.item_id, q.claim_id, runId, via, at, q.mode, head.doc,
+      w ? w.n : null, w ? w.start : null, w ? w.end : null, w ? text.length : 0, sha, caps.item, caps.claim, caps.run,
+      null, null, dayStart(at), caps.day).run();
+    changes = num(r?.meta?.changes);
+  } catch (e) {
+    warn(e);
+    return refused("record_failed", { run_id: runId, doc_id: head.doc, win: winNo });
+  }
+  if (changes !== 1) {
+    const n = await counts(db, q, runId, at, universe);
+    return refused(capHit(n, caps, runId) || "unavailable", { run_id: runId, doc_id: head.doc, win: winNo, left: leftOf(n, caps, runId) });
+  }
+
+  // 5. What is left (the window is recorded and goes out even if this read fails).
+  let left = null;
+  try { left = leftOf(await counts(db, q, runId, at, universe), caps, runId); } catch (e) { warn(e); }
+  const lease_left_min = Math.max(0, Math.floor((Date.parse(lease.claimed_until) - now) / 60_000)) || 0;
+  if (q.mode === "map") return { answer: { status: "map", ...head, map, left, lease_left_min }, refusal: null };
+  const { pages, figures, in_excerpt_pct } = info;
+  return {
+    answer: { status: "served", ...head, window: w.n, part: w.part, start: w.start, end: w.end, ...(pages ? { pages } : {}), figures, in_excerpt_pct,
+      chars: text.length, sha12: sha.slice(0, 12), text, left, lease_left_min },
+    refusal: null,
+  };
+}
+
+// One refusal row, after the response, fail-open, inside its own timer.
+async function recordRefusal(env, q, r, { now, universe, via, warn }) {
+  let timer;
+  try {
+    await null; // after the answer is built
+    const write = env.DB.prepare(REFUSED_SQL).bind(universe, q.pipeline, q.item_id, q.claim_id, r.run_id, via, new Date(now).toISOString(), q.mode,
+      r.reason, null, null, r.doc_id, r.win, REFUSALS_MAX).run().catch((e) => warn(e));
+    const timeout = new Promise((resolve) => { timer = setTimeout(resolve, REFUSAL_TIMER.ms); });
+    await Promise.race([write, timeout]);
+  } catch (e) {
+    warn(e);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// POST /v1/more. Roles grader and admin: the admin token follows the same lease rule.
+export async function moreRoute(env, body, { who, role, ctx } = {}) {
+  const pipeline = isObj(body) ? body.pipeline : undefined;
+  if (PIPELINES.includes(pipeline)) {
+    if (pipeline === "replay" || !moreOn(env, pipeline)) return notFound();
+  } else if (!LIVE.some((p) => moreOn(env, p))) {
+    return notFound();
+  }
+  const q = parse(body);
+  if (!q) return json({ error: BAD_BODY }, 400);
+
+  let warned = false;
+  const warn = (e) => { // one line a request: a fixed tag and the error's name, never its message or any text
+    if (warned) return;
+    warned = true;
+    console.warn("more reads unavailable", e?.name || "Error");
+  };
+  const opts = { now: Date.now(), universe: ledgerUniverse(who), via: role === "admin" ? "admin" : "grader", warn };
+  const unavailable = { answer: { status: "refused", reason: "unavailable", pipeline: q.pipeline, item_id: q.item_id },
+    refusal: { reason: "unavailable", run_id: null, doc_id: null, win: null } };
+  let timer, out;
+  try {
+    const work = serve(env, q, opts).catch((e) => { warn(e); return unavailable; });
+    const timeout = new Promise((resolve) => { timer = setTimeout(() => resolve(unavailable), MORE_TIMER.ms); });
+    out = await Promise.race([work, timeout]); // a result that comes after the timer is never sent
+  } catch (e) {
+    warn(e);
+    out = unavailable;
+  } finally {
+    clearTimeout(timer);
+  }
+  if (out.refusal) {
+    const p = recordRefusal(env, q, out.refusal, opts);
+    if (typeof ctx?.waitUntil === "function") ctx.waitUntil(p);
+  }
+  return json(out.answer);
+}

@@ -167,6 +167,7 @@ test("TT-10: excerptCover gives the document intervals a two-paragraph excerpt s
 
 test("TT-10: the loader's document entry carries the excerpt cover as seen_ranges with no more_reads table", async () => {
   const env = newEnv();
+  env.DB.exec("DROP TABLE IF EXISTS more_reads");
   assert.equal(env.DB.rows("SELECT name FROM sqlite_master WHERE name = 'more_reads'").length, 0);
   const it = item(env);
   const gid = grade(env, it);
