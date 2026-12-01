@@ -106,6 +106,7 @@ import { textStages } from "./text-stages.js";
 import { trustRoute } from "./trust-texts.js"; // Trust texts: one grade's texts for the quote checker; the admin route shows metadata only
 import { attachCut, cutOn } from "./cut-line.js"; // CLAIM_CUT: the cut object on claimed items (numbers only)
 import { moreRoute } from "./more-route.js"; // MORE_READS: windows of a claimed item's stored document, recorded before sent
+import { goldenDocsRoute } from "./golden-docs.js"; // Golden documents: stored documents of golden items for a grounding replay (admin capture)
 
 // Exported for the /v1 auth walk (test/v1-auth-walk.test.js); no behaviour change.
 export const ALLOW = {
@@ -181,6 +182,7 @@ export const ALLOW = {
   "GET /v1/admin/doc": ["admin"], // Document store (DOC_STORE): a stored document's metadata, never its text (doc-store.js)
   "GET /v1/admin/trust": ["admin"], // Trust texts: one grade's text classes, counts and short hashes, never a text (trust-texts.js)
   "POST /v1/more": ["grader", "admin"], // the more route (MORE_READS): windows of a claimed item's stored document
+  "POST /v1/admin/golden-docs": ["admin"], // Golden documents: capture for a grounding replay; 409 while a replay is armed (golden-docs.js)
 };
 
 async function readJson(request) {
@@ -862,6 +864,7 @@ export default {
       case "GET /v1/admin/doc": return docRoute(env, url, { who }); // Document store (DOC_STORE)
       case "GET /v1/admin/trust": return trustRoute(env, url, { who }); // Trust texts (read-only)
       case "POST /v1/more": return moreRoute(env, await readJson(request), { who, role, ctx }); // MORE_READS (more-route.js)
+      case "POST /v1/admin/golden-docs": return goldenDocsRoute(env, await readJson(request), who); // Golden documents (golden-docs.js)
     }
     return json({ error: "not found" }, 404);
   },
