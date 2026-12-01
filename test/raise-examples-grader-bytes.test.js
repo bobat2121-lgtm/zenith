@@ -371,3 +371,24 @@ test("EC-0: the recorded bytes and the same route statements with RAISE_EXAMPLES
     }
   }
 });
+
+// ER-0, ER-1: the replay claim and grades routes answer the recorded bytes with the same route statements under every
+// raise switch value, RAISE_EXAMPLES=on included: a baseline replay (no grounding arm) never carries raises, and no
+// raise switch reaches a replay claim.
+test("ER-0, ER-1: the replay routes answer the recorded bytes with the same statements under every raise switch, on included, before and after a full cron tick", async () => {
+  const REPLAY = ["POST /v1/replay/claim", "POST /v1/replay/grades"];
+  const pick = (a) => Object.fromEntries(REPLAY.map((k) => [k, { digest: digestOf(a[k]), sql: a[k].sql }]));
+  const base = { before: pick(await graderAnswers()), after_tick: pick(await graderAnswers({}, { withTick: true })) };
+  for (const set of ["before", "after_tick"]) for (const k of REPLAY) assert.equal(base[set][k].digest, recorded(set)[k], `${k} ${set} (unset)`);
+  for (const extra of [{ RAISE_EXAMPLES: "on" }, { RAISE_EXAMPLES: " ON ", RAISE_EXAMPLES_AUX: "on" }, { RAISE_EXAMPLES: "record" },
+    { RAISE_EXAMPLES: "off" }]) {
+    const label = JSON.stringify(extra);
+    for (const withTick of [false, true]) {
+      const set = withTick ? "after_tick" : "before";
+      const got = await graderAnswers(extra, { withTick });
+      assert.deepEqual(pick(got), base[set], `the replay routes ${set} ${label}`);
+      const c = JSON.parse(got["POST /v1/replay/claim"].text);
+      assert.ok(c.items.length >= 2 && !("owner_raises" in c) && c.items.every((i) => !("owner_raises" in i)), `no raise key ${set} ${label}`);
+    }
+  }
+});
