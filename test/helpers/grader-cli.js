@@ -8,7 +8,11 @@
 //
 // checkout({ extra })  a temp checkout: copies of grader/zenith.mjs and scripts/rubric-hash.mjs, a
 //                      synthetic rubric/ (core, sheets TST and TS2, peers), worker/src/covered.json,
-//                      plus each repo-relative path in `extra` (copied from this repo).
+//                      plus each repo-relative path in `extra` (copied from this repo). Only these
+//                      files are copied: a module the CLI loads goes in `extra` (or is absent on
+//                      purpose). The rubric loader reads companies/[A-Z]+.md only, so the TS2 sheet
+//                      is not loaded: a replay checkout holds the TST sheet alone. TS2.md stays so
+//                      the recorded rubric version and replay state files keep their bytes.
 // runCli(args, opts)   spawns `node grader/zenith.mjs ...args` with cwd the temp checkout and a
 //                      fixed ZENITH_API, ZENITH_GRADER_TOKEN, ZENITH_RUN_ID and ZENITH_MODEL.
 //                      opts.routes  { "METHOD /path": answer | (rec) => answer }, answer
@@ -16,6 +20,9 @@
 //                      opts.files   { "<path in the checkout>": string | value (written as JSON) },
 //                                   placed before the run (state files under .zenith/, grade files)
 //                      opts.env     extra environment (a null value removes the key)
+//                      opts.ms      time limit (default 15,000 ms): the child's stdin is closed at
+//                                   spawn, and a child still running after ms is killed and the run
+//                                   rejects with an Error carrying the normalised stdout and stderr
 //                      Returns { code, stdout, stderr, requests, files, raw }: every field normalised
 //                      (below); raw holds the unnormalised stdout, stderr and requests.
 //
@@ -135,7 +142,7 @@ export async function cliHarness() {
     return Object.fromEntries(Object.entries(out).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
   }
 
-  function runCli(args, { checkout: co, routes: r = {}, files = {}, env: extraEnv = {} } = {}) {
+  function runCli(args, { checkout: co, routes: r = {}, files = {}, env: extraEnv = {}, ms = 15000 } = {}) {
     if (!co) throw new Error("runCli needs a checkout");
     routes = r;
     for (const [rel, v] of Object.entries(files)) {
@@ -147,12 +154,21 @@ export async function cliHarness() {
     for (const [k, v] of Object.entries(extraEnv)) { if (v == null) delete env[k]; else env[k] = v; }
     const from = requests.length;
     return new Promise((resolve, reject) => {
-      const p = spawn(process.execPath, [join(co.root, "grader", "zenith.mjs"), ...args], { cwd: co.root, env });
+      // stdin is closed from the start; a run longer than `ms` is killed and fails with its output so far.
+      const p = spawn(process.execPath, [join(co.root, "grader", "zenith.mjs"), ...args], { cwd: co.root, env, stdio: ["ignore", "pipe", "pipe"] });
       const out = [], err = [];
+      const timer = setTimeout(() => {
+        p.kill();
+        const e = new Error(`the CLI did not exit within ${ms} ms`);
+        e.stdout = plain(Buffer.concat(out).toString("utf8"), co.root);
+        e.stderr = normStderr(Buffer.concat(err).toString("utf8"), co.root);
+        reject(e);
+      }, ms);
       p.stdout.on("data", (d) => out.push(d));
       p.stderr.on("data", (d) => err.push(d));
-      p.on("error", reject);
+      p.on("error", (e) => { clearTimeout(timer); reject(e); });
       p.on("close", (code) => {
+        clearTimeout(timer);
         const stdout = Buffer.concat(out).toString("utf8");
         const stderr = Buffer.concat(err).toString("utf8");
         if (stdout.includes(TOKEN) || stderr.includes(TOKEN)) return reject(new Error("the CLI printed the grader token"));

@@ -10,6 +10,7 @@ import test, { before, after } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
+import { join } from "node:path";
 import { cliHarness, fixtureJson, RUN_ID, REPO } from "./helpers/grader-cli.js";
 import { loadRubric, versionOf } from "../scripts/rubric-hash.mjs";
 
@@ -227,4 +228,29 @@ test("CX-25 the record holds no grounding, cut or raises key and no grounding-st
   assert.deepEqual(lines, []);
   assert.equal(Object.keys(recorded.cases).length, 24);
   assert.match(recorded.base, /^[0-9a-f]{40}$/);
+});
+
+// The harness itself never hangs: the CLI's stdin is closed at spawn (a CLI that reads stdin sees
+// its end at once), and a CLI that never exits is killed after the time limit and the run fails
+// with what it printed so far, so a stuck command shows as a failure, not a stalled npm test.
+test("the harness closes the CLI's stdin and stops a CLI that never exits", { timeout: 20000 }, async () => {
+  const co = cli.checkout();
+  const cliPath = join(co.root, "grader", "zenith.mjs");
+  writeFileSync(cliPath, [
+    "let n = 0;",
+    "process.stdin.on('data', (d) => { n += d.length; });",
+    "process.stdin.on('end', () => console.log('stdin closed after ' + n + ' bytes'));",
+  ].join("\n"));
+  const r = await cli.runCli(["stats"], { checkout: co });
+  assert.equal(r.code, 0);
+  assert.equal(r.stdout, "stdin closed after 0 bytes\n");
+  writeFileSync(cliPath, ["console.log('started');", "console.error('still going');", "setInterval(() => {}, 1000);"].join("\n"));
+  const t0 = Date.now();
+  await assert.rejects(cli.runCli(["stats"], { checkout: co, ms: 1500 }), (e) => {
+    assert.match(e.message, /did not exit within 1500 ms/);
+    assert.equal(e.stdout, "started\n");
+    assert.equal(e.stderr, "still going");
+    return true;
+  });
+  assert.ok(Date.now() - t0 < 10000);
 });
