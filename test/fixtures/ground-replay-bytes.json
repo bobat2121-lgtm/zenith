@@ -1,0 +1,37 @@
+{
+ "about": "GW-0 (test/ground-replay.test.js): status and SHA-256 of each replay claim and grades answer, and SHA-256 of the statements it prepared, synthetic rows, recorded before the grounding replay wrapper existed",
+ "digests": {
+  "POST /v1/replay/claim (none armed)": "200 23837a524723814032f66ce345bcff53a5b3624ccf1984ed4f917f701d07babb",
+  "POST /v1/replay/claim (checkout mismatch)": "200 0cef386dae362b1ddd19bb3db9f3ad0e70fb2ce986b0e2a8fcd15bb7653699b8",
+  "POST /v1/replay/claim (busy run)": "200 520d2e5fa80d88a942fc1252d2e12bac565f7c475adca93e61cc2b8d3dd21709",
+  "POST /v1/replay/claim": "200 4adfa40453e39ec017a4e34c67369a07e73fc636f0b301fd5f39863d233fee87",
+  "POST /v1/replay/claim (nothing claimable)": "200 b1b644be41cec84dfdf145a55398eb4b773bc69fdd9c6c044d393590ecc1314b",
+  "POST /v1/replay/grades (first, envelope)": "200 65430ead7cff9534a66ab2558d918b93d0c338e8ab9dc805f7f635d4ce387e0d",
+  "POST /v1/replay/grades (first, resubmitted)": "200 65430ead7cff9534a66ab2558d918b93d0c338e8ab9dc805f7f635d4ce387e0d",
+  "POST /v1/replay/grades (400 no claim)": "400 e4fc2e837c47afb82391f1b645d43c65a6972da5f1ee91cfa6455f43de871f3a",
+  "POST /v1/replay/grades (400 no grades)": "400 27886c3381810576fdf8031366f80bda01e51827629f8d3b8056440093e19468",
+  "POST /v1/replay/grades (400 version)": "400 150fc71715ed2b298bc4e864cadfb8f6fed99c73c4d4364c22f3db053863d082",
+  "POST /v1/replay/grades (second)": "200 828ecd7d354c70f6e2baa4b6cd72fd0b65f3950d4691be56cebb798f76964da4",
+  "POST /v1/replay/claim (pass 2)": "200 d7fc7557cffc7e33e7264a1eb1b3d97006ccacde41b1e04c3d90856f750f9ef9",
+  "POST /v1/replay/grades (pass 2, admin)": "200 faab9340d05b685eac7bfe2982159245a944eac9ab8fdd2a917fde24a2d10cb9",
+  "POST /v1/replay/claim (after the verdict)": "200 23837a524723814032f66ce345bcff53a5b3624ccf1984ed4f917f701d07babb",
+  "POST /v1/replay/grades (409 none armed)": "409 9b16fc63299633bc702782b40dd967dadc5fae848c1222914d4c8b2efa17bef0"
+ },
+ "statements": {
+  "POST /v1/replay/claim (none armed)": "d7ec72a4b7fd1875441856e1de842df7dae3c3dca72cd95dc225b77def9317f7",
+  "POST /v1/replay/claim (checkout mismatch)": "d7ec72a4b7fd1875441856e1de842df7dae3c3dca72cd95dc225b77def9317f7",
+  "POST /v1/replay/claim (busy run)": "06f9e293fa4166ff16a8dda828dce97f55398f18efaeec228fece59d8e23fefd",
+  "POST /v1/replay/claim": "cbbc1c0b103854f26d6e75c62e6b2320724fd1b17b3f9212135ee1bfbe0bb559",
+  "POST /v1/replay/claim (nothing claimable)": "bf0a4818cfecabac52187fcf88197318f5feac9946b1f1ae53d8cf7251e3faf8",
+  "POST /v1/replay/grades (first, envelope)": "f7b37c00e462e21001861bad8f4d9ac06835a365cc10eb0c39e9f58e9eb2117d",
+  "POST /v1/replay/grades (first, resubmitted)": "5300e9fa9f877759ec63b189bf352e58c5a6e2da53f621d3cd26eef4a692e950",
+  "POST /v1/replay/grades (400 no claim)": "d7ec72a4b7fd1875441856e1de842df7dae3c3dca72cd95dc225b77def9317f7",
+  "POST /v1/replay/grades (400 no grades)": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+  "POST /v1/replay/grades (400 version)": "d7ec72a4b7fd1875441856e1de842df7dae3c3dca72cd95dc225b77def9317f7",
+  "POST /v1/replay/grades (second)": "5e81aa82b47e2a30c3f8b030f6031ec275c4996a0d4dbe019aaa62a8ab308645",
+  "POST /v1/replay/claim (pass 2)": "8ecead18ec66189b86531917e463910a03a92db711bc57234ea56912db011bac",
+  "POST /v1/replay/grades (pass 2, admin)": "2441de429872ff6f3db461e47e9a78beaa958948f9aa0e9989d3262a1585e789",
+  "POST /v1/replay/claim (after the verdict)": "d7ec72a4b7fd1875441856e1de842df7dae3c3dca72cd95dc225b77def9317f7",
+  "POST /v1/replay/grades (409 none armed)": "d7ec72a4b7fd1875441856e1de842df7dae3c3dca72cd95dc225b77def9317f7"
+ }
+}
