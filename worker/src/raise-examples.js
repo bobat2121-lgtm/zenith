@@ -14,10 +14,12 @@
 //          the rest counted, so for every served item: listed of its company + more + held = on record. A raise
 //          on a golden test item or on a twin of one is held: counted, never shown.
 //   tile : raise_shown "Raises shown to the grader add up to raises on record" (raiseShownCheck).
+//   replay: raiseReplay(env, out, arm): the same block on the items of a grounding replay arm that lists "raises",
+//          as of the arm's as_of; the arm alone decides (no switch is read). Golden refs and their twins are held.
 // Switches (Worker secrets), trimmed and lower-cased: RAISE_EXAMPLES unset, off or anything unknown = off (no D1 call
-// here except the admin route); record or on = capture each tick and the tiles count; on = also the block in the
-// coverage claim. RAISE_EXAMPLES_AUX=on (with record or on) = the block in the aux claim. With the block not served
-// nothing here changes a byte any grader route answers.
+// here except the admin route and a replay arm that lists raises); record or on = capture each tick and the tiles
+// count; on = also the block in the coverage claim. RAISE_EXAMPLES_AUX=on (with record or on) = the block in the aux
+// claim. With the block not served nothing here changes a byte any grader route answers.
 import { json, nowIso, LABEL_REASONS } from "./lib.js";
 import { RAISE_RANK, RAISE_LABELS } from "./raise.js";
 import { residualOf } from "./tune-math.js";
@@ -459,6 +461,36 @@ export async function attachRaises(env, pipeline, out, { now = Date.now(), timer
     out.owner_raises = plan.block;
   } catch (e) {
     warnOnce("claim", e);
+  }
+  return out;
+}
+
+// The replay decoration, for a grounding arm whose components list "raises" (the caller reads the arm and passes
+// it). The arm alone decides: no raise switch is read, so a switch changed while the arm is armed changes nothing.
+// Returns `out`: untouched, with no statement, unless the arm lists raises, its as_of is a time and the claim has
+// items. The raises are those in force at arm.as_of (every arm of a series shares the first arm's as_of, so each sees
+// one fixed set: a raise kept or a label made after it changes nothing). Replay items carry golden ids, never card
+// ids, so no item id is excluded (a golden id equal to a card id never hides that card's raise); every golden ref and
+// every twin of a golden item is held, as in the live claim. Same caps, race and keys as attachRaises; a timeout or
+// any failure leaves `out` exactly as it was. Never throws.
+export async function raiseReplay(env, out, arm, { now = Date.now(), timerMs = ATTACH_TIMER_MS } = {}) {
+  try {
+    if (!arm || typeof arm !== "object" || !Array.isArray(arm.components) || !arm.components.includes("raises")) return out;
+    if (!Array.isArray(out?.items) || !out.items.length) return out;
+    const asOfMs = typeof arm.as_of === "string" ? Date.parse(arm.as_of) : NaN;
+    if (!Number.isFinite(asOfMs)) return out;
+    const items = out.items;
+    const work = raisePlan(env.DB, "coverage", items, { asOf: nowIso(asOfMs), now, claimIds: new Set() });
+    work.catch(() => {});
+    let timer;
+    const late = new Promise((resolve) => { timer = setTimeout(() => resolve(null), timerMs); });
+    let plan;
+    try { plan = await Promise.race([work, late]); } finally { clearTimeout(timer); }
+    if (!plan) { warnOnce("replay timer", { name: "Timeout" }); return out; }
+    items.forEach((it, k) => { if (plan.records[k]) it.owner_raises = plan.records[k]; });
+    out.owner_raises = plan.block;
+  } catch (e) {
+    warnOnce("replay", e);
   }
   return out;
 }
