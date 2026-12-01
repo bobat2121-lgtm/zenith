@@ -351,3 +351,23 @@ test("RX-0: the recorded bytes and the same route statements with RAISE_EXAMPLES
     }
   }
 });
+
+// EC-0: the raises in the claim serve only with RAISE_EXAMPLES=on (coverage) or with RAISE_EXAMPLES record or on and
+// RAISE_EXAMPLES_AUX=on (aux). Every other switch set answers the recorded bytes with the same route statements.
+test("EC-0: the recorded bytes and the same route statements with RAISE_EXAMPLES unset or record, RAISE_EXAMPLES_AUX=on alone, and off with RAISE_EXAMPLES_AUX=on", async () => {
+  const sqlOf = (a) => Object.fromEntries(Object.entries(a).map(([k, r]) => [k, r.sql]));
+  const base = { before: sqlOf(await graderAnswers()), after_tick: sqlOf(await graderAnswers({}, { withTick: true })) };
+  for (const extra of [{}, { RAISE_EXAMPLES: "record" }, { RAISE_EXAMPLES_AUX: "on" }, { RAISE_EXAMPLES: "off", RAISE_EXAMPLES_AUX: "on" }]) {
+    const label = JSON.stringify(extra);
+    for (const withTick of [false, true]) {
+      const set = withTick ? "after_tick" : "before";
+      const got = await graderAnswers(extra, { withTick });
+      assertRecorded(got, set, label);
+      assert.deepEqual(sqlOf(got), base[set], `the same route statements ${set} ${label}`);
+      for (const k of ["POST /v1/queue/claim", "POST /v1/aux/claim"]) {
+        const c = JSON.parse(got[k].text);
+        assert.ok(!("owner_raises" in c) && c.items.every((i) => !("owner_raises" in i)), `${k} carries no raise key ${set} ${label}`);
+      }
+    }
+  }
+});
