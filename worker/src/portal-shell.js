@@ -188,11 +188,15 @@ function footer(mode) {
   return "";
 }
 
-// page({ title, active, body, nonce, mode, bare }) -> the full HTML document.
+// page({ title, active, body, nonce, mode, bare, recs }) -> the full HTML document.
 // bare: no nav and no footer (the sign-in page, error pages).
-export function page({ title, active = "", body, nonce, mode = "", bare = false }) {
-  const tabs = NAV.filter(([k]) => TABS.includes(k));
-  const more = NAV.filter(([k]) => !TABS.includes(k));
+// recs: true only with RECS=on (portal.js passes deps.recsOn === true); it appends the
+// Recommendations link to a local copy of NAV (the side nav and the phone's More list). NAV itself
+// never changes, and without it every byte is as before.
+export function page({ title, active = "", body, nonce, mode = "", bare = false, recs = false }) {
+  const nav = recs === true ? [...NAV, ["recs", "Recommendations", "/p/recs"]] : NAV;
+  const tabs = nav.filter(([k]) => TABS.includes(k));
+  const more = nav.filter(([k]) => !TABS.includes(k));
   const moreOpen = more.some(([k]) => k === active);
   return `<!doctype html>${html`<html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
@@ -205,7 +209,7 @@ export function page({ title, active = "", body, nonce, mode = "", bare = false 
 <meta name="apple-mobile-web-app-title" content="Zenith">
 <title>${title ? `${title} · Zenith` : "Zenith"}</title>
 <style nonce="${nonce}">${raw(STYLE)}</style></head>
-<body>${bare ? "" : html`<nav class="side" aria-label="Sections">${NAV.map(navLink(active))}</nav>`}
+<body>${bare ? "" : html`<nav class="side" aria-label="Sections">${nav.map(navLink(active))}</nav>`}
 <header class="top-bar"><a class="brand" href="/p/today">Zenith</a><h1>${title || ""}</h1></header>
 <main>${body}</main>
 ${bare ? "" : html`${footer(mode)}<nav class="tabs" aria-label="Sections">${tabs.map(navLink(active))}<details${moreOpen ? html` open` : ""}><summary${
