@@ -1,0 +1,33 @@
+{
+ "about": "FQ-0 (test/figures-tile.test.js): status and SHA-256 of each grader route's answer around the daily checks, synthetic rows, recorded on the base commit",
+ "digests": {
+  "GET /v1/labels (before)": "200 18e4cb141d1d4991afd7ec4d51fd8d0d26878a8dfbe03a8387f5cb6ff4fbc69d",
+  "GET /v1/recent?ticker=TST (before)": "200 c67b57c9d0d079d8fcb7a3aecbeb37d667f2f53052110f2407abbf9286a82815",
+  "GET /v1/recent (before)": "400 f0c814f78b4beaded878a1a6d6dcb5182ad0b6b2ecb26e8e8e4ea150e1b46e7e",
+  "GET /v1/aux/recent (before)": "200 ac6921842b286bf7431b676eec0a92878b699a089f3c455b6d638987a3ac5421",
+  "GET /v1/aux/labels (before)": "200 94dc3b36674235da9884802cf9beceb4a84149772322034c68359f401d12508e",
+  "GET /v1/stats (before)": "200 2c9571861796730221176c54d51bb51ef8e5a088ba0c4b473c830f9499442fb1",
+  "POST /v1/queue/claim (first)": "200 2555d7cfdddc432f9787d83d268f7a90ed11997a8d84dd1677a6d94069403477",
+  "POST /v1/grades (first)": "200 7d0665cedb01f904b5f48c570ef1295b7ebba382e4fba1c0deb7f15ccfc5f0f6",
+  "POST /v1/aux/claim": "200 2d70584163e485bef102907823c30c60675469e3ed0557dfa9ecec9365fcfd44",
+  "POST /v1/aux/grades": "200 706642b6df068b3abecd9537f68f1cc89e9c3d8376b8ad286f42b7007470b2b6",
+  "GET /v1/labels (after)": "200 18e4cb141d1d4991afd7ec4d51fd8d0d26878a8dfbe03a8387f5cb6ff4fbc69d",
+  "GET /v1/recent?ticker=TST (after)": "200 359608311b2ff0aca2631e761341e87a1b2ec299274504f8fcdf92bdfa089b84",
+  "GET /v1/recent (after)": "400 f0c814f78b4beaded878a1a6d6dcb5182ad0b6b2ecb26e8e8e4ea150e1b46e7e",
+  "GET /v1/aux/recent (after)": "200 8182cc2707a0237e1d71966c4c3c070e044e5addeca0a434f0a0b31d8f3609b9",
+  "GET /v1/aux/labels (after)": "200 94dc3b36674235da9884802cf9beceb4a84149772322034c68359f401d12508e",
+  "GET /v1/stats (after)": "200 9ac48133f00321ebf06813cb75987f9b3afb4f5ed38a50f798c037c614f88c56",
+  "POST /v1/queue/claim (second)": "200 a1e49edb78e8129b8fe2b4177aa89aecfd14ba282107a1eab2d80a4926ee5a26",
+  "POST /v1/grades (second)": "200 d40892dfc47a36f65ae0ce020b1b0533b08f4f24ab4bc4c5611da0ef749fd492",
+  "POST /v1/grades (second, resubmitted)": "200 738a7841955be62005a05dea547e903d0368c83eaf40d82f517cc83d26590639",
+  "POST /v1/grades (400 no claim)": "400 e4fc2e837c47afb82391f1b645d43c65a6972da5f1ee91cfa6455f43de871f3a",
+  "GET /v1/labels (end)": "200 18e4cb141d1d4991afd7ec4d51fd8d0d26878a8dfbe03a8387f5cb6ff4fbc69d",
+  "GET /v1/recent?ticker=TST (end)": "200 4379ee610d20643bceb49c6ba073431e6344a4dab0a51de380de627a1034c925",
+  "GET /v1/recent (end)": "400 f0c814f78b4beaded878a1a6d6dcb5182ad0b6b2ecb26e8e8e4ea150e1b46e7e",
+  "GET /v1/aux/recent (end)": "200 8182cc2707a0237e1d71966c4c3c070e044e5addeca0a434f0a0b31d8f3609b9",
+  "GET /v1/aux/labels (end)": "200 94dc3b36674235da9884802cf9beceb4a84149772322034c68359f401d12508e",
+  "GET /v1/stats (end)": "200 5fed62779a452314276abec34b570df17bbc393d0ed2451977256ec64b975c95",
+  "POST /v1/replay/claim": "200 ac216213b18aaf38a1876144f38103d08640f6217c83314ea2effb7380428472",
+  "POST /v1/replay/grades": "200 06783ffb77bb4bdf3ace99488f8ad8cb13824ee38531c2f6421e6b3a10c8772f"
+ }
+}
