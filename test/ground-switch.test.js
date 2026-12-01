@@ -191,13 +191,19 @@ test("WS-6: replay_ground_arms refuses an UPDATE of any column but summary_json,
   arm(d1);
   arm(d1, { replay_id: "rp-syn-2", components: '["cut","more","facts","check"]', hold: 1, control: 0, reference_id: "rp-syn-1",
     series_of: null, docs_max_id: 3, sigma: 4.5, docs: 2 });
-  const changes = { replay_id: "'rp-syn-9'", universe_id: "'syn_other'", components: "'[\"facts\"]'", hold: "1 - hold", control: "1 - control",
-    reference_id: "'rp-syn-8'", series_of: "'rp-syn-7'", as_of: "'2026-03-19T00:00:00.000Z'", docs_max_id: "docs_max_id + 1",
-    sigma: "5.5", docs: "docs + 1", armed_at: "'2026-03-19T00:00:00.000Z'" };
-  for (const [col, expr] of Object.entries(changes)) {
-    assert.throws(() => d1.db.prepare(`UPDATE replay_ground_arms SET ${col} = ${expr} WHERE replay_id = 'rp-syn-2'`).run(),
-      /only summary_json may be written|CHECK constraint/, col);
+  // A control arm that names a reference: turning it into a treated arm passes both row CHECKs, so only the trigger refuses it.
+  arm(d1, { replay_id: "rp-syn-c", control: 1, components: "[]", reference_id: "rp-syn-1" });
+  // Every new value below passes the row CHECKs, so each refusal must be the trigger's own message.
+  const changes = [["rp-syn-2", "replay_id", "'rp-syn-9'"], ["rp-syn-2", "universe_id", "'syn_other'"], ["rp-syn-2", "components", "'[\"facts\"]'"],
+    ["rp-syn-2", "hold", "1 - hold"], ["rp-syn-c", "control", "0"], ["rp-syn-2", "reference_id", "'rp-syn-8'"], ["rp-syn-2", "series_of", "'rp-syn-7'"],
+    ["rp-syn-2", "as_of", "'2026-03-19T00:00:00.000Z'"], ["rp-syn-2", "docs_max_id", "docs_max_id + 1"], ["rp-syn-2", "sigma", "5.5"],
+    ["rp-syn-2", "docs", "docs + 1"], ["rp-syn-2", "armed_at", "'2026-03-19T00:00:00.000Z'"]];
+  for (const [id, col, expr] of changes) {
+    assert.throws(() => d1.db.prepare(`UPDATE replay_ground_arms SET ${col} = ${expr} WHERE replay_id = '${id}'`).run(),
+      /only summary_json may be written/, col);
   }
+  assert.deepEqual(d1.rows("SELECT control, components, reference_id FROM replay_ground_arms WHERE replay_id = 'rp-syn-c'").map((r) => ({ ...r })),
+    [{ control: 1, components: "[]", reference_id: "rp-syn-1" }], "the control arm stays a control arm");
   assert.throws(() => d1.db.prepare("DELETE FROM replay_ground_arms WHERE replay_id = 'rp-syn-2'").run(), /append-only/);
   const write = d1.db.prepare("UPDATE replay_ground_arms SET summary_json = ?2 WHERE replay_id = ?1 AND summary_json IS NULL");
   assert.equal(Number(write.run("rp-syn-2", '{"n":2}').changes), 1, "the first summary write");
