@@ -94,6 +94,7 @@ import { searchRoute } from "./search.js";
 // Phase 3 Part B: the Company page's data (company.js; reads news-monitor-db, SELECT only).
 import { companyRoute } from "./company.js";
 import { withBanner } from "./ground-switch.js"; // Grounding switches: the claim banner, only when a part is in force
+import { groundReplayClaim, groundReplayAfter, replayGroundRoute } from "./ground-replay.js"; // GROUND_REPLAY: the grounding arm of a replay claim and submit, and its admin report
 // Grade ledger (GL-B2): the item record, every grade and label of one news row (item-record.js; SELECT only).
 import { itemRoute } from "./item-record.js";
 import { raiseExamplesTick, raiseExamplesRoute, attachRaises } from "./raise-examples.js"; // RAISE_EXAMPLES: owner raises kept as standing examples
@@ -170,6 +171,7 @@ export const ALLOW = {
   "GET /v1/replay": ["app", "admin"],
   "POST /v1/admin/replay": ["admin"],
   "POST /v1/admin/golden": ["admin"],
+  "GET /v1/admin/replay-ground": ["admin"], // GROUND_REPLAY: one replay's grounding arm and counts, never a text (ground-replay.js)
   // Phase 2: rare finds (register and original rows at or above a score floor; rarity.js).
   "GET /v1/rare": ["app", "admin"],
   "GET /v1/search": ["admin"],
@@ -850,11 +852,12 @@ export default {
       }
       case "GET /v1/ledger": return ledgerRoute(env, url, who);
       // Phase 2: the golden-set replay (replay.js).
-      case "POST /v1/replay/claim": return json(await replayClaim(env, await readJson(request)));
-      case "POST /v1/replay/grades": return replaySubmit(env, await readJson(request), role);
+      case "POST /v1/replay/claim": return json(await groundReplayClaim(env, await replayClaim(env, await readJson(request)), ctx)); // GROUND_REPLAY: grounding arms only
+      case "POST /v1/replay/grades": { const body = await readJson(request); const res = await replaySubmit(env, body, role); groundReplayAfter(env, ctx, body, res); return res; } // GROUND_REPLAY: after the response, never throws
       case "GET /v1/replay": return replayRoute(env, url, role);
       case "POST /v1/admin/replay": return adminReplay(env, await readJson(request), who);
       case "POST /v1/admin/golden": return goldenLoad(env, await readJson(request), who);
+      case "GET /v1/admin/replay-ground": return replayGroundRoute(env, url); // GROUND_REPLAY report (read-only)
       case "GET /v1/rare": return rareRoute(env, url, { muted: MUTED_SQL, universe: IN_UNIVERSE });
       case "GET /v1/search": return searchRoute(env, url, { tickers: COVERED.tickers, muted: MUTED_SQL });
       case "GET /v1/item": return itemRoute(env, url, { tickers: COVERED.tickers, muted: MUTED_SQL, who });
