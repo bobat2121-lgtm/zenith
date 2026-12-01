@@ -96,6 +96,7 @@ import { companyRoute } from "./company.js";
 import { withBanner } from "./ground-switch.js"; // Grounding switches: the claim banner, only when a part is in force
 // Grade ledger (GL-B2): the item record, every grade and label of one news row (item-record.js; SELECT only).
 import { itemRoute } from "./item-record.js";
+import { raiseExamplesTick, raiseExamplesRoute } from "./raise-examples.js"; // RAISE_EXAMPLES: owner raises kept as standing examples
 // Grade ledger (GL-B3): the archive, every grade with no time window (archive.js; SELECT only).
 import { archiveRoute } from "./archive.js";
 // Document store (DOC_STORE): the admin metadata route and the text stages at the end of the cron tick.
@@ -171,6 +172,7 @@ export const ALLOW = {
   "GET /v1/search": ["admin"],
   // Grade ledger (GL-B2): the item record (item-record.js), read-only.
   "GET /v1/item": ["app", "admin"],
+  "GET /v1/admin/raise-examples": ["admin"], // RAISE_EXAMPLES: raises in force and kept, counts only (raise-examples.js)
   // Grade ledger (GL-B3): the archive (archive.js), read-only.
   "GET /v1/archive": ["app", "admin"],
   "GET /v1/admin/doc": ["admin"], // Document store (DOC_STORE): a stored document's metadata, never its text (doc-store.js)
@@ -846,6 +848,7 @@ export default {
       case "GET /v1/rare": return rareRoute(env, url, { muted: MUTED_SQL, universe: IN_UNIVERSE });
       case "GET /v1/search": return searchRoute(env, url, { tickers: COVERED.tickers, muted: MUTED_SQL });
       case "GET /v1/item": return itemRoute(env, url, { tickers: COVERED.tickers, muted: MUTED_SQL, who });
+      case "GET /v1/admin/raise-examples": return raiseExamplesRoute(env, url); // RAISE_EXAMPLES (read-only)
       case "GET /v1/archive": return archiveRoute(env, url, { tickers: COVERED.tickers, muted: MUTED_SQL, who });
       case "GET /v1/admin/doc": return docRoute(env, url, { who }); // Document store (DOC_STORE)
       case "GET /v1/admin/trust": return trustRoute(env, url, { who }); // Trust texts (read-only)
@@ -897,6 +900,8 @@ export default {
       }
       // Document store (DOC_STORE): the text stages, last in the tick and silent (text-stages.js).
       try { await textStages(env, { now: event.scheduledTime }); } catch (e) { console.warn("text stages unavailable", String(e?.message || e).slice(0, 200)); }
+      // RAISE_EXAMPLES: keep each owner raise as a standing example; silent, fail-open (raise-examples.js).
+      try { await raiseExamplesTick(env, { now: event.scheduledTime }); } catch (e) { console.warn("raise examples unavailable", e?.name || "Error"); }
     })());
   },
 };
