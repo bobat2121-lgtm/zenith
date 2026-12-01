@@ -100,6 +100,7 @@ import { archiveRoute } from "./archive.js";
 // Document store (DOC_STORE): the admin metadata route and the text stages at the end of the cron tick.
 import { docRoute } from "./doc-store.js";
 import { textStages } from "./text-stages.js";
+import { trustRoute } from "./trust-texts.js"; // Trust texts: one grade's texts for the quote checker; the admin route shows metadata only
 
 // Exported for the /v1 auth walk (test/v1-auth-walk.test.js); no behaviour change.
 export const ALLOW = {
@@ -171,6 +172,7 @@ export const ALLOW = {
   // Grade ledger (GL-B3): the archive (archive.js), read-only.
   "GET /v1/archive": ["app", "admin"],
   "GET /v1/admin/doc": ["admin"], // Document store (DOC_STORE): a stored document's metadata, never its text (doc-store.js)
+  "GET /v1/admin/trust": ["admin"], // Trust texts: one grade's text classes, counts and short hashes, never a text (trust-texts.js)
 };
 
 async function readJson(request) {
@@ -843,6 +845,7 @@ export default {
       case "GET /v1/item": return itemRoute(env, url, { tickers: COVERED.tickers, muted: MUTED_SQL, who });
       case "GET /v1/archive": return archiveRoute(env, url, { tickers: COVERED.tickers, muted: MUTED_SQL, who });
       case "GET /v1/admin/doc": return docRoute(env, url, { who }); // Document store (DOC_STORE)
+      case "GET /v1/admin/trust": return trustRoute(env, url, { who }); // Trust texts (read-only)
     }
     return json({ error: "not found" }, 404);
   },
