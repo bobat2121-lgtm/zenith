@@ -24,7 +24,7 @@ const DAY0 = new Date(NOW - DAY).toISOString().slice(0, 10); // the day the tile
 const inDay = (min) => new Date(Date.parse(`${DAY0}T00:00:00.000Z`) + min * MIN).toISOString();
 const SHA = "ab".repeat(32);
 // Its place in CHECKS on this tree (pinned by index, never by position from the end).
-const MORE_READS_INDEX = 18;
+const MORE_READS_INDEX = 20;
 
 const newEnv = (extra = {}) => ({ DB: zenithDb(), NEWS: newsDb(), ...TOKENS, ...extra });
 const BEARER = { admin: TOKENS.ADMIN_TOKEN, grader: TOKENS.GRADER_TOKEN, app: TOKENS.APP_TOKEN };
