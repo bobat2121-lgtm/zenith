@@ -480,6 +480,15 @@ test("KC-F2..F5: missing tables, a throwing insert, a hanging database, a failin
     assert.deepEqual(verdicts(r4), ["error"]);
     assert.equal(detailOf(r4).skipped.cap, 1);
     assert.equal(r4.entity, "error");
+    // A malformed source passage is not stored, is counted as a bad shape, and the other grades of the batch keep their rows.
+    const e5 = newEnv();
+    const b5 = [item(e5, { excerpt: SERVED }), item(e5, { excerpt: SERVED })];
+    for (const id of b5) grade(e5, id);
+    await run(e5, "coverage", req([{ item_id: b5[0], score: 75, sources: [{ url: `https://example.com/${"p".repeat(300)}`, text: "x".repeat(1_600) }] },
+      { item_id: b5[1], score: 75, sources: [{ url: "https://example.com/syn/ok", text: "A synthetic passage of enough length." }] }]), b5.map((id) => covResult(id)));
+    assert.equal(rows(e5).length, 2);
+    assert.ok(JSON.parse(rows(e5)[0].flags_json).includes("bad_shape:1"));
+    assert.deepEqual(rows(e5, "grader_texts").map((r) => r.item_id), [b5[1]]);
     // Over 1,500,000 chars of text in one submit: the grades past the budget get no documents and still get rows.
     const e4 = newEnv();
     const ids = [];

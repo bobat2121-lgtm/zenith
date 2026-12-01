@@ -290,6 +290,8 @@ function checkOne(ctx, g) {
   const nSeen = verdicts.filter((v, k) => offpage[k] && factSeen(v)).length;
   const nNone = verdicts.filter((v, k) => offpage[k] && v.verdict === "not_found").length;
   const shapeOver = matched && raw.facts != null && (!Array.isArray(raw.facts) || raw.facts.length > FACTS_MAX) ? 1 : 0;
+  // A malformed source passage (not stored in grader_texts) counts as one bad shape.
+  const sourceBad = matched && raw.sources != null && checkGrade({ sources: raw.sources }, null).errors.length ? 1 : 0;
 
   // Figures of the grade.
   const headline = matched && typeof raw.headline === "string" ? raw.headline
@@ -349,7 +351,7 @@ function checkOne(ctx, g) {
   count("value_mismatch", verdicts.filter((v) => v.verdict === "value_mismatch").length);
   count("quote_grader_only", nGrader);
   if (ask.facts && !facts.length && asksFacts({ score: row.score, band: row.band }, figures)) flags.push("facts_missing");
-  count("bad_shape", verdicts.filter((v) => v.verdict === "bad_shape").length + shapeOver);
+  count("bad_shape", verdicts.filter((v) => v.verdict === "bad_shape").length + shapeOver + sourceBad);
   if (entity.verdict === "absent") flags.push("entity_absent");
   if (entity.verdict === "trap_only") flags.push("trap_only");
   count("rule_unknown", unknown);
