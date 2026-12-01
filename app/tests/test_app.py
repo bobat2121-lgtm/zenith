@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import ast
 import copy
+import hashlib
 import importlib
 import logging
 import os
@@ -300,7 +301,11 @@ class FakeApi:
                        # Grade ledger GL-C4: the near-miss shelf, empty unless a test fills it.
                        "/v1/near-miss": {"kind": "coverage", "items": [], "more": False},
                        # Grade ledger GL-C6: the ledger tiles on the Tuning page (LEDGER, with its tests).
-                       "/v1/ledger": copy.deepcopy(LEDGER)}
+                       "/v1/ledger": copy.deepcopy(LEDGER),
+                       # Owner grades: the scale and "Your tuning", asked for only while the feeds carry owner_score.
+                       "/v1/scale": copy.deepcopy(SCALE), "/v1/tune/state": copy.deepcopy(TUNE_STATE)}
+        # path -> (status, body): an error answer, checked before every other route.
+        self.get_errors: dict[str, tuple[int, dict]] = {}
         self.candidates = copy.deepcopy(EXPANSION)
         self.gets, self.posts = [], []
         self.post_status = 200
@@ -314,6 +319,9 @@ class FakeApi:
         path = url.removeprefix(API)
         params = dict(params or {})
         self.gets.append((path, params, dict(headers or {})))
+        if path in self.get_errors:
+            status, body = self.get_errors[path]
+            return Resp(copy.deepcopy(body), status)
         if path in self.missing:
             return Resp({"error": "not found"}, 404)
         if path == "/v1/stats":
@@ -3765,3 +3773,566 @@ class StaleModulePages(AppBase):
         self.assertEqual([[a.value for a in g.args] for g in guards], [["zenith_feed", *(a.name for a in imports[0].names)]])
         self.assertLess(guards[0].lineno, imports[0].lineno)
         self.assertTrue(hasattr(zf, "LOADED_STAT"))
+
+
+# ---- owner grades 1-100 (raise only): the grade row under each card and "Your tuning" ------------
+# Synthetic zones and generic words, in the shape zenith-core's GET /v1/scale answers (not rubric text).
+def syn_zones(word: str) -> list[dict]:
+    return [{"lo": 90, "hi": 100, "band": "lead", "label": "Lead", "meaning": f"Synthetic {word} top", "does": "shows first"},
+            {"lo": 70, "hi": 89, "band": "digest", "label": "Digest", "meaning": f"Synthetic {word} worth a look", "does": "in the main list"},
+            {"lo": 40, "hi": 69, "band": "borderline", "label": "Borderline", "meaning": f"Synthetic {word} context", "does": "under the line"},
+            {"lo": 10, "hi": 39, "band": "reject", "label": "Reject", "meaning": f"Synthetic {word} minor", "does": "out of the main list"},
+            {"lo": 1, "hi": 9, "band": "reject", "label": "Reject", "meaning": f"Synthetic {word} broken", "does": "a broken item"}]
+
+
+SCALE = {"coverage": syn_zones("coverage"), "aux": syn_zones("aux"),
+         "note": "Synthetic note: a higher grade moves the card up; a lower one never moves it down.",
+         "label_map": [[90, "high"], [70, "medium"], [30, "low"], [1, "noise"]],
+         "lift": {"k": 3, "cap_source": 6, "cap_company": 6, "card_cap": 8, "half_life_days": 30, "max_age_days": 90}}
+TUNE_STATE = {"switch": "on", "lift_switch": "on", "as_of": "2026-01-12T10:00:00.000Z",
+              "params": {"k": 3, "cap_source": 6, "cap_company": 6, "card_cap": 8, "half_life_days": 30, "max_age_days": 90},
+              "labels_in_force": {"coverage": 3, "aux": 0},
+              "scopes": [{"pipeline": "coverage", "scope_kind": "source", "scope_key": "<img src=x>", "lift": 2.4,
+                          "n_labels": 3, "n_agree": 3, "applied": True}],
+              "gap": {"coverage": [{"week": "2026-01-12", "n": 3, "mean_signed": 12.3, "mean_abs": 12.7}], "aux": []}}
+HOSTILE_TITLE = "![x](https://evil.example/p.png) [a](javascript:alert(1)) <img src=x>"
+GRADE_ROW = {"Save grade", "Lead 95", "Digest 80"}
+FEEDS = ("/v1/feed", "/v1/aux/feed")
+COV_KEY = "cov-lbl-7001-TST"
+AUX_KEY = "aux-lbl-7501"
+MAIN_CSS_SHA256 = "b42b53d1966474e5b913800996b9912dad910ddd86edaf9abad1b98d8fa3e6c1"
+CSS_MARKER = "/* Owner grade: drawn only when owner grades are on */"
+# Times hours back, fixed once, so every fresh app in a test shows the same ages.
+STEADY_RUN, STEADY_AGE = iso(2.5), iso(3)
+ZONE_SPAN = re.compile(r'<span class="z-zone z-(\w+)( z-on)?" style="flex:(\d+)" title="([^"]*)">([^<]*)</span>')
+
+
+class OwnerGradeFunctions(unittest.TestCase):
+    def test_ag_1_feed_owner_on(self):
+        self.assertIsNone(zf.feed_owner_on([]))
+        self.assertIsNone(zf.feed_owner_on([{"items": []}, {"items": []}]))
+        self.assertIs(zf.feed_owner_on([{"items": [{"item_id": 1}, {"item_id": 2}]}]), False)
+        self.assertIs(zf.feed_owner_on([{"items": [{"item_id": 1, "owner_score": None}]}]), True)
+        self.assertIs(zf.feed_owner_on([{"items": [{"item_id": 1}]}, {"items": [{"item_id": 2, "owner_score": 80}]}]), True)
+        self.assertIsNone(zf.feed_owner_on([None, "x", {"items": "x"}, {"items": [None]}]))
+
+    def test_ag_1_scale_helpers(self):
+        lm = zf.scale_label_map(SCALE)
+        self.assertEqual([zf.label_for(o, lm) for o in (100, 90, 89, 70, 69, 30, 29, 1)],
+                         ["high", "high", "medium", "medium", "low", "low", "noise", "noise"])
+        self.assertIsNone(zf.label_for(50, []))
+        self.assertEqual(zf.scale_label_map({"label_map": [[90, "high"], ["x", "low"], [0, "noise"], [30, "<b>"]]}), [(90, "high")])
+        self.assertEqual(zf.scale_label_map({}), [])
+        # A label that is not a string is left out (an unhashable one never reaches the label lookup).
+        self.assertEqual(zf.scale_label_map({"label_map": [[90, ["high"]], [70, {"a": 1}], [1, "noise"]]}), [(1, "noise")])
+        self.assertEqual(zf.scale_zones(SCALE, "cov"), SCALE["coverage"])
+        self.assertEqual(zf.scale_zones(SCALE, "aux"), SCALE["aux"])
+        odd = {"coverage": [{"lo": 0, "hi": 9}, {"lo": "1", "hi": 9}, {"lo": 50, "hi": 40}, {"lo": 1, "hi": 101}, None,
+                            {"lo": 1, "hi": 9, "label": "Ok"}]}
+        self.assertEqual(zf.scale_zones(odd, "cov"), [{"lo": 1, "hi": 9, "label": "Ok"}])
+        for bad in (None, {}, {"coverage": "x"}, []):
+            self.assertEqual(zf.scale_zones(bad, "cov"), [])
+        self.assertEqual(zf.zone_of(85, SCALE["coverage"])["label"], "Digest")
+        self.assertEqual(zf.zone_of(5, SCALE["coverage"])["does"], "a broken item")
+        self.assertIsNone(zf.zone_of(50, []))
+        self.assertEqual(zf.zone_text(SCALE["coverage"][1]), "Digest 70-89: in the main list")
+
+    def test_ag_2_grade_default(self):
+        self.assertEqual(zf.grade_default({"owner_score": 85, "score": 40}), 85)
+        self.assertEqual(zf.grade_default({"owner_score": None, "score": 40}), 40)
+        self.assertEqual(zf.grade_default({"score": None}), 50)
+        self.assertEqual(zf.grade_default({}), 50)
+        self.assertEqual(zf.grade_default({"score": 0}), 1)
+        self.assertEqual(zf.grade_default({"score": 140}), 100)
+        self.assertEqual(zf.grade_default({"score": True}), 50)
+
+    def test_ag_2_zone_bar_spans_match_the_scale(self):
+        out = zf.zone_bar_html(SCALE["coverage"], 85)
+        self.assertTrue(out.startswith('<div class="z-zones">') and out.endswith("</div>"))
+        spans = ZONE_SPAN.findall(out)
+        ordered = sorted(SCALE["coverage"], key=lambda z: z["lo"])
+        self.assertEqual([(b, int(w), label) for b, _, w, _, label in spans],
+                         [(z["band"], z["hi"] - z["lo"] + 1, z["label"]) for z in ordered])
+        self.assertEqual([label for _, on, _, _, label in spans if on], ["Digest"])
+        self.assertEqual(sum(int(w) for _, _, w, _, _ in spans), 100)
+        self.assertEqual(spans[-1][3], "Synthetic coverage top — shows first")
+        hostile = [{"lo": 1, "hi": 100, "band": '"><b>x</b>', "label": "<b>x</b>", "meaning": '"><img src=x>', "does": "<i>y</i>"}]
+        out = zf.zone_bar_html(hostile, 50)
+        self.assertNotIn("<b>", out)
+        self.assertNotIn("<img", out)
+        self.assertNotIn("<i>", out)
+        self.assertIn('class="z-zone z-other z-on"', out)
+
+    def test_ag_4_grade_request(self):
+        lm = zf.scale_label_map(SCALE)
+        self.assertEqual(zf.grade_request(zf.COVERAGE, RAISE_COV, 85, lm),
+                         ("/v1/feedback", {"item_id": 7001, "owner_score": 85, "label": "medium", "ticker": "TST", "grade_id": 7101}))
+        self.assertEqual(zf.grade_request(zf.COVERAGE, dict(RAISE_COV, grade_id=None, grade_ticker=None), 20, lm),
+                         ("/v1/feedback", {"item_id": 7001, "owner_score": 20, "label": "noise", "ticker": "TST"}))
+        self.assertEqual(zf.grade_request(zf.AUXILIARY, RAISE_AUX, 95, lm),
+                         ("/v1/aux/feedback", {"item_id": 7501, "owner_score": 95, "label": "high"}))
+
+    def test_ag_6_grade_toast(self):
+        lm, digest = zf.scale_label_map(SCALE), SCALE["coverage"][1]
+
+        def lift(**kw):
+            return {"ok": True, "lift": dict({"scope": {"kind": "source", "key": "syn_<secret>"}, "n_agree": 3, "of": 3,
+                                              "before": 0, "after": 2.4, "in_force": True}, **kw)}
+        self.assertEqual(zf.grade_toast(85, digest, lift(), lm, 45), "Graded 85 · Digest. Similar cards on this source rise +2.4.")
+        self.assertEqual(zf.grade_toast(85, digest, lift(in_force=False), lm, 45),
+                         "Graded 85 · Digest. Similar cards on this source rise +2.4 once the lift is on.")
+        self.assertEqual(zf.grade_toast(85, digest, lift(scope={"kind": "company", "key": "TST"}, before=1.0, after=3.0), lm, 45),
+                         "Graded 85 · Digest. Similar cards on this company rise +3.")
+        self.assertEqual(zf.grade_toast(85, digest, lift(n_agree=2, after=0), lm, 45), "Graded 85 · Digest. Raise 2 of 3 on this source.")
+        # No raise (a grade at or under Claude's), or nothing moved with the count reached: the base text.
+        self.assertEqual(zf.grade_toast(45, SCALE["coverage"][2], lift(n_agree=2, after=0), lm, 45), "Graded 45 · Borderline.")
+        self.assertEqual(zf.grade_toast(85, digest, lift(n_agree=3, before=2.4, after=2.4), lm, 45), "Graded 85 · Digest.")
+        self.assertEqual(zf.grade_toast(85, digest, {"ok": True, "lift": None}, lm, 45), "Graded 85 · Digest.")
+        self.assertEqual(zf.grade_toast(85, digest, lift(scope={"kind": "<b>", "key": "x"}), lm, 45), "Graded 85 · Digest.")
+        self.assertEqual(zf.grade_toast(85, digest, {"ok": True}, lm, 45), "Saved as Medium (owner grades are off).")
+        self.assertEqual(zf.grade_toast(20, None, {}, lm, 45), "Saved as Noise (owner grades are off).")
+        for o, answer in ((85, lift()), (85, lift(n_agree=1, after=0)), (85, {"ok": True})):
+            self.assertNotIn("syn_<secret>", zf.grade_toast(o, digest, answer, lm, 45))
+
+    def test_ag_8_your_tuning_parts(self):
+        lines, scopes, gaps = zf.your_tuning_parts(TUNE_STATE)
+        self.assertEqual(lines, ["Lift is on.", "3 raises in force over the last 90 days (coverage 3, auxiliary 0).",
+                                 "As of Jan 12 10:00 UTC."])
+        self.assertEqual(scopes, [["coverage", "source", "<img src=x>", "+2.4", "3 of 3", "yes"]])
+        self.assertEqual(gaps, {"coverage": [["2026-01-12", 3, "+12.3", "12.7"]]})
+        off = zf.your_tuning_parts(dict(TUNE_STATE, lift_switch="off"))[0]
+        self.assertEqual(off[0], "Lift is off: your grades place their own card; the lifts below apply once it is on.")
+        empty = dict(TUNE_STATE, labels_in_force={"coverage": 0, "aux": 0}, scopes=[], gap={"coverage": [], "aux": []})
+        self.assertEqual(zf.your_tuning_parts(empty), (["Lift is on.", "No owner grades in force yet.", "As of Jan 12 10:00 UTC."], [], {}))
+        lines, scopes, gaps = zf.your_tuning_parts({"scopes": "x", "gap": [], "params": None})
+        self.assertEqual((lines[1], scopes, gaps), ("No owner grades in force yet.", [], {}))
+
+    def test_ag_9_grade_row_css_wraps_at_phone_width(self):
+        row = css_rule('div[class*="st-key-zgrade-"] {')
+        self.assertIn("flex-wrap: wrap !important", row)
+        self.assertIn("max-width: 100%", row)
+        button = css_rule('div[class*="st-key-zgrade-"] button {')
+        for prop in ("white-space: nowrap", "min-width: max-content", "flex: 0 0 auto"):
+            self.assertIn(prop, button)
+        self.assertIn("min-width: 0", css_rule(".z-zone {"))
+
+
+class OwnerGradePages(AppBase):
+    def setUp(self):
+        super().setUp()
+        zf.scale_json.clear()
+        self.addCleanup(zf.scale_json.clear)
+        # The answer zenith-core gives an owner grade (owner grades on); a test may change it.
+        self.answer = {"ok": True, "feedback_id": 1, "lift": None}
+        p = mock.patch("requests.post", self.grade_post)
+        p.start()
+        self.addCleanup(p.stop)
+        # Ages that stay the same for the length of a test, so two runs draw the same text.
+        self.api.routes["/v1/ops"]["grader"]["last_run_at"] = STEADY_RUN
+        self.api.items["/v1/feed"][2]["first_seen"] = STEADY_AGE
+        self.api.stats["aux"]["last_ingest_at"] = STEADY_AGE
+        self.api.stats["last_run"]["last_seen_at"] = STEADY_AGE
+
+    def grade_post(self, url, headers=None, json=None, timeout=None):
+        """FakeApi's post, plus what zenith-core does with an owner grade: the row keeps it, and the answer."""
+        resp = self.api.post(url, headers, json, timeout)
+        path = url.removeprefix(API)
+        if resp.status_code >= 400 or not path.endswith("/feedback") or "owner_score" not in (json or {}):
+            return resp
+        on = "lift" in self.answer
+        for i in self.api.items[path.removesuffix("back")]:
+            if i["item_id"] == json["item_id"]:
+                i["label"] = json.get("label")
+                if on:
+                    i["owner_score"] = json["owner_score"]
+        if not on:
+            for p in FEEDS:  # the switch is off: the feeds carry no owner_score
+                for i in self.api.items[p]:
+                    i.pop("owner_score", None)
+        return Resp(copy.deepcopy(self.answer))
+
+    def owner_on(self, score=None):
+        """The feeds as zenith-core answers them with owner grades on: every row carries owner_score."""
+        self.api.items["/v1/feed"].append(dict(copy.deepcopy(RAISE_COV), owner_score=score))
+        self.api.items["/v1/aux/feed"].append(dict(copy.deepcopy(RAISE_AUX), owner_score=None))
+        for p in FEEDS:
+            for i in self.api.items[p]:
+                i.setdefault("owner_score", None)
+
+    def grade_buttons(self, key: str) -> list[str]:
+        return [b.label for b in self.at.button if str(b.key).startswith(f"{key}:og")]
+
+    def zone_bars(self) -> list[str]:
+        return [m.value for m in self.at.markdown if 'class="z-zones"' in m.value]
+
+    def owner_gets(self) -> list[str]:
+        return [g for g, _, _ in self.api.gets if g in (zf.SCALE_PATH, zf.TUNE_STATE_PATH)]
+
+    def snapshot(self) -> dict:
+        alerts = [(kind, e.value) for kind in ("error", "warning", "info", "success") for e in getattr(self.at, kind)]
+        return {"markdown": [m.value for m in self.at.markdown], "text": [t.value for t in self.at.text],
+                "caption": [c.value for c in self.at.caption], "button": [(b.key, b.label) for b in self.at.button],
+                "slider": [(s.key, s.value) for s in self.at.slider], "toast": [t.value for t in self.at.toast],
+                "alerts": alerts, "gets": [(g, p) for g, p, _ in self.api.gets]}
+
+    def visit(self, view: str):
+        self.run_app()
+        if view in ("Latest", "To label"):
+            self.at.segmented_control(key="cov-mode").set_value(view)
+            self.run_app()
+        elif view != "For You":
+            self.at.switch_page(f"views/{view}.py")
+            self.run_app()
+
+    VIEWS = ("For You", "Latest", "To label", "auxiliary", "tuning", "brief")
+
+    def page_without_owner(self, view: str, prepare=lambda: None) -> dict:
+        """The view on a fresh app with the grade row and "Your tuning" patched out."""
+        self.setUp()
+        prepare()
+        with mock.patch.object(zf, "owner_controls", lambda *a: None), mock.patch.object(zf, "your_tuning", lambda: None):
+            self.visit(view)
+        page = self.snapshot()
+        self.setUp()
+        return page
+
+    def test_ag_0_off_every_page_is_unchanged(self):
+        for view in self.VIEWS:
+            with self.subTest(view=view):
+                before = self.page_without_owner(view)
+                self.visit(view)
+                self.assertEqual(self.snapshot(), before)
+                self.assertEqual(self.owner_gets(), [])
+                self.assertFalse(self.zone_bars())
+                self.assertFalse([s for s in self.at.slider if str(s.key).endswith(":og")])
+                self.assertNotIn(SCALE["note"], [c.value for c in self.at.caption])
+        # The stylesheet up to the new block is main's, byte for byte: no existing rule changed.
+        css = (APP / "feed.css").read_bytes()
+        cut = css.index(CSS_MARKER.encode())
+        self.assertEqual(hashlib.sha256(css[:cut]).hexdigest(), MAIN_CSS_SHA256)
+        for line in css[cut:].decode("utf-8").splitlines()[1:]:
+            if line and not line.startswith(" "):
+                self.assertTrue(line.startswith((".z-zones", ".z-zone", 'div[class*="st-key-zgrade-"]')), line)
+
+    def test_ag_2_on_each_card_draws_the_grade_row(self):
+        self.owner_on(score=85)
+        self.run_app()
+        self.assertIs(self.at.session_state[zf.OWNER_ON], True)
+        sliders = {s.key: s for s in self.at.slider if str(s.key).endswith(":og")}
+        keys = [zf.card_key(zf.COVERAGE, it) for it in self.api.items["/v1/feed"]]
+        self.assertEqual(sorted(sliders), sorted(f"{k}:og" for k in keys))
+        # Value: the owner's grade, else the grader's score, else 50.
+        self.assertEqual(sliders[f"{COV_KEY}:og"].value, 85)
+        self.assertEqual(sliders["cov-lbl-11-RCAT:og"].value, 92)
+        self.assertEqual(sliders["cov-lbl-9-KTOS:og"].value, 50)
+        for s in sliders.values():
+            self.assertEqual((s.min, s.max), (1, 100))
+        bars = self.zone_bars()
+        self.assertEqual(len(bars), len(keys))
+        widths = [[(b, int(w)) for b, _, w, _, _ in ZONE_SPAN.findall(bar)] for bar in bars]
+        expect = [(z["band"], z["hi"] - z["lo"] + 1) for z in sorted(SCALE["coverage"], key=lambda z: z["lo"])]
+        self.assertTrue(all(w == expect for w in widths))
+        self.assertIn("Digest 70-89: in the main list", [c.value for c in self.at.caption])
+        self.assertEqual(set(self.grade_buttons(COV_KEY)), GRADE_ROW | {"Match Claude (45)"})
+        # Fetched once, across three reruns and a Refresh click.
+        self.run_app()
+        self.run_app()
+        self.at.sidebar.button(key="cov-refresh").click()
+        self.run_app()
+        self.assertEqual(self.owner_gets(), [zf.SCALE_PATH])
+        self.assertGreater(len(self.api.feed_calls("/v1/feed")), 1)
+        # The Auxiliary page draws its own zones.
+        self.open_aux()
+        aux = self.zone_bars()
+        self.assertEqual(len(aux), len(self.api.items["/v1/aux/feed"]))
+        self.assertIn(zf.html.escape("Synthetic aux top — shows first", quote=True), aux[0])
+        self.assertEqual(self.at.slider(key=f"{AUX_KEY}:og").value, 52)
+        self.assertEqual(self.owner_gets(), [zf.SCALE_PATH])
+        self.assertNotIn("pandas", sys.modules)
+
+    def test_ag_3_no_usable_scale_draws_nothing_new(self):
+        cases = {"404": lambda: self.api.get_errors.update({zf.SCALE_PATH: (404, {"error": "not found"})}),
+                 "503": lambda: self.api.get_errors.update({zf.SCALE_PATH: (503, {"error": "score scale unavailable"})}),
+                 "no zones": lambda: self.api.routes.update({zf.SCALE_PATH: dict(SCALE, coverage=[{"lo": "1", "hi": 100}])}),
+                 "no label map": lambda: self.api.routes.update({zf.SCALE_PATH: dict(SCALE, label_map=None)}),
+                 "labels not strings": lambda: self.api.routes.update(
+                     {zf.SCALE_PATH: dict(SCALE, label_map=[[90, ["high"]], [1, {"a": 1}]])}),
+                 "not an object": lambda: self.api.routes.update({zf.SCALE_PATH: ["x"]})}
+        for name, prepare in cases.items():
+            with self.subTest(case=name):
+                off = self.page_without_owner("For You", lambda: self.api.items["/v1/feed"].append(copy.deepcopy(RAISE_COV)))
+                zf.scale_json.clear()
+                prepare()
+                self.owner_on()
+                self.api.items["/v1/feed"].pop()  # the same cards as the off page
+                self.api.items["/v1/aux/feed"].pop()
+                self.api.items["/v1/feed"].append(dict(copy.deepcopy(RAISE_COV), owner_score=None))
+                self.run_app()
+                page = self.snapshot()
+                self.assertEqual([g for g in page["gets"] if g[0] == zf.SCALE_PATH], [(zf.SCALE_PATH, {})])
+                page["gets"] = [g for g in page["gets"] if g[0] != zf.SCALE_PATH]
+                self.assertEqual(page, off)
+                self.assertFalse(self.zone_bars())
+
+    def test_ag_4_save_posts_the_grade_and_the_slider_alone_posts_nothing(self):
+        self.owner_on()
+        self.run_app()
+        self.at.slider(key=f"{COV_KEY}:og").set_value(85)
+        self.run_app()
+        self.assertEqual(self.api.posts, [])
+        self.assertIn("Digest 70-89: in the main list", [c.value for c in self.at.caption])
+        self.at.button(key=f"{COV_KEY}:ogs").click()
+        self.run_app()
+        self.assertEqual([(p, b) for p, b, _ in self.api.posts],
+                         [("/v1/feedback", {"item_id": 7001, "owner_score": 85, "label": "medium", "ticker": "TST", "grade_id": 7101})])
+        self.open_aux()
+        self.at.slider(key=f"{AUX_KEY}:og").set_value(72)
+        self.run_app()
+        self.assertEqual(len(self.api.posts), 1)
+        self.at.button(key=f"{AUX_KEY}:ogs").click()
+        self.run_app()
+        self.assertEqual((self.api.posts[-1][0], self.api.posts[-1][1]),
+                         ("/v1/aux/feedback", {"item_id": 7501, "owner_score": 72, "label": "medium"}))
+        self.assertNotIn("pandas", sys.modules)
+
+    def test_ag_5_quick_grades_and_match_claude(self):
+        self.owner_on()
+        self.run_app()
+        for button, grade in ((f"{COV_KEY}:og95", 95), (f"{COV_KEY}:og80", 80), (f"{COV_KEY}:ogc", 45)):
+            self.at.button(key=button).click()
+            self.run_app()
+            self.assertEqual(self.api.posts[-1][1]["owner_score"], grade)
+        self.assertEqual([b["label"] for _, b, _ in self.api.posts], ["high", "medium", "low"])
+        # A card with no score has no Match Claude.
+        self.assertEqual(set(self.grade_buttons("cov-lbl-9-KTOS")), GRADE_ROW)
+        for it in self.api.items["/v1/feed"]:
+            labels = set(self.grade_buttons(zf.card_key(zf.COVERAGE, it)))
+            score = it.get("score")
+            self.assertEqual(labels, GRADE_ROW | ({f"Match Claude ({score})"} if score is not None else set()))
+        every = " ".join(b.label for b in self.at.button)
+        for word in ("55", "Reject 20", "Borderline", "Less", "Undo", "Confirm"):
+            self.assertNotIn(word, every)
+
+    def test_ag_6_toasts(self):
+        self.owner_on()
+        self.api.items["/v1/feed"][-1]["title"] = HOSTILE_TITLE
+        self.run_app()
+        lift = {"scope": {"kind": "source", "key": "syn_a"}, "n_agree": 3, "of": 3, "before": 0, "after": 2.4, "in_force": True}
+        cases = [(dict(lift), "Graded 85 · Digest. Similar cards on this source rise +2.4."),
+                 (dict(lift, in_force=False), "Graded 85 · Digest. Similar cards on this source rise +2.4 once the lift is on."),
+                 (dict(lift, n_agree=2, after=0), "Graded 85 · Digest. Raise 2 of 3 on this source."),
+                 (None, "Graded 85 · Digest.")]
+        for answer, toast in cases:
+            self.answer = {"ok": True, "feedback_id": 1, "lift": answer}
+            self.at.slider(key=f"{COV_KEY}:og").set_value(85)
+            self.at.button(key=f"{COV_KEY}:ogs").click()
+            self.run_app()
+            self.assertEqual([t.value for t in self.at.toast], [toast])
+        # A core with owner grades off answers without lift: the label alone was saved, and no grade row next run.
+        self.answer = {"ok": True, "feedback_id": 2}
+        self.at.button(key=f"{COV_KEY}:og80").click()
+        self.run_app()
+        self.assertEqual([t.value for t in self.at.toast], ["Saved as Medium (owner grades are off)."])
+        self.assertIs(self.at.session_state[zf.OWNER_ON], False)
+        self.run_app()
+        self.assertFalse(self.zone_bars())
+        self.assertFalse([s for s in self.at.slider if str(s.key).endswith(":og")])
+        for p in self.api.posts:
+            self.assertNotIn("title", p[1])
+        for t in self.at.toast:
+            self.assertNotIn("evil.example", t.value)
+        # A refused grade says so.
+        self.setUp()
+        self.owner_on()
+        self.api.post_errors["/v1/feedback"] = (400, "owner_score must be an integer from 1 to 100")
+        self.run_app()
+        self.at.button(key=f"{COV_KEY}:og95").click()
+        self.run_app()
+        self.assertEqual([t.value for t in self.at.toast], ["Grade not saved: owner_score must be an integer from 1 to 100"])
+
+    def test_ag_6_no_lift_key_turns_the_grade_row_off_on_that_run(self):
+        # To label with only the graded card: after the grade the list answers no rows, so the feed cannot say
+        # the switch is off; the grade's own answer (no lift key) must, and the kept card draws no grade row.
+        self.owner_on()
+        self.api.items["/v1/feed"] = [i for i in self.api.items["/v1/feed"] if i["item_id"] == 7001]
+        self.visit("To label")
+        self.assertIn(f"{COV_KEY}:og", [s.key for s in self.at.slider])
+        self.answer = {"ok": True, "feedback_id": 2}
+        self.at.button(key=f"{COV_KEY}:og80").click()
+        self.run_app()
+        self.assertEqual(self.api.feed_calls("/v1/feed")[-1].get("sort"), "to_label")
+        self.assertEqual(sum("TST synthetic contract note" in c for c in self.cards()), 1)
+        self.assertIs(self.at.session_state[zf.OWNER_ON], False)
+        self.assertFalse(self.zone_bars())
+        self.assertFalse([s for s in self.at.slider if str(s.key).endswith(":og")])
+        self.run_app()
+        self.assertIs(self.at.session_state[zf.OWNER_ON], False)
+        self.assertFalse([s for s in self.at.slider if str(s.key).endswith(":og")])
+
+    def test_ag_7_a_reason_or_note_after_a_grade_keeps_the_grade(self):
+        self.owner_on()
+        self.run_app()
+        self.at.button(key=f"{COV_KEY}:og95").click()
+        self.run_app()
+        self.at.selectbox(key=f"{COV_KEY}:rsn-up").set_value("missed_detail")
+        self.run_app()
+        self.assertEqual(self.api.posts[-1][1], {"item_id": 7001, "label": "high", "note": None, "ticker": "TST",
+                                                 "grade_id": 7101, "reason": "missed_detail", "owner_score": 95})
+        self.assertEqual(self.at.slider(key=f"{COV_KEY}:og").value, 95)
+        # A note saved under the grade's own label keeps it too.
+        self.at.text_area(key=f"{COV_KEY}:note").input("Synthetic note")
+        self.at.radio(key=f"{COV_KEY}:nl").set_value("high")
+        self.run_app()
+        self.at.button(key=f"{COV_KEY}:save").click()
+        self.run_app()
+        self.assertEqual(self.api.posts[-1][1], {"item_id": 7001, "label": "high", "note": "Synthetic note", "ticker": "TST",
+                                                 "grade_id": 7101, "owner_score": 95})
+        # A note saved under another label is the owner's new label, sent as today (no grade).
+        self.at.text_area(key=f"{COV_KEY}:note").input("Synthetic other note")
+        self.at.radio(key=f"{COV_KEY}:nl").set_value("low")
+        self.at.button(key=f"{COV_KEY}:save").click()
+        self.run_app()
+        self.assertEqual(self.api.posts[-1][1], {"item_id": 7001, "label": "low", "note": "Synthetic other note", "ticker": "TST",
+                                                 "grade_id": 7101})
+        # Auxiliary: the same.
+        self.open_aux()
+        self.at.button(key=f"{AUX_KEY}:og95").click()
+        self.run_app()
+        self.at.selectbox(key=f"{AUX_KEY}:rsn-up").set_value("missed_detail")
+        self.run_app()
+        self.assertEqual(self.api.posts[-1][:2], ("/v1/aux/feedback", {"item_id": 7501, "label": "high", "reason": "missed_detail",
+                                                                       "owner_score": 95}))
+
+    def test_ag_7_a_plain_label_after_a_grade_drops_it_from_later_reasons(self):
+        # To label keeps the card on screen: a label picked after the grade replaced it on the server, so a reason
+        # under that label (or back under the grade's label) carries no grade.
+        self.owner_on()
+        self.visit("To label")
+        self.at.button(key=f"{COV_KEY}:og95").click()
+        self.run_app()
+        self.at.selectbox(key=f"{COV_KEY}:rsn-up").set_value("missed_detail")
+        self.run_app()
+        self.assertEqual(self.api.posts[-1][1]["owner_score"], 95)
+        self.at.segmented_control(key=COV_KEY).set_value("low")
+        self.run_app()
+        self.assertNotIn("owner_score", self.api.posts[-1][1])
+        self.at.segmented_control(key=COV_KEY).set_value("high")
+        self.run_app()
+        self.at.selectbox(key=f"{COV_KEY}:rsn-up").set_value("missed_detail")
+        self.run_app()
+        self.assertEqual(self.api.posts[-1][1], {"item_id": 7001, "label": "high", "note": None, "ticker": "TST",
+                                                 "grade_id": 7101, "reason": "missed_detail"})
+
+    def test_ag_7_label_control_follows_the_grade_and_the_card_stays(self):
+        self.owner_on()
+        self.run_app()
+        self.at.segmented_control(key="cov-mode").set_value("To label")
+        self.run_app()
+        self.assertIn(COV_KEY, [s.key for s in self.at.segmented_control])
+        self.at.slider(key=f"{COV_KEY}:og").set_value(85)
+        self.at.button(key=f"{COV_KEY}:ogs").click()
+        self.run_app()
+        # To label leaves the graded card out on the server: it stays on screen, labelled Medium.
+        self.assertEqual(self.at.segmented_control(key=COV_KEY).value, "medium")
+        self.assertEqual(self.at.slider(key=f"{COV_KEY}:og").value, 85)
+        self.assertEqual(sum("TST synthetic contract note" in c for c in self.cards()), 1)
+        # For You: the label control shows the label the server now has.
+        self.at.segmented_control(key="cov-mode").set_value("For You")
+        self.run_app()
+        self.assertEqual(self.at.segmented_control(key=COV_KEY).value, "medium")
+        self.assertEqual(self.at.slider(key=f"{COV_KEY}:og").value, 85)
+
+    def open_tuning(self):
+        self.run_app()
+        self.at.switch_page("views/tuning.py")
+        start = len(self.api.gets)
+        self.run_app()
+        self.tuning_gets = [g for g, _, _ in self.api.gets[start:]]
+
+    def tuning_section(self) -> list[tuple[str, str]]:
+        nodes = [n for n in self.at.main if not isinstance(n, Block)]
+        md = [n.value if n.type == "markdown" else None for n in nodes]
+        if "##### Your tuning" not in md:
+            return []
+        start, end = md.index("##### Your tuning"), md.index("##### Calibration")
+        return [(n.type, n.value) for n in nodes[start + 1:end]]
+
+    def test_ag_8_your_tuning_on_the_tuning_page(self):
+        self.owner_on()
+        self.open_tuning()
+        md = [m.value for m in self.at.markdown]
+        self.assertLess(md.index("##### Your tuning"), md.index("##### Calibration"))
+        self.assertLess(md.index("##### Grader"), md.index("##### Ledger"))
+        self.assertLess(md.index("##### Ledger"), md.index("##### Recall"))
+        self.assertEqual(self.tuning_gets, [zf.TUNE_STATE_PATH, "/v1/calibration", "/v1/expansion/candidates", "/v1/source-yield",
+                                            "/v1/left-out", "/v1/ledger", "/v1/recall"])
+        section = self.tuning_section()
+        self.assertEqual({t for t, _ in section}, {"text", "markdown"})
+        self.assertEqual([v for t, v in section if t == "text"], zf.your_tuning_parts(TUNE_STATE)[0])
+        tables = [v for t, v in section if t == "markdown"]
+        self.assertEqual(len(tables), 2)
+        self.assertIn("&lt;img src=x&gt;", tables[0])
+        self.assertNotIn("<img", tables[0])
+        self.assertIn("<td>+12.3</td>", tables[1])
+        self.assertNotIn("pandas", sys.modules)
+        # Nothing to press or type in it: the page's buttons are the ones it has without the section.
+        buttons = [(b.key, b.label) for b in self.at.button]
+        before = self.page_without_owner("tuning", self.owner_on)
+        self.assertEqual(before["button"], buttons)
+
+    def test_ag_8_off_sentence_empty_state_and_refusals(self):
+        self.api.routes[zf.TUNE_STATE_PATH] = dict(TUNE_STATE, lift_switch="off")
+        self.owner_on()
+        self.open_tuning()
+        self.assertIn("Lift is off: your grades place their own card; the lifts below apply once it is on.",
+                      [t.value for t in self.at.text])
+        self.setUp()
+        self.api.routes[zf.TUNE_STATE_PATH] = dict(TUNE_STATE, labels_in_force={"coverage": 0, "aux": 0}, scopes=[],
+                                                   gap={"coverage": [], "aux": []})
+        self.owner_on()
+        self.open_tuning()
+        self.assertEqual(self.tuning_section(), [("text", "Lift is on."), ("text", "No owner grades in force yet."),
+                                                 ("text", "As of Jan 12 10:00 UTC.")])
+        for status, body in ((409, {"error": "owner grades are off"}), (404, {"error": "not found"})):
+            with self.subTest(status=status):
+                self.setUp()
+                self.api.get_errors[zf.TUNE_STATE_PATH] = (status, body)
+                self.owner_on()
+                self.open_tuning()
+                self.assertEqual(self.owner_gets()[-1], zf.TUNE_STATE_PATH)
+                self.assertNotIn("##### Your tuning", [m.value for m in self.at.markdown])
+                self.assertFalse([c.value for c in self.at.caption if c.value.startswith("Your tuning")])
+                if status == 409:
+                    self.assertNotIn(zf.OWNER_ON, self.at.session_state)
+                else:
+                    self.assertIs(self.at.session_state[zf.OWNER_ON], True)
+        self.setUp()
+        self.api.get_errors[zf.TUNE_STATE_PATH] = (500, {"error": "synthetic"})
+        self.owner_on()
+        self.open_tuning()
+        self.assertIn("Your tuning unavailable: 500 Client Error", [c.value for c in self.at.caption])
+        self.assertNotIn("##### Your tuning", [m.value for m in self.at.markdown])
+
+    def test_ag_8_tuning_first_in_a_session_shows_no_your_tuning(self):
+        self.owner_on()
+        self.at.switch_page("views/tuning.py")
+        self.run_app()
+        self.assertNotIn("##### Your tuning", [m.value for m in self.at.markdown])
+        self.assertEqual(self.owner_gets(), [])
+
+    def guide(self) -> tuple[list[str], list[str]]:
+        pop = next(p for p in self.at.get("popover") if p.proto.popover.label == "How labels work")
+        return [c.value for c in pop.caption], [t.value for t in pop.text]
+
+    def test_ag_10_how_labels_work_gains_the_note_and_zones_only_when_on(self):
+        self.run_app()
+        captions, texts = self.guide()
+        self.assertNotIn(SCALE["note"], captions)
+        self.assertEqual(texts, [])
+        self.setUp()
+        self.owner_on()
+        self.run_app()
+        captions, texts = self.guide()
+        self.assertEqual(captions[-1], SCALE["note"])
+        self.assertEqual(texts, [zf.zone_text(z) for z in SCALE["coverage"]])
+        self.assertEqual(self.owner_gets(), [zf.SCALE_PATH])

@@ -13,6 +13,9 @@ the portal's /p/archive. The Coverage page shows /v1/ops as its grader strip and
 /v1/news-ops as its ops strip. Brief reads /v1/brief and /v1/calendar. Every page
 (Coverage, Brief, Auxiliary, Tuning) also reads /v1/ops for the grader banner at
 the top. A route an older zenith-core lacks shows "not available yet".
+Owner grades (1-100, raise only): only while the feeds' rows carry owner_score (zenith-core's
+OWNER_GRADES on), the cards read /v1/scale and post owner_score through the label routes, and
+Tuning reads /v1/tune/state first ("Your tuning", read only). Otherwise none of it is requested or drawn.
 Titles, excerpts and grader text are untrusted: every string that reaches HTML
 is escaped, links must be http(s), and excerpts render as plain text.
 """
@@ -107,6 +110,17 @@ RAISE_LABELS = ("medium", "too_low")
 DEMOTE_POINTS = 15
 # Session key: whether the last feed answer was built with the raise in effect.
 RAISE_ON = "raise_on"
+# Session key: whether the last feed answer's rows carry owner_score (zenith-core sends the key,
+# null or not, only while its OWNER_GRADES switch is on). The grade controls and "Your tuning"
+# are drawn only while it is True.
+OWNER_ON = "owner_on"
+# The grade scale (zones, fixed note, label map) and the owner's tuning, read only while OWNER_ON.
+SCALE_PATH = "/v1/scale"
+TUNE_STATE_PATH = "/v1/tune/state"
+# The quick grades beside "Save grade" (raise only: no lower step).
+QUICK_GRADES = ((95, "Lead 95"), (80, "Digest 80"))
+# Session key: the full run whose /v1/scale GET failed, so the other cards of that run do not ask again.
+SCALE_MISS = "scale_miss"
 # Session key: the number of the current full app run (begin_run). A fragment-only rerun
 # keeps it, so feed() can tell whether its label guide placeholder is still the latest one.
 FULL_RUN = "full_run"
@@ -261,8 +275,9 @@ def reason_choices(label: str | None) -> list[str]:
 
 
 def label_request(page: FeedPage, it: dict, label: str, note: str | None = None,
-                  reason: str | None = None) -> tuple[str, dict]:
-    """(path, body) of the POST that records a label (and its optional reason) for this card."""
+                  reason: str | None = None, owner_score: int | None = None) -> tuple[str, dict]:
+    """(path, body) of the POST that records a label (and its optional reason) for this card. owner_score: the
+    owner's grade a re-post of the grade's own label keeps (owner grades on only); None sends today's body."""
     if page.kind == "aux":
         # Recorded against the item's current auxiliary grade server-side.
         body = {"item_id": it["item_id"], "label": label}
@@ -275,7 +290,165 @@ def label_request(page: FeedPage, it: dict, label: str, note: str | None = None,
             body["grade_id"] = it["grade_id"]
     if reason:
         body["reason"] = reason
+    if owner_score is not None:
+        body["owner_score"] = owner_score
     return page.feedback_path, body
+
+
+# ---- owner grades 1-100 (raise only; drawn only while the feeds carry owner_score) ----------
+def feed_owner_on(answers) -> bool | None:
+    """True when any row of any feed answer carries the owner_score key (null counts), False when
+    rows came back and none has it, None when there were no rows (the previous value stands)."""
+    rows = [r for a in answers or [] if isinstance(a, dict) and isinstance(a.get("items"), list)
+            for r in a["items"] if isinstance(r, dict)]
+    if not rows:
+        return None
+    return any("owner_score" in r for r in rows)
+
+
+def _int_1_100(v) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool) and 1 <= v <= 100
+
+
+def scale_label_map(scale) -> list[tuple[int, str]]:
+    """The /v1/scale label map as [(min, label)], keeping only rows the label control offers; [] when unusable."""
+    rows = scale.get("label_map") if isinstance(scale, dict) else None
+    if not isinstance(rows, list):
+        return []
+    return [(r[0], r[1]) for r in rows if isinstance(r, (list, tuple)) and len(r) == 2 and _int_1_100(r[0])
+            and isinstance(r[1], str) and r[1] in dict(LABELS)]
+
+
+def label_for(o, label_map) -> str | None:
+    """The label stored with grade o: the first [min, label] of /v1/scale's map with o >= min (no copy kept here)."""
+    for row in label_map or []:
+        if isinstance(row, (list, tuple)) and len(row) == 2 and isinstance(row[0], int) and o >= row[0]:
+            return row[1]
+    return None
+
+
+def scale_zones(scale, kind: str) -> list[dict]:
+    """The slider's zones for this page kind ("aux" or the coverage default): rows whose lo and hi are
+    integers within 1-100. An empty list means no slider."""
+    zones = scale.get("aux" if kind == "aux" else "coverage") if isinstance(scale, dict) else None
+    if not isinstance(zones, list):
+        return []
+    return [z for z in zones if isinstance(z, dict) and _int_1_100(z.get("lo")) and _int_1_100(z.get("hi"))
+            and z["lo"] <= z["hi"]]
+
+
+def zone_of(o, zones) -> dict | None:
+    return next((z for z in zones or [] if z["lo"] <= o <= z["hi"]), None)
+
+
+def zone_text(z: dict) -> str:
+    """ "Digest 70-89: in For You at the default Signal line" (plain text)."""
+    return f"{one_line(z.get('label'))} {z['lo']}-{z['hi']}: {one_line(z.get('does'))}"
+
+
+def _clamp_grade(v) -> int:
+    return max(1, min(100, int(round(v))))
+
+
+def grade_default(it: dict) -> int:
+    """Where the slider opens: the owner's last grade, else the grader's score, else 50, within 1-100."""
+    for v in (it.get("owner_score"), it.get("score")):
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            return _clamp_grade(v)
+    return 50
+
+
+def zone_bar_html(zones, value) -> str:
+    """The zone bar over the slider, 1 on the left: one segment per zone, as wide as its range, its
+    meaning and effect on hover, the value's zone marked z-on. Every string is escaped."""
+    spans = []
+    for z in sorted(zones, key=lambda z: z["lo"]):
+        band = z.get("band") if z.get("band") in BANDS else "other"
+        on = " z-on" if z["lo"] <= value <= z["hi"] else ""
+        tip = html.escape(f"{one_line(z.get('meaning'))} — {one_line(z.get('does'))}", quote=True)
+        spans.append(f'<span class="z-zone z-{band}{on}" style="flex:{int(z["hi"]) - int(z["lo"]) + 1}" '
+                     f'title="{tip}">{html.escape(one_line(z.get("label")))}</span>')
+    return f'<div class="z-zones">{"".join(spans)}</div>'
+
+
+def grade_request(page: FeedPage, it: dict, o: int, label_map) -> tuple[str, dict]:
+    """(path, body) of the POST that records grade o. The grade's own label goes with it, so a core whose
+    switch was turned off since saves the label alone instead of refusing the grade."""
+    if page.kind == "aux":
+        return page.feedback_path, {"item_id": it["item_id"], "owner_score": o, "label": label_for(o, label_map)}
+    body = {"item_id": it["item_id"], "owner_score": o, "label": label_for(o, label_map),
+            "ticker": it.get("grade_ticker") or it["ticker"]}
+    if it.get("grade_id") is not None:
+        body["grade_id"] = it["grade_id"]
+    return page.feedback_path, body
+
+
+def _real(v):
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def grade_toast(o: int, zone, answer, label_map, score) -> str:
+    """What a grade did: "Graded 85 · Digest.", then how it moved the card's source or company toward
+    the lift (zenith-core's lift object). An answer without lift is a core with owner grades off: the
+    label alone was saved. Never a title or a scope key."""
+    answer = answer if isinstance(answer, dict) else {}
+    if "lift" not in answer:
+        label = label_for(o, label_map)
+        return f"Saved as {LABEL_TEXT.get(label, label)} (owner grades are off)."
+    name = one_line(zone.get("label")) if isinstance(zone, dict) else ""
+    text = f"Graded {o} · {name}." if name else f"Graded {o}."
+    lift = answer.get("lift")
+    scope = lift.get("scope") if isinstance(lift, dict) else None
+    kind = scope.get("kind") if isinstance(scope, dict) else None
+    if kind not in ("source", "company"):
+        return text
+    before, after = _real(lift.get("before")), _real(lift.get("after"))
+    if before is not None and after is not None and after > before:
+        tail = "." if lift.get("in_force") is True else " once the lift is on."
+        return f"{text} Similar cards on this {kind} rise +{after:g}{tail}"
+    n, of, score = _real(lift.get("n_agree")), _real(lift.get("of")), _real(score)
+    if score is not None and o > score and n is not None and of is not None and n < of:
+        return f"{text} Raise {n:g} of {of:g} on this {kind}."
+    return text
+
+
+def _tenth(v, signed: bool = False) -> str:
+    v = _real(v)
+    if v is None:
+        return "-"
+    return f"{v:+.1f}" if signed else f"{v:.1f}"
+
+
+def your_tuning_parts(state) -> tuple[list[str], list[list], dict[str, list[list]]]:
+    """(plain-text lines, scope rows, gap rows by pipeline) for "Your tuning", from /v1/tune/state.
+    Read only: what the lift does with the owner's raises, never a control."""
+    state = state if isinstance(state, dict) else {}
+    params = state.get("params") if isinstance(state.get("params"), dict) else {}
+    k = params.get("k") if _real(params.get("k")) is not None else "?"
+    days = params.get("max_age_days") if _real(params.get("max_age_days")) is not None else "?"
+    lines = ["Lift is on." if state.get("lift_switch") == "on" else
+             "Lift is off: your grades place their own card; the lifts below apply once it is on."]
+    scopes = [s for s in state.get("scopes") or [] if isinstance(s, dict)] if isinstance(state.get("scopes"), list) else []
+    rows = [[one_line(s.get("pipeline")), one_line(s.get("scope_kind")), one_line(s.get("scope_key")),
+             f"+{_tenth(s.get('lift'))}", f"{_num(s.get('n_agree'))} of {k}", "yes" if s.get("applied") is True else "no"]
+            for s in scopes]
+    gap = state.get("gap") if isinstance(state.get("gap"), dict) else {}
+    gaps = {}
+    for p in ("coverage", "aux"):
+        weeks = [w for w in gap.get(p) or [] if isinstance(w, dict)] if isinstance(gap.get(p), list) else []
+        if weeks:
+            gaps[p] = [[one_line(w.get("week")), _num(w.get("n")), _tenth(w.get("mean_signed"), True), _tenth(w.get("mean_abs"))]
+                       for w in weeks]
+    force = state.get("labels_in_force")
+    parts = force if isinstance(force, dict) else {}
+    total = sum(_num(parts.get(p)) for p in ("coverage", "aux")) if parts else _num(force)
+    if not rows and not gaps and not total:
+        lines.append("No owner grades in force yet.")
+    else:
+        split = f" (coverage {_num(parts.get('coverage'))}, auxiliary {_num(parts.get('aux'))})" if parts else ""
+        lines.append(f"{_plural(total, 'raise')} in force over the last {days} days{split}.")
+    lines.append(f"As of {utc_text(state.get('as_of'))}.")
+    return lines, rows, gaps
 
 
 def card_reason(it: dict) -> str | None:
@@ -1937,10 +2110,42 @@ def get_json(path: str, params: tuple) -> dict:
     return r.json()
 
 
+# The grade scale changes only with a rubric deploy: kept for an hour, and get_json.clear() leaves it.
+# Read only while the feeds carry owner_score (owner_scale), so the app never asks for it otherwise.
+@st.cache_data(ttl=3600, show_spinner=False)
+def scale_json() -> dict:
+    r = requests.get(f"{api_base()}{SCALE_PATH}", headers=auth_headers(), timeout=20)
+    r.raise_for_status()
+    return r.json()
+
+
+def owner_scale() -> dict | None:
+    """/v1/scale for the grade controls, or None when it cannot answer. A failed GET is not asked
+    again by the other cards of the same full run."""
+    run = (st.session_state.get(FULL_RUN),)
+    if st.session_state.get(SCALE_MISS) == run:
+        return None
+    try:
+        scale = scale_json()
+    except Exception:  # noqa: BLE001
+        st.session_state[SCALE_MISS] = run
+        return None
+    return scale if isinstance(scale, dict) else None
+
+
 def is_not_found(e: Exception) -> bool:
     """True for a 404: the route is newer than the zenith-core that answered."""
     status = getattr(getattr(e, "response", None), "status_code", None)
     return status == 404 or str(e).startswith("404")
+
+
+def status_of(e: Exception) -> int | None:
+    """The HTTP status of a failed request: its response's, else the leading 3 digits of its text."""
+    status = getattr(getattr(e, "response", None), "status_code", None)
+    if isinstance(status, int):
+        return status
+    m = re.match(r"\d{3}", str(e))
+    return int(m.group()) if m else None
 
 
 def optional_json(path: str, params: tuple = ()) -> tuple[dict | None, str | None]:
@@ -1965,8 +2170,26 @@ def post_json(path: str, body: dict) -> None:
     get_json.clear()
 
 
-def post_label(page: FeedPage, it: dict, label: str, note: str | None = None, reason: str | None = None) -> None:
-    post_json(*label_request(page, it, label, note, reason))
+def post_answer(path: str, body: dict) -> dict:
+    """post_json that also returns the answer (an owner grade's carries `lift`); {} when it has no JSON object."""
+    r = requests.post(f"{api_base()}{path}", headers=auth_headers(), json=body, timeout=20)
+    if r.status_code >= 400:
+        try:
+            reason = r.json().get("error")
+        except Exception:  # noqa: BLE001
+            reason = None
+        raise RuntimeError(reason or f"HTTP {r.status_code}")
+    try:
+        answer = r.json()
+    except Exception:  # noqa: BLE001
+        answer = {}
+    get_json.clear()
+    return answer if isinstance(answer, dict) else {}
+
+
+def post_label(page: FeedPage, it: dict, label: str, note: str | None = None, reason: str | None = None,
+               owner_score: int | None = None) -> None:
+    post_json(*label_request(page, it, label, note, reason, owner_score))
 
 
 def fetch_items(page: FeedPage, params: dict, picked: tuple) -> list[dict]:
@@ -1974,10 +2197,19 @@ def fetch_items(page: FeedPage, params: dict, picked: tuple) -> list[dict]:
         data = get_json(page.feed_path, tuple(sorted(params.items())))
         # The guide, the label help and the toast follow the feed's raise_on.
         st.session_state[RAISE_ON] = feed_raise_on([data])
+        _note_owner([data])
         return data["items"]
     answers = [get_json(page.feed_path, tuple(sorted({**params, page.filter_param: p}.items()))) for p in picked]
     st.session_state[RAISE_ON] = feed_raise_on(answers)
+    _note_owner(answers)
     return merge_items((a["items"] for a in answers), params.get("sort"))
+
+
+def _note_owner(answers) -> None:
+    # Whether the feed's rows carry owner_score; an answer with no rows keeps the last value.
+    on = feed_owner_on(answers)
+    if on is not None:
+        st.session_state[OWNER_ON] = on
 
 
 def raise_on_now() -> bool:
@@ -2029,14 +2261,27 @@ def _kept_key(page: FeedPage) -> str:
     return f"{page.kind}-kept"
 
 
-def _remember(page: FeedPage, it: dict, key: str, label: str | None, reason: str | None, note=None) -> None:
+def _remember(page: FeedPage, it: dict, key: str, label: str | None, reason: str | None, note=None,
+              owner_score: int | None = None) -> None:
     # To label leaves labelled cards out, and For You drops a card labelled Noise (or one
     # that was in only by your High): one labelled here stays on screen (with its new
     # label) until the sort or filter changes, so its reason can still be set.
     card = {**it, "label": label, "my_reason": reason}
     if note is not None:
         card["label_note"] = note or None
+    if owner_score is not None or "owner_score" in it:
+        # Owner grades on: the grade the server's latest row now holds (None after a label sent without one).
+        card["owner_score"] = owner_score
     st.session_state.setdefault(_kept_key(page), {})[key] = card
+
+
+def _kept_grade(it: dict, label: str | None) -> int | None:
+    """The owner's grade that a re-post of this card's label (a reason, a note) carries, so the new latest row
+    keeps it: only while owner grades are on, and only under the label stored with that grade."""
+    if st.session_state.get(OWNER_ON) is not True or label is None or it.get("label") != label:
+        return None
+    o = it.get("owner_score")
+    return o if _int_1_100(o) else None
 
 
 def _on_label(page: FeedPage, it: dict, key: str) -> None:
@@ -2064,14 +2309,15 @@ def _on_reason(page: FeedPage, it: dict, key: str, rkey: str) -> None:
     label, reason = st.session_state.get(f"{key}:srv"), st.session_state.get(rkey)
     if not label or reason == st.session_state.get(f"{rkey}:srv"):
         return
+    owner = _kept_grade(it, label)
     try:
-        post_label(page, it, label, it.get("label_note") or None, reason)
+        post_label(page, it, label, it.get("label_note") or None, reason, owner)
     except Exception as e:  # noqa: BLE001
         st.session_state[rkey] = st.session_state.get(f"{rkey}:srv")
         _flash(f"Reason not saved: {e}", error=True)
         return
     st.session_state[f"{rkey}:srv"] = reason
-    _remember(page, it, key, label, reason)
+    _remember(page, it, key, label, reason, owner_score=owner)
     _flash(f"Reason saved: {REASON_TEXT[reason]}" if reason else "Reason cleared")
 
 
@@ -2084,15 +2330,17 @@ def _on_note(page: FeedPage, it: dict, key: str) -> None:
     note = (st.session_state.get(f"{key}:note") or "").strip()
     # The saved reason goes with the note while the label it belongs to stays.
     reason = card_reason(it) if it.get("label") == value else None
+    # So does the owner's grade (owner grades on), under the label stored with it.
+    owner = _kept_grade(it, value)
     try:
-        post_label(page, it, value, note or None, reason)
+        post_label(page, it, value, note or None, reason, owner)
     except Exception as e:  # noqa: BLE001
         _flash(f"Note not saved: {e}", error=True)
         return
     st.session_state[key] = value
     st.session_state[f"{key}:srv"] = value
     st.session_state[f"{key}:note"] = ""
-    _remember(page, it, key, value, reason, note)
+    _remember(page, it, key, value, reason, note, owner)
     _flash(note_toast(before, value, **_raise_kw(page, it)))
 
 
@@ -2212,6 +2460,7 @@ def render_card(page: FeedPage, it: dict) -> None:
             st.caption("Pick a label to save the note with.")
         st.button("Save", key=f"{key}:save", on_click=_on_note, args=(page, it, key), disabled=picked is None)
     reason_picker(page, it, key)
+    owner_controls(page, it, key)
 
 
 def reason_picker(page: FeedPage, it: dict, key: str) -> None:
@@ -2229,6 +2478,61 @@ def reason_picker(page: FeedPage, it: dict, key: str) -> None:
     st.container(key=f"zreason-{key}").selectbox(
         "Reason", choices, index=None, format_func=REASON_TEXT.get, key=rkey, placeholder="Reason (optional)",
         label_visibility="collapsed", width=220, on_change=_on_reason, args=(page, it, key, rkey))
+
+
+def owner_controls(page: FeedPage, it: dict, key: str) -> None:
+    """Under the label row, only while the feeds carry owner_score and /v1/scale answered: the zone bar,
+    the "Your grade" slider (moving it posts nothing), Save grade, the quick grades and Match Claude, and
+    the slider value's zone. A grade only raises: below the card's own placement it never moves it down."""
+    if st.session_state.get(OWNER_ON) is not True:
+        return
+    scale = owner_scale()
+    zones = scale_zones(scale, page.kind)
+    if not zones or not scale_label_map(scale):
+        return
+    og, seen = f"{key}:og", f"{key}:ogsrv"
+    # The slider opens at the card's grade, and follows it when the server's value changes.
+    start = grade_default(it)
+    if og not in st.session_state or st.session_state.get(seen) != start:
+        st.session_state[og] = start
+        st.session_state[seen] = start
+    value = st.session_state[og]
+    st.markdown(zone_bar_html(zones, value), unsafe_allow_html=True)
+    row = st.container(horizontal=True, gap="small", vertical_alignment="center", key=f"zgrade-{key}")
+    row.slider("Your grade", 1, 100, key=og, label_visibility="collapsed")
+    row.button("Save grade", key=f"{key}:ogs", on_click=_on_grade, args=(page, it, key, None))
+    for v, text in QUICK_GRADES:
+        row.button(text, key=f"{key}:og{v}", on_click=_on_grade, args=(page, it, key, v))
+    score = _real(it.get("score"))
+    if score is not None:
+        row.button(f"Match Claude ({score:g})", key=f"{key}:ogc", on_click=_on_grade, args=(page, it, key, _clamp_grade(score)))
+    zone = zone_of(st.session_state.get(og, value), zones)
+    if zone:
+        st.caption(zone_text(zone))
+
+
+def _on_grade(page: FeedPage, it: dict, key: str, value) -> None:
+    o = value if value is not None else st.session_state.get(f"{key}:og")
+    scale = owner_scale()
+    label_map, zones = scale_label_map(scale), scale_zones(scale, page.kind)
+    if not _int_1_100(o) or not label_map:
+        _flash("Grade not saved: the grade scale is unavailable", error=True)
+        return
+    try:
+        answer = post_answer(*grade_request(page, it, o, label_map))
+    except Exception as e:  # noqa: BLE001
+        _flash(f"Grade not saved: {e}", error=True)
+        return
+    label = label_for(o, label_map)
+    st.session_state[f"{key}:srv"] = label
+    st.session_state[key] = label
+    st.session_state[f"{key}:og"] = o
+    # The kept card holds the grade the server stored (none when it saved the label alone).
+    _remember(page, it, key, label, None, "", o if "lift" in answer else None)
+    _flash(grade_toast(o, zone_of(o, zones), answer, label_map, it.get("score")))
+    if "lift" not in answer:
+        # A core with owner grades off saved the label alone: no grade controls until the feed says otherwise.
+        st.session_state[OWNER_ON] = False
 
 
 # ---- page -----------------------------------------------------------------------
@@ -2320,6 +2624,14 @@ def show_label_guide(guide, run) -> None:
         for name, text in label_guide(raise_on):
             st.markdown(f"**{name}:** {text}")
         st.caption(label_guide_footer(raise_on))
+        # Owner grades on: the slider's fixed note and its zones, as plain text (never Markdown).
+        if st.session_state.get(OWNER_ON) is True:
+            scale = owner_scale()
+            zones = scale_zones(scale, "coverage")
+            if zones and scale_label_map(scale) and isinstance(scale.get("note"), str):
+                st.caption(scale["note"])
+                for z in zones:
+                    st.text(zone_text(z))
 
 
 def health_strip() -> None:
@@ -2928,6 +3240,33 @@ def tuning_ledger() -> None:
         st.text(line)
 
 
+TUNE_PIPES = {"coverage": "Coverage", "aux": "Auxiliary"}
+
+
+def your_tuning() -> None:
+    """Tuning page, first, only while the feeds carry owner_score: what the lift does with your
+    raises (/v1/tune/state), read only. 409 (owner grades off) and 404 draw nothing."""
+    if st.session_state.get(OWNER_ON) is not True:
+        return
+    try:
+        state = get_json(TUNE_STATE_PATH, ())
+    except Exception as e:  # noqa: BLE001
+        status = status_of(e)
+        if status == 409:
+            st.session_state.pop(OWNER_ON, None)
+        elif status != 404:
+            st.caption(f"Your tuning unavailable: {e}")
+        return
+    lines, scopes, gaps = your_tuning_parts(state)
+    st.markdown("##### Your tuning")
+    for line in lines:
+        st.text(line)
+    if scopes:
+        _table(["Pipeline", "Scope", "Key", "Lift", "Agreeing raises", "Applied"], scopes, wrap=2)
+    for p, rows in gaps.items():
+        _table([f"{TUNE_PIPES[p]} week", "Grades", "You minus Claude", "Average gap"], rows)
+
+
 def render_tuning() -> None:
     grader_banner()
     with st.sidebar:
@@ -2939,6 +3278,7 @@ def render_tuning() -> None:
             st.rerun()
     _show_flash()
     st.markdown("#### Tuning")
+    your_tuning()
     st.markdown("##### Calibration")
     tuning_calibration()
     st.markdown("##### Expansion queue")
