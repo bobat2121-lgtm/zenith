@@ -19,6 +19,7 @@
 import { SEAL_TRIGGERS, EVIDENCE_SEAL_TRIGGERS, universeFor } from "./ledger.js";
 import { intakeCheck, traceOn } from "./intake-trace.js"; // INTAKE_TRACE: the intake tile
 import { triageCheck } from "./triage.js"; // TRIAGE: the triage tile
+import { figuresQuotedCheck, tileMode } from "./grounding-tile.js"; // GRADE_CHECKS: the figures_quoted tile
 import { LEDGER_CURRENT_SQL } from "./ledger-backfill.js";
 import { textKeptCheck, textCutsCheck } from "./text-checks.js"; // document store (DOC_STORE), cut record (CUT_MANIFEST): text tiles
 import { json, nowIso, universeSql, HELD_SQL, rivalDroppedSql, rivalOnCoverageSql } from "./lib.js";
@@ -26,7 +27,7 @@ import { whyKeptCheck } from "./why-kept.js"; // FULL_WHY: the why_kept tile
 
 // The checks, in the order they run (partition reads what events and retractions wrote).
 export const CHECKS = Object.freeze(["seal", "evidence_seal", "counts", "conservation", "events", "retractions", "partition", "stamps",
-  "versions", "journal", "runs", "valve_coverage", "valve_aux", "text_kept", "intake", "triage", "text_cuts", "why_kept"]);
+  "versions", "journal", "runs", "valve_coverage", "valve_aux", "text_kept", "intake", "triage", "text_cuts", "why_kept", "figures_quoted"]);
 // Rows written by POST /v1/admin/ledger {action: "report"} (the backup tool, the reachability check).
 export const REPORTED = Object.freeze(["backup", "reachable"]);
 // RECALL_CHECK: rows the weekly recall check writes (recall-standing.js), dated by the Monday of the week it checked.
@@ -59,6 +60,7 @@ const LABEL = Object.freeze({
   ran: "The daily check ran",
   text_kept: "Every fetched text is kept",
   text_cuts: "Graded items whose excerpt left out a figure or a filing item",
+  figures_quoted: "Every figure is quoted (shadow)", // GRADE_CHECKS
   backup: "The local copy is whole",
   why_kept: "Grader notes kept in full", // FULL_WHY
   reachable: "Every grade can be reached",
@@ -604,6 +606,7 @@ async function valveCheck(c, pipe) {
 const RUNNERS = {
   text_kept: textKeptCheck, // document store (DOC_STORE)
   text_cuts: textCutsCheck, // cut record (CUT_MANIFEST)
+  figures_quoted: figuresQuotedCheck, // GRADE_CHECKS (grounding-tile.js)
   seal: sealCheck, evidence_seal: evidenceSealCheck, counts: countsCheck, conservation: conservationCheck, events: eventsCheck,
   retractions: retractionsCheck, partition: partitionCheck, stamps: stampsCheck, versions: versionsCheck, journal: journalCheck, runs: runsCheck,
   why_kept: whyKeptCheck, // FULL_WHY (why-kept.js)
@@ -627,6 +630,7 @@ async function writeRow(c, row) {
 export async function runChecks(env, { now = Date.now(), day, dry = true, deps = {} } = {}) {
   const c = { db: env.DB, news: env.NEWS, trace: traceOn(env), now: Number(now), day: day ?? dayOf(Number(now) - DAY), dry: dry !== false, deps, universe: universeFor(),
     writeFailed: 0 };
+  c.figures = tileMode(env); // GRADE_CHECKS: the figures_quoted tile reads its mode here
   const start = Date.now();
   const rows = [];
   for (const id of CHECKS) {
