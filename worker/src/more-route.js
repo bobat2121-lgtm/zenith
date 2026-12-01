@@ -5,10 +5,19 @@
 // recorded after the response. No route returns a document body except the window text, to a lease holder.
 //
 // Switch MORE_READS (trimmed, lower-cased; unset or unknown = off): on | coverage | aux. Off for the
-// request's pipeline, every request answers exactly the bytes of an unknown path (404) with no statement;
-// the replay pipeline is not served here. A malformed body is 400 with no statement. Everything else is
-// HTTP 200 with a status, inside one MORE_TIMER race: on a timeout or an error the answer is
-// { status: "refused", reason: "unavailable" } and never carries text.
+// request's pipeline, every request answers exactly the bytes of an unknown path (404) with no statement.
+// A malformed body is 400 with no statement. Everything else is HTTP 200 with a status, inside one
+// MORE_TIMER race: on a timeout or an error the answer is { status: "refused", reason: "unavailable" } and
+// never carries text.
+//
+// The replay pipeline ignores MORE_READS: it is served only to a replay claim of a grounding arm that lists
+// `more` (ground-switch.js variantOf). With GROUND_REPLAY not on, the 404 bytes and no statement; a malformed
+// body is 400; then, inside the race, the lease row by claim id and golden id (it names the replay and the
+// pass, so the replay is found by its claim, never by the armed replay); no row, no arm or an arm without
+// `more` (or a failure before the arm is known) gives the 404 bytes. Then the rules below with that row: the
+// universe must match, the document is the golden item's usable stored document (golden-docs.js, id at most
+// the arm's docs_max_id, the claimed excerpt's hash), there is no claim stamp (no run cap), and every row
+// records the replay id and pass of the lease row.
 //
 // Body { pipeline, item_id, claim_id, run_id?, doc?, window? }; no window = the window map. The body's
 // run_id is ignored: the run cap counts by the run id of the item's claim stamp (claim_inputs), so a caller
@@ -21,6 +30,8 @@ import { json } from "./lib.js";
 import { sha256Hex } from "./ledger.js";
 import { ledgerUniverse } from "./grade-current.js";
 import { moreOn, windowsOf, windowMap } from "./doc-windows.js";
+import { serverOn, variantOf } from "./ground-switch.js";
+import { REPLAY_DOC_SQL } from "./golden-docs.js";
 export { moreViewOn } from "./item-record.js"; // MORE_VIEW: the one switch reader, for the more_reads tile
 
 export const MORE_TIMER = { ms: 5_000 };
@@ -45,6 +56,8 @@ export const LEASE_SQL = {
   coverage: "SELECT universe_id, claim_id, claimed_until, state, excerpt, excerpt_status FROM items WHERE id = ?1",
   aux: "SELECT universe_id, claim_id, claimed_until, state, excerpt, excerpt_status FROM aux_items WHERE id = ?1",
 };
+// The replay lease: the queue row of the golden item in the claim, with its replay, pass and golden excerpt.
+export const REPLAY_LEASE_SQL = "SELECT q.replay_id, q.pass, q.claimed_until, q.state, g.universe_id, g.excerpt, g.excerpt_status FROM replay_queue q JOIN golden_items g ON g.id = q.golden_id WHERE q.claim_id = ?1 AND q.golden_id = ?2 LIMIT 1";
 // The run id of the item's claim stamp (unique claim_inputs_claim; its partial condition is kind = 'claim').
 export const STAMP_RUN_SQL = "SELECT run_id FROM claim_inputs WHERE pipeline = ?1 AND claim_id = ?2 AND item_id = ?3 AND kind = 'claim' LIMIT 1";
 // The item's stored document: the one the cut line named (?4), else the newest.
@@ -83,7 +96,7 @@ const absent = (v) => v === undefined || v === null;
 
 // The request, or null when the body is malformed.
 function parse(body) {
-  if (!isObj(body) || !LIVE.includes(body.pipeline)) return null;
+  if (!isObj(body) || !PIPELINES.includes(body.pipeline)) return null;
   const item_id = posInt(body.item_id), claim_id = idText(body.claim_id, 80);
   if (item_id == null || claim_id == null) return null;
   if (!absent(body.run_id) && (typeof body.run_id !== "string" || body.run_id.length > 80)) return null;
@@ -113,25 +126,43 @@ async function counts(db, q, runId, at, universe) {
   return { item: num(r?.item) ?? 0, claim: num(r?.claim) ?? 0, run: num(r?.run) ?? 0, day: num(r?.day) ?? 0 };
 }
 
-// The answer and, for a refusal, the row to record: { answer, refusal: { reason, run_id, doc_id, win } | null }.
-async function serve(env, q, { now, universe, via, warn }) {
+// The replay pipeline before its gate: the lease row, then the grounding arm; null = the 404 bytes.
+async function replayGate(env, q) {
+  const row = await env.DB.prepare(REPLAY_LEASE_SQL).bind(q.claim_id, q.item_id).first();
+  if (!row) return null;
+  const arm = await variantOf(env.DB, row.replay_id, env);
+  if (!arm || !arm.components.includes("more")) return null;
+  return { row, arm, replay_id: row.replay_id, pass: row.pass === 1 || row.pass === 2 ? row.pass : null };
+}
+
+// The answer and, for a refusal, the row to record: { answer, refusal: { reason, run_id, doc_id, win, replay_id, pass } | null },
+// or { notFound: true } for a replay request that fails its gate.
+async function serve(env, q, { now, universe, via, warn, gate }) {
   const db = env.DB;
   const at = new Date(now).toISOString();
+  let replay = null;
+  if (q.pipeline === "replay") {
+    replay = await replayGate(env, q);
+    if (!replay) return { notFound: true };
+    Object.assign(gate, { passed: true, replay_id: replay.replay_id, pass: replay.pass });
+  }
   const refused = (reason, { run_id = null, doc_id = null, win = null, ...extra } = {}) => ({
     answer: { status: "refused", reason, pipeline: q.pipeline, item_id: q.item_id, ...extra },
-    refusal: { reason, run_id, doc_id, win },
+    refusal: { reason, run_id, doc_id, win, replay_id: replay?.replay_id ?? null, pass: replay?.pass ?? null },
   });
   const winNo = Number.isSafeInteger(q.window) && q.window >= 1 && q.window <= 64 ? q.window : null;
 
-  // 1. The lease.
-  const lease = await db.prepare(LEASE_SQL[q.pipeline]).bind(q.item_id).first();
+  // 1. The lease (replay: the gate's row, found by this claim id).
+  const lease = replay ? { ...replay.row, claim_id: q.claim_id } : await db.prepare(LEASE_SQL[q.pipeline]).bind(q.item_id).first();
   if (!lease || lease.claim_id !== q.claim_id || lease.universe_id !== universe) return refused("not_in_claim", { win: winNo });
   if (lease.state !== "claimed" || typeof lease.claimed_until !== "string" || !(lease.claimed_until > at)) return refused("lease_ended", { win: winNo });
   let runId = null;
-  try {
-    const s = await db.prepare(STAMP_RUN_SQL).bind(q.pipeline, q.claim_id, q.item_id).first();
-    runId = idText(s?.run_id, 80);
-  } catch (e) { warn(e); } // no stamp: the run cap does not apply
+  if (!replay) {
+    try {
+      const s = await db.prepare(STAMP_RUN_SQL).bind(q.pipeline, q.claim_id, q.item_id).first();
+      runId = idText(s?.run_id, 80);
+    } catch (e) { warn(e); } // no stamp: the run cap does not apply
+  }
 
   // 2. The caps, before the document is read.
   const caps = capsOf(q);
@@ -139,8 +170,12 @@ async function serve(env, q, { now, universe, via, warn }) {
   const hit = capHit(before, caps, runId);
   if (hit) return refused(hit, { run_id: runId, win: winNo, left: leftOf(before, caps, runId) });
 
-  // 3. The document.
-  const d = await db.prepare(DOC_SQL).bind(q.pipeline, q.item_id, universe, q.doc).first();
+  // 3. The document (replay: the golden item's usable stored document, never one past the arm's docs_max_id).
+  let d = null;
+  if (!replay) d = await db.prepare(DOC_SQL).bind(q.pipeline, q.item_id, universe, q.doc).first();
+  else if (typeof lease.excerpt === "string" && lease.excerpt) {
+    d = await db.prepare(REPLAY_DOC_SQL).bind(q.item_id, universe, await sha256Hex(lease.excerpt), replay.arm.docs_max_id, q.doc).first();
+  }
   if (!d || typeof d.body !== "string" || num(d.id) == null) return refused("no_document", { run_id: runId, win: winNo });
   const kind = KINDS.includes(d.source_kind) ? d.source_kind : null;
   const ws = windowsOf(d.body, d.parts_json, kind);
@@ -161,7 +196,7 @@ async function serve(env, q, { now, universe, via, warn }) {
   try {
     const r = await db.prepare(SERVED_SQL).bind(universe, q.pipeline, q.item_id, q.claim_id, runId, via, at, q.mode, head.doc,
       w ? w.n : null, w ? w.start : null, w ? w.end : null, w ? text.length : 0, sha, caps.item, caps.claim, caps.run,
-      null, null, dayStart(at), caps.day).run();
+      replay?.replay_id ?? null, replay?.pass ?? null, dayStart(at), caps.day).run();
     changes = num(r?.meta?.changes);
   } catch (e) {
     warn(e);
@@ -192,7 +227,7 @@ async function recordRefusal(env, q, r, { now, universe, via, warn }) {
     await null; // after the answer is built
     const at = new Date(now).toISOString();
     const write = env.DB.prepare(REFUSED_SQL).bind(universe, q.pipeline, q.item_id, q.claim_id, r.run_id, via, at, q.mode,
-      r.reason, null, null, r.doc_id, r.win, REFUSALS_MAX, dayStart(at), NOT_IN_CLAIM_DAY_MAX).run().catch((e) => warn(e));
+      r.reason, r.replay_id ?? null, r.pass ?? null, r.doc_id, r.win, REFUSALS_MAX, dayStart(at), NOT_IN_CLAIM_DAY_MAX).run().catch((e) => warn(e));
     const timeout = new Promise((resolve) => { timer = setTimeout(resolve, REFUSAL_TIMER.ms); });
     await Promise.race([write, timeout]);
   } catch (e) {
@@ -206,7 +241,7 @@ async function recordRefusal(env, q, r, { now, universe, via, warn }) {
 export async function moreRoute(env, body, { who, role, ctx } = {}) {
   const pipeline = isObj(body) ? body.pipeline : undefined;
   if (PIPELINES.includes(pipeline)) {
-    if (pipeline === "replay" || !moreOn(env, pipeline)) return notFound();
+    if (pipeline === "replay" ? !serverOn(env, "GROUND_REPLAY") : !moreOn(env, pipeline)) return notFound();
   } else if (!LIVE.some((p) => moreOn(env, p))) {
     return notFound();
   }
@@ -219,20 +254,25 @@ export async function moreRoute(env, body, { who, role, ctx } = {}) {
     warned = true;
     console.warn("more reads unavailable", e?.name || "Error");
   };
-  const opts = { now: Date.now(), universe: ledgerUniverse(who), via: role === "admin" ? "admin" : "grader", warn };
+  // A replay request is invisible (the 404 bytes) until its gate passes: a failure or a timeout before then is the 404.
+  const gate = { passed: q.pipeline !== "replay" };
+  const opts = { now: Date.now(), universe: ledgerUniverse(who), via: role === "admin" ? "admin" : "grader", warn, gate };
   const unavailable = { answer: { status: "refused", reason: "unavailable", pipeline: q.pipeline, item_id: q.item_id },
     refusal: { reason: "unavailable", run_id: null, doc_id: null, win: null } };
+  const failed = () => (gate.passed
+    ? { ...unavailable, refusal: { ...unavailable.refusal, replay_id: gate.replay_id ?? null, pass: gate.pass ?? null } } : { notFound: true });
   let timer, out;
   try {
-    const work = serve(env, q, opts).catch((e) => { warn(e); return unavailable; });
-    const timeout = new Promise((resolve) => { timer = setTimeout(() => resolve(unavailable), MORE_TIMER.ms); });
+    const work = serve(env, q, opts).catch((e) => { warn(e); return failed(); });
+    const timeout = new Promise((resolve) => { timer = setTimeout(() => resolve(failed()), MORE_TIMER.ms); });
     out = await Promise.race([work, timeout]); // a result that comes after the timer is never sent
   } catch (e) {
     warn(e);
-    out = unavailable;
+    out = failed();
   } finally {
     clearTimeout(timer);
   }
+  if (out.notFound) return notFound();
   if (out.refusal) {
     const p = recordRefusal(env, q, out.refusal, opts);
     if (typeof ctx?.waitUntil === "function") ctx.waitUntil(p);
