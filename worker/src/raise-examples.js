@@ -200,6 +200,11 @@ export const NAME_CHARS = 60;
 export const CLAIM_KEYS_MAX = 60;       // subjects and sources a pool statement asks for; subjects listed in the block
 export const TWIN_DAYS_MS = 3 * 86_400_000;
 export const BLOCK_BYTES = Object.freeze({ coverage: 12_000, aux: 8_000 });
+export const EXAMPLE_BYTES = 2_000;     // one served example, as JSON
+// A captured row's `at` is its tick's scheduled time, and the row is written later in that tick, so a claim made in
+// between may not have seen it. The raise_shown tile accepts a record either way for rows captured this close before
+// the claim (KEPT_YOUNG_MS's bound on a tick).
+export const SHOWN_LAG_MS = KEPT_YOUNG_MS;
 // Every character a served text may not hold (C0, C1, bidi and zero-width marks, line and paragraph separators)
 // becomes a space; then whitespace squashes and every bar becomes a broken bar, so no text can hold "||".
 const STRIP_RE = /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u2069\ufeff]/g;
@@ -386,15 +391,24 @@ export function pickRaises(items, pool, { pipeline, golden = new Set(), twins = 
   return { chosen: [...chosen], records, subjects };
 }
 
-// One served example.
+// One served example, at most EXAMPLE_BYTES of JSON: a shorter note first, then a shorter text.
 function exampleOf(x, pipeline) {
   const day = typeof x.labelled_at === "string" ? x.labelled_at.slice(0, 10) : "";
-  return { id: x.id, feedback_id: x.feedback_id, item_id: x.item_id, subject: x.subject,
+  const e = { id: x.id, feedback_id: x.feedback_id, item_id: x.item_id, subject: x.subject,
     subject_name: pipeline === "aux" ? cleanText(x.subject_name, NAME_CHARS) : null, source_key: x.source_key,
     event_type: typeof x.event_type === "string" && EVENT_RE.test(x.event_type) ? x.event_type : null, label: x.label, rank: x.rank,
     seen_score: x.seen_score, seen_band: x.seen_band, labelled_on: DAY_RE.test(day) ? day : null,
     text: cleanText(x.headline, TEXT_CHARS) ?? cleanText(x.title, TEXT_CHARS) ?? "", note: cleanText(x.note, NOTE_CHARS),
     reason: LABEL_REASONS.includes(x.reason) ? x.reason : null };
+  for (const n of [200, 100, 50, 0]) {
+    if (bytesOf(e) <= EXAMPLE_BYTES) return e;
+    e.note = n && e.note !== null ? cleanText(e.note, n) : null;
+  }
+  for (const n of [70, 35]) {
+    if (bytesOf(e) <= EXAMPLE_BYTES) return e;
+    e.text = clipPoints(e.text, n).trim();
+  }
+  return e;
 }
 
 export const bytesOf = (v) => new TextEncoder().encode(JSON.stringify(v)).length;
@@ -508,8 +522,10 @@ const countOk = (n) => Number.isSafeInteger(n) && n >= 0;
 // item served that day: its record must add up (listed of its company + more + held = its company's raises in force
 // when it was served) and list only raises in force then. value = items whose record fails, expect = items with a
 // record; detail { served, listed, unserved, unserved_aux }: unserved = coverage items whose company had raises on
-// record but no record (the block not served, or the decoration failed). ok when value is 0 and, with the switch on,
-// unserved is 0; else warn. Never red.
+// record but no record (the block not served, or the decoration failed), unserved_aux the same for aux items. A row
+// captured less than SHOWN_LAG_MS before a claim may or may not have been written when it was served: the record
+// adds up when it counts any number of those rows, and they never make an item unserved. ok when value is 0, with
+// the switch on unserved is 0, and, on a day an aux item was served a record, unserved_aux is 0; else warn. Never red.
 export async function raiseShownCheck(c) {
   if (c?.raises !== "record" && c?.raises !== "on") return { status: "ok", value: 0, expect: 0, detail: { switch: "off" } };
   const universe = c.universe ?? RAISE_UNIVERSE;
@@ -517,7 +533,7 @@ export async function raiseShownCheck(c) {
   const hi = new Date(Date.parse(lo) + DAY_MS).toISOString();
   const served = await rowsOf(c.db.prepare(SHOWN_SQL.served).bind(lo, hi, universe));
   const detail = { switch: c.raises, served: 0, listed: 0, unserved: 0, unserved_aux: 0 };
-  let value = 0;
+  let value = 0, auxServed = false;
   for (const pipeline of PIPELINES) {
     const mine = served.filter((s) => s.pipeline === pipeline);
     if (!mine.length) continue;
@@ -532,24 +548,29 @@ export async function raiseShownCheck(c) {
       if (!labels.has(k)) labels.set(k, []);
       labels.get(k).push(l);
     }
-    const inForce = (x, at) => x.at <= at && !(labels.get(Number(x.item_id)) || []).some((l) => Number(l.id) > Number(x.feedback_id)
+    const inForce = (x, at) => typeof x.at === "string" && x.at <= at && !(labels.get(Number(x.item_id)) || []).some((l) => Number(l.id) > Number(x.feedback_id)
       && l.created_at <= at && (pipeline === "aux" || l.ticker === x.subject));
     mine.forEach((s, k) => {
-      const onRecord = [...rows.values()].filter((x) => x.subject === s.subject && inForce(x, s.at)).length;
+      const t = Date.parse(s.at);
+      const settled = Number.isFinite(t) ? nowIso(t - SHOWN_LAG_MS) : s.at;
+      const due = [...rows.values()].filter((x) => x.subject === s.subject && inForce(x, s.at));
+      const onRecord = due.filter((x) => x.at <= settled).length;
+      const fresh = due.length - onRecord;
       const r = recs[k];
       if (!r) {
         if (onRecord > 0) detail[pipeline === "aux" ? "unserved_aux" : "unserved"] += 1;
         return;
       }
       detail.served += 1;
+      if (pipeline === "aux") auxServed = true;
       const ids = Array.isArray(r.ids) ? r.ids : [];
       detail.listed += ids.length;
-      const ok = ids.every((id) => rows.has(id) && inForce(rows.get(id), s.at)) && countOk(r.more) && countOk(r.held)
-        && ids.filter((id) => rows.get(id)?.subject === s.subject).length + r.more + r.held === onRecord;
+      const total = countOk(r.more) && countOk(r.held) ? ids.filter((id) => rows.get(id)?.subject === s.subject).length + r.more + r.held : -1;
+      const ok = ids.every((id) => rows.has(id) && inForce(rows.get(id), s.at)) && total >= onRecord && total <= onRecord + fresh;
       if (!ok) value += 1;
     });
   }
-  const status = value === 0 && (c.raises !== "on" || detail.unserved === 0) ? "ok" : "warn";
+  const status = value === 0 && (c.raises !== "on" || detail.unserved === 0) && (!auxServed || detail.unserved_aux === 0) ? "ok" : "warn";
   return { status, value, expect: detail.served, detail };
 }
 

@@ -262,6 +262,25 @@ test("EC-2: pick: tiers, order, PER_ITEM, PER_CLAIM 6 and 4, deterministic; neve
   for (const rec of r.records) assert.ok(rec.ids.length <= RX.PER_ITEM);
 });
 
+test("EC-2: through the Worker, a requeued raised item is never shown its own raise, nor is another item of the claim; it counts in more", async () => {
+  seq = 0;
+  const env = newEnv(ON);
+  const [own] = raised(env, "high", 45, { item: { headline: "Synthetic own raise" } });
+  const [kept] = raised(env, "medium", 50);
+  await capture(env);
+  const ownId = env.DB.rows("SELECT id FROM raise_examples WHERE item_id = ?", own)[0].id;
+  const keptId = env.DB.rows("SELECT id FROM raise_examples WHERE item_id = ?", kept)[0].id;
+  // An admin requeue puts the raised card back to pending; a fresh item of the same company comes with it.
+  env.DB.db.prepare("UPDATE items SET state = 'pending', claim_id = NULL, claimed_until = NULL WHERE id = ?").run(own);
+  item(env, { state: "pending", seen: ago(HOUR) });
+  const c = await send(env, "POST", "/v1/queue/claim", { limit: 10, run_id: "syn_run_ec2" });
+  assert.equal(c.status, 200);
+  assert.ok(c.body.items.some((i) => i.item_id === own) && c.body.items.length === 2);
+  for (const i of c.body.items) assert.deepEqual(i.owner_raises, { ids: [keptId], more: 1, held: 0 }, `item ${i.item_id}`);
+  assert.ok(!c.body.owner_raises.examples.some((e) => e.id === ownId));
+  assert.deepEqual(c.body.owner_raises.subjects, [{ subject: "TST", on_record: 2, listed: 1, held: 0 }]);
+});
+
 // --- EC-3 ----------------------------------------------------------------------------------------
 function prng(seed) {
   let a = seed >>> 0;
@@ -561,12 +580,82 @@ test("EC-10: raise_shown: a balanced day is ok; a tampered record warns; unserve
   r = await RX.raiseShownCheck({ db: xdb, day, universe: "u1", raises: "on" });
   assert.deepEqual([r.status, r.value, r.expect, r.detail.listed], ["ok", 0, 1, 1]);
   assert.ok(xdb.seen.some((sql) => sql === RX.SHOWN_SQL.byId));
+  // A record listing another company's raise that was not in force when served: one retired by a later label made
+  // before the claim, one captured after it. Each warns, value 1.
+  const retired = example(cross, { subject: "TS8", source_key: "syn_src_q" });
+  const retiredItem = cross.DB.rows("SELECT item_id FROM raise_examples WHERE id = ?", retired)[0].item_id;
+  label(cross, retiredItem, "noise", null, { ticker: "TS8", at: ago(MIN) });
+  const future = example(cross, { subject: "TS9", source_key: "syn_src_q", at: "2099-01-01T00:00:00.000Z" });
+  const served = q(cross, "SELECT id, meta_json FROM claim_inputs WHERE run_id = 'syn_run_ec10c' LIMIT 1")[0];
+  for (const t of q(cross, "SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'claim_inputs'")) cross.DB.db.exec(`DROP TRIGGER ${t.name}`);
+  for (const extraId of [retired, future]) {
+    const m = JSON.parse(served.meta_json);
+    m.owner_raises.ids.push(extraId);
+    cross.DB.db.prepare("UPDATE claim_inputs SET meta_json = ? WHERE id = ?").run(JSON.stringify(m), served.id);
+    r = await RX.raiseShownCheck({ db: cross.DB, day, universe: "u1", raises: "on" });
+    assert.deepEqual([r.status, r.value, r.expect], ["warn", 1, 1], `listed ${extraId}`);
+  }
+  cross.DB.db.prepare("UPDATE claim_inputs SET meta_json = ? WHERE id = ?").run(served.meta_json, served.id);
+  assert.equal((await RX.raiseShownCheck({ db: cross.DB, day, universe: "u1", raises: "on" })).status, "ok");
   // Through the daily checks: its place, ok on a clean system with the switch on.
   assert.equal(C.CHECKS.indexOf("raise_shown"), C.CHECKS.indexOf("raise_kept") + 1);
   const clean = newEnv(ON);
   const run = await C.runChecks(clean, { now: NOW, day: "2026-03-17", dry: true });
   const tile = run.rows.find((x) => x.check_id === "raise_shown");
   assert.deepEqual([tile.status, tile.value, tile.expect], ["ok", 0, 0]);
+});
+
+test("EC-10: raise_shown: a row a tick scheduled before a claim wrote after it is no false warn; a settled one still counts", async () => {
+  // The tick's capture stamps its scheduled time; a claim served while the tick ran did not see the row.
+  const lateTick = async (env, runId) => {
+    const at = q(env, "SELECT at FROM claim_inputs WHERE run_id = ? LIMIT 1", runId)[0].at;
+    await RX.raiseExamplesTick({ ...env, RAISE_EXAMPLES: "record" }, { now: Date.parse(at) - 30_000 });
+    return { day: at.slice(0, 10), at };
+  };
+  // A company with a raise on record, and a second raise captured by the late tick: the record lists one.
+  const env = newEnv(ON);
+  raised(env, "high", 45);
+  await capture(env);
+  raised(env, "medium", 50);
+  item(env, { state: "pending", seen: ago(HOUR) });
+  const c = await send(env, "POST", "/v1/queue/claim", { limit: 10, run_id: "syn_run_ec10l" });
+  assert.deepEqual(c.body.items[0].owner_raises.more + c.body.items[0].owner_raises.ids.length, 1);
+  const { day, at } = await lateTick(env, "syn_run_ec10l");
+  assert.equal(env.DB.rows("SELECT COUNT(*) AS n FROM raise_examples")[0].n, 2);
+  let r = await RX.raiseShownCheck({ db: env.DB, day, universe: "u1", raises: "on" });
+  assert.deepEqual([r.status, r.value, r.expect], ["ok", 0, 1]);
+  // The same row settled (captured well before the claim) must be counted: the record is then short by one.
+  env.DB.db.exec("DROP TRIGGER IF EXISTS raise_examples_no_update");
+  env.DB.db.prepare("UPDATE raise_examples SET at = ? WHERE at = ?").run(iso(Date.parse(at) - RX.SHOWN_LAG_MS - MIN), iso(Date.parse(at) - 30_000));
+  r = await RX.raiseShownCheck({ db: env.DB, day, universe: "u1", raises: "on" });
+  assert.deepEqual([r.status, r.value, r.expect], ["warn", 1, 1]);
+  // A company whose only raise the late tick wrote: no record, and not unserved.
+  const lone = newEnv(ON);
+  raised(lone, "high", 45);
+  item(lone, { state: "pending", seen: ago(HOUR) });
+  const lc = await send(lone, "POST", "/v1/queue/claim", { limit: 10, run_id: "syn_run_ec10m" });
+  assert.ok(!("owner_raises" in lc.body.items[0]));
+  const t = await lateTick(lone, "syn_run_ec10m");
+  r = await RX.raiseShownCheck({ db: lone.DB, day: t.day, universe: "u1", raises: "on" });
+  assert.deepEqual([r.status, r.value, r.detail.unserved], ["ok", 0, 0]);
+});
+
+test("EC-10: raise_shown: an aux item served without the block warns on a day the aux block was served; never when it was not", async () => {
+  const env = newEnv();
+  auxRaised(env, "high", 40);
+  await capture(env);
+  const AUX = { RAISE_EXAMPLES: "record", RAISE_EXAMPLES_AUX: "on" };
+  auxItem(env, { state: "pending", seen: ago(HOUR) });
+  const a = await send({ ...env, RAISE_EXAMPLES: "record" }, "POST", "/v1/aux/claim", { limit: 10, run_id: "syn_run_ec10a" });
+  assert.ok(a.body.items.length === 1 && !("owner_raises" in a.body.items[0]));
+  const day = q(env, "SELECT substr(first_at, 1, 10) AS d FROM run_facts LIMIT 1")[0].d;
+  let r = await RX.raiseShownCheck({ db: env.DB, day, universe: "u1", raises: "record" });
+  assert.deepEqual([r.status, r.value, r.detail.unserved_aux], ["ok", 0, 1], "the aux block was never served that day");
+  auxItem(env, { state: "pending", seen: ago(HOUR) });
+  const b = await send({ ...env, ...AUX }, "POST", "/v1/aux/claim", { limit: 10, run_id: "syn_run_ec10b" });
+  assert.ok(b.body.items.length === 1 && b.body.items[0].owner_raises);
+  r = await RX.raiseShownCheck({ db: env.DB, day, universe: "u1", raises: "record" });
+  assert.deepEqual([r.status, r.value, r.expect, r.detail.served, r.detail.unserved_aux], ["warn", 0, 1, 1, 1]);
 });
 
 // --- EC-11 ---------------------------------------------------------------------------------------
@@ -592,7 +681,11 @@ test("EC-11: sizes: an example at its text caps is at most 2,000 bytes; the bloc
   for (const i of out.items) assert.ok(RX.bytesOf(i.owner_raises) <= 80);
   const aux = await attach(env, [auxClaimItem(1), { ...auxClaimItem(2), source_key: "syn_aux_b" }], "aux", { RAISE_EXAMPLES: "record", RAISE_EXAMPLES_AUX: "on" });
   assert.equal(aux.owner_raises.examples.length, RX.PER_CLAIM.aux);
-  for (const e of aux.owner_raises.examples) assert.equal(Array.from(e.subject_name).length, RX.NAME_CHARS);
+  for (const e of aux.owner_raises.examples) {
+    assert.equal(Array.from(e.subject_name).length, RX.NAME_CHARS);
+    assert.ok(RX.bytesOf(e) <= RX.EXAMPLE_BYTES, `aux ${RX.bytesOf(e)} bytes`);
+    assert.ok(e.note && Array.from(e.note).length >= 100, "the note is shortened, not dropped");
+  }
   assert.ok(RX.bytesOf(aux.owner_raises) <= RX.BLOCK_BYTES.aux, `${RX.bytesOf(aux.owner_raises)}`);
   // Long keys push the block over its cap: notes, then texts, shrink until it fits.
   const big = newEnv();
@@ -602,6 +695,13 @@ test("EC-11: sizes: an example at its text caps is at most 2,000 bytes; the bloc
   const bigOut = await attach(big, many);
   assert.equal(bigOut.owner_raises.examples.length, 6);
   assert.ok(RX.bytesOf(bigOut.owner_raises) <= RX.BLOCK_BYTES.coverage, `${RX.bytesOf(bigOut.owner_raises)}`);
+  for (const e of bigOut.owner_raises.examples) assert.ok(RX.bytesOf(e) <= RX.EXAMPLE_BYTES, `long keys ${RX.bytesOf(e)} bytes`);
+  // One example with the longest keys and every text at its cap, alone in its block: within EXAMPLE_BYTES.
+  const one = newEnv();
+  example(one, { subject: `T${"X".repeat(79)}`, source_key: longSource, title: cjk(300) }, { note: cjk(900) });
+  const oneOut = await attach(one, [covItem(1, `T${"X".repeat(79)}`, longSource)]);
+  assert.equal(oneOut.owner_raises.examples.length, 1);
+  assert.ok(RX.bytesOf(oneOut.owner_raises.examples[0]) <= RX.EXAMPLE_BYTES, `${RX.bytesOf(oneOut.owner_raises.examples[0])} bytes`);
   // 61 companies on one source, each with a raise on record: 60 listed in subjects.
   const wide = newEnv();
   for (let k = 0; k < 61; k++) example(wide, { subject: `TS${k}`, source_key: "syn_src_w" });
