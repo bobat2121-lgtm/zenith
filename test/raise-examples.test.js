@@ -149,8 +149,8 @@ test("RX-2: one row per raise that moved its card; none for other labels, a rais
   auxRaised(env, "medium", 83);
 
   const r = await tick(env);
-  assert.deepEqual(r.coverage, { read: 10, kept: 6, written: 6, refused: 0 }); // low, noise and too_high are never read
-  assert.deepEqual(r.aux, { read: 3, kept: 2, written: 2, refused: 0 });
+  assert.deepEqual(r.coverage, { read: 6, kept: 6, written: 6, refused: 0 }); // only labels that moved their card are read
+  assert.deepEqual(r.aux, { read: 2, kept: 2, written: 2, refused: 0 });
   const rows = q(env, "SELECT * FROM raise_examples WHERE pipeline = 'coverage' ORDER BY feedback_id");
   assert.deepEqual(rows.map((x) => x.feedback_id), [...keep.map((k) => k[2]), q(env, "SELECT id FROM feedback WHERE item_id = ?", ct)[0].id]);
   for (const [, , f] of skip) assert.equal(count(env, `feedback_id = ${f} AND pipeline = 'coverage'`), 0);
@@ -193,6 +193,28 @@ test("RX-2: with 201 raises waiting in one pipeline, one tick writes exactly 200
   assert.deepEqual(second.coverage, { read: 1, kept: 1, written: 1, refused: 0 });
   assert.equal(count(env), 201);
   assert.equal((await tick(env)).coverage.read, 0);
+});
+
+test("RX-2: raise-type labels that moved nothing never hold the cursor: 200 of them before a raise, it is kept in one tick; trailing ones are not read again", async () => {
+  const env = newEnv();
+  for (let k = 0; k < 200; k++) raised(env, k % 2 ? "medium" : "high", k % 2 ? 75 : 95);
+  for (let k = 0; k < 5; k++) raised(env, "high", null);
+  const [, , f] = raised(env, "high", 45);
+  for (let k = 0; k < 10; k++) raised(env, "high", 95);
+  for (let k = 0; k < 3; k++) auxRaised(env, "medium", 83);
+  const [, , af] = auxRaised(env, "too_low", 90);
+  const first = await tick(env);
+  assert.deepEqual(first.coverage, { read: 1, kept: 1, written: 1, refused: 0 });
+  assert.deepEqual(first.aux, { read: 1, kept: 1, written: 1, refused: 0 });
+  assert.deepEqual(q(env, "SELECT pipeline, feedback_id FROM raise_examples ORDER BY pipeline").map((x) => [x.pipeline, x.feedback_id]), [["aux", af], ["coverage", f]]);
+  const second = await tick(env);
+  assert.deepEqual([second.coverage.read, second.aux.read], [0, 0]);
+  // The candidate reads stay a primary-key range on the label rows, with the item and grade by primary key.
+  for (const p of ["coverage", "aux"]) {
+    const plan = env.DB.rows(`EXPLAIN QUERY PLAN ${RX.RAISE_SQL.candidates[p]}`, 0).map((r) => r.detail);
+    assert.match(plan[0], /^SEARCH f USING INTEGER PRIMARY KEY \(rowid>\?\)$/, plan.join(" | "));
+    assert.ok(plan.slice(1).every((l) => /USING INTEGER PRIMARY KEY \(rowid=\?\)( LEFT-JOIN)?$/.test(l)), plan.join(" | "));
+  }
 });
 
 // --- RX-3 ----------------------------------------------------------------------------------------
@@ -362,11 +384,11 @@ test("RX-6: in force: a later Noise, Low or Too high retires; a later raise repl
   const res = await worker.fetch(new Request("https://zenith.example.com/v1/admin/raise-examples?kind=coverage", { headers: { authorization: `Bearer ${TOKENS.ADMIN_TOKEN}` } }), env);
   const body = await res.json();
   assert.equal(body.in_feedback, 2, JSON.stringify(body));
-  const inForce = q(env, RX.RAISE_SQL.inForce.coverage.replace("?1", "'u1'")).filter((r0) => RX.raiseResidual(r0.label, r0.score) > 0).map((r0) => r0.feedback_id);
+  const inForce = q(env, RX.RAISE_SQL.inForce.coverage.replace("?1", "'u1'").replaceAll("?2", "NULL")).filter((r0) => RX.raiseResidual(r0.label, r0.score) > 0).map((r0) => r0.feedback_id);
   assert.deepEqual(inForce.sort((a, b) => a - b), [replacer, xKeep].sort((a, b) => a - b));
   assert.ok(!inForce.includes(x2));
   for (const i of retired) assert.ok(!q(env, "SELECT id FROM feedback WHERE item_id = ?", i).some((f) => inForce.includes(f.id)));
-  const auxIn = q(env, RX.RAISE_SQL.inForce.aux.replace("?1", "'u1'")).filter((r0) => RX.raiseResidual(r0.label, r0.score) > 0).map((r0) => r0.feedback_id);
+  const auxIn = q(env, RX.RAISE_SQL.inForce.aux.replace("?1", "'u1'").replaceAll("?2", "NULL")).filter((r0) => RX.raiseResidual(r0.label, r0.score) > 0).map((r0) => r0.feedback_id);
   assert.deepEqual(auxIn, [aKeep]);
   // Every raise row stays (sealed); in force is computed when read.
   assert.equal(count(env), 3 + 2 + 2 + 2);
@@ -393,6 +415,10 @@ test("RX-7: the admin route: 401 without a token, 403 for app and grader, 200 fo
   auxRaised(env, "medium", 50);
   await tick(env);
   raised(env, "high", 30); // not captured yet: missing 1
+  // Not captured yet, on a golden-referenced item: missing, and never counted as held.
+  const [gu] = raised(env, "too_low", 60);
+  env.DB.db.prepare(`INSERT INTO golden_items (code, class, basis, ticker, source_key, title, first_seen, first_seen_rule, expect, ref, active, added_at)
+      VALUES ('SYNG3', 'anchor', 'rule', 'TST', 'syn_src_a', 'Synthetic golden three', ?, 'real', '{}', ?, 1, ?)`).run(ago(DAY), `item:${gu}`, ago(DAY));
 
   const path = "/v1/admin/raise-examples?kind=coverage";
   assert.equal((await get(env, path, null)).status, 401);
@@ -416,7 +442,7 @@ test("RX-7: the admin route: 401 without a token, 403 for app and grader, 200 fo
   assert.deepEqual({ ...r.body, as_of: null }, { switch: { examples: "record", aux: "on" }, kind: "coverage", as_of: null, in_feedback: indep.length, kept: keptN,
     missing: indep.length - keptN, held_test: 1, subjects: [{ subject: "TST", kept: 3, held_test: 1 }, { subject: "TS2", kept: 1, held_test: 0 }],
     preview: null, cut: false });
-  assert.deepEqual([indep.length, keptN], [5, 4]);
+  assert.deepEqual([indep.length, keptN], [6, 4]);
   assert.ok(indep.some((x) => x.item_id === a));
   // Filters.
   assert.deepEqual((await get(env, `${path}&subject=TS2`)).body.in_feedback, 1);
@@ -479,4 +505,20 @@ test("RX-8: raise_kept: ok when every raise in force is kept, warn on a missing 
   const out = await C.runChecks(warnEnv, { now: NOW, day, dry: true });
   const row = out.rows.find((x) => x.check_id === "raise_kept");
   assert.deepEqual([row.status, row.value, row.expect, row.detail.coverage.missing], ["warn", 0, 1, 1]);
+
+  // The 00:50Z check runs before that tick's capture: a raise made 3 minutes before the check is not yet due, so the
+  // tile stays ok; one made 20 minutes before and still not kept is missing.
+  const young = newEnv({ RAISE_EXAMPLES: "record" });
+  raised(young, "high", 45, { label: { at: ago(2 * HOUR) } });
+  auxRaised(young, "medium", 50, { at: ago(2 * HOUR) });
+  await tick(young);
+  const [yi, yg] = raised(young, "high", 40, { label: { at: ago(3 * MIN) } });
+  auxRaised(young, "too_low", 60, { at: ago(3 * MIN) });
+  let yr = (await C.runChecks(young, { now: NOW, day, dry: true })).rows.find((x) => x.check_id === "raise_kept");
+  assert.deepEqual([yr.status, yr.value, yr.expect], ["ok", 2, 2], JSON.stringify(yr));
+  label(young, yi, "too_low", yg, { at: ago(20 * MIN) });
+  yr = (await C.runChecks(young, { now: NOW, day, dry: true })).rows.find((x) => x.check_id === "raise_kept");
+  assert.deepEqual([yr.status, yr.value, yr.expect, yr.detail.coverage.missing], ["warn", 2, 3, 1], JSON.stringify(yr));
+  // The admin route counts every raise in force, however young (its missing is the capture lag).
+  assert.equal((await get(young, "/v1/admin/raise-examples?kind=aux")).body.missing, 1);
 });
