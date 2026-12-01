@@ -217,6 +217,23 @@ test("RP-7: the ask is the arm's, never the live switches; golden texts stand fo
   }
 });
 
+test("RP-6: when the write batch fails the rows are still written one by one", async () => {
+  const warn = mock.method(console, "warn", () => {});
+  try {
+    const env = newEnv();
+    storedGrade(env, 62, { why: "Orders worth $1.4 million" });
+    const real = env.DB;
+    let calls = 0;
+    const flaky = { prepare: (sql) => real.prepare(sql), batch: async (stmts) => { if (++calls >= 2) throw new Error("syn batch down"); return real.batch(stmts); } };
+    const out = await check({ ...env, DB: flaky }, { body: body([{ item_id: 62, score: 72, facts: [FACT] }]), res: answer([result(62)]),
+      loadTexts: async () => { throw new Error("syn loader down"); } });
+    assert.equal(out.written, 1);
+    assert.equal(rows(env).length, 1, "the one-by-one fallback wrote the row");
+    assert.ok(calls >= 2, "the write batch was tried and failed");
+    for (const call of warn.mock.calls) assert.ok(call.arguments.every((x) => typeof x === "string"), "a fixed tag and an error name only");
+  } finally { warn.mock.restore(); }
+});
+
 test("RP-6: fail-open: a loader that throws, a store that fails and an unreadable answer never throw", async () => {
   const warn = mock.method(console, "warn", () => {});
   try {

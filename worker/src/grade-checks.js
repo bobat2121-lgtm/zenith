@@ -786,7 +786,7 @@ export async function replayChecks(env, { replay_id, universe, arm, body, res, l
         warn("replay check", e);
       }
     }
-    await writeAll(db, stmts);
+    await writeAll(db, stmts, warn);
     out.written = stmts.length;
     return out;
   } catch (e) {
