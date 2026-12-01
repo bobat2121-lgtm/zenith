@@ -383,8 +383,8 @@ test("EC-5: never a lowering example: no low, noise, too_high, retired or zero-r
   raised(env, "high", 92); // moved nothing
   const [r, g] = raised(env, "high", 40);
   label(env, r, "low", g, { at: ago(MIN) }); // retired
-  const [r2, g2] = raised(env, "high", 41);
-  label(env, r2, "too_high", g2, { at: ago(MIN) }); // retired
+  const [rLater, gLater] = raised(env, "high", 41);
+  label(env, rLater, "too_high", gLater, { at: ago(MIN) }); // retired
   const [keep] = raised(env, "too_low", 85);
   await capture(env);
   const out = await attach(env, [covItem(1)]);
@@ -550,6 +550,17 @@ test("EC-10: raise_shown: a balanced day is ok; a tampered record warns; unserve
   env.DB.db.prepare("UPDATE claim_inputs SET meta_json = ? WHERE id = ?").run(JSON.stringify(meta), target.id);
   r = await RX.raiseShownCheck(ctx("record"));
   assert.deepEqual([r.status, r.value, r.expect], ["warn", 1, 3]);
+  // A record listing another company's raise (same source): read by id, in force, ok.
+  const cross = newEnv(ON);
+  raised(cross, "high", 45);
+  await capture(cross);
+  item(cross, { state: "pending", ticker: "TS2", seen: ago(HOUR) });
+  const cc = await send(cross, "POST", "/v1/queue/claim", { limit: 10, run_id: "syn_run_ec10c" });
+  assert.deepEqual(cc.body.items[0].owner_raises, { ids: [cc.body.owner_raises.examples[0].id], more: 0, held: 0 });
+  const xdb = wrap(cross.DB);
+  r = await RX.raiseShownCheck({ db: xdb, day, universe: "u1", raises: "on" });
+  assert.deepEqual([r.status, r.value, r.expect, r.detail.listed], ["ok", 0, 1, 1]);
+  assert.ok(xdb.seen.some((sql) => sql === RX.SHOWN_SQL.byId));
   // Through the daily checks: its place, ok on a clean system with the switch on.
   assert.equal(C.CHECKS.indexOf("raise_shown"), C.CHECKS.indexOf("raise_kept") + 1);
   const clean = newEnv(ON);
