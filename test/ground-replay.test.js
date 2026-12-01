@@ -469,10 +469,10 @@ test("GW-4: a failing text read never gives a verified fact; a hanging database 
 
 test("GW-15: the hook passes the looked-up universe to replayChecks and recordEnvelope, and the replay text loader itself", async () => {
   const env = { GROUND_REPLAY: "on", DB: zenithDb() };
-  env.DB.db.prepare("INSERT INTO replays (id, rubric_version, base_version, kind, scope, status, armed_at, n_items, universe_id) VALUES ('syn-r1', 'r-syn', 'r-syn', 'baseline', 'full', 'done', ?, 1, 'u_syn')").run(ago(DAY));
-  env.DB.db.prepare("INSERT INTO replay_queue (replay_id, golden_id, pass, state, claim_id) VALUES ('syn-r1', 7, 1, 'graded', 'syn-claim-1')").run();
+  env.DB.db.prepare("INSERT INTO replays (id, rubric_version, base_version, kind, scope, status, armed_at, n_items, universe_id) VALUES ('syn-rp1', 'r-syn', 'r-syn', 'baseline', 'full', 'done', ?, 1, 'u_syn')").run(ago(DAY));
+  env.DB.db.prepare("INSERT INTO replay_queue (replay_id, golden_id, pass, state, claim_id) VALUES ('syn-rp1', 7, 1, 'graded', 'syn-claim-1')").run();
   env.DB.db.prepare(`INSERT INTO replay_ground_arms (replay_id, universe_id, components, hold, control, reference_id, as_of, docs_max_id, armed_at)
-      VALUES ('syn-r1', 'u_syn', '["facts"]', 0, 0, 'syn-ref', ?, 3, ?)`).run(ago(DAY), ago(DAY));
+      VALUES ('syn-rp1', 'u_syn', '["facts"]', 0, 0, 'syn-ref', ?, 3, ?)`).run(ago(DAY), ago(DAY));
   const calls = [];
   const deps = {
     recordEnvelope: async (...a) => { calls.push(["envelope", ...a]); },
@@ -484,10 +484,10 @@ test("GW-15: the hook passes the looked-up universe to replayChecks and recordEn
   GR.groundReplayAfter(env, { waitUntil: (p) => pending.push(p) }, body, res, { deps });
   await Promise.all(pending);
   assert.deepEqual(calls.map((c) => c[0]), ["envelope", "checks"], "the envelope first, then the checks");
-  assert.deepEqual(calls[0].slice(1), [env, "replay", body, { replay_id: "syn-r1", universe: "u_syn" }]);
+  assert.deepEqual(calls[0].slice(1), [env, "replay", body, { replay_id: "syn-rp1", universe: "u_syn" }]);
   const args = calls[1][2];
   assert.deepEqual(Object.keys(args), ["replay_id", "universe", "arm", "body", "res", "loadTexts"]);
-  assert.equal(args.replay_id, "syn-r1");
+  assert.equal(args.replay_id, "syn-rp1");
   assert.equal(args.universe, "u_syn");
   assert.equal(args.loadTexts, TT.loadTrustSetsReplay, "the replay text loader itself");
   assert.equal(args.body, body);
