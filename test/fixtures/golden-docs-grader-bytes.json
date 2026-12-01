@@ -1,0 +1,24 @@
+{
+ "about": "GK-0 (test/golden-docs-bytes.test.js): status and SHA-256 of each grader route's answer, synthetic rows, recorded on the base commit",
+ "digests": {
+  "GET /v1/labels": "200 a5df842ca5af218529954ea66fe551de1a840a5b0ace26c66a728920dcc86889",
+  "GET /v1/recent?ticker=TST": "200 7f15ca0b953e5494ead581497124abb73c39b5f03c59c2f4d8a4b0a7bd60228c",
+  "GET /v1/recent": "400 f0c814f78b4beaded878a1a6d6dcb5182ad0b6b2ecb26e8e8e4ea150e1b46e7e",
+  "GET /v1/aux/recent": "200 c13ef2371d2160d21e79e31ae38c7d3bfbff5b90a39c47231bfb1a49220ffeea",
+  "GET /v1/aux/labels": "200 94dc3b36674235da9884802cf9beceb4a84149772322034c68359f401d12508e",
+  "GET /v1/stats": "200 87f9e21958d77c2925ea30f6c77aed04a12eefc6dffb2172516081dfefb2334f",
+  "POST /v1/replay/claim (none armed)": "200 23837a524723814032f66ce345bcff53a5b3624ccf1984ed4f917f701d07babb",
+  "POST /v1/queue/claim": "200 cf415305f10d953358550d29292bf9544996577d42cee31e93feef6cffc37d2d",
+  "POST /v1/grades": "200 4d4d7df13a95da2ea6d77a07ebaf193402bf22e45690584c2116f37e2a22c3e6",
+  "POST /v1/aux/claim": "200 abb8d27aaa56138502628be48b8ab30d33a6a6d060fd4675fa6057b29361c3f7",
+  "POST /v1/aux/grades": "200 706642b6df068b3abecd9537f68f1cc89e9c3d8376b8ad286f42b7007470b2b6",
+  "POST /v1/replay/claim": "200 28204c3a3eac8b3e3b197a4d8b693db2af79daca8f9add1c29ba6c7d69cd07e5",
+  "POST /v1/more (replay, map)": "404 f40e90bb13dbffacd75aacd94d9adb0b29714802b0ffd5d7c5b16e0bb2c07b83",
+  "POST /v1/more (replay, window)": "404 f40e90bb13dbffacd75aacd94d9adb0b29714802b0ffd5d7c5b16e0bb2c07b83",
+  "POST /v1/more (replay, other claim)": "404 f40e90bb13dbffacd75aacd94d9adb0b29714802b0ffd5d7c5b16e0bb2c07b83",
+  "POST /v1/more (replay, malformed)": "404 f40e90bb13dbffacd75aacd94d9adb0b29714802b0ffd5d7c5b16e0bb2c07b83",
+  "POST /v1/replay/grades": "200 cbba6a89b011da7c35aad8970c0673e15b7fd419fbbb02ce429a24c76dabea2f",
+  "POST /v1/more (replay, after the grades)": "404 f40e90bb13dbffacd75aacd94d9adb0b29714802b0ffd5d7c5b16e0bb2c07b83",
+  "POST /v1/nope": "404 f40e90bb13dbffacd75aacd94d9adb0b29714802b0ffd5d7c5b16e0bb2c07b83"
+ }
+}

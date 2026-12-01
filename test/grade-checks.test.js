@@ -8,6 +8,7 @@ import { createHash } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
 import { hookJsonImports, zenithDb, newsDb, TOKENS } from "./helpers/worker-env.js";
 import { SYN_SOURCES } from "./helpers/syn-quotes.js";
+import { sessionCookie, UA, APP as PORTAL_APP } from "./helpers/portal.js";
 
 hookJsonImports();
 const GC = await import("../worker/src/grade-checks.js");
@@ -347,6 +348,67 @@ test("KC-18: facts counts grader facts only; relation names go to detail_json on
   assert.equal(d.facts.filter((f) => f.origin === "grader").length, 8);
 });
 
+test("KC-18: a relation party found only in text the grader was not shown is verified_unseen; in served text verified", async () => {
+  const env = newEnv();
+  const named = "Synthetic Partner Holdings agreed a supply deal with the depot network.";
+  const a = item(env, { excerpt: named }); // no served stamp: the current excerpt only, unseen
+  grade(env, a);
+  const b = item(env, { excerpt: named });
+  grade(env, b);
+  stamp(env, { itemId: b, title: "Synthetic served title", excerpt: named });
+  const relations = [{ type: "customer", name: "Synthetic Partner Holdings", evidence: 1 }, { type: "customer", name: "Synthetic Absent Partner", evidence: 1 },
+    { type: "customer", name: `Synthetic Partner Holdings ${"x".repeat(80)}`, evidence: 1 }];
+  await run(env, "coverage", req([{ item_id: a, score: 75, relations }, { item_id: b, score: 75, relations }]), [covResult(a), covResult(b)]);
+  const [ra, rb] = rows(env);
+  const rel = (r) => detailOf(r).facts.filter((f) => f.origin === "relation").map((f) => f.verdict);
+  assert.equal(ra.served_text, 0);
+  assert.deepEqual(rel(ra), ["verified_unseen", "not_found", "not_found"]);
+  assert.equal(rb.served_text, 1);
+  assert.deepEqual(rel(rb), ["verified", "not_found", "not_found"]);
+});
+
+test("KC-13: twenty relation names on items with two 60,000-char documents cost about what no relations cost (each text folded once a submit)", async () => {
+  const page = "Synthetic long stored page text about Synthetic Partner Number 3 Holdings. ".repeat(900).slice(0, 60_000);
+  const setup = () => {
+    const env = newEnv();
+    const ids = [];
+    for (let k = 0; k < 4; k++) {
+      const id = item(env, { excerpt: SERVED });
+      grade(env, id);
+      stamp(env, { itemId: id, title: "Synthetic served title", excerpt: SERVED });
+      doc(env, { itemId: id, body: page });
+      doc(env, { itemId: id, body: page.slice(1) });
+      ids.push(id);
+    }
+    return { env, ids };
+  };
+  const relations = Array.from({ length: 20 }, (_, k) => ({ type: "customer", name: `Synthetic Partner Number ${k} Holdings`, evidence: 1 }));
+  const time = async (rel) => {
+    const { env, ids } = setup();
+    const t0 = performance.now();
+    await run(env, "coverage", req(ids.map((id) => ({ item_id: id, score: 75, facts: [FACT], ...(rel ? { relations: rel } : {}) }))), ids.map((id) => covResult(id)));
+    return { ms: performance.now() - t0, r: rows(env)[0] };
+  };
+  await time(null); // warm
+  const none = await time(null);
+  const twenty = await time(relations);
+  assert.ok(twenty.ms < 3 * none.ms + 200, `${none.ms.toFixed(0)} ms vs ${twenty.ms.toFixed(0)} ms`);
+  const rel = detailOf(twenty.r).facts.filter((f) => f.origin === "relation");
+  assert.equal(rel.length, 20);
+  assert.deepEqual(rel.filter((f) => f.verdict !== "not_found").map((f) => [f.value, f.verdict]), [["Synthetic Partner Number 3 Holdings", "verified_unseen"]]);
+});
+
+test("KC-L2: a failing stage warns once in each run, not once an isolate", async () => {
+  const w = quiet();
+  try {
+    const env = newEnv();
+    await checkSubmit(env, "coverage", req([{ item_id: 1, score: 75 }]), "not json", { sources: SYN_SOURCES });
+    await checkSubmit(env, "coverage", req([{ item_id: 1, score: 75 }]), "not json", { sources: SYN_SOURCES });
+    const calls = w.mock.calls.map((c) => c.arguments.join(" "));
+    assert.deepEqual(calls, ["grade checks unavailable response SyntaxError", "grade checks unavailable response SyntaxError"]);
+  } finally { w.mock.restore(); }
+});
+
 test("KC-19: the current excerpt, title and aux page text join as excerpt_now, unseen, only when they differ", async () => {
   const env = newEnv();
   const a = item(env, { title: "Synthetic served title", excerpt: "Testco now says the depot program shipped 30 more crates to the eastern plant." });
@@ -493,28 +555,37 @@ test("KC-F2..F5: missing tables, a throwing insert, a hanging database, a failin
     const e4 = newEnv();
     const ids = [];
     const page = "Synthetic long stored page text. ".repeat(1_900).slice(0, 60_000);
-    for (let k = 0; k < 13; k++) {
+    for (let k = 0; k < 14; k++) {
       const id = item(e4, { excerpt: SERVED });
       grade(e4, id);
+      stamp(e4, { itemId: id, title: "Synthetic served title", excerpt: SERVED });
       doc(e4, { itemId: id, body: page });
       doc(e4, { itemId: id, body: page.slice(1) });
       ids.push(id);
     }
-    await run(e4, "coverage", req(ids.map((id) => ({ item_id: id, score: 75 }))), ids.map((id) => covResult(id)));
+    await run(e4, "coverage", req(ids.map((id) => ({ item_id: id, score: 75, facts: [FACT] }))), ids.map((id) => covResult(id)));
     const r5 = rows(e4);
-    assert.equal(r5.length, 13);
-    assert.ok(r5.some((r) => detailOf(r).skipped?.docs === 1), "documents skipped past the budget");
+    assert.equal(r5.length, 14);
+    const past = r5.filter((r) => detailOf(r).skipped?.docs === 1);
+    assert.ok(past.length >= 1, "documents skipped past the budget");
+    for (const r of past) assert.ok(detailOf(r).texts.every((t) => t.found_in !== "doc"), "no document past the budget");
+    // The served title and excerpt are still searched past the budget.
+    for (const r of r5) {
+      assert.deepEqual([r.served_text, r.facts_seen, verdicts(r)], [1, 1, ["verified"]], `grade ${r.grade_id}`);
+      assert.ok(!JSON.parse(r.flags_json).includes("no_source_text"));
+    }
   } finally { w.mock.restore(); }
 });
 
 // --- Valve ------------------------------------------------------------------------------------------
-test("KC-V1: with shadow and check rows present, the feeds, near-miss, archive, item and brief routes answer the same bytes as with off", async () => {
+test("KC-V1: with shadow and check rows present, the feeds, Today, near-miss, archive, item and brief routes answer the same bytes as with off", async () => {
   const T = COVERED.tickers.find((t) => /^[A-Z]{3,5}$/.test(t) && R.COMPANIES[t]);
   const NOW = Date.parse("2026-06-10T15:10:00.000Z");
   const ago = (m) => new Date(NOW - m * 60_000).toISOString();
-  const bearer = { grader: TOKENS.GRADER_TOKEN, app: TOKENS.APP_TOKEN, admin: TOKENS.ADMIN_TOKEN };
+  // An app token long enough to turn the portal's session mode on, so Today renders.
+  const bearer = { grader: TOKENS.GRADER_TOKEN, app: PORTAL_APP, admin: TOKENS.ADMIN_TOKEN };
   async function scenario(mode) {
-    const env = { DB: zenithDb(), NEWS: newsDb(), ...TOKENS, ...(mode ? { GRADE_CHECKS: mode } : {}) };
+    const env = { DB: zenithDb(), NEWS: newsDb(), ...TOKENS, APP_TOKEN: PORTAL_APP, ...(mode ? { GRADE_CHECKS: mode } : {}) };
     const call = async (method, path, body, role = "grader") => {
       const p = [];
       const r = await worker.fetch(new Request(`https://zenith.test${path}`, { method, headers: { authorization: `Bearer ${bearer[role]}`,
@@ -538,6 +609,11 @@ test("KC-V1: with shadow and check rows present, the feeds, near-miss, archive, 
     const out = {};
     for (const p of ["/v1/feed", "/v1/feed?days=7", "/v1/aux/feed", "/v1/near-miss", "/v1/archive", `/v1/item?kind=coverage&id=${ids[0]}`, `/v1/item?kind=coverage&id=${ids[2]}`,
       "/v1/brief", "/v1/stats"]) out[p] = await call("GET", p, undefined, "app");
+    // The portal's Today page, under a session.
+    const cookie = await sessionCookie(env, NOW);
+    const today = await worker.fetch(new Request("https://zenith.example.com/p/today", { headers: { cookie, "user-agent": UA.desktop } }), env, { waitUntil: () => {} });
+    // The page's style nonce is random per response; everything else must match.
+    out["/p/today"] = { status: today.status, text: (await today.text()).replace(/nonce="[^"]*"/g, 'nonce=""') };
     return { out, checks: env.DB.rows("SELECT COUNT(*) AS n FROM grade_checks")[0].n };
   }
   let n2 = 0;
@@ -549,6 +625,8 @@ test("KC-V1: with shadow and check rows present, the feeds, near-miss, archive, 
     const shadow = await scenario("shadow");
     assert.equal(off.checks, 0);
     assert.equal(shadow.checks, 3, "check rows are present");
+    assert.equal(off.out["/p/today"].status, 200);
+    assert.ok(off.out["/p/today"].text.includes("Synthetic valve title 0"), "Today shows the graded cards");
     for (const [p, r] of Object.entries(off.out)) {
       assert.equal(shadow.out[p].status, r.status, p);
       assert.equal(shadow.out[p].text, r.text, p);
@@ -557,7 +635,7 @@ test("KC-V1: with shadow and check rows present, the feeds, near-miss, archive, 
 });
 
 // --- Plans and lints --------------------------------------------------------------------------------
-test("KC-P1: the checker's reads plan on indexes, never a scan of grades or items", () => {
+test("KC-P1: the checker's reads plan on indexes, never a scan of grades or items", async () => {
   const db = zenithDb();
   const plan = (sql, k) => db.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...Array.from({ length: k }, () => null)).map((r) => r.detail);
   for (const p of ["coverage", "aux"]) {
@@ -568,6 +646,11 @@ test("KC-P1: the checker's reads plan on indexes, never a scan of grades or item
   }
   assert.ok(plan(GC.gradesSql("coverage", 3), 4).some((l) => /idx_grades_item|idx_grades_once/.test(l)));
   assert.ok(plan(GC.gradesSql("aux", 3), 4).some((l) => /aux_grades_item|sqlite_autoindex_aux_grades_1/.test(l)));
+  // The document read past the text budget reads no body and plans as the loader's own read.
+  const { DOCS_SQL } = await import("../worker/src/trust-texts.js");
+  assert.notEqual(GC.DOCS_NO_BODY_SQL, DOCS_SQL);
+  assert.ok(GC.DOCS_NO_BODY_SQL.includes(", NULL AS body FROM") && !GC.DOCS_NO_BODY_SQL.includes(", body FROM"));
+  assert.deepEqual(plan(GC.DOCS_NO_BODY_SQL, 3), plan(DOCS_SQL, 3));
 });
 
 const SRC = new URL("../worker/src/", import.meta.url);

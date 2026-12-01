@@ -11,11 +11,19 @@
 //            its tier; only a served stamp's texts are seen (a probable stamp is a later reconstruction).
 //   docs     the newest 2 of an item fetched at or before the grade (or linked to its served excerpt),
 //            at most 120,000 characters an item; a complete body must hash to its sha. Each carries
-//            seen_ranges: the intervals its served excerpt shows (excerptCover).
+//            seen_ranges: the intervals its served excerpt shows (excerptCover) and the windows of it
+//            served to the grader.
+//   windows  each window the more route served under the grade's claim (more_reads), at or before the
+//            grade, whose recomputed hash matches and whose row and document both belong to the grade's
+//            item: its text as a slice of the document, with the document's segments clipped to it, seen.
 //   caps     at most 120 grades a call (the rest over_budget), maxChars of text bodies a call (the
 //            remaining grades over_budget); every json_each payload under 60,000 bytes.
 //   route    GET /v1/admin/trust?kind=coverage|aux&grade_id=N (admin only): classes, counts and short
 //            hashes of one grade's texts, never a body or any text.
+//   replay   loadTrustSetsReplay: the same element shape for the grades of a replay, all trust golden: the
+//            golden title and excerpt (seen), the usable golden document (golden-docs.js; id at most the arm's
+//            docs_max_id, the current golden excerpt's hash; unseen, with seen_ranges) and the replay windows
+//            served under the grade's claim before the grade (seen). Keyed by "<golden_id>|<ticker>|<pass>".
 import { json } from "./lib.js";
 import { sha256Hex } from "./ledger.js";
 import { ledgerUniverse } from "./grade-current.js";
@@ -29,10 +37,12 @@ export const MAX_CHARS = 1_500_000;
 const JSON_BYTES = 60_000;
 const DOC_ITEMS_PER_READ = 20;
 const DOC_ROWS = 60;
+const WINDOW_ROWS = 400;
 const SHA_RE = /^[0-9a-f]{64}$/;
 
-// 1a. The served stamp of each item of one (claim_id, run_id) group: by claim id, else the newest of the run.
-export const STAMP_CLAIM_SQL = `SELECT c.id AS input_id, c.item_id, c.text_sha, c.meta_json, c.at AS served_at, c.excerpt_status FROM claim_inputs c WHERE c.id IN (SELECT COALESCE((SELECT x.id FROM claim_inputs x WHERE x.pipeline = ?1 AND x.kind = 'claim' AND x.claim_id = ?2 AND x.item_id = j.value), (SELECT MAX(x.id) FROM claim_inputs x WHERE x.pipeline = ?1 AND x.kind = 'claim' AND x.run_id = ?3 AND x.item_id = j.value)) FROM json_each(?4) j) LIMIT 200`;
+// 1a. The served stamp of each item of one (claim_id, run_id) group: by claim id, else the newest of the run
+//     (with the stamp's claim id, so a grade that has only a run id finds the windows served under it).
+export const STAMP_CLAIM_SQL = `SELECT c.id AS input_id, c.item_id, c.claim_id, c.text_sha, c.meta_json, c.at AS served_at, c.excerpt_status FROM claim_inputs c WHERE c.id IN (SELECT COALESCE((SELECT x.id FROM claim_inputs x WHERE x.pipeline = ?1 AND x.kind = 'claim' AND x.claim_id = ?2 AND x.item_id = j.value), (SELECT MAX(x.id) FROM claim_inputs x WHERE x.pipeline = ?1 AND x.kind = 'claim' AND x.run_id = ?3 AND x.item_id = j.value)) FROM json_each(?4) j) LIMIT 200`;
 // 1b. The grades 1a left without a stamp: through grade_stamps (probable stamps included, with their tier).
 export const STAMP_GRADE_SQL = `SELECT s.grade_id, s.item_id, s.claim_id, s.run_id, c.id AS input_id, c.tier, c.text_sha, c.meta_json, c.at AS served_at, c.excerpt_status FROM grade_stamps s LEFT JOIN claim_inputs c ON c.id = s.input_id WHERE s.pipeline = ?1 AND s.grade_id IN (SELECT value FROM json_each(?2)) LIMIT 200`;
 // 2. The served excerpt and autonomy texts.
@@ -41,6 +51,8 @@ export const TEXTS_SQL = `SELECT sha, kind, body FROM ledger_texts WHERE sha IN 
 export const LINKS_SQL = `SELECT doc_id, excerpt_sha FROM doc_cuts WHERE excerpt_sha IN (SELECT value FROM json_each(?1)) AND +pipeline = ?2 LIMIT 400`;
 // 4. The items' stored documents, newest first.
 export const DOCS_SQL = `SELECT id, item_id, source_kind, fetched_at, sha, excerpt_sha, chars, truncated, parts_json, body FROM doc_texts WHERE pipeline = ?1 AND item_id IN (SELECT value FROM json_each(?2)) AND universe_id = ?3 ORDER BY id DESC LIMIT ${DOC_ROWS}`;
+// 5. The windows the more route served under the grades' claims (more_reads_claim).
+export const WINDOWS_SQL = `SELECT id, item_id, claim_id, doc_id, win, start_at, end_at, text_sha, at FROM more_reads WHERE claim_id IN (SELECT value FROM json_each(?1)) AND pipeline = ?2 AND mode = 'window' AND outcome = 'served' LIMIT ${WINDOW_ROWS}`;
 // 6. No stamp: the item's current title and excerpt (aux also its stored page text).
 export const CURRENT_SQL = {
   coverage: "SELECT id, url, excerpt, excerpt_status, title FROM items WHERE id IN (SELECT value FROM json_each(?1)) AND universe_id = ?2 LIMIT 200",
@@ -74,6 +86,15 @@ function prefix(s, n) {
   return s.slice(0, c >= 0xd800 && c <= 0xdbff ? n - 1 : n);
 }
 const clip = (ranges, n) => ranges.map(([a, b]) => [a, Math.min(b, n)]).filter(([a, b]) => a < n && b > a);
+function merged(ranges) {
+  const out = [];
+  for (const [a, b] of ranges.slice().sort((x, y) => x[0] - y[0] || x[1] - y[1])) {
+    const last = out[out.length - 1];
+    if (last && a <= last[1]) last[1] = Math.max(last[1], b);
+    else out.push([a, b]);
+  }
+  return out;
+}
 
 async function text(trust, kind, ref, at, seen, body, segments, extra = {}) {
   return { trust, kind, ref, sha: await sha256Hex(body), chars: body.length, at: at ?? null, seen: seen ? 1 : 0, body, segments, ...extra };
@@ -203,6 +224,31 @@ export async function loadTrustSets(db, { pipeline, universe, grades = [], maxCh
       return docOk.get(d.id);
     };
 
+    // 5: windows served under the grades' claims.
+    const windowsByClaim = new Map(); // claim id → rows
+    let windowsErr = false;
+    const windowsCut = new Set(); // claim ids whose windows fill a read on their own: partial
+    const claimOf = (w) => w.claim_id ?? idText(w.stamp?.claim_id);
+    const claimIds = [...new Set(live.map(claimOf).filter(Boolean))];
+    try {
+      for (const list5 of chunks(claimIds)) {
+        let rows = await all(db, WINDOWS_SQL, JSON.stringify(list5), pipeline);
+        if (rows.length >= WINDOW_ROWS) {
+          // The read hit its row cap: read each claim on its own, so no claim loses its windows.
+          rows = [];
+          for (const id of list5) {
+            const own = await all(db, WINDOWS_SQL, JSON.stringify([id]), pipeline);
+            if (own.length >= WINDOW_ROWS) windowsCut.add(id);
+            rows.push(...own);
+          }
+        }
+        for (const r of rows) {
+          if (!windowsByClaim.has(r.claim_id)) windowsByClaim.set(r.claim_id, []);
+          windowsByClaim.get(r.claim_id).push(r);
+        }
+      }
+    } catch (e) { windowsErr = true; warn(e); }
+
     // 6: current texts of the items with no stamp (and the title of a stamp that holds none).
     const current = new Map();
     let currentErr = false;
@@ -248,6 +294,22 @@ export async function loadTrustSets(db, { pipeline, universe, grades = [], maxCh
       }
       if (s && w.excerptSha && linksErr) degraded = true;
 
+      // Windows served under this grade's claim, before the grade: the row and its document both of this item,
+      // the slice hashing to the recorded hash.
+      const claim = claimOf(w);
+      if (claim && (windowsErr || windowsCut.has(claim))) degraded = true;
+      const windows = [];
+      for (const r of (claim ? windowsByClaim.get(claim) || [] : []).sort((a, b) => a.id - b.id)) {
+        if (r.item_id !== w.item_id || typeof r.at !== "string" || r.at > w.graded_at) continue;
+        const d = docsByItem.get(w.item_id)?.get(r.doc_id);
+        if (!d) { if (!docsErr) degraded = true; continue; }
+        const a = safeInt(r.start_at), b = safeInt(r.end_at);
+        if (typeof d.body !== "string" || a == null || b == null || b <= a || b > d.body.length) { degraded = true; continue; }
+        const slice = d.body.slice(a, b);
+        if (await sha256Hex(slice) !== r.text_sha) { degraded = true; continue; }
+        windows.push({ r, d, a, b, slice });
+      }
+
       // Stored documents: fetched at or before the grade, or linked to the served excerpt; newest 2, 120,000 chars.
       if (docsErr) degraded = true;
       let n = 0, room = DOC_CHARS_PER_ITEM;
@@ -259,10 +321,15 @@ export async function loadTrustSets(db, { pipeline, universe, grades = [], maxCh
         const body = prefix(d.body, room);
         const opts = { source_kind: d.source_kind, parts_json: d.parts_json };
         const cover = served != null && shown ? excerptCover(d.body, served, { status, kind: d.source_kind, url }) : [];
-        const extra = { seen_ranges: clip(cover, body.length) };
+        const extra = { seen_ranges: clip(merged([...cover, ...windows.filter((x) => x.d.id === d.id).map((x) => [x.a, x.b])]), body.length) };
         if (body.length < d.body.length) extra.clipped = 1;
         texts.push(await text("worker", "doc", { doc_id: d.id }, d.fetched_at, 0, body, clip(docSegments(d.body, opts), body.length), extra));
         n++; room -= body.length;
+      }
+      for (const x of windows) {
+        const segs = docSegments(x.d.body, { source_kind: x.d.source_kind, parts_json: x.d.parts_json })
+          .map(([a, b]) => [Math.max(a, x.a) - x.a, Math.min(b, x.b) - x.a]).filter(([a, b]) => b > a);
+        texts.push(await text("worker", "window", { more_id: x.r.id }, x.r.at, 1, x.slice, segs, { doc_id: x.d.id, range: [x.a, x.b] }));
       }
 
       // No stamp: the current excerpt (and aux page text), never shown as served.
@@ -293,6 +360,135 @@ export async function loadTrustSets(db, { pipeline, universe, grades = [], maxCh
   } catch (e) {
     warn(e);
     for (const g of list) if (!out.has(g?.grade_id)) answer(g, "unavailable");
+    return out;
+  }
+}
+
+// --- Replay grades ------------------------------------------------------------------------------
+// R1. The golden items (primary key). R2. Their usable documents, newest first (golden_docs_golden).
+// R3. The replay windows served under the grades' claims (more_reads_claim).
+export const REPLAY_GOLDEN_SQL = "SELECT id, title, excerpt, excerpt_status, url FROM golden_items WHERE id IN (SELECT value FROM json_each(?1)) AND universe_id = ?2";
+export const REPLAY_DOCS_SQL = "SELECT id, golden_id, source_kind, excerpt_sha, parts_json, body FROM golden_docs WHERE golden_id IN (SELECT value FROM json_each(?1)) AND universe_id = ?2 AND rebuilt = 1 AND id <= ?3 ORDER BY id DESC LIMIT 200";
+export const REPLAY_WINDOWS_SQL = "SELECT id, item_id, claim_id, doc_id, win, start_at, end_at, text_sha, at FROM more_reads WHERE claim_id IN (SELECT value FROM json_each(?1)) AND pipeline = 'replay' AND replay_id = ?2 AND mode = 'window' AND outcome = 'served' LIMIT 400";
+const missingTable = (e) => /no such table/i.test(String(e?.message ?? ""));
+
+// loadTrustSetsReplay(db, { replay_id, universe, docs_max_id, grades: [{ key, golden_id, graded_at, claim_id }], maxChars })
+// → Map key → { status, texts }. status: ok | partial | none | unavailable | over_budget. Read-only, never throws.
+// A missing golden_docs or more_reads table gives no document or windows (partial); any other failed statement
+// makes the grades it serves unavailable.
+export async function loadTrustSetsReplay(db, { replay_id, universe, docs_max_id, grades = [], maxChars = MAX_CHARS } = {}) {
+  const out = new Map();
+  const list = Array.isArray(grades) ? grades : [];
+  const answer = (g, status, texts = []) => out.set(g?.key, { status, texts });
+  let warned = false;
+  const warn = (e) => { // one line a call: a fixed tag and the error's name, never its message
+    if (warned) return;
+    warned = true;
+    console.warn("replay trust texts unavailable", e?.name || "Error");
+  };
+  try {
+    const maxId = safeInt(docs_max_id);
+    if (typeof replay_id !== "string" || !replay_id || typeof universe !== "string" || !universe || maxId == null) {
+      for (const g of list) answer(g, "unavailable");
+      return out;
+    }
+    const work = [];
+    list.forEach((g, k) => {
+      if (k >= GRADES_MAX) return answer(g, "over_budget");
+      const golden_id = safeInt(g?.golden_id);
+      if (typeof g?.key !== "string" || !g.key || golden_id == null || typeof g?.graded_at !== "string") return answer(g, "unavailable");
+      work.push({ g, golden_id, graded_at: g.graded_at, claim_id: idText(g.claim_id) });
+    });
+    if (!work.length) return out;
+    const ids = [...new Set(work.map((w) => w.golden_id))];
+
+    // R1: the golden items.
+    const golden = new Map();
+    try {
+      for (const part of chunks(ids)) for (const r of await all(db, REPLAY_GOLDEN_SQL, JSON.stringify(part), universe)) golden.set(r.id, r);
+    } catch (e) {
+      warn(e);
+      for (const w of work) answer(w.g, "unavailable");
+      return out;
+    }
+    const excerptSha = new Map();
+    for (const [id, r] of golden) if (typeof r.excerpt === "string" && r.excerpt) excerptSha.set(id, await sha256Hex(r.excerpt));
+
+    // R2: the usable document of each golden id: the newest rebuilt row for its current excerpt, id <= docs_max_id.
+    const docs = new Map();
+    let docsErr = false, docsMissing = false;
+    try {
+      for (const part of chunks(ids.filter((id) => excerptSha.has(id)))) {
+        for (const r of await all(db, REPLAY_DOCS_SQL, JSON.stringify(part), universe, maxId)) {
+          if (!docs.has(r.golden_id) && typeof r.body === "string" && r.excerpt_sha === excerptSha.get(r.golden_id)) docs.set(r.golden_id, r);
+        }
+      }
+    } catch (e) {
+      if (missingTable(e)) docsMissing = true; else { docsErr = true; warn(e); }
+    }
+
+    // R3: the replay windows served under the grades' claims.
+    const windowsByClaim = new Map();
+    let windowsErr = false, windowsMissing = false;
+    const claimIds = [...new Set(work.map((w) => w.claim_id).filter(Boolean))];
+    try {
+      for (const part of chunks(claimIds)) {
+        for (const r of await all(db, REPLAY_WINDOWS_SQL, JSON.stringify(part), replay_id)) {
+          if (!windowsByClaim.has(r.claim_id)) windowsByClaim.set(r.claim_id, []);
+          windowsByClaim.get(r.claim_id).push(r);
+        }
+      }
+    } catch (e) {
+      if (missingTable(e)) windowsMissing = true; else { windowsErr = true; warn(e); }
+    }
+
+    let used = 0, spent = false;
+    for (const w of work) {
+      if (spent) { answer(w.g, "over_budget"); continue; }
+      const gi = golden.get(w.golden_id);
+      if (!gi) { answer(w.g, "none"); continue; }
+      if (docsErr || (w.claim_id && windowsErr)) { answer(w.g, "unavailable"); continue; }
+      const texts = [];
+      let degraded = docsMissing || (Boolean(w.claim_id) && windowsMissing);
+      const status = gi.excerpt_status ?? null, url = gi.url ?? null;
+      const doc = docs.get(w.golden_id) ?? null;
+      const kind = doc?.source_kind ?? null;
+      if (typeof gi.title === "string" && gi.title) {
+        texts.push(await text("golden", "title", { golden_id: w.golden_id }, null, 1, gi.title, wholeSegment(gi.title)));
+      }
+      const excerpt = typeof gi.excerpt === "string" && gi.excerpt ? gi.excerpt : null;
+      if (excerpt) texts.push(await text("golden", "excerpt", { golden_id: w.golden_id }, null, 1, excerpt, excerptSegments(excerpt, { status, kind, url })));
+
+      // Windows of the kept document served under this grade's claim, before the grade, the slice hashing to the recorded hash.
+      const windows = [];
+      for (const r of (w.claim_id ? windowsByClaim.get(w.claim_id) || [] : []).sort((a, b) => a.id - b.id)) {
+        if (r.item_id !== w.golden_id || typeof r.at !== "string" || r.at > w.graded_at) continue;
+        if (!doc || r.doc_id !== doc.id) continue;
+        const a = safeInt(r.start_at), b = safeInt(r.end_at);
+        if (a == null || b == null || b <= a || b > doc.body.length) { degraded = true; continue; }
+        const slice = doc.body.slice(a, b);
+        if (await sha256Hex(slice) !== r.text_sha) { degraded = true; continue; }
+        windows.push({ r, a, b, slice });
+      }
+      if (doc) {
+        const opts = { source_kind: doc.source_kind, parts_json: doc.parts_json };
+        const cover = excerpt ? excerptCover(doc.body, excerpt, { status, kind: doc.source_kind, url }) : [];
+        const seen_ranges = merged([...cover, ...windows.map((x) => [x.a, x.b])]);
+        texts.push(await text("golden", "doc", { golden_doc_id: doc.id }, null, 0, doc.body, docSegments(doc.body, opts), { seen_ranges }));
+        for (const x of windows) {
+          const segs = docSegments(doc.body, opts).map(([a, b]) => [Math.max(a, x.a) - x.a, Math.min(b, x.b) - x.a]).filter(([a, b]) => b > a);
+          texts.push(await text("golden", "window", { more_id: x.r.id }, x.r.at, 1, x.slice, segs, { golden_doc_id: doc.id, range: [x.a, x.b] }));
+        }
+      }
+      const chars = texts.reduce((n, t) => n + t.chars, 0);
+      if (used + chars > maxChars) { spent = true; answer(w.g, "over_budget"); continue; }
+      used += chars;
+      answer(w.g, texts.length ? (degraded ? "partial" : "ok") : (degraded ? "unavailable" : "none"), texts);
+    }
+    return out;
+  } catch (e) {
+    warn(e);
+    for (const g of list) if (!out.has(g?.key)) answer(g, "unavailable");
     return out;
   }
 }

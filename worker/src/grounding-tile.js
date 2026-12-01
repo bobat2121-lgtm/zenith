@@ -17,11 +17,16 @@
 //           Status: warn when a pipeline graded and none was checked (not_recording), when a grade of the day has
 //           no check row (unchecked), or when the shown holds released more than 10% of 20 or more sent; else ok.
 //           The flag counts never move the status.
+//           A pipeline with no check row ever and no grade of the day is idle: it reports { checked: 0, unchecked: 0,
+//           mode, shadow_days: null } and holds no other pipeline's counts back.
+//   time    the tile answers within FIGURES_TIMEOUT_MS: a read that never answers gives error { skipped: "time" }, so
+//           the daily tick goes on to its 'ran' row and the stages after it.
 //   start   a real (not dry) run writes meta grounding_shadow_since_<pipeline> once (insert, ignore on conflict) on
 //           the first day a live (shadow) check row of that pipeline carried facts: the time of the first such row.
 // Imports nothing.
 
 export const SHADOW_MS = 14 * 86_400_000;
+export const FIGURES_TIMEOUT_MS = 8_000;
 export const HOLDS_WARN_SENT = 20;
 export const HOLDS_WARN_SHARE = 0.1;
 export const PIPELINES = Object.freeze(["coverage", "aux"]);
@@ -50,7 +55,10 @@ export const FIGURES_TILE_SQL = Object.freeze({
   aux: `SELECT COUNT(*) AS graded,
        SUM(CASE WHEN NOT EXISTS (SELECT 1 FROM grade_checks k WHERE k.pipeline = 'aux' AND k.grade_id = g.id) THEN 1 ELSE 0 END) AS unchecked
   FROM aux_grades g WHERE g.id > ?4 AND +g.graded_at >= ?1 AND +g.graded_at < ?2 AND +g.universe_id = ?3`,
-  // ?1 pipeline, ?2 universe: the pipeline's auto-check start (its first check row, any mode), by the at index.
+  // ?1 pipeline, ?2 universe: whether the pipeline has any check row, by its unique index (one row read when it has).
+  any: "SELECT 1 AS n FROM grade_checks WHERE pipeline = ?1 AND +universe_id = ?2 LIMIT 1",
+  // ?1 pipeline, ?2 universe: the pipeline's auto-check start (its first check row, any mode), by the at index; run
+  // only after `any` found a row, so the walk stops at that pipeline's first row.
   start: "SELECT at FROM grade_checks WHERE +pipeline = ?1 AND +universe_id = ?2 ORDER BY at LIMIT 1",
   holds: `SELECT pipeline, COUNT(*) AS submits, TOTAL(sent) AS sent, TOTAL(held) AS held, TOTAL(released) AS released, TOTAL(noted) AS noted
   FROM ground_submits WHERE at >= ?1 AND at < ?2 AND +universe_id = ?3 AND +pipeline IN ('coverage','aux') GROUP BY pipeline`,
@@ -64,9 +72,24 @@ const isoMs = (v) => (typeof v === "string" && v.length <= 40 && Number.isFinite
 const daysSince = (ms, now) => (ms == null ? null : Math.max(0, Math.floor((now - ms) / DAY_MS)));
 const rowsOf = async (st) => (await st.all())?.results || [];
 
-// c: the checks' context ({ db, now, day, dry, universe, figures: tileMode(env) }). Returns { status, value, expect, detail }.
-export async function figuresQuotedCheck(c) {
+// c: the checks' context ({ db, now, day, dry, universe, figures: tileMode(env) }). Returns { status, value, expect, detail };
+// a read that throws rejects (runChecks writes it as error), a read that never answers gives error { skipped: "time" }.
+export async function figuresQuotedCheck(c, { timeoutMs = FIGURES_TIMEOUT_MS } = {}) {
   if (c?.figures !== "shadow") return { status: "ok", value: 0, expect: 0, detail: { mode: "off" } };
+  const LATE = Symbol("late");
+  let timer;
+  const work = shadowTile(c);
+  work.catch(() => {}); // a failure after the timer has nobody to tell
+  const late = new Promise((resolve) => { timer = setTimeout(() => resolve(LATE), timeoutMs); });
+  try {
+    const r = await Promise.race([work, late]);
+    return r === LATE ? { status: "error", value: null, expect: null, detail: { skipped: "time" } } : r;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function shadowTile(c) {
   const db = c.db;
   const now = Number.isFinite(c.now) ? c.now : Date.now();
   const lo = `${c.day}T00:00:00.000Z`;
@@ -88,7 +111,8 @@ export async function figuresQuotedCheck(c) {
   for (const p of PIPELINES) {
     const r = day[p] || {};
     const checked = n(r.checked), unchecked = n(graded[p].unchecked), gradedN = n(graded[p].graded);
-    const start = isoMs((await db.prepare(S.start).bind(p, c.universe).first())?.at);
+    const hasRows = (await db.prepare(S.any).bind(p, c.universe).first()) != null;
+    const start = hasRows ? isoMs((await db.prepare(S.start).bind(p, c.universe).first())?.at) : null;
     let factsSince = isoMs(since[SHADOW_KEYS[p]]) == null ? null : since[SHADOW_KEYS[p]];
     // The fact shadow starts on the first day a live check row carried facts.
     if (factsSince == null && n(r.sent) > 0 && isoMs(r.first_sent) != null && !c.dry) {
@@ -103,6 +127,7 @@ export async function figuresQuotedCheck(c) {
     if (start == null || now - start < SHADOW_MS) {
       // Recording health only: no flag count reaches the value or the detail.
       detail[p] = { checked, unchecked, mode: "shadow", shadow_days: shadowDays };
+      if (start == null && gradedN === 0) continue; // idle: no check row ever and nothing graded
       recording.any = true;
       recording.value += checked;
       recording.expect += gradedN;

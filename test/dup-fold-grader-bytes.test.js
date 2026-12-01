@@ -334,12 +334,13 @@ async function viewDigests(extra = {}) {
 
 // The item record gained parts after this recording: the document store's `documents` key and the cut record's `cuts` key, each with one metadata read,
 // and the full grader notes (FULL_WHY): the `fullwhys` key, `why_full` on each grade (the item's and its twin's) and
-// one read of grade_full_whys; and the check results (CHECKS_PAGE): the `checks` key and its read of grade_checks.
+// one read of grade_full_whys; what the grader read with the more route (MORE_VIEW): the `reads` key and one
+// read of more_reads; and the check results (CHECKS_PAGE): the `checks` key and its read of grade_checks.
 // Each has its own tests. They are taken out before the digest, so the recording still pins every other byte and
 // every statement the views prepared when it was made.
-const LATER_KEYS = ["documents", "cuts", "fullwhys", "checks"];
+const LATER_KEYS = ["documents", "cuts", "fullwhys", "reads", "checks"];
 const LATER_GRADE_KEYS = ["why_full"];
-const LATER_READS = [/\bFROM doc_texts\b/, /\bFROM doc_cuts\b/, /\bFROM grade_full_whys\b/, /\bFROM grade_checks\b/];
+const LATER_READS = [/\bFROM doc_texts\b/, /\bFROM doc_cuts\b/, /\bFROM grade_full_whys\b/, /\bFROM more_reads\b/, /\bFROM grade_checks\b/];
 function asRecorded(path, text) {
   if (!path.startsWith("/v1/item?")) return text;
   const record = JSON.parse(text);

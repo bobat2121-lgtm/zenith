@@ -163,8 +163,9 @@ test("WS-5: only the two claim cases' return lines and one import line are this 
   for (const [route, handler] of [["POST /v1/queue/claim", "claim"], ["POST /v1/aux/claim", "auxClaim"]]) {
     const at = lines.findIndex((l) => l.includes(`case "${route}": {`));
     assert.match(lines[at + 2], new RegExp(`const out = await ${handler}\\(env, body\\);`), route);
-    assert.match(lines[at + 3], /ledgerClaim\(env, ctx, "(coverage|aux)", body, out, who\);/, `${route}: the line between is unchanged`);
-    assert.match(lines[at + 4], /return json\(withBanner\(env, "(coverage|aux)", out\)\);/, route);
+    assert.match(lines[at + 3], /await attachRaises\(env, "(coverage|aux)", out\);/, `${route}: the owner raises' line`);
+    assert.match(lines[at + 4], /ledgerClaim\(env, ctx, "(coverage|aux)", body, out, who\);/, `${route}: the line between is unchanged`);
+    assert.match(lines[at + 5], /return json\(withBanner\(env, "(coverage|aux)", out\)\);/, route);
   }
   const mod = readFileSync(new URL("../worker/src/ground-switch.js", import.meta.url), "utf8");
   assert.doesNotMatch(mod, /^import /m, "no imports");

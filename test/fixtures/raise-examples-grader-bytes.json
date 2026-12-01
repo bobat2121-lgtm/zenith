@@ -1,0 +1,49 @@
+{
+ "about": "RX-0 (test/raise-examples-grader-bytes.test.js): status and SHA-256 of each grader route's answer, synthetic rows with raise labels, recorded before the raise store existed; before = the routes alone, after_tick = the routes after one full cron tick",
+ "digests": {
+  "before": {
+   "GET /v1/labels": "200 26cb692f74abf01ff0775210529d8f87ecd2b641d92599f340a1e234fdcd1475",
+   "GET /v1/labels?since=2026-03-18T14%3A40%3A00.000Z&limit=3": "200 e5dec1ebb4fca75d5623499011e7db28a82b50d5f558ae36e264d1261ba55372",
+   "GET /v1/recent?ticker=TST": "200 be6e64d1ef4086cd5636fedbbe6de8e7bb72f3609edc7aa2ec9282942b99615f",
+   "GET /v1/recent?ticker=TST&days=1&limit=2": "200 b89be0ef8323a8f2becbb2141341392491377e1312c5d3656016b1844f095a79",
+   "GET /v1/recent": "400 f0c814f78b4beaded878a1a6d6dcb5182ad0b6b2ecb26e8e8e4ea150e1b46e7e",
+   "GET /v1/aux/recent": "200 a56eeef8f596682bf89fcc4b32b2807270b9fdfbc1fad0692e64bf73784458fb",
+   "GET /v1/aux/recent?entity=Synthwing&days=1": "200 ec019d25a6ae6a5510ad05bca28b51a62f8ff0b5386705ab93204b5267b75172",
+   "GET /v1/aux/labels": "200 78152c9bb844acae8d527c9678198c6e53ee73a1e0e817ec26adf004000e9a30",
+   "GET /v1/aux/labels?days=1&limit=2": "200 01223a5ac1ce56258b3e3a21fe4cb944eceb9674daf6fc517332849b7fcefc41",
+   "GET /v1/stats": "200 96f078260cf4ae5f68ae6c3bfe8afe18155b53db5d03494010a9b53c9b9ffce0",
+   "POST /v1/queue/claim": "200 c39e0a34545d31b5f64be0610a62298fa29c19c850a052aca625ff303f799938",
+   "POST /v1/grades": "200 8bf57b3b1bc108b26666a2ca7953124169c96954b6d75f7d8e8ac22cea86873b",
+   "POST /v1/aux/claim": "200 1e6b195904aa5b57b4de04161514fd18f7fd863e5ad22b2a1bd2659cd71d969c",
+   "POST /v1/aux/grades": "200 75408b91310ece8e1ee6dbc32d806dc846f74a0d00f7c8a73d8c6f28c228ea33",
+   "POST /v1/headlines/claim": "200 f019c60e100359a9eb0037c72f613adcd8abe687880c37626f732e1b766f6f46",
+   "GET /v1/labels (after the submits)": "200 a75264453e77e38df23e089c919ef7f8e437cf00a0e4e5fd814fdbd58a00e594",
+   "GET /v1/aux/labels (after the submits)": "200 18d0e971764a20a332b36fcc2e83c729b3bb36fd48c1b914db7560e743670823",
+   "GET /v1/stats (after the submits)": "200 92dc79fad6df29e46e8cd3752ed3ad9b0a834e9825ace282bbba660c139b6323",
+   "POST /v1/replay/claim": "200 e9e2b5bdb2d2b68f5f7ae3be32cc12b5103a71c703edae0c116280d550369c26",
+   "POST /v1/replay/grades": "200 d17c89071a2ca7f27f86f38a1513848ed60b410e7ba773fa422679d710d28721"
+  },
+  "after_tick": {
+   "GET /v1/labels": "200 26cb692f74abf01ff0775210529d8f87ecd2b641d92599f340a1e234fdcd1475",
+   "GET /v1/labels?since=2026-03-18T14%3A40%3A00.000Z&limit=3": "200 e5dec1ebb4fca75d5623499011e7db28a82b50d5f558ae36e264d1261ba55372",
+   "GET /v1/recent?ticker=TST": "200 be6e64d1ef4086cd5636fedbbe6de8e7bb72f3609edc7aa2ec9282942b99615f",
+   "GET /v1/recent?ticker=TST&days=1&limit=2": "200 b89be0ef8323a8f2becbb2141341392491377e1312c5d3656016b1844f095a79",
+   "GET /v1/recent": "400 f0c814f78b4beaded878a1a6d6dcb5182ad0b6b2ecb26e8e8e4ea150e1b46e7e",
+   "GET /v1/aux/recent": "200 a56eeef8f596682bf89fcc4b32b2807270b9fdfbc1fad0692e64bf73784458fb",
+   "GET /v1/aux/recent?entity=Synthwing&days=1": "200 ec019d25a6ae6a5510ad05bca28b51a62f8ff0b5386705ab93204b5267b75172",
+   "GET /v1/aux/labels": "200 78152c9bb844acae8d527c9678198c6e53ee73a1e0e817ec26adf004000e9a30",
+   "GET /v1/aux/labels?days=1&limit=2": "200 01223a5ac1ce56258b3e3a21fe4cb944eceb9674daf6fc517332849b7fcefc41",
+   "GET /v1/stats": "200 96f078260cf4ae5f68ae6c3bfe8afe18155b53db5d03494010a9b53c9b9ffce0",
+   "POST /v1/queue/claim": "200 6a19ac8f6ade13ee6697b7cc8f28e50e4bff94c300de27e3af7d6ec84856a4d5",
+   "POST /v1/grades": "200 8bf57b3b1bc108b26666a2ca7953124169c96954b6d75f7d8e8ac22cea86873b",
+   "POST /v1/aux/claim": "200 1e6b195904aa5b57b4de04161514fd18f7fd863e5ad22b2a1bd2659cd71d969c",
+   "POST /v1/aux/grades": "200 75408b91310ece8e1ee6dbc32d806dc846f74a0d00f7c8a73d8c6f28c228ea33",
+   "POST /v1/headlines/claim": "200 f019c60e100359a9eb0037c72f613adcd8abe687880c37626f732e1b766f6f46",
+   "GET /v1/labels (after the submits)": "200 a75264453e77e38df23e089c919ef7f8e437cf00a0e4e5fd814fdbd58a00e594",
+   "GET /v1/aux/labels (after the submits)": "200 18d0e971764a20a332b36fcc2e83c729b3bb36fd48c1b914db7560e743670823",
+   "GET /v1/stats (after the submits)": "200 92dc79fad6df29e46e8cd3752ed3ad9b0a834e9825ace282bbba660c139b6323",
+   "POST /v1/replay/claim": "200 e9e2b5bdb2d2b68f5f7ae3be32cc12b5103a71c703edae0c116280d550369c26",
+   "POST /v1/replay/grades": "200 d17c89071a2ca7f27f86f38a1513848ed60b410e7ba773fa422679d710d28721"
+  }
+ }
+}
