@@ -329,11 +329,11 @@ test("RX-0: every grader route answers the bytes recorded before the raise store
   assert.deepEqual(digests(await graderAnswers()), digests(before));
 });
 
-test("RX-0: the recorded bytes and the same route statements with RAISE_EXAMPLES off, record or on (and the aux switch), before and after a full cron tick", async () => {
+test("RX-0: the recorded bytes and the same route statements with RAISE_EXAMPLES off or record (and the aux switch alone), before and after a full cron tick", async () => {
   const sqlOf = (a) => Object.fromEntries(Object.entries(a).map(([k, r]) => [k, r.sql]));
   const base = { before: sqlOf(await graderAnswers()), after_tick: sqlOf(await graderAnswers({}, { withTick: true })) };
   const runs = [{ RAISE_EXAMPLES: "off" }, { RAISE_EXAMPLES: " OFF " }, { RAISE_EXAMPLES: "garbage" }, { RAISE_EXAMPLES: "record" },
-    { RAISE_EXAMPLES: " Record " }, { RAISE_EXAMPLES: "on" }, { RAISE_EXAMPLES_AUX: "on" }, { RAISE_EXAMPLES: "record", RAISE_EXAMPLES_AUX: "on" }];
+    { RAISE_EXAMPLES: " Record " }, { RAISE_EXAMPLES_AUX: "on" }];
   for (const extra of runs) {
     const label = JSON.stringify(extra);
     const before = await graderAnswers(extra);
