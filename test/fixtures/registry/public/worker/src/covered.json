@@ -1,0 +1,10 @@
+{
+  "generated_from": "synthetic",
+  "tickers": ["TST", "TS2", "TSTX", "TSTY"],
+  "sources": {"tst_news": "TST", "ts2_news": "TS2", "tstx_news": "TSTX", "tsty_news": "TSTY"},
+  "counterparty": {
+    "tstpartner_press": {"role": "relationship", "affects": ["TST"]},
+    "tstbig_rival": {"role": "rival", "affects": ["TST", "TS2"]}
+  },
+  "records": {}, "channels": {}, "media_accounts": {}
+}

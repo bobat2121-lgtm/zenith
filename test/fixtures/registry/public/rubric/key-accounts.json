@@ -1,0 +1,18 @@
+{
+  "_about": "synthetic key accounts",
+  "company_names": {"TST": ["Tstco"], "TS2": ["Tstwo Systems"]},
+  "TST": [
+    {"name": "Tstatlas Energy Solutions", "kind": "customer", "terms": ["Tstatlas Energy", "Tstatlas"]},
+    {"name": "Tstprogram Alpha", "kind": "program", "terms": ["Tst Auto"]},
+    {"name": "Tstdrone Dominance Program", "kind": "program", "terms": ["Tstdrone Dominance"]},
+    {"name": "Tstbig Robotics", "kind": "partner", "terms": ["Tstbig"]}
+  ],
+  "TS2": [
+    {"name": "Tstco Innovation", "kind": "customer", "terms": ["Tstco Innovation"]},
+    {"name": "Tstdrone Dominance Office", "kind": "customer", "terms": ["Tstdrone Dominance", "TDO"]},
+    {"name": "Tstmart", "kind": "customer", "terms": ["Tstmart"]},
+    {"name": "Tstsolo Freight", "kind": "customer", "terms": ["Tstsolo"]},
+    {"name": "Tstbot Auto", "kind": "customer", "terms": ["Tstbot Auto"]}
+  ],
+  "TSTX": []
+}

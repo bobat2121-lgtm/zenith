@@ -16,6 +16,10 @@
 //           GET /v1/news-ops (news-monitor alerts and the managed lane; source-signals.js),
 //           GET /v1/recall (the recall scoreboard, counts only; recall.js)
 //   app   : GET /v1/company?ticker= (one covered name's Company page as data; company.js)
+//   app   : GET /v1/registry (the phase 4 registry: version, counts, parity, tag cursors; registry.js)
+//   app   : GET /v1/entity?key=&days= (items tagged with one entity, plain-text titles; registry.js)
+//   registry: GET /v1/registry/copy (the read-only copy news-monitor pulls; REGISTRY_TOKEN or admin; registry.js)
+//   admin : POST /v1/admin/registry (registry sync, dry run and edits; registry-admin.js)
 //   admin : POST /v1/admin/ingest, /v1/admin/enrich, /v1/admin/requeue, /v1/admin/aux-ingest (and grade without a claim),
 //           POST /v1/admin/bill-lines (one pass of the bill autonomy lines; bill-lines.js),
 //           POST /v1/admin/recall (loads the recall events; recall.js),
@@ -108,6 +112,8 @@ import { trustRoute } from "./trust-texts.js"; // Trust texts: one grade's texts
 import { attachCut, cutOn } from "./cut-line.js"; // CLAIM_CUT: the cut object on claimed items (numbers only)
 import { moreRoute } from "./more-route.js"; // MORE_READS: windows of a claimed item's stored document, recorded before sent
 import { goldenDocsRoute } from "./golden-docs.js"; // Golden documents: stored documents of golden items for a grounding replay (admin capture)
+import { bindRegistry, registryRoute, entityRoute, registryCopyRoute } from "./registry.js"; // Phase 4 registry (registry.js), read-only routes
+import { registryAdmin } from "./registry-admin.js"; // Phase 4 registry writes (admin)
 
 // Exported for the /v1 auth walk (test/v1-auth-walk.test.js); no behaviour change.
 export const ALLOW = {
@@ -123,6 +129,10 @@ export const ALLOW = {
   "GET /v1/calendar": ["grader", "app", "admin"],
   "GET /v1/calibration": ["grader", "app", "admin"],
   "GET /v1/company": ["app", "admin"],
+  "GET /v1/registry": ["app", "admin"],
+  "GET /v1/entity": ["app", "admin"],
+  "GET /v1/registry/copy": ["registry", "admin"],
+  "POST /v1/admin/registry": ["admin"],
   "POST /v1/admin/ingest": ["admin"],
   "POST /v1/admin/enrich": ["admin"],
   "POST /v1/admin/requeue": ["admin"],
@@ -752,6 +762,7 @@ const ledgerDeps = (env) => ({
 
 export default {
   async fetch(request, env, ctx) {
+    bindRegistry(env);
     const url = new URL(request.url);
     if (url.pathname === "/health") return json({ ok: true, service: "zenith-core", rubric_version: RUBRIC_VERSION });
     // Phase 3: the portal. Handlers that live here or in auxiliary.js and tuning.js arrive through deps.
@@ -796,6 +807,10 @@ export default {
       case "GET /v1/calendar": return calendarRoute(env, COVERED, url);
       case "GET /v1/calibration": return calibrationRoute(env);
       case "GET /v1/company": return companyRoute(env, url);
+      case "GET /v1/registry": return registryRoute(env, url, who);
+      case "GET /v1/entity": return entityRoute(env, url, who);
+      case "GET /v1/registry/copy": return registryCopyRoute(env, url, request);
+      case "POST /v1/admin/registry": return registryAdmin(env, await readJson(request), who);
       case "POST /v1/admin/ingest": return json(await auditRun(env, who, "ingest", await ingest(env)));
       case "POST /v1/admin/enrich": return json(await auditRun(env, who, "enrich", await enrich(env)));
       case "POST /v1/admin/requeue": return requeue(env, await readJson(request), who);
@@ -872,6 +887,7 @@ export default {
     return json({ error: "not found" }, 404);
   },
   async scheduled(event, env, ctx) {
+    bindRegistry(env);
     ctx.waitUntil((async () => {
       // Brief and calibration crons (both EST and EDT candidates; brief.js keeps the right one).
       if (isReportCron(event.cron)) {
