@@ -109,7 +109,7 @@ function theCard(rec, ctx) {
       score: current?.score, band: current?.band, event_type: current?.event_type, why: current?.why, note_hook: current?.note_hook,
       role: it.role, source_key: it.source_key, nm_first_seen: it.first_seen, read_source: current?.read_source, label: cardLabel(rec) };
   return html`${hiddenLine(rec, true)}${itemCard(row, { kind: rec.kind, now: ctx.now, returnTo: itemHref(rec.kind, rec.item_id),
-    extra: { badges: cardBadges(rec, current) } })}`;
+    extra: { badges: cardBadges(rec, current) }, grade: ctx.grade })}`;
 }
 
 function tickerTag(t, ctx) {
@@ -247,7 +247,7 @@ export async function itemView(vctx) {
   if (vctx?.auth?.ok !== true) return denied("");
   const q = parseItemQuery(vctx.url?.searchParams);
   if (!q) return NOT_FOUND;
-  const ctx = { now: vctx.now ?? Date.now(), tickers: Array.isArray(vctx.tickers) ? vctx.tickers : [] };
+  const ctx = { now: vctx.now ?? Date.now(), tickers: Array.isArray(vctx.tickers) ? vctx.tickers : [], grade: vctx.grade ?? null };
   const rec = await loadItemRecord(vctx.env.DB, { kind: q.kind, id: q.id, tickers: ctx.tickers, muted: vctx.muted, universe: ledgerUniverse(vctx.who),
     fold: dupFoldOn(vctx.env), fullWhy: fullWhyOn(vctx.env), reads: moreViewOn(vctx.env), checks: checksPageOn(vctx.env) }); // DUP_FOLD, FULL_WHY, MORE_VIEW, CHECKS_PAGE
   if (!rec) return NOT_FOUND;

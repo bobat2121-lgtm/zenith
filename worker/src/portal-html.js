@@ -130,7 +130,8 @@ export function rangeControl(range, basePath, maxDaysOrKeep, keepArg) {
 //     event_type, why, source_key, nm_first_seen, label. The form posts to /p/api/aux-feedback.
 //   extra: { badges: [string], meta: [string] }, plain strings (escaped).
 //   returnTo: where a native form POST lands afterwards (safeReturn; default /p/today).
-export function itemCard(row, { kind = "coverage", now = Date.now(), extra = {}, returnTo = "/p/today" } = {}) {
+//   grade: the owner-grade scale (portal-grade.js ownerScale) or null; null draws today's card.
+export function itemCard(row, { kind = "coverage", now = Date.now(), extra = {}, returnTo = "/p/today", grade = null } = {}) {
   const aux = kind === "aux";
   const id = Number(row.item_id ?? row.id);
   const itemId = Number.isInteger(id) ? id : "";
@@ -165,6 +166,30 @@ ${row.why ? html`<p class="why">${row.why}</p>` : ""}${!aux && row.note_hook ? h
 <input type="text" name="note" maxlength="500" placeholder="Why it matters (optional)" autocomplete="off" aria-label="Note">
 <div class="btns">${buttons}</div>
 <p class="status" aria-live="polite">${label ? `Labelled ${label.replace("_", " ")}` : ""}</p>
-</form>
+</form>${grade ? gradeForm(row, { aux, itemId, shownTicker, endpoint, returnTo, scale: grade }) : ""}
 </article>`;
+}
+
+// gradeForm(row, { aux, itemId, shownTicker, endpoint, returnTo, scale }): the owner's 1-100 grade under a
+// card's label form, its own form, so a label button never carries owner_score. Without JavaScript the
+// number box and Grade post natively to the label route; the slider and the quick buttons stay hidden
+// until the shell's owner script shows them. Every value is escaped; no style= and no title.
+export function gradeForm(row, { aux, itemId, shownTicker, endpoint, returnTo, scale }) {
+  const zones = scale[aux ? "aux" : "coverage"];
+  const n = Number(row.owner_score ?? row.score ?? 50);
+  const v = Number.isFinite(n) ? Math.min(100, Math.max(1, Math.round(n))) : 50;
+  const z = zones.find((x) => x.lo <= v && v <= x.hi);
+  const list = `zz-${aux ? "a" : "i"}${itemId}`;
+  const labels = scale.labels.map(([min, l]) => `${min}:${l}`).join(",");
+  const scored = typeof row.score === "number" && Number.isFinite(row.score);
+  return html`<form class="ograde" method="post" action="${endpoint}" data-endpoint="${endpoint}" data-item="${itemId}"${
+    aux ? "" : html` data-ticker="${shownTicker}"`} data-score="${row.score ?? ""}" data-labels="${labels}">
+<input type="hidden" name="item_id" value="${itemId}">${aux ? "" : html`<input type="hidden" name="ticker" value="${shownTicker}">`}<input type="hidden" name="return" value="${safeReturn(returnTo)}">
+<label class="og">Your grade <input type="number" name="owner_score" min="1" max="100" step="1" value="${v}" inputmode="numeric" required></label>
+<input type="range" class="ogr" min="1" max="100" step="1" value="${v}" list="${list}" aria-label="Your grade" hidden>
+<datalist id="${list}">${zones.map((x) => html`<option value="${x.lo}" label="${x.label} ${x.lo}-${x.hi}" data-does="${x.does}">`)}</datalist>
+<p class="zl">${z ? `${z.label} ${z.lo}-${z.hi}: ${z.does}` : ""}</p>
+<div class="obtns"><button type="submit" class="og-save">Grade</button><button type="submit" class="q" data-v="95" hidden>Lead 95</button><button type="submit" class="q" data-v="80" hidden>Digest 80</button>${
+  scored ? html`<button type="submit" class="q" data-v="match" hidden>Match Claude (${row.score})</button>` : ""}</div>
+<p class="status" aria-live="polite">${row.owner_score != null ? `Your grade ${row.owner_score}` : ""}</p></form>`;
 }

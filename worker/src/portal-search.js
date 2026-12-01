@@ -146,7 +146,7 @@ function snippetLine(r, terms) {
 export const FULL_NOTE_LINK = "Full note on the item page";
 const fullNoteLine = (r) => (r.why_more === 1
   ? html`<p class="meta"><a href="${`/p/item?kind=${r.pipeline === "aux" ? "aux" : "coverage"}&id=${Number(r.item_id)}`}">${FULL_NOTE_LINK}</a></p>` : "");
-function card(r, terms, now, returnTo) {
+function card(r, terms, now, returnTo, grade = null) {
   const aux = r.pipeline === "aux";
   const row = aux
     ? { item_id: r.item_id, entity_name: r.entity, title: r.title, headline: r.headline, url: r.url, score: r.score, band: r.band,
@@ -158,11 +158,11 @@ function card(r, terms, now, returnTo) {
   if (aux && r.band === "covered") meta.push("graded as covered company news");
   if (r.also_graded_for) meta.push(`graded for ${r.also_graded_for}`);
   const chip = statusChip(r);
-  return html`${itemCard(row, { kind: aux ? "aux" : "coverage", now, returnTo, extra: { badges: chip ? [chip] : [], meta } })}
+  return html`${itemCard(row, { kind: aux ? "aux" : "coverage", now, returnTo, extra: { badges: chip ? [chip] : [], meta }, grade })}
 ${snippetLine(r, terms)}${fullNoteLine(r)}`;
 }
 
-function results(result, cur, now) {
+function results(result, cur, now, grade = null) {
   const returnTo = returnHref(cur);
   const n = result.results.length;
   const best = result.sort === "best";
@@ -183,7 +183,7 @@ function results(result, cur, now) {
   return html`<h2>Results for “${result.q}”</h2>
 <p class="meta">${n ? `${n} ${n === 1 ? "match" : "matches"} shown${best ? ", best first" : ", newest first"}` : "No matches."}</p>${notShown}
 ${lines}
-${result.results.map((r) => card(r, result.terms, now, returnTo))}
+${result.results.map((r) => card(r, result.terms, now, returnTo, grade))}
 ${next}`;
 }
 
@@ -215,5 +215,5 @@ export async function searchView(vctx) {
 ${result.range.fell_back ? html`<p class="meta">${fallBackLine(sp, isScoped(scope))}</p>` : ""}
 ${scopeLines(result, cur)}
 ${namesBlock(result)}
-${results(result, cur, now)}`);
+${results(result, cur, now, vctx.grade ?? null)}`);
 }
