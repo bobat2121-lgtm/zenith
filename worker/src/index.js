@@ -20,6 +20,9 @@
 //   app   : GET /v1/entity?key=&days= (items tagged with one entity, plain-text titles; registry.js)
 //   registry: GET /v1/registry/copy (the read-only copy news-monitor pulls; REGISTRY_TOKEN or admin; registry.js)
 //   admin : POST /v1/admin/registry (registry sync, dry run and edits; registry-admin.js)
+//   app   : GET /v1/recs (app, admin: the recommendations list; RECS=on, else 409; recommend.js)
+//   admin : POST /v1/admin/recs/sec-seed (admin: queue SEC accessions; RECS=on, else 409; rec-sec-seed.js)
+//   admin : POST /v1/admin/recs/probe (admin: probe one feed; RECS=on, else 409; rec-probes.js)
 //   admin : POST /v1/admin/ingest, /v1/admin/enrich, /v1/admin/requeue, /v1/admin/aux-ingest (and grade without a claim),
 //           POST /v1/admin/bill-lines (one pass of the bill autonomy lines; bill-lines.js),
 //           POST /v1/admin/recall (loads the recall events; recall.js),
@@ -115,6 +118,10 @@ import { goldenDocsRoute } from "./golden-docs.js"; // Golden documents: stored 
 import { bindRegistry, registryRoute, entityRoute, registryCopyRoute } from "./registry.js"; // Phase 4 registry (registry.js), read-only routes
 import { registryAdmin } from "./registry-admin.js"; // Phase 4 registry writes (admin)
 import { entityTagTick } from "./tagger.js"; // Phase 4 entity tags (dark: ENTITY_TAGS=on)
+import { recommendTick, recsRoute } from "./recommend.js"; // Phase 4 recommendations (dark: RECS=on)
+import { recSecSeedRoute } from "./rec-sec-seed.js"; // Phase 4 SEC seed (admin; dark: RECS=on)
+import { recProbeRoute } from "./rec-probes.js"; // Phase 4 feed probes (admin; dark: RECS=on)
+import { recsOff } from "./rec-meta.js"; // Phase 4 recommendations switch (409 when RECS is not on)
 
 // Exported for the /v1 auth walk (test/v1-auth-walk.test.js); no behaviour change.
 export const ALLOW = {
@@ -167,6 +174,9 @@ export const ALLOW = {
   "GET /v1/expansion/candidates": ["app", "admin"],
   "POST /v1/expansion/decide": ["app", "admin"],
   "POST /v1/expansion/compiled": ["app", "admin"],
+  "GET /v1/recs": ["app", "admin"],
+  "POST /v1/admin/recs/sec-seed": ["admin"],
+  "POST /v1/admin/recs/probe": ["admin"],
   // Zenith show (phase 0): the Coverage page's ops strip (news-monitor-db, SELECT only).
   "GET /v1/news-ops": ["app", "admin"],
   // Zenith show (phase 0): the recall scoreboard (recall.js); the event list is loaded by admin only.
@@ -855,6 +865,9 @@ export default {
       case "GET /v1/expansion/candidates": return expansionCandidates(env, url);
       case "POST /v1/expansion/decide": return expansionDecide(env, await readJson(request), role, who);
       case "POST /v1/expansion/compiled": return expansionCompiled(env, await readJson(request), role, who);
+      case "GET /v1/recs": return recsRoute(env, url, who);
+      case "POST /v1/admin/recs/sec-seed": return recsOff(env) ?? recSecSeedRoute(env, await readJson(request), who);
+      case "POST /v1/admin/recs/probe": return recsOff(env) ?? recProbeRoute(env, await readJson(request), who);
       // Zenith show (phase 0)
       case "GET /v1/news-ops": return newsOps(env);
       case "GET /v1/recall": return recallRoute(env, url, role);
@@ -926,6 +939,9 @@ export default {
       // Phase 4 entity tags (tagger.js): silent, bounded, fail-open; off unless ENTITY_TAGS=on.
       try { const r = await entityTagTick(env, { now: event.scheduledTime }); if (r.ran) console.log("entity tags", JSON.stringify(r)); }
       catch (e) { console.warn("entity tags unavailable", String(e?.message || e).slice(0, 200)); }
+      // Phase 4 recommendations (recommend.js): silent, bounded (probes <= 12 s), fail-open; off unless RECS=on.
+      try { const r = await recommendTick(env, { now: event.scheduledTime }); if (r.ran) console.log("recommend", JSON.stringify(r)); }
+      catch (e) { console.warn("recommend unavailable", String(e?.message || e).slice(0, 200)); }
       // TRIAGE: the intake stages (intake-stages.js): silent, fail-open.
       try { await intakeStages(env, { now: event.scheduledTime }); } catch (e) { console.warn("intake stages unavailable", String(e?.message || e).slice(0, 200)); }
       // Grade ledger: the daily reconciliation, in three short windows from 00:50 UTC (ledger-checks.js).

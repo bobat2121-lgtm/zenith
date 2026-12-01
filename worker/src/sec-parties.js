@@ -26,11 +26,23 @@
 //   secParties(env, { now? }) -> { scanned, filings, requests, candidates,
 //     baselines, rebaselined, stopped, at, skipped_filings, warnings } or
 //     { skipped, at } when the pass does nothing this tick.
+//
+// Phase 4 recommendations, dark (only when RECS is exactly "on", rec-meta.js
+// recsOn): after its own seed and cursor queue, within the same caps, lease
+// and pause, the pass drains the accession queue rec_sec_seed (rec-sec-seed.js
+// fills it) with readAccession, upserting each party through
+// upsertSecSighting and recording each accession in sec_seed_done; an EX-21
+// read this way is stored with item_id 0 and its accession. Also only with
+// RECS=on, an 8-K's first EX-99.1 is read when a request slot is left (its
+// "About" link becomes the party's site) and sightings carry src. With RECS
+// unset the pass fetches, builds and writes exactly as before.
 import COVERED from "./covered.json";
 import { nowIso } from "./lib.js";
 import { getMeta, setMeta } from "./ingest.js";
 import { fetchPage, filingIndexUrl, sameFiling, htmlToText, ITEM_RE, secUserAgent, takeSecLease, releaseSecLease } from "./excerpt.js";
 import { candidateName, dedupeKey, coveredTicker, upsertSightings } from "./expansion.js";
+import { recsOn, getMeta as getRecMeta, setMeta as setRecMeta, safeHttpsUrl, nameInDomain } from "./rec-meta.js";
+import { upsertSecSighting, REC_SEED_META, REC_SEED_TRIES_META, REC_TOUCHED_META } from "./rec-sec-seed.js";
 
 export const CURSOR_META = "sec_parties_cursor";
 export const SEED_META = "sec_parties_seed";
@@ -122,7 +134,9 @@ const EX10_RE = /^EX-10(?:\.(\d{1,3}))?(?:\.\d+)?[A-Z]?$/;
 
 // The documents to read from the index rows: { primary, contracts: [{ url,
 // type, relation }], ex21 }. Two contract exhibits at most, EX-2.1 first.
-export function pickDocuments(rows, form) {
+// opts.ex99 (RECS=on only): an 8-K's first EX-99.1 too, as ex99.
+const EX99_1_RE = /^EX-99\.0?1$/;
+export function pickDocuments(rows, form, opts = {}) {
   const primary = EIGHT_K.has(form) ? (rows.find((r) => r.type === form) || rows.find((r) => EIGHT_K.has(r.type)))?.url ?? null : null;
   const ex2 = rows.filter((r) => EX2_1_RE.test(r.type)).map((r) => ({ url: r.url, type: r.type, relation: "acquired" }));
   const ex10 = rows.filter((r) => EX10_RE.test(r.type) && !PEOPLE_RE.test(r.description) && !FINANCING_RE.test(r.description))
@@ -132,7 +146,25 @@ export function pickDocuments(rows, form) {
   const seen = new Set();
   const contracts = [...ex2, ...ex10].filter((c) => !seen.has(c.url) && seen.add(c.url)).slice(0, 2);
   const ex21 = ANNUAL.has(form) ? rows.find((r) => EX21_RE.test(r.type))?.url ?? null : null;
+  if (opts.ex99) return { primary, contracts, ex21, ex99: EIGHT_K.has(form) ? rows.find((r) => EX99_1_RE.test(r.type))?.url ?? null : null };
   return { primary, contracts, ex21 };
+}
+
+// RECS=on only: the website in an EX-99.1's "About <party>" paragraph, as https://<host>/, when its
+// registrable domain carries the party's name (its dedupe key without spaces, or a 4+ letter token).
+const ABOUT_RE = /\bAbout\s+/gi;
+const LINK_RE = /href\s*=\s*["']([^"']+)["']|\b(https?:\/\/[^\s"'<>()]+)/gi;
+export function aboutSite(html, name) {
+  const text = String(html ?? "");
+  for (const a of text.matchAll(ABOUT_RE)) {
+    const tail = text.slice(a.index, a.index + 3000);
+    for (const m of tail.matchAll(LINK_RE)) {
+      const raw = (m[1] || m[2] || "").trim();
+      const u = safeHttpsUrl(raw.replace(/^http:\/\//i, "https://"));
+      if (u && !/(^|\.)sec\.gov$/i.test(u.hostname) && nameInDomain(u.hostname, name)) return `https://${u.hostname}/`;
+    }
+  }
+  return null;
 }
 
 // --- B4: party names ----------------------------------------------------------
@@ -374,25 +406,48 @@ async function readFiling(ctx, item, q) {
   const indexUrl = filingIndexUrl(item.url);
   const isIndex = /-index\.html?$/i.test(new URL(item.url).pathname);
   const idx = indexUrl ? await getDoc(ctx, indexUrl) : null;
-  const docs = pickDocuments(idx ? indexRows(idx.html, indexUrl) : [], q.form);
+  const rows = idx ? indexRows(idx.html, indexUrl) : [];
+  const docs = ctx.recs ? pickDocuments(rows, q.form, { ex99: true }) : pickDocuments(rows, q.form);
+  return readDocs(ctx, docs, q, isIndex ? null : item.url, (p, relation, url) => sighting(item, q, p, relation, url));
+}
+
+// The reading after the index, shared by readFiling and readAccession. fallback: the 8-K document URL
+// when the index names none. make(p, relation, url) -> a sighting. ctx.recs (RECS=on only) adds src,
+// the EX-99.1 read and site; ctx.ex21Only (a seed 10-K) reads no contract.
+async function readDocs(ctx, docs, q, fallback, make) {
   const found = [];
   if (EIGHT_K.has(q.form)) {
-    const primary = docs.primary || (isIndex ? null : item.url);
+    const primary = docs.primary || fallback;
     const doc = primary ? await getDoc(ctx, primary) : null;
     const r = doc ? eightKParties(htmlToText(doc.html), q.items) : { parties: [], codes: [] };
     // No item list in the title: the document's own Item 1.01 or 2.01 heading
     // decides, so an unreadable or other-item document ends the filing here.
-    if (!q.items && !r.codes.length) return { sightings: [], subsidiaries: null };
-    for (const p of r.parties) found.push({ ...p, url: doc.url });
+    if (!q.items && !r.codes.length) return { sightings: [], subsidiaries: null, skipped: true };
+    for (const p of r.parties) found.push(ctx.recs ? { ...p, url: doc.url, src: p.relation === "acquired" ? "item_201" : "item_101" } : { ...p, url: doc.url });
   }
-  for (const c of docs.contracts) {
-    const doc = await getDoc(ctx, c.url);
-    if (doc) for (const p of preambleParties(htmlToText(doc.html))) found.push({ ...p, relation: c.relation, url: doc.url });
+  if (!ctx.ex21Only) {
+    for (const c of docs.contracts) {
+      const doc = await getDoc(ctx, c.url);
+      if (doc) for (const p of preambleParties(htmlToText(doc.html))) found.push(ctx.recs ? { ...p, relation: c.relation, url: doc.url, src: EX2_1_RE.test(c.type) ? "ex2_1" : "ex10" } : { ...p, relation: c.relation, url: doc.url });
+    }
   }
   let subsidiaries = null;
   if (docs.ex21) {
     const doc = await getDoc(ctx, docs.ex21);
     if (doc) subsidiaries = { url: doc.url, names: ex21Names(htmlToText(doc.html)) };
+  }
+  // RECS=on: an 8-K's EX-99.1, when a request slot is left and a party was found, for its website.
+  // Optional: any failure of this read (a Stop included) only means no site. The request still counts;
+  // a 403/429 is kept in ctx.ex99Pause and pauses the pass after this filing's parties are written.
+  let ex99 = null;
+  if (ctx.recs && docs.ex99 && found.length) {
+    try {
+      ex99 = await getDoc(ctx, docs.ex99);
+    } catch (e) {
+      const why = e instanceof Stop ? e.status : `error_internal: ${String(e?.message || e).slice(0, 120)}`;
+      ctx.notes.push(`${docs.ex99}: ${why} (EX-99.1 not read)`);
+      if (e instanceof Stop && e.kind === "pause") ctx.ex99Pause = e.status;
+    }
   }
   const keys = new Set();
   const sightings = [];
@@ -400,10 +455,41 @@ async function readFiling(ctx, item, q) {
     const k = dedupeKey(p.name);
     if (!k || keys.has(k)) continue;
     keys.add(k);
-    sightings.push(sighting(item, q, p, p.relation, p.url));
+    const s = make(p, p.relation, p.url);
+    if (ctx.recs) {
+      s.src = p.src;
+      const site = ex99 ? aboutSite(ex99.html, p.name) : null;
+      if (site) s.site = site;
+    }
+    sightings.push(s);
     if (sightings.length >= MAX_PARTIES) break;
   }
   return { sightings, subsidiaries };
+}
+
+// RECS=on only (the seed drain; exported for its tests): one queued accession, read with no zenith item.
+// e: { cik, ticker, accession, form, items, filed, primary, item_id? }. An 8-K reads the index, the
+// document and, when parties are found, up to 2 contracts and the EX-99.1; with no item list and no
+// Item 1.01 or 2.01 heading it stops after the index and the document (skipped). A 10-K or 10-K/A
+// reads the index and the EX-21 only. -> { sightings, subsidiaries, q, title, outcome: "read" | "skipped" }
+export async function readAccession(ctx, e) {
+  const acc = String(e.accession);
+  const cik = String(Number(e.cik));
+  const form = String(e.form ?? "").toUpperCase();
+  const items = Array.isArray(e.items) && e.items.length ? e.items.map(String) : null;
+  const q = { ticker: String(e.ticker ?? ""), cik, form, items, filed: String(e.filed ?? "").slice(0, 10) };
+  const folder = `https://www.sec.gov/Archives/edgar/data/${cik}/${acc}/`;
+  const indexUrl = `${folder}${acc.slice(0, 10)}-${acc.slice(10, 12)}-${acc.slice(12)}-index.htm`;
+  const title = `${q.ticker}: ${form}${items ? ` [Items ${items.join(", ")}]` : ""} filed ${q.filed}`;
+  const make = (p, relation, url) => ({ name: p.name, aliases: p.aliases, party: p.party, relation, subject: q.ticker, tickers: [q.ticker],
+    accession: acc, ...(e.item_id ? { item_id: e.item_id } : {}), url, title, at: `${q.filed}T00:00:00.000Z`, form, items, seed: e.from !== "recall" });
+  if (EIGHT_K.has(form) && items && !items.some((c) => PARTY_ITEMS.includes(c))) return { sightings: [], subsidiaries: null, q, title, outcome: "skipped" };
+  const idx = await getDoc(ctx, indexUrl);
+  const docs = pickDocuments(idx ? indexRows(idx.html, indexUrl) : [], form, { ex99: true });
+  const annual = ANNUAL.has(form);
+  if (annual) ctx.ex21Only = true;
+  const r = await readDocs(ctx, docs, q, e.primary ? `${folder}${e.primary}` : null, make);
+  return { sightings: r.sightings, subsidiaries: r.subsidiaries, q, title, outcome: r.skipped ? "skipped" : "read" };
 }
 
 const sighting = (item, q, p, relation, url) => ({
@@ -417,11 +503,17 @@ async function diffSubsidiaries(db, item, q, sub, now) {
   if (!sub.names.size) return { sightings: [], baseline: false, rebaselined: false, note: `${sub.url}: no subsidiary names read` };
   const keys = [...sub.names.keys()];
   const row = await db.prepare("SELECT names, filed FROM sec_subsidiaries WHERE cik = ?").bind(q.cik).first();
-  const write = () => db.prepare(
+  // An accession read by the seed drain (RECS=on only) has no zenith item: item_id 0 (the documented
+  // sentinel) and its accession. The live pass's statement is unchanged.
+  const write = () => (item.accession ? db.prepare(
+    `INSERT INTO sec_subsidiaries (cik, ticker, names, item_id, filed, updated_at, accession) VALUES (?1, ?2, ?3, 0, ?4, ?5, ?6)
+       ON CONFLICT(cik) DO UPDATE SET ticker = excluded.ticker, names = excluded.names, item_id = excluded.item_id,
+         filed = excluded.filed, updated_at = excluded.updated_at, accession = excluded.accession`,
+  ).bind(q.cik, q.ticker, JSON.stringify(keys), q.filed, now, item.accession) : db.prepare(
     `INSERT INTO sec_subsidiaries (cik, ticker, names, item_id, filed, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
        ON CONFLICT(cik) DO UPDATE SET ticker = excluded.ticker, names = excluded.names, item_id = excluded.item_id,
          filed = excluded.filed, updated_at = excluded.updated_at`,
-  ).bind(q.cik, q.ticker, JSON.stringify(keys), item.id, q.filed, now).run();
+  ).bind(q.cik, q.ticker, JSON.stringify(keys), item.id, q.filed, now)).run();
   if (!row) { await write(); return { sightings: [], baseline: true, rebaselined: false }; }
   if (q.filed < row.filed) return { sightings: [], baseline: false, rebaselined: false, note: `EX-21 of ${q.filed} is older than the stored ${row.filed}` };
   let stored;
@@ -461,6 +553,96 @@ export async function firstWithUrl(db, url, sources = SEC_SOURCES) {
   const r = await db.prepare("SELECT MIN(id) AS id FROM items WHERE source_key IN (SELECT value FROM json_each(?1)) AND url = ?2")
     .bind(JSON.stringify(sources), url).first();
   return r?.id ?? null;
+}
+
+// --- Phase 4: the seed queue drain (RECS=on only) ------------------------------------------------------
+const SEED_DONE_SQL = "INSERT INTO sec_seed_done (accession, cik, outcome, at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(accession) DO NOTHING";
+const ACC_RE = /^\d{18}$/;
+const queueStmt = (db, queue) => (queue.length ? setRecMeta(db, REC_SEED_META, JSON.stringify(queue)) : db.prepare("DELETE FROM meta WHERE key = ?1").bind(REC_SEED_META));
+const triesStmt = (db, tries) => (tries ? setRecMeta(db, REC_SEED_TRIES_META, JSON.stringify(tries)) : db.prepare("DELETE FROM meta WHERE key = ?1").bind(REC_SEED_TRIES_META));
+
+// Reads queued accessions while the tick has filing slots. An accession already in sec_seed_done
+// leaves the queue with no request; a read one is recorded in sec_seed_done ('read' or 'skipped') in
+// the same batch as the queue update; failures are counted in rec_sec_seed_tries and the third writes
+// 'failed' and drops it, so one bad accession never holds the queue. A 403/429 pauses the pass as its
+// own reads do.
+async function drainRecSeed(db, out, st, { at, now, ua, writes }) {
+  const raw = await getRecMeta(db, REC_SEED_META);
+  if (raw == null) return;
+  const parsed = parse(raw, []);
+  let queue = (Array.isArray(parsed) ? parsed : []).filter((e) => e && ACC_RE.test(String(e.accession)) && /^\d{1,10}$/.test(String(e.cik)) && typeof e.form === "string");
+  if (!queue.length) { await db.batch([queueStmt(db, queue)]); return; }
+  let tries = parse(await getRecMeta(db, REC_SEED_TRIES_META), null);
+  const seed = { read: 0, skipped: 0, failed: 0, done_before: 0, candidates: 0 };
+  out.seed = seed;
+  for (const e of [...queue]) {
+    if (out.filings >= MAX_FILINGS) break;
+    const drop = () => { queue = queue.filter((x) => x.accession !== e.accession); };
+    if (await db.prepare("SELECT outcome FROM sec_seed_done WHERE accession = ?1").bind(String(e.accession)).first()) {
+      drop();
+      seed.done_before++;
+      await db.batch([queueStmt(db, queue)]);
+      continue;
+    }
+    if (!st.lease) {
+      st.lease = await takeSecLease(db, at);
+      if (!st.lease) { out.stopped = "sec lease held"; break; }
+    }
+    out.filings++;
+    const ctx = { ua, requests: 0, notes: [], recs: true };
+    try {
+      const res = await readAccession(ctx, e);
+      const sightings = [...res.sightings];
+      let sub = null;
+      if (res.subsidiaries) {
+        sub = await diffSubsidiaries(db, { id: 0, accession: String(e.accession) }, res.q, res.subsidiaries, at);
+        if (sub.baseline) out.baselines++;
+        if (sub.rebaselined) out.rebaselined++;
+        if (sub.note) out.warnings.push(sub.note);
+        for (const s of sub.sightings) sightings.push({ name: s.name, aliases: s.aliases, party: s.party, relation: "subsidiary", subject: res.q.ticker,
+          tickers: [res.q.ticker], accession: String(e.accession), url: s.url, title: res.title, at: `${res.q.filed}T00:00:00.000Z`, src: "ex21",
+          form: res.q.form, items: res.q.items, seed: e.from !== "recall" });
+      }
+      for (const s of sightings) {
+        try {
+          const up = await upsertSecSighting(db, s, { now: at });
+          seed.candidates += up.upserted;
+          if (up.warning) out.warnings.push(`expansion candidate skipped: ${up.warning}`);
+        } catch (err) {
+          out.warnings.push(`expansion candidates not saved: ${String(err?.message || err).slice(0, 160)}`);
+        }
+      }
+      if (sub?.write) await sub.write();
+      out.warnings.push(...ctx.notes);
+      drop();
+      seed[res.outcome]++;
+      const stmts = [db.prepare(SEED_DONE_SQL).bind(String(e.accession), String(Number(e.cik)), res.outcome, at), queueStmt(db, queue), setRecMeta(db, REC_TOUCHED_META, at)];
+      if (tries && tries.accession === e.accession) { tries = null; stmts.push(triesStmt(db, null)); }
+      await db.batch(stmts);
+      if (ctx.ex99Pause) {
+        out.stopped = ctx.ex99Pause;
+        writes.push(setMeta(db, PAUSE_META, nowIso(now + PAUSE_MINUTES * 60_000)));
+        break;
+      }
+    } catch (err) {
+      const stop = err instanceof Stop ? err : new Stop("stop", `error_internal: ${String(err?.message || err).slice(0, 120)}`);
+      out.stopped = stop.status;
+      if (stop.kind === "pause") writes.push(setMeta(db, PAUSE_META, nowIso(now + PAUSE_MINUTES * 60_000)));
+      const n = (tries && tries.accession === e.accession ? Number(tries.n) || 0 : 0) + 1;
+      if (n >= MAX_TRIES) {
+        drop();
+        seed.failed++;
+        tries = null;
+        await db.batch([db.prepare(SEED_DONE_SQL).bind(String(e.accession), String(Number(e.cik)), "failed", at), queueStmt(db, queue), triesStmt(db, null)]);
+      } else {
+        tries = { accession: e.accession, n };
+        await db.batch([triesStmt(db, tries)]);
+      }
+      break;
+    } finally {
+      out.requests += ctx.requests;
+    }
+  }
 }
 
 export async function secParties(env, { now = Date.now() } = {}) {
@@ -522,7 +704,7 @@ export async function secParties(env, { now = Date.now() } = {}) {
         if (!lease) { out.scanned--; out.stopped = "sec lease held"; break; }
       }
       out.filings++;
-      const ctx = { ua, requests: 0, notes: [] };
+      const ctx = recsOn(env) ? { ua, requests: 0, notes: [], recs: true } : { ua, requests: 0, notes: [] };
       try {
         const res = await readFiling(ctx, e.row, q);
         const sightings = [...res.sightings];
@@ -544,6 +726,12 @@ export async function secParties(env, { now = Date.now() } = {}) {
         if (sub?.write) await sub.write();
         out.warnings.push(...ctx.notes);
         done(e);
+        // RECS=on only: a 403/429 on the optional EX-99.1 read pauses the pass once the filing is done.
+        if (ctx.ex99Pause) {
+          out.stopped = ctx.ex99Pause;
+          writes.push(setMeta(db, PAUSE_META, nowIso(now + PAUSE_MINUTES * 60_000)));
+          break;
+        }
       } catch (err) {
         // A 403/429 pauses the pass; a 5xx, timeout, network or other error
         // stops this tick. The filing is not done; its third failed tick skips it.
@@ -556,6 +744,17 @@ export async function secParties(env, { now = Date.now() } = {}) {
         break;
       } finally {
         out.requests += ctx.requests;
+      }
+    }
+    // Phase 4 recommendations (RECS=on only): the seed queue, after the pass's own queue.
+    if (recsOn(env) && !out.stopped && out.filings < MAX_FILINGS) {
+      const st = { lease };
+      try {
+        await drainRecSeed(db, out, st, { at, now, ua, writes });
+      } catch (err) {
+        out.warnings.push(`seed drain: ${String(err?.message || err).slice(0, 160)}`);
+      } finally {
+        lease = st.lease;
       }
     }
   } finally {
