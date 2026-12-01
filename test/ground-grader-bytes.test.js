@@ -320,9 +320,19 @@ test("WB-2: the recorded bytes and the same statements with each switch at off, 
     const label = JSON.stringify(extra);
     const a = await graderAnswers(extra);
     assertRecorded(a, label);
-    assert.deepEqual(sqlOf(a), sqlOf(base), `the same statements ${label}`);
+    assert.deepEqual(sqlOf(a), replayOn(extra) ? withReplayReads(sqlOf(base)) : sqlOf(base), `the same statements ${label}`);
   }
 });
+
+// GROUND_REPLAY=on with no arm row adds only these reads: the arm of a non-empty replay claim's replay; after a replay
+// grades answer with status 200 and a claim id, the replay of the claim and then its arm (in the request's waitUntil).
+const replayOn = (extra) => String(extra.GROUND_REPLAY ?? "").trim().toLowerCase() === "on";
+const ARM_READ = "SELECT components, hold, control, armed_at, as_of, docs_max_id FROM replay_ground_arms WHERE replay_id = ?1";
+const CLAIM_LOOKUP = "SELECT q.replay_id, r.universe_id FROM replay_queue q JOIN replays r ON r.id = q.replay_id WHERE q.claim_id = ?1 LIMIT 1";
+function withReplayReads(sql) {
+  return { ...sql, "POST /v1/replay/claim": [sql["POST /v1/replay/claim"], ARM_READ].join("\n;\n"),
+    "POST /v1/replay/grades": [sql["POST /v1/replay/grades"], CLAIM_LOOKUP, ARM_READ].join("\n;\n") };
+}
 
 test("WB-2: a switch scoped to one pipeline leaves every route of the other pipeline at the recorded bytes", async () => {
   const base = await graderAnswers();
