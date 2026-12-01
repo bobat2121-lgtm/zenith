@@ -1,4 +1,4 @@
--- Phase 4 Part A (PR-RA1): the identifier registry and entity tags. Additive only.
+-- The identifier registry and entity tags. Additive only.
 -- Public repo: schema only. No entity, name, id or edge row is inserted here; the registry
 -- is loaded by POST /v1/admin/registry from a bundle built outside the repo.
 -- Applies after 0025 by default, or before it (wrangler applies every file whose name is not

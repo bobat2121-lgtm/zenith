@@ -1,5 +1,5 @@
-// Phase 4, Part A, PR-RA1: migration 0026 (the identifier registry and entity tags).
-// Schema and local query plans only (R-S1). Synthetic rows only.
+// Migration 0026: the identifier registry and entity tags.
+// Schema and local query plans only. Synthetic rows only.
 // The migration must apply after 0025 or before it (wrangler applies by name), so nothing here
 // assumes 0025 exists: the "without 0025" case applies every earlier file except 0025.
 import test from "node:test";
@@ -57,7 +57,7 @@ test("registry schema: 0026 creates exactly the seven tables and two indexes (9 
   for (const t of TABLES) assert.ok(!a.has(t), `${t} is new in 0026`);
 });
 
-test("registry schema: applies without 0025 (X-W4 order) and on the full folder in name order", () => {
+test("registry schema: applies without 0025 and on the full folder in name order", () => {
   const without = files().filter((f) => f < MIGRATION && !f.startsWith("0025_"));
   const db1 = dbFrom([...without, MIGRATION]);
   const db2 = dbFrom(files());
