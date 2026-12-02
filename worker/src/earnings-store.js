@@ -8,14 +8,15 @@ export const CURSOR_COV = "cursor_cov";   // last items.id scanned
 export const CURSOR_AUX = "cursor_aux";   // last aux_items.id scanned
 export const TERMS_NEXT_AT = "terms_next_at";
 export const SEED_NOTE = "seed_note";
+export const SA_FAIL_STREAK = "sa_fail_streak"; // Stock Analysis 5xx/timeouts in a row (a pause at FAIL_STREAK)
 
 // One read gives the cursors and, for a first run, where they start (no backfill of old rows).
-export const STATE_READ_SQL = `SELECT key, value FROM earnings_state WHERE key IN ('cursor_cov','cursor_aux','terms_next_at') UNION ALL SELECT 'max_cov', CAST(MAX(id) AS TEXT) FROM items UNION ALL SELECT 'max_aux', CAST(MAX(id) AS TEXT) FROM aux_items`;
+export const STATE_READ_SQL = `SELECT key, value FROM earnings_state WHERE key IN ('cursor_cov','cursor_aux','terms_next_at','sa_fail_streak') UNION ALL SELECT 'max_cov', CAST(MAX(id) AS TEXT) FROM items UNION ALL SELECT 'max_aux', CAST(MAX(id) AS TEXT) FROM aux_items`;
 export const STATE_PUT_SQL = "INSERT INTO earnings_state (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value";
 
 // Every watch row (disabled ones too: a pending candidate of a disabled watch is closed, not processed).
 export const WATCH_READ_SQL = `SELECT id, universe_id, pipeline, subject, display_name, ticker, cik, source_keys_json, aliases_json, ir_hosts_json,
-  transcript_source, transcript_status, enabled FROM earnings_watch ORDER BY id`;
+  transcript_source, transcript_status, transcript_checked_at, enabled FROM earnings_watch ORDER BY id`;
 
 export const SCAN_LIMIT = 200;
 export const SCAN_COV_SQL = `SELECT id, source_key, ticker, url, title, published, nm_first_seen, ingested_at, story_of, excerpt
@@ -103,6 +104,42 @@ export const CANDIDATE_SET_SQL = "UPDATE earnings_candidates SET status = ?2, tr
 export const HOUSE_CLOSE_SQL = "UPDATE earnings_events SET state = 'closed', close_reason = 'no_release', updated_at = ?2 WHERE state = 'expected' AND expected_date < ?1";
 export const HOUSE_MISSING_SQL = "UPDATE earnings_events SET state = 'transcript_missing', poll_next_at = NULL, updated_at = ?2 WHERE state = 'released' AND call_at < ?1";
 export const HOUSE_EXPIRE_SQL = "UPDATE earnings_candidates SET status = 'expired', last_status = COALESCE(last_status, 'expired'), updated_at = ?2 WHERE status = 'pending' AND created_at < ?1";
+
+// --- Transcript polling ---------------------------------------------------------------------------
+// Released events due a poll, oldest first; watches with no transcript source, a disabled watch, or a source
+// the probe found missing or robots refused are left out. ?1 now
+export const DUE_EVENTS_SQL = `SELECT e.id, e.watch_id, e.pipeline, e.subject, e.period_key, e.state, e.release_at, e.call_at, e.poll_next_at, e.poll_count,
+  e.poll_last_status, e.transcript_candidate_url FROM earnings_events e JOIN earnings_watch w ON w.id = e.watch_id
+  WHERE e.state = 'released' AND e.poll_next_at <= ?1 AND w.enabled = 1 AND w.transcript_source IS NOT NULL
+    AND w.transcript_status NOT IN ('disallowed','not_found')
+  ORDER BY e.poll_next_at, e.id LIMIT 8`;
+// One poll's outcome. ?1 event ?2 poll_next_at ?3 poll_last_status ?4 candidate: 0 keep, 1 set to ?5 (NULL clears)
+// ?6 requests made (0/1) ?7 now ?8 missing (1: the 48 hours are over)
+export const EVENT_POLL_SQL = `UPDATE earnings_events SET poll_next_at = CASE WHEN ?8 = 1 THEN NULL ELSE ?2 END, poll_last_status = ?3,
+  transcript_candidate_url = CASE WHEN ?4 = 1 THEN ?5 ELSE transcript_candidate_url END, poll_count = poll_count + ?6,
+  state = CASE WHEN ?8 = 1 THEN 'transcript_missing' ELSE state END, updated_at = ?7
+  WHERE id = ?1 AND state = 'released'`;
+// A ready transcript was stored. ?1 event ?2 now
+export const EVENT_FOUND_SQL = `UPDATE earnings_events SET state = 'transcript_found', transcript_seen_at = COALESCE(transcript_seen_at, ?2), poll_next_at = NULL,
+  poll_last_status = 'found', poll_count = poll_count + 1, updated_at = ?2 WHERE id = ?1 AND state = 'released'`;
+// The transcript text (third party; never in doc_texts). Same sha for the event = the same text, kept once.
+// ?1 universe ?2 event ?3 url ?4 title ?5 fetched_at ?6 sha256 ?7 full_chars ?8 chars ?9 bytes ?10 truncated ?11 body
+export const TRANSCRIPT_INSERT_SQL = `INSERT INTO earnings_texts (universe_id, event_id, kind, trust, source, pipeline, item_id, url, title, fetched_at, sha256,
+  full_chars, chars, bytes, truncated, entity_ok, body)
+  VALUES (?1, ?2, 'transcript', 'third_party', 'stockanalysis', NULL, NULL, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1, ?11)
+  ON CONFLICT (event_id, kind, sha256) DO NOTHING`;
+// The probe's verdict on a watch's source. ?1 watch ?2 status ?3 now
+export const WATCH_STATUS_SQL = "UPDATE earnings_watch SET transcript_status = ?2, transcript_checked_at = ?3 WHERE id = ?1";
+
+// --- Terms watch ----------------------------------------------------------------------------------
+export const TERMS_PAUSE_UNTIL = "9999-12-31T00:00:00Z"; // only POST /v1/admin/earnings host_resume ends it
+export const TERMS_EVERY_MS = 7 * 86_400_000;
+export const TERMS_RETRY_MS = 3_600_000;
+// ?1 host ?2 sha ?3 now ?4 changed (1: pause the host until an admin resumes it)
+export const TERMS_PUT_SQL = `UPDATE earnings_hosts SET terms_sha = ?2, terms_at = ?3,
+  terms_changed_at = CASE WHEN ?4 = 1 THEN ?3 ELSE terms_changed_at END,
+  paused_until = CASE WHEN ?4 = 1 THEN '${TERMS_PAUSE_UNTIL}' ELSE paused_until END,
+  pause_reason = CASE WHEN ?4 = 1 THEN 'terms_changed' ELSE pause_reason END WHERE host = ?1`;
 
 // --- Full-source text -----------------------------------------------------------------------------
 // The one predicate of "full-source text" (the poll state machine, the fire due rule and the claim stage

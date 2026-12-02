@@ -6,6 +6,11 @@
 //     release - up to 3 due release candidates a tick: the release text (an untruncated doc-store copy, else
 //               EDGAR, else the company's own IR host only), the 6-K and periodic-report checks, the fiscal
 //               period, the event (SEC and IR copies of one release share it), the call time, the texts;
+//     probe   - up to 2 watches whose transcript source (Stock Analysis) was never checked: one index read each;
+//     poll    - up to 8 released events due a poll (earnings-poll.js): one request each, the index until it
+//               lists the call, then the call's page; a ready transcript is stored and ends the polling;
+//     terms   - weekly while a watch uses Stock Analysis: a changed terms page pauses the host until an admin
+//               resumes it. Every Stock Analysis request obeys robots.txt and the host caps (earnings-net.js);
 //     house   - expected events with no release in 14 days close; released events with no transcript 48 h
 //               after the call are marked missing; candidates pending for 48 h expire.
 // Silent, bounded and fail-open: a cooperative deadline (EARNINGS_MS) and an outer race 1 s later; the
@@ -18,7 +23,10 @@ import { nowIso } from "./lib.js";
 import { secLeaseHeld, secUserAgent, filingIndexUrl, primaryFromIndex, PAGE_UA } from "./excerpt.js";
 import { classifyItem, parsePeriod, parseCallTime, callAtOn, watchIndex, matchWatch, parseWatchRow, parseFilingTitleE, PERIODIC_FORMS,
   opensAsResults } from "./earnings-detect.js";
-import { HOSTS, fetchCapped, ownHost, hostOf, exhibitsFromIndex, earningsHtmlText, capText, REMARKS_RE } from "./earnings-net.js";
+import { HOSTS, fetchCapped, ownHost, hostOf, exhibitsFromIndex, earningsHtmlText, capText, REMARKS_RE, hostOpen, robotsAllowed, takeSlots,
+  hostGet } from "./earnings-net.js";
+import { SA_HOST, SA_TERMS_URL, slugOf, indexUrl, mainSlice } from "./earnings-sources.js";
+import { planPoll, afterIndex, afterPage, probeDue, probeStatus, waitAt, PROBE_PER_TICK } from "./earnings-poll.js";
 import * as S from "./earnings-store.js";
 
 export const EARNINGS_MS = 12_000;
@@ -32,9 +40,11 @@ export const MIN_FETCHED_CHARS = 200;    // a fetched release shorter than this 
 export const SEC_PER_CANDIDATE = 4;      // index, release exhibit, at most 2 remarks exhibits
 const SEC = HOSTS["www.sec.gov"];
 const IR = HOSTS.ir;
+const SA = HOSTS[SA_HOST];
 const etDate = (iso) => etParts(Date.parse(iso)).date;
 
-const SUBSTAGES = [["detect", detectStage], ["release", releaseStage], ["house", houseStage]];
+const SUBSTAGES = [["detect", detectStage], ["release", releaseStage], ["probe", probeStage], ["poll", pollStage], ["terms", termsStage],
+  ["house", houseStage]];
 
 function warnOnce(name, e) {
   console.warn(`earnings ${name} unavailable`, String(e?.name || "Error"));
@@ -48,7 +58,7 @@ export async function earningsTick(env, { now = Date.now(), fetchImpl = fetch, d
   const t0 = Date.now(), left = () => deadlineMs - (Date.now() - t0);
   const r = { ran: true, mode, changed: false, detect: null, release: null, probe: null, poll: null, paste: null, terms: null, fire: null, house: null };
   if (dry) r.dry = true;
-  const ctx = { now: Number(now) || Date.now(), fetchImpl, left, dry, budget: { sec: SEC.perTick, ir: IR.perTick } };
+  const ctx = { now: Number(now) || Date.now(), fetchImpl, left, dry, budget: { sec: SEC.perTick, ir: IR.perTick, [SA_HOST]: SA.perTick }, hosts: new Map() };
   ctx.at = nowIso(ctx.now);
   const work = (async () => {
     for (const [name, fn] of SUBSTAGES) {             // fixed order
@@ -76,6 +86,8 @@ async function loadWatches(env, ctx) {
 async function detectStage(env, ctx) {
   const db = env.DB;
   const state = Object.fromEntries(((await db.prepare(S.STATE_READ_SQL).all()).results || []).map((x) => [x.key, x.value]));
+  ctx.state = state;
+  ctx.fails = { [SA_HOST]: Number(state[S.SA_FAIL_STREAK]) || 0 };
   await loadWatches(env, ctx);
   const start = (key, max) => (/^\d+$/.test(String(state[key] ?? "")) ? Number(state[key]) : Number(state[max]) || 0);
   const from = { coverage: start(S.CURSOR_COV, "max_cov"), aux: start(S.CURSOR_AUX, "max_aux") };
@@ -327,6 +339,166 @@ async function fetchRemarks(env, ctx, rows) {
     remarks.push({ ...t, source: "edgar", url: row.url, title: desc || row.type, fetched_at: ctx.at });
   }
   return { remarks, note };
+}
+
+// --- Stock Analysis: probe, poll, terms -----------------------------------------------------------
+// Every request to stockanalysis.com goes through hostOpen (denylist, pause, robots cache), robotsAllowed
+// (the path), takeSlots (8 a tick, 150 an hour, reserved before fetching) and hostGet (PAGE_UA, no hop off
+// the host, 403/429 and error-streak pauses). No request: the reason is recorded and the work waits.
+
+// The error streak (5xx/timeouts in a row) outlives the tick in earnings_state; written only when it changes.
+async function flushStreak(env, ctx) {
+  if (!ctx.state || ctx.dry) return;
+  const n = ctx.fails?.[SA_HOST] || 0;
+  if (n === (Number(ctx.state[S.SA_FAIL_STREAK]) || 0)) return;
+  await env.DB.prepare(S.STATE_PUT_SQL).bind(S.SA_FAIL_STREAK, String(n)).run();
+  ctx.state[S.SA_FAIL_STREAK] = String(n);
+  ctx.wrote = true;
+}
+const tookWrites = (ctx) => { const w = Boolean(ctx.wrote); ctx.wrote = false; return w; };
+
+// probe: up to PROBE_PER_TICK watches whose source slug was never checked (or failed a day ago): one index
+// request each. 200 -> ok; 404 -> not_found (until an admin watch_probe); robots -> disallowed; else error.
+async function probeStage(env, ctx) {
+  if (!ctx.watches) await loadWatches(env, ctx);
+  const due = [...ctx.watches.values()].filter((w) => probeDue(w, ctx.now)).slice(0, PROBE_PER_TICK);
+  const out = { due: due.length, requests: 0, ok: 0, not_found: 0, disallowed: 0, error: 0, waiting: 0, changed: false };
+  if (!due.length || ctx.dry) return out;
+  const writes = [];
+  const verdict = (w, status) => {
+    writes.push(env.DB.prepare(S.WATCH_STATUS_SQL).bind(w.id, status, ctx.at));
+    Object.assign(w, { transcript_status: status, transcript_checked_at: ctx.at });
+    out[status]++;
+  };
+  for (const w of due) {
+    const slug = slugOf(w.transcript_source);
+    if (!slug) { verdict(w, "error"); continue; }
+    const url = indexUrl(slug);
+    const gate = await hostOpen(env, ctx, SA_HOST, SA);
+    if (gate.refused) { out.waiting++; out.refused = gate.refused; continue; }
+    if (!robotsAllowed(gate.row, url)) { verdict(w, "disallowed"); continue; }
+    if (!timeFor(ctx, SA.timeoutMs)) { out.waiting++; continue; }
+    const slot = await takeSlots(env, ctx, SA_HOST, SA, 1);
+    if (!slot.granted) { out.waiting++; out.refused = slot.reason; continue; }
+    out.requests++;
+    verdict(w, probeStatus(await hostGet(env, ctx, SA_HOST, SA, url)));
+  }
+  if (writes.length) await env.DB.batch(writes);
+  await flushStreak(env, ctx);
+  out.changed = tookWrites(ctx) || writes.length > 0;
+  return out;
+}
+
+// poll: up to 8 released events due a poll, one request each (index or candidate page), at most
+// SA.concurrency at once, the slots of each wave reserved before it starts.
+async function pollStage(env, ctx) {
+  const db = env.DB;
+  const due = (await db.prepare(S.DUE_EVENTS_SQL).bind(ctx.at).all()).results || [];
+  const out = { due: due.length, requests: 0, entries: 0, found: 0, missing: 0, waiting: 0, statuses: {}, changed: false };
+  if (!due.length || ctx.dry) return out;
+  if (!ctx.watches) await loadWatches(env, ctx);
+  const writes = [];
+  const eventWrite = (e, { next = null, status, candidate, requested = 0, missing = 0 }) => {
+    const s = String(status).slice(0, 60), k = s.split("#")[0];   // counted without a rejected page's URL tag
+    writes.push(db.prepare(S.EVENT_POLL_SQL).bind(e.id, next, s, candidate === undefined ? 0 : 1, candidate ?? null, requested, ctx.at, missing));
+    out.statuses[k] = (out.statuses[k] || 0) + 1;
+  };
+  const wait = (e, status) => { out.waiting++; eventWrite(e, { next: waitAt(ctx.now), status }); };
+  const watchStatus = (w, status) => {
+    if (!w || w.transcript_status === status) return;
+    writes.push(db.prepare(S.WATCH_STATUS_SQL).bind(w.id, status, ctx.at));
+    Object.assign(w, { transcript_status: status, transcript_checked_at: ctx.at });
+  };
+  let reqs = [];
+  for (const e of due) {
+    const w = ctx.watches.get(Number(e.watch_id));
+    const plan = planPoll(e, w, ctx.now);
+    if (plan.kind === "skip") eventWrite(e, { status: plan.status });
+    else if (plan.kind === "missing") { out.missing++; eventWrite(e, { status: "missing", missing: 1 }); }
+    else reqs.push({ e, w, plan });
+  }
+  if (reqs.length) {
+    const gate = await hostOpen(env, ctx, SA_HOST, SA);
+    if (gate.refused === "deadline") { out.waiting += reqs.length; reqs = []; }   // no time for robots.txt: no write, still due
+    else if (gate.refused) { for (const r of reqs) wait(r.e, gate.refused); reqs = []; }
+    else {
+      reqs = reqs.filter((r) => {
+        if (robotsAllowed(gate.row, r.plan.url)) return true;
+        wait(r.e, "robots_disallowed");
+        watchStatus(r.w, "disallowed");
+        return false;
+      });
+    }
+  }
+  const conc = SA.concurrency || 1;
+  for (let i = 0; i < reqs.length; i += conc) {
+    const wave = reqs.slice(i, i + conc);
+    const row = ctx.hosts.get(SA_HOST);
+    if (row?.paused_until && row.paused_until > ctx.at) { for (const r of wave) wait(r.e, "host_paused"); continue; }
+    if (!timeFor(ctx, SA.timeoutMs)) { out.waiting += wave.length; continue; }   // still due: the next tick takes them
+    const slot = await takeSlots(env, ctx, SA_HOST, SA, wave.length);
+    for (const r of wave.slice(slot.granted)) wait(r.e, slot.reason || "hour_cap");
+    const run = wave.slice(0, slot.granted);
+    const results = await Promise.all(run.map((r) => hostGet(env, ctx, SA_HOST, SA, r.plan.url)));
+    for (const [k, r] of run.entries()) {
+      out.requests++;
+      const a = r.plan.kind === "index" ? afterIndex(r.e, r.w, results[k], ctx.now) : afterPage(r.e, r.w, results[k], ctx.now);
+      if (a.watch_status) watchStatus(r.w, a.watch_status);
+      if (a.transcript) {
+        const t = a.transcript;
+        writes.push(db.prepare(S.TRANSCRIPT_INSERT_SQL).bind(r.w.universe_id || "u1", r.e.id, t.url, t.title, ctx.at, await S.sha256Hex(t.text), t.full_chars,
+          t.chars, t.bytes, t.truncated, t.text));
+        writes.push(db.prepare(S.EVENT_FOUND_SQL).bind(r.e.id, ctx.at));
+        out.found++;
+        out.statuses.found = (out.statuses.found || 0) + 1;
+        continue;
+      }
+      if (a.candidate) out.entries++;
+      const candidate = r.plan.kind === "index" ? a.candidate : a.clear ? null : undefined;
+      eventWrite(r.e, { next: a.next, status: a.status, candidate, requested: 1, missing: a.next == null ? 1 : 0 });
+    }
+  }
+  if (writes.length) await db.batch(writes);
+  await flushStreak(env, ctx);
+  out.changed = tookWrites(ctx) || writes.length > 0;
+  return out;
+}
+
+// terms: weekly, while some watch uses Stock Analysis: hash the terms page text; the first hash is kept, a
+// changed one pauses the host until an admin resumes it (host_resume). A failure tries again in an hour.
+async function termsStage(env, ctx) {
+  if (!ctx.state) return { skipped: "no_state" };
+  if (!ctx.watches) await loadWatches(env, ctx);
+  const nextAt = Date.parse(ctx.state[S.TERMS_NEXT_AT] ?? "");
+  const used = [...ctx.watches.values()].some((w) => w.enabled && w.transcript_source);
+  const out = { due: used && !(nextAt > ctx.now), changed: false };
+  if (!out.due || ctx.dry) return out;
+  const putNext = (ms) => env.DB.prepare(S.STATE_PUT_SQL).bind(S.TERMS_NEXT_AT, iso(ctx.now + ms));
+  const done = async (status, { retry = true } = {}) => {
+    out.status = status;
+    if (retry) { await putNext(S.TERMS_RETRY_MS).run(); ctx.state[S.TERMS_NEXT_AT] = iso(ctx.now + S.TERMS_RETRY_MS); ctx.wrote = true; }
+    await flushStreak(env, ctx);
+    out.changed = tookWrites(ctx);
+    return out;
+  };
+  const gate = await hostOpen(env, ctx, SA_HOST, SA);
+  if (gate.refused) return done(gate.refused, { retry: gate.refused !== "deadline" && gate.refused !== "tick_cap" });
+  if (!robotsAllowed(gate.row, SA_TERMS_URL)) return done("robots_disallowed");
+  if (!timeFor(ctx, SA.timeoutMs)) return done("deadline", { retry: false });
+  const slot = await takeSlots(env, ctx, SA_HOST, SA, 1);
+  if (!slot.granted) return done(slot.reason, { retry: slot.reason !== "tick_cap" });
+  const res = await hostGet(env, ctx, SA_HOST, SA, SA_TERMS_URL);
+  if (res.status !== "ok") return done(res.status);
+  const text = earningsHtmlText(mainSlice(res.html)).text.replace(/\s+/g, " ").trim();
+  if (!text) return done("empty");
+  const sha = await S.sha256Hex(text);
+  const old = gate.row.terms_sha ?? null;
+  const changed = old != null && old !== sha ? 1 : 0;
+  await env.DB.batch([env.DB.prepare(S.TERMS_PUT_SQL).bind(SA_HOST, sha, ctx.at, changed), putNext(S.TERMS_EVERY_MS)]);
+  ctx.state[S.TERMS_NEXT_AT] = iso(ctx.now + S.TERMS_EVERY_MS);
+  Object.assign(gate.row, { terms_sha: sha, terms_at: ctx.at }, changed ? { terms_changed_at: ctx.at, paused_until: S.TERMS_PAUSE_UNTIL, pause_reason: "terms_changed" } : {});
+  ctx.wrote = true;
+  return done(old == null ? "first" : changed ? "terms_changed" : "same", { retry: false });
 }
 
 // --- house ----------------------------------------------------------------------------------------
