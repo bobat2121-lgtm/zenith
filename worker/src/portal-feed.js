@@ -1,10 +1,11 @@
 // Portal: the Coverage and Auxiliary tabs (/p/coverage, /p/aux), the Streamlit app's two feed pages
 // (app/zenith_feed.py COVERAGE and AUXILIARY) with its For You and Latest filters.
-//   For You  the app's default: GET /v1/feed (or /v1/aux/feed) with min_score = the Signal (Broad 60+,
-//            Balanced 70+ by default, Tight 80+, Lead 90+): recent Leads pinned first, then newest; the
-//            owner's High always in, Noise out, Medium and Too low raised to the 70 line while the feed
-//            answers raise_on, the gentle lift while it is on, a demoted source 15 points lower. The
-//            near-miss shelf ("Just below your line", /v1/near-miss) sits above the cards at 60+ and 70+.
+//   For You  the default: GET /v1/feed (or /v1/aux/feed) at a fixed line, Balanced 60+ (min_score=60; owner,
+//            2026-12-01: no Signal choice on these tabs, and an old ?signal= link is ignored): recent Leads
+//            pinned first, then newest; the owner's High always in, Noise out, Medium and Too low raised to
+//            the 70 line while the feed answers raise_on, the gentle lift while it is on, a demoted source
+//            15 points lower. The near-miss shelf ("Just below your line", /v1/near-miss) sits above the
+//            cards with unlabelled cards graded 40 to 59.
 //   Latest   order=newest: everything not skipped, newest first, pending included.
 //   Paging   as the app's Load more: 40 cards, then 40 more per step, up to 200 (limit=).
 // The cards come from the very handlers those routes answer with (index.js feed and auxiliary.js
@@ -15,17 +16,16 @@
 import { html, itemCard } from "./portal-html.js";
 import { denied } from "./portal-stub.js";
 import { fmtAge } from "./et.js";
-import { nearMissRoute, nearMissOn } from "./near-miss.js";
+import { nearMissRoute } from "./near-miss.js";
 
 export const MODES = [["foryou", "For You"], ["latest", "Latest"]];
-// The app's Signal slider (zenith_feed.py SIGNALS), default Balanced 70+.
-export const SIGNALS = [[60, "Broad 60+"], [70, "Balanced 70+"], [80, "Tight 80+"], [90, "Lead 90+"]];
-export const SIGNAL_DEF = 70;
+// For You's one line on both tabs, and the name the page gives it.
+export const FOR_YOU_MIN = 60;
+export const FOR_YOU_LABEL = "Balanced 60+";
 export const PAGE_SIZE = 40;
 export const MAX_LIMIT = 200;
-// The near-miss shelf: a Medium ranks its card at this line (raise.js RAISE_RANK), so the shelf is drawn
-// only at a Signal of 70 or under, and ends just under the Signal (zenith_feed.py near_miss_params).
-export const RAISE_LINE = 70;
+// The near-miss shelf ends just under For You's line, as zenith_feed.py near_miss_params does at 60.
+export const NEAR_MAX = FOR_YOU_MIN - 1;
 export const NEAR_LIMIT = 12;
 const NEAR_MORE = "/p/today?range=14d";
 
@@ -124,30 +124,26 @@ function dupsBlock(it, now) {
 }
 
 // --- Parameters -------------------------------------------------------------------------------------
-// mode=foryou|latest (default For You), signal=60|70|80|90 (used by For You, kept in Latest links, default 70), limit=40..200 in
-// steps of 40 (default 40). Anything else falls back to its default; the raw query is never echoed.
+// mode=foryou|latest (default For You), limit=40..200 in steps of 40 (default 40). Anything else falls
+// back to its default (an old signal= is ignored); the raw query is never echoed.
 export function parseFeedState(url) {
   const q = url.searchParams;
   const mode = q.get("mode") === "latest" ? "latest" : "foryou";
-  const s = Number(q.get("signal"));
-  const signal = SIGNALS.some(([v]) => v === s) ? s : SIGNAL_DEF;
   const l = Number(q.get("limit"));
   const limit = Number.isInteger(l) && l >= PAGE_SIZE && l <= MAX_LIMIT && l % PAGE_SIZE === 0 ? l : PAGE_SIZE;
-  return { mode, signal, limit };
+  return { mode, limit };
 }
 
 // The feed query the app sends (zenith_feed.py feed_params, Unlabeled only off) plus its limit.
-export function feedQuery({ mode, signal, limit }) {
-  const p = new URLSearchParams(mode === "foryou" ? { min_score: String(signal) } : { order: "newest" });
+export function feedQuery({ mode, limit }) {
+  const p = new URLSearchParams(mode === "foryou" ? { min_score: String(FOR_YOU_MIN) } : { order: "newest" });
   p.set("limit", String(limit));
   return p.toString();
 }
 
-function hrefOf(path, { mode, signal, limit }) {
+function hrefOf(path, { mode, limit }) {
   const p = new URLSearchParams();
   if (mode !== "foryou") p.set("mode", mode);
-  // The Signal is kept across a mode switch, as the app keeps its slider per page (zenith_feed.py "{kind}-signal").
-  if (signal !== SIGNAL_DEF) p.set("signal", String(signal));
   if (limit !== PAGE_SIZE) p.set("limit", String(limit));
   const s = p.toString();
   return `${path}${s ? `?${s}` : ""}`;
@@ -160,17 +156,13 @@ async function readJson(res) {
   return j && typeof j === "object" && Array.isArray(j.items) ? j : null;
 }
 
-// The shelf at For You 60+ and 70+, fail-open: any error, the switch off or no rows draws nothing.
+// The shelf in For You, fail-open: any error, the switch off or no rows draws nothing.
 async function nearShelf(vctx, page, st, ctx) {
   if (st.mode !== "foryou") return "";
   const { env } = vctx;
-  if (st.signal > RAISE_LINE) {
-    return nearMissOn(env) ? html`<p class="feedcap">Just below your line is shown at Balanced 70+ and Broad 60+. Cards graded 70 to ${st.signal - 1} are in Latest.</p>` : "";
-  }
   let data;
   try {
-    const max = Math.min(RAISE_LINE - 1, st.signal - 1);
-    const qs = new URLSearchParams({ kind: page.kind, max_score: String(max), limit: String(NEAR_LIMIT) }).toString();
+    const qs = new URLSearchParams({ kind: page.kind, max_score: String(NEAR_MAX), limit: String(NEAR_LIMIT) }).toString();
     data = await readJson(await nearMissRoute(env, new URL(`https://zenith.internal/v1/near-miss?${qs}`), { tickers: vctx.tickers || [], muted: vctx.muted }));
   } catch {
     return "";
@@ -181,7 +173,7 @@ async function nearShelf(vctx, page, st, ctx) {
   if (!items.length) return "";
   const does = ctx.raiseOn ? "A Medium label puts a card in For You." : "A Medium label is kept; the card stays here.";
   return html`<details class="near"><summary>Just below your line · ${items.length}${data.more === true ? "+" : ""}</summary>
-<p class="feedcap">Graded 40-${data.max_score} in the last 14 days, not labelled, not in For You. ${does}</p>
+<p class="feedcap">Graded 40-${data.max_score} in the last 14 days, not labelled, below For You's ${FOR_YOU_LABEL} line. ${does}</p>
 ${items.map((it) => { const c = cardOf(it, page.kind); return itemCard(c.row, { kind: page.kind, now: ctx.now, extra: c.extra, returnTo: ctx.returnTo, grade: ctx.grade }); })}${
   data.more === true ? html`<p><a class="loadmore" href="${NEAR_MORE}">More below your line</a></p>` : ""}</details>`;
 }
@@ -195,9 +187,8 @@ function feedView(key) {
     const returnTo = hrefOf(page.path, st);
     const modes = MODES.map(([m, label]) => html`<a href="${hrefOf(page.path, { ...st, mode: m, limit: PAGE_SIZE })}"${
       m === st.mode ? html` aria-current="page"` : ""}>${label}</a>`);
-    const signals = st.mode === "foryou" ? html`<nav class="presets" aria-label="Signal">${SIGNALS.map(([v, label]) => html`<a href="${
-      hrefOf(page.path, { ...st, signal: v, limit: PAGE_SIZE })}"${v === st.signal ? html` aria-current="true"` : ""}>${label}</a>`)}</nav>` : "";
-    const head = html`<nav class="modes" aria-label="Sort">${modes}</nav>${signals}`;
+    const line = st.mode === "foryou" ? html`<p class="feedcap">${FOR_YOU_LABEL}: cards graded ${FOR_YOU_MIN} and up, recent Leads first.</p>` : "";
+    const head = html`<nav class="modes" aria-label="Sort">${modes}</nav>${line}`;
     const feed = vctx.feeds && typeof vctx.feeds[page.feed] === "function" ? vctx.feeds[page.feed] : null;
     let data = null;
     try {

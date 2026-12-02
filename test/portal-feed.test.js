@@ -1,11 +1,12 @@
 // The portal's three tabs (owner, 2026-12-02): Coverage (/p/coverage), Auxiliary (/p/aux) and Search, with the
 // Streamlit app's For You and Latest filters on Coverage and Auxiliary (portal-feed.js), the app's red accents,
 // and news cards drawn without the grader's note hook (the third point).
-//  FD-1  For You (each Signal) and Latest show the very cards, in the very order, that GET /v1/feed and
-//        /v1/aux/feed answer the app for the same query (zenith_feed.py feed_params, limit 40).
+//  FD-1  For You (fixed at Balanced 60+, no Signal choice, ?signal= ignored; owner 2026-12-01) and Latest show
+//        the very cards, in the very order, that GET /v1/feed and /v1/aux/feed answer the app for the same
+//        query (zenith_feed.py feed_params, limit 40).
 //  FD-2  Paging as the app's Load more: 40, then +40 up to 200; anything malformed falls back to the defaults.
 //  FD-3  The owner's labels place cards as in the app: High always in For You, Noise out, Medium raised to 70.
-//  FD-4  The near-miss shelf at 60+ and 70+ only, unlabelled cards 40 to just under the line.
+//  FD-4  The near-miss shelf in For You, unlabelled cards 40 to 59 (just under the 60 line).
 //  FD-5  No card draws the note hook; the stored grade keeps it.
 //  FD-6  The three tabs lead the phone bar and the side nav; every earlier page stays reachable under More.
 //  FD-7  The red accents are the app's (app/.streamlit/config.toml primaryColor, app/feed.css --z-red and
@@ -92,12 +93,12 @@ const NEAR = /<details class="near">[\s\S]*?<\/details>/;
 const cardIds = (text) => [...text.replace(NEAR, "").matchAll(/<article class="card( aux)?" id="[ai](\d+)">/g)].map((m) => Number(m[2]));
 const nearIds = (text) => { const m = NEAR.exec(text); return m ? [...m[0].matchAll(/<article class="card( aux)?" id="[ai](\d+)">/g)].map((x) => Number(x[2])) : null; };
 
-test("FD-1: For You at each Signal and Latest show the cards /v1/feed and /v1/aux/feed answer the app, in the same order", async () => {
+test("FD-1: For You (Balanced 60+, any old ?signal= ignored) and Latest show the cards /v1/feed and /v1/aux/feed answer the app, in the same order", async () => {
   const env = sessionEnv();
   seed(env);
   const cases = [
-    ["", "min_score=70&limit=40"], ["?signal=60", "min_score=60&limit=40"], ["?signal=80", "min_score=80&limit=40"],
-    ["?signal=90", "min_score=90&limit=40"], ["?mode=latest", "order=newest&limit=40"],
+    ["", "min_score=60&limit=40"], ["?signal=90", "min_score=60&limit=40"], ["?signal=70", "min_score=60&limit=40"],
+    ["?signal=bogus", "min_score=60&limit=40"], ["?mode=latest", "order=newest&limit=40"], ["?mode=latest&signal=90", "order=newest&limit=40"],
   ];
   for (const [kind, page, route] of [["coverage", "/p/coverage", "/v1/feed"], ["aux", "/p/aux", "/v1/aux/feed"]]) {
     for (const [q, qs] of cases) {
@@ -109,23 +110,47 @@ test("FD-1: For You at each Signal and Latest show the cards /v1/feed and /v1/au
     }
   }
   // The query the app sends (zenith_feed.py feed_params with Unlabeled only off).
-  assert.equal(F.feedQuery({ mode: "foryou", signal: 70, limit: 40 }), "min_score=70&limit=40");
-  assert.equal(F.feedQuery({ mode: "latest", signal: 70, limit: 80 }), "order=newest&limit=80");
+  assert.equal(F.FOR_YOU_MIN, 60);
+  assert.equal(F.feedQuery({ mode: "foryou", limit: 40 }), "min_score=60&limit=40");
+  assert.equal(F.feedQuery({ mode: "foryou", signal: 90, limit: 40 }), "min_score=60&limit=40", "a stray signal is not read");
+  assert.equal(F.feedQuery({ mode: "latest", limit: 80 }), "order=newest&limit=80");
 });
 
-test("FD-1: the default is For You at Balanced 70+, Latest includes pending rows and leaves skipped ones out", async () => {
+test("FD-1: For You on Coverage and Auxiliary asks the feed for min_score=60 whatever ?signal= says", async () => {
+  const env = sessionEnv();
+  seed(env);
+  for (const [key, page] of [["coverage", "/p/coverage"], ["aux", "/p/aux"]]) {
+    for (const q of ["", "?signal=60", "?signal=70", "?signal=80", "?signal=90", "?signal=x", "?mode=latest"]) {
+      const sent = [];
+      const feeds = { [key]: async (qs) => { sent.push(qs); return Response.json({ items: [] }); } };
+      const r = await F[key === "aux" ? "auxView" : "coverageView"]({ auth: { ok: true }, env, url: new URL(`${ORIGIN}${page}${q}`), now: Date.now(), feeds });
+      assert.deepEqual(sent, [q === "?mode=latest" ? "order=newest&limit=40" : "min_score=60&limit=40"], `${page}${q}`);
+      assert.match(String(r.body), /aria-label="Sort"/, `${page}${q}: the page drew`);
+      assert.equal(/Balanced 60\+/.test(String(r.body)), q !== "?mode=latest", `${page}${q}: For You names its line`);
+      assert.doesNotMatch(String(r.body), /aria-label="Signal"|Broad|Tight|Lead 90\+|Balanced 70/, `${page}${q}: no Signal choice`);
+    }
+  }
+});
+
+test("FD-1: the default is For You at Balanced 60+, Latest includes pending rows and leaves skipped ones out", async () => {
   const env = sessionEnv();
   const ids = seed(env);
   const fy = await open(env, "/p/coverage");
-  assert.deepEqual(cardIds(fy.text), [ids.lead, ids.d74, ids.d85].sort((a, b) => (a === ids.lead ? -1 : b === ids.lead ? 1 : b - a)), "the Lead pinned first, then newest");
+  assert.deepEqual(cardIds(fy.text), [ids.lead, ids.d74, ids.d85, ids.b65].sort((a, b) => (a === ids.lead ? -1 : b === ids.lead ? 1 : b - a)), "the Lead pinned first, then newest");
   assert.match(fy.text, /<nav class="modes" aria-label="Sort"><a href="\/p\/coverage" aria-current="page">For You<\/a><a href="\/p\/coverage\?mode=latest">Latest<\/a><\/nav>/);
-  assert.match(fy.text, /<a href="\/p\/coverage" aria-current="true">Balanced 70\+<\/a>/);
+  assert.match(fy.text, /<p class="feedcap">Balanced 60\+: cards graded 60 and up, recent Leads first\.<\/p>/, "the view's line is named");
+  for (const page of ["/p/coverage", "/p/aux", "/p/coverage?signal=90", "/p/aux?signal=80"]) {
+    const t = (await open(env, page)).text;
+    assert.doesNotMatch(t, /aria-label="Signal"/, `${page}: no Signal selector`);
+    assert.doesNotMatch(t, /Broad 60|Balanced 70|Tight 80|Lead 90\+/, `${page}: no old preset names`);
+    assert.doesNotMatch(t, /signal=/, `${page}: no link carries a signal`);
+  }
   const latest = await open(env, "/p/coverage?mode=latest");
   const got = cardIds(latest.text);
   assert.ok(got.includes(ids.pending) && got.includes(ids.r20) && !got.includes(ids.skipped));
   assert.deepEqual(got, [...got].sort((a, b) => b - a), "newest first");
   assert.match(latest.text, /<a href="\/p\/coverage\?mode=latest" aria-current="page">Latest<\/a>/);
-  assert.doesNotMatch(latest.text, /aria-label="Signal"/, "the Signal is For You's only");
+  assert.doesNotMatch(latest.text, /aria-label="Signal"|Balanced 60\+/, "Latest names no line");
   const ax = await open(env, "/p/aux?mode=latest");
   assert.ok(cardIds(ax.text).includes(ids.aPending));
   assert.match(ax.text, /<span class="tk">Synthco<\/span>/, "the aux name without its peer-note tags");
@@ -140,21 +165,24 @@ test("FD-2: paging is the app's Load more: 40 cards, then 40 more per step, up t
   const more = await open(env, "/p/coverage?limit=80");
   assert.equal(cardIds(more.text).length, 45);
   assert.doesNotMatch(more.text, /Load more/);
-  const want = (await api(env, "/v1/feed?min_score=70&limit=80")).items.map((it) => it.item_id);
+  const want = (await api(env, "/v1/feed?min_score=60&limit=80")).items.map((it) => it.item_id);
   assert.deepEqual(cardIds(more.text), want);
-  for (const q of ["?limit=41", "?limit=240", "?limit=-40", "?limit=x", "?signal=75", "?signal=", "?mode=bogus"]) {
+  for (const q of ["?limit=41", "?limit=240", "?limit=-40", "?limit=x", "?signal=75", "?signal=90", "?signal=", "?mode=bogus"]) {
     const s = F.parseFeedState(new URL(`${ORIGIN}/p/coverage${q}`));
-    assert.deepEqual(s, { mode: "foryou", signal: 70, limit: 40 }, q);
+    assert.deepEqual(s, { mode: "foryou", limit: 40 }, q);
   }
-  assert.deepEqual(F.parseFeedState(new URL(`${ORIGIN}/p/aux?mode=latest&limit=200&signal=90`)), { mode: "latest", signal: 90, limit: 200 });
+  assert.deepEqual(F.parseFeedState(new URL(`${ORIGIN}/p/aux?mode=latest&limit=200&signal=90`)), { mode: "latest", limit: 200 });
   const lat = await open(env, "/p/coverage?mode=latest");
   assert.match(lat.text, /href="\/p\/coverage\?mode=latest&amp;limit=80">Load more/);
-  // The Signal survives a switch to Latest and back, as the app's per-page slider does ("{kind}-signal").
+  // An old bookmarked ?signal= link still loads, and no link it draws carries the signal on.
   const fy90 = await open(env, "/p/coverage?signal=90");
-  assert.match(fy90.text, /<a href="\/p\/coverage\?mode=latest&amp;signal=90">Latest<\/a>/);
+  assert.equal(fy90.status, 200);
+  assert.deepEqual(cardIds(fy90.text), cardIds(first.text), "For You ignores ?signal=");
+  assert.match(fy90.text, /<a href="\/p\/coverage\?mode=latest">Latest<\/a>/);
+  assert.match(fy90.text, /<a class="loadmore" href="\/p\/coverage\?limit=80">Load more<\/a>/);
   const lat90 = await open(env, "/p/coverage?mode=latest&signal=90");
-  assert.match(lat90.text, /<a href="\/p\/coverage\?signal=90">For You<\/a>/);
-  assert.deepEqual(cardIds(lat90.text), cardIds(lat.text), "Latest ignores the Signal");
+  assert.match(lat90.text, /<a href="\/p\/coverage">For You<\/a>/);
+  assert.deepEqual(cardIds(lat90.text), cardIds(lat.text), "Latest ignores ?signal=");
 });
 
 test("FD-3: the owner's labels place cards as in the app: High in, Noise out, Medium raised to the 70 line", async () => {
@@ -162,40 +190,46 @@ test("FD-3: the owner's labels place cards as in the app: High in, Noise out, Me
   const ids = seed(env);
   label(env, ids.b55, "high");
   label(env, ids.d85, "noise");
-  label(env, ids.b65, "medium");
+  // A Medium under For You's 60 line (a 65 is in For You already).
+  const m45 = item(env); grade(env, m45, 45);
+  label(env, m45, "medium");
   const fy = cardIds((await open(env, "/p/coverage")).text);
   assert.ok(fy.includes(ids.b55), "High is in For You whatever the score");
   assert.ok(!fy.includes(ids.d85), "Noise is out of For You");
-  const feed = await api(env, "/v1/feed?min_score=70&limit=40");
+  const feed = await api(env, "/v1/feed?min_score=60&limit=40");
   assert.deepEqual(fy, feed.items.map((it) => it.item_id), "the same placement as the app's feed");
-  assert.equal(fy.includes(ids.b65), feed.raise_on === true, "Medium raises the card only while the feed answers raise_on");
+  assert.equal(fy.includes(m45), feed.raise_on === true, "Medium raises the card only while the feed answers raise_on");
   const text = (await open(env, "/p/coverage")).text;
   const b55 = new RegExp(`id="i${ids.b55}">[\\s\\S]*?</article>`).exec(text)[0];
   assert.match(b55, /<span class="badge">Your pick<\/span>|<span class="badge">Raised by you<\/span>/, "the app's badge for a card only the owner's label put in");
 });
 
-test("FD-4: the near-miss shelf sits above For You's cards at 60+ and 70+ only, unlabelled cards 40 to just under the line", async () => {
+test("FD-4: the near-miss shelf sits above For You's cards, unlabelled cards 40 to 59 (just under the Balanced 60+ line)", async () => {
   const env = sessionEnv();
   const ids = seed(env);
-  const at70 = await open(env, "/p/coverage");
-  assert.deepEqual(nearIds(at70.text)?.sort(), [ids.b55, ids.b65].sort());
-  assert.match(at70.text, /<summary>Just below your line · 2<\/summary>/);
-  assert.ok(at70.text.indexOf('class="near"') < at70.text.indexOf(`id="i${ids.lead}"`), "above the cards");
-  const at60 = await open(env, "/p/coverage?signal=60");
-  assert.deepEqual(nearIds(at60.text), [ids.b55], "ends just under the Signal");
-  const at80 = await open(env, "/p/coverage?signal=80");
-  assert.equal(nearIds(at80.text), null);
-  assert.match(at80.text, /Just below your line is shown at Balanced 70\+ and Broad 60\+\. Cards graded 70 to 79 are in Latest\./);
+  assert.equal(F.NEAR_MAX, 59);
+  const fy = await open(env, "/p/coverage");
+  assert.deepEqual(nearIds(fy.text), [ids.b55], "ends just under 60: the 65 is in For You, not on the shelf");
+  assert.ok(cardIds(fy.text).includes(ids.b65));
+  assert.match(fy.text, /<summary>Just below your line · 1<\/summary>/);
+  assert.match(fy.text, /<p class="feedcap">Graded 40-59 in the last 14 days, not labelled, below For You's Balanced 60\+ line\. A Medium label (puts a card in For You|is kept; the card stays here)\.<\/p>/);
+  assert.ok(fy.text.indexOf('class="near"') < fy.text.indexOf(`id="i${ids.lead}"`), "above the cards");
+  for (const q of ["?signal=70", "?signal=80", "?signal=90"]) {
+    const t = (await open(env, `/p/coverage${q}`)).text;
+    assert.deepEqual(nearIds(t), [ids.b55], `${q}: the same shelf, the signal ignored`);
+    assert.doesNotMatch(t, /are in Latest|Broad 60/, q);
+  }
   assert.equal(nearIds((await open(env, "/p/coverage?mode=latest")).text), null, "Latest has no shelf");
   assert.equal(nearIds((await open({ ...env, NEAR_MISS: "off" }, "/p/coverage")).text), null, "the switch off draws nothing");
   const ax = await open(env, "/p/aux");
-  assert.deepEqual(nearIds(ax.text)?.sort(), [ids.a45, ids.a62].sort());
+  assert.deepEqual(nearIds(ax.text), [ids.a45], "aux ends just under 60 too");
+  assert.ok(cardIds(ax.text).includes(ids.a62));
 });
 
 test("FD-5: no portal card draws the note hook (the third point); the stored grade keeps it", async () => {
   const env = sessionEnv();
   const ids = seed(env);
-  for (const path of ["/p/coverage", "/p/coverage?mode=latest", "/p/coverage?signal=60", "/p/today", "/p/today?range=7d", `/p/c/${CT}`,
+  for (const path of ["/p/coverage", "/p/coverage?mode=latest", "/p/aux", "/p/today", "/p/today?range=7d", `/p/c/${CT}`,
     "/p/search?q=Synthetic", `/p/item?kind=coverage&id=${ids.d85}`]) {
     const r = await open(env, path);
     assert.ok(r.status === 200 || r.status === 404, path);
