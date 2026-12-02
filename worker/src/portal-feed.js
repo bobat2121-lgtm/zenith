@@ -124,7 +124,7 @@ function dupsBlock(it, now) {
 }
 
 // --- Parameters -------------------------------------------------------------------------------------
-// mode=foryou|latest (default For You), signal=60|70|80|90 (For You only, default 70), limit=40..200 in
+// mode=foryou|latest (default For You), signal=60|70|80|90 (used by For You, kept in Latest links, default 70), limit=40..200 in
 // steps of 40 (default 40). Anything else falls back to its default; the raw query is never echoed.
 export function parseFeedState(url) {
   const q = url.searchParams;
@@ -146,7 +146,8 @@ export function feedQuery({ mode, signal, limit }) {
 function hrefOf(path, { mode, signal, limit }) {
   const p = new URLSearchParams();
   if (mode !== "foryou") p.set("mode", mode);
-  if (mode === "foryou" && signal !== SIGNAL_DEF) p.set("signal", String(signal));
+  // The Signal is kept across a mode switch, as the app keeps its slider per page (zenith_feed.py "{kind}-signal").
+  if (signal !== SIGNAL_DEF) p.set("signal", String(signal));
   if (limit !== PAGE_SIZE) p.set("limit", String(limit));
   const s = p.toString();
   return `${path}${s ? `?${s}` : ""}`;

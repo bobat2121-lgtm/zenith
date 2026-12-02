@@ -149,6 +149,12 @@ test("FD-2: paging is the app's Load more: 40 cards, then 40 more per step, up t
   assert.deepEqual(F.parseFeedState(new URL(`${ORIGIN}/p/aux?mode=latest&limit=200&signal=90`)), { mode: "latest", signal: 90, limit: 200 });
   const lat = await open(env, "/p/coverage?mode=latest");
   assert.match(lat.text, /href="\/p\/coverage\?mode=latest&amp;limit=80">Load more/);
+  // The Signal survives a switch to Latest and back, as the app's per-page slider does ("{kind}-signal").
+  const fy90 = await open(env, "/p/coverage?signal=90");
+  assert.match(fy90.text, /<a href="\/p\/coverage\?mode=latest&amp;signal=90">Latest<\/a>/);
+  const lat90 = await open(env, "/p/coverage?mode=latest&signal=90");
+  assert.match(lat90.text, /<a href="\/p\/coverage\?signal=90">For You<\/a>/);
+  assert.deepEqual(cardIds(lat90.text), cardIds(lat.text), "Latest ignores the Signal");
 });
 
 test("FD-3: the owner's labels place cards as in the app: High in, Noise out, Medium raised to the 70 line", async () => {
@@ -193,12 +199,19 @@ test("FD-5: no portal card draws the note hook (the third point); the stored gra
     "/p/search?q=Synthetic", `/p/item?kind=coverage&id=${ids.d85}`]) {
     const r = await open(env, path);
     assert.ok(r.status === 200 || r.status === 404, path);
-    const cards = [...r.text.matchAll(/<article class="card[^"]*" id="[ai]\d+">[\s\S]*?<\/article>/g)].map((m) => m[0]);
+    // Every card, with an id (feed cards) or without (the item page's Grades section, gradeCard).
+    const cards = [...r.text.matchAll(/<article class="card[^"]*"(?: id="[ai]\d+")?>[\s\S]*?<\/article>/g)].map((m) => m[0]);
+    assert.doesNotMatch(r.text, /Synthetic note hook line\./, `${path}: anywhere on the page`);
     for (const c of cards) {
       assert.doesNotMatch(c, /class="hook"/, path);
       assert.doesNotMatch(c, /Synthetic note hook line\./, path);
     }
   }
+  // The item record page: neither the top card nor any grade in its Grades section draws it.
+  const rec = await open(env, `/p/item?kind=coverage&id=${ids.d85}`);
+  assert.equal(rec.status, 200);
+  assert.match(rec.text, /<h2>Grades/);
+  assert.doesNotMatch(rec.text, /class="hook"|Synthetic note hook line\./, "item page");
   const cov = await open(env, "/p/coverage");
   assert.match(cov.text, /<p class="why">Synthetic why line\.<\/p>/, "the overview stays");
   assert.match(cov.text, /<h3><a href="https:\/\/example\.com\/f\/\d+" target="_blank" rel="noopener noreferrer">Synthetic feed item \d+<\/a><\/h3>/, "the headline stays");

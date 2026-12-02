@@ -125,7 +125,8 @@ export function rangeControl(range, basePath, maxDaysOrKeep, keepArg) {
 // itemCard(row, { kind, now, extra, returnTo }):
 //   kind "coverage": row has id (or item_id), ticker, grade_ticker, title, url, score, band,
 //     event_type, why, role, source_key, nm_first_seen, read_source, label. A row's note_hook is not drawn
-//     (owner, 2026-12-02: it mostly repeated the why); it stays in the stored grade and the item record.
+//     (owner, 2026-12-02: it mostly repeated the why); it stays in the stored grade and the /v1/item JSON.
+//     No zenith-core page draws it: the item page gradeCard and the /m phone page do not either.
 //     The label form posts to /p/api/feedback with the grade's ticker.
 //   kind "aux": row has id (or item_id), entity_name (or entity), title, url, score, band,
 //     event_type, why, source_key, nm_first_seen, label. The form posts to /p/api/aux-feedback.
