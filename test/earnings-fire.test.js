@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { hookJsonImports, zenithDb, newsDb, TOKENS } from "./helpers/worker-env.js";
 import { insertRow, rows, roundTrips, addItem, filing, edgarIndexHtml, releaseHtml, remarksHtml, TESTCO_TRANSCRIPT } from "./helpers/earnings-fixtures.js";
-import { fireFor, sendFire, fireSecrets, FIRE_BETA, FIRE_URL_RE, DUE_FIRES_SQL } from "../worker/src/earnings-fire.js";
+import { fireFor, sendFire, fireSecrets, fireStage, FIRE_BETA, FIRE_URL_RE, FIRE_TIMEOUT_MS, DUE_FIRES_SQL } from "../worker/src/earnings-fire.js";
 
 hookJsonImports();
 const { earningsTick } = await import("../worker/src/earnings-tick.js");
@@ -299,6 +299,24 @@ test("EF-7: at most 4 fires a tick and 25 in the trailing hour; over a cap nothi
   assert.equal(r3.fire.capped, "hour_cap");
 });
 
+test("EF-7: a fire starts only with more than its timeout plus 0.5 s left; otherwise nothing is locked and it waits", async () => {
+  const env = newEnv();
+  released(env);
+  released(env, { releaseAt: iso(Date.parse(REL) + MIN) });
+  const f = stub();
+  const ctx = (ms) => ({ now: NOW, at: iso(NOW), left: () => ms, fetchImpl: f, dry: false });
+  for (const ms of [0, 4000, FIRE_TIMEOUT_MS + 500]) {
+    const r = await fireStage(env, ctx(ms));
+    assert.equal(f.calls.length, 0, `${ms} ms left: no request`);
+    assert.equal(fires(env).length, 0, `${ms} ms left: no row`);
+    assert.deepEqual(r, { due: 2, fired: 0, outcomes: {}, waiting: 2, changed: false }, `${ms} ms left`);
+  }
+  const r = await fireStage(env, ctx(FIRE_TIMEOUT_MS + 501));
+  assert.equal(f.fires().length, 2);
+  assert.equal(r.fired, 2);
+  assert.deepEqual(fires(env).map((x) => x.outcome), ["sent", "sent"]);
+});
+
 // --- full ---------------------------------------------------------------------------------------------
 test("EF-8: a transcript found by the poll fires full in the same tick (and first_take is no longer due)", async () => {
   const env = newEnv({ paused: false });
@@ -321,6 +339,25 @@ test("EF-8: a transcript found by the poll fires full in the same tick (and firs
   insertRow(env.DB, "earnings_summaries", rows.summary({ event_id: id, stage: "full", text_ids_json: JSON.stringify([1, tid]) }));
   await tick(env, f, T + HOUR);
   assert.equal(f.fires().length, 1);
+});
+
+test("EF-8: a full summary built from an older full-source text does not cover a newer transcript: one full fire", async () => {
+  const env = newEnv();
+  const id = released(env, { watch: env.ts2, subject: "TS2" });
+  const releaseId = q(env, "SELECT id FROM earnings_texts WHERE event_id = ? AND kind = 'release'", id)[0].id;
+  const remarks = insertRow(env.DB, "earnings_texts", rows.text({ event_id: id, kind: "remarks", source: "edgar", item_id: null,
+    url: "https://www.sec.gov/Archives/edgar/data/2/000000000226000001/ex992.htm", body: "Testco Two prepared remarks. Revenue was $16.0 million." }));
+  insertRow(env.DB, "earnings_summaries", rows.summary({ event_id: id, stage: "full", text_ids_json: JSON.stringify([releaseId, remarks]) }));
+  const f = stub();
+  const r1 = await tick(env, f);
+  assert.equal(f.fires().length, 0, "the summary covers the newest full-source text (the remarks)");
+  assert.equal(r1.fire.due, 0);
+  const tid = addTranscript(env, id);
+  assert.ok(tid > remarks);
+  await tick(env, f, NOW + MIN);
+  assert.equal(f.fires().length, 1);
+  assert.equal(f.fires()[0].init.body, `{"text":"event=${id} stage=full"}`);
+  assert.deepEqual(fires(env).map((x) => [x.event_id, x.stage, x.attempt, x.reason, x.outcome]), [[id, "full", 1, "transcript", "sent"]]);
 });
 
 test("EF-8: full fires before first_take, oldest release first", async () => {
