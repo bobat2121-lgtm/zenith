@@ -225,6 +225,7 @@ test("EC-6: an evening ET call on the last day of the range is in, one on the ev
   const last = ev({ period_key: "FY2026Q3", call_at: "2026-03-25T01:00:00.000Z" }); // 21:00 ET on 2026-03-24, the last day of from=03-18, days=7
   ev({ watch_id: 2, period_key: "FY2026Q2", call_at: "2026-03-18T01:00:00.000Z" }); // 21:00 ET on 2026-03-17, the day before from
   ev({ watch_id: 3, period_key: "FY2026Q4", call_at: "2026-03-26T01:00:00.000Z" }); // 21:00 ET on 2026-03-25, past the range
+  ev({ watch_id: 5, period_key: "FY2025Q4", call_at: "2026-03-25T14:00:00.000Z" }); // 10:00 ET on 2026-03-25 (= from + days): inside the widened statement window, out by its ET date
   const assumed = ev({ watch_id: 4, period_key: "FY2026Q1", call_at: "2026-03-19T20:35:00.000Z", call_at_source: "assumed" });
   const res = json({ calendar_version: "syn", from: "2026-03-18", days: 7, ticker: null, entries: [{ ticker: "TST", kind: "sheet", start: "2026-03-24", end: "2026-03-24", precision: "day", text: "synthetic" }] });
   const body = JSON.parse(await (await C.earningsCalendar({ DB: d }, res, null, SYN)).text());
@@ -234,4 +235,18 @@ test("EC-6: an evening ET call on the last day of the range is in, one on the ev
     ["earnings", "2026-03-24", last, "21:00 ET"],
   ]);
   assert.equal(body.entries[2].text, "third quarter of fiscal 2026: call");
+});
+
+test("EC-7: an expected event closed for no release is not shown as a call", async () => {
+  const d = zenithDb();
+  const ev = (over) => insertRow(d, "earnings_events", rows.event(over));
+  const open = ev({ state: "expected", period_key: "N2026-03-20", period_label: null, expected_date: "2026-03-20", release_at: null, call_at: null });
+  ev({ watch_id: 2, state: "closed", close_reason: "no_release", period_key: "N2026-03-21", period_label: null, expected_date: "2026-03-21",
+    release_at: null, call_at: null });
+  ev({ watch_id: 3, state: "closed", close_reason: "no_release", period_key: "N2026-03-22", period_label: null, expected_date: "2026-03-22",
+    expected_time: "4:30 p.m. ET", release_at: null, call_at: "2026-03-22T20:30:00.000Z", call_at_source: "notice" });
+  const res = json({ calendar_version: "syn", from: "2026-03-18", days: 7, ticker: null, entries: [] });
+  const body = JSON.parse(await (await C.earningsCalendar({ DB: d }, res, null, SYN)).text());
+  assert.deepEqual(body.entries.map((e) => [e.event_id, e.confirmed, e.text]), [[open, false, "Results: expected"]]);
+  assert.equal(C.earningsEntry({ id: 1, subject: "TST", state: "closed", expected_date: "2026-03-21", call_at: null }), null);
 });

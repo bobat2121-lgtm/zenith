@@ -20,9 +20,11 @@ export const EARNINGS_CALENDAR_SQL = `SELECT e.id, e.subject, e.pipeline, e.stat
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
-// One event row -> one calendar entry, or null when it has no usable date. start is the ET date of the
-// call when its time is known, else the expected date from the notice.
+// One event row -> one calendar entry, or null when it has no usable date or was closed. start is the ET
+// date of the call when its time is known, else the expected date from the notice. A closed event is an
+// expected date that never got a release (housekeeping closes it), so it is not shown, as a call or otherwise.
 export function earningsEntry(r) {
+  if (r.state === "closed") return null;
   const callMs = r.call_at ? Date.parse(r.call_at) : NaN;
   const start = Number.isFinite(callMs) ? etParts(callMs).date : r.expected_date;
   if (!start || !DATE_RE.test(start)) return null;
