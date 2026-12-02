@@ -229,6 +229,32 @@ function build() {
   const aux = auxFile ? readFileSync(join(rubricDir, auxFile), "utf8") : null;
   const auxVersion = aux ? "a-" + createHash("sha256").update(aux).digest("hex").slice(0, 12) : null;
 
+  // The catalog sync (npm run sync:covered) lands before a rubric that names new
+  // covered tickers: a sheet, a peers.json reads_through ticker or an auxiliary
+  // covered-list ticker that covered.json lacks means the sync has not landed.
+  // The Worker rejects an aux grade naming such a ticker (reads_through or
+  // covered_ticker), and MATCH, RUBRIC_VERSION and the relations bundle change
+  // once the tickers join, so --strict refuses the build; the plain build (npm
+  // test) only warns.
+  const uncovered = [];
+  if (extra.length) uncovered.push(`sheets ${extra.join(", ")}`);
+  const peersJson = join(rubricDir, "peers.json");
+  if (isFile(peersJson)) {
+    let peerList = null;
+    try { peerList = JSON.parse(readFileSync(peersJson, "utf8")); } catch { uncovered.push("rubric/peers.json is not valid JSON"); }
+    const reads = new Set();
+    for (const p of Array.isArray(peerList) ? peerList : []) {
+      for (const r of Array.isArray(p?.reads_through) ? p.reads_through : []) if (typeof r?.ticker === "string" && !tickers.includes(r.ticker)) reads.add(r.ticker);
+    }
+    if (reads.size) uncovered.push(`peers.json reads_through ${[...reads].sort().join(", ")}`);
+  }
+  const auxCovered = aux ? /The covered universe \(core\.md section 1\): (.*)$/m.exec(lf(aux)) : null;
+  if (auxCovered) {
+    const listed = auxCovered[1].split(" · ").map((part) => part.trim().split(" ")[0]).filter((t) => !tickers.includes(t));
+    if (listed.length) uncovered.push(`rubric/${auxFile} covered list ${listed.join(", ")}`);
+  }
+  if (uncovered.length) console.log(`WARNING tickers covered.json lacks (run npm run sync:covered first; --strict fails): ${uncovered.join("; ")}`);
+
   const cand = candidate(live);
   for (const p of cand?.problems || []) console.log(`WARNING candidate ${p}`);
 
@@ -254,7 +280,7 @@ export const CANDIDATE_SCOPE = ${JSON.stringify(cand ? cand.scope : null)};
   if (auxFound.length > 1) console.log(`WARNING several auxiliary rubrics (${auxFound.join(", ")}); using rubric/${auxFile}`);
   if (missing.length) console.log(`WARNING missing sheets: ${missing.join(", ")}`);
   if (extra.length) console.log(`WARNING sheets for non-covered tickers: ${extra.join(", ")}`);
-  const failed = !core || missing.length || incomplete.length || badMarks.length || industry.problems.length || (cand?.problems.length || 0);
+  const failed = !core || missing.length || incomplete.length || badMarks.length || industry.problems.length || uncovered.length || (cand?.problems.length || 0);
   return { version, candidateVersion: cand?.version ?? null, failed: Boolean(failed), live };
 }
 

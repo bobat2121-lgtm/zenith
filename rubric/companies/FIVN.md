@@ -31,7 +31,7 @@ open_items:
 group_keys: [fivn_seats, earnings_calendar]
 key_customers: [Unnamed Fortune 100 financial-services customer (Google Cloud Marketplace), Google Cloud (partner and marketplace), Salesforce (partner), ServiceNow (Five9 Fusion partner)]
 anchor_holders: []
-# industry_links drafts, held until core section 9A (the industry ladder) is live; uncomment them in the candidate overlay, never in a live sheet before then:
+# industry_links drafts, held until core.md has the industry ladder (until then INDUSTRY stays {}); uncomment them in a candidate overlay, never in a live sheet before then:
 # industry_links:
 #   - {id: fcc_ai_voice, kind: regulator, area: "Rules on AI-generated and automated voice calls and robocalls (TCPA consent and revocation, AI voice rulings, STIR/SHAKEN) that govern outbound dialing and AI agents", actors: "FCC", core: false}
 #   - {id: ai_policy, kind: policy, area: "Rules on AI in customer service: EU AI Act transparency duties for conversational AI, US state AI laws on automated customer decisions", actors: "European Commission, US state legislatures and attorneys general", core: false}

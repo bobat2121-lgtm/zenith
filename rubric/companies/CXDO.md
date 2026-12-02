@@ -31,7 +31,7 @@ open_items:
 group_keys: [cxdo_licensees, earnings_calendar]
 key_customers: [NetSapiens licensees (250+ service providers), NUSO (preferred carrier and licensee), Altigen Technologies, Gamma Communications (cooperation), Oracle OCI (host), VOIPLY, Popp Communications]
 anchor_holders: []                  # founder Steven G. Mihaylo holds about 29%: an insider, not an anchor holder (core 5)
-# industry_links drafts, held until core section 9A (the industry ladder) is live; uncomment them in the candidate overlay, never in a live sheet before then:
+# industry_links drafts, held until core.md has the industry ladder (until then INDUSTRY stays {}); uncomment them in a candidate overlay, never in a live sheet before then:
 # industry_links:
 #   - {id: fcc_ai_voice, kind: regulator, area: "FCC rules for VoIP and cloud voice providers and their licensees: robocall mitigation and STIR/SHAKEN, TCPA rules on AI-generated voices, E911 (Kari's Law, RAY BAUM'S Act), Universal Service Fund contributions", actors: "FCC, USAC", core: true}
 owner_marks: []

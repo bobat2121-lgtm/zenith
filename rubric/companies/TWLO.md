@@ -31,7 +31,7 @@ open_items:
 group_keys: [twlo_voice_ai, earnings_calendar]
 key_customers: [Sierra, ElevenLabs, Gong, Eltropy, Ushur, Bland AI, unnamed marketing-automation platform (nine-figure renewal), unnamed health insurer (eight-figure Conversation Layer deal)]
 anchor_holders: []
-# industry_links drafts, held until core section 9A (the industry ladder) is live; uncomment them in the candidate overlay, never in a live sheet before then:
+# industry_links drafts, held until core.md has the industry ladder (until then INDUSTRY stays {}); uncomment them in a candidate overlay, never in a live sheet before then:
 # industry_links:
 #   - {id: fcc_ai_voice, kind: regulator, area: "Rules on AI-generated voice calls, robocalls and messaging (TCPA consent and revocation, AI voice rulings, STIR/SHAKEN, robocall mitigation, Universal Service Fund contributions)", actors: "FCC", core: true}
 #   - {id: messaging_rules, kind: regulator, area: "Government rules on business messaging and numbering abroad and on email and text marketing (India TRAI DLT rules, UK Ofcom numbering rules, CAN-SPAM and Telemarketing Sales Rule enforcement)", actors: "TRAI, Ofcom, FTC", core: false}

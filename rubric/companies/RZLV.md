@@ -37,7 +37,7 @@ open_items:
 group_keys: [rzlv_case_studies, earnings_calendar]
 key_customers: [Mastercard (worldwide reseller), Tata Consultancy Services (reseller), Tech Mahindra (alliance), Microsoft (Foundry and Azure Marketplace), Google Cloud (reseller; database customer), NatWest (Reward client), Visa (Reward distribution), Zilch, Reliance Retail (AJIO)]
 anchor_holders: []
-# industry_links drafts, held until core section 9A (the industry ladder) is live; uncomment them in the candidate overlay, never in a live sheet before then:
+# industry_links drafts, held until core.md has the industry ladder (until then INDUSTRY stays {}); uncomment them in a candidate overlay, never in a live sheet before then:
 # industry_links:
 #   - {id: agentic_payments, kind: regulator, area: "Rules for agent-initiated and card-linked payments, loyalty and stablecoin settlement (payment-services rules, stablecoin legislation and licensing)", actors: "UK FCA, US Treasury and banking regulators, European Commission", core: false}
 #   - {id: ai_policy, kind: policy, area: "Rules on AI in commerce and consumer interactions: EU AI Act obligations, UK GDPR and ePrivacy, US state AI acts (Colorado, Utah)", actors: "European Commission, UK ICO, US state legislatures", core: false}

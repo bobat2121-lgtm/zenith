@@ -33,7 +33,7 @@ open_items:
 group_keys: [nice_seats, earnings_calendar]
 key_customers: [HM Revenue & Customs (via Capgemini), UK Department for Work and Pensions, Services Australia, Openreach (BT Group), AOK PLUS, AOK Bayern, State of Tennessee DHS, RingCentral (resale partner)]
 anchor_holders: []
-# industry_links drafts, held until core section 9A (the industry ladder) is live; uncomment them in the candidate overlay, never in a live sheet before then:
+# industry_links drafts, held until core.md has the industry ladder (until then INDUSTRY stays {}); uncomment them in a candidate overlay, never in a live sheet before then:
 # industry_links:
 #   - {id: ai_policy, kind: policy, area: "Rules on AI in customer service and contact centers: EU AI Act implementing acts and transparency duties for conversational AI, EU and UK sovereign-cloud and data-residency mandates for public-sector contact centers, US state AI laws on automated customer decisions", actors: "European Commission, UK government, US state legislatures and attorneys general", core: false}
 #   - {id: fcc_ai_voice, kind: regulator, area: "Rules on AI-generated and automated voice calls and robocalls (TCPA consent and revocation, AI voice rulings, STIR/SHAKEN) that govern outbound AI agents", actors: "FCC", core: false}

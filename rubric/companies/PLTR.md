@@ -36,7 +36,7 @@ open_items:
 group_keys: [pltr_awards, earnings_calendar]
 key_customers: [U.S. Army (enterprise agreement up to $10B; Maven Smart System; TITAN), DoW / CDAO, NATO NCIA (MSS NATO), UK Ministry of Defence, NHS England (FDP), U.S. Navy NAVSEA (ShipOS), DHS / ICE, L3Harris, Lumen Technologies, Optum Serve (UnitedHealth), Stellantis, Airbus (Skywise)]
 anchor_holders: []
-# industry_links drafts, held until core section 9A (the industry ladder) is live; uncomment them in the candidate overlay, never in a live sheet before then:
+# industry_links drafts, held until core.md has the industry ladder (until then INDUSTRY stays {}); uncomment them in a candidate overlay, never in a live sheet before then:
 # industry_links:
 #   - {id: defense_ai_platforms, kind: policy, area: "Department of War decisions on which AI platforms and models its users may run: GenAI.mil model lists, CDAO enterprise AI agreements, supply-chain-risk designations of AI model vendors, and programs of record for AI targeting and data platforms", actors: "Department of War, CDAO, OSD", core: true}
 #   - {id: federal_ai_buying, kind: policy, area: "US federal rules for buying and using AI: OMB AI memoranda, AI executive orders, GSA OneGov AI pricing and MAS AI listings, FedRAMP authorization policy for AI services", actors: "OMB, the White House, GSA, FedRAMP PMO", core: false}

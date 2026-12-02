@@ -33,7 +33,7 @@ open_items:
 group_keys: [soun_restaurants, earnings_calendar]
 key_customers: [Hyundai Motor Group (Hyundai, Kia, Genesis), Stellantis, LG Electronics, Walmart (onn), Lucid, Tencent Intelligent Mobility, IHOP (Dine Brands), Jersey Mike's, Five Guys, Panda Express, Casey's, ManpowerGroup Experis (partner), Bogota District (Linea 195)]
 anchor_holders: []
-# industry_links drafts, held until core section 9A (the industry ladder) is live; uncomment them in the candidate overlay, never in a live sheet before then:
+# industry_links drafts, held until core.md has the industry ladder (until then INDUSTRY stays {}); uncomment them in a candidate overlay, never in a live sheet before then:
 # industry_links:
 #   - {id: fcc_ai_voice, kind: regulator, area: "Rules on AI-generated voices in calls (TCPA consent and revocation, AI voice rulings) that govern outbound and customer-service voice agents", actors: "FCC", core: false}
 #   - {id: ai_policy, kind: policy, area: "Rules on conversational and voice AI: EU AI Act transparency duties, US state AI and voice-biometric laws, FTC rules on AI impersonation and voice cloning", actors: "European Commission, FTC, US state legislatures", core: false}

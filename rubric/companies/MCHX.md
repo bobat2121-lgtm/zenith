@@ -33,7 +33,7 @@ open_items:
 group_keys: [mchx_dealers, earnings_calendar]
 key_customers: [Unnamed Customer A (11-12% of 1H 2026 revenue), unnamed automotive OEM dealer programs (portal approval 2026-10-27; about 3,000 dealers 2025), unnamed national auto repair chain (several hundred locations), unnamed advertising and media AI Voice Agent customer (about $400K annualized), Solera (integration partner)]
 anchor_holders: []                  # founder Russell C. Horowitz holds about 75% of the vote: an insider, not an anchor holder (core 5)
-# industry_links drafts, held until core section 9A (the industry ladder) is live; uncomment them in the candidate overlay, never in a live sheet before then:
+# industry_links drafts, held until core.md has the industry ladder (until then INDUSTRY stays {}); uncomment them in a candidate overlay, never in a live sheet before then:
 # industry_links:
 #   - {id: fcc_ai_voice, kind: regulator, area: "FCC rules on AI-generated voices, call consent and revocation (TCPA), robocall mitigation, STIR/SHAKEN and call labeling that govern AI voice agents, call tracking and pay-per-call lead flows", actors: "FCC", core: true}
 #   - {id: call_privacy, kind: regulator, area: "Government rules on recording and AI analysis of consumer calls: state privacy and automated-decision rules (California CPPA), all-party consent rules, HIPAA guidance for healthcare calls, FTC lead-generation and telemarketing rules", actors: "California CPPA, HHS OCR, FTC, state attorneys general", core: false}

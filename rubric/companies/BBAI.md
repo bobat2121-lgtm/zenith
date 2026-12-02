@@ -32,7 +32,7 @@ open_items:
 group_keys: [bbai_task_orders, bbai_airports, earnings_calendar]
 key_customers: [U.S. Army (GFIM-OE; Enterprise LLM Workspace), CDAO, Joint Staff J8, CBP (via SAIC and Unison subcontracts; Enhanced Passenger Processing), DHS, Department of the Air Force ($900M multiple-award IDIQ), Navy NAVAIR, FBI, U.S. Coast Guard, NASA, DOE, VA]
 anchor_holders: [AE Industrial Partners (former Pangiam owner)]
-# industry_links drafts, held until core section 9A (the industry ladder) is live; uncomment them in the candidate overlay, never in a live sheet before then:
+# industry_links drafts, held until core.md has the industry ladder (until then INDUSTRY stays {}); uncomment them in a candidate overlay, never in a live sheet before then:
 # industry_links:
 #   - {id: defense_ai_platforms, kind: policy, area: "Department of War decisions on which generative AI platforms and models its users may run: GenAI.mil model lists and consolidation, service decisions to adopt or retire enterprise LLM tools, CDAO frontier-model agreements, supply-chain-risk designations of AI model vendors", actors: "Department of War, CDAO, OSD, the military services' CIOs", core: true}
 #   - {id: federal_ai_buying, kind: policy, area: "US federal rules for buying and using AI: OMB AI memoranda, AI executive orders, GSA OneGov AI pricing, FedRAMP authorization policy for AI services", actors: "OMB, the White House, GSA, FedRAMP PMO", core: false}

@@ -139,7 +139,7 @@ Official records (filings, votes, award notices, regulator orders) outrank compa
 - **No value:** a binding order with a named counterparty defaults to 70-78 unless it is clearly minor (a few units, spares, repair). A missing figure is never a discount. Compute `magnitude_usd` only when quantity and unit price both appear in a primary source (flag `estimate`); otherwise null. Never invent a unit price.
 - **Anonymous counterparties:** an unnamed prime or a small operator is never a discount. Grade a binding subcontract or operator signing by this table or the small-base rule (SRFM OperatorOS, SPAI subcontracts).
 - **Small-base rule (B < $25M in USD: SPAI, MBAI, AGLT, DPRO, XTRAF):** a new, repeat or expanded named paying customer, contract or deployment scores ≥70 without a value. Old graders put MBody at 42-50 and Safe Pro at 52-55; the owner wanted them at the top.
-- **Large-cap grouping (B > $1B, e.g. AXON, SYM; PLTR, TWLO, NICE, FIVN):** named public-agency awards below tiny score 60-68 with `group:<ticker>_awards`; the merged card shows at 70+ (owner: "Multiple Axon wins can be grouped into one headline"). *Feed note: merged group cards are not built yet; members show individually at their own scores. Keep emitting `group:` keys — the feed will merge on them.*
+- **Large-cap grouping (B > $1B, e.g. AXON, SYM, PLTR):** named public-agency awards below tiny score 60-68 with `group:<ticker>_awards`. NICE, TWLO and FIVN are also above $1B, but their wins below tiny take the section 7 grouped tiers (55-68) with their sheets' keys (`nice_seats`, `twlo_voice_ai`, `fivn_seats`); the merged card shows at 70+ (owner: "Multiple Axon wins can be grouped into one headline"). *Feed note: merged group cards are not built yet; members show individually at their own scores. Keep emitting `group:` keys — the feed will merge on them.*
 - Other orders below tiny: 55-65 for a first customer, a new country or a first production-scale buy.
 
 #### 4.2.2 Capital: dilution, not cash
@@ -156,7 +156,7 @@ This table is binding for every operating name. Sheets may add only the +5 lifts
 | Buyback ≥5% of market cap / smaller | 70-80 / 50-60 |
 | Shelf, no takedown | 40-55 |
 
-+5 each for: a ≥15% discount to last close; toxic terms (resetting converts, equity lines, warrant repricing); a named strategic investor. A covered-to-covered deal is ≥75 for each name, within the `covered_pair` limit for an AI Applications side (section 6). Put d in `magnitude_pct_of_base` and flag `pct_is_dilution`.
++5 each for: a ≥15% discount to last close; toxic terms (resetting converts, equity lines, warrant repricing); a named strategic investor. A covered-to-covered deal is ≥75 for each name, within the `covered_pair` limits (section 6): a Physical AI name counts only a deal with another Physical AI name, and an AI Applications side has its own limit. Put d in `magnitude_pct_of_base` and flag `pct_is_dilution`.
 
 #### 4.2.3 Treasury names (MSTR, ASST, BOT)
 
@@ -281,7 +281,7 @@ The API reads this table and **rejects** a grade that flags a floor and scores b
 | `regulator` | Final regulator decision naming the company | 75 |
 | `selection` | Downselect, intent to award or readiness selection in a sheet-named core program | 75 |
 | `capital_big` | Priced raise with d ≥10% or a discount ≥15% | 75 |
-| `covered_pair` | Transaction between two covered companies, each side; an AI Applications side only when V is at least its tiny line, or V is undisclosed and its B is under $1B (otherwise that side is graded on the ladder) | 75 |
+| `covered_pair` | Transaction between two covered companies, each side. A Physical AI side only when the other company is also one of the 24 Physical AI names (a deal with an AI Applications company is graded on that side's sheet and the ladder, as before v3.5). An AI Applications side only when V is at least its tiny line, or V is undisclosed and its B is under $1B (otherwise that side is graded on the ladder) | 75 |
 | `deal_signed` | Own acquisition signed or closed | 75 |
 | `order` | Binding order ≥ tiny with a named counterparty; pre-award naming the company in a sheet program | 70 |
 | `small_base` | Small-base named paying customer, contract or expanded deployment | 70 |
@@ -311,7 +311,7 @@ Noise applies only when the ceremony or promotion is the whole item. An item tha
     - A notice or recap with no figure and no named enterprise: 40-55.
     - A major enterprise named as a customer for the first time (production deployment, enterprise agreement or expansion): grade it by 4.2.1; with no value, a binding deal with that named counterparty takes the 70-78 default.
     - Customer and deal counts (Palantir's US commercial customers, its $1M, $5M and $10M deal counts, TCV and remaining deal value; C3 pilot, IPD and conversion counts) outside a results item: 60-75. Inside one they are results figures.
-  - **Grouped tiers:** CCaaS and UCaaS seat or agent wins (NICE, FIVN, CXDO), restaurant and drive-thru rollouts (SOUN), dealer and franchise location rollouts (MCHX), and single government AI task orders (PLTR, BBAI, AI) below tiny score 55-68 with the sheet's `<ticker>_<slug>` group key. A stated value at or above tiny moves the item to 4.2.1.
+  - **Grouped tiers:** CCaaS and UCaaS seat or agent wins (NICE, FIVN, CXDO), restaurant and drive-thru rollouts (SOUN), dealer and franchise location rollouts (MCHX), and single government AI task orders (BBAI, AI) below tiny score 55-68 with the sheet's `<ticker>_<slug>` group key. PLTR's public-agency awards below tiny take the 4.2.1 large-cap line instead (60-68, `group:pltr_awards`). A stated value at or above tiny moves the item to 4.2.1.
 - **Borderline 40-69:** minor features; director changes; shelves; resales <20%; court steps with modest change (R-0001).
 - **Not noise:**
   - Investor or analyst days.
@@ -461,7 +461,7 @@ The body adds ladder examples, rank-high and noise lines, and a catalyst calenda
   - The lead line covers company-reported orders.
   - Capital is judged by dilution.
   - Own results are never out of scope.
-- v3.5 adds the AI Applications names without changing a Physical AI band: the collision rows, the software results line, the units and large-cap lists and the section 7 AI Applications lines apply to the ten new names, the new authorization identifiers only add to the `permission` row, and the `covered_pair` limit applies only to an AI Applications side.
+- v3.5 adds the AI Applications names without changing a Physical AI band: the collision rows, the software results line, the units and large-cap lists and the section 7 AI Applications lines apply to the ten new names, the new authorization identifiers only add to the `permission` row, and the `covered_pair` limits keep a Physical AI side's floor to pairs among the 24 Physical AI names (a deal with Palantir or another AI Applications company is graded on the Physical AI sheet as before) while an AI Applications side takes the floor only at or above its tiny line, or with no value below a $1B base.
 - v3.1 sets one meaning per identifier across all 26 names:
   - Base basis list and USD tests.
   - Unit yardstick.

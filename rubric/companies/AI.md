@@ -36,7 +36,7 @@ open_items:
 group_keys: [ai_awards, ai_accelerators, earnings_calendar]
 key_customers: [U.S. Air Force Rapid Sustainment Office (PANDA), U.S. Department of War, USDA, Defense Logistics Agency, U.S. Marine Corps, U.S. Department of Energy, NATO NCIA, Royal Navy / UK MoD, Shell, Baker Hughes (joint venture), ExxonMobil, Holcim, Heidelberg Materials, Ford, Johnson & Johnson, GSK, Seaspan, Thales]
 anchor_holders: []
-# industry_links drafts, held until core section 9A (the industry ladder) is live; uncomment them in the candidate overlay, never in a live sheet before then:
+# industry_links drafts, held until core.md has the industry ladder (until then INDUSTRY stays {}); uncomment them in a candidate overlay, never in a live sheet before then:
 # industry_links:
 #   - {id: federal_ai_buying, kind: policy, area: "US federal rules for buying and using AI: OMB AI memoranda, AI executive orders, GSA OneGov AI pricing and MAS AI listings, FedRAMP authorization policy for AI services", actors: "OMB, the White House, GSA, FedRAMP PMO", core: true}
 #   - {id: defense_ai_platforms, kind: policy, area: "Department of War decisions on which AI platforms and models its users may run: GenAI.mil model lists, CDAO enterprise AI agreements, supply-chain-risk designations of AI model vendors", actors: "Department of War, CDAO, OSD", core: false}
