@@ -56,7 +56,7 @@ async function crossGrade(env, id, grade) {
 
 // The TN page: every band, every cause the "not shown" line counts (graded and ungraded),
 // raised cards (a Reject and a Borderline in the range, one card first seen before it),
-// and the near-miss strip with more than 12 cards (so its "more" link shows).
+// and Borderline cards first seen before the range (the near-miss strip listed them until it was removed, 2026-12-02).
 async function tnFixture() {
   serial = 0;
   const env = sessionEnv({ DUP_FOLD: "off" }); // DUP_FOLD=off: the base's duplicate hide (the fold: test/dup-fold.test.js)
@@ -97,9 +97,11 @@ async function tnFixture() {
 const TN_PATHS = ["/p/today", "/p/today?range=7d&rejects=1"];
 // Recorded on the base commit of this PR, before any edit: the SHA-256 of <main> and of
 // the prepared statements (joined by "\n;\n") for the TN fixture, with LEDGER_TODAY unset.
+// Re-pinned when the near-miss strip was removed (owner, 2026-12-02): the digests 719156b gives with the strip cut out
+// of <main> and its one statement left out of the list, byte for byte (checked on 719156b).
 const TN_0 = {
-  "/p/today": { main: "c910cefe675c11738d19847034fec44773d606de8634145527090ca450900a6b", sql: "5fb7857d59861644f0151551c3766e6679f65412b5bf22439b83a634de32f22f" },
-  "/p/today?range=7d&rejects=1": { main: "900354fc57b7b21975e50d1dc0d79c1077e31e980ca4710d9f5c9f147e20f657", sql: "5fb7857d59861644f0151551c3766e6679f65412b5bf22439b83a634de32f22f" },
+  "/p/today": { main: "e238ff1becf6ecbf9473885fd702734d5ee21ecc95fe9d4ce880e0e9850226e7", sql: "47ba20107fa1f137bfd2d072495ef42a69b4c9efb467664970c39367ea4eef1c" },
+  "/p/today?range=7d&rejects=1": { main: "884352dada357064c34d3c6d0ed1c36219704ffe13a5362475385bdc653c6d58", sql: "47ba20107fa1f137bfd2d072495ef42a69b4c9efb467664970c39367ea4eef1c" },
 };
 
 async function digests(env) {
@@ -130,15 +132,12 @@ const sections = (text) => /<main>(.*)<\/main>/s.exec(text)[1].split("<h2>").sli
   .map((s) => [s.slice(0, s.indexOf("</h2>")), s.slice(s.indexOf("</h2>") + 5)]);
 const section = (text, name) => sections(text).find(([h]) => h === name)?.[1] ?? null;
 const cardIds = (fragment) => [...String(fragment || "").matchAll(/<article class="card" id="i(\d+)"/g)].map((m) => Number(m[1]));
-const nearIds = (fragment) => [...String(fragment || "").matchAll(/<article class="card near" id="n(\d+)"/g)].map((m) => Number(m[1]));
 const REC = /<p class="meta rec"><a href="\/p\/item\?kind=coverage&amp;id=(\d+)">Grade history for this item<\/a><\/p>/g;
 const ARCHIVE_LI = '<li><a href="/p/archive">Archive</a></li>';
-const MORE_TODAY = '<a href="/p/today?range=14d">Borderline cards of the last 14 days (first 150 cards)</a>';
-const MORE_ARCHIVE = '<a href="/p/archive?band=borderline">Every Borderline grade in the archive</a>';
 const notShown = (text) => /<p class="meta notshown"([^>]*)>(.*?)<\/p>/s.exec(text);
 const attr = (attrs, name) => new RegExp(`data-${name}="([^"]*)"`).exec(attrs)?.[1] ?? null;
 // The body with every GL-E1 addition taken out again.
-const undo = (main) => main.replace(REC, "").replace(`${ARCHIVE_LI}</ul>`, "</ul>").replace(MORE_ARCHIVE, MORE_TODAY)
+const undo = (main) => main.replace(REC, "").replace(`${ARCHIVE_LI}</ul>`, "</ul>")
   .replace(/<p class="meta notshown"[^>]*>.*?<\/p>/s, "");
 const withMode = (env, v) => (v === undefined ? env : { ...env, LEDGER_TODAY: v });
 const rangeOf = (path) => parseRange(new URL(`${ORIGIN}${path}`), { now: NOW, def: "today", maxDays: todayMod.TODAY_MAX_DAYS });
@@ -169,11 +168,10 @@ function bulk(env, n, score, { graded = true, state = "graded", ticker = "TST", 
   return ids;
 }
 
-test("TN-L1: links and 1: one record link after each card, the Archive link, the strip's archive link; undone, the unset body byte for byte; links adds no statement", async () => {
+test("TN-L1: links and 1: one record link after each card, the Archive link; undone, the unset body byte for byte; links adds no statement", async () => {
   const { env, ids } = await tnFixture();
   const routes = new Set(portalMod.ROUTES.filter((x) => x.method === "GET").map((x) => x.path));
   assert.ok(routes.has("/p/item") && routes.has("/p/archive"), "both pages are portal routes");
-  assert.ok(parseArchiveQuery(new URLSearchParams("band=borderline")).query, "the strip's link is a valid archive filter");
   for (const path of [...TN_PATHS, "/p/today?range=14d", "/p/today?range=3d"]) {
     const unset = await look(env, path);
     for (const mode of ["links", "1"]) {
@@ -187,12 +185,8 @@ test("TN-L1: links and 1: one record link after each card, the Archive link, the
         assert.match(r.main, new RegExp(`<article class="card" id="i${id}">((?!</article>).)*</article><p class="meta rec"><a href="/p/item\\?kind=coverage&amp;id=${id}">`, "s"),
           `${path} ${mode}: card ${id} is followed by its own link`);
       }
-      assert.doesNotMatch(r.main, /<article class="card near"((?!<\/article>).)*<\/article><p class="meta rec">/s, "no record link on the strip's cards");
+      assert.doesNotMatch(r.main, /below your line|card near/, "no near-miss strip");
       assert.ok(section(r.text, "Elsewhere").includes(`<li><a href="/p/rare">Rare finds</a></li>${ARCHIVE_LI}</ul>`), `${path} ${mode}: Archive link`);
-      if (unset.main.includes(MORE_TODAY)) {
-        assert.ok(r.main.includes(`More below your line: ${MORE_ARCHIVE}`), `${path} ${mode}: the strip's more link`);
-        assert.ok(!r.main.includes(MORE_TODAY));
-      }
       assert.equal(undo(r.main), unset.main, `${path} ${mode}: undone, the unset body`);
       if (mode === "links") {
         assert.deepEqual(r.sql, unset.sql, `${path}: links adds no statement`);
@@ -200,12 +194,9 @@ test("TN-L1: links and 1: one record link after each card, the Archive link, the
       }
     }
   }
-  // The fixture exercised every kind of card: raised, first seen earlier, Reject cards, waiting; the strip's more link.
+  // The fixture exercised every kind of card: raised, first seen earlier, Reject cards, waiting.
   const r = await look(env, "/p/today?range=7d&rejects=1", "links");
   for (const id of [ids.rej, ids.earlier, ids.waiting, ids.rej2]) assert.ok(cardIds(r.main).includes(id), `card ${id}`);
-  const t = await look(env, "/p/today", "links");
-  assert.equal(nearIds(t.main).length, 12);
-  assert.ok(t.main.includes(MORE_ARCHIVE));
 });
 
 test("TN-L2: any other value of LEDGER_TODAY is off: the body and the statements are the unset ones", async () => {
@@ -330,8 +321,8 @@ test("TN-3: 1: the statements are the unset list plus the not-shown read just be
     assert.match(all.sql.at(-1), /INSERT INTO portal_views/, `${path}: the view counter last`);
     assert.equal(all.sql.at(-1), unset.sql.at(-1));
     assert.deepEqual((await look(env, path, "links")).sql, unset.sql, `${path}: links`);
-    // The counts test/portal-today.test.js T-6 pins: six, five on a 14-day range.
-    assert.equal(unset.sql.length, path.includes("range=14d") ? 5 : 6, path);
+    // The counts test/portal-today.test.js T-6 pins: five on every range (the near-miss strip's read was removed, 2026-12-02).
+    assert.equal(unset.sql.length, 5, path);
   }
 });
 
@@ -449,14 +440,13 @@ test("TN-7: past T1's 400-row limit, a raised card first seen in the range that 
   assert.match(m[2], /^Not shown here: 300 beyond the 150-card cap · <a /);
 });
 
-test("TN-8: valve: the card ids rendered (sections and strip) are the same, in the same order, with 1, links and unset", async () => {
+test("TN-8: valve: the card ids rendered are the same, in the same order, with 1, links and unset", async () => {
   const { env } = await tnFixture();
   for (const path of [...TN_PATHS, "/p/today?range=14d", "/p/today?range=3d", "/p/today?range=24h&rejects=1"]) {
     const unset = await look(env, path);
     for (const mode of ["1", "links"]) {
       const r = await look(env, path, mode);
       assert.deepEqual(cardIds(r.main), cardIds(unset.main), `${path} ${mode}: cards`);
-      assert.deepEqual(nearIds(r.main), nearIds(unset.main), `${path} ${mode}: strip`);
       assert.deepEqual(sections(r.text).map(([h]) => h), sections(unset.text).map(([h]) => h), `${path} ${mode}: sections`);
     }
   }

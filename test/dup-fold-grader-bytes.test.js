@@ -3,7 +3,10 @@
 //   DF-0: test/fixtures/dup-fold-bytes.json holds, for one synthetic fixture, the status and SHA-256
 //         of every grader route's answer, and of both feeds, portal Today, /v1/item and /p/item, with
 //         the SHA-256 of the SQL texts each of those views prepared. It was recorded on the commit
-//         before the fold existed (DF_RECORD=1 rewrites it); later commits only compare.
+//         before the fold existed (DF_RECORD=1 rewrites it); later commits only compare. When the near-miss strip
+//         was removed from Today (owner, 2026-12-02), its two views /p/today and /p/today?rejects=1 were re-pinned
+//         by hand to what 719156b answers with the strip cut out of <main> and its one statement left out (checked
+//         on 719156b); every grader route digest and every other view stayed as recorded.
 //   DF-1: the grader routes answer the recorded bytes with DUP_FOLD unset, off, on or any other value.
 //   DF-2: with DUP_FOLD off (any case or spacing) every recorded view digest is equal.
 // Synthetic rows only (example.com, syn_* sources and run ids). Two covered tickers picked from the

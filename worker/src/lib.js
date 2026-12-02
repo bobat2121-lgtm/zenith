@@ -10,6 +10,10 @@ export const BANDS = [
 // Analyst labels: absolute ranges (high/medium/low/noise) and directional ones
 // (too_high/too_low: the score shown when labelled should have been lower/higher).
 export const LABELS = ["high", "medium", "low", "noise", "too_high", "too_low"];
+// Grading direction (owner, 2026-12-02): an owner 1-100 grade in the same label as Claude's score (score-bands.js
+// labelFor of both) but at least this many points away from it is stored as too_high / too_low (owner-grades.js
+// directionLabel). The one copy: the label routes and the portal Grade panel's hint line read it from here.
+export const DIRECTION_POINTS = 10;
 // Why a label was given (migration 0011): optional, valid with any label.
 // missed_detail is "too low": the grader missed a figure.
 export const LABEL_REASONS = ["not_material", "duplicate", "wrong_company", "stale", "marketing", "not_my_focus", "missed_detail"];

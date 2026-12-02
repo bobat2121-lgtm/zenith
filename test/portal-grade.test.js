@@ -6,6 +6,8 @@
 //        listed label POST (JSON and form), with the rows they store. Re-recorded for Eclipse: only the page digests
 //        and the two HTML "Not saved" form answers changed; every JSON answer, statement and stored row is the same.
 //        Re-recorded again for the self-hosted fonts (FONT_CSS at the head of the style block): the same entries only.
+//        Re-recorded for the grading-direction hint and the near-miss shelf's removal (2026-12-02; shell CSS and script,
+//        no shelf on Today): the same entries only (page digests and the two HTML "Not saved" bodies).
 //  PG-1: switch off (unset or not exactly "on"): every recorded entry is equal; every card has the Grade panel and no
 //        label button.
 //  PG-2: itemCard with grade null and page with owner false are byte-equal to the calls without them.
@@ -494,12 +496,14 @@ test("PG-5: on, a grade through the portal answers as the /v1 route does and sto
       assert.equal(p.status, a.status);
       assert.deepEqual(stripId(p.body), stripId(a.body), kind);
       assert.ok("lift" in JSON.parse(p.body), `${kind}: the answer carries lift`);
-      assert.deepEqual(lastRow(one.env, table, id), { label: "medium", owner_score: 85 });
+      // 85 over Claude's 75 (coverage) or 72 (aux): both Medium, 10+ points apart, so the route stores Too low (grading
+      // direction, 2026-12-02), on the JSON path and the native form path alike.
+      assert.deepEqual(lastRow(one.env, table, id), { label: "too_low", owner_score: 85 });
       const three = seed({ OWNER_GRADES: "on" });
       const f = await postLabel(three.env, ROUTE[kind], { item_id: id, owner_score: 85 }, "form");
       assert.equal(f.status, 303);
       assert.equal(f.location, "/p/today");
-      assert.deepEqual(lastRow(three.env, table, id), { label: "medium", owner_score: 85 });
+      assert.deepEqual(lastRow(three.env, table, id), { label: "too_low", owner_score: 85 });
       const bad = await postLabel(three.env, ROUTE[kind], { item_id: id, owner_score: 85, label: "high" }, "json");
       assert.equal(bad.status, 400, "a label that disagrees with the grade is refused");
     }

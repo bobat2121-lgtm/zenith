@@ -193,8 +193,10 @@ const BASE = {
   "/v1/near-miss?kind=coverage": { sql: "d73aabc32a161c0f9b0c581598566d6cd8e091fda4024ac2e62754f75d3c36b0", body: "aced10f1f95cd0c1d642ce614b1369f3411a4fc1891b33bbd85ea06a99a4f4de" },
   "/v1/near-miss?kind=aux": { sql: "22a1433de261c3c6020276d586ae13879780c8f6a11f903f8f93e39ab5bd93a4", body: "4d89b363a3b951671b728d4a8517558d2b31ec7aba0879b8483a669fb62d6075" },
   "/v1/near-miss?kind=coverage&max_score=59&limit=3": { sql: "d73aabc32a161c0f9b0c581598566d6cd8e091fda4024ac2e62754f75d3c36b0", body: "c43dfa25723f8c484d5d1702542df7f73a166b4bb58f0c43d0ce070375d2ba93" },
-  "/p/today": { sql: "5fb7857d59861644f0151551c3766e6679f65412b5bf22439b83a634de32f22f", body: "af4c325d1d824258f1114ac989c1475af0fb32043287e80d05e98c1dca0c9145" },
-  "/p/today?range=7d&rejects=1": { sql: "5fb7857d59861644f0151551c3766e6679f65412b5bf22439b83a634de32f22f", body: "59ca371d21fe1304ba80aeee5300313c5609daf191dbce06bf168244cb6794cd" },
+  // Re-pinned when the near-miss strip was removed (owner, 2026-12-02): these are the digests 719156b gives with the
+  // strip cut out of <main> and its one statement left out of the list, byte for byte (checked on 719156b).
+  "/p/today": { sql: "47ba20107fa1f137bfd2d072495ef42a69b4c9efb467664970c39367ea4eef1c", body: "04f7245ab3d2ce2ef49d09b0ffd274dc60bba980f1f0d2f0453e2c25b5b01a6c" },
+  "/p/today?range=7d&rejects=1": { sql: "47ba20107fa1f137bfd2d072495ef42a69b4c9efb467664970c39367ea4eef1c", body: "2e7d72cc146f348d1e7648e0c1c4b557f4e6a2fa6e2cf671b95cf176129f0938" },
 };
 
 const OFF_VALUES = [undefined, "off", "", "ON", " on", "on ", "true", "1", "yes"];
@@ -436,9 +438,8 @@ test("LF-FO: a failing feed statement with the lift spliced in falls back to tod
   }
 }));
 
-// Portal Today: the card ids of the sections and of the Rejects list, and the strip's ids.
+// Portal Today: the card ids of the sections and of the Rejects list (the near-miss strip was removed, 2026-12-02).
 const cardIdsOf = (text) => [...mainOf(text).matchAll(/<article class="card" id="i(\d+)"/g)].map((m) => Number(m[1]));
-const stripIdsOf = (text) => [...mainOf(text).matchAll(/<article class="card near" id="n(\d+)"/g)].map((m) => Number(m[1]));
 function sectionsOf(text) {
   const out = {};
   for (const part of mainOf(text).split("<h2>").slice(1)) out[part.slice(0, part.indexOf("</h2>"))] = [...part.matchAll(/<article class="card" id="i(\d+)"/g)].map((m) => Number(m[1]));
@@ -446,7 +447,7 @@ function sectionsOf(text) {
 }
 const articleOf = (text, id) => new RegExp(`<article class="card" id="i${id}">[^]*?</article>`).exec(text)?.[0] ?? "";
 
-test("LF-16: Today with the lift: a lifted card moves to its placed section with the badge; a lifted Reject is shown; the strip keeps every card, badged; nothing else moves", () => frozen(async () => {
+test("LF-16: Today with the lift: a lifted card moves to its placed section with the badge; a lifted Reject is shown; nothing else moves", () => frozen(async () => {
   const { env, c } = seed("TST", "TS2");
   for (const path of TODAY_PATHS) {
     const u = await openToday(env, path), l = await openToday(on(env), path);
@@ -460,18 +461,13 @@ test("LF-16: Today with the lift: a lifted card moves to its placed section with
     assert.match(articleOf(l.text, c.r58), /raised by you/);
     assert.ok(cardIdsOf(u.text).every((id) => cardIdsOf(l.text).includes(id)), "superset");
     assert.equal(new Set(cardIdsOf(l.text)).size, cardIdsOf(l.text).length, "no card twice");
-    assert.deepEqual(stripIdsOf(l.text), stripIdsOf(u.text), "the strip keeps every card");
-    assert.ok(stripIdsOf(l.text).length > 0);
-    assert.match(mainOf(l.text), /<article class="card near" id="n\d+">\n<div class="top">[^\n]*<span class="badge">lifted by your tuning \+\d/);
+    assert.doesNotMatch(mainOf(l.text), /below your line|card near/, "no near-miss strip");
     // Each section keeps its own cards in their order.
     for (const [h, list] of Object.entries(su)) assert.deepEqual((sl[h] || []).filter((id) => list.includes(id)), list.filter((id) => (sl[h] || []).includes(id)), h);
-    // Remove the lift's badges: the strip is byte for byte the same.
-    const strip = (t) => t.slice(t.indexOf("<h2>Just below your line</h2>"), t.indexOf("<h2>Elsewhere</h2>"));
-    assert.equal(strip(l.text).replace(/<span class="badge">lifted by your tuning \+[\d.]+<\/span>/g, ""), strip(u.text));
   }
 }));
 
-test("LF-16: Today, superset (200 seeds): every card and strip card of the unset page is on the page with RAISE_LIFT=on, and the strip is the same", { timeout: 600_000 }, () => frozen(async () => {
+test("LF-16: Today, superset (200 seeds): every card of the unset page is on the page with RAISE_LIFT=on", { timeout: 600_000 }, () => frozen(async () => {
   let moved = 0, badges = 0;
   for (let s = 1; s <= 200; s++) {
     const env = world(1000 + s, "TST", "TS2", 40);
@@ -481,7 +477,6 @@ test("LF-16: Today, superset (200 seeds): every card and strip card of the unset
       const cu = cardIdsOf(u.text), cl = cardIdsOf(l.text);
       assert.ok(cu.every((id) => cl.includes(id)), `seed ${s} ${path}: superset`);
       assert.equal(new Set(cl).size, cl.length, `seed ${s} ${path}: a card twice`);
-      assert.deepEqual(stripIdsOf(l.text), stripIdsOf(u.text), `seed ${s} ${path}: the strip`);
       const su = sectionsOf(u.text), sl = sectionsOf(l.text);
       for (const [h, list] of Object.entries(sl)) moved += list.filter((id) => !(su[h] || []).includes(id)).length;
       badges += (l.text.match(/lifted by your tuning/g) || []).length;

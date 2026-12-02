@@ -2,51 +2,51 @@
  "pages": {
   "/p/today": {
    "status": 200,
-   "sha": "9971c42d750ab9adba5dc03b98e25587dd9afb8a44c2fc72b516fc4e20e3f6b3"
+   "sha": "ba553885952e1760218cfc1f2e20d391ccee06b15b9597addfc513f9bde248a5"
   },
   "/p/today?range=14d": {
    "status": 200,
-   "sha": "9f923905219ee716180fce68940365405e14d5e8cd3efe1f408e273162866a35"
+   "sha": "7d774890a4fb18fe06f2070d90de521fc0c5f0a2b27ee6c884638d610a8f9b43"
   },
   "/p/c/TST": {
    "status": 200,
-   "sha": "e6cf6fb9ef1bac8ccfbedf3c02effbfbe5847e0e2d7f98e732d5b3084a14077d"
+   "sha": "c5caedc9391b369b2fdda9557e912b24d27ac4737a07818d0ff60beb50d09329"
   },
   "/p/item?kind=coverage&id=<c75>": {
    "status": 200,
-   "sha": "c17f98d301cd7e429e136d5b995cf7b3e15d989b334e76e20c84eb002f388b6e"
+   "sha": "d64a3bf11e433808de2976351cb2da770651e9f0ffb9bc76d8317e2947e88b0c"
   },
   "/p/item?kind=aux&id=<a72>": {
    "status": 200,
-   "sha": "491d008ab609fcf6815b42279b15ea4c94993d542b82e847d5436241be5ae48f"
+   "sha": "bdb2a3f4c497f7d4268d8241ca82157e36fa6f29019edf2b03dc6a0b6f6e258c"
   },
   "/p/search?q=Synthetic": {
    "status": 200,
-   "sha": "292eaecc983d5b5b4e02560f8d291467f136d7780421278845b90f59960f308f"
+   "sha": "a3023422ff16d03449454cd63fce4df7773fb038edcf2c9e2ada6e6589f182bf"
   },
   "/p/competitors": {
    "status": 200,
-   "sha": "99bde47c6a2cceb407506c361862312ddc171e1ec7987868d6993ef25d855925"
+   "sha": "7956c002a95d65fe8b8ff0a23f9fd19b35d92f838ce908446b70dda03364e0de"
   },
   "/p/industry": {
    "status": 200,
-   "sha": "75cbde27222be86b1856f5a625416c111a8a109a23462c0e35d696d8a3a70ba2"
+   "sha": "db6b57e6b019b00dcc40c46883a18ebbaba821550f73c2faf92aa07671423c92"
   },
   "/p/rare": {
    "status": 200,
-   "sha": "e4885704325b56ba9b62ea93e97527555110d6dcab5095ed4134a11c4d5e9cd0"
+   "sha": "bbbd11262bfd9590a24442763ef067656fdc956ef8a24c454b4159d2792862ac"
   },
   "/p/brief": {
    "status": 200,
-   "sha": "261dbdb2e3d0d610482b13f93e7455effb421cee70a4fbff2a1fb256d9fe6dce"
+   "sha": "2bcd5953a5de17733e6373e7cc60da282922ed4d58ad24742552d1f7d54a0917"
   },
   "/p/archive": {
    "status": 200,
-   "sha": "24ad0edf2af15918597c1b6ce59495430939302a7624e7edf7b6453d57b06e47"
+   "sha": "85245c4314d7da72278aa02c114de5e67fd160d1f90453527883fe735f9315ff"
   },
   "/p/recs": {
    "status": 404,
-   "sha": "28088b782eedb0791fe9891531b38b061b88145f94fc2f471670ca0936c97655"
+   "sha": "353c2b6c88266a9bb26f07212492decb040312e07004ec00104a05a0a70dfd92"
   }
  },
  "posts": {
@@ -266,7 +266,7 @@
     {
      "status": 400,
      "location": null,
-     "body": "sha256:520e88337140f0d64895938684edab700bf9f6cde6ff8a370695a1b049329f72",
+     "body": "sha256:e77d5be51828f4d5335a2cb13a7314577c8ef06f508dc0f34f2f57c587239277",
      "sql": []
     }
    ],
@@ -615,7 +615,7 @@
     {
      "status": 400,
      "location": null,
-     "body": "sha256:85990b2260412e8e024821aa9c793bced1051e88f759ce7d4d62e3ca7ad0e468",
+     "body": "sha256:4443330aeb8aceb36d20217665f571f5b6ac00a5bffc8d026b759425d2f1cd4b",
      "sql": []
     }
    ],

@@ -21,7 +21,7 @@
 // count; on = also the block in the coverage claim. RAISE_EXAMPLES_AUX=on (with record or on) = the block in the aux
 // claim. With the block not served nothing here changes a byte any grader route answers.
 import { json, nowIso, LABEL_REASONS } from "./lib.js";
-import { RAISE_RANK, RAISE_LABELS } from "./raise.js";
+import { RAISE_RANK, RAISE_LABELS, labelRank } from "./raise.js";
 import { residualOf } from "./tune-math.js";
 
 // The one universe until a universe reader exists (the lift's).
@@ -53,10 +53,13 @@ export const raisesServed = (env, pipeline) => (pipeline === "aux" ? raiseAuxOn(
 
 const scoreOf = (x) => (x === null || x === undefined || x === "" || typeof x === "boolean" ? NaN : Number(x));
 // How far the label moved its card: max(0, the tuning residual, the label's rank minus the score the analyst saw);
-// 0 for a label that is not a raise or a card without a score.
-export function raiseResidual(label, score) {
+// 0 for a label that is not a raise or a card without a score. Grading direction (2026-12-02): a Too low stored with an
+// owner 1-100 grade (raise.js labelRank gives it no rank) moved its card by the grade's own distance, max(0, grade -
+// score), as the lift counts an owner grade; every other row (a label alone, or High / Medium with a grade) as before.
+export function raiseResidual(label, score, ownerScore = null) {
   const s = scoreOf(score);
   if (!RAISE_LABELS.includes(label) || !Number.isFinite(s)) return 0;
+  if (label === "too_low" && labelRank(label, ownerScore) === null) return Math.max(0, Number(ownerScore) - s);
   return Math.max(0, residualOf({ label, score: s }) ?? 0, RAISE_RANK[label] - s);
 }
 
@@ -73,25 +76,26 @@ function warnOnce(tag, e, words = "unavailable") {
 // Tests only: forget which tags warned.
 export function resetRaiseWarnings() { warned.clear(); }
 
-// The raise rule in SQL, for the labels high, medium and too_low on a grade the analyst saw.
+// The raise rule in SQL, for the labels high, medium and too_low on a grade the analyst saw. A Too low stored with an
+// owner grade moved its card only when the grade is above that score (raiseResidual).
 const RAISE_MOVED = `f.grade_id IS NOT NULL AND g.score IS NOT NULL
-   AND (f.label = 'too_low' OR (f.label = 'high' AND g.score < ${RAISE_RANK.high}) OR (f.label = 'medium' AND g.score < ${RAISE_RANK.medium}))`;
+   AND ((f.label = 'too_low' AND (f.owner_score IS NULL OR f.owner_score > g.score)) OR (f.label = 'high' AND g.score < ${RAISE_RANK.high}) OR (f.label = 'medium' AND g.score < ${RAISE_RANK.medium}))`;
 
 export const RAISE_SQL = Object.freeze({
   // The newest captured label id of one pipeline (covering unique index).
   cursor: "SELECT COALESCE(MAX(feedback_id), 0) AS n FROM raise_examples WHERE pipeline = ?1",
   // Raise labels after the cursor that moved their card: label rows by primary-key range, item and grade by primary
   // key. The score test is raiseResidual > 0 for these three labels (High below 90, Medium below 70, Too low on any
-  // score), so every row read is one the stage writes and a label that moved nothing never holds the cursor back;
+  // score, or with an owner grade above the score), so every row read is one the stage writes and a label that moved nothing never holds the cursor back;
   // exampleValues stays the authority.
   candidates: {
     coverage: `SELECT f.id AS feedback_id, f.universe_id, f.item_id, COALESCE(f.ticker, i.ticker) AS subject, NULL AS subject_name, i.source_key,
-       f.label, f.grade_id, f.created_at, g.score, g.band, g.event_type, i.title, i.headline
+       f.label, f.owner_score, f.grade_id, f.created_at, g.score, g.band, g.event_type, i.title, i.headline
   FROM feedback f JOIN items i ON i.id = f.item_id LEFT JOIN grades g ON g.id = f.grade_id
  WHERE f.id > ?1 AND f.label IN ('high','medium','too_low') AND ${RAISE_MOVED}
  ORDER BY f.id LIMIT ${CAPTURE_LIMIT}`,
     aux: `SELECT f.id AS feedback_id, f.universe_id, f.item_id, i.entity_key AS subject, COALESCE(g.entity, i.entity_name) AS subject_name, i.source_key,
-       f.label, f.grade_id, f.created_at, g.score, g.band, g.event_type, i.title, i.headline
+       f.label, f.owner_score, f.grade_id, f.created_at, g.score, g.band, g.event_type, i.title, i.headline
   FROM aux_feedback f JOIN aux_items i ON i.id = f.item_id LEFT JOIN aux_grades g ON g.id = f.grade_id
  WHERE f.id > ?1 AND f.label IN ('high','medium','too_low') AND ${RAISE_MOVED}
  ORDER BY f.id LIMIT ${CAPTURE_LIMIT}`,
@@ -105,14 +109,14 @@ ON CONFLICT (pipeline, feedback_id) DO NOTHING`,
   // aux: item), with the score of the grade the analyst saw and whether it was captured. ?2: null, or a time; a label
   // made at or after it is left out (the tile leaves out labels the capture stage may not have reached yet).
   inForce: {
-    coverage: `SELECT f.id AS feedback_id, f.item_id, COALESCE(f.ticker, i.ticker) AS subject, i.source_key, f.label, f.grade_id, g.score,
+    coverage: `SELECT f.id AS feedback_id, f.item_id, COALESCE(f.ticker, i.ticker) AS subject, i.source_key, f.label, f.owner_score, f.grade_id, g.score,
        CASE WHEN x.id IS NULL THEN 0 ELSE 1 END AS kept
   FROM feedback f JOIN items i ON i.id = f.item_id LEFT JOIN grades g ON g.id = f.grade_id
   LEFT JOIN raise_examples x ON x.pipeline = 'coverage' AND x.feedback_id = f.id
  WHERE f.id IN (SELECT MAX(id) FROM feedback GROUP BY item_id, ticker) AND f.universe_id = ?1 AND f.label IN ('high','medium','too_low')
    AND (?2 IS NULL OR f.created_at < ?2)
  ORDER BY f.id LIMIT ${IN_FORCE_LIMIT}`,
-    aux: `SELECT f.id AS feedback_id, f.item_id, i.entity_key AS subject, i.source_key, f.label, f.grade_id, g.score,
+    aux: `SELECT f.id AS feedback_id, f.item_id, i.entity_key AS subject, i.source_key, f.label, f.owner_score, f.grade_id, g.score,
        CASE WHEN x.id IS NULL THEN 0 ELSE 1 END AS kept
   FROM aux_feedback f JOIN aux_items i ON i.id = f.item_id LEFT JOIN aux_grades g ON g.id = f.grade_id
   LEFT JOIN raise_examples x ON x.pipeline = 'aux' AND x.feedback_id = f.id
@@ -128,7 +132,7 @@ ON CONFLICT (pipeline, feedback_id) DO NOTHING`,
 // label that moved nothing).
 export function exampleValues(r, pipeline, at) {
   if (r?.grade_id === null || r?.grade_id === undefined) return null;
-  const residual = raiseResidual(r.label, r.score);
+  const residual = raiseResidual(r.label, r.score, r.owner_score);
   if (!(residual > 0)) return null;
   return [r.universe_id ?? RAISE_UNIVERSE, pipeline, r.feedback_id, r.item_id, r.subject, clipOrNull(r.subject_name, NAME_KEEP), r.source_key,
     clipOrNull(r.event_type, EVENT_KEEP), r.label, RAISE_RANK[r.label], r.grade_id, scoreOf(r.score), r.band ?? "", residual,
@@ -185,7 +189,7 @@ export async function raiseExamplesTick(env, { now = Date.now(), timerMs = CAPTU
 // on a scored grade), and cut when the read hit its limit. before: null, or an ISO time labels must be older than.
 async function inForce(db, pipeline, universe, before = null) {
   const rows = (await db.prepare(RAISE_SQL.inForce[pipeline]).bind(universe, before).all())?.results || [];
-  const raises = rows.filter((r) => r.grade_id !== null && r.grade_id !== undefined && raiseResidual(r.label, r.score) > 0)
+  const raises = rows.filter((r) => r.grade_id !== null && r.grade_id !== undefined && raiseResidual(r.label, r.score, r.owner_score) > 0)
     .map((r) => ({ feedback_id: Number(r.feedback_id), item_id: Number(r.item_id), subject: r.subject, source_key: r.source_key, kept: Number(r.kept) === 1 }));
   return { raises, cut: rows.length >= IN_FORCE_LIMIT };
 }

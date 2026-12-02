@@ -6,7 +6,8 @@
 //        query (zenith_feed.py feed_params, limit 40).
 //  FD-2  Paging as the app's Load more: 40, then +40 up to 200; anything malformed falls back to the defaults.
 //  FD-3  The owner's labels place cards as in the app: High always in For You, Noise out, Medium raised to 70.
-//  FD-4  The near-miss shelf in For You, unlabelled cards 40 to 59 (just under the 60 line).
+//  FD-4  No near-miss shelf ("Just below your line", removed by the owner 2026-12-02): no shelf text and no shelf
+//        statement on either tab; its cards stay on Latest.
 //  FD-5  No card draws the note hook; the stored grade keeps it.
 //  FD-6  The three tabs lead the phone bar and the side nav; every earlier page stays reachable under More.
 //  FD-7  Eclipse (owner, 2026-12-02): dark only; the red action accent is the app's (app/.streamlit/config.toml
@@ -88,11 +89,9 @@ async function api(env, path) {
   assert.equal(r.status, 200, path);
   return r.json();
 }
-const NEAR = /<details class="near">[\s\S]*?<\/details>/;
-// The feed's cards: every card outside the near-miss shelf, in page order.
+// The feed's cards, in page order.
 const CARD_RE = /<article class="card( aux)?" id="[ai](\d+)"><div class="ic/g;
-const cardIds = (text) => [...text.replace(NEAR, "").matchAll(CARD_RE)].map((m) => Number(m[2]));
-const nearIds = (text) => { const m = NEAR.exec(text); return m ? [...m[0].matchAll(CARD_RE)].map((x) => Number(x[2])) : null; };
+const cardIds = (text) => [...text.matchAll(CARD_RE)].map((m) => Number(m[2]));
 
 test("FD-1: For You (Balanced 60+, any old ?signal= ignored) and Latest show the cards /v1/feed and /v1/aux/feed answer the app, in the same order", async () => {
   const env = sessionEnv();
@@ -205,26 +204,28 @@ test("FD-3: the owner's labels place cards as in the app: High in, Noise out, Me
   assert.match(b55, /<span class="badge">Your pick<\/span>|<span class="badge">Raised by you<\/span>/, "the app's badge for a card only the owner's label put in");
 });
 
-test("FD-4: the near-miss shelf sits above For You's cards, unlabelled cards 40 to 59 (just under the Balanced 60+ line)", async () => {
+test("FD-4: no near-miss shelf (owner, 2026-12-02): no \"below your line\" text and no shelf statement on Coverage or Auxiliary; those cards stay on Latest", async () => {
   const env = sessionEnv();
   const ids = seed(env);
-  assert.equal(F.NEAR_MAX, 59);
-  const fy = await open(env, "/p/coverage");
-  assert.deepEqual(nearIds(fy.text), [ids.b55], "ends just under 60: the 65 is in For You, not on the shelf");
-  assert.ok(cardIds(fy.text).includes(ids.b65));
-  assert.match(fy.text, /<summary>Just below your line · 1<\/summary>/);
-  assert.match(fy.text, /<p class="feedcap">Graded 40-59 in the last 14 days, not labelled, below For You's Balanced 60\+ line\. A Medium label (puts a card in For You|is kept; the card stays here)\.<\/p>/);
-  assert.ok(fy.text.indexOf('class="near"') < fy.text.indexOf(`id="i${ids.lead}"`), "above the cards");
-  for (const q of ["?signal=70", "?signal=80", "?signal=90"]) {
-    const t = (await open(env, `/p/coverage${q}`)).text;
-    assert.deepEqual(nearIds(t), [ids.b55], `${q}: the same shelf, the signal ignored`);
-    assert.doesNotMatch(t, /are in Latest|Broad 60/, q);
+  assert.equal(F.NEAR_MAX, undefined);
+  assert.equal(F.NEAR_LIMIT, undefined);
+  const SHELF = /below your line|Just below|class="near"/i;
+  for (const near of [undefined, "off", "on"]) {
+    for (const path of ["/p/coverage", "/p/coverage?mode=latest", "/p/coverage?signal=70", "/p/aux", "/p/aux?mode=latest"]) {
+      const db = spyDb(env.DB);
+      const r = await open({ ...env, DB: db, ...(near === undefined ? {} : { NEAR_MISS: near }) }, path);
+      assert.equal(r.status, 200, path);
+      assert.doesNotMatch(r.text, SHELF, `${path} NEAR_MISS=${near}`);
+      assert.ok(!db.seen.some((q) => /g\.score BETWEEN 40 AND/.test(q)), `${path}: no near-miss statement`);
+    }
   }
-  assert.equal(nearIds((await open(env, "/p/coverage?mode=latest")).text), null, "Latest has no shelf");
-  assert.equal(nearIds((await open({ ...env, NEAR_MISS: "off" }, "/p/coverage")).text), null, "the switch off draws nothing");
-  const ax = await open(env, "/p/aux");
-  assert.deepEqual(nearIds(ax.text), [ids.a45], "aux ends just under 60 too");
-  assert.ok(cardIds(ax.text).includes(ids.a62));
+  // The 40-59 cards the shelf listed: For You leaves them out (under its 60 line), Latest shows them.
+  const fy = cardIds((await open(env, "/p/coverage")).text);
+  assert.ok(!fy.includes(ids.b55), "the 55 is under For You's line");
+  assert.ok(fy.includes(ids.b65));
+  assert.ok(cardIds((await open(env, "/p/coverage?mode=latest")).text).includes(ids.b55), "the 55 is on Latest");
+  assert.ok(cardIds((await open(env, "/p/aux?mode=latest")).text).includes(ids.a45), "the aux 45 is on Latest");
+  assert.ok(cardIds((await open(env, "/p/aux")).text).includes(ids.a62));
 });
 
 test("FD-5: no portal card draws the note hook (the third point); the stored grade keeps it", async () => {

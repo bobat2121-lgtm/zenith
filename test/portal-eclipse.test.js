@@ -1,10 +1,11 @@
 // Eclipse (owner, 2026-12-02): the Grade panel's calibration signal and the shell's contract.
 //  EC-1  The zone readout texts, exactly: Lead 90-100 "Highly impactful"; Digest 70-89 "Important information";
 //        Borderline 40-69 "Relevant context"; Reject 10-39 "Accurate but immaterial"; Reject 1-9 "Wrong or broken item".
-//  EC-2  A slider grade through the portal stores the label the system derives today (score-bands.js labelFor:
+//  EC-2  A slider grade through the portal stores the label the system derives (score-bands.js labelFor:
 //        90+ high, 70-89 medium, 30-69 low, 1-29 noise) with owner_score while OWNER_GRADES is on, and that label alone
-//        while it is off; GET /v1/labels and /v1/aux/labels (the grader's reads) answer exactly as for the same grade
-//        sent to /v1/feedback and /v1/aux/feedback.
+//        while it is off; on, a grade in the label of Claude's score but 10+ points from it stores too_high / too_low
+//        (grading direction, 2026-12-02; test/grade-direction.test.js has the rule's edges). GET /v1/labels and
+//        /v1/aux/labels (the grader's reads) answer exactly as for the same grade sent to /v1/feedback and /v1/aux/feedback.
 //  EC-3  No card on any feed page carries a label button or the old "Why it matters" box; the note box sits right
 //        under the slider and is open by default (one line, growing to about 8 lines, then scrolling).
 //  EC-4  The shell: dark only, the corona, the side nav and the phone tab bar, the date over the title, one nonce
@@ -17,6 +18,7 @@ import { loadWorkerModule, sessionEnv, sessionCookie, pfetch, TOKENS, ORIGIN } f
 const { worker, imp } = await loadWorkerModule();
 const H = await imp("portal-html.js");
 const { labelFor } = await imp("score-bands.js");
+const { directionLabel } = await imp("owner-grades.js");
 const { tickers } = (await import("../worker/src/covered.json", { with: { type: "json" } })).default;
 const T = tickers.find((t) => /^[A-Z]{2,5}$/.test(t));
 
@@ -77,7 +79,9 @@ test("EC-2: a slider grade stores the derived label (and owner_score while OWNER
         assert.equal(p.status, 200, `${kind} ${v} ${owner}: ${p.text}`);
         const table = kind === "coverage" ? "feedback" : "aux_feedback";
         const row = a.DB.db.prepare(`SELECT label, owner_score, note FROM ${table} ORDER BY id DESC LIMIT 1`).get();
-        assert.deepEqual({ ...row }, { label: labelFor(v), owner_score: owner ? v : null, note: "syn note" }, `${kind} ${v} owner=${owner}`);
+        // Claude's scores here: coverage 82, aux 66 (seed).
+        const want = owner ? directionLabel(v, kind === "coverage" ? 82 : 66) ?? labelFor(v) : labelFor(v);
+        assert.deepEqual({ ...row }, { label: want, owner_score: owner ? v : null, note: "syn note" }, `${kind} ${v} owner=${owner}`);
         // The same grade sent to the /v1 route as the app: the grader's label reads answer the same.
         const v1 = owner ? { item_id: kind === "coverage" ? ib.cov : ib.aux, owner_score: v, note: "syn note", ...(kind === "coverage" ? { ticker: T } : {}) }
           : { item_id: kind === "coverage" ? ib.cov : ib.aux, label: labelFor(v), note: "syn note", ...(kind === "coverage" ? { ticker: T } : {}) };
@@ -89,9 +93,10 @@ test("EC-2: a slider grade stores the derived label (and owner_score while OWNER
       }
     }
   }
-  // too_high and too_low are not sent by the panel: a grade below Claude's score is a lower label, never a direction.
+  // The panel sends the grade and its own label only; the direction is the route's (it reads Claude's score itself).
   const src = String((await imp("portal-shell.js")).page({ title: "t", body: "", nonce: "n" }));
-  assert.doesNotMatch(src, /too_high|too_low/);
+  assert.match(src, /var body = \{ item_id: Number\(form\.dataset\.item\), owner_score: v, label: labelFor\(v\) \};/);
+  assert.equal(src.match(/too_high|too_low/g).length, 3, "read from the route's answer for the status line only");
 });
 
 test("EC-3: feed pages carry no label button and no old note box; the note sits under the slider, open by default", async () => {

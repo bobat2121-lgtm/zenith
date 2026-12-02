@@ -7,7 +7,8 @@
 //   feeds : index.js feed(), auxiliary.js auxFeed() (raiseRank in the SQL, raiseMark per row)
 //   portal: portal-raise.js (Today's raised statement and the regrouping)
 // Owner grades (OWNER_GRADES=on): the callers pass the owner's 1-100 grade, and it places its card
-// at the larger of it and the card's own placement, never lower.
+// at the larger of it and the card's own placement, never lower. A Too low stored with an owner grade (grading
+// direction, 2026-12-02) has no rank of its own: the grade places it (labelRank).
 // Kill switch: RAISE_OWN_CARD=off (secret); per request: tuning=off on either feed.
 
 // The rank a raise label gives its card: lib.js PICK_SCORE for High, the digest
@@ -27,22 +28,37 @@ export const OWNER_PLACE_MIN = 30;
 // keep: optional SQL of the card's lifted Claude score as if unlabelled (lift.js liftSql with
 // label NULL), else score. With ownerScore, a card graded 30+ ranks at the largest of the raise
 // rule, keep and the owner's grade, so an owner grade only ever adds.
+// Grading direction (owner, 2026-12-02; owner-grades.js directionLabel): a Too low stored with an owner grade says only
+// "Claude's score was too low"; the grade itself places the card (30+ as above). So on the owner arm a Too low row that
+// carries an owner grade gets no rank of its own: it is never raised to 70 past the owner's number (a 45 over Claude's
+// 33, a 20 over Claude's 5), and never lowered either (its placement is its own score, lift and grade, as a Low's is).
+// A Too low with no owner grade (the app, /m, /v1 label-only) keeps the raise rule. A Too high has no rank: it never
+// moves its card, up or down, and it is not Noise, so it never hides one.
 export function raiseRank(owner, score, label, ownerScore = null, keep = null) {
   const line = RAISE_RANK.medium;
   const raised = `(${label} IN ('medium','too_low'))`;
   const rule = `(CASE WHEN ${raised} THEN MAX(COALESCE(${score}, ${line}), ${line}) ELSE ${owner.score} END)`;
   if (!ownerScore) return { ...owner, raised, score: rule };
-  return { ...owner, raised, score: `(CASE WHEN ${ownerScore} >= ${OWNER_PLACE_MIN} THEN MAX(COALESCE(${rule}, ${ownerScore}), COALESCE(${keep || score}, ${ownerScore}), ${ownerScore}) ELSE ${rule} END)` };
+  const ruleOwned = `(CASE WHEN (${label} = 'medium' OR (${label} = 'too_low' AND ${ownerScore} IS NULL)) THEN MAX(COALESCE(${score}, ${line}), ${line}) ELSE ${owner.score} END)`;
+  return { ...owner, raised, score: `(CASE WHEN ${ownerScore} >= ${OWNER_PLACE_MIN} THEN MAX(COALESCE(${ruleOwned}, ${ownerScore}), COALESCE(${keep || score}, ${ownerScore}), ${ownerScore}) ELSE ${ruleOwned} END)` };
 }
 
 const rankOf = (label) => (typeof label === "string" && Object.hasOwn(RAISE_RANK, label) ? RAISE_RANK[label] : null);
+// An owner 1-100 grade on a row (any integer 1-100; null, undefined, "" and anything else are none).
+const ownerGradeOf = (v) => (v === null || v === undefined || v === "" ? null : Number.isInteger(Number(v)) && Number(v) >= 1 && Number(v) <= 100 ? Number(v) : null);
+// The rank a row's label gives its card: RAISE_RANK, except a Too low carrying an owner grade (see raiseRank), which
+// has none. ownerScore: the row's owner grade, or null / undefined when the reader has none.
+export function labelRank(label, ownerScore = null) {
+  if (label === "too_low" && ownerGradeOf(ownerScore) !== null) return null;
+  return rankOf(label);
+}
 
 // Row marks. fy = the For You score (grader score minus the demote points).
 // raised: the card's latest label ranks it above its For You score, or (ownerScores, OWNER_GRADES=on)
 // its owner grade, 30 or more, is above it.
 // raised_in: in For You only because of that raise (under the floor, and the rank or grade passes it).
 export function raiseMark(row, { forYou, floor, demotePoints, tuned, ownerScores = false }) {
-  const rank = tuned ? rankOf(row.label) : null;
+  const rank = tuned ? labelRank(row.label, ownerScores ? row.owner_score : null) : null;
   const fy = row.score == null ? null : row.score - (row.demoted ? demotePoints : 0);
   const o = tuned && ownerScores && Number.isFinite(row.owner_score) && row.owner_score >= OWNER_PLACE_MIN ? row.owner_score : null;
   const byRank = rank != null && (fy == null || fy < rank);
@@ -54,9 +70,10 @@ export function raiseMark(row, { forYou, floor, demotePoints, tuned, ownerScores
 }
 
 // The section a raised card sits in on Today: Leads for High, Digest for Medium and
-// Too low (a Lead stays a Lead); any other label leaves the grader's band.
-export function placedBand(band, label) {
-  const rank = rankOf(label);
+// Too low (a Lead stays a Lead); any other label leaves the grader's band. ownerScore: the row's owner grade
+// (OWNER_GRADES=on readers); a Too low carrying one has no rank (labelRank), so it leaves the band too.
+export function placedBand(band, label, ownerScore = null) {
+  const rank = labelRank(label, ownerScore);
   if (rank === RAISE_RANK.high) return "lead";
   if (rank === RAISE_RANK.medium && band !== "lead") return "digest";
   return band;

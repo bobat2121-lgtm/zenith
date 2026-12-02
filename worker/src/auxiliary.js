@@ -40,7 +40,7 @@ import { raiseOn, raiseRank, raiseMark, raiseWarnOnce, OWNER_PLACE_MIN } from ".
 import { liftOn, loadLift, liftSql, cardLift } from "./lift.js";
 import { attachCut, cutOn } from "./cut-line.js"; // CLAIM_CUT: the cut object on claimed items (numbers only)
 // Owner grades 1-100, upward only (owner-grades.js): OWNER_GRADES=on only.
-import { ownerGradesOn, hasOwnerScore, parseOwnerScore, ownerLiftOf, overOwnerBudget, ownerFloorSql } from "./owner-grades.js";
+import { ownerGradesOn, hasOwnerScore, parseOwnerScore, storedOwnerLabel, ownerLiftOf, overOwnerBudget, ownerFloorSql } from "./owner-grades.js";
 
 export const AUX_BACKFILL_DAYS = 14;
 export const AUX_MAX_CLAIM = 40;
@@ -843,6 +843,8 @@ export async function auxFeedback(env, body, who) {
   if ((label === "too_high" || label === "too_low") && item.score == null) {
     return json({ error: `${label} needs a scored grade to compare against` }, 400);
   }
+  // Grading direction (owner grades only; owner-grades.js directionLabel): against the item's current grade, read above.
+  if (own) label = storedOwnerLabel(own, item.score);
   const note = body?.note ? String(body.note).slice(0, 1000) : null;
   const prev = await env.DB.prepare("SELECT id, label, reason FROM aux_feedback WHERE item_id = ? ORDER BY id DESC LIMIT 1").bind(itemId).first();
   const now = Date.now();
@@ -857,7 +859,8 @@ export async function auxFeedback(env, body, who) {
     after: { feedback_id: res.meta.last_row_id, label, reason: why.reason, grade_id: item.grade_id ?? null, has_note: note != null, ...(own ? { owner_score: own.owner_score } : {}) },
   });
   const out = { ok: true, feedback_id: res.meta.last_row_id, grade_id: item.grade_id ?? null, reason: why.reason };
-  // Owner grades: one read after the grade is saved, the lift it moved (null when that read fails).
+  // Owner grades: the label stored, then one read after the grade is saved, the lift it moved (null when that read fails).
+  if (own) out.label = label;
   if (own) out.lift = await ownerLiftOf(env, "aux", res.meta.last_row_id, { now });
   return json(out);
 }
