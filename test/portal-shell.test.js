@@ -253,7 +253,8 @@ test("companies index lists the injected tickers; ?t= redirects only to a listed
 test("S19: the view counter stores a client class, never the user agent; a missing table does not break the page", async () => {
   const { env, cookie } = await signedIn();
   const day = new Date().toISOString().slice(0, 10);
-  assert.equal((await pfetch(worker, env, "/p/today?src=home", { cookie, ua: UA.iphone })).status, 200);
+  // A home-screen launch opens Coverage (an old shortcut's /p/today?src=home is redirected there first).
+  assert.equal((await pfetch(worker, env, "/p/coverage?src=home", { cookie, ua: UA.iphone })).status, 200);
   await pfetch(worker, env, "/p/today", { cookie, ua: UA.desktop });
   await pfetch(worker, env, "/p/today", { cookie, ua: UA.desktop });
   await pfetch(worker, env, "/p/c", { cookie, ua: UA.android });
@@ -262,8 +263,8 @@ test("S19: the view counter stores a client class, never the user agent; a missi
   assert.deepEqual(rows.map((r) => [r.universe_id, r.day, r.view, r.client, r.via, r.n]), [
     ["u1", day, "companies", "phone", "session", 1],
     ["u1", day, "companies", "tablet", "session", 1],
+    ["u1", day, "coverage", "phone_home", "session", 1],
     ["u1", day, "today", "desktop", "session", 2],
-    ["u1", day, "today", "phone_home", "session", 1],
   ]);
   assert.ok(!JSON.stringify(rows).includes("Mozilla"), "no user agent stored");
   // A 404 and a failed sign-in count nothing.

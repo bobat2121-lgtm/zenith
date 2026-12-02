@@ -284,6 +284,14 @@ test("FD-6: three tabs lead the phone bar and the side nav; every earlier page s
   const root = await open(env, "/p");
   assert.equal(root.status, 302);
   assert.equal(root.headers.get("location"), "/p/coverage");
+  // An old home-screen shortcut (start_url /p/today?src=home) opens Coverage; Today itself still opens.
+  const home = await open(env, "/p/today?src=home");
+  assert.equal(home.status, 302);
+  assert.equal(home.headers.get("location"), "/p/coverage?src=home");
+  const today = await open(env, "/p/today");
+  assert.equal(today.status, 200);
+  const other = await open(env, "/p/today?src=home&x=1");
+  assert.equal(other.status, 200, "only the exact launch URL");
 });
 
 // WCAG relative luminance and contrast.
