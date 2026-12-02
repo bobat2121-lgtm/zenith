@@ -1,4 +1,5 @@
-// Builds the portal's home-screen icons into worker/src/portal-icons.generated.js from the
+// Builds the portal's home-screen icons (and, through gen-portal-fonts.mjs, its self-hosted fonts) into
+// worker/src/portal-icons.generated.js from the
 // committed PNG files in worker/assets/icons/ (the eclipse: a dark disc with a faint,
 // realistic corona of fine streamers). The module holds each PNG as base64 with the first 8 hex of its
 // SHA-256 (the ?v= cache key), so the output depends only on those files.
@@ -8,6 +9,7 @@ import { readFileSync, writeFileSync, existsSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { fontModuleLines } from "./gen-portal-fonts.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const OUT = join(root, "worker", "src", "portal-icons.generated.js");
@@ -47,7 +49,7 @@ export function build() {
     const sha8 = createHash("sha256").update(bytes).digest("hex").slice(0, 8);
     lines.push(`  ${JSON.stringify(name)}: { size: ${size}, sha8: ${JSON.stringify(sha8)}, b64: ${JSON.stringify(bytes.toString("base64"))} },`);
   }
-  lines.push("});", "");
+  lines.push("});", ...fontModuleLines(), "");
   return lines.join("\n");
 }
 

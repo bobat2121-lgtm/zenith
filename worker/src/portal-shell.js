@@ -3,10 +3,11 @@
 // portal-html.js `html` (and, for the feed tabs, a header control and a right rail).
 // Eclipse (owner: "Crisp, Contemporary, Commanding"): a navy-to-black backdrop with a faint corona, frosted cards,
 // a side nav on laptop and a bottom tab bar on phone, a red action accent, gold for Lead. Dark look only. Fonts:
-// Inter / Inter Tight when the device has them, else the system UI face; no third-party font host is ever asked.
+// Inter / Inter Tight self-hosted from /s/fonts/ (portal-icons.generated.js FONT_CSS, SIL OFL; FONT_CSS is empty until the files
+// are committed), else the device's own copy, else the system UI face; no third-party font host is ever asked.
 // Motion stops under prefers-reduced-motion.
 import { html, raw, ZONES } from "./portal-html.js";
-import { ICONS } from "./portal-icons.generated.js";
+import { ICONS, FONT_CSS } from "./portal-icons.generated.js";
 // Icon links carry the file's hash (?v=), so a phone re-adding the home-screen shortcut fetches a changed icon
 // instead of a copy cached under the same address (the files are served immutable for 7 days).
 const ICON_180 = `/s/icon-180.png?v=${ICONS["icon-180.png"].sha8}`;
@@ -31,7 +32,10 @@ export const TABS = ["coverage", "aux", "search"];
 // Where the brand link, "/p" and a fresh sign-in land: the first tab.
 export const HOME = "/p/coverage";
 
-export const PORTAL_CSP = (nonce) => `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; img-src 'self' data:; connect-src 'self'; form-action 'self'; manifest-src 'self'; worker-src 'self'; base-uri 'none'; frame-ancestors 'none'`;
+// font-src only once self-hosted fonts are committed (with none, the policy is the one before them).
+export const fontSrc = (css) => (css ? " font-src 'self';" : "");
+const FONT_SRC = fontSrc(FONT_CSS);
+export const PORTAL_CSP = (nonce) => `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; img-src 'self' data:;${FONT_SRC} connect-src 'self'; form-action 'self'; manifest-src 'self'; worker-src 'self'; base-uri 'none'; frame-ancestors 'none'`;
 
 // Headers on every /p response (HTML or JSON); the CSP only when there is a nonce.
 export function portalHeaders(nonce, extra = {}) {
@@ -56,7 +60,7 @@ export function newNonce() {
   return btoa(String.fromCharCode(...b)).replace(/[+/=]/g, "");
 }
 
-const STYLE = `
+const STYLE = `${FONT_CSS}
 :root{--bg0:#05080F;--bg1:#0A1424;--card:rgba(20,34,58,.62);--card-solid:#111D31;--card-hi:rgba(28,46,78,.72);
 --line:rgba(150,180,235,.12);--line2:rgba(150,180,235,.20);--text:#EEF2F8;--text2:#B7C2D4;--text3:#8E9BB2;
 --gold:#E8C77B;--gold-soft:rgba(232,199,123,.16);--gold-line:rgba(232,199,123,.62);--red:#FF453A;--red-fill:#E10600;--red-press:#C00500;
