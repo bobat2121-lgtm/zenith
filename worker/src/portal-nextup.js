@@ -6,10 +6,17 @@
 //              (month, quarter, half, year, range), index-provider events (S&P, Nasdaq-100, Russell, MSCI, FTSE
 //              rebalances, reconstitutions, inclusions), other third-party votes and conditional lines ("If ...").
 //              Weekly entries fold into one footer line. Titles lose internal markers (a leading date, "(snake_case)",
-//              "resolves:", "group:", "open_item:") and keep the company's own words.
+//              "resolves:", "group:", "open_item:", "(event YYYY-MM-DD)") and keep the company's own words.
+//              Review fixes (2026-12-02): an approximate row (part of a month, "About") stays only when it is a concrete
+//              corporate event (CONCRETE); recurring wording ("weekly", "monthly", "each Monday") goes to the footer, not a
+//              row; expectation targets ("By <date>: ...", guidance, "expects ... before year-end") are left out, while
+//              dated company items (a maturity, an acceptance deadline, an agreement end, a milestone date) stay; one
+//              name's same-day rows of one type merge into one (MERGE).
 //   Auxiliary  date notices read from recent auxiliary items (title and stored excerpt, then the grader's why), with
 //              the coverage calendar's own notice-date parser (calendar.js noticeDate): one bounded read, plus
-//              expected earnings for auxiliary names while EARNINGS is not off.
+//              expected earnings for auxiliary names while EARNINGS is not off. A date in the excerpt that is the
+//              notice's own publication day (a wire dateline, a posting stamp) is never taken for the event's date
+//              (eventDate): a later date, then the why, is read instead, and with none the notice has no row.
 // Every read is a SELECT, bounded, and fails open (an error drops that part, never the page). Nothing is written.
 import { html, coName, pic, initials, glyphKind } from "./portal-html.js";
 import { noticeDate, occurrences, gradedNotices, plainText } from "./calendar.js";
@@ -20,7 +27,7 @@ import { earningsEntry } from "./earnings-calendar.js";
 
 export const NEXT_DAYS = 30;
 export const RAIL_ROWS = 8;
-const TITLE_MAX = 160;
+const TITLE_MAX = 90;        // a row title, cut at a word with "…"
 const NOTICE_DAYS = 120;     // graded coverage notices first seen this far back (the brief's window)
 const AUX_NOTICE_DAYS = 45;  // auxiliary items first seen this far back
 export const AUX_NOTICE_LIMIT = 200;
@@ -43,7 +50,7 @@ const TYPE_RULES = [
   ["Debt", /\b(notes?|debentures?|term loan|loan|credit facility|debt)\b[^.;]*\b(matur\w*|due|repaid|refinanc\w*)\b|\bmatur(e|es|ity)\b/i],
   ["Deal", /\b(tender|acquisition|merger|acceptance period|business combination|closing|to close|deal)\b/i],
   ["Shares", /\b(lock-?up|conversions?|warrants?|resale|offering|reverse split|split|buyback|repurchase|PRSUs?|RSUs?)\b/i],
-  ["Management", /\b(CEO|CFO|COO|CTO|chief \w+ officer|director|appoint\w*|resign\w*|becomes|joins|steps down|succeed\w*)\b/i],
+  ["Management", /\b(CEO|CFO|COO|CTO|chief \w+ officer|director|appoint\w*|resign\w*|becomes|joins|steps down|succeed\w*|advisory role|departs|departure)\b/i],
   ["Deadline", /\b(deadline|ends|expires?|expiry|milestone|due|by)\b/i],
 ];
 export function eventType(text) {
@@ -51,6 +58,17 @@ export function eventType(text) {
   for (const [t, re] of TYPE_RULES) if (re.test(s)) return t;
   return "Event";
 }
+// Concrete corporate event types: an approximate row is kept only as one of these.
+export const CONCRETE = new Set(["Earnings", "Investor day", "Conference", "Meeting", "Deal", "Debt", "Dividend", "Shares", "Management"]);
+// A later "; " clause of an entry stays only as an event of its own of these types (else it is explanation).
+const CLAUSE_TYPES = new Set(["Dividend", "Management", "Earnings", "Meeting", "Deal", "Debt"]);
+// Recurring wording: the entry belongs in the footer, not a row.
+const RECUR_RE = /\b(?:weekly|monthly|bi-?weekly|(?:each|every)\s+(?:week|month|(?:sun|mon|tues|wednes|thurs|fri|satur)day))\b/i;
+const WEEKDAY_RE = /\b(?:each|every)\s+(sun|mon|tues|wednes|thurs|fri|satur)day\b/i;
+// An expectation or target, not a corporate event (checked on rows typed Event or Deadline only).
+const EXPECT_RE = /\b(?:expects?|expected to|expectations?|guidance|guided|targets?|targeted|synerg(?:y|ies)|on track|aims? to|before year-end|by year-end|said on the)\b/i;
+// Reported speech or a year-end aim is an expectation whatever its words look like ("said on the Q3 call ... expects").
+const SAID_RE = /\bsaid on the\b|\b(?:before|by) year-end\b|\bon track to\b/i;
 
 // --- Exclusions --------------------------------------------------------------------------------------
 // "Russell" alone is a person's name ("appoints Russell Park as CFO"); the provider is "Russell 2000", "Russell indexes".
@@ -66,6 +84,7 @@ const MONTH_WORD = "(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june
 const DATEISH = new RegExp(`\\b20\\d\\d-\\d\\d(?:-\\d\\d)?\\b|\\b${MONTH_WORD}\\b\\.?(?:\\s+\\d{1,2}(?:st|nd|rd|th)?)?(?:,?\\s+20\\d\\d)?|\\b(?:early|mid|late|end)\\b|\\babout\\b|\\bby\\b|\\b20\\d\\d\\b`, "gi");
 const TIMEISH = /\b\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)(?:\s*(?:ET|EST|EDT|Eastern))?|\b\d{1,2}:\d{2}\s*(?:CET|ET|UTC|GMT|EST|EDT)?|\b(?:after|before) (?:the )?(?:market )?(?:close|open)\b/i;
 const MARKERS = [
+  /\(\s*event\s+20\d\d-\d\d-\d\d\s*\)/gi,                         // (event 2026-12-03)
   /\((?:[^()]*\b[a-z0-9]+_[a-z0-9_]+\b[^()]*)\)/g,               // (snake_case_ids), (open_item: x)
   /\((?:[^()]*\b\d{1,2}-\d{1,3}\b[^()]*)\)/g,                     // (routine, 10-20), score hints
   /\((?:[^()]*\brecord date\b[^()]*)\)/gi,                         // (record date 2026-11-20)
@@ -74,10 +93,20 @@ const MARKERS = [
   /\b[a-z0-9]+_[a-z0-9_]+\b/g,                                     // a bare snake_case id
 ];
 
+// clip(s): at most TITLE_MAX characters, cut at a word boundary with "…".
+export function clip(s, n = TITLE_MAX) {
+  if (s.length <= n) return s;
+  const cut = s.slice(0, n);
+  const sp = cut.lastIndexOf(" ");
+  return `${(sp > n * 0.6 ? cut.slice(0, sp) : cut.slice(0, n - 1)).replace(/[\s,;:.(-]+$/, "")}…`;
+}
+// A vote list ("Votes on: ...", "Proposals: ...") ends the title: the meeting is the event, its agenda is detail.
+const VOTE_LIST_RE = /\s*\b(?:votes? on|to vote on|proposals?|agenda)\s*:.*$/i;
+
 // cleanTitle(text) -> { title, time }: the company's words without a leading date, internal ids or grading notes;
-// every "; " clause (one entry can hold several events: a CFO change and a dividend change), each up to its first
-// sentence (later sentences are context), joined with "; ", at most TITLE_MAX characters. time: a time named in the
-// leading date part ("17:00 CET").
+// the first "; " clause, then each later clause that is an event of its own (CLAUSE_TYPES: a CFO change after a
+// dividend change), each up to its first sentence (later sentences are context), joined with "; ", cut to TITLE_MAX
+// at a word. time: a time named in the leading date part ("17:00 CET").
 export function cleanTitle(text) {
   let s = plainText(text);
   let time = null;
@@ -103,11 +132,14 @@ export function cleanTitle(text) {
     // "<words>: <a date phrase>, ..." keeps the words only ("Q2 FY2027 results: early to mid December 2026, ...").
     const lead = /^([^:]{3,80}):\s+(?:about\s+)?(?:(?:early|mid|late|end)\b|\d{4}-\d\d|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b)/i.exec(c);
     if (lead) c = lead[1];
+    const votes = !parts.length && VOTE_LIST_RE.test(c);
+    if (votes) c = c.replace(VOTE_LIST_RE, "");
     c = c.replace(/^[\s.,;:]+|[\s.,;:]+$/g, "").trim();
-    if (c.length >= 3) parts.push(c);
+    // A later clause: kept only as an event of its own, never as explanation ("Per the 8-K, the bidder may ...").
+    if (c.length >= 3 && (!parts.length || CLAUSE_TYPES.has(eventType(c)))) parts.push(c);
+    if (votes) break;   // the clauses after a vote list are the list
   }
-  s = parts.join("; ");
-  if (s.length > TITLE_MAX) s = `${s.slice(0, TITLE_MAX - 1).trimEnd()}…`;
+  s = clip(parts.join("; "));
   if (s) s = s[0].toUpperCase() + s.slice(1);
   return { title: s, time };
 }
@@ -140,17 +172,22 @@ export function coverageEvents(entries, { today, tickers = null, days = NEXT_DAY
   const set = tickers ? new Set(tickers) : null;
   const events = [];
   const weekly = new Map();
+  const others = [];   // recurring wording outside a weekly entry: [{ ticker, title, weekly }]
+  const addWeekly = (w, ticker, raw) => {
+    if (!weekly.has(w)) weekly.set(w, { weekday: w, tickers: [], texts: [] });
+    const r = weekly.get(w);
+    if (!r.tickers.includes(ticker)) { r.tickers.push(ticker); r.texts.push(raw); }
+  };
   for (const e of occurrences(entries.filter((x) => x && x.ticker && (!set || set.has(x.ticker))), today, to)) {
     if (DROP_KINDS.has(e.kind) || e.context) continue;
     const raw = plainText(e.text);
     if (e.recurring || e.recur) {
-      const w = e.recur?.weekday ?? weekdayOf(e.start);
-      if (!weekly.has(w)) weekly.set(w, { weekday: w, tickers: [], texts: [] });
-      const r = weekly.get(w);
-      if (!r.tickers.includes(e.ticker)) { r.tickers.push(e.ticker); r.texts.push(raw); }
+      addWeekly(e.recur?.weekday ?? weekdayOf(e.start), e.ticker, raw);
       continue;
     }
     if (excluded(raw)) continue;
+    // "By <date>: ..." is a target the company is held to, not an event on that day.
+    if (/^\s*by\s/i.test(raw)) continue;
     let date, approx = null;
     if (e.precision === "day") {
       date = e.start;
@@ -165,8 +202,18 @@ export function coverageEvents(entries, { today, tickers = null, days = NEXT_DAY
     if (!title) continue;
     // The type is the first event's (a title can join several with "; ").
     const first = title.split("; ")[0];
-    const kind = e.kind === "earnings" ? "Earnings" : /^\s*by\s/i.test(raw) ? "Deadline"
+    const kind = e.kind === "earnings" ? "Earnings"
       : eventType(first) === "Event" ? eventType(raw.split(/;\s/)[0]) : eventType(first);
+    // Recurring wording: one footer line (a named weekday joins that day's line), never a row.
+    if (!notice && e.kind !== "earnings" && RECUR_RE.test(title)) {
+      const wd = WEEKDAY_RE.exec(title);
+      if (wd) addWeekly(WEEKDAY_NAMES.findIndex((n) => n.toLowerCase().startsWith(wd[1].toLowerCase())), e.ticker, raw);
+      else others.push({ ticker: e.ticker, title, weekly: /\bweekly\b/i.test(title) });
+      continue;
+    }
+    // An approximate date is kept only for a concrete corporate event; an expectation or target is no event.
+    if (approx && !CONCRETE.has(kind)) continue;
+    if (!notice && e.kind !== "earnings" && (SAID_RE.test(raw) || ((kind === "Event" || kind === "Deadline") && EXPECT_RE.test(raw)))) continue;
     events.push({
       date, approx, ticker: e.ticker, key: e.ticker, name: coName(e.ticker), type: kind, title,
       time: withZone(e.time || time || null, [raw]), confirmed: Boolean(e.confirmed), part: e.precision === "part" ? [e.start, e.end] : null,
@@ -178,24 +225,72 @@ export function coverageEvents(entries, { today, tickers = null, days = NEXT_DAY
     weekday: r.weekday, tickers: r.tickers,
     text: `Every ${WEEKDAY_NAMES[r.weekday]}: ${r.texts.every((t) => /8-K/.test(t)) ? "weekly 8-K filings" : "recurring company items"} (${r.tickers.join(", ")})`,
   }));
+  // Other recurring items, one line each (a "weekly" one of a name already in a weekday line is that line).
+  const seen = new Set();
+  for (const o of others) {
+    if (o.weekly && recurring.some((r) => r.tickers.includes(o.ticker))) continue;
+    const k = `${o.ticker}|${o.title.toLowerCase()}`;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    recurring.push({ weekday: null, tickers: [o.ticker], text: `${o.title} (${o.ticker})` });
+  }
   return { events: dedupe(events), recurring };
 }
 
 // A confirmed entry replaces an estimate of the same name and type on its day or inside its part of the month;
-// the same name, day, type and title once.
+// then MERGE: one name's rows of one type on one day (and one part-of-month label) are one row: two notices of one
+// event ("... to Announce ... Results" and "... Earnings Call"). The row keeps a time if any has one and the shortest
+// title, or for earnings a derived "Q2 FY2027 results and call" when every title names the same quarter and year.
+// The generic "Event" type merges only when one title holds the other (two unrelated items stay two rows).
+const norm = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
 function dedupe(events) {
   const confirmed = events.filter((e) => e.confirmed);
-  const seen = new Set();
-  const out = [];
+  const groups = new Map();
   for (const e of events) {
     if (!e.confirmed && confirmed.some((c) => c.key === e.key && c.type === e.type
       && (e.part ? c.date >= e.part[0] && c.date <= e.part[1] : c.date === e.date))) continue;
-    const k = `${e.key}|${e.date}|${e.type}|${e.title.toLowerCase()}`;
-    if (seen.has(k)) continue;
-    seen.add(k);
-    out.push(e);
+    const k = `${e.key}|${e.date}|${e.type}|${e.approx || ""}|${e.pk || ""}`;
+    if (!groups.has(k)) groups.set(k, []);
+    const g = groups.get(k);
+    if (e.type === "Event") {
+      const t = norm(e.title);
+      const same = g.find((sub) => sub.some((x) => { const u = norm(x.title); return u.includes(t) || t.includes(u); }));
+      if (same) same.push(e); else g.push([e]);
+    } else if (g.length) g[0].push(e); else g.push([e]);
   }
-  return sortEvents(out);
+  return sortEvents([...groups.values()].flat().map(merge));
+}
+
+const QUARTER = { first: 1, second: 2, third: 3, fourth: 4 };
+// "Q2 FY2027 results and call" from earnings titles that agree on the quarter and the year; else null.
+export function earningsTitle(titles) {
+  let q = null, y = null, fiscal = false, call = false;
+  for (const t of titles) {
+    if (/\bfull[- ]year\b|\bannual results\b|\bhalf[- ]year\b|\b[HS][12]\b/i.test(t)) return null;
+    const qm = /\b(first|second|third|fourth)\s+quarter\b|\bQ([1-4])\b/i.exec(t);
+    if (!qm) return null;
+    const tq = qm[2] ? Number(qm[2]) : QUARTER[qm[1].toLowerCase()];
+    if (q !== null && q !== tq) return null;
+    q = tq;
+    const ym = /\bFY\s?(20\d\d|\d\d)\b|\b(20\d\d)\b/i.exec(t);
+    if (ym) {
+      const ty = ym[1] ? (ym[1].length === 2 ? 2000 + Number(ym[1]) : Number(ym[1])) : Number(ym[2]);
+      if (y !== null && y !== ty) return null;
+      y = ty;
+    }
+    if (/\bfiscal\b|\bFY\s?\d/i.test(t)) fiscal = true;
+    if (/\b(?:call|webcast)\b/i.test(t)) call = true;
+  }
+  if (y === null) return null;
+  return `Q${q} ${fiscal ? "FY" : ""}${y} results${call ? " and call" : ""}`;
+}
+
+function merge(g) {
+  if (g.length === 1) return g[0];
+  const derived = g[0].type === "Earnings" ? earningsTitle(g.map((e) => e.title)) : null;
+  const src = [...g].sort((a, b) => a.title.length - b.title.length)[0];
+  return { ...src, title: derived || src.title, time: src.time || g.find((e) => e.time)?.time || null,
+    confirmed: g.some((e) => e.confirmed), href: src.href || g.find((e) => e.href)?.href || null };
 }
 
 // Date, then exact before approximate, then (part-of-month rows, all dated today once their part has begun) one run
@@ -218,7 +313,8 @@ const zoneOf = (w) => {
 };
 export function withZone(time, texts) {
   if (!time || !/\d/.test(time)) return time;
-  const bare = time.replace(/\s*(?:ET|EST|EDT|E\.T\.)$/i, "").trim();
+  // A whole Eastern zone word only: "17:00 CET" keeps its "CET" (it used to come out as "17:00 C ET").
+  const bare = time.replace(/\s*\b(?:ET|EST|EDT)$|\s*\bE\.T\.$/i, "").trim();
   const esc = bare.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\\\.\s*$/, "\\.?").replace(/\s+/g, "\\s*");
   const re = new RegExp(`${esc}\\s*\\(?\\s*(${ZONE_WORDS})(?![A-Za-z])`, "i");
   for (const t of texts) {
@@ -252,10 +348,27 @@ const DATE_TAIL = new RegExp(`\\s*(?:,|\\bon|\\bfor|\\bat)?\\s*(?:(?:mon|tues|we
 export function noticeTitle(text) {
   const raw = plainText(text);
   const t = TIMEISH.exec(raw);
-  let s = raw.replace(DATE_TAIL, "").replace(new RegExp(TIMEISH.source, "gi"), "").replace(/\s+(?:at|on)\s*$/i, "")
-    .replace(/\s+/g, " ").replace(/[\s,;:.-]+$/, "").trim();
-  if (s.length > 120) s = `${s.slice(0, 119).trimEnd()}…`;
-  return { title: s || raw, time: t ? t[0].replace(/\s+/g, " ") : null };
+  let s = raw.replace(MARKERS[0], " ").replace(DATE_TAIL, "").replace(new RegExp(TIMEISH.source, "gi"), "").replace(/\s+(?:at|on)\s*$/i, "")
+    .replace(/\s+/g, " ").replace(/[\s,;:.-]+$/, "").replace(/^[\s,;:.\-–—|]+/, "").trim();
+  return { title: clip(s || raw), time: t ? t[0].replace(/\s+/g, " ") : null };
+}
+
+// The event's date (and time) in a notice: the first date (calendar.js noticeDate) of the title, then the stored
+// excerpt, then the grader's why. The excerpt opens with the release's own publication day (a posting stamp
+// "November 24, 2026 at 2:00 PM EST", a wire dateline "Nov. 24, 2026--"): every phrase naming that day is taken out
+// of it first, so the event date later in the text (or else the why) is read, never the publication day. The title
+// and the why name the event itself. No date stated: null (a date is never guessed).
+const DATE_PHRASE = new RegExp(`\\b20\\d\\d-\\d\\d-\\d\\d\\b|\\b${MONTH_WORD}\\.?\\s+\\d{1,2}(?:st|nd|rd|th)?\\b(?:,?\\s+20\\d\\d)?`, "gi");
+export function eventDate({ title, excerpt, why }, ref, published) {
+  const ms = Date.parse(published || "");
+  const pub = Number.isFinite(ms) ? new Set([new Date(ms).toISOString().slice(0, 10), etParts(ms).date]) : null;
+  let ex = plainText(excerpt);
+  if (pub && ex) ex = ex.replace(DATE_PHRASE, (m) => (pub.has(noticeDate(m, null, ref)?.date) ? " " : m));
+  for (const s of [plainText(title), ex, plainText(why)]) {
+    const d = s ? noticeDate(s, null, ref) : null;
+    if (d) return d;
+  }
+  return null;
 }
 
 // auxEvents(rows, { today, days }) -> events
@@ -268,7 +381,7 @@ export function auxEvents(rows, { today, days = NEXT_DAYS } = {}) {
     const type = eventType(title);
     if (!NOTICE_TYPES.has(type)) continue;
     const ref = r.published || r.nm_first_seen;
-    const d = noticeDate(title, r.excerpt, ref) || noticeDate(null, r.why, ref);
+    const d = eventDate({ title, excerpt: r.excerpt, why: r.why }, ref, r.published);
     if (!d || d.date < today || d.date > to) continue;
     const name = shortName(r.entity) || String(r.entity_key || "");
     const t = noticeTitle(title).title;

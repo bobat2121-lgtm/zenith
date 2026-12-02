@@ -13,6 +13,15 @@
 //        per part-of-month label, and the strip's date box names the whole part ("Early–mid").
 //  NU-6  Rendering: the rail's count, the first 8 rows and "Show all N"; the strip and the sheet; Today/Tomorrow; the
 //        empty state; the feed tabs carry the rail and the strip.
+//  NU-8  Live review (2026-12-02): two notices of one event merge into one row (time kept, shortest title, a derived
+//        "Q2 FY2027 results and call"); titles lose a leading ":" and "(event YYYY-MM-DD)", explanatory clauses and
+//        vote lists, and are cut at about 90 characters at a word.
+//  NU-9  Approximate rows only as concrete events; recurring wording goes to the footer; expectation targets and
+//        "By <date>:" entries are no rows, while dated company items (maturity, acceptance deadline, agreement end,
+//        milestone date, dividend, annual meeting) stay.
+//  NU-10 A non-Eastern zone stays whole ("17:00 CET", never "17:00 C ET").
+//  NU-11 Auxiliary: the excerpt's publication-day dateline is never the event date; a later date, then the why, is read,
+//        and a notice with no stated event date has no row.
 // Synthetic entries and rows only (TST, TS2, example.com).
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -63,7 +72,8 @@ test("NU-1: coverage keeps company events and leaves out agendas, open items, in
 
 test("NU-2: titles lose internal markers and keep the company's words; a leading date's time is kept", () => {
   const c = (t) => N.cleanTitle(t);
-  assert.deepEqual(c("2026-12-18, 17:00 CET: the Steyr acceptance period ends (steyr_acceptance).; The bidder may extend it."), { title: "The Steyr acceptance period ends; The bidder may extend it", time: "17:00 CET" });
+  assert.deepEqual(c("2026-12-18, 17:00 CET: the Steyr acceptance period ends (steyr_acceptance).; The bidder may extend it."), { title: "The Steyr acceptance period ends", time: "17:00 CET" },
+    "an explanatory later clause is left out (NU-8)");
   assert.deepEqual(c("2026-12-10, after the close: Q3 FY27 results (quarter ended 2026-10-31), resolves:q3_fy27_print. Watch revenue."), { title: "Q3 FY27 results", time: "after the close" });
   assert.equal(c("Mid-December 2026: STRC rate decision for January record dates, in a weekly 8-K (open_item: strc_jan_rate).").title,
     "STRC rate decision for January record dates, in a weekly 8-K");
@@ -76,7 +86,7 @@ test("NU-2: titles lose internal markers and keep the company's words; a leading
     const out = c(`${t} for the company`).title;
     assert.doesNotMatch(out, /^20\d\d-|resolves:|group:|open_item|snake_case_id/, t);
   }
-  assert.equal(c("A".repeat(200)).title.length, 160, "clipped to 160 characters");
+  assert.equal(c("A".repeat(200)).title.length, 90, "clipped to 90 characters");
   assert.deepEqual(N.noticeTitle("TST to Announce Third Quarter Results on December 2, 2026 at 5:00 p.m. ET"), { title: "TST to Announce Third Quarter Results", time: "5:00 p.m. ET" });
 });
 
@@ -219,8 +229,8 @@ test("NU-7: several events in one entry, the narrower rules, time zones and part
     e({ start: "2026-12-31", end: "2026-12-31", text: "2026-12-31: Quarterly dividends (record date 2026-12-15): TSTA $2.50.; Kim's advisory role ends." }),
     e({ start: "2026-12-30", end: "2026-12-30", text: "By 2026-12-30: Driver-out service on Route 9 (driver_out_ye26); Fleet to the mid-40s (fleet_mid40s)" }),
   ]).events;
+  // (A "By <date>:" target is no event: NU-8.)
   assert.deepEqual(multi.map((x) => [x.title, x.type]), [
-    ["Driver-out service on Route 9; Fleet to the mid-40s", "Deadline"],
     ["Quarterly dividends: TSTA $2.50; Kim's advisory role ends", "Dividend"]]);
   // A person named Russell, a company's own board committee: kept. The index provider and a legislature: left out.
   assert.equal(N.excluded("Testco appoints Russell Park as CFO"), false);
@@ -252,8 +262,8 @@ test("NU-7: several events in one entry, the narrower rules, time zones and part
   // Part-of-month rows: one heading per label, whatever the gold-first and name order would do.
   const parts = events([
     e({ ticker: "TST", precision: "part", start: "2026-12-01", end: "2026-12-15", text: "Q2 FY2027 results: early to mid December 2026" }),
-    e({ ticker: "TS2", precision: "part", start: "2026-12-01", end: "2026-12-10", text: "Early December 2026: fleet reaches 20 trucks/week" }),
-    e({ ticker: "TS2", precision: "part", start: "2026-12-01", end: "2026-12-15", text: "About early to mid-December 2026: the Nov-30 NAV" }),
+    e({ ticker: "TS2", precision: "part", start: "2026-12-01", end: "2026-12-10", text: "Early December 2026: special dividend declaration" }),
+    e({ ticker: "TS2", precision: "part", start: "2026-12-01", end: "2026-12-15", text: "About early to mid-December 2026: the annual meeting" }),
   ]).events;
   assert.deepEqual(parts.map((x) => x.approx), ["Early-December", "Early to mid-December", "Early to mid-December"]);
   const nu = { kind: "coverage", today: TODAY, events: parts, recurring: [] };
@@ -263,4 +273,117 @@ test("NU-7: several events in one entry, the narrower rules, time zones and part
   const { strip } = N.nextUpStrip(nu, { now: NOW });
   assert.match(String(strip), /<span class="d sm xs">Early–mid<\/span>/);
   assert.match(String(strip), /<span class="d sm">Early<\/span>/);
+});
+
+test("NU-8: two notices of one event merge; titles lose a leading colon, event markers, explanation and vote lists", () => {
+  const n = (over) => ({ ticker: "TST", kind: "graded_notice", precision: "day", start: TODAY, end: TODAY, confirmed: true, ...over });
+  const got = events([
+    n({ item_id: 11, text: "TST to Announce Financial Results for Fiscal Second Quarter 2027 on December 2, 2026" }),
+    n({ item_id: 12, time: "5:00 PM EST", text: "December 2, 2026 5:00 PM EST : TST Second Quarter 2027 Earnings Call" }),
+    n({ ticker: "TS2", start: "2026-12-03", end: "2026-12-03", item_id: 13, text: "Testco Two's Investor Day (event 2026-12-03)" }),
+    n({ ticker: "TS2", start: "2026-12-03", end: "2026-12-03", item_id: 14, text: "Testco Two to Host Investor Day on December 3, 2026" }),
+  ]).events;
+  assert.deepEqual(got.map((x) => [x.date, x.ticker, x.type, x.title, x.time]), [
+    [TODAY, "TST", "Earnings", "Q2 FY2027 results and call", "5:00 PM ET"],
+    ["2026-12-03", "TS2", "Investor day", "Testco Two's Investor Day", null]]);
+  assert.ok(got[0].href, "the merged row links to one of its notices");
+  // Quarters that disagree, or a full year, are not derived: the shorter clean title stays.
+  assert.equal(N.earningsTitle(["TST Q2 2027 results", "TST Third Quarter 2027 Earnings Call"]), null);
+  assert.equal(N.earningsTitle(["TST to Report Fourth Quarter and Full Year 2026 Results", "TST Q4 2026 call"]), null);
+  assert.equal(N.earningsTitle(["TST to Report Third Quarter 2026 Results", "TST Q3 2026 results"]), "Q3 2026 results");
+  // Two unrelated generic events on one day stay two rows; two of one other type merge.
+  const two = events([e({ text: "2026-12-10: Testco product demo, Synthville" }), e({ text: "2026-12-10: Testco plant tour, Exampleton" }),
+    e({ text: "2026-12-10: special meeting of shareholders" }), e({ text: "2026-12-10: special meeting (virtual)" })]).events;
+  assert.deepEqual(two.map((x) => x.type).sort(), ["Event", "Event", "Meeting"]);
+  assert.equal(two.find((x) => x.type === "Meeting").title, "Special meeting (virtual)");
+  // Leading punctuation and the event marker go; an explanatory later clause and a vote list go; another event stays.
+  assert.equal(N.noticeTitle(": TST Investor Webcast").title, "TST Investor Webcast");
+  assert.equal(N.noticeTitle("- TST Investor Day (event 2026-12-09)").title, "TST Investor Day");
+  const c = (t) => N.cleanTitle(t).title;
+  assert.equal(c("2026-12-18: the Synth tender offer expires.; Per the 8-K, the bidder may extend it by 4 weeks.; The bidder may also waive a condition."),
+    "The Synth tender offer expires");
+  assert.equal(c("AGM 2026-12-22: (record date 2026-11-20). Votes on: authorized shares from 1M to 9M.; The 2026 equity plan.; Directors: A, B and C."), "AGM");
+  assert.equal(c("2026-12-31: Quarterly dividend of $0.10.; Testco's CFO departs.; An unchanged rate is routine."),
+    "Quarterly dividend of $0.10; Testco's CFO departs");
+  // About 90 characters, cut at a word with an ellipsis.
+  const long = c("2026-12-10: Testco hosts its synthetic product showcase for customers, partners and analysts at the Exampleton campus with demos");
+  assert.ok(long.length <= 90 && long.endsWith("…") && !/\s…$/.test(long), long);
+  assert.match(long, /^Testco hosts its synthetic product showcase for customers, partners and analysts at the\b/);
+});
+
+test("NU-9: approximate rows only as concrete events; recurring wording to the footer; expectation targets are no rows", () => {
+  const got = events([
+    e({ precision: "part", start: "2026-12-01", end: "2026-12-10", text: "Early December 2026: plant reaches 20 units/week (units_20wk)." }),
+    e({ ticker: "TS2", precision: "part", start: "2026-12-01", end: "2026-12-15", approx: true, text: "About early to mid-December 2026: the Nov-30 NAV, then monthly." }),
+    e({ precision: "part", start: "2026-12-11", end: "2026-12-20", text: "Mid-December 2026: rate decision for January, in a weekly 8-K (open_item: rate_jan)." }),
+    { ticker: "TST", kind: "catalyst", precision: "day", recur: { weekday: 1 }, text: "Every Monday: weekly 8-K (treasury)." },
+    e({ precision: "part", start: "2026-12-11", end: "2026-12-20", text: "Mid-December 2026: the January dividend declaration." }),
+    e({ start: "2026-12-29", end: "2026-12-29", approx: true, text: "About 2026-12-29: synthetic milestone" }),
+    e({ start: "2026-12-30", end: "2026-12-30", approx: true, text: "About 2026-12-30: warrant conversions start" }),
+    e({ start: "2026-12-31", end: "2026-12-31", text: "By 2026-12-31: driver-out service on Route 9; fleet to the mid-40s" }),
+    e({ start: "2026-12-31", end: "2026-12-31", text: "2026-12-31: the CEO said on the Q3 call that he expects two more contracts before year-end." }),
+    e({ start: "2027-01-01", end: "2027-01-01", text: "2027-01-01: more than $10M of synergies due to be actioned (syn_10m)." }),
+    e({ start: "2026-12-31", end: "2026-12-31", text: "2026-12-31: Synth term loan matures (synth_loan)." }),
+    e({ start: "2026-12-18", end: "2026-12-18", text: "2026-12-18: the Synth acceptance period ends." }),
+    e({ start: "2026-12-31", end: "2026-12-31", text: "2026-12-31: the CEO services agreement with Exampleco runs to this date." }),
+    e({ start: "2026-12-31", end: "2026-12-31", text: "2026-12-31 (synth_prsu): milestone date for the Synth PRSUs." }),
+    e({ start: "2026-12-21", end: "2026-12-21", text: "2026-12-21: annual meeting." }),
+  ]);
+  assert.deepEqual(got.events.map((x) => [x.date, x.approx, x.type, x.title]), [
+    ["2026-12-11", "Mid-December", "Dividend", "The January dividend declaration"],
+    ["2026-12-18", null, "Deal", "The Synth acceptance period ends"],
+    ["2026-12-21", null, "Meeting", "Annual meeting"],
+    ["2026-12-30", "About", "Shares", "Warrant conversions start"],
+    ["2026-12-31", null, "Debt", "Synth term loan matures"],
+    ["2026-12-31", null, "Management", "The CEO services agreement with Exampleco runs to this date"],
+    ["2026-12-31", null, "Shares", "Milestone date for the Synth PRSUs"],
+  ]);
+  assert.deepEqual(got.recurring.map((r) => r.text), ["Every Monday: weekly 8-K filings (TST)", "The Nov-30 NAV, then monthly (TS2)"],
+    "a weekly item of a name already in a weekday line is that line; a monthly one is its own footer line");
+  // A weekday named in the wording joins that weekday's line.
+  const wd = events([e({ ticker: "TS2", start: "2026-12-10", end: "2026-12-10", text: "2026-12-10: holdings update, then each Friday" })]);
+  assert.deepEqual([wd.events.length, wd.recurring.map((r) => [r.weekday, r.tickers])], [0, [[5, ["TS2"]]]]);
+});
+
+test("NU-10: a non-Eastern zone stays whole", () => {
+  assert.equal(N.withZone("17:00 CET", ["2026-12-18, 17:00 CET: the offer period ends"]), "17:00 CET");
+  assert.equal(N.withZone("9:00 CEST", ["at 9:00 CEST"]), "9:00 CEST");
+  assert.equal(N.withZone("14:00 BST", ["14:00 BST"]), "14:00 BST");
+  assert.equal(N.withZone("5:00 PM EST", ["5:00 PM EST: call"]), "5:00 PM ET");
+  assert.equal(N.withZone("10:30 a.m. ET", ["at 10:30 a.m. PT"]), "10:30 a.m. PT");
+  const got = events([e({ start: "2026-12-18", end: "2026-12-18", text: "2026-12-18, 17:00 CET: the Synth acceptance period ends." })]).events;
+  assert.equal(got[0].time, "17:00 CET");
+  const rail = String(N.nextUpRail({ kind: "coverage", today: TODAY, events: got, recurring: [] }, { now: NOW }));
+  assert.match(rail, /<span>17:00 CET<\/span>/);
+  assert.doesNotMatch(rail, /C ET/);
+});
+
+test("NU-11: auxiliary: the excerpt's publication day is never the event date; no stated date, no row", () => {
+  const row = (over) => ({ item_id: 1, entity_key: "synthco", entity: "Synthco", status: "public", source_key: "synthco",
+    published: "2026-11-24T19:00:00.000Z", nm_first_seen: "2026-11-24T19:30:00.000Z", why: null, excerpt: null, ...over });
+  const stamp = (who) => `November 24, 2026 at 2:00 PM EST General EXAMPLETON, Va.--(BUSINESS WIRE)--Nov. 24, 2026-- ${who}`;
+  const got = N.auxEvents([
+    // The stamp and the dateline are the publication day; the event date follows in the excerpt.
+    row({ title: "Synthco to Announce Second Quarter Results and Host Conference Call",
+      excerpt: `${stamp("Synthco")} will report its results after the close on Tuesday, December 8, 2026, with a call at 4:30 p.m. ET.` }),
+    // Only the publication day in the excerpt: the why is read.
+    row({ item_id: 2, entity_key: "widgetco", entity: "Widgetco", title: "Widgetco to Host Investor Day",
+      excerpt: `${stamp("Widgetco")} announced an investor day.`, why: "Investor day on December 10, 2026." }),
+    // Only the publication day anywhere: no row (the date is never guessed).
+    row({ item_id: 3, entity_key: "gadgetco", entity: "Gadgetco", title: "Gadgetco to Participate in Upcoming Investor Conferences",
+      excerpt: `${stamp("Gadgetco")} will take part in investor conferences.` }),
+    // A date the title states is the event's own.
+    row({ item_id: 4, entity_key: "toolco", entity: "Toolco", title: "Toolco to Host Analyst Day on December 9, 2026" }),
+  ], { today: TODAY });
+  assert.deepEqual(got.map((x) => [x.date, x.key, x.type, x.time]), [
+    ["2026-12-08", "synthco", "Earnings", "4:30 p.m. ET"],
+    ["2026-12-09", "toolco", "Investor day", null],
+    ["2026-12-10", "widgetco", "Investor day", null]]);
+  assert.equal(N.eventDate({ title: "Synthco notice", excerpt: stamp("Synthco"), why: null }, "2026-11-24T19:00:00.000Z", "2026-11-24T19:00:00.000Z"), null);
+  // Two aux notices of one event merge too.
+  const two = N.auxEvents([
+    row({ title: "Synthco to Host Investor Day on December 11, 2026" }),
+    row({ item_id: 5, title: "Synthco Investor Day to be held on December 11, 2026 at 10:00 a.m. ET" }),
+  ], { today: TODAY });
+  assert.deepEqual(two.map((x) => [x.date, x.type, x.time]), [["2026-12-11", "Investor day", "10:00 a.m. ET"]]);
 });
