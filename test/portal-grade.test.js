@@ -14,6 +14,9 @@
 //  PG-4: parseLabelBody without the owner option is main's; with it a grade keeps owner_score.
 //  PG-5: on: a grade through the portal answers as the /v1 route does; a native form lands on its return path.
 //  PG-6: off: a grade alone is main's label 400 with no statement; a label with a grade saves the label alone.
+//  PG-6b: off, the native (no-JavaScript) Grade form: a form grade with no label saves the grade's own label (labelFor)
+//        alone and lands on its return path (the off record's two form "grade alone" answers were re-recorded for it:
+//        303 and the existing label statements, where they were 400); JSON bodies are unchanged.
 //  PG-7: escaping. PG-8: the import rule. PG-9: the panel script posts the grade, its derived label and the note
 //  only. PG-10: no zones: the same bytes.
 //  PG-11: a grade under an earlier higher one is a new row, and Today never places the card under Claude's score.
@@ -518,6 +521,28 @@ test("PG-6: off, a grade alone gets main's label 400 with no statement, and a la
         assert.equal(ok.status, 200);
         assert.ok(!ok.body.includes("lift") && !ok.body.includes("owner_score"), ok.body);
         assert.deepEqual(lastRow(base, kind === "coverage" ? "feedback" : "aux_feedback", id), { label: "high", owner_score: null });
+      }
+    }
+  });
+});
+
+test("PG-6b: off, the native Grade form (no JavaScript, no label field) saves the grade's own label and lands on its return path", async () => {
+  await frozen(async () => {
+    for (const v of OFF_VALUES) {
+      for (const kind of ["coverage", "aux"]) {
+        const { env, c, a } = seed(withSwitch(v));
+        const id = kind === "coverage" ? c.c75 : a.a72;
+        const table = kind === "coverage" ? "feedback" : "aux_feedback";
+        for (const [score, want] of [[95, "high"], [72, "medium"], [40, "low"], [5, "noise"]]) {
+          const r = await postLabel(env, ROUTE[kind], { item_id: id, owner_score: score, note: "synthetic note", ...(kind === "coverage" ? { ticker: "TST" } : {}) }, "form");
+          assert.equal(r.status, 303, `${kind} ${JSON.stringify(v)} ${score}`);
+          assert.equal(r.location, "/p/today");
+          assert.deepEqual(lastRow(env, table, id), { label: want, owner_score: null }, "the label alone: off keeps no grade");
+        }
+        // A form that names its label keeps it; a grade that is not 1-100 is main's label 400.
+        assert.equal((await postLabel(env, ROUTE[kind], { item_id: id, label: "low", owner_score: 95 }, "form")).status, 303);
+        assert.deepEqual(lastRow(env, table, id), { label: "low", owner_score: null });
+        for (const bad of ["", "abc", "0", "101"]) assert.equal((await postLabel(env, ROUTE[kind], { item_id: id, owner_score: bad }, "form")).status, 400, `${kind} ${bad}`);
       }
     }
   });

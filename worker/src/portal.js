@@ -13,6 +13,7 @@
 import { portalAuth, portalMode, whoForPortal, mintSession, sessionSetCookie, sessionClearCookie, createPairing, redeemPairing } from "./portal-auth.js";
 import { sameOrigin, parseLabelBody } from "./mobile.js";
 import { tokenMatches } from "./lib.js";
+import { labelFor } from "./score-bands.js";
 import { fmtEt } from "./et.js";
 import { html, safeReturn, TICKER_RE } from "./portal-html.js";
 import { page, htmlResponse, messagePage, errorPage, newNonce, portalHeaders } from "./portal-shell.js";
@@ -232,12 +233,25 @@ const auxLabelBody = (raw, owner = false) => {
   return body;
 };
 
+// OWNER_GRADES off, a native (no-JavaScript) Grade form: it posts owner_score with no label, as the panel's form has
+// no label field. The label is the grade's own (score-bands.js labelFor, the label the panel script sends), and the
+// grade itself is not passed on (off keeps labels only). A JSON body, a form with a label, or the switch on: as before.
+function offFormLabel(raw, type, ownerOn) {
+  if (type !== "form" || ownerOn === true || (raw.label !== undefined && raw.label !== null && raw.label !== "")) return raw;
+  const v = String(raw.owner_score ?? "");
+  const l = /^\s*\d{1,3}\s*$/.test(v) ? labelFor(Number(v)) : null;
+  if (!l) return raw;
+  const { owner_score: _drop, ...rest } = raw;
+  return { ...rest, label: l };
+}
+
 async function label(kind, request, url, auth, deps) {
   if (!sameOrigin(request, url)) return forbiddenJson();
   const type = contentType(request);
   if (!type) return unsupported();
-  const raw = await readBody(request, type);
-  if (!raw) return type === "form" ? messagePage("Not saved", "Not saved: unreadable form.", 400) : jsonP({ error: "body must be JSON" }, 400);
+  const read = await readBody(request, type);
+  if (!read) return type === "form" ? messagePage("Not saved", "Not saved: unreadable form.", 400) : jsonP({ error: "body must be JSON" }, 400);
+  const raw = offFormLabel(read, type, deps.ownerOn);
   let body;
   if (kind === "coverage") {
     const parsed = parseLabelBody(raw, { owner: deps.ownerOn === true });
