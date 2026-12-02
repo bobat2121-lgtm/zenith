@@ -281,7 +281,7 @@ test("NU-8: two notices of one event merge; titles lose a leading colon, event m
     n({ item_id: 11, text: "TST to Announce Financial Results for Fiscal Second Quarter 2027 on December 2, 2026" }),
     n({ item_id: 12, time: "5:00 PM EST", text: "December 2, 2026 5:00 PM EST : TST Second Quarter 2027 Earnings Call" }),
     n({ ticker: "TS2", start: "2026-12-03", end: "2026-12-03", item_id: 13, text: "Testco Two's Investor Day (event 2026-12-03)" }),
-    n({ ticker: "TS2", start: "2026-12-03", end: "2026-12-03", item_id: 14, text: "Testco Two to Host Investor Day on December 3, 2026" }),
+    n({ ticker: "TS2", start: "2026-12-03", end: "2026-12-03", item_id: 14, text: "Testco Two sets its investor day for December 3, 2026" }),
   ]).events;
   assert.deepEqual(got.map((x) => [x.date, x.ticker, x.type, x.title, x.time]), [
     [TODAY, "TST", "Earnings", "Q2 FY2027 results and call", "5:00 PM ET"],
@@ -289,7 +289,7 @@ test("NU-8: two notices of one event merge; titles lose a leading colon, event m
   assert.ok(got[0].href, "the merged row links to one of its notices");
   // Quarters that disagree, or a full year, are not derived: the shorter clean title stays.
   assert.equal(N.earningsTitle(["TST Q2 2027 results", "TST Third Quarter 2027 Earnings Call"]), null);
-  assert.equal(N.earningsTitle(["TST to Report Fourth Quarter and Full Year 2026 Results", "TST Q4 2026 call"]), null);
+  assert.equal(N.earningsTitle(["TST Q4 and full-year 2026 results", "TST Q4 2026 call"]), null);
   assert.equal(N.earningsTitle(["TST to Report Third Quarter 2026 Results", "TST Q3 2026 results"]), "Q3 2026 results");
   // Two unrelated generic events on one day stay two rows; two of one other type merge.
   const two = events([e({ text: "2026-12-10: Testco product demo, Synthville" }), e({ text: "2026-12-10: Testco plant tour, Exampleton" }),
@@ -373,7 +373,7 @@ test("NU-11: auxiliary: the excerpt's publication day is never the event date; n
     row({ item_id: 3, entity_key: "gadgetco", entity: "Gadgetco", title: "Gadgetco to Participate in Upcoming Investor Conferences",
       excerpt: `${stamp("Gadgetco")} will take part in investor conferences.` }),
     // A date the title states is the event's own.
-    row({ item_id: 4, entity_key: "toolco", entity: "Toolco", title: "Toolco to Host Analyst Day on December 9, 2026" }),
+    row({ item_id: 4, entity_key: "toolco", entity: "Toolco", title: "Toolco will hold an analyst day on December 9, 2026" }),
   ], { today: TODAY });
   assert.deepEqual(got.map((x) => [x.date, x.key, x.type, x.time]), [
     ["2026-12-08", "synthco", "Earnings", "4:30 p.m. ET"],
