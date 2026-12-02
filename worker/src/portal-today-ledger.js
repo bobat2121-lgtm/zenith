@@ -2,14 +2,13 @@
 // from portal Today (/p/today), and the "Not shown here" line. Behind the secret
 // LEDGER_TODAY, default unset (off); only the owner sets it.
 //   "links": each Today card is followed by a "Grade history for this item" link to its
-//     item page, "Elsewhere" gains an Archive link, and the near-miss strip's "more" link
-//     points into the archive. No statement.
+//     item page and "Elsewhere" gains an Archive link. No statement.
 //   "1": the same, plus the "Not shown here" line: the graded rows of Today's window the
 //     page does not show, by cause, and the rows of covered names left out at intake
 //     before any grade. One more read per open (notShownSql), fail-open: an error prints
 //     "count unavailable" and changes nothing else on the page.
 //   Any other value is off: Today is byte for byte what it was.
-// It hides nothing and moves nothing; the strip's compact cards get no record link.
+// It hides nothing and moves nothing.
 // Read-only. Imports portal-html.js, lib.js and et.js only (the portal import rule, S18).
 import { html } from "./portal-html.js";
 import { HELD_SQL, universeSql } from "./lib.js";
@@ -34,13 +33,6 @@ export function recordLink(r) {
 
 // The Archive entry of "Elsewhere".
 export const archiveItem = () => html`<li><a href="/p/archive">Archive</a></li>`;
-
-// The near-miss strip's "more" link: into the archive with a mode set, else lane C's own.
-export function shelfMore(mode) {
-  return mode
-    ? { href: "/p/archive?band=borderline", text: "Every Borderline grade in the archive" }
-    : { href: "/p/today?range=14d", text: "Borderline cards of the last 14 days (first 150 cards)" };
-}
 
 // Counts over Today's window (?1 start, ?2 end, exclusive), one cause per item, first match
 // wins. 'card' and 'reject' are the rows Today's own card statement (cardsSql) returns. A row

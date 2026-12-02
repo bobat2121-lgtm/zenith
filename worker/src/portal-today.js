@@ -12,7 +12,7 @@
 // The mute fragment arrives as vctx.muted (index.js passes tuning.js MUTED_SQL),
 // so this module never imports tuning.js (the portal import rule, S18).
 // Grade ledger GL-E1 (portal-today-ledger.js), LEDGER_TODAY unset: off. "links": a record link under each
-// card, an Archive link and the strip's archive link (no statement); "1": also the "not shown" line (one more).
+// card and an Archive link (no statement); "1": also the "not shown" line (one more).
 // DUP_FOLD (dup-fold.js; on unless "off"): one more statement (T6) after the others: the duplicates of the
 // page's cards fold under each card in a <details class="dups"> block, and a duplicate first seen in the range
 // whose original cannot carry it shows in "Duplicates shown on their own", after Borderline. T1 is unchanged; a
@@ -32,9 +32,9 @@ import { CALENDAR } from "./calendar.generated.js";
 import { expectedEvery, graderStatus, openGap } from "./grader-health.js";
 // Grade ledger lane C: a raised card moves to its placed section (one more statement, T4; RAISE_OWN_CARD=off: none).
 import { raiseOn, raiseWarnOnce } from "./raise.js";
-// Grade ledger GL-C3: the near-miss strip just above Elsewhere (one more statement on ranges under 14 days; NEAR_MISS=off: none).
-import { raisedSql, placeToday, shelfRows, shelfStrip } from "./portal-raise.js";
-import { ledgerMode, recordLink, archiveItem, shelfMore, loadNotShown, notShownLine, shownFromWindow } from "./portal-today-ledger.js";
+// The near-miss strip ("Just below your line", GL-C3) was removed (owner, 2026-12-02): no statement, no section.
+import { raisedSql, placeToday } from "./portal-raise.js";
+import { ledgerMode, recordLink, archiveItem, loadNotShown, notShownLine, shownFromWindow } from "./portal-today-ledger.js";
 // Grade ledger GL-C5, RAISE_LIFT=on only: a lifted card moves to its placed section with a badge (two label reads, cached).
 import { liftOn, loadLift } from "./lift.js";
 // DUP_FOLD: duplicates under their original (dup-fold.js).
@@ -228,7 +228,7 @@ export async function todayView(vctx) {
   // Owner grades: OWNER_GRADES exactly "on" (owner-grades.js ownerGradesOn, written inline as lift.js does).
   let owner = env?.OWNER_GRADES === "on";
   const t1 = (own) => db.prepare(cardsSql(tickers, muted, { owner: own, shown })).bind(range.fromIso, range.toIso).all();
-  const [rowsRes, queue, runsRes, raisedRes, shelfRes] = await Promise.all([
+  const [rowsRes, queue, runsRes, raisedRes] = await Promise.all([
     // Fail-open (owner grades only): if T1 with the owner_score column fails, T1 again without it and no owner placement.
     owner ? (async () => t1(true))().catch((e) => { raiseWarnOnce("today", e); owner = false; return t1(false); }) : t1(false),
     db.prepare(queueSql(tickers)).first(),
@@ -236,8 +236,6 @@ export async function todayView(vctx) {
     // Fail-open: a T4 failure (in prepare, bind or all) regroups the range's own cards only.
     on ? Promise.resolve().then(() => db.prepare(raisedSql(tickers, muted, { owner, shown })).bind(range.fromIso, range.toIso).all())
       .catch((e) => { raiseWarnOnce("today", e); return null; }) : null,
-    // The near-miss strip: the 14 days before the range (fail-open: no strip).
-    shelfRows(db, env, { tickers, muted, now, from: range.fromIso }),
   ]);
   const lift = liftOn(env) ? await loadLift(env, { now }).catch(() => null) : null;
   const rows = rowsRes?.results || [];
@@ -286,7 +284,7 @@ ${showRejects && split.rejectCards.length ? html`<h2>Rejects</h2>${split.rejectC
 <h2>Quiet in this range</h2>
 ${quiet.length ? html`<p class="meta">No card at ${QUIET_MIN} or more.</p><ul class="names quiet">${quiet.map(([t, h]) => html`<li><a href="${h}">${t}</a></li>`)}</ul>`
     : segEmpty ? html`<p class="empty">No covered names in this segment.</p>` : html`<p class="empty">Every covered name has a card at ${QUIET_MIN} or more.</p>`}
-${comingUp(tickers, now)}${shelfStrip(shelfRes, { now, returnTo, more: shelfMore(ledger), lift })}
+${comingUp(tickers, now)}
 <h2>Elsewhere</h2>
 <ul class="names"><li><a href="/p/competitors">Competitors</a></li><li><a href="/p/industry">Industry</a></li><li><a href="/p/rare">Rare finds</a></li>${ledger ? archiveItem() : ""}</ul>`;
   return { title: "Today", active: "today", body };

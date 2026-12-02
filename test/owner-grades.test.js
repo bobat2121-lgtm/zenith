@@ -248,7 +248,8 @@ test("W-F3-17: a third agreeing owner raise answers the source lift it moved, wi
   assert.equal(reads[0][0], lift.LIFT_LABELS_OWNER_SQL.coverage);
   assert.deepEqual(reads[0][1], [new Date(NOW - TUNE.MAX_AGE_DAYS * DAY).toISOString()]);
   const L = r.body.lift;
-  assert.deepEqual(Object.keys(r.body), ["ok", "feedback_id", "grade_id", "ticker", "reason", "lift"]);
+  assert.deepEqual(Object.keys(r.body), ["ok", "feedback_id", "grade_id", "ticker", "reason", "label", "lift"]);
+  assert.equal(r.body.label, "medium", "80 over Claude's 50: different labels, the grade's own");
   assert.deepEqual({ ...L, after: L.after > 0 }, { scope: { kind: "source", key: "syn_s" }, n_agree: 3, of: 3, before: 0, after: true, in_force: false });
   assert.equal(L.after, scopeOffset([0, 1, 2].map(() => ({ r: 20, age: 0 })), { kind: "source" }).from_grades);
   // The row and its audit carry the grade.
@@ -284,7 +285,7 @@ test("W-F3-17: a failing lift read answers lift null with the grade saved; the a
   const third = await call(ok, "POST", "/v1/aux/feedback", { item_id: auxCard(env, 50, { source_key: "syn_x", entity_key: "thirdco" }), owner_score: 80 });
   const reads = afterAudit(ok.DB.log);
   assert.deepEqual(reads.map(([s]) => s), [lift.LIFT_LABELS_OWNER_SQL.aux]);
-  assert.deepEqual(Object.keys(third.body), ["ok", "feedback_id", "grade_id", "reason", "lift"]);
+  assert.deepEqual(Object.keys(third.body), ["ok", "feedback_id", "grade_id", "reason", "label", "lift"]);
   assert.deepEqual({ ...third.body.lift, after: third.body.lift.after > 0 }, { scope: { kind: "source", key: "syn_x" }, n_agree: 3, of: 3, before: 0, after: true, in_force: false });
 });
 
@@ -339,7 +340,7 @@ test("a rubric band table that does not parse leaves the modules loadable: label
     writeFileSync(join(dir, "owner-grades.js"), src("owner-grades.js"));
     writeFileSync(join(dir, "rubric.generated.js"), `export const CORE = ${JSON.stringify("# Synthetic rubric\n\nno band table here\n")};\nexport const AUX_RUBRIC = null;\n`);
     writeFileSync(join(dir, "lib.js"), "export const json = (b, s = 200) => new Response(JSON.stringify(b), { status: s, headers: { 'content-type': 'application/json' } });\n" +
-      "export const nowIso = (t = Date.now()) => new Date(t).toISOString();\nexport const universeOf = () => 'u1';\n");
+      "export const nowIso = (t = Date.now()) => new Date(t).toISOString();\nexport const universeOf = () => 'u1';\nexport const DIRECTION_POINTS = 10;\n");
     writeFileSync(join(dir, "lift.js"), "export const liftOn = () => false; export const liftSql = (lift, o) => o.score; export const buildLift = () => ({}); export const scopeStats = () => ({});\n" +
       "export const LIFT_LABELS_OWNER_SQL = {}; export const LIFT_MAX_SCOPES = 200; export const LIFT_PARAMS = {}; export const TUNE = { K: 3, MAX_AGE_DAYS: 120 }; export const round1 = (x) => x;\n");
     const sb = await import(pathToFileURL(join(dir, "score-bands.js")).href);

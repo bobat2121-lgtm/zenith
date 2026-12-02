@@ -8,6 +8,7 @@
 // Motion stops under prefers-reduced-motion.
 import { html, raw, ZONES } from "./portal-html.js";
 import { ICONS, FONT_CSS } from "./portal-icons.generated.js";
+import { DIRECTION_POINTS } from "./lib.js";
 // Icon links carry the file's hash (?v=), so a phone re-adding the home-screen shortcut fetches a changed icon
 // instead of a copy cached under the same address (the files are served immutable for 7 days).
 const ICON_180 = `/s/icon-180.png?v=${ICONS["icon-180.png"].sha8}`;
@@ -186,6 +187,7 @@ a.tick:hover,a.tk:hover{color:var(--text);border-color:var(--line2)}
 .delta{margin-left:auto;font-size:13px;font-weight:600;color:var(--text2);padding:4px 10px;border-radius:8px;background:rgba(255,255,255,.05);white-space:nowrap}
 .delta.up{color:#7FE0A6}.delta.dn{color:#FFB0A8}
 .mean{margin:8px 0 0;font-size:13.5px;color:var(--text2);min-height:20px}.mean b{color:var(--text);font-weight:600}
+.gdir{margin:2px 0 0;font-size:12.5px;color:var(--text3)}
 .sl{position:relative;margin:14px 4px 2px}.sl input[type=number]{width:6em;min-height:44px;padding:6px 10px;border-radius:10px;border:1px solid var(--line2);background:rgba(0,0,0,.25);color:var(--text);font-size:16px}
 .sl.on{height:66px;touch-action:none}
 .sl .zn{position:absolute;top:0;height:14px;font-size:10.5px;letter-spacing:.1em;text-transform:uppercase;color:var(--text3);font-weight:600;text-align:center;white-space:nowrap;overflow:hidden}
@@ -213,7 +215,7 @@ a.tick:hover,a.tk:hover{color:var(--text);border-color:var(--line2)}
 .lnk{font-size:13px;font-weight:600;color:var(--text2);padding:8px 4px;background:none;border:0;cursor:pointer;text-decoration:underline;text-decoration-color:rgba(183,194,212,.35);text-underline-offset:3px}
 .go{margin-left:auto;min-height:44px;padding:0 22px;border-radius:12px;background:var(--red-fill);color:#fff;font-weight:700;font-size:14.5px;border:0;cursor:pointer;box-shadow:0 6px 18px -6px rgba(225,6,0,.6),inset 0 1px 0 rgba(255,255,255,.2);transition:background 140ms,transform 120ms var(--ease)}
 .go:hover{background:#F00A00}.go:active{background:var(--red-press)}.busy .go{opacity:.6}
-.near,.dups{max-width:760px;margin:8px 0 12px;font-size:13px;color:var(--text3)}.near>summary,.dups summary{min-height:44px;display:flex;align-items:center;cursor:pointer;font-weight:600;color:var(--text2)}
+.dups{max-width:760px;margin:8px 0 12px;font-size:13px;color:var(--text3)}.dups summary{min-height:44px;display:flex;align-items:center;cursor:pointer;font-weight:600;color:var(--text2)}
 .dups ul{margin:0;padding-left:18px;overflow-wrap:anywhere}
 a.loadmore,.pair button,.dates button,.signin button,footer button{display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:0 18px;border:1px solid var(--line2);border-radius:999px;text-decoration:none;color:var(--text);background:rgba(255,255,255,.04);font:inherit;font-weight:600;cursor:pointer}
 .app>footer{grid-column:2;padding:0 40px 40px;max-width:840px;color:var(--text3);font-size:13px}footer form{display:inline}footer button{min-height:36px;padding:0 12px;font-size:12.5px}
@@ -337,7 +339,6 @@ const ZONE_DATA = JSON.stringify(ZONES.map((z) => [z.lo, z.hi, z.band, z.label, 
 const LABEL_DATA = JSON.stringify(LABEL_MAP);
 
 // The page script (progressive enhancement; every feature works or degrades with JavaScript off):
-//   - the shelf's Raise form (form.lbl) posts without a reload;
 //   - the Grade panel: slider, steppers, Reset, the growing note, and the JSON post to the label route;
 //   - approved logos fade in over the monograms (GET /p/logo once, then /p/logo/<key>?v=<sha8>);
 //   - Next up: "Show all" in the rail, the phone strip's bottom sheet;
@@ -349,6 +350,7 @@ const SCRIPT = `
   D.documentElement.classList.add("js");
   var ZONES = ${ZONE_DATA};
   var LABELS = ${LABEL_DATA};
+  var DIR = ${DIRECTION_POINTS};
   var reduce = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   var zoneOf = function (v) { for (var i = 0; i < ZONES.length; i++) if (v >= ZONES[i][0] && v <= ZONES[i][1]) return ZONES[i]; return null; };
   var labelFor = function (v) { for (var i = 0; i < LABELS.length; i++) if (v >= LABELS[i][0]) return LABELS[i][1]; return null; };
@@ -372,30 +374,6 @@ const SCRIPT = `
     toastT = setTimeout(function () { t.classList.remove("on"); }, 4000);
   };
   var setZone = function (node, band) { node.className = node.className.replace(/\\bz-[a-z]+/g, "").trim() + " z-" + band; };
-
-  // The shelf's Raise (label medium on the shown grade's ticker). Its first submit button is a disabled placeholder,
-  // so Enter labels nothing.
-  D.addEventListener("submit", function (e) {
-    var form = e.target;
-    if (!form.classList || !form.classList.contains("lbl")) return;
-    var btn = e.submitter;
-    if (!btn || !btn.value) return;
-    e.preventDefault();
-    var status = form.querySelector(".status");
-    var noteEl = form.querySelector("input[name=note]");
-    var note = noteEl ? noteEl.value.trim() : "";
-    var body = { item_id: Number(form.dataset.item), label: btn.value };
-    if (form.dataset.ticker) body.ticker = form.dataset.ticker;
-    if (note) body.note = note;
-    form.classList.add("busy");
-    post(form.dataset.endpoint, body, function (s, j) {
-      if (s >= 200 && s < 300) {
-        form.querySelectorAll("button").forEach(function (b) { b.classList.toggle("on", b === btn); });
-        status.textContent = "Labelled " + btn.textContent.toLowerCase();
-      } else status.textContent = "Not saved: " + (j.error || (s ? "HTTP " + s : "network error"));
-      form.classList.remove("busy");
-    });
-  });
 
   // The Grade panel.
   var MAJ = [10, 40, 70, 90], MIN = [20, 30, 50, 60, 80, 100];
@@ -442,6 +420,13 @@ const SCRIPT = `
     var step = form.querySelector(".step"), rs = form.querySelector(".rs");
     step.hidden = false; rs.hidden = false;
     var cur = start, lastZone = null, drag = false;
+    // Grading direction (lib.js DIRECTION_POINTS; the label route decides with the score it reads itself): one quiet
+    // line when the grade shares Claude's label but lies DIR or more points from it (never in Noise: it stays noise).
+    var gd = el("p", "gdir"); gd.hidden = true; mEl.parentNode.insertBefore(gd, mEl.nextSibling);
+    var dirOf = function (v) {
+      if (claude === null || labelFor(v) !== labelFor(claude) || labelFor(v) === "noise" || Math.abs(v - claude) < DIR) return "";
+      return v < claude ? "too high" : "too low";
+    };
     var paint = function (v) {
       cur = v; range.value = String(v);
       var z = zoneOf(v);
@@ -464,6 +449,8 @@ const SCRIPT = `
         dEl.className = "delta" + (d > 0 ? " up" : d < 0 ? " dn" : "");
       }
       go.textContent = "Grade " + v;
+      var dw = dirOf(v);
+      gd.textContent = dw ? "Tells the grader: " + dw : ""; gd.hidden = !dw;
     };
     var snap = function (v) {
       for (var i = 0; i < MAJ.length; i++) if (Math.abs(v - MAJ[i]) <= 2) return MAJ[i];
@@ -512,6 +499,7 @@ const SCRIPT = `
         start = v;
         ta.value = ""; fit();
         var text = "Graded " + v + " · " + z[3] + ".";
+        if (j.label === "too_high" || j.label === "too_low") text += " Tells the grader: " + (j.label === "too_high" ? "too high" : "too low") + ".";
         var lift = j.lift;
         if (lift && lift.scope && lift.after > lift.before) text += " Similar cards on this " + lift.scope.kind + " rise +" + lift.after + (lift.in_force ? "." : " once the lift is on.");
         else if (lift && lift.scope && claude !== null && v > claude && lift.n_agree < lift.of) text += " Raise " + lift.n_agree + " of " + lift.of + " on this " + lift.scope.kind + ".";

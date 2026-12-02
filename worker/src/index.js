@@ -137,7 +137,7 @@ import { earningsAdmin, earningsAdminRoute } from "./earnings-admin.js"; // EARN
 import { earningsCalendar } from "./earnings-calendar.js"; // EARNINGS: expected and released earnings events on GET /v1/calendar (app and admin roles)
 import { earningsOn } from "./earnings-mode.js";
 import { logoAdmin } from "./logo-admin.js"; // Eclipse: approve a portal logo (admin); the portal reads them (portal-logo.js)
-import { ownerGradesOn, hasOwnerScore, parseOwnerScore, ownerLiftOf, scaleRoute, tuneStateRoute, overOwnerBudget, ownerFloorSql } from "./owner-grades.js"; // Owner grades 1-100, upward only (dark: OWNER_GRADES=on)
+import { ownerGradesOn, hasOwnerScore, parseOwnerScore, storedOwnerLabel, ownerLiftOf, scaleRoute, tuneStateRoute, overOwnerBudget, ownerFloorSql } from "./owner-grades.js"; // Owner grades 1-100, upward only (dark: OWNER_GRADES=on)
 
 // Exported for the /v1 auth walk (test/v1-auth-walk.test.js); no behaviour change.
 export const ALLOW = {
@@ -459,7 +459,8 @@ async function feed(env, url, opts = {}) {
   // (keep) and the grade. Off, or the fail-open pass (opts.plain), build today's text exactly.
   const ownerOn = !opts.plain && ownerGradesOn(env);
   const keep = ownerOn && tuned && lift && !opts.noKeep ? liftSql(lift, { pipeline: "coverage", score: SCORE, label: "NULL", source: "i.source_key", company: "COALESCE(g.ticker, i.ticker)" }) : null;
-  const base = ownerRank(SCORE, "lf.label");
+  // Grading direction: with owner grades on, a Too high / Too low graded 90+ keeps High's privileges (lib.js ownerRank).
+  const base = ownerRank(SCORE, "lf.label", ownerOn ? "lf.owner_score" : null);
   const owner = tuned ? raiseRank(base, SCORE, "lf.label", ownerOn ? "lf.owner_score" : null, keep) : base;
   // CASE, not a bare comparison: an ungraded item (g.band NULL) is 0, not NULL.
   // Phase 0 gates (e): an undated card never pins as a fresh Lead, unless the owner marked it High.
@@ -618,6 +619,22 @@ async function feedback(env, body, who) {
     return json({ error: `${label} needs a scored grade to compare against` }, 400);
   }
   const labelTicker = grade?.ticker ?? item.ticker;
+  // Grading direction (owner grades only; owner-grades.js directionLabel): Claude's current score for this item and
+  // ticker, read here, never taken from the body. Without grade_id the grade found above is the current one (the
+  // primary grade, or the one the feed shows under the ticker). With grade_id (the app always sends it) a direction is
+  // told only when that grade is the current one: the row is stored against the sent grade, and a direction against
+  // another score would read the wrong way beside it in /v1/labels (graded_score) and tune-math. A stale grade_id
+  // stores labelFor(grade) as before; the cross-ticker check is one more read, the primary one none.
+  if (own) {
+    let current = grade;
+    if (body?.grade_id != null && body.grade_id !== "") {
+      const shown = labelTicker !== item.ticker
+        ? await env.DB.prepare(`SELECT g.id, g.score FROM items i JOIN grades g ON g.id = ${SHOWN_GRADE} WHERE i.id = ?`).bind(labelTicker, itemId).first()
+        : item.grade_id == null ? null : { id: item.grade_id };
+      current = shown?.id != null && Number(shown.id) === Number(grade.id) ? grade : null;
+    }
+    label = storedOwnerLabel(own, current?.score);
+  }
   const note = body?.note ? String(body.note).slice(0, 1000) : null;
   // The audit's before: the latest earlier label of this item under this ticker (a correction supersedes it).
   const prev = await env.DB.prepare("SELECT id, label, reason FROM feedback WHERE item_id = ? AND ticker = ? ORDER BY id DESC LIMIT 1")
@@ -634,7 +651,8 @@ async function feedback(env, body, who) {
     after: { feedback_id: res.meta.last_row_id, label, reason: why.reason, grade_id: grade?.id ?? null, has_note: note != null, ...(own ? { owner_score: own.owner_score } : {}) },
   });
   const out = { ok: true, feedback_id: res.meta.last_row_id, grade_id: grade?.id ?? null, ticker: labelTicker, reason: why.reason };
-  // Owner grades: one read after the grade is saved, the lift it moved (null when that read fails).
+  // Owner grades: the label stored, then one read after the grade is saved, the lift it moved (null when that read fails).
+  if (own) out.label = label;
   if (own) out.lift = await ownerLiftOf(env, "coverage", res.meta.last_row_id, { now });
   return json(out);
 }

@@ -115,16 +115,16 @@
    "sql": "344ba1afa36f6ef6ff7d4275e35da9b0c7dcd09e88ff6aff106977b9db83457c"
   },
   "/p/today": {
-   "body": "200 2408de1d8ca1159bfe84883c782c183ab76230c214c1de2d6dbc54e637e57717",
-   "sql": "d32b8b7e863b1cc0df86e2ecb2ba8960e444de4d0e0c0d0768ad169837642539"
+   "body": "200 6daec525e1c71822f18e9fd87821ca6e553897ddc2d0cefe58a499d1509d4210",
+   "sql": "28fe5da79000542b1f8403bd948e67c37b358b1cf810eafab5efeedecbcb33d4"
   },
   "/p/today?range=14d": {
    "body": "200 48bc8de14f22e4b94f6f9d66e1ce0cb5b8eb12ea13fe7a037fcbde0e5a471743",
    "sql": "28fe5da79000542b1f8403bd948e67c37b358b1cf810eafab5efeedecbcb33d4"
   },
   "/p/today?rejects=1": {
-   "body": "200 bde8ba479a19e2758c519f9843175f0f3f42c399d73295f0ac2333d066c9dce4",
-   "sql": "d32b8b7e863b1cc0df86e2ecb2ba8960e444de4d0e0c0d0768ad169837642539"
+   "body": "200 ab6a73158a7d072ab4bb14840b59e537a7ed8b37c8e08ce7695c4fa422506b62",
+   "sql": "28fe5da79000542b1f8403bd948e67c37b358b1cf810eafab5efeedecbcb33d4"
   },
   "/v1/item?kind=coverage&id=<o1>": {
    "body": "200 03d333ec9b324452a7035aa573bc1f3a7bba0033f95716e05c07a1cfa7968895",

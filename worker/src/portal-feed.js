@@ -4,8 +4,8 @@
 //            2026-12-01: no Signal choice on these tabs, and an old ?signal= link is ignored): recent Leads
 //            pinned first, then newest; the owner's High always in, Noise out, Medium and Too low raised to
 //            the 70 line while the feed answers raise_on, the gentle lift while it is on, a demoted source
-//            15 points lower. The near-miss shelf ("Just below your line", /v1/near-miss) sits above the
-//            cards with unlabelled cards graded 40 to 59.
+//            15 points lower. No near-miss shelf (owner, 2026-12-02): those cards stay on Latest and the
+//            Company page, and GET /v1/near-miss still serves the app.
 //   Latest   order=newest: everything not skipped, newest first, pending included.
 //   Paging   as the app's Load more: 40 cards, then 40 more per step, up to 200 (limit=).
 // The cards come from the very handlers those routes answer with (index.js feed and auxiliary.js
@@ -16,7 +16,6 @@
 import { html, itemCard } from "./portal-html.js";
 import { denied } from "./portal-stub.js";
 import { fmtAge, etParts } from "./et.js";
-import { nearMissRoute } from "./near-miss.js";
 // Eclipse: Next up (the corporate events of the next 30 days, per tab), the rail and the phone strip.
 import { loadNextUp, nextUpRail, nextUpStrip } from "./portal-nextup.js";
 
@@ -26,10 +25,6 @@ export const FOR_YOU_MIN = 60;
 export const FOR_YOU_LABEL = "Balanced 60+";
 export const PAGE_SIZE = 40;
 export const MAX_LIMIT = 200;
-// The near-miss shelf ends just under For You's line, as zenith_feed.py near_miss_params does at 60.
-export const NEAR_MAX = FOR_YOU_MIN - 1;
-export const NEAR_LIMIT = 12;
-const NEAR_MORE = "/p/today?range=14d";
 
 const PAGES = {
   coverage: { kind: "coverage", title: "Coverage", path: "/p/coverage", feed: "coverage", name: "Coverage" },
@@ -81,7 +76,7 @@ function shortName(it) {
 
 const isNum = (v) => typeof v === "number" && Number.isFinite(v);
 
-// One feed (or near-miss) row as the itemCard row plus its badges and meta, as the app's card_html draws it.
+// One feed row as the itemCard row plus its badges and meta, as the app's card_html draws it.
 export function cardOf(it, kind) {
   const aux = kind === "aux";
   // The source itself is the card's source line now (in plain words); a counterparty role stays a tag. An aux
@@ -162,28 +157,6 @@ async function readJson(res) {
   return j && typeof j === "object" && Array.isArray(j.items) ? j : null;
 }
 
-// The shelf in For You, fail-open: any error, the switch off or no rows draws nothing.
-async function nearShelf(vctx, page, st, ctx) {
-  if (st.mode !== "foryou") return "";
-  const { env } = vctx;
-  let data;
-  try {
-    const qs = new URLSearchParams({ kind: page.kind, max_score: String(NEAR_MAX), limit: String(NEAR_LIMIT) }).toString();
-    data = await readJson(await nearMissRoute(env, new URL(`https://zenith.internal/v1/near-miss?${qs}`), { tickers: vctx.tickers || [], muted: vctx.muted }));
-  } catch {
-    return "";
-  }
-  if (!data || data.off) return "";
-  const seen = new Set();
-  const items = data.items.filter((it) => it && Number.isInteger(it.item_id) && !seen.has(it.item_id) && seen.add(it.item_id));
-  if (!items.length) return "";
-  const does = ctx.raiseOn ? "A Medium label puts a card in For You." : "A Medium label is kept; the card stays here.";
-  return html`<details class="near"><summary>Just below your line · ${items.length}${data.more === true ? "+" : ""}</summary>
-<p class="feedcap">Graded 40-${data.max_score} in the last 14 days, not labelled, below For You's ${FOR_YOU_LABEL} line. ${does}</p>
-${items.map((it) => { const c = cardOf(it, page.kind); return itemCard(c.row, { kind: page.kind, now: ctx.now, extra: c.extra, returnTo: ctx.returnTo, grade: ctx.grade }); })}${
-  data.more === true ? html`<p><a class="loadmore" href="${NEAR_MORE}">More below your line</a></p>` : ""}</details>`;
-}
-
 // The For You groups: the leading run of Leads (the feed pins recent Leads first), then the rest newest first. Latest:
 // the cards by day first seen (Today, Yesterday, Earlier). Headers only: the feed's own order is never changed.
 const BAND_SW = { lead: "z-lead", digest: "z-digest", borderline: "z-borderline", reject: "z-reject" };
@@ -244,8 +217,7 @@ function feedView(key) {
       return { title: page.title, active: key, head, rail: rail(null),
         body: html`${strip ? strip.strip : ""}<p class="empty">${page.name} feed unavailable. Try again.</p>${strip ? strip.sheet : ""}` };
     }
-    const ctx = { now, returnTo, grade: vctx.grade ?? null, raiseOn: data.raise_on === true };
-    const shelf = await nearShelf(vctx, page, st, ctx);
+    const ctx = { now, returnTo, grade: vctx.grade ?? null };
     const items = data.items;
     // Duplicates shown on their own come outside the feed's limit: only the other cards say whether a full page came back.
     const fetched = items.filter((it) => !it?.dup_check).length;
@@ -257,7 +229,7 @@ function feedView(key) {
       ? html`<p><a class="loadmore" href="${hrefOf(page.path, { ...st, limit: st.limit + PAGE_SIZE })}">Load more</a></p>` : "";
     const empty = html`<p class="empty">Nothing here yet. The grader routine runs hourly; ungraded items show in Latest.</p>`;
     return { title: page.title, active: key, head, rail: rail(items),
-      body: html`${strip ? strip.strip : ""}${shelf}${cards.length ? cards : empty}${more}${strip ? strip.sheet : ""}` };
+      body: html`${strip ? strip.strip : ""}${cards.length ? cards : empty}${more}${strip ? strip.sheet : ""}` };
   };
 }
 

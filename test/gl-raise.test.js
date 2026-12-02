@@ -40,7 +40,9 @@ test("RC-2: raiseRank wraps ownerRank: Medium and Too low rank max(score, 70); H
   assert.equal(r.score, `(CASE WHEN (L IN ('medium','too_low')) THEN MAX(COALESCE(S, ${line}), ${line}) ELSE ${owner.score} END)`);
   const o = raise.raiseRank(owner, "S", "L", "lf.owner_score");
   assert.equal(o.raised, r.raised, "an owner grade never takes a card out of the raise rule");
-  assert.equal(o.score, `(CASE WHEN lf.owner_score >= 30 THEN MAX(COALESCE(${r.score}, lf.owner_score), COALESCE(S, lf.owner_score), lf.owner_score) ELSE ${r.score} END)`);
+  // The owner arm: a Too low carrying an owner grade has no rank of its own (grading direction, 2026-12-02).
+  const owned = `(CASE WHEN (L = 'medium' OR (L = 'too_low' AND lf.owner_score IS NULL)) THEN MAX(COALESCE(S, ${line}), ${line}) ELSE ${owner.score} END)`;
+  assert.equal(o.score, `(CASE WHEN lf.owner_score >= 30 THEN MAX(COALESCE(${owned}, lf.owner_score), COALESCE(S, lf.owner_score), lf.owner_score) ELSE ${owned} END)`);
   assert.doesNotMatch(r.raised, /IS NULL/, "no owner-grade test without the 4th argument");
   // The SQL it builds: max(score, 70) for a raise, the High rule kept, NULL scores at the rank.
   const db = new D1({ migrations: false });
@@ -75,6 +77,19 @@ test("RC-3: raiseMark and placedBand", () => {
   assert.deepEqual(["lead", "digest", "borderline", "reject", "waiting"].map((b) => P(b, "medium")), ["lead", "digest", "digest", "digest", "digest"]);
   assert.deepEqual(["lead", "digest", "borderline", "reject", "waiting"].map((b) => P(b, "too_low")), ["lead", "digest", "digest", "digest", "digest"]);
   for (const l of ["low", "noise", "too_high", null]) assert.deepEqual(["lead", "borderline", "reject"].map((b) => P(b, l)), ["lead", "borderline", "reject"]);
+  // Grading direction: a Too low carrying an owner grade has no rank (its grade places it); without one, as above.
+  assert.deepEqual(["lead", "digest", "borderline", "reject", "waiting"].map((b) => P(b, "too_low", 45)), ["lead", "digest", "borderline", "reject", "waiting"]);
+  assert.deepEqual(["borderline", "reject"].map((b) => P(b, "too_low", null)), ["digest", "digest"]);
+  assert.deepEqual(m({ score: 33, label: "too_low", owner_score: 45 }, { ownerScores: true, floor: 60 }), { raised: 1, raised_in: 0 }, "45 over 33: raised, not into For You");
+  assert.deepEqual(m({ score: 5, label: "too_low", owner_score: 20 }, { ownerScores: true, floor: 60 }), { raised: 0, raised_in: 0 }, "20 over 5: under 30, no rank");
+  assert.deepEqual(m({ score: 55, label: "too_low" }, { ownerScores: true }), { raised: 1, raised_in: 1 }, "a Too low with no grade keeps the rule");
+  assert.deepEqual(m({ score: 80, label: "too_high", owner_score: 70 }, { ownerScores: true, floor: 60 }), { raised: 0, raised_in: 0 });
+  assert.equal(raise.labelRank("too_low", 45), null);
+  assert.equal(raise.labelRank("too_low", null), 70);
+  assert.equal(raise.labelRank("too_low", ""), 70);
+  assert.equal(raise.labelRank("medium", 75), 70);
+  assert.equal(raise.labelRank("high", 95), 90);
+  assert.equal(raise.labelRank("too_high", 20), null);
 });
 
 // The brief's import closure, with .json, generated files and dynamic import("./x") calls.

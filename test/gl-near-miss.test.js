@@ -274,7 +274,7 @@ test("NM-5: plans: N1 searches idx_items_seen with no temp B-tree, N2 aux_items_
   assert.doesNotMatch(a, /USE TEMP B-TREE/);
   assert.doesNotMatch(a, /SCAN (i|g|f|c)\b/);
   // Every statement of this lane carries the marker.
-  for (const sql of [nm.nearMissSql([T], MUTED_SQL), nm.auxNearMissSql(MUTED_SQL), nm.shelfSql([T], MUTED_SQL)]) assert.match(sql, /^SELECT \/\* gl-c \*\//);
+  for (const sql of [nm.nearMissSql([T], MUTED_SQL), nm.auxNearMissSql(MUTED_SQL)]) assert.match(sql, /^SELECT \/\* gl-c \*\//);
 });
 
 test("NM-6: NEAR_MISS=off: an empty answer with off: true and no prepare call; any other value is on", async () => {

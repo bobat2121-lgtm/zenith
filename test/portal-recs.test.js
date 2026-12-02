@@ -296,29 +296,32 @@ const { FONT_CSS } = await import("../worker/src/portal-icons.generated.js");
 const sha = (s) => createHash("sha256").update(String(s).replace(ICON_V, "$1").split(FAVICON).join("")
   .split(FONT_CSS || "\u0000no-fonts\u0000").join("")).digest("base64url");
 const shellOf = (text) => text.slice(0, text.indexOf("<main>")) + text.slice(text.indexOf("</main>"));
+// PAGE_BEFORE and SHELL_BEFORE re-pinned on 2026-12-02 for the shell change of the grading-direction hint line and the
+// near-miss shelf removal (shell CSS and script only); re-pinned again 2026-12-02 when the hint line stopped telling a
+// direction in the noise bucket (the shell script's dirOf only); the RECS checks below are unchanged.
 const PAGE_BEFORE = {
-  "session/-": "32APFeV_o7mOx9FGlnLMT2PCZp7REmVmz9CgfIpRu9E",
-  "session/today": "oJpOADxTJFKym33hSH0LqhiJr9HtlEt2l5XfgVdTIa0",
-  "session/brief": "7zChLfgo-87oXHhbsdtNvC7bn3jlPpKnWBKF6Jm_2K4",
-  "session/rare": "rlzoGbIJjcVvmd4eCsiu1jOAj4HXujzLN2N1Dbq76Nc",
-  "-/-": "r-RwrFTzyHWsfNSoi7VzADMoRCqXQRCq9J2IaIMInp4",
-  "-/today": "F9X5-_mvv9xJeQSx6Eq-6pakBT4j_m55Rk103GFrhDc",
-  "-/brief": "7LsCdh2tM5JIPlnhFnDG_aUezmPCTr1nQpGNI9UnMTE",
-  "-/rare": "ywyA6FkclH4KVfgDOjBEYyn3Yn1mAZ3hbMJcXjtm_Ww",
-  bare: "c8JV2BikeV1kvUJzwNjGOkEcz9D395TYoWs_mmBNXl4",
+  "session/-": "zEamnmYk_g-zePLjBd1nPxYfvfp6pgXIFaOQImggEVo",
+  "session/today": "AcTc6Ezve5jcDsVuv6gQv0cRodEfVxX8Bem7qC88b-E",
+  "session/brief": "q1fjdBHT66pca-dgfk3AVa6bmIzHX49RWP0kMPBk6yo",
+  "session/rare": "2ZRjSe6utjI6fX9GfUlBB0lJ6jyXs9Rw8Xl6txAWpkg",
+  "-/-": "K6AwAeaJQJzZ4kSh45PPk6jIFJLgnzcz2U-evZX0niw",
+  "-/today": "JnjyXgcUHHkp9e1VkpjZB1KqvfVTHDXzv6OqJPzPxcw",
+  "-/brief": "2brVHsGOtcoa6RZPSD7hcY6GGjtVGqk3GWV7SH58luk",
+  "-/rare": "RkOjjEq5ENan8q5LoBHsr3w4psdJkuPbpgbPIGRn0c4",
+  bare: "jK_z4b0o6SFbVk90vINXXMqzIJ2XRzlTEd3z4Z5yITw",
 };
 const SHELL_BEFORE = {
-  "/p/today": [200, "kQLi6ptjvRwF4zBN087LYeayv0kbawbSim16Hoiyv1g"],
-  "/p/c": [200, "21NTTCAX4KVspmO5iBuW05MvsWHxjqfPp5Hw8dqJGpU"],
-  "/p/c/TST": [200, "btPSgZO6JoFheemosMD4Ehf_wMCsqvfnEIwiCKkLTjI"],
-  "/p/competitors": [200, "2s6xoAdd0QftKN9NQm-aEV7PyQYa8burJNL-zNjirUU"],
-  "/p/industry": [200, "_DYlzoslRPjHNI5iUsO3bbjAw79vUnlaz4Mmiq5kF9E"],
-  "/p/rare": [200, "1-Ng6G-ShUSVRK71uslSijD4M78H-8ZR74wYIVsko54"],
-  "/p/search": [200, "8zJZNA7hdr7eYTjO25Yw_4Kx0aXL_lUCqFnDhZX1A3Y"],
-  "/p/brief": [200, "QrXlMrMsQiop4ivxOi5fhRTd8ePLB7g7Yo6c_OMZoco"],
-  "/p/item": [404, "gwaTZn06HtilCU0C89Kea3anSdLez4ExAxnCSInLfZQ"],
-  "/p/archive": [200, "l3VMx-BbKhZPyEKrn-QmGiVD-0oMuRT94yXvIoBbv9k"],
-  "/p/pair": [200, "ujUGEYt0r8VFq4X9nhZldg29XejyJsGjocsIA3ceeNs"],
+  "/p/today": [200, "LE6sk1hm_0IuQMHv2SZg6xT2pHM0sUcPgiDewvSsPDc"],
+  "/p/c": [200, "57H51GuacCx3GXIA-1_NDjbG7l-x81Gq0dXF_XjR3os"],
+  "/p/c/TST": [200, "_oJu3ev-atBS_vHFc3FazRs9FmQ8cZnNxS-oIfs5uEM"],
+  "/p/competitors": [200, "wew4H3qNcaL1k3p7GXpCgTs-81dk9BHGLKOF1VK86ic"],
+  "/p/industry": [200, "Kfa7lDhZviIjlu0bOqXb_x9PEIY47KH-KRYbtpbNTkM"],
+  "/p/rare": [200, "8b2jYfDVClUfZauEvigtnx1M0uO9D3lxSaY-gWCKKAo"],
+  "/p/search": [200, "TqsysOviUIQBaHeYN2Bv1sZIfxqUd1Udgx9oG5qOgA0"],
+  "/p/brief": [200, "GYfExN_3lRcH5jr3XfAxq9fng95Mog7MrjzEXh0Dl2I"],
+  "/p/item": [404, "fsaUXKtAeBN1zSOwxB3N3Ztjvyy_j-LbETVVSl8qUTY"],
+  "/p/archive": [200, "YAp7LpmuVIcCfhmrjLRzVZ2Qjxzy0VJRZzxFXhe0Uks"],
+  "/p/pair": [200, "Ih0tJUNCJu-pRITjqVyhdqwa7qJQszxWPLFtVBrDYjM"],
 };
 
 test("W-RE3-5: with RECS unset every page is byte-identical to the pinned shell; with RECS=on it differs only by the two Recommendations links", async (t) => {

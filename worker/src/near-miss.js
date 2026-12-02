@@ -7,15 +7,13 @@
 //     default 69), days (1-14, default 14), limit (1-50, default 12), tickers (coverage
 //     only: a comma list of up to 30 tickers). Answer: { kind, days, min_score, max_score,
 //     items, more }; more is true when a row beyond limit exists (the statement reads limit + 1).
-//   Portal Today (portal-today.js, portal-raise.js shelfStrip): the same coverage
-//     statement, bound to the 14 days before the range start.
+//   The portal's own shelf and Today strip were removed (owner, 2026-12-02); the route still serves the app.
 // Primary grades only, scored by the grader (a demoted source's 70-84 card and a
 // cross-ticker grade at 40-69 are not on the shelf). The feed's hides apply: skipped,
 // held, muted source, outside the universe; on aux also the duplicate, covered and
 // rival-twin bands. The mute fragment and the universe are passed in (the views.js
 // pattern), so this module imports lib.js and lift.js only and portal modules may import it.
-// Kill switch: NEAR_MISS=off (secret): the route answers an empty list with no D1 call
-// and Today draws no strip.
+// Kill switch: NEAR_MISS=off (secret): the route answers an empty list with no D1 call.
 // GL-C5, RAISE_LIFT=on only: each item gains `lifted` (lift.js; 0 when none), a badge field.
 // The statement, the cards and their order are the same: the lift never removes a shelf card.
 import { json, nowIso, universeSql, HELD_SQL, auxBandShownSql, olderEventDate } from "./lib.js";
@@ -68,11 +66,6 @@ export function auxNearMissSql(muted) {
  ORDER BY i.nm_first_seen DESC, i.id DESC LIMIT ?4`;
 }
 
-// Portal Today's strip statement: N1 with no ticker filter.
-export const shelfSql = (tickers, muted) => nearMissSql(tickers, muted);
-// The strip's window start: 14 days before now. Today skips the strip when the range
-// starts at or before it (a 14-day range already lists those cards).
-export const shelfFrom = (now) => new Date(now - NEAR_DAYS * DAY).toISOString();
 
 const parseList = (s) => { try { const v = JSON.parse(s || "[]"); return Array.isArray(v) ? v : []; } catch { return []; } };
 // An integer parameter: the default when absent or not a number, else clamped.

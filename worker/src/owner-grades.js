@@ -4,22 +4,26 @@
 // With it on:
 //   - POST /v1/feedback and /v1/aux/feedback accept owner_score (an integer 1-100). The label
 //     stored beside it is labelFor(owner_score) (score-bands.js), so every label reader keeps
-//     working; a label sent with it must be that label. The answer gains `lift`: how this grade
-//     moved the card's source or company toward the gentle lift (lift.js), one read.
+//     working; a label sent with it must be that label. Grading direction (2026-12-02): when the
+//     grade and Claude's current score share that label (low, medium or high, never noise) but lie 10+ points apart, the label stored
+//     is too_high or too_low instead (storedOwnerLabel; the route reads the score itself). The
+//     answer gains `label` (the one stored) and `lift`: how this grade moved the card's source or
+//     company toward the gentle lift (lift.js), one read.
 //   - A grade of 30 or more places its card at the larger of its own placement and the grade
 //     (raise.js raiseRank, portal-raise.js placeToday); a grade below never lowers a card.
-//     1-29 is a Noise label, today's hide.
+//     1-29 is a Noise label, today's hide (always: a noise-bucket grade never tells a direction, owner 2026-12-02).
 //   - A grade above the score the owner saw counts as a raise for the lift (lift.js).
 // Routes: GET /v1/scale (the scale, the fixed note, the label map and the lift parameters; no
 // read, the same answer with the switch off) and GET /v1/tune/state (the lift in force and the
 // weekly owner-vs-Claude gap; 409 with no read while the switch is off). Both app and admin.
 // Imports lib.js, score-bands.js and lift.js only (nothing here sends or writes).
-import { json, nowIso, universeOf } from "./lib.js";
+import { json, nowIso, universeOf, DIRECTION_POINTS } from "./lib.js";
 import { labelFor, isOwnerScore, OWNER_LABEL_MAP, SLIDER_NOTE, sliderZones } from "./score-bands.js";
 import { liftOn, liftSql, buildLift, scopeStats, LIFT_LABELS_OWNER_SQL, LIFT_MAX_SCOPES, LIFT_PARAMS, TUNE, round1 } from "./lift.js";
 
 // One mapping only: score-bands.js's, re-exported unchanged.
 export { labelFor, isOwnerScore, OWNER_LABEL_MAP } from "./score-bands.js";
+export { DIRECTION_POINTS };
 
 export const ownerGradesOn = (env) => env?.OWNER_GRADES === "on";
 export const OWNER_GRADES_OFF = "owner grades are off";
@@ -71,6 +75,31 @@ export function parseOwnerScore(body) {
   }
   return { ok: true, owner_score: o, label };
 }
+
+// Grading direction (owner, 2026-12-02). An owner grade whose label is the label of Claude's score (labelFor of
+// both), but at least DIRECTION_POINTS (lib.js) away from that score, tells the grader the score was too high (owner
+// below Claude) or too low (owner above Claude): the label stored with it is too_high / too_low instead of the shared
+// label. Anywhere else the stored label is labelFor(owner) as before; a grade of 1-29 always stays noise.
+// claudeShown: Claude's score as the Grade panel shows and compares it (portal-html.js gradePanel): rounded, at most
+// 100; null below 1 or when not a number (the panel says "Claude has not graded it" then, and no direction is told).
+export function claudeShown(score) {
+  const s = typeof score === "number" ? score : typeof score === "string" && score.trim() !== "" ? Number(score) : NaN;
+  return Number.isFinite(s) && s >= 1 ? Math.min(100, Math.round(s)) : null;
+}
+// directionLabel(owner, claudeScore) -> "too_high" | "too_low" | null (null: store labelFor(owner) as before).
+export function directionLabel(owner, claudeScore) {
+  const c = claudeShown(claudeScore);
+  if (!isOwnerScore(owner) || c === null || labelFor(owner) !== labelFor(c)) return null;
+  // A grade in the noise bucket keeps "noise", so it still hides the card as the owner meant (owner decision 12-02).
+  if (labelFor(owner) === "noise") return null;
+  const d = owner - c;
+  if (Math.abs(d) < DIRECTION_POINTS) return null;
+  return d < 0 ? "too_high" : "too_low";
+}
+
+// The label stored with a parsed owner grade: directionLabel against Claude's current score (read by the route
+// itself, never taken from the body), else the grade's own label, as parseOwnerScore gave it.
+export const storedOwnerLabel = (own, claudeScore) => directionLabel(own.owner_score, claudeScore) ?? own.label;
 
 // After an owner grade is stored: one read of the owner-grade label rows (the new row included),
 // then the card's source and company scope before and after it. The scope reported is the one
