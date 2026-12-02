@@ -101,26 +101,26 @@ test("NU-3: the 30-day window, weekly entries in one footer line, per tab, and a
 
 test("NU-4: auxiliary notices are dated with calendar.js noticeDate from the title, then the stored excerpt, then the why", () => {
   const row = (over) => ({ item_id: 1, entity_key: "synthco", entity: "Synthco (synthetic parent; note)", status: "public", source_key: "synthco",
-    title: "Synthco to Host Analyst Day on December 9, 2026", published: "2026-11-23T00:00:00Z", nm_first_seen: "2026-11-23T23:00:00Z", why: null, excerpt: null, ...over });
+    title: "Synthco to Hold Its Investor Day on December 11, 2026", published: "2026-11-23T00:00:00Z", nm_first_seen: "2026-11-23T23:00:00Z", why: null, excerpt: null, ...over });
   const rows = [
     row({}),
     row({ item_id: 2, entity_key: "widgetco", entity: "Widgetco", title: "Widgetco to Report Fiscal Second Quarter Results",
-      excerpt: "Widgetco will report results after the market closes on Tuesday, December 8, 2026 and host a call at 4:30 p.m. Eastern." }),
+      excerpt: "Widgetco plans to report results after the market closes on Monday, December 7, 2026, with a call at 4:30 p.m. Eastern." }),
     row({ item_id: 3, title: "Synthco reported third quarter results on November 5" }),
     row({ item_id: 4, title: "Synthco to present at the Synth Conference on January 20, 2027" }),
     row({ item_id: 5, title: "Synthco to host webcast", why: "Webcast set for December 15, 2026 at 10:00 a.m. ET." }),
-    row({ item_id: 6, title: "Synthco to Host Analyst Day on December 9, 2026" }),
+    row({ item_id: 6, title: "Synthco to Hold Its Investor Day on December 11, 2026" }),
   ];
   const got = N.auxEvents(rows, { today: TODAY });
   assert.deepEqual(got.map((x) => [x.date, x.key, x.type, x.title]), [
-    ["2026-12-08", "widgetco", "Earnings", "Widgetco to Report Fiscal Second Quarter Results"],
-    ["2026-12-09", "synthco", "Investor day", "Synthco to Host Analyst Day"],
+    ["2026-12-07", "widgetco", "Earnings", "Widgetco to Report Fiscal Second Quarter Results"],
+    ["2026-12-11", "synthco", "Investor day", "Synthco to Hold Its Investor Day"],
     ["2026-12-15", "synthco", "Event", "Synthco to host webcast"],
   ]);
   assert.equal(got[0].time, "4:30 p.m.", "the time noticeDate reads after the date");
   assert.equal(got[1].name, "Synthco", "the name without its peer-note tags");
   assert.equal(got[1].href, "/p/item?kind=aux&id=1");
-  assert.deepEqual(noticeDate("Synthco to Host Analyst Day on December 9, 2026", null, "2026-11-23"), { date: "2026-12-09", time: null }, "the same parser");
+  assert.deepEqual(noticeDate("Synthco to Hold Its Investor Day on December 11, 2026", null, "2026-11-23"), { date: "2026-12-11", time: null }, "the same parser");
   assert.match(N.AUX_NOTICES_SQL, /FROM aux_items i LEFT JOIN aux_grades g ON g\.id = i\.grade_id/);
   assert.match(N.AUX_NOTICES_SQL, /LIMIT 200$/, "bounded");
   assert.doesNotMatch(N.AUX_NOTICES_SQL, /\b(INSERT|UPDATE|DELETE)\b/);

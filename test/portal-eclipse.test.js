@@ -24,9 +24,15 @@ test("EC-1: the zone readout texts are exactly the owner's", () => {
   assert.deepEqual(H.ZONES.map((z) => [z.label, z.lo, z.hi, z.text]), [
     ["Lead", 90, 100, "Highly impactful"], ["Digest", 70, 89, "Important information"], ["Borderline", 40, 69, "Relevant context"],
     ["Reject", 10, 39, "Accurate but immaterial"], ["Reject", 1, 9, "Wrong or broken item"]]);
-  for (const [v, line] of [[100, "90-100 · Highly impactful"], [90, "90-100 · Highly impactful"], [89, "70-89 · Important information"], [70, "70-89 · Important information"],
-    [69, "40-69 · Relevant context"], [40, "40-69 · Relevant context"], [39, "10-39 · Accurate but immaterial"], [10, "10-39 · Accurate but immaterial"],
-    [9, "1-9 · Wrong or broken item"], [1, "1-9 · Wrong or broken item"]]) assert.equal(H.zoneLine(H.zoneFor(v)), line, String(v));
+  // Each zone's line, at both of its ends.
+  const LINES = [
+    ["90-100 · Highly impactful", 90, 100],
+    ["70-89 · Important information", 70, 89],
+    ["40-69 · Relevant context", 40, 69],
+    ["10-39 · Accurate but immaterial", 10, 39],
+    ["1-9 · Wrong or broken item", 1, 9],
+  ];
+  for (const [line, lo, hi] of LINES) for (const v of [lo, hi]) assert.equal(H.zoneLine(H.zoneFor(v)), line, String(v));
   const card = String(H.itemCard({ id: 1, ticker: "TST", title: "t", score: 82, band: "digest" }, {}));
   assert.match(card, /<p class="mean">70-89 · Important information<\/p>/);
   assert.match(card, /<span class="zone">Digest<\/span><span class="delta">Same as Claude<\/span>/);

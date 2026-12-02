@@ -196,7 +196,7 @@ export const AUX_NOTICES_SQL = `SELECT i.id AS item_id, i.entity_key, COALESCE(g
 const NOTICE_RE = /\b(?:to|will)\s+(?:host|hold|report|announce|release|present|participate|webcast|attend|ring)\b|\bto present at\b|\bconference call\b|\b(?:investor|analyst) day\b|\bannual (?:general )?meeting\b|\bfireside chat\b|\bdate (?:for|of)\b|\bschedul\w+\b/i;
 const NOTICE_TYPES = new Set(["Earnings", "Investor day", "Conference", "Meeting", "Event"]);
 const shortName = (s) => String(s ?? "").split(" (", 1)[0].trim();
-// Drops the date and time phrases a notice title carries ("on Tuesday, December 8, 2026", "at 4:30 p.m. ET").
+// Drops the date and time phrases a notice title carries ("on Friday, March 5, 2027", "at 9:00 a.m. ET").
 const DATE_TAIL = new RegExp(`\\s*(?:,|\\bon|\\bfor|\\bat)?\\s*(?:(?:mon|tues|wednes|thurs|fri|satur|sun)day,?\\s+)?\\b${MONTH_WORD}\\.?\\s+\\d{1,2}(?:st|nd|rd|th)?(?:,?\\s+20\\d\\d)?`, "gi");
 
 // A notice's own title without its date and time ("... Results on December 2, 2026 at 5:00 p.m. ET").
