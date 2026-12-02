@@ -8,6 +8,9 @@
 //  NU-4  Auxiliary: dated notices read from item titles and stored excerpts with calendar.js noticeDate; a past or
 //        reported event, or one more than 30 days out, is left out.
 //  NU-5  Earnings rows only while EARNINGS is not off; every read fails open.
+//  NU-7  Review fixes: every "; " event of an entry is kept; a person named Russell, a company's own committee, plural
+//        "Conferences" and a special meeting notice; a non-Eastern time keeps its zone and counts down in it; one heading
+//        per part-of-month label, and the strip's date box names the whole part ("Early–mid").
 //  NU-6  Rendering: the rail's count, the first 8 rows and "Show all N"; the strip and the sheet; Today/Tomorrow; the
 //        empty state; the feed tabs carry the rail and the strip.
 // Synthetic entries and rows only (TST, TS2, example.com).
@@ -60,20 +63,20 @@ test("NU-1: coverage keeps company events and leaves out agendas, open items, in
 
 test("NU-2: titles lose internal markers and keep the company's words; a leading date's time is kept", () => {
   const c = (t) => N.cleanTitle(t);
-  assert.deepEqual(c("2026-12-18, 17:00 CET: the Steyr acceptance period ends (steyr_acceptance).; The bidder may extend it."), { title: "The Steyr acceptance period ends", time: "17:00 CET" });
+  assert.deepEqual(c("2026-12-18, 17:00 CET: the Steyr acceptance period ends (steyr_acceptance).; The bidder may extend it."), { title: "The Steyr acceptance period ends; The bidder may extend it", time: "17:00 CET" });
   assert.deepEqual(c("2026-12-10, after the close: Q3 FY27 results (quarter ended 2026-10-31), resolves:q3_fy27_print. Watch revenue."), { title: "Q3 FY27 results", time: "after the close" });
   assert.equal(c("Mid-December 2026: STRC rate decision for January record dates, in a weekly 8-K (open_item: strc_jan_rate).").title,
     "STRC rate decision for January record dates, in a weekly 8-K");
   assert.equal(c("Q2 FY2027 results: (q2_fy27_print): early to mid December 2026, date not confirmed.").title, "Q2 FY2027 results");
   assert.equal(c("2026-12-09: first annual meeting (virtual), electing a director. Record date 10-30.").title, "First annual meeting (virtual), electing a director");
   assert.equal(c("Every Monday: weekly 8-K. group:treasury_TST for buys below 1%.").title.includes("group:"), false);
-  assert.equal(c("2027-01-01: the new CFO starts (open_item: cfo_transition).; Daily dividends start.").title, "The new CFO starts");
+  assert.equal(c("2027-01-01: the new CFO starts (open_item: cfo_transition).; Daily dividends start.").title, "The new CFO starts; Daily dividends start", "a later clause is another event, kept");
   assert.equal(c("2026-12-16: Northland Growth Conference (virtual; promotional, 0-20)").title, "Northland Growth Conference");
   for (const t of ["2026-12-10: Investor day", "resolves:x", "group:y", "open_item: z", "(snake_case_id)"]) {
     const out = c(`${t} for the company`).title;
     assert.doesNotMatch(out, /^20\d\d-|resolves:|group:|open_item|snake_case_id/, t);
   }
-  assert.equal(c("A".repeat(200)).title.length, 120, "clipped to 120 characters");
+  assert.equal(c("A".repeat(200)).title.length, 160, "clipped to 160 characters");
   assert.deepEqual(N.noticeTitle("TST to Announce Third Quarter Results on December 2, 2026 at 5:00 p.m. ET"), { title: "TST to Announce Third Quarter Results", time: "5:00 p.m. ET" });
 });
 
@@ -117,7 +120,7 @@ test("NU-4: auxiliary notices are dated with calendar.js noticeDate from the tit
     ["2026-12-11", "synthco", "Investor day", "Synthco to Hold Its Investor Day"],
     ["2026-12-15", "synthco", "Event", "Synthco to host webcast"],
   ]);
-  assert.equal(got[0].time, "4:30 p.m.", "the time noticeDate reads after the date");
+  assert.equal(got[0].time, "4:30 p.m. ET", "the time noticeDate reads after the date, with its zone");
   assert.equal(got[1].name, "Synthco", "the name without its peer-note tags");
   assert.equal(got[1].href, "/p/item?kind=aux&id=1");
   assert.deepEqual(noticeDate("Synthco to Hold Its Investor Day on December 11, 2026", null, "2026-11-23"), { date: "2026-12-11", time: null }, "the same parser");
@@ -208,4 +211,56 @@ test("NU-7: the feed tabs carry the rail and the strip with the tab's own events
   assert.doesNotMatch(cov.text, /Syn Widget to Host Investor Day/, "an aux notice is not a Coverage event");
   const today = await pfetch(worker, env, "/p/today", { cookie });
   assert.doesNotMatch(today.text, /class="rail"|class="nus"/);
+});
+
+test("NU-7: several events in one entry, the narrower rules, time zones and part-of-month headings", () => {
+  // Every "; " event of an entry stays in its title; the type is the first event's.
+  const multi = events([
+    e({ start: "2026-12-31", end: "2026-12-31", text: "2026-12-31: Quarterly dividends (record date 2026-12-15): TSTA $2.50.; Kim's advisory role ends." }),
+    e({ start: "2026-12-30", end: "2026-12-30", text: "By 2026-12-30: Driver-out service on Route 9 (driver_out_ye26); Fleet to the mid-40s (fleet_mid40s)" }),
+  ]).events;
+  assert.deepEqual(multi.map((x) => [x.title, x.type]), [
+    ["Driver-out service on Route 9; Fleet to the mid-40s", "Deadline"],
+    ["Quarterly dividends: TSTA $2.50; Kim's advisory role ends", "Dividend"]]);
+  // A person named Russell, a company's own board committee: kept. The index provider and a legislature: left out.
+  assert.equal(N.excluded("Testco appoints Russell Park as CFO"), false);
+  assert.equal(N.excluded("Testco compensation committee to consider the CEO award"), false);
+  assert.equal(N.excluded("Russell 2000 reconstitution: preliminary lists"), true);
+  assert.equal(N.excluded("Russell US indexes annual review"), true);
+  assert.equal(N.excluded("Senate committee to vote on the drone bill"), true);
+  assert.equal(N.excluded("House Armed Services Committee markup of the NDAA"), true);
+  assert.equal(N.eventType("Testco to Participate in Upcoming Investor Conferences"), "Conference");
+  assert.equal(N.eventType("Testco appoints Russell Park as CFO"), "Management");
+  // Auxiliary: a special meeting notice is read; a Pacific time keeps its zone and counts down in Pacific time.
+  const row = (over) => ({ item_id: 1, entity_key: "synthco", entity: "Synthco", status: "public", source_key: "synthco", published: "2026-11-23T00:00:00Z",
+    nm_first_seen: "2026-11-23T23:00:00Z", why: null, excerpt: null, ...over });
+  const aux = N.auxEvents([
+    row({ title: "Synthco Announces Special Meeting of Shareholders", excerpt: "The special meeting will be held on December 18, 2026." }),
+    row({ item_id: 2, title: "Synthco to Participate in Upcoming Investor Conferences", excerpt: "Synthco will present on December 9, 2026 at 11:00 a.m. Pacific Time." }),
+    row({ item_id: 3, title: "Synthco to present at the 2026 Synth Technology Conference", excerpt: "on December 2, 2026 at 10:30 a.m. PT" }),
+    row({ item_id: 4, title: "Synthco to Report Results", excerpt: "on Wednesday, December 2, 2026, with a call at 4:30 p.m. Eastern." }),
+  ], { today: TODAY });
+  assert.deepEqual(aux.map((x) => [x.date, x.type, x.time]), [
+    ["2026-12-02", "Earnings", "4:30 p.m. ET"], ["2026-12-02", "Conference", "10:30 a.m. PT"],
+    ["2026-12-09", "Conference", "11:00 a.m. PT"], ["2026-12-18", "Meeting", null]]);
+  // NOW is 09:55 ET: 10:30 a.m. PT is 13:30 ET (in 4 h, not "in 35 min"); 4:30 p.m. ET is in 7 h.
+  assert.equal(N.countdown(aux[1], NOW, TODAY), "in 4 h");
+  assert.equal(N.countdown(aux[0], NOW, TODAY), "in 7 h");
+  assert.equal(N.countdown({ ...aux[1], time: "10:30 a.m. CET" }, NOW, TODAY), "today", "a zone outside the US is not guessed");
+  assert.equal(N.withZone("8:30 a.m. ET", ["at 8:30 a.m. ET"]), "8:30 a.m. ET");
+  assert.equal(N.withZone("9:00 a.m.", ["no zone given at 9:00 a.m. here"]), "9:00 a.m.");
+  // Part-of-month rows: one heading per label, whatever the gold-first and name order would do.
+  const parts = events([
+    e({ ticker: "TST", precision: "part", start: "2026-12-01", end: "2026-12-15", text: "Q2 FY2027 results: early to mid December 2026" }),
+    e({ ticker: "TS2", precision: "part", start: "2026-12-01", end: "2026-12-10", text: "Early December 2026: fleet reaches 20 trucks/week" }),
+    e({ ticker: "TS2", precision: "part", start: "2026-12-01", end: "2026-12-15", text: "About early to mid-December 2026: the Nov-30 NAV" }),
+  ]).events;
+  assert.deepEqual(parts.map((x) => x.approx), ["Early-December", "Early to mid-December", "Early to mid-December"]);
+  const nu = { kind: "coverage", today: TODAY, events: parts, recurring: [] };
+  const rail = String(N.nextUpRail(nu, { now: NOW }));
+  assert.equal(rail.split(">Early to mid-December<").length - 1, 1, "one heading for the label");
+  assert.equal(rail.split(">Early-December<").length - 1, 1);
+  const { strip } = N.nextUpStrip(nu, { now: NOW });
+  assert.match(String(strip), /<span class="d sm xs">Early–mid<\/span>/);
+  assert.match(String(strip), /<span class="d sm">Early<\/span>/);
 });

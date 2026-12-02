@@ -273,7 +273,7 @@ backdrop-filter:blur(16px) saturate(130%);-webkit-backdrop-filter:blur(16px) sat
 .ec.hot{border-color:var(--gold-line);box-shadow:0 0 0 1px rgba(232,199,123,.14) inset,0 0 24px -10px rgba(232,199,123,.45),0 8px 24px -12px rgba(0,0,0,.55)}
 .db{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;border-radius:12px;padding:6px 0;background:rgba(255,255,255,.05);border:1px solid var(--line)}
 .db .m{font-size:10.5px;letter-spacing:.12em;text-transform:uppercase;font-weight:700;color:var(--text3)}
-.db .d{font-family:var(--f-head);font-size:22px;font-weight:700;line-height:1.05;letter-spacing:-.02em}.db .d.sm{font-size:15px;line-height:1.4}
+.db .d{font-family:var(--f-head);font-size:22px;font-weight:700;line-height:1.05;letter-spacing:-.02em}.db .d.sm{font-size:15px;line-height:1.4}.d.sm.xs{font-size:12.5px;line-height:1.65;letter-spacing:-.01em}
 .db .w{font-size:11px;font-weight:600;color:var(--text3)}.db .w.now{color:var(--text)}
 .ec.hot .db{background:var(--gold-soft);border-color:rgba(232,199,123,.35)}.ec.hot .db .d{color:var(--gold)}
 .ec-b{min-width:0;display:flex;flex-direction:column}.ec-who{display:flex;align-items:center;gap:7px;min-width:0}

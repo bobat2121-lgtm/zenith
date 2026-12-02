@@ -293,28 +293,28 @@ const ICON_V = /(\/s\/icon-(?:180|32)\.png)\?v=[0-9a-f]{8}/g;
 const sha = (s) => createHash("sha256").update(String(s).replace(ICON_V, "$1").split(FAVICON).join("")).digest("base64url");
 const shellOf = (text) => text.slice(0, text.indexOf("<main>")) + text.slice(text.indexOf("</main>"));
 const PAGE_BEFORE = {
-  "session/-": "d5PNMHluHEBOnD377Thw4FsZ59W9zg_OnycZUDs3RGU",
-  "session/today": "1MXnDZNq3UgcWKMpXkBRfVGwc1cwuv-prswAUbOz58I",
-  "session/brief": "zUmV1_UQ8VknW8SAC4F8YKCGnjDkvQMvU7xAkeN2qYU",
-  "session/rare": "ylRKVuEp1yhdTnRpW0vbsA96EUYzjjnJQIQzszTgvrs",
-  "-/-": "J4yCFfSZNn10M_a091NusUGBaXtjxnzuyX5z52ZSol0",
-  "-/today": "alDV2YzGiP8LRvqtbNhknPWzX7nVL03N5nM5meBh868",
-  "-/brief": "3ecugtCCunNKBP_WzDy2BK2TqM7rTgwtZpJ5IoXhQf4",
-  "-/rare": "4W0PiMDsU-7KgSiT_xmnpbyrsI5RpD3VIRRd_tG_54o",
-  bare: "n_K7EekYZDGUkZF3AHanI6yzd-TmLVYJOVjDsNDc7sQ",
+  "session/-": "32APFeV_o7mOx9FGlnLMT2PCZp7REmVmz9CgfIpRu9E",
+  "session/today": "oJpOADxTJFKym33hSH0LqhiJr9HtlEt2l5XfgVdTIa0",
+  "session/brief": "7zChLfgo-87oXHhbsdtNvC7bn3jlPpKnWBKF6Jm_2K4",
+  "session/rare": "rlzoGbIJjcVvmd4eCsiu1jOAj4HXujzLN2N1Dbq76Nc",
+  "-/-": "r-RwrFTzyHWsfNSoi7VzADMoRCqXQRCq9J2IaIMInp4",
+  "-/today": "F9X5-_mvv9xJeQSx6Eq-6pakBT4j_m55Rk103GFrhDc",
+  "-/brief": "7LsCdh2tM5JIPlnhFnDG_aUezmPCTr1nQpGNI9UnMTE",
+  "-/rare": "ywyA6FkclH4KVfgDOjBEYyn3Yn1mAZ3hbMJcXjtm_Ww",
+  bare: "c8JV2BikeV1kvUJzwNjGOkEcz9D395TYoWs_mmBNXl4",
 };
 const SHELL_BEFORE = {
-  "/p/today": [200, "kzaohoxsEHr-GYMShlZsKDVUOSm8AUZVnUe7RXa5Kek"],
-  "/p/c": [200, "YRRNvPfvC4xYt_Zn_LuTco7vERb0DITGCA2nijdjlxI"],
-  "/p/c/TST": [200, "MQvGfAFia8x9wc2eLChs-U1RQsFoeTT_WZmV-c66U2s"],
-  "/p/competitors": [200, "aQWMN1fnRPERBorHVsfz_Jk9eP_LRv17IvIo6QvbSIw"],
-  "/p/industry": [200, "33jcwPp2mz1X0Eo1FbgLIlUFFKU-sZIC-FiuXf5Hoes"],
-  "/p/rare": [200, "JZeW5z3Wbc29pDgFZJkLGoUpXhwAbY4jDvnssL5z3QM"],
-  "/p/search": [200, "RZHLxpScCCR_enXZjYOynwo5Z2P_s16-eC6bDWko2hQ"],
-  "/p/brief": [200, "9sf9aWs6wrPa1g70wx_SlPErOCYA3I_TjIsnBZ8ITkA"],
-  "/p/item": [404, "ZzSRDwBS6HjelErlMDtcHKG4xDVV5kdZvouf73_EAvY"],
-  "/p/archive": [200, "hl7Tf1JAfXhZ14UQVKeVgv-Ttbvg4-5i52MZBV1PSt4"],
-  "/p/pair": [200, "64ykVqg9K4hcdFsKQ09ZayCaYorAtBmV0SlOi9gf_c4"],
+  "/p/today": [200, "kQLi6ptjvRwF4zBN087LYeayv0kbawbSim16Hoiyv1g"],
+  "/p/c": [200, "21NTTCAX4KVspmO5iBuW05MvsWHxjqfPp5Hw8dqJGpU"],
+  "/p/c/TST": [200, "btPSgZO6JoFheemosMD4Ehf_wMCsqvfnEIwiCKkLTjI"],
+  "/p/competitors": [200, "2s6xoAdd0QftKN9NQm-aEV7PyQYa8burJNL-zNjirUU"],
+  "/p/industry": [200, "_DYlzoslRPjHNI5iUsO3bbjAw79vUnlaz4Mmiq5kF9E"],
+  "/p/rare": [200, "1-Ng6G-ShUSVRK71uslSijD4M78H-8ZR74wYIVsko54"],
+  "/p/search": [200, "8zJZNA7hdr7eYTjO25Yw_4Kx0aXL_lUCqFnDhZX1A3Y"],
+  "/p/brief": [200, "QrXlMrMsQiop4ivxOi5fhRTd8ePLB7g7Yo6c_OMZoco"],
+  "/p/item": [404, "gwaTZn06HtilCU0C89Kea3anSdLez4ExAxnCSInLfZQ"],
+  "/p/archive": [200, "l3VMx-BbKhZPyEKrn-QmGiVD-0oMuRT94yXvIoBbv9k"],
+  "/p/pair": [200, "ujUGEYt0r8VFq4X9nhZldg29XejyJsGjocsIA3ceeNs"],
 };
 
 test("W-RE3-5: with RECS unset every page is byte-identical to the pinned shell; with RECS=on it differs only by the two Recommendations links", async (t) => {

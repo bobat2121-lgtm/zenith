@@ -20,6 +20,7 @@ import { earningsEntry } from "./earnings-calendar.js";
 
 export const NEXT_DAYS = 30;
 export const RAIL_ROWS = 8;
+const TITLE_MAX = 160;
 const NOTICE_DAYS = 120;     // graded coverage notices first seen this far back (the brief's window)
 const AUX_NOTICE_DAYS = 45;  // auxiliary items first seen this far back
 export const AUX_NOTICE_LIMIT = 200;
@@ -36,7 +37,7 @@ export const TONE = { Earnings: "gold", "Investor day": "gold", Conference: "blu
 const TYPE_RULES = [
   ["Investor day", /\b(investor|analyst)\s+(day|webcast|update|event)\b|\bcapital markets day\b/i],
   ["Earnings", /\b(results|earnings|quarterly report|financial report)\b|\bQ[1-4]\b[^.;]*\b(call|print|report)\b/i],
-  ["Conference", /\b(conference|summit|symposium|expo|forum|fireside chat)\b|\bCES\b/i],
+  ["Conference", /\b(conferences?|summits?|symposi(?:um|a)|expos?|forums?|fireside chats?)\b|\bCES\b/i],
   ["Meeting", /\b(annual (general )?meeting|special meeting|shareholders?'? meeting|stockholders?'? meeting|AGM|EGM)\b/i],
   ["Dividend", /\bdividends?\b/i],
   ["Debt", /\b(notes?|debentures?|term loan|loan|credit facility|debt)\b[^.;]*\b(matur\w*|due|repaid|refinanc\w*)\b|\bmatur(e|es|ity)\b/i],
@@ -52,8 +53,10 @@ export function eventType(text) {
 }
 
 // --- Exclusions --------------------------------------------------------------------------------------
-const INDEX_RE = /\b(S&P|Nasdaq[- ]100|Russell|MSCI|FTSE|index provider)\b|\b(rebalanc\w*|reconstitut\w*|index inclusion)\b/i;
-const VOTE_RE = /\b(council|board of supervisors|commissioners|county board|legislature|parliament|senate|house|congress|committee)\b[^.;]*\b(vote|votes|agenda|hearing|markup|consider)\b/i;
+// "Russell" alone is a person's name ("appoints Russell Park as CFO"); the provider is "Russell 2000", "Russell indexes".
+const INDEX_RE = /\b(S&P|Nasdaq[- ]100|Russell\s+(?:\d{3,4}|indexes|indices|index|US|Microcap|reconstitution|rebalanc\w*)|MSCI|FTSE|index provider)\b|\b(rebalanc\w*|reconstitut\w*|index inclusion)\b/i;
+// Third-party bodies only: a company's own board committee is not someone else's vote.
+const VOTE_RE = /\b(council|board of supervisors|commissioners|county board|legislature|parliament|senate|house|congress|congressional committee|(?:assembly|parliamentary|select|appropriations|judiciary) committee)\b[^.;]*\b(vote|votes|agenda|hearing|markup|consider)\b/i;
 const IF_RE = /^\s*(if|a possible|possible|possibly)\b/i;
 const DROP_KINDS = new Set(["council_agenda", "open_item_target", "open_item_expiry", "status_event", "thesis"]);
 export const excluded = (text) => INDEX_RE.test(text) || VOTE_RE.test(text) || IF_RE.test(text);
@@ -72,7 +75,9 @@ const MARKERS = [
 ];
 
 // cleanTitle(text) -> { title, time }: the company's words without a leading date, internal ids or grading notes;
-// the first clause only, at most 120 characters. time: a time named in the leading date part ("17:00 CET").
+// every "; " clause (one entry can hold several events: a CFO change and a dividend change), each up to its first
+// sentence (later sentences are context), joined with "; ", at most TITLE_MAX characters. time: a time named in the
+// leading date part ("17:00 CET").
 export function cleanTitle(text) {
   let s = plainText(text);
   let time = null;
@@ -90,23 +95,35 @@ export function cleanTitle(text) {
   for (const re of MARKERS) s = s.replace(re, " ");
   s = s.replace(/\s+([,.;:])/g, "$1").replace(/\(\s*\)/g, " ").replace(/\s+/g, " ").trim();
   s = s.replace(/^[:;,.\s-]+/, "").replace(/:\s*[.;,:]+\s*/g, ": ");
-  // "<words>: <a date phrase>, ..." keeps the words only ("Q2 FY2027 results: early to mid December 2026, ...").
-  const lead = /^([^:]{3,80}):\s+(?:about\s+)?(?:(?:early|mid|late|end)\b|\d{4}-\d\d|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b)/i.exec(s);
-  if (lead) s = lead[1];
-  // The first clause: up to "; " or ". " (not inside an abbreviation such as "Inc." or "U.S.").
-  const cut = /;\s|\.\s+(?=[A-Z(])|\.;/.exec(s);
-  if (cut && cut.index > 8) s = s.slice(0, cut.index);
-  s = s.replace(/[\s.,;:]+$/, "").trim();
-  if (s.length > 120) s = `${s.slice(0, 119).trimEnd()}…`;
+  // Each "; " clause up to its first ". " (not inside an abbreviation such as "Inc." or "U.S.").
+  const parts = [];
+  for (let c of s.split(/\.?;\s+/)) {
+    const cut = /\.\s+(?=[A-Z(])/.exec(c);
+    if (cut && cut.index > 8) c = c.slice(0, cut.index);
+    // "<words>: <a date phrase>, ..." keeps the words only ("Q2 FY2027 results: early to mid December 2026, ...").
+    const lead = /^([^:]{3,80}):\s+(?:about\s+)?(?:(?:early|mid|late|end)\b|\d{4}-\d\d|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b)/i.exec(c);
+    if (lead) c = lead[1];
+    c = c.replace(/^[\s.,;:]+|[\s.,;:]+$/g, "").trim();
+    if (c.length >= 3) parts.push(c);
+  }
+  s = parts.join("; ");
+  if (s.length > TITLE_MAX) s = `${s.slice(0, TITLE_MAX - 1).trimEnd()}…`;
   if (s) s = s[0].toUpperCase() + s.slice(1);
   return { title: s, time };
 }
 
 // --- Dates -------------------------------------------------------------------------------------------
 const spanDays = (a, b) => Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / DAY) + 1;
+const part = (d) => (d <= 10 ? "early" : d <= 20 ? "mid" : "late");
+const PART_RANK = { early: 0, mid: 1, late: 2 };
+// The order of part-of-month groups (one key per label): the month, then the part it ends in, then the part it starts
+// in ("Early-December", "Early to mid-December", "Mid-December", ...), so each label is one run under one heading.
+export function partKey(start, end) {
+  return `${start.slice(0, 7)}|${PART_RANK[part(Number(end.slice(8, 10)))]}|${PART_RANK[part(Number(start.slice(8, 10)))]}`;
+}
+
 // "Mid-December", "Early to mid-December" for a part-of-month span.
 export function partLabel(start, end) {
-  const part = (d) => (d <= 10 ? "early" : d <= 20 ? "mid" : "late");
   const [y, m, d1] = start.split("-").map(Number);
   const d2 = Number(end.slice(8, 10));
   const a = part(d1), b = part(d2);
@@ -146,11 +163,14 @@ export function coverageEvents(entries, { today, tickers = null, days = NEXT_DAY
     const notice = e.kind === "graded_notice";
     const { title, time } = notice ? noticeTitle(raw) : cleanTitle(raw);
     if (!title) continue;
+    // The type is the first event's (a title can join several with "; ").
+    const first = title.split("; ")[0];
     const kind = e.kind === "earnings" ? "Earnings" : /^\s*by\s/i.test(raw) ? "Deadline"
-      : eventType(title) === "Event" ? eventType(raw.split(/;\s/)[0]) : eventType(title);
+      : eventType(first) === "Event" ? eventType(raw.split(/;\s/)[0]) : eventType(first);
     events.push({
       date, approx, ticker: e.ticker, key: e.ticker, name: coName(e.ticker), type: kind, title,
-      time: e.time || time || null, confirmed: Boolean(e.confirmed), part: e.precision === "part" ? [e.start, e.end] : null,
+      time: withZone(e.time || time || null, [raw]), confirmed: Boolean(e.confirmed), part: e.precision === "part" ? [e.start, e.end] : null,
+      pk: e.precision === "part" ? partKey(e.start, e.end) : "",
       href: Number.isInteger(e.item_id) ? `/p/item?kind=coverage&id=${e.item_id}` : null,
     });
   }
@@ -178,8 +198,37 @@ function dedupe(events) {
   return sortEvents(out);
 }
 
+// Date, then exact before approximate, then (part-of-month rows, all dated today once their part has begun) one run
+// per label, then gold first and the name.
 export const sortEvents = (list) => list.sort((a, b) => a.date.localeCompare(b.date) || (a.approx ? 1 : 0) - (b.approx ? 1 : 0)
+  || (a.part ? 1 : 0) - (b.part ? 1 : 0) || (a.pk || "").localeCompare(b.pk || "")
   || (TONE[a.type] === "gold" ? 0 : 1) - (TONE[b.type] === "gold" ? 0 : 1) || a.name.localeCompare(b.name));
+
+// --- Time zones --------------------------------------------------------------------------------------
+// calendar.js noticeDate keeps "ET" but drops any other zone ("10:30 a.m. PT" comes back as "10:30 a.m."). The zone is
+// read back from the source text next to that time; a time with no zone stays as it is (read as Eastern).
+const ZONE_WORDS = "E\\.T\\.|ET|EST|EDT|Eastern(?:\\s+Time)?|PT|PST|PDT|Pacific(?:\\s+Time)?|CT|CST|CDT|Central(?:\\s+Time)?|MT|MST|MDT|Mountain(?:\\s+Time)?|GMT|UTC|BST|CET|CEST";
+const zoneOf = (w) => {
+  const z = w.replace(/\s+Time$/i, "").toUpperCase();
+  if (/^(E\.T\.|ET|EST|EDT|EASTERN)$/.test(z)) return "ET";
+  if (/^(PT|PST|PDT|PACIFIC)$/.test(z)) return "PT";
+  if (/^(CT|CST|CDT|CENTRAL)$/.test(z)) return "CT";
+  if (/^(MT|MST|MDT|MOUNTAIN)$/.test(z)) return "MT";
+  return z;
+};
+export function withZone(time, texts) {
+  if (!time || !/\d/.test(time)) return time;
+  const bare = time.replace(/\s*(?:ET|EST|EDT|E\.T\.)$/i, "").trim();
+  const esc = bare.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\\\.\s*$/, "\\.?").replace(/\s+/g, "\\s*");
+  const re = new RegExp(`${esc}\\s*\\(?\\s*(${ZONE_WORDS})(?![A-Za-z])`, "i");
+  for (const t of texts) {
+    const m = re.exec(plainText(t));
+    if (m) return `${bare} ${zoneOf(m[1])}`;
+  }
+  return time;
+}
+// Hours a US zone's wall clock is behind Eastern (the US zones change for daylight time on the same day).
+const BEHIND_ET = { ET: 0, CT: 1, MT: 2, PT: 3 };
 
 // --- Auxiliary ---------------------------------------------------------------------------------------
 // Recent auxiliary items whose title reads like a dated notice. ?1 the first-seen floor. Bounded; idx aux_items_seen.
@@ -193,7 +242,7 @@ export const AUX_NOTICES_SQL = `SELECT i.id AS item_id, i.entity_key, COALESCE(g
  ORDER BY i.nm_first_seen DESC, i.id DESC LIMIT ${AUX_NOTICE_LIMIT}`;
 
 // A title that announces a coming event (not one that reports a past one).
-const NOTICE_RE = /\b(?:to|will)\s+(?:host|hold|report|announce|release|present|participate|webcast|attend|ring)\b|\bto present at\b|\bconference call\b|\b(?:investor|analyst) day\b|\bannual (?:general )?meeting\b|\bfireside chat\b|\bdate (?:for|of)\b|\bschedul\w+\b/i;
+const NOTICE_RE = /\b(?:to|will)\s+(?:host|hold|report|announce|release|present|participate|webcast|attend|ring)\b|\bto present at\b|\bconference call\b|\b(?:investor|analyst) day\b|\b(?:annual|special|extraordinary)(?: general)? meeting\b|\b(?:shareholders?|stockholders?)'? meeting\b|\bfireside chat\b|\bdate (?:for|of)\b|\bschedul\w+\b/i;
 const NOTICE_TYPES = new Set(["Earnings", "Investor day", "Conference", "Meeting", "Event"]);
 const shortName = (s) => String(s ?? "").split(" (", 1)[0].trim();
 // Drops the date and time phrases a notice title carries ("on Friday, March 5, 2027", "at 9:00 a.m. ET").
@@ -225,7 +274,7 @@ export function auxEvents(rows, { today, days = NEXT_DAYS } = {}) {
     const t = noticeTitle(title).title;
     out.push({
       date: d.date, approx: null, ticker: null, key: String(r.entity_key || ""), name, type, title: t || title,
-      time: d.time || null, confirmed: true, part: null, status: r.status || null, source_key: r.source_key || null,
+      time: withZone(d.time || null, [title, r.excerpt, r.why]), confirmed: true, part: null, status: r.status || null, source_key: r.source_key || null,
       href: Number.isInteger(r.item_id) ? `/p/item?kind=aux&id=${r.item_id}` : null,
     });
   }
@@ -305,10 +354,14 @@ export function countdown(e, now, today) {
   if (e.part) return "approx.";
   if (e.approx) return n <= 0 ? "about today" : `about ${n} day${n === 1 ? "" : "s"}`;
   if (n === 0) {
-    const t = /\b(\d{1,2})(?::(\d{2}))?\s*([ap])\.?m\.?/i.exec(String(e.time || ""));
-    if (t) {
+    const t = /\b(\d{1,2})(?::(\d{2}))?\s*([ap])\.?m\.?(?:\s+([A-Z]{2,4}))?/i.exec(String(e.time || ""));
+    // A US zone (or none: Eastern) or UTC/GMT counts down in hours; any other zone just says "today".
+    const z = t ? (t[4] || "ET").toUpperCase() : null;
+    if (t && (z in BEHIND_ET || z === "UTC" || z === "GMT")) {
       const h = (Number(t[1]) % 12) + (t[3].toLowerCase() === "p" ? 12 : 0);
-      const mins = Math.round((etToUtc(e.date, h, Number(t[2] || 0)) - now) / 60_000);
+      const m = Number(t[2] || 0);
+      const at = z in BEHIND_ET ? etToUtc(e.date, h, m) + BEHIND_ET[z] * 3_600_000 : Date.parse(`${e.date}T00:00:00Z`) + (h * 60 + m) * 60_000;
+      const mins = Math.round((at - now) / 60_000);
       if (mins > 0) return mins < 60 ? `in ${mins} min` : `in ${Math.round(mins / 60)} h`;
     }
     return "today";
@@ -376,7 +429,11 @@ ${notes(nu)}${N > RAIL_ROWS ? html`<div class="nu-foot"><button type="button" cl
 
 function dateBox(e, today) {
   const p = dayParts(e.date);
-  if (e.part) return html`<span class="m">${p.mo}</span><span class="d sm">${e.approx.split("-")[0].split(" ")[0]}</span><span class="w">approx</span>`;
+  if (e.part) {
+    // "Early to mid-December" -> "Early–mid"; "Mid-December" -> "Mid".
+    const w = e.approx.replace(/-[A-Za-z]+$/, "").replace(/ to /, "–");
+    return html`<span class="m">${MON3[Number(e.part[0].slice(5, 7)) - 1]}</span><span class="d sm${w.length > 5 ? " xs" : ""}">${w}</span><span class="w">approx</span>`;
+  }
   if (e.approx) return html`<span class="m">${p.mo}</span><span class="d">~${p.d}</span><span class="w">${p.wd}</span>`;
   const n = dayN(today, e.date);
   return html`<span class="m">${p.mo}</span><span class="d">${p.d}</span><span class="w${n === 0 ? " now" : ""}">${n === 0 ? "Today" : p.wd}</span>`;
