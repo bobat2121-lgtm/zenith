@@ -37,9 +37,16 @@ const isIso = (s) => typeof s === "string" && Number.isFinite(Date.parse(s));
 // Q-V1 (coverage) and Q-V2 (aux) as SQL text, for windowRows and the plan tests.
 // ?1 = from, ?2 = to; the ticker form adds ?3 = ticker and (aux) ?4 = the JSON
 // list of the ticker's competitor entity keys.
-export function windowSql({ ticker = false, muted, universe }) {
+// Covered peers (relations.js readThrough): `peers`, universeSql(rel.coveredPeerTickers()),
+// adds their primary-graded rows to Q-V1 (the rivals rule places them under the tickers their
+// peer entry reads through to); `peersFor`, the count of covered peers reading to the ticker,
+// makes the ticker form `g.ticker IN (?3, ?4, ...)` with their tickers bound after the ticker.
+// Without them the text is as before.
+export function windowSql({ ticker = false, muted, universe, peers = null, peersFor = 0 }) {
   if (typeof muted !== "string" || !muted.trim()) throw new TypeError("windowSql: muted (the MUTED_SQL fragment) is required");
   if (typeof universe !== "string" || !universe.trim()) throw new TypeError("windowSql: universe (universeSql(tickers)) is required");
+  if (peers !== null && (typeof peers !== "string" || !peers.trim())) throw new TypeError("windowSql: peers must be universeSql(covered peer tickers)");
+  const extra = ticker && peersFor > 0 ? Array.from({ length: peersFor }, (_, k) => `?${k + 4}`) : [];
   // CROSS JOIN is load-bearing: it fixes grades as the outer table, so the
   // planner drives from idx_grades_graded_at (or idx_grades_ticker in the ticker
   // form) instead of idx_items_seen. The grade rule: the item's primary grade,
@@ -50,12 +57,13 @@ export function windowSql({ ticker = false, muted, universe }) {
        g.score, g.band, g.rung, g.event_type, g.flags, g.why, g.note_hook, g.graded_at
   FROM grades g CROSS JOIN items i ON i.id = g.item_id
  WHERE g.graded_at >= ?1 AND i.nm_first_seen >= ?1 AND i.nm_first_seen < ?2
-   AND (i.role IN ('rival','program') OR g.rung = 'industry' OR g.flags LIKE '%"industry:%')
+   AND (i.role IN ('rival','program') OR g.rung = 'industry' OR g.flags LIKE '%"industry:%'${peers ? `
+        OR (g.id = i.grade_id AND i.ticker IN ${peers})` : ""})
    AND (g.id = i.grade_id
         OR (g.run_id IS NOT NULL AND g.ticker != i.ticker
             AND g.run_id = (SELECT p.run_id FROM grades p WHERE p.id = i.grade_id)))
    AND COALESCE(g.ticker, i.ticker) IN ${universe} AND i.source_key NOT IN ${muted}
-   AND g.band != 'duplicate' AND NOT ${HELD_SQL("i.")}${ticker ? "\n   AND g.ticker = ?3" : ""}
+   AND g.band != 'duplicate' AND NOT ${HELD_SQL("i.")}${ticker ? (extra.length ? `\n   AND g.ticker IN (?3, ${extra.join(", ")})` : "\n   AND g.ticker = ?3") : ""}
  ORDER BY i.nm_first_seen DESC, i.id DESC LIMIT ${WINDOW_LIMIT}`;
   // The json_valid guard keeps a malformed reads_through from failing the
   // statement (json_each(NULL) is empty).
@@ -84,8 +92,12 @@ export async function windowRows(env, { fromIso, toIso, ticker = null, muted, un
   if (ticker !== null && (typeof ticker !== "string" || !TICKER_RE.test(ticker) || !rel.tickers.includes(ticker))) {
     throw new RangeError("windowRows: unknown ticker");
   }
-  const sql = windowSql({ ticker: ticker !== null, muted, universe: universe ?? universeSql(rel.tickers) });
-  const covBinds = ticker !== null ? [fromIso, toIso, ticker] : [fromIso, toIso];
+  // Covered peers' own rows read through to other tickers (relations.js readThrough).
+  const peerTickers = typeof rel.coveredPeerTickers === "function" ? rel.coveredPeerTickers() : [];
+  const reading = ticker !== null && peerTickers.length ? rel.coveredPeersReadingTo(ticker) : [];
+  const sql = windowSql({ ticker: ticker !== null, muted, universe: universe ?? universeSql(rel.tickers),
+    peers: peerTickers.length ? universeSql(peerTickers) : null, peersFor: reading.length });
+  const covBinds = ticker !== null ? [fromIso, toIso, ticker, ...reading] : [fromIso, toIso];
   const auxBinds = ticker !== null ? [fromIso, toIso, ticker, JSON.stringify([...rel.competitorsOf(ticker).keys()])] : [fromIso, toIso];
   const coverage = (await env.DB.prepare(sql.coverage).bind(...covBinds).all()).results || [];
   const aux = (await env.DB.prepare(sql.aux).bind(...auxBinds).all()).results || [];
@@ -171,7 +183,8 @@ const entityOfKey = (aux) => (key) => (own(aux?.sources, key) && aux.sources[key
 
 // --- Competitors ----------------------------------------------------------------------------------
 
-// Per covered ticker T (or only `ticker`): its coverage rival rows and the aux
+// Per covered ticker T (or only `ticker`): its coverage rival rows, a covered
+// peer's own rows that read through to T (relations.js readThrough), and the aux
 // rows the placement rule puts under T (rel.rivalTickers, the one rivals rule),
 // newest-first or by score. rows: windowRows' { coverage, aux }. aux: the
 // aux-sources map `rel` was built from (both default to the bundle); a
@@ -197,7 +210,8 @@ export function competitorsView(rows, rel, { ticker = null, minScore = 0, direct
     for (const row of coverage) {
       if (!rel.rivalTickers(row, "coverage").includes(t)) continue;
       const key_account = rel.keyAccountIn(t, row.title);
-      const entity = entityOf(row.source_key);
+      // A covered peer's own row stands for the peer entity (relations.js readThrough), as its aux rows did.
+      const entity = rel.readThrough?.(row)?.entity ?? entityOf(row.source_key);
       push({ ...row, entity_key: row.entity_key ?? entity, direction: comps.get(entity)?.direction ?? "-",
         key_account, names_company: rel.companyIn(t, row.title), at_key_account: key_account != null, low: isLow(row) });
     }

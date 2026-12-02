@@ -2,7 +2,9 @@
 // sections: "full" (the stored weekday brief and /v1/brief?sections=full).
 //   * Competitors and peers: graded aux rows that relations.js places with a
 //     covered ticker's competitors, plus the Coverage rows graded as role
-//     'rival', grouped by ticker, with the relations direction sign.
+//     'rival' and a covered peer's own rows (relations.js readThrough: under
+//     the tickers its peer entry reads through to), grouped by ticker, with
+//     the relations direction sign.
 //   * Industry: graded aux rows relations.js places in Industry (program
 //     sources, registers, trade media), with their tickers, plus the register
 //     readings from news-monitor-db's series_points.
@@ -198,7 +200,8 @@ export async function briefSections(env, covered, { from, to, graded = [], rel =
   for (const r of graded) {
     const ts = rel.rivalTickers(r, "coverage").filter(inUniverse);
     if (!ts.length) continue;
-    const entity = entityOf(r.source_key);
+    // A covered peer's own row (relations.js readThrough) takes its peer entry's signs.
+    const entity = rel.readThrough?.(r)?.entity ?? entityOf(r.source_key);
     const tk = ts.map((t) => ({ ticker: t, direction: peerMap[entity]?.[t] || "-" }));
     comp.push({ entry: { ...coverageEntry(r, tk[0].direction), tickers: tk }, tickers: tk });
   }

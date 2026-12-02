@@ -99,6 +99,8 @@ function rowCard(r, ctx) {
   else if ((r.score === null || r.score === undefined) && !r.band) badges.push("waiting for a grade");
   if (r.undated) badges.push("undated");
   if (r.about) badges.push(r.about);
+  // A covered peer's own row on this page (company.js Q1P): the peer note's sign for this name.
+  if (r.kind === "coverage" && r.direction && r.ticker && r.ticker !== ctx.T) badges.push(`${r.direction === "-" ? "−" : r.direction} for ${ctx.T}`);
   const meta = [r.undated ? `first seen ${etDay(r.nm_first_seen)}` : `published ${etDay(r.published)}`];
   if (r.kind === "aux" && r.channel) meta.push(r.channel);
   const kind = r.kind === "aux" ? "aux" : "coverage";

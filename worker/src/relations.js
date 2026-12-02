@@ -21,6 +21,19 @@ const own = (obj, key) => Object.prototype.hasOwnProperty.call(obj || {}, key);
 const DIRECTIONS = new Set(["-", "+", "±"]);
 const normDirection = (d) => (typeof d === "string" ? d.trim().replace(/−/g, "-") : null);
 
+// A peer note's listed ticker, as the registry bundle reads one from a name
+// (scripts/registry-bundle.mjs tickerOf): "(NYSE: T)" (an exchange prefix), else
+// a bare "(T)" at the end of the name. null when the name gives none.
+const PEER_EXCHANGE_RE = /(?:^|\(|\s)(?:ex-)?(?:NYSE(?: American)?|NASDAQ|Nasdaq|OTCQB|OTCQX|TSXV?|ASX|Cboe|LSE|HKEX|TSE)\s*:\s*([A-Z][A-Z0-9.]{0,9})\b/;
+const PEER_BARE_RE = /\(([A-Z]{2,6})\)\s*$/;
+export const peerTicker = (name) => {
+  const s = typeof name === "string" ? name : "";
+  return PEER_EXCHANGE_RE.exec(s)?.[1] ?? PEER_BARE_RE.exec(s)?.[1] ?? null;
+};
+// Coverage roles whose rows are about another company or a program, never the
+// routed ticker's own news (readThrough).
+const NOT_OWN_NEWS = new Set(["rival", "program", "media"]);
+
 // "A,B" or ["A","B"] -> the covered tickers, in that order, without repeats.
 function tickerList(v, covered) {
   const list = Array.isArray(v) ? v : String(v ?? "").split(",");
@@ -75,6 +88,34 @@ function build(deps) {
   };
   const peerSign = (entity, t) => (own(peers, entity) ? (peers[entity].reads || []).find((r) => r.ticker === t)?.direction : null) || null;
 
+  // Covered peers: a peer entry whose name gives a covered ticker ("Name (T)",
+  // or "(NYSE: T)": peerTicker). That company's own news is graded on Coverage
+  // under T, and Auxiliary never stores it (ingest.js coverageOwner), so its
+  // read-throughs come from its Coverage rows instead (readThrough). The first
+  // entry naming T wins; a read to T itself is left out.
+  const coveredPeer = new Map(); // T -> { entity, reads: [{ticker, direction}] }
+  const coveredPeerEntity = new Set();
+  for (const [key, p] of Object.entries(peers)) {
+    const t = peerTicker(p?.name);
+    if (!t || !universe.has(t) || coveredPeer.has(t)) continue;
+    const reads = (p.reads || []).filter((r) => universe.has(r?.ticker) && r.ticker !== t && DIRECTIONS.has(r.direction));
+    coveredPeer.set(t, { entity: key, reads });
+    coveredPeerEntity.add(key);
+  }
+  // The read-through of one Coverage row: the covered peer's entity and reads,
+  // when the row is that company's own news under its primary grade: an own
+  // lane or key-account row (not a rival's, a program's or an outlet's: those
+  // are about someone else), graded (or waiting) for its own ticker. Else null.
+  // Rows come as views.js (ticker = the item's, grade_ticker), brief.js
+  // (item_ticker, ticker = the grade's) or company.js Q1 (ticker, grade_ticker) give them.
+  function readThrough(row) {
+    const item = row?.item_ticker ?? row?.ticker;
+    const grade = row?.grade_ticker ?? row?.ticker ?? item;
+    if (!item || grade !== item || NOT_OWN_NEWS.has(row?.role)) return null;
+    const p = coveredPeer.get(item);
+    return p && p.reads.length ? { entity: p.entity, reads: p.reads.map((r) => ({ ...r })) } : null;
+  }
+
   const comp = new Map();
   for (const t of tickers) {
     const m = new Map();
@@ -82,7 +123,8 @@ function build(deps) {
       if (!entity) return;
       let e = m.get(entity);
       if (!e) {
-        e = { ...describe(entity, key), direction: peerSign(entity, t) || "-", via: [], watched: auxEntities.has(entity) };
+        // A covered peer is watched through its Coverage lane (its aux source left with the sync).
+        e = { ...describe(entity, key), direction: peerSign(entity, t) || "-", via: [], watched: auxEntities.has(entity) || coveredPeerEntity.has(entity) };
         m.set(entity, e);
       }
       if (!e.via.includes(via)) e.via.push(via);
@@ -186,12 +228,21 @@ function build(deps) {
     industryLinksOf: (t) => Object.entries(industry?.[t] || {}).map(([id, v]) => ({ id, core: v?.core === true })),
     sourceClass,
     placeAux,
-    // The one rivals rule. coverage: the grade ticker when role = 'rival';
+    // Covered peers (see readThrough): the covered peer of ticker P, as { entity, reads }, or null;
+    // the covered tickers that are covered peers; and the ones whose reads include T.
+    coveredPeerOf: (p) => (coveredPeer.has(p) ? { entity: coveredPeer.get(p).entity, reads: coveredPeer.get(p).reads.map((r) => ({ ...r })) } : null),
+    coveredPeerTickers: () => tickers.filter((p) => coveredPeer.get(p)?.reads.length),
+    coveredPeersReadingTo: (t) => tickers.filter((p) => coveredPeer.get(p)?.reads.some((r) => r.ticker === t)),
+    readThrough,
+    // The one rivals rule. coverage: the grade ticker when role = 'rival'; a
+    // covered peer's own row (readThrough), the tickers its peer entry reads
+    // through to, as the peer's aux rows were placed before it was covered;
     // aux: placeAux(row).competitors.
     rivalTickers(row, pipeline) {
       if (pipeline === "coverage") {
         const t = row?.grade_ticker ?? row?.ticker;
-        return row?.role === "rival" && universe.has(t) ? [t] : [];
+        if (row?.role === "rival") return universe.has(t) ? [t] : [];
+        return inOrder(new Set((readThrough(row)?.reads || []).map((r) => r.ticker)));
       }
       if (pipeline === "aux") return placeAux(row).competitors;
       throw new TypeError(`rivalTickers: pipeline must be "coverage" or "aux", not ${JSON.stringify(pipeline)}`);
