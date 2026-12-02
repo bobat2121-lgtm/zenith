@@ -314,7 +314,7 @@ test("NU-8: two notices of one event merge; titles lose a leading colon, event m
 test("NU-9: approximate rows only as concrete events; recurring wording to the footer; expectation targets are no rows", () => {
   const got = events([
     e({ precision: "part", start: "2026-12-01", end: "2026-12-10", text: "Early December 2026: plant reaches 20 units/week (units_20wk)." }),
-    e({ ticker: "TS2", precision: "part", start: "2026-12-01", end: "2026-12-15", approx: true, text: "About early to mid-December 2026: the Nov-30 NAV, then monthly." }),
+    e({ ticker: "TS2", precision: "part", start: "2026-12-01", end: "2026-12-15", approx: true, text: "About early to mid-December 2026: the holdings update, then monthly." }),
     e({ precision: "part", start: "2026-12-11", end: "2026-12-20", text: "Mid-December 2026: rate decision for January, in a weekly 8-K (open_item: rate_jan)." }),
     { ticker: "TST", kind: "catalyst", precision: "day", recur: { weekday: 1 }, text: "Every Monday: weekly 8-K (treasury)." },
     e({ precision: "part", start: "2026-12-11", end: "2026-12-20", text: "Mid-December 2026: the January dividend declaration." }),
@@ -338,7 +338,7 @@ test("NU-9: approximate rows only as concrete events; recurring wording to the f
     ["2026-12-31", null, "Management", "The CEO services agreement with Exampleco runs to this date"],
     ["2026-12-31", null, "Shares", "Milestone date for the Synth PRSUs"],
   ]);
-  assert.deepEqual(got.recurring.map((r) => r.text), ["Every Monday: weekly 8-K filings (TST)", "The Nov-30 NAV, then monthly (TS2)"],
+  assert.deepEqual(got.recurring.map((r) => r.text), ["Every Monday: weekly 8-K filings (TST)", "The holdings update, then monthly (TS2)"],
     "a weekly item of a name already in a weekday line is that line; a monthly one is its own footer line");
   // A weekday named in the wording joins that weekday's line.
   const wd = events([e({ ticker: "TS2", start: "2026-12-10", end: "2026-12-10", text: "2026-12-10: holdings update, then each Friday" })]);
