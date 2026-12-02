@@ -290,7 +290,11 @@ const NAV_BEFORE = [["coverage", "Coverage", "/p/coverage"], ["aux", "Auxiliary"
 const FAVICON = "\n<link rel=\"icon\" type=\"image/png\" sizes=\"32x32\" href=\"/s/icon-32.png\">";
 // The icon links gained a ?v=<hash> after these hashes were recorded; it is taken out too.
 const ICON_V = /(\/s\/icon-(?:180|32)\.png)\?v=[0-9a-f]{8}/g;
-const sha = (s) => createHash("sha256").update(String(s).replace(ICON_V, "$1").split(FAVICON).join("")).digest("base64url");
+// The self-hosted fonts' @font-face rules (FONT_CSS, generated, at the head of the style block) were committed after
+// these hashes were recorded; the block is taken out too, so the hashes still pin every other byte.
+const { FONT_CSS } = await import("../worker/src/portal-icons.generated.js");
+const sha = (s) => createHash("sha256").update(String(s).replace(ICON_V, "$1").split(FAVICON).join("")
+  .split(FONT_CSS || "\u0000no-fonts\u0000").join("")).digest("base64url");
 const shellOf = (text) => text.slice(0, text.indexOf("<main>")) + text.slice(text.indexOf("</main>"));
 const PAGE_BEFORE = {
   "session/-": "32APFeV_o7mOx9FGlnLMT2PCZp7REmVmz9CgfIpRu9E",
