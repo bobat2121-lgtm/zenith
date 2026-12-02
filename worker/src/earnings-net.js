@@ -7,7 +7,9 @@
 //   charset sniffing, its own timeout (the request is abandoned even when the fetch ignores the abort).
 //   exhibitsFromIndex: the exhibits of an EDGAR filing index; earningsHtmlText: text of large documents.
 // No owner details anywhere: PAGE_UA for pages, secUserAgent(env) for sec.gov (excerpt.js).
-import { sameFiling, htmlToText, secPace } from "./excerpt.js";
+//   Robots cache and host caps (hostOpen, takeSlots, hostGet): see "Host caps" below.
+import { sameFiling, htmlToText, secPace, PAGE_UA } from "./excerpt.js";
+import { robotsAllows, ROBOTS_AGENT } from "./rec-probes.js";
 
 // Suffix match on the hostname.
 export const NEVER_AUTO = ["fool.com", "roic.ai", "seekingalpha.com", "investing.com", "earningswhispers.com", "statementdog.com"];
@@ -183,6 +185,136 @@ export function earningsHtmlText(html) {
   const clean = String(html || "").replace(DROP_E, " ");
   const full = htmlParts(clean).map((p) => htmlToText(p)).filter(Boolean).join("\n");
   return capText(full);
+}
+
+// --- Host caps, pauses and the robots cache -------------------------------------------------------
+// For hosts with an hourly cap (stockanalysis.com): every automatic fetch first checks NEVER_AUTO, then the
+// host's pause (earnings_hosts.paused_until), then robots.txt (cached 24 h; one read a day counts toward the
+// caps), then the per-tick cap (in memory, ctx.budget) and the hourly cap (reserved by one conditional UPDATE
+// before a batch of fetches, so isolates running at once never go past it). 403/429 pause the host 6 h;
+// FAIL_STREAK 5xx/timeouts in a row pause it 1 h; an unreadable robots.txt pauses it 1 h.
+export const ROBOTS_TTL_MS = 24 * 3_600_000;
+export const ROBOTS_MAX_BYTES = 65_536;
+export const ROBOTS_PAUSE_MS = 3_600_000;
+export const BLOCK_PAUSE_MS = 6 * 3_600_000;
+export const FAIL_PAUSE_MS = 3_600_000;
+export const FAIL_STREAK = 3;
+export { ROBOTS_AGENT };
+const ROBOTS_READABLE = ["ok", "http_404", "http_410"];
+
+export const HOST_ENSURE_SQL = "INSERT INTO earnings_hosts (host) VALUES (?1) ON CONFLICT (host) DO NOTHING";
+export const HOST_READ_SQL = `SELECT host, robots_status, robots_text, robots_at, terms_sha, terms_at, terms_changed_at, paused_until, pause_reason,
+  hour_key, hour_count, last_fetch_at FROM earnings_hosts WHERE host = ?1`;
+// ?1 UTC hour key (YYYY-MM-DDTHH) ?2 slots ?3 host ?4 perHour ?5 now
+export const HOUR_RESERVE_SQL = `UPDATE earnings_hosts SET hour_count = CASE WHEN hour_key = ?1 THEN hour_count + ?2 ELSE ?2 END, hour_key = ?1, last_fetch_at = ?5
+   WHERE host = ?3 AND (hour_key IS NOT ?1 OR hour_count + ?2 <= ?4)`;
+// ?1 host ?2 status ?3 text ?4 now
+export const ROBOTS_PUT_SQL = "UPDATE earnings_hosts SET robots_status = ?2, robots_text = ?3, robots_at = ?4 WHERE host = ?1";
+// A pause never shortens a longer one. ?1 host ?2 until ?3 reason
+export const HOST_PAUSE_SQL = "UPDATE earnings_hosts SET paused_until = ?2, pause_reason = ?3 WHERE host = ?1 AND (paused_until IS NULL OR paused_until < ?2)";
+// ?1 host ?2 status ?3 until (robots unreadable: status kept, host paused)
+export const ROBOTS_FAIL_SQL = `UPDATE earnings_hosts SET robots_status = ?2,
+  pause_reason = CASE WHEN paused_until IS NULL OR paused_until < ?3 THEN 'robots_unreadable' ELSE pause_reason END,
+  paused_until = CASE WHEN paused_until IS NULL OR paused_until < ?3 THEN ?3 ELSE paused_until END WHERE host = ?1`;
+
+const isoAt = (ms) => new Date(ms).toISOString();
+const timeLeft = (ctx, timeoutMs) => ctx.left() > timeoutMs + 500;
+
+// The host's row for this tick (created when missing; read once a tick, then kept in ctx.hosts).
+async function hostRow(env, ctx, host) {
+  ctx.hosts ||= new Map();
+  if (!ctx.hosts.has(host)) {
+    const db = env.DB;
+    const res = await db.batch([db.prepare(HOST_ENSURE_SQL).bind(host), db.prepare(HOST_READ_SQL).bind(host)]);
+    if (Number(res?.[0]?.meta?.changes) > 0) ctx.wrote = true;
+    ctx.hosts.set(host, { host, hour_count: 0, ...(res?.[1]?.results?.[0] || {}) });
+  }
+  return ctx.hosts.get(host);
+}
+const robotsStale = (row, now) => !row.robots_at || !(Date.parse(row.robots_at) + ROBOTS_TTL_MS > now);
+
+// May the host be asked for anything this tick? -> { row } | { refused: denylisted | host_paused | tick_cap |
+// hour_cap | deadline | robots_unreadable }. Reads robots.txt when the cached copy is a day old.
+// ctx: { now, at, left, fetchImpl, budget: { [host]: n }, hosts }.
+export async function hostOpen(env, ctx, host, policy) {
+  if (suffixHit(host, NEVER_AUTO)) return { refused: "denylisted" };
+  const row = await hostRow(env, ctx, host);
+  if (row.paused_until && row.paused_until > ctx.at) return { refused: "host_paused" };
+  if (policy.robots && robotsStale(row, ctx.now)) {
+    if (!timeLeft(ctx, policy.timeoutMs)) return { refused: "deadline" };
+    const slot = await takeSlots(env, ctx, host, policy, 1);
+    if (!slot.granted) return { refused: slot.reason };
+    const res = await fetchCapped(`https://${host}/robots.txt`, { ua: PAGE_UA, accept: "text/plain,*/*;q=0.5", timeoutMs: policy.timeoutMs,
+      maxBytes: ROBOTS_MAX_BYTES, sameHostRedirects: true, allowHost: (h) => h === host, fetchImpl: ctx.fetchImpl });
+    const status = res.status === "ok" ? "ok" : res.status;
+    if (ROBOTS_READABLE.includes(status)) {
+      const text = status === "ok" ? String(res.html ?? "").slice(0, ROBOTS_MAX_BYTES) : "";
+      await env.DB.prepare(ROBOTS_PUT_SQL).bind(host, status, text, ctx.at).run();
+      ctx.wrote = true;
+      Object.assign(row, { robots_status: status, robots_text: text, robots_at: ctx.at });
+    } else {
+      const until = isoAt(ctx.now + ROBOTS_PAUSE_MS);
+      await env.DB.prepare(ROBOTS_FAIL_SQL).bind(host, String(status).slice(0, 30), until).run();
+      ctx.wrote = true;
+      if (!row.paused_until || row.paused_until < until) Object.assign(row, { paused_until: until, pause_reason: "robots_unreadable" });
+      row.robots_status = String(status).slice(0, 30);
+      return { refused: "robots_unreadable" };
+    }
+  }
+  return { row };
+}
+
+// May the host's cached robots.txt be fetched at this URL's path (agent zenith-core)? An unreadable copy allows nothing.
+export function robotsAllowed(row, url) {
+  if (!row || !ROBOTS_READABLE.includes(row.robots_status)) return false;
+  let path;
+  try { const u = new URL(url); path = u.pathname + u.search; } catch { return false; }
+  return robotsAllows(row.robots_text || "", path, ROBOTS_AGENT);
+}
+
+// Reserves up to n fetches: the tick's budget first, then the hourly cap in one conditional UPDATE (n, else
+// once more with 1). -> { granted, reason? }. Slots are not given back when a fetch fails.
+export async function takeSlots(env, ctx, host, policy, n) {
+  const tickLeft = ctx.budget?.[host] ?? policy.perTick ?? n;
+  let m = Math.min(n, tickLeft);
+  if (m <= 0) return { granted: 0, reason: "tick_cap" };
+  if (policy.perHour) {
+    const reserve = async (k) => Number((await env.DB.prepare(HOUR_RESERVE_SQL).bind(ctx.at.slice(0, 13), k, host, policy.perHour, ctx.at).run())?.meta?.changes) === 1;
+    let ok = await reserve(m);
+    if (!ok && m > 1) { m = 1; ok = await reserve(1); }
+    if (!ok) return { granted: 0, reason: "hour_cap" };
+    ctx.wrote = true;
+  }
+  if (ctx.budget) ctx.budget[host] = tickLeft - m;
+  return m < n ? { granted: m, reason: m < Math.min(n, tickLeft) ? "hour_cap" : "tick_cap" } : { granted: m };
+}
+
+// One fetch to a capped host (PAGE_UA, the host's own limits, no hop off the host), then its effect on the
+// host: 403/429 pause it BLOCK_PAUSE_MS; FAIL_STREAK 5xx/timeouts in a row (ctx.fails, kept across ticks by
+// the caller) pause it FAIL_PAUSE_MS.
+export async function hostGet(env, ctx, host, policy, url) {
+  const res = await fetchCapped(url, { ua: PAGE_UA, timeoutMs: policy.timeoutMs, maxBytes: policy.maxBytes, sameHostRedirects: true,
+    allowHost: (h) => h === host, fetchImpl: ctx.fetchImpl });
+  await noteResult(env, ctx, host, res.status);
+  return res;
+}
+export async function noteResult(env, ctx, host, status) {
+  ctx.fails ||= {};
+  const row = ctx.hosts?.get(host);
+  const pause = async (ms, reason) => {
+    const until = isoAt(ctx.now + ms);
+    if (row && row.paused_until && row.paused_until >= until) return;
+    await env.DB.prepare(HOST_PAUSE_SQL).bind(host, until, reason).run();
+    ctx.wrote = true;
+    if (row) Object.assign(row, { paused_until: until, pause_reason: reason });
+  };
+  if (status === "http_403" || status === "http_429") { ctx.fails[host] = 0; await pause(BLOCK_PAUSE_MS, status); return; }
+  if (/^http_5\d\d$/.test(status) || status === "error_timeout" || status === "error") {
+    ctx.fails[host] = (ctx.fails[host] || 0) + 1;
+    if (ctx.fails[host] >= FAIL_STREAK) { ctx.fails[host] = 0; await pause(FAIL_PAUSE_MS, "errors"); }
+    return;
+  }
+  if (status !== "refused") ctx.fails[host] = 0;
 }
 
 export function capText(full) {

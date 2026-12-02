@@ -154,10 +154,10 @@ async function replay(env) {
 
 // ticks: scheduled() cron ticks on the raw env before the scenario (both envs, so only the earnings stage differs). The tick
 // time is 10 minutes on, so the seeded pending earnings candidate is due. Console and fetch are stubbed (offline).
-async function cronTicks(raw, n) {
+async function cronTicks(raw, n, fetchImpl = async () => new Response("offline", { status: 404 })) {
   const log = mock.method(console, "log", () => {}), warn = mock.method(console, "warn", () => {}), error = mock.method(console, "error", () => {});
   const realFetch = globalThis.fetch;
-  globalThis.fetch = async () => new Response("offline", { status: 404 });
+  globalThis.fetch = fetchImpl;
   try {
     for (let i = 0; i < n; i++) {
       const waits = [];
@@ -168,16 +168,19 @@ async function cronTicks(raw, n) {
 }
 
 // One fresh database per scenario; `on` = env B. Seeding and arming go through the raw handle (not recorded).
-async function run(on, extra = {}, { ticks = 0, seen = [] } = {}) {
+// prep(raw): more rows for env B before the ticks; after(raw): read env B (or A) after them.
+async function run(on, extra = {}, { ticks = 0, seen = [], prep = null, after = null, fetchImpl } = {}) {
   rowid = 0;
   return frozen(async () => {
     const bodies = {}, sql = [];
     for (const scenario of [reads, writes, replay]) {
       const raw = { DB: zenithDb(), NEWS: newsDb(), ...TOKENS, ...extra, ...(on ? { EARNINGS: "summarize" } : {}) };
       if (on) seedEarnings(raw.DB, { now: new Date(NOW).toISOString() });
+      if (on && prep) prep(raw.DB);
       if (ticks) {
-        await cronTicks(raw, ticks);
+        await cronTicks(raw, ticks, fetchImpl);
         seen.push(raw.DB.rows("SELECT tries, last_status FROM earnings_candidates WHERE last_status = 'ir_host_not_own'").map((r) => ({ ...r })));
+        if (after) after(raw.DB);
       }
       const DB = recorded(raw.DB);
       const env = { ...raw, DB, raw };
@@ -232,4 +235,52 @@ test("EG-2: after three cron ticks in env B (the earnings stage working a due ca
   assert.equal(b.sql, a.sql);
   assert.doesNotMatch(a.sql, EARNINGS_TABLE, "no grader route names an earnings table");
   for (const body of Object.values(b.bodies)) assert.doesNotMatch(body, /Testco/);
+});
+
+// EP-8: the cron stage finds and stores a transcript in env B (a synthetic Stock Analysis index and page behind a stub
+// fetch); the transcript lives only in earnings_texts (doc_texts unchanged) and /v1/more and every other grader
+// route still answer the same bytes and SQL as env A.
+test("EP-8: a transcript stored by the poll in env B: doc_texts unchanged, grader routes (incl. /v1/more) identical to env A", async () => {
+  const { readFileSync } = await import("node:fs");
+  const page = readFileSync(new URL("./fixtures/earnings/tst-transcript.html", import.meta.url), "utf8")
+    .replace("Earnings Call: Q3 2026", "Earnings Call: Q4 2025").replace("Nov 10, 2026", "Mar 17, 2026");
+  const sa = "https://stockanalysis.com";
+  const pageUrl = `${sa}/stocks/tst/transcripts/2001-q4-2025/`;
+  const routes = {
+    [`${sa}/robots.txt`]: "User-agent: *\nDisallow: /e/\nDisallow: /p/\n",
+    [`${sa}/stocks/tst/transcripts/`]: `<main><a href="/stocks/tst/transcripts/2001-q4-2025/">Earnings Call: Q4 2025</a><div>Mar 17, 2026</div></main>`,
+    [pageUrl]: page,
+    [`${sa}/terms-of-use/`]: "<main><p>Synthetic terms.</p></main>",
+  };
+  const asked = [];
+  const fetchImpl = async (url) => { asked.push(String(url)); return routes[String(url)] ? new Response(routes[String(url)], { status: 200 }) : new Response("offline", { status: 404 }); };
+  const prep = (d) => {
+    d.db.prepare("UPDATE earnings_watch SET transcript_status = 'ok' WHERE subject = 'TST'").run();
+    d.db.prepare(`INSERT INTO earnings_events (universe_id, watch_id, pipeline, subject, period_key, period_label, state, release_at, release_src, call_at,
+      call_at_source, poll_next_at, created_at, updated_at) VALUES ('u1', (SELECT id FROM earnings_watch WHERE subject = 'TST'), 'coverage', 'TST', 'FY2025Q4',
+      'fourth quarter of 2025', 'released', ?, 'sec', ?, 'release', ?, ?, ?)`)
+      .run(ago(20 * HOUR), ago(19 * HOUR), ago(MIN), ago(20 * HOUR), ago(20 * HOUR));
+  };
+  const counts = { a: [], b: [] };
+  const after = (key) => (d) => counts[key].push({
+    docs: d.rows("SELECT COUNT(*) AS n FROM doc_texts")[0].n,
+    sa: key === "b" ? d.rows("SELECT COUNT(*) AS n FROM earnings_texts WHERE kind = 'transcript' AND source = 'stockanalysis' AND url = ?", pageUrl)[0].n : 0,
+    state: key === "b" ? d.rows("SELECT state FROM earnings_events WHERE period_key = 'FY2025Q4'")[0].state : null,
+  });
+  const a = await run(false, {}, { ticks: 3, fetchImpl, after: after("a") });
+  const b = await run(true, {}, { ticks: 3, fetchImpl, prep, after: after("b") });
+  assert.equal(counts.b.length, 3);
+  for (const [i, c] of counts.b.entries()) {
+    assert.equal(c.sa, 1, "the transcript was stored");
+    assert.equal(c.state, "transcript_found");
+    assert.equal(c.docs, counts.a[i].docs, "doc_texts row count unchanged");
+  }
+  assert.ok(asked.includes(pageUrl));
+  assert.deepEqual(Object.keys(b.bodies), Object.keys(a.bodies));
+  for (const k of Object.keys(a.bodies)) assert.equal(sha(b.bodies[k]), sha(a.bodies[k]), k);
+  assert.equal(b.sql, a.sql);
+  for (const body of Object.values(b.bodies)) {
+    assert.doesNotMatch(body, /Testco|Pat Example|synthetic widget/);
+    assert.doesNotMatch(body, EARNINGS_TABLE);
+  }
 });

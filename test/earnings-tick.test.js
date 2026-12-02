@@ -27,6 +27,9 @@ function newEnv(extra = {}) {
   env.tst = insertRow(env.DB, "earnings_watch", rows.watch({ source_keys_json: JSON.stringify(["tst", "tst_releases", "tst_nasdaq", "edgar_tst"]) }));
   env.ts2 = insertRow(env.DB, "earnings_watch", rows.watch({ subject: "TS2", display_name: "Testco Two Inc.", ticker: "TS2", cik: "0000000002",
     source_keys_json: JSON.stringify(["ts2", "edgar_ts2"]), aliases_json: JSON.stringify(["Testco Two"]), ir_hosts_json: "[]", transcript_source: null }));
+  // These tests cover detection and release texts: the transcript source host is paused, so the probe, poll
+  // and terms stages make no request here (earnings-poll.test.js covers them).
+  insertRow(env.DB, "earnings_hosts", rows.host({ paused_until: "9999-12-31T00:00:00Z", pause_reason: "test" }));
   return env;
 }
 // A fetch stub: routes maps a URL to { status, body, headers } (missing: 404); records every call.
@@ -74,20 +77,20 @@ test("ET-1 / ET-2: off (unset, empty, off, garbage) makes no statement, no fetch
 });
 
 // --- round trips ---------------------------------------------------------------------------------
-test("ET-3 / ET-10: a first run takes 6 round trips (cursors from the state read), an idle tick 5", async () => {
+test("ET-3 / ET-10: a first run takes 7 round trips (cursors from the state read), an idle tick 6", async () => {
   const raw = zenithDb();
   for (let i = 0; i < 3; i++) addItem(raw, { source_key: "syn_other" });
   const DB = roundTrips(raw);
   const env = { DB, EARNINGS: "detect" };
   const first = await tick(env);
-  assert.equal(DB.counter.count, 6, DB.counter.log.join("\n"));
+  assert.equal(DB.counter.count, 7, DB.counter.log.join("\n"));
   assert.equal(first.changed, false);
   assert.equal(DB.counter.log.filter((s) => /MAX\(id\)/.test(s)).length, 1, "MAX(id) only inside the state read");
   assert.deepEqual(raw.rows("SELECT key, value FROM earnings_state ORDER BY key").map((r) => ({ ...r })), [{ key: "cursor_aux", value: "0" }, { key: "cursor_cov", value: "3" }]);
   assert.equal(raw.rows("SELECT COUNT(*) n FROM earnings_candidates")[0].n, 0, "old rows are not backfilled");
   DB.counter.count = 0; DB.counter.log.length = 0;
   const idle = await tick(env);
-  assert.equal(DB.counter.count, 5, DB.counter.log.join("\n"));
+  assert.equal(DB.counter.count, 6, DB.counter.log.join("\n"));
   assert.equal(idle.changed, false);
   assert.ok(idle.ran && idle.mode === "detect");
 });
