@@ -1,0 +1,11 @@
+{
+  "stage": "full",
+  "format": "coverage",
+  "event": { "id": 12, "pipeline": "coverage", "subject": "TST", "period_key": "FY2026Q3", "period_label": "third quarter 2026",
+             "release_at": "2026-11-10T21:05:00.000Z", "state": "transcript_found" },
+  "texts": [
+    { "text_id": 31, "kind": "release", "trust": "issuer", "source": "ir", "url": "https://testco.example.com/news/q3-2026-results", "entity_ok": 1, "file": "release.txt" },
+    { "text_id": 32, "kind": "transcript", "trust": "third_party", "source": "stockanalysis", "url": "https://stockanalysis.com/stocks/tst/transcripts/1-q3-2026/", "entity_ok": 1, "file": "transcript.txt" },
+    { "text_id": 33, "kind": "remarks", "trust": "issuer", "source": "edgar", "url": "https://www.sec.gov/Archives/edgar/data/1/000000000126000001/ex99-2.htm", "entity_ok": 0, "file": "remarks-other.txt" }
+  ]
+}
