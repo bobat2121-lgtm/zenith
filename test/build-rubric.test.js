@@ -64,6 +64,44 @@ test("the aux rubric has its own version; RUBRIC_VERSION never moves because of 
   }
 });
 
+test("--strict refuses a sheet, a peers.json reads_through ticker or an aux covered-list ticker that covered.json lacks; the plain build only warns", () => {
+  const root = tempRoot();
+  const strict = () => spawnSync(process.execPath, [SCRIPT, `--root=${root}`, "--strict"], { encoding: "utf8" });
+  const setCovered = (tickers) => writeFileSync(join(root, "worker", "src", "covered.json"), JSON.stringify({ tickers, sources: {}, counterparty: {} }));
+  try {
+    assert.equal(strict().status, 0, "baseline: every name is covered");
+
+    writeFileSync(join(root, "rubric", "companies", "ZZZ.md"), SHEET.replace("Symbotic", "Zedco").replace("# SYM", "# ZZZ"));
+    assert.match(build(root).log, /WARNING tickers covered\.json lacks \(run npm run sync:covered first; --strict fails\): sheets ZZZ/);
+    const sheet = strict();
+    assert.equal(sheet.status, 1);
+    assert.match(sheet.stdout, /sheets ZZZ/);
+    setCovered(["SYM", "ZZZ"]);
+    assert.equal(strict().status, 0, "the sync adds ZZZ");
+
+    writeFileSync(join(root, "rubric", "peers.json"), JSON.stringify([{ key: "acme", reads_through: [{ ticker: "SYM", direction: "+" }, { ticker: "QQQ", direction: "-" }] }]));
+    const reads = strict();
+    assert.equal(reads.status, 1);
+    assert.match(reads.stdout, /peers\.json reads_through QQQ/);
+    assert.doesNotMatch(reads.stdout, /reads_through [^;\n]*SYM/);
+    writeFileSync(join(root, "rubric", "peers.json"), JSON.stringify([{ key: "acme", reads_through: [{ ticker: "SYM", direction: "+" }] }]));
+    assert.equal(strict().status, 0);
+
+    writeFileSync(join(root, "rubric", "auxiliary.md"), "# Aux\n\n- The covered universe (core.md section 1): SYM Symbotic · ZZZ Zedco · YYY Yco (Ysub).\n");
+    const aux = strict();
+    assert.equal(aux.status, 1);
+    assert.match(aux.stdout, /rubric\/auxiliary\.md covered list YYY/);
+    writeFileSync(join(root, "rubric", "companies", "YYY.md"), SHEET.replace("Symbotic", "Yco").replace("# SYM", "# YYY"));
+    assert.match(strict().stdout, /sheets YYY; rubric\/auxiliary\.md covered list YYY/);
+    setCovered(["SYM", "YYY", "ZZZ"]);
+    const synced = strict();
+    assert.equal(synced.status, 0, synced.stdout);
+    assert.doesNotMatch(synced.stdout, /covered\.json lacks/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("the aux rubric may be named auxiliary.md (Git for Windows cannot add aux.md); aux-rubric.md wins when both exist", () => {
   const root = tempRoot();
   try {

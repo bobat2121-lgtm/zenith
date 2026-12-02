@@ -502,13 +502,40 @@ test("rubric file names are valid Windows paths", () => {
   assert.deepEqual(bad, []);
 });
 
-// A covered ticker joins the auxiliary rubric's list with its sheet (rubric/companies/<T>.md), as it joins core.md section 1.
-test("rubric/auxiliary.md lists exactly the covered universe that has a sheet", () => {
+test("rubric/auxiliary.md lists exactly the core.md section 1 universe, which holds every covered.json ticker", () => {
   const line = /The covered universe \(core\.md section 1\): (.*)$/m.exec(auxMd);
   assert.ok(line, "covered-universe line present");
   const tickers = line[1].split(" · ").map((part) => part.trim().split(" ")[0]);
+  const coreMd = readFileSync(join(root, "rubric", "core.md"), "utf8").replace(/\r\n/g, "\n");
+  const block = /^\*\*Covered universe \((\d+)\)\*\*[^\n]*\n((?:- \*\*[^\n]*\n)+)/m.exec(coreMd);
+  assert.ok(block, "core.md section 1 universe present");
+  const universe = [...block[2].matchAll(/^- \*\*[^*]+ \((\d+)\):\*\* (.*)$/gm)].flatMap((m) => {
+    const list = m[2].split(" · ").map((part) => part.trim().split(" ")[0]);
+    assert.equal(list.length, Number(m[1]), `segment count ${m[1]}`);
+    return list;
+  });
+  assert.equal(universe.length, Number(block[1]));
+  assert.deepEqual([...tickers].sort(), [...universe].sort());
+  // Every covered.json ticker is listed. A listed ticker covered.json still
+  // lacks has a sheet and waits for the catalog sync: build-rubric.mjs --strict
+  // refuses the build until npm run sync:covered adds it.
+  for (const t of covered.tickers) assert.ok(tickers.includes(t), `${t} is covered but not listed`);
+  for (const t of tickers) assert.ok(existsSync(join(root, "rubric", "companies", `${t}.md`)), `${t} has a sheet`);
+  // A covered ticker joins the auxiliary rubric's list with its sheet (rubric/companies/<T>.md), as it joins core.md section 1.
   const sheeted = covered.tickers.filter((t) => existsSync(join(root, "rubric", "companies", `${t}.md`)));
   assert.deepEqual([...tickers].sort(), [...sheeted].sort());
+});
+
+test("rubric/auxiliary.md: the big-company list caps only outside the Matters line and never lowers Physical AI news", () => {
+  const big = /^- \*\*Big companies\.\*\* For a company many times larger than these dollar lines \(([^)]*)\)(.*)$/m.exec(auxMd);
+  assert.ok(big, "big-company line present");
+  const names = big[1].split(", ");
+  for (const n of ["Amazon", "Alphabet", "Microsoft", "Oracle", "Salesforce", "Meta", "OpenAI", "Anthropic", "xAI"]) assert.ok(names.includes(n), n);
+  // NVIDIA stays off: its results, product and robotics-feed rows grade on the ladder today.
+  assert.ok(!names.includes("NVIDIA"));
+  assert.match(big[2], /never lowers Physical AI news/);
+  assert.match(big[2], /robotics, humanoid, autonomy, drone or space programs/);
+  assert.match(big[2], /AI data-center capacity or GPU-cloud contracts/);
 });
 
 test("rubric/auxiliary.md uses the API's reason flags, bands and output fields", () => {
@@ -621,8 +648,8 @@ test("rubric and GRADER.md: relations are optional, evidence-bound and printed a
     assert.match(s, /evidence/);
     assert.match(s, /`WARN` line/);
   }
-  assert.match(core, /^Version 3\.4, /m);
-  assert.match(auxMd, /^Version 1\.4, /m);
+  assert.match(core, /^Version 3\.5, /m);
+  assert.match(auxMd, /^Version 1\.5, /m);
   const sec10 = core.slice(core.indexOf("## 10. Output contract"), core.indexOf("## 11."));
   assert.match(sec10, /^- \*\*relations:\*\* optional/m);
   const relations = sec10.slice(sec10.indexOf("### Relations"));

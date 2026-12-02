@@ -1,13 +1,13 @@
 # Peer notes — other-lane companies
 
-Short notes for the 135 companies news-monitor tracks outside the covered lane
+Short notes for the 167 companies news-monitor tracks outside the covered lane
 (competitors, customers, partners, bellwethers). Use them when an item about a covered
 company names one of these companies. A peer's own news counts for a covered company
 only through an explicit link (see core.md, read-through boundary).
 
 Direction: **+** partner / customer / validation · **−** competitor · **±** depends on the event.
 
-## Public companies (69)
+## Public companies (89)
 
 ### AeroVironment (AVAV)
 - **Reads through to:** RCAT − (Main small-UAS rival; owns ESAero, a Black Widow contract manufacturer); ONDS − (BlueHalo C-UAS and Group 2-3 UAS vs Sentrycs, Iron Drone, DZYNE); PDYN − (Switchblade loitering munitions compete with Palladyne SwarmStrike for strike-drone awards); MRLN − (Named competitor in Merlin's prospectus for military autonomous-aircraft programs); PUSA − (Freedom Eagle-1 and BlueHalo kinetic C-UAS compete with Powerus Guardian interceptors)
@@ -24,6 +24,18 @@ Direction: **+** partner / customer / validation · **−** competitor · **±**
 - **Reads through to:** RCAT − (RQ-35 Heidrun and Nord Drone FPV JV chase same US/NATO orders)
 - **Matters:** Drone backlog conversion (~$200M, Nov 2026), Blue UAS listing for US-built Heidrun, US Army, Drone Dominance or Ukraine orders, Nord Drone JV output, cash burn.
 - **Usually noise:** Avionics and pilot-training contracts, Jaunt eVTOL updates, trade shows, earnings-call recaps.
+
+### Alphabet / Google (GOOGL)
+- **Reads through to:** PL + (Planet built the Project Suncatcher demo satellite); FIVN + (Joint Enterprise CX AI offering (2026-01); Five9's Fortune 100 deal went through Google Cloud Marketplace); RZLV ± (Reseller of Rezolve and buyer of its distributed database; Vertex AI Search licensor; Google shopping agents can compete); NICE − (Gemini Enterprise for CX and the Customer Engagement Suite compete with CXone and Cognigy); SOUN − (Gemini on Android Automotive and Google Cloud CX agents compete with SoundHound); MCHX − (Free call tracking in Google Ads competes with Marchex); TWLO ± (Runs the RCS backbone and Gemini speech options; CCAI competes); BBAI − (Gemini for Government anchors GenAI.mil, the main threat to BigBear.ai's platform)
+- **Matters:** Project Suncatcher (TPU-in-orbit prototypes built with Planet) and orbital compute; Gemini Robotics and Google DeepMind robotics models, releases and robot-maker partnerships;Google Cloud and Gemini offerings for regulated buyers (sovereign and on-premises Gemini, Google Distributed Cloud, GenAI.mil); Gemini Enterprise for CX and Customer Engagement Suite launches and named wins; Google Cloud Marketplace and co-sell deals naming covered companies; Google Ads call-tracking and RCS changes.
+- **Usually noise:** Search, YouTube, Android, Pixel and advertising-revenue news; Marketplace listings; Cloud Next sessions without a customer or figure.
+- **Status:** The aux entity key comes from the Project Suncatcher source; Google Cloud sources join this entity.
+
+### Amazon (AMZN)
+- **Reads through to:** AGLT + (Holds 8.55% of Agility and is a named Digit customer); PLTR ± (Hosts AIP at IL6; on-premises Claude and Bedrock agents both enable and compete with Palantir); AI ± (Strategic collaboration and marketplace partner, and a named competitor in C3's 10-K); NICE ± (Bedrock and the AWS European Sovereign Cloud power CXone, while Amazon Connect competes); TWLO ± (Hosts the substantial majority of Twilio's infrastructure; Amazon Connect and End User Messaging compete); FIVN − (Amazon Connect is a CCaaS Leader competing with Five9); SOUN − (Alexa+ and Alexa Custom Assistant compete in cars and devices; Amazon Connect in customer service); BBAI ± (Infrastructure provider and marketplace for BigBear.ai's platform; Bedrock offers the same models directly)
+- **Matters:** Agility Robotics stake changes and Digit purchases or deployments, and humanoid or warehouse-robot programs; AWS offerings for regulated buyers: on-premises and sovereign AI (AI Factories, Bedrock on premises, on-premises Claude), GovCloud and classified regions, IL5/IL6 authorizations; Amazon Connect contact-center AI launches, pricing and named wins; Alexa+ and Alexa Custom Assistant automotive and device deals.
+- **Usually noise:** Retail, Prime Video and advertising news; AWS Marketplace listings; re:Invent sessions without a customer or figure.
+- **Status:** The aux entity key predates AWS coverage; AWS sources join this entity.
 
 ### Applied Digital (APLD)
 - **Reads through to:** none direct — context only
@@ -56,6 +68,11 @@ Direction: **+** partner / customer / validation · **−** competitor · **±**
 - **Matters:** Order intake and revenue trend, large North American retail or grocery wins, pricing pressure, new robots or software, Logiqs acquisition close, and Ocado IP disputes.
 - **Usually noise:** Buyback transaction reports, employee share plans, SoftBank shareholding disclosures, integrator case studies, trade-show demos.
 
+### Baker Hughes (BKR)
+- **Reads through to:** AI + (Joint-venture reseller renewed through June 2028, with more than $500M of cumulative revenue)
+- **Matters:** Joint-venture renewal, scope, exclusivity or termination; digital-strategy changes affecting C3.ai.
+- **Usually noise:** Oilfield services results, LNG equipment orders, rig counts.
+
 ### BETA Technologies (NYSE: BETA)
 - **Reads through to:** SRFM + (Surf Air ordered 25 ALIA CX300s, deliveries from 2028; Hawaii demonstrations)
 - **Matters:** CX300 Part 23 type certification timing, H500A engine certification, delivery schedule changes, Hawaii and FAA pilot-program operations, accidents, and financing that affect Surf Air's electric-airline plan.
@@ -70,6 +87,27 @@ Direction: **+** partner / customer / validation · **−** competitor · **±**
 - **Reads through to:** PL − (EOCL rival; Gen-3 sovereign deals chase the same allied budgets as Pelican); SATL − (Competes for sovereign dedicated-capacity satellite sales and defense imagery subscriptions)
 - **Matters:** NRO EOCL options or renewal, NGA and Army tactical-ISR awards, eight-figure-plus international Gen-3 satellite or Assured deals, Gen-3 launches and commissioning, backlog changes.
 - **Usually noise:** Seven-figure renewals, AI analytics demos, conference talks, partner MOUs, launch-schedule logistics.
+
+### Brookfield (BN)
+- **Reads through to:** NICE + (Reported exclusivity to buy Actimize for about $2B (2026-09-23); nothing signed)
+- **Matters:** Agreement, price, financing or termination of the Actimize purchase; other contact-center or financial-crime software acquisitions.
+- **Usually noise:** Real estate, renewable power, infrastructure fund and insurance news.
+
+### Cerence AI (CRNC)
+- **Reads through to:** SOUN − (The closest public automotive-voice rival)
+- **Matters:** OEM design wins and losses; LLM assistant launches with named OEMs; guidance changes; acquisitions.
+- **Usually noise:** CES demos without an OEM, analyst notes.
+
+### Cisco Systems (CSCO)
+- **Reads through to:** CXDO ± (BroadSoft is the leading US carrier calling platform; a sunset would push carriers toward NetSapiens); NICE − (Webex Contact Center competes, and UCCE is a migration source); FIVN − (Webex Contact Center competes with Five9); PLTR + (On-premises hardware in the Palantir-NVIDIA sovereign AI stack)
+- **Matters:** BroadSoft roadmap, end-of-life or pricing; Webex Contact Center and Webex AI Agent launches, pricing and named wins; sovereign or on-premises AI hardware deals naming Palantir.
+- **Usually noise:** Networking and security product launches, Cisco Live sessions without a customer or figure, Splunk news.
+
+### Commerce.com (CMRC)
+- **Reads through to:** RZLV ± (Target of two rejected Rezolve exchange offers in 2026, and a named competitor in Rezolve's 20-F)
+- **Matters:** Responses to Rezolve, sale processes, activist positions, guidance changes, agentic-commerce launches.
+- **Usually noise:** Merchant case studies, partner badges, webinars.
+- **Status:** Formerly BigCommerce.
 
 ### CoreWeave (Nasdaq: CRWV)
 - **Reads through to:** none direct — context only
@@ -140,10 +178,20 @@ Direction: **+** partner / customer / validation · **−** competitor · **±**
 - **Matters:** Robotics carve-out to AIxC/FFR (about $200M all-stock), FX/FF91 deliveries, financing/dilution, Nasdaq compliance. Mostly sector sentiment; no covered-name customer or partner ties.
 - **Usually noise:** YT Jia weekly investor updates, crypto/C10 treasury promotion, product teasers, PR-heavy partnership announcements.
 
+### Gamma Communications (LSE: GAMA)
+- **Reads through to:** CXDO + (Cooperation on OCI for regulated voice and international numbering (2025-10-29)); NICE + (Telephony provider on NiCE's HMRC deployment)
+- **Matters:** Expansion of the Crexendo cooperation and NetSapiens launches; UK public-sector telephony awards; acquisitions.
+- **Usually noise:** UK SMB product updates, awards.
+
 ### Geek+ (2590.HK)
 - **Reads through to:** SYM − (Rival warehouse AMR/goods-to-person systems competing for retail/3PL automation deals); AGLT − (Gino 1 warehouse humanoid competes with Digit for tote-handling deployments)
 - **Matters:** New signed orders/backlog, large Western retail or 3PL wins, Gino 1 humanoid commercial deployments, subscription (RaaS) growth, pricing pressure on AMR systems.
 - **Usually noise:** Trade-show launches, regional distributor deals, awards, routine HKEX filings, small customer case studies.
+
+### Hyundai Motor Group (Hyundai, Kia, Genesis)
+- **Reads through to:** SOUN + (Seven-year voice AI deal, expanded with generative AI in 2026)
+- **Matters:** In-car voice assistant platform choices and rollouts; generative AI assistant launches by model and region.
+- **Usually noise:** Vehicle sales, EV launches, labor and tariff news.
 
 ### IREN (IREN)
 - **Reads through to:** none direct — context only
@@ -185,16 +233,31 @@ Direction: **+** partner / customer / validation · **−** competitor · **±**
 - **Matters:** Uber/Nuro Lucid Gravity robotaxi milestones: Bay Area driverless launch, Arizona robotaxi production, fleet scale toward 20,000 units. AV-sector context only, no covered-name link.
 - **Usually noise:** EV deliveries, Gravity/Air trims, pricing, PIF capital raises, executive changes, recalls.
 
+### Mastercard (MA)
+- **Reads through to:** RZLV ± (Worldwide non-exclusive Rezolve reseller since 2026-10-05; its own Agent Pay can route merchants to Rezolve or replace it)
+- **Matters:** Named Rezolve resale customers; Agent Pay, Agent Suite and agentic-commerce launches with merchants.
+- **Usually noise:** Card-volume results, sponsorships, consumer promotions, cross-border fee news.
+
 ### Matternet (MTTN, OTCQB)
 - **Reads through to:** none direct — context only
 - **Matters:** FAA BVLOS/Part 108 approvals, M3 commercial rollout (2027), new restaurant or health-system customers, SoftBank Robotics America and NHS London scale-up, Part 135 operator deals, financing.
 - **Usually noise:** Single hospital route launches, flight-count milestones, OTC stock promotion, awards, conference appearances.
 - **Status:** Went public via reverse merger (2026-05); OTCQB trading as MTTN since 2026-09-21
 
+### Meta Platforms (META)
+- **Reads through to:** TWLO ± (WhatsApp is a key international channel; per-message repricing (2026-10-01) and the token-billed Business Agent change Twilio's economics); RZLV ± (RezolvePay was demonstrated on Meta's Muse agent; Meta's agentic shopping can open or close that channel); PLTR ± (Llama is an open-weight option for sovereign and on-premises AI); BBAI ± (Llama is an open-weight option in government generative AI platforms)
+- **Matters:** WhatsApp Business Platform pricing, policy and Business Agent changes; Llama licensing for government, defense or sovereign use; agentic shopping launches with merchants or payment partners; humanoid and robotics programs and their partnerships.
+- **Usually noise:** Facebook and Instagram consumer features, advertising results, Reality Labs hardware, content moderation.
+
 ### Metaplanet (TSE: 3350; OTC: MTPLF)
 - **Reads through to:** MSTR ± (Strategy-modeled BTC treasury; mNAV and MERCURY preferred issuance comparable); ASST ± (Rival in top-holder BTC treasury race; preferreds parallel Strive's SATA)
 - **Matters:** BTC purchases and holdings vs its 100k-by-end-2026 target, mNAV premium/discount, preferred or equity raises, BTC-collateral loans, option-income results, any BTC sales.
 - **Usually noise:** Japanese duplicate filings, hotel business, shareholder-meeting logistics, Bitcoin Japan media and events, routine rights exercises.
+
+### Microsoft (MSFT)
+- **Reads through to:** AI + (Multi-year global alliance and Azure Marketplace channel; Shell runs C3 AI Reliability on Azure); RZLV + (brainpowa is in Microsoft Foundry and Brain Suite on Azure Marketplace); BBAI + (The Army LLM workspace runs on Azure Government at IL5); TWLO ± (Multi-year conversational AI partnership; Copilot Studio voice agents and Teams Phone could compete); NICE ± (Cognigy integrates with Teams and Dynamics 365, while Dynamics 365 Contact Center competes); PLTR ± (Azure Government classified hosting partner; Fabric and Copilot compete for enterprise AI); SOUN − (Nuance, Copilot Studio and Dynamics Contact Center compete in voice and service AI); FIVN − (Dynamics 365 Contact Center competes with Five9); CXDO − (Teams Phone is the dominant enterprise voice endpoint; its Metaswitch exit created Crexendo's migration wins)
+- **Matters:** Azure and Azure Government offerings for regulated, sovereign or classified AI (IL5/IL6, sovereign cloud, on-premises models); Foundry and Copilot Studio agent platforms and pricing; Dynamics 365 Contact Center, Teams Phone and Nuance launches, pricing and named wins; partnerships or co-sell deals with terms naming C3.ai, Rezolve, BigBear.ai, Twilio, NiCE or Palantir; AI data-center capacity and GPU-cloud contracts with named providers (benchmarks for GPU-as-a-Service pricing).
+- **Usually noise:** Windows, Office, Xbox and consumer news; Azure Marketplace listings; Build and Ignite sessions without a customer or figure.
 
 ### Mobileye (MBLY)
 - **Reads through to:** AGLT − (Owns Mentee Robotics; MenteeBot humanoid targets warehouse logistics vs Digit)
@@ -221,10 +284,20 @@ Direction: **+** partner / customer / validation · **−** competitor · **±**
 - **Matters:** Multi-billion GPU-capacity contracts, new data-center sites/MW, capex and debt/convert raises (GRRR benchmark); Avride delivery-robot fleet, city launches, Uber/Grubhub expansions (SERV).
 - **Usually noise:** Toloka/TripleTen updates, AI Studio model listings, developer events, ClickHouse stake marks, analyst notes.
 
+### NVIDIA (NVDA)
+- **Reads through to:** PL + (Orbital compute platforms (Vera Rubin space platform with SpaceX) advance the market Planet serves with Google's Suncatcher); PLTR + (Co-builds the Sovereign AI Operating System with Nemotron and cuOpt and is a named Palantir customer); SOUN + (AI Enterprise and DRIVE collaboration partner); AI ± (On-premises AI platform news sets the cost and feasibility of C3's air-gapped deployments); BBAI ± (On-premises AI platform news sets the cost and feasibility of BigBear.ai's air-gapped deployments)
+- **Matters:** Orbital and space computing platforms; sovereign, on-premises and air-gapped AI platforms (AI Factories, Nemotron for classified agencies) and partnerships naming Palantir or SoundHound; robotics and autonomy platforms (Isaac, Jetson Thor, DRIVE) and GPU supply deals naming covered companies.
+- **Usually noise:** Gaming GPUs and consumer graphics, GTC sessions without a customer or figure, stock-move pieces.
+
 ### Ocado Group (LSE: OCDO)
 - **Reads through to:** SYM − (Rival grid-robotics fulfillment; competes for grocer and micro-fulfillment automation deals)
 - **Matters:** New Ocado Intelligent Automation or non-grocery customers, Kroger CFC closures or partner exits, U.S. store-based grid pilots, head-to-head grocer fulfillment wins vs Symbotic/GreenBox.
 - **Usually noise:** Ocado Retail (M&S JV) trading updates, UK grocery sales, cash-burn guidance, management awards.
+
+### Oracle (ORCL)
+- **Reads through to:** CXDO + (Crexendo's whole hosted platform and its licensees run on OCI); SOUN + (SoundHound's primary cloud host since 2021); PLTR + (Sells Foundry and AIP on OCI, including sovereign and distributed cloud)
+- **Matters:** OCI pricing, capacity, outages and sovereign or distributed cloud launches; OCI agreements naming Crexendo, NetSapiens, SoundHound or Palantir; OCI Generative AI integrations with those companies; AI data-center capacity and GPU-cloud contracts with named customers or providers (benchmarks for GPU-as-a-Service pricing).
+- **Usually noise:** Database, ERP and health-records news; data-center financing items with no covered link; analyst notes.
 
 ### PACCAR (PCAR)
 - **Reads through to:** AUR + (Aurora Driver OEM partner: autonomous-ready Peterbilt 579, Kenworth T680 factory integration)
@@ -234,7 +307,8 @@ Direction: **+** partner / customer / validation · **−** competitor · **±**
 ### Palantir Technologies (PLTR)
 - **Reads through to:** SRFM + (SurfOS built on Foundry/AIP; exclusive co-sell partner paid in SRFM shares); RCAT + (Palantir VNav GPS-denied navigation tested on Teal Black Widow); ONDS + (Builds SkyWeaver edge AI on World View Stratollite; rolling out at DZYNE); SATL + (Imagery-credit customer at $4.0M/yr paid via software license; expires Nov 2026)
 - **Matters:** Deals naming Surf Air, Satellogic, Red Cat/Teal or Ondas units (World View, DZYNE); Army enterprise/Maven/TITAN awards integrating partner drones or imagery; Satellogic data-deal renewal.
-- **Usually noise:** Earnings beats, AIPCon/bootcamp events, unrelated commercial AIP customers, insider sales, index moves, analyst price targets.
+- **Usually noise:** Analyst price targets, insider sales, index moves (its own results, AIP bootcamps, AIPCon and customer news are PLTR coverage items).
+- **Status:** Covered as PLTR (AI Applications) from core rubric 3.5: its own news is graded on the Coverage page; this entry keeps its links to the Physical AI names.
 
 ### Parrot (Euronext Paris: PARRO)
 - **Reads through to:** RCAT − (Rival in Army SRR manufacturing-readiness downselect alongside Teal; ANAFI UKR/USA); DPRO − (Competes for NATO and public-safety micro-UAS orders with ANAFI USA)
@@ -269,16 +343,36 @@ Direction: **+** partner / customer / validation · **−** competitor · **±**
 - **Matters:** Named hospitality, casino or restaurant fleet deployments (especially MGM, Caesars, Mohegan Sun), robot-as-a-service revenue, Dex humanoid paid orders, financings and dilution.
 - **Usually noise:** Trade-show demos, Dex showcases, NVIDIA tie-in mentions, ADAM bartender promotions, shareholder letters without numbers.
 
+### RingCentral (RNG)
+- **Reads through to:** NICE + (Resells CXone as RingCentral Contact Center, and NiCE resells RingEX (2026-07-23)); CXDO − (Crexendo's closest SMB UCaaS rival); FIVN − (Competes in contact center through its own and partner products); SOUN − (AI Receptionist overlaps SoundHound's SMB voice agents); MCHX − (AI Receptionist overlaps Marchex's AI Voice Agent)
+- **Matters:** Renewal or terms of the NiCE partnership; AI Receptionist customer counts and pricing; SMB UCaaS pricing; acquisitions; guidance changes.
+- **Usually noise:** Webinars, analyst placements, partner badges.
+
 ### Rocket Lab (RKLB)
 - **Reads through to:** none direct — context only
 - **Matters:** Sovereign or SDA/Space Force constellation awards, Neutron first launch and pricing, launch slots for EO operators (ICEYE, BlackSky, Synspective), Geost EO/IR payload wins, space-sector financing sentiment.
 - **Usually noise:** Routine Electron launch announcements, mission names, component deliveries, conference appearances, launch-window updates.
+
+### Salesforce (CRM)
+- **Reads through to:** NICE ± (Service Cloud and Data Cloud partner; Agentforce Contact Center (2026-03) competes); FIVN ± (Integration partner; Agentforce Contact Center competes); TWLO − (Agentforce voice and Data Cloud compete with the Conversation Layer and Segment); SOUN − (Agentforce competes for enterprise service-agent work); AI − (Agentforce competes with C3's agentic enterprise apps); RZLV − (Commerce Cloud and Agentforce Commerce compete for retailer budgets); MCHX ± (Integration partner whose contact-center AI could bundle what Marchex sells)
+- **Matters:** Agentforce Contact Center and Agentforce voice launches, pricing and named wins (the VA contact center, up to $1.6B); Service Cloud and Data Cloud partnerships naming covered companies; acquisitions in contact-center or conversational AI; changes to its Genesys stake.
+- **Usually noise:** Slack, Tableau and marketing-cloud features; Dreamforce sessions without a customer or figure; AppExchange listings.
+
+### Science Applications International (SAIC)
+- **Reads through to:** BBAI + (Prime on the five-year CBP border-systems task order with BigBear.ai as subcontractor); PLTR − (Competes in defense data platforms (Koverse))
+- **Matters:** CBP and DHS awards, recompetes and protests, especially border-systems and targeting work; defense data-platform awards competing with Palantir; guidance changes.
+- **Usually noise:** Small IT task orders, executive hires, events.
 
 ### Sharon AI (SHAZ)
 - **Reads through to:** none direct — context only
 - **Matters:** Multi-year GPU cloud contracts (US$1.32B AI-lab deal, ESDS), New Zealand/Texas AI Factory energization, debt/equity financing, MW contracted vs online, revenue start dates, ASX cross-listing.
 - **Usually noise:** GPU arrival announcements without contracts, partnership MOUs, conference panels, sustainability or ESG notes.
 - **Status:** Nasdaq IPO Feb 2026 as SHAZ (ex-OTC); ASX cross-listing planned
+
+### Shell (SHEL)
+- **Reads through to:** AI + (Lighthouse C3.ai customer; expanded C3 AI Reliability worldwide on Azure (2026-06-04))
+- **Matters:** Expansion, renewal or replacement of C3 AI applications; enterprise AI platform choices.
+- **Usually noise:** Oil and gas results, upstream projects, trading, retail fuel.
 
 ### Silvia (SVIA)
 - **Reads through to:** none direct — context only
@@ -291,11 +385,21 @@ Direction: **+** partner / customer / validation · **−** competitor · **±**
 - **Matters:** Government data awards (NOAA radio occultation task orders, EUMETSAT, MDA SHIELD, Space Force), space-services satellite builds, liquidity and covenant news, contract terminations like WildfireSat.
 - **Usually noise:** Weather-forecast product updates, launch manifests, conference talks, ESG and minor data-partnership releases.
 
+### Stellantis (STLA)
+- **Reads through to:** SOUN + (SoundHound's largest named automotive customer, expanding generative AI voice by brand and region); PLTR + (Global Foundry enterprise customer since 2022, renewed)
+- **Matters:** In-car voice assistant platform choices and rollouts by brand and region; Foundry renewal or expansion; software and data-platform vendor changes.
+- **Usually noise:** Vehicle launches, sales figures, labor and tariff news, dealer disputes.
+
 ### Swarmer (SWMR)
 - **Reads through to:** PDYN − (Swarm-control software competes with Palladyne SwarmStrike drone autonomy); RCAT − (Swarm-control software competes with Red Cat's Apium swarm-autonomy unit); PUSA + (Ukrainian swarming-software firm; signed MOU with Powerus on 2026-06-03)
 - **Matters:** Licensing deals with drone OEMs (Meta Bureau SkyKnight, Oak Grove Chimera), U.S. DoD or NATO awards, Ukraine combat use, revenue scale, follow-on offerings.
 - **Usually noise:** MOUs, research collaborations (FIU coastal tests), demo flights, stock-volatility coverage, general Ukraine war news.
 - **Status:** Nasdaq IPO Mar 17 2026
+
+### Tata Consultancy Services (TCS)
+- **Reads through to:** RZLV + (Global Rezolve reseller since May 2026)
+- **Matters:** Named retail deployments of Rezolve Brain Suite or brainpowa; agentic-commerce practice deals.
+- **Usually noise:** IT services results, hiring, other client wins.
 
 ### Teledyne FLIR Defense (TDY)
 - **Reads through to:** RCAT ± (Hadron 640R+ camera supplier on Black Widow SRR; Black Hornet, Rogue 1 compete); ONDS − (PackBot/Kobra UGVs and Cerberus C-UAS compete with Roboteam and Sentrycs); AXON − (Cerberus counter-drone systems compete with Dedrone for base and site defense)
@@ -462,12 +566,23 @@ Direction: **+** partner / customer / validation · **−** competitor · **±**
 - **Matters:** Little direct; sector context only: NHTSA exemption for no-steering-wheel vehicles, recalls or crashes, Uber Las Vegas/LA rollout, paid-service launch timing.
 - **Usually noise:** Journal explainers, free-ride area expansions, events, hiring, Las Vegas Strip marketing.
 
-## Private companies (50)
+## Private companies (62)
+
+### Alianza (private)
+- **Reads through to:** CXDO ± (Owns the end-of-life Metaswitch base, the main source of Crexendo's licensee wins)
+- **Matters:** Metaswitch end-of-life dates, migration offers and pricing; carrier wins and losses; funding or sale.
+- **Usually noise:** Webinars, award announcements.
+- **Status:** Owns Metaswitch, bought from Microsoft (2025-03-04).
 
 ### Anduril (private)
-- **Reads through to:** RCAT ± (Leads Apium's Swarm Forge Crucible 4 team; Ghost-X rivals Teal in Army sUAS); ONDS − (Anvil/Roadrunner/Lattice C-UAS benchmark versus Iron Drone and Sentrycs); SPAI + (Ghost-X is the drone on Safe Pro's $2.5M Army CSO; Lattice partner); PDYN ± (Lattice integration partner for SwarmOS/Pilot; also a 10-Q-named drone-autonomy competitor); MRLN − (Prospectus-named competitor; Lattice/Fury autonomy rivals Merlin for military aircraft-autonomy funding); PUSA − (Anvil and Roadrunner interceptors compete with Powerus Guardian for C-UAS buys)
-- **Matters:** IPO/S-1 filing or valuation marks, Army/USMC program awards (C-UAS, sUAS, CCA Fury), Arsenal-1 production, Lattice partnerships naming covered firms, acquisitions of drone or autonomy startups.
+- **Reads through to:** RCAT ± (Leads Apium's Swarm Forge Crucible 4 team; Ghost-X rivals Teal in Army sUAS); ONDS − (Anvil/Roadrunner/Lattice C-UAS benchmark versus Iron Drone and Sentrycs); SPAI + (Ghost-X is the drone on Safe Pro's $2.5M Army CSO; Lattice partner); PDYN ± (Lattice integration partner for SwarmOS/Pilot; also a 10-Q-named drone-autonomy competitor); MRLN − (Prospectus-named competitor; Lattice/Fury autonomy rivals Merlin for military aircraft-autonomy funding); PUSA − (Anvil and Roadrunner interceptors compete with Powerus Guardian for C-UAS buys); PLTR ± (TITAN production partner ($65M beside Palantir's $127M) and reported Golden Dome C2 co-developer; Lattice competes with Gotham); BBAI − (Lattice edge autonomy competes with BigBear.ai ConductorOS for DoD edge AI work)
+- **Matters:** IPO/S-1 filing or valuation marks, Army/USMC program awards (C-UAS, sUAS, CCA Fury), Arsenal-1 production, Lattice partnerships naming covered firms, acquisitions of drone or autonomy startups; TITAN and Golden Dome awards or roles that name Palantir.
 - **Usually noise:** Founder podcasts, demo videos, recruiting, minor foreign MOUs, space-sensor items without covered-name overlap.
+
+### Anthropic (private)
+- **Reads through to:** PLTR − (Competes with AIP for enterprise and government AI on secure data; Claude ran in classified AIP and Maven workflows until the 2026 DoW designation); AI − (Competes with the C3 Agentic AI Platform for enterprise AI, most directly on customer-owned, private or on-premises data); BBAI ± (A model inside BigBear.ai's multi-model generative AI platform; direct government sales compete with it); NICE + (Native premium model in NiCE Cognigy); TWLO + (Supported model for Twilio Agent Connect and Bedrock agents on Twilio channels); SOUN − (Frontier models lower the barrier to building voice agents that compete with SoundHound); RZLV − (Named in Rezolve's 20-F as a possible competing provider)
+- **Matters:** Securing-data offerings that compete with Palantir AIP and the C3 Agentic AI Platform: customer-owned, private, on-premises, air-gapped or sovereign deployments of Claude (on-premises Claude through AWS AI Factories and Bedrock, 2026-12-01), government and classified authorizations (FedRAMP High, IL5/IL6, GenAI.mil), Department of War supply-chain-risk designations and the court rulings on them, and agent platforms sold directly to governments or large enterprises; Claude availability or pricing changes inside Cognigy, Twilio Agent Connect or Amazon Bedrock; funding rounds and valuation marks that set an enterprise AI comparable.
+- **Usually noise:** Consumer app features, research papers, safety and policy essays, benchmark claims, hiring, events and podcasts.
 
 ### Applied Intuition (private)
 - **Reads through to:** KDK − (Embark-based trucking stack (Isuzu, Traton) and Army vehicle autonomy rival Kodiak); AUR − (OEM-integrated truck autonomy with Isuzu and Traton competes with Aurora Driver); PDYN − (EpiSci and defense-vehicle autonomy compete with Palladyne for DoD autonomy software)
@@ -489,6 +604,11 @@ Direction: **+** partner / customer / validation · **−** competitor · **±**
 - **Matters:** Agency DFR wins or statewide contracts, Motorola reseller and radio/CAD integrations, Guardian Seattle production, funding ≥$100M, FAA BVLOS waivers, ShotSpotter integrations.
 - **Usually noise:** Single small-town deployments, webinars, rescue anecdotes, conference booths, DFR policy thought-leadership posts.
 
+### CallRail (private)
+- **Reads through to:** MCHX − (SMB call-tracking and lead-intelligence rival named in Marchex's 10-K)
+- **Matters:** Funding, sale or IPO; pushes into auto and home services; AI-agent launches and pricing.
+- **Usually noise:** Blog posts, webinars, awards.
+
 ### CEIA OpenGate (private, Italy)
 - **Reads through to:** EVLV − (OpenGate wins K-12 and venue screening bids Evolv Express targets); XTRAF − (Rival to SmartGateway for school, hospital and venue weapons-screening tenders)
 - **Matters:** District, university and venue contract wins (e.g., Duval $2M, Fairfax expansion, Georgia Tech), head-to-head displacements of Evolv/Xtract, OPENGATE 2.0 adoption, certification news.
@@ -499,10 +619,21 @@ Direction: **+** partner / customer / validation · **−** competitor · **±**
 - **Matters:** New city launches, platform deals (DoorDash, Uber Eats, Grubhub), fleet size vs 10,000-robot target, national merchant deals, funding ≥$50M or valuation marks.
 - **Usually noise:** Single-restaurant additions, blog posts, community events, OpenAI navigation PR rehashes, hiring.
 
+### Cox Automotive (private)
+- **Reads through to:** MCHX ± (Owns dealer CRM and scheduling; its integration policy and own AI assistant can open or close Marchex's dealer channel)
+- **Matters:** Third-party integration policy changes; its own dealer AI assistant launches; dealer service-revenue data.
+- **Usually noise:** Used-vehicle price indexes, auction volumes, events.
+- **Status:** Dealer.com, VinSolutions, Xtime.
+
 ### Dexterity-SC Japan (Dexterity/Sumitomo JV, private)
 - **Reads through to:** none direct — context only
 - **Matters:** Multi-site or fleet orders from Japanese logistics majors (Sagawa, etc.), progress versus 1,500-robot target, Dexterity Inc. funding or Mech scale-up.
 - **Usually noise:** Japanese trade-show exhibits, single proof-of-concept validations, relayed generic Dexterity marketing, seminar announcements.
+
+### ElevenLabs (private)
+- **Reads through to:** TWLO + (TTS partner inside Conversation Relay and a named Twilio customer); NICE + (TTS model in Cognigy's premium tier); SOUN − (Its voice agents compete with SoundHound's)
+- **Matters:** Funding and valuation; enterprise voice-agent deals; its own telephony or contact-center products; voice-model pricing and availability inside Twilio or Cognigy.
+- **Usually noise:** Voice-library additions, creator features, events.
 
 ### Epirus (private)
 - **Reads through to:** KDK + (Leonidas AGV pairs Epirus HPM with GDLS vehicle running Kodiak Driver); ONDS − (HPM counter-swarm competes with Iron Drone, Sentrycs for C-UAS budgets); PUSA − (Leonidas high-power-microwave C-UAS competes with Guardian interceptors for counter-drone budgets)
@@ -545,6 +676,11 @@ Direction: **+** partner / customer / validation · **−** competitor · **±**
 - **Matters:** Navy/GSA IDIQ task orders and ceiling increases, other DoD branch adoption, large energy/utility enterprise deals, funding at $1B+ valuation, IPO preparation.
 - **Usually noise:** Thought-leadership posts, podcast/CEO interviews, conference talks and small pilot announcements without dollar values.
 
+### Genesys (private)
+- **Reads through to:** NICE − (NiCE's largest CCaaS rival (about $2.9B cloud ARR)); FIVN − (Five9's largest CCaaS rival); TWLO ± (Competes with Flex and buys CPaaS channels); SOUN − (Competes for the LivePerson and Amelia enterprise accounts)
+- **Matters:** IPO filing or valuation; cloud ARR disclosures; funding and acquisitions; named enterprise and government CCaaS wins or losses; AI-agent pricing.
+- **Usually noise:** Xperience sessions, analyst placements, webinars, partner badges.
+
 ### Havoc, formerly HavocAI (private)
 - **Reads through to:** RCAT + (Aug 2026 deal puts Havoc autonomy on Blue Ops USVs, incl. Variant 7)
 - **Matters:** Navy/DIU USV orders or program selections (e.g., MASC with Hanwha), funded work with Red Cat Blue Ops, foreign navy sales, raises of $100M+.
@@ -554,6 +690,11 @@ Direction: **+** partner / customer / validation · **−** competitor · **±**
 - **Reads through to:** PL − (SAR rival for sovereign capacity awards at Planet key accounts like Sweden); SATL − (Sells sovereign satellites and data to the same allied defense buyers)
 - **Matters:** Sovereign constellation sales (Rheinmetall JV for Germany, Poland, Netherlands, Sweden), U.S. NGA/Army/NRO awards, production and launch cadence, funding/valuation, any IPO filing.
 - **Usually noise:** Disaster-imagery releases (floods, wildfires), insurance analytics posts, single-satellite launch notes and conference talks.
+
+### Invoca (private)
+- **Reads through to:** MCHX − (Largest private conversation-intelligence rival, named in Marchex's 10-K)
+- **Matters:** Funding, sale or IPO; auto and healthcare enterprise wins; AI-agent launches and pricing.
+- **Usually noise:** Blog posts, webinars, awards.
 
 ### KNAPP (private)
 - **Reads through to:** SYM − (Rival end-to-end grocery/retail DC automation; bids on same distribution-center projects)
@@ -574,6 +715,11 @@ Direction: **+** partner / customer / validation · **−** competitor · **±**
 - **Reads through to:** none direct — context only
 - **Matters:** Army/DIU program awards and production orders (Viper strike VTOL, Atlas aircraft), Forge manufacturing capacity, raises of $100M+ that reprice defense-autonomy comps.
 - **Usually noise:** Founder profile pieces, hiring and factory-tour posts, hydrogen side projects and test-flight videos without contracts.
+
+### Monroe Capital (private)
+- **Reads through to:** RZLV ± (Lender on Rezolve's term loan of about $104M due 2026-12-31)
+- **Matters:** Amendment, extension, waiver, default or refinancing of the Rezolve term loan.
+- **Usually noise:** Other portfolio loans, fund closes, industry awards.
 
 ### Motive Technologies (private)
 - **Reads through to:** none direct — context only
@@ -600,6 +746,11 @@ Direction: **+** partner / customer / validation · **−** competitor · **±**
 - **Reads through to:** none direct — context only
 - **Matters:** Lucid/Uber robotaxi driverless Bay Area launch (slipping toward Q1 2027), Uber milestone payments, new Nuro Driver licensing customers, funding/valuation, any re-entry into delivery.
 - **Usually noise:** Research and AI-platform blog posts, safety reports, hiring, conference talks.
+
+### OpenAI (private)
+- **Reads through to:** PLTR − (Competes with AIP for enterprise and government AI on secure data (OpenAI for Government, ChatGPT on GenAI.mil, OneGov)); AI − (Competes with the C3 Agentic AI Platform for enterprise AI, most directly on private or on-premises data); BBAI − (ChatGPT on GenAI.mil and direct DoW sales compete with BigBear.ai's generative AI platform); TWLO ± (Realtime voice runs over Twilio, while the Presence agent platform (2026-07-22) can bypass it); NICE ± (Premium model in Cognigy and a possible direct supplier of service agents to NiCE accounts); FIVN − (Presence and the CX marketplace compete for contact-center AI budgets); SOUN ± (Model in SoundHound Chat AI; Realtime voice lets customers build agents without SoundHound); RZLV ± (ChatGPT checkout and the Agentic Commerce Protocol are a front door Rezolve must plug into; named in its 20-F); MCHX − (Realtime voice models lower the barrier for AI call-agent rivals); CXDO − (Realtime voice models let service providers build AI receptionists without a UCaaS platform)
+- **Matters:** Securing-data offerings that compete with Palantir AIP and the C3 Agentic AI Platform: private, on-premises, air-gapped or sovereign deployments and customer-owned-data terms, government and classified authorizations (GenAI.mil, OneGov, FedRAMP, IL5/IL6) and OpenAI for Government contracts; enterprise voice and customer-service agent platforms (Presence, the CX marketplace) and Realtime voice pricing; agentic checkout and the Agentic Commerce Protocol; funding rounds and valuation marks that set an enterprise AI comparable.
+- **Usually noise:** Consumer ChatGPT features, research papers, benchmark claims, policy essays, hiring, events and executive podcasts.
 
 ### Overland AI (private)
 - **Reads through to:** KDK − (Ground-autonomy defense rival; won USMC MADIS AGV production deal); SPAI + (Safe Pro is on Overland's Army EABC autonomous-breaching team)
@@ -659,6 +810,11 @@ Direction: **+** partner / customer / validation · **−** competitor · **±**
 - **Matters:** V-BAT production orders (U.S. services, allies), Hivemind licensing on third-party aircraft, USAF CCA autonomy and LUCAS swarming awards, X-BAT funding or first flight, raises >= $100M, S-1 filing.
 - **Usually noise:** Blog explainers, podcasts, hiring, conference keynotes, non-binding MOUs and small international demos.
 
+### Sierra (private)
+- **Reads through to:** NICE − (AI-native service agents at a $15.8B valuation win in NiCE accounts); FIVN − (AI-native service agents compete for Five9 accounts); SOUN − (Competes for enterprise voice and chat agents); TWLO + (Runs its voice agents on Twilio)
+- **Matters:** Funding and valuation; named enterprise wins, especially at NiCE, Five9 or SoundHound accounts; voice-channel launches; any change of telephony provider.
+- **Usually noise:** Blog posts, hiring, events.
+
 ### Skild AI (private)
 - **Reads through to:** PDYN − (Named in Palladyne's 10-K as robot-autonomy software competitor)
 - **Matters:** Skild Brain releases tied to real deployments, OEM licensing deals with humanoid or industrial-arm makers, NVIDIA/SoftBank partnerships, funding >= $100M or valuation marks (>$14B Jan 2026).
@@ -668,6 +824,12 @@ Direction: **+** partner / customer / validation · **−** competitor · **±**
 - **Reads through to:** AXON + (Supplies X10/R10 drones and docks sold through Axon Air DFR); RCAT − (X10D competes with Teal Black Widow for Army SRR orders); DPRO − (U.S.-made public-safety and defense drone rival; Blue UAS competitor); ONDS − (Skydio Dock competes with Airobotics Optimus drone-in-a-box for site security); PDYN − (Named in Palladyne 10-Q; Skydio Autonomy rivals Palladyne Pilot drone autonomy)
 - **Matters:** Army SRR/X10D orders and production ramp, Blue UAS and allied military wins, police DFR deployments, Dock/R10 launches, Chinese sanctions or supply hits, funding >= $100M or IPO.
 - **Usually noise:** Customer case-study blogs, webinars, minor software releases, trade-show posts and thought-leadership pieces.
+
+### Solera (private)
+- **Reads through to:** MCHX + (Integration partner tying Marchex AI to dealer CRM and DMS workflows (2026-02-25))
+- **Matters:** Changes to the Marchex integration; dealer CRM and DMS AI launches; ownership changes.
+- **Usually noise:** Fleet and insurance-claims software news, events.
+- **Status:** Includes DealerSocket.
 
 ### SoundThinking (private; ex-NASDAQ: SSTI)
 - **Reads through to:** EVLV − (SafePointe AI weapons detection competes for hospital and venue screening); XTRAF − (SafePointe competes with SmartGateway for the same screening budgets)
@@ -705,6 +867,11 @@ Direction: **+** partner / customer / validation · **−** competitor · **±**
 - **Reads through to:** none direct — context only
 - **Matters:** Little direct read-through; sector context only: Uber London robotaxi launch, large OEM licensing (Nissan ADAS from 2027), funding over $1B.
 - **Usually noise:** Research models (GAIA, LINGO), test drives in new cities, hires, conference demos, UK policy commentary.
+
+### xAI / SpaceXAI (Grok, private)
+- **Reads through to:** PLTR ± (Grok for Government is a product and valuation comparable and competes for DoW AI budgets); AI ± (Grok enterprise offerings are a product and valuation comparable for C3's enterprise AI); BBAI − (Grok for Government sits on GenAI.mil at IL5 and holds a CDAO frontier award)
+- **Matters:** Grok for Government and other government or enterprise deployments with named customers (GenAI.mil, CDAO awards, enterprise agreements); private, on-premises or sovereign Grok offerings; funding rounds and valuation marks that set an enterprise AI comparable.
+- **Usually noise:** Consumer Grok and X features, benchmark claims, executive posts, events.
 
 ### Yotta Data Services (private)
 - **Reads through to:** GRRR + (Gorilla supplies and finances Yotta 1 B200 and Yotta 2 B300 GPUs)

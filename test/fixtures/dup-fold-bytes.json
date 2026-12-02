@@ -24,10 +24,10 @@
   "POST /v1/headlines": "200 9f94f00072fcf04cb34f446b162d3215f50095bde8be3c96da4b181fb2d46191",
   "POST /v1/replay/claim": "200 1b31b31ea4b74c871636f21414bf6749188d009c28f969a3b30ca4ed02a39a3e",
   "POST /v1/replay/grades": "200 cbba6a89b011da7c35aad8970c0673e15b7fd419fbbb02ce429a24c76dabea2f",
-  "GET /v1/rubric": "200 ea9cb8f331b57ce95a299f81575e78ea6abbd40c8b44d07c38bfbb45291f0c72",
+  "GET /v1/rubric": "200 afa2c43b0e0e21e3e7bb29a1b1c54dba5903c901f636a8f319840e84ab0ddbbd",
   "GET /v1/rubric/TST": "200 2b3bfc3db17cc1199eb29c724ee298cd92e87a9087ad1ff1f6416faea20baba9",
-  "GET /v1/rubric/peers": "200 15c232e055ca4d0723463bf50730408b47ceed9f56fd3d74d76fd94aae57adf4",
-  "GET /v1/rubric/aux": "200 cb7914fa3d71d1dbbd3828e4ded854f6b6d49d1b7526a42664d69c56e0fc6b63"
+  "GET /v1/rubric/peers": "200 e8353165a03cffe3fc96aee749d3ff704dfb3bd0924d221268dc027e8b97d2fe",
+  "GET /v1/rubric/aux": "200 412e6142280233c7e02c7dfc9214bd06353566db9c6c40417c6fc823be443b2d"
  },
  "views": {
   "/v1/feed?min_score=70": {
@@ -115,15 +115,15 @@
    "sql": "344ba1afa36f6ef6ff7d4275e35da9b0c7dcd09e88ff6aff106977b9db83457c"
   },
   "/p/today": {
-   "body": "200 f8a1a74268d0706e5c876f8bdf17cec5d95e4afe781d3a25df89c71c252da7d8",
+   "body": "200 eec1e258697471fd0abfe81f23ab06b27510ff4c57f8b3a03dc826f09597cb6e",
    "sql": "d32b8b7e863b1cc0df86e2ecb2ba8960e444de4d0e0c0d0768ad169837642539"
   },
   "/p/today?range=14d": {
-   "body": "200 07bea51ec2538133932cc07cd79d8161587eabe58f395126fff37e8ede840af4",
+   "body": "200 2a007de214f2b55d7f59485ee562f82f215278ba284102dca84435aaefb1a25e",
    "sql": "28fe5da79000542b1f8403bd948e67c37b358b1cf810eafab5efeedecbcb33d4"
   },
   "/p/today?rejects=1": {
-   "body": "200 1f947bc47c21c41dc94c6105945c5c3caf2bddc196bc25aa134d13414233e149",
+   "body": "200 e88c54057896e3d689234d7f52179c3a7d42879f2090cf085c79eea167cddbab",
    "sql": "d32b8b7e863b1cc0df86e2ecb2ba8960e444de4d0e0c0d0768ad169837642539"
   },
   "/v1/item?kind=coverage&id=<o1>": {

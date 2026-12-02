@@ -205,7 +205,7 @@ These are the `thesis_drivers` ids from the front matter.
 - **Earnings-date notices: fixed 75**, `group:earnings_calendar`, `floor:calendar`, `reason:calendar_card`. Example: "Ondas to Report Third Quarter 2026 Financial Results on November 12, 2026", 2026-10-29 ([IR](https://ir.ondas.com/news/detail/336)).
 
 **Borderline (40-69)**
-- **Named-partner integration with no volume, term or money** (core scope rule, 55-65). Example: Regna AI with Palantir, 2026-10-12, about 58. If Regna reports its first customer deployment, that resolves `regna_first_customer` (floor 80).
+- **Named-partner integration with no volume, term or money** (core scope rule, 55-65). Example: Regna AI with Palantir, 2026-10-12, about 58. Palantir is covered from core v3.5, but `covered_pair` does not apply to the ONDS side of a Palantir deal (core section 6), so this stays about 58. If Regna reports its first customer deployment, that resolves `regna_first_customer` (floor 80).
 - **Shelf registrations with no takedown:** 40-55.
 - **Resale registrations ≥20% of outstanding:** 60-70. Smaller resales are under Reject.
 - **Non-executive or advisory hires:** core 25-50. Example: former Mossad director David Barnea, 2026-08-03, about 45 ([IR](https://ir.ondas.com/news/detail/320)).
