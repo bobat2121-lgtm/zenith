@@ -281,7 +281,9 @@ const NAV_BEFORE = [["today", "Today", "/p/today"], ["companies", "Companies", "
 // The favicon line was added to every page head after these hashes were recorded; it is taken out before
 // hashing, so they still pin every other byte (portal-static.test.js checks the line).
 const FAVICON = "\n<link rel=\"icon\" type=\"image/png\" sizes=\"32x32\" href=\"/s/icon-32.png\">";
-const sha = (s) => createHash("sha256").update(String(s).split(FAVICON).join("")).digest("base64url");
+// The icon links gained a ?v=<hash> after these hashes were recorded; it is taken out too.
+const ICON_V = /(\/s\/icon-(?:180|32)\.png)\?v=[0-9a-f]{8}/g;
+const sha = (s) => createHash("sha256").update(String(s).replace(ICON_V, "$1").split(FAVICON).join("")).digest("base64url");
 const shellOf = (text) => text.slice(0, text.indexOf("<main>")) + text.slice(text.indexOf("</main>"));
 const PAGE_BEFORE = {
   "session/-": "R-JZyhK58Q545_ODGY2oJt3V0waVFVn8SE7jYPjABLk",

@@ -2,7 +2,11 @@
 // security headers and the generic error page. The shell holds no data: views
 // hand it a title and a body built with portal-html.js `html`.
 import { html, raw } from "./portal-html.js";
-import { ICON_COLOR } from "./portal-icons.generated.js";
+import { ICON_COLOR, ICONS } from "./portal-icons.generated.js";
+// Icon links carry the file's hash (?v=), so a phone re-adding the home-screen shortcut fetches a changed icon
+// instead of a copy cached under the same address (the files are served immutable for 7 days).
+const ICON_180 = `/s/icon-180.png?v=${ICONS["icon-180.png"].sha8}`;
+const ICON_32 = `/s/icon-32.png?v=${ICONS["icon-32.png"].sha8}`;
 
 // [view key, label, href]. The phone tab bar shows the first two, Search and Brief,
 // and a "More" menu with the rest.
@@ -293,8 +297,8 @@ export function page({ title, active = "", body, nonce, mode = "", bare = false,
 <meta name="theme-color" content="${ICON_COLOR}" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#0b0d10" media="(prefers-color-scheme: dark)">
 <link rel="manifest" href="/s/manifest.webmanifest" crossorigin="use-credentials">
-<link rel="apple-touch-icon" href="/s/icon-180.png">
-<link rel="icon" type="image/png" sizes="32x32" href="/s/icon-32.png">
+<link rel="apple-touch-icon" href="${ICON_180}">
+<link rel="icon" type="image/png" sizes="32x32" href="${ICON_32}">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Zenith">
 <title>${title ? `${title} · Zenith` : "Zenith"}</title>

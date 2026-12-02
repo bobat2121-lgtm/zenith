@@ -205,7 +205,7 @@ test("S14: the layout contract: viewport, manifest, icon, the 7 nav entries in o
   assert.equal(r.status, 200);
   assert.match(r.text, /<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">/);
   assert.match(r.text, /<link rel="manifest" href="\/s\/manifest.webmanifest" crossorigin="use-credentials">/);
-  assert.match(r.text, /<link rel="apple-touch-icon" href="\/s\/icon-180.png">/);
+  assert.match(r.text, /<link rel="apple-touch-icon" href="\/s\/icon-180\.png\?v=[0-9a-f]{8}">/);
   assert.deepEqual(NAV.map(([, l]) => l), ["Today", "Companies", "Competitors", "Industry", "Rare finds", "Search", "Brief"]);
   const side = /<nav class="side"[^>]*>(.*?)<\/nav>/s.exec(r.text)[1];
   assert.deepEqual([...side.matchAll(/>([^<]+)<\/a>/g)].map((m) => m[1]), NAV.map(([, l]) => l));
