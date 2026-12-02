@@ -43,8 +43,9 @@
 //           manifest and icons; no data); portal.js. /p never reaches the bearer-token roles below
 //   ledger: fail-open records of every claim, grade and grader read (ledger.js; migration 0030);
 //           no response changes
-//   earnings: GET|POST /v1/admin/earnings (admin: the earnings watch list and stage controls; earnings-admin.js) and the
-//           last cron stage (earnings-tick.js); switch EARNINGS off | detect | summarize, off when unset
+//   earnings: GET|POST /v1/admin/earnings (admin: the earnings watch list and stage controls; earnings-admin.js), the
+//           last cron stage (earnings-tick.js) and earnings entries on GET /v1/calendar for the app and admin roles
+//           (earnings-calendar.js; never for the grader); switch EARNINGS off | detect | summarize, off when unset
 import COVERED from "./covered.json";
 import { RUBRIC_VERSION, CORE, COMPANIES, PEERS, AUX_RUBRIC, AUX_RUBRIC_VERSION, INDUSTRY } from "./rubric.generated.js";
 import { ingest } from "./ingest.js";
@@ -133,6 +134,8 @@ import { recsOff } from "./rec-meta.js"; // Phase 4 recommendations switch (409 
 import { recDecide, recsOn } from "./rec-decide.js"; // Phase 4 recommendation decisions and the portal panel switch (dark: RECS=on)
 import { earningsTick } from "./earnings-tick.js"; // EARNINGS: the earnings cron stage (dark unless EARNINGS is detect or summarize)
 import { earningsAdmin, earningsAdminRoute } from "./earnings-admin.js"; // EARNINGS: the admin watch list and stage controls
+import { earningsCalendar } from "./earnings-calendar.js"; // EARNINGS: expected and released earnings events on GET /v1/calendar (app and admin roles)
+import { earningsOn } from "./earnings-mode.js";
 import { ownerGradesOn, hasOwnerScore, parseOwnerScore, ownerLiftOf, scaleRoute, tuneStateRoute, overOwnerBudget, ownerFloorSql } from "./owner-grades.js"; // Owner grades 1-100, upward only (dark: OWNER_GRADES=on)
 
 // Exported for the /v1 auth walk (test/v1-auth-walk.test.js); no behaviour change.
@@ -873,7 +876,11 @@ export default {
       case "POST /v1/feedback": return feedback(env, await readJson(request), who);
       case "GET /v1/stats": return stats(env);
       case "GET /v1/brief": return briefRoute(env, COVERED, url);
-      case "GET /v1/calendar": return calendarRoute(env, COVERED, url);
+      case "GET /v1/calendar": {
+        const res = await calendarRoute(env, COVERED, url);
+        if (role === "grader" || !earningsOn(env) || res.status !== 200) return res; // EARNINGS: grader bytes identical; off: not entered
+        return earningsCalendar(env, res, url, COVERED); // earnings-calendar.js: adds earnings entries, fail-open (the plain route's bytes on any error)
+      }
       case "GET /v1/calibration": return calibrationRoute(env);
       case "GET /v1/company": return companyRoute(env, url);
       case "GET /v1/registry": return registryRoute(env, url, who);
