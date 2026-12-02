@@ -13,6 +13,7 @@
 import { portalAuth, portalMode, whoForPortal, mintSession, sessionSetCookie, sessionClearCookie, createPairing, redeemPairing } from "./portal-auth.js";
 import { sameOrigin, parseLabelBody } from "./mobile.js";
 import { tokenMatches } from "./lib.js";
+import { labelFor } from "./score-bands.js";
 import { fmtEt } from "./et.js";
 import { html, safeReturn, TICKER_RE } from "./portal-html.js";
 import { page, htmlResponse, messagePage, errorPage, newNonce, portalHeaders } from "./portal-shell.js";
@@ -28,8 +29,9 @@ import { pushRoute } from "./push-routes.js";
 import { itemView } from "./portal-item.js";
 import { archiveView } from "./portal-archive.js";
 import { recsView } from "./portal-recs.js";
-import { ownerScale, gradeHelp } from "./portal-grade.js";
+import { ownerScale } from "./portal-grade.js";
 import { coverageView, auxView } from "./portal-feed.js";
+import { logoRoute } from "./portal-logo.js"; // Eclipse: approved logos (GET /p/logo, /p/logo/<key>), reads only
 
 // One line per view; each later part replaces its own line (and adds one import).
 export const VIEWS = {
@@ -65,6 +67,8 @@ export const ROUTES = [
   { method: "GET", path: "/p/item", view: "item" },
   { method: "GET", path: "/p/archive", view: "archive" },
   { method: "GET", path: "/p/recs", view: "recs" },
+  { method: "GET", path: "/p/logo", logo: true },
+  { method: "GET", path: "/p/logo/:key", logo: true },
   { method: "POST", path: "/p/api/feedback", api: "coverage" },
   { method: "POST", path: "/p/api/aux-feedback", api: "aux" },
   { method: "POST", path: "/p/api/recs/decide", recs: "decide" },
@@ -229,12 +233,25 @@ const auxLabelBody = (raw, owner = false) => {
   return body;
 };
 
+// OWNER_GRADES off, a native (no-JavaScript) Grade form: it posts owner_score with no label, as the panel's form has
+// no label field. The label is the grade's own (score-bands.js labelFor, the label the panel script sends), and the
+// grade itself is not passed on (off keeps labels only). A JSON body, a form with a label, or the switch on: as before.
+function offFormLabel(raw, type, ownerOn) {
+  if (type !== "form" || ownerOn === true || (raw.label !== undefined && raw.label !== null && raw.label !== "")) return raw;
+  const v = String(raw.owner_score ?? "");
+  const l = /^\s*\d{1,3}\s*$/.test(v) ? labelFor(Number(v)) : null;
+  if (!l) return raw;
+  const { owner_score: _drop, ...rest } = raw;
+  return { ...rest, label: l };
+}
+
 async function label(kind, request, url, auth, deps) {
   if (!sameOrigin(request, url)) return forbiddenJson();
   const type = contentType(request);
   if (!type) return unsupported();
-  const raw = await readBody(request, type);
-  if (!raw) return type === "form" ? messagePage("Not saved", "Not saved: unreadable form.", 400) : jsonP({ error: "body must be JSON" }, 400);
+  const read = await readBody(request, type);
+  if (!read) return type === "form" ? messagePage("Not saved", "Not saved: unreadable form.", 400) : jsonP({ error: "body must be JSON" }, 400);
+  const raw = offFormLabel(read, type, deps.ownerOn);
   let body;
   if (kind === "coverage") {
     const parsed = parseLabelBody(raw, { owner: deps.ownerOn === true });
@@ -286,10 +303,9 @@ async function renderView(name, request, env, url, auth, deps, now) {
       recsOn: deps.recsOn === true, grade: deps.ownerOn === true ? ownerScale() : null, feeds: deps.feeds || null };
     const out = await view(vctx);
     const status = out?.status || 200;
-    // Owner grades: the help and the owner style and script only on a page whose body holds a grade form.
-    const graded = vctx.grade !== null && String(out?.body ?? "").includes('class="ograde"');
-    const doc = page({ title: out?.title, active: out?.active ?? name, body: graded ? html`${out?.body}${gradeHelp(vctx.grade)}` : out?.body, nonce, mode: auth.mode,
-      recs: deps.recsOn === true, owner: graded });
+    // head and rail: the feed tabs' For You / Latest switch and their right rail (counts and Next up).
+    const doc = page({ title: out?.title, active: out?.active ?? name, body: out?.body, nonce, mode: auth.mode,
+      recs: deps.recsOn === true, head: out?.head || "", rail: out?.rail || "", now });
     res = htmlResponse(request.method === "HEAD" ? null : doc, nonce, status);
   } catch {
     console.error("portal view failed", name);
@@ -339,6 +355,10 @@ export async function portal(request, env, url, deps = {}) {
   if (r.api) return label(r.api, request, url, auth, deps);
   if (r.recs) return recsDecide(request, url, auth, deps);
   if (r.push) return pushRoute(r.push, request, env, url, auth, { now });
+  if (r.logo) {
+    const res = await logoRoute(env, url, param, (extra) => portalHeaders(null, extra));
+    return request.method === "HEAD" ? new Response(null, { status: res.status, headers: res.headers }) : res;
+  }
   if (r.view === "companies" && url.searchParams.has("t")) {
     const t = String(url.searchParams.get("t") || "").trim().toUpperCase();
     if (!TICKER_RE.test(t) || !(deps.tickers || []).includes(t)) return notFound();

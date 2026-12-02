@@ -2,51 +2,51 @@
  "pages": {
   "/p/today": {
    "status": 200,
-   "sha": "4c3913ca707cf5854e7a04bb7a8ca441cd3f326114ee65da931f20e957262a68"
+   "sha": "5ab9b7ec23c7a1dbe3c5826202b89c828b36e9d1fe13ab601e9f581d1853a21e"
   },
   "/p/today?range=14d": {
    "status": 200,
-   "sha": "58db791b215e4ac86f29ac0c49583c9607e78b8ae71a266a5bfa125faffbb4ba"
+   "sha": "ec81e347bf5b938fc80ea5ceb8339c8af3d270d3226a4740a3c47a399010f245"
   },
   "/p/c/TST": {
    "status": 200,
-   "sha": "efade6cb997f1fcd19ea5459aa9cbf9975a4f03e0137acfaa4a80d7c05e098aa"
+   "sha": "dbb19b7a28a75c773961073bdb64d47dba9fd945916f48e02dc159cbe2716c8e"
   },
   "/p/item?kind=coverage&id=<c75>": {
    "status": 200,
-   "sha": "a50b0bf576fb5c61312b2e48abf95b420cc4f2484f0f943f6eba81112aeb7548"
+   "sha": "0431ce88fc6bca989b39f853d0772394bac67607d5e83319dd12a8bd62be1a6b"
   },
   "/p/item?kind=aux&id=<a72>": {
    "status": 200,
-   "sha": "2bcbc2b26d62fedfbaee1530f9923d7d40cdb9c63e197bd2620aed1d33dc4319"
+   "sha": "8c36d89d09aae4e2d7231fbcb7387a44ed923b7d49dccef38bc7187449c14320"
   },
   "/p/search?q=Synthetic": {
    "status": 200,
-   "sha": "a7bd3a127e21961a386f1271693e4a9ecaf0bce05ca7bd7f4dd7df2450a05ed9"
+   "sha": "77a0ce998efb038ee3385ed1f380fedb99063e7a4e75c0fd40443c2b388d1602"
   },
   "/p/competitors": {
    "status": 200,
-   "sha": "12a3a0e2367f1c84f496ea2a36f2afaf73d779201fd5c033d34aa3ca9097af55"
+   "sha": "50139e5b0612324e45ab070ac300aeadeda2aee2d01d1d34b1fe5cd67aa8860c"
   },
   "/p/industry": {
    "status": 200,
-   "sha": "7a39cb3ea257fe3249ccc78bdaa79db35574c6e951bd766a0ad2eeec09b9276b"
+   "sha": "1b88d8259cffd3dd303a4be658bc5dcc7885320e4f95b8e3e2f170c721cd3329"
   },
   "/p/rare": {
    "status": 200,
-   "sha": "3b81add98b1012dd3fc9c49ac6790cb82a13f3c2b5b504f868f1216dba8076f1"
+   "sha": "fbc361793eee98957886b01b3e1cbc10617d34de06daf6752133cbe3de6f36d8"
   },
   "/p/brief": {
    "status": 200,
-   "sha": "fd2c1a9107826e4b36df7f70dc2efa35277c91c9776c3f6b80dda60d0a1036a9"
+   "sha": "d371de5efc75cc3026268e7d992bf2c73a95c28e7e0a60eeb0e6eb63eb563d7c"
   },
   "/p/archive": {
    "status": 200,
-   "sha": "22a479a77bab1a4310562111069ababaf87fd50c4d6c50e6522a43547353dc9a"
+   "sha": "ba68f1b5f20abacdbc133498aa406ba0a2ed7f53dda977f0da2209852f96e621"
   },
   "/p/recs": {
    "status": 404,
-   "sha": "e2aac9879a1b5ac56fcdd9fa7a8ac70d4535deeb08fcfd1b21f0d137fbe403f4"
+   "sha": "bae4b34baed50d4af0cdc45fe71ac8dbd9da8f2ad938b675034b6a93632d27ff"
   }
  },
  "posts": {
@@ -252,15 +252,21 @@
      ]
     },
     {
-     "status": 400,
-     "location": null,
-     "body": "sha256:ff795f69e14b53301275bfd1a5883be30b8f75fd64e45a397453622eef007146",
-     "sql": []
+     "status": 303,
+     "location": "/p/today",
+     "body": "",
+     "sql": [
+      "SELECT id, ticker, grade_id FROM items WHERE id = ?",
+      "SELECT id, ticker, score FROM grades WHERE id = ?",
+      "SELECT id, label, reason FROM feedback WHERE item_id = ? AND ticker = ? ORDER BY id DESC LIMIT 1",
+      "INSERT INTO feedback (item_id, label, note, grade_id, ticker, reason, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO audit_log (at, actor, via, action, target_kind, target_id, before_json, after_json, request_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+     ]
     },
     {
      "status": 400,
      "location": null,
-     "body": "sha256:ff795f69e14b53301275bfd1a5883be30b8f75fd64e45a397453622eef007146",
+     "body": "sha256:ad6e25b8ea58e956bd6147bbc25e75081aa90aa43be2599cff3e826fa36ac6cf",
      "sql": []
     }
    ],
@@ -330,6 +336,19 @@
       "universe_id": "u1",
       "owner_score": null,
       "undo_of": null
+     },
+     {
+      "id": 6,
+      "item_id": 2,
+      "label": "medium",
+      "note": null,
+      "grade_id": 2,
+      "ticker": "TST",
+      "created_at": "2026-03-18T16:00:00.000Z",
+      "reason": null,
+      "universe_id": "u1",
+      "owner_score": null,
+      "undo_of": null
      }
     ],
     "aux_feedback": [],
@@ -371,6 +390,19 @@
       "target_id": "2:TST",
       "before_json": "{\"feedback_id\":4,\"label\":\"medium\",\"reason\":null}",
       "after_json": "{\"feedback_id\":5,\"label\":\"high\",\"reason\":null,\"grade_id\":2,\"has_note\":false}",
+      "request_id": null
+     },
+     {
+      "id": 4,
+      "universe_id": "u1",
+      "at": "2026-03-18T16:00:00.000Z",
+      "actor": "app",
+      "via": "session",
+      "action": "label",
+      "target_kind": "coverage_item",
+      "target_id": "2:TST",
+      "before_json": "{\"feedback_id\":5,\"label\":\"high\",\"reason\":null}",
+      "after_json": "{\"feedback_id\":6,\"label\":\"medium\",\"reason\":null,\"grade_id\":2,\"has_note\":false}",
       "request_id": null
      }
     ]
@@ -570,15 +602,20 @@
      ]
     },
     {
-     "status": 400,
-     "location": null,
-     "body": "sha256:0f393384b100d4b67981ad854daca66a18c2d13e97b683ae7d30a8e686b46caf",
-     "sql": []
+     "status": 303,
+     "location": "/p/today",
+     "body": "",
+     "sql": [
+      "SELECT i.id, i.grade_id, g.score FROM aux_items i LEFT JOIN aux_grades g ON g.id = i.grade_id WHERE i.id = ?",
+      "SELECT id, label, reason FROM aux_feedback WHERE item_id = ? ORDER BY id DESC LIMIT 1",
+      "INSERT INTO aux_feedback (item_id, grade_id, label, note, reason, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+      "INSERT INTO audit_log (at, actor, via, action, target_kind, target_id, before_json, after_json, request_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+     ]
     },
     {
      "status": 400,
      "location": null,
-     "body": "sha256:0f393384b100d4b67981ad854daca66a18c2d13e97b683ae7d30a8e686b46caf",
+     "body": "sha256:4e4237c62728b071bc714027456e8c8429fe309ac3879b6838a2007404c2da82",
      "sql": []
     }
    ],
@@ -647,6 +684,18 @@
       "universe_id": "u1",
       "owner_score": null,
       "undo_of": null
+     },
+     {
+      "id": 4,
+      "item_id": 1,
+      "grade_id": 1,
+      "label": "medium",
+      "note": null,
+      "created_at": "2026-03-18T16:00:00.000Z",
+      "reason": null,
+      "universe_id": "u1",
+      "owner_score": null,
+      "undo_of": null
      }
     ],
     "audit_log": [
@@ -687,6 +736,19 @@
       "target_id": "1",
       "before_json": "{\"feedback_id\":2,\"label\":\"medium\",\"reason\":null}",
       "after_json": "{\"feedback_id\":3,\"label\":\"high\",\"reason\":null,\"grade_id\":1,\"has_note\":false}",
+      "request_id": null
+     },
+     {
+      "id": 4,
+      "universe_id": "u1",
+      "at": "2026-03-18T16:00:00.000Z",
+      "actor": "app",
+      "via": "session",
+      "action": "label",
+      "target_kind": "aux_item",
+      "target_id": "1",
+      "before_json": "{\"feedback_id\":3,\"label\":\"high\",\"reason\":null}",
+      "after_json": "{\"feedback_id\":4,\"label\":\"medium\",\"reason\":null,\"grade_id\":1,\"has_note\":false}",
       "request_id": null
      }
     ]

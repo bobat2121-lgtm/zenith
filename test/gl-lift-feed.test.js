@@ -193,8 +193,8 @@ const BASE = {
   "/v1/near-miss?kind=coverage": { sql: "d73aabc32a161c0f9b0c581598566d6cd8e091fda4024ac2e62754f75d3c36b0", body: "aced10f1f95cd0c1d642ce614b1369f3411a4fc1891b33bbd85ea06a99a4f4de" },
   "/v1/near-miss?kind=aux": { sql: "22a1433de261c3c6020276d586ae13879780c8f6a11f903f8f93e39ab5bd93a4", body: "4d89b363a3b951671b728d4a8517558d2b31ec7aba0879b8483a669fb62d6075" },
   "/v1/near-miss?kind=coverage&max_score=59&limit=3": { sql: "d73aabc32a161c0f9b0c581598566d6cd8e091fda4024ac2e62754f75d3c36b0", body: "c43dfa25723f8c484d5d1702542df7f73a166b4bb58f0c43d0ce070375d2ba93" },
-  "/p/today": { sql: "5fb7857d59861644f0151551c3766e6679f65412b5bf22439b83a634de32f22f", body: "af28534dfefacb1bc705f7412e2bb9dcde1cc606a8dd441e2244c45048972c93" },
-  "/p/today?range=7d&rejects=1": { sql: "5fb7857d59861644f0151551c3766e6679f65412b5bf22439b83a634de32f22f", body: "b63417896dbf26cfe33073b848dd2cbb2b56ebe5d7e2c3dff879e484c632858c" },
+  "/p/today": { sql: "5fb7857d59861644f0151551c3766e6679f65412b5bf22439b83a634de32f22f", body: "af4c325d1d824258f1114ac989c1475af0fb32043287e80d05e98c1dca0c9145" },
+  "/p/today?range=7d&rejects=1": { sql: "5fb7857d59861644f0151551c3766e6679f65412b5bf22439b83a634de32f22f", body: "59ca371d21fe1304ba80aeee5300313c5609daf191dbce06bf168244cb6794cd" },
 };
 
 const OFF_VALUES = [undefined, "off", "", "ON", " on", "on ", "true", "1", "yes"];

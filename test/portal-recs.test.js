@@ -89,7 +89,7 @@ test("W-RE3-8: with RECS unset the decide POST answers 409 with no statement, /p
     spy.seen.length = 0;
     const g = await pfetch(worker, e, "/p/recs", { cookie });
     assert.equal(g.status, 404);
-    assert.match(g.text, /<main><p class="empty">Recommendations are off\.<\/p><\/main>/);
+    assert.match(g.text, /<\/header>\n<p class="empty">Recommendations are off\.<\/p>\n<\/div><\/main>/);
     assert.ok(!spy.seen.some((s) => /portal_views|recommendations/.test(s)), "no portal_views write and no read of its own");
     assert.ok(!g.text.includes(LINK), "no NAV link");
     const t = await pfetch(worker, e, "/p/today", { cookie });
@@ -282,7 +282,9 @@ const NAV_BEFORE = [["coverage", "Coverage", "/p/coverage"], ["aux", "Auxiliary"
 // arguments ("<mode>/<active>", "-" for empty), and for each route its status and the page around <main>
 // (the shell: head, side nav, header, footer and phone tabs; <main> is compared with the render below).
 // Re-recorded 2026-12-02 for the three tabs, the red accents (app/feed.css, app/.streamlit/config.toml) and the
-// side nav's More heading; the test itself (RECS unset = these bytes, RECS=on adds only two links) is unchanged.
+// side nav's More heading; re-recorded again 2026-12-02 for the Eclipse shell (dark theme, corona, side nav with the
+// brand, the date over the title, the phone tab bar); the test itself (RECS unset = these bytes, RECS=on adds only
+// two links) is unchanged.
 // The favicon line was added to every page head after these hashes were recorded; it is taken out before
 // hashing, so they still pin every other byte (portal-static.test.js checks the line).
 const FAVICON = "\n<link rel=\"icon\" type=\"image/png\" sizes=\"32x32\" href=\"/s/icon-32.png\">";
@@ -291,42 +293,44 @@ const ICON_V = /(\/s\/icon-(?:180|32)\.png)\?v=[0-9a-f]{8}/g;
 const sha = (s) => createHash("sha256").update(String(s).replace(ICON_V, "$1").split(FAVICON).join("")).digest("base64url");
 const shellOf = (text) => text.slice(0, text.indexOf("<main>")) + text.slice(text.indexOf("</main>"));
 const PAGE_BEFORE = {
-  "session/-": "TiYa2hLDW-BhV4mCs3EHZKe8PB0yyAxKJLE0Wv5dT0o",
-  "session/today": "XeZ5GHcH9kIApMom-EILMU6FX6Frm--tdDSienaeRG8",
-  "session/brief": "11_YSdSfYNgvf75r6blP8Sq_APGghSTH5p7DH3N7WjI",
-  "session/rare": "dFQFQ8qEfAlmkEeKy9VkiJ9GP4otV7sQoAijP3sTtqY",
-  "-/-": "-LPR9Sb6YFL7thjdKIdIlORyuZf8pMj2UXXGdb2XCa0",
-  "-/today": "e_BM2MuS1AhciRQ1_R5c3PTjOrQIc3DR-GVkIGA173c",
-  "-/brief": "40TW95ea9zWsvXp1uti390YAIbHWonfeu8L93SeOp3I",
-  "-/rare": "J_7-ZlqX0aAjR8vJHIBTFDbs0AFIqkJYioXh1Ia9TmY",
-  bare: "I7l6gmibdXc3PjKtkG53Fz9-sRE6TPq9sCuoFihbrf8",
+  "session/-": "32APFeV_o7mOx9FGlnLMT2PCZp7REmVmz9CgfIpRu9E",
+  "session/today": "oJpOADxTJFKym33hSH0LqhiJr9HtlEt2l5XfgVdTIa0",
+  "session/brief": "7zChLfgo-87oXHhbsdtNvC7bn3jlPpKnWBKF6Jm_2K4",
+  "session/rare": "rlzoGbIJjcVvmd4eCsiu1jOAj4HXujzLN2N1Dbq76Nc",
+  "-/-": "r-RwrFTzyHWsfNSoi7VzADMoRCqXQRCq9J2IaIMInp4",
+  "-/today": "F9X5-_mvv9xJeQSx6Eq-6pakBT4j_m55Rk103GFrhDc",
+  "-/brief": "7LsCdh2tM5JIPlnhFnDG_aUezmPCTr1nQpGNI9UnMTE",
+  "-/rare": "ywyA6FkclH4KVfgDOjBEYyn3Yn1mAZ3hbMJcXjtm_Ww",
+  bare: "c8JV2BikeV1kvUJzwNjGOkEcz9D395TYoWs_mmBNXl4",
 };
 const SHELL_BEFORE = {
-  "/p/today": [200, "e2l4ZhoWC7EBfN3Sw-aFDoxfu6mAF3P8d10E_QVPQbc"],
-  "/p/c": [200, "eQSZbUqf_9d8Hjqlr4209gSrv61HSwIGluO06pCu_Q0"],
-  "/p/c/TST": [200, "Apiv7VmPPc7TTsYZHxTPbAFfuMWBma41WyHtxJAkFpY"],
-  "/p/competitors": [200, "RdZ_sgfUmcCwv2_wETMSL_TGtFHpaOYgZWl8yIHtzdc"],
-  "/p/industry": [200, "wPbS8g4Ep-JzQJMEjgNjOSX-GjEX4z3t2lQ1BcyvdkM"],
-  "/p/rare": [200, "3ICVUGZDyeRuIdhLjCEgO14vNNFYZUKSenqBW-2YTng"],
-  "/p/search": [200, "RFHjVHGZYqkhzXP8KrXlflPBJZXxjYKKOKfr2jgRO3M"],
-  "/p/brief": [200, "-SOwXVoqi3MJfVZvXpl3d33f68W6q9FFrxTwnUWsK-U"],
-  "/p/item": [404, "KjFpnakHwaBViDbHKeesILFLJo9dNEty0lsh-I5bvkI"],
-  "/p/archive": [200, "OxwNXdw2JWnyG3wWCgtcxMcVrXxKJMk_NEbVf2JxoiY"],
-  "/p/pair": [200, "HaMgEiRWKvi0fipoZ_oPJidiFvW6WMG9sCGDd1TY6G4"],
+  "/p/today": [200, "kQLi6ptjvRwF4zBN087LYeayv0kbawbSim16Hoiyv1g"],
+  "/p/c": [200, "21NTTCAX4KVspmO5iBuW05MvsWHxjqfPp5Hw8dqJGpU"],
+  "/p/c/TST": [200, "btPSgZO6JoFheemosMD4Ehf_wMCsqvfnEIwiCKkLTjI"],
+  "/p/competitors": [200, "2s6xoAdd0QftKN9NQm-aEV7PyQYa8burJNL-zNjirUU"],
+  "/p/industry": [200, "_DYlzoslRPjHNI5iUsO3bbjAw79vUnlaz4Mmiq5kF9E"],
+  "/p/rare": [200, "1-Ng6G-ShUSVRK71uslSijD4M78H-8ZR74wYIVsko54"],
+  "/p/search": [200, "8zJZNA7hdr7eYTjO25Yw_4Kx0aXL_lUCqFnDhZX1A3Y"],
+  "/p/brief": [200, "QrXlMrMsQiop4ivxOi5fhRTd8ePLB7g7Yo6c_OMZoco"],
+  "/p/item": [404, "gwaTZn06HtilCU0C89Kea3anSdLez4ExAxnCSInLfZQ"],
+  "/p/archive": [200, "l3VMx-BbKhZPyEKrn-QmGiVD-0oMuRT94yXvIoBbv9k"],
+  "/p/pair": [200, "ujUGEYt0r8VFq4X9nhZldg29XejyJsGjocsIA3ceeNs"],
 };
 
 test("W-RE3-5: with RECS unset every page is byte-identical to the pinned shell; with RECS=on it differs only by the two Recommendations links", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: NOW });
   assert.deepEqual(NAV, NAV_BEFORE, "NAV unchanged");
   const nonce = "fixednonce";
+  const gotPage = {};
   for (const mode of ["session", ""]) {
     for (const active of ["", "today", "brief", "rare"]) {
       const key = `${mode || "-"}/${active || "-"}`;
-      assert.equal(sha(page({ title: "T", active, body: "b", nonce, mode })), PAGE_BEFORE[key], `page() ${key} as on main`);
-      assert.equal(sha(page({ title: "T", active, body: "b", nonce, mode, recs: false })), PAGE_BEFORE[key], `page() ${key} recs false as on main`);
+      gotPage[key] = sha(page({ title: "T", active, body: "b", nonce, mode }));
+      assert.equal(sha(page({ title: "T", active, body: "b", nonce, mode, recs: false })), gotPage[key], `page() ${key} recs false`);
     }
   }
-  assert.equal(sha(page({ title: "T", body: "b", nonce, bare: true })), PAGE_BEFORE.bare, "bare page() as on main");
+  gotPage.bare = sha(page({ title: "T", body: "b", nonce, bare: true }));
+  assert.deepEqual(gotPage, PAGE_BEFORE, "page() as pinned");
   for (const active of ["", "today", "brief", "rare"]) {
     const args = { title: "T", active, body: "b", nonce, mode: "session" };
     assert.equal(page({ ...args, recs: false }), page(args), `page() with recs false (${active})`);
@@ -335,7 +339,7 @@ test("W-RE3-5: with RECS unset every page is byte-identical to the pinned shell;
     const parts = on.split(LINK);
     assert.equal(parts.length, 3, "two links: the side nav and the More list");
     assert.equal(parts.join(""), page(args), "nothing else differs");
-    assert.match(on, new RegExp(`${LINK}</nav>\\n<header`), "the end of the side nav");
+    assert.match(on, new RegExp(`${LINK}</nav></div>\\n<div class="mhead">`), "the end of the side nav");
     assert.match(on, new RegExp(`${LINK}</div></details></nav>`), "the end of the More list");
   }
   assert.equal(page({ title: "T", body: "b", nonce, bare: true, recs: true }), page({ title: "T", body: "b", nonce, bare: true }), "bare pages have no NAV");
@@ -347,9 +351,10 @@ test("W-RE3-5: with RECS unset every page is byte-identical to the pinned shell;
     const text = await res.text();
     return { status: res.status, text: stripNonce(text, res.headers) };
   };
+  const gotShell = {};
   for (const path of PAGES) {
     const before = await render({}, path);
-    assert.deepEqual([before.status, sha(shellOf(before.text))], SHELL_BEFORE[path], `${path}: status and shell as on main`);
+    gotShell[path] = [before.status, sha(shellOf(before.text))];
     const off = await render({ recsOn: false, recDecide: () => null }, path);
     assert.equal(off.status, before.status, path);
     assert.equal(off.text, before.text, `${path}: RECS unset`);
@@ -361,6 +366,7 @@ test("W-RE3-5: with RECS unset every page is byte-identical to the pinned shell;
       assert.equal(on.text.split(LINK).join(""), before.text, `${path}: only the links differ`);
     }
   }
+  assert.deepEqual(gotShell, SHELL_BEFORE, "status and shell as pinned");
   // Through the Worker: RECS unset, off and any other value give the same page.
   const via = async (RECS, path) => {
     const env = { DB: zenithDb(), ...TOKENS, APP_TOKEN: APP, ...(RECS === undefined ? {} : { RECS }) };

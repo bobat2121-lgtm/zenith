@@ -201,13 +201,13 @@ test("PI-6: the label form posts to /p/api/feedback and returns to the item page
   const id = item(env);
   grade(env, id);
   const m = main((await open(env, `/p/item?kind=coverage&id=${id}`)).text);
-  assert.match(m, /<form class="lbl" method="post" action="\/p\/api\/feedback"/);
+  assert.match(m, /<form class="gp" method="post" action="\/p\/api\/feedback"/);
   assert.ok(m.includes(`<input type="hidden" name="return" value="/p/item?kind=coverage&amp;id=${id}">`));
   assert.equal(safeReturn(`/p/item?kind=coverage&id=${id}`), `/p/item?kind=coverage&id=${id}`, "the return path is accepted");
   const a = auxItem(env);
   auxGrade(env, a);
   const ma = main((await open(env, `/p/item?kind=aux&id=${a}`)).text);
-  assert.match(ma, /<form class="lbl" method="post" action="\/p\/api\/aux-feedback"/);
+  assert.match(ma, /<form class="gp" method="post" action="\/p\/api\/aux-feedback"/);
   assert.ok(ma.includes(`<input type="hidden" name="return" value="/p/item?kind=aux&amp;id=${a}">`));
   const dropped = item(env, { ticker: "TSTX" });
   grade(env, dropped, { score: 81 });

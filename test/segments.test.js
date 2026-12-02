@@ -170,7 +170,7 @@ async function crossCard(env, own, ownScore, other, otherScore, { run = "run-1" 
   return id;
 }
 const cardOf = (text, id) => new RegExp(`<article class="card" id="i${id}">.*?</article>`, "s").exec(text)?.[0] ?? "";
-const shownTk = (text, id) => /<a class="tk" href="[^"]*">([A-Z0-9.]+)<\/a><span class="score">(\d+)</.exec(cardOf(text, id))?.slice(1) ?? null;
+const shownTk = (text, id) => /<a class="tk" href="[^"]*">([A-Z0-9.]+)<\/a>[\s\S]*?<span class="n">(\d+)</.exec(cardOf(text, id))?.slice(1) ?? null;
 
 test("SG-9: an item graded for names in both segments is a card in both, each with that segment's grade", async () => {
   const env = sessionEnv();

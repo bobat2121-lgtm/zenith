@@ -351,7 +351,7 @@ test("G3: injected parameters render the defaults; every href carries only the a
     const injected = await render(fn, env, `/p/${name}${bad}`);
     const plain = await render(fn, env, `/p/${name}`);
     assert.equal(injected.text, plain.text, `${name}: invalid parameters give the default page`);
-    assert.doesNotMatch(injected.text, /<script|<b>|<i>|onfocus=/, name);
+    assert.doesNotMatch(injected.text.replace(/<b>[^<]*<\/b>/g, ""), /<script|<b>|<i>|onfocus=/, name);
     for (const h of hrefs(injected.text)) {
       if (h.startsWith("https://")) continue;
       const u = new URL(h, ORIGIN);

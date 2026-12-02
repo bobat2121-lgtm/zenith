@@ -220,7 +220,7 @@ test("B-4: stored strings are escaped and a javascript: URL is never linked", as
   }
   const main = mainOf((await open(env, "/p/brief")).text);
   assert.match(main, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
-  assert.match(main, /<h3>&lt;script&gt;alert\(1\)&lt;\/script&gt;<\/h3>/, "an unsafe URL leaves the title as plain text");
+  assert.match(main, /<h3 class="hl">&lt;script&gt;alert\(1\)&lt;\/script&gt;<\/h3>/, "an unsafe URL leaves the title as plain text");
   assert.match(mainOf((await open(env, "/p/brief?day=2026-03-17")).text), /Not built: &lt;img src=x onerror=alert\(3\)&gt;/);
 });
 

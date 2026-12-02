@@ -443,14 +443,14 @@ test("cards: coverage rows post labels to /p/api/feedback, aux rows to /p/api/au
   const r = await open(env, page(SHAPE, "?days=14"));
   const ownBody = sectionBody(r.text, "own");
   assert.deepEqual(cards(ownBody), [`i${own}`]);
-  assert.match(ownBody, new RegExp(`<form class="lbl" method="post" action="/p/api/feedback" data-endpoint="/p/api/feedback" data-item="${own}" data-ticker="${SHAPE.replace(".", "\\.")}">`));
+  assert.match(ownBody, new RegExp(`<form class="gp" method="post" action="/p/api/feedback" data-endpoint="/p/api/feedback" data-item="${own}" data-ticker="${SHAPE.replace(".", "\\.")}"`));
   assert.ok(ownBody.includes(`<input type="hidden" name="return" value="/p/c/${SHAPE}?days=14">`));
   assert.match(ownBody, /<span class="badge">undated<\/span>/);
   assert.match(ownBody, /first seen /);
   const ka = sectionBody(r.text, "key_accounts");
   assert.ok(cards(ka).includes(`a${aux}`));
   assert.match(ka, new RegExp(`<article class="card aux" id="a${aux}">`));
-  assert.match(ka, new RegExp(`action="/p/api/aux-feedback" data-endpoint="/p/api/aux-feedback" data-item="${aux}">`));
+  assert.match(ka, new RegExp(`action="/p/api/aux-feedback" data-endpoint="/p/api/aux-feedback" data-item="${aux}"`));
   assert.ok(ka.includes(`Also graded for ${SHAPE} (1)`));
   assert.ok(cards(ka).includes(`i${o}`));
   const accts = (await company.companyData(env, SHAPE, { now: NOW })).reference;

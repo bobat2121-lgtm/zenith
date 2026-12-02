@@ -101,7 +101,7 @@ test("V2: a valid session cookie or Access JWT gets the results, through the Wor
   const r = await pfetch(worker, env, "/p/search?q=secret", { cookie: await sessionCookie(env) });
   assert.equal(r.status, 200);
   assert.ok(r.text.includes(SECRET));
-  assert.match(r.text, /<a href="\/p\/search" aria-current="page">Search<\/a>/);
+  assert.match(r.text, /<a href="\/p\/search" aria-current="page"><svg[^]*?<\/svg>Search<\/a>/);
   assert.equal(r.headers.get("cache-control"), "no-store");
 
   await withCerts({ keys: [KEY.jwk] }, async () => {
@@ -331,10 +331,10 @@ test("V9: coverage cards post to /p/api/feedback, aux cards to /p/api/aux-feedba
   const r = await open(env, "/p/search?q=widget");
   const cardOf = (kind, id) => new RegExp(`<article class="card${kind === "a" ? " aux" : ""}" id="${kind}${id}">(.*?)</article>`, "s").exec(r.text)[1];
   const c = cardOf("i", cov), a = cardOf("a", aux);
-  assert.match(c, /<form class="lbl" method="post" action="\/p\/api\/feedback"/);
+  assert.match(c, /<form class="gp" method="post" action="\/p\/api\/feedback"/);
   assert.match(c, /data-ticker="TST"/);
   assert.match(c, /Labelled high/);
-  assert.match(a, /<form class="lbl" method="post" action="\/p\/api\/aux-feedback"/);
+  assert.match(a, /<form class="gp" method="post" action="\/p\/api\/aux-feedback"/);
   assert.match(a, /Labelled noise/);
   assert.match(c, /<input type="hidden" name="return" value="\/p\/search\?q=widget">/);
 });

@@ -102,7 +102,7 @@ function theCard(rec, ctx) {
 </article>`;
   }
   const row = rec.kind === "aux"
-    ? { id: rec.item_id, entity_name: current?.entity || it.entity_name, title: it.title, headline: it.headline, url: it.url,
+    ? { id: rec.item_id, entity_name: current?.entity || it.entity_name, entity_key: it.entity_key, status: it.status, title: it.title, headline: it.headline, url: it.url,
       score: current?.score, band: current?.band, event_type: current?.event_type, why: current?.why, source_key: it.source_key,
       nm_first_seen: it.first_seen, read_source: current?.read_source, label: cardLabel(rec) }
     : { id: rec.item_id, ticker: it.ticker, grade_ticker: current?.ticker || it.ticker, title: it.title, headline: it.headline, url: it.url,
