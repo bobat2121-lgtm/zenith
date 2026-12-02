@@ -11,7 +11,7 @@
 //               lists the call, then the call's page; a ready transcript is stored and ends the polling;
 //     terms   - weekly while a watch uses Stock Analysis: a changed terms page pauses the host until an admin
 //               resumes it. Every Stock Analysis request obeys robots.txt and the host caps (earnings-net.js);
-//     house   -expected events with no release in 14 days close; released events with no transcript 48 h
+//     house   - expected events with no release in 14 days close; released events with no transcript 48 h
 //               after the call are marked missing; candidates pending for 48 h expire.
 // Silent, bounded and fail-open: a cooperative deadline (EARNINGS_MS) and an outer race 1 s later; the
 // caller logs one line only when something changed. Writes only earnings_* tables; never reads or writes
@@ -390,9 +390,9 @@ async function pollStage(env, ctx) {
   if (!ctx.watches) await loadWatches(env, ctx);
   const writes = [];
   const eventWrite = (e, { next = null, status, candidate, requested = 0, missing = 0 }) => {
-    const s = String(status).slice(0, 60);
+    const s = String(status).slice(0, 60), k = s.split("#")[0];   // counted without a rejected page's URL tag
     writes.push(db.prepare(S.EVENT_POLL_SQL).bind(e.id, next, s, candidate === undefined ? 0 : 1, candidate ?? null, requested, ctx.at, missing));
-    out.statuses[s] = (out.statuses[s] || 0) + 1;
+    out.statuses[k] = (out.statuses[k] || 0) + 1;
   };
   const wait = (e, status) => { out.waiting++; eventWrite(e, { next: waitAt(ctx.now), status }); };
   const watchStatus = (w, status) => {
@@ -410,7 +410,8 @@ async function pollStage(env, ctx) {
   }
   if (reqs.length) {
     const gate = await hostOpen(env, ctx, SA_HOST, SA);
-    if (gate.refused) { for (const r of reqs) wait(r.e, gate.refused); reqs = []; }
+    if (gate.refused === "deadline") { out.waiting += reqs.length; reqs = []; }   // no time for robots.txt: no write, still due
+    else if (gate.refused) { for (const r of reqs) wait(r.e, gate.refused); reqs = []; }
     else {
       reqs = reqs.filter((r) => {
         if (robotsAllowed(gate.row, r.plan.url)) return true;
