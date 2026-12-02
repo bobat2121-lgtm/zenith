@@ -11,11 +11,13 @@
 //               lists the call, then the call's page; a ready transcript is stored and ends the polling;
 //     terms   - weekly while a watch uses Stock Analysis: a changed terms page pauses the host until an admin
 //               resumes it. Every Stock Analysis request obeys robots.txt and the host caps (earnings-net.js);
+//     fire    - summarize only: start the summary routine for each event whose first take (release text) or
+//               full summary (full-source text) is due, deduped, re-fired once, capped (earnings-fire.js);
 //     house   -expected events with no release in 14 days close; released events with no transcript 48 h
 //               after the call are marked missing; candidates pending for 48 h expire.
 // Silent, bounded and fail-open: a cooperative deadline (EARNINGS_MS) and an outer race 1 s later; the
 // caller logs one line only when something changed. Writes only earnings_* tables; never reads or writes
-// news-monitor-db; never sends anything anywhere.
+// news-monitor-db; sends nothing but the routine fire (event id and stage only, summarize only).
 import { earningsMode } from "./earnings-mode.js";
 import { noticeDate } from "./calendar.js";
 import { etParts, addDays } from "./et.js";
@@ -28,6 +30,7 @@ import { HOSTS, fetchCapped, ownHost, hostOf, exhibitsFromIndex, earningsHtmlTex
 import { SA_HOST, SA_TERMS_URL, slugOf, indexUrl, mainSlice } from "./earnings-sources.js";
 import { planPoll, afterIndex, afterPage, probeDue, probeStatus, waitAt, PROBE_PER_TICK } from "./earnings-poll.js";
 import * as S from "./earnings-store.js";
+import { fireStage } from "./earnings-fire.js";
 
 export const EARNINGS_MS = 12_000;
 const MIN = 60_000;
@@ -44,7 +47,7 @@ const SA = HOSTS[SA_HOST];
 const etDate = (iso) => etParts(Date.parse(iso)).date;
 
 const SUBSTAGES = [["detect", detectStage], ["release", releaseStage], ["probe", probeStage], ["poll", pollStage], ["terms", termsStage],
-  ["house", houseStage]];
+  ["fire", fireStage], ["house", houseStage]];
 
 function warnOnce(name, e) {
   console.warn(`earnings ${name} unavailable`, String(e?.name || "Error"));
