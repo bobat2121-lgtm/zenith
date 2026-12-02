@@ -47,9 +47,19 @@ export function shelfMore(mode) {
 // of a covered name left out before it was graded is counted too (muted_u, skipped_u, held_u),
 // in the same pass over the same rows. shownBand is Today's band expression (SHOWN_BAND).
 // Plan: idx_items_seen for the range, the grade by its primary key (Today's own access path).
-export function notShownSql(tickers, muted, shownBand) {
+// Segment views (segment: { shown, covered }): g is the grade the segment's view shows (segments.js
+// segmentShownGradeSql) and tickers the segment's names. An item that is no card of this segment counts as
+// 'outside' only when its primary grade's name is outside the whole covered universe (covered); a card of the
+// other segment is not counted at all, since it shows in that segment's view.
+export function notShownSql(tickers, muted, shownBand, segment = null) {
   const mute = typeof muted === "string" && muted
     ? `WHEN i.source_key IN ${muted} THEN (CASE WHEN g.id IS NULL THEN 'muted_u' ELSE 'muted' END)` : "";
+  const outside = segment
+    ? `(CASE WHEN gp.id IS NULL OR COALESCE(gp.ticker, i.ticker) IN ${universeSql(segment.covered)} THEN NULL ELSE 'outside' END)`
+    : `(CASE WHEN g.id IS NULL THEN NULL ELSE 'outside' END)`;
+  const from = segment
+    ? `items i LEFT JOIN grades g ON g.id = ${segment.shown} LEFT JOIN grades gp ON gp.id = i.grade_id`
+    : "items i LEFT JOIN grades g ON g.id = i.grade_id";
   return `SELECT SUM(CASE WHEN c.cause = 'outside' THEN 1 ELSE 0 END) AS outside, SUM(CASE WHEN c.cause = 'muted' THEN 1 ELSE 0 END) AS muted,
        SUM(CASE WHEN c.cause = 'skipped' THEN 1 ELSE 0 END) AS skipped, SUM(CASE WHEN c.cause = 'held' THEN 1 ELSE 0 END) AS held,
        SUM(CASE WHEN c.cause = 'duplicate' THEN 1 ELSE 0 END) AS duplicate, SUM(CASE WHEN c.cause = 'card' THEN 1 ELSE 0 END) AS cards,
@@ -57,22 +67,22 @@ export function notShownSql(tickers, muted, shownBand) {
        SUM(CASE WHEN c.cause = 'skipped_u' THEN 1 ELSE 0 END) AS skipped_ungraded, SUM(CASE WHEN c.cause = 'held_u' THEN 1 ELSE 0 END) AS held_ungraded,
        SUM(CASE WHEN c.cause = 'muted_u' THEN 1 ELSE 0 END) AS muted_ungraded
   FROM (SELECT CASE
-          WHEN COALESCE(g.ticker, i.ticker) NOT IN ${universeSql(tickers)} THEN (CASE WHEN g.id IS NULL THEN NULL ELSE 'outside' END)
+          WHEN COALESCE(g.ticker, i.ticker) NOT IN ${universeSql(tickers)} THEN ${outside}
           ${mute}
           WHEN i.state = 'skipped' THEN (CASE WHEN g.id IS NULL THEN 'skipped_u' ELSE 'skipped' END)
           WHEN ${HELD_SQL("i.")} THEN (CASE WHEN g.id IS NULL THEN 'held_u' ELSE 'held' END)
           WHEN g.band = 'duplicate' THEN 'duplicate'
           WHEN ${shownBand} = 'reject' THEN 'reject'
           ELSE 'card' END AS cause
-          FROM items i LEFT JOIN grades g ON g.id = i.grade_id
+          FROM ${from}
          WHERE i.nm_first_seen >= ?1 AND i.nm_first_seen < ?2) c`;
 }
 
 let warned = false;
 // The counts row, or null on any error (prepare, bind or read). Never throws.
-export async function loadNotShown(db, tickers, muted, range, shownBand) {
+export async function loadNotShown(db, tickers, muted, range, shownBand, segment = null) {
   try {
-    const row = await db.prepare(notShownSql(tickers, muted, shownBand)).bind(range.fromIso, range.toIso).first();
+    const row = await db.prepare(notShownSql(tickers, muted, shownBand, segment)).bind(range.fromIso, range.toIso).first();
     return row && typeof row === "object" ? row : null;
   } catch (e) {
     if (!warned) { warned = true; console.warn("today: not-shown count unavailable", String(e?.message || e).slice(0, 200)); }
