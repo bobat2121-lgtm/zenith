@@ -18,7 +18,7 @@ test("S15: the manifest and icons are public, typed, cached and cookie-free; any
   assert.equal(m.headers.get("cache-control"), "public, max-age=86400");
   assert.equal(m.headers.get("x-content-type-options"), "nosniff");
   const man = JSON.parse(m.text);
-  assert.equal(man.start_url, "/p/today?src=home");
+  assert.equal(man.start_url, "/p/coverage?src=home", "the home-screen app opens on the first tab");
   assert.equal(man.scope, "/p/");
   assert.equal(man.id, "/p/");
   assert.equal(man.display, "standalone");

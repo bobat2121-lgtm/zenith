@@ -124,7 +124,8 @@ export function rangeControl(range, basePath, maxDaysOrKeep, keepArg) {
 // --- Cards --------------------------------------------------------------------------
 // itemCard(row, { kind, now, extra, returnTo }):
 //   kind "coverage": row has id (or item_id), ticker, grade_ticker, title, url, score, band,
-//     event_type, why, note_hook, role, source_key, nm_first_seen, read_source, label.
+//     event_type, why, role, source_key, nm_first_seen, read_source, label. A row's note_hook is not drawn
+//     (owner, 2026-12-02: it mostly repeated the why); it stays in the stored grade and the item record.
 //     The label form posts to /p/api/feedback with the grade's ticker.
 //   kind "aux": row has id (or item_id), entity_name (or entity), title, url, score, band,
 //     event_type, why, source_key, nm_first_seen, label. The form posts to /p/api/aux-feedback.
@@ -158,7 +159,7 @@ export function itemCard(row, { kind = "coverage", now = Date.now(), extra = {},
   row.band ? html`<span class="band">${row.band}</span>` : ""}${row.event_type ? html`<span class="ev">${row.event_type}</span>` : ""}${
   badges.map((b) => html`<span class="badge">${b}</span>`)}</div>
 <h3>${href ? html`<a href="${href}" target="_blank" rel="noopener noreferrer">${title}</a>` : title}</h3>
-${row.why ? html`<p class="why">${row.why}</p>` : ""}${!aux && row.note_hook ? html`<p class="hook">${row.note_hook}</p>` : ""}
+${row.why ? html`<p class="why">${row.why}</p>` : ""}
 <p class="meta">${meta.join(" · ")}</p>
 <form class="lbl" method="post" action="${endpoint}" data-endpoint="${endpoint}" data-item="${itemId}"${aux ? "" : html` data-ticker="${shownTicker}"`}>
 <button type="submit" class="nodefault" disabled hidden tabindex="-1" aria-hidden="true"></button>

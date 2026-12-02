@@ -271,13 +271,18 @@ test("the view fails closed: no auth gives 403 with no statement", async () => {
 
 // --- W-RE3-5: every other page ---------------------------------------------------------------------------------------
 const PAGES = ["/p/today", "/p/c", "/p/c/TST", "/p/competitors", "/p/industry", "/p/rare", "/p/search", "/p/brief", "/p/item", "/p/archive", "/p/pair"];
-// The NAV as it was before this panel: the exported array must stay exactly this.
-const NAV_BEFORE = [["today", "Today", "/p/today"], ["companies", "Companies", "/p/c"], ["competitors", "Competitors", "/p/competitors"],
-  ["industry", "Industry", "/p/industry"], ["rare", "Rare finds", "/p/rare"], ["search", "Search", "/p/search"], ["brief", "Brief", "/p/brief"]];
+// The NAV as it is without this panel: the exported array must stay exactly this. Re-pinned 2026-12-02 when the
+// owner's three tabs (Coverage, Auxiliary, Search) came to lead it, with every earlier page kept under More and
+// Archive added there; before that it was Today, Companies, Competitors, Industry, Rare finds, Search, Brief.
+const NAV_BEFORE = [["coverage", "Coverage", "/p/coverage"], ["aux", "Auxiliary", "/p/aux"], ["search", "Search", "/p/search"],
+  ["today", "Today", "/p/today"], ["companies", "Companies", "/p/c"], ["competitors", "Competitors", "/p/competitors"],
+  ["industry", "Industry", "/p/industry"], ["rare", "Rare finds", "/p/rare"], ["brief", "Brief", "/p/brief"], ["archive", "Archive", "/p/archive"]];
 
-// SHA-256 (base64url) of the pages as main rendered them, recorded on the commit before this panel: page() for fixed
+// SHA-256 (base64url) of the pages as main renders them with RECS unset: page() for fixed
 // arguments ("<mode>/<active>", "-" for empty), and for each route its status and the page around <main>
 // (the shell: head, side nav, header, footer and phone tabs; <main> is compared with the render below).
+// Re-recorded 2026-12-02 for the three tabs, the red accents (app/feed.css, app/.streamlit/config.toml) and the
+// side nav's More heading; the test itself (RECS unset = these bytes, RECS=on adds only two links) is unchanged.
 // The favicon line was added to every page head after these hashes were recorded; it is taken out before
 // hashing, so they still pin every other byte (portal-static.test.js checks the line).
 const FAVICON = "\n<link rel=\"icon\" type=\"image/png\" sizes=\"32x32\" href=\"/s/icon-32.png\">";
@@ -286,31 +291,31 @@ const ICON_V = /(\/s\/icon-(?:180|32)\.png)\?v=[0-9a-f]{8}/g;
 const sha = (s) => createHash("sha256").update(String(s).replace(ICON_V, "$1").split(FAVICON).join("")).digest("base64url");
 const shellOf = (text) => text.slice(0, text.indexOf("<main>")) + text.slice(text.indexOf("</main>"));
 const PAGE_BEFORE = {
-  "session/-": "R-JZyhK58Q545_ODGY2oJt3V0waVFVn8SE7jYPjABLk",
-  "session/today": "Q_jDUuMjKiEcGEU4LI4BvmiKGFrNQiQzo9hAhUybeMM",
-  "session/brief": "9riNqkKAYe3eqqJMMEbZrY7QZ7x2ModkUoMSWw7wHH0",
-  "session/rare": "wOKX1CD-uY9exn6THU0fPCgMllOmyUIqnhzHZBTIKBA",
-  "-/-": "F_OCJnkhLEN5XeuVOjfMVZhENK3LiTAgsyhqeh3Xe4k",
-  "-/today": "bZzgxpWvE5V0edF6Njz7geGS-Th02b3d0FuhXUcyaZ0",
-  "-/brief": "nfDS2-zXQ3JwZbbSnlbHHFlDegzDvHOtaEXaBQMVTSI",
-  "-/rare": "cA7-0cARdHmju6O_XoevdWXXX-CUn5dp6psuq86t7so",
-  bare: "q6PXWgROJw6ncYz7-jzHFdyUq4QkoW9jbCCgG6JpvKA",
+  "session/-": "TiYa2hLDW-BhV4mCs3EHZKe8PB0yyAxKJLE0Wv5dT0o",
+  "session/today": "XeZ5GHcH9kIApMom-EILMU6FX6Frm--tdDSienaeRG8",
+  "session/brief": "11_YSdSfYNgvf75r6blP8Sq_APGghSTH5p7DH3N7WjI",
+  "session/rare": "dFQFQ8qEfAlmkEeKy9VkiJ9GP4otV7sQoAijP3sTtqY",
+  "-/-": "-LPR9Sb6YFL7thjdKIdIlORyuZf8pMj2UXXGdb2XCa0",
+  "-/today": "e_BM2MuS1AhciRQ1_R5c3PTjOrQIc3DR-GVkIGA173c",
+  "-/brief": "40TW95ea9zWsvXp1uti390YAIbHWonfeu8L93SeOp3I",
+  "-/rare": "J_7-ZlqX0aAjR8vJHIBTFDbs0AFIqkJYioXh1Ia9TmY",
+  bare: "I7l6gmibdXc3PjKtkG53Fz9-sRE6TPq9sCuoFihbrf8",
 };
 const SHELL_BEFORE = {
-  "/p/today": [200, "MtD6WAD2hUzdjBMbiVTpHwHmLqEWBFwuF6OaLTKIxjs"],
-  "/p/c": [200, "goAAPQfQnEekC927xA20rkMvrVsfh32CE3iJmtI3w1I"],
-  "/p/c/TST": [200, "Z-sv5xq49BUvGgh_CncsNRZjBBevt7dOAqpeqF19pcg"],
-  "/p/competitors": [200, "zqeJwlRTcU21gso44dnr-xTvqZecpdAR2_D3-nwcd34"],
-  "/p/industry": [200, "eUidApjY45pyitb5UrFgbNb_7HVBfaDnYuwwFDPiLaE"],
-  "/p/rare": [200, "P78mxH0L01QBFDhCLOcI-9DRH6pkRlJBRw46ivQPmBo"],
-  "/p/search": [200, "MWCLCWiYRgZEXx2XspgsPx9sEzpcKre83c8XzwcCk2U"],
-  "/p/brief": [200, "OAfgvvJCF2tTT9m8eKamTuspTx14xSdDidloNDO--m4"],
-  "/p/item": [404, "a4w_FcSWn86NGXBOVqwYoPhhZOjCKv-EYuJyt4Ib2OU"],
-  "/p/archive": [200, "R4juu1YOrMP0h4JuPl71Qvtl9DCmWiazGJxZCQ3pi9E"],
-  "/p/pair": [200, "nd_0e6G8N2djNP40zIs69pYirKLXuq_tYoLCNLt0oXc"],
+  "/p/today": [200, "e2l4ZhoWC7EBfN3Sw-aFDoxfu6mAF3P8d10E_QVPQbc"],
+  "/p/c": [200, "eQSZbUqf_9d8Hjqlr4209gSrv61HSwIGluO06pCu_Q0"],
+  "/p/c/TST": [200, "Apiv7VmPPc7TTsYZHxTPbAFfuMWBma41WyHtxJAkFpY"],
+  "/p/competitors": [200, "RdZ_sgfUmcCwv2_wETMSL_TGtFHpaOYgZWl8yIHtzdc"],
+  "/p/industry": [200, "wPbS8g4Ep-JzQJMEjgNjOSX-GjEX4z3t2lQ1BcyvdkM"],
+  "/p/rare": [200, "3ICVUGZDyeRuIdhLjCEgO14vNNFYZUKSenqBW-2YTng"],
+  "/p/search": [200, "RFHjVHGZYqkhzXP8KrXlflPBJZXxjYKKOKfr2jgRO3M"],
+  "/p/brief": [200, "-SOwXVoqi3MJfVZvXpl3d33f68W6q9FFrxTwnUWsK-U"],
+  "/p/item": [404, "KjFpnakHwaBViDbHKeesILFLJo9dNEty0lsh-I5bvkI"],
+  "/p/archive": [200, "OxwNXdw2JWnyG3wWCgtcxMcVrXxKJMk_NEbVf2JxoiY"],
+  "/p/pair": [200, "HaMgEiRWKvi0fipoZ_oPJidiFvW6WMG9sCGDd1TY6G4"],
 };
 
-test("W-RE3-5: with RECS unset every page is byte-identical to main's; with RECS=on it differs only by the two Recommendations links", async (t) => {
+test("W-RE3-5: with RECS unset every page is byte-identical to the pinned shell; with RECS=on it differs only by the two Recommendations links", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: NOW });
   assert.deepEqual(NAV, NAV_BEFORE, "NAV unchanged");
   const nonce = "fixednonce";

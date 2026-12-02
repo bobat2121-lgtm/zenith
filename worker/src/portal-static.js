@@ -14,7 +14,7 @@ export const MANIFEST = Object.freeze({
   name: "Zenith",
   short_name: "Zenith",
   id: "/p/",
-  start_url: "/p/today?src=home",
+  start_url: "/p/coverage?src=home",
   scope: "/p/",
   display: "standalone",
   background_color: ICON_COLOR,
