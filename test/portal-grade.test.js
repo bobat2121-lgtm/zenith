@@ -156,7 +156,10 @@ function seed(extra = {}) {
 
 // --- Requests -----------------------------------------------------------------------------------------------
 const nonceOf = (res) => (/'nonce-([^']+)'/.exec(res.headers.get("content-security-policy") || "") || [])[1] || null;
-const normNonce = (text, nonce) => (nonce ? text.split(nonce).join("NONCE") : text);
+// The favicon line was added to every page head after these pages were recorded; it is taken out
+// before comparing, so the recording still pins every other byte (portal-static.test.js checks the line).
+const FAVICON = "\n<link rel=\"icon\" type=\"image/png\" sizes=\"32x32\" href=\"/s/icon-32.png\">";
+const normNonce = (text, nonce) => (nonce ? text.split(nonce).join("NONCE") : text).split(FAVICON).join("");
 
 // A page through portal.js as index.js calls it, with the synthetic universe.
 async function openPage(env, path, depsOver = {}, M = W) {

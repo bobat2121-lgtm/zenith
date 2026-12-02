@@ -278,7 +278,10 @@ const NAV_BEFORE = [["today", "Today", "/p/today"], ["companies", "Companies", "
 // SHA-256 (base64url) of the pages as main rendered them, recorded on the commit before this panel: page() for fixed
 // arguments ("<mode>/<active>", "-" for empty), and for each route its status and the page around <main>
 // (the shell: head, side nav, header, footer and phone tabs; <main> is compared with the render below).
-const sha = (s) => createHash("sha256").update(s).digest("base64url");
+// The favicon line was added to every page head after these hashes were recorded; it is taken out before
+// hashing, so they still pin every other byte (portal-static.test.js checks the line).
+const FAVICON = "\n<link rel=\"icon\" type=\"image/png\" sizes=\"32x32\" href=\"/s/icon-32.png\">";
+const sha = (s) => createHash("sha256").update(String(s).split(FAVICON).join("")).digest("base64url");
 const shellOf = (text) => text.slice(0, text.indexOf("<main>")) + text.slice(text.indexOf("</main>"));
 const PAGE_BEFORE = {
   "session/-": "R-JZyhK58Q545_ODGY2oJt3V0waVFVn8SE7jYPjABLk",

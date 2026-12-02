@@ -79,7 +79,9 @@ from zenith_feed import api_base, begin_run, setting  # noqa: E402
 # First: a full run counts even when it stops early (the feed's label guide reads it).
 begin_run()
 
-st.set_page_config(page_title="Zenith", page_icon="⚡", layout="centered")
+# The Zenith icon (an anime lightning bolt); the emoji stays as the fallback if the file is missing.
+_ICON = Path(__file__).with_name("zenith-icon.png")
+st.set_page_config(page_title="Zenith", page_icon=str(_ICON) if _ICON.is_file() else "⚡", layout="centered")
 
 css = Path(__file__).with_name("feed.css")
 if css.exists():

@@ -294,6 +294,7 @@ export function page({ title, active = "", body, nonce, mode = "", bare = false,
 <meta name="theme-color" content="#0b0d10" media="(prefers-color-scheme: dark)">
 <link rel="manifest" href="/s/manifest.webmanifest" crossorigin="use-credentials">
 <link rel="apple-touch-icon" href="/s/icon-180.png">
+<link rel="icon" type="image/png" sizes="32x32" href="/s/icon-32.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Zenith">
 <title>${title ? `${title} · Zenith` : "Zenith"}</title>
