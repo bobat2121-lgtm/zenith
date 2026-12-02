@@ -57,7 +57,7 @@ const scoreOf = (x) => (x === null || x === undefined || x === "" || typeof x ==
 // owner 1-100 grade (raise.js isDirectionRow) moved its card by the grade's own distance, max(0, grade - score), as the
 // lift counts an owner grade; every other row (a label alone, or High / Medium with a grade) as before.
 // The rank stored and served with such a row is still RAISE_RANK.too_low (70: the table's CHECK allows 70 or 90 only),
-// not the grade, so it can overstate the owner's number (a 20 over Claude's 5 reads "too_low, rank 70"); its residual
+// not the grade, so it can overstate the owner's number (a 45 over Claude's 33 reads "too_low, rank 70"); its residual
 // column holds the real distance. Harmless while RAISE_EXAMPLES=record (nothing served); before the block is served
 // to the grader (RAISE_EXAMPLES=on), the owner decides whether a direction row is served, and with what number.
 export function raiseResidual(label, score, ownerScore = null) {

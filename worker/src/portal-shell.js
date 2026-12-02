@@ -421,10 +421,10 @@ const SCRIPT = `
     step.hidden = false; rs.hidden = false;
     var cur = start, lastZone = null, drag = false;
     // Grading direction (lib.js DIRECTION_POINTS; the label route decides with the score it reads itself): one quiet
-    // line when the grade shares Claude's label but lies DIR or more points from it.
+    // line when the grade shares Claude's label but lies DIR or more points from it (never in Noise: it stays noise).
     var gd = el("p", "gdir"); gd.hidden = true; mEl.parentNode.insertBefore(gd, mEl.nextSibling);
     var dirOf = function (v) {
-      if (claude === null || labelFor(v) !== labelFor(claude) || Math.abs(v - claude) < DIR) return "";
+      if (claude === null || labelFor(v) !== labelFor(claude) || labelFor(v) === "noise" || Math.abs(v - claude) < DIR) return "";
       return v < claude ? "too high" : "too low";
     };
     var paint = function (v) {

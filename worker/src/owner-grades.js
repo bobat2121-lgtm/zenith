@@ -5,13 +5,13 @@
 //   - POST /v1/feedback and /v1/aux/feedback accept owner_score (an integer 1-100). The label
 //     stored beside it is labelFor(owner_score) (score-bands.js), so every label reader keeps
 //     working; a label sent with it must be that label. Grading direction (2026-12-02): when the
-//     grade and Claude's current score share that label but lie 10+ points apart, the label stored
+//     grade and Claude's current score share that label (low, medium or high, never noise) but lie 10+ points apart, the label stored
 //     is too_high or too_low instead (storedOwnerLabel; the route reads the score itself). The
 //     answer gains `label` (the one stored) and `lift`: how this grade moved the card's source or
 //     company toward the gentle lift (lift.js), one read.
 //   - A grade of 30 or more places its card at the larger of its own placement and the grade
 //     (raise.js raiseRank, portal-raise.js placeToday); a grade below never lowers a card.
-//     1-29 is a Noise label, today's hide (unless it is stored as too_high / too_low, which hides nothing).
+//     1-29 is a Noise label, today's hide (always: a noise-bucket grade never tells a direction, owner 2026-12-02).
 //   - A grade above the score the owner saw counts as a raise for the lift (lift.js).
 // Routes: GET /v1/scale (the scale, the fixed note, the label map and the lift parameters; no
 // read, the same answer with the switch off) and GET /v1/tune/state (the lift in force and the
@@ -79,7 +79,7 @@ export function parseOwnerScore(body) {
 // Grading direction (owner, 2026-12-02). An owner grade whose label is the label of Claude's score (labelFor of
 // both), but at least DIRECTION_POINTS (lib.js) away from that score, tells the grader the score was too high (owner
 // below Claude) or too low (owner above Claude): the label stored with it is too_high / too_low instead of the shared
-// label. Anywhere else the stored label is labelFor(owner) as before.
+// label. Anywhere else the stored label is labelFor(owner) as before; a grade of 1-29 always stays noise.
 // claudeShown: Claude's score as the Grade panel shows and compares it (portal-html.js gradePanel): rounded, at most
 // 100; null below 1 or when not a number (the panel says "Claude has not graded it" then, and no direction is told).
 export function claudeShown(score) {
@@ -90,6 +90,8 @@ export function claudeShown(score) {
 export function directionLabel(owner, claudeScore) {
   const c = claudeShown(claudeScore);
   if (!isOwnerScore(owner) || c === null || labelFor(owner) !== labelFor(c)) return null;
+  // A grade in the noise bucket keeps "noise", so it still hides the card as the owner meant (owner decision 12-02).
+  if (labelFor(owner) === "noise") return null;
   const d = owner - c;
   if (Math.abs(d) < DIRECTION_POINTS) return null;
   return d < 0 ? "too_high" : "too_low";

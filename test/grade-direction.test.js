@@ -1,8 +1,10 @@
 // Grading direction (owner, 2026-12-02): an owner 1-100 grade in the same label as Claude's current score
 // (score-bands.js labelFor of both) but DIRECTION_POINTS (10) or more away from it is stored as too_high (owner below
 // Claude) or too_low (owner above Claude), with owner_score; anywhere else the stored label is labelFor(grade) as before.
+// Not in the noise bucket (owner, 2026-12-02): a grade of 1-29 is stored as noise whatever Claude's score, so it hides
+// the card as the owner meant; a direction is told only in the low, medium and high buckets.
 //  GD-1  The rule (owner-grades.js directionLabel): 9 / 10 points apart, the label edges 29/30, 69/70, 89/90, Claude's
-//        score rounded and under 1 told nothing; one named constant (lib.js DIRECTION_POINTS) read by the routes and
+//        score rounded and under 1 told nothing, the noise bucket never; one named constant (lib.js DIRECTION_POINTS) read by the routes and
 //        the panel script.
 //  GD-2  Coverage and aux, through /v1/feedback, the portal JSON path and the native (no-JavaScript) form: the stored
 //        label is the rule's, decided with the score the route reads itself.
@@ -12,12 +14,14 @@
 //  GD-4  /v1 label-only bodies are as before (switch on or off), and the grade rule needs OWNER_GRADES=on.
 //  GD-5  No card is lowered or hidden: every direction row places exactly where the label it replaces placed it (the
 //        feeds' raiseRank SQL, Today's placedBand / ownerPlaced, the row marks), and it is never Noise; the feeds agree.
+//        A noise-bucket grade is stored as noise and hides its card like any noise label.
 //        One graded 90+ keeps High's privileges: the pin of an undated card, the For You override (RAISE_OWN_CARD=off,
 //        tuning=off), Your pick, and Today's raised extra (T4) in Leads.
 //  GD-6  The readers: the lift counts too_low by the grade (o > s), never too_high; tune-math's residual is grade -
 //        score; raise examples keep a too_low with its real distance (rank stays 70, the table's check).
 //  GD-7  GET /v1/labels answers existing rows byte for byte; a direction row reads as TOO HIGH / TOO LOW.
-//  GD-8  The panel's hint line: the shell script's dirOf agrees with directionLabel on every grade and score.
+//  GD-8  The panel's hint line: the shell script's dirOf agrees with directionLabel on every grade and score (no hint
+//        in the noise bucket).
 // Synthetic rows only (example.com, syn_* sources). Two plain covered tickers are picked from covered.json at run time.
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -90,11 +94,12 @@ test("GD-1: the rule: 10 points in the same label tells a direction, 9 does not;
     [80, 70, "too_low"], [79, 70, null], [70, 80, "too_high"], [71, 80, null], [89, 79, "too_low"], [70, 89, "too_high"],
     [100, 90, "too_low"], [99, 90, null], [90, 100, "too_high"], [91, 100, null],
     [69, 59, "too_low"], [68, 59, null], [30, 40, "too_high"], [31, 40, null], [30, 69, "too_high"], [69, 30, "too_low"],
-    [29, 19, "too_low"], [28, 19, null], [1, 11, "too_high"], [2, 11, null], [1, 29, "too_high"],
+    // The noise bucket (1-29): never a direction, however far apart (owner, 2026-12-02).
+    [29, 19, null], [28, 19, null], [1, 11, null], [2, 11, null], [1, 29, null], [29, 1, null], [5, 25, null], [28, 2, null],
     // The label edges: a grade across one is a different label, whatever the distance.
     [29, 39, null], [30, 20, null], [69, 79, null], [70, 60, null], [89, 99, null], [90, 80, null],
     [29, 30, null], [30, 29, null], [69, 70, null], [70, 69, null], [89, 90, null], [90, 89, null],
-    [10, 29, "too_high"], [20, 30, null], [60, 69, null], [59, 69, "too_high"], [80, 89, null], [79, 89, "too_high"],
+    [10, 29, null], [20, 30, null], [60, 69, null], [59, 69, "too_high"], [80, 89, null], [79, 89, "too_high"],
     // The same score, or an ungraded or unscored card: nothing.
     [50, 50, null], [50, null, null], [50, undefined, null], [15, 0, null], [5, 0.4, null],
     // Claude's score as the panel shows it: rounded.
@@ -107,9 +112,10 @@ test("GD-1: the rule: 10 points in the same label tells a direction, 9 does not;
   let n = 0;
   for (let o = 1; o <= 100; o++) {
     for (let s = 0; s <= 100; s++) {
-      const want = s >= 1 && labelFor(o) === labelFor(s) && Math.abs(o - s) >= 10 ? (o < s ? "too_high" : "too_low") : null;
+      const want = s >= 1 && labelFor(o) === labelFor(s) && labelFor(o) !== "noise" && Math.abs(o - s) >= 10 ? (o < s ? "too_high" : "too_low") : null;
       assert.equal(D(o, s), want, `${o} ${s}`);
       if (want) n++;
+      if (o < 30) assert.equal(OG.storedOwnerLabel({ owner_score: o, label: labelFor(o) }, s), "noise", `${o} ${s}: noise stays noise`);
       assert.equal(OG.storedOwnerLabel({ owner_score: o, label: labelFor(o) }, s), want ?? labelFor(o));
     }
   }
@@ -124,7 +130,7 @@ const POST = { coverage: ["/v1/feedback", "/p/api/feedback", "feedback"], aux: [
 // [Claude's score, the owner's grade, the label stored]
 const CASES = [[70, 80, "too_low"], [70, 79, "medium"], [80, 70, "too_high"], [81, 72, "medium"], [30, 40, "too_low"], [40, 31, "low"],
   [69, 59, "too_high"], [29, 39, "low"], [30, 20, "noise"], [89, 99, "high"], [90, 80, "medium"], [100, 90, "too_high"], [90, 100, "too_low"],
-  [5, 15, "too_low"], [20, 5, "too_high"], [33, 45, "too_low"], [55, 55, "low"], [29, 30, "low"], [69, 70, "medium"], [89, 90, "high"], [90, 89, "medium"]];
+  [5, 15, "noise"], [20, 5, "noise"], [1, 29, "noise"], [29, 1, "noise"], [33, 45, "too_low"], [55, 55, "low"], [29, 30, "low"], [69, 70, "medium"], [89, 90, "high"], [90, 89, "medium"]];
 
 test("GD-2: coverage and aux, /v1 and the portal (JSON and the native form): the stored label is the rule's", async () => {
   for (const kind of ["coverage", "aux"]) {
@@ -268,36 +274,35 @@ test("GD-5: a direction row places exactly as the label it replaces, in the feed
       if (!dir) continue;
       n++;
       const was = labelFor(o);
+      assert.notEqual(was, "noise", `${s} ${o}: a noise-bucket grade tells no direction`);
       for (const keep of [null, s, Math.min(89, s + 5)]) {
         const a = val(owned.score, s, dir, o, keep), b = val(owned.score, s, was, o, keep);
-        // The same placement as before, except a Noise grade: a direction row is never hidden, and sits at its own score.
-        if (was === "noise") assert.equal(a, s, `${s} ${o} ${dir}`);
-        else assert.equal(a, b, `${s} ${o} ${dir} keep ${keep}`);
+        // The same placement as before.
+        assert.equal(a, b, `${s} ${o} ${dir} keep ${keep}`);
         assert.ok(a >= s, "never below Claude's score");
         if (o >= raise.OWNER_PLACE_MIN) assert.ok(a >= o, "never below the grade (30+)");
         if (dir === "too_low" && o < 70) assert.ok(a < 70 || a === keep || a === s, `${s} ${o}: never raised to the 70 line past the grade`);
       }
-      assert.equal(val(noKeep.score, s, dir, o), was === "noise" ? s : val(noKeep.score, s, was, o));
+      assert.equal(val(noKeep.score, s, dir, o), val(noKeep.score, s, was, o));
       assert.equal(noise(dir), 0, "never Noise");
       // High's privileges (pin, For You override): a direction row is a High exactly when the label it replaced was.
       for (const x of [owned, plain]) assert.equal(high(x, dir, o), high(x, was, o), `${s} ${o} high`);
-      assert.equal(val(plain.score, s, dir, o), was === "noise" ? s : val(plain.score, s, was, o), `${s} ${o} plain`);
+      assert.equal(val(plain.score, s, dir, o), val(plain.score, s, was, o), `${s} ${o} plain`);
       assert.equal(raise.labelRank(dir, o), raise.labelRank(was, o), `${s} ${o} rank`);
       for (const demoted of [0, 1]) {
         const pr = (label) => lib.ownerPick({ score: s, demoted, label, owner_score: o }, 95, 15);
         assert.equal(pr(dir), pr(was), `${s} ${o} owner_pick`);
       }
-      // Today (portal-raise.js placeToday's raisedTo): the section and the placed score are the replaced label's (a Noise
-      // grade's card keeps its band, as a Low's).
+      // Today (portal-raise.js placeToday's raisedTo): the section and the placed score are the replaced label's.
       const band = s >= 90 ? "lead" : s >= 70 ? "digest" : s >= 40 ? "borderline" : "reject";
       const row = { score: s, label: dir, owner_score: o, grade_ticker: CT, source_key: "syn_gd" };
       const raisedTo = (r) => { const p = portalRaise.ownerPlaced(r, null); const b = raise.placedBand(band, r.label, r.owner_score); return p === null ? b : liftedBand(b, p); };
       assert.equal(portalRaise.ownerPlaced(row, null), portalRaise.ownerPlaced({ ...row, label: was }, null));
-      assert.equal(raisedTo(row), raisedTo({ ...row, label: was === "noise" ? "low" : was }), `${s} ${o}`);
+      assert.equal(raisedTo(row), raisedTo({ ...row, label: was }), `${s} ${o}`);
       assert.ok(["lead", "digest", "borderline", "reject"].indexOf(raisedTo(row)) <= ["lead", "digest", "borderline", "reject"].indexOf(band), "never a lower section");
-      // The row marks (For You at 60): the same as the replaced label's, Noise as Low.
+      // The row marks (For You at 60): the same as the replaced label's.
       const m = (label) => raise.raiseMark({ score: s, demoted: 0, label, owner_score: o }, { forYou: true, floor: 60, demotePoints: 15, tuned: true, ownerScores: true });
-      assert.deepEqual(m(dir), m(was === "noise" ? "low" : was), `${s} ${o}`);
+      assert.deepEqual(m(dir), m(was), `${s} ${o}`);
     }
   }
   assert.ok(n > 1000, `not vacuous: ${n}`);
@@ -377,24 +382,30 @@ test("GD-5: Today reads a direction grade replacing a High or Medium as before (
   assert.doesNotMatch(t4(false), /too_high/, "off: today's text");
 });
 
-test("GD-5: the feeds: a direction grade lowers and hides nothing (For You at 60 and with no floor, coverage and aux)", async () => {
+test("GD-5: the feeds: a direction grade lowers and hides nothing; a noise-bucket grade is noise and hides its card (For You at 60 and with no floor, coverage and aux)", async () => {
   const env = sessionEnv(ON);
   const c = { low: card(env, 33), mid: card(env, 72), hi: card(env, 100), noise: card(env, 25), noiseUp: card(env, 5) };
   const a = { low: auxCard(env, 33), mid: auxCard(env, 72), noise: auxCard(env, 25) };
   const grades = { low: 45, mid: 85, hi: 90, noise: 10, noiseUp: 20 };
   const before = { cov: await v1(env, "/v1/feed?min_score=60", undefined, "GET"), all: await v1(env, "/v1/feed?min_score=0", undefined, "GET"),
-    aux: await v1(env, "/v1/aux/feed?min_score=60", undefined, "GET") };
+    aux: await v1(env, "/v1/aux/feed?min_score=60", undefined, "GET"), auxAll: await v1(env, "/v1/aux/feed?min_score=0", undefined, "GET") };
   for (const [k, id] of Object.entries(c)) await v1(env, "/v1/feedback", { item_id: id, owner_score: grades[k] });
   for (const [k, id] of Object.entries(a)) await v1(env, "/v1/aux/feedback", { item_id: id, owner_score: grades[k] });
-  assert.deepEqual(env.DB.db.prepare("SELECT label FROM feedback ORDER BY id").all().map((x) => x.label), ["too_low", "too_low", "too_high", "too_high", "too_low"]);
+  assert.deepEqual(env.DB.db.prepare("SELECT label FROM feedback ORDER BY id").all().map((x) => x.label), ["too_low", "too_low", "too_high", "noise", "noise"]);
+  assert.deepEqual(env.DB.db.prepare("SELECT label FROM aux_feedback ORDER BY id").all().map((x) => x.label), ["too_low", "too_low", "noise"]);
   const ids = (r) => r.body.items.map((x) => x.item_id);
+  const hidden = [c.noise, c.noiseUp, a.noise];
+  assert.ok(ids(before.all).includes(c.noise) && ids(before.all).includes(c.noiseUp) && ids(before.auxAll).includes(a.noise), "shown before the grade");
   const fy = await v1(env, "/v1/feed?min_score=60", undefined, "GET");
   for (const id of ids(before.cov)) assert.ok(ids(fy).includes(id), `card ${id} stays in For You`);
   assert.ok(ids(fy).includes(c.mid) && ids(fy).includes(c.hi));
   assert.ok(!ids(fy).includes(c.low), "45 over Claude's 33: not raised to 70 into For You");
   const all = await v1(env, "/v1/feed?min_score=0", undefined, "GET");
-  for (const id of ids(before.all)) assert.ok(ids(all).includes(id), `card ${id} stays at min_score=0`);
-  assert.ok(ids(all).includes(c.noise) && ids(all).includes(c.noiseUp), "a 1-29 direction grade is not Noise: not hidden");
+  for (const id of ids(before.all).filter((id) => !hidden.includes(id))) assert.ok(ids(all).includes(id), `card ${id} stays at min_score=0`);
+  assert.ok(!ids(all).includes(c.noise) && !ids(all).includes(c.noiseUp), "a 1-29 grade is noise, 10 or more from Claude's score or not: hidden");
+  const axAll = await v1(env, "/v1/aux/feed?min_score=0", undefined, "GET");
+  for (const id of ids(before.auxAll).filter((id) => !hidden.includes(id))) assert.ok(ids(axAll).includes(id), `aux card ${id} stays at min_score=0`);
+  assert.ok(!ids(axAll).includes(a.noise), "an aux 1-29 grade is noise: hidden");
   const ax = await v1(env, "/v1/aux/feed?min_score=60", undefined, "GET");
   for (const id of ids(before.aux)) assert.ok(ids(ax).includes(id), `aux card ${id} stays in For You`);
   assert.ok(ids(ax).includes(a.mid) && !ids(ax).includes(a.low));
@@ -409,30 +420,32 @@ test("GD-6: the lift, tune-math and raise examples read a direction row by its g
   const now = Date.now();
   const row = (label, score, owner_score, id) => ({ id, item_id: id, ticker: CT, label, owner_score, created_at: new Date(now - HOUR).toISOString(), grade_id: id, score, source_key: "syn_gd" });
   // The lift (owner-grade reads): too_low counts min(o - s, 20); too_high never counts.
-  const L = lift.buildLift({ coverage: [row("too_low", 33, 45, 1), row("too_low", 5, 20, 2), row("too_low", 40, 69, 3), row("too_high", 80, 70, 4)], aux: [] }, { now });
+  const L = lift.buildLift({ coverage: [row("too_low", 33, 45, 1), row("too_low", 40, 55, 2), row("too_low", 40, 69, 3), row("too_high", 80, 70, 4)], aux: [] }, { now });
   assert.equal(L.labels_in_force.coverage, 3);
-  assert.equal(lift.buildLift({ coverage: [row("too_high", 80, 70, 4), row("too_high", 25, 10, 5)], aux: [] }, { now }).labels_in_force.coverage, 0);
+  assert.equal(lift.buildLift({ coverage: [row("too_high", 80, 70, 4), row("too_high", 60, 45, 5)], aux: [] }, { now }).labels_in_force.coverage, 0);
   // tune-math: the residual is the grade's distance, not the legacy +-10.
   assert.equal(residualOf({ label: "too_low", score: 33, owner_score: 45 }), 12);
   assert.equal(residualOf({ label: "too_high", score: 100, owner_score: 75 }), -25);
   assert.equal(residualOf({ label: "too_low", score: 33 }), 10, "a label alone: the legacy step");
   // Raise examples: residual = grade - score; a label alone as before.
   assert.equal(RX.raiseResidual("too_low", 33, 45), 12);
-  assert.equal(RX.raiseResidual("too_low", 5, 20), 15);
+  assert.equal(RX.raiseResidual("too_low", 40, 55), 15);
   assert.equal(RX.raiseResidual("too_low", 50, 45), 0, "a grade at or under the seen score moved nothing");
   assert.equal(RX.raiseResidual("too_low", 33), 37, "a label alone: rank 70 minus the score");
   assert.equal(RX.raiseResidual("too_low", 95, null), 10);
   assert.equal(RX.raiseResidual("too_high", 80, 70), 0);
   // The capture end to end: a too_low grade is kept with its real distance; a too_high is not a raise.
   const env = sessionEnv(ON);
-  const up = card(env, 33), down = card(env, 80), au = auxCard(env, 5);
+  const up = card(env, 33), down = card(env, 80), au = auxCard(env, 40), auNoise = auxCard(env, 5);
   await v1(env, "/v1/feedback", { item_id: up, owner_score: 45 });
   await v1(env, "/v1/feedback", { item_id: down, owner_score: 70 });
-  await v1(env, "/v1/aux/feedback", { item_id: au, owner_score: 20 });
+  await v1(env, "/v1/aux/feedback", { item_id: au, owner_score: 55 });
+  // A noise-bucket grade over Claude's score (20 over 5) is stored as noise: never a raise example.
+  assert.equal((await v1(env, "/v1/aux/feedback", { item_id: auNoise, owner_score: 20 })).body.label, "noise");
   const t = await RX.raiseExamplesTick({ ...env, RAISE_EXAMPLES: "record" }, { now });
   assert.deepEqual([t.coverage.written, t.aux.written], [1, 1]);
   assert.deepEqual(env.DB.db.prepare("SELECT pipeline, item_id, label, rank, seen_score, residual FROM raise_examples ORDER BY pipeline").all().map((x) => ({ ...x })),
-    [{ pipeline: "aux", item_id: au, label: "too_low", rank: 70, seen_score: 5, residual: 15 }, { pipeline: "coverage", item_id: up, label: "too_low", rank: 70, seen_score: 33, residual: 12 }]);
+    [{ pipeline: "aux", item_id: au, label: "too_low", rank: 70, seen_score: 40, residual: 15 }, { pipeline: "coverage", item_id: up, label: "too_low", rank: 70, seen_score: 33, residual: 12 }]);
   // A too_low with a grade at or under the score the analyst saw is never a candidate (the cursor is never held back).
   const stale = card(env, 80);
   const g = env.DB.db.prepare("SELECT grade_id FROM items WHERE id = ?").get(stale).grade_id;
@@ -474,6 +487,7 @@ test("GD-8: the panel's hint line: dirOf in the shell script agrees with directi
     for (let v = 1; v <= 100; v++) {
       const want = OG.directionLabel(v, score);
       assert.equal(dirOf(v), want ? want.replace("_", " ") : "", `${score} ${v}`);
+      if (v < 30) assert.equal(dirOf(v), "", `${score} ${v}: no hint in the noise bucket`);
     }
   }
   assert.match(src, /gd\.textContent = dw \? "Tells the grader: " \+ dw : ""; gd\.hidden = !dw;/);
@@ -481,4 +495,12 @@ test("GD-8: the panel's hint line: dirOf in the shell script agrees with directi
   assert.match(src, /\.gdir\{margin:2px 0 0;font-size:12\.5px;color:var\(--text3\)\}/);
   // After a save, the status line reads the label the route stored.
   assert.match(src, /if \(j\.label === "too_high" \|\| j\.label === "too_low"\) text \+= " Tells the grader: "/);
+});
+
+test("GD-noise: a grade in the noise bucket stays noise (it hides the card), whatever the gap to Claude", async () => {
+  const { directionLabel } = await import("../worker/src/owner-grades.js");
+  assert.equal(directionLabel(5, 25), null, "5 under 25: noise, not too_high");
+  assert.equal(directionLabel(28, 2), null, "28 over 2: noise, not too_low");
+  assert.equal(directionLabel(30, 45), "too_high", "the low bucket still tells a direction");
+  assert.equal(directionLabel(100, 90), "too_low", "the high bucket still tells a direction");
 });

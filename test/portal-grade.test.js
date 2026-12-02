@@ -7,7 +7,9 @@
 //        and the two HTML "Not saved" form answers changed; every JSON answer, statement and stored row is the same.
 //        Re-recorded again for the self-hosted fonts (FONT_CSS at the head of the style block): the same entries only.
 //        Re-recorded for the grading-direction hint and the near-miss shelf's removal (2026-12-02; shell CSS and script,
-//        no shelf on Today): the same entries only (page digests and the two HTML "Not saved" bodies).
+//        no shelf on Today): the same entries only (page digests and the two HTML "Not saved" bodies). Re-recorded
+//        again when the hint line stopped telling a direction in the noise bucket (the shell script's dirOf): the same
+//        entries only.
 //  PG-1: switch off (unset or not exactly "on"): every recorded entry is equal; every card has the Grade panel and no
 //        label button.
 //  PG-2: itemCard with grade null and page with owner false are byte-equal to the calls without them.

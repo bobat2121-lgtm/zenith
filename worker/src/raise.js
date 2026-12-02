@@ -31,7 +31,7 @@ export const OWNER_PLACE_MIN = 30;
 // Grading direction (owner, 2026-12-02; owner-grades.js directionLabel): a Too low stored with an owner grade says only
 // "Claude's score was too low"; the grade itself places the card (30+ as above). So on the owner arm a Too low row that
 // carries an owner grade gets no rank of its own: it is never raised to 70 past the owner's number (a 45 over Claude's
-// 33, a 20 over Claude's 5), and never lowered either (its placement is its own score, lift and grade, as a Low's is).
+// 33), and never lowered either (its placement is its own score, lift and grade, as a Low's is).
 // One graded 70-89 places at least at its grade, so at the Medium it replaced; one graded 90+ is a High through
 // owner.score (lib.js ownerRank with ownerScore: pin, For You override, rank 90). A Too low with no owner grade (the
 // app, /m, /v1 label-only) keeps the raise rule. A Too high never lowers its card, and it is not Noise, so it never
@@ -50,7 +50,7 @@ const rankOf = (label) => (typeof label === "string" && Object.hasOwn(RAISE_RANK
 const ownerGradeOf = (v) => (v === null || v === undefined || v === "" ? null : Number.isInteger(Number(v)) && Number(v) >= 1 && Number(v) <= 100 ? Number(v) : null);
 // The rank a row's label gives its card: RAISE_RANK, except a Too high / Too low carrying an owner grade (grading
 // direction), which ranks as the label it replaced, labelFor(grade) (score-bands.js; the rule only tells a direction
-// inside one label): High (90+) 90, Medium (70-89) 70, Low and Noise none, so a 45 over Claude's 33 is never raised to
+// inside one label, never Noise): High (90+) 90, Medium (70-89) 70, Low none, so a 45 over Claude's 33 is never raised to
 // 70 and a 90 under Claude's 100 keeps High's Leads place. The bounds are RAISE_RANK's, which are those labels' lower
 // edges (90 = lib.js PICK_SCORE, 70 = the Digest line). ownerScore: the row's owner grade, or null / undefined when the
 // reader has none (then a Too low ranks 70 and a Too high has no rank, as before).
