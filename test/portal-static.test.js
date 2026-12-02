@@ -18,7 +18,7 @@ test("S15: the manifest and icons are public, typed, cached and cookie-free; any
   assert.equal(m.headers.get("cache-control"), "public, max-age=86400");
   assert.equal(m.headers.get("x-content-type-options"), "nosniff");
   const man = JSON.parse(m.text);
-  assert.equal(man.start_url, "/p/today?src=home");
+  assert.equal(man.start_url, "/p/coverage?src=home", "the home-screen app opens on the first tab");
   assert.equal(man.scope, "/p/");
   assert.equal(man.id, "/p/");
   assert.equal(man.display, "standalone");
@@ -73,9 +73,11 @@ test("S17: every page head links the 32 px favicon once, after the home-screen i
   const { page } = await import("../worker/src/portal-shell.js");
   for (const args of [{ title: "T", body: "b", nonce: "n", mode: "session" }, { title: "T", body: "b", nonce: "n", mode: "" }, { title: "T", body: "b", nonce: "n", bare: true }]) {
     const html = page(args);
-    const fav = '<link rel="icon" type="image/png" sizes="32x32" href="/s/icon-32.png">';
+    const fav = `<link rel="icon" type="image/png" sizes="32x32" href="/s/icon-32.png?v=${ICONS["icon-32.png"].sha8}">`;
+    const touch = `<link rel="apple-touch-icon" href="/s/icon-180.png?v=${ICONS["icon-180.png"].sha8}">`;
+    assert.equal(html.split(touch).length, 2, "one home-screen icon link, versioned by the file hash");
     assert.equal(html.split(fav).length, 2, "one favicon link");
-    assert.ok(html.indexOf('<link rel="apple-touch-icon" href="/s/icon-180.png">') < html.indexOf(fav), "after the home-screen icon");
+    assert.ok(html.indexOf(touch) < html.indexOf(fav), "after the home-screen icon");
   }
   const env = sessionEnv();
   const r = await pfetch(worker, env, "/s/icon-32.png");

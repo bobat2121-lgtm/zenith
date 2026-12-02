@@ -28,9 +28,12 @@ import { itemView } from "./portal-item.js";
 import { archiveView } from "./portal-archive.js";
 import { recsView } from "./portal-recs.js";
 import { ownerScale, gradeHelp } from "./portal-grade.js";
+import { coverageView, auxView } from "./portal-feed.js";
 
 // One line per view; each later part replaces its own line (and adds one import).
 export const VIEWS = {
+  coverage: coverageView,
+  aux: auxView,
   today: todayView,
   companies: companiesIndex,
   company: companyView,
@@ -47,7 +50,9 @@ export const VIEWS = {
 // Every path the portal serves: { method, path } plus how it is handled. A path
 // ending in "/:ticker" matches one more path segment.
 export const ROUTES = [
-  { method: "GET", path: "/p", redirect: "today" },
+  { method: "GET", path: "/p", redirect: "coverage" },
+  { method: "GET", path: "/p/coverage", view: "coverage" },
+  { method: "GET", path: "/p/aux", view: "aux" },
   { method: "GET", path: "/p/today", view: "today" },
   { method: "GET", path: "/p/c", view: "companies" },
   { method: "GET", path: "/p/c/:ticker", view: "company" },
@@ -73,7 +78,8 @@ export const ROUTES = [
   { method: "POST", path: "/p/pair", pair: true },
 ];
 const pathOf = (key) => ROUTES.find((r) => r.view === key || r.open === key).path;
-const TODAY = () => pathOf("today");
+// A fresh sign-in lands on the first tab (portal-shell.js HOME, the Coverage path).
+const LANDING = () => pathOf("coverage");
 const LOGIN = () => pathOf("login");
 const ACCESS_LOGOUT = "/cdn-cgi/access/logout";
 
@@ -177,7 +183,7 @@ async function login(request, env, url, mode, now) {
   const code = typeof form?.code === "string" ? form.code : "";
   const ok = (token && tokenMatches(token, env.APP_TOKEN)) || (!token && code && (await redeemPairing(env, code, now)));
   if (!ok) return loginPage(403, "Not signed in.");
-  return redirect(TODAY(), 303, { "set-cookie": sessionSetCookie(await mintSession(env, now)) });
+  return redirect(LANDING(), 303, { "set-cookie": sessionSetCookie(await mintSession(env, now)) });
 }
 
 function logout(request, url, mode) {
@@ -276,7 +282,7 @@ async function renderView(name, request, env, url, auth, deps, now) {
   let res;
   try {
     const vctx = { env, url, request, auth, who: await whoForPortal(auth, request), tickers: deps.tickers || [], muted: deps.muted, now, nonce,
-      recsOn: deps.recsOn === true, grade: deps.ownerOn === true ? ownerScale() : null };
+      recsOn: deps.recsOn === true, grade: deps.ownerOn === true ? ownerScale() : null, feeds: deps.feeds || null };
     const out = await view(vctx);
     const status = out?.status || 200;
     // Owner grades: the help and the owner style and script only on a page whose body holds a grade form.
@@ -296,7 +302,8 @@ async function renderView(name, request, env, url, auth, deps, now) {
 }
 
 // --- Router -------------------------------------------------------------------------
-// deps: { feedback(body, who), auxFeedback(body, who), tickers, muted, ctx, now?, fetchImpl?, recDecide(body, who)?, recsOn?, ownerOn? }
+// deps: { feedback(body, who), auxFeedback(body, who), tickers, muted, ctx, now?, fetchImpl?, recDecide(body, who)?, recsOn?, ownerOn?,
+//         feeds? { coverage(qs), aux(qs) } (the /v1/feed and /v1/aux/feed handlers, for the Coverage and Auxiliary tabs) }
 export async function portal(request, env, url, deps = {}) {
   if (url.pathname.startsWith("/s/")) return staticResponse(request, url, env);
   const now = typeof deps.now === "function" ? deps.now() : Date.now();

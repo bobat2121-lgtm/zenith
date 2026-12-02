@@ -188,7 +188,8 @@ test("S5: sign-in sets a __Host- cookie only on a right token, same origin, form
   const env = sessionEnv();
   const ok = await pfetch(worker, env, "/p/login", { method: "POST", origin: ORIGIN, form: { token: APP } });
   assert.equal(ok.status, 303);
-  assert.equal(ok.headers.get("location"), "/p/today");
+  // A fresh sign-in lands on the first tab, Coverage (owner, 2026-12-02: three tabs).
+  assert.equal(ok.headers.get("location"), "/p/coverage");
   const ck = ok.headers.get("set-cookie");
   assert.match(ck, /^__Host-zp=v1\.\d+\.[A-Za-z0-9_-]+;/);
   for (const attr of ["HttpOnly", "Secure", "SameSite=Lax", "Path=/"]) assert.ok(ck.split("; ").includes(attr), attr);
