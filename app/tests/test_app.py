@@ -314,6 +314,9 @@ class FakeApi:
         self.old_feed = False  # True: a feed from before round 4, without my_reason
         self.by_ticker: dict[str, list[dict]] | None = None  # /v1/feed?ticker= answers, per ticker
         self.raise_on = None  # None: the feeds answer no raise_on key (a zenith-core before it)
+        # The AI Apps tickers /v1/feed?segment= filters by, as zenith-core does; None: an older zenith-core
+        # that ignores the parameter (no segment key in the answer).
+        self.segment_map: frozenset | None = None
 
     def get(self, url, headers=None, params=None, timeout=None):
         path = url.removeprefix(API)
@@ -350,6 +353,10 @@ class FakeApi:
             last = {(b["item_id"], b.get("ticker")): b.get("label") for p, b, _ in self.posts if p.endswith("/feedback")}
             items = [i for i in items if last.get((i["item_id"], i.get("grade_ticker") or i.get("ticker"))) != "noise"]
         answer = {"items": items, "next_before_id": None}
+        if path == "/v1/feed" and params.get("segment") and self.segment_map is not None:
+            answer["items"] = [i for i in items if zf.segment_of(i.get("grade_ticker") or i.get("ticker"), self.segment_map)
+                               == params["segment"]]
+            answer["segment"] = params["segment"]
         if path in ("/v1/feed", "/v1/aux/feed") and self.raise_on is not None:
             answer["raise_on"] = self.raise_on
         return Resp(answer)
@@ -785,7 +792,7 @@ class AppPages(AppBase):
         # The pending card keeps its "grading…" badge and offers the four labels, no directional ones.
         self.assertIn("grading…", self.cards()[2])
         self.assertEqual(self.at.segmented_control(key="cov-lbl-9-KTOS").options, ["High", "Medium", "Low", "Noise"])
-        self.assertEqual(len(self.at.segmented_control), 4)  # mode switch + three cards
+        self.assertEqual(len(self.at.segmented_control), 5)  # mode switch + segment + three cards
 
     def test_failed_label_is_reported_and_reverted(self):
         self.api.post_status = 400
@@ -4346,3 +4353,167 @@ class OwnerGradePages(AppBase):
         self.assertEqual(captions[-1], SCALE["note"])
         self.assertEqual(texts, [zf.zone_text(z) for z in SCALE["coverage"]])
         self.assertEqual(self.owner_gets(), [zf.SCALE_PATH])
+
+
+# ---- segment filter (Physical AI / AI Apps / All) --------------------------------------
+# Synthetic mapping: UMAC stands in for an AI Apps name; every other fixture ticker is Physical AI.
+SYN_AI_APPS = frozenset({"UMAC"})
+
+
+class SegmentPure(unittest.TestCase):
+    def test_segment_of_and_tickers(self):
+        self.assertEqual(zf.segment_of("umac", SYN_AI_APPS), "ai_apps")
+        self.assertEqual(zf.segment_of("RCAT", SYN_AI_APPS), "physical_ai")
+        self.assertEqual(zf.segment_of(None, SYN_AI_APPS), "physical_ai")
+        names = ["RCAT", "UMAC", "KTOS"]
+        self.assertEqual(zf.segment_tickers(names, "ai_apps", SYN_AI_APPS), ["UMAC"])
+        self.assertEqual(zf.segment_tickers(names, "physical_ai", SYN_AI_APPS), ["RCAT", "KTOS"])
+        self.assertEqual(zf.segment_tickers(names, "all", SYN_AI_APPS), names)
+        self.assertEqual(zf.segment_tickers(names, "ai_apps", None), names)  # no mapping: unchanged
+        self.assertEqual(zf.segment_tickers(names, "bogus", SYN_AI_APPS), names)
+
+    def test_load_segment_map(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            good, bad, odd = Path(d, "good.json"), Path(d, "bad.json"), Path(d, "odd.json")
+            good.write_text('{"ai_apps": ["tsa", "TSB", 3, ""]}', encoding="utf-8")
+            bad.write_text("{not json", encoding="utf-8")
+            odd.write_text('{"ai_apps": "TSA"}', encoding="utf-8")
+            self.assertEqual(zf.load_segment_map(good), frozenset({"TSA", "TSB"}))
+            self.assertIsNone(zf.load_segment_map(bad))
+            self.assertIsNone(zf.load_segment_map(odd))
+            self.assertIsNone(zf.load_segment_map(Path(d, "missing.json")))
+        # The Worker's own mapping in this checkout reads as a non-empty set.
+        repo = zf.load_segment_map()
+        self.assertIsInstance(repo, frozenset)
+        self.assertTrue(repo)
+
+    def test_brief_for_segment(self):
+        data = copy.deepcopy(BRIEF)
+        self.assertIs(zf.brief_for_segment(data, "all", SYN_AI_APPS), data)
+        self.assertIs(zf.brief_for_segment(data, "ai_apps", None), data)
+        data["waiting"] = {"count": 3, "counterparty_count": 2, "oldest": "2026-11-20T00:00:00Z", "items": [
+            {"ticker": "UMAC", "nm_first_seen": "2026-11-23T05:00:00Z"}, {"ticker": "RCAT", "nm_first_seen": "2026-11-20T00:00:00Z"},
+            {"ticker": "UMAC", "nm_first_seen": "2026-11-22T05:00:00Z"}]}
+        apps = zf.brief_for_segment(data, "ai_apps", SYN_AI_APPS)
+        self.assertEqual(apps["leads_digests"], [])
+        self.assertEqual(apps["counterparty"], [])
+        self.assertEqual(apps["catalysts"], [])
+        self.assertEqual(apps["to_label"], [])
+        self.assertEqual(apps["waiting"]["count"], 2)
+        self.assertEqual(apps["waiting"]["oldest"], "2026-11-22T05:00:00Z")
+        self.assertEqual((apps["waiting"]["segment"], apps["waiting"]["more"]), ("ai_apps", False))
+        self.assertEqual(apps["health"], data["health"])
+        phys = zf.brief_for_segment(data, "physical_ai", SYN_AI_APPS)
+        self.assertEqual([g["ticker"] for g in phys["leads_digests"]], ["RCAT"])
+        self.assertEqual([r["ticker"] for r in phys["counterparty"]], ["KTOS"])
+        self.assertEqual(phys["waiting"]["count"], 1)
+        self.assertEqual(data["waiting"]["count"], 3, "the answer itself is not changed")
+        full = {"waiting": {"items": [{"ticker": "RCAT"}] * zf.BRIEF_WAITING_ROWS}}
+        self.assertTrue(zf.brief_for_segment(full, "physical_ai", SYN_AI_APPS)["waiting"]["more"])
+        # The oldest follows /v1/brief: per row the later of nm_first_seen and ingested_at, then the earliest.
+        late = {"waiting": {"items": [
+            {"ticker": "UMAC", "nm_first_seen": "2026-11-20T00:00:00Z", "ingested_at": "2026-11-24T00:00:00Z"},
+            {"ticker": "UMAC", "nm_first_seen": "2026-11-22T00:00:00Z", "ingested_at": "2026-11-21T00:00:00Z"}]}}
+        self.assertEqual(zf.brief_for_segment(late, "ai_apps", SYN_AI_APPS)["waiting"]["oldest"], "2026-11-22T00:00:00Z")
+
+    def test_segment_picks(self):
+        self.assertEqual(zf.segment_picks(["RCAT", "UMAC"], "ai_apps", SYN_AI_APPS), (["UMAC"], ["RCAT"]))
+        self.assertEqual(zf.segment_picks(["RCAT", "UMAC"], "physical_ai", SYN_AI_APPS), (["RCAT"], ["UMAC"]))
+        self.assertEqual(zf.segment_picks(["RCAT", "UMAC"], "all", SYN_AI_APPS), (["RCAT", "UMAC"], []))
+        self.assertEqual(zf.segment_picks(["RCAT"], "ai_apps", None), (["RCAT"], []))
+        self.assertEqual(zf.segment_picks(None, "ai_apps", SYN_AI_APPS), ([], []))
+
+    def test_segment_applied(self):
+        self.assertTrue(zf.segment_applied([{"segment": "ai_apps"}], "ai_apps"))
+        self.assertFalse(zf.segment_applied([{"items": []}], "ai_apps"))
+        self.assertFalse(zf.segment_applied([{"segment": "ai_apps"}, {"items": []}], "ai_apps"))
+
+
+class SegmentPages(AppBase):
+    def setUp(self):
+        super().setUp()
+        p = mock.patch.object(zf, "load_segment_map", return_value=SYN_AI_APPS)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_all_is_the_default_and_changes_no_request(self):
+        self.run_app()
+        self.assertEqual(self.at.segmented_control(key="cov-segment").value, "all")
+        self.assertEqual(self.api.feed_calls("/v1/feed"), [{"min_score": 70, "limit": 40}])
+        self.assertEqual(self.at.multiselect(key="cov-filter").options, ["RCAT", "UMAC", "KTOS"])
+        self.assertEqual(self.api.feed_calls("/v1/site-changes")[-1]["tickers"], "KTOS,RCAT,UMAC")
+        self.assertEqual(len(self.cards()), 3)
+
+    def test_ai_apps_narrows_the_feed_the_filter_and_site_changes(self):
+        self.api.segment_map = SYN_AI_APPS
+        self.run_app()
+        self.at.segmented_control(key="cov-segment").set_value("ai_apps")
+        self.run_app()
+        self.assertEqual(self.api.feed_calls("/v1/feed")[-1], {"min_score": 70, "limit": 40, "segment": "ai_apps"})
+        self.assertEqual(self.at.multiselect(key="cov-filter").options, ["UMAC"])
+        self.assertEqual(self.api.feed_calls("/v1/site-changes")[-1]["tickers"], "UMAC")
+        self.assertEqual(self.api.feed_calls("/v1/near-miss")[-1]["tickers"], "UMAC")
+        cards = self.cards()
+        self.assertEqual(len(cards), 1)
+        self.assertIn(">UMAC<", cards[0])
+        self.assertNotIn("does not filter by segment", " ".join(c.value for c in self.at.caption))
+        self.at.segmented_control(key="cov-segment").set_value("physical_ai")
+        self.run_app()
+        self.assertEqual(self.api.feed_calls("/v1/feed")[-1]["segment"], "physical_ai")
+        self.assertEqual(self.at.multiselect(key="cov-filter").options, ["RCAT", "KTOS"])
+        self.assertEqual(len(self.cards()), 2)
+
+    def test_a_pick_of_the_other_segment_is_cleared_on_a_switch(self):
+        self.api.segment_map = SYN_AI_APPS
+        self.run_app()
+        self.at.multiselect(key="cov-filter").set_value(["RCAT"])
+        self.run_app()
+        self.assertEqual(self.api.feed_calls("/v1/feed")[-1].get("ticker"), "RCAT")
+        self.at.segmented_control(key="cov-segment").set_value("ai_apps")
+        self.run_app()
+        self.assertEqual(self.at.multiselect(key="cov-filter").value, [])
+        self.assertEqual(self.at.multiselect(key="cov-filter").options, ["UMAC"])
+        self.assertIn("Cleared from the filter (not AI Apps): RCAT.", [c.value for c in self.at.caption])
+        last = self.api.feed_calls("/v1/feed")[-1]
+        self.assertEqual((last.get("segment"), last.get("ticker")), ("ai_apps", None))
+        self.assertEqual(self.api.feed_calls("/v1/site-changes")[-1]["tickers"], "UMAC")
+        self.assertEqual(self.api.feed_calls("/v1/near-miss")[-1]["tickers"], "UMAC")
+        cards = self.cards()
+        self.assertEqual(len(cards), 1)
+        self.assertIn(">UMAC<", cards[0])
+
+    def test_an_older_zenith_core_shows_every_card_and_says_so(self):
+        self.run_app()
+        self.at.segmented_control(key="cov-segment").set_value("ai_apps")
+        self.run_app()
+        self.assertEqual(len(self.cards()), 3)  # fail-open: nothing hidden
+        self.assertIn("This zenith-core does not filter by segment yet: every covered company is shown.",
+                      [c.value for c in self.at.caption])
+
+    def test_no_mapping_draws_no_control(self):
+        with mock.patch.object(zf, "load_segment_map", return_value=None):
+            self.run_app()
+        self.assertEqual([c.key for c in self.at.segmented_control if c.key and "segment" in c.key], [])
+        self.assertEqual(self.api.feed_calls("/v1/feed"), [{"min_score": 70, "limit": 40}])
+
+    def test_brief_segment_narrows_the_page_not_the_request(self):
+        self.run_app()
+        self.at.switch_page("views/brief.py")
+        self.run_app()
+        self.assertEqual(self.at.segmented_control(key="brief-segment").value, "all")
+        all_text = self.page_text()
+        self.assertIn("##### Leads and Digests (2)", all_text)
+        self.assertIn("##### Waiting for a grade (0 covered, 0 counterparty)", all_text)
+        self.at.segmented_control(key="brief-segment").set_value("ai_apps")
+        self.run_app()
+        md = self.page_text()
+        self.assertIn("##### Leads and Digests (0)", md)
+        self.assertIn("##### Counterparty items that passed (0)", md)
+        self.assertIn("##### Waiting for a grade (0 covered, AI Apps)", md)
+        self.assertIn("##### Next 7 days (0)", md)
+        self.assertIn("##### Label these (0)", md)
+        self.assertIn("Showing AI Apps only. Health covers every company.", [c.value for c in self.at.caption])
+        self.assertEqual(self.at.selectbox(key="cal-ticker").options, ["All", "UMAC"])
+        self.assertNotIn("Red Cat to report", md)
+        self.assertEqual({tuple(sorted(c)) for c in self.api.feed_calls("/v1/brief")}, {("since",)})

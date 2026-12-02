@@ -19,6 +19,10 @@
 // T6 failure gives the page without the fold.
 // Owner grades (owner-grades.js), OWNER_GRADES=on only: T1 and T4 add the latest label's owner_score, and a card the
 // owner graded 30 or more moves to the section of max(its lifted score, its label's rank, the grade), never lower.
+// Segment filter (portal-segment.js; SEGMENT_FILTER honoured unless "off"): ?segment=physical_ai or ai_apps narrows
+// the covered tickers before every statement, so the 150-card cap, the quiet list, the queue line and the calendar
+// are that segment's own; chips under the range switch segments. All (no parameter) is the page as it was, with
+// the chips added only when SEGMENT_FILTER is "on".
 import { html, parseRange, rangeControl, itemCard, tickerHref } from "./portal-html.js";
 import { denied } from "./portal-stub.js";
 import { HELD_SQL, universeSql } from "./lib.js";
@@ -36,6 +40,8 @@ import { liftOn, loadLift } from "./lift.js";
 // DUP_FOLD: duplicates under their original (dup-fold.js).
 import { dupFoldOn } from "./view-switches.js";
 import { dupGuardSql, shownDupSql, groupFolds, foldOf, readRows, DUP_CHECK_TEXT } from "./dup-fold.js";
+import { viewSegment, segmentChips, segmentParam } from "./portal-segment.js";
+import { ALL, SEGMENT_LABEL, segmentShownGradeSql } from "./segments.js";
 
 export const TODAY_MAX_DAYS = 14;
 export const T1_LIMIT = 400;      // one statement, rejects included (sorted last)
@@ -51,7 +57,9 @@ const PATH = "/p/today";
 // The band /v1/feed shows (index.js feed): an undated stored lead is a Digest.
 const SHOWN_BAND = "CASE WHEN g.band = 'lead' AND i.published IS NULL THEN 'digest' ELSE g.band END";
 
-export function cardsSql(tickers, muted, { owner = false } = {}) {
+// shown: the SQL id of the grade each item shows (All: its primary grade; a segment view: segments.js
+// segmentShownGradeSql, so an item graded for names in both segments is a card in both).
+export function cardsSql(tickers, muted, { owner = false, shown = "i.grade_id" } = {}) {
   const mute = typeof muted === "string" && muted ? `AND i.source_key NOT IN ${muted}` : "";
   // OWNER_GRADES=on only: the latest label's owner grade, the same subquery as the label's.
   const ownerCol = owner ? `,
@@ -59,7 +67,7 @@ export function cardsSql(tickers, muted, { owner = false } = {}) {
   return `SELECT i.id, i.ticker, i.title, i.url, i.source_key, i.role, i.state, i.nm_first_seen, i.published,
        g.ticker AS grade_ticker, g.score, ${SHOWN_BAND} AS band, g.why, g.note_hook, g.event_type, g.read_source,
        (SELECT f.label FROM feedback f WHERE f.item_id = i.id AND f.ticker = COALESCE(g.ticker, i.ticker) ORDER BY f.id DESC LIMIT 1) AS label${ownerCol}
-  FROM items i LEFT JOIN grades g ON g.id = i.grade_id
+  FROM items i LEFT JOIN grades g ON g.id = ${shown}
  WHERE i.nm_first_seen >= ?1 AND i.nm_first_seen < ?2 AND i.state != 'skipped' AND NOT ${HELD_SQL("i.")}
    AND (g.band IS NULL OR g.band != 'duplicate') AND COALESCE(g.ticker, i.ticker) IN ${universeSql(tickers)}
    ${mute}
@@ -157,10 +165,11 @@ export function quietNames(rows, tickers) {
   return (tickers || []).filter((t) => !loud.has(t));
 }
 
-function todayHref(range, { rejects = false } = {}) {
+function todayHref(range, { rejects = false, segment = null } = {}) {
   const p = new URLSearchParams();
   if (range.key === "custom") { p.set("start", range.start); p.set("end", range.end); } else p.set("range", range.key);
   if (rejects) p.set("rejects", "1");
+  if (segment) p.set("segment", segment);
   return `${PATH}?${p}`;
 }
 
@@ -177,11 +186,11 @@ function statusStrip(g, q, now) {
   return html`<p class="meta strip" data-grader="${g.status}" data-last-min="${g.last_seen_min ?? ""}" data-gap-min="${g.gap ? g.gap.minutes : ""}" data-every="${g.every}" data-waiting="${q.waiting}" data-held="${q.held}">${grader}<br>${queue}</p>`;
 }
 
-function rejectLine(split, range, showRejects) {
+function rejectLine(split, range, showRejects, segment = null) {
   const { rejectCount: n, hitLimit } = split;
   const count = hitLimit ? (n > 0 ? `At least ${plural(n, "reject")}` : "Rejects: not counted for this range") : n ? plural(n, "reject") : "No rejects in this range";
-  if (showRejects) return html`<p class="meta rejects">${count} · <a href="${todayHref(range)}">Hide rejects</a></p>`;
-  return html`<p class="meta rejects">${count}${n > 0 || hitLimit ? html` · <a href="${todayHref(range, { rejects: true })}">Show rejects</a>` : ""}</p>`;
+  if (showRejects) return html`<p class="meta rejects">${count} · <a href="${todayHref(range, { segment })}">Hide rejects</a></p>`;
+  return html`<p class="meta rejects">${count}${n > 0 || hitLimit ? html` · <a href="${todayHref(range, { rejects: true, segment })}">Show rejects</a>` : ""}</p>`;
 }
 
 function comingUp(tickers, now) {
@@ -201,7 +210,16 @@ ${shown.length ? html`<ul class="coming">${items}</ul>` : html`<p class="empty">
 
 export async function todayView(vctx) {
   if (vctx?.auth?.ok !== true) return denied("today");
-  const { env, url, now, tickers = [], muted } = vctx;
+  const { env, url, now, muted } = vctx;
+  // The segment's covered tickers (All: vctx.tickers as given); every read below uses them.
+  const seg = viewSegment(vctx);
+  const { tickers } = seg;
+  const segP = segmentParam(seg);
+  // The grade each item shows: All, its primary grade (the statements as they were); a segment, that segment's
+  // grade (segmentShownGradeSql), so a card graded for names in both segments is in both views.
+  const shown = seg.segment === ALL ? "i.grade_id" : segmentShownGradeSql(universeSql(tickers));
+  // The not-shown line counts a card of the other segment as neither shown here nor outside coverage.
+  const covered = vctx.tickers || [];
   const range = parseRange(url, { now, def: "today", maxDays: TODAY_MAX_DAYS });
   const showRejects = url.searchParams.get("rejects") === "1";
   const db = env.DB;
@@ -209,14 +227,14 @@ export async function todayView(vctx) {
   const on = raiseOn(env);
   // Owner grades: OWNER_GRADES exactly "on" (owner-grades.js ownerGradesOn, written inline as lift.js does).
   let owner = env?.OWNER_GRADES === "on";
-  const t1 = (own) => db.prepare(cardsSql(tickers, muted, { owner: own })).bind(range.fromIso, range.toIso).all();
+  const t1 = (own) => db.prepare(cardsSql(tickers, muted, { owner: own, shown })).bind(range.fromIso, range.toIso).all();
   const [rowsRes, queue, runsRes, raisedRes, shelfRes] = await Promise.all([
     // Fail-open (owner grades only): if T1 with the owner_score column fails, T1 again without it and no owner placement.
     owner ? (async () => t1(true))().catch((e) => { raiseWarnOnce("today", e); owner = false; return t1(false); }) : t1(false),
     db.prepare(queueSql(tickers)).first(),
     db.prepare(RUNS_SQL).all(),
     // Fail-open: a T4 failure (in prepare, bind or all) regroups the range's own cards only.
-    on ? Promise.resolve().then(() => db.prepare(raisedSql(tickers, muted, { owner })).bind(range.fromIso, range.toIso).all())
+    on ? Promise.resolve().then(() => db.prepare(raisedSql(tickers, muted, { owner, shown })).bind(range.fromIso, range.toIso).all())
       .catch((e) => { raiseWarnOnce("today", e); return null; }) : null,
     // The near-miss strip: the 14 days before the range (fail-open: no strip).
     shelfRows(db, env, { tickers, muted, now, from: range.fromIso }),
@@ -227,7 +245,7 @@ export async function todayView(vctx) {
   const g = graderLine(runsRes?.results || [], now, env);
   const placed = placeToday(rows, raisedRes?.results || [], { on, rowBand: ROW_BAND, splitRows, limit: T1_LIMIT, lift, owner });
   const split = placed.split;
-  const returnTo = todayHref(range, { rejects: showRejects });
+  const returnTo = todayHref(range, { rejects: showRejects, segment: segP });
   const card = (r) => itemCard(r, { kind: "coverage", now, returnTo, extra: placed.extraOf(r), grade: vctx.grade ?? null });
   const cardL = ledger ? (r) => html`${card(r)}${recordLink(r)}` : card;
 
@@ -250,18 +268,24 @@ export async function todayView(vctx) {
   const shownSections = groups.length ? groups.map(([label, list]) => html`<h2>${label}</h2>${list.map(cardF)}`) : [html`<p class="empty">No cards in this range.</p>`];
   if (aloneSection) shownSections.splice(groups.length ? groups.filter(([label]) => label !== "Waiting for a grade").length : 1, 0, aloneSection);
   // The not-shown read runs after T6, so it stays the statement just before the view counter.
-  const hidden = ledger === "all" ? await loadNotShown(db, tickers, muted, range, SHOWN_BAND) : null;
+  const hidden = ledger === "all" ? await loadNotShown(db, tickers, muted, range, SHOWN_BAND,
+    seg.segment === ALL ? null : { shown, covered }) : null;
 
+  const rangeKeep = range.key === "custom" ? { start: range.start, end: range.end } : { range: range.key };
+  const chips = segmentChips(seg, PATH, { ...rangeKeep, rejects: showRejects ? "1" : null });
+  const segEmpty = seg.segment !== ALL && !tickers.length
+    ? html`<p class="empty">No ${SEGMENT_LABEL[seg.segment]} name is in the covered universe yet.</p>
+` : "";
   const body = html`<p class="meta">${range.label} · Updated ${fmtEt(now, { day: false })}</p>
-${rangeControl(range, PATH, TODAY_MAX_DAYS, { rejects: showRejects ? "1" : null })}
-${statusStrip(g, q, now)}
+${rangeControl(range, PATH, TODAY_MAX_DAYS, { rejects: showRejects ? "1" : null, segment: segP })}
+${chips}${segEmpty}${statusStrip(g, q, now)}
 ${shownSections}
 ${capped}${placed.more_raised ? html`<p class="meta">More raised cards may exist in this range: pick a shorter range.</p>` : ""}
-${rejectLine(split, range, showRejects)}${ledger === "all" ? notShownLine(hidden, shownFromWindow(placed.sections, range, ROW_BAND), range, { fold: Boolean(dups) }) : ""}
+${rejectLine(split, range, showRejects, segP)}${ledger === "all" ? notShownLine(hidden, shownFromWindow(placed.sections, range, ROW_BAND), range, { fold: Boolean(dups) }) : ""}
 ${showRejects && split.rejectCards.length ? html`<h2>Rejects</h2>${split.rejectCards.map(cardF)}` : ""}
 <h2>Quiet in this range</h2>
 ${quiet.length ? html`<p class="meta">No card at ${QUIET_MIN} or more.</p><ul class="names quiet">${quiet.map(([t, h]) => html`<li><a href="${h}">${t}</a></li>`)}</ul>`
-    : html`<p class="empty">Every covered name has a card at ${QUIET_MIN} or more.</p>`}
+    : segEmpty ? html`<p class="empty">No covered names in this segment.</p>` : html`<p class="empty">Every covered name has a card at ${QUIET_MIN} or more.</p>`}
 ${comingUp(tickers, now)}${shelfStrip(shelfRes, { now, returnTo, more: shelfMore(ledger), lift })}
 <h2>Elsewhere</h2>
 <ul class="names"><li><a href="/p/competitors">Competitors</a></li><li><a href="/p/industry">Industry</a></li><li><a href="/p/rare">Rare finds</a></li>${ledger ? archiveItem() : ""}</ul>`;

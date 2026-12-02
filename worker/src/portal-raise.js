@@ -34,13 +34,14 @@ export const RAISED_EXTRA_CAP = 50;
 
 // T4: cards whose latest label (on the shown grade's ticker) is a raise made in the range.
 // owner (OWNER_GRADES=on only): that label row's owner grade too.
-export function raisedSql(tickers, muted, { owner = false } = {}) {
+// shown: the SQL id of the grade each item shows (portal-today.js cardsSql; a segment view's own grade).
+export function raisedSql(tickers, muted, { owner = false, shown = "i.grade_id" } = {}) {
   const mute = typeof muted === "string" && muted ? `AND i.source_key NOT IN ${muted}` : "";
   return `SELECT /* gl-c */ i.id, i.ticker, i.title, i.url, i.source_key, i.role, i.state, i.nm_first_seen, i.published,
        g.ticker AS grade_ticker, g.score,
        CASE WHEN g.band = 'lead' AND i.published IS NULL THEN 'digest' ELSE g.band END AS band,
        g.why, g.note_hook, g.event_type, g.read_source, f.label AS label, f.created_at AS raised_at${owner ? ", f.owner_score AS owner_score" : ""}
-  FROM feedback f JOIN items i ON i.id = f.item_id LEFT JOIN grades g ON g.id = i.grade_id
+  FROM feedback f JOIN items i ON i.id = f.item_id LEFT JOIN grades g ON g.id = ${shown}
  WHERE f.created_at >= ?1 AND f.created_at < ?2 AND f.label IN ('high','medium','too_low')
    AND f.ticker = COALESCE(g.ticker, i.ticker)
    AND f.id = (SELECT MAX(x.id) FROM feedback x WHERE x.item_id = f.item_id AND x.ticker = f.ticker)

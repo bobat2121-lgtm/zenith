@@ -4,3 +4,7 @@ const off = (v) => String(v ?? "").trim().toLowerCase() === "off";
 export const dupFoldOn = (env) => !off(env?.DUP_FOLD); // duplicates under their original: on unless "off"
 export const fullWhyOn = (env) => !off(env?.FULL_WHY); // keep the full why: on unless "off"
 export const notShownOn = (env) => !off(env?.NOT_SHOWN); // "not shown" counts: on unless "off"
+// Segment filter (segments.js, portal-segment.js): ?segment= is honoured unless "off"; the chips show on a segment's
+// view, and on the All view (the page with no segment) only when SEGMENT_FILTER is exactly "on" (trimmed, any case).
+export const segmentFilterOn = (env) => !off(env?.SEGMENT_FILTER);
+export const segmentChipsOnAll = (env) => String(env?.SEGMENT_FILTER ?? "").trim().toLowerCase() === "on";

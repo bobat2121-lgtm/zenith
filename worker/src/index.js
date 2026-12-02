@@ -88,7 +88,9 @@ import { nearMissRoute } from "./near-miss.js"; // Grade ledger GL-C3: the near-
 import { liftOn, loadLift, liftSql, cardLift, liftPreview } from "./lift.js"; // Grade ledger GL-C5: the gentle lift (RAISE_LIFT=on only)
 // DUP_FOLD: duplicates under their original in the feeds (dup-fold.js; on unless "off").
 import { dupGuardSql, guardRowsSql, readRows, mergeGuardRows, loadFolds, foldOf, DUP_HIDE_SQL } from "./dup-fold.js";
-import { dupFoldOn } from "./view-switches.js";
+import { dupFoldOn, segmentFilterOn } from "./view-switches.js";
+// The segment filter (segments.js): GET /v1/feed?segment=physical_ai|ai_apps narrows the feed to that segment.
+import { parseSegment, segmentTickers, segmentShownGradeSql, ALL as SEGMENT_ALL } from "./segments.js";
 // Phase 2: the golden-set replay harness (migration 0018).
 import { replayClaim, replaySubmit, replayRoute, adminReplay, goldenLoad } from "./replay.js";
 // Phase 2: the read-time rarity class (rarity.js); nothing is stored.
@@ -411,7 +413,14 @@ async function feed(env, url, opts = {}) {
   const toLabel = q.get("sort") === "to_label";
   const where = [], binds = [];
   const ticker = (q.get("ticker") || "").toUpperCase();
-  const gradeJoin = ticker ? `LEFT JOIN grades g ON g.id = ${SHOWN_GRADE}` : "LEFT JOIN grades g ON g.id = i.grade_id";
+  // segment=physical_ai or ai_apps (SEGMENT_FILTER on unless "off"): the shown grade's ticker must be in that segment.
+  // With no ticker, the grade shown is the segment's own (segments.js segmentShownGradeSql), so an item graded for
+  // names in both segments is a card in both. Absent or any other value: the statement and the answer are exactly
+  // today's (no segment key).
+  const segment = segmentFilterOn(env) ? parseSegment(q.get("segment")) : SEGMENT_ALL;
+  const shownUniverse = segment === SEGMENT_ALL ? IN_UNIVERSE : universeSql(segmentTickers(COVERED.tickers, segment));
+  const shownId = ticker ? SHOWN_GRADE : segment === SEGMENT_ALL ? "i.grade_id" : segmentShownGradeSql(shownUniverse);
+  const gradeJoin = `LEFT JOIN grades g ON g.id = ${shownId}`;
   const joinBinds = ticker ? [ticker] : [];
   // Labels belong to the grade shown: the item under the ticker it is shown for.
   const LABEL_OF = "f.item_id = i.id AND f.ticker = COALESCE(g.ticker, i.ticker)";
@@ -448,7 +457,7 @@ async function feed(env, url, opts = {}) {
          AND (i.published IS NOT NULL OR ${owner.high}) THEN 1 ELSE 0 END)` : "0";
   const pinBinds = pinHours > 0 ? [pinSince] : [];
   if (ticker) { where.push("(i.ticker = ? OR g.id IS NOT NULL)"); binds.push(ticker); }
-  where.push(`COALESCE(g.ticker, i.ticker) IN ${IN_UNIVERSE}`);
+  where.push(`COALESCE(g.ticker, i.ticker) IN ${shownUniverse}`);
   // A muted source's cards are hidden (source prefs, tuning.js).
   where.push(`i.source_key NOT IN ${MUTED_SQL}`);
   // Paging: pass next_before_id back unchanged. A negative cursor means the
@@ -514,7 +523,7 @@ async function feed(env, url, opts = {}) {
   // DUP_FOLD: the duplicates shown on their own, a second fail-open statement outside LIMIT (none for sort=to_label:
   // a duplicate has no score). The base's filters and paging; the grade the base shows, written as a condition.
   const alone = fold && !withDups && !toLabel ? await readRows(env.DB, guardRowsSql({ pipeline: "coverage", select: cols,
-    shown: ticker ? `g.id = ${SHOWN_GRADE}` : "i.grade_id = g.id", joins: labelJoin, where: where.filter((w) => w !== DUP_HIDE_SQL), guard }),
+    shown: ticker ? `g.id = ${SHOWN_GRADE}` : segment === SEGMENT_ALL ? "i.grade_id = g.id" : `g.id = ${shownId}`, joins: labelJoin, where: where.filter((w) => w !== DUP_HIDE_SQL), guard }),
   [...pinBinds, ...joinBinds, ...binds], "feed guard rows") : null;
   const liftField = liftOn(env);
   // A covered peer's own row (relations.js readThrough) says which covered names it reads through to,
@@ -547,7 +556,8 @@ async function feed(env, url, opts = {}) {
     const last = rows[rows.length - 1];
     next = last.pinned ? -last.item_id : last.item_id;
   }
-  if (!fold) return json({ items: rows, next_before_id: next, raise_on: tuned });
+  const seg = segment === SEGMENT_ALL ? {} : { segment };
+  if (!fold) return json({ items: rows, next_before_id: next, raise_on: tuned, ...seg });
   // DUP_FOLD: guard rows in the base order (not counted in limit; the cursor is the base rows'), then the fold.
   // dups_alone_cut: the guard-rows read hit its cap with more of them due on this page.
   const merged = alone?.length ? mergeGuardRows(rows, alone, { full: rows.length === limit, key: (r) => r.item_id }) : { items: rows, cut: false };
@@ -557,7 +567,7 @@ async function feed(env, url, opts = {}) {
     const dups = foldOf(folds, r.item_id, "coverage");
     if (dups) r.dups = dups;
   }
-  return json({ items, next_before_id: next, raise_on: tuned, ...(folds?.cut ? { dups_cut: true } : {}), ...(merged.cut ? { dups_alone_cut: true } : {}) });
+  return json({ items, next_before_id: next, raise_on: tuned, ...(folds?.cut ? { dups_cut: true } : {}), ...(merged.cut ? { dups_alone_cut: true } : {}), ...seg });
 }
 
 // Records a label against the grade being shown: grade_id, or ticker (that
