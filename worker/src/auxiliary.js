@@ -708,7 +708,8 @@ export async function auxFeed(env, url, opts = {}) {
   // the grade. Off, or the fail-open pass (opts.plain), build today's text exactly.
   const ownerOn = !opts.plain && ownerGradesOn(env);
   const keep = ownerOn && tuned && lift && !opts.noKeep ? liftSql(lift, { pipeline: "aux", score: SCORE, label: "NULL", source: "i.source_key", company: "i.entity_key" }) : null;
-  const base = ownerRank(SCORE, "lf.label");
+  // Grading direction: with owner grades on, a Too high / Too low graded 90+ keeps High's privileges (lib.js ownerRank).
+  const base = ownerRank(SCORE, "lf.label", ownerOn ? "lf.owner_score" : null);
   const owner = tuned ? raiseRank(base, SCORE, "lf.label", ownerOn ? "lf.owner_score" : null, keep) : base;
   // CASE, not a bare comparison: an ungraded item (g.band NULL) is 0, not NULL.
   // Phase 0 gates (e): an undated card never pins as a fresh Lead, unless the owner marked it High.

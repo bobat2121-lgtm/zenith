@@ -16,7 +16,7 @@
 // carries an owner grade of 30 or more is placed at max(its score plus the lift it would have unlabelled, its label's
 // rank, the grade), in that score's section (never lower than its own), with "raised by you" when its section changed.
 // No import reaches tuning.js, index.js or auxiliary.js (the portal import rule, S18).
-import { OWNER_PLACE_MIN, placedBand, labelRank } from "./raise.js";
+import { OWNER_PLACE_MIN, RAISE_RANK, placedBand, labelRank } from "./raise.js";
 import { HELD_SQL, universeSql } from "./lib.js";
 import { cardLift, liftedBand } from "./lift.js";
 
@@ -25,7 +25,8 @@ import { cardLift, liftedBand } from "./lift.js";
 export const RAISED_EXTRA_CAP = 50;
 
 // T4: cards whose latest label (on the shown grade's ticker) is a raise made in the range.
-// owner (OWNER_GRADES=on only): that label row's owner grade too.
+// owner (OWNER_GRADES=on only): that label row's owner grade too, and a Too high graded 70+ (grading direction: it
+// replaced a High or a Medium, which T4 read, so it is read as they were; labelRank ranks it 90 or 70).
 // shown: the SQL id of the grade each item shows (portal-today.js cardsSql; a segment view's own grade).
 export function raisedSql(tickers, muted, { owner = false, shown = "i.grade_id" } = {}) {
   const mute = typeof muted === "string" && muted ? `AND i.source_key NOT IN ${muted}` : "";
@@ -34,7 +35,7 @@ export function raisedSql(tickers, muted, { owner = false, shown = "i.grade_id" 
        CASE WHEN g.band = 'lead' AND i.published IS NULL THEN 'digest' ELSE g.band END AS band,
        g.why, g.note_hook, g.event_type, g.read_source, f.label AS label, f.created_at AS raised_at${owner ? ", f.owner_score AS owner_score" : ""}
   FROM feedback f JOIN items i ON i.id = f.item_id LEFT JOIN grades g ON g.id = ${shown}
- WHERE f.created_at >= ?1 AND f.created_at < ?2 AND f.label IN ('high','medium','too_low')
+ WHERE f.created_at >= ?1 AND f.created_at < ?2 AND ${owner ? `(f.label IN ('high','medium','too_low') OR (f.label = 'too_high' AND f.owner_score >= ${RAISE_RANK.medium}))` : "f.label IN ('high','medium','too_low')"}
    AND f.ticker = COALESCE(g.ticker, i.ticker)
    AND f.id = (SELECT MAX(x.id) FROM feedback x WHERE x.item_id = f.item_id AND x.ticker = f.ticker)
    AND i.state != 'skipped' AND NOT ${HELD_SQL("i.")}
@@ -44,7 +45,7 @@ export function raisedSql(tickers, muted, { owner = false, shown = "i.grade_id" 
  ORDER BY f.id DESC LIMIT ${RAISED_EXTRA_CAP + 1}`;
 }
 
-// A row's rank (raise.js labelRank: a Too low carrying an owner grade has none; the grade places it).
+// A row's rank (raise.js labelRank: a Too high / Too low carrying an owner grade ranks as the label it replaced).
 const rankOf = (r) => labelRank(r.label, r.owner_score);
 // Placement score: max(score, rank) for a raise label (an ungraded card: the rank), else the score.
 const placeScore = (r) => {

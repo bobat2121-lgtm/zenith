@@ -7,11 +7,13 @@
 //  GD-2  Coverage and aux, through /v1/feedback, the portal JSON path and the native (no-JavaScript) form: the stored
 //        label is the rule's, decided with the score the route reads itself.
 //  GD-3  The server never trusts a client score or label for this: a body's score fields are ignored, a too_high /
-//        too_low sent with a grade is refused as before, the panel's own label is overridden, and a stale grade_id is
-//        compared with the current grade.
+//        too_low sent with a grade is refused as before, the panel's own label is overridden, and a grade_id that is not
+//        the current grade (stale, or unscored) tells no direction: the row is stored against it.
 //  GD-4  /v1 label-only bodies are as before (switch on or off), and the grade rule needs OWNER_GRADES=on.
 //  GD-5  No card is lowered or hidden: every direction row places exactly where the label it replaces placed it (the
 //        feeds' raiseRank SQL, Today's placedBand / ownerPlaced, the row marks), and it is never Noise; the feeds agree.
+//        One graded 90+ keeps High's privileges: the pin of an undated card, the For You override (RAISE_OWN_CARD=off,
+//        tuning=off), Your pick, and Today's raised extra (T4) in Leads.
 //  GD-6  The readers: the lift counts too_low by the grade (o > s), never too_high; tune-math's residual is grade -
 //        score; raise examples keep a too_low with its real distance (rank stays 70, the table's check).
 //  GD-7  GET /v1/labels answers existing rows byte for byte; a direction row reads as TOO HIGH / TOO LOW.
@@ -183,14 +185,29 @@ test("GD-3: the route reads Claude's score itself: client score fields are ignor
     }
     assert.equal(env.DB.db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get().n, before);
   }
-  // Coverage, /v1 with grade_id: the label is stored against that grade, the direction compares with the current one.
+  // Coverage, /v1 with grade_id (the app always sends it): the label is stored against that grade, so a direction is
+  // told only when it is the current grade; a stale one stores the grade's own label (no direction against either score).
   const id = card(env, 80);
   const oldGrade = env.DB.db.prepare("SELECT grade_id FROM items WHERE id = ?").get(id).grade_id;
-  grade(env, id, 50, CT, "run-2"); // the current grade is now 50
+  const curGrade = grade(env, id, 50, CT, "run-2"); // the current grade is now 50
   const r = await v1(env, "/v1/feedback", { item_id: id, grade_id: oldGrade, owner_score: 65 });
   assert.equal(r.status, 200, r.text);
   assert.equal(r.body.grade_id, oldGrade);
-  assert.equal(r.body.label, "too_low", "65 over the current 50, not under the old 80");
+  assert.equal(r.body.label, "low", "a stale grade_id: no direction (65 is not too low for the 80 it is stored against)");
+  assert.deepEqual({ ...env.DB.db.prepare("SELECT label, owner_score, grade_id FROM feedback WHERE item_id = ? ORDER BY id DESC LIMIT 1").get(id) },
+    { label: "low", owner_score: 65, grade_id: oldGrade });
+  const r2 = await v1(env, "/v1/feedback", { item_id: id, grade_id: curGrade, owner_score: 65 });
+  assert.deepEqual([r2.body.grade_id, r2.body.label], [curGrade, "too_low"], "the current grade_id: 65 over its 50");
+  assert.equal((await v1(env, "/v1/feedback", { item_id: id, grade_id: oldGrade, owner_score: 69 })).body.label, "low", "69 vs the old 80: no direction");
+  // A sent grade with no score (the current one scored): never a direction stored against an unscored grade.
+  const u = card(env, 50);
+  const unscored = Number(env.DB.db.prepare(`INSERT INTO grades (item_id, ticker, run_id, rubric_version, model, score, band, why, flags, confidence, read_source, graded_at)
+    VALUES (?, ?, 'run-0', 'r-test', 'm', NULL, 'duplicate', 'synthetic why', '[]', 0.8, 1, ?)`).run(u, CT, ago(2 * HOUR)).lastInsertRowid);
+  const ru = await v1(env, "/v1/feedback", { item_id: u, grade_id: unscored, owner_score: 65 });
+  assert.deepEqual([ru.status, ru.body.label], [200, "low"], ru.text);
+  // The current grade itself unscored: the grade's own label.
+  env.DB.db.prepare("UPDATE items SET grade_id = ? WHERE id = ?").run(unscored, u);
+  assert.equal((await v1(env, "/v1/feedback", { item_id: u, grade_id: unscored, owner_score: 65 })).body.label, "low");
   // A cross-ticker grade: the grade the feed shows under that ticker.
   const x = card(env, 85);
   const xg = grade(env, x, 45, CT2);
@@ -234,10 +251,16 @@ test("GD-4: /v1 label-only bodies are as before; with OWNER_GRADES off the grade
 const { ownerRank } = lib;
 test("GD-5: a direction row places exactly as the label it replaces, in the feeds' SQL, on Today and in the row marks; it is never Noise", () => {
   const db = new D1({ migrations: false });
-  const owned = raise.raiseRank(ownerRank("?1", "?2"), "?1", "?2", "?3", "?4");
-  const noKeep = raise.raiseRank(ownerRank("?1", "?2"), "?1", "?2", "?3");
+  // The owner arm, as the feeds build it: ownerRank and raiseRank both carry the owner grade (?3).
+  const owned = raise.raiseRank(ownerRank("?1", "?2", "?3"), "?1", "?2", "?3", "?4");
+  const noKeep = raise.raiseRank(ownerRank("?1", "?2", "?3"), "?1", "?2", "?3");
+  const plain = ownerRank("?1", "?2", "?3"); // tuning=off / RAISE_OWN_CARD=off with owner grades on
   const val = (sql, ...a) => db.db.prepare(`SELECT ${sql} AS v`).get(...a).v;
   const noise = (l) => db.db.prepare(`SELECT ${owned.noise} AS v`).get(null, l).v;
+  const high = (x, l, o) => db.db.prepare(`SELECT ${x.high} AS v`).get(null, l, o).v;
+  // Without an owner grade SQL, ownerRank's text is today's.
+  assert.equal(ownerRank("s", "l").high, "(l IS 'high')");
+  assert.equal(ownerRank("s", "l", null).score, ownerRank("s", "l").score);
   let n = 0;
   for (let s = 1; s <= 100; s++) {
     for (let o = 1; o <= 100; o++) {
@@ -256,6 +279,14 @@ test("GD-5: a direction row places exactly as the label it replaces, in the feed
       }
       assert.equal(val(noKeep.score, s, dir, o), was === "noise" ? s : val(noKeep.score, s, was, o));
       assert.equal(noise(dir), 0, "never Noise");
+      // High's privileges (pin, For You override): a direction row is a High exactly when the label it replaced was.
+      for (const x of [owned, plain]) assert.equal(high(x, dir, o), high(x, was, o), `${s} ${o} high`);
+      assert.equal(val(plain.score, s, dir, o), was === "noise" ? s : val(plain.score, s, was, o), `${s} ${o} plain`);
+      assert.equal(raise.labelRank(dir, o), raise.labelRank(was, o), `${s} ${o} rank`);
+      for (const demoted of [0, 1]) {
+        const pr = (label) => lib.ownerPick({ score: s, demoted, label, owner_score: o }, 95, 15);
+        assert.equal(pr(dir), pr(was), `${s} ${o} owner_pick`);
+      }
       // Today (portal-raise.js placeToday's raisedTo): the section and the placed score are the replaced label's (a Noise
       // grade's card keeps its band, as a Low's).
       const band = s >= 90 ? "lead" : s >= 70 ? "digest" : s >= 40 ? "borderline" : "reject";
@@ -273,6 +304,77 @@ test("GD-5: a direction row places exactly as the label it replaces, in the feed
   // A Too low with no grade (the app, /m, label-only /v1) keeps the raise rule.
   assert.equal(val(owned.score, 55, "too_low", null, null), 70);
   assert.equal(raise.placedBand("borderline", "too_low", null), "digest");
+  // ... and a Too high or Too low with no grade is no High.
+  assert.equal(raise.labelRank("too_high", null), null);
+  assert.equal(high(owned, "too_high", null), 0);
+  assert.equal(high(owned, "too_low", null), 0);
+  assert.equal(lib.ownerPick({ score: 50, demoted: 0, label: "too_low" }, 95, 15), 0);
+});
+
+// --- GD-5 (High) ---------------------------------------------------------------------------------
+// The undated cards the review measured: Claude 90 graded 100 (too_low) and Claude 100 graded 90 (too_high), each
+// replacing a High. Coverage and aux, with the default switches, RAISE_OWN_CARD=off and tuning=off.
+function undated(env, kind, score, seenAgo = HOUR) {
+  const id = kind === "coverage" ? card(env, score) : auxCard(env, score);
+  const t = kind === "coverage" ? "items" : "aux_items";
+  env.DB.db.prepare(`UPDATE ${t} SET published = NULL, nm_first_seen = ? WHERE id = ?`).run(ago(seenAgo), id);
+  return id;
+}
+test("GD-5: a direction grade of 90+ keeps High's pin, For You override and Your pick (coverage and aux)", async () => {
+  for (const kind of ["coverage", "aux"]) {
+    const [v1Path] = POST[kind];
+    const feedPath = kind === "coverage" ? "/v1/feed" : "/v1/aux/feed";
+    for (const sw of [ON, { ...ON, RAISE_OWN_CARD: "off" }]) {
+      const env = sessionEnv(sw);
+      if (kind === "coverage") card(env, 50); else auxCard(env, 50); // a newer card that does not pin
+      const up = undated(env, kind, 90), down = undated(env, kind, 100);
+      const extra = kind === "coverage" ? { ticker: CT } : {};
+      assert.equal((await v1(env, v1Path, { item_id: up, owner_score: 100, ...extra })).body.label, "too_low");
+      assert.equal((await v1(env, v1Path, { item_id: down, owner_score: 90, ...extra })).body.label, "too_high");
+      for (const q of ["min_score=60", "min_score=95", "min_score=60&tuning=off", "min_score=95&tuning=off"]) {
+        const f = await v1(env, `${feedPath}?${q}`, undefined, "GET");
+        const row = (id) => f.body.items.find((x) => x.item_id === id);
+        const tag = `${kind} ${JSON.stringify(sw)} ${q}`;
+        assert.ok(row(up), `${tag}: Claude 90 graded 100 stays in For You`);
+        assert.ok(row(down), `${tag}: Claude 100 graded 90 stays in For You`);
+        assert.equal(row(up).pinned, 1, `${tag}: pinned as a High`);
+        assert.equal(row(down).pinned, 1, `${tag}: pinned as a High`);
+        assert.deepEqual(f.body.items.slice(0, 2).map((x) => x.pinned), [1, 1], `${tag}: the pinned Leads lead`);
+        assert.equal(row(up).owner_pick, q.startsWith("min_score=95") ? 1 : 0, `${tag}: Your pick under the floor`);
+        assert.equal(row(down).owner_pick, 0, `${tag}: Claude's 100 is over the floor`);
+      }
+    }
+  }
+});
+
+test("GD-5: Today reads a direction grade replacing a High or Medium as before (an undated 100 graded 90 shows in Leads)", async () => {
+  const env = sessionEnv(ON);
+  const cookie = await sessionCookie(env);
+  const DAY = 24 * HOUR;
+  const a = undated(env, "coverage", 100, 5 * DAY); // first seen 5 days ago, before Today's range
+  const titleOf = (id) => env.DB.db.prepare("SELECT title FROM items WHERE id = ?").get(id).title;
+  assert.equal((await v1(env, "/v1/feedback", { item_id: a, owner_score: 90, ticker: CT })).body.label, "too_high");
+  // A few milliseconds on, so the label is inside Today's range (which ends at the request's millisecond, exclusive).
+  await new Promise((r) => setTimeout(r, 5));
+  const p = await pfetch(worker, env, "/p/today", { cookie });
+  assert.equal(p.status, 200);
+  const leads = /<h2>Leads<\/h2>([\s\S]*?)(?:<h2>|$)/.exec(p.text);
+  assert.ok(leads && leads[1].includes(titleOf(a)), "the undated Claude-100 card graded 90 shows in Leads");
+  // T4 on the owner arm reads a Too high graded 70+ (the High / Medium it replaced), never one under 70; off, as before.
+  const env2 = sessionEnv(ON);
+  const t4 = (owner) => portalRaise.raisedSql([CT], "", { owner });
+  const range = [ago(2 * DAY), new Date(Date.now() + HOUR).toISOString()];
+  const ids = [];
+  for (const [s, o] of [[100, 90], [85, 70], [69, 59], [33, 45]]) {
+    const id = card(env2, s);
+    ids.push(id);
+    await v1(env2, "/v1/feedback", { item_id: id, owner_score: o, ticker: CT });
+  }
+  assert.deepEqual(env2.DB.db.prepare("SELECT label FROM feedback ORDER BY id").all().map((x) => x.label), ["too_high", "too_high", "too_high", "too_low"]);
+  const read = (owner) => env2.DB.db.prepare(t4(owner)).all(...range).map((x) => x.id).sort((x, y) => x - y);
+  assert.deepEqual(read(true), [ids[0], ids[1], ids[3]]);
+  assert.deepEqual(read(false), [ids[3]]);
+  assert.doesNotMatch(t4(false), /too_high/, "off: today's text");
 });
 
 test("GD-5: the feeds: a direction grade lowers and hides nothing (For You at 60 and with no floor, coverage and aux)", async () => {

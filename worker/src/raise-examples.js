@@ -21,7 +21,7 @@
 // count; on = also the block in the coverage claim. RAISE_EXAMPLES_AUX=on (with record or on) = the block in the aux
 // claim. With the block not served nothing here changes a byte any grader route answers.
 import { json, nowIso, LABEL_REASONS } from "./lib.js";
-import { RAISE_RANK, RAISE_LABELS, labelRank } from "./raise.js";
+import { RAISE_RANK, RAISE_LABELS, isDirectionRow } from "./raise.js";
 import { residualOf } from "./tune-math.js";
 
 // The one universe until a universe reader exists (the lift's).
@@ -54,12 +54,16 @@ export const raisesServed = (env, pipeline) => (pipeline === "aux" ? raiseAuxOn(
 const scoreOf = (x) => (x === null || x === undefined || x === "" || typeof x === "boolean" ? NaN : Number(x));
 // How far the label moved its card: max(0, the tuning residual, the label's rank minus the score the analyst saw);
 // 0 for a label that is not a raise or a card without a score. Grading direction (2026-12-02): a Too low stored with an
-// owner 1-100 grade (raise.js labelRank gives it no rank) moved its card by the grade's own distance, max(0, grade -
-// score), as the lift counts an owner grade; every other row (a label alone, or High / Medium with a grade) as before.
+// owner 1-100 grade (raise.js isDirectionRow) moved its card by the grade's own distance, max(0, grade - score), as the
+// lift counts an owner grade; every other row (a label alone, or High / Medium with a grade) as before.
+// The rank stored and served with such a row is still RAISE_RANK.too_low (70: the table's CHECK allows 70 or 90 only),
+// not the grade, so it can overstate the owner's number (a 20 over Claude's 5 reads "too_low, rank 70"); its residual
+// column holds the real distance. Harmless while RAISE_EXAMPLES=record (nothing served); before the block is served
+// to the grader (RAISE_EXAMPLES=on), the owner decides whether a direction row is served, and with what number.
 export function raiseResidual(label, score, ownerScore = null) {
   const s = scoreOf(score);
   if (!RAISE_LABELS.includes(label) || !Number.isFinite(s)) return 0;
-  if (label === "too_low" && labelRank(label, ownerScore) === null) return Math.max(0, Number(ownerScore) - s);
+  if (label === "too_low" && isDirectionRow(label, ownerScore)) return Math.max(0, Number(ownerScore) - s);
   return Math.max(0, residualOf({ label, score: s }) ?? 0, RAISE_RANK[label] - s);
 }
 

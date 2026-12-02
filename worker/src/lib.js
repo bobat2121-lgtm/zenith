@@ -38,9 +38,14 @@ export const TO_LABEL_ORDER = `CASE WHEN g.confidence < 0.6 THEN 0 WHEN g.score 
 // For You whatever the score or state, ranked as max(score, 90), an ungraded
 // card as 90, so a recent one pins with the Leads. Noise: never in For You.
 // The feed's other hides (muted source, duplicate, covered name, universe) still apply.
+// Grading direction (owner, 2026-12-02): ownerScore (OWNER_GRADES=on readers only: the SQL of the latest label's owner
+// grade, else null) makes a Too high / Too low carrying a grade of PICK_SCORE or more count as High here. Such a row
+// replaced a High (the rule only tells a direction when the grade and Claude's score share a label), so it keeps
+// High's pin, its For You override and its rank of 90. Without ownerScore the text is today's.
 export const PICK_SCORE = 90;
-export function ownerRank(score, label) {
-  const high = `(${label} IS 'high')`;
+export const directionHighSql = (label, ownerScore) => `((${label} IN ('too_high','too_low') AND ${ownerScore} >= ${PICK_SCORE}) IS 1)`;
+export function ownerRank(score, label, ownerScore = null) {
+  const high = ownerScore ? `(${label} IS 'high' OR ${directionHighSql(label, ownerScore)})` : `(${label} IS 'high')`;
   return {
     high,
     noise: `(${label} IS 'noise')`,
@@ -48,9 +53,12 @@ export function ownerRank(score, label) {
   };
 }
 // owner_pick on a For You card: shown only because of the owner's High (no
-// score, or a For You score under the Signal floor).
+// score, or a For You score under the Signal floor). A Too high / Too low row carrying an owner grade of PICK_SCORE or
+// more (row.owner_score: OWNER_GRADES=on rows only) is a High here, as in ownerRank.
+const isDirectionHigh = (row) => (row.label === "too_high" || row.label === "too_low")
+  && row.owner_score !== null && row.owner_score !== undefined && Number(row.owner_score) >= PICK_SCORE;
 export function ownerPick(row, minScore, demotePoints) {
-  if (minScore == null || row.label !== "high") return 0;
+  if (minScore == null || (row.label !== "high" && !isDirectionHigh(row))) return 0;
   return row.score == null || row.score - (row.demoted ? demotePoints : 0) < minScore ? 1 : 0;
 }
 // Rival twins (auxiliary.js auxFeed): one news-monitor row stored in both

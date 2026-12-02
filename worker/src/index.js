@@ -459,7 +459,8 @@ async function feed(env, url, opts = {}) {
   // (keep) and the grade. Off, or the fail-open pass (opts.plain), build today's text exactly.
   const ownerOn = !opts.plain && ownerGradesOn(env);
   const keep = ownerOn && tuned && lift && !opts.noKeep ? liftSql(lift, { pipeline: "coverage", score: SCORE, label: "NULL", source: "i.source_key", company: "COALESCE(g.ticker, i.ticker)" }) : null;
-  const base = ownerRank(SCORE, "lf.label");
+  // Grading direction: with owner grades on, a Too high / Too low graded 90+ keeps High's privileges (lib.js ownerRank).
+  const base = ownerRank(SCORE, "lf.label", ownerOn ? "lf.owner_score" : null);
   const owner = tuned ? raiseRank(base, SCORE, "lf.label", ownerOn ? "lf.owner_score" : null, keep) : base;
   // CASE, not a bare comparison: an ungraded item (g.band NULL) is 0, not NULL.
   // Phase 0 gates (e): an undated card never pins as a fresh Lead, unless the owner marked it High.
@@ -620,15 +621,17 @@ async function feedback(env, body, who) {
   const labelTicker = grade?.ticker ?? item.ticker;
   // Grading direction (owner grades only; owner-grades.js directionLabel): Claude's current score for this item and
   // ticker, read here, never taken from the body. Without grade_id the grade found above is the current one (the
-  // primary grade, or the one the feed shows under the ticker); with grade_id, one more read finds the current grade.
+  // primary grade, or the one the feed shows under the ticker). With grade_id (the app always sends it) a direction is
+  // told only when that grade is the current one: the row is stored against the sent grade, and a direction against
+  // another score would read the wrong way beside it in /v1/labels (graded_score) and tune-math. A stale grade_id
+  // stores labelFor(grade) as before; the cross-ticker check is one more read, the primary one none.
   if (own) {
     let current = grade;
     if (body?.grade_id != null && body.grade_id !== "") {
-      current = labelTicker !== item.ticker
+      const shown = labelTicker !== item.ticker
         ? await env.DB.prepare(`SELECT g.id, g.score FROM items i JOIN grades g ON g.id = ${SHOWN_GRADE} WHERE i.id = ?`).bind(labelTicker, itemId).first()
-        : item.grade_id == null ? null
-        : Number(item.grade_id) === Number(grade.id) ? grade
-        : await env.DB.prepare("SELECT id, score FROM grades WHERE id = ?").bind(item.grade_id).first();
+        : item.grade_id == null ? null : { id: item.grade_id };
+      current = shown?.id != null && Number(shown.id) === Number(grade.id) ? grade : null;
     }
     label = storedOwnerLabel(own, current?.score);
   }

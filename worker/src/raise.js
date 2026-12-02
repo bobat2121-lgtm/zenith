@@ -7,8 +7,8 @@
 //   feeds : index.js feed(), auxiliary.js auxFeed() (raiseRank in the SQL, raiseMark per row)
 //   portal: portal-raise.js (Today's raised statement and the regrouping)
 // Owner grades (OWNER_GRADES=on): the callers pass the owner's 1-100 grade, and it places its card
-// at the larger of it and the card's own placement, never lower. A Too low stored with an owner grade (grading
-// direction, 2026-12-02) has no rank of its own: the grade places it (labelRank).
+// at the larger of it and the card's own placement, never lower. A Too high / Too low stored with an owner grade
+// (grading direction, 2026-12-02) ranks as the label it replaced (labelRank; High's privileges via lib.js ownerRank).
 // Kill switch: RAISE_OWN_CARD=off (secret); per request: tuning=off on either feed.
 
 // The rank a raise label gives its card: lib.js PICK_SCORE for High, the digest
@@ -32,8 +32,10 @@ export const OWNER_PLACE_MIN = 30;
 // "Claude's score was too low"; the grade itself places the card (30+ as above). So on the owner arm a Too low row that
 // carries an owner grade gets no rank of its own: it is never raised to 70 past the owner's number (a 45 over Claude's
 // 33, a 20 over Claude's 5), and never lowered either (its placement is its own score, lift and grade, as a Low's is).
-// A Too low with no owner grade (the app, /m, /v1 label-only) keeps the raise rule. A Too high has no rank: it never
-// moves its card, up or down, and it is not Noise, so it never hides one.
+// One graded 70-89 places at least at its grade, so at the Medium it replaced; one graded 90+ is a High through
+// owner.score (lib.js ownerRank with ownerScore: pin, For You override, rank 90). A Too low with no owner grade (the
+// app, /m, /v1 label-only) keeps the raise rule. A Too high never lowers its card, and it is not Noise, so it never
+// hides one.
 export function raiseRank(owner, score, label, ownerScore = null, keep = null) {
   const line = RAISE_RANK.medium;
   const raised = `(${label} IN ('medium','too_low'))`;
@@ -46,12 +48,19 @@ export function raiseRank(owner, score, label, ownerScore = null, keep = null) {
 const rankOf = (label) => (typeof label === "string" && Object.hasOwn(RAISE_RANK, label) ? RAISE_RANK[label] : null);
 // An owner 1-100 grade on a row (any integer 1-100; null, undefined, "" and anything else are none).
 const ownerGradeOf = (v) => (v === null || v === undefined || v === "" ? null : Number.isInteger(Number(v)) && Number(v) >= 1 && Number(v) <= 100 ? Number(v) : null);
-// The rank a row's label gives its card: RAISE_RANK, except a Too low carrying an owner grade (see raiseRank), which
-// has none. ownerScore: the row's owner grade, or null / undefined when the reader has none.
+// The rank a row's label gives its card: RAISE_RANK, except a Too high / Too low carrying an owner grade (grading
+// direction), which ranks as the label it replaced, labelFor(grade) (score-bands.js; the rule only tells a direction
+// inside one label): High (90+) 90, Medium (70-89) 70, Low and Noise none, so a 45 over Claude's 33 is never raised to
+// 70 and a 90 under Claude's 100 keeps High's Leads place. The bounds are RAISE_RANK's, which are those labels' lower
+// edges (90 = lib.js PICK_SCORE, 70 = the Digest line). ownerScore: the row's owner grade, or null / undefined when the
+// reader has none (then a Too low ranks 70 and a Too high has no rank, as before).
 export function labelRank(label, ownerScore = null) {
-  if (label === "too_low" && ownerGradeOf(ownerScore) !== null) return null;
+  const o = label === "too_low" || label === "too_high" ? ownerGradeOf(ownerScore) : null;
+  if (o !== null) return o >= RAISE_RANK.high ? RAISE_RANK.high : o >= RAISE_RANK.medium ? RAISE_RANK.medium : null;
   return rankOf(label);
 }
+// A Too high / Too low row carrying an owner grade (a grading-direction row).
+export const isDirectionRow = (label, ownerScore) => (label === "too_low" || label === "too_high") && ownerGradeOf(ownerScore) !== null;
 
 // Row marks. fy = the For You score (grader score minus the demote points).
 // raised: the card's latest label ranks it above its For You score, or (ownerScores, OWNER_GRADES=on)
