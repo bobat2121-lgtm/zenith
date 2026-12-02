@@ -1,0 +1,294 @@
+{
+ "event_id": 12,
+ "stage": "first_take",
+ "format": "coverage",
+ "period": "Q3 2026",
+ "bullets": [
+  {
+   "n": 1,
+   "title": "Prints",
+   "text": "Revenue $12.0M (+180% y/y); adj. EBITDA $0.7M vs -$3.9M (y/y n.m.); gross margin 71.4% (+1,160 bps); RPO $52.6M (+28% y/y), no target.",
+   "facts": [
+    {
+     "id": "rev",
+     "kind": "money",
+     "value": 12040,
+     "unit": "USD",
+     "scale": 1000,
+     "item": "revenue",
+     "quote": "Revenue $ 12,040",
+     "src": "release"
+    },
+    {
+     "id": "rev_ly",
+     "kind": "money",
+     "value": 4300,
+     "unit": "USD",
+     "scale": 1000,
+     "quote": "Revenue $ 12,040 $ 4,300",
+     "src": "release"
+    },
+    {
+     "id": "rev_yy",
+     "kind": "pct",
+     "value": 180,
+     "src": "calc",
+     "op": "growth_pct",
+     "from": [
+      "rev",
+      "rev_ly"
+     ]
+    },
+    {
+     "id": "opl",
+     "kind": "money",
+     "value": 1830,
+     "scale": 1000,
+     "negate": true,
+     "quote": "Operating loss (1,830)",
+     "src": "release"
+    },
+    {
+     "id": "dep",
+     "kind": "money",
+     "value": 940,
+     "scale": 1000,
+     "quote": "Depreciation 940",
+     "src": "release"
+    },
+    {
+     "id": "sbc",
+     "kind": "money",
+     "value": 1610,
+     "scale": 1000,
+     "quote": "Stock-based compensation 1,610",
+     "src": "release"
+    },
+    {
+     "id": "ebitda",
+     "kind": "money",
+     "value": 720000,
+     "src": "calc",
+     "op": "sum",
+     "from": [
+      "opl",
+      "dep",
+      "sbc"
+     ]
+    },
+    {
+     "id": "opl_ly",
+     "kind": "money",
+     "value": 5410,
+     "scale": 1000,
+     "negate": true,
+     "quote": "Operating loss (1,830) (5,410)",
+     "src": "release"
+    },
+    {
+     "id": "dep_ly",
+     "kind": "money",
+     "value": 870,
+     "scale": 1000,
+     "quote": "Depreciation 940 870",
+     "src": "release"
+    },
+    {
+     "id": "sbc_ly",
+     "kind": "money",
+     "value": 640,
+     "scale": 1000,
+     "quote": "Stock-based compensation 1,610 640",
+     "src": "release"
+    },
+    {
+     "id": "ebitda_ly",
+     "kind": "money",
+     "value": -3900000,
+     "src": "calc",
+     "op": "sum",
+     "from": [
+      "opl_ly",
+      "dep_ly",
+      "sbc_ly"
+     ]
+    },
+    {
+     "id": "ebitda_yy",
+     "kind": "pct",
+     "value": 0,
+     "src": "calc",
+     "op": "growth_pct",
+     "from": [
+      "ebitda",
+      "ebitda_ly"
+     ]
+    },
+    {
+     "id": "gm",
+     "kind": "pct",
+     "value": 71.4,
+     "item": "gross margin",
+     "quote": "Gross margin of 71.4%",
+     "src": "release"
+    },
+    {
+     "id": "gm_ly",
+     "kind": "pct",
+     "value": 59.80,
+     "quote": "compared with 59.80% in the third quarter of 2025",
+     "src": "release"
+    },
+    {
+     "id": "gm_bps",
+     "kind": "pct",
+     "value": 11.60,
+     "src": "calc",
+     "op": "diff",
+     "from": [
+      "gm",
+      "gm_ly"
+     ]
+    },
+    {
+     "id": "rpo",
+     "kind": "money",
+     "value": 52600000,
+     "item": "rpo",
+     "quote": "Remaining performance obligations of $52.6 million",
+     "src": "release"
+    },
+    {
+     "id": "rpo_ly",
+     "kind": "money",
+     "value": 41000000,
+     "quote": "up from $41.0 million a year ago",
+     "src": "release"
+    },
+    {
+     "id": "rpo_yy",
+     "kind": "pct",
+     "value": 28.3,
+     "src": "calc",
+     "op": "growth_pct",
+     "from": [
+      "rpo",
+      "rpo_ly"
+     ]
+    }
+   ]
+  },
+  {
+   "n": 2,
+   "title": "New",
+   "text": "~$24M contract for three in-orbit widgets, signed after quarter-end; the largest sovereign widget contract to date, not yet in RPO.",
+   "facts": [
+    {
+     "id": "deal",
+     "kind": "money",
+     "value": 24000000,
+     "quote": "a $24.0 million contract for three in-orbit widgets",
+     "src": "release"
+    }
+   ]
+  },
+  {
+   "n": 3,
+   "title": "Forecast",
+   "text": "(no formal guidance)",
+   "lines": [
+    "New contract: \"We expect the new contract to add to remaining performance obligations in the fourth quarter\"",
+    "RPO conversion: \"$31.2 million is expected to be recognized as revenue within one year\""
+   ],
+   "facts": []
+  },
+  {
+   "n": 4,
+   "title": "Takeaways",
+   "text": "call pending",
+   "facts": []
+  },
+  {
+   "n": 5,
+   "title": "Easy to miss",
+   "text": "call pending",
+   "facts": []
+  },
+  {
+   "n": 6,
+   "title": "Highlights",
+   "text": "Record revenue; second Gizmo unit delivered; Testsat-5 launched Oct 1, healthy; ground network expanded; new chief operating officer named.",
+   "facts": [
+    {
+     "id": "launch",
+     "kind": "date",
+     "value": "2026-10-01",
+     "quote": "Launched the Testsat-5 widget satellite on October 1, 2026",
+     "src": "release"
+    }
+   ]
+  },
+  {
+   "n": 7,
+   "title": "Balance sheet",
+   "text": "Cash and marketable securities $88.5M; convertible notes $15.0M principal; Q3 FCF -$9.2M; basic weighted shares 96.4M, +37% y/y; no ATM use.",
+   "facts": [
+    {
+     "id": "cash",
+     "kind": "money",
+     "value": 88500000,
+     "quote": "Cash and marketable securities were $88.5 million",
+     "src": "release"
+    },
+    {
+     "id": "notes",
+     "kind": "money",
+     "value": 15000000,
+     "quote": "Convertible notes had a principal amount of $15.0 million",
+     "src": "release"
+    },
+    {
+     "id": "fcf",
+     "kind": "money",
+     "value": -9200000,
+     "quote": "Free cash flow for the quarter was -$9.2 million",
+     "src": "release"
+    },
+    {
+     "id": "shares",
+     "kind": "count",
+     "value": 96410000,
+     "quote": "Basic weighted average shares outstanding were 96,410,000",
+     "src": "release"
+    },
+    {
+     "id": "shares_ly",
+     "kind": "count",
+     "value": 70200000,
+     "quote": "compared with 70,200,000 a year ago",
+     "src": "release"
+    },
+    {
+     "id": "shares_yy",
+     "kind": "pct",
+     "value": 37.3,
+     "src": "calc",
+     "op": "growth_pct",
+     "from": [
+      "shares",
+      "shares_ly"
+     ]
+    }
+   ]
+  }
+ ],
+ "chosen_tag": null,
+ "gaps": [],
+ "links": {
+  "transcript": null,
+  "press_release": "https://testco.example.com/news/q3-2026-results"
+ },
+ "detail": [
+  "adj. EBITDA: operating loss -$1,830K + depreciation $940K + stock-based compensation $1,610K = $720K"
+ ]
+}

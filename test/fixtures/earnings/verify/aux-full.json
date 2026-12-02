@@ -1,0 +1,235 @@
+{
+ "event_id": 12,
+ "stage": "full",
+ "format": "aux",
+ "period": "Q3 2026",
+ "bullets": [
+  {
+   "n": 1,
+   "title": "Prints",
+   "text": "Revenue $12.0M (+180% y/y); adj. EBITDA $0.7M vs -$3.9M; gross margin 71.4% (+1,160 bps); RPO, the demand read, $52.6M (+28% y/y).",
+   "facts": [
+    {
+     "id": "rev",
+     "kind": "money",
+     "value": 12040,
+     "unit": "USD",
+     "scale": 1000,
+     "item": "revenue",
+     "quote": "Revenue $ 12,040",
+     "src": "release"
+    },
+    {
+     "id": "rev_ly",
+     "kind": "money",
+     "value": 4300,
+     "unit": "USD",
+     "scale": 1000,
+     "quote": "Revenue $ 12,040 $ 4,300",
+     "src": "release"
+    },
+    {
+     "id": "rev_yy",
+     "kind": "pct",
+     "value": 180,
+     "src": "calc",
+     "op": "growth_pct",
+     "from": [
+      "rev",
+      "rev_ly"
+     ]
+    },
+    {
+     "id": "opl",
+     "kind": "money",
+     "value": 1830,
+     "scale": 1000,
+     "negate": true,
+     "quote": "Operating loss (1,830)",
+     "src": "release"
+    },
+    {
+     "id": "dep",
+     "kind": "money",
+     "value": 940,
+     "scale": 1000,
+     "quote": "Depreciation 940",
+     "src": "release"
+    },
+    {
+     "id": "sbc",
+     "kind": "money",
+     "value": 1610,
+     "scale": 1000,
+     "quote": "Stock-based compensation 1,610",
+     "src": "release"
+    },
+    {
+     "id": "ebitda",
+     "kind": "money",
+     "value": 720000,
+     "src": "calc",
+     "op": "sum",
+     "from": [
+      "opl",
+      "dep",
+      "sbc"
+     ]
+    },
+    {
+     "id": "opl_ly",
+     "kind": "money",
+     "value": 5410,
+     "scale": 1000,
+     "negate": true,
+     "quote": "Operating loss (1,830) (5,410)",
+     "src": "release"
+    },
+    {
+     "id": "dep_ly",
+     "kind": "money",
+     "value": 870,
+     "scale": 1000,
+     "quote": "Depreciation 940 870",
+     "src": "release"
+    },
+    {
+     "id": "sbc_ly",
+     "kind": "money",
+     "value": 640,
+     "scale": 1000,
+     "quote": "Stock-based compensation 1,610 640",
+     "src": "release"
+    },
+    {
+     "id": "ebitda_ly",
+     "kind": "money",
+     "value": -3900000,
+     "src": "calc",
+     "op": "sum",
+     "from": [
+      "opl_ly",
+      "dep_ly",
+      "sbc_ly"
+     ]
+    },
+    {
+     "id": "gm",
+     "kind": "pct",
+     "value": 71.4,
+     "item": "gross margin",
+     "quote": "Gross margin of 71.4%",
+     "src": "release"
+    },
+    {
+     "id": "gm_ly",
+     "kind": "pct",
+     "value": 59.80,
+     "quote": "compared with 59.80% in the third quarter of 2025",
+     "src": "release"
+    },
+    {
+     "id": "gm_bps",
+     "kind": "pct",
+     "value": 11.60,
+     "src": "calc",
+     "op": "diff",
+     "from": [
+      "gm",
+      "gm_ly"
+     ]
+    },
+    {
+     "id": "rpo",
+     "kind": "money",
+     "value": 52600000,
+     "item": "rpo",
+     "quote": "Remaining performance obligations of $52.6 million",
+     "src": "release"
+    },
+    {
+     "id": "rpo_ly",
+     "kind": "money",
+     "value": 41000000,
+     "quote": "up from $41.0 million a year ago",
+     "src": "release"
+    },
+    {
+     "id": "rpo_yy",
+     "kind": "pct",
+     "value": 28.3,
+     "src": "calc",
+     "op": "growth_pct",
+     "from": [
+      "rpo",
+      "rpo_ly"
+     ]
+    }
+   ]
+  },
+  {
+   "n": 2,
+   "title": "New",
+   "text": "~$24M contract for three in-orbit widgets, signed after quarter-end; the largest sovereign widget contract to date, not yet in RPO.",
+   "facts": [
+    {
+     "id": "deal",
+     "kind": "money",
+     "value": 24000000,
+     "quote": "a $24.0 million contract for three in-orbit widgets",
+     "src": "release"
+    }
+   ]
+  },
+  {
+   "n": 3,
+   "title": "Takeaways",
+   "text": "(a) Widget Systems drove growth at 61% of the mix; sovereign demand beat plan. (b) Qualified pipeline is over $400M, per management.",
+   "facts": [
+    {
+     "id": "ws",
+     "kind": "pct",
+     "value": 61,
+     "quote": "Widget Systems was 61% of revenue",
+     "src": "transcript"
+    },
+    {
+     "id": "pipe",
+     "kind": "money",
+     "value": 400000000,
+     "quote": "over $400 million in qualified pipeline",
+     "src": "transcript"
+    }
+   ]
+  },
+  {
+   "n": 4,
+   "title": "Released",
+   "text": "Testsat-5, a widget satellite, launched Oct 1 and is healthy; the ground network was expanded to support it.",
+   "facts": [
+    {
+     "id": "launch",
+     "kind": "date",
+     "value": "2026-10-01",
+     "quote": "Launched the Testsat-5 widget satellite on October 1, 2026",
+     "src": "release"
+    }
+   ]
+  },
+  {
+   "n": 5,
+   "title": "Widget supply",
+   "text": "Second Gizmo unit delivered to a sovereign customer; the Gizmo line stays on schedule, with first revenue expected in 2028.",
+   "facts": []
+  }
+ ],
+ "chosen_tag": "widget supply",
+ "gaps": [],
+ "links": {
+  "transcript": "https://stockanalysis.com/stocks/tst/transcripts/1-q3-2026/",
+  "press_release": "https://testco.example.com/news/q3-2026-results"
+ },
+ "detail": [
+  "adj. EBITDA: operating loss -$1,830K + depreciation $940K + stock-based compensation $1,610K = $720K"
+ ]
+}

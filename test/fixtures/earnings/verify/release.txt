@@ -1,0 +1,35 @@
+Testco Corp. Reports Third Quarter 2026 Results
+
+EXAMPLE CITY, November 10, 2026 -- Testco Corp. (NASDAQ: TST), a maker of synthetic test widgets, today reported financial results for the third quarter 2026, ended September 30, 2026.
+
+Third Quarter 2026 Highlights
+- Record quarterly revenue of $12.0 million.
+- Gross margin of 71.4%, compared with 59.80% in the third quarter of 2025, an increase of 1,160 bps.
+- Remaining performance obligations of $52.6 million, up from $41.0 million a year ago.
+- Delivered the second Gizmo unit to a sovereign customer.
+- Launched the Testsat-5 widget satellite on October 1, 2026; it is healthy.
+- Expanded the ground network and named a new chief operating officer.
+
+After quarter-end, Testco signed a $24.0 million contract for three in-orbit widgets, the largest sovereign widget contract to date. The contract is not yet included in remaining performance obligations.
+
+Service revenue was $2.1 million, down from the prior quarter on lower non-cash license revenue. The license agreement expires in November and its renewal is not settled.
+
+Outlook
+Testco does not provide formal guidance. "We expect the new contract to add to remaining performance obligations in the fourth quarter," said the Chief Executive Officer. Of remaining performance obligations, $31.2 million is expected to be recognized as revenue within one year.
+
+Balance sheet
+Cash and marketable securities were $88.5 million as of September 30, 2026. Convertible notes had a principal amount of $15.0 million. Free cash flow for the quarter was -$9.2 million. Basic weighted average shares outstanding were 96,410,000, compared with 70,200,000 a year ago. The company made no sales under its at-the-market program.
+
+Conference call
+Testco will host a conference call today at 4:30 p.m. ET to discuss the results.
+
+TESTCO CORP.
+CONDENSED CONSOLIDATED STATEMENTS OF OPERATIONS
+(Unaudited; in thousands, except per share data)
+                              Three months ended September 30,
+                              2026          2025
+Revenue                       $ 12,040      $ 4,300
+Cost of revenue               3,444         1,765
+Operating loss                (1,830)       (5,410)
+Depreciation                  940           870
+Stock-based compensation      1,610         640
