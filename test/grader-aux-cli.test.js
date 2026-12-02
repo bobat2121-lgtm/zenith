@@ -502,11 +502,13 @@ test("rubric file names are valid Windows paths", () => {
   assert.deepEqual(bad, []);
 });
 
-test("rubric/auxiliary.md lists exactly the covered universe", () => {
+// A covered ticker joins the auxiliary rubric's list with its sheet (rubric/companies/<T>.md), as it joins core.md section 1.
+test("rubric/auxiliary.md lists exactly the covered universe that has a sheet", () => {
   const line = /The covered universe \(core\.md section 1\): (.*)$/m.exec(auxMd);
   assert.ok(line, "covered-universe line present");
   const tickers = line[1].split(" · ").map((part) => part.trim().split(" ")[0]);
-  assert.deepEqual([...tickers].sort(), [...covered.tickers].sort());
+  const sheeted = covered.tickers.filter((t) => existsSync(join(root, "rubric", "companies", `${t}.md`)));
+  assert.deepEqual([...tickers].sort(), [...sheeted].sort());
 });
 
 test("rubric/auxiliary.md uses the API's reason flags, bands and output fields", () => {

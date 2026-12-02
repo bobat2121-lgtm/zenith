@@ -37,9 +37,19 @@ const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
 const ago = (ms) => new Date(NOW - ms).toISOString();
 const sha = (s) => createHash("sha256").update(s).digest("hex");
 
+// Every covered ticker had a sheet when the fixture was recorded. A covered ticker with no sheet yet is
+// taken out of the portal's ticker links, and the sheet list (GET /v1/rubric tickers) is written
+// "COVERED", as it was when the two lists were equal.
+const NO_SHEET = COVERED.tickers.filter((t) => !R.COMPANIES[t]);
+const SHEETED = JSON.stringify(COVERED.tickers.filter((t) => R.COMPANIES[t]));
+
 function normalize(text) {
   let s = text.split(UNIVERSE).join("(UNIVERSE)");
   s = s.split(JSON.stringify(COVERED.tickers)).join('"COVERED"');
+  if (NO_SHEET.length) {
+    s = s.split(SHEETED).join('"COVERED"');
+    for (const t of NO_SHEET) s = s.split(`<li><a href="/p/c/${t}">${t}</a></li>`).join("");
+  }
   s = s.split(R.RUBRIC_VERSION).join("r-VERSION");
   if (R.AUX_RUBRIC_VERSION) s = s.split(R.AUX_RUBRIC_VERSION).join("a-VERSION");
   return s.replace(new RegExp(`\\b${T}\\b`, "g"), "TST").replace(new RegExp(`\\b${T2}\\b`, "g"), "TS2");
