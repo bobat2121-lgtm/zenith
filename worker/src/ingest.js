@@ -14,7 +14,7 @@
 // ingest never fails over it.
 import COVERED from "./covered.json";
 import { MATCH, COVERED_NAMES } from "./rubric.generated.js";
-import { nowIso, isHttpUrl, routeCounterparty, chunk, isArchiveCandidate, archiveGroupKey, archiveSeedGroups, arrivalGate, isSecItem } from "./lib.js";
+import { nowIso, isHttpUrl, routeCounterparty, phraseRegex, chunk, isArchiveCandidate, archiveGroupKey, archiveSeedGroups, arrivalGate, isSecItem } from "./lib.js";
 import { feedText, pdfLinkIn, isDocumentTitle, EXCERPT_CHARS } from "./excerpt.js";
 import { textClass, visibleBudgets } from "./text-class.js";
 import { mutedSources } from "./tuning.js";
@@ -190,12 +190,18 @@ export function parkGroupStatement(db, table, { sourceKey, firstSeen, cursor, se
 // archive, muted, bad_url) is not stored on Auxiliary either.
 // A row of a tag_affects source whose tag is outside its affects is stored on
 // Coverage as skipped (countable, never graded) and Auxiliary never stores it.
+// A row whose leading tag names only covered tickers that have no rubric sheet
+// yet (unsheetedTag) has no ticker: Auxiliary stores it as a coverage-subject
+// row whose affects are those tagged tickers.
 export function coverageOwner(r) {
   if (isOwnLane(r.source_key)) return { owns: true };
   const cp = COUNTERPARTY[r.source_key];
   if (!cp) return { owns: false };
   const route = routeFor(r, cp);
-  if (!route?.ticker) return { owns: false };
+  if (!route?.ticker) {
+    const unsheeted = unsheetedTag(r, cp);
+    return unsheeted ? { owns: false, affects: unsheeted } : { owns: false };
+  }
   if (route.skip === TAG_OUTSIDE) return { owns: true };
   // A dropped tag_affects row keeps only its tagged tickers (tagRoute narrowed them).
   const affects = cp.tag_affects ? String(route.affects || "").split(",").filter(Boolean) : [...(cp.affects || [])];
@@ -279,12 +285,43 @@ export function groupRoute(r, cp, match = MATCH, aux) {
   if (!affects.length) return null;
   return routeCounterparty(r?.title, { ...cp, affects }, match);
 }
+// A covered ticker joins a counterparty source's affects (the catalog sync)
+// before its rubric sheet lands, so it has no MATCH entry and
+// routeCounterparty leaves it out: a row news-monitor tagged "[T]" for that
+// ticker alone would fall back to another ticker's key account or to
+// affects[0], and be graded as that company's news. unsheetedTag returns the
+// row's tagged tickers when every one of them that is in the source's affects
+// has no MATCH entry and the title (tag stripped) names no affected company
+// that has one; else null. Such a row is not routed to a ticker (routeFor
+// returns null): Coverage does not own it and Auxiliary stores it, its affects
+// the tagged tickers. A title that names a sheeted affected company still
+// routes as before, so no existing company's row moves. Once the sheet lands,
+// the ticker has a MATCH entry and the tag routes it on Coverage.
+const companyRe = new WeakMap();
+function namesCompany(match, t, text) {
+  let m = companyRe.get(match);
+  if (!m) companyRe.set(match, (m = new Map()));
+  if (!m.has(t)) m.set(t, phraseRegex(match[t]?.terms));
+  return Boolean(m.get(t)?.test(text));
+}
+export function unsheetedTag(r, cp, match = MATCH) {
+  const title = String(r?.title || "");
+  const tag = (title.match(LEAD_TAG) || [])[1];
+  if (!tag) return null;
+  const affects = cp?.affects || [];
+  const tagged = [...new Set(tag.split("/"))].filter((t) => affects.includes(t));
+  if (!tagged.length || tagged.some((t) => match?.[t])) return null;
+  const rest = title.replace(LEAD_GROUP, "");
+  if (affects.some((t) => match?.[t] && namesCompany(match, t, rest))) return null;
+  return tagged;
+}
 export function routeFor(r, cp, match = MATCH, media = MEDIA_MATCH, aux) {
   if (cp?.group_routed) {
     const g = groupRoute(r, cp, match, aux);
     if (g) return g;
   }
   if (cp?.tag_affects) return tagRoute(r, cp, match);
+  if (unsheetedTag(r, cp, match)) return null;
   return routeCp(r?.title, cp, match, media);
 }
 

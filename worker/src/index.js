@@ -100,6 +100,8 @@ import { pushTick } from "./push.js";
 // Phase 3: the portal (portal.js): /p/* behind its own gate, /s/* public install files.
 import { portal } from "./portal.js";
 import { searchRoute } from "./search.js";
+// A covered peer's read-through on /v1/feed (relations.js readThrough).
+import { loadRelations } from "./relations.js";
 // Phase 3 Part B: the Company page's data (company.js; reads news-monitor-db, SELECT only).
 import { companyRoute } from "./company.js";
 import { withBanner } from "./ground-switch.js"; // Grounding switches: the claim banner, only when a part is in force
@@ -515,7 +517,13 @@ async function feed(env, url, opts = {}) {
     shown: ticker ? `g.id = ${SHOWN_GRADE}` : "i.grade_id = g.id", joins: labelJoin, where: where.filter((w) => w !== DUP_HIDE_SQL), guard }),
   [...pinBinds, ...joinBinds, ...binds], "feed guard rows") : null;
   const liftField = liftOn(env);
+  // A covered peer's own row (relations.js readThrough) says which covered names it reads through to,
+  // as its auxiliary rows did on /v1/aux/feed before the company was covered (the app draws the chips).
+  // Other rows carry no reads_through key.
+  const rel = await loadRelations();
   for (const r of alone?.length ? [...rows, ...alone] : rows) {
+    const through = rel.readThrough?.(r);
+    if (through) r.reads_through = through.reads;
     r.thesis_drivers = r.thesis_drivers ? JSON.parse(r.thesis_drivers) : [];
     r.flags = r.flags ? JSON.parse(r.flags) : [];
     r.pinned = r.pinned ? 1 : 0;

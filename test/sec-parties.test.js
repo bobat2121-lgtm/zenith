@@ -583,7 +583,12 @@ async function seedRun(env) {
     return { calls, log: env.DB.log };
   } finally { env.DB = raw; }
 }
-const SEC_OFF_DIGEST = "0405313eec9ca8346f2a1f46f86dd1d49b14a5c17a65f06e42b62344e1e0ca7b";
+// The covered SEC source keys the pass binds as one JSON list (sec-parties.js SEC_SOURCES) grow with the
+// catalog, so the digest takes that bound value as "SEC_SOURCES": a catalog sync leaves it unchanged.
+const COVERED_SOURCES = JSON.parse(readFileSync(new URL("../worker/src/covered.json", import.meta.url), "utf8")).sources;
+const SEC_LIST = JSON.stringify(Object.keys(COVERED_SOURCES).filter((k) => k === "unusual" || /^edgar_[a-z]+$/.test(k)).sort());
+const offDigest = (run) => createHash("sha256").update(JSON.stringify(run).split(JSON.stringify(SEC_LIST)).join('"SEC_SOURCES"')).digest("hex");
+const SEC_OFF_DIGEST = "0d35c68931a3689ce08de47c09a530fc49c1a442923226ce5c4ba510f5d5e301";
 
 test("W-RE2-6b: with RECS unset the pass fetches and writes as before: no EX-99.1, no queue drain, the same statements and binds", async () => {
   for (const RECS of [undefined, "off", "On"]) {
@@ -591,7 +596,8 @@ test("W-RE2-6b: with RECS unset the pass fetches and writes as before: no EX-99.
     const { calls, log } = await seedRun(env);
     assert.deepEqual(calls, [UMAC_INDEX, UMAC_URL], String(RECS));
     assert.ok(!log.some(([s]) => /rec_sec_seed|sec_seed_done|rec_touched_at/.test(JSON.stringify(s))), "no seed statement");
-    assert.equal(createHash("sha256").update(JSON.stringify({ calls, log })).digest("hex"), SEC_OFF_DIGEST, String(RECS));
+    assert.ok(JSON.stringify(log).includes(JSON.stringify(SEC_LIST)), "the pass binds the covered SEC source list");
+    assert.equal(offDigest({ calls, log }), SEC_OFF_DIGEST, String(RECS));
     assert.equal(meta(env, "rec_sec_seed"), JSON.stringify([{ cik: "1", ticker: "TST", accession: SYN_ACC, form: "8-K", items: null, filed: "2026-03-02", primary: null, from: "seed" }]));
   }
 });

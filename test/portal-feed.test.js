@@ -359,3 +359,13 @@ test("FD: the app's link text and source tags", () => {
   assert.equal(F.sourceBadge("x", "customer"), "Customer");
   assert.equal(F.sourceBadge("x", "unknown_role"), "Counterparty");
 });
+
+test("FD-RT: a Coverage card shows a covered peer's read-through chips", async () => {
+  const { cardOf } = await import("../worker/src/portal-feed.js");
+  const it = { item_id: 1, title: "Synthetic peer release", url: "https://example.test/a", score: 72, band: "high", ticker: "PLTR", grade_ticker: "PLTR",
+    source_key: "pltr_releases", role: null, reads_through: [{ ticker: "RCAT", direction: "+" }] };
+  const { extra } = cardOf(it, "coverage");
+  assert.ok(extra.badges.some((b) => typeof b === "string" && b.startsWith("→ RCAT")), JSON.stringify(extra.badges));
+  const plain = cardOf({ ...it, reads_through: undefined }, "coverage");
+  assert.ok(!plain.extra.badges.some((b) => typeof b === "string" && b.startsWith("→")));
+});

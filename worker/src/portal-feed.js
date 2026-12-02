@@ -91,7 +91,8 @@ export function cardOf(it, kind) {
   if (isNum(it.lifted) && it.lifted > 0) badges.push(`Lifted by your tuning +${it.lifted}`);
   if (typeof it.dup_check === "string" && it.dup_check) badges.push("Duplicate of a card not shown");
   if (!aux) for (const a of String(it.also || "").split(",")) if (a) badges.push(`also ${a}`);
-  if (aux && Array.isArray(it.reads_through)) {
+  // Aux rows, and a covered peer's own rows (e.g. PLTR reading through to SRFM), carry reads_through.
+  if (Array.isArray(it.reads_through)) {
     for (const r of it.reads_through) {
       if (r && typeof r === "object" && r.ticker) badges.push(`→ ${r.ticker} ${DIRECTION[r.direction] ?? String(r.direction ?? "")}`.trim());
     }

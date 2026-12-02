@@ -189,7 +189,8 @@ async function scanAux(db, news, { cursorKey, cursor, end = null, only = () => t
       // One pipeline per item (ingest.js coverageOwner): a row Coverage owns is never stored here.
       const own = coverageOwner(r);
       if (own.owns) { if (rivalCatchUp) onCoverage.push(r); continue; }
-      if (own.dropped) route = { ...route, coverage_subject: true, affects: own.affects };
+      // A dropped rival row, or a row tagged only for covered tickers without a sheet (ingest.js unsheetedTag): its affects narrow.
+      if (own.affects) route = { ...route, coverage_subject: true, affects: own.affects };
       if (only(route)) routed.push({ r, route });
     }
     matched += routed.length;

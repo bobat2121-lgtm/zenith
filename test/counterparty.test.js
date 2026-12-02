@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, existsSync } from "node:fs";
 import { phraseRegex, routeCounterparty } from "../worker/src/lib.js";
 import { MATCH } from "../worker/src/rubric.generated.js";
 
@@ -80,8 +80,12 @@ test("covered.json counterparty map only names covered tickers and polled roles"
 const keyAccounts = JSON.parse(readFileSync(new URL("../rubric/key-accounts.json", import.meta.url), "utf8"));
 const ACCOUNT_KINDS = new Set(["customer", "program", "channel_partner", "partner"]);
 
-test("every covered ticker has match terms, and key accounts come from its sheet or carry a source", () => {
-  for (const t of covered.tickers) {
+// A covered ticker with no sheet yet (rubric/companies/<T>.md) adds nothing to MATCH: buildMatch skips it.
+const hasSheet = (t) => existsSync(new URL(`../rubric/companies/${t}.md`, import.meta.url));
+
+test("every covered ticker with a sheet has match terms, and key accounts come from its sheet or carry a source", () => {
+  for (const t of covered.tickers.filter((x) => !hasSheet(x))) assert.equal(MATCH[t], undefined, `${t} has no sheet and no match entry`);
+  for (const t of covered.tickers.filter(hasSheet)) {
     assert.ok(MATCH[t]?.terms.length, `${t} has sheet terms`);
     const sheet = readFileSync(new URL(`../rubric/companies/${t}.md`, import.meta.url), "utf8").toLowerCase();
     for (const a of keyAccounts[t] || []) {

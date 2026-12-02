@@ -34,11 +34,11 @@ const GROUP_LABELS = { own: "own channels", sec: "SEC", registers: "registers", 
 // Which read feeds which section, for the "more stored than one read returns" note.
 // Q2e feeds own items and registers too: a covered-band row about T (company.js step 10).
 const TRUNCATES = {
-  own: ["q1", "q2", "q2e"], filings: ["q1"], ownership: ["q1"], registers: ["q1", "q2", "q2e"], series: ["q6"], rivals: ["q1", "q2", "q2e"],
+  own: ["q1", "q2", "q2e"], filings: ["q1"], ownership: ["q1"], registers: ["q1", "q2", "q2e"], series: ["q6"], rivals: ["q1", "q1p", "q2", "q2e"],
   key_accounts: ["q1", "q2", "q3"], calendar: ["q1"], source_health: ["q4", "q4m"],
 };
 // The reads ordered newest first; a cut on any other read (Q2e, Q4, Q4m, Q6) keeps rows in index order.
-const NEWEST_FIRST = new Set(["q1", "q2", "q3"]);
+const NEWEST_FIRST = new Set(["q1", "q1p", "q2", "q3"]);
 const STATUS_TEXT = { ok: "OK", failing: "failing", disabled: "disabled", overdue: "overdue", never: "never polled" };
 
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -99,6 +99,8 @@ function rowCard(r, ctx) {
   else if ((r.score === null || r.score === undefined) && !r.band) badges.push("waiting for a grade");
   if (r.undated) badges.push("undated");
   if (r.about) badges.push(r.about);
+  // A covered peer's own row on this page (company.js Q1P): the peer note's sign for this name.
+  if (r.kind === "coverage" && r.direction && r.ticker && r.ticker !== ctx.T) badges.push(`${r.direction === "-" ? "−" : r.direction} for ${ctx.T}`);
   const meta = [r.undated ? `first seen ${etDay(r.nm_first_seen)}` : `published ${etDay(r.published)}`];
   if (r.kind === "aux" && r.channel) meta.push(r.channel);
   const kind = r.kind === "aux" ? "aux" : "coverage";

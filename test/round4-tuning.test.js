@@ -304,7 +304,7 @@ test("Z7 source prefs: roles, known keys, never SEC or a covered company's own c
   }
   assert.equal(prefRefusal("redcat") != null, true);
   // SEC filing sources are refused whatever the key: aux entries marked sec (adapter edgar).
-  for (const key of ["einride_sec", "maymobility_sec", "spaceeyes_sec", "paccar", "palantir"]) assert.match(prefRefusal(key) || "", /SEC source/, key);
+  for (const key of ["einride_sec", "maymobility_sec", "spaceeyes_sec", "paccar"]) assert.match(prefRefusal(key) || "", /SEC source/, key);
   const sec = await post(env, "/v1/source-prefs", { source_key: "einride_sec", action: "mute" });
   assert.equal(sec.status, 400);
   assert.match(sec.body.error, /SEC filings are never muted/);
