@@ -37,8 +37,13 @@ const VIEW_OFF = [{}, { MORE_VIEW: "off" }, { MORE_VIEW: " OFF " }, { MORE_VIEW:
 // The grader routes are checked under these and under on: the view is the owner's, never the grader's.
 const GRADER_VALUES = [...VIEW_OFF, { MORE_VIEW: "on" }, { MORE_VIEW: " On " }];
 
+// Every covered ticker had a sheet when the fixture was recorded. The sheet list (GET /v1/rubric
+// tickers) is written "COVERED", as it was when the two lists were equal.
+const SHEETED = JSON.stringify(COVERED.tickers.filter((t) => R.COMPANIES[t]));
+
 function normalize(text) {
   let s = text.split(JSON.stringify(COVERED.tickers)).join('"COVERED"');
+  s = s.split(SHEETED).join('"COVERED"');
   s = s.split(R.RUBRIC_VERSION).join("r-VERSION");
   if (R.AUX_RUBRIC_VERSION) s = s.split(R.AUX_RUBRIC_VERSION).join("a-VERSION");
   return s.replace(new RegExp(`\\b${T}\\b`, "g"), "TST").replace(new RegExp(`\\b${T2}\\b`, "g"), "TS2");

@@ -32,7 +32,7 @@
 import COVERED from "./covered.json";
 import AUX from "./aux-sources.json";
 import { isRecordSource } from "./records.js";
-import { isHttpUrl, json } from "./lib.js";
+import { isHttpUrl, json, ownNewsSql } from "./lib.js";
 import { noticeDate, occurrences, councilAgendas } from "./calendar.js";
 import { CALENDAR, CALENDAR_VERSION } from "./calendar.generated.js";
 import { COVERED_NAMES } from "./rubric.generated.js";
@@ -60,7 +60,7 @@ export const MANAGED_FAIL_MIN = 3;
 // A source whose next poll is this far past is overdue.
 const OVERDUE_MS = 60 * 60_000;
 const DAY_MS = 86_400_000;
-const LIMITS = { qm: 500, q1: 1000, q2: 300, q2e: 300, q3: 100, q4: 80, q4m: 40, q6: 60 };
+const LIMITS = { qm: 500, q1: 1000, q1p: 1000, q2: 300, q2e: 300, q3: 100, q4: 80, q4m: 40, q6: 60 };
 const TICKER_RE = /^[A-Z][A-Z0-9.]{0,9}$/;
 const KA_ROLES = new Set(["customer", "program", "relationship", "index_event"]);
 // calendar.js NOTICE_FLAGS (graded date notices), the same four flags.
@@ -109,6 +109,10 @@ function buildChannels(T, rel) {
     groups[g].push(k);
   };
   for (const [k, t] of Object.entries(COVERED.sources || {})) if (t === T) put(isRecordSource(k) ? "sec" : "own", k);
+  // A covered peer reading through to T (relations.js readThrough): its own lane is a rival channel of T,
+  // as its auxiliary source was before the company was covered.
+  const peersIn = typeof rel.coveredPeersReadingTo === "function" ? rel.coveredPeersReadingTo(T) : [];
+  for (const [k, t] of Object.entries(COVERED.sources || {})) if (peersIn.includes(t)) put("rivals", k);
   // Counterparty keys follow their role (a twin of an aux key, relations.js sourceClass "twin:<role>").
   for (const [k, cp] of Object.entries(COVERED.counterparty || {})) {
     if (!affectsOf(cp?.affects).includes(T)) continue;
@@ -139,6 +143,7 @@ function buildChannels(T, rel) {
     legistar: all.filter((k) => k.startsWith("legistar_")),
     auxKeys: all.filter((k) => own(AUX.sources, k)),
     entities: [...comp.keys()],
+    peers: peersIn,
     groupOf,
     channel,
   };
@@ -213,6 +218,21 @@ const Q1_SQL = `SELECT i.id, i.nm_rowid, i.ticker, i.source_key, i.role, i.state
   FROM items i LEFT JOIN grades g ON g.id = i.grade_id
  WHERE i.ticker = ?1 AND i.nm_first_seen >= ?2 AND COALESCE(i.skip_reason,'') NOT IN ('bad_url','muted_source')
  ORDER BY i.nm_first_seen DESC LIMIT ${LIMITS.q1}`;
+// Q1P, Q1 for a name some covered peer reads through to (relations.js readThrough): Q1 as it is,
+// row for row under its own LIMIT, then UNION ALL the covered peers' own rows (?3, the JSON list of
+// their tickers) under a LIMIT of their own, so they never take the name's room: not skipped, not a
+// rival, program or outlet row (lib.js ownNewsSql), and graded for the peer's own ticker or waiting,
+// readThrough's rows. The batch keeps its five statements. truncated.q1p (only on a page that reads
+// Q1P) says the peers' part reached its LIMIT.
+const Q1_COLS = Q1_SQL.slice("SELECT ".length, Q1_SQL.indexOf("\n  FROM items i"));
+const Q1P_SQL = `SELECT * FROM (${Q1_SQL})
+UNION ALL
+SELECT * FROM (SELECT ${Q1_COLS}
+  FROM items i LEFT JOIN grades g ON g.id = i.grade_id
+ WHERE i.ticker IN (SELECT value FROM json_each(?3)) AND i.nm_first_seen >= ?2 AND i.state != 'skipped'
+   AND ${ownNewsSql("i")} AND COALESCE(g.ticker, i.ticker) = i.ticker
+ ORDER BY i.nm_first_seen DESC LIMIT ${LIMITS.q1p})
+ LIMIT ${LIMITS.q1 + LIMITS.q1p}`;
 const AUX_COLS = `a.id, a.nm_rowid, a.source_key, a.entity_key, a.entity_name, a.status, a.coverage_subject, a.affects, a.title, a.headline,
        a.headline_tag, a.url, a.published, a.nm_first_seen, a.state, a.admit, a.released_at, a.story_of, g.id AS grade_id, g.band, g.score,
        g.why, g.event_type, g.covered_ticker, g.reads_through, g.dup_of, g.read_source`;
@@ -265,7 +285,7 @@ const QN_SQL = `SELECT TOTAL(c = 'muted') AS muted, TOTAL(c = 'muted_u') AS mute
 export const NOT_SHOWN_SQL = QN_SQL;
 
 // The statements as text, for the plan test (test/company-plan.test.js).
-export const COMPANY_SQL = { QM: QM_SQL, Q1: Q1_SQL, Q2: Q2_SQL, Q2E: Q2E_SQL, Q3: Q3_SQL, Q4: Q4_SQL, Q4M: Q4M_SQL, Q6: Q6_SQL };
+export const COMPANY_SQL = { QM: QM_SQL, Q1: Q1_SQL, Q1P: Q1P_SQL, Q2: Q2_SQL, Q2E: Q2E_SQL, Q3: Q3_SQL, Q4: Q4_SQL, Q4M: Q4M_SQL, Q6: Q6_SQL };
 
 const missingTable = (e) => /no such (table|column)/i.test(String(e?.message || e));
 const rowsRead = (r) => Number(r?.meta?.rows_read) || 0;
@@ -309,7 +329,7 @@ export async function companyData(env, ticker, { days = DEFAULT_DAYS, now = Date
   const mutedGiven = muted instanceof Set || Array.isArray(muted);
   const plan = [];
   if (!mutedGiven) plan.push(["qm", env.DB.prepare(QM_SQL)]);
-  plan.push(["q1", env.DB.prepare(Q1_SQL).bind(T, from30)]);
+  plan.push(["q1", ch.peers?.length ? env.DB.prepare(Q1P_SQL).bind(T, from30, JSON.stringify(ch.peers)) : env.DB.prepare(Q1_SQL).bind(T, from30)]);
   if (ch.auxKeys.length) plan.push(["q2", env.DB.prepare(Q2_SQL).bind(JSON.stringify(ch.auxKeys), from30)]);
   if (ch.entities.length) plan.push(["q2e", env.DB.prepare(Q2E_SQL).bind(JSON.stringify(ch.entities), JSON.stringify(ch.auxKeys), from30)]);
   plan.push(["q3", env.DB.prepare(Q3_SQL).bind(T, from30)]);
@@ -324,9 +344,17 @@ export async function companyData(env, ticker, { days = DEFAULT_DAYS, now = Date
     plan.unshift(["qm", null]);
   }
   const got = {};
+  let peerRows = [];
   plan.forEach(([k], i) => {
     got[k] = results[i]?.results || [];
     reads.zenith += rowsRead(results[i]);
+    // Q1P: the covered peers' rows leave Q1 here, each part checked against its own LIMIT; everything
+    // that reads Q1 below sees the name's own rows.
+    if (k === "q1" && ch.peers?.length) {
+      peerRows = got.q1.filter((r) => r.ticker !== T);
+      got.q1 = got.q1.filter((r) => r.ticker === T);
+      truncated.q1p = peerRows.length >= LIMITS.q1p;
+    }
     if (k !== "qm" && got[k].length >= LIMITS[k]) truncated[k] = true;
   });
   if (got.qm && got.qm.length >= LIMITS.qm) truncated.muted = true;
@@ -391,6 +419,24 @@ export async function companyData(env, ticker, { days = DEFAULT_DAYS, now = Date
     if (onRecord) row.on_record = true;
     sections[sec].rows.push(row);
     counts(sec, row);
+  }
+
+  // Q1P: a covered peer's own rows (relations.js readThrough) go to rivals, as its aux rows did before
+  // the company was covered: graded or waiting (skipped rows are not read), held ones counted as held.
+  for (const r of peerRows) {
+    if (mutedSet.has(r.source_key) || !inWindow(r)) {
+      if (mutedSet.has(r.source_key) && inWindow(r)) mutedOther++; // NOT_SHOWN
+      continue;
+    }
+    const through = relations.readThrough?.(r);
+    if (!through || !through.reads.some((x) => x.ticker === T)) continue;
+    if (r.nm_rowid !== null && r.nm_rowid !== undefined && shownRowids.has(r.nm_rowid)) continue;
+    const held = r.admit !== null && r.admit !== undefined && (r.released_at === null || r.released_at === undefined);
+    if (held) { leftOut("rivals", "held"); continue; }
+    if (r.nm_rowid !== null && r.nm_rowid !== undefined) shownRowids.add(r.nm_rowid);
+    const row = { ...coverageRow(r, r.ticker), entity_key: through.entity, direction: through.reads.find((x) => x.ticker === T).direction };
+    sections.rivals.rows.push(row);
+    counts("rivals", row);
   }
 
   // Q2 and Q2e: aux rows (partition steps 8-11). A row in both reads is taken once.

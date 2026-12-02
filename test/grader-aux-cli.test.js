@@ -521,6 +521,9 @@ test("rubric/auxiliary.md lists exactly the core.md section 1 universe, which ho
   // refuses the build until npm run sync:covered adds it.
   for (const t of covered.tickers) assert.ok(tickers.includes(t), `${t} is covered but not listed`);
   for (const t of tickers) assert.ok(existsSync(join(root, "rubric", "companies", `${t}.md`)), `${t} has a sheet`);
+  // A covered ticker joins the auxiliary rubric's list with its sheet (rubric/companies/<T>.md), as it joins core.md section 1.
+  const sheeted = covered.tickers.filter((t) => existsSync(join(root, "rubric", "companies", `${t}.md`)));
+  assert.deepEqual([...tickers].sort(), [...sheeted].sort());
 });
 
 test("rubric/auxiliary.md: the big-company list caps only outside the Matters line and never lowers Physical AI news", () => {

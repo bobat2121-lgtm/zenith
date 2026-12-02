@@ -278,7 +278,9 @@ test("R5: on the bundled maps competitorsOf(T) holds every peer reading through 
     for (const [entity, e] of c) {
       assert.ok(DIRECTIONS.includes(e.direction));
       assert.equal(typeof e.name, "string");
-      assert.equal(e.watched, Object.values(AUX.sources).some((s) => s.entity === entity), entity);
+      // Watched: an aux entity, or a covered peer (relations.js readThrough: its own lane is on Coverage).
+      const coveredPeer = rel.coveredPeerTickers().some((p) => rel.coveredPeerOf(p).entity === entity);
+      assert.equal(e.watched, coveredPeer || Object.values(AUX.sources).some((s) => s.entity === entity), entity);
       assert.ok(rel.tickersOfEntity(entity).some((x) => x.ticker === t && x.direction === e.direction));
     }
   }

@@ -707,7 +707,7 @@ DUP_CHECK_TIP = {
 def card_html(page: FeedPage, it: dict) -> str:
     """Line 1: name, source/status tag, score · band, age. Line 2: the link text
     (headline - tag, else the original title; see link_text).
-    Line 3: the grader's one-line why (clamped by CSS); auxiliary read-through chips."""
+    Line 3: the grader's one-line why (clamped by CSS); read-through chips."""
     name = html.escape(shown_name(page, it))
     if page.kind == "aux":
         tag = status_tag(it.get("status"))
@@ -742,7 +742,9 @@ def card_html(page: FeedPage, it: dict) -> str:
     title = (f'<a href="{html.escape(str(it["url"]), quote=True)}" target="_blank" rel="noopener noreferrer">{title_text}</a>'
              if safe_url(it.get("url")) else title_text)
     why = f'<div class="z-why">{html.escape(one_line(it["why"]))}</div>' if it.get("why") else ""
-    chips = read_through_chips(it.get("reads_through")) if page.kind == "aux" else ""
+    # Read-through chips: an auxiliary row's grade, or a covered peer's own Coverage row (zenith-core
+    # relations.js readThrough; other Coverage rows carry no reads_through).
+    chips = read_through_chips(it.get("reads_through"))
     rt = f'<div class="z-rt">{chips}</div>' if chips else ""
     # A bill item's autonomy total (the grouped table is in the card's expander).
     summary = bill_lines_summary(it.get("bill_lines")) if page.kind != "aux" else None

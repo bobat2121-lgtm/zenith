@@ -8,7 +8,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { addItem, addGrade } from "./helpers/d1.js";
 import { loadWorkerModule, pfetch, sessionEnv, sessionCookie, ORIGIN, APP, UA, SECRET_TITLE } from "./helpers/portal.js";
 import { html, raw, esc, parseRange, rangeControl, safeReturn, safeHref, tickerHref, itemCard } from "../worker/src/portal-html.js";
-import { NAV } from "../worker/src/portal-shell.js";
+import { NAV, TABS } from "../worker/src/portal-shell.js";
 
 const { worker, imp } = await loadWorkerModule();
 const portalMod = await imp("portal.js");
@@ -199,17 +199,25 @@ test("S13: every /p HTML page has a fresh nonce CSP matching its one script and 
   assert.equal(nonces.size, 6, "a fresh nonce per response");
 });
 
-test("S14: the layout contract: viewport, manifest, icon, the 7 nav entries in order, aria-current on the active one", async () => {
+test("S14: the layout contract: viewport, manifest, icon, the 10 nav entries in order (the three tabs first), aria-current on the active one", async () => {
   const { env, cookie } = await signedIn();
   const r = await pfetch(worker, env, "/p/competitors", { cookie });
   assert.equal(r.status, 200);
   assert.match(r.text, /<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">/);
   assert.match(r.text, /<link rel="manifest" href="\/s\/manifest.webmanifest" crossorigin="use-credentials">/);
-  assert.match(r.text, /<link rel="apple-touch-icon" href="\/s\/icon-180.png">/);
-  assert.deepEqual(NAV.map(([, l]) => l), ["Today", "Companies", "Competitors", "Industry", "Rare finds", "Search", "Brief"]);
+  assert.match(r.text, /<link rel="apple-touch-icon" href="\/s\/icon-180\.png\?v=[0-9a-f]{8}">/);
+  // Owner, 2026-12-02: three tabs (Coverage, Auxiliary, Search) lead; every earlier page stays in the nav, under More.
+  assert.deepEqual(NAV.map(([, l]) => l), ["Coverage", "Auxiliary", "Search", "Today", "Companies", "Competitors", "Industry", "Rare finds", "Brief", "Archive"]);
+  assert.deepEqual(TABS, ["coverage", "aux", "search"]);
   const side = /<nav class="side"[^>]*>(.*?)<\/nav>/s.exec(r.text)[1];
   assert.deepEqual([...side.matchAll(/>([^<]+)<\/a>/g)].map((m) => m[1]), NAV.map(([, l]) => l));
   assert.deepEqual([...side.matchAll(/<a href="([^"]+)" aria-current="page">/g)].map((m) => m[1]), ["/p/competitors"]);
+  // The phone tab bar: the three tabs, then More holding every other page (marked current, closed, on a page under it).
+  const phone = /<nav class="tabs"[^>]*>(.*?)<\/nav>/s.exec(r.text)[1];
+  const [lead, moreList] = phone.split("<details");
+  assert.deepEqual([...lead.matchAll(/>([^<]+)<\/a>/g)].map((m) => m[1]), ["Coverage", "Auxiliary", "Search"]);
+  assert.deepEqual([...moreList.matchAll(/>([^<]+)<\/a>/g)].map((m) => m[1]), ["Today", "Companies", "Competitors", "Industry", "Rare finds", "Brief", "Archive"]);
+  assert.match(moreList, /^><summary aria-current="page">More<\/summary>/);
   assert.match(r.text, /Signed in on this device/);
   assert.match(r.text, /<form method="post" action="\/p\/logout">/);
   assert.match(r.text, /<main>[\s\S]*<section data-ticker="[\s\S]*<\/main>/, "the view's body is inside <main>");
@@ -231,7 +239,7 @@ test("companies index lists the injected tickers; ?t= redirects only to a listed
   assert.equal((await call("/p/c/TST")).status, 200);
   const root = await call("/p");
   assert.equal(root.status, 302);
-  assert.equal(root.headers.get("location"), "/p/today");
+  assert.equal(root.headers.get("location"), "/p/coverage", "/p opens the first tab");
 });
 
 // --- S19 --------------------------------------------------------------------------------
