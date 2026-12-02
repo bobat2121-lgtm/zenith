@@ -17,7 +17,8 @@ import { fmtEt } from "./et.js";
 import { html, safeReturn, TICKER_RE } from "./portal-html.js";
 import { page, htmlResponse, messagePage, errorPage, newNonce, portalHeaders } from "./portal-shell.js";
 import { staticResponse } from "./portal-static.js";
-import { stub, companiesIndex } from "./portal-stub.js";
+import { stub } from "./portal-stub.js";
+import { companiesView } from "./portal-segment.js"; // the company index with the segment filter
 import { todayView } from "./portal-today.js";
 import { searchView } from "./portal-search.js";
 import { companyView } from "./portal-company.js";
@@ -32,7 +33,7 @@ import { ownerScale, gradeHelp } from "./portal-grade.js";
 // One line per view; each later part replaces its own line (and adds one import).
 export const VIEWS = {
   today: todayView,
-  companies: companiesIndex,
+  companies: companiesView,
   company: companyView,
   competitors: competitorsPage,
   industry: industryPage,

@@ -16,6 +16,9 @@ the top. A route an older zenith-core lacks shows "not available yet".
 Owner grades (1-100, raise only): only while the feeds' rows carry owner_score (zenith-core's
 OWNER_GRADES on), the cards read /v1/scale and post owner_score through the label routes, and
 Tuning reads /v1/tune/state first ("Your tuning", read only). Otherwise none of it is requested or drawn.
+Segment filter (Physical AI / AI Apps / All, from worker/src/segments.json in this checkout): All, the
+default, sends every request as before; a segment adds segment= to /v1/feed and narrows the Companies list,
+the near-miss shelf, the site changes and what the Brief page draws.
 Titles, excerpts and grader text are untrusted: every string that reaches HTML
 is escaped, links must be http(s), and excerpts render as plain text.
 """
@@ -27,6 +30,7 @@ import os
 import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from urllib.parse import quote_plus, urlparse
 
 import requests
@@ -193,6 +197,77 @@ def near_miss_params(page: FeedPage, min_score: int | None, picked) -> dict | No
     if picked:
         params["tickers"] = ",".join(sorted(picked))
     return params
+
+
+# ---- segment filter (Physical AI / AI Apps / All; unit tested) ----
+# The mapping is the Worker's worker/src/segments.json (read from this checkout): the tickers it lists
+# under ai_apps are AI Apps, every other covered ticker is Physical AI. All (the default) changes nothing:
+# no request carries a segment and every list is shown as it was. A missing or unreadable file draws no
+# control, so the pages stay as they were.
+SEGMENTS = (("all", "All"), ("physical_ai", "Physical AI"), ("ai_apps", "AI Apps"))
+SEGMENT_TEXT = dict(SEGMENTS)
+SEGMENT_ALL = "all"
+SEGMENT_FILE = Path(__file__).resolve().parents[1] / "worker" / "src" / "segments.json"
+SEGMENT_OK = "segment_ok"
+BRIEF_WAITING_ROWS = 60  # /v1/brief lists at most this many waiting rows (brief.js)
+
+
+def load_segment_map(path: Path | None = None) -> frozenset | None:
+    """The AI Apps tickers from segments.json (upper case), or None when the file cannot be read."""
+    try:
+        data = json.loads((path or SEGMENT_FILE).read_text(encoding="utf-8"))
+        names = data.get("ai_apps") if isinstance(data, dict) else None
+        if not isinstance(names, list):
+            return None
+        return frozenset(str(t).upper() for t in names if isinstance(t, str) and t)
+    except (OSError, ValueError):
+        return None
+
+
+def segment_of(ticker, ai_apps) -> str:
+    """ai_apps when the mapping lists the ticker, else physical_ai."""
+    return "ai_apps" if str(ticker or "").upper() in (ai_apps or ()) else "physical_ai"
+
+
+def segment_tickers(tickers, segment: str | None, ai_apps) -> list:
+    """The tickers of one segment, in their order; All (or no mapping) returns them unchanged."""
+    if segment not in ("physical_ai", "ai_apps") or ai_apps is None:
+        return list(tickers or [])
+    return [t for t in tickers or [] if segment_of(t, ai_apps) == segment]
+
+
+def brief_for_segment(data: dict, segment: str | None, ai_apps) -> dict:
+    """The /v1/brief answer narrowed to one segment, as a copy: Leads and Digests, counterparty rows,
+    the waiting rows, the next 7 days, council outcomes and the picks to label keep that segment's
+    tickers only; the waiting count becomes the rows kept, marked "more" when the server's list was full
+    (BRIEF_WAITING_ROWS), and the oldest is the kept rows' oldest. Health stays whole. All (or no mapping)
+    returns the answer itself, unchanged."""
+    if segment not in ("physical_ai", "ai_apps") or ai_apps is None or not isinstance(data, dict):
+        return data
+    keep = lambda r: isinstance(r, dict) and segment_of(r.get("ticker"), ai_apps) == segment  # noqa: E731
+    out = dict(data)
+    for k in ("leads_digests", "counterparty", "catalysts", "council_outcomes", "to_label"):
+        if isinstance(data.get(k), list):
+            out[k] = [r for r in data[k] if keep(r)]
+    w = data.get("waiting")
+    if isinstance(w, dict):
+        listed = [r for r in w.get("items") or [] if isinstance(r, dict)]
+        items = [r for r in listed if keep(r)]
+        seen = sorted(str(r["nm_first_seen"]) for r in items if r.get("nm_first_seen"))
+        out["waiting"] = {**w, "items": items, "count": len(items), "oldest": seen[0] if seen else None,
+                          "segment": segment, "more": len(listed) >= BRIEF_WAITING_ROWS}
+    return out
+
+
+def segment_control(container, key: str):
+    """The Physical AI / AI Apps / All control in `container`, or All with no control when the mapping
+    cannot be read. Returns (segment, ai_apps)."""
+    ai_apps = load_segment_map()
+    if ai_apps is None:
+        return SEGMENT_ALL, None
+    seg = container.segmented_control("Segment", [k for k, _ in SEGMENTS], format_func=SEGMENT_TEXT.get, default=SEGMENT_ALL,
+                                      required=True, key=key, persist_state="session") or SEGMENT_ALL
+    return seg, ai_apps
 
 
 def shown_name(page: FeedPage, it: dict) -> str:
@@ -1564,7 +1639,12 @@ def brief_sections(data: dict) -> None:
     items = [r for r in w.get("items") or [] if isinstance(r, dict)]
     count, cp_count = _num(w.get("count")), _num(w.get("counterparty_count"))
     oldest = f" · oldest {run_ago(w['oldest'])}" if w.get("oldest") else ""
-    st.markdown(f"##### Waiting for a grade ({count} covered, {cp_count} counterparty){html.escape(oldest)}")
+    if w.get("segment") in SEGMENT_TEXT:
+        # Segment picked (brief_for_segment): the covered rows of that segment among the listed ones.
+        more = "+" if w.get("more") else ""
+        st.markdown(f"##### Waiting for a grade ({count}{more} covered, {SEGMENT_TEXT[w['segment']]}){html.escape(oldest)}")
+    else:
+        st.markdown(f"##### Waiting for a grade ({count} covered, {cp_count} counterparty){html.escape(oldest)}")
     if not items:
         st.caption("Queue is clear.")
     _html_rows(brief_waiting_html(r) for r in items[: BRIEF_CAP["waiting"]])
@@ -1596,17 +1676,21 @@ def brief_sections(data: dict) -> None:
     _html_rows(brief_label_html(r) for r in picks)
 
 
-def brief_calendar() -> None:
-    """The next 30 days from GET /v1/calendar: dated entries by day, weekly lines, then windows."""
+def brief_calendar(segment: str = SEGMENT_ALL, ai_apps=None) -> None:
+    """The next 30 days from GET /v1/calendar: dated entries by day, weekly lines, then windows.
+    A picked segment keeps that segment's companies (entries and the Company list); All is unchanged."""
     st.markdown(f"##### Calendar · next {CAL_DAYS} days")
     data, why = optional_json("/v1/calendar", (("days", CAL_DAYS),))
     if data is None:
         st.caption(f"Calendar {why}.")
         return
     entries = [e for e in data.get("entries") or [] if isinstance(e, dict)]
+    if segment != SEGMENT_ALL and ai_apps is not None:
+        entries = [e for e in entries if segment_of(e.get("ticker"), ai_apps) == segment]
     today = str(data.get("from") or datetime.now(timezone.utc).strftime("%Y-%m-%d"))
     stats, _ = optional_json("/v1/stats")
     tickers = [str(t) for t in (stats or {}).get("tickers") or [] if t] or sorted({str(e["ticker"]) for e in entries if e.get("ticker")})
+    tickers = segment_tickers(tickers, segment, ai_apps)
     ctl = st.container(horizontal=True, gap="small", vertical_alignment="center", key="zcal")
     pick = ctl.selectbox("Company", ["All"] + tickers, key="cal-ticker", persist_state="session", width=180)
     review = ctl.toggle("Show review dates", key="cal-review")
@@ -1642,13 +1726,18 @@ def render_brief() -> None:
     st.markdown("#### Brief")
     window = st.segmented_control("Window", list(BRIEF_WINDOWS), default=BRIEF_DEFAULT, required=True, key="brief-window",
                                   persist_state="session", label_visibility="collapsed") or BRIEF_DEFAULT
+    with st.sidebar:
+        # Physical AI / AI Apps / All: narrows what this page draws; the request is the same for every segment.
+        segment, ai_apps = segment_control(st, "brief-segment")
     data, why = optional_json("/v1/brief", (("since", brief_since(BRIEF_WINDOWS.get(window, 24))),))
     if data is None:
         st.caption(f"Brief {why}.")
     else:
         st.caption(f"Since {utc_text(data.get('from'))} · built {utc_text(data.get('generated_at'))} from the database, no model")
-        brief_sections(data)
-    brief_calendar()
+        if segment != SEGMENT_ALL and ai_apps is not None:
+            st.caption(f"Showing {SEGMENT_TEXT[segment]} only. Health covers every company.")
+        brief_sections(brief_for_segment(data, segment, ai_apps))
+    brief_calendar(segment, ai_apps)
 
 
 # ---- Recall scoreboard (/v1/recall; unit tested) ----
@@ -2192,16 +2281,25 @@ def post_label(page: FeedPage, it: dict, label: str, note: str | None = None, re
     post_json(*label_request(page, it, label, note, reason, owner_score))
 
 
+def segment_applied(answers, segment) -> bool:
+    """Whether every feed answer says it filtered by `segment` (an older zenith-core ignores the parameter)."""
+    return all(isinstance(a, dict) and a.get("segment") == segment for a in answers)
+
+
 def fetch_items(page: FeedPage, params: dict, picked: tuple) -> list[dict]:
     if not picked:
         data = get_json(page.feed_path, tuple(sorted(params.items())))
         # The guide, the label help and the toast follow the feed's raise_on.
         st.session_state[RAISE_ON] = feed_raise_on([data])
         _note_owner([data])
+        if params.get("segment"):
+            st.session_state[SEGMENT_OK] = segment_applied([data], params["segment"])
         return data["items"]
     answers = [get_json(page.feed_path, tuple(sorted({**params, page.filter_param: p}.items()))) for p in picked]
     st.session_state[RAISE_ON] = feed_raise_on(answers)
     _note_owner(answers)
+    if params.get("segment"):
+        st.session_state[SEGMENT_OK] = segment_applied(answers, params["segment"])
     return merge_items((a["items"] for a in answers), params.get("sort"))
 
 
@@ -2561,6 +2659,8 @@ def feed(page: FeedPage, base: tuple, picked: tuple, guide, run) -> None:
         st.warning(f"{page.title} feed unavailable: {e}")
         return
     show_label_guide(guide, run)
+    if dict(base).get("segment") and st.session_state.get(SEGMENT_OK) is False:
+        st.caption("This zenith-core does not filter by segment yet: every covered company is shown.")
     # Duplicates shown on their own (dup_check, DUP_FOLD) come outside the server's limit: only the other cards
     # say whether a full page came back.
     fetched = sum(1 for i in items if not i.get("dup_check"))
@@ -2754,6 +2854,12 @@ def render(page: FeedPage) -> None:
 
     with st.sidebar:
         options, counts = filter_options(page, stats)
+        segment, ai_apps = SEGMENT_ALL, None
+        if page.kind == "cov":
+            # Physical AI / AI Apps / All (All: the page as it was). A segment narrows the Companies list,
+            # the feed (segment=), the near-miss shelf and the site changes to that segment's names.
+            segment, ai_apps = segment_control(st, "cov-segment")
+            options = segment_tickers(options, segment, ai_apps)
         fkey = f"{page.kind}-filter"
         # Keep a selected name that has dropped out of the list selectable.
         options += [n for n in st.session_state.get(fkey) or [] if n not in options]
@@ -2781,10 +2887,15 @@ def render(page: FeedPage) -> None:
     if page.kind == "cov":
         # The shown companies: the filter's picks, else every covered ticker.
         site_changes(picked or options)
-    # For You: the near-miss shelf, above the cards and outside feed()'s fragment.
-    shelf = near_miss(page, min_score, tuple(picked))
-    feed(page, tuple(sorted(feed_params(mode, min_score, unlabeled).items())), tuple(picked), guide,
-         st.session_state.get(FULL_RUN))
+    segmented = segment != SEGMENT_ALL and ai_apps is not None
+    # For You: the near-miss shelf, above the cards and outside feed()'s fragment. With a segment and no
+    # picks, the segment's names are the shelf's tickers (none covered yet: no shelf).
+    shelf_names = tuple(picked) if picked or not segmented else tuple(options)
+    shelf = near_miss(page, min_score, shelf_names) if shelf_names or not segmented else None
+    params = feed_params(mode, min_score, unlabeled)
+    if segmented:
+        params["segment"] = segment
+    feed(page, tuple(sorted(params.items())), tuple(picked), guide, st.session_state.get(FULL_RUN))
     if shelf:
         # The shelf's caption says what a Raise does by the raise_on feed() has just read.
         note, top = shelf
