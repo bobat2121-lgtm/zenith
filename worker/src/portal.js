@@ -350,6 +350,9 @@ export async function portal(request, env, url, deps = {}) {
   }
   const { r, param } = hit;
 
+  // Home-screen shortcuts saved while the manifest start_url was /p/today?src=home open Coverage, like new installs
+  // (start_url /p/coverage?src=home): a phone keeps the start URL from install time. Only that exact launch URL.
+  if (r.view === "today" && method === "GET" && url.search === "?src=home") return redirect(`${pathOf("coverage")}?src=home`, 302);
   if (r.redirect) return redirect(pathOf(r.redirect), 302);
   if (r.pair) return pair(request, env, url, auth, deps, now);
   if (r.api) return label(r.api, request, url, auth, deps);
