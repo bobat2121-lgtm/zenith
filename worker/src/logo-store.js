@@ -4,8 +4,9 @@
 //   - PNG up to 64 KB (checked by its signature), SVG up to 24 KB after sanitising.
 //   - An SVG is sanitised at upload: no script, no foreignObject, no event attribute, no external reference (every
 //     href must be a same-document "#id"; no url() other than url(#id); no @import, no DOCTYPE or ENTITY). What
-//     remains is checked again and refused if anything of that kind is left. The portal also serves an SVG with a
-//     CSP that allows nothing to run or load.
+//     remains is checked again and refused if anything of that kind is left: an HTML or embedding element under any
+//     prefix, the XHTML namespace, a character reference or a CSS escape, image-set(), an animation of a link.
+//     The portal also serves an SVG with a CSP that allows nothing to run or load.
 
 export const LOGO_TABLE = "logos";
 export const LOGO_KEY_RE = /^[A-Za-z0-9_.-]{1,64}$/;
@@ -19,12 +20,21 @@ const PNG_SIG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 
 export const isPng = (b) => b instanceof Uint8Array && b.length > 8 && PNG_SIG.every((x, i) => b[i] === x);
 
-// What must never be left in a stored SVG (checked after sanitising; a hit refuses the upload).
+// An element or attribute name with any namespace prefix ("s:script", "h:iframe" are the same elements).
+const P = "(?:[\\w.-]+:)?";
+// What must never be left in a stored SVG (checked after sanitising; a hit refuses the upload). Names are matched by
+// their local part whatever the prefix; character references (&#...;) and backslashes (CSS escapes) are refused
+// outright, so nothing encoded can hide a scheme, an @import or a url(); an animation may not target a link.
 const SVG_FORBIDDEN = [
-  /<\s*script\b/i, /<\s*foreignObject\b/i, /<\s*(iframe|embed|object|audio|video|canvas|html|body|meta|link|base)\b/i,
-  /\son[a-z]+\s*=/i, /javascript\s*:/i, /vbscript\s*:/i, /data\s*:\s*text\/html/i,
-  /<!DOCTYPE/i, /<!ENTITY/i, /@import/i,
-  /(?:xlink:)?href\s*=\s*["']?\s*(?!#)[^"'\s>]/i,
+  new RegExp(`<\\s*${P}(?:script|foreignObject|iframe|frame|frameset|embed|object|applet|img|image-set|picture|source|track|audio|video|canvas|html|head|body|meta|link|base|form|input|button|textarea|select|template|portal|math|handler|listener)\\b`, "i"),
+  /http:\/\/www\.w3\.org\/1999\/xhtml|http:\/\/www\.w3\.org\/1998\/Math\/MathML/i,
+  new RegExp(`\\s${P}on[a-z]+\\s*=`, "i"), /javascript\s*:/i, /vbscript\s*:/i, /data\s*:\s*text\/html/i,
+  /<!DOCTYPE/i, /<!ENTITY/i, /@import/i, /&#/, /\\/, /\bxml:base\b/i, /-moz-binding|\bbehavior\s*:|\bexpression\s*\(/i,
+  /\b(?:-webkit-)?image-set\s*\(|\bimage\s*\(|\bcross-fade\s*\(|\belement\s*\(/i,
+  new RegExp(`\\s${P}(?:src|srcset|action|formaction|data|codebase|background|poster|ping|lowsrc|dynsrc)\\s*=`, "i"),
+  new RegExp(`<\\s*${P}(?:set|animate\\w*)\\b[^>]*\\battributeName\\s*=\\s*["']?\\s*${P}href\\b`, "i"),
+  new RegExp(`<\\s*${P}(?:set|animate\\w*)\\b[^>]*\\b(?:to|from|by|values)\\s*=\\s*("[^"]*:|'[^']*:)`, "i"),
+  /href\s*=\s*["']?\s*(?!#)[^"'\s>]/i,
   /url\(\s*["']?\s*(?!#)[^)"'\s]/i,
   /<\?(?!xml\s)/i,
 ];
@@ -35,12 +45,12 @@ export function sanitizeSvg(text) {
   if (!/<svg[\s>]/i.test(s)) return { ok: false, error: "not an SVG document" };
   s = s.replace(/<!--[\s\S]*?-->/g, "")
     .replace(/<!DOCTYPE[^>[]*(\[[\s\S]*?\])?\s*>/gi, "")
-    .replace(/<\s*script\b[\s\S]*?<\s*\/\s*script\s*>/gi, "")
-    .replace(/<\s*script\b[^>]*\/>/gi, "")
-    .replace(/<\s*foreignObject\b[\s\S]*?<\s*\/\s*foreignObject\s*>/gi, "")
-    .replace(/<\s*foreignObject\b[^>]*\/>/gi, "")
-    .replace(/\s+on[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, "")
-    .replace(/\s+(?:xlink:)?href\s*=\s*("(?!#)[^"]*"|'(?!#)[^']*'|(?!["'#])[^\s>]+)/gi, "")
+    .replace(new RegExp(`<\\s*${P}script\\b[\\s\\S]*?<\\s*\\/\\s*${P}script\\s*>`, "gi"), "")
+    .replace(new RegExp(`<\\s*${P}script\\b[^>]*\\/>`, "gi"), "")
+    .replace(new RegExp(`<\\s*${P}foreignObject\\b[\\s\\S]*?<\\s*\\/\\s*${P}foreignObject\\s*>`, "gi"), "")
+    .replace(new RegExp(`<\\s*${P}foreignObject\\b[^>]*\\/>`, "gi"), "")
+    .replace(new RegExp(`\\s+${P}on[a-z]+\\s*=\\s*("[^"]*"|'[^']*'|[^\\s>]+)`, "gi"), "")
+    .replace(new RegExp(`\\s+${P}href\\s*=\\s*("(?!#)[^"]*"|'(?!#)[^']*'|(?!["'#])[^\\s>]+)`, "gi"), "")
     .replace(/url\(\s*(["']?)\s*(?!#)[^)]*\1\s*\)/gi, "none")
     .replace(/@import[^;]*;?/gi, "");
   s = s.trim();

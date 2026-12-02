@@ -4,6 +4,8 @@
 //  LG-2  Validation: the key, the type, the fit and background words, the PNG signature, the size caps (64 KB PNG,
 //        24 KB SVG; the table's CHECK holds them too), https source only.
 //  LG-3  SVGs are sanitised at upload: no script, no foreignObject, no event attribute, no external reference.
+//  LG-3b Under any prefix too; HTML and embedding elements, the XHTML namespace, character references, CSS escapes,
+//        image-set() and animations of a link are refused.
 //  LG-4  The portal routes sit behind the session; the index is one bounded read; the image is cached immutable only
 //        with its own ?v=<sha8>; an SVG carries a CSP that runs and loads nothing; an unknown key is 404; no table
 //        (before the migration) answers an empty index.
@@ -108,6 +110,48 @@ test("LG-3: SVGs are sanitised: no script, foreignObject, event attribute or ext
   assert.equal(up.status, 200);
   const stored = Buffer.from(ENV.DB.db.prepare("SELECT bytes FROM logos WHERE entity_key = 'synth_svg'").get().bytes).toString("utf8");
   assert.equal(stored, r.svg, "the sanitised text is what is stored");
+});
+
+test("LG-3b: prefixed elements, encoded schemes, CSS escapes and link animations are refused or stripped", async () => {
+  const S = (inner, ns = "") => `<svg xmlns="http://www.w3.org/2000/svg"${ns}>${inner}</svg>`;
+  // Stripped (the whole element goes), whatever the prefix.
+  for (const svg of [
+    S("<s:script>alert(document.domain)</s:script><rect/>", ' xmlns:s="http://www.w3.org/2000/svg"'),
+    S('<s:script href="https://evil.example/x.js"/><rect/>', ' xmlns:s="http://www.w3.org/2000/svg"'),
+    S("<s:foreignObject><div>x</div></s:foreignObject><rect/>", ' xmlns:s="http://www.w3.org/2000/svg"'),
+    S('<h:script xmlns:h="http://www.w3.org/1999/xhtml">alert(1)</h:script><rect/>'),
+    S('<rect s:onclick="x()"/>', ' xmlns:s="http://www.w3.org/2000/svg"'),
+    S('<use x:href="https://evil.example/s.svg#a"/>', ' xmlns:x="http://www.w3.org/1999/xlink"'),
+  ]) {
+    const r = L.sanitizeSvg(svg);
+    assert.equal(r.ok, true, `${svg}: ${r.error}`);
+    assert.doesNotMatch(r.svg, /script|foreignObject|onclick|evil\.example/i, svg);
+  }
+  // Refused.
+  const refused = [
+    S('<h:iframe xmlns:h="http://www.w3.org/1999/xhtml" src="https://evil.example"/>'),
+    S('<h:img xmlns:h="http://www.w3.org/1999/xhtml" src="https://evil.example/a.png"/>'),
+    S('<x:img xmlns:x="urn:x" src="https://evil.example/a.png"/>'),
+    S('<a href="#a"><set attributeName="href" to="javascript&#58;alert(1)"/></a>'),
+    S('<a href="#a"><set attributeName="xlink:href" to="#b"/></a>'),
+    S('<a href="#a"><animate attributeName="href" values="https://evil.example"/></a>'),
+    S('<animate attributeName="fill" values="u:x"/>'),
+    S('<style>@\\69mport "https://evil.example/c.css";</style>'),
+    S('<style>rect{fill:u\\72l(https://evil.example/f)}</style>'),
+    S('<style>rect{background:image-set("https://evil.example/f.png" 1x)}</style>'),
+    S('<rect style="fill:-webkit-image-set(\'https://evil.example/f.png\' 1x)"/>'),
+    S('<rect fill="&#x75;rl(https://evil.example/f)"/>'),
+    S('<g xml:base="https://evil.example/"><use href="#a"/></g>'),
+  ];
+  for (const svg of refused) {
+    const r = L.sanitizeSvg(svg);
+    assert.equal(r.ok, false, svg);
+    const up = await L.validateLogo({ entity_key: "synth_x", mime: "image/svg+xml", data_base64: Buffer.from(svg).toString("base64") });
+    assert.equal(up.ok, false, `validateLogo: ${svg}`);
+  }
+  // Ordinary logos still pass byte for byte (gradients, clip paths, a style block, a same-document link, AT&amp;T text).
+  const fine = S('<defs><clipPath id="c"><rect width="4" height="4"/></clipPath><style>.a{fill:#123}</style></defs><g clip-path="url(#c)"><path class="a" d="M0 0h4v4z"/></g><text>AT&amp;T</text><use href="#c"/>');
+  assert.deepEqual(L.sanitizeSvg(fine), { ok: true, svg: fine });
 });
 
 test("LG-4: the portal routes: session only, one bounded index read, immutable only with its own ?v, SVG CSP, 404 and fail-open", async () => {
