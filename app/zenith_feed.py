@@ -236,11 +236,27 @@ def segment_tickers(tickers, segment: str | None, ai_apps) -> list:
     return [t for t in tickers or [] if segment_of(t, ai_apps) == segment]
 
 
+def segment_picks(picks, segment: str | None, ai_apps) -> tuple[list, list]:
+    """The Companies filter's picks split by segment: (kept, dropped). A pick outside the chosen segment is
+    dropped, so the feed, the near-miss shelf and the site changes all follow the same names. All (or no
+    mapping) keeps every pick."""
+    picks = list(picks or [])
+    if segment not in ("physical_ai", "ai_apps") or ai_apps is None:
+        return picks, []
+    return [p for p in picks if segment_of(p, ai_apps) == segment], [p for p in picks if segment_of(p, ai_apps) != segment]
+
+
+def _waiting_since(r: dict) -> str:
+    """When a waiting row started waiting, as /v1/brief's oldest counts it: the later of nm_first_seen and ingested_at."""
+    return max(str(r.get("nm_first_seen") or ""), str(r.get("ingested_at") or ""))
+
+
 def brief_for_segment(data: dict, segment: str | None, ai_apps) -> dict:
     """The /v1/brief answer narrowed to one segment, as a copy: Leads and Digests, counterparty rows,
     the waiting rows, the next 7 days, council outcomes and the picks to label keep that segment's
     tickers only; the waiting count becomes the rows kept, marked "more" when the server's list was full
-    (BRIEF_WAITING_ROWS), and the oldest is the kept rows' oldest. Health stays whole. All (or no mapping)
+    (BRIEF_WAITING_ROWS), and the oldest is the kept rows' oldest by the server's rule (the later of
+    nm_first_seen and ingested_at, per row). Health stays whole. All (or no mapping)
     returns the answer itself, unchanged."""
     if segment not in ("physical_ai", "ai_apps") or ai_apps is None or not isinstance(data, dict):
         return data
@@ -253,7 +269,7 @@ def brief_for_segment(data: dict, segment: str | None, ai_apps) -> dict:
     if isinstance(w, dict):
         listed = [r for r in w.get("items") or [] if isinstance(r, dict)]
         items = [r for r in listed if keep(r)]
-        seen = sorted(str(r["nm_first_seen"]) for r in items if r.get("nm_first_seen"))
+        seen = sorted(s for s in map(_waiting_since, items) if s)
         out["waiting"] = {**w, "items": items, "count": len(items), "oldest": seen[0] if seen else None,
                           "segment": segment, "more": len(listed) >= BRIEF_WAITING_ROWS}
     return out
@@ -2861,6 +2877,12 @@ def render(page: FeedPage) -> None:
             segment, ai_apps = segment_control(st, "cov-segment")
             options = segment_tickers(options, segment, ai_apps)
         fkey = f"{page.kind}-filter"
+        # A segment switch drops the picks of the other segment (said once, here), so the feed, the shelf and
+        # the site changes follow the same names.
+        kept, dropped = segment_picks(st.session_state.get(fkey), segment, ai_apps)
+        if dropped:
+            st.session_state[fkey] = kept
+            st.caption(f"Cleared from the filter (not {SEGMENT_TEXT[segment]}): {', '.join(map(str, dropped))}.")
         # Keep a selected name that has dropped out of the list selectable.
         options += [n for n in st.session_state.get(fkey) or [] if n not in options]
         picked = st.multiselect(page.filter_label, options, key=fkey, placeholder=page.filter_placeholder,

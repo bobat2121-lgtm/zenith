@@ -41,7 +41,7 @@ import { liftOn, loadLift } from "./lift.js";
 import { dupFoldOn } from "./view-switches.js";
 import { dupGuardSql, shownDupSql, groupFolds, foldOf, readRows, DUP_CHECK_TEXT } from "./dup-fold.js";
 import { viewSegment, segmentChips, segmentParam } from "./portal-segment.js";
-import { ALL, SEGMENT_LABEL } from "./segments.js";
+import { ALL, SEGMENT_LABEL, segmentShownGradeSql } from "./segments.js";
 
 export const TODAY_MAX_DAYS = 14;
 export const T1_LIMIT = 400;      // one statement, rejects included (sorted last)
@@ -57,7 +57,9 @@ const PATH = "/p/today";
 // The band /v1/feed shows (index.js feed): an undated stored lead is a Digest.
 const SHOWN_BAND = "CASE WHEN g.band = 'lead' AND i.published IS NULL THEN 'digest' ELSE g.band END";
 
-export function cardsSql(tickers, muted, { owner = false } = {}) {
+// shown: the SQL id of the grade each item shows (All: its primary grade; a segment view: segments.js
+// segmentShownGradeSql, so an item graded for names in both segments is a card in both).
+export function cardsSql(tickers, muted, { owner = false, shown = "i.grade_id" } = {}) {
   const mute = typeof muted === "string" && muted ? `AND i.source_key NOT IN ${muted}` : "";
   // OWNER_GRADES=on only: the latest label's owner grade, the same subquery as the label's.
   const ownerCol = owner ? `,
@@ -65,7 +67,7 @@ export function cardsSql(tickers, muted, { owner = false } = {}) {
   return `SELECT i.id, i.ticker, i.title, i.url, i.source_key, i.role, i.state, i.nm_first_seen, i.published,
        g.ticker AS grade_ticker, g.score, ${SHOWN_BAND} AS band, g.why, g.note_hook, g.event_type, g.read_source,
        (SELECT f.label FROM feedback f WHERE f.item_id = i.id AND f.ticker = COALESCE(g.ticker, i.ticker) ORDER BY f.id DESC LIMIT 1) AS label${ownerCol}
-  FROM items i LEFT JOIN grades g ON g.id = i.grade_id
+  FROM items i LEFT JOIN grades g ON g.id = ${shown}
  WHERE i.nm_first_seen >= ?1 AND i.nm_first_seen < ?2 AND i.state != 'skipped' AND NOT ${HELD_SQL("i.")}
    AND (g.band IS NULL OR g.band != 'duplicate') AND COALESCE(g.ticker, i.ticker) IN ${universeSql(tickers)}
    ${mute}
@@ -212,7 +214,12 @@ export async function todayView(vctx) {
   // The segment's covered tickers (All: vctx.tickers as given); every read below uses them.
   const seg = viewSegment(vctx);
   const { tickers } = seg;
-  const segP = segmentParam(seg.segment);
+  const segP = segmentParam(seg);
+  // The grade each item shows: All, its primary grade (the statements as they were); a segment, that segment's
+  // grade (segmentShownGradeSql), so a card graded for names in both segments is in both views.
+  const shown = seg.segment === ALL ? "i.grade_id" : segmentShownGradeSql(universeSql(tickers));
+  // The not-shown line counts a card of the other segment as neither shown here nor outside coverage.
+  const covered = vctx.tickers || [];
   const range = parseRange(url, { now, def: "today", maxDays: TODAY_MAX_DAYS });
   const showRejects = url.searchParams.get("rejects") === "1";
   const db = env.DB;
@@ -220,14 +227,14 @@ export async function todayView(vctx) {
   const on = raiseOn(env);
   // Owner grades: OWNER_GRADES exactly "on" (owner-grades.js ownerGradesOn, written inline as lift.js does).
   let owner = env?.OWNER_GRADES === "on";
-  const t1 = (own) => db.prepare(cardsSql(tickers, muted, { owner: own })).bind(range.fromIso, range.toIso).all();
+  const t1 = (own) => db.prepare(cardsSql(tickers, muted, { owner: own, shown })).bind(range.fromIso, range.toIso).all();
   const [rowsRes, queue, runsRes, raisedRes, shelfRes] = await Promise.all([
     // Fail-open (owner grades only): if T1 with the owner_score column fails, T1 again without it and no owner placement.
     owner ? (async () => t1(true))().catch((e) => { raiseWarnOnce("today", e); owner = false; return t1(false); }) : t1(false),
     db.prepare(queueSql(tickers)).first(),
     db.prepare(RUNS_SQL).all(),
     // Fail-open: a T4 failure (in prepare, bind or all) regroups the range's own cards only.
-    on ? Promise.resolve().then(() => db.prepare(raisedSql(tickers, muted, { owner })).bind(range.fromIso, range.toIso).all())
+    on ? Promise.resolve().then(() => db.prepare(raisedSql(tickers, muted, { owner, shown })).bind(range.fromIso, range.toIso).all())
       .catch((e) => { raiseWarnOnce("today", e); return null; }) : null,
     // The near-miss strip: the 14 days before the range (fail-open: no strip).
     shelfRows(db, env, { tickers, muted, now, from: range.fromIso }),
@@ -261,7 +268,8 @@ export async function todayView(vctx) {
   const shownSections = groups.length ? groups.map(([label, list]) => html`<h2>${label}</h2>${list.map(cardF)}`) : [html`<p class="empty">No cards in this range.</p>`];
   if (aloneSection) shownSections.splice(groups.length ? groups.filter(([label]) => label !== "Waiting for a grade").length : 1, 0, aloneSection);
   // The not-shown read runs after T6, so it stays the statement just before the view counter.
-  const hidden = ledger === "all" ? await loadNotShown(db, tickers, muted, range, SHOWN_BAND) : null;
+  const hidden = ledger === "all" ? await loadNotShown(db, tickers, muted, range, SHOWN_BAND,
+    seg.segment === ALL ? null : { shown, covered }) : null;
 
   const rangeKeep = range.key === "custom" ? { start: range.start, end: range.end } : { range: range.key };
   const chips = segmentChips(seg, PATH, { ...rangeKeep, rejects: showRejects ? "1" : null });

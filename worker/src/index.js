@@ -90,7 +90,7 @@ import { liftOn, loadLift, liftSql, cardLift, liftPreview } from "./lift.js"; //
 import { dupGuardSql, guardRowsSql, readRows, mergeGuardRows, loadFolds, foldOf, DUP_HIDE_SQL } from "./dup-fold.js";
 import { dupFoldOn, segmentFilterOn } from "./view-switches.js";
 // The segment filter (segments.js): GET /v1/feed?segment=physical_ai|ai_apps narrows the feed to that segment.
-import { parseSegment, segmentTickers, ALL as SEGMENT_ALL } from "./segments.js";
+import { parseSegment, segmentTickers, segmentShownGradeSql, ALL as SEGMENT_ALL } from "./segments.js";
 // Phase 2: the golden-set replay harness (migration 0018).
 import { replayClaim, replaySubmit, replayRoute, adminReplay, goldenLoad } from "./replay.js";
 // Phase 2: the read-time rarity class (rarity.js); nothing is stored.
@@ -412,10 +412,13 @@ async function feed(env, url, opts = {}) {
   const where = [], binds = [];
   const ticker = (q.get("ticker") || "").toUpperCase();
   // segment=physical_ai or ai_apps (SEGMENT_FILTER on unless "off"): the shown grade's ticker must be in that segment.
-  // Absent or any other value: the statement and the answer are exactly today's (no segment key).
+  // With no ticker, the grade shown is the segment's own (segments.js segmentShownGradeSql), so an item graded for
+  // names in both segments is a card in both. Absent or any other value: the statement and the answer are exactly
+  // today's (no segment key).
   const segment = segmentFilterOn(env) ? parseSegment(q.get("segment")) : SEGMENT_ALL;
   const shownUniverse = segment === SEGMENT_ALL ? IN_UNIVERSE : universeSql(segmentTickers(COVERED.tickers, segment));
-  const gradeJoin = ticker ? `LEFT JOIN grades g ON g.id = ${SHOWN_GRADE}` : "LEFT JOIN grades g ON g.id = i.grade_id";
+  const shownId = ticker ? SHOWN_GRADE : segment === SEGMENT_ALL ? "i.grade_id" : segmentShownGradeSql(shownUniverse);
+  const gradeJoin = `LEFT JOIN grades g ON g.id = ${shownId}`;
   const joinBinds = ticker ? [ticker] : [];
   // Labels belong to the grade shown: the item under the ticker it is shown for.
   const LABEL_OF = "f.item_id = i.id AND f.ticker = COALESCE(g.ticker, i.ticker)";
@@ -518,7 +521,7 @@ async function feed(env, url, opts = {}) {
   // DUP_FOLD: the duplicates shown on their own, a second fail-open statement outside LIMIT (none for sort=to_label:
   // a duplicate has no score). The base's filters and paging; the grade the base shows, written as a condition.
   const alone = fold && !withDups && !toLabel ? await readRows(env.DB, guardRowsSql({ pipeline: "coverage", select: cols,
-    shown: ticker ? `g.id = ${SHOWN_GRADE}` : "i.grade_id = g.id", joins: labelJoin, where: where.filter((w) => w !== DUP_HIDE_SQL), guard }),
+    shown: ticker ? `g.id = ${SHOWN_GRADE}` : segment === SEGMENT_ALL ? "i.grade_id = g.id" : `g.id = ${shownId}`, joins: labelJoin, where: where.filter((w) => w !== DUP_HIDE_SQL), guard }),
   [...pinBinds, ...joinBinds, ...binds], "feed guard rows") : null;
   const liftField = liftOn(env);
   for (const r of alone?.length ? [...rows, ...alone] : rows) {

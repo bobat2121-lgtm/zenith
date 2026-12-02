@@ -4401,6 +4401,18 @@ class SegmentPure(unittest.TestCase):
         self.assertEqual(data["waiting"]["count"], 3, "the answer itself is not changed")
         full = {"waiting": {"items": [{"ticker": "RCAT"}] * zf.BRIEF_WAITING_ROWS}}
         self.assertTrue(zf.brief_for_segment(full, "physical_ai", SYN_AI_APPS)["waiting"]["more"])
+        # The oldest follows /v1/brief: per row the later of nm_first_seen and ingested_at, then the earliest.
+        late = {"waiting": {"items": [
+            {"ticker": "UMAC", "nm_first_seen": "2026-11-20T00:00:00Z", "ingested_at": "2026-11-24T00:00:00Z"},
+            {"ticker": "UMAC", "nm_first_seen": "2026-11-22T00:00:00Z", "ingested_at": "2026-11-21T00:00:00Z"}]}}
+        self.assertEqual(zf.brief_for_segment(late, "ai_apps", SYN_AI_APPS)["waiting"]["oldest"], "2026-11-22T00:00:00Z")
+
+    def test_segment_picks(self):
+        self.assertEqual(zf.segment_picks(["RCAT", "UMAC"], "ai_apps", SYN_AI_APPS), (["UMAC"], ["RCAT"]))
+        self.assertEqual(zf.segment_picks(["RCAT", "UMAC"], "physical_ai", SYN_AI_APPS), (["RCAT"], ["UMAC"]))
+        self.assertEqual(zf.segment_picks(["RCAT", "UMAC"], "all", SYN_AI_APPS), (["RCAT", "UMAC"], []))
+        self.assertEqual(zf.segment_picks(["RCAT"], "ai_apps", None), (["RCAT"], []))
+        self.assertEqual(zf.segment_picks(None, "ai_apps", SYN_AI_APPS), ([], []))
 
     def test_segment_applied(self):
         self.assertTrue(zf.segment_applied([{"segment": "ai_apps"}], "ai_apps"))
@@ -4441,6 +4453,25 @@ class SegmentPages(AppBase):
         self.assertEqual(self.api.feed_calls("/v1/feed")[-1]["segment"], "physical_ai")
         self.assertEqual(self.at.multiselect(key="cov-filter").options, ["RCAT", "KTOS"])
         self.assertEqual(len(self.cards()), 2)
+
+    def test_a_pick_of_the_other_segment_is_cleared_on_a_switch(self):
+        self.api.segment_map = SYN_AI_APPS
+        self.run_app()
+        self.at.multiselect(key="cov-filter").set_value(["RCAT"])
+        self.run_app()
+        self.assertEqual(self.api.feed_calls("/v1/feed")[-1].get("ticker"), "RCAT")
+        self.at.segmented_control(key="cov-segment").set_value("ai_apps")
+        self.run_app()
+        self.assertEqual(self.at.multiselect(key="cov-filter").value, [])
+        self.assertEqual(self.at.multiselect(key="cov-filter").options, ["UMAC"])
+        self.assertIn("Cleared from the filter (not AI Apps): RCAT.", [c.value for c in self.at.caption])
+        last = self.api.feed_calls("/v1/feed")[-1]
+        self.assertEqual((last.get("segment"), last.get("ticker")), ("ai_apps", None))
+        self.assertEqual(self.api.feed_calls("/v1/site-changes")[-1]["tickers"], "UMAC")
+        self.assertEqual(self.api.feed_calls("/v1/near-miss")[-1]["tickers"], "UMAC")
+        cards = self.cards()
+        self.assertEqual(len(cards), 1)
+        self.assertIn(">UMAC<", cards[0])
 
     def test_an_older_zenith_core_shows_every_card_and_says_so(self):
         self.run_app()
