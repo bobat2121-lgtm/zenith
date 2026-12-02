@@ -56,12 +56,27 @@ export function planPoll(event, w, now) {
 
 const blocked = (status) => status === "http_403" || status === "http_429";
 
-// After the index request -> { status, next, candidate?: url, watch_status? }.
+// A rejected candidate page (another call's header, a parse rejection, another company) is remembered by a
+// short hash of its URL after the status ("header_mismatch#1a2b3c4d"); the index entry naming that same URL is
+// then not taken again, so a page that can never pass is not fetched again every other tick. A different URL
+// for the call is taken as usual. The tag lasts while poll_last_status keeps it (a later wait replaces it).
+export function urlTag(url) {
+  let h = 0x811c9dc5;                       // FNV-1a, 32 bits
+  for (const c of String(url ?? "")) { h ^= c.codePointAt(0); h = Math.imul(h, 0x01000193) >>> 0; }
+  return h.toString(16).padStart(8, "0");
+}
+const tagOf = (status) => /#([0-9a-f]{8})$/.exec(String(status ?? ""))?.[1] ?? null;
+const rejected = (status, url, next) => ({ status: `${String(status).slice(0, 51)}#${urlTag(url)}`, next, clear: true });
+
+// After the index request -> { status, next, candidate?: url, watch_status? }. An entry whose page was rejected is not taken again.
 export function afterIndex(event, w, res, now) {
   const status = String(res?.status ?? "error");
   if (status === "ok") {
     const m = matchEntry(parseIndex(res.html, slugOf(w?.transcript_source)), event);
-    return m ? { status: "entry_found", next: iso(now), candidate: m.url } : { status: "no_entry", next: nextPollAt(event, now) };
+    if (!m) return { status: "no_entry", next: nextPollAt(event, now) };
+    const tag = tagOf(event?.poll_last_status);
+    if (tag && tag === urlTag(m.url)) return { status: `entry_rejected#${tag}`, next: nextPollAt(event, now) };
+    return { status: "entry_found", next: iso(now), candidate: m.url };
   }
   if (status === "http_404") return { status, next: nextPollAt(event, now), watch_status: "not_found" };
   if (blocked(status)) return { status, next: waitAt(now) };
@@ -79,10 +94,10 @@ export function afterPage(event, w, res, now) {
   }
   const h = pageHeader(res.html);
   const url = String(event?.transcript_candidate_url ?? res.finalUrl ?? "");
-  if (!matchEntry([{ url, label: h.h1, date: h.date }], event)) return { status: "header_mismatch", next: nextPollAt(event, now), clear: true };
+  if (!matchEntry([{ url, label: h.h1, date: h.date }], event)) return rejected("header_mismatch", url, nextPollAt(event, now));
   const p = parseTranscriptPage(res.html, { ticker: w?.ticker || null, label: h.h1, date: h.date });
-  if (p.status === "rejected") return { status: p.reason, next: nextPollAt(event, now), clear: true };
+  if (p.status === "rejected") return rejected(p.reason, url, nextPollAt(event, now));
   if (p.status === "not_ready") return { status: "not_ready", next: nextPollAt(event, now) };
-  if (!entityOk(p.text, w)) return { status: "entity", next: nextPollAt(event, now), clear: true };
+  if (!entityOk(p.text, w)) return rejected("entity", url, nextPollAt(event, now));
   return { status: "found", next: null, transcript: { ...capText(p.text), url: res.finalUrl || url, title: SA_TEXT_TITLE } };
 }

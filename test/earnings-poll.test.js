@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { hookJsonImports, zenithDb } from "./helpers/worker-env.js";
 import { insertRow, rows, roundTrips, addItem, filing, edgarIndexHtml, releaseHtml } from "./helpers/earnings-fixtures.js";
-import { nextPollAt, planPoll } from "../worker/src/earnings-poll.js";
+import { nextPollAt, planPoll, urlTag } from "../worker/src/earnings-poll.js";
 import { fetchCapped, hostOpen, takeSlots, HOSTS, HOUR_RESERVE_SQL } from "../worker/src/earnings-net.js";
 import { PAGE_UA } from "../worker/src/excerpt.js";
 
@@ -165,9 +165,51 @@ test("poll outcomes: no entry yet, a page not ready (kept), a page of another ca
     await tick(env2, g);
     assert.deepEqual(g.urls(), [PAGE], status);
     e = event(env2, id2);
-    assert.deepEqual([e.state, e.poll_last_status, e.transcript_candidate_url, e.poll_count], ["released", status, kept, 1], status);
+    const tagged = kept ? status : `${status}#${urlTag(PAGE)}`;   // a rejected page is remembered by its URL tag
+    assert.deepEqual([e.state, e.poll_last_status, e.transcript_candidate_url, e.poll_count], ["released", tagged, kept, 1], status);
     assert.equal(q(env2, "SELECT COUNT(*) n FROM earnings_texts")[0].n, 0, status);
   }
+});
+
+test("poll: a rejected page is not fetched again when the index lists the same URL; a new URL for the call is taken", async () => {
+  for (const [status, html] of [["header_mismatch", PAGE_HTML.replace("Nov 10, 2026", "Aug 11, 2026")],
+    ["entity", PAGE_HTML.replace(/Testco/g, "Otherco").replace("(TST)", "(TST) ")]]) {
+    const env = newEnv();
+    const id = released(env, { transcript_candidate_url: PAGE });
+    fresh(env);
+    const f = stub({ ...SA_ROUTES, [PAGE]: { body: html } });
+    let now = T0;
+    await tick(env, f, now);                                   // the page: rejected, cleared, tagged
+    let e = event(env, id);
+    assert.deepEqual([e.poll_last_status, e.transcript_candidate_url], [`${status}#${urlTag(PAGE)}`, null], status);
+    for (let k = 0; k < 4; k++) {                              // the index still lists the same URL: no candidate, no page request
+      now = Date.parse(event(env, id).poll_next_at) + 1000;
+      const r = await tick(env, f, now);
+      e = event(env, id);
+      assert.deepEqual([e.poll_last_status, e.transcript_candidate_url, e.poll_next_at], [`entry_rejected#${urlTag(PAGE)}`, null, nextPollAt(e, now)], status);
+      assert.equal(r.poll.statuses.entry_rejected, 1, status);
+    }
+    assert.deepEqual(f.urls(), [PAGE, INDEX, INDEX, INDEX, INDEX], status);
+    const NEW = `${SA}/stocks/tst/transcripts/1004-q3-2026/`;  // the index now names another page for the call: taken
+    const g = stub({ ...SA_ROUTES, [INDEX]: { body: INDEX_HTML.replaceAll("1003-q3-2026", "1004-q3-2026") } });
+    now = Date.parse(event(env, id).poll_next_at) + 1000;
+    await tick(env, g, now);
+    e = event(env, id);
+    assert.deepEqual([e.poll_last_status, e.transcript_candidate_url, e.poll_next_at], ["entry_found", NEW, iso(now)], status);
+  }
+});
+
+test("poll: no time left to read robots.txt: no request, no write, the events stay due", async () => {
+  const env = newEnv();
+  const id = released(env);
+  const before = event(env, id);
+  const f = stub(SA_ROUTES);
+  const r = await earningsTick(env, { now: T0, fetchImpl: f, deadlineMs: 5000 });
+  assert.equal(f.calls.length, 0);
+  assert.equal(r.poll.waiting, 1);
+  assert.deepEqual(r.poll.statuses, {});
+  const e = event(env, id);
+  assert.deepEqual([e.poll_next_at, e.poll_last_status, e.poll_count, e.updated_at], [before.poll_next_at, before.poll_last_status, before.poll_count, before.updated_at]);
 });
 
 test("EP-5: 48 h after the call the event is transcript_missing with no request", async () => {

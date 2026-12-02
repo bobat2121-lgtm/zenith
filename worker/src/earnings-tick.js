@@ -13,7 +13,7 @@
 //               resumes it. Every Stock Analysis request obeys robots.txt and the host caps (earnings-net.js);
 //     fire    - summarize only: start the summary routine for each event whose first take (release text) or
 //               full summary (full-source text) is due, deduped, re-fired once, capped (earnings-fire.js);
-//     house   -expected events with no release in 14 days close; released events with no transcript 48 h
+//     house   - expected events with no release in 14 days close; released events with no transcript 48 h
 //               after the call are marked missing; candidates pending for 48 h expire.
 // Silent, bounded and fail-open: a cooperative deadline (EARNINGS_MS) and an outer race 1 s later; the
 // caller logs one line only when something changed. Writes only earnings_* tables; never reads or writes
@@ -146,7 +146,14 @@ async function releaseStage(env, ctx) {
   if (!ctx.watches) await loadWatches(env, ctx);
   for (const c of due) {
     if (ctx.left() < 500) { out.waiting++; continue; }
-    const res = await processCandidate(env, ctx, c);
+    // One candidate that throws (a bad stored value, a write the database refuses) spends a try and moves
+    // its next_at, so it neither blocks the candidates behind it nor re-fetches every tick.
+    let res;
+    try { res = await processCandidate(env, ctx, c); }
+    catch (e) {
+      warnOnce("release candidate", e);
+      try { res = await failCandidate(env, ctx, c, "error_internal"); } catch { res = { failed: true }; }
+    }
     if (res.attached) out.attached++;
     else if (res.status === "not_results") out.not_results++;
     else if (res.wait) out.waiting++;
@@ -311,7 +318,9 @@ async function releaseText(env, ctx, c, w) {
   if (page.status !== "ok") return { fail: page.status };
   const t = earningsHtmlText(page.html);
   if (t.chars < MIN_FETCHED_CHARS) return { fail: "empty" };
-  return { release: { ...t, source: "ir", url: page.finalUrl || c.url, title: c.title, fetched_at: ctx.at }, remarks: [] };
+  // The page's own URL after redirects, unless it is longer than a stored URL may be.
+  const url = page.finalUrl && page.finalUrl.length <= 2000 ? page.finalUrl : c.url;
+  return { release: { ...t, source: "ir", url, title: c.title, fetched_at: ctx.at }, remarks: [] };
 }
 
 // The EX-99.2 / EX-99.3 rows: a description that reads as remarks is fetched and kept; another description
@@ -393,9 +402,9 @@ async function pollStage(env, ctx) {
   if (!ctx.watches) await loadWatches(env, ctx);
   const writes = [];
   const eventWrite = (e, { next = null, status, candidate, requested = 0, missing = 0 }) => {
-    const s = String(status).slice(0, 60);
+    const s = String(status).slice(0, 60), k = s.split("#")[0];   // counted without a rejected page's URL tag
     writes.push(db.prepare(S.EVENT_POLL_SQL).bind(e.id, next, s, candidate === undefined ? 0 : 1, candidate ?? null, requested, ctx.at, missing));
-    out.statuses[s] = (out.statuses[s] || 0) + 1;
+    out.statuses[k] = (out.statuses[k] || 0) + 1;
   };
   const wait = (e, status) => { out.waiting++; eventWrite(e, { next: waitAt(ctx.now), status }); };
   const watchStatus = (w, status) => {
@@ -413,7 +422,8 @@ async function pollStage(env, ctx) {
   }
   if (reqs.length) {
     const gate = await hostOpen(env, ctx, SA_HOST, SA);
-    if (gate.refused) { for (const r of reqs) wait(r.e, gate.refused); reqs = []; }
+    if (gate.refused === "deadline") { out.waiting += reqs.length; reqs = []; }   // no time for robots.txt: no write, still due
+    else if (gate.refused) { for (const r of reqs) wait(r.e, gate.refused); reqs = []; }
     else {
       reqs = reqs.filter((r) => {
         if (robotsAllowed(gate.row, r.plan.url)) return true;

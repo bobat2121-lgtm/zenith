@@ -109,7 +109,7 @@ export const HOUSE_EXPIRE_SQL = "UPDATE earnings_candidates SET status = 'expire
 // Released events due a poll, oldest first; watches with no transcript source, a disabled watch, or a source
 // the probe found missing or robots refused are left out. ?1 now
 export const DUE_EVENTS_SQL = `SELECT e.id, e.watch_id, e.pipeline, e.subject, e.period_key, e.state, e.release_at, e.call_at, e.poll_next_at, e.poll_count,
-  e.transcript_candidate_url FROM earnings_events e JOIN earnings_watch w ON w.id = e.watch_id
+  e.poll_last_status, e.transcript_candidate_url FROM earnings_events e JOIN earnings_watch w ON w.id = e.watch_id
   WHERE e.state = 'released' AND e.poll_next_at <= ?1 AND w.enabled = 1 AND w.transcript_source IS NOT NULL
     AND w.transcript_status NOT IN ('disallowed','not_found')
   ORDER BY e.poll_next_at, e.id LIMIT 8`;

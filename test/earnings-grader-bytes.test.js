@@ -192,6 +192,14 @@ async function run(on, extra = {}, { ticks = 0, seen = [], prep = null, after = 
 }
 
 const EARNINGS_TABLE = new RegExp(`\\b(${EARNINGS_TABLES.join("|")})\\b`);
+
+test("EG-1: the earnings-table guard matches every table name as a word and nothing longer", () => {
+  for (const t of EARNINGS_TABLES) {
+    assert.match(`SELECT * FROM ${t} WHERE 1`, EARNINGS_TABLE, t);
+    assert.doesNotMatch(`group:${t}x`, EARNINGS_TABLE, `${t}x`);
+  }
+  assert.doesNotMatch("SELECT key, value FROM zenith_state", EARNINGS_TABLE);
+});
 const GRADER_ROUTES = ["POST /v1/queue/claim", "POST /v1/aux/claim", "GET /v1/recent", "GET /v1/aux/recent", "GET /v1/labels", "GET /v1/aux/labels",
   "GET /v1/rubric", "GET /v1/rubric/TST", "GET /v1/rubric/peers", "GET /v1/rubric/aux", "GET /v1/stats", "GET /v1/calendar", "GET /v1/calibration",
   "POST /v1/replay/claim", "POST /v1/headlines/claim", "POST /v1/more (map)"];
