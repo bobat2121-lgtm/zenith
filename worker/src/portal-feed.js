@@ -17,6 +17,8 @@ import { html, itemCard } from "./portal-html.js";
 import { denied } from "./portal-stub.js";
 import { fmtAge, etParts } from "./et.js";
 import { nearMissRoute } from "./near-miss.js";
+// Eclipse: Next up (the corporate events of the next 30 days, per tab), the rail and the phone strip.
+import { loadNextUp, nextUpRail, nextUpStrip } from "./portal-nextup.js";
 
 export const MODES = [["foryou", "For You"], ["latest", "Latest"]];
 // For You's one line on both tabs, and the name the page gives it.
@@ -234,8 +236,10 @@ function feedView(key) {
       console.error("portal view failed", `${key} feed`);
       data = null;
     }
-    const strip = null;
-    const rail = (items) => html`${items && st.mode === "foryou" ? countsTile(items) : ""}`;
+    // Next up (fail-open inside: a failed read leaves that part out).
+    const nu = await loadNextUp(vctx, page.kind).catch(() => null);
+    const strip = nu ? nextUpStrip(nu, { now }) : null;
+    const rail = (items) => html`${items && st.mode === "foryou" ? countsTile(items) : ""}${nu ? nextUpRail(nu, { now }) : ""}`;
     if (!data) {
       return { title: page.title, active: key, head, rail: rail(null),
         body: html`${strip ? strip.strip : ""}${line}<p class="empty">${page.name} feed unavailable. Try again.</p>${strip ? strip.sheet : ""}` };
