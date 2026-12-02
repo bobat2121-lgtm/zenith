@@ -127,7 +127,7 @@ test("FD-1: For You on Coverage and Auxiliary asks the feed for min_score=60 wha
       const r = await F[key === "aux" ? "auxView" : "coverageView"]({ auth: { ok: true }, env, url: new URL(`${ORIGIN}${page}${q}`), now: Date.now(), feeds });
       assert.deepEqual(sent, [q === "?mode=latest" ? "order=newest&limit=40" : "min_score=60&limit=40"], `${page}${q}`);
       assert.match(String(r.head), /aria-label="Sort"/, `${page}${q}: the page drew its For You / Latest switch beside the title`);
-      assert.equal(/Balanced 60\+/.test(String(r.body)), q !== "?mode=latest", `${page}${q}: For You names its line`);
+      assert.doesNotMatch(String(r.body), /Cards graded \d+ and up|<span class="chip"><i><\/i>Balanced/, `${page}${q}: no For You caption (owner, 2026-12-02)`);
       assert.doesNotMatch(String(r.body), /aria-label="Signal"|Broad|Tight|Lead 90\+|Balanced 70/, `${page}${q}: no Signal choice`);
     }
   }
@@ -139,7 +139,7 @@ test("FD-1: the default is For You at Balanced 60+, Latest includes pending rows
   const fy = await open(env, "/p/coverage");
   assert.deepEqual(cardIds(fy.text), [ids.lead, ids.d74, ids.d85, ids.b65].sort((a, b) => (a === ids.lead ? -1 : b === ids.lead ? 1 : b - a)), "the Lead pinned first, then newest");
   assert.match(fy.text, /<nav class="modes" aria-label="Sort"><a href="\/p\/coverage" aria-current="page">For You<\/a><a href="\/p\/coverage\?mode=latest">Latest<\/a><\/nav>/);
-  assert.match(fy.text, /<p class="feedcap"><span class="chip"><i><\/i>Balanced 60\+<\/span><span>Cards graded 60 and up, recent Leads first\.<\/span><\/p>/, "the view's line is named");
+  assert.doesNotMatch(fy.text, /Cards graded 60 and up|recent Leads first\./, "For You draws no caption line (owner, 2026-12-02)");
   for (const page of ["/p/coverage", "/p/aux", "/p/coverage?signal=90", "/p/aux?signal=80"]) {
     const t = (await open(env, page)).text;
     assert.doesNotMatch(t, /aria-label="Signal"/, `${page}: no Signal selector`);

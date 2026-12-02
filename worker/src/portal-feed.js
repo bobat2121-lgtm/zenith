@@ -226,7 +226,7 @@ function feedView(key) {
     const returnTo = hrefOf(page.path, st);
     const modes = MODES.map(([m, label]) => html`<a href="${hrefOf(page.path, { ...st, mode: m, limit: PAGE_SIZE })}"${
       m === st.mode ? html` aria-current="page"` : ""}>${label}</a>`);
-    const line = st.mode === "foryou" ? html`<p class="feedcap"><span class="chip"><i></i>${FOR_YOU_LABEL}</span><span>Cards graded ${FOR_YOU_MIN} and up, recent Leads first.</span></p>` : "";
+    // For You draws no caption line (owner, 2026-12-02); FOR_YOU_MIN still sets what the feed is asked for.
     const head = html`<nav class="modes" aria-label="Sort">${modes}</nav>`;
     const feed = vctx.feeds && typeof vctx.feeds[page.feed] === "function" ? vctx.feeds[page.feed] : null;
     let data = null;
@@ -242,7 +242,7 @@ function feedView(key) {
     const rail = (items) => html`${items && st.mode === "foryou" ? countsTile(items) : ""}${nu ? nextUpRail(nu, { now }) : ""}`;
     if (!data) {
       return { title: page.title, active: key, head, rail: rail(null),
-        body: html`${strip ? strip.strip : ""}${line}<p class="empty">${page.name} feed unavailable. Try again.</p>${strip ? strip.sheet : ""}` };
+        body: html`${strip ? strip.strip : ""}<p class="empty">${page.name} feed unavailable. Try again.</p>${strip ? strip.sheet : ""}` };
     }
     const ctx = { now, returnTo, grade: vctx.grade ?? null, raiseOn: data.raise_on === true };
     const shelf = await nearShelf(vctx, page, st, ctx);
@@ -257,7 +257,7 @@ function feedView(key) {
       ? html`<p><a class="loadmore" href="${hrefOf(page.path, { ...st, limit: st.limit + PAGE_SIZE })}">Load more</a></p>` : "";
     const empty = html`<p class="empty">Nothing here yet. The grader routine runs hourly; ungraded items show in Latest.</p>`;
     return { title: page.title, active: key, head, rail: rail(items),
-      body: html`${strip ? strip.strip : ""}${line}${shelf}${cards.length ? cards : empty}${more}${strip ? strip.sheet : ""}` };
+      body: html`${strip ? strip.strip : ""}${shelf}${cards.length ? cards : empty}${more}${strip ? strip.sheet : ""}` };
   };
 }
 

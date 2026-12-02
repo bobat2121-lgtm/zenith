@@ -5,6 +5,7 @@
 //        SHA-256 of the full document of every listed page, and the status, body and prepared SQL texts of every
 //        listed label POST (JSON and form), with the rows they store. Re-recorded for Eclipse: only the page digests
 //        and the two HTML "Not saved" form answers changed; every JSON answer, statement and stored row is the same.
+//        Re-recorded again for the self-hosted fonts (FONT_CSS at the head of the style block): the same entries only.
 //  PG-1: switch off (unset or not exactly "on"): every recorded entry is equal; every card has the Grade panel and no
 //        label button.
 //  PG-2: itemCard with grade null and page with owner false are byte-equal to the calls without them.
