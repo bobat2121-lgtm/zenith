@@ -13,7 +13,7 @@
 // competitor list) is bound as a parameter.
 import AUX from "./aux-sources.json";
 import { INDUSTRY } from "./rubric.generated.js";
-import { HELD_SQL, auxBandShownSql, universeSql } from "./lib.js";
+import { HELD_SQL, auxBandShownSql, universeSql, ownNewsSql } from "./lib.js";
 import { OFFICIAL_HOST_RE } from "./records.js";
 import { rarityClass, hostOf } from "./rarity.js";
 
@@ -37,34 +37,45 @@ const isIso = (s) => typeof s === "string" && Number.isFinite(Date.parse(s));
 // Q-V1 (coverage) and Q-V2 (aux) as SQL text, for windowRows and the plan tests.
 // ?1 = from, ?2 = to; the ticker form adds ?3 = ticker and (aux) ?4 = the JSON
 // list of the ticker's competitor entity keys.
-// Covered peers (relations.js readThrough): `peers`, universeSql(rel.coveredPeerTickers()),
-// adds their primary-graded rows to Q-V1 (the rivals rule places them under the tickers their
-// peer entry reads through to); `peersFor`, the count of covered peers reading to the ticker,
-// makes the ticker form `g.ticker IN (?3, ?4, ...)` with their tickers bound after the ticker.
-// Without them the text is as before.
-export function windowSql({ ticker = false, muted, universe, peers = null, peersFor = 0 }) {
+// Covered peers (relations.js readThrough): `peers`, universeSql(covered peer tickers) (every
+// covered peer; in the ticker form, the ones whose peer entry reads through to the ticker), adds
+// their own rows to Q-V1 as a second part of the statement, UNION ALL, with its own LIMIT: the
+// primary grade for the peer's own ticker, not a rival, program or outlet row (ownNewsSql), the
+// rows the rivals rule places under the tickers their peer entry reads through to. The first part
+// is Q-V1 as before, row for row, so those rows never take its rival, program and industry rows'
+// room. A row's `part` column says which part read it (windowRows drops it). Without peers the
+// text is as before.
+export function windowSql({ ticker = false, muted, universe, peers = null }) {
   if (typeof muted !== "string" || !muted.trim()) throw new TypeError("windowSql: muted (the MUTED_SQL fragment) is required");
   if (typeof universe !== "string" || !universe.trim()) throw new TypeError("windowSql: universe (universeSql(tickers)) is required");
   if (peers !== null && (typeof peers !== "string" || !peers.trim())) throw new TypeError("windowSql: peers must be universeSql(covered peer tickers)");
-  const extra = ticker && peersFor > 0 ? Array.from({ length: peersFor }, (_, k) => `?${k + 4}`) : [];
+  const COLS = `i.id AS item_id, i.nm_rowid, i.ticker, i.source_key, i.role, i.affects, i.url, i.title, i.headline, i.headline_tag,
+       i.published, i.nm_first_seen AS first_seen, g.id AS grade_id, COALESCE(g.ticker, i.ticker) AS grade_ticker,
+       g.score, g.band, g.rung, g.event_type, g.flags, g.why, g.note_hook, g.graded_at`;
   // CROSS JOIN is load-bearing: it fixes grades as the outer table, so the
   // planner drives from idx_grades_graded_at (or idx_grades_ticker in the ticker
   // form) instead of idx_items_seen. The grade rule: the item's primary grade,
   // plus cross-ticker (#T) grades from the primary grade's run when that run
   // is not NULL (idx_grades_once makes that at most one per item and ticker).
-  const coverage = `SELECT i.id AS item_id, i.nm_rowid, i.ticker, i.source_key, i.role, i.affects, i.url, i.title, i.headline, i.headline_tag,
-       i.published, i.nm_first_seen AS first_seen, g.id AS grade_id, COALESCE(g.ticker, i.ticker) AS grade_ticker,
-       g.score, g.band, g.rung, g.event_type, g.flags, g.why, g.note_hook, g.graded_at
+  const base = `SELECT ${COLS}
   FROM grades g CROSS JOIN items i ON i.id = g.item_id
  WHERE g.graded_at >= ?1 AND i.nm_first_seen >= ?1 AND i.nm_first_seen < ?2
-   AND (i.role IN ('rival','program') OR g.rung = 'industry' OR g.flags LIKE '%"industry:%'${peers ? `
-        OR (g.id = i.grade_id AND i.ticker IN ${peers})` : ""})
+   AND (i.role IN ('rival','program') OR g.rung = 'industry' OR g.flags LIKE '%"industry:%')
    AND (g.id = i.grade_id
         OR (g.run_id IS NOT NULL AND g.ticker != i.ticker
             AND g.run_id = (SELECT p.run_id FROM grades p WHERE p.id = i.grade_id)))
    AND COALESCE(g.ticker, i.ticker) IN ${universe} AND i.source_key NOT IN ${muted}
-   AND g.band != 'duplicate' AND NOT ${HELD_SQL("i.")}${ticker ? (extra.length ? `\n   AND g.ticker IN (?3, ${extra.join(", ")})` : "\n   AND g.ticker = ?3") : ""}
+   AND g.band != 'duplicate' AND NOT ${HELD_SQL("i.")}${ticker ? "\n   AND g.ticker = ?3" : ""}
  ORDER BY i.nm_first_seen DESC, i.id DESC LIMIT ${WINDOW_LIMIT}`;
+  // The peers' part drives from idx_grades_ticker (the peer tickers are covered tickers from rel, spliced).
+  const coverage = peers ? `SELECT *, 0 AS part FROM (${base})
+UNION ALL
+SELECT *, 1 AS part FROM (SELECT ${COLS}
+  FROM grades g CROSS JOIN items i ON i.id = g.item_id
+ WHERE g.ticker IN ${peers} AND g.graded_at >= ?1 AND i.nm_first_seen >= ?1 AND i.nm_first_seen < ?2
+   AND g.id = i.grade_id AND i.ticker = g.ticker AND ${ownNewsSql("i")}
+   AND i.source_key NOT IN ${muted} AND g.band != 'duplicate' AND NOT ${HELD_SQL("i.")}
+ ORDER BY i.nm_first_seen DESC, i.id DESC LIMIT ${WINDOW_LIMIT})` : base;
   // The json_valid guard keeps a malformed reads_through from failing the
   // statement (json_each(NULL) is empty).
   const aux = `SELECT a.id AS item_id, a.nm_rowid, a.entity_key, a.entity_name, a.status, a.source_key, a.coverage_subject, a.affects, a.url,
@@ -92,19 +103,26 @@ export async function windowRows(env, { fromIso, toIso, ticker = null, muted, un
   if (ticker !== null && (typeof ticker !== "string" || !TICKER_RE.test(ticker) || !rel.tickers.includes(ticker))) {
     throw new RangeError("windowRows: unknown ticker");
   }
-  // Covered peers' own rows read through to other tickers (relations.js readThrough).
-  const peerTickers = typeof rel.coveredPeerTickers === "function" ? rel.coveredPeerTickers() : [];
-  const reading = ticker !== null && peerTickers.length ? rel.coveredPeersReadingTo(ticker) : [];
+  // Covered peers' own rows read through to other tickers (relations.js readThrough): all of them, or
+  // in the ticker form the ones reading through to the ticker.
+  const peerTickers = typeof rel.coveredPeerTickers === "function"
+    ? (ticker !== null ? rel.coveredPeersReadingTo(ticker) : rel.coveredPeerTickers()) : [];
   const sql = windowSql({ ticker: ticker !== null, muted, universe: universe ?? universeSql(rel.tickers),
-    peers: peerTickers.length ? universeSql(peerTickers) : null, peersFor: reading.length });
-  const covBinds = ticker !== null ? [fromIso, toIso, ticker, ...reading] : [fromIso, toIso];
+    peers: peerTickers.length ? universeSql(peerTickers) : null });
+  const covBinds = ticker !== null ? [fromIso, toIso, ticker] : [fromIso, toIso];
   const auxBinds = ticker !== null ? [fromIso, toIso, ticker, JSON.stringify([...rel.competitorsOf(ticker).keys()])] : [fromIso, toIso];
-  const coverage = (await env.DB.prepare(sql.coverage).bind(...covBinds).all()).results || [];
+  const read = (await env.DB.prepare(sql.coverage).bind(...covBinds).all()).results || [];
   const aux = (await env.DB.prepare(sql.aux).bind(...auxBinds).all()).results || [];
+  // The peers' part: a row the first part also read (an industry-flagged one) is taken once.
+  const first = peerTickers.length ? read.filter((r) => r.part !== 1) : read;
+  const seen = new Set(first.map((r) => r.grade_id));
+  const peerRows = peerTickers.length ? read.filter((r) => r.part === 1) : [];
+  const coverage = [...first, ...peerRows.filter((r) => !seen.has(r.grade_id))];
+  if (peerTickers.length) for (const r of coverage) delete r.part;
   return {
     coverage: coverage.map((r) => norm(r, "coverage", rel)),
     aux: aux.map((r) => norm(r, "aux", rel)),
-    capped: { coverage: coverage.length >= WINDOW_LIMIT, aux: aux.length >= WINDOW_LIMIT },
+    capped: { coverage: first.length >= WINDOW_LIMIT || peerRows.length >= WINDOW_LIMIT, aux: aux.length >= WINDOW_LIMIT },
   };
 }
 

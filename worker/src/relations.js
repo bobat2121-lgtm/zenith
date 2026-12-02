@@ -14,7 +14,7 @@ import { RELATIONS_VERSION, RELATIONS } from "./relations.generated.js";
 import COVERED from "./covered.json";
 import AUX from "./aux-sources.json";
 import { MATCH, INDUSTRY } from "./rubric.generated.js";
-import { phraseRegex } from "./lib.js";
+import { phraseRegex, NOT_OWN_NEWS_ROLES } from "./lib.js";
 import { isRecordSource } from "./records.js";
 
 const own = (obj, key) => Object.prototype.hasOwnProperty.call(obj || {}, key);
@@ -32,7 +32,8 @@ export const peerTicker = (name) => {
 };
 // Coverage roles whose rows are about another company or a program, never the
 // routed ticker's own news (readThrough).
-const NOT_OWN_NEWS = new Set(["rival", "program", "media"]);
+// (lib.js NOT_OWN_NEWS_ROLES; lib.js ownNewsSql is the same test in SQL.)
+const NOT_OWN_NEWS = new Set(NOT_OWN_NEWS_ROLES);
 
 // "A,B" or ["A","B"] -> the covered tickers, in that order, without repeats.
 function tickerList(v, covered) {

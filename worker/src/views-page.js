@@ -22,7 +22,7 @@ import { universeSql } from "./lib.js";
 import { fmtEt } from "./et.js";
 import { loadRelations } from "./relations.js";
 import { windowRows, competitorsView, industryView, KINDS, WINDOW_LIMIT } from "./views.js";
-import { rareData, bounded, RARE } from "./rarity.js";
+import { rareData, bounded, RARE, peersReadingTo } from "./rarity.js";
 
 export const VIEW_DEF = "14d";
 export const VIEW_MAX_DAYS = 30;
@@ -248,7 +248,7 @@ export async function rarePage(vctx, opts = {}) {
   const st = parseState(vctx, rel, "rare");
   const floor = st.floor ?? RARE_DEF_FLOOR;
   const data = await rareData(env, { since: st.range.fromIso, until: st.range.key === "custom" ? st.range.toIso : null, floor, ticker: st.ticker,
-    tickers: st.tickers, muted, universe: universeSql(st.tickers), now });
+    tickers: st.tickers, muted, universe: universeSql(st.tickers), peers: st.ticker ? peersReadingTo(rel, st.ticker) : [], now });
   const rows = [...data.coverage.map((r) => ({ ...r, pipeline: "coverage" })), ...data.aux.map((r) => ({ ...r, pipeline: "aux" }))];
   const returnTo = hrefOf(st);
   const take = budget();

@@ -15,7 +15,10 @@
 import COVERED from "./covered.json";
 import AUX from "./aux-sources.json";
 import { OFFICIAL_HOST_RE } from "./records.js";
-import { json, nowIso, universeSql, auxBandShownSql } from "./lib.js";
+import { json, nowIso, universeSql, auxBandShownSql, ownNewsSql } from "./lib.js";
+
+// The covered peers whose peer entry reads through to ticker (relations.js), [] for none.
+export const peersReadingTo = (rel, ticker) => (typeof rel?.coveredPeersReadingTo === "function" ? rel.coveredPeersReadingTo(ticker) : []);
 
 export const RARITY = ["register", "original", "issuer", "wire"];
 
@@ -103,14 +106,24 @@ export function rareTicker(raw, tickers = COVERED.tickers) {
 // the scan limit, so other tickers' higher scores cannot cut its rows.
 // Coverage still joins only the primary grade, so a cross-ticker (#T) grade is
 // never a Rare find for T.
+// peers (with ticker): the covered peers whose peer entry reads through to it
+// (relations.js coveredPeersReadingTo). Their own rows (primary grade for their
+// own ticker, not a rival, program or outlet row: relations.js readThrough) are
+// Rare finds for the ticker too, as their aux rows were through reads_through
+// before those companies were covered. Bound as one JSON list; none, the text is
+// as before.
 // until: an exclusive upper bound (a custom date range), or null for now.
-export async function rareData(env, { since, until = null, floor, ticker = null, tickers = COVERED.tickers, muted, universe = universeSql(tickers), now = Date.now() } = {}) {
+export async function rareData(env, { since, until = null, floor, ticker = null, tickers = COVERED.tickers, muted, universe = universeSql(tickers), peers = [], now = Date.now() } = {}) {
   if (ticker !== null && rareTicker(ticker, tickers) !== ticker) throw new RangeError("rareData: unknown ticker");
   const notMuted = (a) => (muted ? `AND ${a}.source_key NOT IN ${muted}` : "");
   const covBinds = [since, floor];
   let covExtra = "";
   if (until) { covExtra += " AND g.graded_at < ?"; covBinds.push(until); }
-  if (ticker) { covExtra += " AND g.ticker = ?"; covBinds.push(ticker); }
+  const peerList = ticker && Array.isArray(peers) ? peers.filter((p) => p !== ticker && (tickers || []).includes(p)) : [];
+  if (ticker && peerList.length) {
+    covExtra += ` AND (g.ticker = ? OR (g.ticker IN (SELECT value FROM json_each(?)) AND g.ticker = i.ticker AND ${ownNewsSql("i")}))`;
+    covBinds.push(ticker, JSON.stringify(peerList));
+  } else if (ticker) { covExtra += " AND g.ticker = ?"; covBinds.push(ticker); }
   const coverage = (await env.DB.prepare(
     `SELECT i.id AS item_id, COALESCE(g.ticker, i.ticker) AS ticker, i.source_key, i.url, i.title, i.headline, i.headline_tag,
         i.nm_first_seen AS first_seen, g.id AS grade_id, g.score, g.band, g.graded_at
@@ -140,13 +153,16 @@ export async function rareData(env, { since, until = null, floor, ticker = null,
 // GET /v1/rare?days=14&floor=60&ticker=T (days 1-30, floor 40-100; ticker a
 // covered ticker, else 400 with no statement run). The fields of rareData plus
 // days; as_of is when the rows were read.
-export async function rareRoute(env, url, { muted, universe = universeSql(COVERED.tickers), now = Date.now() } = {}) {
+// rel: a loadRelations() object (tests); else the bundle's, loaded on first use with a ticker
+// (views.js imports this file and stays free of relations.js).
+export async function rareRoute(env, url, { muted, universe = universeSql(COVERED.tickers), now = Date.now(), rel = null } = {}) {
   const q = url.searchParams;
   const ticker = rareTicker(q.get("ticker"));
   if (ticker === false) return json({ error: "unknown ticker" }, 400);
   const days = bounded(q, "days", 14, 1, 30);
   const floor = bounded(q, "floor", 60, 40, 100);
   const since = nowIso(now - days * DAY_MS);
-  const { coverage, aux, as_of } = await rareData(env, { since, floor, ticker, muted, universe, now });
+  const peers = ticker ? peersReadingTo(rel ?? await (await import("./relations.js")).loadRelations(), ticker) : [];
+  const { coverage, aux, as_of } = await rareData(env, { since, floor, ticker, muted, universe, peers, now });
   return json({ coverage, aux, floor, days, as_of });
 }

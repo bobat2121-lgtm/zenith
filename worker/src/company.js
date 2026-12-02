@@ -32,7 +32,7 @@
 import COVERED from "./covered.json";
 import AUX from "./aux-sources.json";
 import { isRecordSource } from "./records.js";
-import { isHttpUrl, json } from "./lib.js";
+import { isHttpUrl, json, ownNewsSql } from "./lib.js";
 import { noticeDate, occurrences, councilAgendas } from "./calendar.js";
 import { CALENDAR, CALENDAR_VERSION } from "./calendar.generated.js";
 import { COVERED_NAMES } from "./rubric.generated.js";
@@ -60,7 +60,7 @@ export const MANAGED_FAIL_MIN = 3;
 // A source whose next poll is this far past is overdue.
 const OVERDUE_MS = 60 * 60_000;
 const DAY_MS = 86_400_000;
-const LIMITS = { qm: 500, q1: 1000, q2: 300, q2e: 300, q3: 100, q4: 80, q4m: 40, q6: 60 };
+const LIMITS = { qm: 500, q1: 1000, q1p: 1000, q2: 300, q2e: 300, q3: 100, q4: 80, q4m: 40, q6: 60 };
 const TICKER_RE = /^[A-Z][A-Z0-9.]{0,9}$/;
 const KA_ROLES = new Set(["customer", "program", "relationship", "index_event"]);
 // calendar.js NOTICE_FLAGS (graded date notices), the same four flags.
@@ -218,11 +218,21 @@ const Q1_SQL = `SELECT i.id, i.nm_rowid, i.ticker, i.source_key, i.role, i.state
   FROM items i LEFT JOIN grades g ON g.id = i.grade_id
  WHERE i.ticker = ?1 AND i.nm_first_seen >= ?2 AND COALESCE(i.skip_reason,'') NOT IN ('bad_url','muted_source')
  ORDER BY i.nm_first_seen DESC LIMIT ${LIMITS.q1}`;
-// Q1 for a name some covered peer reads through to (relations.js readThrough): ?1 is the JSON list
-// of the name and those peers' tickers, so the peers' rows come in the same read (the batch keeps
-// its five statements); a peer's skipped rows are left out, as the auxiliary reads leave theirs.
-// The name's own rows are Q1's, row for row, while the LIMIT is not reached.
-const Q1P_SQL = Q1_SQL.replace("WHERE i.ticker = ?1 AND", "WHERE i.ticker IN (SELECT value FROM json_each(?1)) AND (i.ticker = ?3 OR i.state != 'skipped') AND");
+// Q1P, Q1 for a name some covered peer reads through to (relations.js readThrough): Q1 as it is,
+// row for row under its own LIMIT, then UNION ALL the covered peers' own rows (?3, the JSON list of
+// their tickers) under a LIMIT of their own, so they never take the name's room: not skipped, not a
+// rival, program or outlet row (lib.js ownNewsSql), and graded for the peer's own ticker or waiting,
+// readThrough's rows. The batch keeps its five statements. truncated.q1p (only on a page that reads
+// Q1P) says the peers' part reached its LIMIT.
+const Q1_COLS = Q1_SQL.slice("SELECT ".length, Q1_SQL.indexOf("\n  FROM items i"));
+const Q1P_SQL = `SELECT * FROM (${Q1_SQL})
+UNION ALL
+SELECT * FROM (SELECT ${Q1_COLS}
+  FROM items i LEFT JOIN grades g ON g.id = i.grade_id
+ WHERE i.ticker IN (SELECT value FROM json_each(?3)) AND i.nm_first_seen >= ?2 AND i.state != 'skipped'
+   AND ${ownNewsSql("i")} AND COALESCE(g.ticker, i.ticker) = i.ticker
+ ORDER BY i.nm_first_seen DESC LIMIT ${LIMITS.q1p})
+ LIMIT ${LIMITS.q1 + LIMITS.q1p}`;
 const AUX_COLS = `a.id, a.nm_rowid, a.source_key, a.entity_key, a.entity_name, a.status, a.coverage_subject, a.affects, a.title, a.headline,
        a.headline_tag, a.url, a.published, a.nm_first_seen, a.state, a.admit, a.released_at, a.story_of, g.id AS grade_id, g.band, g.score,
        g.why, g.event_type, g.covered_ticker, g.reads_through, g.dup_of, g.read_source`;
@@ -319,7 +329,7 @@ export async function companyData(env, ticker, { days = DEFAULT_DAYS, now = Date
   const mutedGiven = muted instanceof Set || Array.isArray(muted);
   const plan = [];
   if (!mutedGiven) plan.push(["qm", env.DB.prepare(QM_SQL)]);
-  plan.push(["q1", ch.peers?.length ? env.DB.prepare(Q1P_SQL).bind(JSON.stringify([T, ...ch.peers]), from30, T) : env.DB.prepare(Q1_SQL).bind(T, from30)]);
+  plan.push(["q1", ch.peers?.length ? env.DB.prepare(Q1P_SQL).bind(T, from30, JSON.stringify(ch.peers)) : env.DB.prepare(Q1_SQL).bind(T, from30)]);
   if (ch.auxKeys.length) plan.push(["q2", env.DB.prepare(Q2_SQL).bind(JSON.stringify(ch.auxKeys), from30)]);
   if (ch.entities.length) plan.push(["q2e", env.DB.prepare(Q2E_SQL).bind(JSON.stringify(ch.entities), JSON.stringify(ch.auxKeys), from30)]);
   plan.push(["q3", env.DB.prepare(Q3_SQL).bind(T, from30)]);
@@ -334,15 +344,20 @@ export async function companyData(env, ticker, { days = DEFAULT_DAYS, now = Date
     plan.unshift(["qm", null]);
   }
   const got = {};
+  let peerRows = [];
   plan.forEach(([k], i) => {
     got[k] = results[i]?.results || [];
     reads.zenith += rowsRead(results[i]);
+    // Q1P: the covered peers' rows leave Q1 here, each part checked against its own LIMIT; everything
+    // that reads Q1 below sees the name's own rows.
+    if (k === "q1" && ch.peers?.length) {
+      peerRows = got.q1.filter((r) => r.ticker !== T);
+      got.q1 = got.q1.filter((r) => r.ticker === T);
+      truncated.q1p = peerRows.length >= LIMITS.q1p;
+    }
     if (k !== "qm" && got[k].length >= LIMITS[k]) truncated[k] = true;
   });
   if (got.qm && got.qm.length >= LIMITS.qm) truncated.muted = true;
-  // Q1P: the covered peers' rows leave Q1 here; everything that reads Q1 below sees the name's own rows.
-  const peerRows = (got.q1 || []).filter((r) => r.ticker !== T);
-  if (peerRows.length) got.q1 = got.q1.filter((r) => r.ticker === T);
   const mutedSet = mutedGiven ? new Set(muted) : new Set((got.qm || []).map((r) => r.source_key));
   // "Not shown here" counts (NOT_SHOWN): one read after the batch; null when it fails, absent when off.
   const notShown = notShownOn(env) ? await notShownCounts(env.DB, T, iso(fromMs), mutedSet) : undefined;

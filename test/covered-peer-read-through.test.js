@@ -183,33 +183,60 @@ test("Competitors view: the covered company's own rows show under each read-thro
   assert.deepEqual(ids(qxz.coverage), []);
 });
 
-test("windowSql: without covered peers the text is as before; the ticker form binds the peers after the ticker", async () => {
+test("windowSql: without covered peers the text is as before; with them Q-V1 is the first part as before, and the peers' rows a second part under their own LIMIT", async () => {
   const universe = universeSql(TICKERS);
   for (const ticker of [false, true]) {
-    assert.equal(windowSql({ ticker, muted: MUTED_SQL, universe, peers: null, peersFor: 0 }).coverage, windowSql({ ticker, muted: MUTED_SQL, universe }).coverage);
+    assert.equal(windowSql({ ticker, muted: MUTED_SQL, universe, peers: null }).coverage, windowSql({ ticker, muted: MUTED_SQL, universe }).coverage);
   }
   const plain = windowSql({ ticker: true, muted: MUTED_SQL, universe }).coverage;
-  assert.match(plain, /AND g\.ticker = \?3\b/);
-  const withPeers = windowSql({ ticker: true, muted: MUTED_SQL, universe, peers: universeSql(["PEE"]), peersFor: 1 }).coverage;
-  assert.match(withPeers, /AND g\.ticker IN \(\?3, \?4\)/);
-  assert.match(withPeers, /OR \(g\.id = i\.grade_id AND i\.ticker IN \(SELECT value FROM json_each\('\["PEE"\]'\)\)\)/);
-  // A ticker no covered peer reads to binds as before.
+  assert.match(plain, /AND g\.ticker = \?3\n/);
+  assert.doesNotMatch(plain, /UNION/);
+  for (const ticker of [false, true]) {
+    const base = windowSql({ ticker, muted: MUTED_SQL, universe }).coverage;
+    const withPeers = windowSql({ ticker, muted: MUTED_SQL, universe, peers: universeSql(["PEE"]) }).coverage;
+    assert.ok(withPeers.startsWith(`SELECT *, 0 AS part FROM (${base})\nUNION ALL\n`), "the first part is Q-V1, text for text");
+    assert.equal(withPeers.match(/LIMIT 1000/g).length, 2, "each part has its own LIMIT");
+    assert.ok(withPeers.includes(`WHERE g.ticker IN ${universeSql(["PEE"])} AND`));
+    assert.ok(withPeers.includes("COALESCE(i.role, '') NOT IN ('rival', 'program', 'media')"));
+  }
+  // The ticker form binds the ticker as before; the peers reading to it are the second part's list.
   const calls = [];
   const DB = { prepare: (sql) => ({ bind: (...b) => ({ all: async () => { calls.push({ sql, b }); return { results: [] }; } }) }) };
   const w = WINDOW();
   await windowRows({ DB }, { ...w, ticker: "QXZ", muted: MUTED_SQL, rel: REL });
   assert.deepEqual(calls[0].b, [w.fromIso, w.toIso, "QXZ"]);
+  assert.doesNotMatch(calls[0].sql, /UNION/, "no covered peer reads to QXZ: Q-V1 as before");
   await windowRows({ DB }, { ...w, ticker: "SYN", muted: MUTED_SQL, rel: REL });
-  assert.deepEqual(calls[2].b, [w.fromIso, w.toIso, "SYN", "PEE"]);
+  assert.deepEqual(calls[2].b, [w.fromIso, w.toIso, "SYN"]);
+  assert.match(calls[2].sql, /UNION ALL/);
   assert.doesNotMatch(calls[2].sql.replace(universeSql(TICKERS), ""), /'\["SYN"/, "the ticker is bound");
-  // The plans still start from the grades indexes and scan no row table.
+  // The plans start from the grades indexes and scan no row table.
   const db = zenithDb();
   const plan = (sql, binds) => db.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...binds).map((r) => r.detail);
   const allPlan = plan(windowSql({ ticker: false, muted: MUTED_SQL, universe, peers: universeSql(["PEE"]) }).coverage, [w.fromIso, w.toIso]);
-  assert.match(allPlan[0], /^SEARCH g USING INDEX idx_grades_graded_at/, allPlan.join(" | "));
-  const tickerPlan = plan(withPeers, [w.fromIso, w.toIso, "SYN", "PEE"]);
-  assert.ok(tickerPlan.some((l) => /^SEARCH g USING INDEX idx_grades_ticker/.test(l)), tickerPlan.join(" | "));
+  assert.ok(allPlan.some((l) => /SEARCH g USING INDEX idx_grades_graded_at/.test(l)), allPlan.join(" | "));
+  assert.ok(allPlan.some((l) => /SEARCH g USING INDEX idx_grades_ticker/.test(l)), allPlan.join(" | "));
+  const tickerPlan = plan(calls[2].sql, calls[2].b);
+  assert.ok(tickerPlan.some((l) => /SEARCH g USING INDEX idx_grades_ticker/.test(l)), tickerPlan.join(" | "));
   for (const l of [...allPlan, ...tickerPlan]) assert.doesNotMatch(l, /^SCAN (items|grades|i|g|p)\b/, l);
+});
+
+test("windowRows: the peers' rows never take the room of Q-V1's rival, program and industry rows, and a row read by both parts is taken once", async () => {
+  const env = { DB: zenithDb() };
+  // An industry-flagged peer row is in both parts.
+  const both = seedItem(env, { title: "Peer Co industry note" });
+  seedGrade(env, both, { flags: '["industry:synthetic_area"]' });
+  const rival = seedItem(env, { ticker: "SYN", source_key: "syn_rival_src", role: "rival" });
+  seedGrade(env, rival);
+  const calls = [];
+  const spy = { prepare: (sql) => { const st = env.DB.prepare(sql); return { bind: (...b) => ({ all: async () => { calls.push(sql); return st.bind(...b).all(); } }) }; } };
+  const rows = await windowRows({ DB: spy }, { ...WINDOW(), muted: MUTED_SQL, rel: REL });
+  assert.equal(calls.length, 2, "two statements, as before");
+  const got = rows.coverage.map((r) => r.item_id);
+  assert.equal(got.filter((x) => x === both).length, 1, "taken once");
+  assert.ok(got.includes(rival));
+  assert.ok(rows.coverage.every((r) => !("part" in r)), "the part column is dropped");
+  assert.deepEqual(rows.capped, { coverage: false, aux: false });
 });
 
 // --- The brief's competitor section ----------------------------------------------------------------------
@@ -308,9 +335,10 @@ test("bundle: the Company page of a read-through ticker shows the covered peer's
   const view = await companyView({ env: { DB: db }, url: new URL(`https://portal.example.com/p/c/${T}`), auth: { ok: true }, tickers: COVERED.tickers });
   const glyph = reads[0].direction === "-" ? "−" : reads[0].direction;
   assert.ok(String(view.body).includes(`${glyph} for ${T}`), "the read-through badge");
-  // Q1P is Q1 with the peers' tickers in the list, and its plan searches the ticker index.
-  assert.match(COMPANY_SQL.Q1P, /i\.ticker IN \(SELECT value FROM json_each\(\?1\)\)/);
-  const plan = db.db.prepare(`EXPLAIN QUERY PLAN ${COMPANY_SQL.Q1P}`).all(JSON.stringify([T, P]), ago(30), T).map((r) => r.detail);
-  assert.ok(plan.some((l) => /^SEARCH i USING INDEX idx_items_ticker \(ticker=\? AND nm_first_seen>\?\)/.test(l)), plan.join(" | "));
+  // Q1P is Q1, text for text, then the peers' part under its own LIMIT; both parts search the ticker index.
+  assert.ok(COMPANY_SQL.Q1P.startsWith(`SELECT * FROM (${COMPANY_SQL.Q1})\nUNION ALL\n`));
+  assert.match(COMPANY_SQL.Q1P, /i\.ticker IN \(SELECT value FROM json_each\(\?3\)\)/);
+  const plan = db.db.prepare(`EXPLAIN QUERY PLAN ${COMPANY_SQL.Q1P}`).all(T, ago(30), JSON.stringify([P])).map((r) => r.detail);
+  assert.equal(plan.filter((l) => /SEARCH i USING INDEX idx_items_ticker \(ticker=\? AND nm_first_seen>\?\)/.test(l)).length, 2, plan.join(" | "));
   for (const l of plan) assert.doesNotMatch(l, /^SCAN (items|grades|i|g)\b/, l);
 });

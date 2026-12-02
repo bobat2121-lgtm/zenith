@@ -32,6 +32,8 @@ export const REGISTER_ROWS_LIMIT = 2000;
 
 // tuning.js MUTED_SQL and lib.js rivalOnCoverageSql("i"), inlined (see above).
 export const AUX_MUTED_SQL = "(SELECT source_key FROM source_prefs WHERE action = 'mute')";
+// lib.js ownNewsSql("i") (relations.js readThrough's roles), inlined the same way.
+export const PEER_OWN_NEWS_SQL = "COALESCE(i.role, '') NOT IN ('rival', 'program', 'media')";
 export const AUX_RIVAL_TWIN_SQL = "EXISTS (SELECT 1 FROM items c WHERE c.nm_rowid = i.nm_rowid AND c.state != 'skipped' AND c.role = 'rival')";
 
 // Q5: the window's current aux grades at 40+ (the fallback costs no extra read).
@@ -47,6 +49,19 @@ export const Q5_SQL = `SELECT i.id AS item_id, i.entity_key, i.entity_name, i.st
 // Q6: aux rows waiting for a grade, by entity (held = kept back by the daily budget).
 export const Q6_SQL = `SELECT entity_key, COUNT(*) AS n, SUM(CASE WHEN admit IS NOT NULL AND released_at IS NULL THEN 1 ELSE 0 END) AS held
   FROM aux_items WHERE state IN ('pending','claimed') GROUP BY entity_key LIMIT 400`;
+
+// Q5P: a covered peer's own Coverage rows graded 40-69 in the window (relations.js readThrough:
+// the primary grade for its own ticker, not a rival, program or outlet row), for the "below the
+// Digest line" fallback only. buildBrief's graded list stops at 70, and these rows reached that
+// fallback as aux rows before the company was covered. Read only when the competitor section has
+// nothing at 70+ and some covered peer reads through; ?3 is the JSON list of the peers' tickers.
+export const Q5P_SQL = `SELECT g.id AS grade_id, g.item_id, g.ticker, g.score, g.band, g.event_type, g.why, g.graded_at, i.title, i.url, i.role,
+       i.ticker AS item_ticker, i.source_key, i.headline
+  FROM grades g JOIN items i ON i.id = g.item_id
+ WHERE g.ticker IN (SELECT value FROM json_each(?3)) AND g.graded_at >= ?1 AND g.graded_at < ?2 AND g.score >= 40 AND g.score < ${FLOOR}
+   AND g.id = i.grade_id AND i.ticker = g.ticker AND ${PEER_OWN_NEWS_SQL} AND g.band != 'duplicate'
+   AND i.source_key NOT IN ${AUX_MUTED_SQL}
+ ORDER BY g.score DESC, g.id DESC LIMIT 60`;
 
 // Q11 (news-monitor-db, SELECT only): register readings for covered tickers and
 // totals. series_points has no observed_at index, so this reads the table once
@@ -204,6 +219,19 @@ export async function briefSections(env, covered, { from, to, graded = [], rel =
     const entity = rel.readThrough?.(r)?.entity ?? entityOf(r.source_key);
     const tk = ts.map((t) => ({ ticker: t, direction: peerMap[entity]?.[t] || "-" }));
     comp.push({ entry: { ...coverageEntry(r, tk[0].direction), tickers: tk }, tickers: tk });
+  }
+  // Q5P: with nothing at 70+, the covered peers' own rows at 40-69 join the "below" fallback, as their
+  // aux rows did. A failed read leaves the fallback as it is.
+  const peerTickers = typeof rel.coveredPeerTickers === "function" ? rel.coveredPeerTickers().filter(inUniverse) : [];
+  if (Array.isArray(q5) && peerTickers.length && !comp.some((x) => x.entry.score >= FLOOR)) {
+    const low = await part("peer grades", async () => (await env.DB.prepare(Q5P_SQL).bind(from, to, JSON.stringify(peerTickers)).all()).results || []);
+    for (const r of Array.isArray(low) ? low : []) {
+      const through = rel.readThrough?.(r);
+      const ts = order((through?.reads || []).map((x) => x.ticker).filter(inUniverse));
+      if (!ts.length) continue;
+      const tk = ts.map((t) => ({ ticker: t, direction: peerMap[through.entity]?.[t] || "-" }));
+      comp.push({ entry: { ...coverageEntry(r, tk[0].direction), tickers: tk }, tickers: tk });
+    }
   }
   const byScore = (a, b) => (b.entry.score - a.entry.score) || ((b.entry.grade_id ?? 0) - (a.entry.grade_id ?? 0));
   comp.sort(byScore);
