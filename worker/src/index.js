@@ -43,6 +43,8 @@
 //           manifest and icons; no data); portal.js. /p never reaches the bearer-token roles below
 //   ledger: fail-open records of every claim, grade and grader read (ledger.js; migration 0030);
 //           no response changes
+//   earnings: GET|POST /v1/admin/earnings (admin: the earnings watch list and stage controls; earnings-admin.js) and the
+//           last cron stage (earnings-tick.js); switch EARNINGS off | detect | summarize, off when unset
 import COVERED from "./covered.json";
 import { RUBRIC_VERSION, CORE, COMPANIES, PEERS, AUX_RUBRIC, AUX_RUBRIC_VERSION, INDUSTRY } from "./rubric.generated.js";
 import { ingest } from "./ingest.js";
@@ -129,6 +131,8 @@ import { recSecSeedRoute } from "./rec-sec-seed.js"; // Phase 4 SEC seed (admin;
 import { recProbeRoute } from "./rec-probes.js"; // Phase 4 feed probes (admin; dark: RECS=on)
 import { recsOff } from "./rec-meta.js"; // Phase 4 recommendations switch (409 when RECS is not on)
 import { recDecide, recsOn } from "./rec-decide.js"; // Phase 4 recommendation decisions and the portal panel switch (dark: RECS=on)
+import { earningsTick } from "./earnings-tick.js"; // EARNINGS: the earnings cron stage (dark unless EARNINGS is detect or summarize)
+import { earningsAdmin, earningsAdminRoute } from "./earnings-admin.js"; // EARNINGS: the admin watch list and stage controls
 import { ownerGradesOn, hasOwnerScore, parseOwnerScore, ownerLiftOf, scaleRoute, tuneStateRoute, overOwnerBudget, ownerFloorSql } from "./owner-grades.js"; // Owner grades 1-100, upward only (dark: OWNER_GRADES=on)
 
 // Exported for the /v1 auth walk (test/v1-auth-walk.test.js); no behaviour change.
@@ -217,6 +221,8 @@ export const ALLOW = {
   "GET /v1/admin/trust": ["admin"], // Trust texts: one grade's text classes, counts and short hashes, never a text (trust-texts.js)
   "POST /v1/more": ["grader", "admin"], // the more route (MORE_READS): windows of a claimed item's stored document
   "POST /v1/admin/golden-docs": ["admin"], // Golden documents: capture for a grounding replay; 409 while a replay is armed (golden-docs.js)
+  "GET /v1/admin/earnings": ["admin"],              // EARNINGS: watch list, hosts, candidates, events (earnings-admin.js; works with EARNINGS off)
+  "POST /v1/admin/earnings": ["admin"],             // EARNINGS: watch seed/upsert, host resume, rescan, probe, tick (earnings-admin.js)
 };
 
 async function readJson(request) {
@@ -952,6 +958,8 @@ export default {
       case "GET /v1/admin/trust": return trustRoute(env, url, { who }); // Trust texts (read-only)
       case "POST /v1/more": return moreRoute(env, await readJson(request), { who, role, ctx }); // MORE_READS (more-route.js)
       case "POST /v1/admin/golden-docs": return goldenDocsRoute(env, await readJson(request), who); // Golden documents (golden-docs.js)
+      case "GET /v1/admin/earnings": return earningsAdminRoute(env, url); // EARNINGS: read-only views, never a text body (earnings-admin.js)
+      case "POST /v1/admin/earnings": return earningsAdmin(env, await readJson(request), { covered: COVERED, companies: COMPANIES }); // EARNINGS: writes earnings_* only (earnings-admin.js)
     }
     return json({ error: "not found" }, 404);
   },
@@ -1009,6 +1017,9 @@ export default {
       try { await textStages(env, { now: event.scheduledTime }); } catch (e) { console.warn("text stages unavailable", String(e?.message || e).slice(0, 200)); }
       // RAISE_EXAMPLES: keep each owner raise as a standing example; silent, fail-open (raise-examples.js).
       try { await raiseExamplesTick(env, { now: event.scheduledTime }); } catch (e) { console.warn("raise examples unavailable", e?.name || "Error"); }
+      // EARNINGS: earnings release detection, transcript polling and routine fires (earnings-tick.js): silent, bounded, fail-open; off unless EARNINGS is detect or summarize.
+      try { const r = await earningsTick(env, { now: event.scheduledTime }); if (r.ran && r.changed) console.log("earnings", JSON.stringify(r)); }
+      catch (e) { console.warn("earnings unavailable", String(e?.message || e).slice(0, 200)); }
     })());
   },
 };
