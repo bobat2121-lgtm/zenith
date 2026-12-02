@@ -30,6 +30,7 @@ import { archiveView } from "./portal-archive.js";
 import { recsView } from "./portal-recs.js";
 import { ownerScale, gradeHelp } from "./portal-grade.js";
 import { coverageView, auxView } from "./portal-feed.js";
+import { logoRoute } from "./portal-logo.js"; // Eclipse: approved logos (GET /p/logo, /p/logo/<key>), reads only
 
 // One line per view; each later part replaces its own line (and adds one import).
 export const VIEWS = {
@@ -65,6 +66,8 @@ export const ROUTES = [
   { method: "GET", path: "/p/item", view: "item" },
   { method: "GET", path: "/p/archive", view: "archive" },
   { method: "GET", path: "/p/recs", view: "recs" },
+  { method: "GET", path: "/p/logo", logo: true },
+  { method: "GET", path: "/p/logo/:key", logo: true },
   { method: "POST", path: "/p/api/feedback", api: "coverage" },
   { method: "POST", path: "/p/api/aux-feedback", api: "aux" },
   { method: "POST", path: "/p/api/recs/decide", recs: "decide" },
@@ -339,6 +342,10 @@ export async function portal(request, env, url, deps = {}) {
   if (r.api) return label(r.api, request, url, auth, deps);
   if (r.recs) return recsDecide(request, url, auth, deps);
   if (r.push) return pushRoute(r.push, request, env, url, auth, { now });
+  if (r.logo) {
+    const res = await logoRoute(env, url, param, (extra) => portalHeaders(null, extra));
+    return request.method === "HEAD" ? new Response(null, { status: res.status, headers: res.headers }) : res;
+  }
   if (r.view === "companies" && url.searchParams.has("t")) {
     const t = String(url.searchParams.get("t") || "").trim().toUpperCase();
     if (!TICKER_RE.test(t) || !(deps.tickers || []).includes(t)) return notFound();
