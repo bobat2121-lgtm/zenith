@@ -54,9 +54,19 @@
     "ticker": "PUSA",
     "direction": "-",
     "why": "Anvil and Roadrunner interceptors compete with Powerus Guardian for C-UAS buys"
+   },
+   {
+    "ticker": "PLTR",
+    "direction": "±",
+    "why": "TITAN production partner ($65M beside Palantir's $127M) and reported Golden Dome C2 co-developer; Lattice competes with Gotham"
+   },
+   {
+    "ticker": "BBAI",
+    "direction": "-",
+    "why": "Lattice edge autonomy competes with BigBear.ai ConductorOS for DoD edge AI work"
    }
   ],
-  "matters": "IPO/S-1 filing or valuation marks, Army/USMC program awards (C-UAS, sUAS, CCA Fury), Arsenal-1 production, Lattice partnerships naming covered firms, acquisitions of drone or autonomy startups.",
+  "matters": "IPO/S-1 filing or valuation marks, Army/USMC program awards (C-UAS, sUAS, CCA Fury), Arsenal-1 production, Lattice partnerships naming covered firms, acquisitions of drone or autonomy startups; TITAN and Golden Dome awards or roles that name Palantir.",
   "noise": "Founder podcasts, demo videos, recruiting, minor foreign MOUs, space-sensor items without covered-name overlap."
  },
  {
@@ -1705,7 +1715,7 @@
   "key": "palantir",
   "name": "Palantir Technologies (PLTR)",
   "status": "public",
-  "status_note": "",
+  "status_note": "Covered as PLTR (AI Applications) from core rubric 3.5: its own news is graded on the Coverage page; this entry keeps its links to the Physical AI names.",
   "reads_through": [
    {
     "ticker": "SRFM",
@@ -1729,7 +1739,7 @@
    }
   ],
   "matters": "Deals naming Surf Air, Satellogic, Red Cat/Teal or Ondas units (World View, DZYNE); Army enterprise/Maven/TITAN awards integrating partner drones or imagery; Satellogic data-deal renewal.",
-  "noise": "Earnings beats, AIPCon/bootcamp events, unrelated commercial AIP customers, insider sales, index moves, analyst price targets."
+  "noise": "Analyst price targets, insider sales, index moves (its own results, AIP bootcamps, AIPCon and customer news are PLTR coverage items)."
  },
  {
   "key": "parrot",
@@ -2136,5 +2146,845 @@
   ],
   "matters": "SafePointe wins at EVLV or XTRAF accounts (core §9 rule 4), ShotSpotter city cancellations or renewals.",
   "noise": "Crimes-solved stories, case studies and product webinars."
+ },
+ {
+  "key": "anthropic",
+  "name": "Anthropic (private)",
+  "status": "private",
+  "status_note": "",
+  "reads_through": [
+   {
+    "ticker": "PLTR",
+    "direction": "-",
+    "why": "Competes with AIP for enterprise and government AI on secure data; Claude ran in classified AIP and Maven workflows until the 2026 DoW designation"
+   },
+   {
+    "ticker": "AI",
+    "direction": "-",
+    "why": "Competes with the C3 Agentic AI Platform for enterprise AI, most directly on customer-owned, private or on-premises data"
+   },
+   {
+    "ticker": "BBAI",
+    "direction": "±",
+    "why": "A model inside BigBear.ai's multi-model generative AI platform; direct government sales compete with it"
+   },
+   {
+    "ticker": "NICE",
+    "direction": "+",
+    "why": "Native premium model in NiCE Cognigy"
+   },
+   {
+    "ticker": "TWLO",
+    "direction": "+",
+    "why": "Supported model for Twilio Agent Connect and Bedrock agents on Twilio channels"
+   },
+   {
+    "ticker": "SOUN",
+    "direction": "-",
+    "why": "Frontier models lower the barrier to building voice agents that compete with SoundHound"
+   },
+   {
+    "ticker": "RZLV",
+    "direction": "-",
+    "why": "Named in Rezolve's 20-F as a possible competing provider"
+   }
+  ],
+  "matters": "Securing-data offerings that compete with Palantir AIP and the C3 Agentic AI Platform: customer-owned, private, on-premises, air-gapped or sovereign deployments of Claude (on-premises Claude through AWS AI Factories and Bedrock, 2026-12-01), government and classified authorizations (FedRAMP High, IL5/IL6, GenAI.mil), Department of War supply-chain-risk designations and the court rulings on them, and agent platforms sold directly to governments or large enterprises; Claude availability or pricing changes inside Cognigy, Twilio Agent Connect or Amazon Bedrock.",
+  "noise": "Consumer app features, research papers, safety and policy essays, benchmark claims, hiring, events and podcasts."
+ },
+ {
+  "key": "openai",
+  "name": "OpenAI (private)",
+  "status": "private",
+  "status_note": "",
+  "reads_through": [
+   {
+    "ticker": "PLTR",
+    "direction": "-",
+    "why": "Competes with AIP for enterprise and government AI on secure data (OpenAI for Government, ChatGPT on GenAI.mil, OneGov)"
+   },
+   {
+    "ticker": "AI",
+    "direction": "-",
+    "why": "Competes with the C3 Agentic AI Platform for enterprise AI, most directly on private or on-premises data"
+   },
+   {
+    "ticker": "BBAI",
+    "direction": "-",
+    "why": "ChatGPT on GenAI.mil and direct DoW sales compete with BigBear.ai's generative AI platform"
+   },
+   {
+    "ticker": "TWLO",
+    "direction": "±",
+    "why": "Realtime voice runs over Twilio, while the Presence agent platform (2026-07-22) can bypass it"
+   },
+   {
+    "ticker": "NICE",
+    "direction": "±",
+    "why": "Premium model in Cognigy and a possible direct supplier of service agents to NiCE accounts"
+   },
+   {
+    "ticker": "FIVN",
+    "direction": "-",
+    "why": "Presence and the CX marketplace compete for contact-center AI budgets"
+   },
+   {
+    "ticker": "SOUN",
+    "direction": "±",
+    "why": "Model in SoundHound Chat AI; Realtime voice lets customers build agents without SoundHound"
+   },
+   {
+    "ticker": "RZLV",
+    "direction": "±",
+    "why": "ChatGPT checkout and the Agentic Commerce Protocol are a front door Rezolve must plug into; named in its 20-F"
+   },
+   {
+    "ticker": "MCHX",
+    "direction": "-",
+    "why": "Realtime voice models lower the barrier for AI call-agent rivals"
+   },
+   {
+    "ticker": "CXDO",
+    "direction": "-",
+    "why": "Realtime voice models let service providers build AI receptionists without a UCaaS platform"
+   }
+  ],
+  "matters": "Securing-data offerings that compete with Palantir AIP and the C3 Agentic AI Platform: private, on-premises, air-gapped or sovereign deployments and customer-owned-data terms, government and classified authorizations (GenAI.mil, OneGov, FedRAMP, IL5/IL6) and OpenAI for Government contracts; enterprise voice and customer-service agent platforms (Presence, the CX marketplace) and Realtime voice pricing; agentic checkout and the Agentic Commerce Protocol.",
+  "noise": "Consumer ChatGPT features, research papers, benchmark claims, policy essays, hiring, events and executive podcasts."
+ },
+ {
+  "key": "xai",
+  "name": "xAI / SpaceXAI (Grok, private)",
+  "status": "private",
+  "status_note": "",
+  "reads_through": [
+   {
+    "ticker": "PLTR",
+    "direction": "±",
+    "why": "Grok for Government is a product and valuation comparable and competes for DoW AI budgets"
+   },
+   {
+    "ticker": "AI",
+    "direction": "±",
+    "why": "Grok enterprise offerings are a product and valuation comparable for C3's enterprise AI"
+   },
+   {
+    "ticker": "BBAI",
+    "direction": "-",
+    "why": "Grok for Government sits on GenAI.mil at IL5 and holds a CDAO frontier award"
+   }
+  ],
+  "matters": "Grok for Government and other government or enterprise deployments with named customers (GenAI.mil, CDAO awards, enterprise agreements); private, on-premises or sovereign Grok offerings; funding rounds and valuation marks that set an enterprise AI comparable.",
+  "noise": "Consumer Grok and X features, benchmark claims, executive posts, events."
+ },
+ {
+  "key": "amazon_humanoid",
+  "name": "Amazon (AMZN)",
+  "status": "public",
+  "status_note": "The aux entity key predates AWS coverage; AWS sources join this entity.",
+  "reads_through": [
+   {
+    "ticker": "AGLT",
+    "direction": "+",
+    "why": "Holds 8.55% of Agility and is a named Digit customer"
+   },
+   {
+    "ticker": "PLTR",
+    "direction": "±",
+    "why": "Hosts AIP at IL6; on-premises Claude and Bedrock agents both enable and compete with Palantir"
+   },
+   {
+    "ticker": "AI",
+    "direction": "±",
+    "why": "Strategic collaboration and marketplace partner, and a named competitor in C3's 10-K"
+   },
+   {
+    "ticker": "NICE",
+    "direction": "±",
+    "why": "Bedrock and the AWS European Sovereign Cloud power CXone, while Amazon Connect competes"
+   },
+   {
+    "ticker": "TWLO",
+    "direction": "±",
+    "why": "Hosts the substantial majority of Twilio's infrastructure; Amazon Connect and End User Messaging compete"
+   },
+   {
+    "ticker": "FIVN",
+    "direction": "-",
+    "why": "Amazon Connect is a CCaaS Leader competing with Five9"
+   },
+   {
+    "ticker": "SOUN",
+    "direction": "-",
+    "why": "Alexa+ and Alexa Custom Assistant compete in cars and devices; Amazon Connect in customer service"
+   },
+   {
+    "ticker": "BBAI",
+    "direction": "±",
+    "why": "Infrastructure provider and marketplace for BigBear.ai's platform; Bedrock offers the same models directly"
+   }
+  ],
+  "matters": "Agility Robotics stake changes and Digit purchases or deployments, and humanoid or warehouse-robot programs; AWS offerings for regulated buyers: on-premises and sovereign AI (AI Factories, Bedrock on premises, on-premises Claude), GovCloud and classified regions, IL5/IL6 authorizations; Amazon Connect contact-center AI launches, pricing and named wins; Alexa+ and Alexa Custom Assistant automotive and device deals.",
+  "noise": "Retail, Prime Video and advertising news; AWS Marketplace listings; re:Invent sessions without a customer or figure."
+ },
+ {
+  "key": "google_suncatcher",
+  "name": "Alphabet / Google (GOOGL)",
+  "status": "public",
+  "status_note": "The aux entity key comes from the Project Suncatcher source; Google Cloud sources join this entity.",
+  "reads_through": [
+   {
+    "ticker": "PL",
+    "direction": "+",
+    "why": "Planet built the Project Suncatcher demo satellite"
+   },
+   {
+    "ticker": "FIVN",
+    "direction": "+",
+    "why": "Joint Enterprise CX AI offering (2026-01); Five9's Fortune 100 deal went through Google Cloud Marketplace"
+   },
+   {
+    "ticker": "RZLV",
+    "direction": "±",
+    "why": "Reseller of Rezolve and buyer of its distributed database; Vertex AI Search licensor; Google shopping agents can compete"
+   },
+   {
+    "ticker": "NICE",
+    "direction": "-",
+    "why": "Gemini Enterprise for CX and the Customer Engagement Suite compete with CXone and Cognigy"
+   },
+   {
+    "ticker": "SOUN",
+    "direction": "-",
+    "why": "Gemini on Android Automotive and Google Cloud CX agents compete with SoundHound"
+   },
+   {
+    "ticker": "MCHX",
+    "direction": "-",
+    "why": "Free call tracking in Google Ads competes with Marchex"
+   },
+   {
+    "ticker": "TWLO",
+    "direction": "±",
+    "why": "Runs the RCS backbone and Gemini speech options; CCAI competes"
+   },
+   {
+    "ticker": "BBAI",
+    "direction": "-",
+    "why": "Gemini for Government anchors GenAI.mil, the main threat to BigBear.ai's platform"
+   }
+  ],
+  "matters": "Project Suncatcher (TPU-in-orbit prototypes built with Planet) and orbital compute; Google Cloud and Gemini offerings for regulated buyers (sovereign and on-premises Gemini, Google Distributed Cloud, GenAI.mil); Gemini Enterprise for CX and Customer Engagement Suite launches and named wins; Google Cloud Marketplace and co-sell deals naming covered companies; Google Ads call-tracking and RCS changes.",
+  "noise": "Search, YouTube, Android, Pixel and advertising-revenue news; Marketplace listings; Cloud Next sessions without a customer or figure."
+ },
+ {
+  "key": "nvidia",
+  "name": "NVIDIA (NVDA)",
+  "status": "public",
+  "status_note": "",
+  "reads_through": [
+   {
+    "ticker": "PL",
+    "direction": "+",
+    "why": "Orbital compute platforms (Vera Rubin space platform with SpaceX) advance the market Planet serves with Google's Suncatcher"
+   },
+   {
+    "ticker": "PLTR",
+    "direction": "+",
+    "why": "Co-builds the Sovereign AI Operating System with Nemotron and cuOpt and is a named Palantir customer"
+   },
+   {
+    "ticker": "SOUN",
+    "direction": "+",
+    "why": "AI Enterprise and DRIVE collaboration partner"
+   },
+   {
+    "ticker": "AI",
+    "direction": "±",
+    "why": "On-premises AI platform news sets the cost and feasibility of C3's air-gapped deployments"
+   },
+   {
+    "ticker": "BBAI",
+    "direction": "±",
+    "why": "On-premises AI platform news sets the cost and feasibility of BigBear.ai's air-gapped deployments"
+   }
+  ],
+  "matters": "Orbital and space computing platforms; sovereign, on-premises and air-gapped AI platforms (AI Factories, Nemotron for classified agencies) and partnerships naming Palantir or SoundHound; robotics and autonomy platforms (Isaac, Jetson Thor, DRIVE) and GPU supply deals naming covered companies.",
+  "noise": "Gaming GPUs and consumer graphics, GTC sessions without a customer or figure, stock-move pieces."
+ },
+ {
+  "key": "microsoft",
+  "name": "Microsoft (MSFT)",
+  "status": "public",
+  "status_note": "",
+  "reads_through": [
+   {
+    "ticker": "AI",
+    "direction": "+",
+    "why": "Multi-year global alliance and Azure Marketplace channel; Shell runs C3 AI Reliability on Azure"
+   },
+   {
+    "ticker": "RZLV",
+    "direction": "+",
+    "why": "brainpowa is in Microsoft Foundry and Brain Suite on Azure Marketplace"
+   },
+   {
+    "ticker": "BBAI",
+    "direction": "+",
+    "why": "The Army LLM workspace runs on Azure Government at IL5"
+   },
+   {
+    "ticker": "TWLO",
+    "direction": "±",
+    "why": "Multi-year conversational AI partnership; Copilot Studio voice agents and Teams Phone could compete"
+   },
+   {
+    "ticker": "NICE",
+    "direction": "±",
+    "why": "Cognigy integrates with Teams and Dynamics 365, while Dynamics 365 Contact Center competes"
+   },
+   {
+    "ticker": "PLTR",
+    "direction": "±",
+    "why": "Azure Government classified hosting partner; Fabric and Copilot compete for enterprise AI"
+   },
+   {
+    "ticker": "SOUN",
+    "direction": "-",
+    "why": "Nuance, Copilot Studio and Dynamics Contact Center compete in voice and service AI"
+   },
+   {
+    "ticker": "FIVN",
+    "direction": "-",
+    "why": "Dynamics 365 Contact Center competes with Five9"
+   },
+   {
+    "ticker": "CXDO",
+    "direction": "-",
+    "why": "Teams Phone is the dominant enterprise voice endpoint; its Metaswitch exit created Crexendo's migration wins"
+   }
+  ],
+  "matters": "Azure and Azure Government offerings for regulated, sovereign or classified AI (IL5/IL6, sovereign cloud, on-premises models); Foundry and Copilot Studio agent platforms and pricing; Dynamics 365 Contact Center, Teams Phone and Nuance launches, pricing and named wins; partnerships or co-sell deals with terms naming C3.ai, Rezolve, BigBear.ai, Twilio, NiCE or Palantir.",
+  "noise": "Windows, Office, Xbox and consumer news; Azure Marketplace listings; Build and Ignite sessions without a customer or figure."
+ },
+ {
+  "key": "oracle",
+  "name": "Oracle (ORCL)",
+  "status": "public",
+  "status_note": "",
+  "reads_through": [
+   {
+    "ticker": "CXDO",
+    "direction": "+",
+    "why": "Crexendo's whole hosted platform and its licensees run on OCI"
+   },
+   {
+    "ticker": "SOUN",
+    "direction": "+",
+    "why": "SoundHound's primary cloud host since 2021"
+   },
+   {
+    "ticker": "PLTR",
+    "direction": "+",
+    "why": "Sells Foundry and AIP on OCI, including sovereign and distributed cloud"
+   }
+  ],
+  "matters": "OCI pricing, capacity, outages and sovereign or distributed cloud launches; OCI agreements naming Crexendo, NetSapiens, SoundHound or Palantir; OCI Generative AI integrations with those companies.",
+  "noise": "Database, ERP and health-records news; data-center financing items with no covered link; analyst notes."
+ },
+ {
+  "key": "meta",
+  "name": "Meta Platforms (META)",
+  "status": "public",
+  "status_note": "",
+  "reads_through": [
+   {
+    "ticker": "TWLO",
+    "direction": "±",
+    "why": "WhatsApp is a key international channel; per-message repricing (2026-10-01) and the token-billed Business Agent change Twilio's economics"
+   },
+   {
+    "ticker": "RZLV",
+    "direction": "±",
+    "why": "RezolvePay was demonstrated on Meta's Muse agent; Meta's agentic shopping can open or close that channel"
+   },
+   {
+    "ticker": "PLTR",
+    "direction": "±",
+    "why": "Llama is an open-weight option for sovereign and on-premises AI"
+   },
+   {
+    "ticker": "BBAI",
+    "direction": "±",
+    "why": "Llama is an open-weight option in government generative AI platforms"
+   }
+  ],
+  "matters": "WhatsApp Business Platform pricing, policy and Business Agent changes; Llama licensing for government, defense or sovereign use; agentic shopping launches with merchants or payment partners.",
+  "noise": "Facebook and Instagram consumer features, advertising results, Reality Labs hardware, content moderation."
+ },
+ {
+  "key": "elevenlabs",
+  "name": "ElevenLabs (private)",
+  "status": "private",
+  "status_note": "",
+  "reads_through": [
+   {
+    "ticker": "TWLO",
+    "direction": "+",
+    "why": "TTS partner inside Conversation Relay and a named Twilio customer"
+   },
+   {
+    "ticker": "NICE",
+    "direction": "+",
+    "why": "TTS model in Cognigy's premium tier"
+   },
+   {
+    "ticker": "SOUN",
+    "direction": "-",
+    "why": "Its voice agents compete with SoundHound's"
+   }
+  ],
+  "matters": "Funding and valuation; enterprise voice-agent deals; its own telephony or contact-center products; voice-model pricing and availability inside Twilio or Cognigy.",
+  "noise": "Voice-library additions, creator features, events."
+ },
+ {
+  "key": "salesforce",
+  "name": "Salesforce (CRM)",
+  "status": "public",
+  "status_note": "",
+  "reads_through": [
+   {
+    "ticker": "NICE",
+    "direction": "±",
+    "why": "Service Cloud and Data Cloud partner; Agentforce Contact Center (2026-03) competes"
+   },
+   {
+    "ticker": "FIVN",
+    "direction": "±",
+    "why": "Integration partner; Agentforce Contact Center competes"
+   },
+   {
+    "ticker": "TWLO",
+    "direction": "-",
+    "why": "Agentforce voice and Data Cloud compete with the Conversation Layer and Segment"
+   },
+   {
+    "ticker": "SOUN",
+    "direction": "-",
+    "why": "Agentforce competes for enterprise service-agent work"
+   },
+   {
+    "ticker": "AI",
+    "direction": "-",
+    "why": "Agentforce competes with C3's agentic enterprise apps"
+   },
+   {
+    "ticker": "RZLV",
+    "direction": "-",
+    "why": "Commerce Cloud and Agentforce Commerce compete for retailer budgets"
+   },
+   {
+    "ticker": "MCHX",
+    "direction": "±",
+    "why": "Integration partner whose contact-center AI could bundle what Marchex sells"
+   }
+  ],
+  "matters": "Agentforce Contact Center and Agentforce voice launches, pricing and named wins (the VA contact center, up to $1.6B); Service Cloud and Data Cloud partnerships naming covered companies; acquisitions in contact-center or conversational AI; changes to its Genesys stake.",
+  "noise": "Slack, Tableau and marketing-cloud features; Dreamforce sessions without a customer or figure; AppExchange listings."
+ },
+ {
+  "key": "cisco",
+  "name": "Cisco Systems (CSCO)",
+  "status": "public",
+  "status_note": "",
+  "reads_through": [
+   {
+    "ticker": "CXDO",
+    "direction": "±",
+    "why": "BroadSoft is the leading US carrier calling platform; a sunset would push carriers toward NetSapiens"
+   },
+   {
+    "ticker": "NICE",
+    "direction": "-",
+    "why": "Webex Contact Center competes, and UCCE is a migration source"
+   },
+   {
+    "ticker": "FIVN",
+    "direction": "-",
+    "why": "Webex Contact Center competes with Five9"
+   },
+   {
+    "ticker": "PLTR",
+    "direction": "+",
+    "why": "On-premises hardware in the Palantir-NVIDIA sovereign AI stack"
+   }
+  ],
+  "matters": "BroadSoft roadmap, end-of-life or pricing; Webex Contact Center and Webex AI Agent launches, pricing and named wins; sovereign or on-premises AI hardware deals naming Palantir.",
+  "noise": "Networking and security product launches, Cisco Live sessions without a customer or figure, Splunk news."
+ },
+ {
+  "key": "genesys",
+  "name": "Genesys (private)",
+  "status": "private",
+  "status_note": "",
+  "reads_through": [
+   {
+    "ticker": "NICE",
+    "direction": "-",
+    "why": "NiCE's largest CCaaS rival (about $2.9B cloud ARR)"
+   },
+   {
+    "ticker": "FIVN",
+    "direction": "-",
+    "why": "Five9's largest CCaaS rival"
+   },
+   {
+    "ticker": "TWLO",
+    "direction": "±",
+    "why": "Competes with Flex and buys CPaaS channels"
+   },
+   {
+    "ticker": "SOUN",
+    "direction": "-",
+    "why": "Competes for the LivePerson and Amelia enterprise accounts"
+   }
+  ],
+  "matters": "IPO filing or valuation; cloud ARR disclosures; funding and acquisitions; named enterprise and government CCaaS wins or losses; AI-agent pricing.",
+  "noise": "Xperience sessions, analyst placements, webinars, partner badges."
+ },
+ {
+  "key": "sierra",
+  "name": "Sierra (private)",
+  "status": "private",
+  "status_note": "",
+  "reads_through": [
+   {
+    "ticker": "NICE",
+    "direction": "-",
+    "why": "AI-native service agents at a $15.8B valuation win in NiCE accounts"
+   },
+   {
+    "ticker": "FIVN",
+    "direction": "-",
+    "why": "AI-native service agents compete for Five9 accounts"
+   },
+   {
+    "ticker": "SOUN",
+    "direction": "-",
+    "why": "Competes for enterprise voice and chat agents"
+   },
+   {
+    "ticker": "TWLO",
+    "direction": "+",
+    "why": "Runs its voice agents on Twilio"
+   }
+  ],
+  "matters": "Funding and valuation; named enterprise wins, especially at NiCE, Five9 or SoundHound accounts; voice-channel launches; any change of telephony provider.",
+  "noise": "Blog posts, hiring, events."
+ },
+ {
+  "key": "ringcentral",
+  "name": "RingCentral (RNG)",
+  "status": "public",
+  "status_note": "",
+  "reads_through": [
+   {
+    "ticker": "NICE",
+    "direction": "+",
+    "why": "Resells CXone as RingCentral Contact Center, and NiCE resells RingEX (2026-07-23)"
+   },
+   {
+    "ticker": "CXDO",
+    "direction": "-",
+    "why": "Crexendo's closest SMB UCaaS rival"
+   },
+   {
+    "ticker": "FIVN",
+    "direction": "-",
+    "why": "Competes in contact center through its own and partner products"
+   },
+   {
+    "ticker": "SOUN",
+    "direction": "-",
+    "why": "AI Receptionist overlaps SoundHound's SMB voice agents"
+   },
+   {
+    "ticker": "MCHX",
+    "direction": "-",
+    "why": "AI Receptionist overlaps Marchex's AI Voice Agent"
+   }
+  ],
+  "matters": "Renewal or terms of the NiCE partnership; AI Receptionist customer counts and pricing; SMB UCaaS pricing; acquisitions; guidance changes.",
+  "noise": "Webinars, analyst placements, partner badges."
+ },
+ {
+  "key": "stellantis",
+  "name": "Stellantis (STLA)",
+  "status": "public",
+  "status_note": "",
+  "reads_through": [
+   {
+    "ticker": "SOUN",
+    "direction": "+",
+    "why": "SoundHound's largest named automotive customer, expanding generative AI voice by brand and region"
+   },
+   {
+    "ticker": "PLTR",
+    "direction": "+",
+    "why": "Global Foundry enterprise customer since 2022, renewed"
+   }
+  ],
+  "matters": "In-car voice assistant platform choices and rollouts by brand and region; Foundry renewal or expansion; software and data-platform vendor changes.",
+  "noise": "Vehicle launches, sales figures, labor and tariff news, dealer disputes."
+ },
+ {
+  "key": "saic",
+  "name": "Science Applications International (SAIC)",
+  "status": "public",
+  "status_note": "",
+  "reads_through": [
+   {
+    "ticker": "BBAI",
+    "direction": "+",
+    "why": "Prime on the five-year CBP border-systems task order with BigBear.ai as subcontractor"
+   },
+   {
+    "ticker": "PLTR",
+    "direction": "-",
+    "why": "Competes in defense data platforms (Koverse)"
+   }
+  ],
+  "matters": "CBP and DHS awards, recompetes and protests, especially border-systems and targeting work; defense data-platform awards competing with Palantir; guidance changes.",
+  "noise": "Small IT task orders, executive hires, events."
+ },
+ {
+  "key": "hyundai",
+  "name": "Hyundai Motor Group (Hyundai, Kia, Genesis)",
+  "status": "public",
+  "status_note": "",
+  "reads_through": [
+   {
+    "ticker": "SOUN",
+    "direction": "+",
+    "why": "Seven-year voice AI deal, expanded with generative AI in 2026"
+   }
+  ],
+  "matters": "In-car voice assistant platform choices and rollouts; generative AI assistant launches by model and region.",
+  "noise": "Vehicle sales, EV launches, labor and tariff news."
+ },
+ {
+  "key": "cerence",
+  "name": "Cerence AI (CRNC)",
+  "status": "public",
+  "status_note": "",
+  "reads_through": [
+   {
+    "ticker": "SOUN",
+    "direction": "-",
+    "why": "The closest public automotive-voice rival"
+   }
+  ],
+  "matters": "OEM design wins and losses; LLM assistant launches with named OEMs; guidance changes; acquisitions.",
+  "noise": "CES demos without an OEM, analyst notes."
+ },
+ {
+  "key": "brookfield",
+  "name": "Brookfield (BN)",
+  "status": "public",
+  "status_note": "",
+  "reads_through": [
+   {
+    "ticker": "NICE",
+    "direction": "+",
+    "why": "Reported exclusivity to buy Actimize for about $2B (2026-09-23); nothing signed"
+   }
+  ],
+  "matters": "Agreement, price, financing or termination of the Actimize purchase; other contact-center or financial-crime software acquisitions.",
+  "noise": "Real estate, renewable power, infrastructure fund and insurance news."
+ },
+ {
+  "key": "monroe",
+  "name": "Monroe Capital (private)",
+  "status": "private",
+  "status_note": "",
+  "reads_through": [
+   {
+    "ticker": "RZLV",
+    "direction": "±",
+    "why": "Lender on Rezolve's term loan of about $104M due 2026-12-31"
+   }
+  ],
+  "matters": "Amendment, extension, waiver, default or refinancing of the Rezolve term loan.",
+  "noise": "Other portfolio loans, fund closes, industry awards."
+ },
+ {
+  "key": "commercecom",
+  "name": "Commerce.com (CMRC)",
+  "status": "public",
+  "status_note": "Formerly BigCommerce.",
+  "reads_through": [
+   {
+    "ticker": "RZLV",
+    "direction": "±",
+    "why": "Target of two rejected Rezolve exchange offers in 2026, and a named competitor in Rezolve's 20-F"
+   }
+  ],
+  "matters": "Responses to Rezolve, sale processes, activist positions, guidance changes, agentic-commerce launches.",
+  "noise": "Merchant case studies, partner badges, webinars."
+ },
+ {
+  "key": "mastercard",
+  "name": "Mastercard (MA)",
+  "status": "public",
+  "status_note": "",
+  "reads_through": [
+   {
+    "ticker": "RZLV",
+    "direction": "±",
+    "why": "Worldwide non-exclusive Rezolve reseller since 2026-10-05; its own Agent Pay can route merchants to Rezolve or replace it"
+   }
+  ],
+  "matters": "Named Rezolve resale customers; Agent Pay, Agent Suite and agentic-commerce launches with merchants.",
+  "noise": "Card-volume results, sponsorships, consumer promotions, cross-border fee news."
+ },
+ {
+  "key": "tcs",
+  "name": "Tata Consultancy Services (TCS)",
+  "status": "public",
+  "status_note": "",
+  "reads_through": [
+   {
+    "ticker": "RZLV",
+    "direction": "+",
+    "why": "Global Rezolve reseller since May 2026"
+   }
+  ],
+  "matters": "Named retail deployments of Rezolve Brain Suite or brainpowa; agentic-commerce practice deals.",
+  "noise": "IT services results, hiring, other client wins."
+ },
+ {
+  "key": "bakerhughes",
+  "name": "Baker Hughes (BKR)",
+  "status": "public",
+  "status_note": "",
+  "reads_through": [
+   {
+    "ticker": "AI",
+    "direction": "+",
+    "why": "Joint-venture reseller renewed through June 2028, with more than $500M of cumulative revenue"
+   }
+  ],
+  "matters": "Joint-venture renewal, scope, exclusivity or termination; digital-strategy changes affecting C3.ai.",
+  "noise": "Oilfield services results, LNG equipment orders, rig counts."
+ },
+ {
+  "key": "shell",
+  "name": "Shell (SHEL)",
+  "status": "public",
+  "status_note": "",
+  "reads_through": [
+   {
+    "ticker": "AI",
+    "direction": "+",
+    "why": "Lighthouse C3.ai customer; expanded C3 AI Reliability worldwide on Azure (2026-06-04)"
+   }
+  ],
+  "matters": "Expansion, renewal or replacement of C3 AI applications; enterprise AI platform choices.",
+  "noise": "Oil and gas results, upstream projects, trading, retail fuel."
+ },
+ {
+  "key": "alianza",
+  "name": "Alianza (private)",
+  "status": "private",
+  "status_note": "Owns Metaswitch, bought from Microsoft (2025-03-04).",
+  "reads_through": [
+   {
+    "ticker": "CXDO",
+    "direction": "±",
+    "why": "Owns the end-of-life Metaswitch base, the main source of Crexendo's licensee wins"
+   }
+  ],
+  "matters": "Metaswitch end-of-life dates, migration offers and pricing; carrier wins and losses; funding or sale.",
+  "noise": "Webinars, award announcements."
+ },
+ {
+  "key": "gamma",
+  "name": "Gamma Communications (LSE: GAMA)",
+  "status": "public",
+  "status_note": "",
+  "reads_through": [
+   {
+    "ticker": "CXDO",
+    "direction": "+",
+    "why": "Cooperation on OCI for regulated voice and international numbering (2025-10-29)"
+   },
+   {
+    "ticker": "NICE",
+    "direction": "+",
+    "why": "Telephony provider on NiCE's HMRC deployment"
+   }
+  ],
+  "matters": "Expansion of the Crexendo cooperation and NetSapiens launches; UK public-sector telephony awards; acquisitions.",
+  "noise": "UK SMB product updates, awards."
+ },
+ {
+  "key": "solera",
+  "name": "Solera (private)",
+  "status": "private",
+  "status_note": "Includes DealerSocket.",
+  "reads_through": [
+   {
+    "ticker": "MCHX",
+    "direction": "+",
+    "why": "Integration partner tying Marchex AI to dealer CRM and DMS workflows (2026-02-25)"
+   }
+  ],
+  "matters": "Changes to the Marchex integration; dealer CRM and DMS AI launches; ownership changes.",
+  "noise": "Fleet and insurance-claims software news, events."
+ },
+ {
+  "key": "invoca",
+  "name": "Invoca (private)",
+  "status": "private",
+  "status_note": "",
+  "reads_through": [
+   {
+    "ticker": "MCHX",
+    "direction": "-",
+    "why": "Largest private conversation-intelligence rival, named in Marchex's 10-K"
+   }
+  ],
+  "matters": "Funding, sale or IPO; auto and healthcare enterprise wins; AI-agent launches and pricing.",
+  "noise": "Blog posts, webinars, awards."
+ },
+ {
+  "key": "callrail",
+  "name": "CallRail (private)",
+  "status": "private",
+  "status_note": "",
+  "reads_through": [
+   {
+    "ticker": "MCHX",
+    "direction": "-",
+    "why": "SMB call-tracking and lead-intelligence rival named in Marchex's 10-K"
+   }
+  ],
+  "matters": "Funding, sale or IPO; pushes into auto and home services; AI-agent launches and pricing.",
+  "noise": "Blog posts, webinars, awards."
+ },
+ {
+  "key": "coxautomotive",
+  "name": "Cox Automotive (private)",
+  "status": "private",
+  "status_note": "Dealer.com, VinSolutions, Xtime.",
+  "reads_through": [
+   {
+    "ticker": "MCHX",
+    "direction": "±",
+    "why": "Owns dealer CRM and scheduling; its integration policy and own AI assistant can open or close Marchex's dealer channel"
+   }
+  ],
+  "matters": "Third-party integration policy changes; its own dealer AI assistant launches; dealer service-revenue data.",
+  "noise": "Used-vehicle price indexes, auction volumes, events."
  }
 ]

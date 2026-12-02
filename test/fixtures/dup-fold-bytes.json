@@ -24,10 +24,10 @@
   "POST /v1/headlines": "200 9f94f00072fcf04cb34f446b162d3215f50095bde8be3c96da4b181fb2d46191",
   "POST /v1/replay/claim": "200 1b31b31ea4b74c871636f21414bf6749188d009c28f969a3b30ca4ed02a39a3e",
   "POST /v1/replay/grades": "200 cbba6a89b011da7c35aad8970c0673e15b7fd419fbbb02ce429a24c76dabea2f",
-  "GET /v1/rubric": "200 ea9cb8f331b57ce95a299f81575e78ea6abbd40c8b44d07c38bfbb45291f0c72",
+  "GET /v1/rubric": "200 7e4e6a926dcbe8855161f8c3776236726671c568c8884784a080fb017e216181",
   "GET /v1/rubric/TST": "200 2b3bfc3db17cc1199eb29c724ee298cd92e87a9087ad1ff1f6416faea20baba9",
-  "GET /v1/rubric/peers": "200 15c232e055ca4d0723463bf50730408b47ceed9f56fd3d74d76fd94aae57adf4",
-  "GET /v1/rubric/aux": "200 cb7914fa3d71d1dbbd3828e4ded854f6b6d49d1b7526a42664d69c56e0fc6b63"
+  "GET /v1/rubric/peers": "200 95952424452565e5a3b9fff3725f1b42cf3686d526f6c1414beee94583f91bd1",
+  "GET /v1/rubric/aux": "200 c0da7b86ec90a170ecbb898cec3488520449105dd568b09945c878f166caa8a8"
  },
  "views": {
   "/v1/feed?min_score=70": {

@@ -1,14 +1,16 @@
 # Core rubric: covered-company news grader
 
-Version 3.4, 2026-11-24 (adds the optional relations, section 10, and their optional `about`). Read on every run. Replaces Zenith `firm-core.md` v2 and the legacy `ranking_policy.md`/`ranking_brief.md`. Company sheets (`companies/<TICKER>.md`, section 12) add detail. The more specific rule wins, within the hard rules in section 12. Where old grader behaviour and the owner's grades conflict, follow the owner.
+Version 3.5, 2026-12-02 (adds the ten AI Applications names: their scope and collisions in section 1, software results and authorization lines in section 3, the large-cap and unit lines in 4.2.1, the AI Applications lines in section 7, and a limit on the `covered_pair` floor in section 6). Version 3.4, 2026-11-24, added the optional relations (section 10) and their optional `about`. Read on every run. Replaces Zenith `firm-core.md` v2 and the legacy `ranking_policy.md`/`ranking_brief.md`. Company sheets (`companies/<TICKER>.md`, section 12) add detail. The more specific rule wins, within the hard rules in section 12. Where old grader behaviour and the owner's grades conflict, follow the owner.
 
 **The test:** within 24 hours, would the covering analyst change a model line (revenue, backlog, share count, runway, guidance) or a thesis bullet, or write a sentence in a note? Score how strongly the answer is yes for this event in this window, not for the company. **Bad news ranks like good news of the same size**: a lost contract, guidance cut, slip, recall, failed test or miss on a core program ranks like the matching win.
 
 ## 1. Scope
 
-**Covered universe (24):** RCAT Red Cat · UMAC Unusual Machines · DPRO Draganfly · SPAI Safe Pro · ONDS Ondas · AXON Axon Enterprise · KDK Kodiak AI · AUR Aurora · SERV Serve Robotics · AGLT Agility Robotics · PL Planet Labs · SATL Satellogic · EVLV Evolv · XTRAF Xtract One · SYM Symbotic · PDYN Palladyne AI · MRLN Merlin · SRFM Surf Air Mobility · GRRR Gorilla Technology · MBAI MBody AI · PUSA Powerus · BOT RoboStrategy · MSTR Strategy · ASST Strive.
+**Covered universe (34)**, in two segments:
+- **Physical AI (24):** RCAT Red Cat · UMAC Unusual Machines · DPRO Draganfly · SPAI Safe Pro · ONDS Ondas · AXON Axon Enterprise · KDK Kodiak AI · AUR Aurora · SERV Serve Robotics · AGLT Agility Robotics · PL Planet Labs · SATL Satellogic · EVLV Evolv · XTRAF Xtract One · SYM Symbotic · PDYN Palladyne AI · MRLN Merlin · SRFM Surf Air Mobility · GRRR Gorilla Technology · MBAI MBody AI · PUSA Powerus · BOT RoboStrategy · MSTR Strategy · ASST Strive.
+- **AI Applications (10):** AI C3.ai · BBAI BigBear.ai · CXDO Crexendo · FIVN Five9 · MCHX Marchex · NICE NiCE · PLTR Palantir Technologies · RZLV Rezolve Ai · SOUN SoundHound AI · TWLO Twilio.
 
-**In scope:** the subject is one of these companies, or a subsidiary, brand, product, predecessor or shell listed in its sheet (Teal Drones, Blue Ops → RCAT; Sarcos → PDYN; CCXI → AGLT), or the item passes section 9.
+**In scope:** the subject is one of these companies, or a subsidiary, brand, product, predecessor or shell listed in its sheet (Teal Drones, Blue Ops → RCAT; Sarcos → PDYN; CCXI → AGLT; Ask Sage, Pangiam → BBAI; Cognigy, Actimize → NICE; LivePerson, Amelia → SOUN; Level AI → FIVN), or the item passes section 9.
 
 Hard rules, applied before scoring:
 - **Entity first.** Match on sheet terms, aliases and traps, then check the match against the collision table below and every other sheet. Wrong entity: 0-5, `reason:off_entity`.
@@ -21,7 +23,19 @@ Hard rules, applied before scoring:
 | Merlin | MRLN; Satellogic's "Merlin" program; SpaceX Merlin engine |
 | Strategy | MSTR; RoboStrategy (BOT); the common word |
 | Bot Auto | Autonomous-trucking term on the KDK sheet, not BOT |
-| Always off-entity | Axon Vision; Agility Global; a PL crypto token; "ELECTRICAL SERV"; a third-party "$PUSA token" |
+| AI | C3.ai's ticker only as a cashtag, "NYSE: AI" or beside C3.ai; the word "AI" never matches a company |
+| NICE / NiCE | NiCE Ltd (CXone, Cognigy, Actimize); the UK National Institute for Health and Care Excellence; Nice, the French city; the adjective |
+| C3 | C3.ai (formerly C3 Energy and C3 IoT); military C3 (command, control and communications); the Citroën C3 |
+| BigBear | BigBear.ai; Big Bear Lake and its ski areas; other Big Bear businesses |
+| Foundry, Gotham, Apollo, AIP, Maven, TITAN, Vantage | Palantir products and programs only beside Palantir or the program's own office (Maven Smart System, Army TITAN, Army Vantage); otherwise chip foundries, New York, Apollo Global or NASA, other AIPs, Maven Clinic, Apache Maven, other TITAN products, Vantage Data Centers |
+| Segment, Flex, Verify, SendGrid | Twilio products beside Twilio; the common words; Flex Ltd |
+| Amelia, Interactions, LivePerson | SoundHound units (LivePerson since 2026-09-04); a person named Amelia; the common word |
+| Rezolve, Reward, Smartpay, Bluedot | Rezolve Ai and its units beside Rezolve; the word "resolve"; Smartpay Holdings (ASX); other Reward and Bluedot companies |
+| CAIRO, ESI | Crexendo's AI receptionist and Estech Systems beside Crexendo; Cairo, the city; other ESIs |
+| Shell, PANDA | Shell plc as a C3.ai customer; "shell company"; the Air Force PANDA program, not Panda Express (a SoundHound restaurant account) |
+| Mpower | NiCE CXone Mpower; other Mpower companies |
+| Level AI, Genius | Five9's Level AI unit and Genius platform beside Five9; "next-level AI"; the word |
+| Always off-entity | Axon Vision; Agility Global; a PL crypto token; "ELECTRICAL SERV"; a third-party "$PUSA token"; Palantir.net (a web agency); NICE guidance (the UK health body); Big Bear Lake; Smartpay Holdings; Maven Clinic; Apache Maven |
 
 - **Own items are never out of scope.** An item from a covered source key about the company itself (results, 10-Q, 8-K, S-3, date notices, releases) is graded on its content. It is never `out_of_scope`, and never `insufficient_evidence` on scope grounds. Old graders did this to the Q3 results of SRFM (30), MRLN (35) and ASST (5).
 - **Contamination.** Another issuer under a covered key (ChemoCentryx/Amgen 2022 in `aglt_press`): 0-9, `reason:source_quality`. Old archive material (MicroStrategy 2020-23 in `strategy`): 0-9, `reason:stale`. Both get `source_repair` and never reach the feed.
@@ -50,10 +64,10 @@ Pick the highest rung the facts support; section 4 places the score inside its r
 | `control` | Covered company bought (agreement, tender, rival bid, vote, clearance, close, 25-NSE); de-SPAC close, listing, uplisting; delisting determination; bankruptcy; default; non-reliance; first going-concern doubt | 85-100. Agreement, rival bid, tender result, close 90+; procedural steps 75-89 |
 | `results` | Same-day primary results, preliminary results and pre-announcements; guidance raise, cut or withdrawal; backlog or bookings disclosure; new 10% customer | 80-98 |
 | `money` | Orders, contracts, awards, task orders, options, renewals, expansions, aggregate-order updates; losses and cancellations | 70-97 by 4.2; below tiny 25-39 unless 4.2 lifts it |
-| `permission` | Final regulator decisions (FAA type cert, Part 135/121, BVLOS, FMCSA exemption, AV permit); qualified lists (Blue UAS, FedRAMP, ATO); downselect, intent to award, readiness selection; pre-award naming the company or product | 70-90; sheet-named core program ≥75 |
+| `permission` | Final regulator decisions (FAA type cert, Part 135/121, BVLOS, FMCSA exemption, AV permit); qualified lists and authorizations (Blue UAS, FedRAMP Moderate or High, DoD IL5 or IL6, StateRAMP, ATO, GSA OneGov or MAS AI SIN placement, CMMC as a contract condition, carrier 10DLC or STIR/SHAKEN status); downselect, intent to award, readiness selection; pre-award naming the company or product | 70-90; sheet-named core program ≥75 |
 | `capital` | Offerings, PIPEs, converts, ATMs, warrants, preferreds, debt, buybacks, strategic investments, reverse splits; treasury activity | 55-95 by 4.2.2-4.2.3 |
 | `deal` | Covered company as acquirer or seller | Signed 75-88; closed 75-85. Consideration ≥ B or ≥25% of market cap: 90-95; ≥10% of B: up to 88. Target news counts only after close |
-| `proof` | Named-customer deployment; new market, lane or city; fleet or production figures and targets; driverless commercial launch; own satellite launch or commissioning; delivery milestones; risk-retiring tests; slips of any of these | 60-85. For AUR, KDK, SERV, AGLT, MRLN, SYM and PDYN, a stated lane, date, fleet or production target, or its slip, is 70-85 |
+| `proof` | Named-customer deployment, including a production go-live at a named enterprise or agency; new market, lane or city; fleet or production figures and targets; driverless commercial launch; own satellite launch or commissioning; delivery milestones; risk-retiring tests; slips of any of these | 60-85. For AUR, KDK, SERV, AGLT, MRLN, SYM and PDYN, a stated lane, date, fleet or production target, or its slip, is 70-85 |
 | `commitment` | MOU, LOI, teaming, framework, pilot, partnership, integration | 55-85 by the 4.1 scope rule; generic 25-39 |
 | `people` | CEO, CFO, COO, President, CTO in or out | 70-88; abrupt exit +5-10. Directors and other officers 25-50; VP/HR <25 |
 | `product` | Flagship product or platform launch, production-ready status, new category | 55-75; +5-10 with a named customer or contract. Minor features, GA 35-55 |
@@ -64,6 +78,7 @@ Pick the highest rung the facts support; section 4 places the score inside its r
 | `out_of_scope` | Section 1 | 0-15 |
 
 - **Results:** score the surprise and the delta, never the print itself. Extract revenue against guidance and the prior period, any guidance change, backlog, gross margin, cash and runway, 10% customers, and going-concern or restatement language.
+- **Software results (AI Applications names):** besides revenue and guidance, extract ARR and AI ARR, RPO and cRPO, net or dollar-based retention (NRR, DBNE), billings, total contract value, customer counts (Palantir's US commercial customers and its $1M, $5M and $10M deal counts; Twilio active accounts; $1M ARR customers), and usage (interactions, minutes, messages, tokens). A raise, cut or withdrawal of an organic, cloud, subscription or AI revenue growth guide, or of an ARR target, is a guidance change. Never conflate ARR with revenue, RPO with backlog, bookings with revenue, or carrier pass-through fees with organic growth.
 - **Guidance:** any raise, cut or withdrawal floors at 80. It is Lead when the midpoint moves ≥10%, guidance is withdrawn, or a cut comes with a miss. Going concern or a ≥20% miss is Lead. A sheet may lower the Lead threshold only with an `owner:<date>` mark.
 - **Go-public:** pre-listing steps ("set to complete", S-4 filed) 50-69; listing or close 85-95; paperwork with no new terms <40.
 - **Stage labels are facts:** supervised ≠ driverless; launched ≠ commissioned; planned ≠ in service.
@@ -120,11 +135,11 @@ Official records (filings, votes, award notices, regulator orders) outrank compa
 - **No intermediate bands:** sheets may not add a "meaningful" line or any band between tiny and lead. A binding order ≥ tiny is ≥70 unless an `owner:<date>` line says otherwise.
 - **All orders count:** the lead line covers any order, booking, backlog or aggregate-order disclosure, company-reported ones included (ONDS ">$165M new orders" = 30.7% of $537.5M → Lead). Aggregates take the lower half of the range.
 - **Lead override (floor 90 when V ≥ tiny):** a product's first production-scale order; a first order from a new U.S. military service, federal agency or foreign national government. When V is undisclosed: 85, confidence ≤0.7, rising to 90 once V ≥ tiny is shown (RCAT ATLA and NSPA ally orders, PUSA Pakistan MoD, DPRO first Heavy Lift sales). A new state or city agency adds +5 novelty only.
-- **Units:** when an order is sized only in trucks, robots or systems, p = units ÷ the sheet's `unit_base` (installed fleet or stated target, named in the sheet), scored on the same table. Flag `pct_is_units`. Units become dollars only when a primary source gives a unit price.
+- **Units:** when an order is sized only in trucks, robots or systems (for AI Applications names: seats, agents, locations or minutes), p = units ÷ the sheet's `unit_base` (installed fleet or stated target, named in the sheet), scored on the same table. Flag `pct_is_units`. Units become dollars only when a primary source gives a unit price.
 - **No value:** a binding order with a named counterparty defaults to 70-78 unless it is clearly minor (a few units, spares, repair). A missing figure is never a discount. Compute `magnitude_usd` only when quantity and unit price both appear in a primary source (flag `estimate`); otherwise null. Never invent a unit price.
 - **Anonymous counterparties:** an unnamed prime or a small operator is never a discount. Grade a binding subcontract or operator signing by this table or the small-base rule (SRFM OperatorOS, SPAI subcontracts).
 - **Small-base rule (B < $25M in USD: SPAI, MBAI, AGLT, DPRO, XTRAF):** a new, repeat or expanded named paying customer, contract or deployment scores ≥70 without a value. Old graders put MBody at 42-50 and Safe Pro at 52-55; the owner wanted them at the top.
-- **Large-cap grouping (B > $1B, e.g. AXON, SYM):** named public-agency awards below tiny score 60-68 with `group:<ticker>_awards`; the merged card shows at 70+ (owner: "Multiple Axon wins can be grouped into one headline"). *Feed note: merged group cards are not built yet; members show individually at their own scores. Keep emitting `group:` keys — the feed will merge on them.*
+- **Large-cap grouping (B > $1B, e.g. AXON, SYM; PLTR, TWLO, NICE, FIVN):** named public-agency awards below tiny score 60-68 with `group:<ticker>_awards`; the merged card shows at 70+ (owner: "Multiple Axon wins can be grouped into one headline"). *Feed note: merged group cards are not built yet; members show individually at their own scores. Keep emitting `group:` keys — the feed will merge on them.*
 - Other orders below tiny: 55-65 for a first customer, a new country or a first production-scale buy.
 
 #### 4.2.2 Capital: dilution, not cash
@@ -141,7 +156,7 @@ This table is binding for every operating name. Sheets may add only the +5 lifts
 | Buyback ≥5% of market cap / smaller | 70-80 / 50-60 |
 | Shelf, no takedown | 40-55 |
 
-+5 each for: a ≥15% discount to last close; toxic terms (resetting converts, equity lines, warrant repricing); a named strategic investor. A covered-to-covered deal is ≥75 for each name. Put d in `magnitude_pct_of_base` and flag `pct_is_dilution`.
++5 each for: a ≥15% discount to last close; toxic terms (resetting converts, equity lines, warrant repricing); a named strategic investor. A covered-to-covered deal is ≥75 for each name, within the `covered_pair` limit for an AI Applications side (section 6). Put d in `magnitude_pct_of_base` and flag `pct_is_dilution`.
 
 #### 4.2.3 Treasury names (MSTR, ASST, BOT)
 
@@ -238,7 +253,7 @@ EDGAR rows are bare form titles. When `CONTACT_EMAIL` is set, the Worker's excer
 | 25-NSE | Delisting at a covered buyout close: 90+ as the first record, else a duplicate of the close release; exchange transfer 30-45 |
 | 15-12B/12G | <20 after a close; deregistration of an operating covered company 80 |
 
-**Filer map:** GRRR (20-F), DPRO (40-F) and MBAI file 6-Ks, and their executive changes arrive there. XTRAF files only in Canada, so only its releases arrive. AGLT filed as CCXI until its de-SPAC. BOT files N-2, N-CSR, 424B3 and 497AD. Others follow their sheets. Every covered filer has an EDGAR source key (MSTR, PUSA, ASST and UMAC since 2026-11-22). Collection keeps stock-moving forms only: Forms 3/4/5, 144, 13G, S-8, 11-K, SD, 13F, DEFA14A and D never arrive, nor do 8-Ks whose items are only 5.07, 5.08 or 9.01. 8-K titles carry their item codes, as in `8-K [Items 2.02, 9.01]`. A missing expected filing is never `insufficient_evidence`.
+**Filer map:** GRRR (20-F), DPRO (40-F), MBAI, NICE (20-F) and RZLV (20-F) file 6-Ks, and their executive changes arrive there. XTRAF files only in Canada, so only its releases arrive. AGLT filed as CCXI until its de-SPAC. BOT files N-2, N-CSR, 424B3 and 497AD. Others follow their sheets. Every covered filer has an EDGAR source key (MSTR, PUSA, ASST and UMAC since 2026-11-22). Collection keeps stock-moving forms only: Forms 3/4/5, 144, 13G, S-8, 11-K, SD, 13F, DEFA14A and D never arrive, nor do 8-Ks whose items are only 5.07, 5.08 or 9.01. 8-K titles carry their item codes, as in `8-K [Items 2.02, 9.01]`. A missing expected filing is never `insufficient_evidence`.
 
 **8-K plus release:** the same event on the same day is one item. If both arrive in one run, the release is canonical. An earlier 8-K stays canonical until the release arrives; the release then duplicates it unless it adds facts. A later copy is an update only if it adds terms (pricing, conversion, covenants, termination fees, the exhibit agreement); grade it on the increment, usually 45-70.
 
@@ -266,7 +281,7 @@ The API reads this table and **rejects** a grade that flags a floor and scores b
 | `regulator` | Final regulator decision naming the company | 75 |
 | `selection` | Downselect, intent to award or readiness selection in a sheet-named core program | 75 |
 | `capital_big` | Priced raise with d ≥10% or a discount ≥15% | 75 |
-| `covered_pair` | Transaction between two covered companies, each side | 75 |
+| `covered_pair` | Transaction between two covered companies, each side; an AI Applications side only when V is at least its tiny line, or V is undisclosed and its B is under $1B (otherwise that side is graded on the ladder) | 75 |
 | `deal_signed` | Own acquisition signed or closed | 75 |
 | `order` | Binding order ≥ tiny with a named counterparty; pre-award naming the company in a sheet program | 70 |
 | `small_base` | Small-base named paying customer, contract or expanded deployment | 70 |
@@ -288,6 +303,15 @@ Noise applies only when the ceremony or promotion is the whole item. An item tha
   - A tier win scores 70-80 individually; a tier renewal 65-75 (the owner upvoted the Texans renewal).
   - Other single-venue or single-school wins score 55-68 with `group:wd_roundup`.
   - XTRAF also takes the small-base rule and keeps the group key.
+- **AI Applications names (AI, BBAI, CXDO, FIVN, MCHX, NICE, PLTR, RZLV, SOUN, TWLO):**
+  - **Noise line, 0-30, `reason:promotional`:** cloud-marketplace listings (AWS, Azure, Google Cloud, Oracle, AppSource); partner tiers, badges and partner awards; analyst-report placements (Gartner Magic Quadrant, Forrester Wave, IDC MarketScape); webinars and conference sessions; and "AI partnership", integration, feature or "agent" launches that name no customer and give no figure (users, volume, value, term or a dated go-live). The line covers only these. It never reaches the enterprise-AI signals below.
+  - **Substance test, 60-85 (`commitment`, by the 4.1 scope rule):** a deal with a cloud, model or platform provider (AWS, Microsoft, Google, Oracle, NVIDIA, OpenAI, Anthropic, xAI, Meta, Salesforce, ServiceNow) counts when it states a commitment, a co-sell or resale obligation, a revenue share, a minimum, a term with a value, or a named joint customer. Without one of these it is the noise line.
+  - **Enterprise-AI signals (PLTR and AI), never on the noise line:** Palantir AIP bootcamps and AIPCon customer showcases; C3 AI accelerator events, pilot and Initial Production Deployment counts and conversions to production; new major enterprise customers.
+    - With statistics (events held, organizations or attendees, pilots, conversions to production or contracts, customer or deal counts) or a named major enterprise adopting (a Fortune 500 or Global 2000 company, a national government or a military service): `proof` 60-75, plus the sheet's thesis lift.
+    - A notice or recap with no figure and no named enterprise: 40-55.
+    - A major enterprise named as a customer for the first time (production deployment, enterprise agreement or expansion): grade it by 4.2.1; with no value, a binding deal with that named counterparty takes the 70-78 default.
+    - Customer and deal counts (Palantir's US commercial customers, its $1M, $5M and $10M deal counts, TCV and remaining deal value; C3 pilot, IPD and conversion counts) outside a results item: 60-75. Inside one they are results figures.
+  - **Grouped tiers:** CCaaS and UCaaS seat or agent wins (NICE, FIVN, CXDO), restaurant and drive-thru rollouts (SOUN), dealer and franchise location rollouts (MCHX), and single government AI task orders (PLTR, BBAI, AI) below tiny score 55-68 with the sheet's `<ticker>_<slug>` group key. A stated value at or above tiny moves the item to 4.2.1.
 - **Borderline 40-69:** minor features; director changes; shelves; resales <20%; court steps with modest change (R-0001).
 - **Not noise:**
   - Investor or analyst days.
@@ -412,7 +436,7 @@ The owner's score wins over old system scores. These anchors are frozen calibrat
 
 Before scoring, read `companies/<TICKER>.md` for every candidate ticker. Every sheet opens with a required front-matter block:
 - **Identity:** `as_of`, `asset_class` (`operating`/`treasury`/`fund`), filer type, `terms`, `aliases`, subsidiaries, predecessors, `match_traps` with case flags, `removed` names.
-- **Materiality:** B, `base_basis`, `alt_base` (with `owner:<date>` if set), `fx_as_of`, tiny and lead in USD, `unit_base` where orders come in units, shares outstanding, market cap; treasury and fund sheets add holdings and NAV.
+- **Materiality:** B, `base_basis`, `alt_base` (with `owner:<date>` if set), `fx_as_of`, tiny and lead in USD, `unit_base` where orders come in units (seats, agents, locations or minutes for AI Applications names), shares outstanding, market cap; treasury and fund sheets add holdings and NAV.
 - **Holders and customers:** `anchor_holders`; customers and programs with disclosure type (`release`, `call_only`, `filing_only`), revenue share, and `big` (≥5% of revenue).
 - **Thesis:** `thesis_drivers` ids; `open_items` with ids and `expires_at` (e.g. REKR notes 2026-12-15, RCAT Steyr acceptance 2026-12-18, AUR 200 trucks by end-Feb 2027); `rank_high` and `noise` line ids; declared custom group keys.
 - **Status events:** buyouts, de-SPACs, pending acquisitions and listing status, with dates. News about a pending target counts only after close.
@@ -437,6 +461,7 @@ The body adds ladder examples, rank-high and noise lines, and a catalyst calenda
   - The lead line covers company-reported orders.
   - Capital is judged by dilution.
   - Own results are never out of scope.
+- v3.5 adds the AI Applications names without changing a Physical AI band: the collision rows, the software results line, the units and large-cap lists and the section 7 AI Applications lines apply to the ten new names, the new authorization identifiers only add to the `permission` row, and the `covered_pair` limit applies only to an AI Applications side.
 - v3.1 sets one meaning per identifier across all 26 names:
   - Base basis list and USD tests.
   - Unit yardstick.

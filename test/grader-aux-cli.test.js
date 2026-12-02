@@ -619,8 +619,8 @@ test("rubric and GRADER.md: relations are optional, evidence-bound and printed a
     assert.match(s, /evidence/);
     assert.match(s, /`WARN` line/);
   }
-  assert.match(core, /^Version 3\.4, /m);
-  assert.match(auxMd, /^Version 1\.4, /m);
+  assert.match(core, /^Version 3\.5, /m);
+  assert.match(auxMd, /^Version 1\.5, /m);
   const sec10 = core.slice(core.indexOf("## 10. Output contract"), core.indexOf("## 11."));
   assert.match(sec10, /^- \*\*relations:\*\* optional/m);
   const relations = sec10.slice(sec10.indexOf("### Relations"));

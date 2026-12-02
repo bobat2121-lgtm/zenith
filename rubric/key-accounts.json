@@ -5,14 +5,27 @@
   "AGLT": [
    "Agility"
   ],
+  "AI": [
+   "C3.ai",
+   "C3 AI"
+  ],
   "AUR": [
    "Aurora"
+  ],
+  "BBAI": [
+   "BigBear.ai"
+  ],
+  "CXDO": [
+   "Crexendo"
   ],
   "DPRO": [
    "Draganfly"
   ],
   "EVLV": [
    "Evolv"
+  ],
+  "FIVN": [
+   "Five9"
   ],
   "GRRR": [
    "Gorilla"
@@ -23,8 +36,14 @@
   "MBAI": [
    "MBody"
   ],
+  "MCHX": [
+   "Marchex"
+  ],
   "MRLN": [
    "Merlin"
+  ],
+  "NICE": [
+   "NiCE Ltd"
   ],
   "PDYN": [
    "Palladyne"
@@ -32,13 +51,25 @@
   "PL": [
    "Planet"
   ],
+  "PLTR": [
+   "Palantir"
+  ],
   "RCAT": [
    "Red Cat"
+  ],
+  "RZLV": [
+   "Rezolve Ai"
+  ],
+  "SOUN": [
+   "SoundHound"
   ],
   "SRFM": [
    "Surf Air",
    "Southern Airways",
    "Mokulele"
+  ],
+  "TWLO": [
+   "Twilio"
   ]
  },
  "AGLT": [
