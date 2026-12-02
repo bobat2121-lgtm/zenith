@@ -141,3 +141,74 @@ export function seedEarnings(d, { now = SEED_NOW } = {}) {
   insertRow(d, "earnings_hosts", rows.host({ robots_at: t(-60), hour_key: "2026-03-18T16", last_fetch_at: t(-10) }));
   return ids;
 }
+
+// --- The earnings cron stage ------------------------------------------------------------------------
+// A D1 wrapper that counts round trips: each .all()/.first()/.run()/.raw() outside a batch is 1, and each
+// batch() call is 1 however many statements it holds. log: [sql] per round trip ("batch: <n>" for a batch).
+export function roundTrips(d) {
+  const counter = { count: 0, log: [] };
+  const wrap = (st) => ({
+    sql: st.sql, args: st.args, inner: st,
+    bind: (...a) => wrap(st.bind(...a)),
+    all: () => { counter.count++; counter.log.push(st.sql); return st.all(); },
+    first: (c) => { counter.count++; counter.log.push(st.sql); return st.first(c); },
+    run: () => { counter.count++; counter.log.push(st.sql); return st.run(); },
+    raw: (...a) => { counter.count++; counter.log.push(st.sql); return st.raw(...a); },
+    runSync: () => st.runSync(),
+  });
+  const db = {
+    db: d.db, rows: (...a) => d.rows(...a), exec: (s) => d.exec(s),
+    prepare: (sql) => wrap(d.prepare(sql)),
+    batch: (stmts) => { counter.count++; counter.log.push(`batch: ${stmts.length}`); return d.batch(stmts.map((s) => s.inner ?? s)); },
+  };
+  return Object.assign(db, { counter });
+}
+
+// Synthetic rows the stage reads (written through the raw handle).
+let synRow = 0;
+export function addItem(d, over = {}) {
+  const db = d?.db ?? d;
+  const n = ++synRow;
+  const it = { source_key: "tst_releases", ticker: "TST", url: `https://testco.example.com/news/${n}`, title: `Testco synthetic item ${n}`,
+    published: SEED_NOW, nm_first_seen: SEED_NOW, ingested_at: SEED_NOW, excerpt: null, story_of: null, ...over };
+  return Number(db.prepare(`INSERT INTO items (nm_rowid, source_key, ticker, url, title, published, category, nm_first_seen, nm_notified, ingested_at, state,
+      attempts, excerpt, story_of) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, 1, ?, 'pending', 0, ?, ?)`)
+    .run(100_000 + n, it.source_key, it.ticker, it.url, it.title, it.published, it.nm_first_seen, it.ingested_at, it.excerpt, it.story_of).lastInsertRowid);
+}
+export function addAuxItem(d, over = {}) {
+  const db = d?.db ?? d;
+  const n = ++synRow;
+  const it = { source_key: "syn_aux", entity_key: "syn_aux", url: `https://synthco.example.com/news/${n}`, title: `Synthco synthetic item ${n}`,
+    published: SEED_NOW, nm_first_seen: SEED_NOW, ingested_at: SEED_NOW, ...over };
+  return Number(db.prepare(`INSERT INTO aux_items (nm_rowid, source_key, entity_key, entity_name, status, url, title, published, category, nm_first_seen,
+      ingested_at, state, attempts, coverage_subject) VALUES (?, ?, ?, 'Synthco Aux', 'private', ?, ?, ?, NULL, ?, ?, 'pending', 0, 0)`)
+    .run(200_000 + n, it.source_key, it.entity_key, it.url, it.title, it.published, it.nm_first_seen, it.ingested_at).lastInsertRowid);
+}
+// A doc-store row; parts as doc-store.js writes them ({ filing: [a, b], exhibit: [c, d] } for SEC filings).
+export function addDocText(d, { pipeline = "coverage", itemId, kind = "sec", body, parts = {}, truncated = 0, fetchedAt = SEED_NOW }) {
+  const db = d?.db ?? d;
+  return Number(db.prepare(`INSERT INTO doc_texts (universe_id, pipeline, item_id, source_kind, status, fetched_at, sha, full_chars, chars, bytes, truncated,
+      excerpt_sha, parts_json, body) VALUES ('u1', ?, ?, ?, 'ok', ?, ?, ?, ?, ?, ?, NULL, ?, ?)`)
+    .run(pipeline, itemId, kind, fetchedAt, sha256(body), body.length, body.length, Buffer.byteLength(body), truncated, JSON.stringify(parts), body).lastInsertRowid);
+}
+
+// A synthetic EDGAR filing (made-up CIK 1, accession 0000000001-26-000NNN) and its index page.
+export function filing(n = 1) {
+  const acc = `0000000001-26-${String(n).padStart(6, "0")}`;
+  const folder = `https://www.sec.gov/Archives/edgar/data/1/${acc.replace(/-/g, "")}/`;
+  return { acc, folder, filingUrl: `${folder}tst-8k.htm`, indexUrl: `${folder}${acc}-index.htm` };
+}
+// rows: [{ type, description, file }] in EDGAR's layout (Seq | Description | Document | Type | Size).
+export function edgarIndexHtml(f, rows) {
+  const tr = rows.map((r, i) => `<tr><td>${i + 1}</td><td>${r.description ?? ""}</td><td><a href="/Archives/edgar/data/1/${f.acc.replace(/-/g, "")}/${r.file}">${r.file}</a></td><td>${r.type}</td><td>1000</td></tr>`).join("\n");
+  return `<html><body><table class="tableFile"><tr><th>Seq</th><th>Description</th><th>Document</th><th>Type</th><th>Size</th></tr>\n${tr}\n</table></body></html>`;
+}
+// A synthetic Testco release page (made-up sentences, padded past 2,000 characters).
+export function releaseHtml({ headline = "Testco Reports Third Quarter Fiscal 2026 Results", call = "Testco will host a conference call at 4:30 p.m. ET today to discuss the results.", extra = "" } = {}) {
+  const filler = Array.from({ length: 30 }, (_, i) => `<p>Synthetic paragraph ${i + 1} about the Testco widget line and its made-up customers.</p>`).join("");
+  return `<html><head><title>${headline}</title><script>var hidden = "SCRIPT_MARKER";</script></head><body><h1>${headline}</h1><p>${TESTCO_RELEASE}</p><p>${call}</p>${extra}${filler}</body></html>`;
+}
+export function remarksHtml(lead = "Prepared remarks of the Testco third quarter fiscal 2026 earnings call.") {
+  const filler = Array.from({ length: 20 }, (_, i) => `<p>Synthetic remark ${i + 1}: the Testco team thanks its made-up partners.</p>`).join("");
+  return `<html><body><p>${lead}</p>${filler}</body></html>`;
+}

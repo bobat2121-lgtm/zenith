@@ -152,14 +152,33 @@ async function replay(env) {
   return out;
 }
 
+// ticks: scheduled() cron ticks on the raw env before the scenario (both envs, so only the earnings stage differs). The tick
+// time is 10 minutes on, so the seeded pending earnings candidate is due. Console and fetch are stubbed (offline).
+async function cronTicks(raw, n) {
+  const log = mock.method(console, "log", () => {}), warn = mock.method(console, "warn", () => {}), error = mock.method(console, "error", () => {});
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response("offline", { status: 404 });
+  try {
+    for (let i = 0; i < n; i++) {
+      const waits = [];
+      await worker.scheduled({ cron: "*/5 * * * *", scheduledTime: NOW + 10 * MIN }, raw, { waitUntil: (p) => waits.push(p) });
+      await Promise.all(waits);
+    }
+  } finally { log.mock.restore(); warn.mock.restore(); error.mock.restore(); globalThis.fetch = realFetch; }
+}
+
 // One fresh database per scenario; `on` = env B. Seeding and arming go through the raw handle (not recorded).
-async function run(on, extra = {}) {
+async function run(on, extra = {}, { ticks = 0, seen = [] } = {}) {
   rowid = 0;
   return frozen(async () => {
     const bodies = {}, sql = [];
     for (const scenario of [reads, writes, replay]) {
       const raw = { DB: zenithDb(), NEWS: newsDb(), ...TOKENS, ...extra, ...(on ? { EARNINGS: "summarize" } : {}) };
       if (on) seedEarnings(raw.DB, { now: new Date(NOW).toISOString() });
+      if (ticks) {
+        await cronTicks(raw, ticks);
+        seen.push(raw.DB.rows("SELECT tries, last_status FROM earnings_candidates WHERE last_status = 'ir_host_not_own'").map((r) => ({ ...r })));
+      }
       const DB = recorded(raw.DB);
       const env = { ...raw, DB, raw };
       Object.assign(bodies, await scenario(env));
@@ -169,7 +188,7 @@ async function run(on, extra = {}) {
   });
 }
 
-const EARNINGS_TABLE = new RegExp(String.raw`\b(${EARNINGS_TABLES.join("|")})\b`);
+const EARNINGS_TABLE = new RegExp(`\\b(${EARNINGS_TABLES.join("|")})\\b`);
 
 test("EG-1: the earnings-table guard matches every table name as a word and nothing longer", () => {
   for (const t of EARNINGS_TABLES) {
@@ -208,4 +227,17 @@ test("EG-1: the seeded env B really holds rows in every earnings table", () => {
   const d = zenithDb();
   seedEarnings(d);
   for (const t of EARNINGS_TABLES) assert.ok(d.rows(`SELECT COUNT(*) AS n FROM ${t}`)[0].n > 0, t);
+});
+
+test("EG-2: after three cron ticks in env B (the earnings stage working a due candidate), every grader route answers the same bytes and SQL as env A", async () => {
+  const seen = [];
+  const a = await run(false, {}, { ticks: 3 });
+  const b = await run(true, {}, { ticks: 3, seen });
+  assert.equal(seen.length, 3);
+  for (const s of seen) assert.ok(s.some((c) => c.tries >= 2), `the stage ran in env B: ${JSON.stringify(s)}`);
+  assert.deepEqual(Object.keys(b.bodies), Object.keys(a.bodies));
+  for (const k of Object.keys(a.bodies)) assert.equal(sha(b.bodies[k]), sha(a.bodies[k]), k);
+  assert.equal(b.sql, a.sql);
+  assert.doesNotMatch(a.sql, EARNINGS_TABLE, "no grader route names an earnings table");
+  for (const body of Object.values(b.bodies)) assert.doesNotMatch(body, /Testco/);
 });
