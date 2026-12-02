@@ -16,7 +16,7 @@
 import { html, itemCard } from "./portal-html.js";
 import { denied } from "./portal-stub.js";
 import { fmtAge } from "./et.js";
-import { nearMissRoute, nearMissOn } from "./near-miss.js";
+import { nearMissRoute } from "./near-miss.js";
 
 export const MODES = [["foryou", "For You"], ["latest", "Latest"]];
 // For You's one line on both tabs, and the name the page gives it.
