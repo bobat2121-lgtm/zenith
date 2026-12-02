@@ -152,7 +152,7 @@ function card(r, now) {
   return `<article class="card" id="i${esc(r.item_id)}">
 <div class="top"><span class="tk">${esc(r.ticker)}</span>${score}${r.event_type ? `<span class="ev">${esc(r.event_type)}</span>` : ""}</div>
 <h3>${title}</h3>
-${r.why ? `<p class="why">${esc(r.why)}</p>` : ""}${r.note_hook ? `<p class="hook">${esc(r.note_hook)}</p>` : ""}
+${r.why ? `<p class="why">${esc(r.why)}</p>` : ""}
 <p class="meta">${meta}</p>
 <form class="lbl" method="post" action="/m/feedback" data-item="${esc(r.item_id)}" data-ticker="${esc(r.grade_ticker || r.ticker)}">
 <button type="submit" class="nodefault" disabled hidden tabindex="-1" aria-hidden="true"></button>

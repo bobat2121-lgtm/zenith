@@ -60,8 +60,10 @@ const SHAPE = pick("with own, SEC, key-account and rival channels", (t) => {
   return ch.own.length && ch.sec.includes(`edgar_${t.toLowerCase()}`) && ch.key_accounts.some((k) => KA.has(COV.counterparty[k]?.role))
     && ch.rivals.some((k) => COV.counterparty[k]?.role === "rival") && ch.entities.length;
 });
-// REG: a counterparty register key and an aux coverage-subject register key.
-const REG = pick("with register channels", (t) => t !== SHAPE && chPre(t).registers.some((k) => COV.counterparty[k]) && chPre(t).registers.some((k) => AUX.sources[k]?.coverage_subject));
+// REG: a counterparty register key and an aux coverage-subject register key that SHAPE does not also watch
+// (a register shared with SHAPE would show its row on SHAPE's page too).
+const regAuxOf = (t) => chPre(t).registers.find((k) => AUX.sources[k]?.coverage_subject && !chPre(SHAPE).registers.includes(k));
+const REG = pick("with register channels", (t) => t !== SHAPE && chPre(t).registers.some((k) => COV.counterparty[k]) && regAuxOf(t));
 const LEG = pick("with legistar channels", (t) => chPre(t).legistar.length);
 const NOREG = pick("with no register channel", (t) => !chPre(t).registers.length);
 
@@ -190,7 +192,7 @@ test("T3: rows go to the right section (records.js:23-30 classes, covered.json g
   const ent = await addAux(db, { source_key: "managed_test_news", entity_key: entity ?? ch.entities[0], title: "Competitor news" });
   const regTicker = REG, rch = channelsFor(REG);
   const regCp = rch.registers.find((k) => COV.counterparty[k]);
-  const regAux = rch.registers.find((k) => AUX.sources[k]?.coverage_subject);
+  const regAux = regAuxOf(REG);
   const reg1 = await graded(db, regTicker, { source_key: regCp, role: COV.counterparty[regCp].role, title: "Contract award" });
   const reg2 = await addAux(db, { source_key: regAux, entity_key: AUX.sources[regAux].entity, coverage_subject: 1, affects: regTicker, title: "Register record" });
   const d = await data({ DB: db }, SHAPE);

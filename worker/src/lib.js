@@ -106,6 +106,13 @@ export function universeSql(tickers) {
   return `(SELECT value FROM json_each('${JSON.stringify(ok)}'))`;
 }
 
+// Coverage roles whose rows are about another company or a program, never the routed
+// ticker's own news (relations.js readThrough). ownNewsSql(i): the same test in SQL, for
+// the reads that fetch a covered peer's own rows (views.js Q-V1, company.js Q1P,
+// rarity.js, brief-sections.js); `i` is the items alias.
+export const NOT_OWN_NEWS_ROLES = ["rival", "program", "media"];
+export const ownNewsSql = (i) => `COALESCE(${i}.role, '') NOT IN (${NOT_OWN_NEWS_ROLES.map((r) => `'${r}'`).join(", ")})`;
+
 export function json(body, status = 200, headers = {}) {
   return new Response(JSON.stringify(body), {
     status,

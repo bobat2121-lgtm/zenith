@@ -21,19 +21,21 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const NM = [process.env.NEWS_MONITOR_REPO, join(root, "..", "news-monitor-repo"), join(root, "..", "..", "news-monitor-repo")]
   .find((p) => p && existsSync(join(p, "src", "sources.js")) && existsSync(join(p, "src", "priority.js")));
 
-// The record keys of the spec's 2026-11-24 check (news-monitor 82dec51).
-const KNOWN = ["einride_sec", "faraday", "iren", "maymobility_sec", "paccar", "palantir", "spaceeyes_sec", "swarmer",
+// The record keys of the spec's 2026-11-24 check (news-monitor 82dec51), less palantir: that aux SEC key
+// was replaced by the covered edgar_pltr when PLTR became a covered ticker.
+const KNOWN = ["einride_sec", "faraday", "iren", "maymobility_sec", "paccar", "spaceeyes_sec", "swarmer",
   "fpds_axon", "fpds_onds", "fpds_pdyn", "fpds_pl", "fpds_pusa", "fpds_satl", "fpds_spai", "wargov_contracts", "wargov_contracts_matched",
   "legistar_oakland_axon", "fedreg_av_trucking", "fedreg_bis_ai_compute", "drv_fedreg_drone_rules", "nga", "diu", "xtech_announcements",
   "canada_dnd_drones", "fmv_planet", "nhtsa_sgo_ads", "safetyact_awards", "regulations_eas_srfm", "drv_whitehouse_actions",
   "drv_senate_approps_def", "drv_house_approps", "drv_govinfo_defense_bills"];
 
-test("records (rule test): the generated record keys are a superset of the known 33; dronedominance, own channels and media are not; unusual and strive_sec_northland are in covered.json records", () => {
+test("records (rule test): the generated record keys are a superset of the known 32; dronedominance, own channels and media are not; unusual and strive_sec_northland are in covered.json records", () => {
   const auxRecords = Object.keys(AUX.sources).filter((k) => AUX.sources[k].record === true);
   for (const k of KNOWN) assert.ok(auxRecords.includes(k), `${k} is a record`);
   for (const k of ["dronedominance", "dronedominance_lists"]) assert.notEqual(AUX.sources[k]?.record, true, k);
   for (const k of Object.keys(AUX.sources).filter((x) => /^ia_|media/.test(x))) assert.notEqual(AUX.sources[k].record, true, k);
   assert.ok(COVERED.records.includes("unusual") && COVERED.records.includes("strive_sec_northland"));
+  assert.ok(COVERED.records.includes("edgar_pltr") && !Object.hasOwn(AUX.sources, "palantir"), "Palantir's filings are a covered record source");
   for (const k of COVERED.records) assert.ok(Object.hasOwn(COVERED.sources, k), `${k} is a covered source`);
   // A covered company's own news channel is not a record.
   for (const k of ["redcat", "aurora", "planet"].filter((x) => Object.hasOwn(COVERED.sources, x))) assert.equal(isRecordSource(k), false, k);

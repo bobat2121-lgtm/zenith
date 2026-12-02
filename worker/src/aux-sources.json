@@ -776,6 +776,17 @@
       ],
       "record": true
     },
+    "fpds_ai": {
+      "entity": "fpds",
+      "name": "FPDS contracts",
+      "status": "program",
+      "lane": "strategic_noncompany",
+      "coverage_subject": true,
+      "affects": [
+        "AI"
+      ],
+      "record": true
+    },
     "fpds_axon": {
       "entity": "fpds",
       "name": "FPDS contracts",
@@ -784,6 +795,17 @@
       "coverage_subject": true,
       "affects": [
         "AXON"
+      ],
+      "record": true
+    },
+    "fpds_bbai": {
+      "entity": "fpds",
+      "name": "FPDS contracts",
+      "status": "program",
+      "lane": "strategic_noncompany",
+      "coverage_subject": true,
+      "affects": [
+        "BBAI"
       ],
       "record": true
     },
@@ -872,6 +894,17 @@
       "coverage_subject": true,
       "affects": [
         "PL"
+      ],
+      "record": true
+    },
+    "fpds_pltr": {
+      "entity": "fpds",
+      "name": "FPDS contracts",
+      "status": "program",
+      "lane": "strategic_noncompany",
+      "coverage_subject": true,
+      "affects": [
+        "PLTR"
       ],
       "record": true
     },
@@ -1751,14 +1784,6 @@
       "status": "public",
       "lane": "public_adjacent"
     },
-    "palantir": {
-      "entity": "palantir",
-      "name": "Palantir Technologies (PLTR)",
-      "status": "public",
-      "lane": "public_adjacent",
-      "sec": true,
-      "record": true
-    },
     "parrot": {
       "entity": "parrot",
       "name": "Parrot (Euronext Paris: PARRO)",
@@ -2445,7 +2470,10 @@
         "DPRO",
         "UMAC",
         "MRLN",
-        "AGLT"
+        "AGLT",
+        "PLTR",
+        "BBAI",
+        "AI"
       ],
       "record": true
     },

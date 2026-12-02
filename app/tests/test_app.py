@@ -477,6 +477,16 @@ class PureFunctions(unittest.TestCase):
         pending = zf.card_html(zf.COVERAGE, COVERAGE_ITEMS[2])
         self.assertIn("grading…", pending)
 
+    def test_card_html_coverage_read_through(self):
+        # A covered peer's own row (zenith-core relations.js readThrough) carries reads_through on /v1/feed,
+        # as its auxiliary rows did on /v1/aux/feed: the same chips. Other Coverage rows carry none.
+        it = dict(COVERAGE_ITEMS[0], ticker="PEE", reads_through=[{"ticker": "SYN", "direction": "+"}, {"ticker": "<ACM>", "direction": "-"}])
+        out = zf.card_html(zf.COVERAGE, it)
+        self.assertIn('<div class="z-rt">', out)
+        self.assertIn("→ SYN +", out)
+        self.assertIn("→ &lt;ACM&gt; −", out)
+        self.assertNotIn("<ACM>", out)
+
     def test_card_html_auxiliary(self):
         out = zf.card_html(zf.AUXILIARY, AUX_ITEMS[0])
         self.assertIn('<b class="z-name">Anduril &lt;img src=x&gt;</b>', out)

@@ -98,6 +98,9 @@ test("GET /m renders bands with escaped text, a strict nonce CSP and no inline h
   assert.ok(!html.includes('<script>alert("x")'), "title escaped");
   assert.ok(html.includes("&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt; Symbotic &quot;Q4&quot;"));
   assert.ok(html.includes("Revenue &lt;b&gt;$630M&lt;/b&gt;"));
+  // Owner, 2026-12-02: no zenith-core news card draws the note hook (the third point), this page included.
+  assert.ok(!html.includes("Guide raise") && !html.includes('class="hook"'), "the note hook is not drawn");
+  assert.equal(db.db.prepare("SELECT note_hook FROM grades WHERE item_id = ?").get(lead).note_hook, "Guide raise", "the stored grade keeps it");
   assert.ok(!html.includes("javascript:"), "non-http links are not linked");
   assert.ok(!/\son[a-z]+\s*=/i.test(html), "no inline event handlers");
   assert.equal((html.match(/<script/g) || []).length, 1);
