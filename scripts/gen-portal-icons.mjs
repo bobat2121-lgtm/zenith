@@ -1,6 +1,6 @@
 // Builds the portal's home-screen icons into worker/src/portal-icons.generated.js from the
-// committed PNG files in worker/assets/icons/ (an anime-style lightning bolt with blue and
-// yellow bolts raining). The module holds each PNG as base64 with the first 8 hex of its
+// committed PNG files in worker/assets/icons/ (the eclipse: a fine gold ring with a soft
+// corona around a dark disc). The module holds each PNG as base64 with the first 8 hex of its
 // SHA-256 (the ?v= cache key), so the output depends only on those files.
 // Usage: node scripts/gen-portal-icons.mjs [--check]
 //   --check  exits 1 when the committed file differs from a fresh build.
