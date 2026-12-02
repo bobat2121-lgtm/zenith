@@ -174,7 +174,7 @@ function gradeCard(g, ctx) {
 <div class="top">${aux ? html`<span class="tk">${g.entity || ""}</span>` : tickerTag(g.ticker, ctx)}${
   g.score === null || g.score === undefined ? "" : html`<span class="score">${g.score}</span>`}${g.band ? html`<span class="band">${g.band}</span>` : ""}${
   g.event_type ? html`<span class="ev">${g.event_type}</span>` : ""}${badges.map((b) => html`<span class="badge">${b}</span>`)}</div>
-${g.why ? html`<p class="why">${g.why}</p>` : ""}${fullWhyPart(g)}${!aux && g.note_hook ? html`<p class="hook">${g.note_hook}</p>` : ""}
+${g.why ? html`<p class="why">${g.why}</p>` : ""}${fullWhyPart(g)}
 <p class="meta">${meta1.join(" · ")}</p>
 ${meta2.length ? html`<p class="meta">${meta2.join(" · ")}</p>` : ""}${dupLine(g, ctx)}
 ${inputPart(g)}

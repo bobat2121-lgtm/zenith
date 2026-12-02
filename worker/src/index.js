@@ -811,7 +811,9 @@ export default {
     // Phase 3: the portal. Handlers that live here or in auxiliary.js and tuning.js arrive through deps.
     if (url.pathname === "/p" || url.pathname.startsWith("/p/") || url.pathname.startsWith("/s/")) {
       return portal(request, env, url, { feedback: (b, w) => feedback(env, b, w), auxFeedback: (b, w) => auxFeedback(env, b, w),
-        tickers: COVERED.tickers, muted: MUTED_SQL, ctx, recDecide: (b, w) => recDecide(env, b, w), recsOn: recsOn(env), ownerOn: ownerGradesOn(env) });
+        tickers: COVERED.tickers, muted: MUTED_SQL, ctx, recDecide: (b, w) => recDecide(env, b, w), recsOn: recsOn(env), ownerOn: ownerGradesOn(env),
+        // The Coverage and Auxiliary tabs read the very handlers GET /v1/feed and /v1/aux/feed answer with (the app's data).
+        feeds: ledgerDeps(env).feeds });
     }
     if (url.pathname === "/m" || url.pathname.startsWith("/m/")) {
       return mobile(request, env, url, { feedback: (body, w) => feedback(env, body, w), tickers: COVERED.tickers });
