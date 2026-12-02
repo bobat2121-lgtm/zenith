@@ -220,6 +220,36 @@ test("ET-5: sec.gov budget: 8 requests a tick, a candidate starts only with 4 le
   assert.equal(cand(env, 3).status, "attached");
 });
 
+test("sec.gov budget: a candidate does not start with fewer than 4 requests left, even when the one before it used fewer", async () => {
+  const env = newEnv();
+  const routes = {};
+  const fs = [64, 65, 66].map((n) => filing(n));
+  fs.forEach((f, i) => {
+    secItem(env, f, { nm_first_seen: iso(Date.parse(REL) + i * MIN) });
+    // The first has no remarks rows (index + exhibit = 2 requests); the others have two remarks rows (4).
+    routes[f.indexUrl] = { body: i === 0 ? index(f) : index(f, [{ type: "EX-99.2", description: "Prepared remarks", file: "ex992.htm" },
+      { type: "EX-99.3", description: "Shareholder letter", file: "ex993.htm" }]) };
+    routes[`${f.folder}ex991.htm`] = { body: releaseHtml() };
+    routes[`${f.folder}ex992.htm`] = { body: remarksHtml(`Prepared remarks ${f.acc} of the Testco call.`) };
+    routes[`${f.folder}ex993.htm`] = { body: remarksHtml(`Shareholder letter ${f.acc} from Testco.`) };
+  });
+  const fetchImpl = stub(routes);
+  await tick(env, fetchImpl, NOW + 5 * MIN);
+  assert.equal(fetchImpl.calls.length, 6, "2 + 4; the third is not started with 2 left");
+  assert.equal(cand(env, 1).status, "attached");
+  assert.equal(cand(env, 2).status, "attached");
+  const c = cand(env, 3);
+  assert.equal(c.status, "pending");
+  assert.equal(c.tries, 0);
+  assert.equal(c.next_at, iso(NOW + 5 * MIN), "next_at unchanged");
+  assert.equal(c.updated_at, c.created_at, "untouched");
+  const next = stub(routes);
+  await tick(env, next, NOW + 10 * MIN);
+  assert.equal(next.calls.length, 4);
+  assert.equal(cand(env, 3).status, "attached");
+  assert.equal(texts(env).filter((t) => t.kind === "remarks").length, 4, "every remarks exhibit kept with its release");
+});
+
 test("ED-7 (tick): an EX-99.3 with no description costs one sec.gov request and is kept only when it opens as remarks", async () => {
   for (const [lead, kept] of [["Prepared remarks for the Testco third quarter call.", 1], ["Consent of the synthetic auditors of Testco.", 0]]) {
     const env = newEnv();
@@ -393,6 +423,15 @@ test("ET-16: redirects, suffixes and schemes: only the own host is ever requeste
   await tick(env, fetchImpl);
   assert.deepEqual(fetchImpl.calls.map((c) => c.url), [own]);
   assert.equal(cand(env, 1).last_status, "ir_host_not_own");
+  // A redirect from the own host to plain http on the same own host: refused before any request to it.
+  const envHttp = newEnv();
+  irItem(envHttp, own);
+  const toHttp = stub({ [own]: { status: 302, headers: { location: "http://testco.example.com/news/q3" } },
+    "http://testco.example.com/news/q3": { body: releaseHtml() } });
+  await tick(envHttp, toHttp);
+  assert.deepEqual(toHttp.calls.map((c) => c.url), [own]);
+  assert.equal(cand(envHttp, 1).status, "pending");
+  assert.equal(cand(envHttp, 1).last_status, "ir_host_not_own");
   for (const url of ["https://evil-testco.example.com/news/q3", "https://testco.example.com.evil.example.net/news/q3", "http://testco.example.com/news/q3"]) {
     const e = newEnv();
     irItem(e, url);
@@ -444,6 +483,50 @@ test("ET-12 / ET-13: the stage never touches NEWS and writes nothing outside ear
   for (const k of ["detect", "release", "house"]) assert.ok(!r[k]?.error, `${k}: ${JSON.stringify(r[k])}`);
   assert.equal(r.release.attached, 2);
   assert.deepEqual(snap(), before);
+});
+
+test("a candidate that throws spends a try and moves on; the next candidate in the same tick still attaches", async () => {
+  const env = newEnv();
+  const bad = "https://ir.testco.example.com/news/bad";
+  const good = "https://ir.testco.example.com/news/q3";
+  irItem(env, bad, { nm_first_seen: "not a date" });
+  irItem(env, good);
+  const fetchImpl = stub({ [bad]: { body: releaseHtml() }, [good]: { body: releaseHtml() } });
+  const warn = mock.method(console, "warn", () => {});
+  let r;
+  try { r = await tick(env, fetchImpl); } finally { warn.mock.restore(); }
+  assert.ok(!r.release?.error, JSON.stringify(r.release));
+  assert.equal(r.release.attached, 1);
+  assert.equal(r.release.failed, 1);
+  const c1 = cand(env, 1);
+  assert.deepEqual([c1.status, c1.tries, c1.last_status, c1.next_at], ["pending", 1, "error_internal", iso(NOW + 5 * MIN)]);
+  assert.equal(cand(env, 2).status, "attached");
+  assert.deepEqual(fetchImpl.calls.map((c) => c.url), [good]);
+  // Not re-tried until its next_at; given up after the last try.
+  const idle = stub();
+  await tick(env, idle, NOW + MIN);
+  assert.equal(cand(env, 1).tries, 1);
+  let now = NOW;
+  for (let k = 2; k <= 8; k++) {
+    now = Date.parse(cand(env, 1).next_at) + 1000;
+    const w2 = mock.method(console, "warn", () => {});
+    try { await tick(env, idle, now); } finally { w2.mock.restore(); }
+  }
+  assert.deepEqual([cand(env, 1).status, cand(env, 1).tries], ["gave_up", 8]);
+  assert.equal(idle.calls.length, 0);
+});
+
+test("an own-host redirect to an own-host URL too long to store keeps the candidate's URL and attaches", async () => {
+  const env = newEnv();
+  const own = "https://ir.testco.example.com/news/q3";
+  const long = `https://ir.testco.example.com/news/${"a".repeat(2100)}`;
+  irItem(env, own);
+  const fetchImpl = stub({ [own]: { status: 302, headers: { location: long } }, [long]: { body: releaseHtml() } });
+  const r = await tick(env, fetchImpl);
+  assert.ok(!r.release?.error, JSON.stringify(r.release));
+  assert.equal(fetchImpl.calls.length, 2);
+  assert.equal(cand(env, 1).status, "attached");
+  assert.equal(texts(env)[0].url, own);
 });
 
 test("house: expected events with no release in 14 days close, releases with no transcript 48 h after the call are missing, candidates expire after 48 h", async () => {

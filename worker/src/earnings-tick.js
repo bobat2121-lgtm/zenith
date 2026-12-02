@@ -131,7 +131,14 @@ async function releaseStage(env, ctx) {
   if (!ctx.watches) await loadWatches(env, ctx);
   for (const c of due) {
     if (ctx.left() < 500) { out.waiting++; continue; }
-    const res = await processCandidate(env, ctx, c);
+    // One candidate that throws (a bad stored value, a write the database refuses) spends a try and moves
+    // its next_at, so it neither blocks the candidates behind it nor re-fetches every tick.
+    let res;
+    try { res = await processCandidate(env, ctx, c); }
+    catch (e) {
+      warnOnce("release candidate", e);
+      try { res = await failCandidate(env, ctx, c, "error_internal"); } catch { res = { failed: true }; }
+    }
     if (res.attached) out.attached++;
     else if (res.status === "not_results") out.not_results++;
     else if (res.wait) out.waiting++;
@@ -296,7 +303,9 @@ async function releaseText(env, ctx, c, w) {
   if (page.status !== "ok") return { fail: page.status };
   const t = earningsHtmlText(page.html);
   if (t.chars < MIN_FETCHED_CHARS) return { fail: "empty" };
-  return { release: { ...t, source: "ir", url: page.finalUrl || c.url, title: c.title, fetched_at: ctx.at }, remarks: [] };
+  // The page's own URL after redirects, unless it is longer than a stored URL may be.
+  const url = page.finalUrl && page.finalUrl.length <= 2000 ? page.finalUrl : c.url;
+  return { release: { ...t, source: "ir", url, title: c.title, fetched_at: ctx.at }, remarks: [] };
 }
 
 // The EX-99.2 / EX-99.3 rows: a description that reads as remarks is fetched and kept; another description
