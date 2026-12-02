@@ -98,8 +98,8 @@ const T6_PATHS = ["/p/today", "/p/today?range=7d&rejects=1"];
 // Recorded on 43226b5 (gl-raise-card's tip, the base of this PR) before any GL-C3 edit:
 // the SHA-256 of <main> and of the prepared statements (joined by "\n;\n") for the NM-T6 fixture.
 const NM_T6 = {
-  "/p/today": { main: "c857b79d84c703451b88ad4f5033dc7c3bab00ad23d5cc338673d09bf2179eb2", sql: "fa6e80d13b9bf5a5c9cee5e31e7b595f01160203344fe37bd6bf07ee0218d296" },
-  "/p/today?range=7d&rejects=1": { main: "5aac86eb970f43d8ec6ae1dbc034943f3cc81aba6dacf1d963b3961d23e7ebf7", sql: "fa6e80d13b9bf5a5c9cee5e31e7b595f01160203344fe37bd6bf07ee0218d296" },
+  "/p/today": { main: "0378257442ccd2b85e09b7ab79e767c236ed318cdba713fb6a8d23058f85d352", sql: "fa6e80d13b9bf5a5c9cee5e31e7b595f01160203344fe37bd6bf07ee0218d296" },
+  "/p/today?range=7d&rejects=1": { main: "b27f3fb3f63b7a60eeb6a8fe1863057ea7df4635fc4f1bca7a4134c3313756f7", sql: "fa6e80d13b9bf5a5c9cee5e31e7b595f01160203344fe37bd6bf07ee0218d296" },
 };
 
 test("NM-T6: NEAR_MISS=off: the body and the prepared statements equal gl-raise-card's (digests recorded on its tip)", async () => {

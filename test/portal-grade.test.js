@@ -1,17 +1,21 @@
-// The owner's 1-100 grade on portal cards (OWNER_GRADES exactly "on"; off when unset).
-//  PG-0: the off-state record. test/fixtures/portal-grade-off.json holds, recorded on the commit before any
-//        grade control (PG_RECORD=1 writes it): the status and SHA-256 of the full document of every listed
-//        page, and the status, body and prepared SQL texts of every listed label POST (JSON and form), with
-//        the rows they store. Every later test compares against it.
-//  PG-1: switch off (unset or not exactly "on"): every recorded entry is equal and no page holds a grade control.
+// The owner's 1-100 grade on portal cards (OWNER_GRADES exactly "on"; off when unset). Eclipse (owner, 2026-12-02): the
+// six label buttons are gone; every card has a Grade button whose panel posts the grade (owner_score) with the label the
+// route derives from it, so the stored label is the slider's (score-bands.js labelFor) with the switch on or off.
+//  PG-0: the off-state record. test/fixtures/portal-grade-off.json holds (PG_RECORD=1 writes it): the status and
+//        SHA-256 of the full document of every listed page, and the status, body and prepared SQL texts of every
+//        listed label POST (JSON and form), with the rows they store. Re-recorded for Eclipse: only the page digests
+//        and the two HTML "Not saved" form answers changed; every JSON answer, statement and stored row is the same.
+//  PG-1: switch off (unset or not exactly "on"): every recorded entry is equal; every card has the Grade panel and no
+//        label button.
 //  PG-2: itemCard with grade null and page with owner false are byte-equal to the calls without them.
-//  PG-3: on: one grade form per card, posting to its kind's route, with the zones of GET /v1/scale; the owner
-//        style, script and help once per page with cards (Industry, Rare and Today's duplicates shown on their
-//        own included, on extra seeded rows); a page without cards keeps its bytes.
+//  PG-3: on: one Grade panel per card, posting to its kind's route, opening at the owner's grade, else Claude's score,
+//        else 50, with the zone line "<lo>-<hi> · <text>"; Industry, Rare and Today's duplicates shown on their
+//        own included, on extra seeded rows.
 //  PG-4: parseLabelBody without the owner option is main's; with it a grade keeps owner_score.
 //  PG-5: on: a grade through the portal answers as the /v1 route does; a native form lands on its return path.
 //  PG-6: off: a grade alone is main's label 400 with no statement; a label with a grade saves the label alone.
-//  PG-7: escaping. PG-8: the import rule. PG-9: raise only. PG-10: no zones, no control, the same bytes.
+//  PG-7: escaping. PG-8: the import rule. PG-9: the panel script posts the grade, its derived label and the note
+//  only. PG-10: no zones: the same bytes.
 //  PG-11: a grade under an earlier higher one is a new row, and Today never places the card under Claude's score.
 // Synthetic rows only (TST, TS2, example.com, syn_* sources and keys). A fixed clock and randomUUID; the
 // page nonce is written as NONCE before hashing. The pages run on a temp copy of worker/src in which
@@ -283,20 +287,23 @@ const indexDeps = (env) => ({ ownerOn: ownerGradesOn(env) });
 const unesc = (s) => s.replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
 const count = (text, needle) => text.split(needle).length - 1;
 const HELP = "How your 1-100 grade works";
-// The cards drawn by itemCard: each holds one label form.
+// The cards drawn by itemCard: each holds one Grade panel.
 const cardsOf = (doc) => [...doc.matchAll(/<article class="card( aux)?" id="([ai])(\d+)">([\s\S]*?)<\/article>/g)]
-  .filter((m) => m[4].includes('<form class="lbl"')).map((m) => ({ aux: m[1] === " aux", id: Number(m[3]), text: m[4] }));
+  .filter((m) => m[4].includes('<form class="gp"')).map((m) => ({ aux: m[1] === " aux", id: Number(m[3]), text: m[4] }));
+const ZONE_TEXT = [[90, 100, "Highly impactful"], [70, 89, "Important information"], [40, 69, "Relevant context"], [10, 39, "Accurate but immaterial"], [1, 9, "Wrong or broken item"]];
 const scriptsOf = (doc) => [...doc.matchAll(/<script nonce="[^"]*">([\s\S]*?)<\/script>/g)].map((m) => m[1]);
 
-test("PG-1: with OWNER_GRADES unset, off, ON, \" on\" or \"\", every recorded page and label POST is equal, and no page holds a grade control", async () => {
+test("PG-1: with OWNER_GRADES unset, off, ON, \" on\" or \"\", every recorded page and label POST is equal; every card has the Grade panel and no label button", async () => {
   if (RECORD) return;
   const want = loadFixture();
   for (const v of OFF_VALUES) {
     const got = await pages(withSwitch(v), indexDeps);
     assert.deepEqual(got.out, want.pages, `pages OWNER_GRADES=${JSON.stringify(v)}`);
     for (const [k, doc] of Object.entries(got.docs)) {
-      assert.ok(!doc.includes("ograde") && !doc.includes(".ogr{") && !doc.includes(HELP), `${k} OWNER_GRADES=${JSON.stringify(v)}`);
+      assert.ok(!doc.includes("ograde") && !doc.includes('class="lbl"') && !doc.includes(HELP), `${k} OWNER_GRADES=${JSON.stringify(v)}`);
+      for (const l of MOBILE_LABELS) assert.ok(!doc.includes(`name="label" value="${l[0]}"`), `${k}: no ${l[1]} button`);
     }
+    for (const card of cardsOf(got.docs["/p/today"])) assert.equal(count(card.text, '<form class="gp"'), 1, `today ${card.id}`);
     assert.deepEqual(await posts(withSwitch(v)), want.posts, `posts OWNER_GRADES=${JSON.stringify(v)}`);
   }
 });
@@ -338,53 +345,42 @@ async function scaleJson(env) {
 
 const isOwnerScore = (s) => Number.isInteger(s) && s >= 1 && s <= 100;
 
-// Every card of one page with the switch on: one grade form posting to its kind's route, the scale's zones, its
-// value, its zone line and Match Claude only for a score 1-100; the owner script, help and style once.
-function assertGraded(doc, key, env, scale) {
+// Every card of one page with the switch on: one Grade panel posting to its kind's route, opening at the owner's
+// grade (Today rows carry it), else Claude's score, else 50; its zone chip and the exact zone line.
+function assertGraded(doc, key, env) {
   const cards = cardsOf(doc);
   assert.ok(cards.length >= 1, `${key} has cards`);
   for (const card of cards) {
     const where = `${key} ${card.aux ? "a" : "i"}${card.id}`;
-    assert.equal(count(card.text, '<form class="ograde"'), 1, where);
+    assert.equal(count(card.text, '<form class="gp"'), 1, where);
+    assert.ok(!card.text.includes('class="lbl"') && !card.text.includes('name="label"'), `${where}: no label button`);
     const endpoint = card.aux ? "/p/api/aux-feedback" : "/p/api/feedback";
-    assert.match(card.text, new RegExp(`<form class="ograde" method="post" action="${endpoint}" data-endpoint="${endpoint}" data-item="${card.id}"`), where);
-    assert.ok(card.text.indexOf('<form class="lbl"') < card.text.indexOf('<form class="ograde"'), `${where}: under the label form`);
+    assert.match(card.text, new RegExp(`<form class="gp" method="post" action="${endpoint}" data-endpoint="${endpoint}" data-item="${card.id}"`), where);
     const { score, v } = expectedValue(env, card, key.startsWith("/p/today"));
-    assert.match(card.text, new RegExp(`<input type="number" name="owner_score" min="1" max="100" step="1" value="${v}" inputmode="numeric" required>`), where);
-    const zones = scale[card.aux ? "aux" : "coverage"];
-    const opts = [...card.text.matchAll(/<option value="(\d+)" label="([^"]*)" data-does="([^"]*)">/g)];
-    assert.deepEqual(opts.map((m) => Number(m[1])), zones.map((z) => z.lo), `${where}: the zone starts of /v1/scale`);
-    assert.deepEqual(opts.map((m) => unesc(m[2])), zones.map((z) => `${z.label} ${z.lo}-${z.hi}`), where);
-    assert.deepEqual(opts.map((m) => unesc(m[3])), zones.map((z) => z.does), where);
-    const z = zones.find((x) => x.lo <= v && v <= x.hi);
-    assert.equal(unesc(/<p class="zl">([^<]*)<\/p>/.exec(card.text)[1]), `${z.label} ${z.lo}-${z.hi}: ${z.does}`, where);
-    assert.equal(card.text.includes('data-v="match"'), isOwnerScore(score), `${where}: Match Claude only with a score 1-100`);
-    if (isOwnerScore(score)) assert.ok(card.text.includes(`Match Claude (${score})</button>`), where);
+    assert.match(card.text, new RegExp(`<input type="number" name="owner_score" min="1" max="100" step="1" value="${v}" inputmode="numeric" required aria-label="Your grade">`), where);
+    assert.match(card.text, new RegExp(`data-score="${isOwnerScore(score) ? score : ""}" data-start="${v}"`), where);
+    const z = ZONE_TEXT.find(([lo, hi]) => lo <= v && v <= hi);
+    assert.ok(card.text.includes(`<p class="mean">${z[0]}-${z[1]} · ${z[2]}</p>`), `${where}: the zone line`);
+    assert.ok(card.text.indexOf('<div class="sl">') < card.text.indexOf('<div class="note"><textarea name="note" rows="1"'), `${where}: the note right under the slider`);
+    assert.ok(card.text.includes(`<button type="submit" class="go">Grade ${v}</button>`), where);
   }
-  assert.equal(scriptsOf(doc).length, 2, `${key}: the owner script once`);
-  assert.ok(scriptsOf(doc)[1].includes("form.ograde"), key);
-  assert.equal(count(doc, HELP), 1, `${key}: the help once`);
-  assert.equal(count(doc, "<style nonce="), 2, `${key}: the owner style once`);
+  assert.equal(scriptsOf(doc).length, 1, `${key}: one page script`);
+  assert.equal(count(doc, HELP), 0, `${key}: no help panel`);
+  assert.equal(count(doc, "<style nonce="), 1, `${key}: one style`);
   return cards;
 }
 
-test("PG-3: on, each card has one grade form posting to its kind's route, with the scale's zones, its value and its zone line", async () => {
-  const want = RECORD ? null : loadFixture();
+test("PG-3: on, each card has one Grade panel posting to its kind's route, opening at its value with its zone line", async () => {
   const on = await pages({ OWNER_GRADES: "on" }, () => ({ ownerOn: true }));
-  const scale = await scaleJson(on.env);
   const GRADED = ["/p/today", "/p/today?range=14d", "/p/c/TST", "/p/item?kind=coverage&id=<c75>", "/p/item?kind=aux&id=<a72>", "/p/search?q=Synthetic", "/p/competitors"];
   for (const key of GRADED) {
-    const cards = assertGraded(on.docs[key], key, on.env, scale);
+    const cards = assertGraded(on.docs[key], key, on.env);
     if (key === "/p/search?q=Synthetic" || key === "/p/competitors") assert.ok(cards.some((c) => c.aux) && cards.some((c) => !c.aux), `${key}: both kinds`);
   }
-  assert.ok(cardsOf(on.docs["/p/today"]).some((c) => c.id === on.c.c60 && /value="85"/.test(c.text)), "Today opens the owner-graded card at the owner's grade");
+  const c60 = cardsOf(on.docs["/p/today"]).find((c) => c.id === on.c.c60);
+  assert.ok(c60 && /name="owner_score"[^>]*value="85"/.test(c60.text), "Today opens the owner-graded card at the owner's grade");
+  assert.match(c60.text, /<span class="you">You 85 \(\+25\)<\/span>/, "its score chip shows the owner's number");
   assert.ok(cardsOf(on.docs["/p/today"]).some((c) => c.id === on.c.waiting && /name="owner_score"[^>]*value="50"/.test(c.text)), "an unscored card opens at 50");
-  // A page with no grade form is byte-equal to the off record with the switch on (Industry and Rare draw no card
-  // on the shared seed; the next test gives them cards).
-  for (const key of ["/p/brief", "/p/archive", "/p/recs", "/p/industry", "/p/rare"]) {
-    assert.ok(!on.docs[key].includes("ograde"), key);
-    if (want) assert.deepEqual(on.out[key], want.pages[key], key);
-  }
 });
 
 // A grade row with the columns the shared helper leaves out (rung, flags, dup_of); a duplicate has no score.
@@ -407,19 +403,18 @@ test("PG-3: on, Industry and Rare cards and Today's duplicates shown on their ow
     gradeRow(env, c.alone, { dupOf: "999999" });
   };
   const on = await pages({ OWNER_GRADES: "on" }, () => ({ ownerOn: true }), W, more);
-  const scale = await scaleJson(on.env);
-  const has = (key, id) => assertGraded(on.docs[key], key, on.env, scale).some((card) => !card.aux && card.id === id);
+  const has = (key, id) => assertGraded(on.docs[key], key, on.env).some((card) => !card.aux && card.id === id);
   assert.ok(has("/p/industry", on.c.ind), "the industry row is a graded card on Industry");
   assert.ok(has("/p/rare", on.c.reg), "the register row is a graded card on Rare");
   const alone = /<h2>Duplicates shown on their own<\/h2>([\s\S]*?)(?=<h2>|<\/main>)/.exec(on.docs["/p/today"]);
   assert.ok(alone, "Today shows the duplicate on its own");
   assert.deepEqual(cardsOf(alone[1]).map((card) => card.id), [on.c.alone]);
   assert.ok(has("/p/today", on.c.alone), "the duplicate shown on its own is a graded card");
-  assert.equal(count(alone[1], '<form class="ograde"'), 1);
-  assert.ok(!alone[1].includes('data-v="match"'), "a duplicate has no score, so no Match Claude");
+  assert.equal(count(alone[1], '<form class="gp"'), 1);
+  assert.ok(alone[1].includes('data-score="" data-start="50"') && alone[1].includes("Claude has not graded it"), "a duplicate has no score: the panel opens at 50");
 });
 
-test("PG-3: index.js passes ownerOn from OWNER_GRADES to the portal", async () => {
+test("PG-3: index.js passes ownerOn from OWNER_GRADES to the portal; the Grade panel is on every card either way", async () => {
   await frozen(async () => {
     const { tickers } = JSON.parse(readFileSync(new URL("covered.json", SRC), "utf8"));
     const T = tickers.find((t) => /^[A-Z]{2,5}$/.test(t));
@@ -431,8 +426,9 @@ test("PG-3: index.js passes ownerOn from OWNER_GRADES to the portal", async () =
       const res = await W.worker.fetch(new Request(`${ORIGIN}/p/today`, { headers: { cookie, "user-agent": UA.desktop } }), env);
       const text = await res.text();
       assert.equal(res.status, 200);
-      assert.equal(count(text, '<form class="lbl"'), 1, String(v));
-      assert.equal(count(text, '<form class="ograde"'), graded ? 1 : 0, String(v));
+      assert.equal(count(text, '<form class="lbl"'), 0, String(v));
+      assert.equal(count(text, '<form class="gp"'), 1, String(v));
+      assert.equal(/<span class="you">You \d+/.test(text), false, `${String(v)} (graded ${graded}): no owner grade yet`);
     }
   });
 });
@@ -527,33 +523,26 @@ test("PG-6: off, a grade alone gets main's label 400 with no statement, and a la
   });
 });
 
-test("PG-7: the grade form and the help escape every value; no title, no style=, no script but the two nonce scripts", () => {
+test("PG-7: the Grade panel escapes every value; no title, no style=, no script but the one nonce script", () => {
   const scale = ownerScale();
   assert.ok(scale);
   for (const kind of ["coverage", "aux"]) {
     for (const base of [HOSTILE, { ...HOSTILE, owner_score: '"><b>x</b>', score: '"><svg onload=x>' }]) {
       const row = kind === "aux" ? { ...base, entity_name: '"><img src=x onerror=alert(2)>' } : base;
       const card = String(itemCard(row, { kind, now: NOW, grade: scale }));
-      const doc = page({ title: "T", body: html`${itemCard(row, { kind, now: NOW, grade: scale })}${gradeHelp(scale)}`, nonce: "n", owner: true });
+      const doc = page({ title: "T", body: html`${itemCard(row, { kind, now: NOW, grade: scale })}`, nonce: "n" });
       for (const out of [card, doc]) {
-        assert.doesNotMatch(out, /<img|<svg|<b>|<i>/i, kind);
+        assert.doesNotMatch(out, /<img|<svg onload|<b>x<\/b>|<i>/, kind);
         // No live event attribute (quoted attribute values are text).
         assert.doesNotMatch(out.replace(/"[^"]*"/g, '""'), /<[^>]*\son[a-z]+\s*=/i, kind);
       }
       assert.doesNotMatch(card, /<script/i, kind);
-      assert.equal(count(doc, "<script"), 2, kind);
-      assert.equal(count(doc, '<script nonce="n">'), 2, kind);
-      const form = /<form class="ograde"[\s\S]*?<\/form>/.exec(card)[0];
+      assert.equal(count(doc, "<script"), 1, kind);
+      assert.equal(count(doc, '<script nonce="n">'), 1, kind);
+      const form = /<form class="gp"[\s\S]*?<\/form>/.exec(card)[0];
       assert.doesNotMatch(form, /\stitle=|\sstyle=/, kind);
+      assert.doesNotMatch(card, /\sstyle=/, kind);
     }
-  }
-  const bad = '"><b>x</b>';
-  const syn = Object.freeze({ coverage: [{ lo: 1, hi: 100, label: bad, does: bad }], aux: [{ lo: 1, hi: 100, label: bad, does: bad }], note: bad, labels: [[1, bad]] });
-  for (const kind of ["coverage", "aux"]) {
-    const out = `${itemCard({ id: 3, ticker: "TST", title: "t", score: 50 }, { kind, now: NOW, grade: syn })}${gradeHelp(syn)}`;
-    assert.doesNotMatch(out, /<b>/, kind);
-    assert.ok(out.includes("&quot;&gt;&lt;b&gt;x&lt;/b&gt;"), kind);
-    assert.doesNotMatch(out, /\stitle=|\sstyle=/, kind);
   }
 });
 
@@ -563,41 +552,27 @@ test("PG-8: portal-grade.js imports exactly score-bands.js and portal-html.js", 
   assert.deepEqual(imports, ["./portal-html.js", "./score-bands.js"]);
 });
 
-const RAISE_ONLY = ["Less", "Undo", "Confirm", "lower", "held"];
+const NO_UNDO = ["Undo", "undo", "Confirm"];
 
-test("PG-9: the grade form, the owner script and the help only raise, and the script posts only grades to the form's own route", () => {
-  const scale = ownerScale();
-  const card = String(itemCard({ id: 3, ticker: "TST", title: "t", score: 66 }, { now: NOW, grade: scale }));
-  const form = /<form class="ograde"[\s\S]*?<\/form>/.exec(card)[0];
-  const doc = page({ title: "T", body: html`${itemCard({ id: 3, ticker: "TST", title: "t", score: 66 }, { now: NOW, grade: scale })}`, nonce: "n", owner: true });
-  const script = scriptsOf(doc)[1];
-  assert.ok(script && script.includes("form.ograde"));
-  assert.doesNotThrow(() => new Function(script), "the owner script parses");
-  const help = String(gradeHelp(scale));
-  for (const [name, text] of [["form", form], ["script", script], ["help", help]]) {
-    for (const w of RAISE_ONLY) assert.ok(!text.includes(w), `${name} holds ${w}`);
-  }
+test("PG-9: the panel script posts only the grade, the label the route derives from it and the note, to the form's own route; no Undo", async () => {
+  const { OWNER_LABEL_MAP, labelFor } = await W.imp("score-bands.js");
+  const { LABEL_MAP } = await W.imp("portal-shell.js");
+  assert.deepEqual(LABEL_MAP, OWNER_LABEL_MAP, "the script's label map is score-bands.js OWNER_LABEL_MAP");
+  const doc = page({ title: "T", body: html`${itemCard({ id: 3, ticker: "TST", title: "t", score: 66 }, { now: NOW, grade: ownerScale() })}`, nonce: "n" });
+  const script = scriptsOf(doc)[0];
+  assert.doesNotThrow(() => new Function(script), "the page script parses");
+  for (const w of NO_UNDO) assert.ok(!script.includes(w), `the script holds ${w}: the system has no undo`);
   assert.doesNotMatch(script, /innerHTML|outerHTML|insertAdjacentHTML|document\.write/);
-  assert.deepEqual([...script.matchAll(/\.open\(([^)]*)\)/g)].map((m) => m[1]), ['"POST", form.dataset.endpoint']);
-  assert.equal(count(script, ".send("), 1);
-  assert.match(script, /x\.send\(JSON\.stringify\(body\)\)/);
-  const keys = new Set([...script.matchAll(/var body = \{([^}]*)\}/g)].flatMap((m) => [...m[1].matchAll(/(\w+):/g)].map((k) => k[1])));
-  for (const m of script.matchAll(/\bbody\.(\w+)\s*=/g)) keys.add(m[1]);
-  assert.deepEqual([...keys].sort(), ["item_id", "owner_score", "ticker"]);
-  const quick = [...form.matchAll(/<button type="submit" class="q"[^>]*>/g)].map((m) => m[0]);
-  assert.equal(quick.length, 3);
-  for (const b of quick) assert.match(b, /\shidden>$/);
-  // The quick buttons carry their own value: a bad number box must not block them (no native check).
-  for (const b of quick) assert.match(b, /\sformnovalidate\s/, b);
-  assert.doesNotMatch(/<button type="submit" class="og-save">[^<]*<\/button>/.exec(form)[0], /formnovalidate/, "Grade keeps the number box's check");
-  // Match Claude only for a score the route takes (1-100): a 0, a fraction or a text score has none.
-  for (const [score, drawn] of [[0, false], [1, true], [100, true], [101, false], [66.5, false], ["66", false], [null, false]]) {
-    const one = String(itemCard({ id: 3, ticker: "TST", title: "t", score }, { now: NOW, grade: scale }));
-    assert.equal(one.includes('data-v="match"'), drawn, `score ${JSON.stringify(score)}`);
-  }
-  assert.match(form, /<input type="range" class="ogr"[^>]*\shidden>/);
-  assert.match(form, /<button type="submit" class="og-save">Grade<\/button>/);
-  assert.deepEqual([...form.matchAll(/data-v="(\w+)"/g)].map((m) => m[1]), ["95", "80", "match"]);
+  assert.deepEqual([...script.matchAll(/\.open\(([^)]*)\)/g)].map((m) => m[1]), ['"POST", path', '"GET", "/p/logo"', '"POST", path']);
+  const grade = /form\.addEventListener\("submit"[\s\S]*?\n {4}\}\);/.exec(script)[0];
+  assert.match(grade, /var body = \{ item_id: Number\(form\.dataset\.item\), owner_score: v, label: labelFor\(v\) \};/);
+  assert.match(grade, /post\(form\.dataset\.endpoint, body,/);
+  const keys = new Set([...grade.matchAll(/\bbody\.(\w+)\s*=/g)].map((m) => m[1]));
+  assert.deepEqual([...keys].sort(), ["note", "ticker"]);
+  // labelFor in the script is score-bands.js labelFor for every grade 1-100.
+  assert.match(script, /var labelFor = function \(v\) \{ for \(var i = 0; i < LABELS\.length; i\+\+\) if \(v >= LABELS\[i\]\[0\]\) return LABELS\[i\]\[1\]; return null; \};/);
+  const lf = new Function("LABELS", "return function (v) { for (var i = 0; i < LABELS.length; i++) if (v >= LABELS[i][0]) return LABELS[i][1]; return null; };")(LABEL_MAP);
+  for (let v = 1; v <= 100; v++) assert.equal(lf(v), labelFor(v), `grade ${v}`);
 });
 
 // OWNER_GRADES=on also places owner-graded cards on Today (owner-grades.js, before this control): so the

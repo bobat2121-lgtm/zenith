@@ -7,13 +7,17 @@
 //  LG-4  The portal routes sit behind the session; the index is one bounded read; the image is cached immutable only
 //        with its own ?v=<sha8>; an SVG carries a CSP that runs and loads nothing; an unknown key is 404; no table
 //        (before the migration) answers an empty index.
+//  LG-5  The cards name the logo key (data-logo) and draw the monogram or the type glyph underneath; no logo bytes,
+//        manifest or plans file is in the repository.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readdirSync, readFileSync, existsSync } from "node:fs";
 import { deflateSync } from "node:zlib";
 import { loadWorkerModule, sessionEnv, sessionCookie, pfetch, TOKENS, ORIGIN, newDb, spyDb } from "./helpers/portal.js";
 
 const { worker, imp } = await loadWorkerModule();
 const L = await imp("logo-store.js");
+const H = await imp("portal-html.js");
 
 // A valid 1x1 PNG built here (synthetic).
 function png(extra = 0) {
@@ -144,4 +148,26 @@ test("LG-4: the portal routes: session only, one bounded index read, immutable o
   assert.deepEqual(JSON.parse(empty.text), { logos: {} });
   assert.equal(empty.headers.get("cache-control"), "no-store");
   assert.equal((await admin(body())).status, 200);
+});
+
+test("LG-5: cards name the logo key over a monogram or a type glyph; no logo file, manifest or plans file is committed", () => {
+  const cov = String(H.itemCard({ id: 1, ticker: "TST", title: "t", score: 80, band: "digest", source_key: "syn_tst" }, {}));
+  assert.match(cov, /<span class="pic mono t\d" data-logo="TST">TST<\/span>/);
+  const reg = String(H.itemCard({ id: 2, ticker: "TST", title: "t", score: 80, band: "digest", source_key: "fedreg_syn_rule" }, {}));
+  assert.match(reg, /<span class="pic glyph"><svg[^>]*>/, "a regulation source draws the glyph");
+  assert.match(reg, /<span class="co"><span class="pic mono t\d sm" data-logo="TST">TST<\/span><\/span>/, "with the company's small badge");
+  const aux = String(H.itemCard({ id: 3, entity_name: "Synth Widget Co", entity_key: "syn_widget", status: "private", title: "t", score: 70, source_key: "syn_widget" }, { kind: "aux" }));
+  assert.match(aux, /<span class="pic mono t\d" data-logo="syn_widget">SW<\/span>/);
+  const media = String(H.itemCard({ id: 4, entity_name: "Synth Media", entity_key: "media_syn", status: "media", title: "t", score: 70, source_key: "ia_media_syn" }, { kind: "aux" }));
+  assert.match(media, /<span class="pic glyph">/);
+  assert.equal(H.tintOf("TST"), H.tintOf("TST"), "the tint is stable");
+  assert.match(H.tintOf("ANY"), /^t\d$/);
+  const ROOT = new URL("../", import.meta.url);
+  const walk = (dir) => readdirSync(new URL(dir, ROOT), { withFileTypes: true }).flatMap((d) => (d.name === "node_modules" || d.name === ".git" ? []
+    : d.isDirectory() ? walk(`${dir}${d.name}/`) : [`${dir}${d.name}`]));
+  const files = walk("");
+  assert.ok(!files.some((f) => /(^|\/)logos\//.test(f) || /manifest\.json$/.test(f) || /^plans\//.test(f)), "no logo folder, manifest or plans file in the repository");
+  assert.ok(!files.some((f) => /\.(png|svg|jpe?g|webp)$/i.test(f) && !/^worker\/assets\/icons\/icon-/.test(f) && !/^app\//.test(f)), "no image besides the app icons");
+  assert.ok(existsSync(new URL("worker/migrations/0047_logos.sql", ROOT)));
+  assert.doesNotMatch(readFileSync(new URL("worker/migrations/0047_logos.sql", ROOT), "utf8"), /INSERT/i, "schema only, nothing seeded");
 });

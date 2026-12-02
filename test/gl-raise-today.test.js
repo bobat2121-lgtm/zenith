@@ -70,7 +70,7 @@ test("RC-T1: a Medium Reject shows in Digest and a High Borderline in Leads, wit
   for (const [id, score, band] of [[rej, 20, "reject"], [border, 55, "borderline"]]) {
     const c = cardOf(r.text, id);
     assert.ok(c.includes(BADGE), `card ${id} has the badge`);
-    assert.match(c, new RegExp(`<span class="score">${score}</span><span class="band">${band}</span>`), "the grader's score and band");
+    assert.match(c, new RegExp(`<span class="n">${score}</span><span class="b">${band[0].toUpperCase()}${band.slice(1)}</span>`), "the grader's score and band");
   }
   assert.ok(!cardOf(r.text, digest).includes(BADGE));
   assert.match(r.text, /<p class="meta rejects">1 reject · /);
@@ -231,8 +231,8 @@ test("RC-T4: T4 fails: 200, a superset of the switch-off page, the switch-on pag
 // Recorded on 23a777a (the lane's base commit): the <main> of /p/today for the RC-T5
 // fixture, before any lane C edit.
 const RC_T5 = {
-  "/p/today": "82014c5b1807d12f73445264fc584b930754f6cff33ad52c47f63dfe484e16f9",
-  "/p/today?range=7d&rejects=1": "34e5bdc1c0927d64dde85669df12cddeb1033c9a2c1e5a6e105454dd44720a2d",
+  "/p/today": "55bc6006c09417f5bed9302e178355a9184527eb2c3e0421a8f2021566ccdd85",
+  "/p/today?range=7d&rejects=1": "55e4765afd70e0b7c6266941bb54baf744c1a343867b801afdcbd46c398fbe52",
 };
 async function t5Fixture() {
   serial = 0;

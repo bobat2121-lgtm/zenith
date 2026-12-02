@@ -28,7 +28,7 @@ import { pushRoute } from "./push-routes.js";
 import { itemView } from "./portal-item.js";
 import { archiveView } from "./portal-archive.js";
 import { recsView } from "./portal-recs.js";
-import { ownerScale, gradeHelp } from "./portal-grade.js";
+import { ownerScale } from "./portal-grade.js";
 import { coverageView, auxView } from "./portal-feed.js";
 import { logoRoute } from "./portal-logo.js"; // Eclipse: approved logos (GET /p/logo, /p/logo/<key>), reads only
 
@@ -289,10 +289,9 @@ async function renderView(name, request, env, url, auth, deps, now) {
       recsOn: deps.recsOn === true, grade: deps.ownerOn === true ? ownerScale() : null, feeds: deps.feeds || null };
     const out = await view(vctx);
     const status = out?.status || 200;
-    // Owner grades: the help and the owner style and script only on a page whose body holds a grade form.
-    const graded = vctx.grade !== null && String(out?.body ?? "").includes('class="ograde"');
-    const doc = page({ title: out?.title, active: out?.active ?? name, body: graded ? html`${out?.body}${gradeHelp(vctx.grade)}` : out?.body, nonce, mode: auth.mode,
-      recs: deps.recsOn === true, owner: graded });
+    // head and rail: the feed tabs' For You / Latest switch and their right rail (counts and Next up).
+    const doc = page({ title: out?.title, active: out?.active ?? name, body: out?.body, nonce, mode: auth.mode,
+      recs: deps.recsOn === true, head: out?.head || "", rail: out?.rail || "", now });
     res = htmlResponse(request.method === "HEAD" ? null : doc, nonce, status);
   } catch {
     console.error("portal view failed", name);

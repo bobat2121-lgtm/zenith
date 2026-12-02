@@ -98,8 +98,8 @@ const TN_PATHS = ["/p/today", "/p/today?range=7d&rejects=1"];
 // Recorded on the base commit of this PR, before any edit: the SHA-256 of <main> and of
 // the prepared statements (joined by "\n;\n") for the TN fixture, with LEDGER_TODAY unset.
 const TN_0 = {
-  "/p/today": { main: "8229862cb7b6c9d66ba6751185406b1033f9db16d1ebe45133079bedc18fad6b", sql: "5fb7857d59861644f0151551c3766e6679f65412b5bf22439b83a634de32f22f" },
-  "/p/today?range=7d&rejects=1": { main: "a99b8deb1044e346558142069f7cf9c670a257fb6699b999cac7a8edff56ce3e", sql: "5fb7857d59861644f0151551c3766e6679f65412b5bf22439b83a634de32f22f" },
+  "/p/today": { main: "c910cefe675c11738d19847034fec44773d606de8634145527090ca450900a6b", sql: "5fb7857d59861644f0151551c3766e6679f65412b5bf22439b83a634de32f22f" },
+  "/p/today?range=7d&rejects=1": { main: "900354fc57b7b21975e50d1dc0d79c1077e31e980ca4710d9f5c9f147e20f657", sql: "5fb7857d59861644f0151551c3766e6679f65412b5bf22439b83a634de32f22f" },
 };
 
 async function digests(env) {

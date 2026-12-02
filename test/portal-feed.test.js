@@ -9,8 +9,8 @@
 //  FD-4  The near-miss shelf in For You, unlabelled cards 40 to 59 (just under the 60 line).
 //  FD-5  No card draws the note hook; the stored grade keeps it.
 //  FD-6  The three tabs lead the phone bar and the side nav; every earlier page stays reachable under More.
-//  FD-7  The red accents are the app's (app/.streamlit/config.toml primaryColor, app/feed.css --z-red and
-//        --z-red-text), with WCAG AA contrast in light and dark mode.
+//  FD-7  Eclipse (owner, 2026-12-02): dark only; the red action accent is the app's (app/.streamlit/config.toml
+//        primaryColor, app/feed.css --z-red and --z-red-text), with WCAG AA contrast on the dark ground.
 //  FD-8  Hostile row text is escaped; a feed failure is a short message, never the error; no auth, no read.
 // Synthetic rows only (example.com, syn_* sources). The feeds read the bundled covered.json: its first plain
 // ticker is picked at run time.
@@ -90,8 +90,9 @@ async function api(env, path) {
 }
 const NEAR = /<details class="near">[\s\S]*?<\/details>/;
 // The feed's cards: every card outside the near-miss shelf, in page order.
-const cardIds = (text) => [...text.replace(NEAR, "").matchAll(/<article class="card( aux)?" id="[ai](\d+)">/g)].map((m) => Number(m[2]));
-const nearIds = (text) => { const m = NEAR.exec(text); return m ? [...m[0].matchAll(/<article class="card( aux)?" id="[ai](\d+)">/g)].map((x) => Number(x[2])) : null; };
+const CARD_RE = /<article class="card( aux)?" id="[ai](\d+)"><div class="ic/g;
+const cardIds = (text) => [...text.replace(NEAR, "").matchAll(CARD_RE)].map((m) => Number(m[2]));
+const nearIds = (text) => { const m = NEAR.exec(text); return m ? [...m[0].matchAll(CARD_RE)].map((x) => Number(x[2])) : null; };
 
 test("FD-1: For You (Balanced 60+, any old ?signal= ignored) and Latest show the cards /v1/feed and /v1/aux/feed answer the app, in the same order", async () => {
   const env = sessionEnv();
@@ -125,7 +126,7 @@ test("FD-1: For You on Coverage and Auxiliary asks the feed for min_score=60 wha
       const feeds = { [key]: async (qs) => { sent.push(qs); return Response.json({ items: [] }); } };
       const r = await F[key === "aux" ? "auxView" : "coverageView"]({ auth: { ok: true }, env, url: new URL(`${ORIGIN}${page}${q}`), now: Date.now(), feeds });
       assert.deepEqual(sent, [q === "?mode=latest" ? "order=newest&limit=40" : "min_score=60&limit=40"], `${page}${q}`);
-      assert.match(String(r.body), /aria-label="Sort"/, `${page}${q}: the page drew`);
+      assert.match(String(r.head), /aria-label="Sort"/, `${page}${q}: the page drew its For You / Latest switch beside the title`);
       assert.equal(/Balanced 60\+/.test(String(r.body)), q !== "?mode=latest", `${page}${q}: For You names its line`);
       assert.doesNotMatch(String(r.body), /aria-label="Signal"|Broad|Tight|Lead 90\+|Balanced 70/, `${page}${q}: no Signal choice`);
     }
@@ -138,7 +139,7 @@ test("FD-1: the default is For You at Balanced 60+, Latest includes pending rows
   const fy = await open(env, "/p/coverage");
   assert.deepEqual(cardIds(fy.text), [ids.lead, ids.d74, ids.d85, ids.b65].sort((a, b) => (a === ids.lead ? -1 : b === ids.lead ? 1 : b - a)), "the Lead pinned first, then newest");
   assert.match(fy.text, /<nav class="modes" aria-label="Sort"><a href="\/p\/coverage" aria-current="page">For You<\/a><a href="\/p\/coverage\?mode=latest">Latest<\/a><\/nav>/);
-  assert.match(fy.text, /<p class="feedcap">Balanced 60\+: cards graded 60 and up, recent Leads first\.<\/p>/, "the view's line is named");
+  assert.match(fy.text, /<p class="feedcap"><span class="chip"><i><\/i>Balanced 60\+<\/span><span>Cards graded 60 and up, recent Leads first\.<\/span><\/p>/, "the view's line is named");
   for (const page of ["/p/coverage", "/p/aux", "/p/coverage?signal=90", "/p/aux?signal=80"]) {
     const t = (await open(env, page)).text;
     assert.doesNotMatch(t, /aria-label="Signal"/, `${page}: no Signal selector`);
@@ -153,7 +154,7 @@ test("FD-1: the default is For You at Balanced 60+, Latest includes pending rows
   assert.doesNotMatch(latest.text, /aria-label="Signal"|Balanced 60\+/, "Latest names no line");
   const ax = await open(env, "/p/aux?mode=latest");
   assert.ok(cardIds(ax.text).includes(ids.aPending));
-  assert.match(ax.text, /<span class="tk">Synthco<\/span>/, "the aux name without its peer-note tags");
+  assert.match(ax.text, /<div class="name"><b>Synthco<\/b><span class="tk">Private<\/span><\/div>/, "the aux name without its peer-note tags, its status a chip");
 });
 
 test("FD-2: paging is the app's Load more: 40 cards, then 40 more per step, up to 200", async () => {
@@ -248,7 +249,7 @@ test("FD-5: no portal card draws the note hook (the third point); the stored gra
   assert.doesNotMatch(rec.text, /class="hook"|Synthetic note hook line\./, "item page");
   const cov = await open(env, "/p/coverage");
   assert.match(cov.text, /<p class="why">Synthetic why line\.<\/p>/, "the overview stays");
-  assert.match(cov.text, /<h3><a href="https:\/\/example\.com\/f\/\d+" target="_blank" rel="noopener noreferrer">Synthetic feed item \d+<\/a><\/h3>/, "the headline stays");
+  assert.match(cov.text, /<h3 class="hl"><a href="https:\/\/example\.com\/f\/\d+" target="_blank" rel="noopener noreferrer">Synthetic feed item \d+<\/a><\/h3>/, "the headline stays");
   assert.equal(env.DB.db.prepare("SELECT note_hook FROM grades WHERE item_id = ?").get(ids.d85).note_hook, "Synthetic note hook line.");
   // itemCard itself: a note_hook in the row is never drawn, for either kind.
   const { itemCard } = await imp("portal-html.js");
@@ -267,11 +268,11 @@ test("FD-6: three tabs lead the phone bar and the side nav; every earlier page s
     const r = await open(env, path);
     const phone = /<nav class="tabs"[^>]*>(.*?)<\/nav>/s.exec(r.text)[1];
     const [lead, rest] = phone.split("<details");
-    assert.deepEqual([...lead.matchAll(/<a href="([^"]+)"( aria-current="page")?>([^<]+)<\/a>/g)].map((m) => [m[3], Boolean(m[2])]),
+    assert.deepEqual([...lead.matchAll(/<a href="([^"]+)"( aria-current="page")?>(?:<svg[\s\S]*?<\/svg>)?([^<]+)<\/a>/g)].map((m) => [m[3], Boolean(m[2])]),
       [["Coverage", active === "Coverage"], ["Auxiliary", active === "Auxiliary"], ["Search", active === "Search"]], path);
     assert.match(rest, /^><summary>More<\/summary>/, `${path}: More closed on a tab`);
     for (const p of ["/p/today", "/p/c", "/p/competitors", "/p/industry", "/p/rare", "/p/brief", "/p/archive"]) assert.ok(rest.includes(`href="${p}"`), `${path}: More holds ${p}`);
-    assert.match(r.text, /<a class="brand" href="\/p\/coverage">Zenith<\/a>/);
+    assert.match(r.text, /<a class="brand" href="\/p\/coverage"><span class="mark" aria-hidden="true"><\/span><b>Zenith<\/b><\/a>/);
   }
   // Every earlier page still answers.
   for (const p of ["/p/today", "/p/c", `/p/c/${CT}`, "/p/competitors", "/p/industry", "/p/rare", "/p/brief", "/p/archive", "/p/pair"]) {
@@ -291,7 +292,7 @@ const lum = (hex) => {
 };
 const contrast = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
 
-test("FD-7: the portal's red accents are the app's, in light and dark mode, with AA contrast", async () => {
+test("FD-7: Eclipse is dark only; the red action accent is the app's, with AA contrast on the dark ground", async () => {
   const toml = readFileSync(new URL("../app/.streamlit/config.toml", import.meta.url), "utf8");
   const css = readFileSync(new URL("../app/feed.css", import.meta.url), "utf8");
   const primary = /primaryColor\s*=\s*"(#[0-9A-Fa-f]{6})"/.exec(toml)[1];
@@ -301,22 +302,24 @@ test("FD-7: the portal's red accents are the app's, in light and dark mode, with
   const env = sessionEnv();
   const text = (await open(env, "/p/coverage")).text;
   const style = /<style nonce="[^"]*">([\s\S]*?)<\/style>/.exec(text)[1];
-  const light = /:root\{color-scheme:light dark;([^}]*)\}/.exec(style)[1];
-  const dark = /@media \(prefers-color-scheme:dark\)\{:root\{([^}]*)\}\}/.exec(style)[1];
-  const long = (h) => (h.length === 4 ? `#${[...h.slice(1)].map((c) => c + c).join("")}` : h);
-  const vars = (s) => Object.fromEntries([...s.matchAll(/--([a-z]+):(#[0-9A-Fa-f]{6}|#[0-9A-Fa-f]{3})(?=[;}]|$)/g)].map((m) => [m[1], long(m[2])]));
-  const L = vars(light), D = vars(dark);
-  assert.equal(L.acc, red, "light: links and the active tab in the app's red");
-  assert.equal(D.acc, redText, "dark: links and the active tab in the app's red text colour");
-  assert.equal(L.red, red); assert.equal(D.red, red);
-  assert.equal(L.on, red); assert.equal(D.on, redText);
-  assert.match(style, /\.score\{background:var\(--red\);color:var\(--redfg\);/, "the score chip is the app's Lead badge: red with white text");
-  assert.match(style, /\.modes a\[aria-current\]\{background:var\(--red\);border-color:var\(--red\);color:var\(--redfg\);/);
-  // AA (4.5:1) for text: red links on the light page and card, red-text links on the dark ones, white on red.
-  for (const bg of [L.bg, L.card]) assert.ok(contrast(L.acc, bg) >= 4.5, `light ${L.acc} on ${bg}: ${contrast(L.acc, bg).toFixed(2)}`);
-  for (const bg of [D.bg, D.card]) assert.ok(contrast(D.acc, bg) >= 4.5, `dark ${D.acc} on ${bg}: ${contrast(D.acc, bg).toFixed(2)}`);
-  assert.ok(contrast(L.redfg, L.red) >= 4.5 && contrast(D.redfg, D.red) >= 4.5, "white on the red chip");
-  assert.doesNotMatch(style, /#1f4f99|#8fb3ff/i, "the old blue accent is gone");
+  const root = /:root\{([^}]*)\}/.exec(style)[1];
+  const vars = Object.fromEntries([...root.matchAll(/--([a-z0-9-]+):(#[0-9A-Fa-f]{6})(?=[;}]|$)/g)].map((m) => [m[1], m[2].toUpperCase()]));
+  assert.match(root, /color-scheme:dark/, "dark look only");
+  assert.doesNotMatch(style, /prefers-color-scheme/, "no light variant");
+  assert.match(text, /<meta name="color-scheme" content="dark">/);
+  assert.equal(vars["red-fill"], red.toUpperCase(), "the action fill is the app's red");
+  assert.equal(vars.red, redText.toUpperCase(), "the red line and markers are the app's red text colour");
+  assert.equal(vars.gold, "#E8C77B", "gold for Lead");
+  assert.match(style, /\.modes a\[aria-current\]\{color:#fff;background:var\(--red-fill\)/, "For You / Latest: the active one in the app's red");
+  assert.match(style, /\.go\{[^}]*background:var\(--red-fill\);color:#fff/, "Grade N: white on red");
+  for (const fg of [vars.text, vars.text2, vars.text3]) assert.ok(contrast(fg, vars.bg0) >= 4.5 && contrast(fg, vars.bg1) >= 4.5, `text ${fg} on the ground`);
+  assert.ok(contrast("#FFFFFF", vars["red-fill"]) >= 4.5, "white on the red action");
+  assert.ok(contrast(vars.gold, vars.bg1) >= 4.5, "gold on the ground");
+  assert.ok(contrast("#A9C8FF", vars.bg1) >= 4.5, "links on the ground");
+  for (const t of ["#1F4F8F", "#6B2E7A", "#8A3B1E", "#1E6B5C", "#5A4A9E", "#9A2F45", "#2F5E8A", "#6A5212", "#3B6B1F", "#4A4F63"]) {
+    assert.ok(style.includes(`background:${t}`), `monogram tint ${t}`);
+    assert.ok(contrast("#FFFFFF", t) >= 4.5, `white monogram on ${t}`);
+  }
 });
 
 test("FD-8: hostile row text is escaped; a feed failure is a short message; without auth no statement runs", async () => {
@@ -326,8 +329,10 @@ test("FD-8: hostile row text is escaped; a feed failure is a short message; with
   env.DB.db.prepare("UPDATE items SET headline = ?, headline_tag = ? WHERE id = ?").run("<svg onload=x>", "<i>tag</i>", id);
   const r = await open(env, "/p/coverage");
   const card = new RegExp(`id="i${id}">[\\s\\S]*?</article>`).exec(r.text)[0];
-  assert.doesNotMatch(card, /<img|<script|<svg|<i>|<b>/i);
-  assert.match(card, /&lt;svg onload=x&gt; - &lt;i&gt;tag&lt;\/i&gt;/, "the app's link text: headline - tag");
+  assert.doesNotMatch(card, /<img|<script|<svg onload|<i>|syn"<b>/i);
+  assert.doesNotMatch(card, /syn&quot;&lt;b&gt;|syn_|source_key/, "the raw source key is never shown: the source is named in plain words");
+  assert.match(card, /<h3 class="hl"><a [^>]*>&lt;svg onload=x&gt;<\/a><\/h3>/, "the grader's headline as text");
+  assert.match(card, /<span class="tag">&lt;i&gt;tag&lt;\/i&gt;<\/span>/, "its tag beside it, as text");
   // A failing feed: the page answers 200 with the message, never the error.
   const portalMod = await imp("portal.js");
   const cookie = await sessionCookie(env);

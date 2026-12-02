@@ -235,8 +235,8 @@ const BASE = {
       "/v1/aux/feed?min_score=70&tuning=off": { sql: "6e39245d2f53e35bc29c574dcff581784e29f4ab7a2e9ca1df8eedaa42f1f259", body: "590ef9ee82aff2accd9cfca0664fa82a2837b6c5fafa9f5e72ccef2a4f6b8d55" },
       "/v1/near-miss?kind=coverage": { sql: "d73aabc32a161c0f9b0c581598566d6cd8e091fda4024ac2e62754f75d3c36b0", body: "fea8c8ba21ecf9d5fa572297236588474134fa8747cffa603506c5df86cee72e" },
       "/v1/near-miss?kind=aux": { sql: "22a1433de261c3c6020276d586ae13879780c8f6a11f903f8f93e39ab5bd93a4", body: "2ecb31bee5e56c88777f417b4e792ce4ffe5fd85de3cb6fe3340901ef1517aa2" },
-      "/p/today": { sql: "396d5c906390e9492716af30975533633ffb42702da8c54cf1c7ce01b6ac422a", body: "3646aeea4a9347e38c05fc93b107ced4b10972db4e68f404f3a5ddfa75ecb811" },
-      "/p/today?range=7d&rejects=1": { sql: "396d5c906390e9492716af30975533633ffb42702da8c54cf1c7ce01b6ac422a", body: "71a8400f09905306866cd685325782712a610ed16830bff55b84f0f74166030d" },
+      "/p/today": { sql: "396d5c906390e9492716af30975533633ffb42702da8c54cf1c7ce01b6ac422a", body: "41002501cf0f7f9ff01ef4f5de6821fa70cbb3b15e81b7c80a20f06d2e6bff3d" },
+      "/p/today?range=7d&rejects=1": { sql: "396d5c906390e9492716af30975533633ffb42702da8c54cf1c7ce01b6ac422a", body: "cf77ad780dd34034e39eefad6cce04fdb991745d2649df81d8a42c6f45feedd3" },
     },
     lift: {
       "/v1/feed?min_score=70": { sql: "16a0c70a132cfa8ec451017deeb70ce0e76cd5d224bd9e656950e9d2413d3be2", body: "e3e2fd08f0f44b45b22d0a7d043cf9d80e92994d6fc25c7f4a66e70c1d45a1c2" },
@@ -255,8 +255,8 @@ const BASE = {
       "/v1/aux/feed?min_score=70&tuning=off": { sql: "6e39245d2f53e35bc29c574dcff581784e29f4ab7a2e9ca1df8eedaa42f1f259", body: "1cd91bc34f819ccccd0951f544580e6a98f809227c7c0464b817ae1ffcc669bc" },
       "/v1/near-miss?kind=coverage": { sql: "e657078149774680b27845ecea8913784e7f587beaeb684fba27cc6d54047d51", body: "3ae27ef150f5542800671cb75eb081dcd3c70e8f03e55606f05dfde77d0967c1" },
       "/v1/near-miss?kind=aux": { sql: "0ce2c34615e1601fa51064d8d28ad26b8d8675fd57d826a97e9717d35adb4d61", body: "4ccf0c06d50f13221b4028fe336e1a39552fcaa2c01dcf2a9ba06c2fc763a261" },
-      "/p/today": { sql: "1ca4ad4b04bf8095c1932dc91e0c54f7b7848b2c92127e17579af7e39cd3e197", body: "450315b06977f38c36becdaf13a4741911baa6c249201e5b2691a3f3e710056f" },
-      "/p/today?range=7d&rejects=1": { sql: "1ca4ad4b04bf8095c1932dc91e0c54f7b7848b2c92127e17579af7e39cd3e197", body: "7453112a5e15455b328563d7e8656bb0e7dc9df5bbf7f2f16691668b8c723408" },
+      "/p/today": { sql: "1ca4ad4b04bf8095c1932dc91e0c54f7b7848b2c92127e17579af7e39cd3e197", body: "50312af20f3cce683ea14c51d321e9d2093902fea7d028d95314edfffe9c2d6d" },
+      "/p/today?range=7d&rejects=1": { sql: "1ca4ad4b04bf8095c1932dc91e0c54f7b7848b2c92127e17579af7e39cd3e197", body: "58da359d637dd1f7a99db27c48ebc8877626c250337fc679941192c4d479cd7c" },
     },
     liftNoFold: {
       "/v1/feed?min_score=70": { sql: "94e550b41e984fa78b580c32932855be78f405324a5c835ad8a3d4be9b270cad", body: "e3e2fd08f0f44b45b22d0a7d043cf9d80e92994d6fc25c7f4a66e70c1d45a1c2" },
@@ -275,8 +275,8 @@ const BASE = {
       "/v1/aux/feed?min_score=70&tuning=off": { sql: "f084ca719867730ff167942e2577724dad28965bdfa9805a9f7d64b634c243c5", body: "1cd91bc34f819ccccd0951f544580e6a98f809227c7c0464b817ae1ffcc669bc" },
       "/v1/near-miss?kind=coverage": { sql: "e657078149774680b27845ecea8913784e7f587beaeb684fba27cc6d54047d51", body: "3ae27ef150f5542800671cb75eb081dcd3c70e8f03e55606f05dfde77d0967c1" },
       "/v1/near-miss?kind=aux": { sql: "0ce2c34615e1601fa51064d8d28ad26b8d8675fd57d826a97e9717d35adb4d61", body: "4ccf0c06d50f13221b4028fe336e1a39552fcaa2c01dcf2a9ba06c2fc763a261" },
-      "/p/today": { sql: "3dc0c84afc302a61a25868de2a95737bf680335c8cc97d4b66c4396030dfad11", body: "450315b06977f38c36becdaf13a4741911baa6c249201e5b2691a3f3e710056f" },
-      "/p/today?range=7d&rejects=1": { sql: "3dc0c84afc302a61a25868de2a95737bf680335c8cc97d4b66c4396030dfad11", body: "7453112a5e15455b328563d7e8656bb0e7dc9df5bbf7f2f16691668b8c723408" },
+      "/p/today": { sql: "3dc0c84afc302a61a25868de2a95737bf680335c8cc97d4b66c4396030dfad11", body: "50312af20f3cce683ea14c51d321e9d2093902fea7d028d95314edfffe9c2d6d" },
+      "/p/today?range=7d&rejects=1": { sql: "3dc0c84afc302a61a25868de2a95737bf680335c8cc97d4b66c4396030dfad11", body: "58da359d637dd1f7a99db27c48ebc8877626c250337fc679941192c4d479cd7c" },
     },
   },
   posts: {

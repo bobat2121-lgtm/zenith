@@ -304,5 +304,5 @@ test("the item page links to the archive at its foot", async () => {
   const link = '<p class="meta"><a href="/p/archive">Archive</a>: every grade, with no time window.</p>';
   assert.ok(m.includes(link));
   assert.ok(m.indexOf(link) > m.indexOf("State changes are not recorded yet"), "at the foot, after the record");
-  assert.ok(m.trimEnd().endsWith(link));
+  assert.ok(m.trimEnd().replace(/<\/div>$/, "").trimEnd().endsWith(link), "the last line of the page column");
 });

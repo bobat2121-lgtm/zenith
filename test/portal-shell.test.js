@@ -56,23 +56,25 @@ test("S12: hostile row text renders as entities in both card kinds, with no java
     const out = String(itemCard(row, { kind, extra: { badges: ["<b>badge</b>"], meta: ['"><script>m</script>'] } }));
     assert.doesNotMatch(out, /<img/, kind);
     assert.doesNotMatch(out, /<script/i, kind);
-    assert.doesNotMatch(out, /<svg/i, kind);
-    assert.doesNotMatch(out, /<b>|<i>/, kind);
+    assert.doesNotMatch(out, /<svg onload/i, kind);
+    assert.doesNotMatch(out, /<i>|<b>badge|<b>hook/, kind);
+    assert.equal((out.match(/<b>/g) || []).length, 1, `${kind}: the name is the only bold`);
     assert.doesNotMatch(out, /<[^>]*\son[a-z]+\s*=/i, `${kind}: no live event attribute`);
     assert.doesNotMatch(out, /href="javascript:/i, kind);
     assert.doesNotMatch(out, /href="\/p\/c\//, `${kind}: the bad ticker is text, not a link`);
     assert.match(out, /&lt;img src=x onerror=alert\(1\)&gt;&quot;&#39;&amp;/, `${kind}: the title as text`);
-    assert.match(out, /src&quot;key/, kind);
+    assert.doesNotMatch(out, /src&quot;key|src"key/, `${kind}: the raw source key is never shown`);
     assert.match(out, /&lt;b&gt;badge&lt;\/b&gt;/, kind);
   }
   const good = String(itemCard({ ...HOSTILE, grade_ticker: "TST", url: "https://example.com/a?b=1&c=2" }, {}));
   assert.match(good, /<a class="tk" href="\/p\/c\/TST">TST<\/a>/);
+  assert.match(good, /<div class="name"><b>TST<\/b>/, "no covered name for a synthetic ticker: the ticker");
   assert.match(good, /href="https:\/\/example\.com\/a\?b=1&amp;c=2" target="_blank" rel="noopener noreferrer"/);
 });
 
 test("S12: raw( in portal modules takes only allow-listed shell constants", () => {
   const SRC = new URL("../worker/src/", import.meta.url);
-  const ALLOWED = new Set(["STYLE", "SCRIPT", "OWNER_STYLE", "OWNER_SCRIPT"]);
+  const ALLOWED = new Set(["STYLE", "SCRIPT"]);
   const files = readdirSync(SRC).filter((f) => /^portal.*\.js$/.test(f));
   assert.ok(files.includes("portal-html.js") && files.includes("portal-shell.js"));
   const calls = [];
@@ -155,23 +157,26 @@ test("rangeControl: presets within maxDays, aria-current on the active one, a da
   assert.match(s, /href="\/p\/search\?q=%22%3E%3Cx&amp;ticker=TST&amp;range=7d"/);
 });
 
-test("itemCard: coverage posts to /p/api/feedback with the grade ticker; aux posts to /p/api/aux-feedback; extras render", () => {
+test("itemCard: coverage grades post to /p/api/feedback with the grade ticker; aux to /p/api/aux-feedback; extras render as tags; no label buttons", () => {
   const cov = String(itemCard({ id: 5, ticker: "TST", grade_ticker: "TSTB", title: "t", score: 80, band: "digest", nm_first_seen: new Date(NOW - 3_600_000).toISOString() },
     { now: NOW, returnTo: "/p/today?range=7d" }));
-  assert.match(cov, /<form class="lbl" method="post" action="\/p\/api\/feedback" data-endpoint="\/p\/api\/feedback" data-item="5" data-ticker="TSTB">/);
+  assert.match(cov, /<form class="gp" method="post" action="\/p\/api\/feedback" data-endpoint="\/p\/api\/feedback" data-item="5" data-ticker="TSTB" data-score="80" data-start="80">/);
   assert.match(cov, /name="ticker" value="TSTB"/);
   assert.match(cov, /name="return" value="\/p\/today\?range=7d"/);
-  assert.match(cov, /1h 00m ago/);
+  assert.match(cov, /<div class="src">1h ago<\/div>/);
+  assert.match(cov, /<button type="button" class="gbtn" aria-expanded="false" hidden>[\s\S]*<span>Grade<\/span><\/button>/);
+  assert.doesNotMatch(cov, /name="label"|class="lbl"|class="btns"|Why it matters/, "no label buttons, no old note box");
   const aux = String(itemCard({ id: 9, entity_name: "Example Corp", title: "a", score: 72, band: "digest", url: "https://example.com/x" },
     { kind: "aux", now: NOW, extra: { badges: ["rare"], meta: ["names TST"] }, returnTo: "https://example.com/" }));
-  assert.match(aux, /<article class="card aux" id="a9">/);
-  assert.match(aux, /<span class="tk">Example Corp<\/span>/);
-  assert.match(aux, /action="\/p\/api\/aux-feedback" data-endpoint="\/p\/api\/aux-feedback" data-item="9">/);
+  assert.match(aux, /<article class="card aux" id="a9"><div class="ic z-digest">/);
+  assert.match(aux, /<div class="name"><b>Example Corp<\/b><\/div>/);
+  assert.match(aux, /<span class="pic mono t\d" data-logo="">|<span class="pic mono t\d">EC<\/span>/);
+  assert.match(aux, /action="\/p\/api\/aux-feedback" data-endpoint="\/p\/api\/aux-feedback" data-item="9" data-score="72" data-start="72">/);
   assert.doesNotMatch(aux, /name="ticker"/);
   assert.match(aux, /<span class="badge">rare<\/span>/);
-  assert.match(aux, /names TST/);
+  assert.match(aux, /<span class="tag m">names TST<\/span>/);
   assert.match(aux, /name="return" value="\/p\/today"/, "an unsafe return falls back");
-  for (const v of ["high", "medium", "low", "noise", "too_high", "too_low"]) assert.match(aux, new RegExp(`name="label" value="${v}"`));
+  for (const v of ["high", "medium", "low", "noise", "too_high", "too_low"]) assert.doesNotMatch(aux, new RegExp(`value="${v}"`));
 });
 
 // --- S13, S14 ---------------------------------------------------------------------------
@@ -211,6 +216,7 @@ test("S14: the layout contract: viewport, manifest, icon, the 10 nav entries in 
   assert.deepEqual(TABS, ["coverage", "aux", "search"]);
   const side = /<nav class="side"[^>]*>(.*?)<\/nav>/s.exec(r.text)[1];
   assert.deepEqual([...side.matchAll(/>([^<]+)<\/a>/g)].map((m) => m[1]), NAV.map(([, l]) => l));
+  assert.match(side, /^<a class="brand" href="\/p\/coverage"><span class="mark" aria-hidden="true"><\/span><b>Zenith<\/b><\/a>/, "the corona mark and the name lead the side nav");
   assert.deepEqual([...side.matchAll(/<a href="([^"]+)" aria-current="page">/g)].map((m) => m[1]), ["/p/competitors"]);
   // The phone tab bar: the three tabs, then More holding every other page (marked current, closed, on a page under it).
   const phone = /<nav class="tabs"[^>]*>(.*?)<\/nav>/s.exec(r.text)[1];
@@ -218,6 +224,7 @@ test("S14: the layout contract: viewport, manifest, icon, the 10 nav entries in 
   assert.deepEqual([...lead.matchAll(/>([^<]+)<\/a>/g)].map((m) => m[1]), ["Coverage", "Auxiliary", "Search"]);
   assert.deepEqual([...moreList.matchAll(/>([^<]+)<\/a>/g)].map((m) => m[1]), ["Today", "Companies", "Competitors", "Industry", "Rare finds", "Brief", "Archive"]);
   assert.match(moreList, /^><summary aria-current="page">More<\/summary>/);
+  assert.match(r.text, /<div class="eyebrow">[A-Z][a-z]+day \d{1,2} [A-Z][a-z]+<\/div><h1>Competitors<\/h1>/, "the date over the title");
   assert.match(r.text, /Signed in on this device/);
   assert.match(r.text, /<form method="post" action="\/p\/logout">/);
   assert.match(r.text, /<main>[\s\S]*<section data-ticker="[\s\S]*<\/main>/, "the view's body is inside <main>");

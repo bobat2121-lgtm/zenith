@@ -291,7 +291,7 @@ test("T-8: cards label through /p/api/feedback with the grade's ticker and retur
   const cardOf = (id) => new RegExp(`<article class="card" id="i${id}">(.*?)</article>`, "s").exec(r.text)[1];
   for (const [id, t] of [[own, "TST"], [cross, "TSTB"]]) {
     const c = cardOf(id);
-    assert.match(c, /<form class="lbl" method="post" action="\/p\/api\/feedback" data-endpoint="\/p\/api\/feedback"/);
+    assert.match(c, /<form class="gp" method="post" action="\/p\/api\/feedback" data-endpoint="\/p\/api\/feedback"/);
     assert.match(c, new RegExp(`data-ticker="${t}"`));
     assert.match(c, new RegExp(`<input type="hidden" name="ticker" value="${t}">`));
     assert.match(c, /<input type="hidden" name="return" value="\/p\/today\?range=7d">/);
