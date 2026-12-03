@@ -78,7 +78,8 @@ export const EVENT_RELEASE_SQL = `UPDATE earnings_events SET state = ?3, close_r
   webcast_url = COALESCE(?12, webcast_url), poll_next_at = ?13, transcript_seen_at = COALESCE(transcript_seen_at, ?14),
   release_text_at = COALESCE(release_text_at, ?15), updated_at = ?15
   WHERE watch_id = ?1 AND period_key = ?2 AND release_at IS NULL`;
-// A later copy: its text only; with full-source text (fullSourceText) a released event moves to transcript_found.
+// A later copy: its text only; with full-source text (fullSourceText, which needs entity_ok 1) a released event moves to
+// transcript_found.
 // ?1 watch ?2 period_key ?3 full (0/1) ?4 now
 export const EVENT_LATER_COPY_SQL = `UPDATE earnings_events SET release_text_at = COALESCE(release_text_at, ?4),
   state = CASE WHEN ?3 = 1 AND state IN ('released','transcript_missing') THEN 'transcript_found' ELSE state END,
@@ -100,7 +101,8 @@ export const CANDIDATE_ATTACH_SQL = `UPDATE earnings_candidates SET status = 'at
 // ?1 candidate ?2 status ?3 tries ?4 next_at ?5 last_status ?6 now
 export const CANDIDATE_SET_SQL = "UPDATE earnings_candidates SET status = ?2, tries = ?3, next_at = ?4, last_status = ?5, updated_at = ?6 WHERE id = ?1";
 
-// Housekeeping: notices with no release, releases with no transcript in 48 h, candidates left pending 48 h.
+// Housekeeping: notices with no release, releases with no transcript in 48 h, candidates left pending 48 h (and
+// HOUSE_UNFOUND_SQL, with the full-source rule below).
 export const HOUSE_CLOSE_SQL = "UPDATE earnings_events SET state = 'closed', close_reason = 'no_release', updated_at = ?2 WHERE state = 'expected' AND expected_date < ?1";
 export const HOUSE_MISSING_SQL = "UPDATE earnings_events SET state = 'transcript_missing', poll_next_at = NULL, updated_at = ?2 WHERE state = 'released' AND call_at < ?1";
 export const HOUSE_EXPIRE_SQL = "UPDATE earnings_candidates SET status = 'expired', last_status = COALESCE(last_status, 'expired'), updated_at = ?2 WHERE status = 'pending' AND created_at < ?1";
@@ -185,14 +187,28 @@ export const PASTE_RESULT_SQL = `INSERT INTO earnings_actions (event_id, summary
 
 // --- Full-source text -----------------------------------------------------------------------------
 // The one predicate of "full-source text" (the poll state machine, the fire due rule and the claim stage
-// share it): any transcript; remarks the owner pasted; EDGAR remarks only for a watch with no transcript source.
+// share it): a text that names the company (entity_ok 1) and is any transcript, remarks the owner pasted, or EDGAR
+// remarks of a watch with no transcript source. A text that failed the company check never counts: the verifier
+// judges only entity_ok 1 texts, so no full summary could ever post from it (transcripts and pastes that fail the
+// check are never stored; EDGAR remarks are stored with entity_ok 0 and stay first-take context).
 export function fullSourceText(t, w) {
-  return t?.kind === "transcript"
-    || (t?.kind === "remarks" && t?.source === "owner_url")
-    || (t?.kind === "remarks" && t?.source === "edgar" && (w?.transcript_source == null));
+  if (!(t?.entity_ok === 1 || t?.entity_ok === true)) return false;
+  return t.kind === "transcript"
+    || (t.kind === "remarks" && t.source === "owner_url")
+    || (t.kind === "remarks" && t.source === "edgar" && (w?.transcript_source == null));
 }
 // The same predicate in SQL, over earnings_texts alias t and earnings_watch alias w.
-export const FULL_SOURCE_SQL = "(t.kind = 'transcript' OR (t.kind = 'remarks' AND t.source = 'owner_url') OR (t.kind = 'remarks' AND t.source = 'edgar' AND w.transcript_source IS NULL))";
+export const FULL_SOURCE_SQL = "(t.entity_ok = 1 AND (t.kind = 'transcript' OR (t.kind = 'remarks' AND t.source = 'owner_url') OR (t.kind = 'remarks' AND t.source = 'edgar' AND w.transcript_source IS NULL)))";
+// Housekeeping, before HOUSE_MISSING_SQL: an event of a watch with no transcript source that is transcript_found only
+// because EDGAR remarks that failed the company check once counted as full-source text has none, so it goes back to
+// released with no transcript seen (its first take is due; HOUSE_MISSING_SQL marks it missing 48 h after the call).
+// Events with any full-source text, and events of a watch that has a transcript source, never change. ?1 now
+export const HOUSE_UNFOUND_SQL = `UPDATE earnings_events SET state = 'released', transcript_seen_at = NULL, updated_at = ?1
+  WHERE state = 'transcript_found'
+    AND watch_id IN (SELECT id FROM earnings_watch WHERE transcript_source IS NULL)
+    AND EXISTS (SELECT 1 FROM earnings_texts r WHERE r.event_id = earnings_events.id AND r.kind = 'remarks' AND r.source = 'edgar' AND r.entity_ok = 0)
+    AND NOT EXISTS (SELECT 1 FROM earnings_texts t JOIN earnings_watch w ON w.id = earnings_events.watch_id
+      WHERE t.event_id = earnings_events.id AND ${FULL_SOURCE_SQL})`;
 
 // --- Texts ----------------------------------------------------------------------------------------
 export async function sha256Hex(s) {

@@ -319,7 +319,7 @@ test("EAPI-5: more summarized events than the scan holds never hide a due one; t
     }
     assert.equal(count(env, "earnings_events"), n + 2);
     // The scan query itself returns only due events, oldest release first.
-    const scan = env.DB.rows(API.BACKSTOP_EVENTS_SQL, iso(NOW), iso(NOW - 14 * DAY));
+    const scan = env.DB.rows(API.BACKSTOP_EVENTS_SQL, iso(NOW), iso(NOW - 14 * DAY), iso(NOW - DAY));
     assert.deepEqual(scan.map((r) => r.id), [older, newer]);
     for (const r of scan) assert.equal(API.dueStage(r), "first_take");
     const first = await claim(env, {});
