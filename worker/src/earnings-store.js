@@ -141,6 +141,48 @@ export const TERMS_PUT_SQL = `UPDATE earnings_hosts SET terms_sha = ?2, terms_at
   paused_until = CASE WHEN ?4 = 1 THEN '${TERMS_PAUSE_UNTIL}' ELSE paused_until END,
   pause_reason = CASE WHEN ?4 = 1 THEN 'terms_changed' ELSE pause_reason END WHERE host = ?1`;
 
+// --- Owner-pasted URLs ----------------------------------------------------------------------------
+// A paste_url action is fetched once by the tick (sub-stage "paste") and answered by one paste_result action
+// (ref_id = the paste's id). While one tick works on a paste it holds a lock row in earnings_state, taken just before
+// that paste's work, so two ticks running at once never both fetch it; a lock older than PASTE_LOCK_STALE_MS with no
+// result is answered "interrupted" (the fetch may have been made: never again).
+export const PASTES_PER_TICK = 2;
+export const PASTE_WINDOW_MS = 7 * 86_400_000;   // pastes are taken up for this long
+export const PASTE_LOCK_STALE_MS = 2 * 60_000;
+export const pasteLockKey = (id) => `paste_lock:${Number(id)}`;
+// The oldest unanswered pastes. ?1 pasted since
+export const PENDING_PASTES_SQL = `SELECT a.id, a.event_id, a.url, a.kind, a.via, e.watch_id, e.period_key, e.state, e.release_at, e.expected_date,
+  (SELECT l.value FROM earnings_state l WHERE l.key = 'paste_lock:' || a.id) AS locked_at
+  FROM earnings_actions a JOIN earnings_events e ON e.id = a.event_id
+  WHERE a.action = 'paste_url' AND a.at >= ?1
+    AND NOT EXISTS (SELECT 1 FROM earnings_actions r WHERE r.action = 'paste_result' AND r.ref_id = a.id)
+  ORDER BY a.id LIMIT ${PASTES_PER_TICK}`;
+// Taken only while the paste has no answer: a tick that read the paste before another tick answered it (and dropped
+// its lock) gets no lock and never fetches it again. ?1 key ?2 now ?3 paste id
+export const PASTE_LOCK_SQL = `INSERT INTO earnings_state (key, value) SELECT ?1, ?2
+  WHERE NOT EXISTS (SELECT 1 FROM earnings_actions r WHERE r.action = 'paste_result' AND r.ref_id = ?3)
+  ON CONFLICT (key) DO NOTHING`;
+export const PASTE_UNLOCK_SQL = "DELETE FROM earnings_state WHERE key = ?1";
+// ?1 event ?2 kind ?3 sha256
+export const TEXT_BY_SHA_SQL = "SELECT id FROM earnings_texts WHERE event_id = ?1 AND kind = ?2 AND sha256 = ?3";
+// ?1 universe ?2 event ?3 kind ?4 trust ?5 url ?6 title ?7 fetched_at ?8 sha256 ?9 full_chars ?10 chars ?11 bytes ?12 truncated ?13 body
+export const PASTE_TEXT_SQL = `INSERT INTO earnings_texts (universe_id, event_id, kind, trust, source, pipeline, item_id, url, title, fetched_at, sha256,
+  full_chars, chars, bytes, truncated, entity_ok, body)
+  VALUES (?1, ?2, ?3, ?4, 'owner_url', NULL, NULL, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 1, ?13)
+  ON CONFLICT (event_id, kind, sha256) DO NOTHING`;
+// An accepted paste is full-source text: a released or missing event moves to transcript_found and stops polling.
+// ?1 event ?2 now
+export const PASTE_EVENT_SQL = `UPDATE earnings_events SET
+  state = CASE WHEN state IN ('released','transcript_missing') THEN 'transcript_found' ELSE state END,
+  transcript_seen_at = CASE WHEN state IN ('released','transcript_missing','transcript_found') THEN COALESCE(transcript_seen_at, ?2) ELSE transcript_seen_at END,
+  poll_next_at = CASE WHEN state IN ('released','transcript_missing') THEN NULL ELSE poll_next_at END,
+  poll_last_status = CASE WHEN state IN ('released','transcript_missing') THEN 'owner_url' ELSE poll_last_status END,
+  updated_at = ?2 WHERE id = ?1`;
+// One answer per paste. ?1 event ?2 paste id ?3 now ?4 final url (or NULL) ?5 kind ?6 value
+export const PASTE_RESULT_SQL = `INSERT INTO earnings_actions (event_id, summary_id, ref_id, action, actor, via, at, url, kind, value, note, request_id)
+  SELECT ?1, NULL, ?2, 'paste_result', 'zenith', 'cron', ?3, ?4, ?5, ?6, NULL, NULL
+  WHERE NOT EXISTS (SELECT 1 FROM earnings_actions r WHERE r.action = 'paste_result' AND r.ref_id = ?2)`;
+
 // --- Full-source text -----------------------------------------------------------------------------
 // The one predicate of "full-source text" (the poll state machine, the fire due rule and the claim stage
 // share it): any transcript; remarks the owner pasted; EDGAR remarks only for a watch with no transcript source.

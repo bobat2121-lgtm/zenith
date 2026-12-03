@@ -6,6 +6,9 @@
 //     release - up to 3 due release candidates a tick: the release text (an untruncated doc-store copy, else
 //               EDGAR, else the company's own IR host only), the 6-K and periodic-report checks, the fiscal
 //               period, the event (SEC and IR copies of one release share it), the call time, the texts;
+//     paste   - up to 2 URLs the owner pasted (POST /v1/earnings/action), oldest first: each fetched once (robots.txt
+//               read first), checked (length, company named, the event's period), answered by one paste_result row
+//               and never retried; an accepted text is full-source text (transcript_found, the full summary fires);
 //     probe   - up to 2 watches whose transcript source (Stock Analysis) was never checked: one index read each;
 //     poll    - up to 8 released events due a poll (earnings-poll.js): one request each, the index until it
 //               lists the call, then the call's page; a ready transcript is stored and ends the polling;
@@ -26,8 +29,9 @@ import { secLeaseHeld, secUserAgent, filingIndexUrl, primaryFromIndex, PAGE_UA }
 import { classifyItem, parsePeriod, parseCallTime, callAtOn, watchIndex, matchWatch, parseWatchRow, parseFilingTitleE, PERIODIC_FORMS,
   opensAsResults } from "./earnings-detect.js";
 import { HOSTS, fetchCapped, ownHost, hostOf, exhibitsFromIndex, earningsHtmlText, capText, REMARKS_RE, hostOpen, robotsAllowed, takeSlots,
-  hostGet } from "./earnings-net.js";
-import { SA_HOST, SA_TERMS_URL, slugOf, indexUrl, mainSlice } from "./earnings-sources.js";
+  hostGet, noteResult, suffixHit, NEVER_AUTO, pasteUrlCheck, pasteHopProblem, ROBOTS_MAX_BYTES } from "./earnings-net.js";
+import { SA_HOST, SA_TERMS_URL, SA_TEXT_TITLE, slugOf, indexUrl, mainSlice, pageHeader, parseTranscriptPage, pasteSlice, periodWritten,
+  dateWritten } from "./earnings-sources.js";
 import { planPoll, afterIndex, afterPage, probeDue, probeStatus, waitAt, PROBE_PER_TICK } from "./earnings-poll.js";
 import * as S from "./earnings-store.js";
 import { fireStage } from "./earnings-fire.js";
@@ -41,13 +45,15 @@ export const RETRY_MINUTES = [5, 5, 10, 20, 40, 60];
 export const MIN_RELEASE_CHARS = 2000;   // a doc-store copy is used only from this length
 export const MIN_FETCHED_CHARS = 200;    // a fetched release shorter than this is a failed read
 export const SEC_PER_CANDIDATE = 4;      // index, release exhibit, at most 2 remarks exhibits
+export const PASTE_MIN_CHARS = 2000;    // a pasted page's text is accepted only from this length
 const SEC = HOSTS["www.sec.gov"];
 const IR = HOSTS.ir;
 const SA = HOSTS[SA_HOST];
+const PASTE = HOSTS.paste;
 const etDate = (iso) => etParts(Date.parse(iso)).date;
 
-const SUBSTAGES = [["detect", detectStage], ["release", releaseStage], ["probe", probeStage], ["poll", pollStage], ["terms", termsStage],
-  ["fire", fireStage], ["house", houseStage]];
+const SUBSTAGES = [["detect", detectStage], ["release", releaseStage], ["paste", pasteStage], ["probe", probeStage], ["poll", pollStage],
+  ["terms", termsStage], ["fire", fireStage], ["house", houseStage]];
 
 function warnOnce(name, e) {
   console.warn(`earnings ${name} unavailable`, String(e?.name || "Error"));
@@ -342,6 +348,178 @@ async function fetchRemarks(env, ctx, rows) {
     remarks.push({ ...t, source: "edgar", url: row.url, title: desc || row.type, fetched_at: ctx.at });
   }
   return { remarks, note };
+}
+
+// --- paste ----------------------------------------------------------------------------------------
+// paste: up to PASTES_PER_TICK URLs the owner pasted, oldest first. Each is locked (earnings_state), fetched once
+// and answered by one paste_result row (value below); a paste is never fetched again, whatever its answer: the
+// owner may paste again. Work that waits before its one request (no time, the tick's or the hour's cap) drops the
+// lock and is taken up by a later tick.
+//   Host rules: the URL and every redirect hop pass pasteHopProblem (https, no address, no local name, no user
+//   name, default port); redirects stay on the pasted host. A NEVER_AUTO host is fetched only for a paste the owner
+//   made (via portal or app); one filed with the admin token gets "denylisted" with no request. robots.txt (agent
+//   zenith-core) is read first: Stock Analysis through its 24-hour cache, pause and caps (as the poll), any other
+//   host once for the paste, on that host only (404/410 = allowed; another answer = robots_unreadable); it is
+//   checked for the pasted path and for every redirect hop's path. sec.gov: the contact user agent only (no
+//   CONTACT_EMAIL: no_contact), the tick's SEC budget, and the SEC lease (a paste waits while an admin refresh holds it).
+//   Text: a Stock Analysis transcript page through its parser; any other page from its <main>, else <article>,
+//   else the whole page (text only: nothing in the page is run or followed). Accepted from PASTE_MIN_CHARS
+//   characters when it names the company (entityOk) and the event's period (FY..Q.. keys) or date (R.../N...
+//   keys) in its first 6,000 characters. Stored in earnings_texts only (source owner_url; trust issuer only for
+//   remarks on one of the watch's own hosts); the event moves to transcript_found.
+// Values: stored | duplicate | too_short | rejected_entity | rejected_period | header_mismatch | robots_disallowed |
+// robots_unreadable | host_paused | denylisted | no_contact | not_released | redirect_other_host | refused | too_large |
+// http_NNN | error_timeout | error | interrupted (a lock left by a tick that never answered).
+async function pasteStage(env, ctx) {
+  const db = env.DB;
+  const due = (await db.prepare(S.PENDING_PASTES_SQL).bind(iso(ctx.now - S.PASTE_WINDOW_MS)).all()).results || [];
+  const out = { due: due.length, fetched: 0, results: {}, waiting: 0, changed: false };
+  if (!due.length || ctx.dry) return out;
+  if (!ctx.watches) await loadWatches(env, ctx);
+  const answer = (p, value, { url = null, writes = [] } = {}) => [...writes,
+    db.prepare(S.PASTE_RESULT_SQL).bind(p.event_id, p.id, ctx.at, url, p.kind ?? null, String(value).slice(0, 60)),
+    db.prepare(S.PASTE_UNLOCK_SQL).bind(S.pasteLockKey(p.id))];
+  const tally = (value) => { out.results[value] = (out.results[value] || 0) + 1; };
+  const stale = due.filter((p) => p.locked_at != null && !(Date.parse(p.locked_at) + S.PASTE_LOCK_STALE_MS > ctx.now));
+  if (stale.length) {
+    await db.batch(stale.flatMap((p) => answer(p, "interrupted")));
+    stale.forEach(() => tally("interrupted"));
+    ctx.wrote = true;
+  }
+  for (const p of due.filter((x) => x.locked_at == null)) {
+    if (!timeFor(ctx, PASTE.timeoutMs)) { out.waiting++; continue; }
+    // Locked just before its own work, and only while it has no answer: a tick that read it before another tick
+    // answered it gets no lock and makes no request.
+    const lock = await db.prepare(S.PASTE_LOCK_SQL).bind(S.pasteLockKey(p.id), ctx.at, p.id).run();
+    if (Number(lock?.meta?.changes) !== 1) continue;
+    let res;
+    try { res = await pasteOne(env, ctx, p); }
+    catch (e) { warnOnce("paste", e); res = { value: "error" }; }
+    if (res.fetched) out.fetched++;
+    if (res.wait) {
+      out.waiting++;
+      await db.prepare(S.PASTE_UNLOCK_SQL).bind(S.pasteLockKey(p.id)).run();
+      continue;
+    }
+    let value = res.value;
+    try { await db.batch(answer(p, value, { url: res.url ?? null, writes: res.writes || [] })); }
+    catch (e) {
+      // The text or event write refused: the paste is still answered ("error"), so it is never fetched again.
+      if (!res.writes?.length) throw e;
+      warnOnce("paste store", e);
+      value = "error";
+      await db.batch(answer(p, value, { url: res.url ?? null }));
+    }
+    tally(value);
+    ctx.wrote = true;
+  }
+  await flushStreak(env, ctx);
+  out.changed = tookWrites(ctx);
+  return out;
+}
+
+const PAGE_REFUSED = { cross_host_redirect: "redirect_other_host", denylisted: "denylisted" };
+const pageValue = (res) => (res.status === "refused" ? PAGE_REFUSED[res.reason] || "refused" : String(res.status || "error"));
+
+// One paste: -> { value, url?, fetched?, writes? } | { wait }.
+async function pasteOne(env, ctx, p) {
+  const w = ctx.watches.get(Number(p.watch_id));
+  if (!w) return { value: "error" };
+  const check = pasteUrlCheck(p.url);
+  if (check.error) return { value: "refused" };
+  const url = check.url;
+  const host = hostOf(url);
+  const owner = p.via === "portal" || p.via === "app";
+  if (!owner && suffixHit(host, NEVER_AUTO)) return { value: "denylisted" };
+  // An event with no release yet takes no paste (the route refuses one); never fetched.
+  if (!p.release_at) return { value: "not_released" };
+  const hopOk = (u) => !pasteHopProblem(u);
+  // The page request and each of its redirect hops: the hop rules, then robots.txt for that hop's path (the same host:
+  // redirects never leave it). A hop robots.txt disallows is answered robots_disallowed with no request to it.
+  let robotsHop = false;
+  const pageHopOk = (row) => (u) => {
+    if (!hopOk(u)) return false;
+    if (hostOf(u.href) !== host) return true;           // refused by fetchCapped as a hop off the host (sameHostRedirects)
+    if (robotsAllowed(row, u.href)) return true;
+    robotsHop = true;
+    return false;
+  };
+  let page;
+  if (host === SA_HOST) {
+    const gate = await hostOpen(env, ctx, SA_HOST, SA);
+    if (gate.refused === "deadline" || gate.refused === "tick_cap" || gate.refused === "hour_cap") return { wait: gate.refused };
+    if (gate.refused) return { value: gate.refused };
+    if (!robotsAllowed(gate.row, url)) return { value: "robots_disallowed" };
+    if (!timeFor(ctx, SA.timeoutMs)) return { wait: "deadline" };
+    const slot = await takeSlots(env, ctx, SA_HOST, SA, 1);
+    if (!slot.granted) return { wait: slot.reason || "tick_cap" };
+    page = await fetchCapped(url, { ua: PAGE_UA, timeoutMs: SA.timeoutMs, maxBytes: SA.maxBytes, sameHostRedirects: true,
+      allowHost: (h) => h === SA_HOST, allowUrl: pageHopOk(gate.row), fetchImpl: ctx.fetchImpl });
+    await noteResult(env, ctx, SA_HOST, page.status);
+  } else {
+    // sec.gov: always the contact user agent (none set: answered no_contact, no request), the tick's SEC budget, and
+    // no request while an admin refresh holds the SEC lease (checked once a tick, only when a sec.gov paste is due).
+    const sec = host === "sec.gov" || host.endsWith(".sec.gov");
+    if (sec && !env.CONTACT_EMAIL) return { value: "no_contact" };
+    if (sec && ctx.budget.sec < 2) return { wait: "sec_budget" };
+    if (!timeFor(ctx, PASTE.timeoutMs)) return { wait: "deadline" };
+    if (sec) {
+      if (ctx.secLease === undefined) ctx.secLease = await secLeaseHeld(env, ctx.at);
+      if (ctx.secLease) return { wait: "sec_lease" };
+    }
+    const ua = sec ? secUserAgent(env) : PAGE_UA;
+    if (sec) ctx.budget.sec--;
+    // robots.txt of the pasted host only: a redirect off the host is not followed (robots_unreadable).
+    const robots = await fetchCapped(`https://${host}/robots.txt`, { ua, accept: "text/plain,*/*;q=0.5", timeoutMs: PASTE.timeoutMs,
+      maxBytes: ROBOTS_MAX_BYTES, sameHostRedirects: true, auto: !owner, allowUrl: hopOk, fetchImpl: ctx.fetchImpl });
+    const readable = robots.status === "ok" ? "ok" : robots.status === "http_404" || robots.status === "http_410" ? robots.status : null;
+    if (!readable) return { value: "robots_unreadable" };
+    const row = { robots_status: readable, robots_text: readable === "ok" ? String(robots.html ?? "").slice(0, ROBOTS_MAX_BYTES) : "" };
+    if (!robotsAllowed(row, url)) return { value: "robots_disallowed" };
+    if (!timeFor(ctx, PASTE.timeoutMs)) return { wait: "deadline" };
+    if (sec) ctx.budget.sec--;
+    page = await fetchCapped(url, { ua, timeoutMs: PASTE.timeoutMs, maxBytes: PASTE.maxBytes, sameHostRedirects: true, auto: !owner,
+      allowUrl: pageHopOk(row), fetchImpl: ctx.fetchImpl });
+  }
+  if (page.status === "refused" && robotsHop) return { value: "robots_disallowed", fetched: true };
+  if (page.status !== "ok") return { value: pageValue(page), fetched: true };
+  const finalUrl = page.finalUrl && page.finalUrl.length <= 2000 ? page.finalUrl : url;
+  const head = pageHeader(page.html);
+  let t, title, scan;
+  if (host === SA_HOST) {
+    const pp = parseTranscriptPage(page.html, { ticker: w.ticker || null, label: head.h1, date: head.date });
+    if (pp.status === "rejected") return { value: "header_mismatch", url: finalUrl, fetched: true };
+    t = capText(pp.text);
+    title = SA_TEXT_TITLE;
+    scan = `${head.h1}\n${head.date || ""}\n${t.text}`;
+  } else {
+    t = earningsHtmlText(pasteSlice(page.html));
+    title = head.title ? head.title.slice(0, 300) : null;
+    scan = `${head.title}\n${t.text}`;
+  }
+  if (t.chars < PASTE_MIN_CHARS) return { value: "too_short", url: finalUrl, fetched: true };
+  if (!S.entityOk(t.text, w)) return { value: "rejected_entity", url: finalUrl, fetched: true };
+  if (!pastePeriodOk(scan, p, ctx)) return { value: "rejected_period", url: finalUrl, fetched: true };
+  const kind = p.kind === "remarks" ? "remarks" : "transcript";
+  const sha = await S.sha256Hex(t.text);
+  if (await env.DB.prepare(S.TEXT_BY_SHA_SQL).bind(p.event_id, kind, sha).first()) return { value: "duplicate", url: finalUrl, fetched: true };
+  const trust = kind === "remarks" && ownHost(hostOf(finalUrl), w.ir_hosts) ? "issuer" : "third_party";
+  return { value: "stored", url: finalUrl, fetched: true, writes: [
+    env.DB.prepare(S.PASTE_TEXT_SQL).bind(w.universe_id || "u1", p.event_id, kind, trust, finalUrl, title, ctx.at, sha, t.full_chars, t.chars, t.bytes,
+      t.truncated, t.text),
+    env.DB.prepare(S.PASTE_EVENT_SQL).bind(p.event_id, ctx.at),
+  ] };
+}
+
+// The event's period in a pasted text: a fiscal-period key (FY2026Q3) named there; an event keyed by date (R... for a
+// release with no period words, N... for a notice) by its release's ET date, else its expected date, written there.
+function pastePeriodOk(text, p, ctx) {
+  const rel = p.release_at && Number.isFinite(Date.parse(p.release_at)) ? etDate(p.release_at) : null;
+  const expected = /^\d{4}-\d{2}-\d{2}$/.test(String(p.expected_date || "")) ? p.expected_date : null;
+  const key = String(p.period_key || "");
+  if (/^FY\d{4}Q[1-4]$/.test(key)) return periodWritten(text, key, { refDate: rel || expected || etParts(ctx.now).date });
+  const date = rel || expected || (/^[RN]\d{4}-\d{2}-\d{2}$/.test(key) ? key.slice(1) : null);
+  return date ? dateWritten(text, date) : false;
 }
 
 // --- Stock Analysis: probe, poll, terms -----------------------------------------------------------

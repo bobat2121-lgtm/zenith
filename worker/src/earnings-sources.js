@@ -36,7 +36,46 @@ export function decodeEntities(s) {
     try { return cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : all; } catch { return all; }
   });
 }
-const clean = (s) => decodeEntities(String(s ?? "").replace(/<[^>]*>/g, " ")).replace(/\s+/g, " ").trim();
+// Each "<...>" (to the first ">" after the "<") replaced by one space, as s.replace(/<[^>]*>/g, " ") does, in linear
+// time (that regex is quadratic on text of many "<" with no ">").
+function dropAngles(s) {
+  let out = "", pos = 0;
+  for (;;) {
+    const i = s.indexOf("<", pos);
+    if (i === -1) break;
+    const j = s.indexOf(">", i + 1);
+    if (j === -1) break;
+    out += s.slice(pos, i) + " ";
+    pos = j + 1;
+  }
+  return out + s.slice(pos);
+}
+const clean = (s) => decodeEntities(dropAngles(String(s ?? ""))).replace(/\s+/g, " ").trim();
+
+// --- Elements, in linear time ---------------------------------------------------------------------
+// Upper-case ASCII letters lowered and nothing else, so every index matches the input's (a case-insensitive regex
+// without the u flag never matches a non-ASCII character to an ASCII one).
+const asciiLower = (s) => String(s).replace(/[A-Z]+/g, (m) => m.toLowerCase());
+const WORD = /[a-z0-9_]/;
+// The first <tag ...>inner</tag> element of html, the one the case-insensitive regex /<tag\b[^>]*>([\s\S]*?)<\/tag>/i
+// finds, by indexOf scans (that regex is quadratic on a page of opening tags that never close).
+// -> { inner, index, end } (end: just past the closing tag) | null. lower: asciiLower(html), when the caller has it.
+export function firstElement(html, tag, lower = null) {
+  const s = String(html ?? "");
+  lower ??= asciiLower(s);
+  const open = `<${tag}`, close = `</${tag}>`;
+  let from = 0;
+  for (;;) {
+    const i = lower.indexOf(open, from);
+    if (i === -1) return null;
+    if (WORD.test(lower.charAt(i + open.length))) { from = i + 1; continue; }
+    const gt = lower.indexOf(">", i + open.length);
+    if (gt === -1) return null;                        // no later opening tag can end either
+    const c = lower.indexOf(close, gt + 1);
+    if (c === -1) return null;                         // nor close after a later one
+    return { inner: s.slice(gt + 1, c), index: i, end: c + close.length };
+  }
+}
 
 const MONTHS = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
 const DATE_RE = /\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.? (\d{1,2}), (20\d\d)\b/;
@@ -91,10 +130,12 @@ export function matchEntry(entries, event) {
 // -> { title, h1, date }: the <title> text, the <h1> text and the first date after the </h1>.
 export function pageHeader(html) {
   const s = String(html ?? "");
-  const title = clean(/<title\b[^>]*>([\s\S]*?)<\/title>/i.exec(s)?.[1] ?? "");
-  const h = /<h1\b[^>]*>([\s\S]*?)<\/h1>/i.exec(s);
-  const h1 = h ? clean(h[1]) : "";
-  const date = h ? firstDate(clean(s.slice(h.index + h[0].length, h.index + h[0].length + 20_000))) : null;
+  const lower = asciiLower(s);
+  const t = firstElement(s, "title", lower);
+  const title = clean(t ? t.inner : "");
+  const h = firstElement(s, "h1", lower);
+  const h1 = h ? clean(h.inner) : "";
+  const date = h ? firstDate(clean(s.slice(h.end, h.end + 20_000))) : null;
   return { title, h1, date };
 }
 
@@ -133,6 +174,55 @@ export function parseTranscriptPage(html, { ticker = null, label, date } = {}) {
 // The <main> element's inner HTML, else the whole page.
 export function mainSlice(html) {
   const s = String(html ?? "");
-  const m = /<main\b[^>]*>([\s\S]*?)<\/main>/i.exec(s);
-  return m ? m[1] : s;
+  const m = firstElement(s, "main");
+  return m ? m.inner : s;
+}
+
+// --- Owner-pasted pages ---------------------------------------------------------------------------
+// The page part a pasted page's text comes from: the <main> element's inner HTML, else the first <article>'s,
+// else the whole page. Only text is ever taken from it (earningsHtmlText); nothing in it is run or followed.
+export function pasteSlice(html) {
+  const s = String(html ?? "");
+  const lower = asciiLower(s);
+  const m = firstElement(s, "main", lower) || firstElement(s, "article", lower);
+  return m ? m.inner : s;
+}
+
+export const PASTE_SCAN_CHARS = 6000;
+const PASTE_PERIOD_TRIES = 40;
+const MONTH_DATE_RE = /\b(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(20\d\d)\b/gi;
+const ISO_DATE_RE = /\b(20\d\d)-(\d{2})-(\d{2})\b/g;
+const US_DATE_RE = /\b(\d{1,2})\/(\d{1,2})\/(20\d\d)\b/g;
+const ymd = (y, m, d) => {
+  const t = new Date(Date.UTC(Number(y), Number(m) - 1, Number(d)));
+  if (t.getUTCFullYear() !== Number(y) || t.getUTCMonth() !== Number(m) - 1 || t.getUTCDate() !== Number(d)) return null;
+  return `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+};
+// True when `date` (YYYY-MM-DD) is written in the first PASTE_SCAN_CHARS characters of text, as "Nov 10, 2026",
+// "November 10th 2026", "2026-11-10" or "11/10/2026".
+export function dateWritten(text, date) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(date ?? ""))) return false;
+  const s = String(text ?? "").slice(0, PASTE_SCAN_CHARS);
+  for (const m of s.matchAll(MONTH_DATE_RE)) if (ymd(m[3], MONTHS[m[1].slice(0, 3).toLowerCase()], m[2]) === date) return true;
+  for (const m of s.matchAll(ISO_DATE_RE)) if (ymd(m[1], m[2], m[3]) === date) return true;
+  for (const m of s.matchAll(US_DATE_RE)) if (ymd(m[3], m[1], m[2]) === date) return true;
+  return false;
+}
+// True when the fiscal period `key` (FY2026Q3) is named in the first PASTE_SCAN_CHARS characters of text: each period
+// parsePeriod reads there in turn (it reads the first one of its window), not only the first.
+export function periodWritten(text, key, { refDate = null } = {}) {
+  if (!/^FY\d{4}Q[1-4]$/.test(String(key ?? ""))) return false;
+  const s = String(text ?? "").slice(0, PASTE_SCAN_CHARS);
+  let pos = 0;
+  for (let i = 0; i < PASTE_PERIOD_TRIES && pos < s.length; i++) {
+    const rest = s.slice(pos);
+    const p = parsePeriod(rest, { refDate });
+    if (!p) return false;
+    if (p.key === key) return true;
+    // Past the period just read (its words, as written): a part of it is never read again as another period.
+    const m = new RegExp(p.label.split(" ").map(escapeRe).join("\\s+"), "i").exec(rest);
+    if (!m) return false;
+    pos += m.index + Math.max(1, m[0].length);
+  }
+  return false;
 }

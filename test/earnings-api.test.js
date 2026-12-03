@@ -545,7 +545,7 @@ test("EAPI-8: GET /v1/earnings: params, filters, the event view (metadata only),
   await frozen(async () => {
     const env = makeEnv();
     const ids = seedEarnings(env.DB, { now: iso(NOW) });
-    for (const q of ["?view=tile", "?view=x", "?days=0", "?days=91", "?days=x", "?pipeline=other", "?ticker=tst", "?ticker=TOOLONGTICKER1", "?e=abc", "?view=event", "?view=event&e=0"]) {
+    for (const q of ["?view=x", "?days=0", "?days=91", "?days=x", "?pipeline=other", "?ticker=tst", "?ticker=TOOLONGTICKER1", "?e=abc", "?view=event", "?view=event&e=0"]) {
       const r = await list(env, q);
       assert.equal(r.status, 400, q);
     }

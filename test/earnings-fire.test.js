@@ -126,8 +126,8 @@ test("EF-2: an event with a summary, an old release, a disabled watch or no rele
   assert.equal(r.fire.changed, false);
 });
 
-test("ET-10: an idle summarize tick takes 7 round trips (the due-fires read); detect stays at 6", async () => {
-  for (const [mode, want] of [["summarize", 7], ["detect", 6]]) {
+test("ET-10: an idle summarize tick takes 8 round trips (the due-fires read); detect stays at 7", async () => {
+  for (const [mode, want] of [["summarize", 8], ["detect", 7]]) {
     const env = newEnv({ mode });
     const id = released(env);
     insertRow(env.DB, "earnings_fires", rows.fire({ event_id: id, at: iso(NOW - 2 * MIN) }));

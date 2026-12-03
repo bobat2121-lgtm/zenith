@@ -53,6 +53,48 @@ function hostRefused(h) {
   return !h || h.includes(":") || /^\[/.test(h) || /^\d+(?:\.\d+){3}$/.test(h) || /(?:^|\.)(?:localhost|local|internal)$/.test(h);
 }
 
+// --- Owner-pasted URLs ----------------------------------------------------------------------------
+// A URL the owner pastes (POST /v1/earnings/action paste_url) and every redirect hop of its one fetch: https on the
+// default port, no user name or password, a host name of two labels or more that is not an address in any form
+// (the URL parser turns decimal, hex and octal IPv4 forms into dotted decimal; IPv6 is bracketed) and not a
+// local name. -> null when allowed, else the reason.
+export const PASTE_URL_MAX = 2000;
+const LOCAL_NAMES = ["localhost", "local", "internal", "home.arpa"];
+export function pasteHopProblem(u) {
+  if (!(u instanceof URL)) return "not a URL";
+  if (u.protocol !== "https:") return "url must be https";
+  if (u.username || u.password) return "url must not carry a user name or password";
+  if (u.port !== "") return "url must use the default https port";
+  const h = u.hostname.toLowerCase().replace(/\.$/, "");
+  if (!h || h.startsWith("[") || h.includes(":") || /^[0-9.]+$/.test(h)) return "url host must be a name, not an address";
+  if (!/^(?=.{3,253}$)(?:[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?\.)+[a-z0-9-]{2,63}$/.test(h) || !/[a-z]/.test(h.slice(h.lastIndexOf(".") + 1))) {
+    return "url host must be a public host name";
+  }
+  if (suffixHit(h, LOCAL_NAMES)) return "url host must be a public host name";
+  return null;
+}
+// The pasted text as given: a string of at most PASTE_URL_MAX characters, no spaces or control characters, then
+// pasteHopProblem. -> { url } (the parsed URL's href, the form that is fetched, stored and shown) | { error }.
+// Stock Analysis is one host: its www name is read as stockanalysis.com (so the host's pause, caps and parser
+// apply); any other name under it is refused.
+const SA_APEX = "stockanalysis.com";
+export function pasteUrlCheck(raw) {
+  if (typeof raw !== "string" || !raw) return { error: "url must be a non-empty string" };
+  if (raw.length > PASTE_URL_MAX) return { error: `url over ${PASTE_URL_MAX} characters` };
+  if (/[\s\u0000-\u001f\u007f-\u009f]/.test(raw)) return { error: "url must not contain spaces or control characters" };
+  let u;
+  try { u = new URL(raw); } catch { return { error: "url is not a URL" }; }
+  const bad = pasteHopProblem(u);
+  if (bad) return { error: bad };
+  const h = u.hostname.toLowerCase().replace(/\.$/, "");
+  if (h !== SA_APEX && suffixHit(h, [SA_APEX])) {
+    if (h !== `www.${SA_APEX}`) return { error: `url host must be ${SA_APEX}` };
+    u.hostname = SA_APEX;
+  }
+  if (u.href.length > PASTE_URL_MAX) return { error: `url over ${PASTE_URL_MAX} characters` };
+  return { url: u.href };
+}
+
 // --- Charset --------------------------------------------------------------------------------------
 // The page's charset: charset= in the Content-Type header, else a <meta charset> or <meta http-equiv
 // content="...charset=..."> in the first 2,048 bytes; normalised to a TextDecoder label; unknown -> utf-8.
@@ -67,8 +109,9 @@ export function charsetOfE(contentType, head) {
 // -> { status: "ok" | "http_NNN" | "too_large" | "refused" | "error_timeout" | "error", html?, finalUrl?, bytes?, reason? }
 // auto (default true): an automatic fetch, refused for a NEVER_AUTO host (reason "denylisted").
 // allowHost(host): checked for the first URL and every redirect hop before any request (reason "host_not_allowed").
+// allowUrl(url): the same for the whole parsed URL (reason "url_not_allowed").
 export async function fetchCapped(url, { ua, accept = "text/html,application/xhtml+xml,*/*;q=0.8", timeoutMs = 8000, maxBytes = 2_000_000,
-  sameHostRedirects = false, allowHost = null, auto = true, fetchImpl = fetch } = {}) {
+  sameHostRedirects = false, allowHost = null, allowUrl = null, auto = true, fetchImpl = fetch } = {}) {
   const ctl = new AbortController();
   let timer;
   const timeout = new Promise((resolve) => { timer = setTimeout(() => { try { ctl.abort("timeout"); } catch {} resolve({ status: "error_timeout" }); }, timeoutMs); });
@@ -82,6 +125,7 @@ export async function fetchCapped(url, { ua, accept = "text/html,application/xht
       if (u.protocol !== "https:" || hostRefused(h)) return { status: "refused", reason: "bad_host" };
       if (auto && suffixHit(h, NEVER_AUTO)) return { status: "refused", reason: "denylisted" };
       if (allowHost && !allowHost(h)) return { status: "refused", reason: "host_not_allowed", host: h };
+      if (allowUrl && !allowUrl(u)) return { status: "refused", reason: "url_not_allowed", host: h };
       if (firstHost == null) firstHost = h;
       else if (sameHostRedirects && h !== firstHost) return { status: "refused", reason: "cross_host_redirect", host: h };
       if (isSecHost(h)) await secPace();
@@ -160,8 +204,46 @@ export function exhibitsFromIndex(html, indexUrl) {
 export const PART_CHARS = 280_000;
 export const TEXT_MAX_CHARS = 250_000;
 export const TEXT_MAX_BYTES = 1_000_000;
-const DROP_E = /<(script|style|noscript|svg|template)\b[^>]*>[\s\S]*?<\/\1\s*>/gi;
+const DROP_TAGS = ["script", "style", "noscript", "svg", "template"];
 const CUTS = ["</p>", "</tr>", "</div>", "</table>", "</li>", "<br>", "<br/>", "<br />"];
+
+// Upper-case ASCII letters lowered and nothing else, so every index matches the input's (a case-insensitive regex
+// without the u flag never matches a non-ASCII character to an ASCII one).
+export const asciiLower = (s) => String(s).replace(/[A-Z]+/g, (m) => m.toLowerCase());
+const WORD = /[a-z0-9_]/;
+
+// Each closed <script|style|noscript|svg|template ...>...</tag> block (closing tag "</tag" + optional white space + ">")
+// replaced by one space; an unclosed one is kept. The same result as the global, case-insensitive regex
+// /<(script|style|noscript|svg|template)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, in linear time: indexOf scans whose found
+// positions are reused while the scan has not passed them (that regex is quadratic on a page of unclosed tags).
+export function dropClosedBlocks(html) {
+  const s = String(html ?? "");
+  const lower = asciiLower(s);
+  const close = Object.fromEntries(DROP_TAGS.map((t) => [t, { re: new RegExp(`</${t}\\s*>`, "g"), at: -1, end: -1, none: false }]));
+  let out = "", pos = 0, from = 0, gt = -1;
+  for (;;) {
+    const i = lower.indexOf("<", from);
+    if (i === -1) break;
+    from = i + 1;
+    const tag = DROP_TAGS.find((t) => lower.startsWith(t, i + 1) && !WORD.test(lower.charAt(i + 1 + t.length)));
+    if (!tag) continue;
+    const c = close[tag];
+    if (c.none) continue;
+    const openEnd = i + 1 + tag.length;
+    if (gt < openEnd) gt = lower.indexOf(">", openEnd);
+    if (gt === -1) break;                               // no ">" left: no block can close
+    if (c.at <= gt) {
+      c.re.lastIndex = gt + 1;
+      const m = c.re.exec(lower);
+      if (!m) { c.none = true; continue; }               // no closing tag left for this name
+      c.at = m.index;
+      c.end = m.index + m[0].length;
+    }
+    out += s.slice(pos, i) + " ";
+    pos = from = c.end;
+  }
+  return out + s.slice(pos);
+}
 
 // Splits html into parts of at most PART_CHARS, each cut just after the last block end before the limit.
 export function htmlParts(html, limit = PART_CHARS) {
@@ -182,7 +264,7 @@ export function htmlParts(html, limit = PART_CHARS) {
 // -> { text, chars, bytes, full_chars, truncated }: chars are code points; capped at TEXT_MAX_CHARS code
 // points and TEXT_MAX_BYTES UTF-8 bytes (truncated 1 when cut; full_chars before the cap).
 export function earningsHtmlText(html) {
-  const clean = String(html || "").replace(DROP_E, " ");
+  const clean = dropClosedBlocks(html || "");
   const full = htmlParts(clean).map((p) => htmlToText(p)).filter(Boolean).join("\n");
   return capText(full);
 }
