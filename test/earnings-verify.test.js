@@ -676,6 +676,11 @@ test("EV-22: a card multiple written as X, \u00d7, times, -fold, x after a space
   for (const shown of ["40X", "3X", "9,999x", "1,000x", "7 times", "3\u00d7"]) {
     assert.deepEqual(figFails(withB2(`; widget orders up ${shown}`)), [[2, "multiple_uncovered", shown]], shown);
   }
+  // Past the reader's bounds (7 thousands groups, 16 digits) a multiple or scaled count still fails, never passes unread.
+  for (const shown of [`1${",000".repeat(7)}x`, "1234567890123456x"]) {
+    assert.deepEqual(figFails(withB2(`; widget orders up ${shown}`)), [[2, "multiple_uncovered", shown]], shown);
+  }
+  assert.deepEqual(figFails(withB2(`; widget units 1${",000".repeat(7)}M`)), [[2, "uncovered", `1${",000".repeat(7)}M`]]);
   // A quote may state the multiple with -fold.
   const fold = withB2("; Testpod fleet up 12x", [mfact("fold_x", 12, "The Testpod fleet grew 12-fold")], { texts: withExtra("\nThe Testpod fleet grew 12-fold in the year.\n") });
   assert.deepEqual(fold.failures, []);

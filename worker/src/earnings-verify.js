@@ -217,7 +217,9 @@ export function valueMatches(fig, E) {
 
 // The multiples a folded quote states ("12x", "12 times", "12-fold"; a range "2-3x" as one, never its top as a
 // point): [{ value, start, end, range, lo, hi }] (earnings-format.js multiplesIn, strict). A number word ("three
-// times"), a number glued to a letter, digit, point or comma before it, "10x 12", "24x 7" and "12x-ray" are none.
+// times"), a number glued to a letter, a point or a comma after a non-digit before it, "10x 12", "24x 7" and "12x-ray" are none; a number the
+// reader cannot take whole (over 15 digits, over 6 thousands groups, a broken group) is one multiple with no value,
+// which states no fact.
 export function quoteMultiples(C) {
   return multiplesIn(C, { strict: true });
 }

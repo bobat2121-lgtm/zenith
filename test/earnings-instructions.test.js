@@ -7,6 +7,8 @@
 //  classes and reasons and WARN classes the file names are the ones the code uses. EI-7 the rules the checker enforces
 //  (card quotes, the sizing warning, entity_ok and links) are the rules the file states. EI-8 multiples, the inclusive
 //  half unit, facts shared across bullets, dates and names, and two release copies, as the file states and the checker does.
+//  EI-10 the format choices: a gross margin computed when none is stated (the example does it), the forecast picks and
+//  the full stage's fresh choice, easy-to-miss, the balance-sheet line, and the auxiliary prints and news bullets.
 // Synthetic data only: the file's own made-up Testco example (TST, example.com).
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
@@ -89,9 +91,18 @@ test("EI-1: the file has sections 0-8 in order, and section 0 holds the saved pr
   const s1 = flat(section(MD, "## 1."));
   for (const step of ["node earnings/earnings.mjs claim E --stage S", "node earnings/earnings.mjs claim`", "event.md", "texts/INDEX.md", "format.md",
     "sheet.md", "first-take.md", ".zenith/earnings/summary.json", "node earnings/earnings.mjs check", "at most two fix rounds",
-    "node earnings/earnings.mjs submit`", "node earnings/earnings.mjs submit --final", "3 events"]) {
+    "node earnings/earnings.mjs submit`", "node earnings/earnings.mjs submit --final", "3 stages in this run"]) {
     assert.ok(s1.includes(step), `the run flow names ${step}`);
   }
+  // Where the commands run and where state lives; what the per-run limit counts, said the same way in sections 1 and
+  // 8; and what a fire run does after NOTHING DUE.
+  assert.ok(s1.includes("Run every command from the repository root (the folder that holds `earnings/`) and stay there: the CLI keeps its state in `.zenith/earnings/` under the folder it runs from"));
+  assert.ok(s1.includes("**The limit: 3 stages per run.** Each stage you claim counts as one, posted or given up: an event's first take and its full summary are two."));
+  assert.ok(s1.includes("A fire run handles its one claimed stage and stops, even when the next stage is due."));
+  const s8 = flat(section(MD, "## 8."));
+  assert.ok(s8.includes("never work on more than 3 stages in one run (each claimed stage counts as one: an event's first take and its full summary are two)"));
+  assert.ok(!/\b3 events\b/.test(flat(MD)), "the limit is never stated in events");
+  assert.ok(flat(s0).includes("`NOTHING DUE`: nothing is waiting; stop the run. In a fire run the stage was already done or the next one is not due yet: do not wait and do not claim again; a later run does the next stage."));
   // A card over its word budget is trimmed while a fix round is left, even after CHECK OK.
   assert.ok(s1.includes("After `CHECK OK` with such a warning: if a fix round is left, use it to trim, check again, then submit"));
   assert.ok(s1.includes("`words_total` or `bullet_words` warning"));
@@ -448,4 +459,79 @@ test("EI-9: the file says how a range of multiples and the other written forms a
   // The CLI warns when the server runs another verifier.
   assert.ok(s7.includes("`verifier_version` (from `check` only): the claim says the server runs another version of this checker than your checkout"));
   assert.ok(CLI_SRC.includes('class: "verifier_version"'));
+});
+
+test("EI-10: the format sections say how to compute an unstated gross margin, what the auxiliary prints and news hold, how the full forecast is chosen, and what the balance sheet shows; the example and the checker agree", () => {
+  const s4 = flat(section(MD, "## 4."));
+  const s5 = flat(section(MD, "## 5."));
+  const run = (s, texts = verifierTexts()) => verifySummary(s, { event: EVENT, stage: "full", format: "coverage", texts });
+
+  // Gross margin: from the release at both stages; computed from the income statement when the release states none
+  // (from a gross profit line, or revenue less the cost lines, added up when split); "not reported" only with neither.
+  assert.ok(s4.includes("gross margin, with its y/y change in bps, taken from the release at both stages so that the first take and the full summary show the same figure."));
+  assert.ok(s4.includes("When it states none, compute it for the period and the year-ago period from the income statement, as facts on the table cells with the inputs in `detail`: gross profit / revenue (`ratio_pct`) when there is a gross profit line, else (revenue - cost of revenue, or cost of sales) / revenue (`diff`, then `ratio_pct`); a cost of revenue split into several lines with no total line is added up first (`sum`)."));
+  assert.ok(s4.includes("If the cost line is stated on a particular basis, say so in a word or two (`ex-depreciation` for costs exclusive of depreciation)."));
+  assert.ok(s4.includes("A different margin stated only on the call goes in `detail`. Only when the release shows neither a gross profit line nor a cost line, use a margin the call states, or else write `gross margin not reported`"));
+  assert.ok(!s4.includes("no cost line at all"));
+  // The example's release states no gross margin; the card shows one computed from the table, named by its basis.
+  const release = fenced(MD, "testco-release");
+  assert.ok(!/gross margin/i.test(release) && /^Cost of revenue \(exclusive of depreciation\)$/m.test(release));
+  const facts = Object.fromEntries(SUMMARY.bullets.flatMap((b) => b.facts).map((f) => [f.id, f]));
+  assert.deepEqual([facts.gp.op, facts.gm.op, facts.gm_ly.op, facts.gm_bps.op], ["diff", "ratio_pct", "ratio_pct", "diff"]);
+  assert.ok(SUMMARY.bullets[0].text.includes("gross margin ex-depreciation 64.2% (+551 bps)"));
+  assert.equal(SUMMARY.detail.filter((d) => /^gross margin Q3 202[56]\b.*=/.test(d)).length, 2);
+  // Without the cost facts the computed margin cannot pass.
+  const noCost = structuredClone(SUMMARY);
+  noCost.bullets[0].facts = noCost.bullets[0].facts.filter((f) => !["cost", "cost_ly", "gp", "gp_ly", "gm", "gm_ly", "gm_bps"].includes(f.id));
+  assert.deepEqual(run(noCost).failures.map((f) => [f.bullet, f.reason, f.snippet]), [[1, "uncovered", "64.2%"], [1, "uncovered", "+551 bps"]]);
+  // With a gross profit line, the margin is gross profit / revenue, no diff needed.
+  const gpNow = facts.rev.value - facts.cost.value, gpLy = facts.rev_ly.value - facts.cost_ly.value;
+  const gpA = gpNow.toLocaleString("en-US"), gpB = gpLy.toLocaleString("en-US");
+  const gpTexts = verifierTexts().map((t) => (t.kind === "release" ? { ...t, body: `${t.body}Gross profit                    ${gpA}         ${gpB}\n` } : t));
+  const viaGp = structuredClone(SUMMARY);
+  viaGp.bullets[0].facts = viaGp.bullets[0].facts.filter((f) => !["cost", "cost_ly"].includes(f.id)).map((f) => (
+    f.id === "gp" ? { id: "gp", kind: "money", value: gpNow, unit: "USD", scale: 1000, quote: `Gross profit ${gpA}`, src: "release" }
+      : f.id === "gp_ly" ? { id: "gp_ly", kind: "money", value: gpLy, unit: "USD", scale: 1000, quote: `Gross profit ${gpA} ${gpB}`, src: "release" } : f));
+  assert.equal(viaGp.bullets[0].facts.filter((f) => f.op === "diff").length, 1, "only the bps change is a diff");
+  assert.deepEqual(run(viaGp, gpTexts).failures, []);
+  // The example puts each computation on its own detail line: the growth figures too, and the bps change apart.
+  for (const re of [/^revenue growth: .* = \+61\.3%$/, /^robots in service growth: .* = \+44\.2%$/, /^basic weighted shares growth: .* = \+12\.1%$/,
+    /^gross margin change: 64\.24% - 58\.73% = \+5\.51 points \(\+551 bps\)$/]) {
+    assert.equal(SUMMARY.detail.filter((d) => re.test(d)).length, 1, String(re));
+  }
+  assert.deepEqual(SUMMARY.detail.filter((d) => d.split(" = ").length !== 2), [], "one computation per detail line");
+
+  // Forecast: the picks, a future dilution event, and the full stage choosing again from the release and the call.
+  assert.ok(s4.includes("backlog or RPO conversion, when a signed deal enters backlog or remaining performance obligations, a qualified pipeline,"));
+  assert.ok(s4.includes("a future dilution event (a warrant expiry, a note maturity)"));
+  assert.ok(s4.includes("No run-rate line: this period's cash, debt, FCF, share-count change and new issuance stay in bullet 7."));
+  assert.ok(s4.includes("Pick bullet 3's lines afresh from the release and the call together rather than carrying over the first take's"));
+  // Easy to miss: one item, or two. Balance sheet: the count with its change, one decimal, the FCF definition in detail.
+  assert.ok(s4.includes("One subtle item a fast reader would pass over, or two when both matter and fit the line"));
+  assert.ok(s4.includes("(say which period; its definition goes in `detail`, not the card)"));
+  assert.ok(s4.includes("the share count and its change y/y or q/q (say which count: `basic weighted shares 52.8M, +12% y/y`)"));
+  // One decimal is a rule of the whole card (section 3); section 7 says a more precise form also passes, never a shorter one.
+  assert.ok(flat(section(MD, "## 3.")).includes("**One decimal.** Amounts in millions or billions keep one decimal when the text supports it, anywhere in the card (a cell `12,040` in thousands is `$12.0M`, not `$12M`)."));
+  assert.ok(!s4.includes("keep one decimal"));
+  const s7 = flat(section(MD, "## 7."));
+  assert.ok(s7.includes("Never show fewer digits than section 3 asks (one decimal in millions or billions: `$12.0M`, not `$12M`); a more precise form passes too"));
+  assert.ok(!s7.includes("Show every digit the text supports"));
+  assert.ok(SUMMARY.bullets[6].text.includes("basic weighted shares 52.8M, +12% y/y"));
+  const oneDecimal = structuredClone(SUMMARY);
+  oneDecimal.bullets[6].text = oneDecimal.bullets[6].text.replace("; Q3 FCF", "; lease liability $12.0M; Q3 FCF");
+  oneDecimal.bullets[6].facts.push({ id: "lease", kind: "money", value: 12040, unit: "USD", scale: 1000, quote: "Lease liability 12,040", src: "release" });
+  const leaseTexts = verifierTexts().map((t) => (t.kind === "release" ? { ...t, body: `${t.body}Lease liability                 12,040        9,800\n` } : t));
+  assert.deepEqual(run(oneDecimal, leaseTexts).failures, []);
+
+  // Auxiliary: bullet 1 carries the KPI's stated target; bullet 2 is news (the KPI's target or run rate goes to bullet 1,
+  // with no blanket ban on targets), and a partner on the platform is named.
+  assert.ok(s5.includes("with its y/y, why it matters in two or three words of your own without quote marks, and its stated target, quoted, when the company gives one."));
+  assert.ok(s5.includes("such as a product launch, a partnership or deal, or a change to the company's platform. A target or run rate of bullet 1's KPI is a print: it goes in bullet 1, not here."));
+  assert.ok(!s5.includes("never a financial target"));
+
+  // Where the claim's files are, and which value an item takes when the release and the transcript differ.
+  assert.ok(flat(section(MD, "## 1.")).includes("Paths that start with `earnings/` or `.zenith/` are relative to the root; the claim's files (`event.md`, `texts/...`, `format.md`, `summary.template.json` and the others named in steps 2 and 3) are in `.zenith/earnings/`."));
+  assert.ok(!flat(MD).includes("every path in this file is relative to the root"));
+  assert.ok(flat(section(MD, "## 6.")).includes("When the release and the transcript give the same `item` different values, use the release's (section 7, `release_differs`)."));
+  assert.ok(s5.includes("When another company's models, agents or hardware arrive on the company's platform, name that partner"));
 });

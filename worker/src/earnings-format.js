@@ -171,8 +171,11 @@ export const capitalise = (s) => { const t = String(s ?? "").trim(); return t ? 
 // digit ("Q2-3x") is { range: true, lo: NaN }: it matches no fact.
 // strict (a quote, folded): "10x 12", "24x 7" and "12x-ray" state no multiple. The card side reads them (and "12 x")
 // as multiples, so such a card figure needs a multiple fact, which no quote gives: it fails closed.
-// Digit runs are bounded, so a long run of digits costs linear time, not quadratic.
-const MULT_NUM = String.raw`(?:\d{1,3}(?:,\d{3})+|\d{1,15})(?:\.\d{1,15})?`;
+// Digit runs and thousands groups are bounded (at most 6 groups, as in RE_SCALED below), so a long run of digits or
+// of ",000" groups costs linear time, not quadratic. A number past those bounds (or with a broken group: "1,0000x")
+// is read from where the reader could start, just after a digit or a digit and comma: that is a multiple with no
+// value, spanning the whole number, so a card figure fails closed (it matches no fact) instead of passing unread.
+const MULT_NUM = String.raw`(?:\d{1,3}(?:,\d{3}){1,6}|\d{1,15})(?:\.\d{1,15})?`;
 const MULT_TAIL = String.raw`(?:[x\u00d7]|\s?times\b|-fold\b)`;
 const MULT_DASH = String.raw`[-\u2010-\u2015\u2212]`;
 const MULT_HEAD = String.raw`(?:(between\s)(${MULT_NUM})${MULT_TAIL}?\sand\s|(${MULT_NUM})${MULT_TAIL}?\s?(?:${MULT_DASH}\s?to|${MULT_DASH}|to)\s?)`;
@@ -180,6 +183,17 @@ const RE_MULT_STRICT = new RegExp(String.raw`${MULT_HEAD}?(${MULT_NUM})${MULT_TA
 const RE_MULT_CARD = new RegExp(String.raw`${MULT_HEAD}?(${MULT_NUM})(?:${MULT_TAIL}|\s[x\u00d7](?=[\s,.;:)]|$))(?![\p{L}\p{N}])`, "dgiu");
 // The bottom of a range just before a number the head above did not take.
 const RE_RANGE_BEFORE = new RegExp(String.raw`\d${MULT_TAIL}?\s?(?:${MULT_DASH}\s?to|${MULT_DASH}|to)\s?$`, "iu");
+// True when the number read at i runs on to the left (a digit, or a digit and a comma, just before it): the bounded
+// readers could not take it whole. numberStart: where that number starts (its run of digits, commas and points).
+// A read ends on a letter (x, times, -fold, a scale), so the runs scanned are disjoint: linear time in all.
+const isDigit = (c) => c !== undefined && c >= "0" && c <= "9";
+const runsOnLeft = (str, i) => i > 0 && (isDigit(str[i - 1]) || (str[i - 1] === "," && isDigit(str[i - 2])));
+function numberStart(str, i) {
+  let k = i;
+  while (k > 0 && (isDigit(str[k - 1]) || str[k - 1] === "," || str[k - 1] === ".")) k--;
+  while (k < i && !isDigit(str[k])) k++;
+  return k;
+}
 
 // The multiples of a string: [{ start, end, text, range, value, lo, hi, decimals }] (value: the point, or lo).
 export function multiplesIn(s, { strict = false } = {}) {
@@ -196,6 +210,12 @@ export function multiplesIn(s, { strict = false } = {}) {
     const hi = num(m[4]);
     const decimals = decimalsOf(m[4]);
     if (loText === undefined) {
+      if (runsOnLeft(str, i)) {
+        // Over 15 digits or 6 thousands groups ("1" + ",000" x 7 + "x"): a multiple with no value over the whole number.
+        const from = numberStart(str, i);
+        out.push({ start: from, end, text: str.slice(from, end), range: false, value: NaN, decimals });
+        continue;
+      }
       if (glued) continue; // "a12x", "FY27x": no multiple
       if (RE_RANGE_BEFORE.test(str.slice(Math.max(0, hiAt - 40), hiAt))) {
         out.push({ start: hiAt, end, text: str.slice(hiAt, end), range: true, value: NaN, lo: NaN, hi, decimals });
@@ -229,7 +249,17 @@ export function extraFigures(s) {
   for (const m of str.matchAll(RE_SCALED)) {
     const i = m.index;
     if (/[-+\u2212]/.test(str[i - 1] || "")) { if (signAt(i).at === i) continue; }
-    else if (!startOk(i)) continue;
+    else if (!startOk(i)) {
+      // Over 15 digits or 6 thousands groups ("1" + ",000" x 7 + "M"): a count with no value over the whole number,
+      // so the card figure fails closed. A currency mark before it leaves it to textExpressions, as below.
+      if (runsOnLeft(str, i)) {
+        const from = numberStart(str, i), to = i + m[0].length;
+        if (!RE_MARK_BEFORE.test(str.slice(Math.max(0, from - 4), from))) {
+          out.push({ kind: "count", value: NaN, start: from, end: to, decimals: 0, printedScale: EXTRA_SCALE[m[2]], extra: "scaled", text: str.slice(from, to) });
+        }
+      }
+      continue;
+    }
     if (!RE_NUMBER_OK.test(m[1])) continue;
     if (RE_MARK_BEFORE.test(str.slice(Math.max(0, i - 4), i))) continue;
     const sg = signAt(i);
