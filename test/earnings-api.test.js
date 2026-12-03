@@ -182,7 +182,7 @@ test("EAPI-3: claim with an event id: the payload, the lease row, texts in trust
     assert.equal(c.lease_until, iso(NOW + 30 * MIN));
     assert.equal(c.stage, "full");
     assert.equal(c.format, "coverage");
-    assert.equal(c.verifier_version, "ev1");
+    assert.equal(c.verifier_version, "ev2");
     assert.deepEqual(c.event, { id: ev.event, pipeline: "coverage", subject: T, display_name: "Testco Corp.", ticker: T, period_key: "FY2026Q3",
       period_label: "third quarter 2026", release_at: "2026-03-18T14:00:00.000Z", call_at: "2026-03-18T15:30:00.000Z", call_at_source: "release", state: "released" });
     assert.deepEqual(c.texts.map((t) => [t.text_id, t.kind]), [[rel, "release"], [rm, "remarks"], [tr, "transcript"]]);
@@ -412,7 +412,7 @@ test("EAPI-7/8: summaries: blocking 422 stores nothing; first take v1; duplicate
     const s1 = env.DB.rows("SELECT * FROM earnings_summaries WHERE id = 1")[0];
     assert.equal(s1.claim_id, c1.json.claim_id);
     assert.equal(s1.summary_sha, sha(JSON.stringify(good)));
-    assert.equal(s1.verifier_version, "ev1");
+    assert.equal(s1.verifier_version, "ev2");
     assert.equal(s1.format, "coverage");
     assert.equal(s1.text_ids_json, JSON.stringify([ev.texts.release, ev.texts.remarks]));
     assert.equal(s1.submitted_json, JSON.stringify(good));
