@@ -208,14 +208,16 @@ export function extraFigures(s) {
 // --- Rendering ----------------------------------------------------------------------------------------
 const mdUrl = (u) => String(u ?? "").replace(/[()\s<>]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0")}`);
 
-// One bullet: "N. **Title.** text"; a text opening with "(" (a title note) renders "N. **Title** (note)."
-// with one closing period; an empty text renders "N. **Title.**". A withheld note follows in italics.
+// One bullet: "N. **Title.** text"; a text that is one bracketed note (a title note, "(no formal guidance)")
+// renders "N. **Title** (note)." with one closing period, while a text that only opens with a bracket
+// ("(a) ... (b) ...") keeps the titled form; an empty text renders "N. **Title.**". A withheld note follows in italics.
+const TITLE_NOTE = /^\([^()]*\)\.?$/;
 export function bulletMarkdown(b) {
   const title = String(b?.title ?? "").trim().replace(/\.+$/, "");
   const text = String(b?.text ?? "").trim();
   let line;
   if (!text) line = `${b.n}. **${title}.**`;
-  else if (text.startsWith("(")) line = `${b.n}. **${title}** ${text.endsWith(".") ? text : `${text}.`}`;
+  else if (TITLE_NOTE.test(text)) line = `${b.n}. **${title}** ${text.endsWith(".") ? text : `${text}.`}`;
   else line = `${b.n}. **${title}.** ${text}`;
   if (b?.withheld_note) line += ` _${b.withheld_note}_`;
   const lines = Array.isArray(b?.lines) ? b.lines.map((l) => `   - ${l}`) : [];
