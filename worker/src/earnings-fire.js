@@ -8,6 +8,11 @@
 //   (the routine's hourly schedule claims anything left).
 //   Caps: 4 fires a tick, 25 in the trailing hour (under the routine's 30 an hour); over a cap nothing is
 //   written and the fire waits for a later tick.
+//   Two passes a tick (earnings-tick.js): "fire" before any Stock Analysis request sends attempt 1 of every due
+//   stage; a re-fire waits for "fire_late" after those requests, so a transcript found in between takes its place
+//   (the stage it would re-fire is then no longer due). "fire_late" runs only when the tick owes a fire (owesFire:
+//   a deferred re-fire, or a transcript the poll stored); until it runs, a further Stock Analysis request goes only
+//   with time left for it (ctx.reserveMs).
 //   Missing secrets (no_secret) or a URL of the wrong shape (bad_url): recorded once per event, stage and gen,
 //   no request. The token is sent in the Authorization header only: never logged, never stored.
 //   gen (computed on read) = 1 + the event's owner regenerate actions + its accepted pastes (paste_result
@@ -145,25 +150,37 @@ export async function sendFire({ url, token }, eventId, stage, { fetchImpl = fet
   try { return await Promise.race([work, timedOut]); } finally { clearTimeout(timer); }
 }
 
-// The "fire" sub-stage. ctx: { now, at, left, fetchImpl, dry }.
-export async function fireStage(env, ctx) {
+// The tick owes a fire pass after its Stock Analysis requests (fire_late); later requests leave it its time.
+export function owesFire(ctx) {
+  ctx.fireLate = true;
+  if (ctx.mode === "summarize") ctx.reserveMs = FIRE_TIMEOUT_MS + 500;
+}
+
+// The "fire" sub-stage (late: the "fire_late" pass). ctx: { now, at, left, fetchImpl, dry, firesTaken }.
+export async function fireStage(env, ctx, { late = false } = {}) {
   const db = env.DB;
   const now = Number(ctx.now);
   const iso = (ms) => new Date(ms).toISOString();
   const due = (await db.prepare(DUE_FIRES_SQL).bind(iso(now - FIRE_WINDOW_MS), iso(now - 3_600_000), iso(now - REFIRE_AFTER_MS)).all()).results || [];
-  const plans = due.map((row) => ({ row, fire: fireFor(row, now) })).filter((p) => p.fire);
-  const out = { due: plans.length, fired: 0, outcomes: {}, waiting: 0, changed: false };
-  if (!plans.length || ctx.dry) return out;
-  const room = Math.max(0, Math.min(FIRES_PER_TICK, FIRES_PER_HOUR - (Number(due[0].hour_fires) || 0)));
+  const all = due.map((row) => ({ row, fire: fireFor(row, now) })).filter((p) => p.fire);
+  const out = { due: all.length, fired: 0, outcomes: {}, waiting: 0, changed: false };
+  if (!all.length || ctx.dry) return out;
+  // The first pass leaves re-fires to the late one.
+  const plans = late ? all : all.filter((p) => p.fire.attempt === 1);
+  if (plans.length < all.length) { out.deferred = all.length - plans.length; owesFire(ctx); }
+  if (!plans.length) return out;
+  const hourRoom = FIRES_PER_HOUR - (Number(due[0].hour_fires) || 0);
+  const room = Math.max(0, Math.min(FIRES_PER_TICK - (Number(ctx.firesTaken) || 0), hourRoom));
   const take = plans.slice(0, room);
   out.waiting = plans.length - take.length;
-  if (!take.length) { out.capped = "hour_cap"; return out; }
+  if (!take.length) { out.capped = hourRoom > 0 ? "tick_cap" : "hour_cap"; return out; }
   const secrets = fireSecrets(env);
   if (!secrets.outcome && !(ctx.left() > FIRE_TIMEOUT_MS + 500)) { out.waiting = plans.length; return out; }
   const key = (p) => [p.row.event_id, p.fire.stage, p.fire.gen, p.fire.attempt];
   const locks = await db.batch(take.map((p) => db.prepare(FIRE_LOCK_SQL).bind(...key(p), p.fire.reason, ctx.at)));
   const mine = take.filter((_, i) => Number(locks[i]?.meta?.changes) === 1);
   if (!mine.length) return out;
+  ctx.firesTaken = (Number(ctx.firesTaken) || 0) + mine.length;
   out.changed = true;
   const results = secrets.outcome
     ? mine.map(() => ({ outcome: secrets.outcome, http_status: null, session_id: null }))

@@ -1,8 +1,11 @@
 // Earnings summaries: the transcript poll schedule (switch EARNINGS; earnings-tick.js sub-stages "probe" and "poll").
 //   A released event of a watch with a transcript source is polled from 30 minutes after the call:
-//   every tick (5 minutes) until 6 hours after the call, then every 30 minutes until 48 hours after it,
-//   then it is marked transcript_missing. One request per open event per tick: the source's index while
-//   the event has no candidate page (a matching entry is fetched on the next tick), else the candidate page.
+//   due every tick (5 minutes) until 6 hours after the call, then every 30 minutes until 48 hours after it,
+//   then it is marked transcript_missing. A poll is one request: the source's index while the event has no
+//   candidate page, else the candidate page; an index read that finds the call's entry is followed by that page
+//   in the same tick when the host's page slot and the time allow, else the page goes first next tick. The host's
+//   per-tick limit (earnings-net.js: one index read a tick) is shared: with more events due than it allows, events
+//   within FAST_UNTIL_HOURS of their call go first, then the oldest due; the rest keep their turn for the next tick.
 //   A ready transcript moves the event to transcript_found and ends the polling.
 // The functions here decide; the tick makes the requests and writes the rows.
 import { slugOf, indexUrl, parseIndex, matchEntry, pageHeader, parseTranscriptPage, SA_TEXT_TITLE } from "./earnings-sources.js";
@@ -11,8 +14,8 @@ import { entityOk } from "./earnings-store.js";
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
-export const POLL_PER_TICK = 8;
-export const PROBE_PER_TICK = 2;
+export const POLL_PER_TICK = 8;        // due events read a tick (DUE_EVENTS_SQL); the host's per-tick limit decides how many get a request
+export const PROBE_PER_TICK = 1;       // the lowest priority: one a tick, and none while an event is due a poll
 export const POLL_START_MIN = 30;       // first poll this long after the call starts
 export const FAST_UNTIL_HOURS = 6;      // every tick until then
 export const FAST_MIN = 5;
