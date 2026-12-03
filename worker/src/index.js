@@ -46,6 +46,9 @@
 //   earnings: GET|POST /v1/admin/earnings (admin: the earnings watch list and stage controls; earnings-admin.js), the
 //           last cron stage (earnings-tick.js) and earnings entries on GET /v1/calendar for the app and admin roles
 //           (earnings-calendar.js; never for the grader); switch EARNINGS off | detect | summarize, off when unset
+//   earnings: POST /v1/earnings/claim, POST /v1/earnings/summary (the earnings routine's token EARNINGS_TOKEN, or admin:
+//           an event's texts under a lease, and a verified summary; summarize only, else 409), GET /v1/earnings (app,
+//           admin: events and their cards, never a text body; 409 while off) (earnings-api.js)
 import COVERED from "./covered.json";
 import { RUBRIC_VERSION, CORE, COMPANIES, PEERS, AUX_RUBRIC, AUX_RUBRIC_VERSION, INDUSTRY } from "./rubric.generated.js";
 import { ingest } from "./ingest.js";
@@ -136,6 +139,7 @@ import { earningsTick } from "./earnings-tick.js"; // EARNINGS: the earnings cro
 import { earningsAdmin, earningsAdminRoute } from "./earnings-admin.js"; // EARNINGS: the admin watch list and stage controls
 import { earningsCalendar } from "./earnings-calendar.js"; // EARNINGS: expected and released earnings events on GET /v1/calendar (app and admin roles)
 import { earningsOn } from "./earnings-mode.js";
+import { earningsClaim, earningsSummary, earningsRoute } from "./earnings-api.js"; // EARNINGS: the routine's claim and summary routes, the read route
 import { logoAdmin } from "./logo-admin.js"; // Eclipse: approve a portal logo (admin); the portal reads them (portal-logo.js)
 import { ownerGradesOn, hasOwnerScore, parseOwnerScore, storedOwnerLabel, ownerLiftOf, scaleRoute, tuneStateRoute, overOwnerBudget, ownerFloorSql } from "./owner-grades.js"; // Owner grades 1-100, upward only (dark: OWNER_GRADES=on)
 
@@ -227,6 +231,9 @@ export const ALLOW = {
   "POST /v1/admin/golden-docs": ["admin"], // Golden documents: capture for a grounding replay; 409 while a replay is armed (golden-docs.js)
   "GET /v1/admin/earnings": ["admin"],              // EARNINGS: watch list, hosts, candidates, events (earnings-admin.js; works with EARNINGS off)
   "POST /v1/admin/earnings": ["admin"],             // EARNINGS: watch seed/upsert, host resume, rescan, probe, tick (earnings-admin.js)
+  "POST /v1/earnings/claim": ["earnings", "admin"], // EARNINGS: an event's texts under a 30-minute lease (earnings-api.js; the only route that returns a text)
+  "POST /v1/earnings/summary": ["earnings", "admin"], // EARNINGS: a summary, re-verified; one append-only version (earnings-api.js)
+  "GET /v1/earnings": ["app", "admin"],             // EARNINGS: events and their cards, text metadata only (earnings-api.js)
   "POST /v1/admin/logo": ["admin"],                 // Eclipse: approve one portal logo (logo-admin.js; table logos, migration 0047)
 };
 
@@ -987,6 +994,9 @@ export default {
       case "POST /v1/admin/golden-docs": return goldenDocsRoute(env, await readJson(request), who); // Golden documents (golden-docs.js)
       case "GET /v1/admin/earnings": return earningsAdminRoute(env, url); // EARNINGS: read-only views, never a text body (earnings-admin.js)
       case "POST /v1/admin/earnings": return earningsAdmin(env, await readJson(request), { covered: COVERED, companies: COMPANIES }); // EARNINGS: writes earnings_* only (earnings-admin.js)
+      case "POST /v1/earnings/claim": return earningsClaim(env, request, { who, companies: COMPANIES }); // EARNINGS: 409 unless summarize; reads its own capped body
+      case "POST /v1/earnings/summary": return earningsSummary(env, request); // EARNINGS: 409 unless summarize; body over 256 KB is 413
+      case "GET /v1/earnings": return earningsRoute(env, url); // EARNINGS: 409 while off; never a text body
       case "POST /v1/admin/logo": return logoAdmin(env, await readJson(request), who); // Eclipse: writes the logos table only (logo-admin.js)
     }
     return json({ error: "not found" }, 404);

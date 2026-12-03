@@ -12,6 +12,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { hookJsonImports, zenithDb, newsDb, TOKENS } from "./helpers/worker-env.js";
 import { seedEarnings, EARNINGS_TABLES, TESTCO_RELEASE, TESTCO_TRANSCRIPT } from "./helpers/earnings-fixtures.js";
+import { seedVerifyEvent, addVerifyText, verifySummaryFor } from "./helpers/earnings-cli.js";
 
 hookJsonImports();
 const { default: worker } = await import("../worker/src/index.js");
@@ -168,8 +169,9 @@ async function cronTicks(raw, n, fetchImpl = async () => new Response("offline",
 }
 
 // One fresh database per scenario; `on` = env B. Seeding and arming go through the raw handle (not recorded).
-// prep(raw): more rows for env B before the ticks; after(raw): read env B (or A) after them.
-async function run(on, extra = {}, { ticks = 0, seen = [], prep = null, after = null, fetchImpl } = {}) {
+// prep(raw): more rows for env B before the ticks; prepAsync(raw env): requests env B makes first (not recorded);
+// after(raw): read env B (or A) after them.
+async function run(on, extra = {}, { ticks = 0, seen = [], prep = null, prepAsync = null, after = null, fetchImpl } = {}) {
   rowid = 0;
   return frozen(async () => {
     const bodies = {}, sql = [];
@@ -177,6 +179,7 @@ async function run(on, extra = {}, { ticks = 0, seen = [], prep = null, after = 
       const raw = { DB: zenithDb(), NEWS: newsDb(), ...TOKENS, ...extra, ...(on ? { EARNINGS: "summarize" } : {}) };
       if (on) seedEarnings(raw.DB, { now: new Date(NOW).toISOString() });
       if (on && prep) prep(raw.DB);
+      if (on && prepAsync) await prepAsync(raw);
       if (ticks) {
         await cronTicks(raw, ticks, fetchImpl);
         seen.push(raw.DB.rows("SELECT tries, last_status FROM earnings_candidates WHERE last_status = 'ir_host_not_own'").map((r) => ({ ...r })));
@@ -243,6 +246,50 @@ test("EG-2: after three cron ticks in env B (the earnings stage working a due ca
   assert.equal(b.sql, a.sql);
   assert.doesNotMatch(a.sql, EARNINGS_TABLE, "no grader route names an earnings table");
   for (const body of Object.values(b.bodies)) assert.doesNotMatch(body, /Testco/);
+});
+
+// EAPI-10: the earnings routine's claims and summaries, made through POST /v1/earnings/claim and /v1/earnings/summary in
+// env B (a first take, then a full summary after a transcript arrives, and one claim left open), and the earnings token
+// set in both envs: every grader route still answers the same bytes and SQL as env A. The routes draw their own UUIDs,
+// so the grader routes' claim ids match env A's.
+const ETOKEN = "syn-earnings-token-0123456789abcdef-eg";
+async function apiSummaries(raw) {
+  let k = 0;
+  const uuid = mock.method(globalThis.crypto, "randomUUID", () => `e0000000-0000-4000-8000-${String(++k).padStart(12, "0")}`);
+  try {
+    const post = async (path, body) => {
+      const r = await worker.fetch(new Request(`https://zenith.test${path}`, { method: "POST", body: JSON.stringify(body),
+        headers: { authorization: `Bearer ${ETOKEN}`, "content-type": "application/json" } }), raw, { waitUntil() {} });
+      return { status: r.status, json: await r.json() };
+    };
+    const ev = seedVerifyEvent(raw.DB, { subject: "TS3", ticker: "TS3", releaseAt: ago(2 * HOUR) });
+    const c1 = await post("/v1/earnings/claim", { event_id: ev.event });
+    assert.equal(c1.json.stage, "first_take");
+    assert.equal((await post("/v1/earnings/summary", { claim_id: c1.json.claim_id, summary: verifySummaryFor("coverage-first-take.json", ev.event) })).status, 200);
+    addVerifyText(raw.DB, ev.event, "transcript");
+    const c2 = await post("/v1/earnings/claim", { event_id: ev.event });
+    assert.equal(c2.json.stage, "full");
+    assert.equal((await post("/v1/earnings/summary", { claim_id: c2.json.claim_id, summary: verifySummaryFor("coverage-full.json", ev.event) })).status, 200);
+    const open = await post("/v1/earnings/claim", {});
+    assert.equal(open.status, 200);
+    assert.match(String(open.json.claim_id), /^e0000000-/, "the backstop left one claim open (the fixture aux event's first take)");
+    assert.equal(raw.DB.rows("SELECT COUNT(*) AS n FROM earnings_summaries WHERE event_id = ?", ev.event)[0].n, 2);
+  } finally { uuid.mock.restore(); }
+}
+
+test("EAPI-10: with the routine's claims and summaries stored through the API (and the earnings token set), every grader route answers the same bytes and SQL as env A", async () => {
+  const extra = { EARNINGS_TOKEN: ETOKEN };
+  const a = await run(false, extra);
+  const b = await run(true, extra, { prepAsync: apiSummaries });
+  for (const r of GRADER_ROUTES) assert.ok(r in a.bodies, r);
+  assert.deepEqual(Object.keys(b.bodies), Object.keys(a.bodies));
+  for (const k of Object.keys(a.bodies)) assert.equal(sha(b.bodies[k]), sha(a.bodies[k]), k);
+  assert.equal(b.sql, a.sql);
+  assert.doesNotMatch(a.sql, EARNINGS_TABLE, "no grader route names an earnings table");
+  for (const body of Object.values(b.bodies)) {
+    assert.doesNotMatch(body, /Testco|Othercorp|Gizmo|Testsat/, "no earnings text or card reaches a grader answer");
+    assert.doesNotMatch(body, EARNINGS_TABLE);
+  }
 });
 
 // EP-8: the cron stage finds and stores a transcript in env B (a synthetic Stock Analysis index and page behind a stub
