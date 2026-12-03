@@ -4,6 +4,8 @@
 //  ECLI-2 check: exit codes 0/1/2 and the line formats. ECLI-3 submit: refused on blocking, refused on failures without
 //  --final, posted with it. ECLI-4 API errors exit 3 and never show the token; plain http only to a loopback host. ECLI-5 no Authorization header when no
 //  token is set. ECLI-6 the server and the CLI reach the same verdicts (the same module) on the verifier's fixtures.
+//  ECLI-7 a multiple: its own FAIL reason without a multiple fact, CHECK OK with one. ECLI-8 a WARN line when the claim names
+//  another server verifier.
 // Synthetic data only: the verifier's Testco texts and summaries (test/fixtures/earnings/verify/), TST, example.com.
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
@@ -49,7 +51,7 @@ const EVENT = { id: 12, pipeline: "coverage", subject: "TST", display_name: "Tes
 const LIMITS = { words: [150, 220], bullets: [7, 8], bullet_words: [15, 30], quote_words_max: 40, forecast_quote_words_max: 15 };
 const SHEET = { front_matter: "ticker: TST\nname: Testco Corp.", sections: { "What the stock trades on": "Synthetic widget orders.", "Catalyst calendar": "A synthetic launch in 2027." } };
 // A first-take claim: the release, a second release copy whose entity check failed, the other company's remarks.
-const CLAIM_FT = { claim_id: CLAIM_ID, lease_until: LEASE, stage: "first_take", format: "coverage", verifier_version: "ev1", event: EVENT,
+const CLAIM_FT = { claim_id: CLAIM_ID, lease_until: LEASE, stage: "first_take", format: "coverage", verifier_version: "ev2", event: EVENT,
   texts: [text("release", 31), text("release", 34, { source: "edgar", url: "https://www.sec.gov/Archives/edgar/data/1/000000000126000001/ex991.htm", entity_ok: 0, body: SYN_OTHER }),
     text("remarks", 33)],
   first_take: null, sheet: SHEET, limits: LIMITS };
@@ -404,6 +406,42 @@ test("ECLI-6: the server and the CLI reach the same verdicts, card, withheld uni
     same(stored(claim2.claim_id), r2);
     assert.ok(r2.withheld.length >= 1);
     assert.ok(p2.stdout.includes(`v2 full: ${r2.counts.words} words, ${r2.counts.figures_total} figures, ${r2.counts.figures_withheld + r2.counts.quotes_withheld} withheld`));
+  }
+});
+
+// --- ECLI-7 ---------------------------------------------------------------------------------------
+test("ECLI-7: check names a multiple that no multiple fact backs, and passes it once a multiple fact backs it", async () => {
+  const body = `${VERIFY_TEXTS.find((t) => t.kind === "release").body}\nWidget orders grew nearly 12x year-over-year.\n`;
+  const claim = { ...CLAIM_FULL, claim_id: "00000000-0000-4000-8000-00000000c007",
+    texts: CLAIM_FULL.texts.map((t) => (t.kind === "release" ? text("release", t.text_id, { body }) : t)) };
+  const co = cli.checkout({ instructions: INSTRUCTIONS });
+  assert.equal((await cli.runCli(["claim", "12"], { checkout: co, routes: claimRoute({ json: claim }) })).code, 0);
+  const s = fullSummary();
+  s.bullets[1].text = s.bullets[1].text.replace("not yet in RPO.", "not yet in RPO; widget orders up ~12x y/y.");
+  s.bullets[1].facts.push({ id: "orders_x", kind: "count", value: 12, quote: "Widget orders grew nearly 12x year-over-year", src: "release" });
+  putSummary(co, s);
+  const asCount = await cli.runCli(["check"], { checkout: co });
+  assert.equal(asCount.code, 1, asCount.stdout);
+  assert.equal(asCount.stdout, 'FAIL figure b2 multiple_uncovered: "12x"\nCHECK FAILED (0 blocking, 1 figure/quote)\n');
+  s.bullets[1].facts.at(-1).kind = "multiple";
+  putSummary(co, s);
+  const ok = await cli.runCli(["check"], { checkout: co });
+  assert.equal(ok.code, 0, ok.stdout);
+  assert.match(ok.stdout, /^CHECK OK \(7 bullets, \d+ words, 18 figures, 3 quotes\)\n$/);
+});
+
+// --- ECLI-8 ---------------------------------------------------------------------------------------
+test("ECLI-8: check warns when the claim names a server verifier other than this checkout's, and the result is unchanged", async () => {
+  for (const [version, warn] of [["ev2", ""], ["ev1", 'WARN verifier_version b- the server\'s verifier is not this checkout\'s: "server ev1, checkout ev2"\n'],
+    [undefined, 'WARN verifier_version b- the server\'s verifier is not this checkout\'s: "server unknown, checkout ev2"\n']]) {
+    const claim = { ...CLAIM_FULL, claim_id: "00000000-0000-4000-8000-00000000c008", verifier_version: version };
+    const co = cli.checkout({ instructions: INSTRUCTIONS });
+    assert.equal((await cli.runCli(["claim", "12"], { checkout: co, routes: claimRoute({ json: claim }) })).code, 0);
+    putSummary(co, fullSummary());
+    const r = await cli.runCli(["check"], { checkout: co });
+    assert.equal(r.code, 0, r.stdout);
+    assert.match(r.stdout, /CHECK OK \(7 bullets, \d+ words, \d+ figures, 3 quotes\)\n$/);
+    assert.equal(r.stdout.slice(0, r.stdout.indexOf("CHECK OK")), warn, String(version));
   }
 });
 

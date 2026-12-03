@@ -14,7 +14,10 @@
 // Quote facts are judged by grade-figures.js judgeFacts / valueCheck over quote-match.js findQuote and
 // foldText, plus the scale and sign rules below; computed facts are recomputed here (calcKindE), because
 // table figures carry a scale ("in thousands") and an accounting sign. Card figures need a covering fact
-// within half a unit of the last digit shown.
+// within half a unit of the last digit shown (inclusive).
+// A multiple ("12x", "12 times", "2-3x") is judged here: the shared judge reads no number in "grew 12x", so a
+// card multiple rests on a "multiple" fact, whose quote, and the text as stored at the matched span, state the
+// same multiple (a range as a range), or on a computed ratio; never on a plain count.
 // Pure: imports only quote-match.js, grade-figures.js, earnings-format.js and earnings-detect.js (et.js
 // through it), so it loads in plain Node with no build step.
 import { findQuote, foldText, quoteKey } from "./quote-match.js";
@@ -23,13 +26,14 @@ import {
   FORMATS, CALL_PENDING, BULLET_WORDS, BULLET_WORDS_HARD, TOTAL_WORDS_HARD_FACTOR, QUOTE_WORDS_MAX, FORECAST_QUOTE_WORDS_MAX,
   TITLE_CHARS_MAX, TEXT_CHARS_MAX, LINE_CHARS_MAX,
   SUMMARY_JSON_MAX, FORECAST_LINES, WITHHELD_NOTE, wordCount, foldQuotes, quotedSpans, quotesBalanced, splitUnits, joinUnits,
-  labelBans, titleBans, linkBans, capitalise, extraFigures,
+  labelBans, titleBans, linkBans, capitalise, extraFigures, multiplesIn,
 } from "./earnings-format.js";
 import { parsePeriod } from "./earnings-detect.js";
 
-export const VERIFIER_VERSION = "ev1";
+// ev2: multiple facts (and multiple ranges), the text re-read under a multiple quote, the narrower sizing warning.
+export const VERIFIER_VERSION = "ev2";
 
-export const FACT_KINDS = Object.freeze(["money", "pct", "count", "date"]);
+export const FACT_KINDS = Object.freeze(["money", "pct", "count", "date", "multiple"]);
 export const FACT_SRCS = Object.freeze(["release", "transcript", "remarks", "calc"]);
 export const CALC_OPS = Object.freeze({ sum: [2, 4], diff: [2, 2], ratio_pct: [2, 2], growth_pct: [2, 2], ratio: [2, 2], div: [2, 2], mul: [2, 2] });
 export const SCALES = Object.freeze([1, 1e3, 1e6, 1e9]);
@@ -38,7 +42,22 @@ const ACCEPTED = new Set(["verified", "verified_unseen"]);
 const TEXT_KINDS = Object.freeze(["release", "remarks", "transcript"]); // trust order
 const SCALE_BACK_CHARS = 30_000;
 const FORECAST_LINE = /^[^:"\n]{2,60}: "[^"\n]+"\.?$/;
-const SIZING = /\b(?:\d+(?:\.\d+)?%|\d+(?:\.\d+)?x|(?:a|one)[- ](?:third|quarter|half)|half|twice|double)\s+(?:of|the)\s+(?:(?:its|the|Q[1-4]|quarterly|annual|9M|nine-month|full-year|FY\d{2,4}|period|quarter'?s?)\s+){0,2}revenue\b/i;
+const SIZING = /\b(?:\d+(?:\.\d+)?%|\d+(?:\.\d+)?(?:x|\u00d7|\s?times)|(?:a|one)[- ](?:third|quarter|half)|half|twice|double)\s+(?:of|the)\s+(?:(?:its|the|Q[1-4]|quarterly|annual|9M|nine-month|full-year|FY\d{2,4}|period|quarter'?s?)\s+){0,2}revenue\b/i;
+const SIZING_ALL = new RegExp(SIZING.source, "gi");
+// After a share in a folded quote: "of revenue", "of our third quarter revenue", "of total sales"; a multiple may also
+// take "the" ("1.5x the quarter's revenue"). Never "of the growth in revenue" or "of revenue growth".
+const SHARE_WORDS = String.raw`(?:(?:our|its|the|total|net|consolidated|quarterly|annual|fiscal|q[1-4]|first|second|third|fourth|full-year|quarter'?s?|company'?s|group'?s)\s){0,4}(?:revenues?|sales)(?![\p{L}\p{N}])(?!\s(?:growth|increase|increases|decline|declines|decrease|decreases|change)\b)`;
+const SHARE_TAIL_PCT = new RegExp(String.raw`^\s?of\s${SHARE_WORDS}`, "u");
+const SHARE_TAIL_MULT = new RegExp(String.raw`^\s?(?:of|the)\s${SHARE_WORDS}`, "u");
+// Words that name no item in a quote stating a share ("Widget Systems was 61% of revenue": the item is widget systems).
+const SHARE_STOP = new Set(["the", "and", "for", "our", "its", "was", "were", "are", "has", "had", "have", "from", "with", "this", "that", "these",
+  "those", "which", "while", "total", "net", "revenue", "revenues", "sales", "quarter", "quarters", "quarterly", "annual", "year", "years", "fiscal",
+  "first", "second", "third", "fourth", "full", "approximately", "about", "nearly", "roughly", "around", "almost", "over", "more", "than",
+  "represented", "represent", "represents", "representing", "accounted", "account", "accounts", "comprised", "comprise", "comprises", "made",
+  "make", "makes", "share", "consolidated", "company", "during", "period", "contributed", "contribute", "contributes", "now", "also", "all",
+  "combined", "been", "being", "will"]);
+// The text around a multiple quote's span re-read for the multiple (enough for a range's bottom and a trailing "-ray").
+const MULT_CONTEXT = 48;
 const LOSS_WORDS = /loss|negative|outflow|used in|deficit/;
 const NOT_LABEL = new Set(["thousand", "thousands", "million", "millions", "billion", "billions", "trillion", "percent", "per", "cent",
   "pct", "bps", "basis", "points", "usd", "dollar", "dollars"]);
@@ -167,7 +186,12 @@ export function cardFigures(str) {
   }
   for (const x of extras) {
     if (inQuote(x.start, x.end)) continue;
-    out.push({ kind: "count", start: x.start, end: x.end, text: x.text, decimals: x.decimals, value: x.value, range: false, printedScale: x.printedScale });
+    const fig = { kind: "count", start: x.start, end: x.end, text: x.text, decimals: x.decimals, value: x.value, range: false, printedScale: x.printedScale };
+    if (x.extra === "multiple") {
+      fig.multiple = true;
+      if (x.range) Object.assign(fig, { range: true, lo: x.lo, hi: x.hi });
+    }
+    out.push(fig);
   }
   out.sort((a, b) => a.start - b.start);
   for (const f of out) f.qual = qualifierOf(s, f.start, f.end);
@@ -191,8 +215,34 @@ export function valueMatches(fig, E) {
   return within(fig.value, E);
 }
 
+// The multiples a folded quote states ("12x", "12 times", "12-fold"; a range "2-3x" as one, never its top as a
+// point): [{ value, start, end, range, lo, hi }] (earnings-format.js multiplesIn, strict). A number word ("three
+// times"), a number glued to a letter, digit, point or comma before it, "10x 12", "24x 7" and "12x-ray" are none.
+export function quoteMultiples(C) {
+  return multiplesIn(C, { strict: true });
+}
+
+const sameNumber = (a, b) => typeof a === "number" && typeof b === "number" && Math.abs(a - b) <= 1e-9 * Math.max(1, Math.abs(b));
+// True when a multiple read from a quote (or a text) is the one a multiple fact states: a point as a point, a range
+// as a range with the same ends.
+const statesMultiple = (m, f) => (f.range === true
+  ? m.range && Array.isArray(f.value) && sameNumber(m.lo, f.value[0]) && sameNumber(m.hi, f.value[1])
+  : !m.range && sameNumber(m.value, f.value));
+
 function figureMatches(fig, r) {
   const f = r.fact;
+  // A card multiple: a multiple fact with the same number (a qualifier such as "~" or "nearly" never allows
+  // another number), or a multiple the summary computed (a ratio), to half a unit. A range ("2-3x") needs a
+  // multiple fact with that range. A multiple fact covers nothing else.
+  if (fig.multiple) {
+    if (f.kind === "multiple") {
+      if (fig.range) return Array.isArray(r.E) && sameNumber(r.E[0], fig.lo) && sameNumber(r.E[1], fig.hi);
+      return sameNumber(r.E, fig.value);
+    }
+    return !fig.range && f.src === "calc" && (f.op === "ratio" || f.op === "div") && f.kind === "count"
+      && typeof r.E === "number" && valueMatches(fig, r.E);
+  }
+  if (f.kind === "multiple") return false;
   if (fig.kind === "date") {
     if (f.kind !== "date" || typeof f.value !== "string") return false;
     const [y, m, d] = f.value.split("-").map(Number);
@@ -359,6 +409,14 @@ function run(summary, { event, stage, format, texts }) {
       } else if (!valueOk(f.value)) bad(f.kind === "date" ? "date value must be YYYY, YYYY-MM or YYYY-MM-DD" : "value must be a finite number");
       if (f.kind === "date" && (scale !== 1 || f.negate === true)) bad("a date has no scale or sign");
       if (f.kind === "pct" && scale !== 1) bad("a percent has no scale");
+      if (f.kind === "multiple") {
+        if (f.src === "calc") { bad("a multiple is a quote fact (a computed multiple is a ratio, kind count)"); continue; }
+        const vs = f.range === true ? (Array.isArray(f.value) ? f.value : []) : [f.value];
+        if (scale !== 1 || f.negate === true || f.unit !== undefined) bad("a multiple has no scale, sign or unit");
+        else if (!(vs.length === (f.range === true ? 2 : 1) && vs.every((v) => typeof v === "number" && v > 0) && (vs.length === 1 || vs[0] < vs[1]))) {
+          bad("a multiple's value is the positive number before x or times (a range: [lo, hi], lo below hi)");
+        }
+      }
       if (f.src === "calc") {
         if (!Object.hasOwn(CALC_OPS, f.op)) { bad("unknown op"); continue; }
         if (f.range === true || scale !== 1 || f.negate === true || f.kind === "date") bad("a computed fact has no range, scale, sign or date");
@@ -395,6 +453,18 @@ function run(summary, { event, stage, format, texts }) {
     const fq = foldText(f.quote);
     if (!fq || !quoteKey(f.quote)) return { ...base, verdict: "bad_shape" };
     if (words(f.quote) > QUOTE_WORDS_MAX) return { ...base, verdict: "quote_too_long" };
+    if (f.kind === "multiple") {
+      const hit = findQuote(f.quote, allowed);
+      if (!hit) return { ...base, verdict: "not_found" };
+      const m = quoteMultiples(fq.C).find((x) => statesMultiple(x, f));
+      // The match ignores a space between a digit and a letter, so "10x 12" matches the text "10 x 12": the text as
+      // stored, with its context (a range's bottom before the span, "-ray" after it), must state the same multiple
+      // inside the matched span too.
+      if (!m || !textStatesMultiple(allowed[hit.index].body, hit, f)) return { ...base, verdict: "value_mismatch" };
+      if (!labelWordOutside(fq.C, m)) return { ...base, verdict: "bare" };
+      return { ...base, verdict: hit.seen ? "verified" : "verified_unseen", text_id: allowed[hit.index].text_id, start: hit.start, end: hit.end,
+        E: f.value, accepted: true };
+    }
     const scale = f.scale ?? 1;
     const sign = f.negate === true ? -1 : 1;
     const marked = textExpressions(fq.C).some((e) => e.kind === "money" && e.marked);
@@ -455,6 +525,8 @@ function run(summary, { event, stage, format, texts }) {
   const coveredBy = results.map(() => []);
   let figuresTotal = 0, quotesTotal = 0;
   const lineFailures = []; // { bullet, line, pos, reason, text, cls }
+  const figKey = (n, li, start) => `${n}|${li ?? "t"}|${start}`;
+  const accOf = new Map(); // figKey -> the accepted facts covering that card figure
   for (const b of bullets) {
     if (pending.includes(b.n)) continue;
     const units = [[b.text, null], ...(isForecast(b) ? b.lines.map((l, i) => [l, i]) : [])];
@@ -463,9 +535,11 @@ function run(summary, { event, stage, format, texts }) {
         figuresTotal++;
         const order = [...results.filter((r) => r.bullet === b.n), ...results.filter((r) => r.bullet !== b.n)];
         const acc = order.filter((r) => r.accepted && figureMatches(fig, r));
+        accOf.set(figKey(b.n, li, fig.start), acc);
         if (!acc.length) {
           const failing = order.find((r) => failingMatches(fig, r));
-          const reason = failing ? failing.verdict ?? "error" : "uncovered";
+          // A multiple no multiple fact was written for gets its own reason: a count fact never backs it.
+          const reason = failing ? failing.verdict ?? "error" : fig.multiple ? "multiple_uncovered" : "uncovered";
           lineFailures.push({ cls: "figure", bullet: b.n, line: li, pos: fig.start, reason, text: fig.text });
           continue;
         }
@@ -559,8 +633,32 @@ function run(summary, { event, stage, format, texts }) {
   }
   for (const n of perTranscript) W("per_transcript", n, "a print rests on the transcript only", "");
   for (const n of differ) W("release_transcript_differ", n, "release and transcript differ on the same item; the release wins", "");
+  // A comparison with revenue is the company's own when its figure rests on a quote fact whose quote states that
+  // share ("Widget Systems was 61% of revenue"), attached to the same bullet or naming every item word of that quote
+  // in the card's clause, and no computed fact covers the figure. One the summary computed, one with no figure, and
+  // one whose figure only happens to equal a share stated for another item are warned.
+  const companyStated = (b, li, s, at) => {
+    const fig = cardFigures(s).find((x) => x.start <= at && at < x.end);
+    if (!fig) return false;
+    const acc = accOf.get(figKey(b.n, li, fig.start)) || [];
+    if (acc.some((r) => r.src === "calc")) return false;
+    const unit = li === null ? splitUnits(s).units.find((u) => fig.start >= u.start && fig.start < u.end) : null;
+    const clause = new Set([...String(unit ? unit.text : s).toLowerCase().matchAll(/\p{L}{3,}/gu)].map((m) => m[0]));
+    return acc.some((r) => {
+      const share = shareIn(r);
+      if (!share) return false;
+      if (r.bullet === b.n) return true;
+      const item = shareItemWords(share);
+      return item.length > 0 && item.every((w) => clause.has(w));
+    });
+  };
   for (const b of bullets) {
-    for (const s of [b.text, ...b.lines]) if (SIZING.test(s)) { W("sizing_comparison", b.n, "a sizing comparison against revenue", s); break; }
+    for (const [s, li] of [[b.text, null], ...b.lines.map((l, i) => [l, i])]) {
+      if ([...s.matchAll(SIZING_ALL)].some((m) => !companyStated(b, li, s, m.index))) {
+        W("sizing_comparison", b.n, "a sizing comparison against revenue", s);
+        break;
+      }
+    }
   }
   const releaseTexts = claimTexts.filter((t) => t.kind === "release");
   // Decided by URL only (an SEC copy may come from EDGAR or the document store), so the result does not
@@ -626,6 +724,39 @@ function labelWordOutside(C, x) {
     return true;
   }
   return false;
+}
+
+// True when the stored text states the fact's multiple inside the matched span [hit.start, hit.end), read with
+// MULT_CONTEXT characters on each side (so a range's bottom before the span, or "-ray" after it, counts).
+function textStatesMultiple(body, hit, f) {
+  if (typeof body !== "string") return false;
+  const a = Math.max(0, hit.start - MULT_CONTEXT), b = Math.min(body.length, hit.end + MULT_CONTEXT);
+  const t = foldText(body.slice(a, b));
+  if (!t || !t.C) return false;
+  return quoteMultiples(t.C).some((m) => statesMultiple(m, f) && a + t.map[m.start] >= hit.start && a + t.ends[m.end - 1] <= hit.end);
+}
+
+// Where an accepted quote fact states its value as a share of revenue (or sales): the percent followed by "of", at
+// most four closed-list words ("our", "total", "third", "quarter", ...), then "revenue" or "sales" (a multiple may
+// also take "the": "1.5x the quarter's revenue"), not then "growth" or the like. -> { C, start, end } or null.
+function shareIn(r) {
+  if (!r.accepted || r.src === "calc" || typeof r.quote !== "string" || typeof r.E !== "number") return null;
+  const C = foldText(r.quote)?.C ?? "";
+  const xs = r.kind === "pct" ? textExpressions(C).filter((e) => e.kind === "pct" && !e.range && Math.abs(e.value - r.E) <= 0.05 + 1e-9)
+    : r.kind === "multiple" ? quoteMultiples(C).filter((m) => !m.range && sameNumber(m.value, r.E)) : [];
+  const tail = r.kind === "pct" ? SHARE_TAIL_PCT : SHARE_TAIL_MULT;
+  for (const x of xs) {
+    const t = tail.exec(C.slice(x.end));
+    if (t) return { C, start: x.start, end: x.end + t[0].length };
+  }
+  return null;
+}
+
+// The item a share-stating quote names: its words before the share (else after it), less SHARE_STOP and NOT_LABEL.
+function shareItemWords(share) {
+  const pick = (s) => [...s.matchAll(/\p{L}{3,}/gu)].map((m) => m[0]).filter((w) => !SHARE_STOP.has(w) && !NOT_LABEL.has(w));
+  const before = pick(share.C.slice(0, share.start));
+  return before.length ? before : pick(share.C.slice(share.end));
 }
 
 function transcriptSource(t) {

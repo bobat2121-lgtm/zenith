@@ -50,8 +50,10 @@ Run every command from the repository root. The only command you run is `node ea
    - `format.md`: the section of this file for the claimed format;
    - `sheet.md` (coverage only, when present): what the analyst's model of this company tracks;
    - `first-take.md` (full stage only, when present): the first take already posted;
-   - the texts, `texts/NN-<kind>.txt`. Read the release in full. In a long transcript read the prepared remarks in full
-     and search the rest for the items you need; read the passage around every span you quote.
+   - the texts, `texts/NN-<kind>.txt`. Read the release in full. When two copies of the release are stored (the
+     company's own page and the SEC copy), read the company's own copy in full and use the SEC copy only to check
+     figures and tables; a fact may quote either copy. In a long transcript read the prepared remarks in full and search
+     the rest for the items you need; read the passage around every span you quote.
 3. **Write** `.zenith/earnings/summary.json` (section 6). Start from `summary.template.json`: it already holds the event
    id, stage, format, period, bullet titles, the `call pending` bullets and the two links.
 4. **Check**: `node earnings/earnings.mjs check`. It prints one line per problem, `FAIL <class> b<n>[.l<k>] <reason>:
@@ -209,7 +211,10 @@ Bullets 1, 2 and 4 from the release; bullet 3 has the text `call pending` exactl
 - `event_id`, `stage`, `format`: as claimed (the template has them).
 - `period`: the fiscal period as the template gives it (`Q3 2026`); it must match the event.
 - `bullets`: `[{ "n", "title", "text", "lines", "facts" }]`, in order. `text` is one line. `lines` only on coverage
-  bullet 3. `facts` holds the evidence for every figure of that bullet.
+  bullet 3. `facts` holds the evidence for the figures that first appear in that bullet.
+- A figure may rest on a fact attached to any bullet. Write each fact once, with the bullet where its figure first
+  appears, and let a later bullet or forecast line reuse it: a forecast item `$12.5M deal` in bullet 3 rests on bullet
+  2's fact. So never copy a fact into a second bullet, and never drop a figure from an item label for want of a fact.
 - `chosen_tag`: auxiliary only, the bullet 5 topic.
 - `gaps`: short phrases for what a bullet asks for and the texts do not give (stored, not shown in the card).
 - `links`: `{ "transcript": "<url>" or null, "press_release": "<url>" }` (section 3).
@@ -225,14 +230,29 @@ when needed, or a computed fact `{ "id", "kind", "value", "src": "calc", "op", "
 
 - `id`: a short string, unique in the summary. Facts are numbered from 0 across all bullets in order; `from` takes the
   `id`s (or those numbers) of earlier facts.
-- `kind`: `money`, `pct`, `count` or `date`. `unit`: the ISO currency of a money fact (default `USD`). A `date` value is
-  `YYYY`, `YYYY-MM` or `YYYY-MM-DD`. `range: true` takes `value: [lo, hi]`.
+- `kind`: `money`, `pct`, `count`, `date` or `multiple`. `unit`: the ISO currency of a money fact (default `USD`). A
+  `date` value is `YYYY`, `YYYY-MM` or `YYYY-MM-DD`. `range: true` takes `value: [lo, hi]`.
 - `src`: the kind of text the quote is in (`release`, `remarks`, `transcript`), or `calc`.
 - `quote`: a span copied word for word from one text of that kind, at most 40 words, holding the value. Keep its label
   words: besides the number a quote needs a word of three or more letters (`Revenue $ 9,870`, `Free cash flow for the
   quarter was -$6.8 million`); a lone number is not accepted.
 - `item` (optional): what the figure is (`revenue`, `gross margin`). When the release and the transcript give the same
   `item` different values, the release wins.
+
+A multiple (`12x`, `~12x`, `2.5x`, `2-3x`):
+
+- In the card, write the number the text gives followed by a lowercase `x`, with `~`, `about`, `nearly` or `almost`
+  before it when the text hedges (`up ~12x y/y` for "grew nearly 12x"). Never round it or change the number. A range
+  stays a range, written `2-3x` (for "2-3x", "2 to 3 times" or "between 2x and 3x"); never show only one end of it.
+- It rests on a quote fact with `kind: "multiple"`, `value` the number before the `x` (`12`) and no `unit`, `scale` or
+  `negate`, whose quote holds the same number followed by `x`, `×`, `times` or `-fold`: `{ "id": "orders_x", "kind":
+  "multiple", "value": 12, "quote": "widget orders grew nearly 12x year-over-year", "src": "release" }`. A range rests
+  on one such fact with `range: true` and `value: [lo, hi]` (`[2, 3]` for "grew 2-3x"). A `count` fact never backs a
+  multiple, and a `multiple` fact backs nothing else.
+- The checker reads `12X`, `12×`, `12 times`, `12-fold` and `12 x` in a card as multiples too: each needs a multiple
+  fact, as `12x` does.
+- A multiple you compute yourself (such as this year's orders over last year's) rests on a computed `ratio` fact (kind
+  `count`) and matches to half a unit like any figure.
 
 The value and scale rule:
 
@@ -450,7 +470,8 @@ What the example shows:
 - `period` matching the event; `links` as in section 3 (a full summary needs the transcript link; a first take has it
   null unless the claim holds a transcript or remarks text);
 - every fact well formed: known `kind`, `src` and `op`; a finite value or valid date; `scale` one of the four; a quote
-  of at most 40 words; `from` naming earlier facts; unique `id`s.
+  of at most 40 words; `from` naming earlier facts; unique `id`s; a `multiple` fact a quote fact with a positive value
+  (with `range`, `[lo, hi]` and lo below hi) and no `unit`, `scale` or `negate`.
 
 **Figure and quote failures** (exit 1; never blocking; withheld from the card at `--final`):
 
@@ -460,11 +481,24 @@ What the example shows:
   `over`, `more than`, `north of`, `above` or a trailing `+` needs a value at or above the figure; `under`, `below` or
   `less than` one at or below it. Signs count: `-$6.8M` needs -6,800,000. A money figure with a currency mark needs a
   fact in that currency.
+- The half-unit match is inclusive: a value exactly half a unit away passes. Show every digit the text supports and
+  do not round one away: for a made-up table cell `9,900` under "(in thousands)", `$9.90M` passes (within $0.005M),
+  just as `$9.9M` does.
+- A multiple (`12x`, `~12x`) needs a passing `multiple` fact with the same number; `~` or `nearly` allows no other
+  number. A range (`2-3x`) needs a `multiple` fact with that same range: a range in the text never backs one of its
+  ends, and a single multiple never backs a range. A multiple you computed needs a passing `ratio` fact within half a
+  unit.
 - Not checked as figures: numbers inside a quoted span (the quote check covers them), number words, years and plain
-  numbers below 10.
+  numbers below 10. A multiple is checked whatever its size (`3x` too) and however it is written (`12x`, `12X`, `12×`,
+  `12 times`, `12-fold`, `1,000x`).
+- A calendar date in a bullet (`June 30`, `Aug 4`) is a figure: it needs a `date` fact (`2026-06-30`) or must go. A
+  number that is part of a name (`Top 100`, `Model 300`) is a figure too: give it a fact or leave it out.
 - A quote fact passes when its quote is found word for word (case, spacing, curly or straight quotes and dashes do not
   matter) in a text of its `src` kind whose `entity_ok` is 1 (a first take has only release and remarks texts) and the
-  quote states the value, under the scale and sign rules of section 6.
+  quote states the value, under the scale and sign rules of section 6. A `multiple` fact needs the same number (or
+  range) followed by `x`, `×`, `times` or `-fold`, in its quote and in the text as stored at that place: a quote
+  re-spaced into a multiple (`10x 12` for the text's `10 x 12`) fails, and so do `24x 7`, `12x-ray` and the top of a
+  range (`15x` from `12-15x` or `12 to 15x`).
 - A computed fact is recomputed from its inputs.
 - Every quoted span in the card must be found word for word in a text: at most 15 words in a forecast line, 40
   elsewhere.
@@ -479,11 +513,16 @@ What the example shows:
   the texts give no more.
 - `per_transcript`: a print rests on the transcript only; use the release's figure when the release gives one.
 - `release_transcript_differ`: the release and the transcript give the same item different values; show the release's.
-- `sizing_comparison`: a bullet compares something with revenue (such as `x% of revenue` or `half of revenue`). Reword
-  or drop a comparison you made. A share the company itself states (copied from a text, such as a segment's share of
-  revenue) may stay; this warning then needs no fix.
+- `sizing_comparison`: a bullet compares something with revenue (such as `x% of revenue` or `half of revenue`) that no
+  text states. A share the company itself states may stay: the warning is not raised when the comparison's figure rests
+  on a quote fact whose quote states that share (`Services were 18% of revenue`, or `of total revenue`; never `of
+  revenue growth`), that fact is attached to the same bullet or the card's clause names its item (`services`), and no
+  computed fact covers the figure. A comparison you computed, one with no figure (`half of revenue`), or one whose
+  figure only equals a share stated for another item draws it: reword or drop a comparison you made.
 - `press_release_not_ir`: the SEC copy is linked while the company's own release is stored. Link the company's own
   release, unless it has `entity_ok: 0` and section 2 sent you to the SEC copy; this warning then needs no fix.
+- `verifier_version` (from `check` only): the claim says the server runs another version of this checker than your
+  checkout, so the server may decide differently. It needs no fix: submit as usual and name it in the report.
 
 **Withholding** at `submit --final`: each failing figure or quote removes the smallest unit that holds it: a forecast
 line, else its clause (the text split at `; ` outside quotes), else its sentence. The bullet stays, with the note `1
@@ -495,6 +534,11 @@ from the prints: ...` on the card's first line. So keep each figure group in its
 meet that rule as listed above. A figure or quote line gives one of these reasons:
 
 - `uncovered`: a figure in the card has no fact. Add a quote fact (or a computed one), or take the figure out.
+- `multiple_uncovered`: a multiple in the card (`12x`, `2-3x`) has no `multiple` fact with the same number (or range)
+  and no matching computed `ratio` (a `count` quote fact never backs one). Add a quote fact with `kind: "multiple"`
+  whose quote holds that number (or range) followed by `x`, `×`, `times` or `-fold` (section 6), or take the multiple
+  out. For a `multiple` fact, `value_mismatch` means its quote, or the text at that place, holds no multiple with that
+  number: a range there needs `range: true`, and a dimension (`10 x 12`) is no multiple.
 - `not_found`: the quote is not in any text of its `src` kind. Copy it again, character for character, from the text
   file; check `src`; never quote a text with `entity_ok: 0`.
 - `value_mismatch` or `partial`: the value is not what the quote states. Apply section 6: scale words already applied,
