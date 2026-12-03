@@ -132,6 +132,24 @@ export async function whoForPortal(auth, request) {
   return { actor: "app", via: "session", request_id };
 }
 
+// --- Principal ---------------------------------------------------------------------------
+// principalFor(auth) -> { user_id, workspace_id, role } for a portal request, or null when portalAuth's
+// answer is not ok. Portal code that needs to know who is acting calls this instead of assuming the owner.
+// Today there is one analyst: every signed-in request (session or Access) is the owner, in the owner's
+// workspace, as its workspace admin. Nothing reads it yet, so nothing changes: audit rows keep
+// whoForPortal's actor, and rows keep universe_id from lib.js universeOf (workspace_id is never a universe id).
+// Later a sign-in gate in front of this Worker fills it: the signed-in user, the workspace the gate chose
+// from that user's own memberships (checked against this Worker's own workspace), and the user's role there.
+// role is a role in THIS workspace only (WORKSPACE_ROLES). Nothing in this Worker may grant power over
+// another workspace on the basis of it: a view across workspaces (the platform owner's health view) goes
+// through its own narrow method, never through the portal with this role.
+export const WORKSPACE_ROLES = Object.freeze(["workspace_admin", "analyst"]);
+export const OWNER_PRINCIPAL = Object.freeze({ user_id: "owner", workspace_id: "owner", role: "workspace_admin" });
+export function principalFor(auth) {
+  if (auth?.ok !== true || (auth.via !== "session" && auth.via !== "access")) return null;
+  return Object.freeze({ ...OWNER_PRINCIPAL });
+}
+
 // --- Pairing codes (session mode) ------------------------------------------------------
 // 10 characters of RFC 4648 base32 (50 bits), single use, PAIR_MINUTES long, void after
 // PAIR_MAX_FAILS wrong guesses. Only the SHA-256 is stored, and at most one row exists.
