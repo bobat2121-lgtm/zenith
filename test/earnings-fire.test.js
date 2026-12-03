@@ -400,21 +400,26 @@ test("EF-9: the fire token never appears in a log line, a tick result or a store
 test("EF-10: EX-99.2 prepared remarks: a watch with no transcript source fires full only; one with a source fires first_take and keeps polling", async () => {
   const index = (f) => edgarIndexHtml(f, [{ type: "8-K", description: "Current report", file: "tst-8k.htm" }, { type: "EX-99.1", description: "Press release", file: "ex991.htm" },
     { type: "EX-99.2", description: "Prepared remarks", file: "ex992.htm" }]);
-  for (const [watch, state, stage] of [["ts2", "transcript_found", "full"], ["tst", "released", "first_take"]]) {
+  // remarksHtml() names "Testco" only: it passes the company check for TST and fails it for TS2 ("Testco Two"). Remarks that
+  // fail it are not full-source text: that TS2 event fires its first take like any other release.
+  const named = remarksHtml("Prepared remarks of the Testco Two fourth quarter 2025 earnings call.");
+  for (const [i, [watch, remarks, state, stage]] of [["ts2", named, "transcript_found", "full"], ["ts2", remarksHtml(), "released", "first_take"],
+    ["tst", remarksHtml(), "released", "first_take"]].entries()) {
     const env = newEnv();
-    const f = filing(watch === "ts2" ? 91 : 92);
+    const f = filing(91 + i);
     addItem(env.DB, { source_key: `edgar_${watch}`, ticker: watch.toUpperCase(), title: "Testco Two Inc.: 8-K [Items 2.02, 9.01] filed 2026-11-10", url: f.filingUrl,
       nm_first_seen: REL, ingested_at: REL });
     const fetchImpl = stub({ routes: { [f.indexUrl]: { body: index(f) }, [`${f.folder}ex991.htm`]: { body: releaseHtml({ headline: "Testco Two Reports Fourth Quarter 2025 Results" }) },
-      [`${f.folder}ex992.htm`]: { body: remarksHtml() } } });
+      [`${f.folder}ex992.htm`]: { body: remarks } } });
     await tick(env, fetchImpl);
     const [ev] = q(env, "SELECT * FROM earnings_events");
-    assert.equal(ev.state, state, watch);
+    const label = `${watch} ${stage}`;
+    assert.equal(ev.state, state, label);
     assert.deepEqual(q(env, "SELECT kind, source FROM earnings_texts ORDER BY id").map((t) => t.kind), ["release", "remarks"]);
-    assert.deepEqual(fires(env).map((x) => [x.event_id, x.stage, x.attempt]), [[ev.id, stage, 1]], `${watch}: exactly one fire`);
+    assert.deepEqual(fires(env).map((x) => [x.event_id, x.stage, x.attempt]), [[ev.id, stage, 1]], `${label}: exactly one fire`);
     assert.equal(fetchImpl.fires()[0].init.body, `{"text":"event=${ev.id} stage=${stage}"}`);
     assert.equal(ev.poll_next_at != null, watch === "tst", "polling continues only for a watch with a source");
-    // Later ticks: no first_take for the no-source watch, no second fire for either.
+    // Later ticks: no first_take for the no-source watch with full-source remarks, no second fire for any.
     await tick(env, fetchImpl, NOW + 5 * MIN);
     assert.equal(fires(env).length, 1);
   }

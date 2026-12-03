@@ -870,9 +870,10 @@ test("EAC-6: the tile on fixtures: lags over 30 days by nearest rank, missing, w
     fires_24h: { sent: 2, error: 0, auth: 1, rate_limited: 1, no_secret: 0, bad_url: 0 },
     hosts: [{ host: "stockanalysis.com", paused: true, reason: "http_429", terms_changed_at: at(NOW - 2 * DAY) },
       { host: "www.sec.gov", paused: false, reason: null, terms_changed_at: null }],
+    given_up_events: [],
   });
   assert.deepEqual(Object.keys(r.json), ["status", "mode", "open_events", "release_to_first_take_min", "call_to_full_min", "call_to_transcript_min",
-    "transcript_missing_30d", "withheld_figures_7d", "fires_24h", "hosts"]);
+    "transcript_missing_30d", "withheld_figures_7d", "fires_24h", "hosts", "given_up_events"]);
   // The tile reads in one round trip and never carries a text body.
   const DB = roundTrips(env.DB);
   await frozen(() => call({ ...env, DB }, "GET", "/v1/earnings?view=tile"));
@@ -885,11 +886,12 @@ test("EAC-6: warn rules one by one (pure), and an empty tile", () => {
   const clean = tileOf({ mode: "detect", now });
   assert.deepEqual(clean, { status: "ok", mode: "detect", open_events: 0, release_to_first_take_min: { p50: null, p90: null, n: 0 },
     call_to_full_min: { p50: null, p90: null, n: 0 }, call_to_transcript_min: { p50: null, p90: null, n: 0 }, transcript_missing_30d: 0,
-    withheld_figures_7d: 0, fires_24h: { sent: 0, error: 0, auth: 0, rate_limited: 0, no_secret: 0, bad_url: 0 }, hosts: [] });
+    withheld_figures_7d: 0, fires_24h: { sent: 0, error: 0, auth: 0, rate_limited: 0, no_secret: 0, bad_url: 0 }, hosts: [], given_up_events: [] });
   assert.equal(tileOf({ mode: "summarize", now, fires: [{ outcome: "sent", n: 4 }, { outcome: "error", n: 1 }, { outcome: "rate_limited", n: 2 }] }).status, "ok");
   for (const [name, over] of [["auth", { fires: [{ outcome: "auth", n: 1 }] }], ["no_secret", { fires: [{ outcome: "no_secret", n: 1 }] }],
     ["bad_url", { fires: [{ outcome: "bad_url", n: 1 }] }], ["paused", { hosts: [{ host: "stockanalysis.com", paused_until: iso(now + MIN) }] }],
-    ["missing", { events: [{ state: "transcript_missing" }] }], ["withheld", { withheld: 1 }]]) {
+    ["missing", { events: [{ state: "transcript_missing" }] }], ["withheld", { withheld: 1 }],
+    ["given_up", { givenUp: [{ id: 7, subject: "TST", period_label: null, has_release: 1, last_summary_at: null }] }]]) {
     assert.equal(tileOf({ mode: "summarize", now, ...over }).status, "warn", name);
   }
   assert.equal(tileOf({ mode: "summarize", now, hosts: [{ host: "stockanalysis.com", paused_until: iso(now - MIN), pause_reason: "http_403" }] }).hosts[0].reason, null);

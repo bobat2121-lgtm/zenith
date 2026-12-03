@@ -16,7 +16,8 @@
 //               resumes it. Every Stock Analysis request obeys robots.txt and the host caps (earnings-net.js);
 //     fire    - summarize only: start the summary routine for each event whose first take (release text) or
 //               full summary (full-source text) is due, deduped, re-fired once, capped (earnings-fire.js);
-//     house   - expected events with no release in 14 days close; released events with no transcript 48 h
+//     house   - expected events with no release in 14 days close; an event found only by remarks that failed the
+//               company check goes back to released (S.HOUSE_UNFOUND_SQL); released events with no transcript 48 h
 //               after the call are marked missing; candidates pending for 48 h expire.
 // Silent, bounded and fail-open: a cooperative deadline (EARNINGS_MS) and an outer race 1 s later; the
 // caller logs one line only when something changed. Writes only earnings_* tables; never reads or writes
@@ -218,7 +219,9 @@ async function processCandidate(env, ctx, c) {
   const evKey = ev ? ev.period_key : key;
   const first = !ev || !ev.release_at;
 
-  const texts = [{ kind: "release", ...rel }, ...got.remarks.map((t) => ({ kind: "remarks", ...t }))];
+  // The company check runs before the full-source rule reads it: remarks that do not name the company are kept (as
+  // first-take context) but are not full-source text, so the event stays released and its first take is due.
+  const texts = [{ kind: "release", ...rel }, ...got.remarks.map((t) => ({ kind: "remarks", ...t }))].map((t) => ({ ...t, entity_ok: S.entityOk(t.text, w) }));
   const full = texts.some((t) => S.fullSourceText(t, w));
   const stmts = [];
   if (!ev) stmts.push(db.prepare(S.EVENT_CREATE_SQL).bind(w.universe_id || "u1", w.id, c.pipeline, w.subject, key, ctx.at));
@@ -237,7 +240,7 @@ async function processCandidate(env, ctx, c) {
   for (const t of texts) {
     stmts.push(db.prepare(S.TEXT_INSERT_SQL).bind(w.universe_id || "u1", w.id, evKey, t.kind, "issuer", t.source, c.pipeline, c.item_id, t.url,
       t.title ? String(t.title).slice(0, 300) : null, t.fetched_at || ctx.at, await S.sha256Hex(t.text), t.full_chars, t.chars, t.bytes, t.truncated,
-      S.entityOk(t.text, w), t.text));
+      t.entity_ok, t.text));
   }
   stmts.push(db.prepare(S.CANDIDATE_ATTACH_SQL).bind(c.id, w.id, evKey, String(got.note || "ok").slice(0, 60), ctx.at));
   await db.batch(stmts);
@@ -688,13 +691,14 @@ async function houseStage(env, ctx) {
   const db = env.DB;
   const today = etParts(ctx.now).date;
   const ago48 = iso(ctx.now - 48 * HOUR);
-  const [closed, missing, expired] = await db.batch([
+  const [closed, reopened, missing, expired] = await db.batch([
     db.prepare(S.HOUSE_CLOSE_SQL).bind(addDays(today, -14), ctx.at),
+    db.prepare(S.HOUSE_UNFOUND_SQL).bind(ctx.at),
     db.prepare(S.HOUSE_MISSING_SQL).bind(ago48, ctx.at),
     db.prepare(S.HOUSE_EXPIRE_SQL).bind(ago48, ctx.at),
   ]);
   const n = (x) => Number(x?.meta?.changes) || 0;
-  const out = { closed: n(closed), missing: n(missing), expired: n(expired) };
-  out.changed = out.closed + out.missing + out.expired > 0;
+  const out = { closed: n(closed), missing: n(missing), expired: n(expired), reopened: n(reopened) };
+  out.changed = out.closed + out.missing + out.expired + out.reopened > 0;
   return out;
 }

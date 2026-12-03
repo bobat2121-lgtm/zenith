@@ -1,13 +1,13 @@
 // Earnings summaries: the routine's API and the read route (switch EARNINGS).
 //   POST /v1/earnings/claim   (earnings, admin)  {} | { event_id } | { event_id, stage }: the due stage of one event (or,
-//        with no event_id, the oldest due event released in the last 14 days) with its texts, under a 30-minute lease.
-//        The only route that ever returns a text body.
+//        with no event_id, the oldest due event released in the last 14 days whose due stage has a backstop try left,
+//        BACKSTOP_TRIES in 24 hours) with its texts, under a 30-minute lease. The only route that ever returns a text body.
 //   POST /v1/earnings/summary (earnings, admin)  { claim_id, summary }: re-verified here (earnings-verify.js, the very
 //        module the routine's CLI runs); blocking failures answer 422 and store nothing; otherwise one append-only
 //        version is stored (figure and quote failures withheld from the card, never blocking).
 //   GET  /v1/earnings         (app, admin)  view=list|event: events and their latest card; text metadata only.
 //        view=tile: the earnings tile, computed on read (open events, lags, missing transcripts, withheld figures,
-//        fire outcomes, host pauses); it flags and never blocks anything.
+//        fire outcomes, host pauses, due events the backstop has given up on for now); it flags and never blocks anything.
 // EARNINGS off: every route answers 409 before any statement. detect: claim and summary answer 409 (no summaries are
 // written); the read route works. Earnings code writes only earnings_* tables.
 import { json } from "./lib.js";
@@ -90,13 +90,42 @@ export async function bodyOf(request, max, { emptyOk = false } = {}) {
 // --- Due stage ------------------------------------------------------------------------------------
 // One row per event with what decides its due stage (full-source text: fullSourceText / FULL_SOURCE_SQL, shared with
 // the fire due rule) and each stage's live lease (a claim whose lease runs and that no summary used).
-// The backstop keeps only due events (DUE_SQL, the SQL form of dueStage) before its scan limit, oldest release first, so
-// events already summarized never crowd a due one out of the scan.
-// ?1 now ?2 the event id, or the backstop's release cutoff
+// The backstop keeps only due events (DUE_SQL, the SQL form of dueStage) whose due stage still has a try left
+// (BACKSTOP_TRIES_SQL) before its scan limit, oldest release first, so events already summarized, or given up by the
+// backstop, never crowd a due one out of the scan.
+// ?1 now ?2 the event id, or the backstop's release cutoff ?3 (backstop only) the start of the tries window
 const REGEN_SQL = "(z.regen_at IS NOT NULL AND (z.last_summary_at IS NULL OR z.regen_at > z.last_summary_at))";
-export const DUE_SQL = `((z.full_text_id IS NOT NULL AND (z.full_covered = 0 OR ${REGEN_SQL}))
-    OR (z.has_release = 1 AND (z.last_summary_at IS NULL OR ${REGEN_SQL})))`;
-const claimEventSql = (where, tail = "") => `SELECT z.*,
+const FULL_DUE_SQL = `(z.full_text_id IS NOT NULL AND (z.full_covered = 0 OR ${REGEN_SQL}))`;
+const FIRST_TAKE_DUE_SQL = `(z.has_release = 1 AND (z.last_summary_at IS NULL OR ${REGEN_SQL}))`;
+export const DUE_SQL = `(${FULL_DUE_SQL}
+    OR ${FIRST_TAKE_DUE_SQL})`;
+// The texts a claim serves: a transcript or an owner-pasted text that failed the entity check never is (and is never
+// stored); release and EDGAR remarks texts always are.
+const SERVED_SQL = "NOT (t.entity_ok = 0 AND (t.kind = 'transcript' OR t.source = 'owner_url'))";
+
+// The backstop's bound. A run takes one claim through its own two fix rounds and then submits (submit --final), so a
+// claim whose lease ended with no summary is a whole run that stopped without posting: nothing it could post (no text
+// that names the company), blocking failures it could not fix, or a run that broke off. The backstop gives the due stage
+// BACKSTOP_TRIES such runs in BACKSTOP_TRIES_MS (24 hours), the first try and two more as a summary gets its first check
+// and two fix rounds (two more also ride out a crash or an outage that spans the next hourly run); then it stops handing
+// the event out until its oldest spent claim is a day old, instead of re-claiming it every lease for 14 days and spending
+// one of each run's 3 events on it. So a stage that never posts costs at most 3 runs a day, and one given up during an
+// outage is tried again within a day; the tile lists the due events given up for now (GIVEN_UP_SQL). The count also
+// starts again when the event gets a text the spent claims did not see, or an owner regenerate newer than them. An
+// explicit claim ({ event_id }: a fire, an owner action) is never bounded.
+export const BACKSTOP_TRIES = 3;
+export const BACKSTOP_TRIES_MS = DAY;
+// Spent claims of a stage: made in the tries window, lease ended, no summary, made after the newest regenerate, and
+// served every text the event now serves (texts are append-only, so a claim that saw fewer, below the CLAIM_TEXTS_MAX
+// cap, came before a new one).
+const spentSql = (stage) => `(SELECT COUNT(*) FROM earnings_claims c WHERE c.event_id = y.id AND c.stage = '${stage}' AND c.at > ?3 AND c.lease_until <= ?1
+        AND NOT EXISTS (SELECT 1 FROM earnings_summaries s WHERE s.claim_id = c.claim_id)
+        AND (y.regen_at IS NULL OR c.at > y.regen_at) AND json_array_length(c.text_ids_json) >= y.served_n)`;
+export const BACKSTOP_TRIES_SQL = `(CASE WHEN ${FULL_DUE_SQL} THEN z.fu_spent < ${BACKSTOP_TRIES}
+    WHEN ${FIRST_TAKE_DUE_SQL} THEN z.ft_spent < ${BACKSTOP_TRIES} ELSE 0 END)`;
+
+// spent: the backstop's columns (served_n, ft_spent, fu_spent); the explicit claim's statement leaves them out.
+const claimEventSql = (where, { tail = "", spent = false } = {}) => `SELECT z.*,
   (SELECT MAX(c.lease_until) FROM earnings_claims c WHERE c.event_id = z.id AND c.stage = 'first_take' AND c.lease_until > ?1
     AND NOT EXISTS (SELECT 1 FROM earnings_summaries s WHERE s.claim_id = c.claim_id)) AS ft_lease,
   (SELECT MAX(c.lease_until) FROM earnings_claims c WHERE c.event_id = z.id AND c.stage = 'full' AND c.lease_until > ?1
@@ -104,21 +133,30 @@ const claimEventSql = (where, tail = "") => `SELECT z.*,
   FROM (
     SELECT y.*,
       EXISTS (SELECT 1 FROM earnings_summaries s, json_each(s.text_ids_json) j WHERE s.event_id = y.id AND s.stage = 'full'
-        AND j.value = y.full_text_id) AS full_covered
+        AND j.value = y.full_text_id) AS full_covered${spent ? `,
+      ${spentSql("first_take")} AS ft_spent,
+      ${spentSql("full")} AS fu_spent` : ""}
     FROM (
       SELECT e.id, e.universe_id, e.pipeline, e.subject, e.period_key, e.period_label, e.state, e.release_at, e.call_at, e.call_at_source,
         w.display_name, w.ticker,
         EXISTS (SELECT 1 FROM earnings_texts r WHERE r.event_id = e.id AND r.kind = 'release') AS has_release,
         (SELECT MAX(t.id) FROM earnings_texts t WHERE t.event_id = e.id AND ${FULL_SOURCE_SQL}) AS full_text_id,
         (SELECT MAX(s.submitted_at) FROM earnings_summaries s WHERE s.event_id = e.id) AS last_summary_at,
-        (SELECT MAX(a.at) FROM earnings_actions a WHERE a.event_id = e.id AND a.action = 'regenerate') AS regen_at
+        (SELECT MAX(a.at) FROM earnings_actions a WHERE a.event_id = e.id AND a.action = 'regenerate') AS regen_at${spent ? `,
+        MIN(${CLAIM_TEXTS_MAX}, (SELECT COUNT(*) FROM earnings_texts t WHERE t.event_id = e.id AND ${SERVED_SQL})) AS served_n` : ""}
       FROM earnings_events e JOIN earnings_watch w ON w.id = e.watch_id
       WHERE ${where}
     ) y
   ) z${tail}`;
 export const CLAIM_EVENT_SQL = claimEventSql("e.id = ?2");
-export const BACKSTOP_EVENTS_SQL = claimEventSql("e.release_at IS NOT NULL AND e.release_at >= ?2 AND w.enabled = 1",
-  `\n  WHERE ${DUE_SQL}\n  ORDER BY z.release_at, z.id LIMIT ${BACKSTOP_SCAN}`);
+const BACKSTOP_WHERE = "e.release_at IS NOT NULL AND e.release_at >= ?2 AND w.enabled = 1";
+export const BACKSTOP_EVENTS_SQL = claimEventSql(BACKSTOP_WHERE,
+  { spent: true, tail: `\n  WHERE ${DUE_SQL}\n    AND ${BACKSTOP_TRIES_SQL}\n  ORDER BY z.release_at, z.id LIMIT ${BACKSTOP_SCAN}` });
+// The due events the backstop has given up on for now (no try left), for the tile; the same binds.
+export const GIVEN_UP_SQL = claimEventSql(BACKSTOP_WHERE,
+  { spent: true, tail: `\n  WHERE ${DUE_SQL}\n    AND NOT ${BACKSTOP_TRIES_SQL}\n  ORDER BY z.release_at, z.id LIMIT ${BACKSTOP_SCAN}` });
+// The binds of BACKSTOP_EVENTS_SQL and GIVEN_UP_SQL at a time (ms).
+const backstopBinds = (now) => [iso(now), iso(now - BACKSTOP_DAYS * DAY), iso(now - BACKSTOP_TRIES_MS)];
 
 // The stage a claim gives (pure; DUE_SQL is its SQL form): full when a full-source text is not yet covered by a full
 // summary (or an owner regenerate is newer than the newest summary); else first_take when a release text exists and no
@@ -131,13 +169,14 @@ export function dueStage(row) {
   return null;
 }
 const leaseOf = (row, stage) => (stage === "full" ? row.fu_lease : row.ft_lease) ?? null;
+// A backstop row's due stage has a try left (pure; BACKSTOP_TRIES_SQL is its SQL form).
+export const triesLeft = (row, stage) => Number(stage === "full" ? row?.fu_spent : row?.ft_spent) < BACKSTOP_TRIES;
 
-// The texts of a claim, in trust order (release, remarks, transcript), oldest first within a kind. A transcript or an
-// owner-pasted text that failed the entity check is never served (and never stored); release texts always are.
+// The texts of a claim (SERVED_SQL), in trust order (release, remarks, transcript), oldest first within a kind.
 const TRUST_ORDER = "CASE t.kind WHEN 'release' THEN 0 WHEN 'remarks' THEN 1 WHEN 'transcript' THEN 2 ELSE 3 END, t.id";
 const TEXT_COLS = "t.id AS text_id, t.kind, t.trust, t.source, t.url, t.title, t.fetched_at, t.sha256, t.chars, t.truncated, t.entity_ok, t.body";
 export const CLAIM_TEXTS_SQL = `SELECT ${TEXT_COLS} FROM earnings_texts t
-  WHERE t.event_id = ?1 AND NOT (t.entity_ok = 0 AND (t.kind = 'transcript' OR t.source = 'owner_url'))
+  WHERE t.event_id = ?1 AND ${SERVED_SQL}
   ORDER BY ${TRUST_ORDER} LIMIT ${CLAIM_TEXTS_MAX}`;
 // The texts a claim served (its text_ids_json), in the same order. ?1 event ?2 text_ids_json
 export const SUBMIT_TEXTS_SQL = `SELECT ${TEXT_COLS} FROM earnings_texts t
@@ -208,8 +247,8 @@ export async function earningsClaim(env, request, { who = null, companies = {} }
     const lease = leaseOf(row, stage);
     if (lease) return json({ error: "claimed", lease_until: lease }, 409);
   } else {
-    const rows = (await db.prepare(BACKSTOP_EVENTS_SQL).bind(at, iso(now - BACKSTOP_DAYS * DAY)).all()).results || [];
-    row = rows.find((r) => { const s = dueStage(r); return s && !leaseOf(r, s); });
+    const rows = (await db.prepare(BACKSTOP_EVENTS_SQL).bind(...backstopBinds(now)).all()).results || [];
+    row = rows.find((r) => { const s = dueStage(r); return s && !leaseOf(r, s) && triesLeft(r, s); });
     if (!row) return json({ nothing_due: true });
     stage = dueStage(row);
   }
@@ -386,8 +425,11 @@ const intParam = (v, lo, hi) => (v !== null && /^\d{1,9}$/.test(v) && Number(v) 
 // --- The tile (view=tile) -------------------------------------------------------------------------
 // Lags in whole minutes over events released in the last TILE_DAYS days, p50 and p90 by nearest rank:
 // release -> first take, call -> full summary, call -> transcript first seen. open_events: events still waiting on
-// something automatic (expected, released). warn: an auth fire or a fire that could not be sent (no_secret,
-// bad_url) in the last 24 h, a paused host, a missing transcript (30 days) or a withheld figure (7 days).
+// something automatic (expected, released). given_up_events: due events the claim backstop has given up on for now
+// (GIVEN_UP_SQL: BACKSTOP_TRIES runs ended with no summary in 24 h), oldest release first, so a first take or a full
+// summary that is not coming shows here (an owner regenerate fires it again on the next tick). warn: an auth fire or a
+// fire that could not be sent (no_secret, bad_url) in the last 24 h, a paused host, a missing transcript (30 days), a
+// withheld figure (7 days) or a given-up event.
 export const TILE_DAYS = 30;
 export const TILE_WITHHELD_DAYS = 7;
 export const TILE_FIRE_OUTCOMES = Object.freeze(["sent", "error", "auth", "rate_limited", "no_secret", "bad_url"]);
@@ -412,7 +454,7 @@ const lagOf = (rows, from, to) => rows.map((r) => {
 const lagStats = (vals) => ({ p50: nearestRank(vals, 50), p90: nearestRank(vals, 90), n: vals.length });
 
 // -> the tile object (pure over the rows the tile reads).
-export function tileOf({ mode, now, events = [], open = 0, withheld = 0, fires = [], hosts = [] }) {
+export function tileOf({ mode, now, events = [], open = 0, withheld = 0, fires = [], hosts = [], givenUp = [] }) {
   const at = new Date(now).toISOString();
   const f = Object.fromEntries(TILE_FIRE_OUTCOMES.map((o) => [o, 0]));
   for (const r of fires) if (Object.hasOwn(f, r.outcome)) f[r.outcome] = Number(r.n) || 0;
@@ -421,27 +463,30 @@ export function tileOf({ mode, now, events = [], open = 0, withheld = 0, fires =
     return { host: h.host, paused, reason: paused ? h.pause_reason ?? null : null, terms_changed_at: h.terms_changed_at ?? null };
   });
   const missing = events.filter((e) => e.state === "transcript_missing").length;
-  const warn = f.auth > 0 || f.no_secret > 0 || f.bad_url > 0 || hostRows.some((h) => h.paused) || missing > 0 || Number(withheld) > 0;
+  const given = givenUp.map((r) => ({ event_id: r.id, subject: r.subject, period_label: r.period_label ?? null, stage: dueStage(r) }));
+  const warn = f.auth > 0 || f.no_secret > 0 || f.bad_url > 0 || hostRows.some((h) => h.paused) || missing > 0 || Number(withheld) > 0
+    || given.length > 0;
   return {
     status: warn ? "warn" : "ok", mode, open_events: Number(open) || 0,
     release_to_first_take_min: lagStats(lagOf(events, "release_at", "first_take_at")),
     call_to_full_min: lagStats(lagOf(events, "call_at", "full_at")),
     call_to_transcript_min: lagStats(lagOf(events, "call_at", "transcript_seen_at")),
-    transcript_missing_30d: missing, withheld_figures_7d: Number(withheld) || 0, fires_24h: f, hosts: hostRows,
+    transcript_missing_30d: missing, withheld_figures_7d: Number(withheld) || 0, fires_24h: f, hosts: hostRows, given_up_events: given,
   };
 }
 
 export async function earningsTile(env, mode, now = Date.now()) {
   const db = env.DB;
-  const [events, open, withheld, fires, hosts] = await db.batch([
+  const [events, open, withheld, fires, hosts, givenUp] = await db.batch([
     db.prepare(TILE_EVENTS_SQL).bind(iso(now - TILE_DAYS * DAY)),
     db.prepare(TILE_OPEN_SQL),
     db.prepare(TILE_WITHHELD_SQL).bind(iso(now - TILE_WITHHELD_DAYS * DAY)),
     db.prepare(TILE_FIRES_SQL).bind(iso(now - DAY)),
     db.prepare(TILE_HOSTS_SQL),
+    db.prepare(GIVEN_UP_SQL).bind(...backstopBinds(now)),
   ]);
   return json(tileOf({ mode, now, events: events?.results || [], open: open?.results?.[0]?.n, withheld: withheld?.results?.[0]?.n,
-    fires: fires?.results || [], hosts: hosts?.results || [] }));
+    fires: fires?.results || [], hosts: hosts?.results || [], givenUp: givenUp?.results || [] }));
 }
 
 export async function earningsRoute(env, url) {
