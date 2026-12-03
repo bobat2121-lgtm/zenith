@@ -84,13 +84,13 @@ test("EP-1: nextPollAt: the call + 30 min, then every 5 min to 6 h, every 30 min
   assert.deepEqual(planPoll({ call_at: CALL }, { transcript_source: null }, T0), { kind: "skip", status: "no_source" });
 });
 
-test("ET-10: an idle tick with a probed source and terms not due still takes 6 round trips (hosts and terms cost nothing)", async () => {
+test("ET-10: an idle tick with a probed source and terms not due still takes 7 round trips (hosts and terms cost nothing)", async () => {
   const env = newEnv();
   released(env, { poll_next_at: iso(T0 + HOUR) });
   const DB = roundTrips(env.DB);
   const f = stub(SA_ROUTES);
   const r = await tick({ ...env, DB }, f);
-  assert.equal(DB.counter.count, 6, DB.counter.log.join("\n"));
+  assert.equal(DB.counter.count, 7, DB.counter.log.join("\n"));
   assert.equal(f.calls.length, 0);
   assert.equal(r.changed, false);
   assert.deepEqual(r.terms, { due: false, changed: false });

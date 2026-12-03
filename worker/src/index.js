@@ -48,7 +48,9 @@
 //           (earnings-calendar.js; never for the grader); switch EARNINGS off | detect | summarize, off when unset
 //   earnings: POST /v1/earnings/claim, POST /v1/earnings/summary (the earnings routine's token EARNINGS_TOKEN, or admin:
 //           an event's texts under a lease, and a verified summary; summarize only, else 409), GET /v1/earnings (app,
-//           admin: events and their cards, never a text body; 409 while off) (earnings-api.js)
+//           admin: events and their cards, never a text body; view=tile; 409 while off) (earnings-api.js)
+//   earnings: POST /v1/earnings/action (app, admin: paste a URL, mark a summary wrong, regenerate, set the call time;
+//           409 while off) (earnings-actions.js)
 import COVERED from "./covered.json";
 import { RUBRIC_VERSION, CORE, COMPANIES, PEERS, AUX_RUBRIC, AUX_RUBRIC_VERSION, INDUSTRY } from "./rubric.generated.js";
 import { ingest } from "./ingest.js";
@@ -140,6 +142,7 @@ import { earningsAdmin, earningsAdminRoute } from "./earnings-admin.js"; // EARN
 import { earningsCalendar } from "./earnings-calendar.js"; // EARNINGS: expected and released earnings events on GET /v1/calendar (app and admin roles)
 import { earningsOn } from "./earnings-mode.js";
 import { earningsClaim, earningsSummary, earningsRoute } from "./earnings-api.js"; // EARNINGS: the routine's claim and summary routes, the read route
+import { earningsActionRoute } from "./earnings-actions.js"; // EARNINGS: the owner's actions on an event
 import { logoAdmin } from "./logo-admin.js"; // Eclipse: approve a portal logo (admin); the portal reads them (portal-logo.js)
 import { ownerGradesOn, hasOwnerScore, parseOwnerScore, storedOwnerLabel, ownerLiftOf, scaleRoute, tuneStateRoute, overOwnerBudget, ownerFloorSql } from "./owner-grades.js"; // Owner grades 1-100, upward only (dark: OWNER_GRADES=on)
 
@@ -233,7 +236,8 @@ export const ALLOW = {
   "POST /v1/admin/earnings": ["admin"],             // EARNINGS: watch seed/upsert, host resume, rescan, probe, tick (earnings-admin.js)
   "POST /v1/earnings/claim": ["earnings", "admin"], // EARNINGS: an event's texts under a 30-minute lease (earnings-api.js; the only route that returns a text)
   "POST /v1/earnings/summary": ["earnings", "admin"], // EARNINGS: a summary, re-verified; one append-only version (earnings-api.js)
-  "GET /v1/earnings": ["app", "admin"],             // EARNINGS: events and their cards, text metadata only (earnings-api.js)
+  "GET /v1/earnings": ["app", "admin"],             // EARNINGS: events and their cards, text metadata only, and the tile (earnings-api.js)
+  "POST /v1/earnings/action": ["app", "admin"],     // EARNINGS: paste_url, mark_wrong, regenerate, set_call_time (earnings-actions.js)
   "POST /v1/admin/logo": ["admin"],                 // Eclipse: approve one portal logo (logo-admin.js; table logos, migration 0047)
 };
 
@@ -997,6 +1001,7 @@ export default {
       case "POST /v1/earnings/claim": return earningsClaim(env, request, { who, companies: COMPANIES }); // EARNINGS: 409 unless summarize; reads its own capped body
       case "POST /v1/earnings/summary": return earningsSummary(env, request); // EARNINGS: 409 unless summarize; body over 256 KB is 413
       case "GET /v1/earnings": return earningsRoute(env, url); // EARNINGS: 409 while off; never a text body
+      case "POST /v1/earnings/action": return earningsActionRoute(env, request, who); // EARNINGS: 409 while off (no statement); reads its own capped body
       case "POST /v1/admin/logo": return logoAdmin(env, await readJson(request), who); // Eclipse: writes the logos table only (logo-admin.js)
     }
     return json({ error: "not found" }, 404);

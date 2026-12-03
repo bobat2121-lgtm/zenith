@@ -77,20 +77,20 @@ test("ET-1 / ET-2: off (unset, empty, off, garbage) makes no statement, no fetch
 });
 
 // --- round trips ---------------------------------------------------------------------------------
-test("ET-3 / ET-10: a first run takes 7 round trips (cursors from the state read), an idle tick 6", async () => {
+test("ET-3 / ET-10: a first run takes 8 round trips (cursors from the state read), an idle tick 7", async () => {
   const raw = zenithDb();
   for (let i = 0; i < 3; i++) addItem(raw, { source_key: "syn_other" });
   const DB = roundTrips(raw);
   const env = { DB, EARNINGS: "detect" };
   const first = await tick(env);
-  assert.equal(DB.counter.count, 7, DB.counter.log.join("\n"));
+  assert.equal(DB.counter.count, 8, DB.counter.log.join("\n"));
   assert.equal(first.changed, false);
   assert.equal(DB.counter.log.filter((s) => /MAX\(id\)/.test(s)).length, 1, "MAX(id) only inside the state read");
   assert.deepEqual(raw.rows("SELECT key, value FROM earnings_state ORDER BY key").map((r) => ({ ...r })), [{ key: "cursor_aux", value: "0" }, { key: "cursor_cov", value: "3" }]);
   assert.equal(raw.rows("SELECT COUNT(*) n FROM earnings_candidates")[0].n, 0, "old rows are not backfilled");
   DB.counter.count = 0; DB.counter.log.length = 0;
   const idle = await tick(env);
-  assert.equal(DB.counter.count, 6, DB.counter.log.join("\n"));
+  assert.equal(DB.counter.count, 7, DB.counter.log.join("\n"));
   assert.equal(idle.changed, false);
   assert.ok(idle.ran && idle.mode === "detect");
 });

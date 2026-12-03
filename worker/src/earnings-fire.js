@@ -10,7 +10,12 @@
 //   written and the fire waits for a later tick.
 //   Missing secrets (no_secret) or a URL of the wrong shape (bad_url): recorded once per event, stage and gen,
 //   no request. The token is sent in the Authorization header only: never logged, never stored.
-//   gen is 1 here (owner regenerate and accepted pastes raise it later).
+//   gen (computed on read) = 1 + the event's owner regenerate actions + its accepted pastes (paste_result
+//   'stored'): every owner action opens a new generation, so its fire is never taken for an earlier one.
+//   An owner regenerate newer than the event's newest summary makes the stage the claim route would give due
+//   again (earnings-api.js dueStage, the same rule): full with full-source text, else first_take with a release
+//   text. Reason of attempt 1: the newest owner action after the newest summary (owner_regenerate, or owner_url
+//   for an accepted paste on the full stage), else release (first_take) / transcript (full).
 // Events: released in the last 14 days (the window the routine's own backstop claims), of an enabled watch.
 import { FULL_SOURCE_SQL } from "./earnings-store.js";
 
@@ -37,21 +42,30 @@ const fireCols = (stage, p) => `
     (SELECT MAX(c.at) FROM earnings_claims c WHERE c.event_id = y.event_id AND c.stage = '${stage}') AS ${p}_claim_at`;
 const refireDue = (p) => `(z.${p}1_at IS NULL OR (z.${p}2 = 0 AND z.${p}1_at <= ?3 AND z.${p}1_outcome NOT IN (${NO_REFIRE_SQL})
       AND (z.${p}_claim_at IS NULL OR z.${p}_claim_at < z.${p}1_at)))`;
+// regen_due: an owner regenerate newer than the newest summary (the claim route's REGEN rule).
 export const DUE_FIRES_SQL = `SELECT z.*, (SELECT COUNT(*) FROM earnings_fires WHERE at >= ?2 AND outcome IN ('sent','pending')) AS hour_fires FROM (
   SELECT y.*,
     EXISTS (SELECT 1 FROM earnings_summaries s, json_each(s.text_ids_json) j WHERE s.event_id = y.event_id AND s.stage = 'full'
       AND j.value = y.full_text_id) AS full_covered,${fireCols("first_take", "ft")},${fireCols("full", "fu")}
   FROM (
-    SELECT e.id AS event_id, e.release_at, 1 AS gen,
-      EXISTS (SELECT 1 FROM earnings_texts r WHERE r.event_id = e.id AND r.kind = 'release') AS has_release,
-      (SELECT MAX(t.id) FROM earnings_texts t WHERE t.event_id = e.id AND ${FULL_SOURCE_SQL}) AS full_text_id,
-      EXISTS (SELECT 1 FROM earnings_summaries s WHERE s.event_id = e.id) AS has_summary
-    FROM earnings_events e JOIN earnings_watch w ON w.id = e.watch_id
-    WHERE e.release_at IS NOT NULL AND e.release_at >= ?1 AND w.enabled = 1
+    SELECT x.*, 1 + x.regen_n + x.paste_n AS gen, (x.last_summary_at IS NOT NULL) AS has_summary,
+      (x.regen_at IS NOT NULL AND (x.last_summary_at IS NULL OR x.regen_at > x.last_summary_at)) AS regen_due
+    FROM (
+      SELECT e.id AS event_id, e.release_at,
+        EXISTS (SELECT 1 FROM earnings_texts r WHERE r.event_id = e.id AND r.kind = 'release') AS has_release,
+        (SELECT MAX(t.id) FROM earnings_texts t WHERE t.event_id = e.id AND ${FULL_SOURCE_SQL}) AS full_text_id,
+        (SELECT MAX(s.submitted_at) FROM earnings_summaries s WHERE s.event_id = e.id) AS last_summary_at,
+        (SELECT COUNT(*) FROM earnings_actions a WHERE a.event_id = e.id AND a.action = 'regenerate') AS regen_n,
+        (SELECT MAX(a.at) FROM earnings_actions a WHERE a.event_id = e.id AND a.action = 'regenerate') AS regen_at,
+        (SELECT COUNT(*) FROM earnings_actions a WHERE a.event_id = e.id AND a.action = 'paste_result' AND a.value = 'stored') AS paste_n,
+        (SELECT MAX(a.at) FROM earnings_actions a WHERE a.event_id = e.id AND a.action = 'paste_result' AND a.value = 'stored') AS paste_at
+      FROM earnings_events e JOIN earnings_watch w ON w.id = e.watch_id
+      WHERE e.release_at IS NOT NULL AND e.release_at >= ?1 AND w.enabled = 1
+    ) x
   ) y
 ) z
-WHERE (z.full_text_id IS NOT NULL AND z.full_covered = 0 AND ${refireDue("fu")})
-   OR (z.full_text_id IS NULL AND z.has_release = 1 AND z.has_summary = 0 AND ${refireDue("ft")})
+WHERE (z.full_text_id IS NOT NULL AND (z.full_covered = 0 OR z.regen_due = 1) AND ${refireDue("fu")})
+   OR (z.full_text_id IS NULL AND z.has_release = 1 AND (z.has_summary = 0 OR z.regen_due = 1) AND ${refireDue("ft")})
 ORDER BY (z.full_text_id IS NULL), z.release_at, z.event_id LIMIT 20`;
 
 // ?1 event ?2 stage ?3 gen ?4 attempt ?5 reason ?6 at
@@ -61,19 +75,32 @@ export const FIRE_LOCK_SQL = `INSERT INTO earnings_fires (event_id, stage, gen, 
 export const FIRE_DONE_SQL = `UPDATE earnings_fires SET outcome = ?5, http_status = ?6, session_id = ?7
   WHERE event_id = ?1 AND stage = ?2 AND gen = ?3 AND attempt = ?4 AND outcome = 'pending'`;
 
+// Why attempt 1 of a stage goes (pure): the newest owner action after the newest summary, else the stage's own reason.
+export function fireReason(row, stage) {
+  const last = row.last_summary_at ?? null;
+  const after = (at) => at != null && (last == null || String(at) > String(last));
+  const regen = Number(row.regen_due) ? String(row.regen_at ?? "") : null;
+  const paste = stage === "full" && after(row.paste_at) ? String(row.paste_at) : null;
+  if (paste != null && (regen == null || paste > regen)) return "owner_url";
+  if (regen != null) return "owner_regenerate";
+  return stage === "full" ? "transcript" : "release";
+}
+
 // The fire a due row asks for (pure; the same rule as DUE_FIRES_SQL): { stage, gen, attempt, reason } | null.
 export function fireFor(row, now) {
   const cutoff = new Date(Number(now) - REFIRE_AFTER_MS).toISOString();
-  const pick = (stage, p, reason) => {
+  const gen = Number(row.gen) || 1;
+  const pick = (stage, p) => {
     const at1 = row[`${p}1_at`];
-    if (at1 == null) return { stage, gen: Number(row.gen) || 1, attempt: 1, reason };
+    if (at1 == null) return { stage, gen, attempt: 1, reason: fireReason(row, stage) };
     if (Number(row[`${p}2`]) || at1 > cutoff || NO_REFIRE.includes(row[`${p}1_outcome`])) return null;
     const claim = row[`${p}_claim_at`];
     if (claim != null && claim >= at1) return null;
-    return { stage, gen: Number(row.gen) || 1, attempt: 2, reason: "refire" };
+    return { stage, gen, attempt: 2, reason: "refire" };
   };
-  if (row.full_text_id != null) return Number(row.full_covered) ? null : pick("full", "fu", "transcript");
-  if (Number(row.has_release) && !Number(row.has_summary)) return pick("first_take", "ft", "release");
+  const regen = Boolean(Number(row.regen_due));
+  if (row.full_text_id != null) return Number(row.full_covered) && !regen ? null : pick("full", "fu");
+  if (Number(row.has_release) && (!Number(row.has_summary) || regen)) return pick("first_take", "ft");
   return null;
 }
 

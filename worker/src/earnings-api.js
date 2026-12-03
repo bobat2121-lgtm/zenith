@@ -6,6 +6,8 @@
 //        module the routine's CLI runs); blocking failures answer 422 and store nothing; otherwise one append-only
 //        version is stored (figure and quote failures withheld from the card, never blocking).
 //   GET  /v1/earnings         (app, admin)  view=list|event: events and their latest card; text metadata only.
+//        view=tile: the earnings tile, computed on read (open events, lags, missing transcripts, withheld figures,
+//        fire outcomes, host pauses); it flags and never blocks anything.
 // EARNINGS off: every route answers 409 before any statement. detect: claim and summary answer 409 (no summaries are
 // written); the read route works. Earnings code writes only earnings_* tables.
 import { json } from "./lib.js";
@@ -74,7 +76,7 @@ export async function readCapped(request, max) {
   return { text: new TextDecoder().decode(buf) };
 }
 
-async function bodyOf(request, max, { emptyOk = false } = {}) {
+export async function bodyOf(request, max, { emptyOk = false } = {}) {
   const raw = await readCapped(request, max);
   if (raw.tooLarge) return { res: json({ error: `body over ${Math.round(max / 1024)} KB` }, 413) };
   if (raw.error) return { res: json({ error: "body could not be read" }, 400) };
@@ -381,12 +383,73 @@ function listOut(r) {
 
 const intParam = (v, lo, hi) => (v !== null && /^\d{1,9}$/.test(v) && Number(v) >= lo && Number(v) <= hi ? Number(v) : null);
 
+// --- The tile (view=tile) -------------------------------------------------------------------------
+// Lags in whole minutes over events released in the last TILE_DAYS days, p50 and p90 by nearest rank:
+// release -> first take, call -> full summary, call -> transcript first seen. open_events: events still waiting on
+// something automatic (expected, released). warn: an auth fire or a fire that could not be sent (no_secret,
+// bad_url) in the last 24 h, a paused host, a missing transcript (30 days) or a withheld figure (7 days).
+export const TILE_DAYS = 30;
+export const TILE_WITHHELD_DAYS = 7;
+export const TILE_FIRE_OUTCOMES = Object.freeze(["sent", "error", "auth", "rate_limited", "no_secret", "bad_url"]);
+const TILE_EVENTS_MAX = 5000;
+const TILE_EVENTS_SQL = `SELECT state, release_at, call_at, first_take_at, full_at, transcript_seen_at FROM earnings_events
+  WHERE release_at >= ?1 ORDER BY release_at, id LIMIT ${TILE_EVENTS_MAX}`;
+const TILE_OPEN_SQL = "SELECT COUNT(*) AS n FROM earnings_events WHERE state IN ('expected','released')";
+const TILE_WITHHELD_SQL = "SELECT COALESCE(SUM(figures_withheld), 0) AS n FROM earnings_summaries WHERE submitted_at >= ?1";
+const TILE_FIRES_SQL = "SELECT outcome, COUNT(*) AS n FROM earnings_fires WHERE at >= ?1 GROUP BY outcome";
+const TILE_HOSTS_SQL = "SELECT host, paused_until, pause_reason, terms_changed_at FROM earnings_hosts ORDER BY host LIMIT 50";
+
+// The p-th percentile of values by nearest rank (the smallest value with at least p% of values at or below it); null when empty.
+export function nearestRank(values, p) {
+  const s = values.filter((v) => Number.isFinite(v)).sort((a, b) => a - b);
+  if (!s.length) return null;
+  return s[Math.min(s.length, Math.max(1, Math.ceil((p * s.length) / 100))) - 1];
+}
+const lagOf = (rows, from, to) => rows.map((r) => {
+  const a = Date.parse(r[from] ?? ""), b = Date.parse(r[to] ?? "");
+  return Number.isFinite(a) && Number.isFinite(b) ? Math.round((b - a) / 60_000) : NaN;
+}).filter((v) => Number.isFinite(v));
+const lagStats = (vals) => ({ p50: nearestRank(vals, 50), p90: nearestRank(vals, 90), n: vals.length });
+
+// -> the tile object (pure over the rows the tile reads).
+export function tileOf({ mode, now, events = [], open = 0, withheld = 0, fires = [], hosts = [] }) {
+  const at = new Date(now).toISOString();
+  const f = Object.fromEntries(TILE_FIRE_OUTCOMES.map((o) => [o, 0]));
+  for (const r of fires) if (Object.hasOwn(f, r.outcome)) f[r.outcome] = Number(r.n) || 0;
+  const hostRows = hosts.map((h) => {
+    const paused = Boolean(h.paused_until && String(h.paused_until) > at);
+    return { host: h.host, paused, reason: paused ? h.pause_reason ?? null : null, terms_changed_at: h.terms_changed_at ?? null };
+  });
+  const missing = events.filter((e) => e.state === "transcript_missing").length;
+  const warn = f.auth > 0 || f.no_secret > 0 || f.bad_url > 0 || hostRows.some((h) => h.paused) || missing > 0 || Number(withheld) > 0;
+  return {
+    status: warn ? "warn" : "ok", mode, open_events: Number(open) || 0,
+    release_to_first_take_min: lagStats(lagOf(events, "release_at", "first_take_at")),
+    call_to_full_min: lagStats(lagOf(events, "call_at", "full_at")),
+    call_to_transcript_min: lagStats(lagOf(events, "call_at", "transcript_seen_at")),
+    transcript_missing_30d: missing, withheld_figures_7d: Number(withheld) || 0, fires_24h: f, hosts: hostRows,
+  };
+}
+
+export async function earningsTile(env, mode, now = Date.now()) {
+  const db = env.DB;
+  const [events, open, withheld, fires, hosts] = await db.batch([
+    db.prepare(TILE_EVENTS_SQL).bind(iso(now - TILE_DAYS * DAY)),
+    db.prepare(TILE_OPEN_SQL),
+    db.prepare(TILE_WITHHELD_SQL).bind(iso(now - TILE_WITHHELD_DAYS * DAY)),
+    db.prepare(TILE_FIRES_SQL).bind(iso(now - DAY)),
+    db.prepare(TILE_HOSTS_SQL),
+  ]);
+  return json(tileOf({ mode, now, events: events?.results || [], open: open?.results?.[0]?.n, withheld: withheld?.results?.[0]?.n,
+    fires: fires?.results || [], hosts: hosts?.results || [] }));
+}
+
 export async function earningsRoute(env, url) {
   const mode = earningsMode(env);
   if (mode === "off") return json({ error: "earnings is off" }, 409);
   const q = url.searchParams;
   const view = q.get("view") ?? "list";
-  if (view !== "list" && view !== "event") return json({ error: "view must be list or event" }, 400);
+  if (view !== "list" && view !== "event" && view !== "tile") return json({ error: "view must be list, event or tile" }, 400);
   const days = q.has("days") ? intParam(q.get("days"), 1, DAYS_MAX) : DAYS_DEFAULT;
   if (days === null) return json({ error: `days must be 1-${DAYS_MAX}` }, 400);
   const pipeline = q.get("pipeline");
@@ -396,6 +459,7 @@ export async function earningsRoute(env, url) {
   const e = q.has("e") ? intParam(q.get("e"), 1, 999_999_999) : null;
   if (q.has("e") && e === null) return json({ error: "e must be an event id" }, 400);
   const db = env.DB;
+  if (view === "tile") return earningsTile(env, mode);
   if (view === "list") {
     const rows = (await db.prepare(LIST_SQL).bind(iso(Date.now() - days * DAY), pipeline, ticker).all()).results || [];
     return json({ mode, events: rows.map(listOut) });
