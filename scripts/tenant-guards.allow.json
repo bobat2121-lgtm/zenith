@@ -1,5 +1,5 @@
 {
-  "about": "Hand-kept allow-list for scripts/tenant-guards.mjs (run by npm test). It records the worker/src sites of 2026-12-03. Add a file or raise a count only on purpose; lower or strike an entry when a site goes away.",
+  "about": "Hand-kept allow-list for scripts/tenant-guards.mjs (run by npm test). It records the worker/src sites of 2026-12-03. news_binding counts every use of the name news or NEWS in code (views-page.js is a label key, not the binding). Add a file or raise a count only on purpose; lower or strike an entry when a site goes away.",
   "covered_imports": [
     "aux-route.js",
     "auxiliary.js",
@@ -28,16 +28,17 @@
     "tuning.js"
   ],
   "news_binding": {
-    "auxiliary.js": { "refs": 1, "reads": 1 },
-    "brief-sections.js": { "refs": 2, "reads": 1 },
-    "brief.js": { "refs": 2, "reads": 1 },
-    "company.js": { "refs": 5, "reads": 4 },
-    "doc-store.js": { "refs": 1, "reads": 1 },
-    "ingest.js": { "refs": 1, "reads": 6 },
-    "intake-trace.js": { "refs": 0, "reads": 1 },
-    "ledger-checks.js": { "refs": 1, "reads": 0 },
-    "recall-standing.js": { "refs": 2, "reads": 0 },
-    "recommend.js": { "refs": 8, "reads": 5 },
-    "source-signals.js": { "refs": 8, "reads": 9 }
+    "auxiliary.js": { "uses": 13 },
+    "brief-sections.js": { "uses": 2 },
+    "brief.js": { "uses": 2 },
+    "company.js": { "uses": 19 },
+    "doc-store.js": { "uses": 1 },
+    "ingest.js": { "uses": 24 },
+    "intake-trace.js": { "uses": 3 },
+    "ledger-checks.js": { "uses": 2 },
+    "recall-standing.js": { "uses": 6 },
+    "recommend.js": { "uses": 8 },
+    "source-signals.js": { "uses": 20 },
+    "views-page.js": { "uses": 1 }
   }
 }
