@@ -3,7 +3,8 @@
 //  PE-1  EARNINGS unset, empty, off, OFF, on, yes, summarise: every page identical (status, bytes, statements); the
 //        earnings paths answer as an unknown path with no statement and no count; /s/* identical in every mode.
 //  PE-2  detect = off plus the two Earnings links and the earnings style in the shell; <main> and statements equal,
-//        except Next up on Coverage and Auxiliary (one more read, already on main; rows of an earnings event link it).
+//        except Next up on Coverage and Auxiliary (rows of an earnings event link it; reads already on main: the
+//        earnings read on both tabs, and on Coverage the graded results-release read, right after the notices read).
 //  PE-3  summarize: one more statement per hook (the last read), each block at its place, compact or full, caps and
 //        counts, the Today window, fail-open.
 //  PE-4  the card: its exact HTML, every form and state, and parity with earnings-format.js cardMarkdown.
@@ -241,15 +242,20 @@ test("PE-2: detect is off plus the Earnings links and the earnings style; <main>
       assert.equal((det.text.match(/<style\b/g) || []).length, 1, `${path}: one style element (S13)`);
       assert.doesNotMatch(mainOf(det.text), /earn-/, `${path}: no earnings markup in detect`);
       assert.ok(!sqls(det.spy).some((s) => /earnings_summaries/.test(s)), `${path}: no summary read in detect`);
-      const tab = /^\/p\/(coverage|aux)/.test(path);
+      const tab = /^\/p\/(coverage|aux)/.exec(path)?.[1];
       if (!tab) {
         assert.equal(mainOf(det.text), mainOf(off.text), `${path}: <main>`);
         assert.deepEqual(sqls(det.spy), sqls(off.spy), `${path}: statements`);
         continue;
       }
+      // Next up's reads while EARNINGS is not off, right after its first read (the tab's notices): the earnings read on
+      // both tabs and, on Coverage only, the graded results-release read (portal-nextup.js REPORTED). Nothing else.
       const d = sqls(det.spy), o = sqls(off.spy);
-      assert.equal(d.filter((s) => s === N.NEXT_EARNINGS_SQL).length, 1, `${path}: Next up's earnings read`);
-      assert.deepEqual(d.filter((s) => s !== N.NEXT_EARNINGS_SQL), o, `${path}: otherwise the same statements`);
+      const extra = tab === "coverage" ? [N.NEXT_EARNINGS_SQL, N.COVERAGE_RELEASES_SQL] : [N.NEXT_EARNINGS_SQL];
+      assert.equal(d.length, o.length + extra.length, `${path}: ${extra.length} more statement(s)`);
+      assert.deepEqual(d.slice(1, 1 + extra.length), extra, `${path}: Next up's earnings reads, after its first read`);
+      assert.deepEqual([d[0], ...d.slice(1 + extra.length)], o, `${path}: otherwise the same statements`);
+      assert.equal(d.filter((s) => s === N.COVERAGE_RELEASES_SQL).length, tab === "coverage" ? 1 : 0, `${path}: the release read on Coverage only`);
       if (variant === "quiet") assert.equal(mainOf(det.text), mainOf(off.text), `${path}: no event in the window, <main> as off`);
       else {
         assert.equal(nextUpOut(mainOf(det.text)), nextUpOut(mainOf(off.text)), `${path}: only Next up differs`);
