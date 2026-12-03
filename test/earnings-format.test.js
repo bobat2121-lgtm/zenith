@@ -52,6 +52,11 @@ test("EFM-2: cardMarkdown renders the exact card", () => {
   assert.equal(bulletMarkdown({ n: 3, title: "Forecast", text: "(no formal guidance)." }), "3. **Forecast** (no formal guidance).");
   assert.equal(bulletMarkdown({ n: 3, title: "Forecast", text: "" }), "3. **Forecast.**");
   assert.equal(bulletMarkdown({ n: 2, title: "New.", text: "x" }), "2. **New.** x");
+  // Only a text that is one bracketed note is a title note; "(a) ... (b) ..." takeaways keep the titled form.
+  assert.equal(bulletMarkdown({ n: 3, title: "Forecast", text: "(no formal revenue guidance; capex only)" }), "3. **Forecast** (no formal revenue guidance; capex only).");
+  assert.equal(bulletMarkdown({ n: 4, title: "Takeaways", text: "(a) Demand up. (b) Margins down." }), "4. **Takeaways.** (a) Demand up. (b) Margins down.");
+  assert.equal(bulletMarkdown({ n: 3, title: "Takeaways", text: "(a) Demand up; (b) margins down" }), "3. **Takeaways.** (a) Demand up; (b) margins down");
+  assert.equal(bulletMarkdown({ n: 5, title: "Easy to miss", text: "(One-off) gain of $1.2M." }), "5. **Easy to miss.** (One-off) gain of $1.2M.");
   // A URL with parentheses or spaces stays one link.
   assert.ok(cardMarkdown({ bullets: [], links: { transcript: null, press_release: { url: "https://testco.example.com/a (b)" } } })
     .endsWith("[Press release](https://testco.example.com/a%20%28b%29)"));
