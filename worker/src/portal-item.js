@@ -248,7 +248,7 @@ export async function itemView(vctx) {
   const q = parseItemQuery(vctx.url?.searchParams);
   if (!q) return NOT_FOUND;
   const ctx = { now: vctx.now ?? Date.now(), tickers: Array.isArray(vctx.tickers) ? vctx.tickers : [], grade: vctx.grade ?? null };
-  const rec = await loadItemRecord(vctx.env.DB, { kind: q.kind, id: q.id, tickers: ctx.tickers, muted: vctx.muted, universe: ledgerUniverse(vctx.who),
+  const rec = await loadItemRecord(vctx.env.DB, { kind: q.kind, id: q.id, tickers: ctx.tickers, muted: vctx.muted, wide: vctx.wide, universe: ledgerUniverse(vctx.who),
     fold: dupFoldOn(vctx.env), fullWhy: fullWhyOn(vctx.env), reads: moreViewOn(vctx.env), checks: checksPageOn(vctx.env) }); // DUP_FOLD, FULL_WHY, MORE_VIEW, CHECKS_PAGE
   if (!rec) return NOT_FOUND;
   // DUP_FOLD: the one grade whose guard word is said as "shown as its own card".

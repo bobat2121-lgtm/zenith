@@ -57,6 +57,75 @@ export const isGroupRouted = (key, aux = AUX) => {
   return own(aux?.sources, k) && aux.sources[k]?.group_routed === true;
 };
 
+// Phase 5 (wide net): a tag_affects source, keyed on the catalog flag and never
+// on a key name: its covered.json counterparty entry or its aux-sources.json
+// entry carries tag_affects: true (scripts/sync-covered.mjs copies it from
+// news-monitor's config.tagAffects). Its rows are third-party articles routed
+// by a leading ticker tag (ingest.js tagRoute, which reads the flag itself).
+// The ranking below keys on isWideNetSource. `covered` and `aux` are for tests.
+export const isTagAffectsSource = (key, covered = COVERED, aux = AUX) => {
+  const k = String(key ?? "");
+  return (own(covered?.counterparty, k) && covered.counterparty[k]?.tag_affects === true)
+    || (own(aux?.sources, k) && aux.sources[k]?.tag_affects === true);
+};
+// The catalog's tag_affects keys, sorted.
+export const tagAffectsKeys = (covered = COVERED, aux = AUX) =>
+  [...new Set([...Object.keys(covered?.counterparty || {}), ...Object.keys(aux?.sources || {})])].filter((k) => isTagAffectsSource(k, covered, aux)).sort();
+// Phase 5 (wide net): a drain source, keyed on the catalog flag: its
+// aux-sources.json entry carries drain: true (scripts/sync-covered.mjs, by the
+// collector's drain adapter, with or without a role or tag_affects).
+export const isDrainSource = (key, aux = AUX) => {
+  const k = String(key ?? "");
+  return own(aux?.sources, k) && aux.sources[k]?.drain === true;
+};
+// Phase 5 (wide net): a wide-net source, tag_affects or drain. Its rows are
+// third-party articles the wide net found, and they come after every other
+// source: they rank below every other source as a story canonical (story.js
+// rankOf), their held rows are released after every other held row and never
+// take another source's release room (budget.js releaseHeld), a claim takes
+// them after every other claimable row (index.js claim, auxiliary.js
+// auxClaim), the daily orphan pass and the admin rescue never let one hold
+// another source's row (budget.js storyOrphans, rescueSkipped), and the read
+// views give them room of their own, never another source's (company.js,
+// portal-nextup.js, rarity.js, near-miss.js, brief.js) and never let one
+// carry another source's duplicate (dup-fold.js target_wide).
+export const isWideNetSource = (key, covered = COVERED, aux = AUX) => {
+  return isTagAffectsSource(key, covered, aux) || isDrainSource(key, aux);
+};
+// The catalog's wide-net keys, sorted.
+export const wideNetKeys = (covered = COVERED, aux = AUX) =>
+  [...new Set([...Object.keys(covered?.counterparty || {}), ...Object.keys(aux?.sources || {})])].filter((k) => isWideNetSource(k, covered, aux)).sort();
+// The keys as an SQL literal list, "('a', 'b')", or null for none. The keys
+// come from the bundled catalog and are written as quoted literals (a quote
+// doubled), so no bound parameter is added to the statement that uses it.
+export const wideNetListSql = (keys = wideNetKeys()) =>
+  (keys.length ? `(${keys.map((k) => `'${String(k).replaceAll("'", "''")}'`).join(", ")})` : null);
+// " AND <col> NOT IN (<keys>)", or "" with no wide-net key (the statement is
+// then today's text): a read that leaves the wide-net rows out.
+export const notWideNetSql = (col = "source_key", keys = wideNetKeys()) => {
+  const list = wideNetListSql(keys);
+  return list ? ` AND ${col} NOT IN ${list}` : "";
+};
+// A SQL sort key over column `col`: 1 for a wide-net row, 0 for any other;
+// null when the catalog has no wide-net key.
+export const tagLastSql = (col = "source_key", keys = wideNetKeys()) => {
+  const list = wideNetListSql(keys);
+  return list ? `(${col} IN ${list})` : null;
+};
+// Whether a probe statement (SELECT 1 ... LIMIT 1) finds a row. null sql (no
+// wide-net key in the catalog) runs nothing; an error reads as no row (the
+// claim keeps today's text). Pure apart from the one D1 read.
+let probeWarned = false;
+export async function tagLastProbe(db, sql, binds = []) {
+  if (!sql) return false;
+  try {
+    return Boolean(await db.prepare(sql).bind(...binds).first());
+  } catch (e) {
+    if (!probeWarned) { probeWarned = true; console.warn("tag-last probe unavailable", String(e?.message || e).slice(0, 200)); }
+    return false;
+  }
+}
+
 // The aux-sources.json register_groups entry ({ entity, name, affects, from })
 // named by a card URL's trailing "g=<entity>" fragment (news-monitor puts it
 // after "#", "&" or "-": "#baseline-g=<entity>", "#p3-g=<entity>"), else null:

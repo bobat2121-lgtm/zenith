@@ -131,6 +131,16 @@ export function guardPhrases(fm) {
   return out;
 }
 
+// Phase 5 (wide net): the entity keys of tag_affects sources (a covered.json counterparty entry or an
+// aux-sources.json entry with tag_affects: true), keyed on the flag. pub: readPublic().
+export function tagFeedEntities(pub) {
+  const aux = pub?.aux?.sources || {}, cps = pub?.covered?.counterparty || {};
+  const out = new Set();
+  for (const [key, cp] of Object.entries(cps)) if (cp?.tag_affects === true) out.add(aux[key]?.entity ?? key);
+  for (const s of Object.values(aux)) if (s?.tag_affects === true && s.entity) out.add(s.entity);
+  return out;
+}
+
 // --- The builder ---------------------------------------------------------------------------------------------
 // pub: readPublic(); nm: readNm(). -> { bundle, report }.
 export async function buildBundle({ pub, nm, universe = "u1", nmHead = null }) {
@@ -177,8 +187,13 @@ export async function buildBundle({ pub, nm, universe = "u1", nmHead = null }) {
     edges.set(pk, { universe_id: U, from_key: from, kind: k, to_key: to, direction, evidence: [...evidence], origin: `seed:${U}:${input}` });
   };
   const tickerOf = (name) => (EXCHANGE_RE.exec(name)?.[1] ?? BARE_TICKER_RE.exec(name)?.[1] ?? null);
+  const auxSources = pub.aux.sources || {};
+  // Phase 5 (wide net): the entities of tag_affects sources (keyed on the catalog flag, never on a key
+  // name) are feeds: a drain of third-party articles about many companies, not a party. Rule 9 gives them
+  // no counterparty edges.
+  const tagFeeds = tagFeedEntities(pub);
   const kindOf = (key, name, status) => {
-    if (FEED_ENTITIES.includes(key) || (/_rel$/.test(key) && /partner mentions\s*$/i.test(name)) || /^federal register$/i.test(String(name).trim())) return "feed";
+    if (FEED_ENTITIES.includes(key) || tagFeeds.has(key) || (/_rel$/.test(key) && /partner mentions\s*$/i.test(name)) || /^federal register$/i.test(String(name).trim())) return "feed";
     if (/^legistar_/.test(key)) return "agency";
     if (status === "program") return "program";
     if (key.startsWith("media_")) return "media";
@@ -224,7 +239,6 @@ export async function buildBundle({ pub, nm, universe = "u1", nmHead = null }) {
     addMember(p.key, "aux", "peers");
     if (kind === "company" || kind === "program") addId("display_name", phraseOf(name), p.key, { qualifier: { from: "peers" }, input: "peers" });
   }
-  const auxSources = pub.aux.sources || {};
   const byEntity = new Map();
   for (const key of Object.keys(auxSources).sort()) {
     const e = auxSources[key];
@@ -357,6 +371,7 @@ export async function buildBundle({ pub, nm, universe = "u1", nmHead = null }) {
   }
   for (const key of Object.keys(pub.covered.counterparty || {}).sort()) {
     const cp = pub.covered.counterparty[key];
+    if (cp?.tag_affects === true) continue;                          // a wide-net drain: a feed, no edges (tagFeedEntities)
     const ent = auxSources[key]?.entity ?? key;
     for (const t of cp?.affects || []) if (covered.has(t)) addEdge(t, cp.role, ent, { evidence: [{ basis: `covered.json:${key}` }], input: "covered" });
   }

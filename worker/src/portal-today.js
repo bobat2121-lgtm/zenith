@@ -89,8 +89,10 @@ const RUNS_SQL = `SELECT started_at, last_seen_at FROM runs ORDER BY started_at 
 // range (?1, ?2) whose original cannot carry them (the guard word is the alone column; plan
 // idx_grades_band_graded, band and graded_at). Both keep Today's own hides for the duplicate's own row.
 export const DUPS_LIMIT = 401;
-export function dupsSql(tickers, muted) {
-  const o = { pipeline: "coverage", g: "g", d: "i", universe: universeSql(tickers), muted };
+// wide (phase 5): the wide-net keys as an SQL list (vctx.wide; index.js passes records.js wideNetListSql), for
+// the guard's target_wide, as the feeds pass them; absent, the text is as before.
+export function dupsSql(tickers, muted, wide) {
+  const o = { pipeline: "coverage", g: "g", d: "i", universe: universeSql(tickers), muted, wide };
   const guard = dupGuardSql(o);
   const label = "(SELECT f.label FROM feedback f WHERE f.item_id = i.id AND f.ticker = COALESCE(g.ticker, i.ticker) ORDER BY f.id DESC LIMIT 1)";
   const cols = (arm, lbl) => `'${arm}' AS arm, g.dup_of AS of_id, i.id, i.id AS item_id, g.id AS grade_id, COALESCE(g.ticker, i.ticker) AS ticker,
@@ -109,8 +111,8 @@ SELECT * FROM (SELECT ${cols("alone", label)}
 }
 
 // T6 read: { folds (dup-fold.js groupFolds), alone (rows), aloneMore }, or null on any error.
-async function loadDups(db, tickers, muted, range, ids) {
-  const rows = await readRows(db, dupsSql(tickers, muted), [range.fromIso, range.toIso, JSON.stringify(ids.map(String))], "today");
+async function loadDups(db, tickers, muted, range, ids, wide) {
+  const rows = await readRows(db, dupsSql(tickers, muted, wide), [range.fromIso, range.toIso, JSON.stringify(ids.map(String))], "today");
   if (!rows) return null;
   const fold = rows.filter((r) => r.arm === "fold"), alone = rows.filter((r) => r.arm === "alone");
   return { folds: groupFolds(fold.slice(0, DUPS_LIMIT - 1)), alone: alone.slice(0, DUPS_LIMIT - 1), aloneMore: alone.length >= DUPS_LIMIT };
@@ -210,7 +212,7 @@ ${shown.length ? html`<ul class="coming">${items}</ul>` : html`<p class="empty">
 
 export async function todayView(vctx) {
   if (vctx?.auth?.ok !== true) return denied("today");
-  const { env, url, now, muted } = vctx;
+  const { env, url, now, muted, wide } = vctx;
   // The segment's covered tickers (All: vctx.tickers as given); every read below uses them.
   const seg = viewSegment(vctx);
   const { tickers } = seg;
@@ -256,9 +258,9 @@ export async function todayView(vctx) {
   const quiet = quietNames(rows, tickers).map((t) => [t, tickerHref(t)]).filter(([, h]) => h);
   // DUP_FOLD: T6 after the others (it needs the page's cards); null (off, or any error) leaves the page as it was.
   const shownCards = [...Object.values(placed.sections).flat(), ...(showRejects ? split.rejectCards : [])];
-  const dups = dupFoldOn(env) ? await loadDups(db, tickers, muted, range, shownCards.map((r) => r.id)) : null;
+  const dups = dupFoldOn(env) ? await loadDups(db, tickers, muted, range, shownCards.map((r) => r.id), wide) : null;
   const cardF = dups ? (r) => { const f = foldOf(dups.folds, r.id); return html`${cardL(r)}${f ? dupsBlock(f, r.id, now) : ""}`; } : cardL;
-  const aloneCard = (r) => html`${itemCard(r, { kind: "coverage", now, returnTo, extra: { badges: ["duplicate of a card not shown"],
+  const aloneCard = (r) => html`${itemCard(r, { kind: "coverage", now, returnTo, extra: { badges: [r.alone === "target_wide" ? "duplicate of a wide-net copy" : "duplicate of a card not shown"],
     meta: [`shown on its own: ${DUP_CHECK_TEXT[r.alone] || r.alone}`] }, grade: vctx.grade ?? null })}${ledger ? recordLink(r) : ""}`;
   const aloneSection = dups?.alone.length ? html`<h2>Duplicates shown on their own</h2>
 <p class="meta">Each was graded a duplicate of a card this page cannot show under it.</p>${dups.alone.map(aloneCard)}${

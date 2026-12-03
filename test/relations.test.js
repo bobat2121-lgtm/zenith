@@ -273,6 +273,8 @@ test("R5: on the bundled maps competitorsOf(T) holds every peer reading through 
     }
     for (const r of RIVALS[t] || []) assert.ok(c.get(entityOf(r.key))?.via.includes("rivals"), `${t} ${r.key}`);
     for (const [k, cp] of Object.entries(COVERED.counterparty)) {
+      // Phase 5 (wide net): a tag_affects rival (keyed on the flag) is a feed, never a competitor entity.
+      if (cp.role === "rival" && cp.affects.includes(t) && cp.tag_affects === true) { assert.ok(!c.has(entityOf(k)), `${t} ${k}`); continue; }
       if (cp.role === "rival" && cp.affects.includes(t)) assert.ok(c.get(entityOf(k))?.via.includes("counterparty"), `${t} ${k}`);
     }
     for (const [entity, e] of c) {

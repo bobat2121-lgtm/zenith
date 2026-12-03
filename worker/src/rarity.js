@@ -14,7 +14,7 @@
 // GET /v1/rare over it.
 import COVERED from "./covered.json";
 import AUX from "./aux-sources.json";
-import { OFFICIAL_HOST_RE } from "./records.js";
+import { OFFICIAL_HOST_RE, isWideNetSource, notWideNetSql } from "./records.js";
 import { json, nowIso, universeSql, auxBandShownSql, ownNewsSql } from "./lib.js";
 
 // The covered peers whose peer entry reads through to ticker (relations.js), [] for none.
@@ -47,8 +47,11 @@ export const isWireHost = (host) => !!host && WIRE_HOSTS.some((w) => host === w 
 // covered.json and aux-sources.json (injected in tests). The first rule that
 // matches wins. The record test is done here from the injected maps, with the
 // logic of records.js isRecordSource.
+// Phase 5 (wide net): a wide-net row (records.js isWideNetSource: third-party
+// articles a drain found about many names) has no class: it is not a rare find.
 export function rarityClass(row, { covered = COVERED, aux = AUX } = {}) {
   const key = String(row?.source_key ?? "").trim();
+  if (isWideNetSource(key, covered, aux)) return null;
   const host = hostOf(row?.url);
   const a = own(aux?.sources, key) ? aux.sources[key] : null;
   // 1. Filings are the filer's own disclosure (a policy choice: never register).
@@ -106,6 +109,8 @@ export function rareTicker(raw, tickers = COVERED.tickers) {
 // the scan limit, so other tickers' higher scores cannot cut its rows.
 // Coverage still joins only the primary grade, so a cross-ticker (#T) grade is
 // never a Rare find for T.
+// Phase 5 (wide net): both scans leave the wide-net rows out (they have no
+// class), so the 200 rows scanned are the ones they were before the wide net.
 // peers (with ticker): the covered peers whose peer entry reads through to it
 // (relations.js coveredPeersReadingTo). Their own rows (primary grade for their
 // own ticker, not a rival, program or outlet row: relations.js readThrough) are
@@ -128,7 +133,7 @@ export async function rareData(env, { since, until = null, floor, ticker = null,
     `SELECT i.id AS item_id, COALESCE(g.ticker, i.ticker) AS ticker, i.source_key, i.url, i.title, i.headline, i.headline_tag,
         i.nm_first_seen AS first_seen, g.id AS grade_id, g.score, g.band, g.graded_at
        FROM grades g JOIN items i ON i.id = g.item_id AND i.grade_id = g.id
-      WHERE g.graded_at >= ? AND g.score >= ?${covExtra} AND COALESCE(g.ticker, i.ticker) IN ${universe} ${notMuted("i")}
+      WHERE g.graded_at >= ? AND g.score >= ?${covExtra} AND COALESCE(g.ticker, i.ticker) IN ${universe} ${notMuted("i")}${notWideNetSql("i.source_key")}
       ORDER BY g.score DESC, i.id DESC LIMIT ${SCAN}`,
   ).bind(...covBinds).all()).results || [];
   const auxBinds = [since, floor];
@@ -143,7 +148,7 @@ export async function rareData(env, { since, until = null, floor, ticker = null,
     `SELECT a.id AS item_id, COALESCE(g.entity, a.entity_name) AS entity, a.entity_key, a.source_key, a.url, a.title, a.headline, a.headline_tag,
         a.nm_first_seen AS first_seen, g.id AS grade_id, g.score, g.band, g.graded_at, g.reads_through, a.affects
        FROM aux_items a JOIN aux_grades g ON g.id = a.grade_id
-      WHERE a.state = 'graded' AND a.nm_first_seen >= ? AND g.score >= ?${auxExtra} ${notMuted("a")} AND ${auxBandShownSql("a", "g.band")}
+      WHERE a.state = 'graded' AND a.nm_first_seen >= ? AND g.score >= ?${auxExtra} ${notMuted("a")} AND ${auxBandShownSql("a", "g.band")}${notWideNetSql("a.source_key")}
       ORDER BY g.score DESC, a.id DESC LIMIT ${SCAN}`,
   ).bind(...auxBinds).all()).results || [];
   const keep = (rows) => rows.map((r) => ({ ...r, rarity: rarityClass(r) })).filter((r) => RARE.includes(r.rarity)).slice(0, RARE_TOP);

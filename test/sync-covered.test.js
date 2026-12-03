@@ -429,14 +429,16 @@ test("Z-W4 tag_affects: config.tagAffects === true is copied to the counterparty
   assert.ok(!("drain_plain" in covered.counterparty));
   const { sources } = buildAux(TAG_LIST, covered, []);
   assert.deepEqual(sources.drain_rel, { entity: "drain_rel", name: "Drain rel", status: "program", lane: "strategic_noncompany",
-    coverage_subject: true, affects: ["RCAT", "KDK"], tag_affects: true });
+    coverage_subject: true, affects: ["RCAT", "KDK"], drain: true, tag_affects: true });
   assert.deepEqual(sources.drain_rival, { entity: "drain_rival", name: "Drain rival", status: "program", lane: "strategic_noncompany",
-    coverage_subject: true, affects: ["RCAT", "KDK"], tag_affects: true });
+    coverage_subject: true, affects: ["RCAT", "KDK"], drain: true, tag_affects: true });
   assert.equal(sources.reg_tagged.tag_affects, true);
   assert.equal(sources.reg_tagged.register, true);
-  assert.deepEqual(sources.drain_plain, { entity: "drain_plain", name: "Drain plain", status: "program", lane: "strategic_noncompany" },
-    "a drain source without a role is a plain aux entry, with no flag");
+  assert.deepEqual(sources.drain_plain, { entity: "drain_plain", name: "Drain plain", status: "program", lane: "strategic_noncompany", drain: true },
+    "a drain source without a role is a plain aux entry, with no tag_affects flag (drain: its adapter)");
+  assert.equal(sources.reg_tagged.drain, undefined, "tagAffects alone is not a drain");
   for (const k of ["not_strict", "untagged"]) assert.equal(sources[k].tag_affects, undefined, k);
+  for (const k of ["not_strict", "untagged"]) assert.equal(sources[k].drain, undefined, k);
   // The same list without any config flag: identical output minus the flags.
   const bare = TAG_LIST.map(({ config, ...s }) => s);
   const c2 = buildCovered(bare);

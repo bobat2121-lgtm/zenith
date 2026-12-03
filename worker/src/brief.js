@@ -107,6 +107,13 @@ export async function pickToLabel(db, now, n = 3, tickers = null) {
 // sections: "full" adds competitors and industry (brief-sections.js) and a
 // 30-day calendar; the default object is unchanged. rel: a relations.js object
 // for the sections (tests); else brief-sections.js loads it.
+// Phase 5 (wide net): a Coverage counterparty row of a wide-net drain, read from covered.json's own flags
+// (tag_affects or drain on its counterparty entry; records.js isWideNetSource is the catalog-wide test, not
+// imported here). A drain with no counterparty entry never reaches Coverage.
+const wideCp = (covered, key) => {
+  const cp = Object.prototype.hasOwnProperty.call(covered?.counterparty || {}, String(key ?? "")) ? covered.counterparty[key] : null;
+  return cp?.tag_affects === true || cp?.drain === true;
+};
 export async function buildBrief(env, covered, { from, to, now = Date.now(), kind = "brief", sections = null, rel = null }) {
   const db = env.DB;
   const graded = ((await db.prepare(
@@ -165,7 +172,9 @@ export async function buildBrief(env, covered, { from, to, now = Date.now(), kin
   return {
     kind, generated_at: nowIso(now), from, to, today,
     leads_digests: byTicker,
-    counterparty: graded.filter((r) => r.role),
+    // Phase 5 (wide net): wide-net rows after every other counterparty item (a stable sort: the rest keep the
+    // score order), so the section's cap never cuts a partner's item for one.
+    counterparty: graded.filter((r) => r.role).sort((a, b) => wideCp(covered, a.source_key) - wideCp(covered, b.source_key)),
     waiting: { count: counts?.own || 0, counterparty_count: counts?.cp || 0, oldest: counts?.oldest || null, held: heldCount?.n || 0, items: waitingRows },
     catalysts,
     council_outcomes: councilOut,

@@ -31,6 +31,7 @@ const TITLE_MAX = 90;        // a row title, cut at a word with "…"
 const NOTICE_DAYS = 120;     // graded coverage notices first seen this far back (the brief's window)
 const AUX_NOTICE_DAYS = 45;  // auxiliary items first seen this far back
 export const AUX_NOTICE_LIMIT = 200;
+export const AUX_WIDE_NOTICE_LIMIT = 100;
 const DAY = 86_400_000;
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const MON3 = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -328,14 +329,31 @@ const BEHIND_ET = { ET: 0, CT: 1, MT: 2, PT: 3 };
 
 // --- Auxiliary ---------------------------------------------------------------------------------------
 // Recent auxiliary items whose title reads like a dated notice. ?1 the first-seen floor. Bounded; idx aux_items_seen.
-export const AUX_NOTICES_SQL = `SELECT i.id AS item_id, i.entity_key, COALESCE(g.entity, i.entity_name) AS entity, i.status, i.source_key, i.title,
+// Phase 5 (wide net): wide (vctx.wide: the wide-net keys as an SQL list, records.js wideNetListSql, passed in as
+// the mute fragment is) leaves the drains' rows out of this read, so their headlines never fill its LIMIT; they
+// have their own read (auxWideNoticesSql). Absent, the text is AUX_NOTICES_SQL, as before.
+const NOTICE_TITLE_SQL = `(i.title LIKE '%host%' OR i.title LIKE '%report%' OR i.title LIKE '%results%' OR i.title LIKE '%earnings%'
+     OR i.title LIKE '%conference%' OR i.title LIKE '%webcast%' OR i.title LIKE '%investor day%' OR i.title LIKE '%analyst day%'
+     OR i.title LIKE '%meeting%' OR i.title LIKE '%present%' OR i.title LIKE '%participate%' OR i.title LIKE '%announce%')`;
+const wideList = (wide) => (typeof wide === "string" && wide ? wide : null);
+export const auxNoticesSql = (wide) => `SELECT i.id AS item_id, i.entity_key, COALESCE(g.entity, i.entity_name) AS entity, i.status, i.source_key, i.title,
        i.published, i.nm_first_seen, g.why, substr(i.excerpt, 1, 1200) AS excerpt
   FROM aux_items i LEFT JOIN aux_grades g ON g.id = i.grade_id
- WHERE i.nm_first_seen >= ?1
-   AND (i.title LIKE '%host%' OR i.title LIKE '%report%' OR i.title LIKE '%results%' OR i.title LIKE '%earnings%'
-     OR i.title LIKE '%conference%' OR i.title LIKE '%webcast%' OR i.title LIKE '%investor day%' OR i.title LIKE '%analyst day%'
-     OR i.title LIKE '%meeting%' OR i.title LIKE '%present%' OR i.title LIKE '%participate%' OR i.title LIKE '%announce%')
+ WHERE i.nm_first_seen >= ?1${wideList(wide) ? ` AND i.source_key NOT IN ${wideList(wide)}` : ""}
+   AND ${NOTICE_TITLE_SQL}
  ORDER BY i.nm_first_seen DESC, i.id DESC LIMIT ${AUX_NOTICE_LIMIT}`;
+export const AUX_NOTICES_SQL = auxNoticesSql(null);
+// Phase 5 (wide net): the wide-net drains' notices, under a LIMIT of their own, graded rows only: the drain's
+// own name is generic, so the event takes the company the grader named (its key "wn:<name>", which never
+// matches a catalog key). null with no wide list.
+export const auxWideNoticesSql = (wide) => wideList(wide) && `SELECT i.id AS item_id, 'wn:' || lower(g.entity) AS entity_key, g.entity AS entity, NULL AS status,
+       i.source_key, i.title, i.published, i.nm_first_seen, g.why, substr(i.excerpt, 1, 1200) AS excerpt
+  FROM aux_items i JOIN aux_grades g ON g.id = i.grade_id
+ WHERE i.nm_first_seen >= ?1 AND i.source_key IN ${wideList(wide)} AND i.state != 'skipped' AND trim(COALESCE(g.entity, '')) != ''
+   AND ${NOTICE_TITLE_SQL}
+ ORDER BY i.nm_first_seen DESC, i.id DESC LIMIT ${AUX_WIDE_NOTICE_LIMIT}`;
+// A wide-net title's leading "[T]" tag (ingest.js tagRoute) is routing, not the notice's words.
+const LEAD_TAG = /^\s*\[[^\]]*\]\s*/;
 
 // A title that announces a coming event (not one that reports a past one).
 const NOTICE_RE = /\b(?:to|will)\s+(?:host|hold|report|announce|release|present|participate|webcast|attend|ring)\b|\bto present at\b|\bconference call\b|\b(?:investor|analyst) day\b|\b(?:annual|special|extraordinary)(?: general)? meeting\b|\b(?:shareholders?|stockholders?)'? meeting\b|\bfireside chat\b|\bdate (?:for|of)\b|\bschedul\w+\b/i;
@@ -439,9 +457,17 @@ export async function loadNextUp(vctx, kind) {
   if (kind === "aux") {
     let events = [];
     try {
-      const rows = (await db.prepare(AUX_NOTICES_SQL).bind(new Date(now - AUX_NOTICE_DAYS * DAY).toISOString()).all())?.results || [];
+      const rows = (await db.prepare(auxNoticesSql(vctx.wide)).bind(new Date(now - AUX_NOTICE_DAYS * DAY).toISOString()).all())?.results || [];
       events = auxEvents(rows, { today });
     } catch { console.error("portal view failed", "next up aux notices"); }
+    // Phase 5 (wide net): the drains' graded notices, their own read; fail-open on its own.
+    const wideSql = auxWideNoticesSql(vctx.wide);
+    if (wideSql) {
+      try {
+        const wide = (await db.prepare(wideSql).bind(new Date(now - AUX_NOTICE_DAYS * DAY).toISOString()).all())?.results || [];
+        if (wide.length) events = dedupe([...events, ...auxEvents(wide.map((r) => ({ ...r, title: String(r.title ?? "").replace(LEAD_TAG, "") })), { today })]);
+      } catch { console.error("portal view failed", "next up wide-net notices"); }
+    }
     if (earn) {
       try { events = dedupe([...events, ...earningsEvents(await earningsRows(db, today, "aux"), { today, pipeline: "aux" })]); } catch { /* fail-open */ }
     }

@@ -64,7 +64,7 @@ import { releaseHeld, rescueSkipped } from "./budget.js";
 // Phase 2: exact-key story dedup (story.js): the key backfill, orphaned copies and the copies' rollback.
 import { storyOrphans, storyRelease, isStoryOrphanTick } from "./budget.js";
 import { storyBackfill } from "./story.js";
-import { isOfficialRecord } from "./records.js";
+import { isOfficialRecord, isWideNetSource, tagLastSql, tagLastProbe, wideNetListSql } from "./records.js";
 import { enrichAuxWargov } from "./wargov.js";
 import { enrichAuxText } from "./aux-text.js";
 import { deliveryTick } from "./delivery.js";
@@ -251,6 +251,23 @@ const FLOORS = parseFloors(CORE);
 const ITEM_COLS = `i.id AS item_id, i.ticker, i.source_key, i.title, i.url, i.published, i.category,
   i.nm_first_seen AS first_seen, i.nm_notified, i.state, i.skip_reason, i.attempts, i.role, i.affects`;
 
+// Phase 5 (wide net): claimable rows of wide-net sources (records.js
+// isWideNetSource, keyed on the catalog flags) are claimed after every other
+// claimable row. The probe runs first, with the claim's own predicate and
+// cutoffs; only when it finds such a row does the claim's ORDER BY gain the
+// leading key, so a queue with none claims with today's exact text. The probe
+// seeks idx_items_source (source_key, state) with a redundant state IN, so it
+// never reads every stored wide-net row (INDEXED BY: the claim's OR would
+// otherwise send the planner to the state indexes; without the index the probe
+// fails, reads as no row, and the claim keeps today's text). null: no wide-net
+// key in the catalog, no probe.
+const TAG_LAST = tagLastSql("source_key");
+// The wide-net keys as an SQL list (the probe; the duplicate guard of the feeds, the item record and portal Today,
+// dup-fold.js target_wide; the near-miss shelf and Next up leave them out); null for none.
+const WIDE_LIST = wideNetListSql();
+const TAG_PROBE_SQL = TAG_LAST && `SELECT 1 AS x FROM items INDEXED BY idx_items_source WHERE source_key IN ${WIDE_LIST} AND state IN ('pending','claimed')
+                      AND ${coverageClaimableSql("?1", "?2")} LIMIT 1`;
+
 async function claim(env, body) {
   const limit = Math.max(1, Math.min(MAX_CLAIM, Number(body?.limit) || 30));
   const runId = String(body?.run_id || crypto.randomUUID()).slice(0, 80);
@@ -268,12 +285,15 @@ async function claim(env, body) {
   // Phase 2: the predicate lives in claimable.js (string-identical), shared with the replay's live check.
   // COVERAGE_DRAIN=on only: with a backlog (rows first seen before the cutoff) those come first, oldest first; else the same text.
   const drain = await coverageDrain(env, env.DB, now);
+  const holdCutoff = nowIso(Date.now() - HOLD_MINUTES * 60_000);
+  // Phase 5 (wide net): wide-net rows last, only when one is claimable.
+  const tagLast = await tagLastProbe(env.DB, TAG_PROBE_SQL, [now, holdCutoff]);
   await env.DB.prepare(
     `UPDATE items SET state='claimed', claim_id=?1, claimed_until=?2, attempts=attempts+1
       WHERE id IN (SELECT id FROM items WHERE ${coverageClaimableSql("?3", "?5")}
-                    ORDER BY ${drain.backlog ? DRAIN_ORDER : "(excerpt_status IS NULL), nm_first_seen DESC, id DESC"} LIMIT ?4)
+                    ORDER BY ${tagLast ? `${TAG_LAST}, ` : ""}${drain.backlog ? DRAIN_ORDER : "(excerpt_status IS NULL), nm_first_seen DESC, id DESC"} LIMIT ?4)
         AND (state='pending' OR (state='claimed' AND claimed_until < ?3))`,
-  ).bind(claimId, until, now, limit, nowIso(Date.now() - HOLD_MINUTES * 60_000), ...(drain.backlog ? [drain.cutoff] : [])).run();
+  ).bind(claimId, until, now, limit, holdCutoff, ...(drain.backlog ? [drain.cutoff] : [])).run();
   let items = (await env.DB.prepare(
     `SELECT ${ITEM_COLS}, i.excerpt, i.excerpt_status, i.bill_lines, i.admit FROM items i WHERE i.claim_id = ? ORDER BY i.nm_first_seen DESC`,
   ).bind(claimId).all()).results || [];
@@ -286,8 +306,10 @@ async function claim(env, body) {
   let trimmed = 0;
   if (maxChars && items.length > 1) {
     const desc = (a, b) => (a < b ? 1 : a > b ? -1 : 0);
-    const order = [...items].sort(drain.backlog ? drainCompare(drain.cutoff) : (a, b) => (a.excerpt_status == null) - (b.excerpt_status == null)
-      || desc(a.first_seen ?? "", b.first_seen ?? "") || Number(b.item_id) - Number(a.item_id));
+    const base = drain.backlog ? drainCompare(drain.cutoff) : (a, b) => (a.excerpt_status == null) - (b.excerpt_status == null)
+      || desc(a.first_seen ?? "", b.first_seen ?? "") || Number(b.item_id) - Number(a.item_id);
+    // Phase 5 (wide net): the claim's own order, wide-net rows last when the probe found one.
+    const order = [...items].sort(tagLast ? (a, b) => isWideNetSource(a.source_key) - isWideNetSource(b.source_key) || base(a, b) : base);
     const keep = new Set();
     let used = 0;
     for (const it of order) {
@@ -529,7 +551,7 @@ async function feed(env, url, opts = {}) {
       lf.label AS label, lf.note AS label_note, lf.reason AS my_reason,${ownerOn ? " lf.owner_score AS owner_score," : ""} i.bill_lines`;
   const labelJoin = `LEFT JOIN feedback lf ON lf.id = (SELECT MAX(f.id) FROM feedback f WHERE ${LABEL_OF})`;
   // DUP_FOLD: the guard word of a duplicate (dup-fold.js); in the base select only with include_duplicates=1.
-  const guard = fold ? dupGuardSql({ pipeline: "coverage", g: "g", d: "i", universe: IN_UNIVERSE, muted: MUTED_SQL }) : "";
+  const guard = fold ? dupGuardSql({ pipeline: "coverage", g: "g", d: "i", universe: IN_UNIVERSE, muted: MUTED_SQL, wide: WIDE_LIST }) : "";
   const sql = `SELECT ${cols}${fold && withDups ? `, NULLIF(${guard}, '') AS dup_check` : ""}
     FROM items i ${gradeJoin}
     ${labelJoin}
@@ -585,7 +607,7 @@ async function feed(env, url, opts = {}) {
   // dups_alone_cut: the guard-rows read hit its cap with more of them due on this page.
   const merged = alone?.length ? mergeGuardRows(rows, alone, { full: rows.length === limit, key: (r) => r.item_id }) : { items: rows, cut: false };
   const items = merged.items;
-  const folds = await loadFolds(env.DB, "coverage", items.map((r) => r.item_id), { universe: IN_UNIVERSE, muted: MUTED_SQL });
+  const folds = await loadFolds(env.DB, "coverage", items.map((r) => r.item_id), { universe: IN_UNIVERSE, muted: MUTED_SQL, wide: WIDE_LIST });
   for (const r of items) {
     const dups = foldOf(folds, r.item_id, "coverage");
     if (dups) r.dups = dups;
@@ -869,7 +891,7 @@ export default {
     // Phase 3: the portal. Handlers that live here or in auxiliary.js and tuning.js arrive through deps.
     if (url.pathname === "/p" || url.pathname.startsWith("/p/") || url.pathname.startsWith("/s/")) {
       return portal(request, env, url, { feedback: (b, w) => feedback(env, b, w), auxFeedback: (b, w) => auxFeedback(env, b, w),
-        tickers: COVERED.tickers, muted: MUTED_SQL, ctx, recDecide: (b, w) => recDecide(env, b, w), recsOn: recsOn(env), ownerOn: ownerGradesOn(env),
+        tickers: COVERED.tickers, muted: MUTED_SQL, wide: WIDE_LIST, ctx, recDecide: (b, w) => recDecide(env, b, w), recsOn: recsOn(env), ownerOn: ownerGradesOn(env),
         // The Coverage and Auxiliary tabs read the very handlers GET /v1/feed and /v1/aux/feed answer with (the app's data).
         feeds: ledgerDeps(env).feeds });
     }
@@ -956,7 +978,7 @@ export default {
       case "GET /v1/source-yield": return sourceYield(env, url);
       case "GET /v1/left-out": return url.searchParams.get("sort") === "triage" ? leftOutRanked(env, url) : leftOut(env, url); // TRIAGE: sort=triage ranks
       case "POST /v1/left-out/grade": return leftOutGrade(env, await readJson(request), who);
-      case "GET /v1/near-miss": return nearMissRoute(env, url, { tickers: COVERED.tickers, muted: MUTED_SQL });
+      case "GET /v1/near-miss": return nearMissRoute(env, url, { tickers: COVERED.tickers, muted: MUTED_SQL, wide: WIDE_LIST });
       case "GET /v1/admin/lift-preview": return liftPreview(env, url, { tickers: COVERED.tickers, muted: MUTED_SQL, demoted: DEMOTED_SQL, demotePoints: DEMOTE_POINTS });
       case "GET /v1/scale": return scaleRoute();
       case "GET /v1/tune/state": return tuneStateRoute(env, url, who);
@@ -988,7 +1010,7 @@ export default {
       case "GET /v1/admin/replay-ground": return replayGroundRoute(env, url); // GROUND_REPLAY report (read-only)
       case "GET /v1/rare": return rareRoute(env, url, { muted: MUTED_SQL, universe: IN_UNIVERSE });
       case "GET /v1/search": return searchRoute(env, url, { tickers: COVERED.tickers, muted: MUTED_SQL });
-      case "GET /v1/item": return itemRoute(env, url, { tickers: COVERED.tickers, muted: MUTED_SQL, who });
+      case "GET /v1/item": return itemRoute(env, url, { tickers: COVERED.tickers, muted: MUTED_SQL, wide: WIDE_LIST, who });
       case "GET /v1/admin/raise-examples": return raiseExamplesRoute(env, url); // RAISE_EXAMPLES (read-only)
       case "GET /v1/archive": return archiveRoute(env, url, { tickers: COVERED.tickers, muted: MUTED_SQL, who });
       case "POST /v1/admin/grade-checks": { const r = await gradeChecksAdmin(env, await readJson(request)); return json(r.status === 200 && r.body.dry_run === false ? await auditRun(env, who, "grade-checks", r.body) : r.body, r.status); } // a real run is audited, counts only
