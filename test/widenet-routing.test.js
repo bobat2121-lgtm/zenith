@@ -168,9 +168,9 @@ test("Z-W4 sync: a discovery_drain source with role, affects and config.tagAffec
   assert.deepEqual(covered.counterparty.widenet_x_covered, { role: "relationship", affects: AFFECTS, tag_affects: true });
   const { sources } = buildAux(list, covered, []);
   assert.deepEqual(sources.widenet_x_covered, { entity: "widenet_x_covered", name: "Wide net x", status: "program", lane: "strategic_noncompany",
-    coverage_subject: true, affects: AFFECTS, tag_affects: true });
-  assert.deepEqual(sources.widenet_x_industry, { entity: "widenet_x_industry", name: "Wide net x industry", status: "program", lane: "strategic_noncompany" },
-    "a drain source without a role is a plain aux entry");
+    coverage_subject: true, affects: AFFECTS, drain: true, tag_affects: true });
+  assert.deepEqual(sources.widenet_x_industry, { entity: "widenet_x_industry", name: "Wide net x industry", status: "program", lane: "strategic_noncompany", drain: true },
+    "a drain source without a role is a plain aux entry, flagged drain by its adapter");
   assert.deepEqual(buildChannels(list), {}, "a drain source is a filter, never a channel");
 });
 
@@ -227,7 +227,7 @@ test("Z-W5 untrusted path: the page fetch of a tag_affects row uses PAGE_UA, nev
 // --- Z-W7: invariants over the bundled catalog (no key named) ------------------
 const BUNDLED = JSON.parse(readFileSync(join(SRC, "covered.json"), "utf8"));
 const BUNDLED_AUX = JSON.parse(readFileSync(join(SRC, "aux-sources.json"), "utf8"));
-test("Z-W7 bundled catalog: every tag_affects counterparty has a coverage_subject tag_affects aux entry with the same affects; no key is both tag_affects and media", () => {
+test("Z-W7 bundled catalog: every tag_affects counterparty has a coverage_subject tag_affects aux entry with the same affects; no key is both tag_affects and media; drain is only ever true", () => {
   for (const [key, entry] of Object.entries(BUNDLED.counterparty || {})) {
     const flags = [entry.tag_affects === true, entry.role === "media", entry.group_routed === true].filter(Boolean).length;
     assert.ok(flags <= 1, `${key}: at most one routing flag (group, tag, media)`);
@@ -241,6 +241,9 @@ test("Z-W7 bundled catalog: every tag_affects counterparty has a coverage_subjec
   }
   for (const [key, a] of Object.entries(BUNDLED_AUX.sources || {})) {
     if (a.tag_affects === true) assert.equal(BUNDLED.counterparty?.[key]?.tag_affects, true, `${key}: an aux tag_affects entry is a tag_affects counterparty`);
+    // drain (the wide net's drain adapter): only ever true, and never on a covered company's own source.
+    if (a.drain !== undefined) assert.equal(a.drain, true, `${key}: the drain flag is only ever true`);
+    if (a.drain === true) assert.ok(!Object.hasOwn(BUNDLED.sources || {}, key), `${key}: a drain is not a covered source`);
   }
   // media_accounts: covered tickers only, sorted lists of strings.
   for (const [t, list] of Object.entries(BUNDLED.media_accounts || {})) {
