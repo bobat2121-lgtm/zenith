@@ -32,7 +32,7 @@ import { json, nowIso, bandFor, chunk, isHttpUrl, archiveGroupKey, archiveSeedGr
 import { mutedSources, MUTED_SQL, DEMOTED_SQL, DEMOTE_POINTS } from "./tuning.js";
 import { auxEntitySighting, upsertAfterGrades, relationSightings } from "./expansion.js";
 // DUP_FOLD: duplicates under their original in the aux feed (dup-fold.js; on unless "off").
-import { dupGuardSql, guardRowsSql, readRows, mergeGuardRows, auxOrderKeys, loadFolds, foldOf, DUP_HIDE_SQL } from "./dup-fold.js";
+import { dupGuardSql, guardRowsSql, readRows, mergeGuardRows, auxOrderKeys, loadFolds, foldOf, DUP_HIDE_SQL, latestAsked, latestCardSql, latestRowsSql, latestWithSql, loadLatestFolds } from "./dup-fold.js";
 import { dupFoldOn } from "./view-switches.js";
 // Raise-first tuning: a raise (High, Medium, Too low) moves its own card in For You (raise.js).
 import { raiseOn, raiseRank, raiseMark, raiseWarnOnce, OWNER_PLACE_MIN } from "./raise.js";
@@ -729,6 +729,10 @@ export async function auxFeed(env, url, opts = {}) {
   // DUP_FOLD (dup-fold.js): duplicates fold under their original; one whose original cannot carry it shows on its
   // own, flagged. Off, or the fail-open passes (noFold, plain), build today's text and rows exactly.
   const fold = !opts.plain && !opts.noFold && dupFoldOn(env);
+  // fold=latest (dup-fold.js Latest; the portal's Latest tab), as /v1/feed: one card per story, its copies under it. Only on
+  // the plain Latest query with the fold on; noLatest (a failed Latest read) answers as without it.
+  const latest = fold && !opts.noLatest && latestAsked(q);
+  const latestOpts = { pipeline: "aux", muted: MUTED_SQL, wide: WIDE_LIST };
   // Owner grades, OWNER_GRADES=on only, as /v1/feed: rows carry the latest label's owner_score, and on the raise path a
   // grade of 30+ places its card at the largest of the raise rule, its lifted Claude score as if unlabelled (keep) and
   // the grade. Off, or the fail-open pass (opts.plain), build today's text exactly.
@@ -787,6 +791,9 @@ export async function auxFeed(env, url, opts = {}) {
     where.push("i.state = 'graded'", "g.score IS NOT NULL", "i.nm_first_seen >= ?");
     binds.push(nowIso(Date.now() - TO_LABEL_DAYS * 86_400_000));
   }
+  // fold=latest: a row that folds under a better copy of its story leaves the list (row by row, so pages stay full).
+  const latestCard = latest ? latestCardSql({ ...latestOpts, x: "i", xg: "g" }) : null;
+  const baseWhere = latestCard ? [...where, latestCard] : where;
   const cols = `i.id AS item_id, COALESCE(g.entity, i.entity_name) AS entity, i.entity_key, i.status, i.source_key, i.title, i.url, i.published,
       i.nm_first_seen AS first_seen, i.state, i.skip_reason, i.headline, i.headline_tag, substr(i.excerpt, 1, 420) AS snippet,
       g.id AS grade_id, g.score, CASE WHEN g.band = 'lead' AND i.published IS NULL THEN 'digest' ELSE g.band END AS band, g.band AS stored_band, g.event_type, g.why, g.reads_through, g.confidence, g.read_source, g.flags, g.covered_ticker, g.dup_of,
@@ -795,10 +802,11 @@ export async function auxFeed(env, url, opts = {}) {
   const labelJoin = "LEFT JOIN aux_feedback lf ON lf.id = (SELECT MAX(f.id) FROM aux_feedback f WHERE f.item_id = i.id)";
   // DUP_FOLD: the guard word of a duplicate (dup-fold.js); in the base select only with include_duplicates=1.
   const guard = fold ? dupGuardSql({ pipeline: "aux", g: "g", d: "i", muted: MUTED_SQL, wide: WIDE_LIST }) : "";
-  const sql = `SELECT ${cols}${fold && withDups ? `, NULLIF(${guard}, '') AS dup_check` : ""}
+  // fold=latest: the statement starts with the CTEs latestCardSql reads (dup-fold.js latestWithSql).
+  const sql = `${latestCard ? latestWithSql(latestOpts) : ""}SELECT ${cols}${fold && withDups ? `, NULLIF(${guard}, '') AS dup_check` : ""}
     FROM aux_items i LEFT JOIN aux_grades g ON g.id = i.grade_id
     ${labelJoin}
-    ${where.length ? "WHERE " + where.join(" AND ") : ""}
+    ${baseWhere.length ? "WHERE " + baseWhere.join(" AND ") : ""}
     ORDER BY ${toLabel ? `${TO_LABEL_ORDER}, i.nm_rowid DESC` : "pinned DESC, i.nm_rowid DESC"} LIMIT ?`;
   // Owner grades: a statement (or its guard-rows twin) that could pass D1's size limit is built again without keep
   // (owner-grades.js OWNER_SQL_BUDGET), not left to the plain pass.
@@ -806,13 +814,19 @@ export async function auxFeed(env, url, opts = {}) {
   // Fail-open: if the tuned statement throws, answer with today's text (raise_on false); with DUP_FOLD on, first
   // without the fold (raised and lifted cards kept), then today's text.
   let res;
-  try { res = await env.DB.prepare(sql).bind(...pinBinds, ...binds, limit).all(); } catch (e) { if (!tuned && !lift && !fold && !ownerOn) throw e; raiseWarnOnce("aux feed", e); return auxFeed(env, url, fold ? { ...opts, noFold: true } : { plain: true }); }
+  try { res = await env.DB.prepare(sql).bind(...pinBinds, ...binds, limit).all(); } catch (e) { if (!tuned && !lift && !fold && !ownerOn) throw e; raiseWarnOnce("aux feed", e); return auxFeed(env, url, latest ? { ...opts, noLatest: true } : fold ? { ...opts, noFold: true } : { plain: true }); }
   const rows = res.results || [];
   // DUP_FOLD: the duplicates shown on their own, a second fail-open statement outside LIMIT (none for sort=to_label),
   // with the base's filters and paging; their place in the base order needs each row's nm_rowid (one more read).
-  let alone = fold && !withDups && !toLabel ? await readRows(env.DB, guardRowsSql({ pipeline: "aux", select: cols, shown: "i.grade_id = g.id",
-    joins: labelJoin, where: where.filter((w) => w !== DUP_HIDE_SQL), guard }), [...pinBinds, ...binds], "aux feed guard rows") : null;
+  // fold=latest: the duplicates that do not fold under their story's card (dup-fold.js latestRowsSql), same binds.
+  let alone = fold && !withDups && !toLabel ? await readRows(env.DB, latest
+    ? latestRowsSql({ ...latestOpts, select: cols, joins: labelJoin, where: where.filter((w) => w !== DUP_HIDE_SQL) })
+    : guardRowsSql({ pipeline: "aux", select: cols, shown: "i.grade_id = g.id",
+      joins: labelJoin, where: where.filter((w) => w !== DUP_HIDE_SQL), guard }),
+  [...pinBinds, ...binds], "aux feed guard rows") : null;
   const order = alone?.length ? await auxOrderKeys(env.DB, [...rows, ...alone].map((r) => r.item_id)) : null;
+  // fold=latest: without those rows in place the list would miss a story's card; answer as without the Latest fold.
+  if (latest && (!alone || (alone.length && !order))) return auxFeed(env, url, { ...opts, noLatest: true });
   if (!order) alone = null;
   const liftField = liftOn(env);
   for (const r of alone ? [...rows, ...alone] : rows) {
@@ -841,12 +855,16 @@ export async function auxFeed(env, url, opts = {}) {
   // dups_alone_cut: the guard-rows read hit its cap with more of them due on this page.
   const merged = alone ? mergeGuardRows(rows, alone, { full: rows.length === limit, key: (r) => order.get(Number(r.item_id)) ?? 0 }) : { items: rows, cut: false };
   const items = merged.items;
-  const folds = await loadFolds(env.DB, "aux", items.map((r) => r.item_id), { muted: MUTED_SQL, wide: WIDE_LIST });
+  const folds = latest ? await loadLatestFolds(env.DB, "aux", items.map((r) => r.item_id), latestOpts)
+    : await loadFolds(env.DB, "aux", items.map((r) => r.item_id), { muted: MUTED_SQL, wide: WIDE_LIST });
+  // fold=latest: the rows that left the list are only under their card; without this read, answer as without the Latest fold.
+  if (latest && !folds) return auxFeed(env, url, { ...opts, noLatest: true });
   for (const r of items) {
-    const dups = foldOf(folds, r.item_id, "aux");
+    const dups = foldOf(folds, r.item_id, "aux", { latest });
     if (dups) r.dups = dups;
   }
-  return json({ items, next_before_id: next, raise_on: tuned, ...(folds?.cut ? { dups_cut: true } : {}), ...(merged.cut ? { dups_alone_cut: true } : {}) });
+  return json({ items, next_before_id: next, raise_on: tuned, ...(folds?.cut ? { dups_cut: true } : {}), ...(merged.cut ? { dups_alone_cut: true } : {}),
+    ...(latest ? { fold: "latest" } : {}) });
 }
 
 // Records a label against the item's current grade. "Too high" / "too low"

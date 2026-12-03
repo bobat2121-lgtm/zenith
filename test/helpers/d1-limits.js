@@ -17,6 +17,7 @@ export const D1_LIMITS = Object.freeze({
   functionArg: 32, // arguments to one SQL function call
   sqlLength: 100_000, // bytes in one SQL statement
   column: 100, // columns in a table (SQLite also applies it to an index, a result set and ORDER BY / GROUP BY terms)
+  exprDepth: 100, // depth of one expression tree; nested subqueries add up (D1: "Expression tree is too large (maximum depth 100)")
 });
 
 const NAMED = [
@@ -25,6 +26,7 @@ const NAMED = [
   [/too many arguments on function/i, `over ${D1_LIMITS.functionArg} arguments to one SQL function`],
   [/too many columns/i, `over ${D1_LIMITS.column} columns`],
   [/too many terms in (ORDER|GROUP) BY/i, `over ${D1_LIMITS.column} ORDER BY or GROUP BY terms (the column limit)`],
+  [/Expression tree is too large/i, `an expression tree over ${D1_LIMITS.exprDepth} deep`],
 ];
 
 // The limit an error came from, or null. `sql` tells a too-long statement from

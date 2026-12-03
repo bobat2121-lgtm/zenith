@@ -18,6 +18,8 @@ const columns = (n) => [`CREATE TABLE wide${n} (${list(n, (k) => `c${k}`)})`, []
 const resultColumns = (n) => [`SELECT ${list(n, (k) => k)}`, []];
 const orderTerms = (n) => [`SELECT a FROM t ORDER BY ${list(n, (k) => `a + ${k}`)}`, []];
 const groupTerms = (n) => [`SELECT count(*) AS n FROM t GROUP BY ${list(n, (k) => `a + ${k}`)}`, []];
+// An expression tree n deep: a chain of n - 1 concatenations under one comparison.
+const depth = (n) => [`SELECT count(*) AS n FROM t WHERE ${Array.from({ length: n - 1 }, () => "a").join(" || ")} != ''`, []];
 // [the limit's name, a statement of size n]: run at the limit, then one over it.
 const CASES = [
   ["LIKE or GLOB pattern over 50 bytes", like, D1_LIMITS.likePatternLength],
@@ -29,12 +31,13 @@ const CASES = [
   ["over 100 columns", resultColumns, D1_LIMITS.column],
   ["over 100 ORDER BY or GROUP BY terms (the column limit)", orderTerms, D1_LIMITS.column],
   ["over 100 ORDER BY or GROUP BY terms (the column limit)", groupTerms, D1_LIMITS.column],
+  ["an expression tree over 100 deep", depth, D1_LIMITS.exprDepth],
 ];
 const seeded = (db) => { db.exec("CREATE TABLE t (a TEXT); INSERT INTO t VALUES ('x');"); return db; };
 const isLimit = (name) => (e) => e.d1Limit === name && e.message.startsWith("D1_ERROR: ") && e.message.endsWith(`[D1 limit: ${name}]`);
 
 test("D1's documented limits are the ones enforced", () => {
-  assert.deepEqual({ ...D1_LIMITS }, { likePatternLength: 50, variableNumber: 100, functionArg: 32, sqlLength: 100_000, column: 100 });
+  assert.deepEqual({ ...D1_LIMITS }, { likePatternLength: 50, variableNumber: 100, functionArg: 32, sqlLength: 100_000, column: 100, exprDepth: 100 });
   for (const db of [new D1Sqlite(), new D1().db, new FakeD1().db, zenithDb().db, newsDb().db, laneNewsDb()]) {
     assert.ok(db instanceof D1Sqlite);
     for (const [k, v] of Object.entries(D1_LIMITS)) assert.equal(db.limits[k], v, k);
