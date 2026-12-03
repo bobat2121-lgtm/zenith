@@ -9,7 +9,8 @@
 //        Re-recorded for the grading-direction hint and the near-miss shelf's removal (2026-12-02; shell CSS and script,
 //        no shelf on Today): the same entries only (page digests and the two HTML "Not saved" bodies). Re-recorded
 //        again when the hint line stopped telling a direction in the noise bucket (the shell script's dirOf): the same
-//        entries only.
+//        entries only. Re-recorded when the label-only feedback insert named its universe_id (u1, the value the
+//        column default gave): only those INSERT texts changed; every answer, page and stored row is the same.
 //  PG-1: switch off (unset or not exactly "on"): every recorded entry is equal; every card has the Grade panel and no
 //        label button.
 //  PG-2: itemCard with grade null and page with owner false are byte-equal to the calls without them.

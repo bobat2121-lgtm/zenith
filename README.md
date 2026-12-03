@@ -88,7 +88,8 @@ zenith-core Worker (Cloudflare, D1 zenith-db)
 ## Operate
 
 ```bash
-npm test                         # rebuilds the rubric module, runs unit tests
+npm test                         # rebuilds the rubric module, runs the tenant guards, then unit tests
+npm run check:guards             # tenant guards alone: no new covered.json import or NEWS use (scripts/tenant-guards.mjs)
 npm run sync:covered             # after news-monitor covered-lane changes
 cd worker && npx wrangler deploy # deploy (rubric is bundled at build time)
 ```
