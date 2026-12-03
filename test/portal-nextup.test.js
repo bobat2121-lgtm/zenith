@@ -22,10 +22,21 @@
 //  NU-10 A non-Eastern zone stays whole ("17:00 CET", never "17:00 C ET").
 //  NU-11 Auxiliary: the excerpt's publication-day dateline is never the event date; a later date, then the why, is read,
 //        and a notice with no stated event date has no row.
+//  NU-12 (2026-12-03) Earnings rows need an announced day (no part-of-month, "About" or unconfirmed day), on both tabs,
+//        the strip, the rail and See all, with the counts to match; an announced day shows through today (US Eastern)
+//        and is gone the next day; once a period's results are out (a released earnings event, a results-release title,
+//        an announced day that has passed) no earnings row of that name and period stays; every other row, its order
+//        and its links are as before (a snapshot of the code before NU-12); EARNINGS off reads no earnings events.
+//  NU-13 Review fixes to NU-12: a released event keeps taking its period's rows for 45 days (the shown rows keep their
+//        LIMIT); a graded results release of the company's own sources is a signal with no earnings event (EARNINGS not
+//        off); Coverage's final pass takes the notices' signals too; a notice day hedged by its own words ("on or about",
+//        "the week of", "around") is no earnings row on either tab; a sheet day is unannounced by words about the day,
+//        never by a hedge on the call time or on another event.
 // Synthetic entries and rows only (TST, TS2, example.com).
 import test from "node:test";
 import assert from "node:assert/strict";
 import { loadWorkerModule, sessionEnv, sessionCookie, pfetch, spyDb } from "./helpers/portal.js";
+import { addItem, addGrade } from "./helpers/d1.js";
 
 const { worker, imp } = await loadWorkerModule();
 const N = await imp("portal-nextup.js");
@@ -259,9 +270,10 @@ test("NU-7: several events in one entry, the narrower rules, time zones and part
   assert.equal(N.countdown({ ...aux[1], time: "10:30 a.m. CET" }, NOW, TODAY), "today", "a zone outside the US is not guessed");
   assert.equal(N.withZone("8:30 a.m. ET", ["at 8:30 a.m. ET"]), "8:30 a.m. ET");
   assert.equal(N.withZone("9:00 a.m.", ["no zone given at 9:00 a.m. here"]), "9:00 a.m.");
-  // Part-of-month rows: one heading per label, whatever the gold-first and name order would do.
+  // Part-of-month rows: one heading per label, whatever the gold-first and name order would do. (A gold approximate
+  // row is an investor day here: an approximate earnings row is no row since NU-12.)
   const parts = events([
-    e({ ticker: "TST", precision: "part", start: "2026-12-01", end: "2026-12-15", text: "Q2 FY2027 results: early to mid December 2026" }),
+    e({ ticker: "TST", precision: "part", start: "2026-12-01", end: "2026-12-15", text: "Synth investor day: early to mid December 2026" }),
     e({ ticker: "TS2", precision: "part", start: "2026-12-01", end: "2026-12-10", text: "Early December 2026: special dividend declaration" }),
     e({ ticker: "TS2", precision: "part", start: "2026-12-01", end: "2026-12-15", text: "About early to mid-December 2026: the annual meeting" }),
   ]).events;
@@ -386,4 +398,430 @@ test("NU-11: auxiliary: the excerpt's publication day is never the event date; n
     row({ item_id: 5, title: "Synthco Investor Day to be held on December 11, 2026 at 10:00 a.m. ET" }),
   ], { today: TODAY });
   assert.deepEqual(two.map((x) => [x.date, x.type, x.time]), [["2026-12-11", "Investor day", "10:00 a.m. ET"]]);
+});
+
+// --- NU-12: earnings rows need an announced day; none once the period's results are out ---------------------------------
+const DAY3 = "2026-12-03";
+const NOW3 = Date.parse("2026-12-03T12:00:00Z"); // 07:00 ET
+const n = (over) => ({ ticker: "TST", kind: "graded_notice", precision: "day", confirmed: true, ...over });
+const ev3 = (entries, opts = {}) => N.coverageEvents(entries, { today: DAY3, tickers: ["TST", "TS2"], ...opts });
+const covTitles = (list) => list.map((x) => [x.date, x.ticker, x.type, x.title]);
+
+// A mixed coverage fixture: approximate earnings (a part of the month, an "About" day), an announced notice that replaces
+// a sheet day, a notice day that has passed with a later sheet day of its period, and other types (approximate ones too).
+const MIXED = [
+  e({ precision: "part", start: "2026-12-01", end: "2026-12-20", text: "Q2 FY2027 results: (q2_fy27_print): early to mid December 2026, date not confirmed." }),
+  e({ ticker: "TS2", start: "2026-12-10", end: "2026-12-10", approx: true, text: "About 2026-12-10: Q3 results and call." }),
+  e({ ticker: "TS2", precision: "part", start: "2026-12-11", end: "2026-12-20", text: "Mid-December 2026: the January dividend declaration." }),
+  e({ start: "2026-12-15", end: "2026-12-15", approx: true, text: "About 2026-12-15: lock-up expiry for 45M shares" }),
+  e({ start: "2026-12-09", end: "2026-12-09", text: "2026-12-09: Investor Day in Synthville" }),
+  n({ ticker: "TS2", start: "2026-12-08", end: "2026-12-08", item_id: 21, time: "5:15 p.m. ET", text: "Testco Two to Report Second Quarter 2027 Results on December 8, 2026 at 5:15 p.m. ET" }),
+  e({ ticker: "TS2", start: "2026-12-08", end: "2026-12-08", text: "2026-12-08: Q2 FY2027 results and call" }),
+  n({ start: "2026-12-02", end: "2026-12-02", item_id: 22, text: "Testco to Announce Q2 FY2027 Results on December 2, 2026" }),
+  e({ start: "2026-12-18", end: "2026-12-18", text: "2026-12-18: Q2 FY2027 results" }),
+  { ticker: "TST", kind: "catalyst", precision: "day", recur: { weekday: 1 }, text: "Every Monday: weekly 8-K (treasury)." },
+  e({ ticker: "TS2", start: "2026-12-21", end: "2026-12-21", text: "2026-12-21: annual meeting." }),
+  e({ precision: "part", start: "2026-12-21", end: "2026-12-31", text: "Late December 2026: special meeting of shareholders" }),
+  e({ ticker: "TS2", start: "2026-12-29", end: "2026-12-29", text: "2026-12-29: Synth term loan matures." }),
+];
+// MIXED through the code before NU-12 (coverageEvents at 7d6944d), row for row.
+const row0 = { approx: null, time: null, confirmed: false, part: null, pk: "", href: null };
+const BEFORE = [
+  { ...row0, date: "2026-12-03", approx: "Early to mid-December", ticker: "TST", key: "TST", name: "TST", type: "Earnings", title: "Q2 FY2027 results", part: ["2026-12-01", "2026-12-20"], pk: "2026-12|1|0" },
+  { ...row0, date: "2026-12-08", ticker: "TS2", key: "TS2", name: "TS2", type: "Earnings", title: "Testco Two to Report Second Quarter 2027 Results", time: "5:15 p.m. ET", confirmed: true, href: "/p/item?kind=coverage&id=21" },
+  { ...row0, date: "2026-12-09", ticker: "TST", key: "TST", name: "TST", type: "Investor day", title: "Investor Day in Synthville" },
+  { ...row0, date: "2026-12-10", approx: "About", ticker: "TS2", key: "TS2", name: "TS2", type: "Earnings", title: "Q3 results and call" },
+  { ...row0, date: "2026-12-11", approx: "Mid-December", ticker: "TS2", key: "TS2", name: "TS2", type: "Dividend", title: "The January dividend declaration", part: ["2026-12-11", "2026-12-20"], pk: "2026-12|1|1" },
+  { ...row0, date: "2026-12-15", approx: "About", ticker: "TST", key: "TST", name: "TST", type: "Shares", title: "Lock-up expiry for 45M shares" },
+  { ...row0, date: "2026-12-18", ticker: "TST", key: "TST", name: "TST", type: "Earnings", title: "Q2 FY2027 results" },
+  { ...row0, date: "2026-12-21", ticker: "TS2", key: "TS2", name: "TS2", type: "Meeting", title: "Annual meeting" },
+  { ...row0, date: "2026-12-21", approx: "Late-December", ticker: "TST", key: "TST", name: "TST", type: "Meeting", title: "Special meeting of shareholders", part: ["2026-12-21", "2026-12-31"], pk: "2026-12|2|2" },
+  { ...row0, date: "2026-12-29", ticker: "TS2", key: "TS2", name: "TS2", type: "Debt", title: "Synth term loan matures" },
+];
+// The rows NU-12 removes from MIXED: both approximate earnings rows, and the sheet day of the period whose announced day passed.
+const GONE = (x) => x.type === "Earnings" && (x.approx !== null || (x.ticker === "TST" && x.date === "2026-12-18"));
+
+test("NU-12: an approximate earnings row is no row on the strip, the rail or See all; every other row is as before", () => {
+  const got = ev3(MIXED);
+  assert.equal(BEFORE.filter(GONE).length, 3);
+  assert.deepEqual(got.events, BEFORE.filter((x) => !GONE(x)), "the rows before, in their order, with their links, less the removed ones");
+  assert.deepEqual(got.recurring, [{ weekday: 1, tickers: ["TST"], text: "Every Monday: weekly 8-K filings (TST)" }]);
+  // Approximate rows of the other concrete types stay as they were; the announced earnings notice stays with its link.
+  assert.deepEqual(got.events.filter((x) => x.approx).map((x) => [x.type, x.approx]), [["Dividend", "Mid-December"], ["Shares", "About"], ["Meeting", "Late-December"]]);
+  assert.equal(got.events.find((x) => x.type === "Earnings").href, "/p/item?kind=coverage&id=21");
+  // Rendering: what the remaining rows rendered as before, and the counts next to "Next up · 30 days" follow.
+  const nu = { kind: "coverage", today: DAY3, events: got.events, recurring: got.recurring };
+  const was = { ...nu, events: BEFORE.filter((x) => !GONE(x)) };
+  const rail = String(N.nextUpRail(nu, { now: NOW3 }));
+  const { strip, sheet } = N.nextUpStrip(nu, { now: NOW3 });
+  assert.equal(rail, String(N.nextUpRail(was, { now: NOW3 })));
+  assert.equal(String(strip), String(N.nextUpStrip(was, { now: NOW3 }).strip));
+  assert.equal(String(sheet), String(N.nextUpStrip(was, { now: NOW3 }).sheet));
+  assert.match(rail, /<h3>Next up · 30 days<\/h3><span class="nu-ct" aria-label="7 events">7<\/span>/);
+  assert.match(String(strip), /<h3>Next up · 30 days<\/h3><span class="nu-ct">7<\/span>/);
+  assert.match(String(sheet), /Next up <span class="nu-ct">7<\/span>/);
+  assert.equal((String(sheet).match(/class="nu-row/g) || []).length, 7, "See all lists 7 rows");
+  assert.equal((String(strip).match(/<a class="ec[^"]*" href="#nu-sheet" data-sheet="\d+"/g) || []).length, 7);
+  // The first card is the announced earnings day, not a part-of-month earnings window.
+  assert.match(String(strip), /data-sheet="0" role="listitem">\s*<span class="db"><span class="m">Dec<\/span><span class="d">8<\/span>[\s\S]*?Testco Two to Report Second Quarter 2027 Results/);
+  for (const html of [rail, String(strip), String(sheet)]) {
+    assert.doesNotMatch(html, /Q2 FY2027 results|Q3 results and call|Early–mid|Early to mid-December/);
+  }
+  // Before NU-12 the same fixture showed 10 rows, the first an "Early–mid" earnings window.
+  const old = N.nextUpStrip({ ...nu, events: BEFORE }, { now: NOW3 }).strip;
+  assert.match(String(old), /<span class="nu-ct">10<\/span>/);
+  assert.match(String(old), /data-sheet="0" role="listitem">\s*<span class="db"><span class="m">Dec<\/span><span class="d sm xs">Early–mid<\/span><span class="w">approx<\/span>/);
+});
+
+test("NU-12: an earnings row needs an announced day: a plain day, a notice or an earnings event; never a window, About or unconfirmed", () => {
+  const got = ev3([
+    e({ start: "2026-12-10", end: "2026-12-10", text: "2026-12-10, after the close: Q3 FY27 results (quarter ended 2026-10-31), resolves:q3_fy27_print." }),
+    e({ ticker: "TS2", start: "2026-12-11", end: "2026-12-11", text: "2026-12-11: Q2 FY2027 results (date not confirmed)." }),
+    e({ ticker: "TS2", start: "2026-12-14", end: "2026-12-14", text: "2026-12-14: Q2 FY2027 results, tentatively." }),
+    e({ ticker: "TS2", start: "2026-12-12", end: "2026-12-12", approx: true, text: "About 2026-12-12: Q2 FY2027 results" }),
+    e({ ticker: "TS2", precision: "part", start: "2026-12-11", end: "2026-12-20", text: "Q2 FY2027 results: mid-December 2026." }),
+    e({ ticker: "TS2", precision: "part", start: "2027-01-01", end: "2027-01-10", text: "Early January 2027: Q4 earnings-date notice (group:earnings_calendar)." }),
+    e({ ticker: "TS2", start: "2026-12-16", end: "2026-12-16", text: "2026-12-16: annual meeting, date not confirmed." }),
+    e({ ticker: "TS2", precision: "part", start: "2026-12-11", end: "2026-12-20", text: "Mid-December 2026: Synth Conference in Exampleton." }),
+    n({ ticker: "TS2", start: "2026-12-17", end: "2026-12-17", item_id: 31, text: "Testco Two to Report Second Quarter Fiscal 2027 Results on December 17, 2026" }),
+  ]).events;
+  assert.deepEqual(got.map((x) => [x.date, x.ticker, x.type, x.approx, x.title]), [
+    ["2026-12-10", "TST", "Earnings", null, "Q3 FY27 results"],
+    ["2026-12-11", "TS2", "Conference", "Mid-December", "Synth Conference in Exampleton"],
+    ["2026-12-16", "TS2", "Meeting", null, "Annual meeting, date not confirmed"],
+    ["2026-12-17", "TS2", "Earnings", null, "Testco Two to Report Second Quarter Fiscal 2027 Results"],
+  ], "only the plain day and the notice are earnings rows; an approximate conference and an unconfirmed meeting stay");
+  // An expected earnings event is an announced day (NU-5); its row stays.
+  const rows = [{ id: 1, subject: "TST", pipeline: "coverage", state: "expected", period_label: "Q2 FY2027", expected_date: "2026-12-12", expected_time: "after the close", call_at: null }];
+  assert.deepEqual(N.earningsEvents(rows, { today: DAY3, tickers: ["TST"] }).map((x) => [x.date, x.title]), [["2026-12-12", "Q2 FY2027 results"]]);
+  assert.deepEqual(N.earningsSignals(rows, DAY3), [], "an expected day still ahead is no signal");
+});
+
+// A graded coverage date notice (as calendar.js gradedNotices reads them) and an earnings event, in a real D1.
+async function covNotice(env, ticker, title) {
+  const id = await addItem(env.DB, { ticker, title, source_key: "syn_ir", url: `https://example.com/nu12/${ticker}/${encodeURIComponent(title).slice(0, 40)}`,
+    published: "2026-11-18T13:00:00.000Z", nm_first_seen: "2026-11-18T13:05:00.000Z", ingested_at: "2026-11-18T13:06:00.000Z" });
+  await addGrade(env.DB, id, { score: 75, flags: JSON.stringify(["reason:calendar_card", "group:earnings_calendar"]) });
+  return id;
+}
+function earnEvent(env, over) {
+  const r = { watch_id: 1, pipeline: "coverage", subject: "TST", period_key: "FY2027Q2", period_label: "Second Quarter Fiscal 2027", state: "expected",
+    expected_date: null, expected_time: null, release_at: null, call_at: null, call_at_source: null, ...over };
+  env.DB.db.prepare(`INSERT INTO earnings_events (watch_id, pipeline, subject, period_key, period_label, state, expected_date, expected_time, release_at,
+      call_at, call_at_source, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '2026-11-18T00:00:00Z', '2026-11-18T00:00:00Z')`)
+    .run(r.watch_id, r.pipeline, r.subject, r.period_key, r.period_label, r.state, r.expected_date, r.expected_time, r.release_at, r.call_at, r.call_at_source);
+}
+const load = (env, now, kind = "coverage", extra = {}) => N.loadNextUp({ env: { ...env, ...extra }, now, tickers: ["TST", "TS2"] }, kind);
+
+test("NU-12: an announced earnings day shows through that day in US Eastern time and is gone the next morning", async () => {
+  const env = sessionEnv();
+  await covNotice(env, "TST", "Testco to Report Second Quarter Fiscal 2027 Results on December 2, 2026 at 4:05 p.m. ET");
+  await covNotice(env, "TS2", "Testco Two to Report Third Quarter 2026 Results on December 3, 2026");
+  const at = async (iso) => { const nu = await load(env, Date.parse(iso)); return [nu.today, nu.events.map((x) => [x.date, x.ticker])]; };
+  // 20:00 ET on 2 December is already 3 December in UTC: the day is the Eastern one.
+  assert.deepEqual(await at("2026-12-03T01:00:00Z"), ["2026-12-02", [["2026-12-02", "TST"], ["2026-12-03", "TS2"]]]);
+  assert.deepEqual(await at("2026-12-03T04:59:00Z"), ["2026-12-02", [["2026-12-02", "TST"], ["2026-12-03", "TS2"]]]);
+  // Midnight ET: yesterday's evening release has no card; today's announced day shows.
+  assert.deepEqual(await at("2026-12-03T05:00:00Z"), ["2026-12-03", [["2026-12-03", "TS2"]]]);
+  assert.deepEqual(await at("2026-12-03T12:00:00Z"), ["2026-12-03", [["2026-12-03", "TS2"]]]);
+  const nu = await load(env, NOW3);
+  assert.match(String(N.nextUpStrip(nu, { now: NOW3 }).strip), /<h3>Next up · 30 days<\/h3><span class="nu-ct">1<\/span>/);
+});
+
+test("NU-12 released: an earnings event released or later takes its name's earnings rows of that period; EARNINGS off, detect, summarize", async () => {
+  const seed = async (state) => {
+    const env = sessionEnv();
+    await covNotice(env, "TST", "Testco to Report Second Quarter Fiscal 2027 Results on December 3, 2026 at 4:05 p.m. ET");
+    await covNotice(env, "TST", "Testco to Host Investor Day on December 10, 2026");
+    await covNotice(env, "TS2", "Testco Two to Report Third Quarter 2026 Results on December 8, 2026");
+    // Released before the open today; the call is this afternoon.
+    earnEvent(env, { state, expected_date: DAY3, release_at: state === "expected" ? null : "2026-12-03T11:30:00Z", call_at: "2026-12-03T21:30:00Z", call_at_source: "notice" });
+    auxNotice(env, 41, "Syn Widget to Report Second Quarter 2027 Results on December 3, 2026");
+    auxNotice(env, 42, "Syn Widget to Host Investor Day on December 10, 2026");
+    auxNotice(env, 43, "Syn Widget to Report Fourth Quarter Results in Mid-December");
+    earnEvent(env, { watch_id: 2, pipeline: "aux", subject: "syn_w", period_label: "Second Quarter 2027", state, expected_date: DAY3,
+      release_at: state === "expected" ? null : "2026-12-03T11:30:00Z", call_at: "2026-12-03T21:30:00Z", call_at_source: "notice" });
+    return env;
+  };
+  const rowsOf = (nu) => nu.events.map((x) => [x.date, x.key, x.type]);
+  for (const mode of ["detect", "summarize"]) {
+    const env = await seed("released");
+    const spy = spyDb(env.DB);
+    const cov = await load({ ...env, DB: spy }, NOW3, "coverage", { EARNINGS: mode });
+    assert.deepEqual(rowsOf(cov), [["2026-12-08", "TS2", "Earnings"], ["2026-12-10", "TST", "Investor day"]], `${mode}: the released name's earnings row is gone`);
+    assert.equal(spy.seen.filter((s) => /FROM earnings_events/.test(s)).length, 1, `${mode}: one earnings read, as before`);
+    const aux = await load(env, NOW3, "aux", { EARNINGS: mode });
+    assert.deepEqual(rowsOf(aux), [["2026-12-10", "syn_w", "Investor day"]], `${mode}: aux too`);
+    const { strip, sheet } = N.nextUpStrip(aux, { now: NOW3 });
+    assert.match(String(strip), /<h3>Next up · 30 days<\/h3><span class="nu-ct">1<\/span>/);
+    assert.match(String(N.nextUpRail(aux, { now: NOW3 })), /aria-label="1 events">1<\/span>/);
+    assert.doesNotMatch(`${strip}${sheet}`, /Second Quarter|Fourth Quarter|approx/, "aux: no released row and no approximate one");
+    // The same rows with the event still expected: every row stays.
+    const exp = await seed("expected");
+    assert.deepEqual(rowsOf(await load(exp, NOW3, "coverage", { EARNINGS: mode })),
+      [["2026-12-03", "TST", "Earnings"], ["2026-12-08", "TS2", "Earnings"], ["2026-12-10", "TST", "Investor day"]]);
+    assert.deepEqual(rowsOf(await load(exp, NOW3, "aux", { EARNINGS: mode })), [["2026-12-03", "syn_w", "Earnings"], ["2026-12-10", "syn_w", "Investor day"]]);
+  }
+  // EARNINGS off: no earnings_events read at all (as before), so no such signal; the notices stand.
+  const env = await seed("released");
+  for (const kind of ["coverage", "aux"]) {
+    const spy = spyDb(env.DB);
+    const nu = await load({ ...env, DB: spy }, NOW3, kind);
+    assert.equal(spy.seen.length, 1, `${kind}: one read`);
+    assert.ok(!spy.seen.some((s) => /earnings_events/.test(s)), `${kind}: no earnings read`);
+    assert.equal(nu.events.filter((x) => x.type === "Earnings" && x.date === DAY3).length, 1, `${kind}: the notice row stays`);
+  }
+  // Sheet rows: a dated one of the period, whatever its day, and an approximate one; another period or name stays.
+  const sheet = [
+    e({ start: "2026-12-18", end: "2026-12-18", text: "2026-12-18: Q2 FY2027 results" }),
+    e({ precision: "part", start: "2026-12-11", end: "2026-12-20", text: "Q2 FY2027 results: mid-December 2026" }),
+    e({ ticker: "TS2", start: "2026-12-18", end: "2026-12-18", text: "2026-12-18: Q2 FY2027 results" }),
+    e({ start: "2026-12-28", end: "2026-12-28", text: "2026-12-28: Q3 FY2027 results" }),
+  ];
+  // Released yesterday evening: the earnings read still returns it this morning (its call is after UTC midnight yesterday).
+  const released = [{ id: 7, subject: "TST", pipeline: "coverage", state: "transcript_missing", period_label: "Second Quarter Fiscal 2027",
+    expected_date: "2026-12-02", release_at: "2026-12-02T21:05:00.000Z", call_at: "2026-12-02T21:30:00.000Z", call_at_source: "release" }];
+  assert.deepEqual(N.earningsSignals(released, DAY3), [{ key: "TST", date: "2026-12-02", period: { q: 2, fy: 2027 }, strong: true }]);
+  assert.deepEqual(covTitles(ev3(sheet, { signals: N.earningsSignals(released, DAY3) }).events),
+    [["2026-12-18", "TS2", "Earnings", "Q2 FY2027 results"], ["2026-12-28", "TST", "Earnings", "Q3 FY2027 results"]]);
+  assert.deepEqual(covTitles(ev3(sheet).events),
+    [["2026-12-18", "TS2", "Earnings", "Q2 FY2027 results"], ["2026-12-18", "TST", "Earnings", "Q2 FY2027 results"], ["2026-12-28", "TST", "Earnings", "Q3 FY2027 results"]],
+    "without the signal the dated row stays (the approximate one never shows)");
+  const live = sessionEnv();
+  earnEvent(live, { state: "transcript_missing", expected_date: "2026-12-02", release_at: "2026-12-02T21:05:00.000Z", call_at: "2026-12-02T21:30:00.000Z", call_at_source: "release" });
+  await covNotice(live, "TST", "Testco to Report Second Quarter Fiscal 2027 Results on December 10, 2026");
+  assert.deepEqual(rowsOf(await load(live, NOW3, "coverage", { EARNINGS: "detect" })), [], "a notice day of a released period goes too");
+  assert.deepEqual(rowsOf(await load(live, NOW3, "coverage")), [["2026-12-10", "TST", "Earnings"]]);
+});
+
+test("NU-12 release: a results-release title already read takes its name's earnings rows of that period", async () => {
+  // Coverage: a graded notice whose title is the release itself (its own row goes too, as its results are out).
+  const release = n({ start: DAY3, end: DAY3, item_id: 51, text: "Testco Reports Second Quarter Fiscal 2027 Results; Conference Call Today" });
+  const rows = [
+    e({ start: "2026-12-18", end: "2026-12-18", text: "2026-12-18: Q2 FY2027 results" }),
+    e({ precision: "part", start: "2026-12-11", end: "2026-12-20", text: "Q2 FY2027 results: mid-December 2026" }),
+    e({ start: "2026-12-09", end: "2026-12-09", text: "2026-12-09: Investor Day in Synthville" }),
+    e({ ticker: "TS2", start: "2026-12-18", end: "2026-12-18", text: "2026-12-18: Q2 FY2027 results" }),
+  ];
+  assert.deepEqual(N.noticeSignals([release], DAY3), [{ key: "TST", date: DAY3, period: { q: 2, fy: 2027 }, strong: true }]);
+  assert.deepEqual(covTitles(ev3([release, ...rows]).events),
+    [["2026-12-09", "TST", "Investor day", "Investor Day in Synthville"], ["2026-12-18", "TS2", "Earnings", "Q2 FY2027 results"]]);
+  assert.deepEqual(covTitles(ev3(rows).events), [["2026-12-09", "TST", "Investor day", "Investor Day in Synthville"],
+    ["2026-12-18", "TS2", "Earnings", "Q2 FY2027 results"], ["2026-12-18", "TST", "Earnings", "Q2 FY2027 results"]], "without it the dated row stays");
+  // Auxiliary: a release title among the aux notice rows read (45 days back), dated by its ET publication day.
+  const env = sessionEnv();
+  auxNotice(env, 51, "Syn Widget to Host Third Quarter 2026 Earnings Call on December 8, 2026");
+  auxNotice(env, 52, "Syn Widget to Host Investor Day on December 10, 2026");
+  const before = await load(env, NOW3, "aux");
+  assert.deepEqual(before.events.map((x) => [x.date, x.type]), [["2026-12-08", "Earnings"], ["2026-12-10", "Investor day"]]);
+  auxNotice(env, 53, "Syn Widget Reports Third Quarter 2026 Results", "2026-12-03T02:10:00.000Z");
+  assert.deepEqual(N.releaseSignals([{ entity_key: "syn_w", title: "Syn Widget Reports Third Quarter 2026 Results", published: "2026-12-03T02:10:00.000Z" }]),
+    [{ key: "syn_w", date: "2026-12-02", period: { q: 3, fy: 2026 }, strong: true }], "21:10 ET on 2 December");
+  const after = await load(env, NOW3, "aux");
+  assert.deepEqual(after.events.map((x) => [x.date, x.type]), [["2026-12-10", "Investor day"]]);
+  assert.match(String(N.nextUpStrip(after, { now: NOW3 }).strip), /<span class="nu-ct">1<\/span>/);
+});
+
+test("NU-12 passed: an announced results day before today takes the sheet rows of its period, never a notice", () => {
+  const passed = n({ start: "2026-12-02", end: "2026-12-02", item_id: 61, text: "Testco to Announce Q2 FY2027 Results on December 2, 2026" });
+  const rows = [
+    e({ start: "2026-12-18", end: "2026-12-18", text: "2026-12-18: Q2 FY2027 results" }),
+    e({ start: "2026-12-28", end: "2026-12-28", text: "2026-12-28: Q3 FY2027 results" }),
+    e({ start: "2026-12-21", end: "2026-12-21", text: "2026-12-21: results and call" }),
+    n({ start: "2026-12-09", end: "2026-12-09", item_id: 62, text: "Testco to Report Q2 FY2027 Results on December 9, 2026" }),
+    e({ ticker: "TS2", start: "2026-12-18", end: "2026-12-18", text: "2026-12-18: Q2 FY2027 results" }),
+  ];
+  assert.deepEqual(N.noticeSignals([passed], DAY3), [{ key: "TST", date: "2026-12-02", period: { q: 2, fy: 2027 }, strong: false }]);
+  const kept = [["2026-12-09", "TST", "Earnings", "Testco to Report Q2 FY2027 Results"], ["2026-12-18", "TS2", "Earnings", "Q2 FY2027 results"],
+    ["2026-12-21", "TST", "Earnings", "Results and call"], ["2026-12-28", "TST", "Earnings", "Q3 FY2027 results"]];
+  assert.deepEqual(covTitles(ev3([passed, ...rows]).events), kept, "a later notice of the period (a moved date), another period, no period: kept");
+  assert.deepEqual(covTitles(ev3(rows).events), [kept[0], kept[1], ["2026-12-18", "TST", "Earnings", "Q2 FY2027 results"], kept[2], kept[3]], "without it the row stays");
+  // An expected earnings event whose day is before today (the earnings read returns it the day after) is the same signal.
+  const expected = [{ id: 8, subject: "TST", pipeline: "coverage", state: "expected", period_label: "Q2 FY2027", expected_date: "2026-12-02",
+    call_at: "2026-12-02T21:30:00.000Z", call_at_source: "notice" }];
+  assert.deepEqual(N.earningsSignals(expected, DAY3), [{ key: "TST", date: "2026-12-02", period: { q: 2, fy: 2027 }, strong: false }]);
+  assert.deepEqual(covTitles(ev3(rows, { signals: N.earningsSignals(expected, DAY3) }).events), kept);
+  // A weak signal never takes a row after the merge (a notice or an earnings event).
+  assert.deepEqual(N.withoutReported([{ key: "TST", date: "2026-12-09", type: "Earnings", title: "Q2 FY2027 results" }], N.earningsSignals(expected, DAY3)).length, 1);
+});
+
+test("NU-12: one period: the quarter (and the year when both name one); a row or signal with none, a print within 3 days", () => {
+  assert.deepEqual(N.periodOf("Q2 FY2027 results"), { q: 2, fy: 2027 });
+  assert.deepEqual(N.periodOf("Testco to Report Second Quarter Fiscal 2027 Results on December 2, 2026"), { q: 2, fy: 2027 });
+  assert.deepEqual(N.periodOf("Q3 FY27 results (quarter ended 2026-10-31)"), { q: 3, fy: 2027 });
+  assert.deepEqual(N.periodOf("Testco to Report Third Quarter Results on December 9, 2026"), { q: 3, fy: null }, "a date's year is no period year");
+  assert.deepEqual(N.periodOf("Second quarter results in December 2026"), { q: 2, fy: null });
+  assert.deepEqual(N.periodOf("Q4/FY2026 results and FY2027 guidance"), { q: 4, fy: 2026 });
+  assert.deepEqual(N.periodOf("Q4 and full-year 2026 results"), { q: 4, fy: 2026 });
+  assert.deepEqual(N.periodOf("FY2026 results and the 20-F"), { q: 4, fy: 2026 });
+  assert.equal(N.periodOf("Testco to Host Earnings Call on December 9, 2026"), null);
+  assert.equal(N.periodOf("Quarterly results and call"), null);
+  const sig = [{ key: "TST", date: DAY3, period: { q: 2, fy: 2027 }, strong: true }];
+  const r = (date, title, over = {}) => ({ key: "TST", date, type: "Earnings", title, ...over });
+  const list = [r("2026-12-04", "Testco to Report Results"), r("2026-12-07", "Testco to Report Results"), r("2026-12-04", "Q3 FY2027 results"),
+    r("2026-12-04", "Second quarter results"), r("2026-12-04", "Q2 FY2026 results"), r("2026-12-04", "Investor day", { type: "Investor day" }),
+    r("2026-12-04", "Q2 FY2027 results", { key: "TS2" })];
+  assert.deepEqual(N.withoutReported(list, sig).map((x) => [x.key, x.date, x.title]), [["TST", "2026-12-07", "Testco to Report Results"],
+    ["TST", "2026-12-04", "Q3 FY2027 results"], ["TST", "2026-12-04", "Q2 FY2026 results"], ["TST", "2026-12-04", "Investor day"], ["TS2", "2026-12-04", "Q2 FY2027 results"]]);
+  // A signal with no period: a print within 3 days only.
+  assert.deepEqual(N.withoutReported([r("2026-12-05", "Q2 FY2027 results"), r("2026-12-10", "Q2 FY2027 results")], [{ ...sig[0], period: null }]).map((x) => x.date), ["2026-12-10"]);
+  assert.equal(N.withoutReported(list, []), list, "no signal, the same list");
+});
+
+// --- NU-13: review fixes to NU-12 ----------------------------------------------------------------------------------------
+const { CALENDAR } = await imp("calendar.generated.js");
+// Synthetic sheet entries in the bundled calendar for one test, taken out again after it.
+async function withSheet(entries, fn) {
+  CALENDAR.push(...entries);
+  try { return await fn(); } finally { for (const x of entries) CALENDAR.splice(CALENDAR.indexOf(x), 1); }
+}
+// A coverage item graded for its own ticker (flags as a results grade; nothing calendar-flagged).
+async function covItem(env, ticker, title, published, { seen = published, role = null, grade = {} } = {}) {
+  const id = await addItem(env.DB, { ticker, title, role, source_key: "syn_ir", url: `https://example.com/nu13/${ticker}/${encodeURIComponent(title).slice(0, 48)}`,
+    published, nm_first_seen: seen, ingested_at: seen });
+  return addGrade(env.DB, id, { score: 85, event_type: "results", flags: JSON.stringify(["group:earnings"]), ...grade });
+}
+const keys = (nu) => nu.events.map((x) => [x.date, x.key, x.type]);
+
+test("NU-13 released: a released event keeps taking its period's rows for 45 days, not only the morning after; the shown rows keep their LIMIT", async () => {
+  const env = sessionEnv();
+  earnEvent(env, { state: "transcript_missing", expected_date: "2026-12-02", release_at: "2026-12-02T21:05:00.000Z", call_at: "2026-12-02T21:30:00.000Z", call_at_source: "release" });
+  await covNotice(env, "TST", "Testco to Report Second Quarter Fiscal 2027 Results on December 10, 2026");
+  await covNotice(env, "TS2", "Testco Two to Report Second Quarter Fiscal 2027 Results on December 15, 2026");
+  earnEvent(env, { watch_id: 2, pipeline: "aux", subject: "syn_w", period_label: "Second Quarter 2027", state: "transcript_missing", expected_date: "2026-12-02",
+    release_at: "2026-12-02T21:05:00.000Z", call_at: "2026-12-02T21:30:00.000Z", call_at_source: "release" });
+  auxNotice(env, 91, "Syn Widget to Report Second Quarter 2027 Results on December 10, 2026");
+  auxNotice(env, 92, "Syn Widget to Host Investor Day on December 21, 2026");
+  const sheet = [e({ start: "2026-12-18", end: "2026-12-18", text: "2026-12-18: Q2 FY2027 results" }),
+    e({ start: "2026-12-21", end: "2026-12-21", text: "2026-12-21: Investor Day in Synthville" })];
+  await withSheet(sheet, async () => {
+    for (const iso of ["2026-12-03T12:00:00Z", "2026-12-04T03:00:00Z", "2026-12-04T12:00:00Z", "2026-12-06T12:00:00Z", "2026-12-09T15:00:00Z"]) {
+      const at = Date.parse(iso);
+      assert.deepEqual(keys(await load(env, at, "coverage", { EARNINGS: "detect" })), [["2026-12-15", "TS2", "Earnings"], ["2026-12-21", "TST", "Investor day"]], iso);
+      assert.deepEqual(keys(await load(env, at, "aux", { EARNINGS: "detect" })), [["2026-12-21", "syn_w", "Investor day"]], `aux ${iso}`);
+    }
+    // EARNINGS off reads no earnings event: the notice and the sheet day of the period stand (the request's own limit).
+    assert.deepEqual(keys(await load(env, Date.parse("2026-12-06T12:00:00Z"))),
+      [["2026-12-10", "TST", "Earnings"], ["2026-12-15", "TS2", "Earnings"], ["2026-12-18", "TST", "Earnings"], ["2026-12-21", "TST", "Investor day"]]);
+  });
+  // A wider read never pushes a shown row out of the LIMIT: the shown window comes first, in id order, then older rows.
+  const many = sessionEnv();
+  earnEvent(many, { subject: "TS2", period_key: "FY2026Q3", period_label: "Q3 FY2026", expected_date: "2026-12-12" });
+  for (let i = 0; i < 205; i++) {
+    earnEvent(many, { subject: "TS9", period_key: `P${i}`, period_label: "Q1 FY2027", state: "transcript_missing", expected_date: "2026-11-20",
+      release_at: "2026-11-20T21:00:00.000Z", call_at: "2026-11-20T21:30:00.000Z", call_at_source: "release" });
+  }
+  earnEvent(many, { subject: "TST", period_key: "FY2027Q3", period_label: "Q3 FY2027", expected_date: "2026-12-14" });
+  assert.deepEqual(keys(await load(many, NOW3, "coverage", { EARNINGS: "detect" })), [["2026-12-12", "TS2", "Earnings"], ["2026-12-14", "TST", "Earnings"]]);
+  const raw = many.DB.db.prepare(N.NEXT_EARNINGS_SQL).all("2026-10-19T00:00:00.000Z", "2027-01-04T00:00:00.000Z", "2026-10-19", "2027-01-03", "coverage",
+    "2026-12-02T00:00:00.000Z", DAY3);
+  assert.equal(raw.length, 200);
+  assert.deepEqual(raw.slice(0, 3).map((r) => [r.subject, r.cur]), [["TS2", 1], ["TST", 1], ["TS9", 0]]);
+  assert.ok(raw[2].id > raw[3].id, "older rows newest first");
+});
+
+test("NU-13 release: a graded results release of the company's own sources takes its period's rows with no earnings event", async () => {
+  const env = sessionEnv();
+  await covItem(env, "TST", "Testco Reports Second Quarter Fiscal 2027 Results", "2026-12-02T21:05:00.000Z");
+  await covNotice(env, "TST", "Testco to Report Second Quarter Fiscal 2027 Results on December 10, 2026");
+  await covNotice(env, "TS2", "Testco Two to Report Second Quarter Fiscal 2027 Results on December 11, 2026");
+  // No signal for TS2: a rival source's release, a grade marked off_entity or out_of_scope, a release published long ago.
+  await covItem(env, "TS2", "Peerco Reports Second Quarter Fiscal 2027 Results", "2026-12-02T21:00:00.000Z", { role: "rival" });
+  await covItem(env, "TS2", "Otherco Reports Second Quarter Fiscal 2027 Results", "2026-12-02T21:00:00.000Z", { grade: { event_type: "off_entity", score: 5 } });
+  const oos = await addItem(env.DB, { ticker: "TS2", title: "Farco Reports Second Quarter Fiscal 2027 Results", source_key: "syn_ir", url: "https://example.com/nu13/oos",
+    published: "2026-12-02T21:00:00.000Z", nm_first_seen: "2026-12-02T21:00:00.000Z", ingested_at: "2026-12-02T21:00:00.000Z" });
+  const g = env.DB.db.prepare(`INSERT INTO grades (item_id, ticker, run_id, rubric_version, model, score, band, rung, event_type, why, read_source, confidence, flags, graded_at)
+    VALUES (?, 'TS2', 'run-1', 'r-test', 'm', 5, 'reject', 'out_of_scope', 'commentary', 'why', 1, 0.8, '[]', '2026-12-02T21:30:00.000Z')`).run(oos).lastInsertRowid;
+  env.DB.db.prepare("UPDATE items SET state = 'graded', grade_id = ? WHERE id = ?").run(g, oos);
+  await covItem(env, "TS2", "Testco Two Reports Second Quarter Results", "2026-09-20T20:00:00.000Z", { seen: "2026-12-02T12:00:00.000Z" });
+  const sheet = [e({ start: "2026-12-18", end: "2026-12-18", text: "2026-12-18: Q2 FY2027 results" }),
+    e({ start: "2026-12-09", end: "2026-12-09", text: "2026-12-09: Investor Day in Synthville" })];
+  await withSheet(sheet, async () => {
+    for (const mode of ["detect", "summarize"]) {
+      const spy = spyDb(env.DB);
+      assert.deepEqual(keys(await load({ ...env, DB: spy }, NOW3, "coverage", { EARNINGS: mode })),
+        [["2026-12-09", "TST", "Investor day"], ["2026-12-11", "TS2", "Earnings"]], mode);
+      assert.equal(spy.seen.length, 3, `${mode}: notices, earnings, releases`);
+      assert.match(spy.seen[1], /FROM earnings_events e LEFT JOIN earnings_watch w/);
+      assert.match(spy.seen[2], /FROM items i JOIN grades g ON g\.id = i\.grade_id/);
+      assert.match(spy.seen[2], /LIMIT 200$/);
+    }
+    // EARNINGS off: one read, as before, so the release is no signal there; the rows stand.
+    const spy = spyDb(env.DB);
+    assert.deepEqual(keys(await load({ ...env, DB: spy }, NOW3)),
+      [["2026-12-09", "TST", "Investor day"], ["2026-12-10", "TST", "Earnings"], ["2026-12-11", "TS2", "Earnings"], ["2026-12-18", "TST", "Earnings"]]);
+    assert.equal(spy.seen.length, 1);
+  });
+  // A release is dated by its ET publication day; one published before the floor (first seen again) is no signal.
+  const rel = (published) => [{ entity_key: "TST", title: "Testco Reports Second Quarter Fiscal 2027 Results", published }];
+  assert.deepEqual(N.releaseSignals(rel("2026-12-03T02:10:00.000Z"), "2026-10-19T12:00:00.000Z"),
+    [{ key: "TST", date: "2026-12-02", period: { q: 2, fy: 2027 }, strong: true }]);
+  assert.deepEqual(N.releaseSignals(rel("2026-09-20T20:00:00.000Z"), "2026-10-19T12:00:00.000Z"), []);
+  assert.equal(N.releaseSignals(rel("2026-09-20T20:00:00.000Z")).length, 1, "no floor given, as before");
+});
+
+test("NU-13 notices: Coverage's final pass takes an expected earnings event with a graded release among the notices", async () => {
+  const env = sessionEnv();
+  await covNotice(env, "TST", "Testco Reports Second Quarter Fiscal 2027 Results; Conference Call on December 3, 2026 at 5:00 p.m. ET");
+  earnEvent(env, { period_label: "Second Quarter Fiscal 2027", expected_date: "2026-12-08" });
+  earnEvent(env, { watch_id: 3, subject: "TS2", period_label: "Second Quarter Fiscal 2027", expected_date: "2026-12-09" });
+  const at = Date.parse("2026-12-03T15:00:00Z");
+  // With the release read failing (fail-open), the notice's own signal still takes the event's row.
+  const noReleases = { prepare(sql) { if (/i\.role IS NULL/.test(sql)) throw new Error("SECRET-DB-ERROR"); return env.DB.prepare(sql); },
+    batch: (s) => env.DB.batch(s), db: env.DB.db };
+  assert.deepEqual(keys(await load({ ...env, DB: noReleases }, at, "coverage", { EARNINGS: "detect" })), [["2026-12-09", "TS2", "Earnings"]]);
+  assert.deepEqual(keys(await load(env, at, "coverage", { EARNINGS: "detect" })), [["2026-12-09", "TS2", "Earnings"]]);
+  // Both reads failing: the notices' rows only, as with EARNINGS off.
+  const neither = { prepare(sql) { if (/i\.role IS NULL|earnings_events/.test(sql)) throw new Error("SECRET-DB-ERROR"); return env.DB.prepare(sql); }, db: env.DB.db };
+  assert.deepEqual(keys(await load({ ...env, DB: neither }, at, "coverage", { EARNINGS: "detect" })), []);
+});
+
+test("NU-13: a notice day its own words hedge (on or about, the week of, around) is no earnings row, on either tab", () => {
+  const cov = ev3([
+    n({ start: "2026-12-10", end: "2026-12-10", item_id: 71, text: "Testco Expects to Report Q2 FY2027 Results on or about December 10, 2026" }),
+    n({ ticker: "TS2", start: "2026-12-07", end: "2026-12-07", item_id: 72, text: "Testco Two to Report Second Quarter 2027 Results the Week of December 7, 2026" }),
+    n({ ticker: "TS2", start: "2026-12-14", end: "2026-12-14", item_id: 73, text: "Testco Two to Announce Third Quarter Results Around Monday, December 14, 2026" }),
+    n({ start: "2026-12-11", end: "2026-12-11", item_id: 74, text: "Testco Expects to Report Q3 FY2027 Results on December 11, 2026" }),
+    n({ start: "2026-12-15", end: "2026-12-15", item_id: 75, text: "Testco to Host Investor Day on or about December 15, 2026" }),
+  ]).events;
+  assert.deepEqual(cov.map((x) => [x.date, x.ticker, x.type, x.href]), [["2026-12-11", "TST", "Earnings", "/p/item?kind=coverage&id=74"],
+    ["2026-12-15", "TST", "Investor day", "/p/item?kind=coverage&id=75"]], "an announced day and another type's hedged day stay");
+  const a = (item_id, title, excerpt = null) => ({ item_id, entity_key: "syn_w", entity: "Syn Widget", title, excerpt, published: "2026-11-30T12:00:00.000Z" });
+  const aux = N.auxEvents([
+    a(81, "Syn Widget Expects to Report Q2 2027 Results on or about December 10, 2026"),
+    a(82, "Syn Widget to Report Second Quarter 2027 Results the Week of December 7, 2026"),
+    a(83, "Syn Widget to Report Fiscal Second Quarter Results", "Synthville, Nov. 30, 2026 -- Syn Widget expects to report results around December 10, 2026."),
+    a(84, "Syn Widget to Report Fiscal Third Quarter Results", "Synthville, Nov. 30, 2026 -- Syn Widget will report results on December 11, 2026 after the close."),
+    a(85, "Syn Widget to Host Investor Day on or about December 15, 2026"),
+  ], { today: DAY3 });
+  assert.deepEqual(aux.map((x) => [x.date, x.type, x.href]), [["2026-12-11", "Earnings", "/p/item?kind=aux&id=84"], ["2026-12-15", "Investor day", "/p/item?kind=aux&id=85"]]);
+  assert.equal(N.approxDay("Testco to Report Results on Thursday, December 10, 2026", "2026-12-10"), false);
+  assert.equal(N.approxDay("Testco expects to report results on December 10, 2026", "2026-12-10"), false);
+  assert.equal(N.approxDay("Testco to Report Results on or about Thursday, December 10, 2026", "2026-12-10"), true);
+  assert.equal(N.approxDay("Results tentatively scheduled for December 10", "2026-12-10"), true);
+  assert.equal(N.approxDay("Around December 9, results on December 10, 2026", "2026-12-10"), false, "the phrase that names the day");
+});
+
+test("NU-13: a sheet day is unannounced by its own words about the day, never by a hedge on the call time or another event", () => {
+  const day = (ticker, d, text) => e({ ticker, start: d, end: d, text });
+  const got = ev3([
+    day("TST", "2026-12-10", "2026-12-10: Q2 FY2027 results (call time not yet announced)"),
+    day("TS2", "2026-12-10", "2026-12-10: Q2 FY2027 results, webcast tentatively at 5 p.m."),
+    day("TST", "2026-12-11", "2026-12-11: Q3 FY2027 results; annual meeting date not confirmed"),
+    day("TS2", "2026-12-14", "2026-12-14: Q3 FY2027 results (TBC)"),
+    day("TS2", "2026-12-15", "2026-12-15: Q3 FY2027 results, expected per last year's cadence"),
+    day("TS2", "2026-12-16", "2026-12-16: Q3 FY2027 results (est.)"),
+    day("TS2", "2026-12-17", "2026-12-17: Q3 FY2027 results, date to be confirmed"),
+    day("TS2", "2026-12-18", "2026-12-18: Q3 FY2027 results. Date not confirmed."),
+    day("TS2", "2026-12-21", "2026-12-21: Q3 FY2027 results; date not confirmed by the company"),
+    day("TS2", "2026-12-22", "2026-12-22: annual meeting (date TBC)"),
+  ]).events;
+  assert.deepEqual(got.map((x) => [x.date, x.ticker, x.type]), [["2026-12-10", "TS2", "Earnings"], ["2026-12-10", "TST", "Earnings"],
+    ["2026-12-11", "TST", "Earnings"], ["2026-12-22", "TS2", "Meeting"]]);
+  for (const [raw, want] of [["2026-12-10: Q2 results (time TBD)", false], ["2026-12-10: Q2 results, venue TBD", false], ["2026-12-10: Q2 results (TBD)", true],
+    ["2026-12-10: Q2 results, tentatively.", true], ["2026-12-10: Q2 results (estimated date)", true], ["2026-12-10: Q2 results and call", false],
+    ["2026-12-10: Q2 results and call, date not confirmed", true], ["2026-12-10: Q2 results and call date TBC", true],
+    ["2026-12-10: Q2 results; call time to be announced", false]]) {
+    assert.equal(N.unannouncedDay(raw), want, raw);
+  }
 });
