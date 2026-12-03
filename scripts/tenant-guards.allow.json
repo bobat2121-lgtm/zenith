@@ -1,0 +1,43 @@
+{
+  "about": "Hand-kept allow-list for scripts/tenant-guards.mjs (run by npm test). It records the worker/src sites of 2026-12-03. Add a file or raise a count only on purpose; lower or strike an entry when a site goes away.",
+  "covered_imports": [
+    "aux-route.js",
+    "auxiliary.js",
+    "budget.js",
+    "company.js",
+    "expansion-decide.js",
+    "expansion.js",
+    "headlines.js",
+    "index.js",
+    "ingest.js",
+    "intake-trace.js",
+    "rarity.js",
+    "rec-sec-seed.js",
+    "recall-standing.js",
+    "recall.js",
+    "recommend.js",
+    "records.js",
+    "relations.js",
+    "replay.js",
+    "search.js",
+    "sec-parties.js",
+    "story.js",
+    "tagger.js",
+    "text-class.js",
+    "triage.js",
+    "tuning.js"
+  ],
+  "news_binding": {
+    "auxiliary.js": { "refs": 1, "reads": 1 },
+    "brief-sections.js": { "refs": 2, "reads": 1 },
+    "brief.js": { "refs": 2, "reads": 1 },
+    "company.js": { "refs": 5, "reads": 4 },
+    "doc-store.js": { "refs": 1, "reads": 1 },
+    "ingest.js": { "refs": 1, "reads": 6 },
+    "intake-trace.js": { "refs": 0, "reads": 1 },
+    "ledger-checks.js": { "refs": 1, "reads": 0 },
+    "recall-standing.js": { "refs": 2, "reads": 0 },
+    "recommend.js": { "refs": 8, "reads": 5 },
+    "source-signals.js": { "refs": 8, "reads": 9 }
+  }
+}
