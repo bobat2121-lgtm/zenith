@@ -64,7 +64,7 @@ import { releaseHeld, rescueSkipped } from "./budget.js";
 // Phase 2: exact-key story dedup (story.js): the key backfill, orphaned copies and the copies' rollback.
 import { storyOrphans, storyRelease, isStoryOrphanTick } from "./budget.js";
 import { storyBackfill } from "./story.js";
-import { isOfficialRecord, isWideNetSource, tagLastSql, tagLastProbe, wideNetListSql } from "./records.js";
+import { isOfficialRecord, isWideNetSource, tagLastSql, tagLastProbe, wideNetListSql, recordCounterpartyKeys } from "./records.js";
 import { enrichAuxWargov } from "./wargov.js";
 import { enrichAuxText } from "./aux-text.js";
 import { deliveryTick } from "./delivery.js";
@@ -95,7 +95,7 @@ import { raiseOn, raiseRank, raiseMark, raiseWarnOnce, OWNER_PLACE_MIN } from ".
 import { nearMissRoute } from "./near-miss.js"; // Grade ledger GL-C3: the near-miss shelf
 import { liftOn, loadLift, liftSql, cardLift, liftPreview } from "./lift.js"; // Grade ledger GL-C5: the gentle lift (RAISE_LIFT=on only)
 // DUP_FOLD: duplicates under their original in the feeds (dup-fold.js; on unless "off").
-import { dupGuardSql, guardRowsSql, readRows, mergeGuardRows, loadFolds, foldOf, DUP_HIDE_SQL } from "./dup-fold.js";
+import { dupGuardSql, guardRowsSql, readRows, mergeGuardRows, loadFolds, foldOf, DUP_HIDE_SQL, latestAsked, latestCardSql, latestRowsSql, latestWithSql, loadLatestFolds } from "./dup-fold.js";
 import { dupFoldOn, segmentFilterOn } from "./view-switches.js";
 // The segment filter (segments.js): GET /v1/feed?segment=physical_ai|ai_apps narrows the feed to that segment.
 import { parseSegment, segmentTickers, segmentShownGradeSql, ALL as SEGMENT_ALL } from "./segments.js";
@@ -265,6 +265,8 @@ const TAG_LAST = tagLastSql("source_key");
 // The wide-net keys as an SQL list (the probe; the duplicate guard of the feeds, the item record and portal Today,
 // dup-fold.js target_wide; the near-miss shelf and Next up leave them out); null for none.
 const WIDE_LIST = wideNetListSql();
+// The counterparty record keys: on Latest's one card per story a record ranks with the company's own lane (dup-fold.js tier).
+const RECORD_KEYS = recordCounterpartyKeys();
 const TAG_PROBE_SQL = TAG_LAST && `SELECT 1 AS x FROM items INDEXED BY idx_items_source WHERE source_key IN ${WIDE_LIST} AND state IN ('pending','claimed')
                       AND ${coverageClaimableSql("?1", "?2")} LIMIT 1`;
 
@@ -487,6 +489,10 @@ async function feed(env, url, opts = {}) {
   // DUP_FOLD (dup-fold.js): duplicates fold under their original; one whose original cannot carry it shows on its
   // own, flagged. Off, or the fail-open passes (noFold, plain), build today's text and rows exactly.
   const fold = !opts.plain && !opts.noFold && dupFoldOn(env);
+  // fold=latest (dup-fold.js Latest; the portal's Latest tab): one card per story, its copies under it. Only on the plain
+  // Latest query with the fold on; noLatest (a failed Latest read) answers as without it.
+  const latest = fold && !opts.noLatest && latestAsked(q);
+  const latestOpts = { pipeline: "coverage", universe: IN_UNIVERSE, muted: MUTED_SQL, wide: WIDE_LIST, records: RECORD_KEYS };
   // Owner grades (owner-grades.js), OWNER_GRADES=on only: rows carry the latest label's owner_score, and on the raise
   // path a grade of 30+ places its card at the largest of the raise rule, its lifted Claude score as if unlabelled
   // (keep) and the grade. Off, or the fail-open pass (opts.plain), build today's text exactly.
@@ -541,6 +547,9 @@ async function feed(env, url, opts = {}) {
     where.push("i.state = 'graded'", "g.score IS NOT NULL", "i.nm_first_seen >= ?");
     binds.push(nowIso(Date.now() - TO_LABEL_DAYS * 86_400_000));
   }
+  // fold=latest: a row that folds under a better copy of its story leaves the list (row by row, so pages stay full).
+  const latestCard = latest ? latestCardSql({ ...latestOpts, x: "i", xg: "g" }) : null;
+  const baseWhere = latestCard ? [...where, latestCard] : where;
   const cols = `${ITEM_COLS}, i.headline, i.headline_tag, substr(i.excerpt, 1, 420) AS snippet, g.id AS grade_id, g.ticker AS grade_ticker, g.score,
       CASE WHEN g.band = 'lead' AND i.published IS NULL THEN 'digest' ELSE g.band END AS band, g.band AS stored_band, g.rung,
       g.event_type, g.status_label, g.magnitude_usd, g.magnitude_pct, g.thesis_drivers, g.why, g.note_hook, g.confidence, g.read_source,
@@ -552,10 +561,11 @@ async function feed(env, url, opts = {}) {
   const labelJoin = `LEFT JOIN feedback lf ON lf.id = (SELECT MAX(f.id) FROM feedback f WHERE ${LABEL_OF})`;
   // DUP_FOLD: the guard word of a duplicate (dup-fold.js); in the base select only with include_duplicates=1.
   const guard = fold ? dupGuardSql({ pipeline: "coverage", g: "g", d: "i", universe: IN_UNIVERSE, muted: MUTED_SQL, wide: WIDE_LIST }) : "";
-  const sql = `SELECT ${cols}${fold && withDups ? `, NULLIF(${guard}, '') AS dup_check` : ""}
+  // fold=latest: the statement starts with the CTEs latestCardSql reads (dup-fold.js latestWithSql).
+  const sql = `${latestCard ? latestWithSql(latestOpts) : ""}SELECT ${cols}${fold && withDups ? `, NULLIF(${guard}, '') AS dup_check` : ""}
     FROM items i ${gradeJoin}
     ${labelJoin}
-    ${where.length ? "WHERE " + where.join(" AND ") : ""}
+    ${baseWhere.length ? "WHERE " + baseWhere.join(" AND ") : ""}
     ORDER BY ${toLabel ? `${TO_LABEL_ORDER}, i.id DESC` : "pinned DESC, i.id DESC"} LIMIT ?`;
   // Owner grades: a statement (or its guard-rows twin) that could pass D1's size limit is built again without keep
   // (owner-grades.js OWNER_SQL_BUDGET), not left to the plain pass.
@@ -563,13 +573,18 @@ async function feed(env, url, opts = {}) {
   // Fail-open: if the tuned statement throws, answer with today's text (raise_on false); with DUP_FOLD on, first
   // without the fold (raised and lifted cards kept), then today's text.
   let res;
-  try { res = await env.DB.prepare(sql).bind(...pinBinds, ...joinBinds, ...binds, limit).all(); } catch (e) { if (!tuned && !lift && !fold && !ownerOn) throw e; raiseWarnOnce("feed", e); return feed(env, url, fold ? { ...opts, noFold: true } : { plain: true }); }
+  try { res = await env.DB.prepare(sql).bind(...pinBinds, ...joinBinds, ...binds, limit).all(); } catch (e) { if (!tuned && !lift && !fold && !ownerOn) throw e; raiseWarnOnce("feed", e); return feed(env, url, latest ? { ...opts, noLatest: true } : fold ? { ...opts, noFold: true } : { plain: true }); }
   const rows = res.results || [];
   // DUP_FOLD: the duplicates shown on their own, a second fail-open statement outside LIMIT (none for sort=to_label:
   // a duplicate has no score). The base's filters and paging; the grade the base shows, written as a condition.
-  const alone = fold && !withDups && !toLabel ? await readRows(env.DB, guardRowsSql({ pipeline: "coverage", select: cols,
-    shown: ticker ? `g.id = ${SHOWN_GRADE}` : segment === SEGMENT_ALL ? "i.grade_id = g.id" : `g.id = ${shownId}`, joins: labelJoin, where: where.filter((w) => w !== DUP_HIDE_SQL), guard }),
+  // fold=latest: the duplicates that do not fold under their story's card (dup-fold.js latestRowsSql), same binds.
+  const alone = fold && !withDups && !toLabel ? await readRows(env.DB, latest
+    ? latestRowsSql({ ...latestOpts, select: cols, joins: labelJoin, where: where.filter((w) => w !== DUP_HIDE_SQL) })
+    : guardRowsSql({ pipeline: "coverage", select: cols,
+      shown: ticker ? `g.id = ${SHOWN_GRADE}` : segment === SEGMENT_ALL ? "i.grade_id = g.id" : `g.id = ${shownId}`, joins: labelJoin, where: where.filter((w) => w !== DUP_HIDE_SQL), guard }),
   [...pinBinds, ...joinBinds, ...binds], "feed guard rows") : null;
+  // fold=latest: without that read the list would miss a story's card; answer as without the Latest fold.
+  if (latest && !alone) return feed(env, url, { ...opts, noLatest: true });
   const liftField = liftOn(env);
   // A covered peer's own row (relations.js readThrough) says which covered names it reads through to,
   // as its auxiliary rows did on /v1/aux/feed before the company was covered (the app draws the chips).
@@ -607,12 +622,16 @@ async function feed(env, url, opts = {}) {
   // dups_alone_cut: the guard-rows read hit its cap with more of them due on this page.
   const merged = alone?.length ? mergeGuardRows(rows, alone, { full: rows.length === limit, key: (r) => r.item_id }) : { items: rows, cut: false };
   const items = merged.items;
-  const folds = await loadFolds(env.DB, "coverage", items.map((r) => r.item_id), { universe: IN_UNIVERSE, muted: MUTED_SQL, wide: WIDE_LIST });
+  const folds = latest ? await loadLatestFolds(env.DB, "coverage", items.map((r) => r.item_id), latestOpts)
+    : await loadFolds(env.DB, "coverage", items.map((r) => r.item_id), { universe: IN_UNIVERSE, muted: MUTED_SQL, wide: WIDE_LIST });
+  // fold=latest: the rows that left the list are only under their card; without this read, answer as without the Latest fold.
+  if (latest && !folds) return feed(env, url, { ...opts, noLatest: true });
   for (const r of items) {
-    const dups = foldOf(folds, r.item_id, "coverage");
+    const dups = foldOf(folds, r.item_id, "coverage", { latest });
     if (dups) r.dups = dups;
   }
-  return json({ items, next_before_id: next, raise_on: tuned, ...(folds?.cut ? { dups_cut: true } : {}), ...(merged.cut ? { dups_alone_cut: true } : {}), ...seg });
+  return json({ items, next_before_id: next, raise_on: tuned, ...(folds?.cut ? { dups_cut: true } : {}), ...(merged.cut ? { dups_alone_cut: true } : {}), ...seg,
+    ...(latest ? { fold: "latest" } : {}) });
 }
 
 // Records a label against the grade being shown: grade_id, or ticker (that

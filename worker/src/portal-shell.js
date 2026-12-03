@@ -216,7 +216,7 @@ a.tick:hover,a.tk:hover{color:var(--text);border-color:var(--line2)}
 .go{margin-left:auto;min-height:44px;padding:0 22px;border-radius:12px;background:var(--red-fill);color:#fff;font-weight:700;font-size:14.5px;border:0;cursor:pointer;box-shadow:0 6px 18px -6px rgba(225,6,0,.6),inset 0 1px 0 rgba(255,255,255,.2);transition:background 140ms,transform 120ms var(--ease)}
 .go:hover{background:#F00A00}.go:active{background:var(--red-press)}.busy .go{opacity:.6}
 .dups{max-width:760px;margin:8px 0 12px;font-size:13px;color:var(--text3)}.dups summary{min-height:44px;display:flex;align-items:center;cursor:pointer;font-weight:600;color:var(--text2)}
-.dups ul{margin:0;padding-left:18px;overflow-wrap:anywhere}
+.dups ul{margin:0;padding-left:18px;overflow-wrap:anywhere}.dups li{padding:2px 0}.dups li a{display:inline-block;padding:7px 0}
 a.loadmore,.pair button,.dates button,.signin button,footer button{display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:0 18px;border:1px solid var(--line2);border-radius:999px;text-decoration:none;color:var(--text);background:rgba(255,255,255,.04);font:inherit;font-weight:600;cursor:pointer}
 .app>footer{grid-column:2;padding:0 40px 40px;max-width:840px;color:var(--text3);font-size:13px}footer form{display:inline}footer button{min-height:36px;padding:0 12px;font-size:12.5px}
 .range{margin:8px 0 12px}.presets{display:flex;flex-wrap:wrap;gap:4px 8px}

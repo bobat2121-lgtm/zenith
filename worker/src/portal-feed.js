@@ -6,14 +6,16 @@
 //            the 70 line while the feed answers raise_on, the gentle lift while it is on, a demoted source
 //            15 points lower. No near-miss shelf (owner, 2026-12-02): those cards stay on Latest and the
 //            Company page, and GET /v1/near-miss still serves the app.
-//   Latest   order=newest: everything not skipped, newest first, pending included.
+//   Latest   order=newest: everything not skipped, newest first, pending included; with fold=latest (dup-fold.js Latest,
+//            asked only here): one card per story, its other copies folded under it ("+N copies", each linking to its
+//            item page). A copy the owner labelled or graded stays its own card as well.
 //   Paging   as the app's Load more: 40 cards, then 40 more per step, up to 200 (limit=).
 // The cards come from the very handlers those routes answer with (index.js feed and auxiliary.js
 // auxFeed, through vctx.feeds; this module imports neither, the portal import rule S18), so the portal
 // and the app show the same cards in the same order for the same filter. Each card is portal-html.js
 // itemCard with its label form (and the owner's grade while OWNER_GRADES=on). Reads only; nothing is
 // written here (the shell counts the open). Fails closed (403, no statement) unless vctx.auth?.ok === true.
-import { html, itemCard } from "./portal-html.js";
+import { html, itemCard, sourceLabel } from "./portal-html.js";
 import { denied } from "./portal-stub.js";
 import { fmtAge, etParts } from "./et.js";
 // Eclipse: Next up (the corporate events of the next 30 days, per tab), the rail and the phone strip.
@@ -77,6 +79,9 @@ function shortName(it) {
 }
 
 const isNum = (v) => typeof v === "number" && Number.isFinite(v);
+// A duplicate shown as its own card, by its word (dup-fold.js); any other word: its original is not a card here.
+const DUP_BADGE = { kept: "Best source of its story", owner: "Copy shown: you graded it", target_scope: "Duplicate of a card under another name",
+  target_earlier: "Copy of an earlier card" };
 
 // One feed row as the itemCard row plus its badges and meta, as the app's card_html draws it.
 export function cardOf(it, kind) {
@@ -88,7 +93,7 @@ export function cardOf(it, kind) {
   if (it.raised) badges.push("Raised by you");
   else if (it.owner_pick) badges.push("Your pick");
   if (isNum(it.lifted) && it.lifted > 0) badges.push(`Lifted by your tuning +${it.lifted}`);
-  if (typeof it.dup_check === "string" && it.dup_check) badges.push("Duplicate of a card not shown");
+  if (typeof it.dup_check === "string" && it.dup_check) badges.push(Object.hasOwn(DUP_BADGE, it.dup_check) ? DUP_BADGE[it.dup_check] : "Duplicate of a card not shown");
   if (!aux) for (const a of String(it.also || "").split(",")) if (a) badges.push(`also ${a}`);
   // Aux rows, and a covered peer's own rows (e.g. PLTR reading through to SRFM), carry reads_through.
   if (Array.isArray(it.reads_through)) {
@@ -111,19 +116,38 @@ export function cardOf(it, kind) {
   return { row, extra: { badges, meta } };
 }
 
-// The duplicates folded under a card (DUP_FOLD `dups`), plain escaped text in a closed <details>.
-function dupsBlock(it, now) {
+// The publisher's host of a copy ("example.com"), or "".
+function hostOf(u) {
+  try {
+    const x = new URL(String(u ?? ""));
+    return x.protocol === "https:" || x.protocol === "http:" ? x.hostname.replace(/^www\./, "") : "";
+  } catch {
+    return "";
+  }
+}
+
+// The copies folded under a card (DUP_FOLD `dups`): a closed <details> "+N copies"; each copy links to its item page
+// (where it can be read and graded), then its source in plain words (rows of fold=latest carry role or status, and a
+// wide-net copy says Wide net), the publisher's host and its age; a copy that is also its own card says so. More than the
+// feed listed: the card's item page.
+function dupsBlock(it, kind, now) {
   const d = it.dups;
   const n = d && typeof d === "object" ? d.n : null;
   if (!Number.isInteger(n) || n < 1) return "";
+  const aux = kind === "aux";
+  const page = (id) => `/p/item?kind=${aux ? "aux" : "coverage"}&id=${Number(id)}`;
   const items = (Array.isArray(d.items) ? d.items : []).filter((x) => x && typeof x === "object");
   const lines = items.map((x) => {
     const seen = Date.parse(x.first_seen || "");
-    return [oneLine(x.title) || "(untitled)", oneLine(x.source_key), Number.isFinite(seen) ? `${fmtAge(now - seen)} ago` : "",
-      x.alone ? "also shown on its own" : ""].filter(Boolean).join(" · ");
+    const named = aux ? "status" in x : "role" in x;
+    const source = x.wide === true ? "Wide net" : named ? sourceLabel(x.source_key, { status: aux ? x.status ?? null : null, role: aux ? null : x.role ?? null }) : "";
+    const facts = [source, hostOf(x.url),
+      Number.isFinite(seen) ? `${fmtAge(now - seen)} ago` : "", x.alone ? "also shown on its own" : ""].filter(Boolean);
+    return html`<li><a href="${page(x.item_id)}">${oneLine(x.title) || "(untitled)"}</a>${facts.length ? ` · ${facts.join(" · ")}` : ""}</li>`;
   });
-  if (n > items.length) lines.push(`${n - items.length} more not listed`);
-  return html`<details class="dups"><summary>${n} duplicate${n === 1 ? "" : "s"} of this card</summary><ul>${lines.map((l) => html`<li>${l}</li>`)}</ul></details>`;
+  const rest = n - items.length;
+  return html`<details class="dups"><summary>+${n} ${n === 1 ? "copy" : "copies"}</summary><ul>${lines}</ul>${
+    rest > 0 ? html`<p class="meta">${rest} more on <a href="${page(it.item_id)}">this item's page</a>.</p>` : ""}</details>`;
 }
 
 // --- Parameters -------------------------------------------------------------------------------------
@@ -137,9 +161,10 @@ export function parseFeedState(url) {
   return { mode, limit };
 }
 
-// The feed query the app sends (zenith_feed.py feed_params, Unlabeled only off) plus its limit.
+// The feed query the app sends (zenith_feed.py feed_params, Unlabeled only off) plus its limit. Latest adds fold=latest:
+// one card per story (dup-fold.js Latest; the app's own requests never send it, so its answer is unchanged).
 export function feedQuery({ mode, limit }) {
-  const p = new URLSearchParams(mode === "foryou" ? { min_score: String(FOR_YOU_MIN) } : { order: "newest" });
+  const p = new URLSearchParams(mode === "foryou" ? { min_score: String(FOR_YOU_MIN) } : { order: "newest", fold: "latest" });
   p.set("limit", String(limit));
   return p.toString();
 }
@@ -226,7 +251,7 @@ function feedView(key) {
     const fetched = items.filter((it) => !it?.dup_check).length;
     const cards = grouped(items, st.mode, now, (it) => {
       const c = cardOf(it, page.kind);
-      return html`${itemCard(c.row, { kind: page.kind, now, extra: c.extra, returnTo, grade: ctx.grade })}${dupsBlock(it, now)}`;
+      return html`${itemCard(c.row, { kind: page.kind, now, extra: c.extra, returnTo, grade: ctx.grade })}${dupsBlock(it, page.kind, now)}`;
     });
     const more = fetched >= st.limit && st.limit < MAX_LIMIT
       ? html`<p><a class="loadmore" href="${hrefOf(page.path, { ...st, limit: st.limit + PAGE_SIZE })}">Load more</a></p>` : "";
