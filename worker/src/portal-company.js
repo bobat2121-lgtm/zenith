@@ -13,13 +13,14 @@
 // cards). Links are built from parsed values with URLSearchParams; the raw query
 // string is never echoed. The view fails closed (403, no statement) unless
 // vctx.auth?.ok === true, and sets no headers.
-// Imports portal-html.js, portal-stub.js, company.js, not-shown.js and et.js only (the portal
+// Imports portal-html.js, portal-stub.js, company.js, not-shown.js, et.js and portal-earnings.js only (the portal
 // import rule, S18: company.js is the one module that may read news-monitor-db).
 import { html, itemCard, safeHref, tickerHref, TICKER_RE } from "./portal-html.js";
 import { denied } from "./portal-stub.js";
 import { companyData, redactError, SECTIONS, SECTION_ROWS, MAX_DAYS, DEFAULT_DAYS, NOT_SHOWN_CAP } from "./company.js";
 import { etParts, addDays, fmtDay, fmtEt } from "./et.js";
 import { companyLine } from "./not-shown.js"; // NOT_SHOWN
+import { companyEarnings } from "./portal-earnings.js"; // EARNINGS=summarize only: "Latest results" before the sections
 
 export const DAY_LINKS = [7, 14, 30];
 export const ERROR_CLIP = 80;
@@ -275,7 +276,8 @@ export async function companyView(vctx) {
   const data = await companyData(vctx.env, T, { days, section: only, now, muted: vctx.muted });
   // A ticker the portal lists but company.js does not cover (a stale deploy) reads nothing.
   if (data?.error) return { title: T, active: "companies", body: html`<p class="empty">No company data for ${T}.</p>` };
-  const ctx = { T, days, section: only, now, today: etParts(now).date, returnTo: pageHref(T, { days, section: only }), grade: vctx.grade ?? null };
+  const panel = await companyEarnings(vctx, T);
+  const ctx ={ T, days, section: only, now, today: etParts(now).date, returnTo: pageHref(T, { days, section: only }), grade: vctx.grade ?? null };
   const dayLinks = DAY_LINKS.map((d) => html`<a href="${pageHref(T, { days: d, section: only })}"${d === days ? html` aria-current="true"` : ""}>${d} days</a>`);
   const counts = html`<p class="meta filled" data-filled="${data.filled_count}" data-filled-no-reject="${data.filled_excluding_reject_count}" data-filled-lenient="${
     data.filled_lenient_count}">${data.filled_count} of ${SECTIONS.length - 1} sections filled (${data.filled_excluding_reject_count} without rejects, ${
@@ -285,6 +287,6 @@ export async function companyView(vctx) {
 <p><a href="${BRIEF_PATH}">Full calendar</a> · <a href="${searchHref(T)}">Search this company</a></p>
 <p class="quiet" data-new="${data.quiet?.new_24h ?? 0}">${data.quiet?.text || ""}</p>
 ${counts}${notShownLine(data, T)}
-${SECTIONS.map((name) => section(name, data, ctx))}`;
+${panel}${SECTIONS.map((name) => section(name, data, ctx))}`;
   return { title: T, active: "companies", body };
 }

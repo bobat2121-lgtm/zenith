@@ -42,6 +42,8 @@ import { dupFoldOn } from "./view-switches.js";
 import { dupGuardSql, shownDupSql, groupFolds, foldOf, readRows, DUP_CHECK_TEXT } from "./dup-fold.js";
 import { viewSegment, segmentChips, segmentParam } from "./portal-segment.js";
 import { ALL, SEGMENT_LABEL, segmentShownGradeSql } from "./segments.js";
+// Earnings summaries (EARNINGS=summarize only): the band of recent results first in the body, the view's last read.
+import { todayEarnings } from "./portal-earnings.js";
 
 export const TODAY_MAX_DAYS = 14;
 export const T1_LIMIT = 400;      // one statement, rejects included (sorted last)
@@ -270,13 +272,14 @@ export async function todayView(vctx) {
   // The not-shown read runs after T6, so it stays the statement just before the view counter.
   const hidden = ledger === "all" ? await loadNotShown(db, tickers, muted, range, SHOWN_BAND,
     seg.segment === ALL ? null : { shown, covered }) : null;
+  const band = await todayEarnings(vctx, { range, tickers });
 
   const rangeKeep = range.key === "custom" ? { start: range.start, end: range.end } : { range: range.key };
   const chips = segmentChips(seg, PATH, { ...rangeKeep, rejects: showRejects ? "1" : null });
   const segEmpty = seg.segment !== ALL && !tickers.length
     ? html`<p class="empty">No ${SEGMENT_LABEL[seg.segment]} name is in the covered universe yet.</p>
 ` : "";
-  const body = html`<p class="meta">${range.label} · Updated ${fmtEt(now, { day: false })}</p>
+  const body = html`${band}<p class="meta">${range.label} · Updated ${fmtEt(now, { day: false })}</p>
 ${rangeControl(range, PATH, TODAY_MAX_DAYS, { rejects: showRejects ? "1" : null, segment: segP })}
 ${chips}${segEmpty}${statusStrip(g, q, now)}
 ${shownSections}

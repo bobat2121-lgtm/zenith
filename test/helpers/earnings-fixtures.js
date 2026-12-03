@@ -142,6 +142,217 @@ export function seedEarnings(d, { now = SEED_NOW } = {}) {
   return ids;
 }
 
+// --- Cards for the portal ---------------------------------------------------------------------------
+// A second, standalone data set for the portal's earnings surfaces (do not combine with seedEarnings: both write the
+// TST, TS2 and syn_aux watch rows). Times are relative to `now` (default CARD_NOW, 09:00 ET on a Thursday):
+//   evFull    TST  coverage, transcript found: a first take (v1, marked wrong) and a full card (v2: 8 bullets, an alert,
+//                  one withheld note, bullet 3 lines, transcript and release links), posted the previous evening
+//   evFirst   TS2  coverage first take this morning (bullets 4-5 call pending, "(no formal guidance)", no transcript)
+//   evFlag    TS3  coverage full card marked wrong on its shown version (alert, one withheld note)
+//   evMissing TS4  coverage, transcript_missing, no period label, a first take
+//   evAux     syn_aux aux full card (5 bullets)
+//   evPending syn_aux2 aux, released two hours ago, no summary yet
+//   evOld     TST  the quarter before, a full card posted 90 days ago (the company page's past quarters)
+//   upcoming: evNext (TST, expected in 7 days, beside a graded notice of the same day) and evAuxNext (syn_aux, expected)
+//   hostile:  evBad (aux syn_bad) whose every stored string is markup or a bad link scheme
+// Items (zenith items table): itemRelease (evFull's release), itemNotice (evFull's notice), itemNextNotice (upcoming).
+// Text bodies carry MARKER, a sentence no fact quotes, so a test can assert no body reaches a page.
+export const CARD_NOW = "2026-12-03T14:00:00.000Z";
+export const MARKER = "Marker sentence: the synthetic Testco ledger closes on a made-up widget count that no card ever quotes.";
+export const CARD_RELEASE = `${TESTCO_RELEASE} ${MARKER} Backlog was $40.0 million at quarter end. Testco ended the quarter with $25.3 million in cash and no debt.`;
+export const CARD_TRANSCRIPT = `${TESTCO_TRANSCRIPT}\n${MARKER}\nSam Sample: Widget orders should double again in 2027, and we see the custom line shipping in the second half.`;
+export const CARD_AUX_RELEASE = `${SYN_AUX_RELEASE} ${MARKER} Synthco Aux opened a second made-up plant in the quarter.`;
+export const HOSTILE = Object.freeze({
+  script: "<script>alert(1)</script>", img: '"><img src=x onerror=alert(2)>', amp: "Fish & Chips <b>bold</b>",
+  js: "javascript:alert(3)", data: "data:text/html,<script>alert(4)</script>", http: "http://plain.example.com/pr",
+});
+const PRESS_URL = "https://www.sec.gov/Archives/edgar/data/1/000000000126000101/ex991.htm";
+const TRANSCRIPT_URL = "https://stockanalysis.com/stocks/tst/transcripts/2-q3-2026/";
+const SOURCE = "Stock Analysis (data source: Quartr)";
+
+const bullet = (n, title, text, over = {}) => ({ n, title, text, lines: [], withheld_note: null, ...over });
+export function coverageCard({ stage = "full", label = "third quarter of fiscal 2026", alert = null, transcript = TRANSCRIPT_URL, press = PRESS_URL,
+  withheldOn = null, eight = false, noGuidance = false } = {}) {
+  const ft = stage === "first_take";
+  const wh = (n) => (withheldOn === n ? "1 figure withheld: failed source check" : null);
+  const bullets = [
+    bullet(1, "Prints", withheldOn === 1 ? "Gross margin 53.2% (+5.1 pts y/y); adj. EBITDA $1.2M, the first positive quarter." :
+      "Revenue $16.0M (+42% y/y); gross margin 53.2% (+5.1 pts y/y); adj. EBITDA $1.2M, the first positive quarter.", { withheld_note: wh(1) }),
+    bullet(2, "New", "Widget orders doubled in the quarter; a second synthetic customer signed a multi-year supply deal.", { withheld_note: wh(2) }),
+    noGuidance ? bullet(3, "Forecast", "(no formal guidance)") : bullet(3, "Forecast", "", { lines: ['Revenue: "between $17.0 million and $18.0 million"',
+      'Widget orders: "should double again in 2027"', 'Custom line: "shipping in the second half"'] }),
+    bullet(4, "Takeaways", ft ? "call pending" : "Management framed the quarter as the turn to profit; demand, not price, drove the margin gain."),
+    bullet(5, "Easy to miss", ft ? "call pending" : "Cash rose to $25.3M with no debt, so the custom line is funded without new shares."),
+    bullet(6, "Highlights", "The widget line passed 1,000 units shipped; the made-up service plan reached 40 accounts."),
+    bullet(7, "Balance sheet", "Cash $25.3M; no debt; backlog $40.0M at quarter end."),
+  ];
+  if (eight) bullets.push(bullet(8, "Widget line two", "The custom line is a second product family; first revenue is planned for the second half."));
+  return { format: "coverage", stage, period_label: label, alert, bullets,
+    links: { transcript: transcript ? { url: transcript, label: "Transcript", source: SOURCE } : null, press_release: press ? { url: press, label: "Press release" } : null } };
+}
+export function auxCard({ stage = "full", label = "third quarter of 2026" } = {}) {
+  return { format: "aux", stage, period_label: label, alert: null,
+    bullets: [bullet(1, "Prints", "Bookings $9.5M; revenue grew for a third quarter running on the made-up plant line."),
+      bullet(2, "New", "A second synthetic plant opened in the quarter, doubling made-up capacity for the widget parts."),
+      bullet(3, "Takeaways", stage === "first_take" ? "call pending" : "The parts maker sells into the Testco line, so its bookings lead Testco's widget orders."),
+      bullet(4, "Released", "Plant two output, a new made-up parts catalogue and a service tier for the widget fleet."),
+      bullet(5, "Widget parts", "Parts made up two thirds of bookings; the rest was the made-up service tier.")],
+    links: { transcript: { url: "https://synthco.example.com/ir/q3-2026-call", label: "Transcript", source: "Synthco investor relations" },
+      press_release: { url: "https://synthco.example.com/news/q3-2026", label: "Press release" } } };
+}
+
+export function seedEarningsCards(d, { now = CARD_NOW, upcoming = false, hostile = false } = {}) {
+  const raw = d?.db ?? d;
+  const t = (m) => at(now, m);
+  const H = 60;
+  const ids = {};
+  const watch = (over) => insertRow(d, "earnings_watch", rows.watch({ created_at: t(-200 * 24 * H), updated_at: t(-200 * 24 * H), ...over }));
+  ids.tst = watch({});
+  ids.ts2 = watch({ subject: "TS2", display_name: "Testco Two Inc.", ticker: "TS2", cik: "0000000002", source_keys_json: '["ts2"]', transcript_source: null });
+  ids.ts3 = watch({ subject: "TS3", display_name: "Testco Three Inc.", ticker: "TS3", cik: "0000000003", source_keys_json: '["ts3"]', transcript_source: null });
+  ids.ts4 = watch({ subject: "TS4", display_name: "Testco Four Inc.", ticker: "TS4", cik: "0000000004", source_keys_json: '["ts4"]', transcript_source: null });
+  ids.aux = watch({ pipeline: "aux", subject: "syn_aux", display_name: "Synthco Aux Systems (Testco parts supplier; synthetic)", ticker: null, cik: null,
+    source_keys_json: '["syn_aux"]', aliases_json: "[]", ir_hosts_json: '["synthco.example.com"]', transcript_source: null });
+  ids.aux2 = watch({ pipeline: "aux", subject: "syn_aux2", display_name: "Synthco Two", ticker: "SYN2", cik: null, source_keys_json: '["syn_aux2"]',
+    aliases_json: "[]", ir_hosts_json: "[]", transcript_source: null });
+
+  // Zenith items: evFull's release and notice.
+  const item = (over) => {
+    const n = ++synRow;
+    const it = { source_key: "tst_releases", ticker: "TST", url: `https://testco.example.com/news/${n}`, title: `Testco synthetic item ${n}`, published: t(0),
+      nm_first_seen: t(0), ...over };
+    return Number(raw.prepare(`INSERT INTO items (nm_rowid, source_key, ticker, url, title, published, category, nm_first_seen, nm_notified, ingested_at, state,
+        attempts) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, 1, ?, 'pending', 0)`).run(300_000 + n, it.source_key, it.ticker, it.url, it.title, it.published,
+      it.nm_first_seen, it.nm_first_seen).lastInsertRowid);
+  };
+  const grade = (itemId, over) => {
+    const g = { ticker: "TST", score: 82, band: "digest", why: "Synthetic: the quarter's results.", event_type: "results", flags: "[]", graded_at: t(0), ...over };
+    const id = Number(raw.prepare(`INSERT INTO grades (item_id, ticker, run_id, rubric_version, model, score, band, why, note_hook, event_type, magnitude_usd,
+        magnitude_pct, read_source, confidence, flags, graded_at) VALUES (?, ?, 'syn-run', 'r-test', 'm', ?, ?, ?, NULL, ?, NULL, NULL, 1, 0.8, ?, ?)`)
+      .run(itemId, g.ticker, g.score, g.band, g.why, g.event_type, g.flags, g.graded_at).lastInsertRowid);
+    raw.prepare("UPDATE items SET state = 'graded', grade_id = ? WHERE id = ?").run(id, itemId);
+    return id;
+  };
+  ids.itemRelease = item({ title: "Testco Reports Third Quarter Fiscal 2026 Results", url: "https://testco.example.com/news/q3-fy2026-results",
+    published: t(-17 * H), nm_first_seen: t(-17 * H + 2) });
+  grade(ids.itemRelease, { score: 88, why: "Synthetic: Testco's third quarter results, revenue up 42%.", graded_at: t(-16 * H) });
+  ids.itemNotice = item({ title: "Testco to Report Third Quarter Fiscal 2026 Results on December 2, 2026", url: "https://testco.example.com/news/q3-notice",
+    published: t(-20 * 24 * H), nm_first_seen: t(-20 * 24 * H) });
+
+  const event = (over) => insertRow(d, "earnings_events", rows.event(over));
+  const text = (over) => insertRow(d, "earnings_texts", rows.text(over));
+  let claimN = 0;
+  const summary = (eventId, version, card, at, over = {}) => {
+    const claim = `00000000-0000-4000-8000-${String(++claimN).padStart(12, "0")}`;
+    return insertRow(d, "earnings_summaries", rows.summary({ event_id: eventId, version, stage: card.stage, format: card.format, claim_id: claim, submitted_at: at,
+      card_json: JSON.stringify(card), links_json: JSON.stringify(card.links), summary_sha: sha256(`${claim}:${version}`), words: 180, ...over }));
+  };
+
+  // evFull: TST, the previous evening (release 16:00 ET, first take 16:19 ET, call 16:30 ET, full 18:40 ET).
+  ids.evFull = event({ watch_id: ids.tst, state: "transcript_found", release_item_id: ids.itemRelease, notice_item_id: ids.itemNotice, release_kind: "coverage",
+    release_src: "sec", release_at: t(-17 * H), ingested_at: t(-17 * H + 2), release_text_at: t(-17 * H + 5), call_at: t(-16 * H - 30), call_at_source: "release",
+    transcript_seen_at: t(-15 * H), first_take_at: t(-16 * H - 41), full_at: t(-14 * H - 20), created_at: t(-20 * 24 * H), updated_at: t(-14 * H) });
+  insertRow(d, "earnings_event_items", rows.eventItem({ event_id: ids.evFull, item_id: ids.itemRelease, at: t(-17 * H + 2) }));
+  insertRow(d, "earnings_event_items", rows.eventItem({ event_id: ids.evFull, item_id: ids.itemNotice, role: "notice", src: "ir", at: t(-20 * 24 * H) }));
+  ids.textRelease = text({ event_id: ids.evFull, item_id: ids.itemRelease, url: PRESS_URL, fetched_at: t(-17 * H + 5), body: CARD_RELEASE });
+  ids.textTranscript = text({ event_id: ids.evFull, kind: "transcript", trust: "third_party", source: "stockanalysis", pipeline: null, item_id: null,
+    url: TRANSCRIPT_URL, title: "Earnings Call: Q3 2026", fetched_at: t(-15 * H), body: CARD_TRANSCRIPT });
+  ids.fullV1 = summary(ids.evFull, 1, coverageCard({ stage: "first_take", transcript: null }), t(-16 * H - 41));
+  const verdicts = [
+    { bullet: 1, id: "rev", kind: "money", item: "revenue", figures: ["$16.0M"], quote: "Revenue was $16.0 million", src: "release", verdict: "verified", accepted: true, text_id: ids.textRelease },
+    { bullet: 1, id: "gm", kind: "pct", item: "gross margin", figures: ["53.2%"], quote: "Gross margin was 53.2%", src: "release", verdict: "verified", accepted: true, text_id: ids.textRelease },
+    { bullet: 1, id: "gm_yy", kind: "pct", item: "gross margin change", figures: ["+5.1 pts"], quote: null, src: "calc", verdict: "derived", accepted: true },
+    { bullet: 3, id: "guide", kind: "money", item: "revenue outlook", quote: "between $17.0 million and $18.0 million", src: "release", verdict: "verified", accepted: true, text_id: ids.textRelease },
+    { bullet: 3, id: "orders", kind: "count", item: "widget orders", quote: "should double again in 2027", src: "transcript", verdict: "verified", accepted: true,
+      per_transcript: true, text_id: ids.textTranscript },
+    { bullet: 7, id: "cash", kind: "money", item: "cash", figures: ["$25.3M"], quote: "$25.3 million in cash and no debt", src: "release", verdict: "verified", accepted: true, text_id: ids.textRelease },
+  ];
+  const withheld = [{ bullet: 2, unit_text: "Backlog rose to $41.5M.", reasons: ["value_mismatch"], figures: ["$41.5M"] }];
+  ids.fullV2 = summary(ids.evFull, 2, coverageCard({ eight: true, withheldOn: 2, alert: "Withheld from the prints: adj. EBITDA" }), t(-14 * H - 20), {
+    verdicts_json: JSON.stringify(verdicts), withheld_json: JSON.stringify(withheld), detail_json: JSON.stringify(["Gross margin change: 53.2% - 48.1% = 5.1 pts"]),
+    flags_json: JSON.stringify([{ class: "per_transcript", bullet: 3 }]), figures_total: 9, figures_withheld: 1, quotes_total: 3, words: 214 });
+  insertRow(d, "earnings_actions", rows.action({ event_id: ids.evFull, summary_id: ids.fullV1, action: "mark_wrong", value: null, note: "Synthetic: the margin bridge was off.",
+    at: t(-16 * H) }));
+  insertRow(d, "earnings_fires", rows.fire({ event_id: ids.evFull, at: t(-17 * H + 6), session_id: "syn-card-1" }));
+  insertRow(d, "earnings_fires", rows.fire({ event_id: ids.evFull, stage: "full", reason: "transcript", at: t(-15 * H + 1), session_id: "syn-card-2" }));
+
+  // evFirst: TS2 first take this morning, no transcript yet.
+  ids.evFirst = event({ watch_id: ids.ts2, subject: "TS2", period_key: "FY2026Q3", period_label: "third quarter of 2026", state: "released", release_kind: "coverage",
+    release_src: "ir", release_at: t(-2 * H), ingested_at: t(-2 * H + 3), call_at: t(30), call_at_source: "release", first_take_at: t(-90),
+    created_at: t(-10 * 24 * H), updated_at: t(-90) });
+  text({ event_id: ids.evFirst, source: "ir", url: "https://ts2.example.com/news/q3-2026", title: "Testco Two third quarter", fetched_at: t(-2 * H + 4),
+    body: `${TS2_RELEASE} ${MARKER}` });
+  ids.firstV1 = summary(ids.evFirst, 1, coverageCard({ stage: "first_take", label: "third quarter of 2026", transcript: null, noGuidance: true,
+    press: "https://ts2.example.com/news/q3-2026" }), t(-90));
+
+  // evFlag: TS3 full card, marked wrong on the version it shows.
+  ids.evFlag = event({ watch_id: ids.ts3, subject: "TS3", period_key: "FY2026Q3", period_label: "third quarter of 2026", state: "transcript_found",
+    release_kind: "coverage", release_src: "sec", release_at: t(-8 * H), call_at: t(-7 * H - 30), first_take_at: t(-7 * H - 45), full_at: t(-5 * H),
+    created_at: t(-10 * 24 * H), updated_at: t(-5 * H) });
+  ids.flagV1 = summary(ids.evFlag, 1, coverageCard({ label: "third quarter of 2026", withheldOn: 1, alert: "Withheld from the prints: revenue",
+    transcript: "https://stockanalysis.com/stocks/ts3/transcripts/q3-2026/", press: "https://ts3.example.com/news/q3-2026" }), t(-5 * H),
+  { withheld_json: JSON.stringify([{ bullet: 1, unit_text: "Revenue $9.9M (+12% y/y)", reasons: ["not_found"], figures: ["$9.9M"] }]), figures_withheld: 1 });
+  insertRow(d, "earnings_actions", rows.action({ event_id: ids.evFlag, summary_id: ids.flagV1, action: "mark_wrong", value: null, note: "Synthetic: wrong quarter compared.",
+    at: t(-3 * H) }));
+
+  // evMissing: TS4, no period label, the transcript never appeared.
+  ids.evMissing = event({ watch_id: ids.ts4, subject: "TS4", period_key: "N2026-11-30", period_label: null, state: "transcript_missing", release_kind: "coverage",
+    release_src: "ir", release_at: t(-24 * H), call_at: t(-23 * H - 30), first_take_at: t(-23 * H - 40), created_at: t(-10 * 24 * H), updated_at: t(-60) });
+  ids.missingV1 = summary(ids.evMissing, 1, coverageCard({ stage: "first_take", label: null, transcript: null, press: "https://ts4.example.com/news/results" }), t(-23 * H - 40));
+
+  // evAux: syn_aux full card.
+  ids.evAux = event({ watch_id: ids.aux, pipeline: "aux", subject: "syn_aux", period_key: "FY2026Q3", period_label: "third quarter of 2026", state: "transcript_found",
+    release_kind: "aux", release_src: "ir", release_at: t(-3 * H), call_at: t(-2 * H), first_take_at: t(-170), full_at: t(-50), created_at: t(-10 * 24 * H), updated_at: t(-50) });
+  text({ event_id: ids.evAux, pipeline: "aux", item_id: null, source: "ir", url: "https://synthco.example.com/news/q3-2026", title: "Synthco Aux third quarter",
+    fetched_at: t(-170), body: CARD_AUX_RELEASE });
+  ids.auxV1 = summary(ids.evAux, 1, auxCard({ stage: "first_take" }), t(-170));
+  ids.auxV2 = summary(ids.evAux, 2, auxCard(), t(-50));
+
+  // evPending: syn_aux2 released, no summary yet.
+  ids.evPending = event({ watch_id: ids.aux2, pipeline: "aux", subject: "syn_aux2", period_key: "FY2026Q3", period_label: "third quarter of 2026", state: "released",
+    release_kind: "aux", release_src: "ir", release_at: t(-2 * H), created_at: t(-2 * H), updated_at: t(-2 * H) });
+
+  // evOld: TST, the quarter before (a past quarter on the company page).
+  ids.evOld = event({ watch_id: ids.tst, period_key: "FY2026Q2", period_label: "second quarter of fiscal 2026", state: "closed", release_kind: "coverage",
+    release_src: "sec", release_at: t(-91 * 24 * H), call_at: t(-91 * 24 * H + 30), full_at: t(-90 * 24 * H), created_at: t(-100 * 24 * H), updated_at: t(-80 * 24 * H) });
+  ids.oldV1 = summary(ids.evOld, 1, coverageCard({ label: "second quarter of fiscal 2026" }), t(-90 * 24 * H));
+
+  if (upcoming) {
+    // Expected in 7 days (ET date), beside a graded notice of the same day: the Next up row opens the event page.
+    const day = new Date(Date.parse(now) + 7 * 24 * 3_600_000).toISOString().slice(0, 10);
+    const [y, mo, dd] = day.split("-").map(Number);
+    const words = `${["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"][mo - 1]} ${dd}, ${y}`;
+    ids.itemNextNotice = item({ title: `Testco to Report Fourth Quarter Fiscal 2026 Results on ${words}`, url: "https://testco.example.com/news/q4-notice",
+      published: t(-24 * H), nm_first_seen: t(-24 * H) });
+    grade(ids.itemNextNotice, { score: 72, why: "Synthetic: the results date.", event_type: "earnings_date", flags: '["group:earnings_calendar"]', graded_at: t(-23 * H) });
+    ids.evNext = event({ watch_id: ids.tst, period_key: "FY2026Q4", period_label: "fourth quarter of fiscal 2026", state: "expected", expected_date: day,
+      expected_time: "after the close", notice_item_id: ids.itemNextNotice, created_at: t(-24 * H), updated_at: t(-24 * H) });
+    insertRow(d, "earnings_event_items", rows.eventItem({ event_id: ids.evNext, item_id: ids.itemNextNotice, role: "notice", src: "ir", at: t(-24 * H) }));
+    ids.evAuxNext = event({ watch_id: ids.aux2, pipeline: "aux", subject: "syn_aux2", period_key: "FY2026Q4", period_label: "fourth quarter of 2026", state: "expected",
+      expected_date: new Date(Date.parse(now) + 9 * 24 * 3_600_000).toISOString().slice(0, 10), created_at: t(-24 * H), updated_at: t(-24 * H) });
+  }
+
+  if (hostile) {
+    const X = HOSTILE;
+    ids.bad = watch({ pipeline: "aux", subject: "syn_bad", display_name: `${X.img} Evil & Co`, ticker: null, cik: null, source_keys_json: '["syn_bad"]',
+      aliases_json: "[]", ir_hosts_json: "[]", transcript_source: null });
+    ids.evBad = event({ watch_id: ids.bad, pipeline: "aux", subject: "syn_bad", period_key: "FY2026Q3", period_label: X.script, state: "transcript_found",
+      release_kind: "aux", release_src: "ir", release_at: t(-4 * H), call_at: t(-3 * H), created_at: t(-4 * H), updated_at: t(-60) });
+    ids.textBad = text({ event_id: ids.evBad, pipeline: "aux", item_id: null, source: "ir", url: X.data, title: X.script, fetched_at: t(-4 * H), body: `${MARKER} ${X.script}` });
+    const card = { format: "aux", stage: "full", period_label: X.script, alert: X.img,
+      bullets: [bullet(1, X.script, `${X.img} ${X.amp}`, { withheld_note: X.script }), bullet(2, X.img, X.js, { lines: [X.script, X.img] }),
+        bullet(3, "Takeaways", `(${X.script})`), bullet(4, "Released", X.amp), bullet(5, X.amp, "")],
+      links: { transcript: { url: X.js, label: X.img, source: X.img }, press_release: { url: X.http, label: X.script } } };
+    ids.badV1 = summary(ids.evBad, 1, card, t(-60), {
+      verdicts_json: JSON.stringify([{ bullet: 1, id: X.script, item: X.img, figures: [X.amp], quote: X.script, src: "release", verdict: X.img, accepted: true, text_id: ids.textBad }]),
+      withheld_json: JSON.stringify([{ bullet: 1, unit_text: X.script, reasons: [X.img, X.js], figures: [X.amp] }]),
+      detail_json: JSON.stringify([X.script, X.img]), flags_json: JSON.stringify([{ class: X.script }, X.img]) });
+    insertRow(d, "earnings_actions", rows.action({ event_id: ids.evBad, summary_id: ids.badV1, action: "mark_wrong", value: null, note: X.script, at: t(-30) }));
+    insertRow(d, "earnings_actions", rows.action({ event_id: ids.evBad, action: "paste_url", value: null, url: X.js, kind: "transcript", note: X.img, at: t(-20) }));
+  }
+  return ids;
+}
+
 // --- The earnings cron stage ------------------------------------------------------------------------
 // A D1 wrapper that counts round trips: each .all()/.first()/.run()/.raw() outside a batch is 1, and each
 // batch() call is 1 however many statements it holds. log: [sql] per round trip ("batch: <n>" for a batch).

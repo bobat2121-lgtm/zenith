@@ -559,7 +559,7 @@ test("EAPI-8: GET /v1/earnings: params, filters, the event view (metadata only),
     assert.deepEqual((await list(env, "?ticker=TS2")).json.events, []);
     const tst = all.json.events.find((e) => e.event_id === ids.evTst);
     assert.deepEqual(Object.keys(tst), ["event_id", "pipeline", "subject", "display_name", "ticker", "period_label", "state", "release_at", "call_at",
-      "first_take_at", "full_at", "transcript", "latest"]);
+      "first_take_at", "full_at", "transcript", "latest", "expected_date", "expected_time"]);
     assert.deepEqual(tst.transcript, { seen_at: iso(NOW - 10 * MIN), url: "https://stockanalysis.com/stocks/tst/transcripts/1-q3-2026/", source: "stockanalysis" });
     assert.equal(tst.latest.summary_id, ids.summary);
     assert.equal(tst.latest.marked_wrong, false);
@@ -578,7 +578,10 @@ test("EAPI-8: GET /v1/earnings: params, filters, the event view (metadata only),
     const v = await list(env, `?view=event&e=${ids.evTst}`);
     assert.equal(v.status, 200);
     const keys = Object.keys(v.json);
-    for (const k of ["mode", "event_id", "latest", "versions", "facts", "detail", "texts", "fires", "actions", "timing"]) assert.ok(keys.includes(k), k);
+    for (const k of ["mode", "event_id", "latest", "versions", "facts", "detail", "texts", "fires", "actions", "timing", "notice_item_id", "release_item_id"]) assert.ok(keys.includes(k), k);
+    assert.deepEqual([v.json.release_item_id, v.json.notice_item_id], [9001, null], "the event's items (the portal's item links)");
+    const ts2 = await list(env, `?view=event&e=${ids.evTs2}`);
+    assert.deepEqual([ts2.json.expected_date, ts2.json.expected_time, ts2.json.notice_item_id, ts2.json.release_item_id], ["2026-03-24", "4:30 p.m. ET", 9002, null]);
     assert.equal(v.json.versions.length, 1);
     assert.equal(v.json.versions[0].marked_wrong, true);
     assert.deepEqual(v.json.versions[0].counts, { figures_total: 2, figures_withheld: 0, quotes_total: 0, quotes_withheld: 0 });

@@ -384,13 +384,23 @@ export function coverageEvents(entries, { today, tickers = null, days = NEXT_DAY
 // event ("... to Announce ... Results" and "... Earnings Call"). The row keeps a time if any has one and the shortest
 // title, or for earnings a derived "Q2 FY2027 results and call" when every title names the same quarter and year.
 // The generic "Event" type merges only when one title holds the other (two unrelated items stay two rows).
+// Earnings (EARNINGS not off): an entry from earnings_events carries eid (its event id). When the confirmed-entry rule
+// drops such an entry (an expected earnings event beside a graded notice of the same name, type and day), the first
+// matching confirmed entry carries that eid instead, so its row opens the event page; entries without eid are as before.
 const norm = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
-function dedupe(events) {
+const covers = (c, e) => c.key === e.key && c.type === e.type && (e.part ? c.date >= e.part[0] && c.date <= e.part[1] : c.date === e.date);
+export function dedupe(list) {
+  const carry = new Map();
+  for (const e of list) {
+    if (e.confirmed || !e.eid) continue;
+    const c = list.find((x) => x.confirmed && covers(x, e));
+    if (c && !c.eid && !carry.has(c)) carry.set(c, e.eid);
+  }
+  const events = carry.size ? list.map((e) => (carry.has(e) ? { ...e, eid: carry.get(e) } : e)) : list;
   const confirmed = events.filter((e) => e.confirmed);
   const groups = new Map();
   for (const e of events) {
-    if (!e.confirmed && confirmed.some((c) => c.key === e.key && c.type === e.type
-      && (e.part ? c.date >= e.part[0] && c.date <= e.part[1] : c.date === e.date))) continue;
+    if (!e.confirmed && confirmed.some((c) => covers(c, e))) continue;
     const k = `${e.key}|${e.date}|${e.type}|${e.approx || ""}|${e.pk || ""}`;
     if (!groups.has(k)) groups.set(k, []);
     const g = groups.get(k);
@@ -427,12 +437,15 @@ export function earningsTitle(titles) {
   return `Q${q} ${fiscal ? "FY" : ""}${y} results${call ? " and call" : ""}`;
 }
 
+// A row (or a merged group) holding an earnings event (eid) opens its event page; any other keeps its item link.
+const eventLink = (eid) => `/p/earnings?e=${eid}`;
 function merge(g) {
-  if (g.length === 1) return g[0];
+  const eid = g.find((e) => e.eid)?.eid;
+  if (g.length === 1) return eid ? { ...g[0], href: eventLink(eid) } : g[0];
   const derived = g[0].type === "Earnings" ? earningsTitle(g.map((e) => e.title)) : null;
   const src = [...g].sort((a, b) => a.title.length - b.title.length)[0];
   return { ...src, title: derived || src.title, time: src.time || g.find((e) => e.time)?.time || null,
-    confirmed: g.some((e) => e.confirmed), href: src.href || g.find((e) => e.href)?.href || null };
+    confirmed: g.some((e) => e.confirmed), href: eid ? eventLink(eid) : src.href || g.find((e) => e.href)?.href || null, ...(eid ? { eid } : {}) };
 }
 
 // Date, then exact before approximate, then (part-of-month rows, all dated today once their part has begun) one run
@@ -594,11 +607,13 @@ export function earningsEvents(rows, { today, days = NEXT_DAYS, pipeline = "cove
     const e = earningsEntry(r);
     if (!e || e.start < today || e.start > to) continue;
     const aux = pipeline === "aux";
+    // The row opens the event page (/p/earnings?e=<id>) when the id is a positive integer.
+    const eid = Number.isInteger(r.id) && r.id > 0 ? r.id : null;
     out.push({
       date: e.start, approx: null, ticker: aux ? r.watch_ticker || null : r.subject, key: String(r.subject || ""),
       name: aux ? shortName(r.display_name) || String(r.subject) : coName(r.subject), type: "Earnings",
       title: `${r.period_label || "Quarterly"} results${r.state === "expected" ? "" : " and call"}`, time: e.time || null,
-      confirmed: r.state !== "expected", part: null, href: null,
+      confirmed: r.state !== "expected", part: null, href: eid ? eventLink(eid) : null, ...(eid ? { eid } : {}),
     });
   }
   return out;
