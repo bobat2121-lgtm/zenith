@@ -18,6 +18,8 @@ import { denied } from "./portal-stub.js";
 import { fmtAge, etParts } from "./et.js";
 // Eclipse: Next up (the corporate events of the next 30 days, per tab), the rail and the phone strip.
 import { loadNextUp, nextUpRail, nextUpStrip } from "./portal-nextup.js";
+// Earnings summaries (EARNINGS=summarize only): the band of recent results after the Next up strip, the view's last read.
+import { earningsBand } from "./portal-earnings.js";
 
 export const MODES = [["foryou", "For You"], ["latest", "Latest"]];
 // For You's one line on both tabs, and the name the page gives it.
@@ -212,10 +214,11 @@ function feedView(key) {
     // Next up (fail-open inside: a failed read leaves that part out).
     const nu = await loadNextUp(vctx, page.kind).catch(() => null);
     const strip = nu ? nextUpStrip(nu, { now }) : null;
+    const band = await earningsBand(vctx, { pipeline: page.kind });
     const rail = (items) => html`${items && st.mode === "foryou" ? countsTile(items) : ""}${nu ? nextUpRail(nu, { now }) : ""}`;
     if (!data) {
       return { title: page.title, active: key, head, rail: rail(null),
-        body: html`${strip ? strip.strip : ""}<p class="empty">${page.name} feed unavailable. Try again.</p>${strip ? strip.sheet : ""}` };
+        body: html`${strip ? strip.strip : ""}${band}<p class="empty">${page.name} feed unavailable. Try again.</p>${strip ? strip.sheet : ""}` };
     }
     const ctx = { now, returnTo, grade: vctx.grade ?? null };
     const items = data.items;
@@ -229,7 +232,7 @@ function feedView(key) {
       ? html`<p><a class="loadmore" href="${hrefOf(page.path, { ...st, limit: st.limit + PAGE_SIZE })}">Load more</a></p>` : "";
     const empty = html`<p class="empty">Nothing here yet. The grader routine runs hourly; ungraded items show in Latest.</p>`;
     return { title: page.title, active: key, head, rail: rail(items),
-      body: html`${strip ? strip.strip : ""}${cards.length ? cards : empty}${more}${strip ? strip.sheet : ""}` };
+      body: html`${strip ? strip.strip : ""}${band}${cards.length ? cards : empty}${more}${strip ? strip.sheet : ""}` };
   };
 }
 

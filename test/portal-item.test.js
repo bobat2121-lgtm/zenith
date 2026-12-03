@@ -228,7 +228,7 @@ function walk(start) {
   return seen;
 }
 test("PI-7: the import walk: no forbidden module, no env.NEWS, no fetch(; portal.js imports portal-item.js only", () => {
-  assert.deepEqual(importsOf("portal-item.js").sort(), ["et.js", "grade-current.js", "item-record.js", "portal-html.js", "portal-item-checks.js", "portal-item-reads.js", "portal-item-text.js", "portal-stub.js"]);
+  assert.deepEqual(importsOf("portal-item.js").sort(), ["et.js", "grade-current.js", "item-record.js", "portal-earnings.js", "portal-html.js", "portal-item-checks.js", "portal-item-reads.js", "portal-item-text.js", "portal-stub.js"]);
   assert.deepEqual(importsOf("item-record.js").sort(), ["dup-fold.js", "grade-current.js", "lib.js", "view-switches.js"]);
   for (const start of ["portal-item.js", "item-record.js"]) {
     const set = walk(start);

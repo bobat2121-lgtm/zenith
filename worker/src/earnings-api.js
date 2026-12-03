@@ -387,6 +387,7 @@ export async function earningsSummary(env, request) {
 // Events with their newest full-source text (url and source only) and their latest summary. Never a text body.
 const eventsSql = (where, tail) => `SELECT e.id AS event_id, e.pipeline, e.subject, w.display_name, w.ticker, e.period_key, e.period_label, e.state,
   e.release_at, e.ingested_at, e.call_at, e.call_at_source, e.first_take_at, e.full_at, e.transcript_seen_at,
+  e.expected_date, e.expected_time, e.notice_item_id, e.release_item_id,
   tx.url AS tr_url, tx.source AS tr_source,
   s.id AS summary_id, s.version, s.stage, s.card_json, s.submitted_at,
   EXISTS (SELECT 1 FROM earnings_actions a WHERE a.event_id = e.id AND a.action = 'mark_wrong' AND a.summary_id = s.id) AS marked_wrong
@@ -417,6 +418,8 @@ function listOut(r) {
     transcript: r.tr_url != null ? { seen_at: r.transcript_seen_at ?? null, url: r.tr_url, source: r.tr_source } : null,
     latest: r.summary_id != null ? { summary_id: r.summary_id, version: r.version, stage: r.stage, card, submitted_at: r.submitted_at,
       marked_wrong: Boolean(Number(r.marked_wrong)), markdown: card ? cardMarkdown(card, { transcriptState: r.state }) : null } : null,
+    // The notice's date and time words (an expected event's day on the portal list).
+    expected_date: r.expected_date ?? null, expected_time: r.expected_time ?? null,
   };
 }
 
@@ -526,6 +529,8 @@ export async function earningsRoute(env, url) {
   });
   return json({
     mode, ...listOut(row),
+    // The event's notice and release items (zenith item ids; the portal's event page links them).
+    notice_item_id: row.notice_item_id ?? null, release_item_id: row.release_item_id ?? null,
     versions: (versions?.results || []).map((s) => ({ summary_id: s.summary_id, version: s.version, stage: s.stage, submitted_at: s.submitted_at,
       words: s.words, counts: { figures_total: s.figures_total, figures_withheld: s.figures_withheld, quotes_total: s.quotes_total,
         quotes_withheld: s.quotes_withheld }, flags: parse(s.flags_json, []), withheld: parse(s.withheld_json, []), marked_wrong: Boolean(Number(s.marked_wrong)) })),

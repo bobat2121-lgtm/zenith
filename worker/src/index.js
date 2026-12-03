@@ -142,7 +142,7 @@ import { earningsAdmin, earningsAdminRoute } from "./earnings-admin.js"; // EARN
 import { earningsCalendar } from "./earnings-calendar.js"; // EARNINGS: expected and released earnings events on GET /v1/calendar (app and admin roles)
 import { earningsOn } from "./earnings-mode.js";
 import { earningsClaim, earningsSummary, earningsRoute } from "./earnings-api.js"; // EARNINGS: the routine's claim and summary routes, the read route
-import { earningsActionRoute } from "./earnings-actions.js"; // EARNINGS: the owner's actions on an event
+import { earningsActionRoute, earningsAction } from "./earnings-actions.js"; // EARNINGS: the owner's actions on an event (also the portal's)
 import { logoAdmin } from "./logo-admin.js"; // Eclipse: approve a portal logo (admin); the portal reads them (portal-logo.js)
 import { ownerGradesOn, hasOwnerScore, parseOwnerScore, storedOwnerLabel, ownerLiftOf, scaleRoute, tuneStateRoute, overOwnerBudget, ownerFloorSql } from "./owner-grades.js"; // Owner grades 1-100, upward only (dark: OWNER_GRADES=on)
 
@@ -893,7 +893,10 @@ export default {
       return portal(request, env, url, { feedback: (b, w) => feedback(env, b, w), auxFeedback: (b, w) => auxFeedback(env, b, w),
         tickers: COVERED.tickers, muted: MUTED_SQL, wide: WIDE_LIST, ctx, recDecide: (b, w) => recDecide(env, b, w), recsOn: recsOn(env), ownerOn: ownerGradesOn(env),
         // The Coverage and Auxiliary tabs read the very handlers GET /v1/feed and /v1/aux/feed answer with (the app's data).
-        feeds: ledgerDeps(env).feeds });
+        feeds: ledgerDeps(env).feeds,
+        // EARNINGS: /p/earnings reads the GET /v1/earnings handler (never a text body); its owner forms post to the action
+        // handler with the portal sign-in (earnings_actions.via records portal).
+        earnings: { get: (qs) => earningsRoute(env, new URL(`https://zenith.internal/v1/earnings?${qs}`)), action: (b, w) => earningsAction(env, b, w) } });
     }
     if (url.pathname === "/m" || url.pathname.startsWith("/m/")) {
       return mobile(request, env, url, { feedback: (body, w) => feedback(env, body, w), tickers: COVERED.tickers });

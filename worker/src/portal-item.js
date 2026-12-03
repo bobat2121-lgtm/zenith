@@ -24,6 +24,7 @@ import { ledgerUniverse } from "./grade-current.js";
 import { readsPart } from "./portal-item-reads.js"; // MORE_VIEW: what the grader read with more
 import { documentsPart, leftOutPart } from "./portal-item-text.js"; // document store (DOC_STORE), cut record (CUT_MANIFEST)
 import { checksPart } from "./portal-item-checks.js"; // CHECKS_PAGE: check results, after the shadow
+import { itemEarnings } from "./portal-earnings.js"; // EARNINGS=summarize only: a release's "Results summary" after Grades
 
 const PATH = "/p/item";
 const NOT_FOUND = { title: "Item", active: "", body: html`<p class="empty">No such item.</p>`, status: 404 };
@@ -258,9 +259,10 @@ export async function itemView(vctx) {
   const scores = new Map(grades.map((g) => [`${g.pipeline}:${g.grade_id}`, g.score]));
   const cut = rec.truncated.grades || rec.twin?.truncated?.grades;
   const cutLabels = rec.truncated.labels || rec.twin?.truncated?.labels;
+  const section = await itemEarnings(vctx, { kind: q.kind, id: q.id });
   const body = html`${theCard(rec, ctx)}
 <h2>Grades (${grades.length})</h2>
-${grades.length ? grades.map((g) => gradeCard(g, ctx)) : html`<p class="empty">No grade yet.</p>`}${cut ? html`<p class="meta">More grades are stored; showing the newest.</p>` : ""}
+${grades.length ? grades.map((g) => gradeCard(g, ctx)) : html`<p class="empty">No grade yet.</p>`}${cut ? html`<p class="meta">More grades are stored; showing the newest.</p>` : ""}${section}
 <h2>Labels (${labels.length})</h2>
 ${labels.length ? labels.map((f) => labelLine(f, scores)) : html`<p class="empty">No label yet.</p>`}${cutLabels ? html`<p class="meta">More labels are stored; showing the newest.</p>` : ""}
 <h2>Record</h2>

@@ -332,6 +332,43 @@ main{padding:0 16px 24px}.bare main{padding:24px 16px}.app>footer{grid-column:1;
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
 `;
 
+// Earnings summaries (EARNINGS not off): the earnings card, band, list and event page. Emitted after STYLE in the same
+// style element, only while EARNINGS is not off, so an off page keeps its bytes. Every selector carries an "earn-"
+// class; the shell tokens only (dark look); the reduced-motion rule above covers it (its !important).
+export const EARN_STYLE = `.earn-card{padding:16px 18px 14px;animation:enter 280ms var(--ease) both}
+.earn-card.earn-flag{border-color:rgba(255,69,58,.38)}
+.earn-hd{display:grid;grid-template-columns:44px minmax(0,1fr) auto;column-gap:12px;align-items:center}
+.earn-av{position:relative;width:44px;height:44px}.earn-av .pic{position:absolute;inset:0}.earn-av .pic.mono{font-size:13px}
+.earn-chips{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+.ev2.earn-bad{color:#FFB0A8;background:rgba(255,69,58,.10);border-color:rgba(255,69,58,.40)}
+.earn-card .earn-t{margin:10px 0 2px;font-size:17px;line-height:1.3;letter-spacing:-.008em}
+.earn-alert{margin:8px 0 0;padding:8px 12px;border-radius:10px;background:rgba(255,69,58,.10);border:1px solid rgba(255,69,58,.35);color:#FFD2CD;font-size:13.5px;font-weight:600}
+.earn-b{list-style:none;margin:10px 0 0;padding:0}.earn-b>li{position:relative;padding:6px 0 6px 28px;font-size:14px;line-height:1.5;color:var(--text2);overflow-wrap:anywhere}.earn-b>li+li{border-top:1px solid var(--line)}.earn-b b{color:var(--text);font-weight:600}
+.earn-n{position:absolute;left:0;top:8px;width:19px;height:19px;border-radius:50%;display:grid;place-items:center;font-size:11px;font-weight:700;color:var(--text3);background:rgba(255,255,255,.06)}
+.earn-pend{color:var(--text3);font-style:italic}
+.earn-wh{margin-left:6px;font-size:12px;color:var(--gold)}
+.earn-l{margin:4px 0 0;padding-left:16px}
+.earn-more>summary{min-height:44px;display:flex;align-items:center;cursor:pointer;font-size:13px;font-weight:600;color:var(--text2)}.earn-more>.earn-b{margin-top:0}
+.earn-links{margin:12px 0 0;padding-top:10px;border-top:1px solid var(--line2);font-size:13.5px;font-weight:600;color:var(--text3)}
+.earn-band{margin:0 0 18px;max-width:760px}
+.earn-row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:start}.earn-row>.earn-card{margin:0}
+.earn-row .earn-hd{grid-template-columns:44px minmax(0,1fr)}.earn-row .earn-chips{grid-column:2;justify-content:flex-start;margin-top:6px}
+.earn-src li,.earn-past li{margin:6px 0;overflow-wrap:anywhere}.earn-ok{color:#7FE0A6;font-weight:700}
+.earn-tw{overflow-x:auto}.earn-tw th,.earn-tw td{white-space:nowrap;font-size:13px}
+.earn-jump{display:flex;gap:18px;flex-wrap:wrap;margin:4px 0 14px;font-size:13.5px;font-weight:600}.earn-jump a{min-height:44px;display:inline-flex;align-items:center}
+.earn-sec>summary{min-height:44px;cursor:pointer}.earn-sec>summary h2{display:inline}
+.earn-f{display:grid;gap:10px;max-width:560px;margin:0 0 18px}.earn-f input,.earn-f textarea{width:100%;min-height:44px;font:inherit;font-size:16px;padding:6px 12px;border-radius:10px;border:1px solid var(--line2);background:rgba(0,0,0,.25);color:var(--text)}.earn-f select{width:100%;font-size:16px}
+.earn-f label{display:grid;gap:4px;font-size:13.5px;font-weight:600;color:var(--text2)}.earn-f .go{margin-left:0;justify-self:start}.earn-f .meta{margin:0}
+@media (max-width:899px){
+.earn-row{display:flex;gap:10px;overflow-x:auto;scroll-snap-type:x mandatory;scroll-padding:0 16px;padding:2px 16px 8px;margin:0 -16px;scrollbar-width:none;overscroll-behavior-x:contain}.earn-row::-webkit-scrollbar{display:none}.earn-row>.earn-card{flex:0 0 min(86vw,420px);scroll-snap-align:start;margin:0;align-self:start}
+.earn-card{padding:14px 14px 12px;border-radius:16px}
+.earn-hd,.earn-row .earn-hd{grid-template-columns:40px minmax(0,1fr)}.earn-av{width:40px;height:40px}.earn-chips,.earn-row .earn-chips{grid-column:1/-1;justify-content:flex-start;margin-top:8px}
+.earn-b>li{font-size:13.5px}
+}
+`;
+// The More entry for /p/earnings (page({ earnings: true })), appended after Recommendations.
+export const EARN_LINK = Object.freeze(["earnings", "Earnings", "/p/earnings"]);
+
 // The zones and the label map the panel script uses. LABEL_MAP is score-bands.js OWNER_LABEL_MAP (a test asserts they
 // agree; this module stays inside the brief's import closure, which does not hold score-bands.js).
 export const LABEL_MAP = Object.freeze([[90, "high"], [70, "medium"], [30, "low"], [1, "noise"]]);
@@ -674,8 +711,12 @@ export function eyebrowDate(now = Date.now()) {
 // never changes.
 // head: markup beside the title (the feed tabs' For You / Latest switch); rail: the laptop right rail (the feed
 // tabs' counts and Next up), hidden below 1240 px, where the page body carries its own strip.
-export function page({ title, active = "", body, nonce, mode = "", bare = false, recs = false, head = "", rail = "", now = Date.now() }) {
-  const nav = recs === true ? [...NAV, ["recs", "Recommendations", "/p/recs"]] : NAV;
+// earnings: true only while EARNINGS is not off (portal.js passes earningsOn(env)); it appends the Earnings link
+// (EARN_LINK) to the local nav copy, after Recommendations, and EARN_STYLE after STYLE in the one style element. Absent
+// or anything but true: the page as before, byte for byte. Bare pages never carry either.
+export function page({ title, active = "", body, nonce, mode = "", bare = false, recs = false, head = "", rail = "", now = Date.now(), earnings = false }) {
+  const base = recs === true ? [...NAV, ["recs", "Recommendations", "/p/recs"]] : NAV;
+  const nav = earnings === true ? [...base, EARN_LINK] : base;
   const tabs = nav.filter(([k]) => TABS.includes(k));
   const more = nav.filter(([k]) => !TABS.includes(k));
   // A page under More marks "More" as current; the menu stays closed, so it never covers the page on open.
@@ -692,7 +733,7 @@ export function page({ title, active = "", body, nonce, mode = "", bare = false,
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Zenith">
 <title>${title ? `${title} · Zenith` : "Zenith"}</title>
-<style nonce="${nonce}">${raw(STYLE)}</style></head>
+<style nonce="${nonce}">${raw(STYLE)}${earnings === true && !bare ? raw(EARN_STYLE) : ""}</style></head>
 <body${bare ? html` class="bare"` : ""}><div class="corona" aria-hidden="true"><div class="disc"></div></div>
 <div class="app">${bare ? "" : html`<div class="sidecol"><nav class="side" aria-label="Sections">${brand}${tabs.map(navLink(active, true))}<p class="more-h">More</p>${more.map(navLink(active))}</nav></div>
 <div class="mhead">${brand}<a class="sbtn" href="/p/search" aria-label="Search">${ICON.search}</a></div>`}
