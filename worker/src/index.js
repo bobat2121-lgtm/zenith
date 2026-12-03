@@ -651,11 +651,12 @@ async function feedback(env, body, who) {
   const prev = await env.DB.prepare("SELECT id, label, reason FROM feedback WHERE item_id = ? AND ticker = ? ORDER BY id DESC LIMIT 1")
     .bind(itemId, labelTicker).first();
   const now = Date.now();
+  // Both inserts name the universe (lib.js universeOf, u1 today), as the column default would give it.
   const res = own
     ? await env.DB.prepare("INSERT INTO feedback (item_id, label, note, grade_id, ticker, reason, created_at, owner_score, universe_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
       .bind(itemId, label, note, grade?.id ?? null, labelTicker, why.reason, nowIso(now), own.owner_score, universeOf(who)).run()
-    : await env.DB.prepare("INSERT INTO feedback (item_id, label, note, grade_id, ticker, reason, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
-      .bind(itemId, label, note, grade?.id ?? null, labelTicker, why.reason, nowIso()).run();
+    : await env.DB.prepare("INSERT INTO feedback (item_id, label, note, grade_id, ticker, reason, created_at, universe_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+      .bind(itemId, label, note, grade?.id ?? null, labelTicker, why.reason, nowIso(), universeOf(who)).run();
   await audit(env.DB, who, {
     action: "label", target_kind: "coverage_item", target_id: `${itemId}:${labelTicker}`,
     before: prev ? { feedback_id: prev.id, label: prev.label, reason: prev.reason } : null,
