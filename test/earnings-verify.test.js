@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { verifySummary, calcKindE, cardFigures, valueMatches, halfUnit, VERIFIER_VERSION } from "../worker/src/earnings-verify.js";
+import { verifySummary, calcKindE, cardFigures, valueMatches, halfUnit, quoteMultiples, VERIFIER_VERSION } from "../worker/src/earnings-verify.js";
 import { cardMarkdown } from "../worker/src/earnings-format.js";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -43,8 +43,8 @@ test("EV-0: the verifier loads in plain Node, imports only the allowed modules, 
   const run = spawnSync(process.execPath, ["-e", "import('./worker/src/earnings-verify.js').then((m) => console.log(typeof m.verifySummary, m.VERIFIER_VERSION))"],
     { cwd: ROOT, encoding: "utf8" });
   assert.equal(run.status, 0, run.stderr);
-  assert.equal(run.stdout.trim(), "function ev1");
-  assert.equal(VERIFIER_VERSION, "ev1");
+  assert.equal(run.stdout.trim(), "function ev2");
+  assert.equal(VERIFIER_VERSION, "ev2");
   assert.deepEqual(importsOf("earnings-verify.js").sort(), ["./earnings-detect.js", "./earnings-format.js", "./grade-figures.js", "./quote-match.js"]);
   assert.deepEqual(importsOf("earnings-format.js"), []);
   assert.deepEqual(importsOf("earnings-detect.js"), ["./et.js"]);
@@ -445,4 +445,316 @@ test("EV-17: a huge token is refused quickly", () => {
   assert.ok(Date.now() - t < 2000, `took ${Date.now() - t} ms`);
   assert.equal(r.ok, false);
   assert.ok(classes(r).includes("words"));
+});
+
+// --- Multiples ---------------------------------------------------------------------------------------------------
+// Synthetic multiples appended to the release, and one to the remarks of the other company (entity check failed).
+const MULTIPLES = "\nWidget orders grew nearly 12x year-over-year. Gizmo bookings grew nearly 4x year-over-year. "
+  + "Testsat users grew 14 times over the year. Testco now serves 12 cities. Testco orders were 1.5x the quarter's revenue.\n";
+const withMultiples = () => TEXTS.map((t) => (t.kind === "release" ? { ...t, body: t.body + MULTIPLES }
+  : t.kind === "remarks" ? { ...t, body: `${t.body}\nOthercorp volume grew 12x year-over-year.\n` } : t));
+const ORDERS_X = { id: "orders_x", kind: "multiple", value: 12, quote: "Widget orders grew nearly 12x year-over-year", src: "release" };
+// Bullet 2 with a clause appended and facts added, checked against the texts with the multiples.
+function withB2(append, facts = [], { texts = withMultiples() } = {}) {
+  const s = cov();
+  bullet(s, 2).text += append;
+  bullet(s, 2).facts.push(...facts.map(clone));
+  return verify(s, { texts });
+}
+const figFails = (r) => r.failures.map((f) => [f.bullet, f.reason, f.snippet]);
+const verdictIn = (r, id) => r.verdicts.find((v) => v.id === id);
+
+test("EV-18: a card multiple rests on a multiple fact whose quote states the same multiple", () => {
+  // The quote side: a number followed by x (or the sign U+00D7) or by the word times; nothing glued before it.
+  assert.deepEqual(quoteMultiples("grew 12x, 2.5\u00d7 and 14 times; 1,000x; 3.0x").map((m) => m.value), [12, 2.5, 14, 1000, 3]);
+  assert.deepEqual(quoteMultiples("a12x, 12xyz, three times, 12 timestamps, v2.5x"), []);
+  assert.deepEqual(quoteMultiples("grew 14x").map((m) => m.value), [14], "no 4x inside 14x");
+  // The card side marks a multiple (even one below 10) and keeps its qualifier.
+  assert.deepEqual(cardFigures("orders up ~12x y/y; 12 sites; nearly 4x").map((f) => [f.text, Boolean(f.multiple), f.qual]),
+    [["12x", true, "about"], ["12", false, null], ["4x", true, "about"]]);
+
+  // Passes: the same number, with or without a qualifier; "times" in the quote; a multiple below 10.
+  for (const shown of ["~12x", "nearly 12x", "almost 12x", "12x", "12.0x"]) {
+    const r = withB2(`; widget orders up ${shown} y/y`, [ORDERS_X]);
+    assert.deepEqual(r.failures, [], shown);
+    const v = verdictIn(r, "orders_x");
+    assert.deepEqual([v.verdict, v.accepted, v.E, v.text_id], ["verified", true, 12, 31]);
+    assert.deepEqual(v.figures, [shown.replace(/^\D+/, "")]);
+  }
+  assert.deepEqual(withB2("; Testsat users up 14x", [{ id: "users_x", kind: "multiple", value: 14, quote: "Testsat users grew 14 times over the year", src: "release" }]).failures, []);
+  const small = withB2("; gizmo bookings up nearly 4x", [{ id: "book_x", kind: "multiple", value: 4, quote: "Gizmo bookings grew nearly 4x year-over-year", src: "release" }]);
+  assert.deepEqual(small.failures, []);
+  assert.equal(small.counts.figures_total, verify(cov()).counts.figures_total + 1, "a multiple below 10 is a figure");
+
+  // Fails: another number, even after "~"; a quote with 4x never backs 14x, and 12x never backs 2x.
+  const book4 = { id: "book_x", kind: "multiple", value: 4, quote: "Gizmo bookings grew nearly 4x year-over-year", src: "release" };
+  const r14 = withB2("; gizmo bookings up 14x", [{ ...book4, value: 14 }]);
+  assert.equal(verdictIn(r14, "book_x").verdict, "value_mismatch");
+  assert.deepEqual(figFails(r14), [[2, "value_mismatch", "14x"]]);
+  assert.deepEqual(figFails(withB2("; gizmo bookings up 14x", [book4])), [[2, "multiple_uncovered", "14x"]]);
+  assert.deepEqual(figFails(withB2("; gizmo bookings up ~3.9x", [book4])), [[2, "multiple_uncovered", "3.9x"]]);
+  const r39 = withB2("; gizmo bookings up ~3.9x", [{ ...book4, value: 3.9 }]);
+  assert.equal(verdictIn(r39, "book_x").verdict, "value_mismatch", "a multiple fact states the quote's own number");
+  assert.deepEqual(figFails(r39), [[2, "value_mismatch", "3.9x"]]);
+  assert.equal(verdictIn(withB2("", [{ ...ORDERS_X, value: 2 }]), "orders_x").verdict, "value_mismatch");
+
+  // No fact, or only a count fact (the shared judge reads no number in "12x"): the multiple's own reason,
+  // never value_mismatch.
+  assert.deepEqual(figFails(withB2("; widget orders up ~12x y/y")), [[2, "multiple_uncovered", "12x"]]);
+  const asCount = withB2("; widget orders up ~12x y/y", [{ ...ORDERS_X, kind: "count" }]);
+  assert.equal(verdictIn(asCount, "orders_x").verdict, "value_mismatch");
+  assert.deepEqual(figFails(asCount), [[2, "multiple_uncovered", "12x"]]);
+
+  // Nothing loosened: a passing count fact never backs a multiple, and a multiple fact backs no plain number.
+  const cities = { id: "cities", kind: "count", value: 12, quote: "Testco now serves 12 cities", src: "release" };
+  const rc = withB2("; widget orders up 12x", [cities]);
+  assert.equal(verdictIn(rc, "cities").accepted, true);
+  assert.deepEqual(figFails(rc), [[2, "multiple_uncovered", "12x"]]);
+  assert.deepEqual(figFails(withB2("; Testco serves 12 cities", [ORDERS_X])), [[2, "uncovered", "12"]]);
+  assert.deepEqual(figFails(withB2("; Testco serves 12 cities", [ORDERS_X, cities])), []);
+  // A multiple fact is no input of a computed fact.
+  const sum = withB2("", [ORDERS_X, { id: "twice", kind: "count", value: 24, src: "calc", op: "sum", from: ["orders_x", "orders_x"] }]);
+  assert.equal(verdictIn(sum, "twice").verdict, "calc_kind");
+
+  // The quote must be found in a text whose entity check passed, and needs a label word.
+  const other = { id: "other_x", kind: "multiple", value: 12, quote: "Othercorp volume grew 12x year-over-year", src: "remarks" };
+  const ro = withB2("; volume up 12x", [other]);
+  assert.equal(verdictIn(ro, "other_x").verdict, "not_found");
+  assert.deepEqual(figFails(ro), [[2, "not_found", "12x"]]);
+  const flipped = withMultiples().map((t) => (t.kind === "remarks" ? { ...t, entity_ok: 1 } : t));
+  assert.deepEqual(withB2("; volume up 12x", [other], { texts: flipped }).failures, []);
+  const bare = withB2("; widget orders up 12x", [{ ...ORDERS_X, quote: "12x" }]);
+  assert.equal(verdictIn(bare, "orders_x").verdict, "bare");
+  assert.deepEqual(figFails(bare), [[2, "bare", "12x"]]);
+
+  // A multiple the summary computed still rests on a ratio, to half a unit.
+  const ratio = { id: "rpo_x", kind: "count", value: 1.283, src: "calc", op: "ratio", from: ["rpo", "rpo_ly"] };
+  assert.deepEqual(withB2("; RPO 1.3x a year ago", [ratio]).failures, []);
+  assert.deepEqual(figFails(withB2("; RPO 1.2x a year ago", [ratio])), [[2, "multiple_uncovered", "1.2x"]]);
+
+  // A multiple fact is well formed: a quote fact, a positive value, no scale, sign, range or unit.
+  for (const [name, edit] of [["computed", { src: "calc", op: "ratio", from: ["rpo", "rpo_ly"], quote: undefined }], ["scale", { scale: 1000 }],
+    ["negate", { negate: true }], ["unit", { unit: "USD" }], ["zero", { value: 0 }], ["negative", { value: -12 }]]) {
+    const r = withB2("", [{ ...ORDERS_X, ...edit }]);
+    assert.equal(r.ok, false, name);
+    assert.deepEqual(classes(r), ["facts"], name);
+  }
+});
+
+test("EV-19: a share the company states draws no sizing warning; one the summary computed does", () => {
+  const sizing = (r) => r.warnings.filter((w) => w.class === "sizing_comparison").map((w) => w.bullet);
+  // The transcript states "Widget Systems was 61% of revenue", and fact ws covers the card's 61%.
+  const stated = cov();
+  bullet(stated, 4).text = bullet(stated, 4).text.replace("61% of the mix", "61% of revenue");
+  const rs = verify(stated);
+  assert.deepEqual(rs.failures, []);
+  assert.deepEqual(sizing(rs), []);
+  assert.ok(!rs.flags.includes("sizing_comparison"));
+  // The deal as a share of revenue, computed by the summary: warned.
+  const computed = cov();
+  bullet(computed, 2).text = bullet(computed, 2).text.replace(", signed after", ", 199% of quarterly revenue, signed after");
+  bullet(computed, 2).facts.push({ id: "deal_share", kind: "pct", value: 199.3, src: "calc", op: "ratio_pct", from: ["deal", "rev"] });
+  const rc = verify(computed);
+  assert.deepEqual(rc.failures, []);
+  assert.deepEqual(sizing(rc), [2]);
+  // A quote fact holding the percent but not as a share of revenue does not make it the company's comparison.
+  const margin = cov();
+  bullet(margin, 1).text = bullet(margin, 1).text.replace("gross margin 71.4% (+1,160 bps)", "gross profit 71.4% of revenue (+1,160 bps)");
+  const rm = verify(margin);
+  assert.deepEqual(rm.failures, []);
+  assert.deepEqual(sizing(rm), [1]);
+  // A comparison with no figure is warned; so is one whose figure no fact covers.
+  const half = cov();
+  bullet(half, 5).text = bullet(half, 5).text.replace("non-cash license revenue", "non-cash license revenue, about half of revenue");
+  assert.deepEqual(sizing(verify(half)), [5]);
+  const uncovered = cov();
+  bullet(uncovered, 4).text = bullet(uncovered, 4).text.replace("61% of the mix", "62% of revenue");
+  assert.deepEqual(sizing(verify(uncovered)), [4]);
+  // One stated and one computed comparison in the same bullet: warned once.
+  const both = clone(stated);
+  bullet(both, 4).text = bullet(both, 4).text.replace("sovereign demand beat plan", "sovereign deals 199% of quarterly revenue");
+  bullet(both, 4).facts.push({ id: "deal_share", kind: "pct", value: 199.3, src: "calc", op: "ratio_pct", from: ["deal", "rev"] });
+  assert.deepEqual(sizing(verify(both)), [4]);
+  // A multiple of revenue the company states (a multiple fact), against the same one computed.
+  const multipleStated = withB2("; orders 1.5x the quarter's revenue", [{ id: "orders_rev", kind: "multiple", value: 1.5, quote: "Testco orders were 1.5x the quarter's revenue", src: "release" }]);
+  assert.deepEqual(multipleStated.failures, []);
+  assert.deepEqual(sizing(multipleStated), []);
+  const multipleComputed = withB2("; RPO 4.4x the quarter's revenue", [{ id: "rpo_rev", kind: "count", value: 4.369, src: "calc", op: "ratio", from: ["rpo", "rev"] }]);
+  assert.deepEqual(multipleComputed.failures, []);
+  assert.deepEqual(sizing(multipleComputed), [2]);
+});
+
+test("EV-20: the half-unit match is inclusive, so a figure keeps every digit the text supports", () => {
+  const fig = (s) => { const f = cardFigures(s); assert.equal(f.length, 1, s); return f[0]; };
+  assert.equal(valueMatches(fig("$9.90M"), 9_900_000), true);
+  assert.equal(valueMatches(fig("$9.90M"), 9_905_000), true, "exactly half a unit away");
+  assert.equal(valueMatches(fig("$9.90M"), 9_905_001), false);
+  assert.equal(valueMatches(fig("$9.9M"), 9_950_000), true);
+  assert.equal(valueMatches(fig("$10.0M"), 9_950_000), true);
+  assert.equal(valueMatches(fig("$9.9M"), 9_950_001), false);
+  // A made-up table cell of 9,900 under "(in thousands)" backs "$9.90M" as well as "$9.9M".
+  const texts = withBody("release", (b) => `${b}\nORDER BACKLOG\n(in thousands)\nOrder backlog $ 9,900\n`);
+  for (const shown of ["$9.90M", "$9.9M"]) {
+    const s = cov();
+    bullet(s, 5).text = bullet(s, 5).text.replace("; that license", `; order backlog ${shown}; that license`);
+    bullet(s, 5).facts.push({ id: "backlog", kind: "money", value: 9900, scale: 1000, quote: "Order backlog $ 9,900", src: "release" });
+    const r = verify(s, { texts });
+    assert.deepEqual(r.failures, [], shown);
+    assert.deepEqual(r.verdicts.find((v) => v.id === "backlog").figures, [shown]);
+  }
+});
+
+// The texts with the multiples above and more appended to the release.
+const withExtra = (extra) => withMultiples().map((t) => (t.kind === "release" ? { ...t, body: t.body + extra } : t));
+const mfact = (id, value, quote, range = false) => ({ id, kind: "multiple", value, quote, src: "release", ...(range ? { range: true } : {}) });
+
+test("EV-21: a range of multiples is one figure: its top never passes as a single multiple, and its bottom is checked", () => {
+  // Both sides read a range as one multiple, never its top as a point.
+  assert.deepEqual(quoteMultiples("grew 12-15x, 2x to 3x, 2- to 3-fold, between 2 and 3 times, 12 - 15x; 4x").map((m) => (m.range ? [m.lo, m.hi] : m.value)),
+    [[12, 15], [2, 3], [2, 3], [2, 3], [12, 15], 4]);
+  const glued = quoteMultiples("in q2-3x");
+  assert.equal(glued.length, 1);
+  assert.ok(glued[0].range && Number.isNaN(glued[0].lo) && glued[0].hi === 3, "a range whose bottom is glued matches nothing");
+  assert.deepEqual(cardFigures("orders up 10-15x; bookings up ~2x to 3x; units up 12\u201315x").map((f) => [f.text, f.multiple, f.range, f.lo, f.hi]),
+    [["10-15x", true, true, 10, 15], ["2x to 3x", true, true, 2, 3], ["12\u201315x", true, true, 12, 15]]);
+
+  const texts = withExtra("\nTestsat orders grew 2-3x year-over-year. Gizmo units grew 3x year-over-year. Testlab bookings grew 12-15x year-over-year. "
+    + "Testpad sales grew 12 to 15x year-over-year. Testdock orders grew between 2x and 3x.\n");
+  const run = (shown, facts) => withB2(`; orders up ${shown}`, facts, { texts });
+  const TS = "Testsat orders grew 2-3x year-over-year", GZ = "Gizmo units grew 3x year-over-year", TL = "Testlab bookings grew 12-15x year-over-year";
+  // The same range passes, however the text writes it.
+  for (const [shown, f] of [["2-3x", mfact("x", [2, 3], TS, true)], ["~2-3x", mfact("x", [2, 3], TS, true)], ["12-15x", mfact("x", [12, 15], TL, true)],
+    ["12-15x", mfact("x", [12, 15], "Testpad sales grew 12 to 15x year-over-year", true)], ["2-3x", mfact("x", [2, 3], "Testdock orders grew between 2x and 3x", true)],
+    ["3x", mfact("x", 3, GZ)]]) {
+    const r = run(shown, [f]);
+    assert.deepEqual(r.failures, [], `${shown} ${f.quote}`);
+    assert.equal(verdictIn(r, "x").verdict, "verified");
+  }
+  // Card 1-3x, text 2-3x: the bottom is checked.
+  assert.deepEqual(figFails(run("1-3x", [mfact("x", [2, 3], TS, true)])), [[2, "multiple_uncovered", "1-3x"]]);
+  const lo1 = run("1-3x", [mfact("x", [1, 3], TS, true)]);
+  assert.equal(verdictIn(lo1, "x").verdict, "value_mismatch");
+  assert.deepEqual(figFails(lo1), [[2, "value_mismatch", "1-3x"]]);
+  // Card 2-3x, text 3x: a single multiple never backs a range.
+  assert.deepEqual(figFails(run("2-3x", [mfact("x", 3, GZ)])), [[2, "multiple_uncovered", "2-3x"]]);
+  assert.deepEqual(figFails(run("2-3x", [mfact("x", [2, 3], GZ, true)])), [[2, "value_mismatch", "2-3x"]]);
+  // Card 10-15x, text 12-15x: a fact of 15 states no multiple there, and the range is not the card's.
+  const top = run("10-15x", [mfact("x", 15, TL)]);
+  assert.equal(verdictIn(top, "x").verdict, "value_mismatch", "a range's top is no multiple of its own");
+  assert.deepEqual(figFails(top), [[2, "multiple_uncovered", "10-15x"]]);
+  assert.deepEqual(figFails(run("10-15x", [mfact("x", [12, 15], TL, true)])), [[2, "multiple_uncovered", "10-15x"]]);
+  // Card 3x, text 2-3x: a range shown as one multiple fails, as a point fact or as the range.
+  assert.deepEqual(figFails(run("3x", [mfact("x", 3, TS)])), [[2, "value_mismatch", "3x"]]);
+  assert.deepEqual(figFails(run("3x", [mfact("x", [2, 3], TS, true)])), [[2, "multiple_uncovered", "3x"]]);
+  // A quote starting at the top of a range ("15x year-over-year" in "12 to 15x year-over-year") is found, but the text
+  // there reads the range.
+  const fromTop = run("15x", [mfact("x", 15, "15x year-over-year")]);
+  assert.equal(verdictIn(fromTop, "x").verdict, "value_mismatch");
+  assert.deepEqual(figFails(fromTop), [[2, "value_mismatch", "15x"]]);
+  // A range fact is well formed: [lo, hi], both positive, lo below hi.
+  for (const [name, value] of [["reversed", [3, 2]], ["zero", [0, 3]], ["equal", [3, 3]], ["one number", 3], ["three numbers", [1, 2, 3]]]) {
+    const r = withB2("", [mfact("x", value, TS, true)], { texts });
+    assert.equal(r.ok, false, name);
+    assert.ok(classes(r).length > 0 && classes(r).every((c) => c === "facts"), `${name}: ${classes(r)}`);
+  }
+});
+
+test("EV-22: a card multiple written as X, \u00d7, times, -fold, x after a space or with a thousands comma is a multiple, checked whatever its size", () => {
+  const one = (s) => { const f = cardFigures(s); assert.equal(f.length, 1, s); return [f[0].text, f[0].value, Boolean(f[0].multiple)]; };
+  for (const [s, text, value] of [["up 40X", "40X", 40], ["up 3X", "3X", 3], ["up 9,999x", "9,999x", 9999], ["up 1,000x", "1,000x", 1000],
+    ["up 7 times", "7 times", 7], ["up 3\u00d7", "3\u00d7", 3], ["up 12\u00d7", "12\u00d7", 12], ["up 12 times", "12 times", 12], ["up 12-fold", "12-fold", 12],
+    ["up 12 x y/y", "12 x", 12]]) {
+    assert.deepEqual(one(s), [text, value, true], s); // the plain 12 textExpressions reads in "12 times" or "12x" is dropped
+  }
+  // A count fact never backs any of these forms; the multiple fact backs every one.
+  const cities = { id: "cities", kind: "count", value: 12, quote: "Testco now serves 12 cities", src: "release" };
+  for (const shown of ["12X", "12\u00d7", "12 times", "12-fold", "12 x"]) {
+    assert.deepEqual(figFails(withB2(`; widget orders up ${shown} y/y`, [cities])), [[2, "multiple_uncovered", shown]], shown);
+    assert.deepEqual(withB2(`; widget orders up ~${shown} y/y`, [ORDERS_X]).failures, [], shown);
+  }
+  // With no fact, small and large multiples alike fail.
+  for (const shown of ["40X", "3X", "9,999x", "1,000x", "7 times", "3\u00d7"]) {
+    assert.deepEqual(figFails(withB2(`; widget orders up ${shown}`)), [[2, "multiple_uncovered", shown]], shown);
+  }
+  // Past the reader's bounds (7 thousands groups, 16 digits) a multiple or scaled count still fails, never passes unread.
+  for (const shown of [`1${",000".repeat(7)}x`, "1234567890123456x"]) {
+    assert.deepEqual(figFails(withB2(`; widget orders up ${shown}`)), [[2, "multiple_uncovered", shown]], shown);
+  }
+  assert.deepEqual(figFails(withB2(`; widget units 1${",000".repeat(7)}M`)), [[2, "uncovered", `1${",000".repeat(7)}M`]]);
+  // A quote may state the multiple with -fold.
+  const fold = withB2("; Testpod fleet up 12x", [mfact("fold_x", 12, "The Testpod fleet grew 12-fold")], { texts: withExtra("\nThe Testpod fleet grew 12-fold in the year.\n") });
+  assert.deepEqual(fold.failures, []);
+});
+
+test("EV-23: a multiple fact is read from the text as stored: a re-spaced quote, a dimension, 24x 7 and x-ray state no multiple", () => {
+  assert.deepEqual(quoteMultiples("a 10x 12 foot module, 24x 7 support, 12x-ray scanners, 24 x 7"), []);
+  // The card side reads them as multiples, so on a card they fail closed (no quote states them).
+  assert.deepEqual(cardFigures("a 10x 12 foot module; 24x 7 support; 12x-ray scanners").filter((f) => f.multiple).map((f) => f.text), ["10x", "24x", "12x"]);
+  const texts = withExtra("\nEach Testco pod is a 10 x 12 foot module. Testco offers 24 x 7 support. Testco bought 12 x-ray scanners. Testco runs 12x-ray units.\n");
+  for (const [shown, quote, value] of [
+    ["pods 10x", "Each Testco pod is a 10x 12 foot module", 10],
+    ["pods 10x", "Each Testco pod is a 10x", 10],
+    ["support 24x", "Testco offers 24x 7 support", 24],
+    ["scanners 12x", "Testco bought 12x-ray scanners", 12],
+    ["units 12x", "Testco runs 12x", 12],
+  ]) {
+    const r = withB2(`; ${shown}`, [mfact("m", value, quote)], { texts });
+    assert.equal(verdictIn(r, "m").verdict, "value_mismatch", quote);
+    assert.deepEqual(figFails(r), [[2, "value_mismatch", shown.split(" ")[1]]], quote);
+  }
+  // A quote differing from the text only in case or curly quotes still passes.
+  assert.deepEqual(withB2("; widget orders up ~12x y/y", [{ ...ORDERS_X, quote: "WIDGET ORDERS grew nearly 12x year-over-year" }], { texts }).failures, []);
+});
+
+test("EV-24: a stated share silences the sizing warning only from its own bullet or for its own item, never under a computed fact, and only when the quote states a share of revenue", () => {
+  const sizing = (r) => r.warnings.filter((w) => w.class === "sizing_comparison").map((w) => w.bullet);
+  // The transcript's "Widget Systems was 61% of revenue" (bullet 4) covers any 61%; the deal in bullet 2 is no Widget Systems share.
+  const deal = cov();
+  bullet(deal, 2).text = bullet(deal, 2).text.replace(", signed after", ", 61% of quarterly revenue, signed after");
+  const rd = verify(deal);
+  assert.deepEqual(rd.failures, []);
+  assert.deepEqual(sizing(rd), [2]);
+  // The same share in another bullet whose clause names the item stays silent.
+  const named = cov();
+  bullet(named, 6).text = bullet(named, 6).text.replace("Record revenue;", "Record revenue; Widget Systems 61% of revenue;");
+  const rn = verify(named);
+  assert.deepEqual(rn.failures, []);
+  assert.deepEqual(sizing(rn), []);
+
+  const texts = withBody("release", (b) => `${b}\nService revenue was 17% of revenue. Other items were 199% of the growth in revenue. Churn rose 5% the result of lower sales. `
+    + "Widget orders were 30% of revenue growth. Gizmo services were 18% of our total third quarter revenue.\n");
+  const b5 = (clause, facts) => {
+    const s = cov();
+    bullet(s, 5).text = bullet(s, 5).text.replace("; that license", `; ${clause}; that license`);
+    bullet(s, 5).facts.push(...facts.map(clone));
+    return verify(s, { texts });
+  };
+  // A computed fact covering the figure warns, even beside a stated share in the same bullet.
+  const stated17 = { id: "svc_share", kind: "pct", value: 17, quote: "Service revenue was 17% of revenue", src: "release" };
+  const calc17 = { id: "svc_calc", kind: "pct", value: 17.44, src: "calc", op: "ratio_pct", from: ["svc", "rev"] };
+  const rs = b5("services 17% of revenue", [stated17]);
+  assert.deepEqual(rs.failures, []);
+  assert.deepEqual(sizing(rs), []);
+  const rc = b5("services 17% of revenue", [stated17, calc17]);
+  assert.deepEqual(rc.failures, []);
+  assert.equal(verdictIn(rc, "svc_calc").verdict, "derived");
+  assert.deepEqual(sizing(rc), [5]);
+  // A percent of something other than revenue or sales is no share of revenue.
+  for (const [clause, quote, value] of [["other items 199% of revenue", "Other items were 199% of the growth in revenue", 199],
+    ["churn 5% of revenue", "Churn rose 5% the result of lower sales", 5], ["widget orders 30% of revenue", "Widget orders were 30% of revenue growth", 30]]) {
+    const r = b5(clause, [{ id: "q", kind: "pct", value, quote, src: "release" }]);
+    assert.deepEqual(r.failures, [], quote);
+    assert.deepEqual(sizing(r), [5], quote);
+  }
+  // A few words of a closed list may stand between "of" and "revenue".
+  const total = b5("Gizmo services 18% of revenue", [{ id: "q", kind: "pct", value: 18, quote: "Gizmo services were 18% of our total third quarter revenue", src: "release" }]);
+  assert.deepEqual(total.failures, []);
+  assert.deepEqual(sizing(total), []);
+  // A multiple of revenue written with "times" or the sign is a sizing comparison too.
+  const timesStated = withB2("; orders 1.5 times the quarter's revenue", [{ id: "orders_rev", kind: "multiple", value: 1.5, quote: "Testco orders were 1.5x the quarter's revenue", src: "release" }]);
+  assert.deepEqual(timesStated.failures, []);
+  assert.deepEqual(sizing(timesStated), []);
+  const timesComputed = withB2("; RPO 4.4\u00d7 the quarter's revenue", [{ id: "rpo_rev", kind: "count", value: 4.369, src: "calc", op: "ratio", from: ["rpo", "rev"] }]);
+  assert.deepEqual(timesComputed.failures, []);
+  assert.deepEqual(sizing(timesComputed), [2]);
 });

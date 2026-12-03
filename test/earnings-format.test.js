@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   wordCount, cardMarkdown, bulletMarkdown, extraFigures, quotedSpans, splitUnits, joinUnits, labelBans, titleBans, linkBans,
-  limitsFor, FORMATS, foldQuotes,
+  limitsFor, FORMATS, foldQuotes, multiplesIn,
 } from "../worker/src/earnings-format.js";
 
 const PR = "https://testco.example.com/news/q3-2026-results";
@@ -72,6 +72,42 @@ test("EFM-3: extraFigures reads unmarked scaled counts and multiples", () => {
   // A long digit run costs linear time.
   const t = Date.now();
   assert.deepEqual(extraFigures(`${"1".repeat(100_000)} ${"1,".repeat(50_000)}x`), []);
+  assert.ok(Date.now() - t < 1000, `took ${Date.now() - t} ms`);
+});
+
+test("EFM-3b: the multiple reader takes at most 6 thousands groups, so a long run of groups costs linear time; a longer number fails closed", () => {
+  // Up to 6 groups a multiple reads as before, on the card side and in a quote (strict).
+  for (const strict of [false, true]) {
+    assert.deepEqual(multiplesIn("orders up 1,000x y/y", { strict }).map((x) => [x.text, x.value]), [["1,000x", 1000]]);
+    assert.deepEqual(multiplesIn("grew 1,000,000,000,000,000,000x", { strict }).map((x) => [x.text, x.value]),
+      [["1,000,000,000,000,000,000x", 1e18]]);
+    assert.deepEqual(multiplesIn("grew 1,000-2,000x", { strict }).map((x) => [x.text, x.lo, x.hi]), [["1,000-2,000x", 1000, 2000]]);
+  }
+  assert.deepEqual(extraFigures("chips up 1,500x").map((x) => [x.text, x.value, x.extra]), [["1,500x", 1500, "multiple"]]);
+  // Past the bounds (7 groups, 16 digits, a broken group), the whole number is one figure with no value: it fails closed.
+  const G7 = ",000".repeat(7);
+  for (const strict of [false, true]) {
+    for (const [s, text] of [[`grew 1${G7}x`, `1${G7}x`], [`grew 12${G7}x y/y`, `12${G7}x`], ["grew 1234567890123456x", "1234567890123456x"],
+      ["grew 1.1234567890123456x", "1.1234567890123456x"], ["grew 1,0000x", "1,0000x"]]) {
+      const got = multiplesIn(s, { strict });
+      assert.deepEqual(got.map((x) => [x.text, x.range]), [[text, false]], s);
+      assert.ok(Number.isNaN(got[0].value), s);
+    }
+  }
+  for (const [s, text] of [[`units 1${G7}M`, `1${G7}M`], ["units 1234567890123456M", "1234567890123456M"]]) {
+    const got = extraFigures(s);
+    assert.deepEqual(got.map((x) => [x.text, x.extra]), [[text, "scaled"]], s);
+    assert.ok(Number.isNaN(got[0].value), s);
+  }
+  assert.deepEqual(extraFigures(`cash $1${G7}M`), [], "a marked amount is left to textExpressions");
+  assert.deepEqual(multiplesIn("3x,2x").map((x) => x.text), ["3x"], "a comma after a multiple is no run-on number");
+  // A run of 50,000 ",000" groups (with and without a closing x) used to take seconds; now it is linear.
+  const t = Date.now();
+  for (const s of [`1${",000".repeat(50_000)}`, `1${",000".repeat(50_000)}x`, `2-1${",000".repeat(50_000)}x`, `1${",000".repeat(50_000)}M`,
+    `${"1".repeat(20)}x,`.repeat(10_000)]) {
+    extraFigures(s);
+    multiplesIn(s, { strict: true });
+  }
   assert.ok(Date.now() - t < 1000, `took ${Date.now() - t} ms`);
 });
 
