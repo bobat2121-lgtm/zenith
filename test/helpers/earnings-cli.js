@@ -18,11 +18,16 @@
 //                             opts.inject  a bearer token the server adds when the request carries no Authorization
 //                                          header (the cloud environment's network secret)
 //                             opts.env     extra environment (a null value removes the key)
+//                             Proxy variables inherited from this process (and NODE_USE_ENV_PROXY) are dropped; instead
+//                             HTTPS_PROXY, https_proxy, ALL_PROXY and all_proxy name a local tripwire proxy (with
+//                             synthetic credentials) that refuses every CONNECT, so every run also shows that a
+//                             loopback API never goes through a proxy. opts.env replaces them (TRIPWIRE_ENV names them).
 //                             Returns { code, stdout, stderr, requests, files }: requests as received (method, path,
 //                             headers as [name, value] pairs in order, body); files maps every path under
 //                             .zenith/earnings/ ("/"-separated) to its text. The run fails when the token appears in
-//                             stdout, stderr or any file under .zenith/.
+//                             stdout, stderr or any file under .zenith/, or when the tripwire proxy saw a connection.
 import { createServer } from "node:http";
+import { createServer as createNetServer } from "node:net";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdtempSync, mkdirSync, rmSync, readFileSync, writeFileSync, readdirSync, copyFileSync, statSync, existsSync } from "node:fs";
@@ -36,8 +41,20 @@ export const TOKEN = "syn-earnings-token-0123456789abcdef-cx";
 export const CLI_FILES = Object.freeze(["earnings/earnings.mjs", "worker/src/earnings-verify.js", "worker/src/earnings-format.js",
   "worker/src/earnings-detect.js", "worker/src/et.js", "worker/src/quote-match.js", "worker/src/grade-figures.js"]);
 export const sha256 = (s) => createHash("sha256").update(s).digest("hex");
+// The proxy variables the CLI reads for an https API (in its order), and the ones the harness drops from this process.
+export const TRIPWIRE_ENV = Object.freeze(["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"]);
+const INHERITED_PROXY = /^(?:https?_proxy|all_proxy|no_proxy|node_use_env_proxy)$/i;
 
 export async function earningsCliHarness() {
+  // The tripwire: a local proxy every run names by default; it refuses whatever it gets, and any connection fails the run.
+  let trips = 0;
+  const tripwire = createNetServer((sock) => {
+    trips++;
+    sock.on("error", () => {});
+    sock.end("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n");
+  });
+  await new Promise((ok) => tripwire.listen(0, "127.0.0.1", ok));
+  const tripUrl = `http://trip:wire@127.0.0.1:${tripwire.address().port}`;
   const requests = [];
   let handler = null;
   const server = createServer(async (req, res) => {
@@ -117,10 +134,12 @@ export async function earningsCliHarness() {
   function runCli(args, { checkout: co, routes = {}, worker = null, inject = null, env: extraEnv = {}, ms = 30000 } = {}) {
     if (!co) throw new Error("runCli needs a checkout");
     handler = worker ? workerHandler(worker, inject) : mockHandler(routes);
-    const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^ZENITH_/i.test(k) && k !== "NODE_OPTIONS"));
+    const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^ZENITH_/i.test(k) && k !== "NODE_OPTIONS" && !INHERITED_PROXY.test(k)));
     Object.assign(env, { ZENITH_API: api, ZENITH_EARNINGS_TOKEN: TOKEN });
+    for (const k of TRIPWIRE_ENV) env[k] = tripUrl;
     for (const [k, v] of Object.entries(extraEnv)) { if (v == null) delete env[k]; else env[k] = v; }
     const from = requests.length;
+    const tripsFrom = trips;
     return new Promise((resolve, reject) => {
       const p = spawn(process.execPath, [join(co.root, "earnings", "earnings.mjs"), ...args], { cwd: co.root, env, stdio: ["ignore", "pipe", "pipe"] });
       const out = [], err = [];
@@ -136,6 +155,8 @@ export async function earningsCliHarness() {
         const stderr = Buffer.concat(err).toString("utf8");
         if (stdout.includes(TOKEN) || stderr.includes(TOKEN)) return reject(new Error("the earnings CLI printed the token"));
         if (allZenith(co.root).some((t) => t.includes(TOKEN))) return reject(new Error("the earnings CLI wrote the token"));
+        if (trips !== tripsFrom) return reject(new Error("the earnings CLI connected to the tripwire proxy"));
+        if ([stdout, stderr].some((s) => s.includes("trip:wire"))) return reject(new Error("the earnings CLI printed the proxy URL"));
         resolve({ code, stdout, stderr, requests: requests.slice(from), files: files(co.root) });
       });
     });
@@ -144,6 +165,7 @@ export async function earningsCliHarness() {
   async function close() {
     server.closeAllConnections();
     await new Promise((ok) => server.close(ok));
+    await new Promise((ok) => tripwire.close(ok));
     for (const d of dirs) rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
