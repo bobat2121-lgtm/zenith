@@ -2,7 +2,8 @@
 // normalizers (worker/src/entity-names.js). Synthetic inputs only (test/fixtures/registry/).
 // R-B1 seeding, R-B2 privacy, R-B3 the strict sheet-trap rule, R-B4 merges, R-B5 guards and the
 // text_safe report, R-N1 the register normalizer, W-RA2-6 (usdot_name never compiles), W-RA2-8
-// (program, agency and feed entities), W-RA2-9 (the guard keys equal entity-check.js's).
+// (program, agency and feed entities), W-RA2-9 (the guard keys equal entity-check.js's), W-WN-1
+// (a tag_affects counterparty, the wide-net drain shape, is a feed with no edges).
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync, statSync, mkdtempSync, cpSync, writeFileSync, existsSync, rmSync } from "node:fs";
@@ -268,6 +269,43 @@ test("feed words: every aux entity whose name holds one is a feed or listed in N
       if (!B.FEED_WORDS.test(e.name) || !b.members.some((m) => m.entity_key === e.key && m.role === "aux")) continue;
       assert.ok(e.kind === "feed" || B.NOT_FEED.includes(e.key), e.key);
     }
+  }
+});
+
+test("W-WN-1: a tag_affects counterparty (a wide-net drain) is a feed with no counterparty edges, keyed on the flag (fixtures and the real catalog)", async () => {
+  const pub = B.readPublic(join(FIX, "public"));
+  const tickers = ["TST", "TS2"];
+  const drain = (entity, name, role, flag) => {
+    pub.covered.counterparty[entity] = { role, affects: tickers, ...(flag ? { tag_affects: true } : {}) };
+    pub.aux.sources[entity] = { entity, name, status: "program", lane: "strategic_noncompany", coverage_subject: true, affects: tickers, ...(flag ? { tag_affects: true } : {}) };
+  };
+  drain("tst_drain_covered", "Synthetic drain, covered names (via a test index)", "relationship", true);
+  drain("tst_drain_rivals", "Synthetic drain, rivals (via a test index)", "rival", true);
+  drain("tst_drain_untagged", "Synthetic drain, untagged (via a test index)", "relationship", false);
+  assert.deepEqual([...B.tagFeedEntities(pub)].sort(), ["tst_drain_covered", "tst_drain_rivals"]);
+  const { bundle: b } = await B.buildBundle({ pub, nm: await B.readNm(join(FIX, "nm")) });
+  const e = (k) => b.entities.find((x) => x.key === k);
+  for (const k of ["tst_drain_covered", "tst_drain_rivals"]) {
+    assert.deepEqual([e(k).kind, e(k).ticker], ["feed", null], k);
+    assert.ok(!b.edges.some((x) => x.to_key === k || x.from_key === k), `${k}: no edge`);
+    assert.ok(!b.ids.some((r) => r.entity_key === k), `${k}: no name id`);
+    assert.ok(b.members.some((m) => m.entity_key === k && m.role === "aux"), `${k}: still an aux member`);
+  }
+  // The same entry without the flag keeps today's rule: a program with an edge from every affected ticker.
+  assert.equal(e("tst_drain_untagged").kind, "program");
+  for (const t of tickers) assert.ok(b.edges.some((x) => x.from_key === t && x.kind === "relationship" && x.to_key === "tst_drain_untagged"), t);
+  // Every other entity and edge is the plain fixture bundle's.
+  const added = new Set(["tst_drain_covered", "tst_drain_rivals", "tst_drain_untagged"]);
+  assert.deepEqual(b.entities.filter((x) => !added.has(x.key)), bundle.entities);
+  assert.deepEqual(b.edges.filter((x) => !added.has(x.to_key)), bundle.edges);
+  // The bundled catalog: every tag_affects entity is a feed and nothing points to it.
+  const realPub = B.readPublic(ROOT);
+  const real = (await B.buildBundle({ pub: realPub, nm: await B.readNm(join(FIX, "nm")) })).bundle;
+  const tagged = B.tagFeedEntities(realPub);
+  assert.ok(tagged.size >= 1, "the catalog has tag_affects sources");
+  for (const k of tagged) {
+    assert.equal(real.entities.find((x) => x.key === k)?.kind, "feed", k);
+    assert.ok(!real.edges.some((x) => x.to_key === k), `${k}: no edge`);
   }
 });
 

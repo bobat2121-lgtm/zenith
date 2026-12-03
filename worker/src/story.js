@@ -22,7 +22,7 @@
 // No fetch, and nothing from delivery.js or discord.js.
 import COVERED from "./covered.json";
 import { isSecItem, isHttpUrl, nowIso } from "./lib.js";
-import { isOfficialRecord, isRegisterSource } from "./records.js";
+import { isOfficialRecord, isRegisterSource, isWideNetSource } from "./records.js";
 
 // The grader's own "recent" window for duplicates (grader/GRADER.md).
 export const STORY_WINDOW_DAYS = 14;
@@ -120,8 +120,14 @@ export async function storyKeys(row, pipeline) {
 
 // The canonical order (rubric core.md, duplicates): a covered company's own
 // release 3, an SEC filing 2, another official record 1, everything else 0.
+// Phase 5 (wide net): a row of a wide-net source (records.js isWideNetSource,
+// tag_affects or drain, keyed on the catalog flags) is -1 whatever its URL, below
+// every other source: a wide-net copy never holds another source's row as
+// story_dup, and a later wide-net copy is held behind an earlier copy from any
+// source, a wide-net one included.
 const ownLane = (key) => Object.prototype.hasOwnProperty.call(COVERED.sources || {}, String(key ?? ""));
 export function rankOf(row) {
+  if (isWideNetSource(row?.source_key)) return -1;
   const sec = isSecItem(row);
   if (ownLane(row?.source_key) && !sec) return 3;
   if (sec) return 2;

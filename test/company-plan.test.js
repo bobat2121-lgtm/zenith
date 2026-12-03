@@ -35,13 +35,18 @@ test("T17: Q1, Q2, Q2e and Q3 search their indexes and scan no row table", () =>
     assert.ok(lines.some((l) => re.test(l)), `${name}: ${lines.join(" | ")}`);
     for (const l of lines) assert.doesNotMatch(l, SCAN_ROWS, `${name}: ${l}`);
   }
+  // Phase 5 (wide net): Q2W, Q2 as it is then the wide-net keys' rows about the name: both parts on aux_items_source_live.
+  const q2w = plan(COMPANY_SQL.Q2W, [KEYS, FROM, JSON.stringify(["test_wide"]), "TST"]);
+  assert.equal(q2w.filter((l) => /SEARCH a USING INDEX aux_items_source_live \(source_key=\? AND nm_first_seen>\?\)/.test(l)).length, 2, q2w.join(" | "));
+  for (const l of q2w) assert.doesNotMatch(l, SCAN_ROWS, `Q2W: ${l}`);
+  assert.ok(COMPANY_SQL.Q2W.startsWith(`SELECT * FROM (${COMPANY_SQL.Q2})\nUNION ALL\n`), "Q2's own text, row for row");
   // The grade joins are primary-key lookups.
   assert.ok(plan(COMPANY_SQL.Q2, [KEYS, FROM]).some((l) => /^SEARCH g USING INTEGER PRIMARY KEY/.test(l)));
   assert.ok(plan(COMPANY_SQL.Q3, ["TST", FROM]).some((l) => /^SEARCH i USING INTEGER PRIMARY KEY/.test(l)));
 });
 
 test("T17: the aux reads say state != 'skipped' (the partial indexes' WHERE), never an IN list of states", () => {
-  for (const name of ["Q2", "Q2E"]) {
+  for (const name of ["Q2", "Q2W", "Q2E"]) {
     assert.match(COMPANY_SQL[name], /a\.state != 'skipped'/);
     assert.doesNotMatch(COMPANY_SQL[name], /state IN \(/);
   }

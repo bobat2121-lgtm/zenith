@@ -190,9 +190,11 @@ const BASE = {
   "/v1/aux/feed?order=newest": { sql: "1bf4e7d766159bcad379053bbbf1d31a5869d5876c6a9eae660addd84c57b81e", body: "d1759d1d8699c84b6b45562e872ce18cfc5eaa5b88c912bd95b358c1e4e23b72" },
   "/v1/aux/feed?sort=to_label": { sql: "f1f6e44a180f29e5169645d7555ed68ac9938890dd4a9727e189586bf5313023", body: "725d686e47be44a5dfd579e16dc93c7242e13ceb9ca2bfafbcd3aed2f4b14f1a" },
   "/v1/aux/feed?min_score=70&tuning=off": { sql: "f084ca719867730ff167942e2577724dad28965bdfa9805a9f7d64b634c243c5", body: "64cc5b6bee6047a0e3a49c7ffcb3843880129a3a8804a3f17a731b37bc66cac7" },
-  "/v1/near-miss?kind=coverage": { sql: "d73aabc32a161c0f9b0c581598566d6cd8e091fda4024ac2e62754f75d3c36b0", body: "aced10f1f95cd0c1d642ce614b1369f3411a4fc1891b33bbd85ea06a99a4f4de" },
-  "/v1/near-miss?kind=aux": { sql: "22a1433de261c3c6020276d586ae13879780c8f6a11f903f8f93e39ab5bd93a4", body: "4d89b363a3b951671b728d4a8517558d2b31ec7aba0879b8483a669fb62d6075" },
-  "/v1/near-miss?kind=coverage&max_score=59&limit=3": { sql: "d73aabc32a161c0f9b0c581598566d6cd8e091fda4024ac2e62754f75d3c36b0", body: "c43dfa25723f8c484d5d1702542df7f73a166b4bb58f0c43d0ce070375d2ba93" },
+  // Re-pinned for phase 5 (wide net): N1 and N2 leave the wide-net drains' rows out (index.js passes the
+  // catalog's wide-net keys, near-miss.js deps.wide), so the SQL digests moved; the body digests are unchanged.
+  "/v1/near-miss?kind=coverage": { sql: "70edcd6197d9a8a4f300346e79b684a6d286d932e600dcd4defbcee66b1a9527", body: "aced10f1f95cd0c1d642ce614b1369f3411a4fc1891b33bbd85ea06a99a4f4de" },
+  "/v1/near-miss?kind=aux": { sql: "900b73d8f6a28ebe767153c5fdb4a2c5b8ba3b4f0689f6fe7e336d50d48766d1", body: "4d89b363a3b951671b728d4a8517558d2b31ec7aba0879b8483a669fb62d6075" },
+  "/v1/near-miss?kind=coverage&max_score=59&limit=3": { sql: "70edcd6197d9a8a4f300346e79b684a6d286d932e600dcd4defbcee66b1a9527", body: "c43dfa25723f8c484d5d1702542df7f73a166b4bb58f0c43d0ce070375d2ba93" },
   // Re-pinned when the near-miss strip was removed (owner, 2026-12-02): these are the digests 719156b gives with the
   // strip cut out of <main> and its one statement left out of the list, byte for byte (checked on 719156b).
   "/p/today": { sql: "47ba20107fa1f137bfd2d072495ef42a69b4c9efb467664970c39367ea4eef1c", body: "04f7245ab3d2ce2ef49d09b0ffd274dc60bba980f1f0d2f0453e2c25b5b01a6c" },

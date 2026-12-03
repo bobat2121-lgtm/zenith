@@ -77,12 +77,17 @@ test("R-P3: every static aux source routes to a registry entity; runtime forms o
   for (const g of Object.keys(AUX.register_groups || {})) assert.equal(reg.entity(g).kind, "program", g);
 });
 
-test("R-P4: every counterparty source has an edge of its role from each covered ticker it affects", () => {
+test("R-P4: every counterparty source has an edge of its role from each covered ticker it affects; a tag_affects drain is a feed with none", () => {
+  let drains = 0;
   for (const [key, cp] of Object.entries(COVERED.counterparty)) {
     const ent = AUX.sources[key]?.entity ?? key;
     for (const t of cp.affects || []) {
       if (!COVERED.tickers.includes(t) || !reg.entities.has(ent)) continue;
+      // Phase 5 (wide net): keyed on the flag (scripts/registry-bundle.mjs tagFeedEntities, relations.js competitorsOf).
+      if (cp.tag_affects === true) { assert.ok(!reg.edges(t).some((e) => e.to_key === ent), `${key} ${t}`); continue; }
       assert.ok(reg.edges(t).some((e) => e.to_key === ent && e.kind === (A.EDGE_KINDS.includes(cp.role) ? cp.role : "relationship")), `${key} ${t}`);
     }
+    if (cp.tag_affects === true) { drains++; assert.equal(reg.entity(ent).kind, "feed", key); }
   }
+  assert.ok(drains >= 1, "the catalog has tag_affects drains");
 });

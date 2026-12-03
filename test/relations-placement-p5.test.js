@@ -1,7 +1,8 @@
 // Phase 5 P5-ZR: relations.js placeAux for the two new kinds of aux twin.
 // Z-P1: a tag_affects rival twin (the wide-net rivals drain shape) lists under
 // the row's own stored affects (narrowed to its tag at ingest), never the
-// source's affects. Z-P2: a media twin (an outlet feed) skips rule 1 and is
+// source's affects; Z-P1b: such a rival is no competitor entity (a feed, as in
+// the registry). Z-P2: a media twin (an outlet feed) skips rule 1 and is
 // industry news unless rules 3-4 make it a competitor row. Every other role and
 // status places exactly as before (a frozen copy of the pre-phase-5 rule).
 // Synthetic maps only (TST, UVW, NOR; widenet_x_*, outlet_x), plus the bundled
@@ -89,6 +90,25 @@ function mainPlaceAux(rel, covered, aux, row) {
 }
 
 // --- Z-P1 ---------------------------------------------------------------------
+test("Z-P1b a tag_affects rival is a feed, not a competitor entity of every ticker it affects; still a rival source; its rows place as before", () => {
+  const rel = syn();
+  for (const t of TICKERS) assert.ok(!rel.competitorsOf(t).has("widenet_x_rivals"), t);
+  assert.deepEqual(rel.tickersOfEntity("widenet_x_rivals"), []);
+  assert.equal(rel.peerMap().widenet_x_rivals, undefined);
+  assert.ok(rel.competitorsOf("TST").has("plain_rival") && rel.competitorsOf("UVW").has("plain_rival"), "a plain counterparty rival is unchanged");
+  assert.deepEqual([rel.rivalSourceCount("TST"), rel.rivalSourceCount("UVW"), rel.rivalSourceCount("NOR")], [2, 2, 1], "both rivals counted as sources");
+  // The flag on the aux entry alone also marks it; without the flag anywhere it is a competitor as before.
+  const covNoFlag = { ...synCovered, counterparty: { ...synCovered.counterparty, widenet_x_rivals: { role: "rival", affects: TICKERS } } };
+  const auxOnly = loadRelations({ relations: synBuilt.relations, version: "rel-p5", match: synMatch, industry: {}, isRecordSource: synIsRecord, covered: covNoFlag, aux: synAux });
+  assert.ok(!auxOnly.competitorsOf("TST").has("widenet_x_rivals"));
+  const auxNoFlag = { ...synAux, sources: { ...synAux.sources, widenet_x_rivals: subject("widenet_x_rivals", "program", TICKERS) } };
+  const none = loadRelations({ relations: synBuilt.relations, version: "rel-p5", match: synMatch, industry: {}, isRecordSource: synIsRecord, covered: covNoFlag, aux: auxNoFlag });
+  for (const t of TICKERS) assert.deepEqual(none.competitorsOf(t).get("widenet_x_rivals")?.via, ["counterparty"], t);
+  // Its rows still place under their own stored affects (rule 1).
+  assert.deepEqual(rel.placeAux({ source_key: "widenet_x_rivals", entity_key: "widenet_x_rivals", status: "program", coverage_subject: 1, affects: "UVW" }),
+    { competitors: ["UVW"], industry: false });
+});
+
 test("Z-P1 a tag_affects rival twin places under its row's stored affects only, never the source's affects", () => {
   const rel = syn();
   const row = (affects, extra = {}) => ({ source_key: "widenet_x_rivals", entity_key: "widenet_x_rivals", status: "program", coverage_subject: 1, affects, ...extra });

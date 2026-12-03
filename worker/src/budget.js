@@ -7,7 +7,10 @@
 // across both pipelines, at most PER_SOURCE per source, and only into a
 // pipeline whose claimable queue is under GUARD, so a dark grader never piles
 // released rows up. Rows over the day's budget stay held (pending, never
-// skipped) for the next UTC day.
+// skipped) for the next UTC day. Phase 5 (wide net): held rows of wide-net
+// sources (records.js isWideNetSource, tag_affects or drain) are released after
+// every other held row, and claimable ones never count against another
+// source's room.
 //
 // Overrides only through Worker secrets (they survive `wrangler deploy`;
 // wrangler.toml has no [vars]): GATE_BUDGET_TOTAL, GATE_BUDGET_PER_SOURCE,
@@ -26,7 +29,7 @@
 import COVERED from "./covered.json";
 import { HELD_SQL, universeSql, nowIso, chunk, sightingAgeDays, ARCHIVE_SEED_MIN, LATE_WINDOW_DAYS, RECORD_LOOKBACK_DAYS, audit } from "./lib.js";
 import { coverageOwner, OLD_OR_UNDATED_SQL, isOwnLane } from "./ingest.js";
-import { isOfficialRecord } from "./records.js";
+import { isOfficialRecord, isWideNetSource, tagLastSql, wideNetListSql } from "./records.js";
 import { mutedSources } from "./tuning.js";
 import { storyKeys, findCanonicals, sharesKey, STORY_WINDOW_DAYS } from "./story.js";
 
@@ -131,6 +134,11 @@ export async function heldCounts(db) {
   return out;
 }
 
+// Phase 5 (wide net): the wide-net sort key (records.js tagLastSql, keyed on
+// the catalog flags tag_affects and drain); null when the catalog has none, and
+// then every statement below is today's text.
+const TAG_LAST = tagLastSql("source_key");
+
 export async function releaseHeld(env, { now = Date.now() } = {}) {
   const db = env.DB;
   const cfg = budgetSettings(env);
@@ -142,31 +150,44 @@ export async function releaseHeld(env, { now = Date.now() } = {}) {
   const day = utcDayStart(now);
   for (const t of TABLES) {
     if (left <= 0) break;
-    const queued = (await db.prepare(`SELECT COUNT(*) AS n FROM ${t.table} WHERE state IN ('pending','claimed') AND NOT ${HELD_SQL()}`).first())?.n || 0;
+    const q = await db.prepare(`SELECT COUNT(*) AS n${TAG_LAST ? `, TOTAL(${TAG_LAST}) AS tag` : ""} FROM ${t.table} WHERE state IN ('pending','claimed') AND NOT ${HELD_SQL()}`).first();
+    const queued = q?.n || 0;
+    // Phase 5 (wide net): a held wide-net row is released only while the
+    // whole claimable queue is under GUARD (room); any other held row while the
+    // claimable rows of other sources are (roomOther), so claimable wide-net
+    // rows never take another source's room. With no claimable wide-net row
+    // the two are equal, today's single guard.
     let room = cfg.guard - queued;
-    if (room <= 0) continue;
+    let roomOther = room + (q?.tag || 0);
+    if (roomOther <= 0) continue;
     // At most PER_SOURCE candidates per source in SQL, so one big seed never
     // hides every other source. Fresh rows come first, they are
     // time-sensitive: a new source's first-poll rows (seed_fresh), Legistar
     // decision rows (vote), an FPDS source's undated rows after its first poll
     // (record_fresh) and fast-path rows over the source cap (source_cap), all
     // equal; then oldest first. rescue and record_late rows come after.
+    // Phase 5 (wide net): wide-net rows come after every other held row,
+    // whatever their admit (the outer ORDER BY; the per-source window needs no
+    // key, the flag is the same for a whole partition).
     const cands = (await db.prepare(
       `SELECT id, source_key, admit, nm_first_seen, rn FROM (
          SELECT id, source_key, admit, nm_first_seen,
                 ROW_NUMBER() OVER (PARTITION BY source_key ORDER BY (admit IN ('seed_fresh','vote','record_fresh','source_cap')) DESC, nm_first_seen, id) AS rn
            FROM ${t.table} WHERE state = 'pending' AND ${HELD_SQL()} ${t.scope})
-        WHERE rn <= ?1 ORDER BY (admit IN ('seed_fresh','vote','record_fresh','source_cap')) DESC, nm_first_seen, id LIMIT 500`,
+        WHERE rn <= ?1 ORDER BY ${TAG_LAST ? `${TAG_LAST}, ` : ""}(admit IN ('seed_fresh','vote','record_fresh','source_cap')) DESC, nm_first_seen, id LIMIT 500`,
     ).bind(cfg.per_source).all()).results || [];
     const pick = [];
     for (const c of cands) {
-      if (left <= 0 || room <= 0) break;
+      // Candidates are in order, other sources first, and room <= roomOther:
+      // once a row finds no room, no later row can.
+      if (left <= 0 || (isWideNetSource(c.source_key) ? room : roomOther) <= 0) break;
       const u = used.get(c.source_key) || 0;
       if (u >= cfg.per_source) continue;
       pick.push(c);
       used.set(c.source_key, u + 1);
       left--;
       room--;
+      roomOther--;
     }
     // The reads above can be stale: two overlapping cron runs both see the
     // same budget left. So each row is released by its own UPDATE whose WHERE
@@ -305,7 +326,9 @@ export async function rescueSkipped(env, body, { now = Date.now(), who } = {}) {
   // not skipped, sharing its story or URL key, a held row or a forced copy
   // included) first seen within STORY_WINDOW_DAYS either side is dropped and
   // counted as has_live_copy: the story is already in the queue. One
-  // findCanonicals statement per table.
+  // findCanonicals statement per table. Phase 5 (wide net): a live wide-net
+  // copy (records.js isWideNetSource) never blocks another source's pick; a
+  // wide-net pick is still blocked by any live copy.
   const hasLiveCopy = { coverage: 0, aux: 0 };
   const windowMs = STORY_WINDOW_DAYS * 86_400_000;
   const unique = [];
@@ -317,7 +340,8 @@ export async function rescueSkipped(env, body, { now = Date.now(), who } = {}) {
       since: nowIso(Math.min(...times) - windowMs), anyCopy: true }) : [];
     for (const r of mine) {
       const t = Date.parse(r.nm_first_seen);
-      const copy = live.some((c) => c.id !== r.id && c.nm_rowid !== r.nm_rowid && sharesKey(r.keys, c) && Math.abs(Date.parse(c.nm_first_seen) - t) <= windowMs);
+      const copy = live.some((c) => c.id !== r.id && c.nm_rowid !== r.nm_rowid && sharesKey(r.keys, c) && Math.abs(Date.parse(c.nm_first_seen) - t) <= windowMs
+        && !(isWideNetSource(c.source_key) && !isWideNetSource(r.source_key)));
       if (copy) hasLiveCopy[kind]++;
       else unique.push(r);
     }
@@ -401,8 +425,14 @@ export const isStoryOrphanTick = (scheduledTime) => {
 // only by releaseHeld under the budget, and the group's other copies, muted
 // ones included, point to it. A group whose copies are all from muted sources
 // does not move (live check L4 counts it until the source is unmuted). One
-// audit row when anything moved.
+// audit row when anything moved. Phase 5 (wide net): the earliest unmuted copy
+// of another source comes before any wide-net copy (records.js
+// isWideNetSource); when the pick is a wide-net copy (no other source's copy in
+// the read), only the group's wide-net copies point to it, and every other
+// source's copy (muted, or past the 50 read) stays an orphan for a later pass,
+// so a promoted wide-net copy never becomes another source's canonical.
 export const ORPHAN_LIMIT = 50;
+const WIDE_LIST = wideNetListSql();
 export async function storyOrphans(env, { now = Date.now() } = {}) {
   const db = env.DB;
   const muted = await mutedSources(db);
@@ -430,8 +460,13 @@ export async function storyOrphans(env, { now = Date.now() } = {}) {
       groups.get(g).push(r);
     }
     for (const group of groups.values()) {
-      const pick = group.find((r) => !muted.has(r.source_key));
+      // Phase 5 (wide net): the earliest unmuted copy of another source before
+      // any wide-net copy (records.js), so a promoted wide-net copy never
+      // becomes the canonical of another source's copy (story.js rankOf).
+      const pick = group.find((r) => !muted.has(r.source_key) && !isWideNetSource(r.source_key)) ?? group.find((r) => !muted.has(r.source_key));
       if (!pick) continue;
+      // A wide-net pick re-points the group's wide-net copies only; with no wide-net key, today's text.
+      const onlyWide = WIDE_LIST && isWideNetSource(pick.source_key) ? ` AND source_key IN ${WIDE_LIST}` : "";
       const res = await db.prepare(`UPDATE ${t} SET ${REPEND_COPY}, story_of = NULL WHERE id = ?1 AND ${COPY_GUARD}`).bind(pick.id).run();
       if (!(res.meta?.changes > 0)) continue;
       promoted[kind].push(pick.id);
@@ -439,9 +474,9 @@ export async function storyOrphans(env, { now = Date.now() } = {}) {
       // here included: by canonical (story_of index), or by key in the window
       // (story_key index) when story_of is NULL.
       const others = pick.story_of != null
-        ? await db.prepare(`UPDATE ${t} SET story_of = ?1 WHERE story_of = ?2 AND id != ?1 AND ${COPY_GUARD}`).bind(pick.id, pick.story_of).run()
+        ? await db.prepare(`UPDATE ${t} SET story_of = ?1 WHERE story_of = ?2 AND id != ?1 AND ${COPY_GUARD}${onlyWide}`).bind(pick.id, pick.story_of).run()
         : pick.story_key != null
-          ? await db.prepare(`UPDATE ${t} SET story_of = ?1 WHERE story_key = ?2 AND nm_first_seen >= ?3 AND story_of IS NULL AND id != ?1 AND ${COPY_GUARD}`)
+          ? await db.prepare(`UPDATE ${t} SET story_of = ?1 WHERE story_key = ?2 AND nm_first_seen >= ?3 AND story_of IS NULL AND id != ?1 AND ${COPY_GUARD}${onlyWide}`)
             .bind(pick.id, pick.story_key, since).run()
           : null;
       repointed[kind] += others?.meta?.changes || 0;

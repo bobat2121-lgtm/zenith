@@ -88,6 +88,8 @@ function build(deps) {
     return { name: a?.name ?? entity, status: a?.status ?? null };
   };
   const peerSign = (entity, t) => (own(peers, entity) ? (peers[entity].reads || []).find((r) => r.ticker === t)?.direction : null) || null;
+  // A tag_affects source (the catalog flag on its counterparty or aux entry, as placeAux reads it).
+  const tagDrain = (key) => counterparty[key]?.tag_affects === true || (own(sources, key) && sources[key]?.tag_affects === true);
 
   // Covered peers: a peer entry whose name gives a covered ticker ("Name (T)",
   // or "(NYSE: T)": peerTicker). That company's own news is graded on Coverage
@@ -132,8 +134,12 @@ function build(deps) {
     };
     for (const [key, p] of Object.entries(peers)) if ((p.reads || []).some((r) => r.ticker === t)) add(key, key, "peers");
     for (const key of rel.rivals?.[t] || []) add(entityOf(key), key, "rivals");
+    // Phase 5 (wide net): a tag_affects rival (a drain of articles about many rivals, keyed on the flag)
+    // is a feed, not a competitor entity of every ticker it affects (scripts/registry-bundle.mjs gives it
+    // no edges, so the registry's parity agrees). Its rows place by their own stored affects (placeAux
+    // rule 1), and it still counts as a rival source (rivalSourceCount).
     for (const [key, cp] of Object.entries(counterparty)) {
-      if (cp?.role === "rival" && (cp.affects || []).includes(t)) add(entityOf(key), key, "counterparty");
+      if (cp?.role === "rival" && (cp.affects || []).includes(t) && !tagDrain(key)) add(entityOf(key), key, "counterparty");
     }
     comp.set(t, m);
   }
