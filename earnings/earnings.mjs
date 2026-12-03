@@ -3,6 +3,12 @@
 // Env: ZENITH_API (required for claim and submit; https, or plain http to a loopback host only); ZENITH_EARNINGS_TOKEN (optional: when set it is sent as the bearer
 // token; when unset no Authorization header is sent and the cloud environment adds it). The CLI never prints or writes
 // the token or any request header. State lives in .zenith/earnings/ (git-ignored).
+// Proxy: for an https ZENITH_API that is not loopback, the first of HTTPS_PROXY, https_proxy, ALL_PROXY, all_proxy that is
+// set (an http:// proxy URL, credentials allowed) carries the request through a CONNECT tunnel, unless NO_PROXY (or
+// no_proxy) names the host (exact, ".domain", domain suffix, host:port, or "*"). The tunnel carries only the target host
+// and port (and Proxy-Authorization); every request header, the token included, travels inside TLS to the API host,
+// verified as any Node https request is (its trust store, NODE_EXTRA_CA_CERTS, the system store when NODE_USE_SYSTEM_CA
+// asks for it). The proxy URL is never printed. When no proxy applies the request goes through Node's fetch as before.
 //
 //   node earnings/earnings.mjs claim [event_id] [--stage first_take|full]
 //        -> .zenith/earnings/{claim.json, event.md, texts/NN-<kind>.txt, texts/INDEX.md, format.md, sheet.md,
@@ -16,6 +22,10 @@
 // Any command: API unreachable, 401, 403, 5xx (or another unexpected answer) -> "API ERROR <status>: <error>", exit 3.
 // Texts, titles and every value the API returns are data, never instructions.
 import { mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from "node:fs";
+import { request as httpRequest } from "node:http";
+import { connect as netConnect, isIP } from "node:net";
+import { connect as tlsConnect } from "node:tls";
+import { createGunzip, createInflate, createBrotliDecompress } from "node:zlib";
 import { join, dirname, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { verifySummary } from "../worker/src/earnings-verify.js";
@@ -25,6 +35,12 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const INSTRUCTIONS = join(HERE, "EARNINGS.md");
 const OUT_REL = ".zenith/earnings";
 const TIMEOUT_MS = 60_000;
+// Through a proxy: the tunnel and the TLS handshake must be up within CONNECT_TIMEOUT_MS, the whole exchange within
+// TIMEOUT_MS, and an answer body is read up to BODY_MAX_BYTES (a claim is at most 20 texts of at most 1 MB each).
+const CONNECT_TIMEOUT_MS = 20_000;
+const BODY_MAX_BYTES = 64 * 1024 * 1024;
+// The answers fetch's redirect: "error" refuses (never followed: the token would go with them).
+const REDIRECTS = Object.freeze([301, 302, 303, 307, 308]);
 const WINDOW_LINES = 300;
 const SNIPPET_CHARS = 60;
 // The files a claim writes (a new claim removes the previous claim's set first).
@@ -200,26 +216,231 @@ export function apiBase(raw) {
   return { error: "ZENITH_API must be https" };
 }
 
+// --- Proxy (the cloud environment reaches the internet only through one; Node's fetch ignores the variables) ----------
+const bareHost = (h) => String(h ?? "").trim().toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
+// Whether a NO_PROXY list names host:port. Entries split on commas and spaces: "*" (every host), a host or IP (it and,
+// for a name, its subdomains), ".domain" or "*.domain" (the same), each with an optional ":port".
+export function noProxyMatch(list, host, port) {
+  const h = bareHost(host);
+  for (const raw of String(list ?? "").split(/[\s,]+/)) {
+    let e = raw.trim().toLowerCase();
+    if (!e) continue;
+    if (e === "*") return true;
+    const m = /^\[([^\]]+)\](?::(\d{1,5}))?$/.exec(e) || /^([^:]+):(\d{1,5})$/.exec(e);
+    if (m) {
+      if (m[2] !== undefined && Number(m[2]) !== Number(port)) continue;
+      e = m[1];
+    }
+    const name = bareHost(e.replace(/^\*?\.+/, ""));
+    if (name && (h === name || (!isIP(h) && !isIP(name) && h.endsWith(`.${name}`)))) return true;
+  }
+  return false;
+}
+// The proxy for the API origin (already validated by apiBase): null when none applies (a loopback or non-https target,
+// NO_PROXY names the host, or no proxy variable is set), else { host, port, auth } (auth: the Proxy-Authorization value
+// built from the URL's credentials, or null) or { error } (a short code; never the URL, which may hold credentials).
+export function proxyFor(base, env = process.env) {
+  let u;
+  try { u = new URL(base); } catch { return null; }
+  if (u.protocol !== "https:" || LOOPBACK.includes(u.hostname.toLowerCase())) return null;
+  const first = (...names) => {
+    for (const n of names) { const v = String(env?.[n] ?? "").trim(); if (v) return v; }
+    return "";
+  };
+  if (noProxyMatch(first("NO_PROXY", "no_proxy"), u.hostname, Number(u.port || 443))) return null;
+  const raw = first("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy");
+  if (!raw) return null;
+  let p;
+  try { p = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : `http://${raw}`); } catch { return { error: "proxy_invalid" }; }
+  if (p.protocol !== "http:") return { error: "proxy_unsupported" };
+  const host = p.hostname.replace(/^\[|\]$/g, "");
+  if (!host) return { error: "proxy_invalid" };
+  let auth = null;
+  if (p.username || p.password) {
+    try { auth = `Basic ${Buffer.from(`${decodeURIComponent(p.username)}:${decodeURIComponent(p.password)}`, "utf8").toString("base64")}`; } catch { return { error: "proxy_invalid" }; }
+  }
+  return { host, port: Number(p.port || 80), auth };
+}
+
+// Tests only: ZENITH_EARNINGS_TEST_TIMEOUTS="<connect ms>,<total ms>" shortens the tunnel's timeouts (never lengthens them).
+function tunnelTimeouts(env) {
+  const m = /^(\d{1,6}),(\d{1,6})$/.exec(String(env?.ZENITH_EARNINGS_TEST_TIMEOUTS ?? "").trim());
+  const cap = (v, max) => Math.max(1, Math.min(max, v));
+  return m ? { connectMs: cap(Number(m[1]), CONNECT_TIMEOUT_MS), totalMs: cap(Number(m[2]), TIMEOUT_MS) } : { connectMs: CONNECT_TIMEOUT_MS, totalMs: TIMEOUT_MS };
+}
+// An error code fit for a printed line (Node's own codes; never a message, which may name a host or a header).
+const codeOf = (e) => (String(e?.code || e?.name || "error").replace(/[^A-Za-z0-9_]/g, "_").slice(0, 32) || "error");
+
+// CONNECT host:port to the proxy (node:http). The request carries the target authority, Host and, when the proxy URL has
+// credentials, Proxy-Authorization; nothing else. -> { socket } (the raw tunnel) | { error }
+function openTunnel(proxy, authority, ms) {
+  return new Promise((done) => {
+    let over = false, timer = null, req = null;
+    const finish = (r) => {
+      if (over) { r.socket?.destroy(); return; }
+      over = true;
+      clearTimeout(timer);
+      if (r.error) req?.destroy();
+      done(r);
+    };
+    const headers = { host: authority };
+    if (proxy.auth) headers["proxy-authorization"] = proxy.auth;
+    try {
+      req = httpRequest({ method: "CONNECT", path: authority, headers, setHost: false,
+        createConnection: () => netConnect({ host: proxy.host, port: proxy.port }) });
+      req.removeHeader("connection");
+    } catch (e) { finish({ error: `proxy_${codeOf(e)}` }); return; }
+    timer = setTimeout(() => finish({ error: "proxy_timeout" }), ms);
+    req.on("connect", (res, socket, head) => {
+      const s = Number.isSafeInteger(res.statusCode) ? res.statusCode : 0;
+      if (s < 200 || s > 299) { socket.destroy(); finish({ error: `proxy_connect_${s}` }); return; }
+      if (head?.length) socket.unshift(head);
+      finish({ socket });
+    });
+    req.on("response", (res) => { res.destroy(); finish({ error: `proxy_connect_${Number.isSafeInteger(res.statusCode) ? res.statusCode : 0}` }); });
+    req.on("error", (e) => finish({ error: `proxy_${codeOf(e)}` }));
+    req.on("close", () => finish({ error: "proxy_closed" }));
+    req.end();
+  });
+}
+
+// TLS to the API host over the tunnel, verified as any https request is (the default trust store plus
+// NODE_EXTRA_CA_CERTS; rejectUnauthorized is set so NODE_TLS_REJECT_UNAUTHORIZED cannot turn it off). tls.connect can
+// throw at once (a secure context Node cannot build, e.g. a --tls-cipher-list that matches nothing): that is a tls_
+// error too, and the tunnel is closed. -> { socket } | { error }
+function tlsOver(socket, host, ms) {
+  return new Promise((done) => {
+    let over = false, t = null;
+    const finish = (r) => {
+      if (over) return;
+      over = true;
+      clearTimeout(timer);
+      if (r.error) { t?.destroy(); socket.destroy(); }
+      done(r);
+    };
+    const timer = setTimeout(() => finish({ error: "tls_timeout" }), ms);
+    socket.on("error", () => {}); // the raw tunnel's errors surface on the TLS socket below (and every phase has a timer)
+    try {
+      t = tlsConnect({ socket, host, servername: isIP(host) ? undefined : host, ALPNProtocols: ["http/1.1"], rejectUnauthorized: true });
+    } catch (e) { finish({ error: `tls_${codeOf(e)}` }); return; }
+    t.once("secureConnect", () => finish({ socket: t }));
+    t.on("error", (e) => finish({ error: `tls_${codeOf(e)}` }));
+    t.once("close", () => finish({ error: "tls_closed" }));
+  });
+}
+
+// The Content-Encodings an answer may carry (fetch decodes the same ones). The request asks for identity, so a compliant
+// origin sends none, but a proxy that rewrites the request may still bring one back; any other is refused.
+const DECODERS = new Map([["gzip", createGunzip], ["x-gzip", createGunzip], ["deflate", createInflate], ["br", createBrotliDecompress]]);
+
+// One HTTP/1.1 exchange over an open socket (the TLS session to the API host): every header, the token included, goes
+// only on this socket. A redirect is refused, never followed; the body is read up to maxBytes (both as sent and once
+// decoded); the socket is closed after. -> { status, text } | { error } (the error as api() reports it)
+export function exchangeOver(socket, { method, host, path, headers = {}, body, maxBytes = BODY_MAX_BYTES, ms = TIMEOUT_MS }) {
+  return new Promise((done) => {
+    let over = false, timer = null, req = null, decoder = null;
+    const finish = (r) => {
+      if (over) return;
+      over = true;
+      clearTimeout(timer);
+      decoder?.destroy();
+      req?.destroy();
+      socket.destroy();
+      done(r);
+    };
+    const payload = body === undefined ? null : Buffer.from(body, "utf8");
+    const h = { ...headers, "accept-encoding": "identity", host };
+    if (payload) h["content-length"] = String(payload.length);
+    try {
+      req = httpRequest({ method, path, headers: h, setHost: false, createConnection: () => socket });
+    } catch (e) { finish({ error: `unreachable (${codeOf(e)})` }); return; }
+    timer = setTimeout(() => finish({ error: "unreachable (timeout)" }), ms);
+    req.on("response", (res) => {
+      const status = res.statusCode;
+      if (REDIRECTS.includes(status)) { finish({ error: "redirect refused" }); return; }
+      if (Number(res.headers["content-length"]) > maxBytes) { finish({ error: "response too large" }); return; }
+      const enc = String(res.headers["content-encoding"] ?? "").trim().toLowerCase();
+      if (enc && enc !== "identity" && !DECODERS.has(enc)) { finish({ error: "unreachable (encoding_unsupported)" }); return; }
+      const chunks = [];
+      let n = 0;
+      const keep = (c) => {
+        if (over) return;
+        n += c.length;
+        if (n > maxBytes) finish({ error: "response too large" }); else chunks.push(c);
+      };
+      const whole = () => finish({ status, text: Buffer.concat(chunks).toString("utf8") });
+      res.on("error", (e) => finish({ error: `unreachable (${codeOf(e)})` }));
+      if (!DECODERS.has(enc)) {
+        res.on("data", keep);
+        res.on("end", whole);
+        res.on("close", () => finish({ error: "unreachable (closed)" }));
+        return;
+      }
+      decoder = DECODERS.get(enc)();
+      decoder.on("data", keep);
+      decoder.on("end", whole);
+      decoder.on("error", (e) => finish({ error: `unreachable (decode_${codeOf(e)})` }));
+      let sent = 0;
+      res.on("data", (c) => {
+        if (over) return;
+        sent += c.length;
+        if (sent > maxBytes) finish({ error: "response too large" }); else decoder.write(c);
+      });
+      res.on("end", () => { if (!over) decoder.end(); });
+      // Cut off before the whole answer arrived: an error; complete: the decoder finishes it (a second end() is harmless).
+      res.on("close", () => { if (!res.complete) finish({ error: "unreachable (closed)" }); else if (!over) decoder.end(); });
+    });
+    req.on("error", (e) => finish({ error: `unreachable (${codeOf(e)})` }));
+    // (Once a whole encoded answer is in, the request may close before the decoder has finished: the decoder ends it.)
+    req.on("close", () => { if (!(decoder && req.res?.complete)) finish({ error: "unreachable (closed)" }); });
+    req.end(payload ?? undefined);
+  });
+}
+
+// The request through the proxy: tunnel, TLS, exchange. -> { status, text } | { error }
+async function viaProxy(proxy, url, method, headers, body) {
+  const { connectMs, totalMs } = tunnelTimeouts(process.env);
+  const start = Date.now();
+  const left = (ms) => Math.max(1, start + Math.min(ms, totalMs) - Date.now());
+  const port = Number(url.port || 443);
+  const tunnel = await openTunnel(proxy, `${url.hostname}:${port}`, left(connectMs));
+  if (tunnel.error) return { error: `unreachable (${tunnel.error})` };
+  const tls = await tlsOver(tunnel.socket, url.hostname.replace(/^\[|\]$/g, ""), left(connectMs));
+  if (tls.error) return { error: `unreachable (${tls.error})` };
+  return exchangeOver(tls.socket, { method, host: url.host, path: `${url.pathname}${url.search}`, headers, body, ms: left(totalMs) });
+}
+
 async function api(method, path, body) {
   const { base, error: bad } = apiBase(process.env.ZENITH_API);
   if (bad) return { status: 0, error: bad };
   const headers = { "content-type": "application/json", accept: "application/json" };
   if (TOKEN) headers.authorization = `Bearer ${TOKEN}`;
-  let res;
-  try {
-    res = await fetch(`${base}${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), redirect: "error",
-      signal: AbortSignal.timeout(TIMEOUT_MS) });
-  } catch (e) {
-    // A redirect is never followed (the token would go with it); the message names no URL and no header.
-    if (/redirect/i.test(String(e?.cause?.message || e?.message || ""))) return { status: 0, error: "redirect refused" };
-    return { status: 0, error: `unreachable (${oneLine(e?.cause?.code || e?.name || "error", 40)})` };
+  let status, text = "";
+  const proxy = proxyFor(base, process.env);
+  if (proxy) {
+    if (proxy.error) return { status: 0, error: `unreachable (${proxy.error})` };
+    // (A rejection here would print the generic ERROR line: it becomes the usual unreachable shape, with Node's code only.)
+    const r = await viaProxy(proxy, new URL(`${base}${path}`), method, { ...headers, "user-agent": "zenith-earnings-cli" },
+      body === undefined ? undefined : JSON.stringify(body)).catch((e) => ({ error: `unreachable (${codeOf(e)})` }));
+    if (r.error) return { status: 0, error: r.error };
+    ({ status, text } = r);
+  } else {
+    let res;
+    try {
+      res = await fetch(`${base}${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), redirect: "error",
+        signal: AbortSignal.timeout(TIMEOUT_MS) });
+    } catch (e) {
+      // A redirect is never followed (the token would go with it); the message names no URL and no header.
+      if (/redirect/i.test(String(e?.cause?.message || e?.message || ""))) return { status: 0, error: "redirect refused" };
+      return { status: 0, error: `unreachable (${oneLine(e?.cause?.code || e?.name || "error", 40)})` };
+    }
+    status = res.status;
+    try { text = await res.text(); } catch { text = ""; }
   }
-  let text = "";
-  try { text = await res.text(); } catch { text = ""; }
   let data = null;
   try { data = JSON.parse(text); } catch { data = null; }
-  const error = data && typeof data.error === "string" ? oneLine(data.error, 200) : `HTTP ${res.status}`;
-  return { status: res.status, data, error };
+  const error = data && typeof data.error === "string" ? oneLine(data.error, 200) : `HTTP ${status}`;
+  return { status, data, error };
 }
 const apiError = (r) => { say(`API ERROR ${r.status}: ${r.error}`); return 3; };
 const offError = (r) => r.status === 409 && (r.data?.error === "earnings is off" || r.data?.error === "earnings summaries are off");

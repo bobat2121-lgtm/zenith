@@ -112,9 +112,11 @@ export const AUX_DUPS_SQL = `SELECT g.id AS grade_id, g.item_id, g.graded_at
 // R5b (DUP_FOLD): one read, two arms. "check": the guard word of each duplicate grade of this item (?1 item, ?2
 // universe), the feeds' own guard (dup-fold.js dupGuardSql): set when the duplicate shows as its own card. "dup":
 // whether each grade of R5's list is its item's current grade (?3, a JSON list of grade ids).
-export function dupCheckSql(kind, { tickers = [], muted } = {}) {
+// wide (phase 5): the wide-net keys as an SQL list (records.js wideNetListSql, passed in as the feeds pass it), for
+// the guard's target_wide; absent, the text is as before.
+export function dupCheckSql(kind, { tickers = [], muted, wide } = {}) {
   const aux = kind === "aux";
-  const guard = dupGuardSql({ pipeline: aux ? "aux" : "coverage", g: "g", d: "d", tickers, muted: mutedIn(muted) });
+  const guard = dupGuardSql({ pipeline: aux ? "aux" : "coverage", g: "g", d: "d", tickers, muted: mutedIn(muted), wide });
   const t = aux ? "aux_grades g CROSS JOIN aux_items d" : "grades g CROSS JOIN items d";
   return `SELECT * FROM (SELECT 'check' AS part, g.id AS grade_id, NULLIF(${guard}, '') AS dup_check, NULL AS current
   FROM ${t} ON d.id = g.item_id WHERE g.item_id = ?1 AND g.universe_id = ?2 AND +g.band = 'duplicate' LIMIT ${C.grades + 1})
@@ -255,9 +257,9 @@ async function readAudit(db, kind, id, universe) {
 
 // R5b (DUP_FOLD): { checks: Map(grade id -> word), current: Map(grade id -> 0/1) }, or null on any error (then
 // every dup_check and current is null and hidden_by keeps "duplicate").
-async function readDupChecks(db, kind, id, universe, dupRows, { tickers, muted }) {
+async function readDupChecks(db, kind, id, universe, dupRows, { tickers, muted, wide }) {
   try {
-    const res = await db.prepare(dupCheckSql(kind, { tickers, muted })).bind(id, universe, JSON.stringify(dupRows.map((d) => Number(d.grade_id)))).all();
+    const res = await db.prepare(dupCheckSql(kind, { tickers, muted, wide })).bind(id, universe, JSON.stringify(dupRows.map((d) => Number(d.grade_id)))).all();
     const checks = new Map(), current = new Map();
     for (const r of rowsOf(res)) {
       if (r.part === "check" && r.dup_check) checks.set(Number(r.grade_id), r.dup_check);
@@ -461,10 +463,10 @@ function itemPart(kind, r, tickers) {
   return { ticker: r.ticker, in_universe: (tickers || []).includes(r.ticker), role: r.role, ...common };
 }
 
-// loadItemRecord(db, { kind, id, tickers, muted, universe }) -> the record, or null for an unknown
+// loadItemRecord(db, { kind, id, tickers, muted, wide, universe }) -> the record, or null for an unknown
 // item (or one of another universe). R1 first; the rest in parallel. Throws only when R1, R2, R3 or
 // the twin's reads throw (itemRoute answers 500).
-export async function loadItemRecord(db, { kind, id, tickers = [], muted, universe = "u1", fold = false, fullWhy = false, reads = false, checks: checksOn = false } = {}) {
+export async function loadItemRecord(db, { kind, id, tickers = [], muted, wide, universe = "u1", fold = false, fullWhy = false, reads = false, checks: checksOn = false } = {}) {
   if (!ITEM_KINDS.includes(kind) || !Number.isInteger(id)) return null;
   const aux = kind === "aux";
   const r = await db.prepare(aux ? auxItemSql(muted) : itemSql(muted)).bind(id, universe).first();
@@ -487,7 +489,7 @@ export async function loadItemRecord(db, { kind, id, tickers = [], muted, univer
   const copiesPart = capped(copies, C.copies);
   const dupsPart = capped(dups, C.dups);
   // DUP_FOLD: the guard word on each grade, current on each graded duplicate (one read, fail-open).
-  const dupRead = fold ? await readDupChecks(db, kind, id, universe, dupsPart.rows, { tickers, muted }) : null;
+  const dupRead = fold ? await readDupChecks(db, kind, id, universe, dupsPart.rows, { tickers, muted, wide }) : null;
   if (fold) for (const g of own.grades) g.dup_check = dupRead?.checks.get(Number(g.grade_id)) ?? null;
   const withCurrent = (d, row) => (fold ? { ...row, current: dupRead?.current.get(Number(d.grade_id)) ?? null } : row);
   // FULL_WHY: the grader's full why on each grade, the item's and its twin's (one read, fail-open).
@@ -524,12 +526,12 @@ export async function loadItemRecord(db, { kind, id, tickers = [], muted, univer
 
 // GET /v1/item?kind=coverage|aux&id=<n>. deps: { tickers, muted, who } (index.js passes the bundled
 // covered tickers, tuning.js MUTED_SQL and the caller). 400 with no statement for a bad query.
-export async function itemRoute(env, url, { tickers = [], muted, who } = {}) {
+export async function itemRoute(env, url, { tickers = [], muted, wide, who } = {}) {
   const q = parseItemQuery(url.searchParams);
   if (!q) return json({ error: BAD_QUERY }, 400);
   try {
     // DUP_FOLD: the guard word and current, on unless "off".
-    const record = await loadItemRecord(env.DB, { kind: q.kind, id: q.id, tickers, muted, universe: ledgerUniverse(who), fold: dupFoldOn(env),
+    const record = await loadItemRecord(env.DB, { kind: q.kind, id: q.id, tickers, muted, wide, universe: ledgerUniverse(who), fold: dupFoldOn(env),
       fullWhy: fullWhyOn(env), reads: moreViewOn(env), checks: checksPageOn(env) }); // FULL_WHY, MORE_VIEW, CHECKS_PAGE
     if (!record) return json({ error: "unknown item" }, 404);
     return json(record);

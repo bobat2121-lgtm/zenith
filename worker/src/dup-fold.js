@@ -7,7 +7,8 @@
 //   - Guard: a duplicate whose original cannot carry it shows as its own card, flagged with one word
 //     (dupGuardSql): bad_ref (no usable item id), missing (no such item), self, target_reject,
 //     target_duplicate, target_hidden (the original is skipped, held, from a muted source or no
-//     longer covered). An ungraded original is valid: it shows as waiting. The feeds read these rows
+//     longer covered), target_wide (phase 5: the original is a wide-net copy and the duplicate is
+//     not; the caller passes the wide-net keys). An ungraded original is valid: it shows as waiting. The feeds read these rows
 //     in a second statement (guardRowsSql) merged outside their LIMIT (mergeGuardRows); the item
 //     record and portal Today read the same guard text.
 // Every read here is fail-open: on any error the caller gets null and shows what it showed before.
@@ -31,6 +32,7 @@ export const DUP_CHECK_TEXT = {
   target_reject: "its original is graded Reject",
   target_duplicate: "its original is itself a duplicate",
   target_hidden: "its original is not shown (skipped, held, muted or no longer covered)",
+  target_wide: "its original is a wide-net copy",
 };
 
 const warned = new Set();
@@ -43,11 +45,14 @@ function warnOnce(tag, e) {
 // The guard (read time, flag only), an SQL expression: NULL for a grade that is not a duplicate, ''
 // for a duplicate whose original can carry it, else the word. g: the duplicate's grade alias; d: its
 // item's alias. universe: the covered tickers as SQL (lib.js universeSql), or tickers, a list; coverage only; muted: the
-// muted-source subquery (tuning.js MUTED_SQL, passed in). Coverage dup_of is text: anything but
+// muted-source subquery (tuning.js MUTED_SQL, passed in). wide (phase 5): the wide-net source keys as an SQL list
+// (records.js wideNetListSql, passed in), or null/absent: then the text is today's. A duplicate of a wide-net copy
+// that is not itself a wide-net row is target_wide: another source's row (a company's own release graded after a
+// third-party copy) never folds under a wide-net card. Coverage dup_of is text: anything but
 // digits with no leading zero is bad_ref, so a reference that cannot match an item id never hides. Only a
 // duplicate as the grade writers store it (score NULL: the grades CHECK and the aux submit both require it)
 // is judged; any other row keeps the hide it has today.
-export function dupGuardSql({ pipeline = "coverage", g = "g", d = "d", universe, tickers, muted } = {}) {
+export function dupGuardSql({ pipeline = "coverage", g = "g", d = "d", universe, tickers, muted, wide } = {}) {
   const aux = pipeline === "aux";
   if (universe === undefined && Array.isArray(tickers)) universe = universeSql(tickers);
   const badRef = aux ? `${g}.dup_of IS NULL`
@@ -58,7 +63,8 @@ export function dupGuardSql({ pipeline = "coverage", g = "g", d = "d", universe,
      WHEN ${badRef} THEN 'bad_ref'
      ELSE COALESCE((SELECT CASE WHEN t.id = ${d}.id THEN 'self'
             WHEN tg.band = 'reject' THEN 'target_reject' WHEN tg.band = 'duplicate' THEN 'target_duplicate'
-            WHEN ${hidden} THEN 'target_hidden'
+            WHEN ${hidden} THEN 'target_hidden'${typeof wide === "string" && wide ? `
+            WHEN t.source_key IN ${wide} AND ${d}.source_key NOT IN ${wide} THEN 'target_wide'` : ""}
             ELSE '' END
           FROM ${aux ? "aux_items" : "items"} t LEFT JOIN ${aux ? "aux_grades" : "grades"} tg ON tg.id = t.grade_id
          WHERE t.id = ${aux ? `${g}.dup_of` : `CAST(${g}.dup_of AS INTEGER)`}), 'missing') END)`;
@@ -74,9 +80,9 @@ export function shownDupSql({ pipeline = "coverage", g = "g", d = "d", universe,
 // The fold read: every shown duplicate of the page's cards, ?1 = JSON array of the cards' item ids
 // (coverage as strings: dup_of is text). Coverage plans on idx_grades_dup_of (`+g.band` keeps the
 // band index out); aux reads aux_grades first (CROSS JOIN), then each item by its primary key.
-export function foldSql({ pipeline = "coverage", universe, muted } = {}) {
+export function foldSql({ pipeline = "coverage", universe, muted, wide } = {}) {
   const aux = pipeline === "aux";
-  const guard = dupGuardSql({ pipeline, g: "g", d: "d", universe, muted });
+  const guard = dupGuardSql({ pipeline, g: "g", d: "d", universe, muted, wide });
   return `SELECT g.dup_of AS of_id, d.id AS item_id, g.id AS grade_id, ${aux ? "COALESCE(g.entity, d.entity_name) AS entity" : "COALESCE(g.ticker, d.ticker) AS ticker"},
        d.source_key, d.title, d.url, d.nm_first_seen AS first_seen, NULLIF(${guard}, '') AS alone
   FROM ${aux ? "aux_grades g CROSS JOIN aux_items d" : "grades g JOIN items d"} ON d.id = g.item_id
@@ -100,11 +106,11 @@ export function groupFolds(rows) {
 
 // loadFolds(db, pipeline, ids, { universe, muted }) -> groupFolds of the page's cards, or null on any
 // error (no fold keys). No statement for an empty page.
-export async function loadFolds(db, pipeline, ids, { universe, muted } = {}) {
+export async function loadFolds(db, pipeline, ids, { universe, muted, wide } = {}) {
   try {
     const list = [...new Set((ids || []).map(Number).filter(Number.isInteger))];
     if (!list.length) return { byId: new Map(), cut: false };
-    const res = await db.prepare(foldSql({ pipeline, universe, muted })).bind(JSON.stringify(pipeline === "aux" ? list : list.map(String))).all();
+    const res = await db.prepare(foldSql({ pipeline, universe, muted, wide })).bind(JSON.stringify(pipeline === "aux" ? list : list.map(String))).all();
     return groupFolds(res?.results);
   } catch (e) {
     warnOnce(`${pipeline} fold`, e);

@@ -32,6 +32,10 @@
 //   adapter discovery_drain) carries tag_affects: true on its counterparty
 //   entry and on its auxiliary entry; zenith-core routes it by that tag
 //   (worker/src/ingest.js tagRoute).
+// - drain: every source on the wide-net drain adapter (discovery_drain), with or
+//   without a role or tagAffects, carries drain: true on its auxiliary entry;
+//   zenith-core ranks its rows after every other source's (worker/src/records.js
+//   isWideNetSource). tag_affects stays the routing flag only.
 // - role "media": an outlet feed (outlet_feed, ctech_tag, outlet_sitemap) about
 //   the covered companies. Its auxiliary entry has status media and is
 //   coverage_subject; zenith-core keeps a row on Coverage only through the
@@ -203,6 +207,13 @@ export const FILTER_ADAPTERS = [
 ];
 // A source routed by its title's leading tag (phase 5): config.tagAffects === true.
 export const isTagAffects = (s) => s?.config?.tagAffects === true;
+// Phase 5: the wide net's drain adapter. Every source on it (whatever its key,
+// role or tagAffects) carries drain: true on its auxiliary entry: its rows are
+// third-party articles the wide net found, and zenith-core puts them after
+// every other source in dedup, release and claims and keeps them from taking
+// another source's room on read (worker/src/records.js isWideNetSource).
+export const DRAIN_ADAPTERS = ["discovery_drain"];
+export const isDrainSource = (s) => DRAIN_ADAPTERS.includes(s?.adapter);
 const LANE_STATUS = { public_adjacent: "public", private_adjacent: "private" };
 const COMPANY_STATUS = ["public", "private"];
 
@@ -315,6 +326,8 @@ export function buildAux(sourceList, covered, peers = [], { groups = [], warning
     if (SEC_ADAPTERS.includes(s.adapter)) sources[key].sec = true;
     if (isRecordSource(s)) sources[key].record = true;
     if (REGISTER_ADAPTERS.includes(s.adapter)) sources[key].register = true;
+    // drain (phase 5): a wide-net drain source, by its adapter (DRAIN_ADAPTERS).
+    if (isDrainSource(s)) sources[key].drain = true;
     // tag_affects (phase 5): a counterparty key's config.tagAffects, copied as on its counterparty entry.
     if (isTagAffects(s) && counterparty[key]) sources[key].tag_affects = true;
     // group_routed (phase 4 Part B): a group-routed register, as on its counterparty entry.

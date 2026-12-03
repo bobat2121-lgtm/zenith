@@ -84,9 +84,15 @@ test("I5: text-class.js WIRE_SERVICES is a subset of WIRE_HOSTS, once text-class
   for (const s of WIRE_SERVICES) assert.ok(WIRE_HOSTS.includes(s), s);
 });
 
-test("the bundled maps: every covered own-lane key is issuer and every aux key gets a class", () => {
+test("the bundled maps: every covered own-lane key is issuer and every aux key gets a class, but a wide-net drain's (phase 5: none)", () => {
   for (const key of Object.keys(COVERED.sources)) assert.equal(rarityClass({ source_key: key, url: "https://x.example/" }), "issuer", key);
-  for (const key of Object.keys(AUX.sources)) assert.ok(RARITY.includes(rarityClass({ source_key: key, url: "https://x.example/" })), key);
+  // A wide-net drain (the catalog's tag_affects or drain flag, records.js isWideNetSource) has no class: never a rare find.
+  const wide = (a) => a.tag_affects === true || a.drain === true;
+  assert.ok(Object.values(AUX.sources).some(wide), "the catalog has a wide-net drain");
+  for (const [key, a] of Object.entries(AUX.sources)) {
+    if (wide(a)) assert.equal(rarityClass({ source_key: key, url: "https://x.example/" }), null, key);
+    else assert.ok(RARITY.includes(rarityClass({ source_key: key, url: "https://x.example/" })), key);
+  }
   for (const [key, a] of Object.entries(AUX.sources)) {
     if (a.record === true && a.sec !== true) assert.equal(rarityClass({ source_key: key, url: "https://x.example/" }), "register", key);
   }

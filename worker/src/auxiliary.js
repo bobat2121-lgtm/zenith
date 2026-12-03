@@ -17,7 +17,7 @@ import { AUX_RUBRIC_VERSION } from "./rubric.generated.js";
 import { auxRoute } from "./aux-route.js";
 import { BATCH, MAX_BATCHES, newsRows, feedFields, getMeta, setMeta, initialCursor, storedArchiveCounts, seedMap, isSeedRow, gateContext, parkGroupStatement,
   coverageOwner } from "./ingest.js";
-import { isOfficialRecord } from "./records.js";
+import { isOfficialRecord, tagLastSql, tagLastProbe, wideNetListSql } from "./records.js";
 import { budgetSettings, fastPathCounter } from "./budget.js";
 // INTAKE_STALE_LINE, INTAKE_DEFAULTS: the 21-day late line and the no-ceiling budget values (intake-gates.js).
 import { gateEnv, staleLineOn } from "./intake-gates.js";
@@ -299,6 +299,14 @@ const CLAIM_COLS = `i.id AS item_id, i.source_key, i.entity_key, i.entity_name, 
 // ?1 is the AUX_OLD_HOURS cutoff.
 export const AUX_OLD_HOURS = 72;
 const CLAIM_ORDER = "(i.nm_first_seen >= ?1), CASE WHEN i.nm_first_seen < ?1 THEN i.nm_first_seen END, i.nm_first_seen DESC, i.id DESC";
+// Phase 5 (wide net): claimable rows of wide-net sources (records.js
+// isWideNetSource, keyed on the catalog flags) come after every other claimable
+// row, in the claim and in the answer. Only when the probe finds one: a queue
+// with none claims with today's exact text. null: no wide-net key in the
+// catalog, no probe.
+const TAG_LAST = tagLastSql("i.source_key");
+// The wide-net keys as an SQL list (the probe; the feed's duplicate guard, dup-fold.js target_wide); null for none.
+const WIDE_LIST = wideNetListSql();
 
 // Phase 2, only with AUX_TEXT_SHOW=1 (and the reader on): a row with no feed
 // text and no page read yet waits up to AUX_TEXT_HOLD_MINUTES after it became
@@ -306,6 +314,20 @@ const CLAIM_ORDER = "(i.nm_first_seen >= ?1), CASE WHEN i.nm_first_seen < ?1 THE
 // p: the bound parameter holding the cutoff.
 const textHoldSql = (a, p) => `(${a}excerpt_status IS NULL AND ${a}page_status IS NULL AND ${a}source_key != 'wargov_contracts'
   AND COALESCE(${a}released_at, ${a}ingested_at) > ${p})`;
+
+// The wide-net probe (phase 5): the claim's own predicate, the war.gov hold and,
+// with AUX_TEXT_SHOW=1, the text hold included, with the claim's cutoffs (?1 now,
+// ?2 the war.gov cutoff, ?3 the text-hold cutoff), so it finds a row only when the
+// claim could take one. It seeks aux_items_source (source_key, state) with a
+// redundant state IN, so it never reads every stored wide-net row (INDEXED BY, as
+// index.js's probe; without the index it fails and the claim keeps today's text).
+const tagProbeSql = (show) => TAG_LAST && `SELECT 1 AS x FROM aux_items i INDEXED BY aux_items_source WHERE i.source_key IN ${WIDE_LIST} AND i.state IN ('pending','claimed')
+                      AND (i.state='pending' OR (i.state='claimed' AND i.claimed_until < ?1))
+                      AND NOT ${HELD_SQL("i.")}
+                      AND NOT (i.source_key = 'wargov_contracts' AND i.excerpt_status IS NULL AND i.nm_first_seen > ?2)${show ? `
+                      AND NOT ${textHoldSql("i.", "?3")}` : ""} LIMIT 1`;
+const TAG_PROBE_SQL = tagProbeSql(false);
+const TAG_PROBE_SHOW_SQL = tagProbeSql(true);
 
 // Same lease rules as the coverage claim: a 45-minute lease, attempts + 1, and
 // items that failed grading MAX_ATTEMPTS times leave the queue.
@@ -327,16 +349,20 @@ export async function auxClaim(env, body) {
   const old = nowIso(Date.now() - AUX_OLD_HOURS * 3_600_000);
   const show = auxTextShown(env);
   const holdFrom = nowIso(Date.now() - AUX_TEXT_HOLD_MINUTES * 60_000);
+  const wargovFrom = nowIso(Date.now() - WARGOV_HOLD_MINUTES * 60_000);
+  // Phase 5 (wide net): wide-net rows last, only when the claim could take one.
+  const probed = await tagLastProbe(env.DB, show ? TAG_PROBE_SHOW_SQL : TAG_PROBE_SQL, [now, wargovFrom, ...(show ? [holdFrom] : [])]);
+  const order = probed ? `${TAG_LAST}, ${CLAIM_ORDER}` : CLAIM_ORDER;
   await env.DB.prepare(
     `UPDATE aux_items SET state='claimed', claim_id=?2, claimed_until=?3, attempts=attempts+1
       WHERE id IN (SELECT i.id FROM aux_items i WHERE (i.state='pending' OR (i.state='claimed' AND i.claimed_until < ?4))
                       AND NOT ${HELD_SQL("i.")}
                       AND NOT (i.source_key = 'wargov_contracts' AND i.excerpt_status IS NULL AND i.nm_first_seen > ?6)${show ? `
                       AND NOT ${textHoldSql("i.", "?7")}` : ""}
-                    ORDER BY ${CLAIM_ORDER} LIMIT ?5)
+                    ORDER BY ${order} LIMIT ?5)
         AND (state='pending' OR (state='claimed' AND claimed_until < ?4))`,
-  ).bind(old, claimId, until, now, limit, nowIso(Date.now() - WARGOV_HOLD_MINUTES * 60_000), ...(show ? [holdFrom] : [])).run();
-  let items = (await env.DB.prepare(`SELECT ${CLAIM_COLS}${show ? ", i.page_excerpt, i.page_status" : ""} FROM aux_items i WHERE i.claim_id = ?2 ORDER BY ${CLAIM_ORDER}`)
+  ).bind(old, claimId, until, now, limit, wargovFrom, ...(show ? [holdFrom] : [])).run();
+  let items = (await env.DB.prepare(`SELECT ${CLAIM_COLS}${show ? ", i.page_excerpt, i.page_status" : ""} FROM aux_items i WHERE i.claim_id = ?2 ORDER BY ${order}`)
     .bind(old, claimId).all()).results || [];
   // AUX_TEXT_SHOW=1: a row without feed text shows its page text (cut to 2,500
   // while TEXT_BUDGETS is legacy); the page_* keys never reach the payload.
@@ -768,7 +794,7 @@ export async function auxFeed(env, url, opts = {}) {
       lf.label AS label, lf.note AS label_note, lf.reason AS my_reason${ownerOn ? ", lf.owner_score AS owner_score" : ""}`;
   const labelJoin = "LEFT JOIN aux_feedback lf ON lf.id = (SELECT MAX(f.id) FROM aux_feedback f WHERE f.item_id = i.id)";
   // DUP_FOLD: the guard word of a duplicate (dup-fold.js); in the base select only with include_duplicates=1.
-  const guard = fold ? dupGuardSql({ pipeline: "aux", g: "g", d: "i", muted: MUTED_SQL }) : "";
+  const guard = fold ? dupGuardSql({ pipeline: "aux", g: "g", d: "i", muted: MUTED_SQL, wide: WIDE_LIST }) : "";
   const sql = `SELECT ${cols}${fold && withDups ? `, NULLIF(${guard}, '') AS dup_check` : ""}
     FROM aux_items i LEFT JOIN aux_grades g ON g.id = i.grade_id
     ${labelJoin}
@@ -815,7 +841,7 @@ export async function auxFeed(env, url, opts = {}) {
   // dups_alone_cut: the guard-rows read hit its cap with more of them due on this page.
   const merged = alone ? mergeGuardRows(rows, alone, { full: rows.length === limit, key: (r) => order.get(Number(r.item_id)) ?? 0 }) : { items: rows, cut: false };
   const items = merged.items;
-  const folds = await loadFolds(env.DB, "aux", items.map((r) => r.item_id), { muted: MUTED_SQL });
+  const folds = await loadFolds(env.DB, "aux", items.map((r) => r.item_id), { muted: MUTED_SQL, wide: WIDE_LIST });
   for (const r of items) {
     const dups = foldOf(folds, r.item_id, "aux");
     if (dups) r.dups = dups;

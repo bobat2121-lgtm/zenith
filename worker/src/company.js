@@ -17,6 +17,8 @@
 //   QM   muted source keys (skipped when the caller passes the keys)
 //   Q1   the name's items, 30 days, idx_items_ticker
 //   Q2   aux rows of the name's aux channels, live rows, aux_items_source_live
+//        (Q2W when the name has wide-net channels: Q2 as it is, then the wide-net
+//        keys' rows about the name under a LIMIT of their own)
 //   Q2e  aux rows of the name's competitor entities from other sources,
 //        live rows, aux_items_entity_live
 //   Q3   other names' items graded for this name, idx_grades_ticker_graded
@@ -31,7 +33,7 @@
 // walk, test/portal-imports.test.js).
 import COVERED from "./covered.json";
 import AUX from "./aux-sources.json";
-import { isRecordSource } from "./records.js";
+import { isRecordSource, isWideNetSource } from "./records.js";
 import { isHttpUrl, json, ownNewsSql } from "./lib.js";
 import { noticeDate, occurrences, councilAgendas } from "./calendar.js";
 import { CALENDAR, CALENDAR_VERSION } from "./calendar.generated.js";
@@ -60,7 +62,7 @@ export const MANAGED_FAIL_MIN = 3;
 // A source whose next poll is this far past is overdue.
 const OVERDUE_MS = 60 * 60_000;
 const DAY_MS = 86_400_000;
-const LIMITS = { qm: 500, q1: 1000, q1p: 1000, q2: 300, q2e: 300, q3: 100, q4: 80, q4m: 40, q6: 60 };
+const LIMITS = { qm: 500, q1: 1000, q1p: 1000, q2: 300, q2w: 300, q2e: 300, q3: 100, q4: 80, q4m: 40, q6: 60 };
 const TICKER_RE = /^[A-Z][A-Z0-9.]{0,9}$/;
 const KA_ROLES = new Set(["customer", "program", "relationship", "index_event"]);
 // calendar.js NOTICE_FLAGS (graded date notices), the same four flags.
@@ -137,11 +139,17 @@ function buildChannels(T, rel) {
   }
   const all = [...groups.own, ...groups.sec, ...groups.registers, ...groups.rivals, ...groups.key_accounts];
   const channel = Object.fromEntries(all.map((k) => [k, own(COVERED.channels, k) ? "direct" : "search or filtered feed"]));
+  const auxKeys = all.filter((k) => own(AUX.sources, k));
   return {
     ticker: T,
     ...groups,
     legistar: all.filter((k) => k.startsWith("legistar_")),
-    auxKeys: all.filter((k) => own(AUX.sources, k)),
+    // Every aux channel key (Q2e's "not the name's own" list); Q2 reads q2Keys, and the wide-net keys
+    // (records.js isWideNetSource: a drain of rows about every covered name) only through Q2W, by the
+    // row's own stored affects. They stay in their channel group for source health.
+    auxKeys,
+    q2Keys: auxKeys.filter((k) => !isWideNetSource(k)),
+    wideKeys: auxKeys.filter((k) => isWideNetSource(k)),
     entities: [...comp.keys()],
     peers: peersIn,
     groupOf,
@@ -246,6 +254,21 @@ const Q2_SQL = `SELECT ${AUX_COLS}
 // subquery costs a read per probe on top of reading the list, and the window
 // rows of the competitor entities are probed one by one. Source keys never
 // hold a quote or a backslash (test/company-plan.test.js).
+// Q2W (phase 5, wide net): Q2 as it is, row for row under its own LIMIT, over the name's aux keys less
+// its wide-net keys (?1), then UNION ALL the wide-net keys' rows (?3) whose own stored affects name the
+// name (?4, the comma list stored at intake), under a LIMIT of their own: a drain carries rows about every
+// covered name, so they never take the name's own rows' room. The batch keeps its five statements.
+// A wide-net row names the grade's entity once graded (the drain's own name is generic).
+// truncated.q2w (only on a page that reads Q2W) says the wide-net part reached its LIMIT.
+const AUX_COLS_WIDE = AUX_COLS.replace("a.entity_name,", "COALESCE(g.entity, a.entity_name) AS entity_name,");
+const Q2W_SQL = `SELECT * FROM (${Q2_SQL})
+UNION ALL
+SELECT * FROM (SELECT ${AUX_COLS_WIDE}
+  FROM aux_items a LEFT JOIN aux_grades g ON g.id = a.grade_id
+ WHERE a.source_key IN (SELECT value FROM json_each(?3)) AND instr(',' || COALESCE(a.affects, '') || ',', ',' || ?4 || ',') > 0
+   AND a.state != 'skipped' AND a.nm_first_seen >= ?2
+ ORDER BY a.nm_first_seen DESC LIMIT ${LIMITS.q2w})
+ LIMIT ${LIMITS.q2 + LIMITS.q2w}`;
 const Q2E_SQL = `SELECT ${AUX_COLS}
   FROM aux_items a LEFT JOIN aux_grades g ON g.id = a.grade_id
  WHERE a.entity_key IN (SELECT value FROM json_each(?1)) AND instr(?2, '"' || a.source_key || '"') = 0
@@ -285,7 +308,7 @@ const QN_SQL = `SELECT TOTAL(c = 'muted') AS muted, TOTAL(c = 'muted_u') AS mute
 export const NOT_SHOWN_SQL = QN_SQL;
 
 // The statements as text, for the plan test (test/company-plan.test.js).
-export const COMPANY_SQL = { QM: QM_SQL, Q1: Q1_SQL, Q1P: Q1P_SQL, Q2: Q2_SQL, Q2E: Q2E_SQL, Q3: Q3_SQL, Q4: Q4_SQL, Q4M: Q4M_SQL, Q6: Q6_SQL };
+export const COMPANY_SQL = { QM: QM_SQL, Q1: Q1_SQL, Q1P: Q1P_SQL, Q2: Q2_SQL, Q2W: Q2W_SQL, Q2E: Q2E_SQL, Q3: Q3_SQL, Q4: Q4_SQL, Q4M: Q4M_SQL, Q6: Q6_SQL };
 
 const missingTable = (e) => /no such (table|column)/i.test(String(e?.message || e));
 const rowsRead = (r) => Number(r?.meta?.rows_read) || 0;
@@ -330,7 +353,8 @@ export async function companyData(env, ticker, { days = DEFAULT_DAYS, now = Date
   const plan = [];
   if (!mutedGiven) plan.push(["qm", env.DB.prepare(QM_SQL)]);
   plan.push(["q1", ch.peers?.length ? env.DB.prepare(Q1P_SQL).bind(T, from30, JSON.stringify(ch.peers)) : env.DB.prepare(Q1_SQL).bind(T, from30)]);
-  if (ch.auxKeys.length) plan.push(["q2", env.DB.prepare(Q2_SQL).bind(JSON.stringify(ch.auxKeys), from30)]);
+  if (ch.wideKeys.length) plan.push(["q2", env.DB.prepare(Q2W_SQL).bind(JSON.stringify(ch.q2Keys), from30, JSON.stringify(ch.wideKeys), T)]);
+  else if (ch.q2Keys.length) plan.push(["q2", env.DB.prepare(Q2_SQL).bind(JSON.stringify(ch.q2Keys), from30)]);
   if (ch.entities.length) plan.push(["q2e", env.DB.prepare(Q2E_SQL).bind(JSON.stringify(ch.entities), JSON.stringify(ch.auxKeys), from30)]);
   plan.push(["q3", env.DB.prepare(Q3_SQL).bind(T, from30)]);
   let results;
@@ -345,6 +369,7 @@ export async function companyData(env, ticker, { days = DEFAULT_DAYS, now = Date
   }
   const got = {};
   let peerRows = [];
+  let wideRows = [];
   plan.forEach(([k], i) => {
     got[k] = results[i]?.results || [];
     reads.zenith += rowsRead(results[i]);
@@ -354,6 +379,13 @@ export async function companyData(env, ticker, { days = DEFAULT_DAYS, now = Date
       peerRows = got.q1.filter((r) => r.ticker !== T);
       got.q1 = got.q1.filter((r) => r.ticker === T);
       truncated.q1p = peerRows.length >= LIMITS.q1p;
+    }
+    // Q2W: the wide-net part leaves Q2 here, each part checked against its own LIMIT.
+    if (k === "q2" && ch.wideKeys.length) {
+      const wide = new Set(ch.wideKeys);
+      wideRows = got.q2.filter((r) => wide.has(r.source_key));
+      got.q2 = got.q2.filter((r) => !wide.has(r.source_key));
+      truncated.q2w = wideRows.length >= LIMITS.q2w;
     }
     if (k !== "qm" && got[k].length >= LIMITS[k]) truncated[k] = true;
   });
@@ -442,7 +474,7 @@ export async function companyData(env, ticker, { days = DEFAULT_DAYS, now = Date
   // Q2 and Q2e: aux rows (partition steps 8-11). A row in both reads is taken once.
   const seenAux = new Set();
   const managedKeys = new Set(), entitySources = new Set();
-  const auxRows = [...(got.q2 || []).map((r) => [r, "source"]), ...(got.q2e || []).map((r) => [r, "entity"])];
+  const auxRows = [...(got.q2 || []).map((r) => [r, "source"]), ...wideRows.map((r) => [r, "source"]), ...(got.q2e || []).map((r) => [r, "entity"])];
   for (const [r, via] of auxRows) {
     if (seenAux.has(r.id)) continue;
     seenAux.add(r.id);
@@ -640,8 +672,11 @@ function auxRow(r, via, ch, T) {
 }
 
 const eventMs = (r) => msOf(r.published) ?? msOf(r.nm_first_seen) ?? 0;
+// Phase 5 (wide net): a wide-net row (records.js isWideNetSource) sorts after every other row of its
+// section, so the section's cut never puts another source's row behind it; with none, today's order.
 function sortRows(rows, byScore) {
-  return [...rows].sort((a, b) => (byScore ? (b.score ?? -1) - (a.score ?? -1) : 0) || eventMs(b) - eventMs(a) || (b.id ?? 0) - (a.id ?? 0));
+  return [...rows].sort((a, b) => isWideNetSource(a.source_key) - isWideNetSource(b.source_key)
+    || (byScore ? (b.score ?? -1) - (a.score ?? -1) : 0) || eventMs(b) - eventMs(a) || (b.id ?? 0) - (a.id ?? 0));
 }
 
 // A copy (story_of, or a duplicate grade's dup_of) sits under its canonical row

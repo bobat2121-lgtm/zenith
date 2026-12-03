@@ -961,7 +961,8 @@ test("index.js calls itemRoute only inside its own case, and the route is app an
   const uses = code.split("\n").filter((l) => /\bitemRoute\b/.test(l));
   assert.equal(uses.length, 2, uses.join("\n"));
   assert.match(uses[0], /^import \{ itemRoute \} from "\.\/item-record\.js";$/);
-  assert.match(uses[1], /^\s*case "GET \/v1\/item": return itemRoute\(env, url, \{ tickers: COVERED\.tickers, muted: MUTED_SQL, who \}\);$/);
+  // Phase 5: wide, the wide-net keys as an SQL list (the duplicate guard's target_wide, as the feeds pass it).
+  assert.match(uses[1], /^\s*case "GET \/v1\/item": return itemRoute\(env, url, \{ tickers: COVERED\.tickers, muted: MUTED_SQL, wide: WIDE_LIST, who \}\);$/);
   const { index } = await loadWorkerModule();
   assert.deepEqual(index.ALLOW["GET /v1/item"], ["app", "admin"]);
 });

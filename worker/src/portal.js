@@ -299,7 +299,7 @@ async function renderView(name, request, env, url, auth, deps, now) {
   const nonce = newNonce();
   let res;
   try {
-    const vctx = { env, url, request, auth, who: await whoForPortal(auth, request), tickers: deps.tickers || [], muted: deps.muted, now, nonce,
+    const vctx = { env, url, request, auth, who: await whoForPortal(auth, request), tickers: deps.tickers || [], muted: deps.muted, wide: deps.wide, now, nonce,
       recsOn: deps.recsOn === true, grade: deps.ownerOn === true ? ownerScale() : null, feeds: deps.feeds || null };
     const out = await view(vctx);
     const status = out?.status || 200;
@@ -319,7 +319,8 @@ async function renderView(name, request, env, url, auth, deps, now) {
 }
 
 // --- Router -------------------------------------------------------------------------
-// deps: { feedback(body, who), auxFeedback(body, who), tickers, muted, ctx, now?, fetchImpl?, recDecide(body, who)?, recsOn?, ownerOn?,
+// deps: { feedback(body, who), auxFeedback(body, who), tickers, muted, wide (phase 5: the wide-net keys as an SQL
+// list, records.js wideNetListSql), ctx, now?, fetchImpl?, recDecide(body, who)?, recsOn?, ownerOn?,
 //         feeds? { coverage(qs), aux(qs) } (the /v1/feed and /v1/aux/feed handlers, for the Coverage and Auxiliary tabs) }
 export async function portal(request, env, url, deps = {}) {
   if (url.pathname.startsWith("/s/")) return staticResponse(request, url, env);
