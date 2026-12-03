@@ -13,6 +13,13 @@
 //        to another company; an old id that now redirects is kept; a closed card stint closes Zenith's.
 //  CS-7  An older export than one applied is refused; a missing table is named; more than 100 rows go in parts.
 //  CS-8  The API address, an API error and the token.
+//  CS-9  Rows the export no longer lists: an older start day and a merged company's old id close with their company's
+//        stint when the key moves on; --prune removes rows this script wrote, and a revert puts them back.
+//  CS-10 A watch row someone changes during the run is left alone (and kept out of the undo file); the same on revert.
+//  CS-11 Card hosts Zenith refuses are counted on every matched row, also one that does not change.
+//  CS-12 --apply refuses more than 2,000 entity_map rows unless --max-rows says more; the dry run prints the writes.
+//  CS-13 A card host another company uses (the same host, a parent or a subdomain) is never added; --verbose names the new hosts.
+//  CS-14 A stint that starts later, or a row whose ticker is not one of the company's tickers today, is left alone.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -34,6 +41,8 @@ globalThis.fetch = () => { throw new Error("network used in a test"); };
 const ID = { A: "ent_000000000000000a", B: "ent_000000000000000b", C: "ent_000000000000000c", D: "ent_000000000000000d",
   E: "ent_000000000000000e", OLD: "ent_00000000000000zz", OTHER: "ent_0000000000000zzz" };
 const card = (over = {}) => ({ fye_month: 12, fye_day: 31, fye_rule: null, filer_form: "8-K", filer_status: "large_accelerated", ir_hosts: [], updated_at: null, ...over });
+// The tickers of a company that trades as `sym` today.
+const tk = (sym) => ({ primary_ticker: { symbol: sym, exchange: "XNAS" }, tickers: [{ symbol: sym, exchange: "XNAS", is_primary: true, valid_from: null, valid_to: null }] });
 const ent = (id, keys, over = {}) => ({ id, kind: "company", name: `Made-up ${id.slice(-1)}`, status: "public", active: true,
   app_keys: keys.map((k) => (typeof k === "string" ? { key: k, valid_from: null, valid_to: null } : k)),
   primary_ticker: null, tickers: [], cik: null, card: card(), ...over });
@@ -56,10 +65,10 @@ const world = () => makeExport({
     ent(ID.A, ["ZZTA", { key: "ZZTQ", valid_from: "2025-01-02", valid_to: "2026-06-01" }], { cik: "0009999901", primary_ticker: { symbol: "ZZTA", exchange: "XNAS" },
       tickers: [{ symbol: "ZZTA", exchange: "XNAS", is_primary: true, valid_from: null, valid_to: null }],
       card: card({ ir_hosts: ["ir.zzta.example", "zzta.q4web.com", "zzta.example"] }) }),
-    ent(ID.B, ["ZZTB"], { cik: "0009999902" }),
+    ent(ID.B, ["ZZTB"], { cik: "0009999902", ...tk("ZZTB") }),
     ent(ID.C, [{ key: "ZZTC", valid_from: null, valid_to: "2026-03-01" }], { active: false, status: "delisted" }),
     ent(ID.D, ["syn_zz_aux"], { kind: "program", card: card({ ir_hosts: ["ir.synzz.example"], filer_form: null, fye_month: null, fye_day: null, filer_status: null }) }),
-    ent(ID.E, ["ZZTE"], { cik: "0009999905", card: card({ ir_hosts: HOSTS8 }) }),
+    ent(ID.E, ["ZZTE"], { cik: "0009999905", ...tk("ZZTE"), card: card({ ir_hosts: HOSTS8 }) }),
   ],
   redirects: [{ from: ID.OLD, to: ID.B }],
 });
@@ -165,6 +174,7 @@ test("CS-1b: another version, another app, a bad shape or a broken rule is refus
   refuse((d) => { d.entities[0].app_keys[1].valid_to = "2025-01-02"; }, /the end must be after the start/);
   refuse((d) => { d.entities[1].app_keys.push({ key: "ZZTA", valid_from: "2026-01-02", valid_to: null }); }, /held open by two companies/);
   refuse((d) => { d.entities[2].app_keys[0].valid_to = null; }, /inactive company holds a key open/);
+  refuse((d) => { d.entities[0].app_keys.push({ key: "ZZTA", valid_from: "2026-01-02", valid_to: null }); }, /a key is held open twice by one company/);
   refuse((d) => { d.entities[0].app_keys.push({ key: "ZZTA", valid_from: null, valid_to: "2026-01-01" }); }, /the same key and start twice/);
   refuse((d) => { d.counts.entities = 4; }, /counts\.entities/);
   refuse((d) => { d.entities.reverse(); }, /sorted by id/);
@@ -220,13 +230,15 @@ test("CS-3: the dry run prints what would change, writes nothing, and checks sou
   const h = harness(env);
   assert.equal(await run(h, [f.file], f), 0, h.text());
   const t = h.text();
-  assert.match(t, /entity_map: 6 rows to add, 0 to close, 0 unchanged\./);
+  assert.match(t, /entity_map: 6 rows to add, 0 to close \(0 of them [^)]*\), 0 unchanged\./);
   assert.match(t, /Earnings-watch rows \(u1\): 6 read; 3 would change \(2 get an SEC number, 3 get new hosts\); 0 unchanged\./);
-  assert.match(t, /Left alone: 2 with no exact company match, 1 whose SEC number differs from the card, 0 whose key Zenith ties to another company, 0 Zenith would refuse/);
-  assert.match(t, /Card hosts dropped: 1 that Zenith's host rules refuse, 1 over the 8-host limit\./);
+  assert.match(t, /Left alone: 2 with no exact company match, 0 whose key passes to a company only on a later day, 0 whose ticker is not one of the company's tickers today, 1 whose SEC number differs from the card, 0 whose key Zenith ties to another company, 0 Zenith would refuse/);
+  assert.match(t, /Card hosts dropped \(every matched row\): 1 that Zenith's host rules refuse, 0 that another company also uses \(the same host, a parent or a subdomain\), 1 over the 8-host limit\./);
+  assert.match(t, /run with --verbose to see each row's new hosts before --apply/);
+  assert.match(t, /Writes on --apply: 6 entity_map rows in 1 statements and 3 watch rows; about 21 database rows written .*Limit: 2000 entity_map rows\./);
   assert.match(t, /Source keys and aliases: untouched on 3 of 3 rows that would change/);
   assert.match(t, /DRY RUN: nothing was written/);
-  assert.doesNotMatch(t, /ZZTD|ZZTB|syn_zz_aux/, "keys are named only with --verbose");
+  assert.doesNotMatch(t, /ZZTD|ZZTB|syn_zz_aux|ir\.zzta\.example/, "keys and hosts are named only with --verbose");
   assert.deepEqual(h.writes(), []);
   assert.deepEqual(h.posts(), []);
   assert.deepEqual(raw(env), before);
@@ -235,7 +247,9 @@ test("CS-3: the dry run prints what would change, writes nothing, and checks sou
   assert.ok(!t.includes(TOKENS.ADMIN_TOKEN));
   const v = harness(env);
   assert.equal(await run(v, [f.file, "--verbose"], f), 0);
-  assert.match(v.text(), /2 with no exact company match \[coverage:ZZTC, coverage:ZZTD\], 1 whose SEC number differs from the card \[coverage:ZZTB\]/);
+  assert.match(v.text(), /2 with no exact company match \[coverage:ZZTC, coverage:ZZTD\], .* 1 whose SEC number differs from the card \[coverage:ZZTB\]/);
+  assert.match(v.text(), /coverage:ZZTA: gets an SEC number; hosts to add: ir\.zzta\.example\./);
+  assert.match(v.text(), /aux:syn_zz_aux: SEC number as it is; hosts to add: ir\.synzz\.example\./);
 });
 
 // --- CS-4 --------------------------------------------------------------------------------------------
@@ -245,10 +259,14 @@ test("CS-4: apply writes the undo file first, then entity_map and the watch rows
   const f = folder(world());
   const h = harness(env);
   const inner = h.io.wrangler;
-  let undoAtFirstWrite = null;
+  const innerFetch = h.io.fetch;
+  let undoAtFirstWrite = null, undoAtFirstPost = null;
   h.io.wrangler = (sql) => { if (undoAtFirstWrite === null && !/^\s*SELECT\b/i.test(sql)) undoAtFirstWrite = undoFiles(f.dir).length; return inner(sql); };
+  h.io.fetch = (url, init) => { if (undoAtFirstPost === null && init.method === "POST") undoAtFirstPost = undoFiles(f.dir).length; return innerFetch(url, init); };
   assert.equal(await run(h, [f.file, "--apply"], f), 0, h.text());
-  assert.equal(undoAtFirstWrite, 1, "the undo file exists before the first write");
+  assert.equal(undoAtFirstWrite, 1, "the undo file exists before the first entity_map write");
+  assert.equal(undoAtFirstPost, 1, "the undo file exists before the first watch upsert");
+  assert.deepEqual(h.calls.map((c) => c.method), ["GET", "GET", "POST", "GET"], "read, read again just before the upsert, upsert, check");
   const origin = `cards:2026-12-08:${world().export_hash.slice(0, 12)}`;
   assert.deepEqual(mapRows(env), [
     { local_key: "ZZTA", ont_id: ID.A, valid_from: null, valid_to: null, origin },
@@ -292,7 +310,7 @@ test("CS-4: apply writes the undo file first, then entity_map and the watch rows
   // A second run changes nothing and writes no second undo file.
   const h2 = harness(env);
   assert.equal(await run(h2, [f.file, "--apply"], f), 0, h2.text());
-  assert.match(h2.text(), /entity_map: 0 rows to add, 0 to close, 6 unchanged\./);
+  assert.match(h2.text(), /entity_map: 0 rows to add, 0 to close \(0 [^)]*\), 6 unchanged\./);
   assert.match(h2.text(), /0 would change \(0 get an SEC number, 0 get new hosts\); 3 unchanged\./);
   assert.match(h2.text(), /Nothing to change\./);
   assert.deepEqual(h2.writes(), []);
@@ -325,7 +343,7 @@ test("CS-5: revert puts back every row nothing changed since, and leaves a row c
   assert.equal(edit.status, 200);
   const dry = harness(env);
   assert.equal(await S.main(["--revert", undo, "--api", API, "--secrets", f.secrets, "--verbose"], dry.io), 0, dry.text());
-  assert.match(dry.text(), /entity_map: 6 rows to remove, 0 to open again, 0 already as before, 0 changed since/);
+  assert.match(dry.text(), /entity_map: 6 rows to remove, 0 to open again, 0 to put back \(removed by --prune\), 0 already as before, 0 changed since/);
   assert.match(dry.text(), /Earnings-watch rows: 2 to restore, 0 already as before, 1 changed since \(left alone\) \[coverage:ZZTA\], 0 missing/);
   assert.match(dry.text(), /DRY RUN/);
   assert.deepEqual(dry.writes(), []);
@@ -359,7 +377,7 @@ test("CS-6: a key entity_map ties to another company is left alone; an old id th
   const h = harness(env);
   assert.equal(await run(h, [f.file, "--apply", "--verbose"], f), 0, h.text());
   const t = h.text();
-  assert.match(t, /entity_map: 4 rows to add, 1 to close, 0 unchanged\./);
+  assert.match(t, /entity_map: 4 rows to add, 1 to close \(0 [^)]*\), 0 unchanged\./);
   assert.match(t, /1 keys Zenith ties to another company today \[ZZTE\]/);
   assert.match(t, /1 rows of an old id that now redirects \(kept; the old id still resolves\)/);
   assert.match(t, /1 whose key Zenith ties to another company \[coverage:ZZTE\]/);
@@ -421,7 +439,7 @@ test("CS-7b: before migration 0048 the dry run names the missing table and --app
 
 test("CS-7c: 130 rows go as two upsert calls (100, 30) and seven entity_map inserts of at most 20 rows", async () => {
   const keys = Array.from({ length: 130 }, (_, i) => `ZZT${String(i).padStart(3, "0")}`);
-  const entities = keys.map((k, i) => ent(`ent_${String(i).padStart(16, "0")}`, [k], { cik: `00099999${String(i).padStart(2, "0").slice(-2)}` }));
+  const entities = keys.map((k, i) => ent(`ent_${String(i).padStart(16, "0")}`, [k], { cik: `00099999${String(i).padStart(2, "0").slice(-2)}`, ...tk(k) }));
   const env = await setup({ watch: keys.map((k) => watchRow({ subject: k, ticker: k, display_name: `${k} Made-up`, source_keys: [k.toLowerCase()], aliases: [], ir_hosts: [], transcript_source: null })) });
   const f = folder(makeExport({ entities }));
   const h = harness(env);
@@ -478,9 +496,215 @@ test("CS-8: the API must be https (or http to this machine); an API error stops 
 });
 
 test("CS-8b: usage errors", async () => {
-  for (const args of [[], ["a.json", "b.json"], ["a.json", "--revert", "u.json"], ["a.json", "--check", "--apply"], ["a.json", "--bogus"], ["a.json", "--api"]]) {
+  for (const args of [[], ["a.json", "b.json"], ["a.json", "--revert", "u.json"], ["a.json", "--check", "--apply"], ["a.json", "--bogus"], ["a.json", "--api"],
+    ["a.json", "--max-rows", "0"], ["a.json", "--max-rows", "lots"], ["--revert", "u.json", "--prune"], ["--revert", "u.json", "--max-rows", "5"]]) {
     const h = harness(null);
     assert.equal(await S.main(args, h.io), 2, args.join(" "));
     assert.match(h.text(), /Usage:/);
   }
+});
+
+// --- CS-9 --------------------------------------------------------------------------------------------
+// Three exports in turn. Run 1: ZZTA is A's from the start; ZZTB is OLD's. Run 2: the catalogue fixed A's start
+// day to 2025-01-02, and OLD was merged into B. Run 3: ZZTA moved to D on 12-05, ZZTB to E on 12-06.
+const ZW = [watchRow({ ir_hosts: [] }), watchRow({ subject: "ZZTB", display_name: "Zztb Motion", ticker: "ZZTB", source_keys: ["zztb"], aliases: [], ir_hosts: [], transcript_source: null })];
+const run1 = () => makeExport({ as_of: "2026-12-01", entities: [ent(ID.A, ["ZZTA"], { cik: "0009999901", ...tk("ZZTA") }), ent(ID.OLD, ["ZZTB"], tk("ZZTB"))] });
+const run2 = () => makeExport({ as_of: "2026-12-02", redirects: [{ from: ID.OLD, to: ID.B }], entities: [
+  ent(ID.A, [{ key: "ZZTA", valid_from: "2025-01-02", valid_to: null }], { cik: "0009999901", ...tk("ZZTA") }),
+  ent(ID.B, ["ZZTB"], { cik: "0009999902", ...tk("ZZTB") })] });
+const run3 = () => makeExport({ as_of: "2026-12-08", redirects: [{ from: ID.OLD, to: ID.B }], entities: [
+  ent(ID.A, [{ key: "ZZTA", valid_from: "2025-01-02", valid_to: "2026-12-05" }], { cik: "0009999901", primary_ticker: null,
+    tickers: [{ symbol: "ZZTA", exchange: "XNAS", is_primary: true, valid_from: null, valid_to: "2026-12-05" }] }),
+  ent(ID.B, [{ key: "ZZTB", valid_from: null, valid_to: "2026-12-06" }], { cik: "0009999902" }),
+  ent(ID.D, [{ key: "ZZTA", valid_from: "2026-12-05", valid_to: null }], { cik: "0009999904", ...tk("ZZTA") }),
+  ent(ID.E, [{ key: "ZZTB", valid_from: "2026-12-06", valid_to: null }], { cik: "0009999905", ...tk("ZZTB") })] });
+const stints = (env) => mapRows(env).map((r) => [r.local_key, r.ont_id, r.valid_from, r.valid_to]);
+const AFTER_RUN2 = [["ZZTA", ID.A, null, null], ["ZZTA", ID.A, "2025-01-02", null], ["ZZTB", ID.B, null, null], ["ZZTB", ID.OLD, null, null]];
+
+test("CS-9: an older start day and a merged company's old id: when the key moves on, both rows close with their company's stint", async () => {
+  const env = await setup({ watch: ZW });
+  const f1 = folder(run1()), f2 = folder(run2()), f3 = folder(run3());
+  assert.equal(await run(harness(env), [f1.file, "--apply"], f1), 0);
+  const h2 = harness(env);
+  assert.equal(await run(h2, [f2.file, "--apply"], f2), 0, h2.text());
+  assert.match(h2.text(), /entity_map: 2 rows to add, 0 to close/);
+  assert.match(h2.text(), /0 keys Zenith ties to another company today, 0 rows whose end day differs, 1 rows the export no longer lists, 1 rows of an old id that now redirects/);
+  assert.deepEqual(stints(env), AFTER_RUN2, "the older rows stay open next to the export's stints");
+  // Run 3: before the fix both keys became conflicts (nothing written, ever). Now every row of A and B closes.
+  const h3 = harness(env);
+  assert.equal(await run(h3, [f3.file, "--apply", "--verbose"], f3), 0, h3.text());
+  assert.match(h3.text(), /entity_map: 2 rows to add, 4 to close \(2 of them an older row of a company whose stint the card closed\)/);
+  assert.match(h3.text(), /0 keys Zenith ties to another company today,/);
+  assert.match(h3.text(), /2 whose SEC number differs from the card \[coverage:ZZTA, coverage:ZZTB\]/, "the watch rows wait for the owner");
+  assert.deepEqual(stints(env), [
+    ["ZZTA", ID.A, null, "2026-12-05"], ["ZZTA", ID.A, "2025-01-02", "2026-12-05"], ["ZZTA", ID.D, "2026-12-05", null],
+    ["ZZTB", ID.B, null, "2026-12-06"], ["ZZTB", ID.E, "2026-12-06", null], ["ZZTB", ID.OLD, null, "2026-12-06"],
+  ]);
+  const undo = JSON.parse(readFileSync(join(f3.dir, undoFiles(f3.dir)[0]), "utf8"));
+  assert.equal(undo.entity_map.closed.length, 4, "every close is in the undo file");
+  // A second run changes nothing; a revert puts run 2's state back.
+  const again = harness(env);
+  assert.equal(await run(again, [f3.file], f3), 0);
+  assert.match(again.text(), /entity_map: 0 rows to add, 0 to close \(0 [^)]*\), 4 unchanged\./);
+  assert.equal(await S.main(["--revert", join(f3.dir, undoFiles(f3.dir)[0]), "--apply", "--api", API, "--secrets", f3.secrets], harness(env).io), 0);
+  assert.deepEqual(stints(env), AFTER_RUN2);
+});
+
+test("CS-9b: --prune removes rows this script wrote that the export no longer lists, never another row; a revert puts them back", async () => {
+  const env = await setup({ watch: ZW });
+  const f1 = folder(run1()), f2 = folder(run2());
+  assert.equal(await run(harness(env), [f1.file, "--apply"], f1), 0);
+  assert.equal(await run(harness(env), [f2.file, "--apply"], f2), 0);
+  env.DB.db.prepare("INSERT INTO entity_map (local_key, ont_id, valid_from, valid_to, origin, created_at, updated_at) VALUES ('ZZTZ', ?, NULL, NULL, 'owner:2026-12-01', 'x', 'x')").run(ID.A);
+  const before = mapRows(env);
+  const fp = folder(run2()); // the same export in its own folder (the clock is fixed, so the undo file names would clash)
+  const dry = harness(env);
+  assert.equal(await run(dry, [fp.file], fp), 0);
+  assert.match(dry.text(), /2 of the rows the export no longer lists were written by this script: --prune removes them/);
+  const h = harness(env);
+  assert.equal(await run(h, [fp.file, "--apply", "--prune"], fp), 0, h.text());
+  assert.match(h.text(), /entity_map: 0 rows to add, 0 to close \(0 [^)]*\), 2 to remove \(--prune\), 2 unchanged\./);
+  assert.match(h.text(), /APPLIED: entity_map 2 of 2 rows as planned/);
+  assert.deepEqual(stints(env), [["ZZTA", ID.A, "2025-01-02", null], ["ZZTB", ID.B, null, null], ["ZZTZ", ID.A, null, null]], "the row another hand wrote stays");
+  const undoPath = join(fp.dir, undoFiles(fp.dir)[0]);
+  const undo = JSON.parse(readFileSync(undoPath, "utf8"));
+  assert.deepEqual(undo.entity_map.removed.map((r) => [r.local_key, r.ont_id]), [["ZZTA", ID.A], ["ZZTB", ID.OLD]]);
+  const r = harness(env);
+  assert.equal(await S.main(["--revert", undoPath, "--apply", "--api", API, "--secrets", fp.secrets], r.io), 0, r.text());
+  assert.match(r.text(), /0 rows to remove, 0 to open again, 2 to put back \(removed by --prune\)/);
+  assert.deepEqual(mapRows(env), before, "back as before, origins too");
+  // In the plan: --prune also clears a key that a row this script wrote ties to another company.
+  const tied = { local_key: "ZZTE", ont_id: ID.OTHER, valid_from: null, valid_to: null, origin: "cards:2026-12-01:aaaaaaaaaaaa" };
+  assert.deepEqual(S.planSync(world(), { mapRows: [tied], watchRows: [] }).map.conflictKeys, ["ZZTE"]);
+  const pruned = S.planSync(world(), { mapRows: [tied], watchRows: [], prune: true }).map;
+  assert.deepEqual([pruned.conflictKeys, pruned.remove.length, pruned.insert.length], [[], 1, 6]);
+  assert.deepEqual(S.planSync(world(), { mapRows: [{ ...tied, origin: "owner:2026-12-01" }], watchRows: [], prune: true }).map.conflictKeys, ["ZZTE"], "never another hand's row");
+});
+
+// --- CS-10 -------------------------------------------------------------------------------------------
+// A fetch that runs `during` once, just before the n-th watch read, as if the owner acted in between.
+function racing(env, h, n, during) {
+  const inner = h.io.fetch;
+  let reads = 0;
+  h.io.fetch = async (url, init) => {
+    if (init.method === "GET" && ++reads === n) await during();
+    return inner(url, init);
+  };
+}
+const adminPost = async (env, body) => assert.equal((await request(worker, env, "POST", "/v1/admin/earnings", { body })).status, 200);
+
+test("CS-10: a watch row someone changes during the run is left alone and kept out of the undo file; the same on revert", async () => {
+  const env = await setup();
+  const f = folder(world());
+  const h = harness(env);
+  racing(env, h, 2, () => adminPost(env, { action: "watch_disable", pipeline: "coverage", subject: "ZZTA" }));
+  assert.equal(await run(h, [f.file, "--apply", "--verbose"], f), 0, h.text());
+  assert.match(h.text(), /Watch rows changed since the first read: 1, left alone \[coverage:ZZTA\]\./);
+  assert.match(h.text(), /watch rows 2 of 2 as planned \(2 upserted, 0 unchanged\), 1 changed by someone else during the run and left alone/);
+  const zzta = raw(env).find((r) => r.subject === "ZZTA");
+  assert.deepEqual([zzta.enabled, zzta.cik, zzta.ir_hosts_json], [0, null, '["zzta.example"]'], "the owner's disable stands; nothing of the run reached the row");
+  assert.deepEqual(h.posts()[0].body.rows.map((r) => r.subject), ["syn_zz_aux", "ZZTE"]);
+  const undoPath = join(f.dir, undoFiles(f.dir)[0]);
+  assert.deepEqual(JSON.parse(readFileSync(undoPath, "utf8")).watch.map((x) => x.before.subject), ["syn_zz_aux", "ZZTE"]);
+  // Revert: the owner edits a row between the revert's first read and its upsert; that row keeps the edit.
+  const r = harness(env);
+  racing(env, r, 2, () => adminPost(env, { action: "watch_upsert", rows: [watchRow({ pipeline: "aux", subject: "syn_zz_aux", display_name: "Synthetic Program", ticker: null,
+    source_keys: ["syn_zz_aux_feed"], aliases: ["Syn ZZ", "SZZ"], ir_hosts: ["ir.synzz.example"], transcript_source: null })] }));
+  assert.equal(await S.main(["--revert", undoPath, "--apply", "--api", API, "--secrets", f.secrets], r.io), 0, r.text());
+  assert.match(r.text(), /Watch rows changed since the first read: 1, left alone\./);
+  assert.match(r.text(), /REVERTED: 6 entity_map rows and 1 watch rows put back; 0 still to put back\./);
+  const aux = raw(env).find((x) => x.subject === "syn_zz_aux");
+  assert.deepEqual([aux.aliases_json, aux.ir_hosts_json], ['["Syn ZZ","SZZ"]', '["ir.synzz.example"]']);
+  assert.equal(raw(env).find((x) => x.subject === "ZZTE").cik, null, "the other row is put back");
+});
+
+// --- CS-11 -------------------------------------------------------------------------------------------
+const view = (rows) => rows.map((w) => ({ universe_id: "u1", enabled: 1, ...w }));
+
+test("CS-11: card hosts Zenith refuses are counted on every matched row, also one that does not change or is left alone", () => {
+  const d = world();
+  d.entities[1].cik = "0000000002"; // ZZTB: the card's SEC number is Zenith's, so the row does not change
+  d.entities[1].card.ir_hosts = ["zztb.q4web.com"];
+  const w = S.planSync(d, { mapRows: [], watchRows: view(WATCH), today: "2026-12-08" }).watch;
+  assert.equal(w.unchanged, 1);
+  assert.equal(w.hostsRefused, 2, "ZZTA's third-party host and ZZTB's");
+  d.entities[1].cik = "0009999902"; // now its SEC number differs: left alone, its refused host still counted
+  const w2 = S.planSync(d, { mapRows: [], watchRows: view(WATCH), today: "2026-12-08" }).watch;
+  assert.deepEqual([w2.cikDiffers, w2.hostsRefused], [["coverage:ZZTB"], 2]);
+});
+
+// --- CS-12 -------------------------------------------------------------------------------------------
+test("CS-12: --apply refuses more than 2,000 entity_map rows unless --max-rows says more; the dry run prints the writes", async () => {
+  const entities = Array.from({ length: 2001 }, (_, i) => ent(`ent_${String(i).padStart(16, "0")}`, [`ZZQ${String(i).padStart(4, "0")}`]));
+  const env = await setup({ watch: [] });
+  const f = folder(makeExport({ entities }));
+  const dry = harness(env);
+  assert.equal(await run(dry, [f.file], f), 0);
+  assert.match(dry.text(), /Writes on --apply: 2001 entity_map rows in 101 statements and 0 watch rows; about 6003 database rows written .*Limit: 2000 entity_map rows; --apply refuses this run/);
+  const h = harness(env);
+  assert.equal(await run(h, [f.file, "--apply"], f), 2);
+  assert.match(h.text(), /refused: 2001 entity_map rows to write, more than the limit of 2000\. Nothing was written\./);
+  assert.deepEqual(h.writes(), []);
+  assert.deepEqual(undoFiles(f.dir), []);
+  const ok = harness(env);
+  assert.equal(await run(ok, [f.file, "--apply", "--max-rows", "2001"], f), 0, ok.text());
+  assert.equal(ok.writes().length, 101);
+  assert.equal(env.DB.db.prepare("SELECT COUNT(*) AS n FROM entity_map").get().n, 2001);
+});
+
+// --- CS-13 -------------------------------------------------------------------------------------------
+test("CS-13: a card host another company uses (the same host, a parent or a subdomain) is never added; --verbose names the new hosts", async () => {
+  const d = makeExport({ entities: [
+    ent(ID.A, ["ZZTA"], { cik: "0009999901", ...tk("ZZTA"), card: card({ ir_hosts: ["ir.zzta.example", "both.example"] }) }),
+    ent(ID.B, ["ZZTB"], { cik: "0009999902", ...tk("ZZTB"), card: card({ ir_hosts: ["zzta.example", "ir.zzta.example", "eu.ir.zzta.example", "both.example", "news.zztd.example", "zztb.example"] }) }),
+  ] });
+  const rows = [
+    watchRow({ ir_hosts: ["ir.zzta.example"] }),
+    watchRow({ subject: "ZZTB", display_name: "Zztb Motion", ticker: "ZZTB", source_keys: ["zztb"], aliases: [], ir_hosts: [], transcript_source: null }),
+    watchRow({ subject: "ZZTD", display_name: "Zztd Unlisted", ticker: "ZZTD", source_keys: ["zztd"], aliases: [], ir_hosts: ["zztd.example"], transcript_source: null }),
+  ];
+  const w = S.planSync(d, { mapRows: [], watchRows: view(rows), today: "2026-12-08" }).watch;
+  // ZZTB: zzta.example (a parent of ZZTA's host), ir.zzta.example (ZZTA's host), eu.ir.zzta.example (under it), both.example
+  // (on A's card), news.zztd.example (under the host of a row with no match). ZZTA: both.example (on B's card).
+  assert.equal(w.hostsShared, 6);
+  assert.deepEqual(w.changes.map((c) => [c.label, c.added]), [["coverage:ZZTA", []], ["coverage:ZZTB", ["zztb.example"]]]);
+  const env = await setup({ watch: rows });
+  const f = folder(d);
+  const h = harness(env);
+  assert.equal(await run(h, [f.file, "--apply", "--verbose"], f), 0, h.text());
+  assert.match(h.text(), /coverage:ZZTB: gets an SEC number; hosts to add: zztb\.example\./);
+  assert.match(h.text(), /coverage:ZZTA: gets an SEC number; no new hosts\./);
+  assert.match(h.text(), /6 that another company also uses/);
+  const now = Object.fromEntries(raw(env).map((r) => [r.subject, r.ir_hosts_json]));
+  assert.deepEqual(now, { ZZTA: '["ir.zzta.example"]', ZZTB: '["zztb.example"]', ZZTD: '["zztd.example"]' });
+});
+
+// --- CS-14 -------------------------------------------------------------------------------------------
+test("CS-14: a stint that starts later, or a row whose ticker is not one of the company's tickers today, is left alone", () => {
+  const rows = view([watchRow({ subject: "ZZTC", ticker: "ZZTC", display_name: "Zztc Made-up", source_keys: ["zztc"], aliases: [], ir_hosts: [], transcript_source: null })]);
+  // X holds ZZTC until 12-20; Y holds it from 12-20. On 12-08 the row is still X's, so Y's facts must not land on it.
+  const moving = (as_of, from) => makeExport({ as_of, entities: [
+    ent(ID.A, [{ key: "ZZTC", valid_from: null, valid_to: from }], { cik: "0009999901", primary_ticker: null,
+      tickers: [{ symbol: "ZZTC", exchange: "XNAS", is_primary: true, valid_from: null, valid_to: from }] }),
+    ent(ID.B, [{ key: "ZZTC", valid_from: from, valid_to: null }], { cik: "0009999902", ...tk("ZZTC"), card: card({ ir_hosts: ["zztc-new.example"] }) }),
+  ] });
+  assert.deepEqual(S.checkExport(moving("2026-12-08", "2026-12-20")), []);
+  const p = S.planSync(moving("2026-12-08", "2026-12-20"), { mapRows: [], watchRows: rows, today: "2026-12-08" });
+  assert.deepEqual([p.watch.notYet, p.watch.changes.length], [["coverage:ZZTC"], 0]);
+  assert.equal(p.map.insert.length, 2, "entity_map still records both stints, with their days");
+  // The later of as_of and today does not count: an export as of 12-10 read on 12-08.
+  assert.deepEqual(S.planSync(moving("2026-12-10", "2026-12-09"), { mapRows: [], watchRows: rows, today: "2026-12-08" }).watch.notYet, ["coverage:ZZTC"]);
+  // From its start day on, the row is Y's.
+  assert.deepEqual(S.planSync(moving("2026-12-08", "2026-12-08"), { mapRows: [], watchRows: rows, today: "2026-12-08" }).watch.changes.map((c) => c.after.cik), ["0009999902"]);
+  // Ticker guard: the key matches, but the company trades as another symbol today (or its old symbol ended).
+  const renamed = (tickers) => makeExport({ entities: [ent(ID.A, ["ZZTC"], { cik: "0009999901", primary_ticker: null, tickers })] });
+  const t = (symbol, valid_from, valid_to) => ({ symbol, exchange: "XNAS", is_primary: true, valid_from, valid_to });
+  const plan = (tickers) => S.planSync(renamed(tickers), { mapRows: [], watchRows: rows, today: "2026-12-08" }).watch;
+  assert.deepEqual(plan([t("ZZTX", null, null)]).tickerDiffers, ["coverage:ZZTC"]);
+  assert.deepEqual(plan([t("ZZTC", null, "2026-12-01"), t("ZZTX", "2026-12-01", null)]).tickerDiffers, ["coverage:ZZTC"]);
+  assert.deepEqual(plan([t("ZZTC", "2026-12-09", null)]).tickerDiffers, ["coverage:ZZTC"], "a ticker that starts later does not count");
+  assert.equal(plan([t("ZZTX", null, "2026-12-01"), t("ZZTC", "2026-12-01", null)]).changes.length, 1);
+  // A row with no ticker (an auxiliary program) matches by its key alone.
+  const aux = view([watchRow({ pipeline: "aux", subject: "ZZTC", ticker: null, display_name: "Made-up program", source_keys: ["zztc_feed"], aliases: [], ir_hosts: [], transcript_source: null })]);
+  assert.equal(S.planSync(renamed([]), { mapRows: [], watchRows: aux, today: "2026-12-08" }).watch.changes.length, 1);
 });
