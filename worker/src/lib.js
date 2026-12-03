@@ -143,7 +143,7 @@ export function tokenMatches(presented, expected) {
   return diff === 0;
 }
 
-// Returns the role ("admin" | "grader" | "app") for a request, or null.
+// Returns the role ("admin" | "grader" | "app" | "registry" | "earnings") for a request, or null.
 export function roleFor(request, env) {
   const header = request.headers.get("authorization") || "";
   const presented = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
@@ -151,6 +151,7 @@ export function roleFor(request, env) {
   if (tokenMatches(presented, env.GRADER_TOKEN)) return "grader";
   if (tokenMatches(presented, env.APP_TOKEN)) return "app";
   if (tokenMatches(presented, env.REGISTRY_TOKEN)) return "registry";
+  if (String(env.EARNINGS_TOKEN || "").length >= 32 && tokenMatches(presented, env.EARNINGS_TOKEN)) return "earnings";
   return null;
 }
 
