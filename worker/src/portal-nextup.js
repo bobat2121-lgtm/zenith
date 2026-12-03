@@ -17,6 +17,10 @@
 //              expected earnings for auxiliary names while EARNINGS is not off. A date in the excerpt that is the
 //              notice's own publication day (a wire dateline, a posting stamp) is never taken for the event's date
 //              (eventDate): a later date, then the why, is read instead, and with none the notice has no row.
+//   Earnings   (2026-12-03) Both tabs: an earnings row needs an announced day, and none stays once the results of its
+//              period are out (ANNOUNCED, REPORTED below). Approximate rows of the other CONCRETE types are unchanged.
+//              While EARNINGS is not off, Coverage also reads its recent graded results releases (one more bounded
+//              read, COVERAGE_RELEASES_SQL) and the earnings read reaches OUT_DAYS back, for REPORTED only.
 // Every read is a SELECT, bounded, and fails open (an error drops that part, never the page). Nothing is written.
 import { html, coName, pic, initials, glyphKind } from "./portal-html.js";
 import { noticeDate, occurrences, gradedNotices, plainText } from "./calendar.js";
@@ -24,6 +28,7 @@ import { CALENDAR } from "./calendar.generated.js";
 import { addDays, etParts, etToUtc, weekdayOf } from "./et.js";
 import { earningsOn } from "./earnings-mode.js";
 import { earningsEntry } from "./earnings-calendar.js";
+import { isResultsReleaseTitle } from "./earnings-detect.js";
 
 export const NEXT_DAYS = 30;
 export const RAIL_ROWS = 8;
@@ -166,11 +171,144 @@ export function partLabel(start, end) {
   return `${w[0].toUpperCase()}${w.slice(1)}-${month}`;
 }
 
+// --- Earnings: announced days only, none once the results are out -------------------------------------
+// ANNOUNCED: an earnings row needs a day the company announced: a graded notice's day, an earnings event's expected or
+// call day, or a sheet entry with a plain day. No earnings row, on either tab, for: a part-of-month or "About" date
+// (approx); a sheet day its own words leave open (unannouncedDay); a notice day its own words hedge ("on or about
+// December 10", "the week of December 7", "around December 10": approxDay). Other CONCRETE types keep their
+// approximate rows.
+const HEDGE = "not (?:yet )?(?:confirmed|announced|set|scheduled)|unconfirmed|tentative(?:ly)?|to be (?:confirmed|announced|determined|set)|TB[CDA]";
+// A hedge on something other than the day (the call or webcast time, the venue, the details) leaves the day announced:
+// "call time not yet announced", "webcast tentatively at 5 p.m.", "venue TBD". Never across a comma or the word "date"
+// or "day" ("results and call, date not confirmed" hedges the day).
+const OTHER_HEDGE_RE = new RegExp(`\\b(?:call|webcast|time|presentation|venue|location|details|format|dial-in|speakers?)\\b(?:(?!\\b(?:date|day)\\b)[^.;(),]){0,30}?\\b(?:${HEDGE})\\b|\\b(?:${HEDGE})\\s+(?:at|for)\\s+\\d{1,2}(?::\\d\\d)?\\s*[ap]\\.?m\\.?`, "gi");
+const UNANNOUNCED_RE = new RegExp(`\\b(?:${HEDGE})\\b|\\((?:est\\.?|estimated?|estimated date)\\)|\\b(?:estimated|projected|expected|approximate)\\s+(?:date|day)\\b|\\bdate\\s+(?:est\\.?|estimated?)(?![a-z])|\\bcadence\\b|\\b(?:last|prior|previous)\\s+year['’]?s?\\s+(?:timing|date|pattern|schedule)\\b`, "i");
+// unannouncedDay(raw): a sheet entry whose day is not announced ("(date not confirmed)", "(TBC)", "(est.)",
+// "tentatively", "date to be confirmed", "per last year's cadence"). Read in the first "; " clause (every sentence of
+// it) and each later clause that is no event of its own (a later meeting clause's "date not confirmed" is the meeting's).
+export function unannouncedDay(raw) {
+  return plainText(raw).split(/\.?;\s+/).some((c, i) => {
+    const t = eventType(c);
+    if (i && CLAUSE_TYPES.has(t) && t !== "Earnings") return false;
+    return UNANNOUNCED_RE.test(c.replace(OTHER_HEDGE_RE, " "));
+  });
+}
+// The words just before a notice's day that make it a window: "on or about", "on or around", "on or before", "no later
+// than", "(the) week of", "around", "approximately", "about", "circa", "tentatively (scheduled) for". "expects to report
+// ... on December 10" is an announced day.
+const APPROX_LEAD_RE = /\b(?:on or (?:about|around|before)|no later than|(?:the\s+)?week\s+(?:of|beginning|starting)|around|approximately|approx\.?|about|circa|tentatively(?:\s+(?:scheduled|set|planned))?(?:\s+(?:for|on))?)\s+(?:on\s+)?(?:(?:mon|tues|wednes|thurs|fri|satur|sun)day,?\s+)?$/i;
+// approxDay(text, day): the first date phrase of text that names day is led by window words. A phrase with no year
+// takes day's year (calendar.js noticeDate).
+export function approxDay(text, day) {
+  const s = plainText(text);
+  if (!s || !day) return false;
+  for (const m of s.matchAll(DATE_PHRASE)) {
+    if (noticeDate(m[0], null, day)?.date !== day) continue;
+    return APPROX_LEAD_RE.test(s.slice(Math.max(0, m.index - 48), m.index));
+  }
+  return false;
+}
+// REPORTED: once the results of a period are out, no earnings row of that name and period stays, whatever day it
+// carries. Signals, from Next up's own D1 reads (no fetch):
+//   released  (strong) an earnings_events row of the earnings read (EARNINGS detect or summarize) in state released,
+//             transcript_found or transcript_missing, while its call (or, with no call time, its expected day) is at
+//             most OUT_DAYS back: the read reaches that far back for these (the rows it shows are unchanged).
+//   release   (strong) a results-release title (earnings-detect.js isResultsReleaseTitle) first seen and published at
+//             most OUT_DAYS back, among: coverage items graded for their own ticker (EARNINGS not off; their own read,
+//             COVERAGE_RELEASES_SQL: the company's own sources, never a rival, program or media source, never a grade
+//             marked off_entity or out_of_scope), coverage graded date notices (120 days back) and the auxiliary
+//             notice reads (45 days back, bounded; titles with "results", "report", "earnings" ...).
+//   passed    (weak) an announced results day before today: a coverage graded notice of type Earnings (120 days back),
+//             or an expected event of the earnings read whose day is before today (at most OUT_DAYS back; housekeeping
+//             closes one 14 days after its day, and a closed event, a day with no release, is no signal). It removes
+//             only sheet rows (an estimate; never a notice or an earnings event, so a moved date that comes with its
+//             own notice stays), and only when both name the period.
+// A row and a signal are of one period when both name a quarter and it agrees, and the year agrees when both give one.
+// A strong signal also takes a row when either names no period and their days are at most NEAR_DAYS apart (one print).
+// Limits: with EARNINGS off there is no earnings read and no coverage release read (only the notice signals); a release
+// seen only as an SEC filing title (no period, no "results") is no release signal; each read keeps its LIMIT.
+const OUT_STATES = new Set(["released", "transcript_found", "transcript_missing"]);
+const NEAR_DAYS = 3;
+export const OUT_DAYS = 45;
+const QNUM = { first: 1, second: 2, third: 3, fourth: 4, "1st": 1, "2nd": 2, "3rd": 3, "4th": 4 };
+
+// periodOf(text) -> { q, fy } (fy null when no year is named) or null. A date in the text is no period year
+// ("... on December 2, 2026", "quarter ended 2026-10-31", "in December 2026"); full-year or annual results are the
+// fourth quarter.
+const MONTH_YEAR = new RegExp(`\\b${MONTH_WORD}\\.?,?\\s+20\\d\\d\\b`, "gi");
+export function periodOf(text) {
+  const s = plainText(text).replace(DATE_PHRASE, " ").replace(MONTH_YEAR, " ");
+  const qm = /\b(first|second|third|fourth|1st|2nd|3rd|4th)\s+(?:fiscal\s+)?quarter\b|\bQ([1-4])\b/i.exec(s);
+  const q = qm ? (qm[2] ? Number(qm[2]) : QNUM[qm[1].toLowerCase()])
+    : /\b(?:full[- ]year|annual results|year[- ]end results)\b|\bFY\s?'?(?:20)?\d\d\s+(?:results|earnings)\b/i.test(s) ? 4 : null;
+  if (!q) return null;
+  const ym = /\bFY\s?'?(20\d\d|\d\d)\b|\bfiscal\s+(?:year\s+)?(20\d\d)\b|\b(20\d\d)\b/i.exec(s);
+  const y = ym ? ym[1] || ym[2] || ym[3] : null;
+  return { q, fy: y ? (y.length === 2 ? 2000 + Number(y) : Number(y)) : null };
+}
+const samePeriod = (a, b) => a.q === b.q && (a.fy == null || b.fy == null || a.fy === b.fy);
+// True when a signal of this name says the results of the row's period (or, strong only, of a print within
+// NEAR_DAYS when either names no period) are out.
+function reported(key, date, period, signals) {
+  return signals.some((s) => s.key === key && (period && s.period ? samePeriod(period, s.period)
+    : s.strong && Math.abs(dayN(s.date, date)) <= NEAR_DAYS));
+}
+// The rows of a list that no strong signal takes (the list's order and every other row unchanged).
+export function withoutReported(events, signals) {
+  const strong = (signals || []).filter((s) => s.strong);
+  if (!strong.length) return events;
+  return events.filter((e) => !(e.type === "Earnings" && reported(e.key, e.date, periodOf(e.title), strong)));
+}
+// Signals of coverage graded notices: a results-release title (strong); an earnings notice day before today (weak).
+export function noticeSignals(entries, today) {
+  const out = [];
+  for (const e of entries || []) {
+    if (e?.kind !== "graded_notice" || !e.ticker || !e.start) continue;
+    const raw = plainText(e.text);
+    if (isResultsReleaseTitle(raw)) out.push({ key: e.ticker, date: e.start, period: periodOf(raw), strong: true });
+    else if (e.start < today && eventType(raw) === "Earnings") out.push({ key: e.ticker, date: e.start, period: periodOf(raw), strong: false });
+  }
+  return out;
+}
+// Signals of notice or release rows read (auxiliary notices, coverage releases; key entity_key): a results-release
+// title (strong), dated by the item's ET publication day. since (ISO, optional): a release published before it (an old
+// release first seen again) is no signal.
+export function releaseSignals(rows, since = null) {
+  const floor = since ? Date.parse(since) : NaN;
+  const out = [];
+  for (const r of rows || []) {
+    const title = plainText(r.title);
+    const ms = Date.parse(r.published || r.nm_first_seen || "");
+    if (!isResultsReleaseTitle(title) || !Number.isFinite(ms) || ms < floor) continue;
+    out.push({ key: String(r.entity_key || ""), date: etParts(ms).date, period: periodOf(title), strong: true });
+  }
+  return out;
+}
+// Signals of earnings read rows: released or later (strong, dated by the release, else the call); an expected
+// event whose day is before today (weak).
+export function earningsSignals(rows, today) {
+  const out = [];
+  for (const r of rows || []) {
+    const key = String(r.subject || "");
+    const period = periodOf(r.period_label);
+    if (OUT_STATES.has(r.state)) {
+      const ms = Date.parse(r.release_at || r.call_at || "");
+      out.push({ key, date: Number.isFinite(ms) ? etParts(ms).date : String(r.expected_date || today), period, strong: true });
+    } else if (r.state === "expected") {
+      const e = earningsEntry(r);
+      if (e && e.start < today) out.push({ key, date: e.start, period, strong: false });
+    }
+  }
+  return out;
+}
+
 // --- Coverage ----------------------------------------------------------------------------------------
-// coverageEvents(entries, { today, tickers, days }) -> { events, recurring: [{ weekday, tickers, text }] }
-export function coverageEvents(entries, { today, tickers = null, days = NEXT_DAYS } = {}) {
+// coverageEvents(entries, { today, tickers, days, signals }) -> { events, recurring: [{ weekday, tickers, text }] }
+// signals: REPORTED signals read elsewhere (the earnings read's); the graded notices among entries add their own.
+export function coverageEvents(entries, { today, tickers = null, days = NEXT_DAYS, signals = [] } = {}) {
   const to = addDays(today, days);
   const set = tickers ? new Set(tickers) : null;
+  const sig = [...noticeSignals(entries, today), ...signals];
   const events = [];
   const weekly = new Map();
   const others = [];   // recurring wording outside a weekly entry: [{ ticker, title, weekly }]
@@ -214,6 +352,9 @@ export function coverageEvents(entries, { today, tickers = null, days = NEXT_DAY
     }
     // An approximate date is kept only for a concrete corporate event; an expectation or target is no event.
     if (approx && !CONCRETE.has(kind)) continue;
+    // ANNOUNCED (a notice's own day not hedged), then REPORTED for a sheet row (every signal, the weak ones too).
+    if (kind === "Earnings" && (approx || (notice && approxDay(raw, e.start)) || (!notice && e.kind !== "earnings"
+      && (unannouncedDay(raw) || reported(e.ticker, date, periodOf(title) || periodOf(raw), sig))))) continue;
     if (!notice && e.kind !== "earnings" && (SAID_RE.test(raw) || ((kind === "Event" || kind === "Deadline") && EXPECT_RE.test(raw)))) continue;
     events.push({
       date, approx, ticker: e.ticker, key: e.ticker, name: coName(e.ticker), type: kind, title,
@@ -235,7 +376,7 @@ export function coverageEvents(entries, { today, tickers = null, days = NEXT_DAY
     seen.add(k);
     recurring.push({ weekday: null, tickers: [o.ticker], text: `${o.title} (${o.ticker})` });
   }
-  return { events: dedupe(events), recurring };
+  return { events: withoutReported(dedupe(events), sig), recurring };
 }
 
 // A confirmed entry replaces an estimate of the same name and type on its day or inside its part of the month;
@@ -377,17 +518,19 @@ export function noticeTitle(text) {
 // of it first, so the event date later in the text (or else the why) is read, never the publication day. The title
 // and the why name the event itself. No date stated: null (a date is never guessed).
 const DATE_PHRASE = new RegExp(`\\b20\\d\\d-\\d\\d-\\d\\d\\b|\\b${MONTH_WORD}\\.?\\s+\\d{1,2}(?:st|nd|rd|th)?\\b(?:,?\\s+20\\d\\d)?`, "gi");
-export function eventDate({ title, excerpt, why }, ref, published) {
+// -> { d, text }: the date and the text it was read in (the excerpt without its publication-day phrases), or null.
+function eventDateIn({ title, excerpt, why }, ref, published) {
   const ms = Date.parse(published || "");
   const pub = Number.isFinite(ms) ? new Set([new Date(ms).toISOString().slice(0, 10), etParts(ms).date]) : null;
   let ex = plainText(excerpt);
   if (pub && ex) ex = ex.replace(DATE_PHRASE, (m) => (pub.has(noticeDate(m, null, ref)?.date) ? " " : m));
   for (const s of [plainText(title), ex, plainText(why)]) {
     const d = s ? noticeDate(s, null, ref) : null;
-    if (d) return d;
+    if (d) return { d, text: s };
   }
   return null;
 }
+export const eventDate = (parts, ref, published) => eventDateIn(parts, ref, published)?.d ?? null;
 
 // auxEvents(rows, { today, days }) -> events
 export function auxEvents(rows, { today, days = NEXT_DAYS } = {}) {
@@ -399,8 +542,11 @@ export function auxEvents(rows, { today, days = NEXT_DAYS } = {}) {
     const type = eventType(title);
     if (!NOTICE_TYPES.has(type)) continue;
     const ref = r.published || r.nm_first_seen;
-    const d = eventDate({ title, excerpt: r.excerpt, why: r.why }, ref, r.published);
+    const hit = eventDateIn({ title, excerpt: r.excerpt, why: r.why }, ref, r.published);
+    const d = hit?.d;
     if (!d || d.date < today || d.date > to) continue;
+    // ANNOUNCED: an earnings day the notice's own words hedge ("on or about", "the week of", "around") is no row.
+    if (type === "Earnings" && approxDay(hit.text, d.date)) continue;
     const name = shortName(r.entity) || String(r.entity_key || "");
     const t = noticeTitle(title).title;
     out.push({
@@ -414,13 +560,31 @@ export function auxEvents(rows, { today, days = NEXT_DAYS } = {}) {
 
 // --- Earnings (EARNINGS not off) -----------------------------------------------------------------------
 // Expected and released earnings events of one pipeline in the window, with the watch row's display name.
-// ?1 ?2 the call_at window (one day wider each side: call_at is UTC), ?3 ?4 the expected_date window, ?5 the pipeline.
+// ?1 ?2 the call_at window, ?3 ?4 the expected_date window, ?5 the pipeline. The window reaches OUT_DAYS back (REPORTED:
+// a period's release keeps taking its rows), while a row is shown only from today on (earningsEvents). The rows of the
+// shown window (?6: call_at from UTC midnight of the day before today, one day wider as call_at is UTC; ?7: expected
+// date from today) come first, in id order, so the LIMIT keeps every row it kept before; the older ones follow, newest
+// first.
 export const NEXT_EARNINGS_SQL = `SELECT e.id, e.subject, e.pipeline, e.state, e.period_label, e.expected_date, e.expected_time, e.release_at, e.call_at,
-       e.call_at_source, w.display_name, w.ticker AS watch_ticker
+       e.call_at_source, w.display_name, w.ticker AS watch_ticker,
+       CASE WHEN e.call_at >= ?6 OR (e.call_at IS NULL AND e.expected_date >= ?7) THEN 1 ELSE 0 END AS cur
   FROM earnings_events e LEFT JOIN earnings_watch w ON w.id = e.watch_id
  WHERE e.pipeline = ?5 AND ((e.call_at IS NOT NULL AND e.call_at >= ?1 AND e.call_at < ?2)
      OR (e.call_at IS NULL AND e.expected_date >= ?3 AND e.expected_date < ?4))
- ORDER BY e.id LIMIT 200`;
+ ORDER BY cur DESC, CASE WHEN cur = 1 THEN e.id ELSE -e.id END LIMIT 200`;
+
+// Coverage items graded for their own ticker whose title may be a results release (REPORTED "release"), first seen
+// from ?1 on: the company's own sources only (role NULL: no rival, program or media source), never a grade marked
+// off_entity or out_of_scope. The title words narrow the read to what isResultsReleaseTitle can pass (a reporting verb
+// with "results" or "revenue", or a shareholder letter). Read only while EARNINGS is not off. Bounded; idx_items_seen.
+export const COVERAGE_RELEASES_SQL = `SELECT i.id AS item_id, i.ticker AS entity_key, i.title, i.published, i.nm_first_seen
+  FROM items i JOIN grades g ON g.id = i.grade_id
+ WHERE i.nm_first_seen >= ?1 AND i.role IS NULL
+   AND COALESCE(g.event_type, '') != 'off_entity' AND COALESCE(g.rung, '') != 'out_of_scope'
+   AND (((i.title LIKE '%result%' OR i.title LIKE '%revenue%')
+     AND (i.title LIKE '%report%' OR i.title LIKE '%announce%' OR i.title LIKE '%post%' OR i.title LIKE '%deliver%'))
+     OR i.title LIKE '%letter%')
+ ORDER BY i.nm_first_seen DESC, i.id DESC LIMIT 200`;
 
 export function earningsEvents(rows, { today, days = NEXT_DAYS, pipeline = "coverage", tickers = null } = {}) {
   const to = addDays(today, days);
@@ -442,9 +606,14 @@ export function earningsEvents(rows, { today, days = NEXT_DAYS, pipeline = "cove
 
 // --- Loading (fail-open reads) ---------------------------------------------------------------------------
 async function earningsRows(db, today, pipeline) {
+  const from = addDays(today, -OUT_DAYS);
   const r = await db.prepare(NEXT_EARNINGS_SQL)
-    .bind(`${addDays(today, -1)}T00:00:00.000Z`, `${addDays(today, NEXT_DAYS + 2)}T00:00:00.000Z`, today, addDays(today, NEXT_DAYS + 1), pipeline).all();
+    .bind(`${from}T00:00:00.000Z`, `${addDays(today, NEXT_DAYS + 2)}T00:00:00.000Z`, from, addDays(today, NEXT_DAYS + 1), pipeline,
+      `${addDays(today, -1)}T00:00:00.000Z`, today).all();
   return r?.results || [];
+}
+async function coverageReleases(db, sinceIso) {
+  return (await db.prepare(COVERAGE_RELEASES_SQL).bind(sinceIso).all())?.results || [];
 }
 
 // loadNextUp(vctx, kind) -> { kind, today, events, recurring }
@@ -454,31 +623,51 @@ export async function loadNextUp(vctx, kind) {
   const today = etParts(now).date;
   const tickers = Array.isArray(vctx.tickers) ? vctx.tickers : [];
   const earn = env && earningsOn(env);
+  const outSince = new Date(now - OUT_DAYS * DAY).toISOString();
   if (kind === "aux") {
     let events = [];
+    const sig = [];   // REPORTED signals of the rows read
     try {
       const rows = (await db.prepare(auxNoticesSql(vctx.wide)).bind(new Date(now - AUX_NOTICE_DAYS * DAY).toISOString()).all())?.results || [];
       events = auxEvents(rows, { today });
+      sig.push(...releaseSignals(rows, outSince));
     } catch { console.error("portal view failed", "next up aux notices"); }
     // Phase 5 (wide net): the drains' graded notices, their own read; fail-open on its own.
     const wideSql = auxWideNoticesSql(vctx.wide);
     if (wideSql) {
       try {
         const wide = (await db.prepare(wideSql).bind(new Date(now - AUX_NOTICE_DAYS * DAY).toISOString()).all())?.results || [];
-        if (wide.length) events = dedupe([...events, ...auxEvents(wide.map((r) => ({ ...r, title: String(r.title ?? "").replace(LEAD_TAG, "") })), { today })]);
+        const tidy = wide.map((r) => ({ ...r, title: String(r.title ?? "").replace(LEAD_TAG, "") }));
+        if (wide.length) events = dedupe([...events, ...auxEvents(tidy, { today })]);
+        sig.push(...releaseSignals(tidy, outSince));
       } catch { console.error("portal view failed", "next up wide-net notices"); }
     }
     if (earn) {
-      try { events = dedupe([...events, ...earningsEvents(await earningsRows(db, today, "aux"), { today, pipeline: "aux" })]); } catch { /* fail-open */ }
+      try {
+        const rows = await earningsRows(db, today, "aux");
+        events = dedupe([...events, ...earningsEvents(rows, { today, pipeline: "aux" })]);
+        sig.push(...earningsSignals(rows, today));
+      } catch { /* fail-open */ }
     }
-    return { kind, today, events, recurring: [] };
+    return { kind, today, events: withoutReported(events, sig), recurring: [] };
   }
   let notices = [];
   try { notices = await gradedNotices(db, { sinceIso: new Date(now - NOTICE_DAYS * DAY).toISOString() }); } catch { console.error("portal view failed", "next up notices"); }
-  const { events, recurring } = coverageEvents([...CALENDAR, ...notices], { today, tickers });
-  let all = events;
+  // The earnings read (EARNINGS not off; still the second statement) and, with it, the coverage release read are made
+  // before the rows are built, so their REPORTED signals reach the sheet and notice rows too. Each fails open alone.
+  let rows = null, releases = [];
   if (earn) {
-    try { all = dedupe([...events, ...earningsEvents(await earningsRows(db, today, "coverage"), { today, tickers })]); } catch { /* fail-open */ }
+    [rows, releases] = await Promise.all([
+      earningsRows(db, today, "coverage").catch(() => null),
+      coverageReleases(db, outSince).catch(() => { console.error("portal view failed", "next up releases"); return []; }),
+    ]);
+  }
+  const sig = [...(rows ? earningsSignals(rows, today) : []), ...releaseSignals(releases, outSince)];
+  const { events, recurring } = coverageEvents([...CALENDAR, ...notices], { today, tickers, signals: sig });
+  let all = events;
+  if (rows) {
+    // The final pass takes every strong signal, the graded notices' too (coverageEvents applies them to its own rows).
+    try { all = withoutReported(dedupe([...events, ...earningsEvents(rows, { today, tickers })]), [...noticeSignals(notices, today), ...sig]); } catch { /* fail-open */ }
   }
   return { kind, today, events: all, recurring };
 }
