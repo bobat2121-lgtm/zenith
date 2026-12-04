@@ -917,6 +917,7 @@ export default {
         // handler with the portal sign-in (earnings_actions.via records portal).
         earnings: { get: (qs) => earningsRoute(env, new URL(`https://zenith.internal/v1/earnings?${qs}`)), action: (b, w) => earningsAction(env, b, w) } });
     }
+    if (url.pathname.replace(/\/+$/, "") === "/m" && request.method === "GET") return new Response(null, { status: 302, headers: { location: "/p/today", "cache-control": "no-store" } }); // Phase 3 A-O7: /m opens the portal; POST /m/feedback stays
     if (url.pathname === "/m" || url.pathname.startsWith("/m/")) {
       return mobile(request, env, url, { feedback: (body, w) => feedback(env, body, w), tickers: COVERED.tickers });
     }
