@@ -42,9 +42,20 @@ import { loadRelations } from "./relations.js";
 import { addDays, etParts } from "./et.js";
 import { notShownOn } from "./view-switches.js"; // NOT_SHOWN
 import { coverageCurrentSql } from "./grade-current.js";
+import { holdingFor, holdingTickers } from "./holdings.js"; // a covered fund's Holdings section
+import { canonUrl } from "./story.js";
 
 // The nine sections, in the audit's order.
 export const SECTIONS = ["own", "filings", "ownership", "registers", "series", "rivals", "key_accounts", "calendar", "source_health"];
+// A covered fund (a ticker with holdings in covered.json, holdings.js) also has a Holdings section, after own items:
+// its rows from holding keys and its rows labelled with a holding (from the stored original title), wherever they
+// would land otherwise, plus the copies story dedup held (marked as held). A holding row still counts toward the
+// fill of the section it would have taken, so the filled counts and the nine-section rule are unchanged; the
+// Holdings section itself never counts as filled. On that page an auxiliary row of a rival channel with the same
+// URL as a Holdings row folds into it (its grade on a second line), so one story shows once.
+export const HOLDINGS_SECTION = "holdings";
+export const hasHoldings = (T) => holdingTickers().includes(T);
+export const sectionsOf = (T) => (hasHoldings(T) ? [SECTIONS[0], HOLDINGS_SECTION, ...SECTIONS.slice(1)] : SECTIONS);
 // The sections of stored rows (the "new in 24 hours" count and the filled rule).
 export const ROW_SECTIONS = ["own", "filings", "ownership", "registers", "rivals", "key_accounts"];
 // The sections that can count as filled (source health and reference lists never do).
@@ -205,7 +216,7 @@ export function parseCompanyQuery(params) {
     days = Number(d);
   }
   const section = params.get("section");
-  if (section !== null && section !== "" && !SECTIONS.includes(section)) return { error: "unknown section", status: 400 };
+  if (section !== null && section !== "" && !sectionsOf(raw).includes(section)) return { error: "unknown section", status: 400 };
   return { ticker: raw, days, section: section || null };
 }
 
@@ -339,8 +350,9 @@ export async function companyData(env, ticker, { days = DEFAULT_DAYS, now = Date
   const T = typeof ticker === "string" ? ticker.trim().toUpperCase() : "";
   if (!TICKER_RE.test(T) || !(COVERED.tickers || []).includes(T)) return { error: "unknown ticker", status: 404 };
   if (!Number.isInteger(days) || days < 1 || days > MAX_DAYS) return { error: `days must be an integer 1-${MAX_DAYS}`, status: 400 };
-  if (section !== null && !SECTIONS.includes(section)) return { error: "unknown section", status: 400 };
+  if (section !== null && !sectionsOf(T).includes(section)) return { error: "unknown section", status: 400 };
   const relations = rel || await loadRelations();
+  const fund = hasHoldings(T);
   const ch = channelMap(T, relations, !rel);
   const fromMs = now - days * DAY_MS;
   const from30 = iso(now - MAX_DAYS * DAY_MS);
@@ -405,7 +417,7 @@ export async function companyData(env, ticker, { days = DEFAULT_DAYS, now = Date
     }
   }
 
-  const sections = Object.fromEntries(SECTIONS.map((s) => [s, { rows: [], shown: 0, left_out: { n: 0, reasons: {} }, filled: false }]));
+  const sections = Object.fromEntries(sectionsOf(T).map((s) => [s, { rows: [], shown: 0, left_out: { n: 0, reasons: {} }, filled: false }]));
   const fill = Object.fromEntries(FILL_SECTIONS.map((s) => [s, { strict: false, strict_no_reject: false, lenient: false }]));
   const leftOut = (sec, reason) => {
     const lo = sections[sec].left_out;
@@ -422,11 +434,31 @@ export async function companyData(env, ticker, { days = DEFAULT_DAYS, now = Date
     return ev !== null && ev >= fromMs;
   };
 
+  // Holdings (a covered fund only): shown rows, held story copies (stored skipped story_dup, marked), the rest left out.
+  // origin: the section the row would have taken (its fill), or null. Returns true when the row was placed.
+  const holdingRow = (r, origin, holding) => {
+    const held = r.admit !== null && r.admit !== undefined && (r.released_at === null || r.released_at === undefined);
+    const copy = r.state === "skipped" && r.skip_reason === "story_dup" && !held;
+    const shown = r.state !== "skipped" && !held;
+    if (!shown && !copy) { leftOut(HOLDINGS_SECTION, held ? "held" : r.skip_reason || r.state || "other"); return false; }
+    if (shown && r.nm_rowid !== null && r.nm_rowid !== undefined) shownRowids.add(r.nm_rowid);
+    const row = { ...coverageRow(r, T), holding };
+    if (copy) {
+      const canon = q1ById.get(r.story_of);
+      row.held_copy = true;
+      row.held_copy_of = canon ? clip(canon.title, 80) || `item ${canon.id}` : r.story_of != null ? `item ${r.story_of}` : "an earlier row";
+    }
+    sections[HOLDINGS_SECTION].rows.push(row);
+    if (shown && origin) counts(origin, row);
+    return true;
+  };
+
   // Q1: the name's coverage rows (partition steps 1-7; first match wins).
   const shownRowids = new Set();
   const unplaced = new Set(); // ids of rows in no section, for the "not shown here" counts (NOT_SHOWN)
   let mutedOther = 0; // aux and also-graded rows a mute drops (NOT_SHOWN)
   const ownRowids = new Set((got.q1 || []).map((r) => r.nm_rowid).filter((v) => v !== null && v !== undefined)); // NOT_SHOWN
+  const q1ById = fund ? new Map((got.q1 || []).map((r) => [r.id, r])) : null;
   for (const r of got.q1 || []) {
     if (mutedSet.has(r.source_key) || !inWindow(r)) continue;
     const key = r.source_key;
@@ -437,6 +469,9 @@ export async function companyData(env, ticker, { days = DEFAULT_DAYS, now = Date
     else if (r.role === "rival") sec = "rivals";
     else if (isRecordSource(key)) sec = "registers";
     else if (KA_ROLES.has(r.role)) sec = "key_accounts";
+    // A covered fund's holding row: the Holdings section, counted toward the section it would have taken.
+    const holding = fund ? holdingFor({ ticker: r.ticker, grade_ticker: r.grade_ticker, source_key: key, title: r.title }) : null;
+    if (holding) { holdingRow(r, sec, holding); continue; }
     if (!sec) { unplaced.add(r.id); continue; }
     const held = r.admit !== null && r.admit !== undefined && (r.released_at === null || r.released_at === undefined);
     const shown = r.state !== "skipped" && !held;
@@ -470,6 +505,15 @@ export async function companyData(env, ticker, { days = DEFAULT_DAYS, now = Date
     sections.rivals.rows.push(row);
     counts("rivals", row);
   }
+
+  // A covered fund's Holdings rows by canonical URL (story.js canonUrl), built on first use: the first row of a URL.
+  let byUrl = null;
+  const holdingByUrl = () => {
+    if (byUrl) return byUrl;
+    byUrl = new Map();
+    for (const h of sections[HOLDINGS_SECTION]?.rows || []) if (h.url && !h.held_copy && !byUrl.has(canonUrl(h.url))) byUrl.set(canonUrl(h.url), h);
+    return byUrl;
+  };
 
   // Q2 and Q2e: aux rows (partition steps 8-11). A row in both reads is taken once.
   const seenAux = new Set();
@@ -506,6 +550,14 @@ export async function companyData(env, ticker, { days = DEFAULT_DAYS, now = Date
     } else if (isRival) {
       // The one rivals rule (relations.js rivalTickers): a competitor row shows under rivals and only there.
       sec = "rivals";
+      // A covered fund: the auxiliary copy of a Holdings row's URL folds into that row (its grade on a second line),
+      // still counted toward the rivals fill it would have given.
+      const host = fund ? holdingByUrl().get(canonUrl(r.url)) : null;
+      if (host) {
+        (host.aux_copies ||= []).push({ id: r.id, entity_name: r.entity_name ?? null, score: r.score ?? null, band: r.band ?? null, source_key: r.source_key });
+        counts("rivals", r);
+        continue;
+      }
     } else if (group === "rivals") {
       leftOut("rivals", "not a competitor row");
       continue;
@@ -574,10 +626,10 @@ export async function companyData(env, ticker, { days = DEFAULT_DAYS, now = Date
   const cap = (name) => (section === name ? SECTION_ROWS_ALL : SECTION_ROWS);
   const since24 = now - DAY_MS;
   const newBy = {};
-  for (const name of ROW_SECTIONS) {
+  for (const name of fund ? [...ROW_SECTIONS, HOLDINGS_SECTION] : ROW_SECTIONS) {
     const s = sections[name];
     s.shown = s.rows.length;
-    const n = s.rows.filter((r) => !r.on_record && (msOf(r.nm_first_seen) ?? 0) >= since24).length;
+    const n = s.rows.filter((r) => !r.on_record && !r.held_copy && (msOf(r.nm_first_seen) ?? 0) >= since24).length;
     if (n) newBy[name] = n;
     const sorted = sortRows(s.rows, name === "rivals" || name === "key_accounts");
     const top = collapse(sorted);
@@ -766,7 +818,8 @@ function calendarRows(T, q1, agendas, mutedSet, { today, days }) {
 // --- Source health and the "all quiet" line ---------------------------------------------------------
 
 const GROUP_LABELS = { own: "own channels", sec: "SEC", registers: "registers", key_accounts: "key accounts", rivals: "rivals" };
-const SECTION_LABELS = { own: "own", filings: "filings", ownership: "ownership", registers: "registers", rivals: "rivals", key_accounts: "key accounts" };
+const SECTION_LABELS = { own: "own", filings: "filings", ownership: "ownership", registers: "registers", rivals: "rivals", key_accounts: "key accounts",
+  holdings: "holdings" };
 
 function healthOf(row, managed, now) {
   if (!row || !row.last_ok) return "never";

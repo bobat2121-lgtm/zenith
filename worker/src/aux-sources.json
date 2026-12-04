@@ -50,6 +50,12 @@
         "SYM"
       ]
     },
+    "allonic": {
+      "entity": "allonic",
+      "name": "Allonic",
+      "status": "private",
+      "lane": "private_adjacent"
+    },
     "amazon_humanoid": {
       "entity": "amazon_humanoid",
       "name": "Amazon (AMZN)",
@@ -83,6 +89,26 @@
       "name": "Apptronik (private)",
       "status": "private",
       "lane": "private_adjacent"
+    },
+    "apptronik_gnw": {
+      "entity": "apptronik",
+      "name": "Apptronik (private)",
+      "status": "private",
+      "lane": "private_adjacent"
+    },
+    "apptronik_holding": {
+      "entity": "apptronik",
+      "name": "Apptronik (private)",
+      "status": "private",
+      "lane": "private_adjacent"
+    },
+    "apptronik_sec": {
+      "entity": "apptronik",
+      "name": "Apptronik (private)",
+      "status": "private",
+      "lane": "private_adjacent",
+      "sec": true,
+      "record": true
     },
     "archer": {
       "entity": "archer",
@@ -322,6 +348,12 @@
       "status": "private",
       "lane": "private_adjacent"
     },
+    "coco_holding": {
+      "entity": "coco",
+      "name": "Coco Robotics (private)",
+      "status": "private",
+      "lane": "private_adjacent"
+    },
     "contour": {
       "entity": "contour",
       "name": "Contour Airlines (Corporate Flight Management, Inc.)",
@@ -365,6 +397,14 @@
       "name": "Detmar Logistics",
       "status": "private",
       "lane": "private_adjacent"
+    },
+    "dexmate_sec": {
+      "entity": "dexmate",
+      "name": "Dexmate",
+      "status": "private",
+      "lane": "private_adjacent",
+      "sec": true,
+      "record": true
     },
     "dexterity_sc": {
       "entity": "dexterity_sc",
@@ -577,11 +617,31 @@
       "status": "public",
       "lane": "public_adjacent"
     },
+    "dyna": {
+      "entity": "dyna",
+      "name": "Dyna Robotics",
+      "status": "private",
+      "lane": "private_adjacent"
+    },
     "eaglenxt": {
       "entity": "eaglenxt",
       "name": "EagleNXT (NYSE American: UAVS)",
       "status": "public",
       "lane": "public_adjacent"
+    },
+    "eccentricmachines": {
+      "entity": "eccentricmachines",
+      "name": "Eccentric Machines",
+      "status": "private",
+      "lane": "private_adjacent"
+    },
+    "eccentricmachines_sec": {
+      "entity": "eccentricmachines",
+      "name": "Eccentric Machines",
+      "status": "private",
+      "lane": "private_adjacent",
+      "sec": true,
+      "record": true
     },
     "ehang": {
       "entity": "ehang",
@@ -606,6 +666,12 @@
     "electra": {
       "entity": "electra",
       "name": "ELECTRA AI (pending Nasdaq: AIBR)",
+      "status": "private",
+      "lane": "private_adjacent"
+    },
+    "endiatx": {
+      "entity": "endiatx",
+      "name": "Endiatx",
       "status": "private",
       "lane": "private_adjacent"
     },
@@ -699,6 +765,12 @@
       "record": true
     },
     "figure": {
+      "entity": "figure",
+      "name": "Figure AI (private)",
+      "status": "private",
+      "lane": "private_adjacent"
+    },
+    "figure_holding": {
       "entity": "figure",
       "name": "Figure AI (private)",
       "status": "private",
@@ -908,6 +980,17 @@
       ],
       "record": true
     },
+    "fpds_purplerhombus": {
+      "entity": "fpds",
+      "name": "FPDS contracts",
+      "status": "program",
+      "lane": "strategic_noncompany",
+      "coverage_subject": true,
+      "affects": [
+        "BOT"
+      ],
+      "record": true
+    },
     "fpds_pusa": {
       "entity": "fpds",
       "name": "FPDS contracts",
@@ -1000,6 +1083,12 @@
       "status": "public",
       "lane": "public_adjacent"
     },
+    "gmicloud_prtimes": {
+      "entity": "gmicloud",
+      "name": "GMI Cloud",
+      "status": "private",
+      "lane": "private_adjacent"
+    },
     "google_suncatcher": {
       "entity": "google_suncatcher",
       "name": "Alphabet / Google (GOOGL)",
@@ -1067,6 +1156,16 @@
         "SERV"
       ]
     },
+    "gxo_holdings": {
+      "entity": "gxo_holdings",
+      "name": "GXO Logistics (Apptronik partner)",
+      "status": "public",
+      "lane": "public_adjacent",
+      "coverage_subject": true,
+      "affects": [
+        "BOT"
+      ]
+    },
     "gxo_humanoid": {
       "entity": "gxo_humanoid",
       "name": "GXO Logistics (GXO)",
@@ -1085,6 +1184,12 @@
       "status": "private",
       "lane": "private_adjacent"
     },
+    "hii": {
+      "entity": "hii",
+      "name": "HII (Path Robotics partner)",
+      "status": "public",
+      "lane": "public_adjacent"
+    },
     "hirschbach_av": {
       "entity": "hirschbach_av",
       "name": "Hirschbach Motor Lines",
@@ -1094,6 +1199,17 @@
       "affects": [
         "AUR"
       ]
+    },
+    "holdings_formd": {
+      "entity": "holdings_formd",
+      "name": "SEC Form D feed",
+      "status": "program",
+      "lane": "strategic_noncompany",
+      "coverage_subject": true,
+      "affects": [
+        "BOT"
+      ],
+      "record": true
     },
     "iceye": {
       "entity": "iceye",
@@ -1450,6 +1566,12 @@
       "status": "public",
       "lane": "public_adjacent"
     },
+    "mavenrobotics": {
+      "entity": "mavenrobotics",
+      "name": "Maven Robotics",
+      "status": "private",
+      "lane": "private_adjacent"
+    },
     "maymobility_ir": {
       "entity": "maymobility",
       "name": "May Mobility (private; pending Nasdaq: MAY)",
@@ -1541,6 +1663,14 @@
         "RCAT",
         "DPRO"
       ]
+    },
+    "modalmotors_sec": {
+      "entity": "modalmotors",
+      "name": "Modal Motors",
+      "status": "private",
+      "lane": "private_adjacent",
+      "sec": true,
+      "record": true
     },
     "mohegan_mbai": {
       "entity": "mohegan_mbai",
@@ -1664,6 +1794,12 @@
         "KDK"
       ],
       "record": true
+    },
+    "noxmetals": {
+      "entity": "noxmetals",
+      "name": "Nox Metals",
+      "status": "private",
+      "lane": "private_adjacent"
     },
     "nslr": {
       "entity": "nslr",
@@ -1790,6 +1926,12 @@
       "status": "public",
       "lane": "public_adjacent"
     },
+    "pathrobotics": {
+      "entity": "pathrobotics",
+      "name": "Path Robotics",
+      "status": "private",
+      "lane": "private_adjacent"
+    },
     "pdw": {
       "entity": "pdw",
       "name": "Performance Drone Works (private)",
@@ -1867,6 +2009,12 @@
         "MBAI"
       ]
     },
+    "purplerhombus": {
+      "entity": "purplerhombus",
+      "name": "Purple Rhombus",
+      "status": "private",
+      "lane": "private_adjacent"
+    },
     "pusa_rel": {
       "entity": "pusa_rel",
       "name": "Powerus partner mentions",
@@ -1925,6 +2073,12 @@
         "SRFM"
       ],
       "record": true
+    },
+    "rek": {
+      "entity": "rek",
+      "name": "REK",
+      "status": "private",
+      "lane": "private_adjacent"
     },
     "rekor": {
       "entity": "rekor",
@@ -2183,6 +2337,12 @@
       "affects": [
         "ONDS"
       ]
+    },
+    "standardbots": {
+      "entity": "standardbots",
+      "name": "Standard Bots",
+      "status": "private",
+      "lane": "private_adjacent"
     },
     "starship": {
       "entity": "starship",

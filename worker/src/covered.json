@@ -95,8 +95,8 @@
     "serv_case_studies": "SERV",
     "serv_diligent": "SERV",
     "kdk_newsroom": "KDK",
-    "bot_news": "BOT",
     "bot_portfolio": "BOT",
+    "bot_sec_commitment": "BOT",
     "edgar_rcat": "RCAT",
     "edgar_dpro": "DPRO",
     "edgar_onds": "ONDS",
@@ -831,6 +831,144 @@
         "UMAC",
         "RCAT",
         "DPRO"
+      ]
+    },
+    "standardbots": {
+      "role": "relationship",
+      "affects": [
+        "BOT"
+      ]
+    },
+    "dyna": {
+      "role": "relationship",
+      "affects": [
+        "BOT"
+      ]
+    },
+    "apptronik_holding": {
+      "role": "relationship",
+      "affects": [
+        "BOT"
+      ]
+    },
+    "apptronik_gnw": {
+      "role": "relationship",
+      "affects": [
+        "BOT"
+      ]
+    },
+    "figure_holding": {
+      "role": "relationship",
+      "affects": [
+        "BOT"
+      ]
+    },
+    "mavenrobotics": {
+      "role": "relationship",
+      "affects": [
+        "BOT"
+      ]
+    },
+    "pathrobotics": {
+      "role": "relationship",
+      "affects": [
+        "BOT"
+      ]
+    },
+    "eccentricmachines": {
+      "role": "relationship",
+      "affects": [
+        "BOT"
+      ]
+    },
+    "rek": {
+      "role": "relationship",
+      "affects": [
+        "BOT"
+      ]
+    },
+    "gmicloud_prtimes": {
+      "role": "relationship",
+      "affects": [
+        "BOT"
+      ]
+    },
+    "coco_holding": {
+      "role": "relationship",
+      "affects": [
+        "BOT"
+      ]
+    },
+    "noxmetals": {
+      "role": "relationship",
+      "affects": [
+        "BOT"
+      ]
+    },
+    "purplerhombus": {
+      "role": "relationship",
+      "affects": [
+        "BOT"
+      ]
+    },
+    "endiatx": {
+      "role": "relationship",
+      "affects": [
+        "BOT"
+      ]
+    },
+    "allonic": {
+      "role": "relationship",
+      "affects": [
+        "BOT"
+      ]
+    },
+    "hii": {
+      "role": "relationship",
+      "affects": [
+        "BOT"
+      ]
+    },
+    "gxo_holdings": {
+      "role": "relationship",
+      "affects": [
+        "BOT"
+      ]
+    },
+    "fpds_purplerhombus": {
+      "role": "relationship",
+      "affects": [
+        "BOT"
+      ]
+    },
+    "apptronik_sec": {
+      "role": "relationship",
+      "affects": [
+        "BOT"
+      ]
+    },
+    "dexmate_sec": {
+      "role": "relationship",
+      "affects": [
+        "BOT"
+      ]
+    },
+    "eccentricmachines_sec": {
+      "role": "relationship",
+      "affects": [
+        "BOT"
+      ]
+    },
+    "modalmotors_sec": {
+      "role": "relationship",
+      "affects": [
+        "BOT"
+      ]
+    },
+    "holdings_formd": {
+      "role": "relationship",
+      "affects": [
+        "BOT"
       ]
     },
     "fedreg_av_trucking": {
@@ -1629,6 +1767,7 @@
     }
   },
   "records": [
+    "bot_sec_commitment",
     "edgar_aglt",
     "edgar_ai",
     "edgar_asst",
@@ -1677,10 +1816,13 @@
     "ai_nasdaq": "nasdaq.com",
     "ai_releases": "c3.ai",
     "airo": "theairogroup.com",
+    "allonic": "allonic.co",
     "anduril": "anduril.com",
     "apld": "applieddigital.com",
     "appliedintuition": "appliedintuition.com",
     "apptronik": "apptronik.com",
+    "apptronik_gnw": "globenewswire.com",
+    "apptronik_holding": "apptronik.com",
     "archer": "archer.com",
     "arkelectronics": "arkelectron.com",
     "arriveai": "arriveai.com",
@@ -1701,12 +1843,12 @@
     "bitmine": "bitminetech.io",
     "blacksky": "blacksky.com",
     "bostondynamics": "bostondynamics.com",
-    "bot_news": "robostrategy.co",
     "bot_portfolio": "robostrategy.co",
     "bot_press": "nasdaq.com",
     "botauto": "bot.auto",
     "brinc": "brincdrones.com",
     "coco": "cocodelivery.com",
+    "coco_holding": "cocodelivery.com",
     "coreweave": "coreweave.com",
     "cxdo_press": "nasdaq.com",
     "daimler_newsroom": "daimlertruck.com",
@@ -1721,10 +1863,13 @@
     "droneshield": "droneshield.com",
     "duos": "duostechnologies.com",
     "dxyz": "nasdaq.com",
+    "dyna": "dyna.co",
     "eaglenxt": "eaglenxt.com",
+    "eccentricmachines": "eccentricmachines.com",
     "ehang": "ehang.com",
     "einride": "einride.tech",
     "electra": "electrabrain.ai",
+    "endiatx": "endiatx.com",
     "epirus": "epirusinc.com",
     "equinix": "equinix.com",
     "eve": "nasdaq.com",
@@ -1734,6 +1879,7 @@
     "exotec": "exotec.com",
     "exyn": "exyn.com",
     "figure": "figure.ai",
+    "figure_holding": "figure.ai",
     "firmus": "firmus.co",
     "fivn_nasdaq": "nasdaq.com",
     "fivn_presentations": "five9.com",
@@ -1744,6 +1890,7 @@
     "gatik": "gatik.ai",
     "gecko": "geckorobotics.com",
     "geekplus": "geekplus.com",
+    "gmicloud_prtimes": "prtimes.jp",
     "gorilla": "gorilla-technology.com",
     "gorilla_decks": "b2i.us",
     "greyorange": "greyorange.com",
@@ -1751,6 +1898,7 @@
     "gxo_humanoid": "nasdaq.com",
     "havoc": "medium.com",
     "heo": "heospace.com",
+    "hii": "hii.com",
     "iceye": "iceye.com",
     "index_nasdaq100": "nasdaq.com",
     "index_spdji": "nasdaq.com",
@@ -1774,6 +1922,7 @@
     "lucid": "lucidmotors.com",
     "mach": "machindustries.com",
     "matternet": "matternet.com",
+    "mavenrobotics": "globenewswire.com",
     "maymobility_ir": "maymobility.com",
     "maymobility_news": "maymobility.com",
     "mbai_b2i": "b2i.us",
@@ -1803,6 +1952,7 @@
     "nga": "nga.mil",
     "nice_events": "nice.com",
     "nice_press": "nice.com",
+    "noxmetals": "noxmetals.com",
     "nslr": "nasdaq.com",
     "nuro": "nuro.ai",
     "ocado": "ocadogroup.com",
@@ -1814,6 +1964,7 @@
     "palladyne": "palladyneai.com",
     "palladyne_wp": "palladyneai.com",
     "parrot": "parrot.com",
+    "pathrobotics": "path-robotics.com",
     "pdw": "pdw.ai",
     "pdyn_events": "palladyneai.com",
     "pdyn_presentations": "palladyneai.com",
@@ -1829,12 +1980,14 @@
     "powerus": "power.us",
     "powerus_decks": "power.us",
     "powerus_ir": "power.us",
+    "purplerhombus": "purple-rhombus.com",
     "pusa_press": "nasdaq.com",
     "qumulus": "qumulusai.com",
     "ratel": "robots.com.ua",
     "redcat": "redcatholdings.com",
     "redcat_decks": "redcatholdings.com",
     "redwire": "rdw.com",
+    "rek": "prtimes.jp",
     "rekor": "rekor.ai",
     "richtech": "richtechrobotics.com",
     "robotcom": "robot.com",
@@ -1869,6 +2022,7 @@
     "spaceeyes": "mckinleyspac.com",
     "spai_decks": "safeprogroup.com",
     "spire": "spire.com",
+    "standardbots": "standardbots.com",
     "starship": "starship.xyz",
     "strategy": "contentstack.io",
     "strive": "strive.com",
@@ -2039,5 +2193,84 @@
     "UMAC": [
       "Drone Dominance"
     ]
+  },
+  "holdings": {
+    "BOT": {
+      "keys": {
+        "allonic": "Allonic",
+        "apptronik_gnw": "Apptronik",
+        "apptronik_holding": "Apptronik",
+        "apptronik_sec": "Apptronik",
+        "coco_holding": "Coco Robotics",
+        "dexmate_sec": "Dexmate",
+        "dyna": "Dyna Robotics",
+        "eccentricmachines": "Eccentric Machines",
+        "eccentricmachines_sec": "Eccentric Machines",
+        "endiatx": "Endiatx",
+        "figure_holding": "Figure AI",
+        "fpds_purplerhombus": "Purple Rhombus",
+        "gmicloud_prtimes": "GMI Cloud",
+        "mavenrobotics": "Maven Robotics",
+        "modalmotors_sec": "Modal Motors",
+        "noxmetals": "Nox Metals",
+        "pathrobotics": "Path Robotics",
+        "purplerhombus": "Purple Rhombus",
+        "rek": "REK",
+        "standardbots": "Standard Bots"
+      },
+      "names": {
+        "Standard Bots": [
+          "Standard Bots"
+        ],
+        "Dyna Robotics": [
+          "Dyna Robotics",
+          "Dyna"
+        ],
+        "Apptronik": [
+          "Apptronik"
+        ],
+        "Figure AI": [
+          "Figure AI"
+        ],
+        "Dexmate": [
+          "Dexmate"
+        ],
+        "Maven Robotics": [
+          "Maven Robotics"
+        ],
+        "Path Robotics": [
+          "Path Robotics"
+        ],
+        "Eccentric Machines": [
+          "Eccentric Machines"
+        ],
+        "REK": [
+          "REK"
+        ],
+        "GMI Cloud": [
+          "GMI Cloud",
+          "GMI Computing"
+        ],
+        "Coco Robotics": [
+          "Coco Robotics",
+          "Cyan Robotics"
+        ],
+        "Nox Metals": [
+          "Nox Metals"
+        ],
+        "Purple Rhombus": [
+          "Purple Rhombus"
+        ],
+        "Modal Motors": [
+          "Modal Motors"
+        ],
+        "Endiatx": [
+          "Endiatx"
+        ],
+        "Allonic": [
+          "Allonic"
+        ]
+      }
+    }
   }
 }

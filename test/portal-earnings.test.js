@@ -928,7 +928,8 @@ test("PE-10: portal-earnings.js is read-only and imports the formatter, the swit
     assert.ok(!importsOf(f).includes("earnings-mode.js"), `${f}: the hook checks the switch itself`);
   }
   assert.deepEqual(importsOf("portal-shell.js").sort(), ["lib.js", "portal-html.js", "portal-icons.generated.js"]);
-  assert.deepEqual(importsOf("portal-html.js").sort(), ["et.js", "lib.js", "mobile.js", "rubric.generated.js"]);
+  // Holdings wave 1: holdings.js, the display-time holding label (covered.json only).
+  assert.deepEqual(importsOf("portal-html.js").sort(), ["et.js", "holdings.js", "lib.js", "mobile.js", "rubric.generated.js"]);
   const portalImports = importsOf("portal.js");
   assert.ok(portalImports.includes("portal-earnings.js") && portalImports.includes("earnings-mode.js"));
   for (const f of ["earnings-api.js", "earnings-actions.js", "earnings-store.js", "earnings-verify.js", "earnings-net.js"]) assert.ok(!portalImports.includes(f), f);

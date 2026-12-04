@@ -11,10 +11,11 @@ import { hookJsonImports } from "./helpers/worker-env.js";
 import {
   pfetch, sessionEnv, accessEnv, sessionCookie, keyPair, signJwt, goodClaims, withCerts, stripNonce, ORIGIN, APP, TOKENS, SECRET_TITLE,
 } from "./helpers/portal.js";
-import { clearJwksCache } from "../worker/src/mobile.js";
-import { b64uEncode } from "../worker/src/push-routes.js";
 
+// push-routes.js reaches portal-html.js, whose holding label reads covered.json: the hook comes first.
 hookJsonImports();
+const { clearJwksCache } = await import("../worker/src/mobile.js");
+const { b64uEncode } = await import("../worker/src/push-routes.js");
 const { default: worker } = await import("../worker/src/index.js");
 const { ROUTES } = await import("../worker/src/portal.js");
 
