@@ -17,10 +17,12 @@
 //     poll    - released events due a poll (earnings-poll.js), at most one index read a tick: the index until it
 //               lists the call, then the call's page (3 s later in the same tick, on the host's page slot, else first
 //               next tick); a ready transcript is stored and ends the polling; an event left without a request stays
-//               due and goes first next tick;
-//     probe   - the lowest priority: one watch a tick whose transcript source (Stock Analysis) was never checked, one
-//               index read, and none in a tick where an event was due a poll. Every Stock Analysis request obeys
-//               robots.txt, the host's lease, pause and caps, one request at a time with a gap between (earnings-net.js);
+//               due and goes first next tick; coverage requests all have their turn before any aux request (aux uses
+//               only the slots coverage left, and leaves the hour one request for each tick still to come);
+//     probe   - the lowest priority: one watch a tick whose transcript source (Stock Analysis) was never checked (a
+//               coverage watch before an aux one), one index read, and none in a tick where an event was due a poll.
+//               Every Stock Analysis request obeys robots.txt, the host's lease, pause and caps, one request at a time
+//               with a gap between (earnings-net.js);
 //     fire_late - summarize only, when the tick owes a fire: a transcript stored by the poll, or a re-fire the first
 //               pass left (after a transcript request, a further one goes only with time left for this pass);
 //     house   - expected events with no release in 14 days close; an event found only by remarks that failed the
@@ -40,7 +42,7 @@ import { HOSTS, fetchCapped, ownHost, hostOf, exhibitsFromIndex, earningsHtmlTex
   hostGet, isBlock, suffixHit, NEVER_AUTO, pasteUrlCheck, pasteHopProblem, ROBOTS_MAX_BYTES } from "./earnings-net.js";
 import { SA_HOST, SA_TERMS_URL, SA_TEXT_TITLE, slugOf, indexUrl, mainSlice, pageHeader, parseTranscriptPage, pasteSlice, periodWritten,
   dateWritten } from "./earnings-sources.js";
-import { planPoll, afterIndex, afterPage, probeDue, probeStatus, waitAt, PROBE_PER_TICK, FAST_UNTIL_HOURS } from "./earnings-poll.js";
+import { planPoll, afterIndex, afterPage, probeDue, probeStatus, waitAt, isCoverage, auxHourReserve, PROBE_PER_TICK, FAST_UNTIL_HOURS } from "./earnings-poll.js";
 import * as S from "./earnings-store.js";
 import { fireStage, owesFire } from "./earnings-fire.js";
 
@@ -543,7 +545,7 @@ function pastePeriodOk(text, p, ctx) {
 // a tick the weekly terms read comes first, then the polls, then a probe. No request: the reason is recorded and the
 // work waits.
 // No request for lack of time or slots, or while another tick holds the host: nothing written, still due.
-const HELD = ["deadline", "tick_cap", "hour_cap", "busy"];
+const HELD = ["deadline", "tick_cap", "hour_cap", "hour_reserve", "busy"];
 
 // The error streak (5xx/timeouts in a row) outlives the tick in earnings_state; written only when it changes.
 async function flushStreak(env, ctx) {
@@ -562,7 +564,8 @@ const tookWrites = (ctx) => { const w = Boolean(ctx.wrote); ctx.wrote = false; r
 // probed again after the pause; else error.
 async function probeStage(env, ctx) {
   if (!ctx.watches) await loadWatches(env, ctx);
-  const due = [...ctx.watches.values()].filter((w) => probeDue(w, ctx.now)).slice(0, PROBE_PER_TICK);
+  const all = [...ctx.watches.values()].filter((w) => probeDue(w, ctx.now));
+  const due = [...all.filter(isCoverage), ...all.filter((w) => !isCoverage(w))].slice(0, PROBE_PER_TICK);   // coverage first, then by id
   const out = { due: due.length, requests: 0, ok: 0, not_found: 0, disallowed: 0, error: 0, waiting: 0, changed: false };
   if (!due.length || ctx.dry) return out;
   if (ctx.pollDue) { out.waiting = due.length; out.refused = "poll_due"; return out; }
@@ -579,7 +582,7 @@ async function probeStage(env, ctx) {
     const gate = await hostOpen(env, ctx, SA_HOST, SA);
     if (gate.refused) { out.waiting++; out.refused = gate.refused; continue; }
     if (!robotsAllowed(gate.row, url)) { verdict(w, "disallowed"); continue; }
-    const got = await hostGet(env, ctx, SA_HOST, SA, url);
+    const got = await hostGet(env, ctx, SA_HOST, SA, url, { reserve: auxHourReserve(w, ctx.now) });
     if (got.refused) { out.waiting++; out.refused = got.refused; continue; }
     out.requests++;
     const res = got.res;
@@ -598,6 +601,10 @@ async function probeStage(env, ctx) {
 // tick when the page slot and the time allow (else the page goes first next tick). An event that gets no request for
 // lack of time or slots is not written: it keeps its older poll time, so it goes before the events polled this tick
 // (each open event gets its turn). A stored transcript makes the tick owe its full summary fire (fire_late).
+// Coverage first: the coverage requests (in that order, each index read with the page it finds) all have their turn
+// before the first aux request, so an aux poll takes only a slot (the tick's one, or the page slot) that no due coverage
+// event could use this tick, and never one of the hour's requests a coverage poll due later in the hour may need
+// (auxHourReserve: hour_reserve); an aux request left without a slot is not written and stays due.
 async function pollStage(env, ctx) {
   const db = env.DB;
   const due = (await db.prepare(S.DUE_EVENTS_SQL).bind(ctx.at, iso(ctx.now - FAST_UNTIL_HOURS * HOUR)).all()).results || [];
@@ -625,6 +632,7 @@ async function pollStage(env, ctx) {
     else if (plan.kind === "missing") { out.missing++; eventWrite(e, { status: "missing", missing: 1 }); }
     else reqs.push({ e, w, plan });
   }
+  reqs = [...reqs.filter((r) => isCoverage(r.w)), ...reqs.filter((r) => !isCoverage(r.w))];   // stable: each keeps the read's order
   ctx.pollDue = reqs.length;   // the probe stands aside this tick
   if (reqs.length) {
     const gate = await hostOpen(env, ctx, SA_HOST, SA);
@@ -645,7 +653,7 @@ async function pollStage(env, ctx) {
     if (row?.paused_until && row.paused_until > ctx.at) { if (!r.follow) wait(r.e, "host_paused"); continue; }
     // A transcript page whose index entry was found (this tick or before) may take the host's page slot.
     const page = r.plan.kind === "page" && (r.follow || r.e.poll_last_status === "entry_found");
-    const got = await hostGet(env, ctx, SA_HOST, SA, r.plan.url, { page });
+    const got = await hostGet(env, ctx, SA_HOST, SA, r.plan.url, { page, reserve: auxHourReserve(r.w, ctx.now) });
     if (got.refused) { if (!r.follow) held(got.refused); continue; }   // a page left for next tick: its index write says so
     const res = got.res;
     out.requests++;

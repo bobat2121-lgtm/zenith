@@ -115,11 +115,17 @@ export const HOUSE_EXPIRE_SQL = "UPDATE earnings_candidates SET status = 'expire
 // event the host's per-tick limit left without a request keeps its older time, so it goes first next tick); watches
 // with no transcript source, a disabled watch, or a source the probe found missing or robots refused are left out.
 // ?1 now ?2 the fast window's start (now - FAST_UNTIL_HOURS)
-export const DUE_EVENTS_SQL = `SELECT e.id, e.watch_id, e.pipeline, e.subject, e.period_key, e.state, e.release_at, e.call_at, e.poll_next_at, e.poll_count,
-  e.poll_last_status, e.transcript_candidate_url FROM earnings_events e JOIN earnings_watch w ON w.id = e.watch_id
-  WHERE e.state = 'released' AND e.poll_next_at <= ?1 AND w.enabled = 1 AND w.transcript_source IS NOT NULL
-    AND w.transcript_status NOT IN ('disallowed','not_found')
-  ORDER BY e.poll_last_status IS 'entry_found' DESC, e.call_at > ?2 DESC, e.poll_next_at, e.id LIMIT 8`;
+// Up to 8 a pipeline (coverage and aux each), so due aux events never crowd a due coverage event out of the read; in
+// each priority level (a page whose index entry was found, a call under 6 h old (?2), the oldest due) coverage first.
+export const DUE_EVENTS_SQL = `SELECT id, watch_id, pipeline, subject, period_key, state, release_at, call_at, poll_next_at, poll_count, poll_last_status,
+  transcript_candidate_url FROM (SELECT e.id, e.watch_id, e.pipeline, e.subject, e.period_key, e.state, e.release_at, e.call_at, e.poll_next_at,
+    e.poll_count, e.poll_last_status, e.transcript_candidate_url, w.pipeline = 'coverage' AS coverage,
+    ROW_NUMBER() OVER (PARTITION BY w.pipeline ORDER BY e.poll_last_status IS 'entry_found' DESC, e.call_at > ?2 DESC, e.poll_next_at, e.id) AS n
+    FROM earnings_events e JOIN earnings_watch w ON w.id = e.watch_id
+    WHERE e.state = 'released' AND e.poll_next_at <= ?1 AND w.enabled = 1 AND w.transcript_source IS NOT NULL
+      AND w.transcript_status NOT IN ('disallowed','not_found'))
+  WHERE n <= 8
+  ORDER BY poll_last_status IS 'entry_found' DESC, call_at > ?2 DESC, coverage DESC, poll_next_at, id`;
 // One poll's outcome. ?1 event ?2 poll_next_at ?3 poll_last_status ?4 candidate: 0 keep, 1 set to ?5 (NULL clears)
 // ?6 requests made (0/1) ?7 now ?8 missing (1: the 48 hours are over)
 export const EVENT_POLL_SQL = `UPDATE earnings_events SET poll_next_at = CASE WHEN ?8 = 1 THEN NULL ELSE ?2 END, poll_last_status = ?3,
