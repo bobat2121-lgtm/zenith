@@ -32,8 +32,10 @@ import { json, nowIso, bandFor, chunk, isHttpUrl, archiveGroupKey, archiveSeedGr
 import { mutedSources, MUTED_SQL, DEMOTED_SQL, DEMOTE_POINTS } from "./tuning.js";
 import { auxEntitySighting, upsertAfterGrades, relationSightings } from "./expansion.js";
 // DUP_FOLD: duplicates under their original in the aux feed (dup-fold.js; on unless "off").
-import { dupGuardSql, guardRowsSql, readRows, mergeGuardRows, auxOrderKeys, loadFolds, foldOf, DUP_HIDE_SQL, latestAsked, latestCardSql, latestRowsSql, latestWithSql, loadLatestFolds } from "./dup-fold.js";
-import { dupFoldOn } from "./view-switches.js";
+import { dupGuardSql, guardRowsSql, readRows, mergeGuardRows, auxOrderKeys, loadFolds, foldOf, DUP_HIDE_SQL, latestAsked, latestCardSql, latestRowsSql, latestWithSql, loadLatestFolds, latestKeepSql } from "./dup-fold.js";
+import { dupFoldOn, wideCollapseOn } from "./view-switches.js";
+// Latest's wide-net collapse (wide-collapse.js): the portal's Latest asks wide=split or wide=low.
+import { wideAsked, wideLowSql, wideGradeLowSql, wideCountSql, wideCountOf, WIDE_COUNT_HOURS } from "./wide-collapse.js";
 // Raise-first tuning: a raise (High, Medium, Too low) moves its own card in For You (raise.js).
 import { raiseOn, raiseRank, raiseMark, raiseWarnOnce, OWNER_PLACE_MIN } from "./raise.js";
 // Raise-first tuning, the gentle lift of similar cards (lift.js): RAISE_LIFT=on only.
@@ -791,9 +793,27 @@ export async function auxFeed(env, url, opts = {}) {
     where.push("i.state = 'graded'", "g.score IS NOT NULL", "i.nm_first_seen >= ?");
     binds.push(nowIso(Date.now() - TO_LABEL_DAYS * 86_400_000));
   }
+  // Wide-net collapse (wide-collapse.js; the portal's Latest only), as /v1/feed: split leaves the low wide-net rows out of
+  // the list, low lists only them; row by row, so pages stay full and the cursor works. Every pass keeps it (no bind).
+  const wideMode = WIDE_LIST && wideCollapseOn(env) ? wideAsked(q) : null;
+  // On the Latest fold, a low card with a copy under it that is not low itself stays (dup-fold.js latestKeepSql).
+  const wideKeep = wideMode && latest ? latestKeepSql({ ...latestOpts, x: "i", xg: "g", lowOf: (y, yg) => wideGradeLowSql({ wide: WIDE_LIST, i: y, g: yg }) }) : null;
+  const wideLow = wideMode ? wideLowSql({ pipeline: "aux", wide: WIDE_LIST, keep: wideKeep }) : null;
+  const notWideLow = wideLow && `NOT ${wideLow}`;
+  if (wideMode) where.push(wideMode === "low" ? wideLow : notWideLow);
   // fold=latest: a row that folds under a better copy of its story leaves the list (row by row, so pages stay full).
   const latestCard = latest ? latestCardSql({ ...latestOpts, x: "i", xg: "g" }) : null;
   const baseWhere = latestCard ? [...where, latestCard] : where;
+  // wide=split, first page: one more statement, the low rows of the last WIDE_COUNT_HOURS as wide=low lists them (fail-open;
+  // the window reads aux_items_seen).
+  const wideOut = async () => {
+    if (!wideMode) return {};
+    if (wideMode === "low" || (Number.isInteger(before) && before !== 0)) return { wide: wideMode };
+    const sql = wideCountSql({ with: latestCard ? latestWithSql(latestOpts) : "", from: "aux_items i INDEXED BY aux_items_seen LEFT JOIN aux_grades g ON g.id = i.grade_id",
+      where: baseWhere.map((w) => (w === notWideLow ? wideLow : w)) });
+    const count = wideCountOf(await readRows(env.DB, sql, [...binds, nowIso(Date.now() - WIDE_COUNT_HOURS * 3_600_000)], "aux feed wide count"));
+    return { wide: wideMode, ...(count ? { wide_count: count } : {}) };
+  };
   const cols = `i.id AS item_id, COALESCE(g.entity, i.entity_name) AS entity, i.entity_key, i.status, i.source_key, i.title, i.url, i.published,
       i.nm_first_seen AS first_seen, i.state, i.skip_reason, i.headline, i.headline_tag, substr(i.excerpt, 1, 420) AS snippet,
       g.id AS grade_id, g.score, CASE WHEN g.band = 'lead' AND i.published IS NULL THEN 'digest' ELSE g.band END AS band, g.band AS stored_band, g.event_type, g.why, g.reads_through, g.confidence, g.read_source, g.flags, g.covered_ticker, g.dup_of,
@@ -819,8 +839,10 @@ export async function auxFeed(env, url, opts = {}) {
   // DUP_FOLD: the duplicates shown on their own, a second fail-open statement outside LIMIT (none for sort=to_label),
   // with the base's filters and paging; their place in the base order needs each row's nm_rowid (one more read).
   // fold=latest: the duplicates that do not fold under their story's card (dup-fold.js latestRowsSql), same binds.
-  let alone = fold && !withDups && !toLabel ? await readRows(env.DB, latest
-    ? latestRowsSql({ ...latestOpts, select: cols, joins: labelJoin, where: where.filter((w) => w !== DUP_HIDE_SQL) })
+  // wide=low: no read (a duplicate is never a low wide-net row; its cards stay on Latest). wide=split: the test leaves the
+  // read (true of every duplicate; its keep term reads CTEs this statement names after its own).
+  let alone = wideMode === "low" ? [] : fold && !withDups && !toLabel ? await readRows(env.DB, latest
+    ? latestRowsSql({ ...latestOpts, select: cols, joins: labelJoin, where: where.filter((w) => w !== DUP_HIDE_SQL && w !== notWideLow) })
     : guardRowsSql({ pipeline: "aux", select: cols, shown: "i.grade_id = g.id",
       joins: labelJoin, where: where.filter((w) => w !== DUP_HIDE_SQL), guard }),
   [...pinBinds, ...binds], "aux feed guard rows") : null;
@@ -850,7 +872,7 @@ export async function auxFeed(env, url, opts = {}) {
     const last = rows[rows.length - 1];
     next = last.pinned ? -last.item_id : last.item_id;
   }
-  if (!fold) return json({ items: rows, next_before_id: next, raise_on: tuned });
+  if (!fold) return json({ items: rows, next_before_id: next, raise_on: tuned, ...await wideOut() });
   // DUP_FOLD: guard rows in the base order (not counted in limit; the cursor is the base rows'), then the fold.
   // dups_alone_cut: the guard-rows read hit its cap with more of them due on this page.
   const merged = alone ? mergeGuardRows(rows, alone, { full: rows.length === limit, key: (r) => order.get(Number(r.item_id)) ?? 0 }) : { items: rows, cut: false };
@@ -864,7 +886,7 @@ export async function auxFeed(env, url, opts = {}) {
     if (dups) r.dups = dups;
   }
   return json({ items, next_before_id: next, raise_on: tuned, ...(folds?.cut ? { dups_cut: true } : {}), ...(merged.cut ? { dups_alone_cut: true } : {}),
-    ...(latest ? { fold: "latest" } : {}) });
+    ...(latest ? { fold: "latest" } : {}), ...await wideOut() });
 }
 
 // Records a label against the item's current grade. "Too high" / "too low"

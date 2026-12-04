@@ -9,7 +9,11 @@
 //   Latest   order=newest: everything not skipped, newest first, pending included; with fold=latest (dup-fold.js Latest,
 //            asked only here): one card per story, its other copies folded under it ("+N copies", each linking to its
 //            item page). A copy the owner labelled or graded stays its own card as well.
-//   Paging   as the app's Load more: 40 cards, then 40 more per step, up to 200 (limit=).
+//            Latest also asks wide=split (wide-collapse.js): the wide-net articles graded under 40, or not graded yet, leave
+//            the list for one row at its top ("Wide net, low relevance", with the last 24 hours' counts); the row opens
+//            mode=latest&wide=low, those articles alone (wide=low), newest first, the same cards and paging, a link back.
+//   Paging   as the app's Load more: 40 cards, then 40 more per step, up to 200 (limit=). The wide view goes on past 200
+//            with the feed's cursor: "Older" opens the next 40 after the last card (before=, the feed's before_id).
 // The cards come from the very handlers those routes answer with (index.js feed and auxiliary.js
 // auxFeed, through vctx.feeds; this module imports neither, the portal import rule S18), so the portal
 // and the app show the same cards in the same order for the same filter. Each card is portal-html.js
@@ -151,27 +155,39 @@ function dupsBlock(it, kind, now) {
 }
 
 // --- Parameters -------------------------------------------------------------------------------------
-// mode=foryou|latest (default For You), limit=40..200 in steps of 40 (default 40). Anything else falls
-// back to its default (an old signal= is ignored); the raw query is never echoed.
+// mode=foryou|latest (default For You), limit=40..200 in steps of 40 (default 40), wide=low (Latest only: the wide net's
+// low-relevance view) and on that view before=<positive item id> (the feed's next_before_id: the cards after it).
+// Anything else falls back to its default (an old signal= is ignored); the raw query is never echoed.
 export function parseFeedState(url) {
   const q = url.searchParams;
   const mode = q.get("mode") === "latest" ? "latest" : "foryou";
   const l = Number(q.get("limit"));
   const limit = Number.isInteger(l) && l >= PAGE_SIZE && l <= MAX_LIMIT && l % PAGE_SIZE === 0 ? l : PAGE_SIZE;
-  return { mode, limit };
+  const wide = mode === "latest" && q.get("wide") === "low";
+  const b = Number(q.get("before"));
+  const before = wide && /^[1-9][0-9]{0,15}$/.test(q.get("before") ?? "") && Number.isSafeInteger(b) ? b : null;
+  return { mode, limit, ...(wide ? { wide: "low" } : {}), ...(before ? { before } : {}) };
 }
 
 // The feed query the app sends (zenith_feed.py feed_params, Unlabeled only off) plus its limit. Latest adds fold=latest:
-// one card per story (dup-fold.js Latest; the app's own requests never send it, so its answer is unchanged).
-export function feedQuery({ mode, limit }) {
-  const p = new URLSearchParams(mode === "foryou" ? { min_score: String(FOR_YOU_MIN) } : { order: "newest", fold: "latest" });
+// one card per story (dup-fold.js Latest), and wide=split (the low wide-net rows out, their count) or, on the wide net's
+// view, wide=low (only those rows; wide-collapse.js) and its cursor (before_id). The app's own requests send neither, so
+// its answer is unchanged.
+export function feedQuery({ mode, limit, wide, before }) {
+  const low = mode === "latest" && wide === "low";
+  const p = new URLSearchParams(mode === "foryou" ? { min_score: String(FOR_YOU_MIN) }
+    : { order: "newest", fold: "latest", wide: low ? "low" : "split" });
   p.set("limit", String(limit));
+  if (low && Number.isSafeInteger(before) && before > 0) p.set("before_id", String(before));
   return p.toString();
 }
 
-function hrefOf(path, { mode, limit }) {
+function hrefOf(path, { mode, limit, wide, before }) {
   const p = new URLSearchParams();
+  const low = mode === "latest" && wide === "low";
   if (mode !== "foryou") p.set("mode", mode);
+  if (low) p.set("wide", "low");
+  if (low && Number.isSafeInteger(before) && before > 0) p.set("before", String(before));
   if (limit !== PAGE_SIZE) p.set("limit", String(limit));
   const s = p.toString();
   return `${path}${s ? `?${s}` : ""}`;
@@ -217,6 +233,29 @@ function countsTile(items) {
 <div class="kpi z-digest"><b>${n("digest")}</b><span>Digest</span></div><div class="kpi z-borderline"><b>${n("borderline")}</b><span>Borderline</span></div></div></section>`;
 }
 
+// Latest's wide-net row, at the top of the list (wide-collapse.js). On Latest (the feed answered wide=split): one compact
+// row that opens the wide net's view, with the counts of the last 24 hours when the feed read them (the window is in the
+// link's own text, so the link reads whole out of context). On that view (wide=low): a link back to Latest and what the
+// view lists (every age); past its first cards (before=), a link to its newest. If the feed did not honour it
+// (WIDE_COLLAPSE off), it says the list is all of Latest. Existing classes only (line-note, loadmore: a 44px tap target).
+function wideLine(page, st, data) {
+  if (st.mode !== "latest") return "";
+  const latest = hrefOf(page.path, { mode: "latest", limit: PAGE_SIZE });
+  if (st.wide === "low") {
+    const what = data.wide === "low" ? `Wide net, low relevance: wide-net articles graded under 40 or awaiting a grade, newest first, of any age${st.before ? " (older ones)" : ""}. Each stays graded, searchable and on its item page.`
+      : "The wide-net grouping is off: this is all of Latest.";
+    const newest = st.before ? html`<a class="loadmore" href="${hrefOf(page.path, { mode: "latest", limit: PAGE_SIZE, wide: "low" })}">Newest</a>` : "";
+    return html`<p class="line-note"><a class="loadmore" href="${latest}">‹ Back to Latest</a>${newest}<span>${what}</span></p>`;
+  }
+  if (data.wide !== "split") return "";
+  const c = data.wide_count;
+  const ok = c && typeof c === "object" && Number.isInteger(c.low) && Number.isInteger(c.awaiting);
+  const href = hrefOf(page.path, { mode: "latest", limit: PAGE_SIZE, wide: "low" });
+  const hours = ok && Number.isInteger(c.hours) ? c.hours : 24;
+  const facts = ok ? `${c.low} low relevance · ${c.awaiting} awaiting grade` : "Graded under 40 or awaiting a grade";
+  return html`<p class="line-note"><a class="loadmore" href="${href}">Wide net, low relevance${ok ? ` · ${c.low + c.awaiting} in ${hours} hours` : ""}</a><span>${facts}</span></p>`;
+}
+
 function feedView(key) {
   const page = PAGES[key];
   return async (vctx) => {
@@ -224,7 +263,7 @@ function feedView(key) {
     const { url, now } = vctx;
     const st = parseFeedState(url);
     const returnTo = hrefOf(page.path, st);
-    const modes = MODES.map(([m, label]) => html`<a href="${hrefOf(page.path, { ...st, mode: m, limit: PAGE_SIZE })}"${
+    const modes = MODES.map(([m, label]) => html`<a href="${hrefOf(page.path, { mode: m, limit: PAGE_SIZE })}"${
       m === st.mode ? html` aria-current="page"` : ""}>${label}</a>`);
     // For You draws no caption line (owner, 2026-12-02); FOR_YOU_MIN still sets what the feed is asked for.
     const head = html`<nav class="modes" aria-label="Sort">${modes}</nav>`;
@@ -253,11 +292,16 @@ function feedView(key) {
       const c = cardOf(it, page.kind);
       return html`${itemCard(c.row, { kind: page.kind, now, extra: c.extra, returnTo, grade: ctx.grade })}${dupsBlock(it, page.kind, now)}`;
     });
+    // The wide view past MAX_LIMIT: Older, the next cards after the last one on the feed's cursor (every row reachable).
+    const next = Number(data.next_before_id);
+    const older = st.wide === "low" && data.wide === "low" && Number.isSafeInteger(next) && next > 0;
     const more = fetched >= st.limit && st.limit < MAX_LIMIT
-      ? html`<p><a class="loadmore" href="${hrefOf(page.path, { ...st, limit: st.limit + PAGE_SIZE })}">Load more</a></p>` : "";
-    const empty = html`<p class="empty">Nothing here yet. The grader routine runs hourly; ungraded items show in Latest.</p>`;
+      ? html`<p><a class="loadmore" href="${hrefOf(page.path, { ...st, limit: st.limit + PAGE_SIZE })}">Load more</a></p>`
+      : fetched >= st.limit && older ? html`<p><a class="loadmore" href="${hrefOf(page.path, { mode: "latest", limit: PAGE_SIZE, wide: "low", before: next })}">Older</a></p>` : "";
+    const empty = st.wide === "low" && data.wide === "low" ? html`<p class="empty">No low-relevance wide-net articles.</p>`
+      : html`<p class="empty">Nothing here yet. The grader routine runs hourly; ungraded items show in Latest.</p>`;
     return { title: page.title, active: key, head, rail: rail(items),
-      body: html`${strip ? strip.strip : ""}${band}${cards.length ? cards : empty}${more}${strip ? strip.sheet : ""}` };
+      body: html`${strip ? strip.strip : ""}${band}${wideLine(page, st, data)}${cards.length ? cards : empty}${more}${strip ? strip.sheet : ""}` };
   };
 }
 
