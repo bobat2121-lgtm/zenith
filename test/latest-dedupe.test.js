@@ -446,7 +446,7 @@ test("LD-7: paging: full pages, no card twice, every row shown without the fold 
   assert.match(first.text, /href="\/p\/coverage\?mode=latest&amp;limit=80">Load more/);
   const more = cardIds(mainOf((await send(env, "/p/coverage?mode=latest&limit=80", { cookie })).text));
   assert.equal(new Set(more).size, more.length);
-  assert.deepEqual(more, (await getJson(env, "/v1/feed?order=newest&fold=latest&limit=80")).items.map((r) => r.item_id), "the portal's cards are the feed's");
+  assert.deepEqual(more, (await getJson(env, "/v1/feed?order=newest&fold=latest&wide=split&limit=80")).items.map((r) => r.item_id), "the portal's cards are the feed's");
 }));
 
 test("LD-8: Auxiliary: one card with its copies; the own row kept over an earlier wide-net original; the owner's copy stays; exact keys within one entity only", () => frozen(async () => {
@@ -498,7 +498,7 @@ test("LD-9: For You and every other request keep today's answer byte for byte; f
   // For You on the portal asks for exactly what it asked before.
   const F = await import("../worker/src/portal-feed.js");
   assert.equal(F.feedQuery({ mode: "foryou", limit: 40 }), "min_score=60&limit=40");
-  assert.equal(F.feedQuery({ mode: "latest", limit: 40 }), "order=newest&fold=latest&limit=40");
+  assert.equal(F.feedQuery({ mode: "latest", limit: 40 }), "order=newest&fold=latest&wide=split&limit=40");
   for (const [q, ok] of [["order=newest&fold=latest", true], ["fold=latest&order=newest&limit=40&before_id=9", true], ["order=newest&fold=latest&tuning=off", false],
     ["order=newest", false], ["fold=latest", false], ["order=newest&fold=Latest", false], ["min_score=60&fold=latest", false]]) {
     assert.equal(DF.latestAsked(new URLSearchParams(q)), ok, q);

@@ -230,8 +230,10 @@ export function mergeGuardRows(base, extra, { full, key }) {
 export const DUPS_SHOWN_LATEST = 50;
 export const LATEST_WINDOW_DAYS = 2;
 const LATEST_KEYS = new Set(["order", "limit", "before_id", "fold"]);
-// Whether a feed request asks for the Latest fold and is the plain Latest query (q: URLSearchParams).
-export const latestAsked = (q) => q.get("fold") === "latest" && q.get("order") === "newest" && [...q.keys()].every((k) => LATEST_KEYS.has(k));
+// Whether a feed request asks for the Latest fold and is the plain Latest query (q: URLSearchParams). The portal's Latest
+// also sends wide=split or wide=low (wide-collapse.js), which keeps it the plain Latest query; any other wide= does not.
+const latestKey = (q, k) => LATEST_KEYS.has(k) || (k === "wide" && q.getAll("wide").length === 1 && ["split", "low"].includes(q.get("wide")));
+export const latestAsked = (q) => q.get("fold") === "latest" && q.get("order") === "newest" && [...q.keys()].every((k) => latestKey(q, k));
 
 // Terms joined by AND as a balanced tree: D1 refuses an expression tree deeper than 100 (SQLITE_MAX_EXPR_DEPTH), and a
 // plain chain of N terms is N deep.
@@ -369,7 +371,24 @@ d2e AS MATERIALIZED (SELECT d2.iid, d2.rid, d2.hid, CASE WHEN d2.rid IS NULL OR 
 d3 AS MATERIALIZED (SELECT d2e.iid, CASE WHEN d2e.k IS NOT 'target_earlier' THEN d2e.k
       ELSE COALESCE(NULLIF(${rep("r", "rg", "h")}, d2e.iid), 'target_earlier') END AS k
     FROM d2e LEFT JOIN ${T} r ON r.id = d2e.rid LEFT JOIN ${G} rg ON rg.id = r.grade_id LEFT JOIN ${T} h ON h.id = d2e.hid)`;
-  return { aux, T, G, K, W, ctes, shown, scope, tier, owned, validRef, ref, asRef, ik, s2k, root, decisions };
+  return { aux, T, G, K, W, ctes, shown, scope, tier, owned, validRef, ref, asRef, ik, s2k, cand, below, root, decisions };
+}
+
+// Latest's wide-net collapse (wide-collapse.js): whether card x has a row that would fold under it and must stay on
+// Latest, so x stays too: an S2 copy of x (the cand terms) that lowOf(y, yg) (an SQL test of the group by source and grade)
+// does not hold for, or a card of Latest with x's name one to three duplicate hops below x (the root walk read downwards)
+// from a source outside the wide net (a duplicate has no score, so only its source counts). Wider than the fold itself
+// (such a copy may head elsewhere), so it only ever keeps a card on Latest. The copies on the story_key index, the hops
+// on idx_grades_dup_of (aux: adup, so the statement starts with latestWithSql). Without the wide net: never ("0").
+export function latestKeepSql({ x = "i", xg = "g", lowOf, ...o } = {}) {
+  const L = latestParts(o);
+  const { T, G, W } = L;
+  if (!W || typeof lowOf !== "function") return "0";
+  const copy = `EXISTS (SELECT 1 FROM ${T} wy LEFT JOIN ${G} wyg ON wyg.id = wy.grade_id
+        WHERE ${allOf([...L.cand(x, xg, "wy", "wyg"), `NOT ${lowOf("wy", "wyg")}`])})`;
+  const down = `EXISTS (SELECT 1 FROM (${L.below(x)}) wb CROSS JOIN ${T} wm ON wm.id = wb.mid LEFT JOIN ${G} wmg ON wmg.id = wm.grade_id
+        WHERE ${allOf([L.shown("wm", "wmg"), `${L.scope("wm", "wmg")} = ${L.scope(x, xg)}`, `wm.source_key NOT IN ${W}`])})`;
+  return `(${copy} OR ${down})`;
 }
 
 // The WITH clause a statement that uses latestCardSql starts with ("" when it needs none): adup (aux, with the wide
