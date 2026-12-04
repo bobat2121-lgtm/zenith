@@ -26,11 +26,12 @@ import { textKeptCheck, textCutsCheck } from "./text-checks.js"; // document sto
 import { raiseKeptCheck, raiseShownCheck, raiseMode } from "./raise-examples.js"; // RAISE_EXAMPLES: the raise_kept and raise_shown tiles
 import { json, nowIso, universeSql, HELD_SQL, rivalDroppedSql, rivalOnCoverageSql } from "./lib.js";
 import { whyKeptCheck } from "./why-kept.js"; // FULL_WHY: the why_kept tile
+import { claudeVsYouCheck, testCapacityCheck } from "./owner-tiles.js"; // the claude_vs_you and test_capacity tiles (read-only)
 
 // The checks, in the order they run (partition reads what events and retractions wrote).
 export const CHECKS = Object.freeze(["seal", "evidence_seal", "counts", "conservation", "events", "retractions", "partition", "stamps",
   "versions", "journal", "runs", "valve_coverage", "valve_aux", "text_kept", "intake", "triage", "text_cuts", "why_kept", "raise_kept", "raise_shown",
-  "more_reads", "figures_quoted"]);
+  "more_reads", "figures_quoted", "claude_vs_you", "test_capacity"]);
 // Rows written by POST /v1/admin/ledger {action: "report"} (the backup tool, the reachability check).
 export const REPORTED = Object.freeze(["backup", "reachable"]);
 // RECALL_CHECK: rows the weekly recall check writes (recall-standing.js), dated by the Monday of the week it checked.
@@ -70,6 +71,8 @@ const LABEL = Object.freeze({
   backup: "The local copy is whole",
   why_kept: "Grader notes kept in full", // FULL_WHY
   reachable: "Every grade can be reached",
+  claude_vs_you: "Claude vs you", // the honest monitor (owner-tiles.js)
+  test_capacity: "Test capacity: test grades, idle and drained runs", // owner-tiles.js
 });
 
 export const LEDGER_FULLCOUNT_MAX = 500_000; // a full-table count stops above this many rows (MAX(id))
@@ -622,6 +625,8 @@ const RUNNERS = {
   triage: triageCheck,
   raise_kept: raiseKeptCheck, // RAISE_EXAMPLES (raise-examples.js)
   raise_shown: raiseShownCheck, // RAISE_EXAMPLES (raise-examples.js)
+  claude_vs_you: claudeVsYouCheck, // owner-tiles.js
+  test_capacity: testCapacityCheck, // owner-tiles.js
 };
 
 async function writeRow(c, row) {

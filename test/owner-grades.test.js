@@ -8,7 +8,7 @@
 //  W-F3-16: GET /v1/tune/state with the switch off answers 409 with no D1 call.
 //  W-F3-17: POST /v1/feedback and /v1/aux/feedback with owner_score make one read after the grade is saved and answer
 //           the lift it moved; a failing read answers lift null with the grade saved; a label-only body has no lift.
-//  W-F3-18: GET /v1/tune/state makes exactly four reads and no write, binds the caller's universe, and answers exactly
+//  W-F3-18: GET /v1/tune/state makes exactly six reads and no write, binds the caller's universe, and answers exactly
 //           its keys; the gap weeks start on Monday and rows with no owner grade are not counted.
 // Synthetic rows only (example.com, syn_* sources). Two plain covered tickers are picked from covered.json at run time.
 import test, { mock } from "node:test";
@@ -290,7 +290,7 @@ test("W-F3-17: a failing lift read answers lift null with the grade saved; the a
 });
 
 // --- W-F3-18 -----------------------------------------------------------------------------------------------
-test("W-F3-18: GET /v1/tune/state makes four reads and no write, binds the caller's universe and answers exactly its keys", async () => {
+test("W-F3-18: GET /v1/tune/state makes six reads and no write, binds the caller's universe and answers exactly its keys", async () => {
   const env = sessionEnv({ OWNER_GRADES: "on" });
   const fb = (id, o, at) => env.DB.db.prepare("INSERT INTO feedback (item_id, label, ticker, grade_id, created_at, owner_score) VALUES (?, ?, ?, (SELECT grade_id FROM items WHERE id = ?), ?, ?)")
     .run(id, o == null ? "medium" : SB.labelFor(o), CT, id, at, o);
@@ -308,17 +308,27 @@ test("W-F3-18: GET /v1/tune/state makes four reads and no write, binds the calle
   const e = { ...env, DB: recorded(env.DB) };
   const r = await call(e, "GET", "/v1/tune/state?universe=u2");
   assert.equal(r.status, 200, r.text);
-  assert.deepEqual(e.DB.log.map(([s]) => s), [lift.LIFT_LABELS_OWNER_SQL.coverage, lift.LIFT_LABELS_OWNER_SQL.aux, OG.GAP_SQL.coverage, OG.GAP_SQL.aux]);
+  assert.deepEqual(e.DB.log.map(([s]) => s), [lift.LIFT_LABELS_OWNER_SQL.coverage, lift.LIFT_LABELS_OWNER_SQL.aux, OG.GAP_SQL.coverage, OG.GAP_SQL.aux,
+    OG.GAP_BY_SQL.coverage, OG.GAP_BY_SQL.aux]);
+  assert.deepEqual(e.DB.log[4][1], [new Date(NOW - 7 * DAY).toISOString(), "u1"]);
+  assert.deepEqual(e.DB.log[5][1], [new Date(NOW - 7 * DAY).toISOString(), "u1"]);
   assert.ok(!e.DB.log.some(([s]) => isWrite(s)));
   assert.deepEqual(e.DB.log[2][1], [new Date(NOW - 84 * DAY).toISOString(), universeOf({})]);
   assert.deepEqual(e.DB.log[3][1], [new Date(NOW - 84 * DAY).toISOString(), "u1"]);
   assert.match(OG.GAP_SQL.aux, /FROM aux_feedback f JOIN aux_grades g/);
   const b = r.body;
-  assert.deepEqual(Object.keys(b), ["switch", "lift_switch", "as_of", "params", "labels_in_force", "scopes", "gap"]);
+  assert.deepEqual(Object.keys(b), ["switch", "lift_switch", "as_of", "params", "labels_in_force", "scopes", "gap", "gap_by"]);
   assert.deepEqual([b.switch, b.lift_switch, b.as_of], ["on", "off", new Date(NOW).toISOString()]);
   assert.deepEqual(b.params, { ...lift.LIFT_PARAMS });
   assert.deepEqual(b.gap.coverage, [{ week: "2026-03-16", n: 2, mean_signed: 10, mean_abs: 20 }, { week: "2026-03-09", n: 1, mean_signed: 5, mean_abs: 5 }]);
   assert.deepEqual(b.gap.aux, [{ week: "2026-03-16", n: 1, mean_signed: 27, mean_abs: 27 }]);
+  // gap_by: the last 7 days by company and by the owner's zone (80 medium; 50 and 45 low); the other universe, the
+  // row with no number and the old row are left out.
+  assert.equal(b.gap_by.days, 7);
+  assert.deepEqual(b.gap_by.coverage.by_company, [{ key: CT, n: 3, mean_signed: 8.3, mean_abs: 15, within_10: 1 }]);
+  assert.deepEqual(b.gap_by.coverage.by_zone, [{ key: "low", n: 2, mean_signed: -2.5, mean_abs: 7.5, within_10: 1 },
+    { key: "medium", n: 1, mean_signed: 30, mean_abs: 30, within_10: 0 }]);
+  assert.deepEqual(b.gap_by.aux.by_zone, [{ key: "medium", n: 1, mean_signed: 27, mean_abs: 27, within_10: 0 }]);
   for (const s of b.scopes) assert.deepEqual(Object.keys(s).sort(), ["applied", "lift", "n_agree", "n_labels", "pipeline", "scope_key", "scope_kind"]);
   assert.equal((await call({ ...e, RAISE_LIFT: "on" }, "GET", "/v1/tune/state")).body.lift_switch, "on");
   assert.equal((await call(e, "GET", "/v1/tune/state", undefined, "admin")).status, 200);

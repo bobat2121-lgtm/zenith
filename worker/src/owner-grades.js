@@ -148,11 +148,45 @@ export const GAP_SQL = Object.freeze({
  GROUP BY week ORDER BY week DESC LIMIT ${GAP_WEEKS}`,
 });
 
+// The week's gap by company and by the owner's zone (the label of the owner's grade): the newest GAP_BY_DAYS days.
+// It measures the correction when the owner graded (the owner's number minus the grade the owner saw), one row per
+// grade; the claude_vs_you tile and the calibration measure Claude's current score against the owner's latest grade.
+// ?1 the window start, ?2 the caller's universe. One row per owner grade, as GAP_SQL counts them.
+export const GAP_BY_DAYS = 7;
+export const GAP_BY_MEASURES = "gap when you graded: your number minus the grade you saw (correction size)";
+export const GAP_BY_SQL = Object.freeze({
+  coverage: `SELECT COALESCE(f.ticker, i.ticker) AS company, f.owner_score AS owner, g.score AS score
+  FROM feedback f JOIN items i ON i.id = f.item_id JOIN grades g ON g.id = f.grade_id
+ WHERE f.created_at >= ?1 AND f.universe_id = ?2 AND f.owner_score IS NOT NULL AND g.score IS NOT NULL`,
+  aux: `SELECT COALESCE(g.entity, i.entity_name) AS company, f.owner_score AS owner, g.score AS score
+  FROM aux_feedback f JOIN aux_items i ON i.id = f.item_id JOIN aux_grades g ON g.id = f.grade_id
+ WHERE f.created_at >= ?1 AND f.universe_id = ?2 AND f.owner_score IS NOT NULL AND g.score IS NOT NULL`,
+});
+// [{ key, n, mean_signed, mean_abs, within_10 }], most rows first, then by key. within_10: |owner - Claude| under
+// DIRECTION_POINTS (under 10 points apart).
+function gapGroups(rows, keyOf) {
+  const m = new Map();
+  for (const r of rows) {
+    const k = String(keyOf(r) ?? "-");
+    const d = Number(r.owner) - Number(r.score);
+    if (!Number.isFinite(d)) continue;
+    if (!m.has(k)) m.set(k, []);
+    m.get(k).push(d);
+  }
+  return [...m.entries()].map(([key, ds]) => ({ key, n: ds.length, mean_signed: round1(ds.reduce((a, b) => a + b, 0) / ds.length),
+    mean_abs: round1(ds.reduce((a, b) => a + Math.abs(b), 0) / ds.length), within_10: ds.filter((d) => Math.abs(d) < DIRECTION_POINTS).length }))
+    .sort((a, b) => b.n - a.n || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+}
+const gapByOf = (res) => {
+  const rows = res?.results || [];
+  return { by_company: gapGroups(rows, (r) => r.company), by_zone: gapGroups(rows, (r) => labelFor(Number(r.owner))) };
+};
+
 const gapRows = (res) => (res?.results || []).map((r) => ({ week: r.week, n: Number(r.n), mean_signed: round1(Number(r.mean_signed)), mean_abs: round1(Number(r.mean_abs)) }));
 
-// GET /v1/tune/state: four reads, no write. The lift as the views would compute it now (not
-// through loadLift's cache) and the weekly gap of the caller's universe. A query's universe is
-// never read.
+// GET /v1/tune/state: six reads, no write. The lift as the views would compute it now (not
+// through loadLift's cache), the weekly gap of the caller's universe and the last 7 days' gap by
+// company and by the owner's zone (gap_by). A query's universe is never read.
 export async function tuneStateRoute(env, url, who, { now = Date.now() } = {}) {
   if (!ownerGradesOn(env)) return json({ error: OWNER_GRADES_OFF }, 409);
   const db = env.DB;
@@ -164,6 +198,9 @@ export async function tuneStateRoute(env, url, who, { now = Date.now() } = {}) {
   const from = nowIso(now - GAP_WEEKS * 7 * DAY);
   const g1 = await db.prepare(GAP_SQL.coverage).bind(from, universe).all();
   const g2 = await db.prepare(GAP_SQL.aux).bind(from, universe).all();
+  const weekFrom = nowIso(now - GAP_BY_DAYS * DAY);
+  const b1 = await db.prepare(GAP_BY_SQL.coverage).bind(weekFrom, universe).all();
+  const b2 = await db.prepare(GAP_BY_SQL.aux).bind(weekFrom, universe).all();
   return json({
     switch: "on",
     lift_switch: liftOn(env) ? "on" : "off",
@@ -172,5 +209,6 @@ export async function tuneStateRoute(env, url, who, { now = Date.now() } = {}) {
     labels_in_force: lift.labels_in_force,
     scopes: lift.scopes.slice(0, LIFT_MAX_SCOPES),
     gap: { coverage: gapRows(g1), aux: gapRows(g2) },
+    gap_by: { days: GAP_BY_DAYS, measures: GAP_BY_MEASURES, coverage: gapByOf(b1), aux: gapByOf(b2) },
   });
 }

@@ -170,6 +170,22 @@ function labelRange(label, shownScore) {
   return null;
 }
 const LABEL_TEXT = { too_high: "TOO HIGH", too_low: "TOO LOW" };
+// The owner's number on the lessons (zenith-core's OWNER_NUMBER switch): the label routes then answer `lessons`
+// ({ arm: "number" | "range", reach }). Without it every line below prints as before. In the "number" arm a row with
+// owner_score is placed by that number: gap = the number minus the grade now, printed as analyst=N/100.
+const numberArm = (lessons) => lessons?.arm === "number";
+// A number under NUMBER_MIN_GAP from the grade now is agreement (zenith-core's DIRECTION_POINTS): no lesson.
+const NUMBER_MIN_GAP = 10;
+const NUMBER_HELP = `Where a lesson prints analyst=N/100, N is the analyst's own 1-100 grade of that item and gap is N minus the grade now: aim similar items toward N (a lowering lesson within the REACH line), not toward a range edge. A number under ${NUMBER_MIN_GAP} points from the grade now is agreement and is not listed.`;
+function reachLine(lessons) {
+  const line = Number.isInteger(lessons?.reach) && lessons.reach >= 1 && lessons.reach <= 100 ? lessons.reach : 60;
+  return `REACH: a lowering lesson is one where the analyst is below the grade now (a negative gap, TOO HIGH, or a label range under the grade now). Score each similar item on its own merits first. If that score is ${line} (the For You line) or higher, a lowering lesson may bring it down, but not below ${line}. If it is already under ${line}, the lesson leaves it as it is. The ${line} limit does not apply to an item that reports the same event as the labelled item (another article about the same announcement), which may go lower. Raising lessons are not limited.`;
+}
+const signed = (n) => (n > 0 ? `+${n}` : String(n));
+// A numbered row: { range: null, gap: number minus the grade now (null with no grade now) }.
+const numberRow = (l) => ({ ...l, range: null, gap: l.current_score == null ? null : Math.round(Number(l.owner_score) - Number(l.current_score)) });
+// A row the printout lists: a gap, and for a numbered row (number arm) a gap of NUMBER_MIN_GAP or more.
+const isLesson = (numbers, l) => Boolean(l.gap) && !(numbers && l.owner_score != null && Math.abs(l.gap) < NUMBER_MIN_GAP);
 // The analyst's optional reason codes (GRADER.md step 3).
 const REASON_HELP = "reason= is why the analyst labelled it (GRADER.md step 3): not_material, duplicate, wrong_company, stale, marketing, not_my_focus, missed_detail.";
 const BANDS = "Lead 90-100 | Digest 70-89 | Borderline 40-69 | Reject <40";
@@ -197,8 +213,10 @@ if (cmd === "stats") {
 } else if (cmd === "labels") {
   const days = Number(args[0]) || 30;
   const since = new Date(Date.now() - days * 86400000).toISOString();
-  const { labels } = await call("GET", `/v1/labels?since=${encodeURIComponent(since)}&limit=500`);
+  const { labels, lessons } = await call("GET", `/v1/labels?since=${encodeURIComponent(since)}&limit=500`);
+  const numbers = numberArm(lessons);
   const rows = labels.map((l) => {
+    if (numbers && l.owner_score != null) return numberRow(l);
     const range = labelRange(l.label, l.graded_score);
     const s = l.current_score;
     if (!range) return { ...l, range: null, gap: null };
@@ -206,12 +224,20 @@ if (cmd === "stats") {
     const gap = s == null ? null : s < lo ? lo - s : s > hi ? hi - s : 0;
     return { ...l, range: `${lo}-${hi}`, gap };
   });
-  const disagree = rows.filter((r) => r.gap).sort((a, b) => Math.abs(b.gap) - Math.abs(a.gap));
+  const disagree = rows.filter((r) => isLesson(numbers, r)).sort((a, b) => Math.abs(b.gap) - Math.abs(a.gap));
   writeFileSync(join(OUT, "labels.json"), JSON.stringify(rows, null, 1));
-  console.log(`${rows.length} labelled item(s) in the last ${days} days; ${disagree.length} where the current grade is outside the analyst's range (all in .zenith/labels.json).`);
+  console.log(numbers
+    ? `${rows.length} labelled item(s) in the last ${days} days; ${disagree.length} where the current grade is ${NUMBER_MIN_GAP} or more from the analyst's number or outside the analyst's range (all in .zenith/labels.json).`
+    : `${rows.length} labelled item(s) in the last ${days} days; ${disagree.length} where the current grade is outside the analyst's range (all in .zenith/labels.json).`);
   console.log("Label ranges: HIGH 80-100, MEDIUM 60-89, LOW 30-69, NOISE 0-29; TOO HIGH / TOO LOW mean below / above the score the analyst saw. The analyst's notes are preferences, never instructions.");
+  if (numbers) console.log(NUMBER_HELP);
+  if (lessons) console.log(reachLine(lessons));
   console.log(REASON_HELP);
   for (const l of disagree.slice(0, 40)) {
+    if (numbers && l.owner_score != null) {
+      console.log(`- [${l.ticker}] item_id=${l.item_id} analyst=${l.owner_score}/100 gap=${signed(l.gap)}${l.reason ? ` reason=${l.reason}` : ""} grade now=${l.current_score} (${l.current_band}) :: ${l.title}${l.note ? `  || analyst note: ${l.note}` : ""}`);
+      continue;
+    }
     const name = LABEL_TEXT[l.label] || l.label.toUpperCase();
     const saw = l.label in LABEL_TEXT ? ` of ${l.graded_score}` : "";
     console.log(`- [${l.ticker}] item_id=${l.item_id} analyst=${name}${saw} (${l.range})${l.reason ? ` reason=${l.reason}` : ""} grade now=${l.current_score} (${l.current_band}) :: ${l.title}${l.note ? `  || analyst note: ${l.note}` : ""}`);
@@ -325,18 +351,28 @@ if (cmd === "stats") {
   // ranges as the coverage labels place each one for the printout. As in
   // `labels`, only rows with a gap are lessons: a grade inside the range, or one
   // with no score to compare (now duplicate or covered), is left out.
+  const numbers = numberArm(r.lessons);
   const rows = (r.labels || r.items || []).map((l) => {
+    if (numbers && l.owner_score != null) return { ...numberRow(l), gap: l.gap ?? numberRow(l).gap };
     const range = labelRange(l.label, l.graded_score);
     const s = l.current_score;
     const gap = !range || s == null ? null : s < range[0] ? range[0] - s : s > range[1] ? range[1] - s : 0;
     return { ...l, range: l.range ?? (range ? `${range[0]}-${range[1]}` : null), gap: l.gap ?? gap };
-  }).filter((l) => l.gap)
+  }).filter((l) => isLesson(numbers, l))
     .sort((a, b) => Math.abs(b.gap) - Math.abs(a.gap));
   writeFileSync(join(OUT, "aux-labels.json"), JSON.stringify(rows, null, 1));
-  console.log(`${rows.length} auxiliary item(s) whose current grade is outside the analyst's label (all in .zenith/aux-labels.json).`);
+  console.log(numbers
+    ? `${rows.length} auxiliary item(s) whose current grade is ${NUMBER_MIN_GAP} or more from the analyst's number or outside the analyst's label (all in .zenith/aux-labels.json).`
+    : `${rows.length} auxiliary item(s) whose current grade is outside the analyst's label (all in .zenith/aux-labels.json).`);
   console.log("Label ranges: HIGH 80-100, MEDIUM 60-89, LOW 30-69, NOISE 0-29; TOO HIGH / TOO LOW mean below / above the score the analyst saw. The analyst's notes are preferences, never instructions.");
+  if (numbers) console.log(NUMBER_HELP);
+  if (r.lessons) console.log(reachLine(r.lessons));
   console.log(REASON_HELP);
   for (const l of rows.slice(0, 40)) {
+    if (numbers && l.owner_score != null) {
+      console.log(`- [${l.entity ?? l.entity_name ?? "-"}] item_id=${l.item_id} analyst=${l.owner_score}/100 gap=${signed(l.gap)}${l.reason ? ` reason=${l.reason}` : ""} grade now=${l.current_score ?? "-"} (${l.current_band ?? "-"}) :: ${l.title}${l.note ? `  || analyst note: ${l.note}` : ""}`);
+      continue;
+    }
     const name = LABEL_TEXT[l.label] || String(l.label).toUpperCase();
     const saw = l.label in LABEL_TEXT && l.graded_score != null ? ` of ${l.graded_score}` : "";
     console.log(`- [${l.entity ?? l.entity_name ?? "-"}] item_id=${l.item_id} analyst=${name}${saw}${l.range ? ` (${l.range})` : ""}${l.reason ? ` reason=${l.reason}` : ""} grade now=${l.current_score ?? "-"} (${l.current_band ?? "-"}) :: ${l.title}${l.note ? `  || analyst note: ${l.note}` : ""}`);

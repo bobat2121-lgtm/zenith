@@ -1870,6 +1870,26 @@ def calibration_rows(cov: dict | None, aux: dict | None) -> list[list]:
     return rows
 
 
+def calibration_by_owner(cov: dict | None, aux: dict | None) -> bool:
+    """True when zenith-core judges by your number and your own label lines (the honest calibration)."""
+    return any(isinstance(p, dict) and p.get("judged_by") == "owner" for p in (cov, aux))
+
+
+def calibration_number_rows(cov: dict | None, aux: dict | None) -> list[list]:
+    """Your number against Claude's score now, all time: cards, mean you minus Claude, mean distance, under 10 apart."""
+    rows = []
+    for name, part in (("Coverage", cov), ("Auxiliary", aux)):
+        s = _summary(part, "all_time").get("numbered")
+        if not isinstance(s, dict) or not _num(s.get("n")):
+            continue
+        signed = s.get("mean_signed")
+        signed = f"{signed:+g}" if isinstance(signed, (int, float)) else "n/a"
+        pct = s.get("within_10_pct")
+        under = f"{_num(s.get('within_10'))} ({pct}%)" if isinstance(pct, (int, float)) else _num(s.get("within_10"))
+        rows.append([name, _num(s.get("n")), signed, s.get("mean_abs") if isinstance(s.get("mean_abs"), (int, float)) else "n/a", under])
+    return rows
+
+
 def calibration_misses(cov: dict | None, aux: dict | None, top: int = 5) -> list[list]:
     """The top misses of each page: name, grade, your label, which way, title."""
     rows = []
@@ -2941,8 +2961,17 @@ def tuning_calibration() -> None:
         st.info("No labels yet. The To label sort shows the cards that teach the grader most.")
         return
     _table(["", "Labels", "Agreement", "Too high", "Too low", "This week"], calibration_rows(cov, aux))
-    st.caption("Agreement: the grade falls in your label's range (high 80-100, medium 60-89, low 30-69, noise 0-29). "
-               "Too high / too low: the grade was above / below it. All time, except This week.")
+    if calibration_by_owner(cov, aux):
+        st.caption("Agreement: Claude's score now is under 10 points from your number, or, where you gave no number, "
+                   "inside your own lines (high 90-100, medium 70-89, low 30-69, noise 0-29). One row per card and ticker. "
+                   "Too high / too low: Claude's score now is above / below it. All time, except This week.")
+        nums = calibration_number_rows(cov, aux)
+        if nums:
+            st.markdown("**Your number**")
+            _table(["", "Cards", "You minus Claude", "Average distance", "Under 10 apart"], nums)
+    else:
+        st.caption("Agreement: the grade falls in your label's range (high 80-100, medium 60-89, low 30-69, noise 0-29). "
+                   "Too high / too low: the grade was above / below it. All time, except This week.")
     misses = calibration_misses(cov, aux)
     if misses:
         st.markdown("**Largest misses this week**")
