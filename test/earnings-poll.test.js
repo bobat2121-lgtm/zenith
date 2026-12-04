@@ -969,3 +969,148 @@ test("EP-8: a stored transcript never reaches doc_texts; the stage writes only e
   assert.equal(r.terms.due, true);
   assert.equal(q(env2, "SELECT COUNT(*) n FROM earnings_hosts")[0].n, 0);
 });
+
+// --- coverage before auxiliary names ----------------------------------------------------------------
+// A synthetic aux watch (syn_aux, source slug "syn") beside coverage TST; its index and page are stubs like TST's.
+const AUX_INDEX = `${SA}/stocks/syn/transcripts/`;
+const AUX_PAGE = `${SA}/stocks/syn/transcripts/1003-q3-2026/`;
+const AUX_ROUTES = { ...SA_ROUTES, [AUX_INDEX]: { body: "<html><body><main></main></body></html>" }, [AUX_PAGE]: { body: "<html><body><main></main></body></html>" } };
+const auxWatch = (env, over = {}) => insertRow(env.DB, "earnings_watch", rows.watch({ pipeline: "aux", subject: "syn_aux", display_name: "Synthco Aux", ticker: null,
+  cik: null, source_keys_json: '["syn_aux"]', aliases_json: '["Synthco"]', ir_hosts_json: "[]", transcript_source: "stockanalysis:syn", transcript_status: "ok", ...over }));
+const auxEvent = (env, aux, over = {}) => insertRow(env.DB, "earnings_events", rows.event({ watch_id: aux, pipeline: "aux", subject: "syn_aux", release_at: REL,
+  release_src: "ir", call_at: CALL, call_at_source: "release", poll_next_at: iso(Date.parse(CALL) + 30 * MIN), ...over }));
+// A coverage event 10 h after its call: due its 30-minute backstop poll (the lowest poll level).
+const slowCov = (env, over = {}) => released(env, { period_key: "FY2027Q1", period_label: null, release_at: iso(T0 - 10 * HOUR - 20 * MIN),
+  call_at: iso(T0 - 10 * HOUR), poll_next_at: iso(T0 - 25 * MIN), ...over });
+
+test("aux priority: the due read orders coverage before aux in each level (page found, call under 6 h, oldest due)", async () => {
+  const { DUE_EVENTS_SQL } = await import("../worker/src/earnings-store.js");
+  const env = newEnv();
+  const aux = auxWatch(env);
+  const ids = {
+    auxSlow: auxEvent(env, aux, { period_key: "FY2027Q1", release_at: iso(T0 - 10 * HOUR - 20 * MIN), call_at: iso(T0 - 10 * HOUR), poll_next_at: iso(T0 - 40 * MIN) }),
+    auxFast: auxEvent(env, aux, { period_key: "FY2027Q2", poll_next_at: iso(T0 - 9 * MIN) }),
+    auxPage: auxEvent(env, aux, { period_key: "FY2026Q3", transcript_candidate_url: AUX_PAGE, poll_last_status: "entry_found", poll_next_at: iso(T0 - 9 * MIN) }),
+    covSlow: slowCov(env),
+    covFast: released(env, { period_key: "FY2027Q2", period_label: null, poll_next_at: iso(T0 - MIN) }),
+    covPage: pageDue(env),
+  };
+  const got = q(env, DUE_EVENTS_SQL, iso(T0), iso(T0 - 6 * HOUR)).map((r) => r.id);
+  assert.deepEqual(got, [ids.covPage, ids.auxPage, ids.covFast, ids.auxFast, ids.covSlow, ids.auxSlow]);
+  // Eight a pipeline: nine aux events in the fast window do not crowd out a coverage backstop poll.
+  const env2 = newEnv();
+  const aux2 = auxWatch(env2);
+  for (let i = 0; i < 9; i++) auxEvent(env2, aux2, { period_key: `FY${2027 + Math.floor(i / 4)}Q${(i % 4) + 1}`, poll_next_at: iso(T0 - 9 * MIN) });
+  const cov = slowCov(env2, { period_key: "FY2030Q1" });
+  const got2 = q(env2, DUE_EVENTS_SQL, iso(T0), iso(T0 - 6 * HOUR));
+  assert.deepEqual([got2.length, got2.at(-1).id, got2.filter((r) => r.pipeline === "aux").length], [9, cov, 8]);
+});
+
+test("aux priority: a due coverage backstop poll takes the tick's slot before aux pages and fast-window aux polls; an aux page gets the spare page slot", async () => {
+  const env = newEnv();
+  fresh(env);
+  const aux = auxWatch(env);
+  const auxPage = auxEvent(env, aux, { period_key: "FY2026Q3", transcript_candidate_url: AUX_PAGE, poll_last_status: "entry_found", poll_next_at: iso(T0 - 9 * MIN) });
+  const auxFast = [1, 2].map((i) => auxEvent(env, aux, { period_key: `FY2027Q${i}`, poll_next_at: iso(T0 - 9 * MIN) }));
+  const cov = slowCov(env, { period_key: "FY2028Q1" });
+  const before = auxFast.map((id) => event(env, id));
+  const f = stub(AUX_ROUTES);
+  const r = await tick(env, f);
+  assert.deepEqual(f.urls(), [INDEX, AUX_PAGE], "coverage on the tick's slot first, then the aux page on the page slot");
+  assert.deepEqual([r.poll.requests, r.poll.waiting, r.poll.refused], [2, 2, "tick_cap"]);
+  assert.deepEqual([event(env, cov).poll_count, event(env, auxPage).poll_count], [1, 1]);
+  assert.deepEqual(auxFast.map((id) => event(env, id)), before, "aux index polls: no slot, not written, still due");
+  // Nine aux events due (more than one read takes) and the coverage event: coverage is read and polled.
+  const env2 = newEnv();
+  fresh(env2);
+  const aux2 = auxWatch(env2);
+  const many = Array.from({ length: 9 }, (_, i) => auxEvent(env2, aux2, { period_key: `FY${2027 + Math.floor(i / 4)}Q${(i % 4) + 1}`, poll_next_at: iso(T0 - 9 * MIN) }));
+  const cov2 = slowCov(env2, { period_key: "FY2030Q1" });
+  const g = stub(AUX_ROUTES);
+  const r2 = await tick(env2, g);
+  assert.deepEqual(g.urls(), [INDEX]);
+  assert.deepEqual([r2.poll.due, event(env2, cov2).poll_count], [9, 1]);
+  assert.ok(many.every((id) => event(env2, id).poll_count === 0));
+});
+
+test("aux priority: an aux page never takes the page slot a coverage index read's page needs; with no coverage due, aux polls take the tick's slot", async () => {
+  const env = newEnv();
+  fresh(env);
+  const aux = auxWatch(env);
+  const auxPage = auxEvent(env, aux, { period_key: "FY2026Q3", transcript_candidate_url: AUX_PAGE, poll_last_status: "entry_found", poll_next_at: iso(T0 - 9 * MIN) });
+  const id = released(env);   // coverage TST: its index lists the call, its page follows on the page slot
+  const before = event(env, auxPage);
+  const f = stub(AUX_ROUTES);
+  const r = await tick(env, f);
+  assert.deepEqual(f.urls(), [INDEX, PAGE]);
+  assert.deepEqual([r.poll.found, event(env, id).state], [1, "transcript_found"]);
+  assert.deepEqual(event(env, auxPage), before, "the aux page waits (not written) and goes next tick");
+  const r1 = await tick(env, f, T0 + 5 * MIN);
+  assert.deepEqual(f.urls().slice(2), [AUX_PAGE]);
+  assert.equal(r1.poll.requests, 1);
+  // Only aux events due: an aux index poll takes the tick's slot as before.
+  const env2 = newEnv();
+  fresh(env2);
+  const aux2 = auxWatch(env2);
+  const a = auxEvent(env2, aux2, { period_key: "FY2027Q1", poll_next_at: iso(T0 - 9 * MIN) });
+  const g = stub(AUX_ROUTES);
+  await tick(env2, g);
+  assert.deepEqual(g.urls(), [AUX_INDEX]);
+  assert.equal(event(env2, a).poll_count, 1);
+});
+
+test("aux priority: probes stay last; a coverage watch is probed before an aux watch with a lower id", async () => {
+  const env = newEnv();
+  fresh(env);
+  const aux = auxWatch(env, { transcript_status: "unchecked" });
+  const ts2 = insertRow(env.DB, "earnings_watch", rows.watch({ subject: "TS2", ticker: "TS2", display_name: "Testco Two Inc.", transcript_source: "stockanalysis:ts2",
+    transcript_status: "unchecked" }));
+  assert.ok(aux < ts2);
+  const f = stub(() => ({ body: INDEX_HTML }));
+  const r = await tick(env, f);
+  assert.deepEqual([f.urls(), r.probe.requests], [[`${SA}/stocks/ts2/transcripts/`], 1]);
+  assert.deepEqual([watchRow(env, ts2).transcript_status, watchRow(env, aux).transcript_status], ["ok", "unchecked"]);
+  await tick(env, f, T0 + 5 * MIN);
+  assert.deepEqual(f.urls().slice(1), [AUX_INDEX]);
+  // An aux event due a poll: the probe of the remaining watch stands aside as before.
+  insertRow(env.DB, "earnings_watch", rows.watch({ subject: "TS3", ticker: "TS3", display_name: "Testco Three Inc.", transcript_source: "stockanalysis:ts3",
+    transcript_status: "unchecked" }));
+  auxEvent(env, aux, { period_key: "FY2027Q1", poll_next_at: iso(T0 + 9 * MIN) });
+  const r2 = await tick(env, f, T0 + 10 * MIN);
+  assert.deepEqual([f.urls().slice(2), r2.probe.requests, r2.probe.refused], [[AUX_INDEX], 0, "poll_due"]);
+});
+
+test("aux priority: an aux request leaves the hour one request for each tick still to come; a coverage poll is never refused for it", async () => {
+  // T0 is 22:01 UTC: 11 ticks still to come this hour, so at level 15 an aux request may bring the hour's count to 4 at most.
+  assert.equal(new Date(T0).getUTCMinutes(), 1);
+  const env = newEnv();
+  fresh(env, { hour_key: iso(T0).slice(0, 13), hour_count: 4 });
+  const aux = auxWatch(env);
+  const a = auxEvent(env, aux, { period_key: "FY2027Q1", poll_next_at: iso(T0 - 9 * MIN) });
+  const before = event(env, a);
+  const f = stub(AUX_ROUTES);
+  const r = await tick(env, f);
+  assert.deepEqual([f.calls.length, r.poll.requests, r.poll.waiting, r.poll.refused], [0, 0, 1, "hour_reserve"]);
+  assert.deepEqual(event(env, a), before, "not written: still due");
+  assert.equal(host(env).hour_count, 4);
+  // A coverage event due as well: it is polled (the count goes to 5); the aux event still waits.
+  const c = slowCov(env, { period_key: "FY2028Q1" });
+  const r1 = await tick(env, f, T0 + 5 * MIN);
+  assert.deepEqual([f.urls(), r1.poll.requests, r1.poll.refused, event(env, c).poll_count, event(env, a).poll_count], [[INDEX], 1, "tick_cap", 1, 0]);
+  assert.equal(host(env).hour_count, 5);
+  // Later in the hour (22:46: 2 ticks to come) the aux poll goes: 13 allowed.
+  env.DB.db.prepare("UPDATE earnings_events SET poll_next_at = ? WHERE id = ?").run(iso(T0 + 2 * HOUR), c);
+  await tick(env, f, T0 + 45 * MIN);
+  assert.deepEqual([f.urls().slice(1), event(env, a).poll_count, host(env).hour_count], [[AUX_INDEX], 1, 6]);
+  // The reservation itself: at level 15 with 12 used, a coverage request is granted where an aux one with reserve 3 is not.
+  const policy = HOSTS["stockanalysis.com"];
+  const env2 = newEnv();
+  fresh(env2, { hour_key: iso(T0).slice(0, 13), hour_count: 12 });
+  const ctx = () => ({ now: T0, at: iso(T0), left: () => 12_000, budget: { "stockanalysis.com": 1 } });
+  const cx = ctx();
+  const auxTry = await onVirtualClock(T0, () => takeSlots(env2, cx, "stockanalysis.com", policy, { reserve: 3 }));
+  assert.deepEqual([auxTry.granted, auxTry.reason, cx.hourFull], [0, "hour_reserve", undefined], "not hour_cap: coverage may still ask");
+  const covTry = await onVirtualClock(T0, () => takeSlots(env2, cx, "stockanalysis.com", policy));
+  assert.equal(covTry.granted, 1);
+  assert.equal(host(env2).hour_count, 13);
+});

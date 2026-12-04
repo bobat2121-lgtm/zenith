@@ -507,7 +507,9 @@ const slotLeft = (ctx, host, policy, page) => (ctx.budget?.[host] ?? policy.perT
 // running, marking this one as running until its timeout. -> { granted, running?, reason? }: tick_cap, hour_cap (no
 // further UPDATE this tick), or busy (another isolate's request is running: no request to the host for the rest of
 // the tick). Slots are not given back when a fetch fails.
-export async function takeSlots(env, ctx, host, policy, { page = false } = {}) {
+// reserve (an auxiliary name's request): that many of the hour's requests stay for coverage, so the hour's count may
+// reach only its level less reserve; refused with hour_reserve (no further reserve-bound request this tick).
+export async function takeSlots(env, ctx, host, policy, { page = false, reserve = 0 } = {}) {
   if (!slotLeft(ctx, host, policy, page)) return { granted: 0, reason: "tick_cap" };
   const row = ctx.hosts?.get(host);
   let running = null;
@@ -515,13 +517,17 @@ export async function takeSlots(env, ctx, host, policy, { page = false } = {}) {
     if (ctx.hourFull?.[host]) return { granted: 0, reason: "hour_cap" };
     if (row?.busy) return { granted: 0, reason: "busy" };
     const key = ctx.at.slice(0, 13);
-    const cap = backoffNow(row, policy, ctx.now).level;
+    const level = backoffNow(row, policy, ctx.now).level;
+    const cap = level - Math.max(0, Number(reserve) || 0);
+    const held = () => { (ctx.hourReserved ||= {})[host] = true; return { granted: 0, reason: "hour_reserve" }; };
+    if (cap < 1) return held();
     const wall = wallNow(ctx);
     const end = isoAt(wall + (policy.timeoutMs || 0));
     const ok = Number((await env.DB.prepare(HOUR_RESERVE_SQL).bind(key, 1, host, cap, end, isoAt(wall)).run())?.meta?.changes) === 1;
     if (!ok) {
       const cur = await env.DB.prepare(HOUR_READ_SQL).bind(host).first();
-      if (cur && cur.hour_key === key && Number(cur.hour_count) + 1 > cap) { (ctx.hourFull ||= {})[host] = true; return { granted: 0, reason: "hour_cap" }; }
+      if (cur && cur.hour_key === key && Number(cur.hour_count) + 1 > level) { (ctx.hourFull ||= {})[host] = true; return { granted: 0, reason: "hour_cap" }; }
+      if (cur && cur.hour_key === key && Number(cur.hour_count) + 1 > cap) return held();
       if (row) row.busy = true;
       return { granted: 0, reason: "busy" };
     }
@@ -537,15 +543,17 @@ export async function takeSlots(env, ctx, host, policy, { page = false } = {}) {
 // One request to a capped host when the tick may make it: a slot left, time for the wait and the timeout, then the
 // wait (ctx.sleep), then the reservation (takeSlots), then the fetch (PAGE_UA, the host's own limits, no hop off the
 // host; opts: accept, maxBytes, allowUrl), then its end time on the host's row. -> { res } | { refused }.
-export async function hostFetch(env, ctx, host, policy, url, { page = false, ...opts } = {}) {
+export async function hostFetch(env, ctx, host, policy, url, { page = false, reserve = 0, ...opts } = {}) {
   if (!slotLeft(ctx, host, policy, page)) return { refused: "tick_cap" };
   if (ctx.hourFull?.[host]) return { refused: "hour_cap" };
+  if (reserve > 0 && ctx.hourReserved?.[host]) return { refused: "hour_reserve" };
   const row = ctx.hosts?.get(host);
   if (row?.busy) return { refused: "busy" };
   if (!hostTimeFor(ctx, host, policy)) return { refused: "deadline" };
+  if (reserve > 0 && policy.perHour && backoffNow(row, policy, ctx.now).level - reserve < 1) return { refused: "hour_reserve" };
   const wait = hostWait(ctx, host, policy);
   if (wait > 0) await (ctx.sleep || realSleep)(wait);
-  const slot = await takeSlots(env, ctx, host, policy, { page });
+  const slot = await takeSlots(env, ctx, host, policy, { page, reserve });
   if (!slot.granted) return { refused: slot.reason || "tick_cap" };
   ctx.sent ||= {};
   ctx.sent[host] = (ctx.sent[host] || 0) + 1;
@@ -560,9 +568,9 @@ export async function hostFetch(env, ctx, host, policy, url, { page = false, ...
 }
 
 // One request to a capped host (hostFetch), then its effect on the host (noteResult). -> { res } | { refused }.
-// opts: { page } for a transcript page, { allowUrl } for a paste's hops.
-export async function hostGet(env, ctx, host, policy, url, { page = false, allowUrl } = {}) {
-  const got = await hostFetch(env, ctx, host, policy, url, { page, ...(allowUrl ? { allowUrl } : {}) });
+// opts: { page } for a transcript page, { allowUrl } for a paste's hops, { reserve } for an auxiliary name's request (takeSlots).
+export async function hostGet(env, ctx, host, policy, url, { page = false, allowUrl, reserve = 0 } = {}) {
+  const got = await hostFetch(env, ctx, host, policy, url, { page, reserve, ...(allowUrl ? { allowUrl } : {}) });
   if (got.res) await noteResult(env, ctx, host, got.res, policy);
   return got;
 }
