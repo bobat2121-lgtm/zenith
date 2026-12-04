@@ -21,6 +21,7 @@
 // written here (the shell counts the open). Fails closed (403, no statement) unless vctx.auth?.ok === true.
 import { html, itemCard, sourceLabel } from "./portal-html.js";
 import { denied } from "./portal-stub.js";
+import { holdingKeyOf } from "./holdings.js";
 import { fmtAge, etParts } from "./et.js";
 // Eclipse: Next up (the corporate events of the next 30 days, per tab), the rail and the phone strip.
 import { loadNextUp, nextUpRail, nextUpStrip } from "./portal-nextup.js";
@@ -92,7 +93,8 @@ export function cardOf(it, kind) {
   const aux = kind === "aux";
   // The source itself is the card's source line now (in plain words); a counterparty role stays a tag. An aux
   // name's status is the chip beside its name (itemCard) when it is not Public.
-  const badges = aux ? [] : it.role ? [sourceBadge(it.source_key, it.role)] : [];
+  // A covered fund's holding key (holdings.js) reads Holding, not Partner.
+  const badges = aux ? [] : it.role ? [it.role && holdingKeyOf(it.source_key, it.grade_ticker || it.ticker) ? "Holding" : sourceBadge(it.source_key, it.role)] : [];
   if (!it.band) badges.push("grading…");
   if (it.raised) badges.push("Raised by you");
   else if (it.owner_pick) badges.push("Your pick");
@@ -115,6 +117,8 @@ export function cardOf(it, kind) {
     why: it.why ? oneLine(it.why) : null, role: it.role, source_key: it.source_key, nm_first_seen: it.first_seen,
     read_source: it.read_source, label: it.label ?? null,
     ...(aux ? { entity_name: shortName(it), entity_key: it.entity_key ?? null, status: it.status ?? null } : { ticker: it.ticker, grade_ticker: it.grade_ticker }),
+    // The holding label (holdings.js): the feed JSON's holding when it carries one, else from the stored original title.
+    ...(aux ? {} : { orig_title: it.title ?? null, ...(Object.prototype.hasOwnProperty.call(it, "holding") ? { holding: it.holding } : {}) }),
     ...(it.owner_score !== undefined ? { owner_score: it.owner_score } : {}),
   };
   return { row, extra: { badges, meta } };

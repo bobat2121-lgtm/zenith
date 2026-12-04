@@ -19,6 +19,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { loadWorkerModule, pfetch, sessionEnv, sessionCookie, spyDb, APP, ORIGIN } from "./helpers/portal.js";
+import { hookJsonImports } from "./helpers/worker-env.js";
+
+// portal-html.js's holding label reads covered.json: direct imports of the portal modules need the hook.
+hookJsonImports();
 
 const { worker, imp } = await loadWorkerModule();
 const F = await imp("portal-feed.js");

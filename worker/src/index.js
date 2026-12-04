@@ -111,6 +111,8 @@ import { briefStoreTick } from "./brief-store.js";
 import { pushTick } from "./push.js";
 // Phase 3: the portal (portal.js): /p/* behind its own gate, /s/* public install files.
 import { portal } from "./portal.js";
+import { linkText } from "./portal-feed.js"; // the app's link text, for holding_title
+import { holdingTitle } from "./holdings.js"; // the display-time holding label
 import { searchRoute } from "./search.js";
 // A covered peer's read-through on /v1/feed (relations.js readThrough).
 import { loadRelations } from "./relations.js";
@@ -631,6 +633,10 @@ async function feed(env, url, opts = {}) {
     r.bill_lines = parseStored(r.bill_lines);
     // DUP_FOLD: dup_check only where a duplicate has a word.
     if (fold && r.dup_check == null) delete r.dup_check;
+    // A covered fund's holding card (holdings.js): holding, the short name from the holding key or the stored
+    // original title, and holding_title, the app's link text with the label in front. Other rows carry neither key.
+    const held = holdingTitle(r, linkText(r));
+    if (held.holding) { r.holding = held.holding; r.holding_title = held.text; }
   }
   let next = null;
   if (rows.length === limit && !toLabel) {

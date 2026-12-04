@@ -7,8 +7,12 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { addItem, addGrade } from "./helpers/d1.js";
 import { loadWorkerModule, pfetch, sessionEnv, sessionCookie, ORIGIN, APP, UA, SECRET_TITLE } from "./helpers/portal.js";
-import { html, raw, esc, parseRange, rangeControl, safeReturn, safeHref, tickerHref, itemCard } from "../worker/src/portal-html.js";
-import { NAV, TABS } from "../worker/src/portal-shell.js";
+import { hookJsonImports } from "./helpers/worker-env.js";
+
+// portal-html.js's holding label reads covered.json: the hook comes first.
+hookJsonImports();
+const { html, raw, esc, parseRange, rangeControl, safeReturn, safeHref, tickerHref, itemCard } = await import("../worker/src/portal-html.js");
+const { NAV, TABS } = await import("../worker/src/portal-shell.js");
 
 const { worker, imp } = await loadWorkerModule();
 const portalMod = await imp("portal.js");

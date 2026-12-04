@@ -42,6 +42,14 @@
 //   media gate (ingest.js routeCp), which reads covered.json media_accounts:
 //   per covered ticker, the terms of its program-kind key accounts
 //   (rubric/key-accounts.json).
+// - holdings (wave 1): covered.json holdings, per covered fund
+//   ticker, maps each source key that declares `holding` to that short name
+//   and lists each holding's names that the fund's sheet already writes
+//   (buildHoldings; news-monitor src/bot-holdings.js gives the names). Zenith
+//   adds the "[<holding>] " card label at display time from it
+//   (worker/src/holdings.js). Such a key's auxiliary entry takes its holding's
+//   entity and short name; edgar_formd_names (a name match on the SEC Form D
+//   feed) is a filter adapter.
 //   Usage: node scripts/sync-covered.mjs [--check] <path-to-news-monitor-repo>
 //     --check   write nothing; exit 1 when a generated file on disk differs
 import { writeFileSync, existsSync, readFileSync } from "node:fs";
@@ -204,6 +212,8 @@ export const FILTER_ADAPTERS = [
   "js_list_diff", "js_announcements", "safetyact_awards", "regulations_gov", "federal_register", "csv_filter",
   ...REGISTER_ADAPTERS,
   "discovery_drain", "outlet_feed", "ctech_tag", "outlet_sitemap",
+  // A name match on the SEC's latest Form D feed (filers naming a holding of a covered fund).
+  "edgar_formd_names",
 ];
 // A source routed by its title's leading tag (phase 5): config.tagAffects === true.
 export const isTagAffects = (s) => s?.config?.tagAffects === true;
@@ -258,11 +268,65 @@ export function buildRegisterGroups(groups, sourceList, tickers, warnings = []) 
   return Object.fromEntries(Object.keys(out).sort().map((k) => [k, out[k]]));
 }
 
+// covered.json holdings: the companies a covered fund holds, for the display-time
+// card label (worker/src/holdings.js). Per covered ticker T:
+//   keys:  { source key: holding short name } for every key that declares
+//          `holding` and files under T (a counterparty affecting T, or T's own
+//          lane); keys sorted.
+//   names: { short name: [names] }, in the holdings list's order: the short
+//          name first, then each listed name, and each with its legal suffix
+//          dropped ("Acme, Inc." -> "Acme"), that is already written in T's
+//          sheet (sheets[T], rubric/companies/T.md) as a whole word. Other
+//          aliases stay in news-monitor.
+// sourceList: SOURCES after priority.js; covered: buildCovered's result;
+// holdingList: news-monitor's holdings ([{ short, entity?, names }]); a short
+// name that no key declares is left out. A ticker with no holding key is left out.
+const LEGAL_SUFFIX = /,?\s+(Inc\.?|LLC|Ltd\.?|Co\.?|Company|Corp\.?|Corporation)$/i;
+const escRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const inSheet = (sheet, name) => new RegExp(`(?<![\\p{L}\\p{N}])${escRe(name)}(?![\\p{L}\\p{N}])`, "iu").test(String(sheet ?? ""));
+export function buildHoldings(sourceList, covered, holdingList = [], sheets = {}, warnings = []) {
+  const tickerOf = (key) => covered?.sources?.[key] || (covered?.counterparty?.[key]?.affects?.length === 1 ? covered.counterparty[key].affects[0] : null);
+  const keys = {};
+  for (const s of sourceList || []) {
+    const short = typeof s?.holding === "string" ? s.holding.trim() : "";
+    if (!short || !s.key) continue;
+    const t = tickerOf(s.key);
+    if (!t) { warnings.push(`${s.key}: holding ${short} but it files under no single covered ticker; no label`); continue; }
+    (keys[t] ||= {})[s.key] = short;
+  }
+  const out = {};
+  for (const t of Object.keys(keys).sort()) {
+    const shorts = new Set(Object.values(keys[t]));
+    const names = {};
+    for (const h of Array.isArray(holdingList) ? holdingList : []) {
+      const short = typeof h?.short === "string" ? h.short.trim() : "";
+      if (!shorts.has(short)) continue;
+      const list = [short];
+      const seen = new Set([short.toLowerCase()]);
+      for (const n of Array.isArray(h.names) ? h.names : []) {
+        for (const v of [n, String(n ?? "").replace(LEGAL_SUFFIX, "")]) {
+          const name = String(v ?? "").trim();
+          if (name.length < 3 || seen.has(name.toLowerCase()) || !inSheet(sheets[t], name)) continue;
+          seen.add(name.toLowerCase());
+          list.push(name);
+        }
+      }
+      names[short] = list;
+    }
+    for (const short of shorts) if (!names[short]) names[short] = [short];
+    out[t] = { keys: Object.fromEntries(Object.keys(keys[t]).sort().map((k) => [k, keys[t][k]])), names };
+  }
+  return out;
+}
+
 // sources: news-monitor's SOURCES after priority.js ran. covered: buildCovered's
 // result. peers: rubric/peers.json. groups: news-monitor's GOV_GROUPS (phase 4
-// Part B). Returns { sources, exclude } for aux-sources.json, plus
+// Part B). holdingEntities: { holding short name: entity key } (news-monitor's
+// holdings list): a source that declares `holding` takes that entity when no
+// peers key or key prefix gives it one, and its entity is named by the short
+// name. Returns { sources, exclude } for aux-sources.json, plus
 // register_groups when there is at least one group.
-export function buildAux(sourceList, covered, peers = [], { groups = [], warnings = [] } = {}) {
+export function buildAux(sourceList, covered, peers = [], { groups = [], warnings = [], holdingEntities = {} } = {}) {
   const shadow = shadowKeys(sourceList);              // buildCovered already warned
   sourceList = sourceList.filter((s) => !shadow.has(s.key));
   const coveredKeys = new Set(Object.keys(covered?.sources || {}));
@@ -305,8 +369,14 @@ export function buildAux(sourceList, covered, peers = [], { groups = [], warning
     for (const k of [...peerByKey.keys(), ...(subject.has(key) ? aux.keys() : plainKeys)]) {
       if (k !== key && key.startsWith(k + "_") && (!best || k.length > best.length)) best = k;
     }
-    if (!best) return key;
+    // A holding's key with no peers or key prefix (acme_sec before any acme key) takes its holding's entity.
+    const held = holdingEntityOf(aux.get(key));
+    if (!best) return held || key;
     return peerByKey.has(best) ? best : entityOf(best);
+  };
+  const holdingEntityOf = (s) => {
+    const e = typeof s?.holding === "string" ? holdingEntities?.[s.holding.trim()] : null;
+    return typeof e === "string" && /^[a-z][a-z0-9_]{1,63}$/.test(e) ? e : null;
   };
   const sources = {};
   for (const key of [...aux.keys()].sort()) {
@@ -314,9 +384,12 @@ export function buildAux(sourceList, covered, peers = [], { groups = [], warning
     const entity = entityOf(key);
     const peer = peerByKey.get(entity);
     // The entity's own source names it when peers.json does not (verkada_updates
-    // takes Verkada's name, not "Verkada Product Updates").
+    // takes Verkada's name, not "Verkada Product Updates"); a holding's source by
+    // its holding's short name.
     const named = aux.get(entity) || s;
-    const name = peer?.name || programName(entity, named, tickers) || shortName(named.name) || humanize(entity);
+    const holdingName = typeof named.holding === "string" && named.holding.trim() ? named.holding.trim()
+      : holdingEntityOf(s) === entity && typeof s.holding === "string" ? s.holding.trim() : "";
+    const name = peer?.name || programName(entity, named, tickers) || holdingName || shortName(named.name) || humanize(entity);
     const status = counterparty[key]?.role === "media" ? "media"
       : COMPANY_STATUS.includes(peer?.status) ? peer.status
       : COMPANY_STATUS.includes(s.companyStatus) ? s.companyStatus
@@ -407,11 +480,19 @@ async function main(repo, { check = false } = {}) {
   for (const t of tickers) if (!existsSync(join(root, "rubric", "companies", `${t}.md`))) warnings.push(`${t}: covered but has no rubric/companies/${t}.md sheet`);
   const keyAccountsPath = join(root, "rubric", "key-accounts.json");
   const keyAccounts = existsSync(keyAccountsPath) ? JSON.parse(readFileSync(keyAccountsPath, "utf8")) : {};
+  // Holdings (the display-time card label): every key's `holding`, and the names news-monitor's holdings list
+  // gives that the covered fund's sheet already writes. A tree without the module labels by key only.
+  const holdingsPath = join(repo, "src", "bot-holdings.js");
+  const { BOT_HOLDINGS = [] } = existsSync(holdingsPath) ? await import(pathToFileURL(holdingsPath).href) : {};
+  const sheets = Object.fromEntries(tickers.map((t) => [t, join(root, "rubric", "companies", `${t}.md`)]).filter(([, p]) => existsSync(p))
+    .map(([t, p]) => [t, readFileSync(p, "utf8")]));
+  const holdings = buildHoldings(SOURCES, { sources, counterparty }, BOT_HOLDINGS, sheets, warnings);
   const out = {
     generated_from: "news-monitor src/priority.js (covered lane and coveredTicker sources) and role/affects on every source (plus src/counterparty-existing.js) and registry/rivals.json",
     tickers, sources, counterparty, records,
     channels: buildChannels(SOURCES),
     media_accounts: buildMediaAccounts(keyAccounts, tickers),
+    ...(Object.keys(holdings).length ? { holdings } : {}),
   };
   const target = join(root, "worker", "src", "covered.json");
   emit(target, JSON.stringify(out, null, 2) + "\n");
@@ -425,7 +506,8 @@ async function main(repo, { check = false } = {}) {
   const watchPath = join(repo, "src", "register-gov-watch.js");
   const { GOV_GROUPS = [] } = existsSync(watchPath) ? await import(pathToFileURL(watchPath).href) : {};
   const groupWarnings = [];
-  const aux = buildAux(SOURCES, { tickers, sources, counterparty }, peers, { groups: GOV_GROUPS, warnings: groupWarnings });
+  const holdingEntities = Object.fromEntries((Array.isArray(BOT_HOLDINGS) ? BOT_HOLDINGS : []).filter((h) => h?.short && h?.entity).map((h) => [h.short, h.entity]));
+  const aux = buildAux(SOURCES, { tickers, sources, counterparty }, peers, { groups: GOV_GROUPS, warnings: groupWarnings, holdingEntities });
   for (const w of groupWarnings) console.log(`warning: ${w}`);
   const auxOut = {
     generated_from: "news-monitor SOURCES after src/priority.js (every polled source outside covered.json sources), with entity names and statuses from rubric/peers.json",

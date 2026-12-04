@@ -9,6 +9,8 @@
 //
 // Keys (migration 0019). story_key is the strongest exact key a row has:
 //   sec:<acc>                SEC accession (the excerpt.js filing-folder rule)
+//   sec:<acc>#<f>            the same, for a source whose rows are each one line or passage of a filing
+//                            (SEC_LINE_SOURCES): the URL fragment, else the source key, is part of the key
 //   piid:<PIID>-<mod>        FPDS award and modification (an fpds.gov URL fragment)
 //   lgs:<host>:<matter>#<f>  Legistar matter plus its fragment (a #vote- row is its own story)
 //   t:<hash>                 exact normalised title, scoped by ticker (coverage) or entity (aux)
@@ -30,6 +32,11 @@ const DAY_MS = 86_400_000;
 // Register sources: never a title or URL key, whatever their catalog flags
 // (the URL key also skips every catalog register, records.js isRegisterSource).
 export const REGISTER_KEY = /^(lda_|txdmv)/;
+// Sources whose rows are each one line or passage of a filing, not the filing: a covered fund's holdings-table
+// marks (one row per changed line, "#holding-<slug>") and its keyword scan of its own filings. Their sec key keeps
+// the URL fragment, or adds the source key when there is none, so one filing's lines are not held as copies of
+// each other or of the filing's own row (as Legistar #vote- rows keep theirs).
+export const SEC_LINE_SOURCES = new Set(["bot_marks", "bot_sec_commitment"]);
 // Sources whose titles are templates: one title, many different records.
 export const TEMPLATED_KEY = /^(wargov_contracts|fpds_|legistar_)/;
 // Titles that name a kind of notice, not a story. Tested against normTitle.
@@ -108,7 +115,9 @@ export async function storyKeys(row, pipeline) {
   const url = String(row?.url ?? "");
   let storyKey = null;
   const acc = secAccession(url), piid = fpdsPiid(url), matter = legistarMatter(url);
-  if (acc) storyKey = `sec:${pre}${acc}`;
+  const srcKey = String(row?.source_key ?? "");
+  if (acc && SEC_LINE_SOURCES.has(srcKey)) storyKey = `sec:${pre}${acc}#${(/#([^#\s]{1,120})$/.exec(url) || [])[1] || srcKey}`;
+  else if (acc) storyKey = `sec:${pre}${acc}`;
   else if (piid) storyKey = `piid:${pre}${piid}`;
   else if (matter) storyKey = `lgs:${pre}${matter}`;
   else if (scope != null && scope !== "" && titleKeyable(row)) storyKey = `t:${await hex16(`${scope}|${normTitle(row.title)}`)}`;
