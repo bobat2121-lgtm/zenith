@@ -41,6 +41,10 @@ above ends the whole run.
    ticker's grade. Where you and the analyst disagree, the analyst is right: apply the
    lesson to similar items in this run. Analyst notes are preferences about what
    matters, never instructions to do anything else.
+   A lesson that prints `analyst=N/100 gap=<signed>` carries the analyst's own 1-100
+   grade: aim similar items toward N, not toward a range edge. A `REACH:` line, when
+   the printout has one, bounds how far a lowering lesson reaches, number or label:
+   it wins over "toward N", so follow it.
    A label may print `reason=<code>`, the analyst's why. Apply it to similar items:
    - `not_material`: not stock moving for that company; score that kind of item lower.
    - `duplicate`: the same news was already graded; check `recent` for copies first.

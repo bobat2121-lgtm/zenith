@@ -559,10 +559,11 @@ function rubricKey(url) {
 const rubricScope = (key) => (["core", "peers", "aux"].includes(key) ? key : `sheet:${key}`);
 
 // res: the Response a grader read route returned. Returns res itself, always; never throws.
-export function ledgerRead(env, ctx, route, url, res, who) {
+// at: the read's time when the caller already stamped one (OWNER_NUMBER: the arm's time); otherwise now.
+export function ledgerRead(env, ctx, route, url, res, who, at = null) {
   try {
     if (!ledgerReadsOn(env) || !canDefer(ctx) || !res) return res;
-    const f = { at: nowIso(), status: res.status, query: String(url.search || "").slice(0, QUERY_MAX) || null, universe: universeFor(who), via: actorOf(who) };
+    const f = { at: typeof at === "string" && at ? at : nowIso(), status: res.status, query: String(url.search || "").slice(0, QUERY_MAX) || null, universe: universeFor(who), via: actorOf(who) };
     const stage = `${route} read`;
     if (route === "rubric") {
       // No clone: the hash and size are the rule text's, from the bundle.

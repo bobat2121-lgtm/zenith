@@ -146,6 +146,9 @@ import { earningsOn } from "./earnings-mode.js";
 import { earningsClaim, earningsSummary, earningsRoute } from "./earnings-api.js"; // EARNINGS: the routine's claim and summary routes, the read route
 import { earningsActionRoute, earningsAction } from "./earnings-actions.js"; // EARNINGS: the owner's actions on an event (also the portal's)
 import { logoAdmin } from "./logo-admin.js"; // Eclipse: approve a portal logo (admin); the portal reads them (portal-logo.js)
+import { answerKeyTick, isAnswerKeyTick } from "./answer-key.js"; // the owner's answer key, record only (never read by a grader route)
+import { buildHonestCalibration } from "./owner-monitor.js"; // the honest calibration for the app and admin (GET /v1/calibration)
+import { lessonArm, lessonsBlock, logArm, numberedOf } from "./owner-number.js"; // OWNER_NUMBER: the owner's number on the grader's lessons (off: today's label routes)
 import { ownerGradesOn, hasOwnerScore, parseOwnerScore, storedOwnerLabel, ownerLiftOf, scaleRoute, tuneStateRoute, overOwnerBudget, ownerFloorSql } from "./owner-grades.js"; // Owner grades 1-100, upward only (dark: OWNER_GRADES=on)
 
 // Exported for the /v1 auth walk (test/v1-auth-walk.test.js); no behaviour change.
@@ -732,11 +735,13 @@ async function feedback(env, body, who) {
 
 // Latest label per item and ticker (a corrected label supersedes the earlier
 // one), with the grade shown when labelled and that ticker's current grade.
-async function labels(env, url) {
+// OWNER_NUMBER (owner-number.js): arm null (switch off) runs today's statement and answers today's bytes; otherwise
+// the answer adds `lessons` and, in the "number" arm, each row's owner_score.
+async function labels(env, url, arm = null) {
   const since = url.searchParams.get("since") || "1970-01-01";
   const limit = Math.max(1, Math.min(500, Number(url.searchParams.get("limit")) || 200));
   const rows = (await env.DB.prepare(
-    `SELECT f.id AS feedback_id, f.label, f.reason, f.note, f.created_at, i.id AS item_id, COALESCE(f.ticker, i.ticker) AS ticker,
+    `SELECT f.id AS feedback_id, f.label, f.reason, f.note, f.created_at, i.id AS item_id, COALESCE(f.ticker, i.ticker) AS ticker,${arm?.arm === "number" ? " f.owner_score," : ""}
             i.ticker AS item_ticker, i.title, i.url, i.source_key,
             g.score AS graded_score, g.band AS graded_band, g.why AS graded_why,
             cg.score AS current_score, cg.band AS current_band
@@ -747,7 +752,8 @@ async function labels(env, url) {
       WHERE f.id IN (SELECT MAX(id) FROM feedback GROUP BY item_id, ticker) AND f.created_at >= ?
       ORDER BY f.id DESC LIMIT ?`,
   ).bind(since, limit).all()).results || [];
-  return json({ labels: rows });
+  if (!arm) return json({ labels: rows });
+  return json({ labels: rows, lessons: lessonsBlock(arm) });
 }
 
 // Recently graded items for one ticker, so the grader can apply the
@@ -965,7 +971,12 @@ export default {
         gradeChecks(env, ctx, "coverage", body, res, who); // GRADE_CHECKS: after the response, reads a clone, never throws
         return role === "admin" ? auditGradeOverride(env, who, "coverage_grades", res) : res;
       }
-      case "GET /v1/labels": return ledgerRead(env, ctx, "labels", url, await labels(env, url), who);
+      case "GET /v1/labels": { // OWNER_NUMBER: off = today's route (no arm, no log)
+        const arm = lessonArm(env);
+        const res = await labels(env, url, arm);
+        if (arm) logArm(env, ctx, { pipeline: "coverage", arm, numbered: await numberedOf(res), who });
+        return ledgerRead(env, ctx, "labels", url, res, who, arm?.at); // the read row and the arm log share one time
+      }
       case "GET /v1/recent": return ledgerRead(env, ctx, "recent", url, await recent(env, url), who);
       case "GET /v1/rubric": return ledgerRead(env, ctx, "rubric", url, rubric(url), who);
       case "GET /v1/feed": return feed(env, url);
@@ -977,7 +988,7 @@ export default {
         if (role === "grader" || !earningsOn(env) || res.status !== 200) return res; // EARNINGS: grader bytes identical; off: not entered
         return earningsCalendar(env, res, url, COVERED); // earnings-calendar.js: adds earnings entries, fail-open (the plain route's bytes on any error)
       }
-      case "GET /v1/calibration": return calibrationRoute(env);
+      case "GET /v1/calibration": return calibrationRoute(env, role, buildHonestCalibration); // the grader role: the earlier answer, byte for byte
       case "GET /v1/company": return companyRoute(env, url);
       case "GET /v1/registry": return registryRoute(env, url, who);
       case "GET /v1/entity": return entityRoute(env, url, who);
@@ -1007,7 +1018,12 @@ export default {
         return role === "admin" ? auditGradeOverride(env, who, "aux_grades", res) : res;
       }
       case "GET /v1/aux/recent": return ledgerRead(env, ctx, "aux_recent", url, await auxRecent(env, url), who);
-      case "GET /v1/aux/labels": return ledgerRead(env, ctx, "aux_labels", url, await auxLabels(env, url), who);
+      case "GET /v1/aux/labels": { // OWNER_NUMBER: off = today's route (no arm, no log)
+        const arm = lessonArm(env);
+        const res = await auxLabels(env, url, arm);
+        if (arm) logArm(env, ctx, { pipeline: "aux", arm, numbered: await numberedOf(res), who });
+        return ledgerRead(env, ctx, "aux_labels", url, res, who, arm?.at); // the read row and the arm log share one time
+      }
       case "GET /v1/aux/feed": return auxFeed(env, url);
       case "POST /v1/aux/feedback": return auxFeedback(env, await readJson(request), who);
       case "POST /v1/admin/aux-ingest": return json(await auditRun(env, who, "aux-ingest", await ingestAux(env)));
@@ -1125,6 +1141,11 @@ export default {
       try { await textStages(env, { now: event.scheduledTime }); } catch (e) { console.warn("text stages unavailable", String(e?.message || e).slice(0, 200)); }
       // RAISE_EXAMPLES: keep each owner raise as a standing example; silent, fail-open (raise-examples.js).
       try { await raiseExamplesTick(env, { now: event.scheduledTime }); } catch (e) { console.warn("raise examples unavailable", e?.name || "Error"); }
+      // The owner's answer key, record only: one version a night, 04:20-04:24 UTC; outside it no D1 call and no log (answer-key.js).
+      if (isAnswerKeyTick(event.scheduledTime)) {
+        const r = await answerKeyTick(env, { now: event.scheduledTime });
+        if (r.ran) console.log("answer key", JSON.stringify(r));
+      }
       // EARNINGS: earnings release detection, transcript polling and routine fires (earnings-tick.js): silent, bounded, fail-open; off unless EARNINGS is detect or summarize.
       try { const r = await earningsTick(env, { now: event.scheduledTime }); if (r.ran && r.changed) console.log("earnings", JSON.stringify(r)); }
       catch (e) { console.warn("earnings unavailable", String(e?.message || e).slice(0, 200)); }

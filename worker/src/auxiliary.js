@@ -43,6 +43,7 @@ import { liftOn, loadLift, liftSql, cardLift } from "./lift.js";
 import { attachCut, cutOn } from "./cut-line.js"; // CLAIM_CUT: the cut object on claimed items (numbers only)
 // Owner grades 1-100, upward only (owner-grades.js): OWNER_GRADES=on only.
 import { ownerGradesOn, hasOwnerScore, parseOwnerScore, storedOwnerLabel, ownerLiftOf, overOwnerBudget, ownerFloorSql } from "./owner-grades.js";
+import { lessonsBlock, numberGap, isNumberLesson } from "./owner-number.js"; // OWNER_NUMBER: the owner's number on the auxiliary lessons
 
 export const AUX_BACKFILL_DAYS = 14;
 export const AUX_MAX_CLAIM = 40;
@@ -658,13 +659,17 @@ export function labelRange(label, shownScore) {
 
 // Auxiliary items whose current grade falls outside the analyst's latest
 // label (labels from the last `days` days), largest gap first.
-export async function auxLabels(env, url) {
+// OWNER_NUMBER (owner-number.js): arm null (switch off) is today's statement and answer, byte for byte. In the
+// "number" arm a row with the owner's number is placed by that number (gap = number minus the current score, range
+// null; a lesson only at 10 points or more) and carries owner_score; every arm not off adds `lessons` to the answer.
+export async function auxLabels(env, url, arm = null) {
   const q = url.searchParams;
   const limit = Math.max(1, Math.min(200, Number(q.get("limit")) || 30));
   const days = Math.max(1, Math.min(365, Number(q.get("days")) || 30));
   const since = nowIso(Date.now() - days * 86_400_000);
+  const numbered = arm?.arm === "number";
   const rows = (await env.DB.prepare(
-    `SELECT f.id AS feedback_id, f.label, f.reason, f.note, f.created_at, i.id AS item_id, COALESCE(cg.entity, g.entity, i.entity_name) AS entity,
+    `SELECT f.id AS feedback_id, f.label, f.reason, f.note, f.created_at, i.id AS item_id, COALESCE(cg.entity, g.entity, i.entity_name) AS entity,${numbered ? " f.owner_score," : ""}
             i.entity_key, i.status, i.source_key, i.title, i.url,
             g.score AS graded_score, g.band AS graded_band, g.why AS graded_why,
             cg.score AS current_score, cg.band AS current_band, cg.why AS current_why
@@ -676,6 +681,11 @@ export async function auxLabels(env, url) {
   ).bind(since).all()).results || [];
   const out = [];
   for (const l of rows) {
+    if (numbered && l.owner_score != null) {
+      const gap = numberGap(l.owner_score, l.current_score);
+      if (isNumberLesson(gap)) out.push({ ...l, range: null, gap }); // under 10 points: agreement, no lesson
+      continue;
+    }
     const range = labelRange(l.label, l.graded_score);
     const s = l.current_score;
     if (!range || s == null) continue;
@@ -683,7 +693,8 @@ export async function auxLabels(env, url) {
     if (gap) out.push({ ...l, range: `${range[0]}-${range[1]}`, gap });
   }
   out.sort((a, b) => Math.abs(b.gap) - Math.abs(a.gap) || b.feedback_id - a.feedback_id);
-  return json({ days, total: out.length, labels: out.slice(0, limit) });
+  if (!arm) return json({ days, total: out.length, labels: out.slice(0, limit) });
+  return json({ days, total: out.length, labels: out.slice(0, limit), lessons: lessonsBlock(arm) });
 }
 
 // --- App --------------------------------------------------------------------

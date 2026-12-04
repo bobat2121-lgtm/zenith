@@ -401,6 +401,10 @@ export async function buildCalibration(db, { now = Date.now() } = {}) {
 }
 
 const pct = (s) => (s.agreement == null ? "n/a" : `${s.agree}/${s.scored} agree (${s.agreement}%)`);
+// The numbered line of the honest report (only when the owner has graded with numbers).
+const gapLine = (name, s) => (s?.numbered?.n
+  ? `${name}: your number on ${s.numbered.n} card${s.numbered.n === 1 ? "" : "s"}; Claude now ${s.numbered.mean_abs} points from you on average (you minus Claude ${s.numbered.mean_signed > 0 ? "+" : ""}${s.numbered.mean_signed}); ${s.numbered.within_10} under 10 points apart.`
+  : null);
 const dirs = (s) => [s.too_high && `${s.too_high} graded too high`, s.too_low && `${s.too_low} too low`].filter(Boolean).join(", ");
 
 export function renderCalibration(c) {
@@ -413,6 +417,8 @@ export function renderCalibration(c) {
   L.push(`Items labelled this week: **${c.labelled_this_week}** (all time ${a.n}).`);
   L.push(`This week: ${pct(w)}${dirs(w) ? ` · ${dirs(w)}` : ""} · "too high" labels ${w.labels.too_high || 0} · "too low" labels ${w.labels.too_low || 0}`);
   L.push(`All time: ${pct(a)}${dirs(a) ? ` · ${dirs(a)}` : ""} · "too high" labels ${a.labels.too_high || 0} · "too low" labels ${a.labels.too_low || 0}`);
+  const owner = c.judged_by === "owner";
+  if (owner) for (const line of [gapLine("This week", w), gapLine("All time", a)]) if (line) L.push(line);
   const bandOrder = ["lead", "digest", "borderline", "reject", "duplicate", "ungraded"];
   L.push("", "**By band (all time)**");
   for (const b of bandOrder) {
@@ -422,7 +428,9 @@ export function renderCalibration(c) {
   L.push("", "**By ticker (all time)**");
   const tickers = Object.entries(a.by_ticker).sort((x, y) => y[1].n - x[1].n || x[0].localeCompare(y[0]));
   L.push(tickers.map(([t, s]) => `${t} ${s.agreement == null ? `${s.n}` : `${s.agree}/${s.scored}`}${s.too_high ? ` ↑${s.too_high}` : ""}${s.too_low ? ` ↓${s.too_low}` : ""}`).join(" · "));
-  L.push("-# ↑ grade too high, ↓ too low. Ranges: high 80-100, medium 60-89, low 30-69, noise 0-29.");
+  L.push(owner
+    ? `-# ↑ grade too high, ↓ too low, against Claude's score now. Your number where you gave one (agree within ${c.within} points); else your lines: high 90-100, medium 70-89, low 30-69, noise 0-29.`
+    : "-# ↑ grade too high, ↓ too low. Ranges: high 80-100, medium 60-89, low 30-69, noise 0-29.");
   if (c.misses.length) {
     L.push("", "**Largest misses this week**");
     for (const m of c.misses) L.push(`• item ${m.item_id} · ${m.ticker} graded ${m.score ?? "dup"} · labelled ${m.label} · ${escapeMd(clip(m.title, 120))}`);
@@ -546,8 +554,12 @@ export async function calendarRoute(env, covered, url) {
 }
 
 // { coverage: {..., text: the Monday report}, aux: {same shape, by entity}, reasons: {code: n} }
-export async function calibrationRoute(env) {
-  const c = await buildCalibration(env.DB, { now: Date.now() });
+// The grader role (and a caller with no honest builder) gets buildCalibration's answer, as before; the app and admin
+// the honest one: index.js passes owner-monitor.js buildHonestCalibration as honest (brief.js never imports it, so the
+// brief's import closure stays as it is). renderCalibration renders either.
+export async function calibrationRoute(env, role = null, honest = null) {
+  const build = role !== "grader" && typeof honest === "function" ? honest : buildCalibration;
+  const c = await build(env.DB, { now: Date.now() });
   const { aux, reasons, ...coverage } = c;
   return json({ generated_at: c.generated_at, week_from: c.week_from, coverage: { ...coverage, text: renderCalibration(c) }, aux, reasons });
 }
