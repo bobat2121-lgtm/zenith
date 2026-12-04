@@ -9,13 +9,20 @@
 //     paste   - up to 2 URLs the owner pasted (POST /v1/earnings/action), oldest first: each fetched once (robots.txt
 //               read first), checked (length, company named, the event's period), answered by one paste_result row
 //               and never retried; an accepted text is full-source text (transcript_found, the full summary fires);
-//     probe   - up to 2 watches whose transcript source (Stock Analysis) was never checked: one index read each;
-//     poll    - up to 8 released events due a poll (earnings-poll.js): one request each, the index until it
-//               lists the call, then the call's page; a ready transcript is stored and ends the polling;
-//     terms   - weekly while a watch uses Stock Analysis: a changed terms page pauses the host until an admin
-//               resumes it. Every Stock Analysis request obeys robots.txt and the host caps (earnings-net.js);
 //     fire    - summarize only: start the summary routine for each event whose first take (release text) or
-//               full summary (full-source text) is due, deduped, re-fired once, capped (earnings-fire.js);
+//               full summary (full-source text) is due, deduped, re-fired once, capped (earnings-fire.js). It runs
+//               before any Stock Analysis request, so those never hold a fire; a re-fire waits for "fire_late";
+//     terms   - weekly while a watch uses Stock Analysis: a changed terms page pauses the host until an admin
+//               resumes it;
+//     poll    - released events due a poll (earnings-poll.js), at most one index read a tick: the index until it
+//               lists the call, then the call's page (3 s later in the same tick, on the host's page slot, else first
+//               next tick); a ready transcript is stored and ends the polling; an event left without a request stays
+//               due and goes first next tick;
+//     probe   - the lowest priority: one watch a tick whose transcript source (Stock Analysis) was never checked, one
+//               index read, and none in a tick where an event was due a poll. Every Stock Analysis request obeys
+//               robots.txt, the host's lease, pause and caps, one request at a time with a gap between (earnings-net.js);
+//     fire_late - summarize only, when the tick owes a fire: a transcript stored by the poll, or a re-fire the first
+//               pass left (after a transcript request, a further one goes only with time left for this pass);
 //     house   - expected events with no release in 14 days close; an event found only by remarks that failed the
 //               company check goes back to released (S.HOUSE_UNFOUND_SQL); released events with no transcript 48 h
 //               after the call are marked missing; candidates pending for 48 h expire.
@@ -29,13 +36,13 @@ import { nowIso } from "./lib.js";
 import { secLeaseHeld, secUserAgent, filingIndexUrl, primaryFromIndex, PAGE_UA } from "./excerpt.js";
 import { classifyItem, parsePeriod, parseCallTime, callAtOn, watchIndex, matchWatch, parseWatchRow, parseFilingTitleE, PERIODIC_FORMS,
   opensAsResults } from "./earnings-detect.js";
-import { HOSTS, fetchCapped, ownHost, hostOf, exhibitsFromIndex, earningsHtmlText, capText, REMARKS_RE, hostOpen, robotsAllowed, takeSlots,
-  hostGet, noteResult, suffixHit, NEVER_AUTO, pasteUrlCheck, pasteHopProblem, ROBOTS_MAX_BYTES } from "./earnings-net.js";
+import { HOSTS, fetchCapped, ownHost, hostOf, exhibitsFromIndex, earningsHtmlText, capText, REMARKS_RE, hostOpen, robotsAllowed, releaseHosts,
+  hostGet, isBlock, suffixHit, NEVER_AUTO, pasteUrlCheck, pasteHopProblem, ROBOTS_MAX_BYTES } from "./earnings-net.js";
 import { SA_HOST, SA_TERMS_URL, SA_TEXT_TITLE, slugOf, indexUrl, mainSlice, pageHeader, parseTranscriptPage, pasteSlice, periodWritten,
   dateWritten } from "./earnings-sources.js";
-import { planPoll, afterIndex, afterPage, probeDue, probeStatus, waitAt, PROBE_PER_TICK } from "./earnings-poll.js";
+import { planPoll, afterIndex, afterPage, probeDue, probeStatus, waitAt, PROBE_PER_TICK, FAST_UNTIL_HOURS } from "./earnings-poll.js";
 import * as S from "./earnings-store.js";
-import { fireStage } from "./earnings-fire.js";
+import { fireStage, owesFire } from "./earnings-fire.js";
 
 export const EARNINGS_MS = 12_000;
 const MIN = 60_000;
@@ -53,30 +60,36 @@ const SA = HOSTS[SA_HOST];
 const PASTE = HOSTS.paste;
 const etDate = (iso) => etParts(Date.parse(iso)).date;
 
-const SUBSTAGES = [["detect", detectStage], ["release", releaseStage], ["paste", pasteStage], ["probe", probeStage], ["poll", pollStage],
-  ["terms", termsStage], ["fire", fireStage], ["house", houseStage]];
+const SUBSTAGES = [["detect", detectStage], ["release", releaseStage], ["paste", pasteStage], ["fire", fireStage], ["terms", termsStage],
+  ["poll", pollStage], ["probe", probeStage], ["fire_late", (env, ctx) => fireStage(env, ctx, { late: true })], ["house", houseStage]];
 
 function warnOnce(name, e) {
   console.warn(`earnings ${name} unavailable`, String(e?.name || "Error"));
 }
 
-// -> { ran: false } | { ran: true, mode, changed, detect, release, probe, poll, paste, terms, fire, house, timeout? }
-// dry: reads only (no write, no fetch), for the admin tick action.
-export async function earningsTick(env, { now = Date.now(), fetchImpl = fetch, deadlineMs = EARNINGS_MS, dry = false } = {}) {
+// -> { ran: false } | { ran: true, mode, changed, detect, release, probe, poll, paste, terms, fire, fire_late?, house, timeout? }
+// dry: reads only (no write, no fetch), for the admin tick action. sleep(ms): the wait between two requests to one
+// host (a timer by default; tests pass their own). The time left is measured with Date.now(); the gap between
+// requests to a host, its lease and its pauses with earnings-net.js wallNow (Date.now(), or `now` when later).
+export async function earningsTick(env, { now = Date.now(), fetchImpl = fetch, deadlineMs = EARNINGS_MS, dry = false, sleep = null } = {}) {
   const mode = earningsMode(env);
   if (mode === "off" || !env?.DB) return { ran: false };
   const t0 = Date.now(), left = () => deadlineMs - (Date.now() - t0);
   const r = { ran: true, mode, changed: false, detect: null, release: null, probe: null, poll: null, paste: null, terms: null, fire: null, house: null };
   if (dry) r.dry = true;
-  const ctx = { now: Number(now) || Date.now(), fetchImpl, left, dry, budget: { sec: SEC.perTick, ir: IR.perTick, [SA_HOST]: SA.perTick }, hosts: new Map() };
+  const ctx = { now: Number(now) || Date.now(), fetchImpl, left, dry, mode, budget: { sec: SEC.perTick, ir: IR.perTick, [SA_HOST]: SA.perTick },
+    pageBudget: { [SA_HOST]: SA.pagePerTick }, hosts: new Map() };
+  if (typeof sleep === "function") ctx.sleep = sleep;
   ctx.at = nowIso(ctx.now);
   const work = (async () => {
     for (const [name, fn] of SUBSTAGES) {             // fixed order
-      if (name === "fire" && mode !== "summarize") continue;
+      if ((name === "fire" || name === "fire_late") && mode !== "summarize") continue;
+      if (name === "fire_late" && !ctx.fireLate) continue;
       if (left() < 500) { r[name] = { skipped: "deadline" }; continue; }
       try { r[name] = await fn(env, ctx); if (r[name]?.changed) r.changed = true; }
       catch (e) { r[name] = { error: String(e?.name || "Error") }; warnOnce(name, e); }
     }
+    try { await releaseHosts(env, ctx); } catch (e) { warnOnce("lease", e); }
     return r;
   })();
   work.catch(() => {});
@@ -450,15 +463,12 @@ async function pasteOne(env, ctx, p) {
   let page;
   if (host === SA_HOST) {
     const gate = await hostOpen(env, ctx, SA_HOST, SA);
-    if (gate.refused === "deadline" || gate.refused === "tick_cap" || gate.refused === "hour_cap") return { wait: gate.refused };
+    if (HELD.includes(gate.refused)) return { wait: gate.refused };
     if (gate.refused) return { value: gate.refused };
     if (!robotsAllowed(gate.row, url)) return { value: "robots_disallowed" };
-    if (!timeFor(ctx, SA.timeoutMs)) return { wait: "deadline" };
-    const slot = await takeSlots(env, ctx, SA_HOST, SA, 1);
-    if (!slot.granted) return { wait: slot.reason || "tick_cap" };
-    page = await fetchCapped(url, { ua: PAGE_UA, timeoutMs: SA.timeoutMs, maxBytes: SA.maxBytes, sameHostRedirects: true,
-      allowHost: (h) => h === SA_HOST, allowUrl: pageHopOk(gate.row), fetchImpl: ctx.fetchImpl });
-    await noteResult(env, ctx, SA_HOST, page.status);
+    const got = await hostGet(env, ctx, SA_HOST, SA, url, { allowUrl: pageHopOk(gate.row) });
+    if (got.refused) return { wait: got.refused };
+    page = got.res;
   } else {
     // sec.gov: always the contact user agent (none set: answered no_contact, no request), the tick's SEC budget, and
     // no request while an admin refresh holds the SEC lease (checked once a tick, only when a sec.gov paste is due).
@@ -525,10 +535,15 @@ function pastePeriodOk(text, p, ctx) {
   return date ? dateWritten(text, date) : false;
 }
 
-// --- Stock Analysis: probe, poll, terms -----------------------------------------------------------
-// Every request to stockanalysis.com goes through hostOpen (denylist, pause, robots cache), robotsAllowed
-// (the path), takeSlots (8 a tick, 150 an hour, reserved before fetching) and hostGet (PAGE_UA, no hop off
-// the host, 403/429 and error-streak pauses). No request: the reason is recorded and the work waits.
+// --- Stock Analysis: terms, poll, probe -----------------------------------------------------------
+// Every request to stockanalysis.com goes through hostOpen (denylist, the host's lease, pause, probation after a pause,
+// robots cache), robotsAllowed (the path) and hostGet (a slot: 1 a tick, and the page slot for a transcript page;
+// time for the wait and the timeout; the wait, 3 s after the host's last request ended; the hourly level and no other
+// request running, reserved before fetching; PAGE_UA, no hop off the host; block backoff and error-streak pauses). In
+// a tick the weekly terms read comes first, then the polls, then a probe. No request: the reason is recorded and the
+// work waits.
+// No request for lack of time or slots, or while another tick holds the host: nothing written, still due.
+const HELD = ["deadline", "tick_cap", "hour_cap", "busy"];
 
 // The error streak (5xx/timeouts in a row) outlives the tick in earnings_state; written only when it changes.
 async function flushStreak(env, ctx) {
@@ -541,13 +556,16 @@ async function flushStreak(env, ctx) {
 }
 const tookWrites = (ctx) => { const w = Boolean(ctx.wrote); ctx.wrote = false; return w; };
 
-// probe: up to PROBE_PER_TICK watches whose source slug was never checked (or failed a day ago): one index
-// request each. 200 -> ok; 404 -> not_found (until an admin watch_probe); robots -> disallowed; else error.
+// probe: the lowest priority. One watch a tick (PROBE_PER_TICK) whose source slug was never checked (or failed a day
+// ago), and none in a tick where a released event was due a poll request: one index request. 200 -> ok; 404 ->
+// not_found (until an admin watch_probe); robots -> disallowed; a block (403, 429) -> no verdict, so the watch is
+// probed again after the pause; else error.
 async function probeStage(env, ctx) {
   if (!ctx.watches) await loadWatches(env, ctx);
   const due = [...ctx.watches.values()].filter((w) => probeDue(w, ctx.now)).slice(0, PROBE_PER_TICK);
   const out = { due: due.length, requests: 0, ok: 0, not_found: 0, disallowed: 0, error: 0, waiting: 0, changed: false };
   if (!due.length || ctx.dry) return out;
+  if (ctx.pollDue) { out.waiting = due.length; out.refused = "poll_due"; return out; }
   const writes = [];
   const verdict = (w, status) => {
     writes.push(env.DB.prepare(S.WATCH_STATUS_SQL).bind(w.id, status, ctx.at));
@@ -561,11 +579,12 @@ async function probeStage(env, ctx) {
     const gate = await hostOpen(env, ctx, SA_HOST, SA);
     if (gate.refused) { out.waiting++; out.refused = gate.refused; continue; }
     if (!robotsAllowed(gate.row, url)) { verdict(w, "disallowed"); continue; }
-    if (!timeFor(ctx, SA.timeoutMs)) { out.waiting++; continue; }
-    const slot = await takeSlots(env, ctx, SA_HOST, SA, 1);
-    if (!slot.granted) { out.waiting++; out.refused = slot.reason; continue; }
+    const got = await hostGet(env, ctx, SA_HOST, SA, url);
+    if (got.refused) { out.waiting++; out.refused = got.refused; continue; }
     out.requests++;
-    verdict(w, probeStatus(await hostGet(env, ctx, SA_HOST, SA, url)));
+    const res = got.res;
+    if (isBlock(res)) { out.waiting++; out.refused = res.status; continue; }
+    verdict(w, probeStatus(res));
   }
   if (writes.length) await env.DB.batch(writes);
   await flushStreak(env, ctx);
@@ -573,11 +592,15 @@ async function probeStage(env, ctx) {
   return out;
 }
 
-// poll: up to 8 released events due a poll, one request each (index or candidate page), at most
-// SA.concurrency at once, the slots of each wave reserved before it starts.
+// poll: released events due a poll (DUE_EVENTS_SQL: a page whose index entry was just found first, then events within
+// FAST_UNTIL_HOURS of their call, then the oldest due), one request each (the index or the candidate page), one at a
+// time while the tick's slots last. An index read that finds the call's entry is followed by that page in the same
+// tick when the page slot and the time allow (else the page goes first next tick). An event that gets no request for
+// lack of time or slots is not written: it keeps its older poll time, so it goes before the events polled this tick
+// (each open event gets its turn). A stored transcript makes the tick owe its full summary fire (fire_late).
 async function pollStage(env, ctx) {
   const db = env.DB;
-  const due = (await db.prepare(S.DUE_EVENTS_SQL).bind(ctx.at).all()).results || [];
+  const due = (await db.prepare(S.DUE_EVENTS_SQL).bind(ctx.at, iso(ctx.now - FAST_UNTIL_HOURS * HOUR)).all()).results || [];
   const out = { due: due.length, requests: 0, entries: 0, found: 0, missing: 0, waiting: 0, statuses: {}, changed: false };
   if (!due.length || ctx.dry) return out;
   if (!ctx.watches) await loadWatches(env, ctx);
@@ -588,6 +611,7 @@ async function pollStage(env, ctx) {
     out.statuses[k] = (out.statuses[k] || 0) + 1;
   };
   const wait = (e, status) => { out.waiting++; eventWrite(e, { next: waitAt(ctx.now), status }); };
+  const held = (reason, n = 1) => { out.waiting += n; out.refused = reason; };
   const watchStatus = (w, status) => {
     if (!w || w.transcript_status === status) return;
     writes.push(db.prepare(S.WATCH_STATUS_SQL).bind(w.id, status, ctx.at));
@@ -601,9 +625,10 @@ async function pollStage(env, ctx) {
     else if (plan.kind === "missing") { out.missing++; eventWrite(e, { status: "missing", missing: 1 }); }
     else reqs.push({ e, w, plan });
   }
+  ctx.pollDue = reqs.length;   // the probe stands aside this tick
   if (reqs.length) {
     const gate = await hostOpen(env, ctx, SA_HOST, SA);
-    if (gate.refused === "deadline") { out.waiting += reqs.length; reqs = []; }   // no time for robots.txt: no write, still due
+    if (HELD.includes(gate.refused)) { held(gate.refused, reqs.length); reqs = []; }   // e.g. no time for robots.txt: no write
     else if (gate.refused) { for (const r of reqs) wait(r.e, gate.refused); reqs = []; }
     else {
       reqs = reqs.filter((r) => {
@@ -614,33 +639,38 @@ async function pollStage(env, ctx) {
       });
     }
   }
-  const conc = SA.concurrency || 1;
-  for (let i = 0; i < reqs.length; i += conc) {
-    const wave = reqs.slice(i, i + conc);
+  for (let i = 0; i < reqs.length; i++) {
+    const r = reqs[i];
     const row = ctx.hosts.get(SA_HOST);
-    if (row?.paused_until && row.paused_until > ctx.at) { for (const r of wave) wait(r.e, "host_paused"); continue; }
-    if (!timeFor(ctx, SA.timeoutMs)) { out.waiting += wave.length; continue; }   // still due: the next tick takes them
-    const slot = await takeSlots(env, ctx, SA_HOST, SA, wave.length);
-    for (const r of wave.slice(slot.granted)) wait(r.e, slot.reason || "hour_cap");
-    const run = wave.slice(0, slot.granted);
-    const results = await Promise.all(run.map((r) => hostGet(env, ctx, SA_HOST, SA, r.plan.url)));
-    for (const [k, r] of run.entries()) {
-      out.requests++;
-      const a = r.plan.kind === "index" ? afterIndex(r.e, r.w, results[k], ctx.now) : afterPage(r.e, r.w, results[k], ctx.now);
-      if (a.watch_status) watchStatus(r.w, a.watch_status);
-      if (a.transcript) {
-        const t = a.transcript;
-        writes.push(db.prepare(S.TRANSCRIPT_INSERT_SQL).bind(r.w.universe_id || "u1", r.e.id, t.url, t.title, ctx.at, await S.sha256Hex(t.text), t.full_chars,
-          t.chars, t.bytes, t.truncated, t.text));
-        writes.push(db.prepare(S.EVENT_FOUND_SQL).bind(r.e.id, ctx.at));
-        out.found++;
-        out.statuses.found = (out.statuses.found || 0) + 1;
-        continue;
-      }
-      if (a.candidate) out.entries++;
-      const candidate = r.plan.kind === "index" ? a.candidate : a.clear ? null : undefined;
-      eventWrite(r.e, { next: a.next, status: a.status, candidate, requested: 1, missing: a.next == null ? 1 : 0 });
+    if (row?.paused_until && row.paused_until > ctx.at) { if (!r.follow) wait(r.e, "host_paused"); continue; }
+    // A transcript page whose index entry was found (this tick or before) may take the host's page slot.
+    const page = r.plan.kind === "page" && (r.follow || r.e.poll_last_status === "entry_found");
+    const got = await hostGet(env, ctx, SA_HOST, SA, r.plan.url, { page });
+    if (got.refused) { if (!r.follow) held(got.refused); continue; }   // a page left for next tick: its index write says so
+    const res = got.res;
+    out.requests++;
+    const a = r.plan.kind === "index" ? afterIndex(r.e, r.w, res, ctx.now) : afterPage(r.e, r.w, res, ctx.now);
+    if (a.watch_status) watchStatus(r.w, a.watch_status);
+    if (a.transcript) {
+      const t = a.transcript;
+      writes.push(db.prepare(S.TRANSCRIPT_INSERT_SQL).bind(r.w.universe_id || "u1", r.e.id, t.url, t.title, ctx.at, await S.sha256Hex(t.text), t.full_chars,
+        t.chars, t.bytes, t.truncated, t.text));
+      writes.push(db.prepare(S.EVENT_FOUND_SQL).bind(r.e.id, ctx.at));
+      out.found++;
+      out.statuses.found = (out.statuses.found || 0) + 1;
+      owesFire(ctx);
+      continue;
     }
+    if (a.candidate) {
+      out.entries++;
+      // The page goes next only where robots.txt allows it (else next tick's poll answers robots_disallowed).
+      if (robotsAllowed(ctx.hosts.get(SA_HOST), a.candidate)) {
+        reqs.splice(i + 1, 0, { e: { ...r.e, transcript_candidate_url: a.candidate, poll_last_status: a.status }, w: r.w,
+          plan: { kind: "page", url: a.candidate }, follow: true });
+      }
+    }
+    const candidate = r.plan.kind === "index" ? a.candidate : a.clear ? null : undefined;
+    eventWrite(r.e, { next: a.next, status: a.status, candidate, requested: 1, missing: a.next == null ? 1 : 0 });
   }
   if (writes.length) await db.batch(writes);
   await flushStreak(env, ctx);
@@ -665,13 +695,14 @@ async function termsStage(env, ctx) {
     out.changed = tookWrites(ctx);
     return out;
   };
+  // No request for lack of time, a slot this tick, or the lease: the next tick tries again; anything else in an hour.
+  const soon = (reason) => reason === "deadline" || reason === "tick_cap" || reason === "busy";
   const gate = await hostOpen(env, ctx, SA_HOST, SA);
-  if (gate.refused) return done(gate.refused, { retry: gate.refused !== "deadline" && gate.refused !== "tick_cap" });
+  if (gate.refused) return done(gate.refused, { retry: !soon(gate.refused) });
   if (!robotsAllowed(gate.row, SA_TERMS_URL)) return done("robots_disallowed");
-  if (!timeFor(ctx, SA.timeoutMs)) return done("deadline", { retry: false });
-  const slot = await takeSlots(env, ctx, SA_HOST, SA, 1);
-  if (!slot.granted) return done(slot.reason, { retry: slot.reason !== "tick_cap" });
-  const res = await hostGet(env, ctx, SA_HOST, SA, SA_TERMS_URL);
+  const got = await hostGet(env, ctx, SA_HOST, SA, SA_TERMS_URL);
+  if (got.refused) return done(got.refused, { retry: !soon(got.refused) });
+  const res = got.res;
   if (res.status !== "ok") return done(res.status);
   const text = earningsHtmlText(mainSlice(res.html)).text.replace(/\s+/g, " ").trim();
   if (!text) return done("empty");
