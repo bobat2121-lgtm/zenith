@@ -42,7 +42,8 @@ function seed(env) {
 const sha = (t) => createHash("sha256").update(t).digest("hex").slice(0, 16);
 async function bytes(env, path, token) {
   const r = await worker.fetch(new Request(`https://zenith.example.com${path}`, { headers: { authorization: `Bearer ${token}` } }), env, { waitUntil() {} });
-  return `${r.status} ${sha(await r.text())}`;
+  // Rubric versions change with every rubric edit; they are masked so this pin tracks only what the portal change could move.
+  return `${r.status} ${sha((await r.text()).replace(/\b(r|a)-[0-9a-f]{12}\b/g, "$1-<version>"))}`;
 }
 
 const ROUTES = [
@@ -68,7 +69,7 @@ const PINNED = {
   "/v1/labels": "200 5d4f265fd0676348",
   "/v1/aux/recent": "200 ae9347b65f29b51a",
   "/v1/aux/labels": "200 b700f4072567246e",
-  "/v1/stats": "200 9fe2b50b1a8ecf46",
+  "/v1/stats": "200 2c65bd33914a633f",
 };
 
 test("TB-1: the feed JSON and the grader-role reads keep their bytes", async () => {
