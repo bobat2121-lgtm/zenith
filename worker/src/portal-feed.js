@@ -299,8 +299,10 @@ function feedView(key) {
     // The wide view past MAX_LIMIT: Older, the next cards after the last one on the feed's cursor (every row reachable).
     const next = Number(data.next_before_id);
     const older = st.wide === "low" && data.wide === "low" && Number.isSafeInteger(next) && next > 0;
+    // Load more's paragraph is class "pager": with script on, the shell fetches the same href and appends the new cards
+    // in place (the page keeps its scroll); the plain link still pages without script.
     const more = fetched >= st.limit && st.limit < MAX_LIMIT
-      ? html`<p><a class="loadmore" href="${hrefOf(page.path, { ...st, limit: st.limit + PAGE_SIZE })}">Load more</a></p>`
+      ? html`<p class="pager"><a class="loadmore" href="${hrefOf(page.path, { ...st, limit: st.limit + PAGE_SIZE })}">Load more</a></p>`
       : fetched >= st.limit && older ? html`<p><a class="loadmore" href="${hrefOf(page.path, { mode: "latest", limit: PAGE_SIZE, wide: "low", before: next })}">Older</a></p>` : "";
     const empty = st.wide === "low" && data.wide === "low" ? html`<p class="empty">No low-relevance wide-net articles.</p>`
       : html`<p class="empty">Nothing here yet. The grader routine runs hourly; ungraded items show in Latest.</p>`;
