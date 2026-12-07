@@ -782,6 +782,62 @@
       "status": "private",
       "lane": "private_adjacent"
     },
+    "flightbrief_blue_cleared": {
+      "entity": "flightbrief_blue_cleared",
+      "name": "DCMA Blue UAS Cleared List",
+      "status": "program",
+      "lane": "strategic_noncompany",
+      "coverage_subject": true,
+      "affects": [
+        "RCAT",
+        "ONDS",
+        "UMAC",
+        "PUSA",
+        "DPRO"
+      ]
+    },
+    "flightbrief_blue_framework": {
+      "entity": "flightbrief_blue_framework",
+      "name": "DCMA Blue UAS Framework List",
+      "status": "program",
+      "lane": "strategic_noncompany",
+      "coverage_subject": true,
+      "affects": [
+        "UMAC",
+        "RCAT",
+        "ONDS",
+        "PUSA",
+        "DPRO"
+      ]
+    },
+    "flightbrief_blue_uas": {
+      "entity": "flightbrief_blue_uas",
+      "name": "FlightBrief",
+      "status": "program",
+      "lane": "strategic_noncompany",
+      "coverage_subject": true,
+      "affects": [
+        "UMAC",
+        "RCAT",
+        "ONDS",
+        "PUSA",
+        "DPRO"
+      ]
+    },
+    "flightbrief_covered": {
+      "entity": "flightbrief_covered",
+      "name": "FlightBrief",
+      "status": "program",
+      "lane": "strategic_noncompany",
+      "coverage_subject": true,
+      "affects": [
+        "UMAC",
+        "RCAT",
+        "ONDS",
+        "PUSA",
+        "DPRO"
+      ]
+    },
     "flock": {
       "entity": "flock",
       "name": "Flock Safety (private)",
