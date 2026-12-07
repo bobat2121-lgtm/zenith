@@ -1492,6 +1492,46 @@
         "DPRO"
       ]
     },
+    "flightbrief_blue_uas": {
+      "role": "program",
+      "affects": [
+        "UMAC",
+        "RCAT",
+        "ONDS",
+        "PUSA",
+        "DPRO"
+      ]
+    },
+    "flightbrief_covered": {
+      "role": "relationship",
+      "affects": [
+        "UMAC",
+        "RCAT",
+        "ONDS",
+        "PUSA",
+        "DPRO"
+      ]
+    },
+    "flightbrief_blue_framework": {
+      "role": "program",
+      "affects": [
+        "UMAC",
+        "RCAT",
+        "ONDS",
+        "PUSA",
+        "DPRO"
+      ]
+    },
+    "flightbrief_blue_cleared": {
+      "role": "program",
+      "affects": [
+        "RCAT",
+        "ONDS",
+        "UMAC",
+        "PUSA",
+        "DPRO"
+      ]
+    },
     "xtech_announcements": {
       "role": "program",
       "affects": [
