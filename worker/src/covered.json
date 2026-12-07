@@ -1688,7 +1688,15 @@
     "xtend": {
       "role": "relationship",
       "affects": [
-        "UMAC"
+        "UMAC",
+        "RCAT"
+      ]
+    },
+    "xtend_jfb": {
+      "role": "relationship",
+      "affects": [
+        "UMAC",
+        "RCAT"
       ]
     },
     "metaplanet": {

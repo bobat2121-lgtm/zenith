@@ -596,7 +596,8 @@ test("PG-9: the panel script posts only the grade, the label the route derives f
   assert.doesNotThrow(() => new Function(script), "the page script parses");
   for (const w of NO_UNDO) assert.ok(!script.includes(w), `the script holds ${w}: the system has no undo`);
   assert.doesNotMatch(script, /innerHTML|outerHTML|insertAdjacentHTML|document\.write/);
-  assert.deepEqual([...script.matchAll(/\.open\(([^)]*)\)/g)].map((m) => m[1]), ['"POST", path', '"GET", "/p/logo"', '"POST", path']);
+  assert.deepEqual([...script.matchAll(/\.open\(([^)]*)\)/g)].map((m) => m[1]), ['"POST", path', '"GET", "/p/logo"', '"GET", href', '"POST", path'],
+    "the label post, the logo list, the feed tabs' pager (the link's own page, same origin) and the push panel's post");
   const grade = /form\.addEventListener\("submit"[\s\S]*?\n {4}\}\);/.exec(script)[0];
   assert.match(grade, /var body = \{ item_id: Number\(form\.dataset\.item\), owner_score: v, label: labelFor\(v\) \};/);
   assert.match(grade, /post\(form\.dataset\.endpoint, body,/);
