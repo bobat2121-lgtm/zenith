@@ -304,6 +304,7 @@ box-shadow:0 16px 40px -10px rgba(0,0,0,.7);font-size:14px;transform:translate(-
 .toast.on{transform:translate(-50%,0);opacity:1}
 .toast .ok{width:20px;height:20px;border-radius:50%;background:var(--gold);color:#111;display:grid;place-items:center;flex:none}.toast .ok svg{width:12px;height:12px}
 .tabs{display:none}
+.tabs>a,.side>a{touch-action:manipulation}a.loadmore[aria-busy=true]{opacity:.6;pointer-events:none}
 .bare .app{grid-template-columns:minmax(0,1fr)}.bare main{margin:0 auto;padding-top:48px;max-width:560px}
 @media (max-width:1240px){main.has-rail{grid-template-columns:minmax(0,1fr)}.rail{display:none}.nus{display:block;margin:2px 0 6px}}
 @media (max-width:899px){
@@ -375,10 +376,83 @@ export const LABEL_MAP = Object.freeze([[90, "high"], [70, "medium"], [30, "low"
 const ZONE_DATA = JSON.stringify(ZONES.map((z) => [z.lo, z.hi, z.band, z.label, z.text])).replace(/</g, "\\u003c");
 const LABEL_DATA = JSON.stringify(LABEL_MAP);
 
+// Tab state (owner, 2026-12-07): Coverage and Auxiliary each keep their place for the browser tab's session. This is the
+// state logic alone, over a Storage-like store (sessionStorage in the page; null when storage is blocked: then nothing is
+// kept and every tab tap is a plain link). It is kept as source text (TAB_STATE_JS), embedded in the page script as is,
+// and the tests evaluate that same text, so they run the code the page runs. Not Function.prototype.toString: the
+// deploy bundler keeps names by wrapping inner functions in a helper (__name) that exists only in the Worker bundle,
+// so a function's printed source would throw in the browser. Keys: "zt:s:<tab>" a tab's last place { url, y, a, o } (its URL without src=,
+// the scroll offset, the topmost visible card's id and that card's offset from the viewport top); "zt:go" the place a
+// tab tap is opening { k, url, t }, read once by the next page; "zt:tap" the last tab tap { k, t }.
+//   tap(k, active, now, fresh) a tap on tab k from the page of tab `active` (null elsewhere): two taps on the same tab
+//                              within 350 ms -> { act: "reset", url: its For You } and its place forgotten; so too a second
+//                              tap that a slow load held until the tab's new page showed (fresh: this page has been up
+//                              350 ms or less, the first tap under 5 s ago); one tap on the tab already open
+//                              -> { act: "top" }; else { act: "go", url } (its saved place, or its For You).
+//   start(type, path, search, now)  on load: a reload (type "reload") or a home-screen launch (src=home) forgets both tabs
+//                              and returns null; else the place to restore when this load is the tab tap's "go", else null.
+//   save(k, url, y, a, o), get(k), clear(k), keyOf(path), clean(path, search).
+export const TAB_STATE_JS = `function tabState(store) {
+  var PATHS = { coverage: "/p/coverage", aux: "/p/aux" };
+  var read = function (k) {
+    if (!store) return null;
+    try { var v = JSON.parse(store.getItem("zt:" + k) || "null"); return v && typeof v === "object" ? v : null; } catch (_) { return null; }
+  };
+  var write = function (k, v) {
+    if (!store) return;
+    try { if (v === null) store.removeItem("zt:" + k); else store.setItem("zt:" + k, JSON.stringify(v)); } catch (_) {}
+  };
+  var keyOf = function (path) { return path === PATHS.coverage ? "coverage" : path === PATHS.aux ? "aux" : null; };
+  var clean = function (path, search) {
+    var q = new URLSearchParams(search || "");
+    q.delete("src");
+    var s = q.toString();
+    return path + (s ? "?" + s : "");
+  };
+  var mine = function (k, url) { return typeof url === "string" && !!PATHS[k] && (url === PATHS[k] || url.indexOf(PATHS[k] + "?") === 0); };
+  var num = function (v) { var n = Math.round(Number(v)); return isFinite(n) ? n : 0; };
+  var get = function (k) { var s = read("s:" + k); return s && mine(k, s.url) ? s : null; };
+  var clear = function (k) { write("s:" + k, null); };
+  return {
+    PATHS: PATHS, keyOf: keyOf, clean: clean, get: get, clear: clear,
+    save: function (k, url, y, a, o) {
+      if (!mine(k, url)) return;
+      write("s:" + k, { url: url, y: Math.max(0, num(y)), a: typeof a === "string" ? a : "", o: num(o) });
+    },
+    start: function (type, path, search, now) {
+      var go = read("go");
+      write("go", null);
+      if (type === "reload" || new URLSearchParams(search || "").get("src") === "home") {
+        clear("coverage"); clear("aux"); write("tap", null);
+        return null;
+      }
+      var k = keyOf(path);
+      if (!k || !go || go.k !== k || go.url !== clean(path, search) || !(now - go.t >= 0 && now - go.t < 15000)) return null;
+      var s = get(k);
+      return s && s.url === go.url ? s : null;
+    },
+    tap: function (k, active, now, fresh) {
+      var last = read("tap");
+      var gap = last && last.k === k ? now - last.t : -1;
+      if (gap >= 0 && (gap <= 350 || (fresh === true && k === active && gap < 5000))) {
+        write("tap", null); write("go", null); clear(k);
+        return { act: "reset", url: PATHS[k] };
+      }
+      write("tap", { k: k, t: now });
+      if (k === active) return { act: "top" };
+      var s = get(k);
+      if (s) { write("go", { k: k, url: s.url, t: now }); return { act: "go", url: s.url }; }
+      write("go", null);
+      return { act: "go", url: PATHS[k] };
+    },
+  };
+}`;
+
 // The page script (progressive enhancement; every feature works or degrades with JavaScript off):
 //   - the Grade panel: slider, steppers, Reset, the growing note, and the JSON post to the label route;
 //   - approved logos fade in over the monograms (GET /p/logo once, then /p/logo/<key>?v=<sha8>);
 //   - Next up: "Show all" in the rail, the phone strip's bottom sheet;
+//   - Coverage and Auxiliary keep their place across tab taps (tabState), and Load more appends in place;
 //   - Lead alerts (web push), inert unless the Brief view drew its panel.
 // XMLHttpRequest, JSON bodies, same origin only. Text is set with textContent only.
 const SCRIPT = `
@@ -419,7 +493,10 @@ const SCRIPT = `
     var b = card.querySelector(".gbtn");
     if (b) b.setAttribute("aria-expanded", on ? "true" : "false");
   };
-  D.querySelectorAll("article.card > .ic").forEach(function (card) {
+  // One card's panel; run for the server's cards and again for the cards the pager appends.
+  var gradeCard = function (card) {
+    if (card.zg) return;
+    card.zg = true;
     var art = card.parentElement;
     var form = card.querySelector("form.gp");
     var gb = card.querySelector(".gbtn");
@@ -548,34 +625,47 @@ const SCRIPT = `
         toast("Graded " + (who ? who.textContent : "") + " " + v + " · " + z[3] + (claude === null ? "" : d === 0 ? " · same as Claude" : " · " + (d > 0 ? "+" : "−") + Math.abs(d) + " vs Claude"));
       });
     });
-  });
+  };
+  D.querySelectorAll("article.card > .ic").forEach(gradeCard);
 
-  // Approved logos fade in over the monogram (no layout shift: the picture's box is fixed).
-  var pics = D.querySelectorAll("[data-logo]");
-  if (pics.length) {
+  // Approved logos fade in over the monogram (no layout shift: the picture's box is fixed). GET /p/logo once per page;
+  // pictures the pager appends later use the same answer.
+  var logoMap = null, logoAsked = false, logoWait = [];
+  var logos = function (pics) {
+    if (!pics.length) return;
+    if (logoMap) { paintLogos(pics); return; }
+    logoWait.push(pics);
+    if (logoAsked) return;
+    logoAsked = true;
     var x = new XMLHttpRequest();
     x.open("GET", "/p/logo");
     x.onload = function () {
       var j = null; try { j = JSON.parse(x.responseText); } catch (_) {}
       var L = j && j.logos;
       if (x.status !== 200 || !L) return;
-      pics.forEach(function (p) {
-        var k = p.getAttribute("data-logo");
-        var m = Object.prototype.hasOwnProperty.call(L, k) ? L[k] : null;
-        if (!m || !m.v) return;
-        var img = new Image();
-        img.alt = ""; img.decoding = "async";
-        img.onload = function () {
-          var w = el("span", "lgw"); w.appendChild(img);
-          p.classList.add(m.bg === "self" ? "fit-cover" : m.fit === "wordmark" ? "fit-word" : "fit-mark", "bg-" + (m.bg || "any"));
-          p.appendChild(w);
-          requestAnimationFrame(function () { w.classList.add("in"); });
-        };
-        img.src = "/p/logo/" + encodeURIComponent(k) + "?v=" + encodeURIComponent(m.v);
-      });
+      logoMap = L;
+      logoWait.forEach(paintLogos); logoWait = [];
     };
     x.send();
-  }
+  };
+  var paintLogos = function (pics) {
+    var L = logoMap;
+    pics.forEach(function (p) {
+      var k = p.getAttribute("data-logo");
+      var m = Object.prototype.hasOwnProperty.call(L, k) ? L[k] : null;
+      if (!m || !m.v) return;
+      var img = new Image();
+      img.alt = ""; img.decoding = "async";
+      img.onload = function () {
+        var w = el("span", "lgw"); w.appendChild(img);
+        p.classList.add(m.bg === "self" ? "fit-cover" : m.fit === "wordmark" ? "fit-word" : "fit-mark", "bg-" + (m.bg || "any"));
+        p.appendChild(w);
+        requestAnimationFrame(function () { w.classList.add("in"); });
+      };
+      img.src = "/p/logo/" + encodeURIComponent(k) + "?v=" + encodeURIComponent(m.v);
+    });
+  };
+  logos(D.querySelectorAll("[data-logo]"));
 
   // Next up: "Show all" in the rail, and the phone strip's bottom sheet.
   D.querySelectorAll(".nu .nu-more").forEach(function (b) {
@@ -613,6 +703,136 @@ const SCRIPT = `
     bd.addEventListener("click", close);
     D.addEventListener("keydown", function (e) { if (e.key === "Escape") close(); });
   }
+
+  // Tab state (tabState above): Coverage and Auxiliary keep their place while this browser tab lives; two quick taps on
+  // a tab open its For You at the top; a reload or a home-screen launch starts clean.
+  var store = null;
+  try { store = window.sessionStorage; store.setItem("zt:t", "1"); store.removeItem("zt:t"); } catch (_) { store = null; }
+  var TS = (${TAB_STATE_JS})(store);
+  var here = TS.keyOf(location.pathname), hold = false, saveT, shown = Date.now();
+  // Back to this page from the back-forward cache: it is the page in view again, so it keeps its place again.
+  window.addEventListener("pageshow", function (e) { if (e.persisted) { shown = Date.now(); hold = false; } });
+  var save = function () {
+    if (!here || hold) return;
+    var a = "", o = 0, cs = D.querySelectorAll("main article.card[id]");
+    for (var i = 0; i < cs.length; i++) { var r = cs[i].getBoundingClientRect(); if (r.bottom > 0) { a = cs[i].id; o = r.top; break; } }
+    TS.save(here, TS.clean(location.pathname, location.search), window.pageYOffset, a, o);
+  };
+  var nav = performance.getEntriesByType && performance.getEntriesByType("navigation")[0];
+  var navType = nav ? nav.type : "";
+  var back = TS.start(navType, location.pathname, location.search, Date.now());
+  // A reload of either tab starts clean on Coverage For You, at the top (the browser would otherwise put the reloaded
+  // page back where it was). The scroll mode goes back to the browser's own before the page is left.
+  if (navType === "reload" && here) {
+    if (location.pathname + location.search !== TS.PATHS.coverage) { hold = true; location.replace(TS.PATHS.coverage); }
+    else {
+      if ("scrollRestoration" in history) {
+        history.scrollRestoration = "manual";
+        window.addEventListener("pagehide", function () { history.scrollRestoration = "auto"; });
+      }
+      var touched = false, toTop = function () { if (!touched) window.scrollTo(0, 0); };
+      ["wheel", "touchstart", "keydown", "mousedown"].forEach(function (t) { window.addEventListener(t, function () { touched = true; }, { passive: true, once: true }); });
+      toTop();
+      requestAnimationFrame(toTop);
+      window.addEventListener("load", function () { toTop(); setTimeout(toTop, 60); });
+    }
+  }
+  if (back && back.y > 0) {
+    var moved = false;
+    var stop = function () { moved = true; };
+    ["wheel", "touchstart", "keydown", "mousedown"].forEach(function (t) { window.addEventListener(t, stop, { passive: true, once: true }); });
+    var place = function () {
+      if (moved) return;
+      var y = back.y, a = back.a ? D.getElementById(back.a) : null;
+      if (a) y = a.getBoundingClientRect().top + window.pageYOffset - back.o;
+      window.scrollTo(0, Math.max(0, y));
+    };
+    place();
+    requestAnimationFrame(place);
+    window.addEventListener("load", place);
+    setTimeout(place, 400);
+  }
+  if (here) {
+    window.addEventListener("scroll", function () { clearTimeout(saveT); saveT = setTimeout(save, 150); }, { passive: true });
+    window.addEventListener("pagehide", save);
+    D.addEventListener("visibilitychange", function () { if (D.visibilityState === "hidden") save(); });
+  }
+  var plain = function (e) { return e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey; };
+  D.addEventListener("click", function (e) {
+    if (plain(e) || !e.target.closest) return;
+    var a = e.target.closest(".tabs > a, .side > a:not(.brand)");
+    var k = a ? TS.keyOf(a.pathname) : null;
+    if (!k || a.search) return;
+    e.preventDefault();
+    var now = Date.now(), r = TS.tap(k, here, now, now - shown <= 350);
+    if (r.act === "top") { window.scrollTo({ top: 0, behavior: reduce ? "auto" : "smooth" }); return; }
+    // A reset of the open tab keeps nothing of this page; any other tap first keeps this tab's place.
+    if (r.act === "reset" && k === here) hold = true; else save();
+    location.assign(r.url);
+  });
+
+  // The pager in place: GET the link's own page (XMLHttpRequest, a parsed document), append the cards this page does
+  // not have yet before the pager, swap the pager for the new one, and keep the scroll. Any failure follows the link.
+  var listNode = function (n) { return n.nodeType === 1 && (n.matches("article.card") || n.matches("div.group") || n.matches("details.dups")); };
+  D.addEventListener("click", function (e) {
+    if (plain(e) || !e.target.closest) return;
+    var a = e.target.closest("p.pager > a.loadmore");
+    if (!a) return;
+    e.preventDefault();
+    if (a.getAttribute("aria-busy") === "true") return;
+    var href = a.getAttribute("href"), pager = a.parentNode, col = pager.parentNode, had = D.activeElement === a;
+    a.setAttribute("aria-busy", "true");
+    a.textContent = "Loading…";
+    var want = a.href, x = new XMLHttpRequest();
+    var fail = function () { location.href = href; };
+    x.open("GET", href);
+    x.responseType = "document";
+    x.timeout = 20000;
+    x.onerror = fail;
+    x.ontimeout = fail;
+    x.onload = function () { try { grow(x.status === 200 && x.responseURL === want ? x.response : null); } catch (_) { fail(); } };
+    x.send();
+    var grow = function (nd) {
+      var ncol = nd && nd.querySelector("main .col");
+      if (!ncol) throw new Error("page");
+      var have = {};
+      col.querySelectorAll("article.card[id]").forEach(function (c) { have[c.id] = true; });
+      var list = Array.prototype.filter.call(ncol.children, listNode);
+      var last = -1;
+      list.forEach(function (n, i) { if (n.matches("article.card") && have[n.id]) last = i; });
+      if (last < 0) throw new Error("list");
+      var add = [], skip = true;
+      list.slice(last + 1).forEach(function (n) {
+        if (n.matches("article.card")) { skip = !!have[n.id]; if (!skip) add.push(n); }
+        else if (n.matches("details.dups")) { if (!skip) add.push(n); }
+        else { skip = false; add.push(n); }
+      });
+      // A day or band header with no new card under it is left out.
+      add = add.filter(function (n, i) { return !n.matches("div.group") || (add[i + 1] && add[i + 1].matches("article.card")); });
+      var heads = col.querySelectorAll(":scope > div.group");
+      if (add[0] && add[0].matches("div.group") && heads.length && heads[heads.length - 1].textContent === add[0].textContent) add.shift();
+      var nPager = null;
+      Array.prototype.forEach.call(ncol.children, function (n) { if (n.matches("p:not(.line-note)") && n.querySelector(":scope > a.loadmore")) nPager = n; });
+      add.forEach(function (n) { col.insertBefore(D.adoptNode(n), pager); });
+      if (nPager) pager.replaceWith(D.adoptNode(nPager)); else pager.remove();
+      var tile = D.querySelector(".rail .kpis"), nTile = nd.querySelector(".rail .kpis");
+      if (tile && nTile) tile.closest(".panel").replaceWith(D.adoptNode(nTile.closest(".panel")));
+      add.forEach(function (n) {
+        if (!n.matches("article.card")) return;
+        var ic = n.querySelector(":scope > .ic");
+        if (ic) gradeCard(ic);
+        logos(n.querySelectorAll("[data-logo]"));
+      });
+      try { history.replaceState(history.state, "", href); } catch (_) {}
+      save();
+      if (had) {
+        var first = null;
+        for (var i = 0; i < add.length && !first; i++) if (add[i].matches("article.card")) first = add[i].querySelector(".hl a") || add[i].querySelector("a, button:not([hidden])");
+        var f = first || (nPager && nPager.querySelector("a"));
+        if (f) f.focus({ preventScroll: true });
+      }
+    };
+  });
 })();
 // Lead alerts (web push, Part E). Inert unless the page holds the panel, which the
 // Brief view renders only while push is on and the viewer signed in through Access.
