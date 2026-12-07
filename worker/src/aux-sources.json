@@ -2394,6 +2394,12 @@
         "ONDS"
       ]
     },
+    "ssen_news": {
+      "entity": "ssen_news",
+      "name": "SSEN newsroom",
+      "status": "public",
+      "lane": "public_adjacent"
+    },
     "standardbots": {
       "entity": "standardbots",
       "name": "Standard Bots",
