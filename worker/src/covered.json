@@ -173,6 +173,12 @@
     "aglt_events": "AGLT"
   },
   "counterparty": {
+    "ssen_news": {
+      "role": "customer",
+      "affects": [
+        "ONDS"
+      ]
+    },
     "volvo_autonomous": {
       "role": "relationship",
       "affects": [
@@ -2070,6 +2076,7 @@
     "spaceeyes": "mckinleyspac.com",
     "spai_decks": "safeprogroup.com",
     "spire": "spire.com",
+    "ssen_news": "ssen.co.uk",
     "standardbots": "standardbots.com",
     "starship": "starship.xyz",
     "strategy": "contentstack.io",
