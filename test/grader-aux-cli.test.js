@@ -538,6 +538,27 @@ test("rubric/auxiliary.md: the big-company list caps only outside the Matters li
   assert.match(big[2], /AI data-center capacity or GPU-cloud contracts/);
 });
 
+// Owner ruling 2026-12-07: the higher of importance to the coverage and the company's own merits;
+// own merits alone stop at Digest, and nothing scores lower than before.
+test("rubric/auxiliary.md: own merits raise only, and alone reach at most Digest", () => {
+  assert.match(auxMd, /\*\*The score is the higher of two readings\*\* \(owner:2026-12-07/);
+  const own = auxMd.slice(auxMd.indexOf("### Own merits (owner:2026-12-07)"), auxMd.indexOf("## 4. Stage and certainty"));
+  assert.ok(own.length > 100, "own-merits section inside section 3");
+  assert.ok(own.includes('"Auxiliary names can be graded based on their merits AND relativity of importance to my coverage instead of just relativity."'));
+  assert.match(own, /\*\*Raise-only\.\*\* No auxiliary item scores lower than \(a\)/);
+  assert.match(own, /Own merits alone reach at most 89\. Lead \(90-100\) still needs \(a\)/);
+  assert.match(own, /Section 4 \(stage and certainty/);
+  assert.match(auxMd, /\*\*\(a\) importance to the coverage\*\*, the full grade sections 3-5 gave before version 1\.6, ladder included/);
+  assert.match(own, /never re-score \(a\) down for lack of a covered link/);
+  assert.match(own, /media analysis or framing pieces[^\n]*report no new concrete event/);
+  assert.match(own, /\*\*Financing\*\* large against its market value or last valuation \(not against its revenue\)/);
+  for (const line of [/^- \*\*peers\.md overrides this ladder[^\n]*These caps bind reading \(a\) only/m, /^- \*\*Big companies\.\*\*[^\n]*The 0-39 cap binds reading \(a\) only/m]) assert.match(auxMd, line);
+  const rows = [...own.matchAll(/^\| (?!Item|---)[^|]+ \| [^|]+ \| [^|]+ \| (\d+) `([a-z_]+)`/gm)];
+  assert.equal(rows.length, 5, "five worked examples");
+  for (const [, score, reason] of rows) assert.ok(Number(score) <= 89 && ["material", "noise", "promotional"].includes(reason), `${score} ${reason}`);
+  assert.match(auxMd, /Optional extras: [^\n]*`own_merits`/);
+});
+
 test("rubric/auxiliary.md uses the API's reason flags, bands and output fields", () => {
   const table = auxMd.slice(auxMd.indexOf("| `reason:` |"));
   const reasons = [...table.matchAll(/^\| `([a-z_]+)` \|/gm)].map((m) => m[1]);
@@ -649,7 +670,7 @@ test("rubric and GRADER.md: relations are optional, evidence-bound and printed a
     assert.match(s, /`WARN` line/);
   }
   assert.match(core, /^Version 3\.5, /m);
-  assert.match(auxMd, /^Version 1\.5, /m);
+  assert.match(auxMd, /^Version 1\.6, /m);
   const sec10 = core.slice(core.indexOf("## 10. Output contract"), core.indexOf("## 11."));
   assert.match(sec10, /^- \*\*relations:\*\* optional/m);
   const relations = sec10.slice(sec10.indexOf("### Relations"));
