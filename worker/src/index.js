@@ -454,8 +454,8 @@ async function submitGrades(env, body, role) {
 const SHOWN_GRADE = `(SELECT MAX(gt.id) FROM grades gt WHERE gt.item_id = i.id AND gt.ticker = ?
          AND (gt.ticker = i.ticker OR gt.run_id IS (SELECT run_id FROM grades WHERE id = i.grade_id)))`;
 
-// Lead items (and owner-High cards, Z13) first seen in the last PIN_LEAD_HOURS come first, then newest.
-const PIN_LEAD_HOURS = 72;
+// Lead items (and owner-High cards, Z13) first seen in the last PIN_LEAD_HOURS (36, owner 2026-12-07) come first, then newest.
+const PIN_LEAD_HOURS = 36;
 // The feed shows today's universe only: a ticker dropped from covered.json
 // leaves the app with its old items (owner, 2026-11-23).
 const IN_UNIVERSE = universeSql(COVERED.tickers);

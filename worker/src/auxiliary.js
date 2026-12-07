@@ -50,7 +50,7 @@ export const AUX_MAX_CLAIM = 40;
 const AUX_DEFAULT_CLAIM = 30;
 export const AUX_REASONS = ["material", "minor", "noise", "stale", "duplicate", "covered_name", "off_topic", "promotional", "insufficient_evidence"];
 export const DIRECTIONS = ["+", "-", "±"];
-const PIN_LEAD_HOURS = 72;
+const PIN_LEAD_HOURS = 36;
 const STATS_ENTITY_DAYS = 30;
 
 // --- Ingest -----------------------------------------------------------------
