@@ -51,6 +51,9 @@
 //           admin: events and their cards, never a text body; view=tile; 409 while off) (earnings-api.js)
 //   earnings: POST /v1/earnings/action (app, admin: paste a URL, mark a summary wrong, regenerate, set the call time;
 //           409 while off) (earnings-actions.js)
+//   grader fast lane: the last cron stage starts the grader routine early when priority rows wait (grader-fire.js;
+//           switch GRADER_FIRE off | dry | on, off when unset; secrets GRADER_FIRE_URL, GRADER_FIRE_TOKEN); while on,
+//           GET /v1/ops carries grader_fire
 import COVERED from "./covered.json";
 import { RUBRIC_VERSION, CORE, COMPANIES, PEERS, AUX_RUBRIC, AUX_RUBRIC_VERSION, INDUSTRY } from "./rubric.generated.js";
 import { ingest } from "./ingest.js";
@@ -151,6 +154,7 @@ import { logoAdmin } from "./logo-admin.js"; // Eclipse: approve a portal logo (
 import { answerKeyTick, isAnswerKeyTick } from "./answer-key.js"; // the owner's answer key, record only (never read by a grader route)
 import { buildHonestCalibration } from "./owner-monitor.js"; // the honest calibration for the app and admin (GET /v1/calibration)
 import { lessonArm, lessonsBlock, logArm, numberedOf } from "./owner-number.js"; // OWNER_NUMBER: the owner's number on the grader's lessons (off: today's label routes)
+import { graderFireTick } from "./grader-fire.js"; // GRADER_FIRE: the grader fast lane, last cron stage (off unless GRADER_FIRE is on or dry)
 import { ownerGradesOn, hasOwnerScore, parseOwnerScore, storedOwnerLabel, ownerLiftOf, scaleRoute, tuneStateRoute, overOwnerBudget, ownerFloorSql } from "./owner-grades.js"; // Owner grades 1-100, upward only (dark: OWNER_GRADES=on)
 
 // Exported for the /v1 auth walk (test/v1-auth-walk.test.js); no behaviour change.
@@ -1155,6 +1159,9 @@ export default {
       // EARNINGS: earnings release detection, transcript polling and routine fires (earnings-tick.js): silent, bounded, fail-open; off unless EARNINGS is detect or summarize.
       try { const r = await earningsTick(env, { now: event.scheduledTime }); if (r.ran && r.changed) console.log("earnings", JSON.stringify(r)); }
       catch (e) { console.warn("earnings unavailable", String(e?.message || e).slice(0, 200)); }
+      // GRADER_FIRE: start the grader routine early for priority rows (grader-fire.js); off (the default): no statement and no log.
+      try { const r = await graderFireTick(env); if (r.ran && r.changed) console.log("grader fire", JSON.stringify(r)); }
+      catch (e) { console.warn("grader fire unavailable", String(e?.message || e).slice(0, 200)); }
     })());
   },
 };

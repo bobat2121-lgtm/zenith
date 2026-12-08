@@ -13,7 +13,6 @@
     { "key": "twentyone", "basis": "rubric/peers.json" }
   ],
   "ONDS": [
-    { "key": "aevex", "basis": "rubric/peers.json" },
     { "key": "epirus", "basis": "rubric/peers.json" },
     { "key": "gecko", "basis": "rubric/peers.json" },
     { "key": "perennial", "basis": "rubric/peers.json" },
