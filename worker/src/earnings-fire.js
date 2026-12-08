@@ -119,7 +119,12 @@ export function fireSecrets(env) {
 
 // One POST to the routine's fire URL. -> { outcome: sent|auth|rate_limited|error, http_status, session_id }
 // Never throws; abandons the request at timeoutMs even when the fetch ignores the abort.
-export async function sendFire({ url, token }, eventId, stage, { fetchImpl = fetch, timeoutMs = FIRE_TIMEOUT_MS } = {}) {
+export function sendFire(secrets, eventId, stage, opts = {}) {
+  return postFire(secrets, `event=${Number(eventId)} stage=${stage}`, opts);
+}
+
+// The POST itself, with any routine's URL and token (the grader fast lane, grader-fire.js, sends its own fixed text).
+export async function postFire({ url, token }, text, { fetchImpl = fetch, timeoutMs = FIRE_TIMEOUT_MS } = {}) {
   const ac = new AbortController();
   let timer;
   const timedOut = new Promise((res) => { timer = setTimeout(() => { try { ac.abort(); } catch { /* ignore */ } res({ outcome: "error", http_status: null, session_id: null }); }, timeoutMs); });
@@ -127,7 +132,7 @@ export async function sendFire({ url, token }, eventId, stage, { fetchImpl = fet
     const res = await fetchImpl(url, {
       method: "POST",
       headers: { "Authorization": `Bearer ${token}`, "anthropic-beta": FIRE_BETA, "anthropic-version": FIRE_API_VERSION, "Content-Type": "application/json" },
-      body: JSON.stringify({ text: `event=${Number(eventId)} stage=${stage}` }),
+      body: JSON.stringify({ text: String(text) }),
       redirect: "manual",
       signal: ac.signal,
     });
