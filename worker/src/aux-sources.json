@@ -1155,6 +1155,26 @@
         "PL"
       ]
     },
+    "google_suncatcher_blog": {
+      "entity": "google_suncatcher",
+      "name": "Alphabet / Google (GOOGL)",
+      "status": "public",
+      "lane": "public_adjacent",
+      "coverage_subject": true,
+      "affects": [
+        "PL"
+      ]
+    },
+    "google_suncatcher_research": {
+      "entity": "google_suncatcher",
+      "name": "Alphabet / Google (GOOGL)",
+      "status": "public",
+      "lane": "public_adjacent",
+      "coverage_subject": true,
+      "affects": [
+        "PL"
+      ]
+    },
     "govinfo_committee_reports": {
       "entity": "govinfo_crpt",
       "name": "Congressional committee reports",
@@ -1869,11 +1889,51 @@
       "status": "private",
       "lane": "private_adjacent"
     },
+    "nvidia_space_compute": {
+      "entity": "nvidia",
+      "name": "NVIDIA (NVDA)",
+      "status": "public",
+      "lane": "public_adjacent",
+      "coverage_subject": true,
+      "affects": [
+        "PL"
+      ]
+    },
     "ocado": {
       "entity": "ocado",
       "name": "Ocado Group (LSE: OCDO)",
       "status": "public",
       "lane": "public_adjacent"
+    },
+    "odc_dcd": {
+      "entity": "odc_dcd",
+      "name": "DatacenterDynamics",
+      "status": "program",
+      "lane": "strategic_noncompany",
+      "coverage_subject": true,
+      "affects": [
+        "PL"
+      ]
+    },
+    "odc_spacenews": {
+      "entity": "odc_spacenews",
+      "name": "SpaceNews",
+      "status": "program",
+      "lane": "strategic_noncompany",
+      "coverage_subject": true,
+      "affects": [
+        "PL"
+      ]
+    },
+    "odc_viasatellite": {
+      "entity": "odc_viasatellite",
+      "name": "Via Satellite",
+      "status": "program",
+      "lane": "strategic_noncompany",
+      "coverage_subject": true,
+      "affects": [
+        "PL"
+      ]
     },
     "oira_reviews": {
       "entity": "oira",
@@ -2347,6 +2407,12 @@
       "lane": "public_adjacent",
       "sec": true,
       "record": true
+    },
+    "spacex_starmind": {
+      "entity": "spacex",
+      "name": "SpaceX (private)",
+      "status": "private",
+      "lane": "private_adjacent"
     },
     "spai_rel": {
       "entity": "spai_rel",

@@ -214,6 +214,8 @@ export const FILTER_ADAPTERS = [
   "discovery_drain", "outlet_feed", "ctech_tag", "outlet_sitemap",
   // A name match on the SEC's latest Form D feed (filers naming a holding of a covered fund).
   "edgar_formd_names",
+  // A title-filtered WordPress REST site search on an outlet (odc_spacenews, Dec 2026).
+  "wp_search",
 ];
 // A source routed by its title's leading tag (phase 5): config.tagAffects === true.
 export const isTagAffects = (s) => s?.config?.tagAffects === true;

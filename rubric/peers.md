@@ -1,6 +1,6 @@
 # Peer notes — other-lane companies
 
-Short notes for the 167 companies news-monitor tracks outside the covered lane
+Short notes for the 168 companies news-monitor tracks outside the covered lane
 (competitors, customers, partners, bellwethers). Use them when an item about a covered
 company names one of these companies. A peer's own news counts for a covered company
 only through an explicit link (see core.md, read-through boundary).
@@ -566,7 +566,7 @@ Direction: **+** partner / customer / validation · **−** competitor · **±**
 - **Matters:** Little direct; sector context only: NHTSA exemption for no-steering-wheel vehicles, recalls or crashes, Uber Las Vegas/LA rollout, paid-service launch timing.
 - **Usually noise:** Journal explainers, free-ride area expansions, events, hiring, Las Vegas Strip marketing.
 
-## Private companies (62)
+## Private companies (63)
 
 ### Alianza (private)
 - **Reads through to:** CXDO ± (Owns the end-of-life Metaswitch base, the main source of Crexendo's licensee wins)
@@ -836,6 +836,12 @@ Direction: **+** partner / customer / validation · **−** competitor · **±**
 - **Matters:** SafePointe wins at EVLV or XTRAF accounts (core §9 rule 4), ShotSpotter city cancellations or renewals.
 - **Usually noise:** Crimes-solved stories, case studies and product webinars.
 - **Status:** Taken private by Transom Capital 2026-11-18; removed from coverage 2026-11-20
+
+### SpaceX (private)
+- **Reads through to:** PL + (Starmind orbital data centers (FCC grant 2026-11-25, NVIDIA Kyber Galaxy) advance the orbital-compute market Planet serves with Google's Suncatcher)
+- **Matters:** Starmind orbital data centers: FCC authorizations, modifications and milestone filings, first launches and on-orbit demos, compute partners (NVIDIA Kyber Galaxy) and customers; Transporter and Bandwagon rideshare changes that carry Planet satellites.
+- **Usually noise:** Starlink consumer pricing and country launches, routine Falcon 9 and Starlink launches, crew-mission recaps, executive commentary with no filing, launch or contract.
+- **Status:** SpaceX's own updates feed and its Starmind filter join this entity; xAI keeps its own entry.
 
 ### Starship Technologies (private)
 - **Reads through to:** SERV − (Sidewalk-robot rival; Uber Eats global deal targets U.S. cities by 2027)
