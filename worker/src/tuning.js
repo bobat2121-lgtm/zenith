@@ -21,6 +21,7 @@ import { isRecordSource } from "./records.js";
 import { storyKeys, storyDedupOn, STORY_WINDOW_DAYS } from "./story.js";
 // Phase 2: the golden-set replay line (replay.js replayOps).
 import { replayOps } from "./replay.js";
+import { graderFireOps } from "./grader-fire.js"; // GRADER_FIRE: the fast lane on /v1/ops, only while on or dry
 // Phase 3: grader health moved to an import-free module (grader-health.js).
 import { expectedEvery, runGaps, graderStatus, openGap } from "./grader-health.js";
 
@@ -420,5 +421,7 @@ export async function ops(env, { now = Date.now() } = {}) {
   // {armed: {kind, scope, rubric_version, n_graded, n_items} | null,
   //  last: {kind, status, finished_at, verdict} | null}; null before migration 0018.
   const replay = await replayOps(db);
-  return json({ grader, replay, as_of: nowIso(now) });
+  // GRADER_FIRE (grader-fire.js): off, no statement and no key.
+  const fire = await graderFireOps(env, { now });
+  return json({ grader, replay, ...(fire ? { grader_fire: fire } : {}), as_of: nowIso(now) });
 }
