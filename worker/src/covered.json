@@ -1498,6 +1498,48 @@
         "DPRO"
       ]
     },
+    "spacex_starmind": {
+      "role": "program",
+      "affects": [
+        "PL"
+      ]
+    },
+    "google_suncatcher_research": {
+      "role": "program",
+      "affects": [
+        "PL"
+      ]
+    },
+    "google_suncatcher_blog": {
+      "role": "program",
+      "affects": [
+        "PL"
+      ]
+    },
+    "nvidia_space_compute": {
+      "role": "program",
+      "affects": [
+        "PL"
+      ]
+    },
+    "odc_spacenews": {
+      "role": "program",
+      "affects": [
+        "PL"
+      ]
+    },
+    "odc_viasatellite": {
+      "role": "program",
+      "affects": [
+        "PL"
+      ]
+    },
+    "odc_dcd": {
+      "role": "program",
+      "affects": [
+        "PL"
+      ]
+    },
     "flightbrief_blue_uas": {
       "role": "program",
       "affects": [
@@ -2075,6 +2117,7 @@
     "soun_presentations": "soundhound.com",
     "soun_releases": "soundhound.com",
     "spaceeyes": "mckinleyspac.com",
+    "spacex_starmind": "spacex.com",
     "spai_decks": "safeprogroup.com",
     "spire": "spire.com",
     "ssen_news": "ssen.co.uk",

@@ -143,7 +143,12 @@ test("the committed aux-sources.json agrees with covered.json and the spec's spo
   // Wide-net catalog sync: +widenet_covered, widenet_rivals (tag-routed wide-net drains; widenet_industry is a plain program source), so 145.
   // Holdings wave 1: +3 filtered feeds about a covered fund's holdings (an FPDS vendor feed, a partner feed, the Form D name match), so 148.
   // Blue UAS: +4 FlightBrief program sources (the Blue UAS and NDAA feed, the covered-name feed, and the Framework and Cleared List diffs), so 152.
-  assert.equal(Object.values(aux.sources).filter((e) => e.coverage_subject).length, 152);
+  // Orbital compute (Dec 8 2026): +6 filtered PL program feeds (two Google blogs, NVIDIA's releases, SpaceNews, Via Satellite,
+  // DatacenterDynamics); spacex_starmind is SpaceX's own channel, a plain auxiliary name. So 158.
+  assert.equal(Object.values(aux.sources).filter((e) => e.coverage_subject).length, 158);
+  assert.deepEqual(cs("odc_spacenews"), ["odc_spacenews", "SpaceNews", "program", true, ["PL"]], "wp_search is a filter adapter");
+  assert.deepEqual(cs("nvidia_space_compute"), ["nvidia", "NVIDIA (NVDA)", "public", true, ["PL"]]);
+  assert.deepEqual([auxRoute("spacex_starmind").entity_key, auxRoute("spacex_starmind").coverage_subject], ["spacex", undefined]);
   assert.deepEqual(cs("flightbrief_blue_uas"), ["flightbrief_blue_uas", "FlightBrief", "program", true, ["UMAC", "RCAT", "ONDS", "PUSA", "DPRO"]]); // +fedreg_bis_ai_compute, grrr_policy (GRRR program sources); +4 drv_ drone group program sources; +4 drv_ defense budget sources (Phase 1a.2); +12 legistar_* fan-out, +fedreg_fcc_space (Phase 0 nm-sources); +7 fpds_* vendor-UEI keys (Phase 1 FPDS); +txdmv_av_authorizations (Phase 2 TxDMV register); +legistar_fanout (Phase 4 Legistar fan-out), +fmcsa_inspections, fmcsa_census (Phase 4 FMCSA registers); +oira_reviews, govinfo_committee_reports (Phase 4 OIRA and committee-report registers)
   assert.deepEqual([auxRoute("legistar_fresno").coverage_subject, auxRoute("legistar_fresno").affects], [true, ["AXON", "SERV", "EVLV", "XTRAF"]]);
   assert.deepEqual(auxRoute("fedreg_fcc_space").affects, ["PL", "SATL"]);
