@@ -1705,6 +1705,13 @@
         "RCAT"
       ]
     },
+    "aevex": {
+      "role": "relationship",
+      "affects": [
+        "RCAT",
+        "ONDS"
+      ]
+    },
     "metaplanet": {
       "role": "rival",
       "affects": [
@@ -1736,12 +1743,6 @@
       "role": "rival",
       "affects": [
         "MSTR"
-      ]
-    },
-    "aevex": {
-      "role": "rival",
-      "affects": [
-        "ONDS"
       ]
     },
     "epirus": {
