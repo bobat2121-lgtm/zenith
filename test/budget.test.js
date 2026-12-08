@@ -571,11 +571,11 @@ test("B-T29 rescue drops a pick with a live exact copy and reports has_live_copy
 test("B-T30 story_release: a dry run reports; a real run turns story_dup rows into held rescue rows (at most limit, muted sources skipped) with one audit row; story_dup is not a rescue reason", async () => {
   assert.ok(!RESCUE_REASONS.includes("story_dup"));
   const env = storyEnv();
-  seedPolls(env, "volvo_autonomous", "aur_rel", "volvo", "aevex", "managed_widgetco_news");
+  seedPolls(env, "volvo_autonomous", "aur_rel", "volvo", "kratos", "managed_widgetco_news");
   const c = nmRow(env, { source_key: "volvo_autonomous", first_seen: iso(5 * DAY) });
   const d = [nmRow(env, { source_key: "aur_rel", first_seen: iso(4 * DAY) }), nmRow(env, { source_key: "aur_rel", first_seen: iso(3 * DAY) }),
     nmRow(env, { source_key: "volvo", first_seen: iso(2 * DAY) })];
-  nmRow(env, { source_key: "aevex", first_seen: iso(3 * DAY), url: "https://news.example.com/rel/1", title: "AEVEX opens a test range" });
+  nmRow(env, { source_key: "kratos", first_seen: iso(3 * DAY), url: "https://news.example.com/rel/1", title: "Kratos opens a test range" });
   const y = nmRow(env, { source_key: "managed_widgetco_news", first_seen: iso(2 * DAY), url: "https://news.example.com/rel/1", title: "Widgetco range story" });
   await ingest(env);
   await ingestAux(env);

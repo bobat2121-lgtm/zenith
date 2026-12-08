@@ -92,8 +92,8 @@ test("B-T15 text guard across batches: a stored canonical with only a feed summa
 
 test("B-T16 aux: a managed-lane and a code-lane copy of one URL under two entity keys merge; coverage keeps one URL, and one accession, under two tickers", async () => {
   const env = newEnv();
-  seed(env, "aevex", "managed_widgetco_news", "volvo_autonomous", "rcat_rel");
-  const x = nm(env, { source_key: "aevex", first_seen: ago(2 * DAY), url: "https://news.example.com/story/acme-deal/?utm_source=feed", title: "AEVEX and Acme team up on a drone deal" });
+  seed(env, "kratos", "managed_widgetco_news", "volvo_autonomous", "rcat_rel");
+  const x = nm(env, { source_key: "kratos", first_seen: ago(2 * DAY), url: "https://news.example.com/story/acme-deal/?utm_source=feed", title: "Kratos and Acme team up on a drone deal" });
   const y = nm(env, { source_key: "managed_widgetco_news", first_seen: ago(DAY), url: "http://www.news.example.com/story/acme-deal", title: "Widgetco newsroom: partner deal announced today" });
   await ingestAux(env);
   assert.equal(auxRow(env, x).state, "pending");
@@ -222,10 +222,10 @@ test("B-T20 gate precedence: a copy the gate would admit seed_fresh or source_ca
 
 test("B-T21 a story_dup row is never claimed, shown, released, counted or fetched", async () => {
   const env = newEnv();
-  seed(env, "volvo_autonomous", "aur_rel", "aevex", "managed_widgetco_news");
+  seed(env, "volvo_autonomous", "aur_rel", "kratos", "managed_widgetco_news");
   const a = nm(env, { source_key: "volvo_autonomous", first_seen: ago(2 * HOUR), url: "https://news.example.com/canon/1" });
   const b = nm(env, { source_key: "aur_rel", first_seen: ago(HOUR), url: "https://news.example.com/copy/1" });
-  const x = nm(env, { source_key: "aevex", first_seen: ago(2 * HOUR), url: "https://news.example.com/aux/1", title: "AEVEX opens a test range" });
+  const x = nm(env, { source_key: "kratos", first_seen: ago(2 * HOUR), url: "https://news.example.com/aux/1", title: "Kratos opens a test range" });
   const y = nm(env, { source_key: "managed_widgetco_news", first_seen: ago(HOUR), url: "https://news.example.com/aux/1/", title: "Widgetco range news story" });
   await ingest(env);
   await ingestAux(env);
@@ -340,10 +340,10 @@ test("B-T24 query plans: findCanonicals, the ops story count and the orphan SELE
 
 test("B-T25 ingest never prepares a non-SELECT on NEWS and never calls fetch", async () => {
   const env = newEnv();
-  seed(env, "volvo_autonomous", "aur_rel", "aevex", "managed_widgetco_news");
+  seed(env, "volvo_autonomous", "aur_rel", "kratos", "managed_widgetco_news");
   nm(env, { source_key: "volvo_autonomous", first_seen: ago(2 * HOUR) });
   nm(env, { source_key: "aur_rel", first_seen: ago(HOUR) });
-  nm(env, { source_key: "aevex", first_seen: ago(2 * HOUR), url: "https://news.example.com/aux/9" });
+  nm(env, { source_key: "kratos", first_seen: ago(2 * HOUR), url: "https://news.example.com/aux/9" });
   nm(env, { source_key: "managed_widgetco_news", first_seen: ago(HOUR), url: "https://news.example.com/aux/9" });
   const news = env.NEWS;
   const guarded = {
@@ -410,7 +410,7 @@ test("B-T32 ops backlog.story counts held_today and held_14d per table; double_g
   const env = newEnv();
   const add = (table, firstSeen, reason = "story_dup") => env.DB.db.prepare(table === "items"
     ? `INSERT INTO items (nm_rowid, source_key, ticker, url, title, nm_first_seen, ingested_at, state, skip_reason) VALUES (?, 'volvo_autonomous', 'AUR', ?, 'x', ?, ?, 'skipped', ?)`
-    : `INSERT INTO aux_items (nm_rowid, source_key, entity_key, entity_name, status, url, title, nm_first_seen, ingested_at, state, skip_reason) VALUES (?, 'aevex', 'aevex', 'AEVEX', 'public', ?, 'x', ?, ?, 'skipped', ?)`)
+    : `INSERT INTO aux_items (nm_rowid, source_key, entity_key, entity_name, status, url, title, nm_first_seen, ingested_at, state, skip_reason) VALUES (?, 'kratos', 'kratos', 'Kratos', 'public', ?, 'x', ?, ?, 'skipped', ?)`)
     .run(++seq + 500_000, `https://news.example.com/ops/${seq}`, firstSeen, ago(0), reason);
   const todayStart = `${new Date().toISOString().slice(0, 10)}T00:00:00.000Z`;
   add("items", todayStart);
@@ -470,7 +470,7 @@ test("B-T34 POST /v1/admin/story-backfill: admin only; keys for live rows of the
   const old = id(5, ago(20 * DAY));
   const short = id(6, ago(DAY), "pending", null, "Acme deal");
   env.DB.db.prepare(`INSERT INTO aux_items (nm_rowid, source_key, entity_key, entity_name, status, url, title, nm_first_seen, ingested_at, state)
-    VALUES (710001, 'aevex', 'aevex', 'AEVEX', 'public', 'https://news.example.com/bf/aux', ?, ?, ?, 'pending')`).run(T, ago(DAY), ago(0));
+    VALUES (710001, 'kratos', 'kratos', 'Kratos', 'public', 'https://news.example.com/bf/aux', ?, ?, ?, 'pending')`).run(T, ago(DAY), ago(0));
   for (const role of ["app", "grader"]) assert.equal((await request(worker, env, "POST", "/v1/admin/story-backfill", { role, body: { kind: "coverage" } })).status, 403);
   assert.equal((await request(worker, env, "POST", "/v1/admin/story-backfill", { body: { kind: "both" } })).status, 400);
   let r = await request(worker, env, "POST", "/v1/admin/story-backfill", { body: { kind: "coverage", limit: 2 } });
