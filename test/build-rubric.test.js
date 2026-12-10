@@ -267,3 +267,39 @@ test("T1c: CANDIDATE_SCOPE is full for core, sheets for a body or industry_links
   assert.deepEqual(scopeOf({ "companies/SYM.md": SHEET2().replace("aliases: [SYM Co]", "aliases: [SYM Co, Sym Inc]") }, "--declare=SYM=front_matter"),
     { scope: "guards", tickers: ["SYM"] });
 }));
+
+test("OWN_NAMES: null without rubric/own-names.json; bundled without its notes; --strict refuses a missing ticker, a key account, a program, a bare generic word or an unknown context", () => {
+  const root = tempRoot();
+  const strict = () => spawnSync(process.execPath, [SCRIPT, `--root=${root}`, "--strict"], { encoding: "utf8" });
+  const write = (list) => writeFileSync(join(root, "rubric", "own-names.json"), JSON.stringify(list));
+  const base = { _about: "x", near_default: 50, context_sets: { robots: ["robot"] }, names: { SYM: [{ phrase: "Symbotic", case: "i" }] },
+    traps: { SYM: ["Symbotic Fan Club"] }, never: { programs: ["Box Program"], generic: ["Box"] } };
+  try {
+    const none = build(root);
+    assert.equal(none.OWN_NAMES, null);
+    assert.match(none.log, /own names: none/);
+    write(base);
+    const one = build(root);
+    assert.deepEqual(one.OWN_NAMES, { near_default: 50, context_sets: { robots: ["robot"] }, names: base.names, traps: base.traps });
+    assert.equal(one.RUBRIC_VERSION, none.RUBRIC_VERSION, "never part of RUBRIC_VERSION");
+    assert.equal(strict().status, 0);
+    writeFileSync(join(root, "rubric", "key-accounts.json"), JSON.stringify({ SYM: [{ terms: ["BigBox Stores"] }] }));
+    for (const [names, re] of [
+      [{}, /SYM: no names entry/],
+      [{ SYM: [{ phrase: "BigBox Stores", case: "i" }] }, /"BigBox Stores" is a key account of SYM/],
+      [{ SYM: [{ phrase: "Box Program", case: "i" }] }, /is a program name/],
+      [{ SYM: [{ phrase: "Box", case: "i" }] }, /generic word/],
+      [{ SYM: [{ phrase: "Box", case: "exact", context: "nope" }] }, /context nope is not a context_sets key/],
+      [{ SYM: [{ phrase: "Sy", case: "i" }] }, /shorter than 3 characters/],
+    ]) {
+      write({ ...base, names });
+      const r = strict();
+      assert.equal(r.status, 1, JSON.stringify(names));
+      assert.match(r.stdout, re);
+    }
+    write({ ...base, names: { SYM: [{ phrase: "Box", case: "exact", context: "robots" }] } });
+    assert.equal(strict().status, 0, "a generic word with case exact and a context");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

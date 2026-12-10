@@ -1,0 +1,350 @@
+{
+ "_about": "The names that mean each covered company itself (ROUTE_NAMED ingest name gate, worker/src/own-names.js). Bundled by scripts/build-rubric.mjs as OWN_NAMES (not part of RUBRIC_VERSION). Per covered ticker: legal and short names, former names, subsidiaries and acquired units, brands, distinctive products, exchange ticker forms. Never key accounts, program names or generic words. case 'i' = case-insensitive; 'exact' = case-sensitive. context: a context_sets key; the hit counts only when one of its words is within `near` characters (near_default when unset). not_after: the hit is vetoed when the word before it is one of these. traps: a longer phrase that overlaps a hit vetoes that hit. Public company and brand names only.",
+ "near_default": 60,
+ "context_sets": {
+  "autonomy_trucking": ["autonomous", "driverless", "fleet", "fmcsa", "freight", "haul", "lidar", "nhtsa", "robotaxi", "self-driving", "truck"],
+  "aviation_autonomy": ["aerospace", "air force", "aircraft", "autonom", "autopilot", "aviation", "avionic", "c-130", "cockpit", "faa", "flight", "kc-135", "pilot"],
+  "bitcoin": ["bitcoin", "btc", "buyback", "crypto", "digital credit", "mstr", "preferred", "saylor", "semler", "strc", "strd", "strf", "strk", "treasury"],
+  "drones": ["army", "black widow", "counter-uas", "defence", "defense", "demining", "drone", "fpv", "landmine", "nasdaq", "pentagon", "quadcopter", "shares", "stock", "takeover", "teal", "uas", "uncrewed", "unmanned", "ukrain"],
+  "hospital_robot": ["hospital", "nurse", "clinical", "robot", "health system"],
+  "public_safety": ["911", "alpr", "body cam", "body-worn", "camera", "contract", "council", "dispatch", "drone as first responder", "jail", "license plate", "officer", "police", "sheriff", "surveillance", "taser"],
+  "robotics": ["automation", "digit", "embodied", "humanoid", "logistics", "physical ai", "robot", "warehouse"],
+  "satellite": ["satellite", "imagery", "earth observation", "orbit", "constellation", "geospatial", "remote sensing", "skysat", "planetscope", "spacecraft", "launch"],
+  "security_screening": ["arena", "detect", "firearm", "gun", "metal detector", "scanner", "school", "screening", "security", "stadium", "venue", "weapon"]
+ },
+ "names": {
+  "AGLT": [
+   {"phrase": "Agility Robotics", "case": "i"},
+   {"phrase": "RoboFab", "case": "i"},
+   {"phrase": "Agility Arc", "case": "i"},
+   {"phrase": "Agility", "case": "exact", "context": "robotics"},
+   {"phrase": "$AGLT", "case": "exact"}
+  ],
+  "AI": [
+   {"phrase": "C3.ai", "case": "i"},
+   {"phrase": "C3 AI", "case": "i"},
+   {"phrase": "C3 IoT", "case": "i"},
+   {"phrase": "NYSE: AI", "case": "exact"},
+   {"phrase": "$AI", "case": "exact"}
+  ],
+  "ASST": [
+   {"phrase": "Strive, Inc.", "case": "i"},
+   {"phrase": "Strive Asset Management", "case": "i"},
+   {"phrase": "Strive Enterprises", "case": "i"},
+   {"phrase": "Semler Scientific", "case": "i"},
+   {"phrase": "QuantaFlo", "case": "i"},
+   {"phrase": "Asset Entities", "case": "i"},
+   {"phrase": "Strive", "case": "exact", "context": "bitcoin"},
+   {"phrase": "Nasdaq: ASST", "case": "i"},
+   {"phrase": "$ASST", "case": "exact"}
+  ],
+  "AUR": [
+   {"phrase": "Aurora Innovation", "case": "i"},
+   {"phrase": "Aurora Operations", "case": "i"},
+   {"phrase": "Aurora Driver", "case": "i"},
+   {"phrase": "Aurora", "case": "exact", "context": "autonomy_trucking"},
+   {"phrase": "Nasdaq: AUR", "case": "i"},
+   {"phrase": "$AUR", "case": "exact"}
+  ],
+  "AXON": [
+   {"phrase": "Axon Enterprise", "case": "i"},
+   {"phrase": "Axon Body", "case": "i"},
+   {"phrase": "Axon Fusus", "case": "i"},
+   {"phrase": "Axon Air", "case": "i"},
+   {"phrase": "Axon 911", "case": "i"},
+   {"phrase": "Axon Evidence", "case": "i"},
+   {"phrase": "Axon ALPR", "case": "i"},
+   {"phrase": "Axon Taser", "case": "i"},
+   {"phrase": "Dedrone", "case": "i"},
+   {"phrase": "Fusus", "case": "i"},
+   {"phrase": "Evidence.com", "case": "i"},
+   {"phrase": "Sky-Hero", "case": "i"},
+   {"phrase": "Carbyne", "case": "i"},
+   {"phrase": "TASER", "case": "exact"},
+   {"phrase": "Axon", "case": "i", "context": "public_safety", "near": 80},
+   {"phrase": "Nasdaq: AXON", "case": "i"},
+   {"phrase": "$AXON", "case": "exact"}
+  ],
+  "BBAI": [
+   {"phrase": "BigBear.ai", "case": "i"},
+   {"phrase": "BigBear AI", "case": "i"},
+   {"phrase": "Big Bear AI", "case": "i"},
+   {"phrase": "Ask Sage", "case": "i"},
+   {"phrase": "Pangiam", "case": "i"},
+   {"phrase": "CargoSeer", "case": "i"},
+   {"phrase": "veriScan", "case": "i"},
+   {"phrase": "NYSE: BBAI", "case": "i"},
+   {"phrase": "$BBAI", "case": "exact"}
+  ],
+  "BOT": [
+   {"phrase": "RoboStrategy", "case": "i"},
+   {"phrase": "Nasdaq: BOT", "case": "i"},
+   {"phrase": "NASDAQ:BOT", "case": "i"}
+  ],
+  "CXDO": [
+   {"phrase": "Crexendo", "case": "i"},
+   {"phrase": "NetSapiens", "case": "i"},
+   {"phrase": "Estech Systems", "case": "i"},
+   {"phrase": "Nasdaq: CXDO", "case": "i"},
+   {"phrase": "$CXDO", "case": "exact"}
+  ],
+  "DPRO": [
+   {"phrase": "Draganfly", "case": "i"},
+   {"phrase": "Dronelogics", "case": "i"},
+   {"phrase": "Skip Dynamix", "case": "i"},
+   {"phrase": "Nasdaq: DPRO", "case": "i"},
+   {"phrase": "$DPRO", "case": "exact"}
+  ],
+  "EVLV": [
+   {"phrase": "Evolv Technologies", "case": "i"},
+   {"phrase": "Evolv Technology", "case": "i"},
+   {"phrase": "Evolv Express", "case": "i"},
+   {"phrase": "Evolv Insights", "case": "i"},
+   {"phrase": "Evolv", "case": "exact", "context": "security_screening", "near": 80},
+   {"phrase": "Nasdaq: EVLV", "case": "i"},
+   {"phrase": "$EVLV", "case": "exact"}
+  ],
+  "FIVN": [
+   {"phrase": "Five9", "case": "i"},
+   {"phrase": "Level AI", "case": "exact"},
+   {"phrase": "Nasdaq: FIVN", "case": "i"},
+   {"phrase": "$FIVN", "case": "exact"}
+  ],
+  "GRRR": [
+   {"phrase": "Gorilla Technology", "case": "i"},
+   {"phrase": "Gorilla Tech", "case": "i"},
+   {"phrase": "Nasdaq: GRRR", "case": "i"},
+   {"phrase": "$GRRR", "case": "exact"}
+  ],
+  "KDK": [
+   {"phrase": "Kodiak AI", "case": "i"},
+   {"phrase": "Kodiak Robotics", "case": "i"},
+   {"phrase": "Kodiak Driver", "case": "i"},
+   {"phrase": "Kodiak", "case": "exact", "context": "autonomy_trucking"},
+   {"phrase": "Nasdaq: KDK", "case": "i"},
+   {"phrase": "$KDK", "case": "exact"}
+  ],
+  "MBAI": [
+   {"phrase": "MBody AI", "case": "i"},
+   {"phrase": "MBody", "case": "exact"},
+   {"phrase": "Check-Cap", "case": "i"},
+   {"phrase": "Rline AI", "case": "i"},
+   {"phrase": "Nasdaq: MBAI", "case": "i"},
+   {"phrase": "$MBAI", "case": "exact"}
+  ],
+  "MCHX": [
+   {"phrase": "Marchex", "case": "i"},
+   {"phrase": "Archenia", "case": "i"},
+   {"phrase": "Nasdaq: MCHX", "case": "i"},
+   {"phrase": "$MCHX", "case": "exact"}
+  ],
+  "MRLN": [
+   {"phrase": "Merlin Labs", "case": "i"},
+   {"phrase": "Merlin Pilot", "case": "i"},
+   {"phrase": "Merlin, Inc.", "case": "i"},
+   {"phrase": "Apollo Flight Research", "case": "i"},
+   {"phrase": "Merlin", "case": "exact", "context": "aviation_autonomy"},
+   {"phrase": "Nasdaq: MRLN", "case": "i"},
+   {"phrase": "$MRLN", "case": "exact"}
+  ],
+  "MSTR": [
+   {"phrase": "MicroStrategy", "case": "i"},
+   {"phrase": "Strategy Inc", "case": "i"},
+   {"phrase": "Strategy (MSTR)", "case": "i"},
+   {"phrase": "Strategy", "case": "exact", "context": "bitcoin", "near": 80},
+   {"phrase": "Nasdaq: MSTR", "case": "i"},
+   {"phrase": "$MSTR", "case": "exact"}
+  ],
+  "NICE": [
+   {"phrase": "NiCE", "case": "exact"},
+   {"phrase": "NICE Ltd", "case": "i"},
+   {"phrase": "NICE Systems", "case": "i"},
+   {"phrase": "NICE inContact", "case": "i"},
+   {"phrase": "CXone", "case": "i"},
+   {"phrase": "Actimize", "case": "i"},
+   {"phrase": "Cognigy", "case": "i"},
+   {"phrase": "Nasdaq: NICE", "case": "i"}
+  ],
+  "ONDS": [
+   {"phrase": "Ondas", "case": "exact"},
+   {"phrase": "American Robotics", "case": "i"},
+   {"phrase": "Airobotics", "case": "i"},
+   {"phrase": "Sentrycs", "case": "i"},
+   {"phrase": "DZYNE", "case": "i"},
+   {"phrase": "Roboteam", "case": "i"},
+   {"phrase": "Iron Drone", "case": "i"},
+   {"phrase": "Rotron Aerospace", "case": "i"},
+   {"phrase": "BIRD Aerosystems", "case": "i"},
+   {"phrase": "Dronebuster", "case": "i"},
+   {"phrase": "Cyberhawk", "case": "i"},
+   {"phrase": "Insignito", "case": "i"},
+   {"phrase": "Ottopia", "case": "i"},
+   {"phrase": "Caribou Labs", "case": "i"},
+   {"phrase": "Nasdaq: ONDS", "case": "i"},
+   {"phrase": "$ONDS", "case": "exact"}
+  ],
+  "PDYN": [
+   {"phrase": "Palladyne", "case": "i"},
+   {"phrase": "Sarcos", "case": "i"},
+   {"phrase": "GuideTech", "case": "i"},
+   {"phrase": "Warnke Precision", "case": "i"},
+   {"phrase": "MKR Fabrication", "case": "i"},
+   {"phrase": "MKR Fabricators", "case": "i"},
+   {"phrase": "Nasdaq: PDYN", "case": "i"},
+   {"phrase": "$PDYN", "case": "exact"}
+  ],
+  "PL": [
+   {"phrase": "Planet Labs", "case": "i"},
+   {"phrase": "Sinergise", "case": "i"},
+   {"phrase": "Sentinel Hub", "case": "i"},
+   {"phrase": "PlanetScope", "case": "i"},
+   {"phrase": "SuperDove", "case": "i"},
+   {"phrase": "SkySat", "case": "i"},
+   {"phrase": "Planetary Variables", "case": "i"},
+   {"phrase": "Terra Bella", "case": "i"},
+   {"phrase": "dMY Technology Group IV", "case": "i"},
+   {"phrase": "Planet", "case": "exact", "context": "satellite", "not_after": ["the", "our", "this", "a", "whole", "entire", "home", "living", "dwarf", "minor", "red", "giant", "habitable", "healthy", "save"]},
+   {"phrase": "Pelican", "case": "exact", "context": "satellite", "near": 40},
+   {"phrase": "Tanager", "case": "exact", "context": "satellite", "near": 40},
+   {"phrase": "NYSE: PL", "case": "i"},
+   {"phrase": "$PL", "case": "exact"}
+  ],
+  "PLTR": [
+   {"phrase": "Palantir", "case": "i"},
+   {"phrase": "AIPCon", "case": "i"},
+   {"phrase": "Nasdaq: PLTR", "case": "i"},
+   {"phrase": "$PLTR", "case": "exact"}
+  ],
+  "PUSA": [
+   {"phrase": "Powerus", "case": "i"},
+   {"phrase": "Power.us", "case": "i"},
+   {"phrase": "Tandem Defense", "case": "i"},
+   {"phrase": "Kaizen Aerospace", "case": "i"},
+   {"phrase": "Autonomous Power Corporation", "case": "i"},
+   {"phrase": "$PUSA", "case": "exact"}
+  ],
+  "RCAT": [
+   {"phrase": "Red Cat Holdings", "case": "i"},
+   {"phrase": "Red Cat Aerial", "case": "i"},
+   {"phrase": "Teal Drones", "case": "i"},
+   {"phrase": "FlightWave", "case": "i"},
+   {"phrase": "FANG FPV", "case": "i"},
+   {"phrase": "TRICHON", "case": "exact"},
+   {"phrase": "Apium Swarm Robotics", "case": "i"},
+   {"phrase": "Quaze Technologies", "case": "i"},
+   {"phrase": "Blue Ops", "case": "exact", "context": "drones"},
+   {"phrase": "Black Widow", "case": "exact", "context": "drones", "near": 40},
+   {"phrase": "Teal 2", "case": "exact", "context": "drones", "near": 40},
+   {"phrase": "Red Cat", "case": "exact"},
+   {"phrase": "Nasdaq: RCAT", "case": "i"},
+   {"phrase": "$RCAT", "case": "exact"}
+  ],
+  "RZLV": [
+   {"phrase": "Rezolve", "case": "i"},
+   {"phrase": "brainpowa", "case": "i"},
+   {"phrase": "RezolvePay", "case": "i"},
+   {"phrase": "Crownpeak", "case": "i"},
+   {"phrase": "ViSenze", "case": "i"},
+   {"phrase": "Subsquid", "case": "i"},
+   {"phrase": "Nasdaq: RZLV", "case": "i"},
+   {"phrase": "$RZLV", "case": "exact"}
+  ],
+  "SATL": [
+   {"phrase": "Satellogic", "case": "i"},
+   {"phrase": "Aleph-1", "case": "i"},
+   {"phrase": "Nasdaq: SATL", "case": "i"},
+   {"phrase": "$SATL", "case": "exact"}
+  ],
+  "SERV": [
+   {"phrase": "Serve Robotics", "case": "i"},
+   {"phrase": "Diligent Robotics", "case": "i"},
+   {"phrase": "Vayu Robotics", "case": "i"},
+   {"phrase": "Voysys", "case": "i"},
+   {"phrase": "Moxi", "case": "exact", "context": "hospital_robot"},
+   {"phrase": "Nasdaq: SERV", "case": "i"},
+   {"phrase": "$SERV", "case": "exact"}
+  ],
+  "SOUN": [
+   {"phrase": "SoundHound", "case": "i"},
+   {"phrase": "Houndify", "case": "i"},
+   {"phrase": "SYNQ3", "case": "i"},
+   {"phrase": "LivePerson", "case": "i"},
+   {"phrase": "Interactions LLC", "case": "i"},
+   {"phrase": "Nasdaq: SOUN", "case": "i"},
+   {"phrase": "$SOUN", "case": "exact"}
+  ],
+  "SPAI": [
+   {"phrase": "Safe Pro Group", "case": "i"},
+   {"phrase": "Safe Pro AI", "case": "i"},
+   {"phrase": "Safe-Pro USA", "case": "i"},
+   {"phrase": "Airborne Response", "case": "i"},
+   {"phrase": "SpotlightAI", "case": "i"},
+   {"phrase": "Safe Pro", "case": "exact", "context": "drones"},
+   {"phrase": "Nasdaq: SPAI", "case": "i"},
+   {"phrase": "$SPAI", "case": "exact"}
+  ],
+  "SRFM": [
+   {"phrase": "Surf Air Mobility", "case": "i"},
+   {"phrase": "Surf Air", "case": "exact"},
+   {"phrase": "Southern Airways Express", "case": "i"},
+   {"phrase": "Southern Airways", "case": "exact"},
+   {"phrase": "Mokulele", "case": "i"},
+   {"phrase": "SurfOS", "case": "i"},
+   {"phrase": "NYSE: SRFM", "case": "i"},
+   {"phrase": "$SRFM", "case": "exact"}
+  ],
+  "SYM": [
+   {"phrase": "Symbotic", "case": "i"},
+   {"phrase": "GreenBox Systems", "case": "i"},
+   {"phrase": "Walmart Advanced Systems & Robotics", "case": "i"},
+   {"phrase": "Nasdaq: SYM", "case": "i"},
+   {"phrase": "$SYM", "case": "exact"}
+  ],
+  "TWLO": [
+   {"phrase": "Twilio", "case": "i"},
+   {"phrase": "SendGrid", "case": "i"},
+   {"phrase": "Stytch", "case": "i"},
+   {"phrase": "NYSE: TWLO", "case": "i"},
+   {"phrase": "$TWLO", "case": "exact"}
+  ],
+  "UMAC": [
+   {"phrase": "Unusual Machines", "case": "i"},
+   {"phrase": "Rotor Riot", "case": "i"},
+   {"phrase": "Rotor Lab", "case": "i"},
+   {"phrase": "DroneNX", "case": "i"},
+   {"phrase": "Upgrade Energy", "case": "exact"},
+   {"phrase": "Fat Shark", "case": "exact", "context": "drones"},
+   {"phrase": "NYSE American: UMAC", "case": "i"},
+   {"phrase": "$UMAC", "case": "exact"}
+  ],
+  "XTRAF": [
+   {"phrase": "Xtract One", "case": "i"},
+   {"phrase": "SmartGateway", "case": "i"},
+   {"phrase": "Patriot One Technologies", "case": "i"},
+   {"phrase": "TSX: XTRA", "case": "i"},
+   {"phrase": "$XTRAF", "case": "exact"}
+  ]
+ },
+ "traps": {
+  "AGLT": ["Agility Logistics", "business agility", "Agility Global"],
+  "ASST": ["Strive Health", "Strive Specialties", "Strive U"],
+  "AUR": ["Aurora Flight Sciences", "Aurora Health Care", "Advocate Aurora Health", "Aurora Organic Dairy", "City of Aurora", "Aurora Mobile"],
+  "AXON": ["Axon Vision", "Axon Pharmaceuticals"],
+  "BBAI": ["Big Bear Lake"],
+  "GRRR": ["Gorilla Glass", "Health Gorilla"],
+  "KDK": ["Kodiak Island", "Kodiak Cakes", "Kodiak Gas Services", "Kodiak Sciences", "City of Kodiak", "Kodiak Electric Association"],
+  "MRLN": ["Merlin engine", "Merlin Vacuum", "Merlin 1D", "Merlin Entertainments", "Merlin International", "Merlin Simulation", "Merlin Technologies"],
+  "MSTR": ["Environmental Strategy Group"],
+  "ONDS": ["Premios Ondas", "Las Ondas", "Ondas de", "Ondas del"],
+  "PL": ["Lonely Planet", "Animal Planet", "Planet Fitness", "Planet 13", "Planet Hollywood", "Planet Earth", "Planet Money", "Minor Planet", "Planet X"],
+  "PLTR": ["Palantir.net"],
+  "RCAT": ["Black Widow spider", "Redcat Racing", "Red Cat Racing", "Red Cat Brewing", "Red Cat Jazz"],
+  "SRFM": ["Mokulele Highway", "Southern Air"]
+ },
+ "never": {
+  "_about": "Checked by the build: no phrase above may equal one of these (case-insensitive) or a key account of its own ticker (MATCH[T].accounts).",
+  "programs": ["Project Suncatcher", "Suncatcher", "ROGUE-Fires", "NMESIS", "Automated Crew and Workload", "C-130J autonomy", "KC-135 Center Console Refresh", "Autonomous Casualty Evacuation", "SkyCourier UX", "Maven Smart System", "Drone Dominance", "Army SRR", "Blue UAS", "Global Monitoring Service", "ALRRM", "Project Sandhills", "Swarm Forge"],
+  "generic": ["Planet", "Gorilla", "Serve", "Prepared", "Ground Truth", "NODE", "OAS", "Digit", "Hellcat", "Strategy", "Stretch", "Strike", "Stride", "Stream", "Amelia", "True North", "UMAC", "PL", "BOT", "AI"],
+  "_generic_note": "A generic word may still appear above with case exact and a context (Planet, Strategy, Agility...), never as a bare case-insensitive name; the build allows a 'generic' entry only with context or not_after."
+ }
+}
