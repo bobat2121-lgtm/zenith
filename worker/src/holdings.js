@@ -17,7 +17,9 @@
 //   4. On screen, a name the text starts with right after the label (the short name or a listed name, followed by a
 //      space and then a word) is dropped and the next letter capitalised, unless the name is one of two subjects ("<name> and ...",
 //      "<name> with ..."), where dropping it would change the meaning. A possessive ("Acme Robotics' ...") is left as it is.
-//   5. Display only: stored titles, headlines, grader input, story dedupe and the search index never change.
+//   5. Display only: stored titles, headlines, grader input, story dedupe and the search index never change. One routing
+//      use: with ROUTE_NAMED on, the ingest name gate (ingest.js nameExempt) keeps a holding key's row, and a holdings
+//      ticker's row naming exactly one holding in its title, on Coverage under the fund.
 // Other covered names get no label until the catalog gives them holdings.
 // Imports covered.json only.
 import COVERED from "./covered.json";

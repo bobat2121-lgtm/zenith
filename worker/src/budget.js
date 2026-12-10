@@ -27,8 +27,8 @@
 // The rescue (mode "rescue") drops a pick with a live exact copy (has_live_copy)
 // and writes the keys of every row it re-pends.
 import COVERED from "./covered.json";
-import { HELD_SQL, universeSql, nowIso, chunk, sightingAgeDays, ARCHIVE_SEED_MIN, LATE_WINDOW_DAYS, RECORD_LOOKBACK_DAYS, audit } from "./lib.js";
-import { coverageOwner, OLD_OR_UNDATED_SQL, isOwnLane } from "./ingest.js";
+import { HELD_SQL, universeSql, nowIso, chunk, sightingAgeDays, ARCHIVE_SEED_MIN, LATE_WINDOW_DAYS, RECORD_LOOKBACK_DAYS, audit, GATE_DROP_REASONS } from "./lib.js";
+import { coverageOwner, OLD_OR_UNDATED_SQL, isOwnLane, decideOnce } from "./ingest.js";
 import { isOfficialRecord, isWideNetSource, tagLastSql, wideNetListSql } from "./records.js";
 import { mutedSources } from "./tuning.js";
 import { storyKeys, findCanonicals, sharesKey, STORY_WINDOW_DAYS } from "./story.js";
@@ -235,7 +235,13 @@ export async function releaseHeld(env, { now = Date.now() } = {}) {
 // copy (its Coverage stub is never requeued; with no Aux copy it is counted
 // no_aux_copy), a plain auxiliary row's Aux copy (unless its Coverage twin is
 // shown). Newest published first, Coverage before Aux.
-export const RESCUE_REASONS = ["archive_seed", "stale_on_arrival", "rival_no_key_account"];
+// ROUTE_NAMED decide-once mode (ingest.js decideOnce): the owner is the stored
+// verdict, never routing again: a Coverage row is owned unless its own
+// skip_reason is a gate label (GATE_DROP_REASONS); an Aux row is owned by
+// Coverage when a Coverage row for its nm_rowid exists and is not gate-dropped
+// (one subquery column in the aux read; COLS stays shared). not_named stubs are
+// counted (no_aux_copy), never requeued on Coverage.
+export const RESCUE_REASONS = ["archive_seed", "stale_on_arrival", "rival_no_key_account", "not_named"];
 export const RESCUE_DEFAULT_LIMIT = 60;
 export const RESCUE_MAX_LIMIT = 300;
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -292,6 +298,7 @@ export async function rescueSkipped(env, body, { now = Date.now(), who } = {}) {
   const dated = `i.state = 'skipped' AND i.skip_reason IN (SELECT value FROM json_each(?1)) AND i.published IS NOT NULL AND i.published >= ?2
     AND (?3 IS NULL OR i.published < ?3)`;
   const want = sourceMatch(p.sources);
+  const decide = await decideOnce(env);
   // Coverage rows, with whether the aux twin is shown and whether one exists.
   const cov = p.kind === "aux" ? [] : ((await db.prepare(
     `SELECT ${COLS},
@@ -302,21 +309,26 @@ export async function rescueSkipped(env, body, { now = Date.now(), who } = {}) {
   ).bind(reasonsJson, p.since, p.until).all()).results || []).filter((r) => want(r.source_key));
   const aux = p.kind === "coverage" ? [] : ((await db.prepare(
     `SELECT ${COLS}, EXISTS (SELECT 1 FROM items t WHERE t.source_key = i.source_key AND t.url = i.url AND t.nm_rowid = i.nm_rowid AND t.state != 'skipped') AS twin_shown,
-            i.entity_key
+            i.entity_key${decide ? `,
+            (SELECT CASE WHEN t.state = 'skipped' AND t.skip_reason IN (SELECT value FROM json_each(?4)) THEN t.skip_reason ELSE 'coverage' END
+               FROM items t WHERE t.nm_rowid = i.nm_rowid) AS cov_owner` : ""}
        FROM aux_items i WHERE ${dated} LIMIT 5000`,
-  ).bind(reasonsJson, p.since, p.until).all()).results || []).filter((r) => want(r.source_key));
+  ).bind(reasonsJson, p.since, p.until, ...(decide ? [JSON.stringify(GATE_DROP_REASONS)] : [])).all()).results || []).filter((r) => want(r.source_key));
+  const covOwner = (r) => (decide ? (GATE_DROP_REASONS.includes(r.skip_reason) ? { owns: false, dropped: r.skip_reason } : { owns: true }) : coverageOwner(r));
+  const auxOwner = (r) => (!decide ? coverageOwner(r) : r.cov_owner == null ? { owns: false } : r.cov_owner === "coverage" ? { owns: true }
+    : { owns: false, dropped: r.cov_owner });
   const picks = [];
   let noAuxCopy = 0;
   if (p.kind !== "aux") {
     for (const r of cov) {
-      const own = coverageOwner(r);
+      const own = covOwner(r);
       if (own.owns) { if (!r.twin_shown) picks.push({ kind: "coverage", ...r }); continue; }
       if (own.dropped && !r.has_aux) noAuxCopy++;                // its Aux copy, if any, comes from the aux list
     }
   }
   if (p.kind !== "coverage") {
     for (const r of aux) {
-      const own = coverageOwner(r);
+      const own = auxOwner(r);
       if (own.owns || r.twin_shown) continue;                    // Coverage's row, or shown on Coverage
       if (own.dropped && !["archive_seed", "stale_on_arrival"].includes(r.skip_reason)) continue;
       picks.push({ kind: "aux", ...r });
@@ -417,7 +429,8 @@ export const isStoryOrphanTick = (scheduledTime) => {
 
 // Copies (first seen in the last STORY_WINDOW_DAYS days) whose canonical left
 // the queue (skipped for any reason but story_dup: muted, parked, failed
-// grading) or does not exist (story_of NULL after an ignored INSERT, or
+// grading; never not_named, ROUTE_NAMED: a canonical moved to Auxiliary keeps
+// its copies held, the story lives on its aux card) or does not exist (story_of NULL after an ignored INSERT, or
 // dangling), at most 50 a table, on the skipped index. Copies of muted
 // sources are left out of that read (so they never fill it). Per group (one
 // canonical, or one key when story_of is NULL): the earliest unmuted copy
@@ -449,7 +462,7 @@ export async function storyOrphans(env, { now = Date.now() } = {}) {
       `SELECT d.id, d.story_of, d.story_key, d.source_key, d.nm_first_seen FROM ${t} d LEFT JOIN ${t} c ON c.id = d.story_of
         WHERE d.state = 'skipped' AND d.skip_reason = 'story_dup' AND d.nm_first_seen >= ?1
           AND d.source_key NOT IN (SELECT value FROM json_each(?2))
-          AND (c.id IS NULL OR (c.state = 'skipped' AND c.skip_reason != 'story_dup'))
+          AND (c.id IS NULL OR (c.state = 'skipped' AND c.skip_reason NOT IN ('story_dup', 'not_named')))
         ORDER BY d.nm_first_seen LIMIT ${ORPHAN_LIMIT}`,
     ).bind(since, mutedJson).all()).results || [];
     seen[kind] = rows.length;
