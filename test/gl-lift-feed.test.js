@@ -185,15 +185,15 @@ const BASE = {
   "/v1/feed?sort=to_label": { sql: "08a7d8086ea68f801df83e0d12ed6c58e031f48a852c132136190750cb8cb465", body: "cb644bb5f70a28b802ba56f9943abfdb544cdfd2a49137aa45a52c7690fa0772" },
   "/v1/feed?min_score=60&ticker=TICKER": { sql: "6ae0466b83c7fab311743172f6ac80133415125eed8d335f57f77135d168eb36", body: "165de98ac02a13805fc5aa57fe97a968eec096c7320300b8c8fd7a2f2ee404d0" },
   "/v1/feed?min_score=70&tuning=off": { sql: "2920b7b55922bb476766e50b777baa476f971cae71b37bcb7ceb7a4adee2a96c", body: "59b22a3c06cff18c21b27b8f4dc7b637d0369c39a1fb81bf0bb5c847d49e5b7d" },
-  "/v1/aux/feed?min_score=70": { sql: "72893d3f5c2cafc85aabc4a9bf5c69caf2cc41a7b6ad2c1793bd332835be5ee3", body: "6f89fc3b965c9c350916337c9d21740aa2724eb52b0fdee3c4d093d0f9b4576a" },
-  "/v1/aux/feed?min_score=60": { sql: "72893d3f5c2cafc85aabc4a9bf5c69caf2cc41a7b6ad2c1793bd332835be5ee3", body: "8387a756b2a7968abcb6e0f3ed476eec69f95ff397f5b9515c4e2f60d1584fd7" },
-  "/v1/aux/feed?order=newest": { sql: "1bf4e7d766159bcad379053bbbf1d31a5869d5876c6a9eae660addd84c57b81e", body: "d1759d1d8699c84b6b45562e872ce18cfc5eaa5b88c912bd95b358c1e4e23b72" },
-  "/v1/aux/feed?sort=to_label": { sql: "f1f6e44a180f29e5169645d7555ed68ac9938890dd4a9727e189586bf5313023", body: "725d686e47be44a5dfd579e16dc93c7242e13ceb9ca2bfafbcd3aed2f4b14f1a" },
-  "/v1/aux/feed?min_score=70&tuning=off": { sql: "f084ca719867730ff167942e2577724dad28965bdfa9805a9f7d64b634c243c5", body: "64cc5b6bee6047a0e3a49c7ffcb3843880129a3a8804a3f17a731b37bc66cac7" },
+  "/v1/aux/feed?min_score=70": { sql: "646a2ae3541f4a406ccc3cbda208b4b7abc49dbe2729732c50faca3bc693b785", body: "6f89fc3b965c9c350916337c9d21740aa2724eb52b0fdee3c4d093d0f9b4576a" },
+  "/v1/aux/feed?min_score=60": { sql: "646a2ae3541f4a406ccc3cbda208b4b7abc49dbe2729732c50faca3bc693b785", body: "8387a756b2a7968abcb6e0f3ed476eec69f95ff397f5b9515c4e2f60d1584fd7" },
+  "/v1/aux/feed?order=newest": { sql: "6685bafbeb15c812da39c66409e984209fd1261383d951d5ca0effd6354500b5", body: "d1759d1d8699c84b6b45562e872ce18cfc5eaa5b88c912bd95b358c1e4e23b72" },
+  "/v1/aux/feed?sort=to_label": { sql: "26c4af25f62e5cda0a33a0c5998ec8ae4d7f889c0776ce8c0f7a8db74b80e145", body: "725d686e47be44a5dfd579e16dc93c7242e13ceb9ca2bfafbcd3aed2f4b14f1a" },
+  "/v1/aux/feed?min_score=70&tuning=off": { sql: "1d8ad5eb039a9a36c6ed4f9447374fc551885386930d2610912405643e1cbb6f", body: "64cc5b6bee6047a0e3a49c7ffcb3843880129a3a8804a3f17a731b37bc66cac7" },
   // Re-pinned for phase 5 (wide net): N1 and N2 leave the wide-net drains' rows out (index.js passes the
   // catalog's wide-net keys, near-miss.js deps.wide), so the SQL digests moved; the body digests are unchanged.
   "/v1/near-miss?kind=coverage": { sql: "70edcd6197d9a8a4f300346e79b684a6d286d932e600dcd4defbcee66b1a9527", body: "aced10f1f95cd0c1d642ce614b1369f3411a4fc1891b33bbd85ea06a99a4f4de" },
-  "/v1/near-miss?kind=aux": { sql: "900b73d8f6a28ebe767153c5fdb4a2c5b8ba3b4f0689f6fe7e336d50d48766d1", body: "4d89b363a3b951671b728d4a8517558d2b31ec7aba0879b8483a669fb62d6075" },
+  "/v1/near-miss?kind=aux": { sql: "ad7a15918a85d48ec78cdf0ed753aa16d6fccaa727026a45e67488661acb5eee", body: "4d89b363a3b951671b728d4a8517558d2b31ec7aba0879b8483a669fb62d6075" },
   "/v1/near-miss?kind=coverage&max_score=59&limit=3": { sql: "70edcd6197d9a8a4f300346e79b684a6d286d932e600dcd4defbcee66b1a9527", body: "c43dfa25723f8c484d5d1702542df7f73a166b4bb58f0c43d0ce070375d2ba93" },
   // Re-pinned when the near-miss strip was removed (owner, 2026-12-02): these are the digests 719156b gives with the
   // strip cut out of <main> and its one statement left out of the list, byte for byte (checked on 719156b).

@@ -154,13 +154,13 @@ const RC_10 = {
     body: "dceb0c95f6039cb3e490188d9655bce86b55b3049237d8d3c12bb2c4c03879f4", n: 3 },
   "/v1/feed?min_score=60&ticker=TICKER&tuning=off": { sql: "7d5d1087db94b8d6a3daf314ea4a308c0965b8a2c248627ca1f27b9c1dad3c4b",
     body: "25167ddc36c908b28340712fe4def5f89b33d435b9e3df01c0c53ce1cda869ed", n: 7 },
-  "/v1/aux/feed?min_score=70&tuning=off": { sql: "f084ca719867730ff167942e2577724dad28965bdfa9805a9f7d64b634c243c5",
+  "/v1/aux/feed?min_score=70&tuning=off": { sql: "1d8ad5eb039a9a36c6ed4f9447374fc551885386930d2610912405643e1cbb6f",
     body: "4c747f62ae5de68ebf5d56ff69f2bf4a1f62131bf9391a17934fdd4a54f8f805", n: 3 },
-  "/v1/aux/feed?order=newest&tuning=off": { sql: "1bf4e7d766159bcad379053bbbf1d31a5869d5876c6a9eae660addd84c57b81e",
+  "/v1/aux/feed?order=newest&tuning=off": { sql: "6685bafbeb15c812da39c66409e984209fd1261383d951d5ca0effd6354500b5",
     body: "c7cef186e955fc1cf2e5fe3720e604af0a60a4f49a03c5382eedd7204899feab", n: 8 },
-  "/v1/aux/feed?sort=to_label&tuning=off": { sql: "f1f6e44a180f29e5169645d7555ed68ac9938890dd4a9727e189586bf5313023",
+  "/v1/aux/feed?sort=to_label&tuning=off": { sql: "26c4af25f62e5cda0a33a0c5998ec8ae4d7f889c0776ce8c0f7a8db74b80e145",
     body: "5ab6fe70e545370299e2e9a16500d78fd0d49d61097941ea9fcbd34a6d2e440a", n: 1 },
-  "/v1/aux/feed?min_score=60&entity=Synthco&tuning=off": { sql: "37e463d534a906a0e0f61da5e76cb9841ca2617da85afae6f2be440c306943af",
+  "/v1/aux/feed?min_score=60&entity=Synthco&tuning=off": { sql: "0e7fe6bbf99e180a714579a6aa8c9ae23ec82c56c22ffe72f22075ccbe1cd30d",
     body: "2bed9df475b8a8695a450a7d9b522a55484650b467a137432c4a21abc05b070d", n: 4 },
 };
 
