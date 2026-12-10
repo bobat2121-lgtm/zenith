@@ -114,3 +114,60 @@ test("RR-2: live, switch on: the row is parked, its aux row is pending with the 
   const again = await reroute(env, { item_ids: [sub.id], dry_run: false });
   assert.equal(again.body.items[0].action, "skip:parked");
 });
+
+test("RR-3: a skipped aux row is revived with the grade carried; a claimed row is left; an owner-moved row is never promoted; window mode moves only rows naming nobody", async () => {
+  const env = await gradedEnv({ ROUTE_NAMED: "on" });
+  const sub = byTitle(env, "items", /substation/);
+  const named = byTitle(env, "items", /Synthondo/);
+  const now = iso(0);
+  // The substation row's aux copy already exists, skipped (as a rival row Coverage kept).
+  env.DB.db.prepare(`INSERT INTO aux_items (nm_rowid, source_key, entity_key, entity_name, status, url, title, nm_first_seen, ingested_at, state, skip_reason)
+    VALUES (?, 'ssen_news', 'ssen_news', 'SSEN newsroom', 'public', ?, ?, ?, ?, 'skipped', 'on_coverage')`).run(sub.nm_rowid, sub.url, sub.title, sub.nm_first_seen, now);
+  const auxId = byTitle(env, "aux_items", /substation/).id;
+  const dry = await reroute(env, { item_ids: [sub.id] });
+  assert.deepEqual([dry.body.items[0].aux, dry.body.items[0].carried], [`revive:${auxId}`, 72]);
+  // Window mode: the named row is reported and left.
+  const res = await reroute(env, { since: iso(DAY).slice(0, 10), dry_run: false });
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  const act = Object.fromEntries(res.body.items.map((x) => [x.item_id, x.action]));
+  assert.deepEqual([act[sub.id], act[named.id]], ["move", "skip:named"]);
+  const aux = byTitle(env, "aux_items", /substation/);
+  assert.deepEqual([aux.id, aux.state, aux.skip_reason, aux.coverage_subject], [auxId, "pending", null, 1]);
+  assert.equal(one(env, "SELECT score FROM aux_grades WHERE id = ?", aux.grade_id).score, 72);
+  assert.equal(byTitle(env, "items", /substation/).named_via, null, "window mode: not owner:moved");
+  assert.equal(byTitle(env, "items", /Synthondo/).state, "graded");
+  // A row claimed with a live lease is left.
+  const env2 = await gradedEnv({ ROUTE_NAMED: "on" });
+  const sub2 = byTitle(env2, "items", /substation/);
+  env2.DB.db.prepare("UPDATE items SET state = 'claimed', claim_id = 'c', claimed_until = ? WHERE id = ?").run(iso(-HOUR), sub2.id);
+  const r2 = await reroute(env2, { item_ids: [sub2.id], dry_run: false });
+  assert.deepEqual([r2.body.items[0].action, r2.body.parked], ["skip:claimed", 0]);
+  assert.equal(byTitle(env2, "items", /substation/).state, "claimed");
+  // An owner-moved row: an aux grade naming its company does not promote it back.
+  env2.DB.db.prepare("UPDATE items SET state = 'graded', claim_id = NULL, claimed_until = NULL WHERE id = ?").run(sub2.id);
+  await reroute(env2, { item_ids: [sub2.id], dry_run: false });
+  const aux2 = byTitle(env2, "aux_items", /substation/);
+  env2.DB.db.prepare("UPDATE aux_items SET ingested_at = ? WHERE id = ?").run(iso(HOUR), aux2.id);
+  const claim = await claimAux(env2);
+  const sent = await request(worker, env2, "POST", "/v1/aux/grades", { role: "grader", body: { claim_id: claim.claim_id, run_id: "run-a",
+    grades: [auxGrade(aux2.id, { score: 80, flags: ["reason:material", "names:ONDS"] })] } });
+  assert.deepEqual([sent.body.accepted, sent.body.promoted, sent.body.names_no_stub], [1, [], 1]);
+  assert.equal(byTitle(env2, "items", /substation/).state, "skipped");
+});
+
+test("RR-4: the ledger checks accept a carried grade: a move turns no check worse except triage (the parked row waits for its triage score)", async () => {
+  const COVERED = (await import("../worker/src/covered.json", { with: { type: "json" } })).default;
+  const { MUTED_SQL } = await import("../worker/src/tuning.js");
+  const C = await import("../worker/src/ledger-checks.js");
+  const appFeed = (env, path) => (qs) => worker.fetch(new Request(`https://zenith.test${path}?${qs}`, { headers: { authorization: `Bearer ${TOKENS.APP_TOKEN}` } }), env);
+  const statuses = async (move) => {
+    const env = await gradedEnv({ ROUTE_NAMED: "on" });
+    if (move) assert.equal((await reroute(env, { item_ids: [byTitle(env, "items", /substation/).id], dry_run: false })).body.carried, 1);
+    const r = await C.runChecks(env, { now: Date.now() + DAY, dry: true,
+      deps: { tickers: COVERED.tickers, muted: MUTED_SQL, feeds: { coverage: appFeed(env, "/v1/feed"), aux: appFeed(env, "/v1/aux/feed") } } });
+    return Object.fromEntries(r.rows.map((x) => [x.check_id, x.status]));
+  };
+  const before = await statuses(false), after = await statuses(true);
+  for (const id of Object.keys(before)) if (id !== "triage") assert.equal(after[id], before[id], id);
+  for (const id of ["seal", "partition", "stamps", "versions", "valve_coverage", "valve_aux", "named_valve"]) assert.equal(after[id], "ok", id);
+});

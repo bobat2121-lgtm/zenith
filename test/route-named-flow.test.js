@@ -11,7 +11,7 @@ import { insertNews } from "./helpers/aux-e2e.js";
 hookJsonImports();
 const { default: worker } = await import("../worker/src/index.js");
 const { ingest } = await import("../worker/src/ingest.js");
-const { ingestAux, normalizeAuxGrade, MAX_NAMES_FLAGS } = await import("../worker/src/auxiliary.js");
+const { ingestAux, normalizeAuxGrade, MAX_NAMES_FLAGS, promoteStatement } = await import("../worker/src/auxiliary.js");
 const { enrich } = await import("../worker/src/excerpt.js");
 const { normalizeGrade } = await import("../worker/src/lib.js");
 const { setOwnNamesForTest } = await import("../worker/src/own-names.js");
@@ -192,4 +192,68 @@ test("NT-2: /v1/grades rejects a #T grade for a ticker the item does not name, s
     assert.equal(res.body.accepted, on ? 1 : 2, JSON.stringify(res.body));
     if (on) assert.match(res.body.rejected[0].error, /does not name AGLT/);
   }
+});
+
+test("PR-3: covered_name promotes too; a promoted copy later skipped shows its covered aux card again", async () => {
+  const env = await stubEnv();
+  env.DB.db.prepare("UPDATE aux_items SET ingested_at = ?").run(iso(HOUR));
+  const claim = await claimAux(env);
+  const auxId = claim.items[0].item_id;
+  const res = await request(worker, env, "POST", "/v1/aux/grades", { role: "grader", body: { claim_id: claim.claim_id, run_id: "run-a",
+    grades: [auxGrade(auxId, { entity: "Synthondo Systems", score: null, band: "covered", event_type: "covered", flags: ["reason:covered_name"], covered_ticker: "ONDS" })] } });
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  assert.deepEqual(res.body.promoted, [{ item_id: auxId, ticker: "ONDS" }]);
+  const stub = byTitle(env, "items", /substation/);
+  assert.deepEqual([stub.state, stub.ticker, stub.grade_id], ["pending", "ONDS", null]);
+  // Coverage gives up on the copy: the covered aux card is the only place the item shows, so it shows.
+  env.DB.db.prepare("UPDATE items SET state = 'skipped', skip_reason = 'grading_failed' WHERE id = ?").run(stub.id);
+  assert.ok((await feedIds(env, "/v1/aux/feed?order=newest")).includes(auxId));
+});
+
+test("PR-4: the promotion finds a gated story copy behind a plain canonical; never an owner-moved stub; a second promotion is a no-op", async () => {
+  const env = setup({ ROUTE_NAMED: "on" });
+  const db = env.DB.db;
+  const now = iso(0);
+  db.prepare(`INSERT INTO items (nm_rowid, source_key, ticker, url, title, nm_first_seen, ingested_at, state, skip_reason, role, named)
+    VALUES (?, 'ssen_news', 'ONDS', ?, ?, ?, ?, 'skipped', 'not_named', 'customer', '')`).run(11, "https://example.com/copy", "SSEN copy", now, now);
+  db.prepare(`INSERT INTO items (nm_rowid, source_key, ticker, url, title, nm_first_seen, ingested_at, state, skip_reason, role, named, named_via)
+    VALUES (?, 'ssen_news', 'ONDS', ?, ?, ?, ?, 'skipped', 'not_named', 'customer', '', 'owner:moved')`).run(12, "https://example.com/moved", "SSEN moved", now, now);
+  const aux = (nm, extra = "") => db.prepare(`INSERT INTO aux_items (nm_rowid, source_key, entity_key, entity_name, status, url, title, nm_first_seen, ingested_at, state${extra ? ", story_of" : ""})
+    VALUES (?, 'syn_plain', 'syn_plain', 'Synthco', 'public', ?, 'Synthco story', ?, ?, ${extra ? "'skipped', ?" : "'pending'"})`).run(nm, `https://example.com/a${nm}`, now, now, ...(extra ? [extra] : [])).lastInsertRowid;
+  const canon = Number(aux(10));
+  aux(11, canon);
+  const moved = Number(aux(12));
+  db.prepare("INSERT INTO aux_grades (item_id, run_id, entity, score, band, why, flags, graded_at) VALUES (?, 'run-a', 'Synthco', 75, 'digest', 'w', '[]', ?)").run(canon, now);
+  db.prepare("INSERT INTO aux_grades (item_id, run_id, entity, score, band, why, flags, graded_at) VALUES (?, 'run-a', 'Synthco', 75, 'digest', 'w', '[]', ?)").run(moved, now);
+  const run = (nm, itemId) => promoteStatement(env.DB, { nmRowid: nm, ticker: "ONDS", named: "ONDS", itemId, runId: "run-a" }).run();
+  assert.equal((await run(10, canon)).meta.changes, 1, "the canonical has no stub of its own: its held story copy's stub is promoted");
+  const copy = one(env, "SELECT * FROM items WHERE nm_rowid = 11");
+  assert.deepEqual([copy.state, copy.named_via], ["pending", `aux:${one(env, "SELECT id FROM aux_grades WHERE item_id = ?", canon).id}`]);
+  assert.equal((await run(10, canon)).meta.changes, 0, "promotion is sticky: no second promotion");
+  assert.equal((await run(12, moved)).meta.changes, 0, "an owner-moved stub stays on Auxiliary");
+  assert.equal(one(env, "SELECT state FROM items WHERE nm_rowid = 12").state, "skipped");
+});
+
+test("BT-4: when the page fails for good the stub's feed summary is its final text, and the aux row gets it", async () => {
+  const env = setup({ ROUTE_NAMED: "on" });
+  // A summary (200-1499 characters): kept as the fallback, the page is read first.
+  const summary = "SSEN says the substation work finished on time and the line inspection contract went to a drone company. "
+    + "The network operator connected the new 132kV site to two wind farms and about 40,000 homes in the north of Scotland. "
+    + "Monthly flights over the route start next spring, the operator said.";
+  insertNews(env.NEWS, [{ source_key: "ssen_news", title: "SSEN connects a new substation", url: PAGE, first_seen: iso(2 * HOUR), body: `<p>${summary}</p>` }]);
+  await ingest(env);
+  await ingestAux(env);
+  const restore = serve(() => null);
+  try {
+    for (let i = 0; i < 4 && byTitle(env, "items", /substation/).excerpt_status == null; i++) {
+      await enrich(env);
+      env.DB.db.prepare("UPDATE items SET excerpt_next_at = ?").run(iso(60_000));
+    }
+  } finally { restore(); }
+  const stub = byTitle(env, "items", /substation/);
+  assert.ok(stub.excerpt_status != null, "the stub's read ended");
+  const twin = byTitle(env, "aux_items", /substation/);
+  assert.ok(String(stub.excerpt).includes(summary), "the feed summary is the stub's final text");
+  assert.deepEqual([twin.excerpt, twin.excerpt_status], [stub.excerpt, stub.excerpt_status]);
+  assert.equal(stub.state, "skipped");
 });
