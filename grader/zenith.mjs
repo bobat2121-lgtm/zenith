@@ -13,6 +13,8 @@
 // Auxiliary names (outside companies and programs; graded after coverage, rubric/auxiliary.md):
 //   node grader/zenith.mjs aux-claim [limit=30]         -> .zenith/aux-claim.json, prints the batch ("NOTHING WAITING" when empty)
 //   node grader/zenith.mjs aux-rubric                   -> .zenith/rubric/{aux.md,peers.md,AUX_VERSION}
+//   node grader/zenith.mjs aux-lines <TICKER>           -> the ticker's sheet lines aux.md section 6a applies (ladder, customers,
+//                                                          competitors, owner sections); fetches .zenith/rubric/<TICKER>.md when missing
 //   node grader/zenith.mjs aux-recent <entity|-> [days] -> recent auxiliary items and grades ("-" = every entity)
 //   node grader/zenith.mjs aux-labels [limit=30]        -> analyst labels the current auxiliary grade falls outside of
 //   node grader/zenith.mjs aux-submit <grades.json>     -> posts grades for the current auxiliary claim (safe to resubmit)
@@ -29,6 +31,7 @@ import { join, dirname } from "node:path";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { loadRubric, versionOf, CANDIDATE_DIR } from "../scripts/rubric-hash.mjs";
+import { readThroughSections } from "./aux-lines.mjs";
 
 const API = (process.env.ZENITH_API || "").replace(/\/$/, "");
 const TOKEN = process.env.ZENITH_GRADER_TOKEN || "";
@@ -123,6 +126,9 @@ function printItem(i, counterpartySections = "core.md section 9") {
   console.log(`\n### item_id=${i.item_id} ticker=${i.ticker} source=${i.source_key} first_seen=${i.first_seen} published=${i.published ?? "-"} seen_after_days=${i.seen_after_days ?? "unknown"} admit=${i.admit ?? "-"} record=${i.record ? "yes" : "no"}`);
   printGate(i);
   if (i.role) console.log(`COUNTERPARTY: role=${i.role} affects=${i.affects} (not an own item: grade only through ${counterpartySections})`);
+  // ROUTE_NAMED (zenith-core switch): the covered tickers the item names; absent with the switch off.
+  if (i.named != null) console.log(`NAMED: ${i.named || "-"}${i.named_by === "aux" ? " (aux grader: body)" : ""}`);
+  if (i.prior_aux_grade) console.log(`PRIOR AUX GRADE: ${i.prior_aux_grade.entity ?? "-"} ${i.prior_aux_grade.score} (zenith-core keeps this item's own grade at or above it)`);
   console.log(`TITLE: ${i.title}`);
   console.log(`URL: ${i.url}`);
   console.log(i.excerpt ? `EXCERPT (${i.excerpt_status}):\n${quoted(i.excerpt)}` : `EXCERPT: none (${i.excerpt_status ?? "not fetched yet"})`);
@@ -313,8 +319,18 @@ if (cmd === "stats") {
     // A feed built for covered companies (co-mentions, FPDS, Drone Dominance): aux.md "Coverage-subject items".
     if (i.coverage_subject) {
       const affects = Array.isArray(i.affects) ? i.affects.join(",") : String(i.affects || "");
-      console.log(`COVERAGE_SUBJECT affects=${affects || "-"} (a feed built for these covered companies: grade only an OUTSIDE company or program it is mainly about, entity = that company; mainly about a covered company -> reason:covered_name with covered_ticker)`);
+      if (i.coverage_copy === "none") {
+        // ROUTE_NAMED (zenith-core switch): moved off Coverage; no Coverage copy is shown.
+        console.log(`COVERAGE_SUBJECT affects=${affects || "-"} coverage_copy=none (no Coverage copy: grade the outside company or program it is mainly about (aux.md section 1 names the parent); run aux-lines for these tickers (aux.md 6a); mainly about a covered company -> reason:covered_name; a covered company named in full in the body as a party (not a list mention) -> flag names:<T>)`);
+      } else if (i.coverage_copy === "shown") {
+        console.log(`COVERAGE_SUBJECT affects=${affects || "-"} coverage_copy=shown (the same item is graded on the Coverage page: grade only an OUTSIDE company or program it is mainly about, entity = that company; mainly about a covered company -> reason:covered_name with covered_ticker)`);
+      } else {
+        console.log(`COVERAGE_SUBJECT affects=${affects || "-"} (a feed built for these covered companies: grade only an OUTSIDE company or program it is mainly about, entity = that company; mainly about a covered company -> reason:covered_name with covered_ticker)`);
+      }
     }
+    if (i.role && i.coverage_copy) console.log(`ROLE: ${i.role}`);
+    if (i.prior_grade) console.log(`PRIOR COVERAGE GRADE: ${i.prior_grade.ticker} ${i.prior_grade.score} (moved from Coverage; zenith-core keeps this score when a regrade is lower)`);
+    if (Array.isArray(i.body_names) && i.body_names.length) console.log(`BODY NAMES: ${i.body_names.join(",")} (a candidate only: names:<T> needs T named in full as a party, not in a list)`);
     console.log(`TITLE: ${i.title}`);
     console.log(`URL: ${i.url}`);
     console.log(i.excerpt ? `EXCERPT (${i.excerpt_status}):\n${quoted(i.excerpt)}` : `EXCERPT: none (${i.excerpt_status ?? "no feed text"})`);
@@ -328,6 +344,19 @@ if (cmd === "stats") {
   const p = await call("GET", "/v1/rubric/peers", null, { allow404: true });
   if (p?.peers) writeFileSync(join(OUT, "rubric", "peers.md"), p.peers);
   console.log(`aux rubric ${a.rubric_version}: aux.md${p?.peers ? " + peers.md" : " (no peer notes)"} in .zenith/rubric/ (${BANDS}). Look companies up in peers.md with grep; never read it whole.`);
+} else if (cmd === "aux-lines") {
+  // aux.md section 6a: the covered-company lines, read from the ticker's sheet.
+  const t = (args[0] || "").trim().toUpperCase();
+  if (!/^[A-Z][A-Z0-9.]{0,9}$/.test(t)) die("usage: aux-lines <TICKER>");
+  const file = join(OUT, "rubric", `${t}.md`);
+  if (!existsSync(file)) {
+    const s = await call("GET", `/v1/rubric/${t}`);
+    if (!s?.sheet) die(`GET /v1/rubric/${t} returned no sheet`);
+    writeFileSync(file, s.sheet);
+  }
+  const text = readThroughSections(readFileSync(file, "utf8"));
+  console.log(`${t}: sheet lines for aux.md section 6a (raise-only floors; bands only from lines about "#T grades" or "core 12.1")`);
+  console.log(text || "(no read-through lines)");
 } else if (cmd === "aux-recent") {
   const entity = (args[0] || "").trim();
   if (!entity) die('usage: aux-recent <entity|-> [days]  ("-" lists every entity)');
@@ -392,6 +421,10 @@ if (cmd === "stats") {
   console.log(`accepted ${accepted}, already accepted ${r.already_accepted ?? (r.already || []).length}, rejected ${rejected.length}`);
   for (const x of rejected) console.log(`  REJECTED item ${x.item_id}: ${x.error}`);
   printWarnings(r.warnings);
+  // ROUTE_NAMED (zenith-core switch): items an aux grade put on a covered company's Coverage page; absent with it off.
+  if (Array.isArray(r.promoted)) {
+    console.log(`promoted ${r.promoted.length}${r.promoted.length ? `: ${r.promoted.map((p) => `${p.item_id}->${p.ticker}`).join(", ")}` : ""}${r.names_no_stub ? ` (${r.names_no_stub} naming a covered company had no Coverage copy to promote)` : ""}`);
+  }
   // Track which claimed items have a stored grade across submits of this claim:
   // what the API accepted now or before, and every submitted item it did not reject.
   const doneFile = join(OUT, `aux-graded-${claim.claim_id}.json`);
@@ -517,7 +550,7 @@ if (cmd === "stats") {
   if (rejected.length) process.exitCode = 2;
 } else {
   console.log("usage: zenith.mjs stats | rubric | labels [days] | recent <TICKER> [days] | claim [limit] | submit <grades.json>");
-  console.log("       zenith.mjs aux-claim [limit] | aux-rubric | aux-recent <entity|-> [days] | aux-labels [limit] | aux-submit <grades.json>");
+  console.log("       zenith.mjs aux-claim [limit] | aux-rubric | aux-lines <TICKER> | aux-recent <entity|-> [days] | aux-labels [limit] | aux-submit <grades.json>");
   console.log("       zenith.mjs headlines-claim [limit] [days] | headlines-submit <headlines.json>");
   console.log("       zenith.mjs replay-claim [limit] | replay-submit <grades.json>");
 }
