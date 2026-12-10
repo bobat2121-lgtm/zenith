@@ -210,6 +210,11 @@ test("GRADER.md reads the Driver lines of each affects ticker for multi-ticker p
   assert.match(grader, /\.zenith\/rubric\/<TICKER>\.md/);
   assert.match(grader, /nothing else of those sheets/);
   assert.match(grader, /Add a `"<item_id>#<TICKER>"` grade only for a ticker whose Driver lines\s+cover the item, at that ticker's band/);
+  // ROUTE_NAMED: the naming rule for #T grades applies only when the claim prints a NAMED: line (switch on); without
+  // one, today's "also passes" and Driver lines rules stand.
+  assert.match(grader, /add\s+`"<item_id>#<TICKER>"` grades for other tickers in `affects` that it also passes\./);
+  assert.match(grader, /\*\*Only when the item prints a `NAMED:` line\*\* \(no such line: the rule just given\s+and the Driver lines rule below apply as written\)/);
+  assert.match(grader, /With a `NAMED:` line, zenith-core rejects a `#<TICKER>` grade/);
   // The awk command prints the section up to the next "## " heading.
   const cmd = /`(awk '[^`]+')/.exec(grader)[1];
   assert.match(cmd, /\^## Driver lines/);

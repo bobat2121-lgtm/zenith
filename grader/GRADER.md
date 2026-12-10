@@ -80,19 +80,23 @@ above ends the whole run.
    - **Counterparty items:** an item with a `COUNTERPARTY: role=… affects=…` line comes
      from a partner, customer, program, rival or index source, not the company's own
      source. Grade it only through core.md section 9 ("Counterparty sources"); add
-     `"<item_id>#<TICKER>"` only for another covered ticker the item names (the
-     claim's `NAMED:` line), or names by its full company or brand name in the body
-     as a party, not in a list (then flag `named_in_body`); Driver lines then set
-     that ticker's band. zenith-core rejects a `#<TICKER>` grade for a ticker the
-     item does not name. A `NAMED: <T> (aux grader: body)` item was put on Coverage
-     by an auxiliary grade; its `PRIOR AUX GRADE` is a floor zenith-core keeps.
+     `"<item_id>#<TICKER>"` grades for other tickers in `affects` that it also passes.
+     **Only when the item prints a `NAMED:` line** (no such line: the rule just given
+     and the Driver lines rule below apply as written), add `"<item_id>#<TICKER>"` only
+     for another covered ticker the item names (on the `NAMED:` line), or names by
+     its full company or brand name in the body as a party, not in a list (then flag
+     `named_in_body`); for such a ticker, Driver lines and core.md section 9 then set
+     its band. With a `NAMED:` line, zenith-core rejects a `#<TICKER>` grade for a
+     ticker the item does not name. A `NAMED: <T> (aux grader: body)` item was put on
+     Coverage by an auxiliary grade; its `PRIOR AUX GRADE` is a floor zenith-core keeps.
      **Driver lines (the one exception to "never whole sheets").** For a COUNTERPARTY
      item with `role=program` and more than one ticker in `affects`, read the
      `## Driver lines (owner:<date>)` section of each `affects` ticker's sheet, and
      nothing else of those sheets: `awk '/^## Driver lines/{p=1;print;next} p&&/^## /{exit} p' .zenith/rubric/<TICKER>.md`
      prints it up to the next `## ` heading (no output: that sheet has no Driver
      lines). Add a `"<item_id>#<TICKER>"` grade only for a ticker whose Driver lines
-     cover the item, at that ticker's band; a line that says "does not apply to
+     cover the item, at that ticker's band (with a `NAMED:` line, also only for a
+     ticker the item names, as above); a line that says "does not apply to
      <TICKER>" means no grade for it. The bare `item_id` grade for the item's own
      ticker is still required: if that sheet's Driver lines do not cover the item,
      grade it by core.md section 9 as usual (`reason:out_of_scope`, 0-15).
