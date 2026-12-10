@@ -5,7 +5,7 @@
 // former names, units, brands, distinctive products, exchange ticker forms;
 // never key accounts, programs or generic words).
 //
-// Pure: no D1, no env beyond routeNamedOn. Rules:
+// Pure: no D1, no env beyond routeNamedOn. Imports rubric.generated.js, excerpt.js (htmlToText) and lib.js. Rules:
 //   - nameText(r): the title with every leading "[...]" group removed (a
 //     configured "[T]" tag never counts), a newline, then the feed lead (r.body,
 //     as text when it holds markup), whitespace collapsed, cut to `lead`
@@ -22,11 +22,12 @@
 //     that survives.
 import { OWN_NAMES } from "./rubric.generated.js";
 import { htmlToText } from "./excerpt.js";
+import { routeNamedOn } from "./lib.js";
 
 export const NOT_NAMED = "not_named";
 export const NAME_LEAD_CHARS = 1000;
-// The switch: "on" (any case, trimmed) turns the name gate on; anything else is off.
-export const routeNamedOn = (env) => String(env?.ROUTE_NAMED ?? "").trim().toLowerCase() === "on";
+// The switch (lib.js): "on" (any case, trimmed) turns the name gate on; anything else is off.
+export { routeNamedOn };
 
 const escRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const boundary = (phrase, flags) => new RegExp(`(?<![\\p{L}\\p{N}])${escRe(phrase)}(?![\\p{L}\\p{N}])`, `g${flags}`);

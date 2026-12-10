@@ -34,7 +34,8 @@ export const REGISTER_ROWS_LIMIT = 2000;
 export const AUX_MUTED_SQL = "(SELECT source_key FROM source_prefs WHERE action = 'mute')";
 // lib.js ownNewsSql("i") (relations.js readThrough's roles), inlined the same way.
 export const PEER_OWN_NEWS_SQL = "COALESCE(i.role, '') NOT IN ('rival', 'program', 'media')";
-export const AUX_RIVAL_TWIN_SQL = "EXISTS (SELECT 1 FROM items c WHERE c.nm_rowid = i.nm_rowid AND c.state != 'skipped' AND c.role = 'rival')";
+export const AUX_RIVAL_TWIN_SQL = `EXISTS (SELECT 1 FROM items c WHERE c.nm_rowid = i.nm_rowid AND c.state != 'skipped'
+      AND ((c.role = 'rival' AND COALESCE(c.named_via, '') NOT LIKE 'aux:%') OR (c.named_via LIKE 'aux:%' AND c.state = 'graded')))`;
 
 // Q5: the window's current aux grades at 40+ (the fallback costs no extra read).
 // No index on graded_at: a scan of aux_grades, bounded by the aux grade count.
