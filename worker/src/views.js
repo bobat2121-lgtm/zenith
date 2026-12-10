@@ -13,7 +13,7 @@
 // competitor list) is bound as a parameter.
 import AUX from "./aux-sources.json";
 import { INDUSTRY } from "./rubric.generated.js";
-import { HELD_SQL, auxBandShownSql, universeSql, ownNewsSql } from "./lib.js";
+import { HELD_SQL, auxBandShownSql, universeSql, ownNewsSql, movedOffSql } from "./lib.js";
 import { OFFICIAL_HOST_RE } from "./records.js";
 import { rarityClass, hostOf } from "./rarity.js";
 
@@ -65,7 +65,7 @@ export function windowSql({ ticker = false, muted, universe, peers = null }) {
         OR (g.run_id IS NOT NULL AND g.ticker != i.ticker
             AND g.run_id = (SELECT p.run_id FROM grades p WHERE p.id = i.grade_id)))
    AND COALESCE(g.ticker, i.ticker) IN ${universe} AND i.source_key NOT IN ${muted}
-   AND g.band != 'duplicate' AND NOT ${HELD_SQL("i.")}${ticker ? "\n   AND g.ticker = ?3" : ""}
+   AND g.band != 'duplicate' AND NOT ${HELD_SQL("i.")} AND NOT ${movedOffSql("i")}${ticker ? "\n   AND g.ticker = ?3" : ""}
  ORDER BY i.nm_first_seen DESC, i.id DESC LIMIT ${WINDOW_LIMIT}`;
   // The peers' part drives from idx_grades_ticker (the peer tickers are covered tickers from rel, spliced).
   const coverage = peers ? `SELECT *, 0 AS part FROM (${base})

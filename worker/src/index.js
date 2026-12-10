@@ -30,6 +30,8 @@
 //           POST /v1/admin/recall (loads the recall events; recall.js),
 //           POST /v1/admin/requeue {mode: "rescue"} (skipped rows back as held rows; budget.js; not before 2026-11-29, dry_run first),
 //           POST /v1/admin/requeue {mode: "story_release"} (story_dup copies back as held rows; budget.js; dry_run first),
+//           POST /v1/admin/requeue {mode: "reroute_named"} (Coverage rows naming no covered company move to Auxiliary with their
+//           grade carried; reroute-named.js; dry_run by default, live only with ROUTE_NAMED=on),
 //           POST /v1/admin/story-backfill (story keys for the last 14 days' live rows; story.js; run once after the deploy)
 //   budget: rows the arrival gate holds are released by the cron under a daily grading budget,
 //           20 a UTC day, 5 per source, queue guard 60 (budget.js)
@@ -61,8 +63,9 @@ import { ingestAux, auxClaim, submitAuxGrades, auxRecent, auxLabels, auxFeed, au
 import { enrich, refreshSecExcerpts } from "./excerpt.js";
 import { json, roleFor, nowIso, universeSql, normalizeGrade, parseItemRef, chunk, parseFloors, sightingAgeDays, olderEventDate, labelReason, ownerRank, ownerPick, TO_LABEL_DAYS, TO_LABEL_ORDER, LABELS, MAX_CLAIM, LEASE_MINUTES, MAX_ATTEMPTS, HELD_SQL } from "./lib.js";
 // Phase 1: the audit log (migration 0017): who did what, for every human or token action that changes state.
-import { audit, whoFor, universeOf, routeNamedOn, bandFor } from "./lib.js";
+import { audit, whoFor, universeOf, routeNamedOn, movedOffSql, bandFor } from "./lib.js";
 import { namedTickers, nameText } from "./own-names.js"; // ROUTE_NAMED: the #T check
+import { rerouteNamed } from "./reroute-named.js"; // ROUTE_NAMED: POST /v1/admin/requeue {mode: "reroute_named"}
 // Phase 0 gates: the daily grading budget (held rows) and the admin rescue.
 import { releaseHeld, rescueSkipped } from "./budget.js";
 // Phase 2: exact-key story dedup (story.js): the key backfill, orphaned copies and the copies' rollback.
@@ -829,7 +832,7 @@ async function recent(env, url) {
     `SELECT i.id AS item_id, i.source_key, i.title, i.published, i.nm_first_seen AS first_seen,
             g.score, g.band, g.event_type, g.dup_of, substr(g.why, 1, 160) AS why
        FROM items i JOIN grades g ON g.id = i.grade_id
-      WHERE i.ticker = ? AND i.nm_first_seen >= ? ORDER BY i.nm_first_seen DESC LIMIT ?`,
+      WHERE i.ticker = ? AND i.nm_first_seen >= ? AND NOT ${movedOffSql("i")} ORDER BY i.nm_first_seen DESC LIMIT ?`,
   ).bind(ticker, since, limit).all()).results || [];
   return json({ ticker, days, items: rows });
 }
@@ -930,6 +933,8 @@ async function requeueLateFlags(env, body, who) {
 // Audited (phase 1) only when it is not a dry run and changed at least one row.
 async function requeue(env, body, who) {
   if (body?.mode === "late_flags") return requeueLateFlags(env, body, who);
+  // ROUTE_NAMED: existing Coverage rows moved to Auxiliary with their grade carried (reroute-named.js; dry_run by default).
+  if (body?.mode === "reroute_named") return rerouteNamed(env, body, who);
   if (body?.mode === "sec_excerpts") {
     const r = await refreshSecExcerpts(env, body, COVERED.tickers);
     if (!r.error && !r.dry_run && ((r.processed || 0) > 0 || (r.cleared || 0) > 0)) {

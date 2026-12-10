@@ -34,7 +34,7 @@
 import COVERED from "./covered.json";
 import AUX from "./aux-sources.json";
 import { isRecordSource, isWideNetSource } from "./records.js";
-import { isHttpUrl, json, ownNewsSql } from "./lib.js";
+import { isHttpUrl, json, ownNewsSql, movedOffSql } from "./lib.js";
 import { noticeDate, occurrences, councilAgendas } from "./calendar.js";
 import { CALENDAR, CALENDAR_VERSION } from "./calendar.generated.js";
 import { COVERED_NAMES } from "./rubric.generated.js";
@@ -289,6 +289,7 @@ const Q3_SQL = `SELECT g.id, g.item_id, g.run_id, g.score, g.band, g.why, g.even
        i.published, i.nm_first_seen, (SELECT p.run_id FROM grades p WHERE p.id = i.grade_id) AS primary_run
   FROM grades g JOIN items i ON i.id = g.item_id
  WHERE g.ticker = ?1 AND g.graded_at >= ?2 AND g.score IS NOT NULL AND i.ticker != ?1 AND i.nm_first_seen >= ?2
+   AND NOT ${movedOffSql("i")}
  ORDER BY g.graded_at DESC LIMIT ${LIMITS.q3}`;
 const QM_SQL = `SELECT source_key FROM source_prefs WHERE action = 'mute' LIMIT ${LIMITS.qm}`;
 const Q4_SQL = `SELECT s.key, s.last_ok, s.fail_count, substr(s.last_error,1,160) AS last_error, s.next_poll_at,

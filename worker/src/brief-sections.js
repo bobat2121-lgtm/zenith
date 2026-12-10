@@ -19,7 +19,7 @@
 // tuning.js MUTED_SQL and lib.js rivalOnCoverageSql('i'); a test holds them equal.
 // Each part runs on its own: a failing part becomes { error } and is logged
 // with console.warn, so the brief is still built and stored.
-import { isHttpUrl } from "./lib.js";
+import { isHttpUrl, movedOffSql } from "./lib.js";
 
 // The floor of both sections (E-O5): rows at 70+ fill a section. When a
 // section has none, `below` holds its top BELOW_N rows at 40-69 ("below the
@@ -61,7 +61,7 @@ export const Q5P_SQL = `SELECT g.id AS grade_id, g.item_id, g.ticker, g.score, g
   FROM grades g JOIN items i ON i.id = g.item_id
  WHERE g.ticker IN (SELECT value FROM json_each(?3)) AND g.graded_at >= ?1 AND g.graded_at < ?2 AND g.score >= 40 AND g.score < ${FLOOR}
    AND g.id = i.grade_id AND i.ticker = g.ticker AND ${PEER_OWN_NEWS_SQL} AND g.band != 'duplicate'
-   AND i.source_key NOT IN ${AUX_MUTED_SQL}
+   AND i.source_key NOT IN ${AUX_MUTED_SQL} AND NOT ${movedOffSql("i")}
  ORDER BY g.score DESC, g.id DESC LIMIT 60`;
 
 // Q11 (news-monitor-db, SELECT only): register readings for covered tickers and
