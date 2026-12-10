@@ -26,8 +26,8 @@
   "POST /v1/replay/grades": "200 cbba6a89b011da7c35aad8970c0673e15b7fd419fbbb02ce429a24c76dabea2f",
   "GET /v1/rubric": "200 afa2c43b0e0e21e3e7bb29a1b1c54dba5903c901f636a8f319840e84ab0ddbbd",
   "GET /v1/rubric/TST": "200 2b3bfc3db17cc1199eb29c724ee298cd92e87a9087ad1ff1f6416faea20baba9",
-  "GET /v1/rubric/peers": "200 c487303896ca75de2b683949f1c3c5bbf7c2f16af3e2e04beac27983ad949c61",
-  "GET /v1/rubric/aux": "200 244b0dfd3fc490b52c6b3424a1d128a94aa76f54f957afe487c05cef0224f7af"
+  "GET /v1/rubric/peers": "200 395809e9cf20e7fbe7956a017af4d0780c1d03edb985b5289e9dc300b0b7465d",
+  "GET /v1/rubric/aux": "200 d89b6565db217dd9854e194ac2aa25c34d25a5b27d657fdaf568aff73eb3e011"
  },
  "views": {
   "/v1/feed?min_score=70": {

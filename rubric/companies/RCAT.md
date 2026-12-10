@@ -267,6 +267,11 @@ Core §9 applies. These are the only RCAT read-through paths:
   - **Published text:** facts only (core 9). Never write Red Cat, RCAT, Blue Ops or a B-Series boat unless the item names them.
   - **Worked examples:** "AEVEX Awarded $24.7M U.S. Department of Homeland Security Contract for Chaser Unmanned Surface Vessel Operations" (2026-12-08): a DHS USV operations contract, about 80 for RCAT, `blue_ops`. "AEVEX Awarded $41.6M for SightGlass and Fisher Mine Countermeasures Systems Across GARC Fleet and Next-Gen USVs" (2026-10-30): a larger US Navy USV program award, about 83.
 
+- **USV partner news: Havoc (owner:2026-12-10).** The owner, 2026-12-10, on Havoc's DHS contract: "Red Cat is Havoc's USV partner so this is major news." Havoc (formerly HavocAI; private) supplies the collaborative autonomy on Blue Ops USVs under the 2026-08-17 co-development deal, so Havoc's USV and autonomy contracts and program awards are material to Red Cat even when they do not name Red Cat. Havoc releases (`havoc`) arrive on Auxiliary under Havoc, with RCAT + as the read-through (peers.md).
+  - **Havoc contracts, awards and program selections** (USV, maritime autonomy, collaborative autonomy): Digest 80-89. Use the top of the band (about 88) for US Navy, DHS or Coast Guard programs and for larger awards.
+  - **Higher lines win; overrides; published text:** as in the rival USV line above (this line only raises; core 7 noise applies; never write Red Cat, RCAT or Blue Ops unless the item names them).
+  - **Worked example:** "Havoc Wins $23M U.S. Department of Homeland Security Contract to Deliver Collaborative Autonomy" (2026-12): a DHS collaborative-autonomy contract, 88 (the owner's grade).
+
 Published text (`why`, `note_hook`) names Red Cat only when the source does, and states facts without implications.
 
 ## Driver lines (owner:2026-11-24)
