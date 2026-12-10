@@ -7,10 +7,12 @@
 // label is carried once, pointing at the carried grade.
 //   body: item_ids?: [coverage item ids] (ids mode: always moved, named_via 'owner:moved', never promoted back),
 //         since?: ISO date (window mode: graded counterparty rows first seen since then; exempt or named rows are
-//         reported and left), sources?: [keys or "prefix*"], limit: 1-200 (default 50),
-//         dry_run: default true (false needs ROUTE_NAMED=on, else 409).
-// Rows run newest first; one batch per call; one audit row (action requeue, mode reroute_named) with ids and
-// counts, never titles. A row claimed with a live lease, a row whose aux copy is muted or a bad URL (it would be
+//         reported and left), sources?: [keys or "prefix*"] (filtered in the select, before the limit),
+//         limit: 1-200 (default 50), cursor?: the previous answer's next_cursor (window mode: rows older than the
+//         last row that call read), dry_run: default true (false needs ROUTE_NAMED=on, else 409).
+// Rows run newest first; one batch per call; next_cursor is set when the select filled the limit (more rows may be
+// waiting): pass it back to page through the window, since rows left as named or exempt stay where they are; one
+// audit row (action requeue, mode reroute_named) with ids and counts, never titles. A row claimed with a live lease, a row whose aux copy is muted or a bad URL (it would be
 // on neither tab), and a row with no auxiliary route are left on Coverage and reported.
 import COVERED from "./covered.json";
 import { json, nowIso, audit, routeNamedOn } from "./lib.js";
@@ -25,6 +27,7 @@ export const REROUTE_DEFAULT_LIMIT = 50;
 export const REROUTE_MAX_LIMIT = 200;
 const KEY_RE = /^[A-Za-z0-9_.:-]{1,120}\*?$/;
 const DAY_RE = /^\d{4}-\d{2}-\d{2}(T[\d:.]+Z)?$/;
+const CURSOR_RE = /^(\d{4}-\d{2}-\d{2}[0-9T:.Z+-]{0,24})\|(\d{1,15})$/;
 
 export const REROUTE_SELECT_SQL = `SELECT i.id, i.nm_rowid, i.source_key, i.ticker, i.role, i.affects, i.title, i.url, i.excerpt, i.excerpt_fallback, i.state,
        i.skip_reason, i.named, i.named_via, i.claimed_until, i.nm_first_seen, g.id AS grade_id, g.score, g.band,
@@ -33,7 +36,10 @@ export const REROUTE_SELECT_SQL = `SELECT i.id, i.nm_rowid, i.source_key, i.tick
   FROM items i LEFT JOIN grades g ON g.id = i.grade_id
  WHERE i.role IS NOT NULL AND (i.named_via IS NULL OR i.named_via = 'owner:moved')
    AND (i.id IN (SELECT value FROM json_each(?1))
-        OR (?2 IS NOT NULL AND i.nm_first_seen >= ?2 AND i.state = 'graded'))
+        OR (?2 IS NOT NULL AND i.nm_first_seen >= ?2 AND i.state = 'graded'
+            AND (?5 IS NULL OR i.nm_first_seen < ?5 OR (i.nm_first_seen = ?5 AND i.id < ?6))))
+   AND (?4 IS NULL OR EXISTS (SELECT 1 FROM json_each(?4) s WHERE CASE WHEN substr(s.value, -1) = '*'
+          THEN substr(i.source_key, 1, length(s.value) - 1) = substr(s.value, 1, length(s.value) - 1) ELSE i.source_key = s.value END))
  ORDER BY i.nm_first_seen DESC, i.id DESC LIMIT ?3`;
 
 // 1. park the coverage row (grades, labels and #T grades stay; lib.js movedOffSql takes it out of Coverage reads).
@@ -87,9 +93,14 @@ function params(body) {
   const n = Math.trunc(Number(b.limit));
   const limit = b.limit == null || !Number.isFinite(n) ? REROUTE_DEFAULT_LIMIT : Math.max(1, Math.min(REROUTE_MAX_LIMIT, n));
   const since = b.since == null ? null : new Date(Date.parse(b.since)).toISOString();
-  return { ids: [...new Set(ids)], since, sources: b.sources || null, limit, dryRun: b.dry_run !== false };
+  let cursor = null;
+  if (b.cursor != null) {
+    const m = typeof b.cursor === "string" ? CURSOR_RE.exec(b.cursor) : null;
+    if (!m || b.since == null) return { error: "cursor must be a next_cursor from an earlier window-mode answer (with since)" };
+    cursor = { at: m[1], id: Number(m[2]) };
+  }
+  return { ids: [...new Set(ids)], since, sources: b.sources || null, limit, cursor, dryRun: b.dry_run !== false };
 }
-const sourceMatch = (patterns) => (key) => !patterns || patterns.some((p) => (p.endsWith("*") ? key.startsWith(p.slice(0, -1)) : key === p));
 const auxOf = (v) => {
   if (v == null) return null;
   const [id, state, reason] = String(v).split(":");
@@ -102,8 +113,11 @@ export async function rerouteNamed(env, body, who) {
   if (!p.dryRun && !routeNamedOn(env)) return json({ mode: "reroute_named", error: "ROUTE_NAMED is not on: only dry_run is allowed" }, 409);
   const db = env.DB;
   const now = nowIso();
-  const want = sourceMatch(p.sources);
-  const rows = ((await db.prepare(REROUTE_SELECT_SQL).bind(JSON.stringify(p.ids), p.since, p.limit).all()).results || []).filter((r) => want(r.source_key));
+  const rows = (await db.prepare(REROUTE_SELECT_SQL).bind(JSON.stringify(p.ids), p.since, p.limit, p.sources ? JSON.stringify(p.sources) : null,
+    p.cursor?.at ?? null, p.cursor?.id ?? null).all()).results || [];
+  // The select filled the limit: more rows may be waiting past the last one read.
+  const last = rows[rows.length - 1];
+  const nextCursor = p.since != null && rows.length >= p.limit && last ? `${last.nm_first_seen}|${last.id}` : null;
   const explicit = new Set(p.ids);
   const peers = (await loadRelations()).peerMap();
   const run = crypto.randomUUID().slice(0, 12);
@@ -141,7 +155,7 @@ export async function rerouteNamed(env, body, who) {
   }
   const backlog = await db.prepare(BACKLOG_SQL).first();
   const totals = { considered: rows.length, move: out.filter((x) => x.action === "move").length, skipped: out.filter((x) => x.action !== "move").length };
-  if (p.dryRun) return json({ mode: "reroute_named", dry_run: true, totals, aux_backlog: { pending: backlog?.n || 0, oldest_first_seen: backlog?.oldest ?? null }, items: out });
+  if (p.dryRun) return json({ mode: "reroute_named", dry_run: true, totals, next_cursor: nextCursor, aux_backlog: { pending: backlog?.n || 0, oldest_first_seen: backlog?.oldest ?? null }, items: out });
   const res = stmts.length ? await db.batch(stmts) : [];
   const ch = (k) => res.filter((_, j) => j % 5 === k).reduce((a, x) => a + (x.meta?.changes || 0), 0);
   const counts = { parked: ch(0), aux_rows: ch(1), carried: ch(2), labels: ch(4) };
@@ -149,6 +163,6 @@ export async function rerouteNamed(env, body, who) {
     await audit(db, who, { action: "requeue", target_kind: "items", target_id: "reroute_named",
       after: { mode: "reroute_named", run: `reroute:${run}`, ids: moved, by_id: moved.filter((id) => explicit.has(id)), ...counts } });
   }
-  return json({ mode: "reroute_named", dry_run: false, run: `reroute:${run}`, totals, ...counts,
+  return json({ mode: "reroute_named", dry_run: false, run: `reroute:${run}`, totals, next_cursor: nextCursor, ...counts,
     aux_backlog: { pending: backlog?.n || 0, oldest_first_seen: backlog?.oldest ?? null }, items: out });
 }

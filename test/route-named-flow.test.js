@@ -257,3 +257,58 @@ test("BT-4: when the page fails for good the stub's feed summary is its final te
   assert.deepEqual([twin.excerpt, twin.excerpt_status], [stub.excerpt, stub.excerpt_status]);
   assert.equal(stub.state, "skipped");
 });
+
+test("PR-5: a row with its own Coverage row never promotes a story copy: not when that row is owner-moved, already promoted or live", async () => {
+  const env = setup({ ROUTE_NAMED: "on" });
+  const db = env.DB.db;
+  const now = iso(0);
+  const item = (nm, state, skip, via) => db.prepare(`INSERT INTO items (nm_rowid, source_key, ticker, url, title, nm_first_seen, ingested_at, state, skip_reason, role, named, named_via)
+    VALUES (?, 'ssen_news', 'ONDS', ?, ?, ?, ?, ?, ?, 'customer', '', ?)`).run(nm, `https://example.com/i${nm}`, `SSEN ${nm}`, now, now, state, skip, via);
+  const aux = (nm, storyOf = null) => Number(db.prepare(`INSERT INTO aux_items (nm_rowid, source_key, entity_key, entity_name, status, url, title, nm_first_seen, ingested_at, state, story_of)
+    VALUES (?, 'syn_plain', 'syn_plain', 'Synthco', 'public', ?, 'Synthco story', ?, ?, ?, ?)`).run(nm, `https://example.com/a${nm}`, now, now, storyOf ? "skipped" : "pending", storyOf).lastInsertRowid);
+  const grade = (id, run) => db.prepare("INSERT INTO aux_grades (item_id, run_id, entity, score, band, why, flags, graded_at) VALUES (?, ?, 'Synthco', 75, 'digest', 'w', '[]', ?)").run(id, run, now);
+  const run = (nm, itemId, runId) => promoteStatement(env.DB, { nmRowid: nm, ticker: "ONDS", named: "ONDS", itemId, runId }).run();
+  // (1) owner-moved canonical with a gated story copy.
+  item(12, "skipped", "not_named", "owner:moved"); item(13, "skipped", "not_named", null);
+  const c1 = aux(12); aux(13, c1); grade(c1, "run-a");
+  assert.equal((await run(12, c1, "run-a")).meta.changes, 0, "the owner-moved story stays on Auxiliary");
+  assert.equal(one(env, "SELECT state FROM items WHERE nm_rowid = 13").state, "skipped");
+  // (2) already promoted and graded, regraded in a new run.
+  item(20, "graded", null, "aux:1"); item(21, "skipped", "not_named", null);
+  const c2 = aux(20); aux(21, c2); grade(c2, "run-b");
+  assert.equal((await run(20, c2, "run-b")).meta.changes, 0, "never a second Coverage copy");
+  assert.equal(one(env, "SELECT state FROM items WHERE nm_rowid = 21").state, "skipped");
+  // (3) a live Coverage row (a rival kept at ingest).
+  item(30, "graded", null, null); item(31, "skipped", "not_named", null);
+  const c3 = aux(30); aux(31, c3); grade(c3, "run-c");
+  assert.equal((await run(30, c3, "run-c")).meta.changes, 0);
+  // A canonical with no Coverage row still finds its story copy (PR-4).
+  item(41, "skipped", "not_named", null);
+  const c4 = aux(40); aux(41, c4); grade(c4, "run-d");
+  assert.equal((await run(40, c4, "run-d")).meta.changes, 1);
+});
+
+test("AC-1: the aux claim prints a prior Coverage grade only for a moved row, never for a shown graded twin; a scoreless aux grade is no prior aux grade", async () => {
+  const env = await stubEnv();
+  // The Coverage copy is shown and graded (a twin that was never moved).
+  env.DB.db.prepare("UPDATE items SET state = 'pending', skip_reason = NULL, named = 'ONDS' WHERE skip_reason = 'not_named'").run();
+  const cov = await claimCov(env);
+  const stub = byTitle(env, "items", /substation/);
+  const g = await request(worker, env, "POST", "/v1/grades", { role: "grader", body: { claim_id: cov.claim_id, run_id: "run-c", grades: [covGrade(stub.id, { score: 78 })] } });
+  assert.equal(g.body.accepted, 1, JSON.stringify(g.body));
+  const claim = await claimAux(env);
+  const it = claim.items.find((i) => i.title === stub.title);
+  assert.equal(it.coverage_copy, "shown");
+  assert.ok(!("prior_grade" in it), "not moved: no prior Coverage grade");
+  // A covered_name promotion (no score): the Coverage claim carries no prior aux grade.
+  const env2 = await stubEnv();
+  env2.DB.db.prepare("UPDATE aux_items SET ingested_at = ?").run(iso(HOUR));
+  const c2 = await claimAux(env2);
+  const auxId = c2.items[0].item_id;
+  await request(worker, env2, "POST", "/v1/aux/grades", { role: "grader", body: { claim_id: c2.claim_id, run_id: "run-a",
+    grades: [auxGrade(auxId, { entity: "Synthondo Systems", score: null, band: "covered", event_type: "covered", flags: ["reason:covered_name"], covered_ticker: "ONDS" })] } });
+  const cc = await claimCov(env2);
+  const ci = cc.items.find((i) => i.item_id === byTitle(env2, "items", /substation/).id);
+  assert.equal(ci.named_by, "aux");
+  assert.ok(!("prior_aux_grade" in ci));
+});

@@ -187,3 +187,82 @@ test("RR-5: a covered_name regrade of a moved row keeps its null score (the carr
   assert.deepEqual(res.body.promoted, [], "an owner-moved row is not promoted back");
   assert.ok((await feedIds(env, "/v1/aux/feed?order=newest")).includes(aux.id), "its Coverage copy is parked: the covered aux card shows");
 });
+
+test("RR-6: a window-mode moved row regraded covered_name goes back to Coverage floored at the carried score", async () => {
+  const env = await gradedEnv({ ROUTE_NAMED: "on" });
+  const sub = byTitle(env, "items", /substation/);
+  const res = await reroute(env, { since: iso(DAY).slice(0, 10), dry_run: false });
+  assert.equal(res.body.parked, 1, JSON.stringify(res.body));
+  assert.equal(byTitle(env, "items", /substation/).named_via, null, "window mode: promotable");
+  const aux = byTitle(env, "aux_items", /substation/);
+  const carriedId = aux.grade_id;
+  env.DB.db.prepare("UPDATE aux_items SET ingested_at = ? WHERE id = ?").run(iso(HOUR), aux.id);
+  const claim = await claimAux(env);
+  const sent = await request(worker, env, "POST", "/v1/aux/grades", { role: "grader", body: { claim_id: claim.claim_id, run_id: "run-a",
+    grades: [auxGrade(aux.id, { entity: "Synthondo Systems", score: null, band: "covered", event_type: "covered", flags: ["reason:covered_name"], covered_ticker: "ONDS" })] } });
+  assert.deepEqual(sent.body.promoted, [{ item_id: aux.id, ticker: "ONDS" }], JSON.stringify(sent.body));
+  const back = byTitle(env, "items", /substation/);
+  assert.deepEqual([back.state, back.ticker, back.named_via], ["pending", "ONDS", `aux:${carriedId}`], "the floor is the carried grade");
+  const cov = await claimCov(env);
+  const item = cov.items.find((i) => i.item_id === sub.id);
+  assert.deepEqual(item.prior_aux_grade, { entity: one(env, "SELECT entity FROM aux_grades WHERE id = ?", carriedId).entity, score: 72 });
+  const graded = await request(worker, env, "POST", "/v1/grades", { role: "grader", body: { claim_id: cov.claim_id, run_id: "run-c2", grades: [covGrade(sub.id, { score: 50 })] } });
+  assert.equal(graded.body.accepted, 1, JSON.stringify(graded.body));
+  const cg = one(env, "SELECT g.score, g.flags FROM items i JOIN grades g ON g.id = i.grade_id WHERE i.id = ?", sub.id);
+  assert.equal(cg.score, 72, "raise-first: the carried score is kept");
+  assert.ok(JSON.parse(cg.flags).includes("floor:aux_prior"));
+});
+
+test("RR-7: a moved row whose regrade fails MAX_ATTEMPTS times keeps its carried grade on Auxiliary, never grading_failed", async () => {
+  const { MAX_ATTEMPTS } = await import("../worker/src/lib.js");
+  const env = await gradedEnv({ ROUTE_NAMED: "on" });
+  const sub = byTitle(env, "items", /substation/);
+  await reroute(env, { item_ids: [sub.id], dry_run: false });
+  const aux = byTitle(env, "aux_items", /substation/);
+  env.DB.db.prepare("UPDATE aux_items SET ingested_at = ?, state = 'claimed', claim_id = 'gone', claimed_until = ?, attempts = ? WHERE id = ?")
+    .run(iso(HOUR), iso(HOUR), MAX_ATTEMPTS, aux.id);
+  await claimAux(env);
+  const after = byTitle(env, "aux_items", /substation/);
+  assert.deepEqual([after.state, after.skip_reason, after.grade_id, after.claim_id], ["graded", null, aux.grade_id, null]);
+  assert.ok((await feedIds(env, "/v1/aux/feed?order=newest")).includes(aux.id), "the carried card still shows");
+  // A row with no carried grade still leaves the queue as before.
+  env.DB.db.prepare(`INSERT INTO aux_items (nm_rowid, source_key, entity_key, entity_name, status, url, title, nm_first_seen, ingested_at, state, attempts)
+    VALUES (9999, 'syn_plain', 'syn_plain', 'Synthco', 'public', 'https://example.com/plain', 'Synthco plain', ?, ?, 'pending', ?)`).run(iso(HOUR), iso(HOUR), MAX_ATTEMPTS);
+  await claimAux(env);
+  assert.deepEqual([byTitle(env, "aux_items", /Synthco plain/).state, byTitle(env, "aux_items", /Synthco plain/).skip_reason], ["skipped", "grading_failed"]);
+});
+
+test("RR-8: window mode pages with next_cursor past rows it leaves; sources filter before the limit", async () => {
+  const env = setup({ ROUTE_NAMED: "on" });
+  insertNews(env.NEWS, [
+    { source_key: "ssen_news", title: "SSEN connects a new substation", first_seen: iso(5 * HOUR) },
+    { source_key: "ssen_news", title: "SSEN picks Synthondo Systems drones again", first_seen: iso(4 * HOUR) },
+    { source_key: "ssen_news", title: "SSEN extends Synthondo Systems inspections", first_seen: iso(3 * HOUR) },
+    { source_key: "ssen_news", title: "SSEN and Synthondo Systems add a route", first_seen: iso(2 * HOUR) },
+  ]);
+  await ingest({ DB: env.DB, NEWS: env.NEWS, ...TOKENS }); // stored as today (switch off)
+  const claim = await claimCov(env);
+  const res = await request(worker, env, "POST", "/v1/grades", { role: "grader", body: { claim_id: claim.claim_id, run_id: "run-c",
+    grades: claim.items.map((i) => covGrade(i.item_id, { score: 72 })) } });
+  assert.equal(res.body.accepted, 4, JSON.stringify(res.body));
+  const since = iso(DAY).slice(0, 10);
+  const sub = byTitle(env, "items", /substation/);
+  // The three newest name their company: a call of 2 is all left rows, and says where to go on.
+  const first = await reroute(env, { since, limit: 2, dry_run: false });
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+  assert.deepEqual([first.body.totals.move, first.body.totals.skipped], [0, 2]);
+  assert.ok(first.body.next_cursor, "the select filled the limit");
+  const again = await reroute(env, { since, limit: 2, dry_run: false });
+  assert.equal(again.body.totals.move, 0, "without the cursor the same rows come back");
+  const second = await reroute(env, { since, limit: 2, cursor: first.body.next_cursor, dry_run: false });
+  assert.equal(second.status, 200, JSON.stringify(second.body));
+  assert.deepEqual(second.body.items.map((x) => [x.item_id, x.action]).find((x) => x[0] === sub.id), [sub.id, "move"]);
+  assert.equal(byTitle(env, "items", /substation/).skip_reason, "not_named");
+  const third = await reroute(env, { since, limit: 2, cursor: second.body.next_cursor ?? first.body.next_cursor });
+  assert.equal(third.body.next_cursor ?? null, null);
+  // sources: filtered in the select.
+  assert.equal((await reroute(env, { since, sources: ["zzz_*"] })).body.totals.considered, 0);
+  assert.equal((await reroute(env, { since, sources: ["ssen_*"] })).body.totals.considered, 3);
+  assert.equal((await reroute(env, { since, cursor: "bad" })).status, 400);
+  assert.equal((await reroute(env, { item_ids: [sub.id], cursor: first.body.next_cursor })).status, 400, "a cursor needs since");
+});

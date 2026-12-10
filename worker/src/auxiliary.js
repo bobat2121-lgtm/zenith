@@ -418,9 +418,12 @@ const stubHoldSql = (p) => `(i.coverage_subject = 1 AND i.excerpt IS NULL AND i.
                       AND EXISTS (SELECT 1 FROM items c WHERE c.nm_rowid = i.nm_rowid AND c.state = 'skipped' AND c.skip_reason = 'not_named'
                                   AND c.excerpt_status IS NULL))`;
 // ROUTE_NAMED (switch on): the claimed rows' Coverage copies, one read: the claim prints ROLE, whether a Coverage
-// copy is shown, and the Coverage grade a moved row carried.
-export const AUX_CLAIM_COVERAGE_SQL = `SELECT a.id AS item_id, c.state, c.skip_reason, c.role, c.named_via, g.ticker AS prior_ticker, g.score AS prior_score
-  FROM aux_items a JOIN items c ON c.nm_rowid = a.nm_rowid LEFT JOIN grades g ON g.id = c.grade_id
+// copy is shown, and the Coverage grade a moved row carried. moved: the Coverage copy is parked not_named and the aux
+// row's current grade is the carried one (flag carried:<id>), the only case submitAuxGrades floors; a graded Coverage
+// copy that was never moved (a shown twin) is not a prior grade.
+export const AUX_CLAIM_COVERAGE_SQL = `SELECT a.id AS item_id, c.state, c.skip_reason, c.role, c.named_via, g.ticker AS prior_ticker, g.score AS prior_score,
+       (c.state = 'skipped' AND c.skip_reason = 'not_named' AND COALESCE(ag.flags, '') LIKE '%"carried:%') AS moved
+  FROM aux_items a JOIN items c ON c.nm_rowid = a.nm_rowid LEFT JOIN grades g ON g.id = c.grade_id LEFT JOIN aux_grades ag ON ag.id = a.grade_id
  WHERE a.claim_id = ?1`;
 // Phase 5 (wide net): claimable rows of wide-net sources (records.js
 // isWideNetSource, keyed on the catalog flags) come after every other claimable
@@ -452,6 +455,11 @@ const tagProbeSql = (show) => TAG_LAST && `SELECT 1 AS x FROM aux_items i INDEXE
 const TAG_PROBE_SQL = tagProbeSql(false);
 const TAG_PROBE_SHOW_SQL = tagProbeSql(true);
 
+// ROUTE_NAMED: the moved rows whose regrade failed MAX_ATTEMPTS times keep their carried grade (auxClaim).
+export const CARRIED_GIVE_UP_SQL = `UPDATE aux_items SET state = 'graded', claim_id = NULL, claimed_until = NULL
+ WHERE state IN ('pending','claimed') AND attempts >= ?1 AND (claimed_until IS NULL OR claimed_until < ?2) AND grade_id IS NOT NULL
+   AND EXISTS (SELECT 1 FROM aux_grades g WHERE g.id = aux_items.grade_id AND g.flags LIKE '%"carried:%')`;
+
 // Same lease rules as the coverage claim: a 45-minute lease, attempts + 1, and
 // items that failed grading MAX_ATTEMPTS times leave the queue.
 // With AUX_TEXT_SHOW unset (the default) the claim's SQL and payload are the
@@ -462,6 +470,11 @@ export async function auxClaim(env, body) {
   const now = nowIso();
   const until = nowIso(Date.now() + LEASE_MINUTES * 60_000);
   const claimId = crypto.randomUUID();
+  // ROUTE_NAMED: a row moved off Coverage (reroute-named.js) waits for its regrade with the carried Coverage grade
+  // already shown; when its regrade fails MAX_ATTEMPTS times it goes back to graded with that grade, never to
+  // grading_failed (its Coverage copy is parked: it would show on neither tab). Runs with the switch off too, so a
+  // rollback never hides a moved row.
+  await env.DB.prepare(CARRIED_GIVE_UP_SQL).bind(MAX_ATTEMPTS, now).run();
   await env.DB.prepare("UPDATE aux_items SET state='skipped', skip_reason='grading_failed' WHERE state IN ('pending','claimed') AND attempts >= ? AND (claimed_until IS NULL OR claimed_until < ?)")
     .bind(MAX_ATTEMPTS, now).run();
   // One statement, so concurrent claims can never share items or reopen a
@@ -545,7 +558,7 @@ export async function auxClaim(env, body) {
     const sheeted = Object.keys(MATCH);
     for (const it of items) {
       const c = cov.get(it.item_id);
-      if (c?.prior_score != null) it.prior_grade = { ticker: c.prior_ticker, score: c.prior_score };
+      if (c?.moved && c.prior_score != null) it.prior_grade = { ticker: c.prior_ticker, score: c.prior_score };
       if (!it.coverage_subject) continue;
       if (c?.role) it.role = c.role;
       it.coverage_copy = c && c.state !== "skipped" ? "shown" : "none";
@@ -700,7 +713,7 @@ export async function submitAuxGrades(env, body, role) {
   for (const part of chunk(ids)) {
     const ph = part.map(() => "?").join(",");
     for (const r of (await env.DB.prepare(
-      `SELECT i.id, i.state, i.claim_id, i.url, i.title, i.published, i.nm_first_seen, i.nm_rowid, cg.score AS cur_score, cg.band AS cur_band, cg.flags AS cur_flags
+      `SELECT i.id, i.state, i.claim_id, i.url, i.title, i.published, i.nm_first_seen, i.nm_rowid, i.grade_id AS cur_grade_id, cg.score AS cur_score, cg.band AS cur_band, cg.flags AS cur_flags
          FROM aux_items i LEFT JOIN aux_grades cg ON cg.id = i.grade_id WHERE i.id IN (${ph})`,
     ).bind(...part).all()).results || []) items.set(r.id, r);
     for (const r of (await env.DB.prepare(`SELECT item_id FROM aux_grades WHERE run_id = ? AND item_id IN (${ph})`).bind(runId, ...part).all()).results || []) {
@@ -726,7 +739,8 @@ export async function submitAuxGrades(env, body, role) {
     // keeps that score and band when the regrade scores it lower, flagged floor:carried; entity, why and reads_through
     // are the regrade's. A duplicate or covered regrade (no score) is left as graded.
     const curFlags = (() => { try { return JSON.parse(item.cur_flags || "[]"); } catch { return []; } })();
-    if (curFlags.some((f) => String(f).startsWith("carried:")) && item.cur_score != null && g.score != null && g.score < item.cur_score) {
+    const carriedCur = curFlags.some((f) => String(f).startsWith("carried:")) && item.cur_score != null;
+    if (carriedCur && g.score != null && g.score < item.cur_score) {
       Object.assign(g, { score: item.cur_score, band: item.cur_band, flags: JSON.stringify([...new Set([...JSON.parse(g.flags), "floor:carried"])]) });
     }
     // Phase 0 gates (e): an undated item is never a Lead. The grader's band is
@@ -766,7 +780,9 @@ export async function submitAuxGrades(env, body, role) {
       const t = [...new Set(promote)].find((x) => MATCH[x]);
       if (t) {
         promotions.push({ item_id: raw.item_id, ticker: t, at: stmts.length });
-        stmts.push(promoteStatement(env.DB, { nmRowid: item.nm_rowid, ticker: t, named: [...new Set(promote)].join(","), itemId: item.id, runId }));
+        // A scoreless (covered_name) regrade of a moved row: the promoted copy is floored at the carried grade it replaced.
+        const viaGradeId = carriedCur && g.score == null ? item.cur_grade_id : null;
+        stmts.push(promoteStatement(env.DB, { nmRowid: item.nm_rowid, ticker: t, named: [...new Set(promote)].join(","), itemId: item.id, runId, viaGradeId }));
       }
     }
     // Aux entity rule (plans/round5-expansion-approve-queue.md, C2): a financing or acquisition grade at 70+.
@@ -794,20 +810,25 @@ export async function submitAuxGrades(env, body, role) {
 }
 
 // ROUTE_NAMED: the promotion of an aux grade naming covered ticker T (reason:covered_name with covered_ticker, or a
-// names:<T> flag). The Coverage stub of the graded row (else the first not_named stub among its held story copies)
-// goes back to pending under T: named = the named tickers, named_via 'aux:<the new aux grade id>', grade_id kept only
-// when T is its old ticker (another ticker's grade never points here). Never an owner-moved row or a row already
-// promoted (named_via IS NULL), never a row that is not a gate stub: a resubmit, a regrade or a second flag is a no-op.
+// names:<T> flag). The Coverage stub of the graded row goes back to pending under T: named = the named tickers,
+// named_via 'aux:<the floor aux grade id>', grade_id kept only when T is its old ticker (another ticker's grade never
+// points here). The floor aux grade is the new aux grade, or (?6, viaGradeId) the carried grade a scoreless regrade of
+// a moved row replaced, so the Coverage regrade is still floored at the carried score. Only a graded row with no
+// Coverage row at all (a canonical from a plain aux channel) falls back to the first not_named stub among its held
+// story copies. Never an owner-moved row or a row already promoted (named_via IS NULL), never a row that is not a gate
+// stub, and never a story copy of a row that has its own Coverage row: a resubmit, a regrade or a second flag is a no-op.
 export const PROMOTE_SQL = `UPDATE items SET state = 'pending', skip_reason = NULL, ticker = ?2, named = ?3,
        grade_id = CASE WHEN ticker = ?2 THEN grade_id ELSE NULL END,
-       named_via = 'aux:' || (SELECT id FROM aux_grades WHERE item_id = ?4 AND run_id = ?5),
+       named_via = 'aux:' || CAST(COALESCE(?6, (SELECT id FROM aux_grades WHERE item_id = ?4 AND run_id = ?5)) AS INTEGER),
        claim_id = NULL, claimed_until = NULL, attempts = 0, admit = NULL, released_at = NULL
  WHERE nm_rowid = COALESCE(
          (SELECT c.nm_rowid FROM items c WHERE c.nm_rowid = ?1 AND c.state = 'skipped' AND c.skip_reason IN ('not_named', 'rival_no_key_account') AND c.named_via IS NULL),
          (SELECT c.nm_rowid FROM aux_items d JOIN items c ON c.nm_rowid = d.nm_rowid
-           WHERE d.story_of = ?4 AND c.state = 'skipped' AND c.skip_reason = 'not_named' AND c.named_via IS NULL ORDER BY d.nm_rowid LIMIT 1))
+           WHERE d.story_of = ?4 AND c.state = 'skipped' AND c.skip_reason = 'not_named' AND c.named_via IS NULL
+             AND NOT EXISTS (SELECT 1 FROM items o WHERE o.nm_rowid = ?1) ORDER BY d.nm_rowid LIMIT 1))
    AND state = 'skipped' AND skip_reason IN ('not_named', 'rival_no_key_account') AND named_via IS NULL`;
-export const promoteStatement = (db, { nmRowid, ticker, named, itemId, runId }) => db.prepare(PROMOTE_SQL).bind(nmRowid, ticker, named, itemId, runId);
+export const promoteStatement = (db, { nmRowid, ticker, named, itemId, runId, viaGradeId = null }) =>
+  db.prepare(PROMOTE_SQL).bind(nmRowid, ticker, named, itemId, runId, viaGradeId);
 
 // --- Entity filter (feed and recent) ----------------------------------------
 // A name matches, case-insensitively, the shown entity (the grade's, else the

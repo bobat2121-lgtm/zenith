@@ -128,7 +128,7 @@ function printItem(i, counterpartySections = "core.md section 9") {
   if (i.role) console.log(`COUNTERPARTY: role=${i.role} affects=${i.affects} (not an own item: grade only through ${counterpartySections})`);
   // ROUTE_NAMED (zenith-core switch): the covered tickers the item names; absent with the switch off.
   if (i.named != null) console.log(`NAMED: ${i.named || "-"}${i.named_by === "aux" ? " (aux grader: body)" : ""}`);
-  if (i.prior_aux_grade) console.log(`PRIOR AUX GRADE: ${i.prior_aux_grade.entity ?? "-"} ${i.prior_aux_grade.score} (zenith-core keeps this item's own grade at or above it)`);
+  if (i.prior_aux_grade && i.prior_aux_grade.score != null) console.log(`PRIOR AUX GRADE: ${i.prior_aux_grade.entity ?? "-"} ${i.prior_aux_grade.score} (zenith-core keeps this item's own grade at or above it)`);
   console.log(`TITLE: ${i.title}`);
   console.log(`URL: ${i.url}`);
   console.log(i.excerpt ? `EXCERPT (${i.excerpt_status}):\n${quoted(i.excerpt)}` : `EXCERPT: none (${i.excerpt_status ?? "not fetched yet"})`);
@@ -329,7 +329,7 @@ if (cmd === "stats") {
       }
     }
     if (i.role && i.coverage_copy) console.log(`ROLE: ${i.role}`);
-    if (i.prior_grade) console.log(`PRIOR COVERAGE GRADE: ${i.prior_grade.ticker} ${i.prior_grade.score} (moved from Coverage; zenith-core keeps this score when a regrade is lower)`);
+    if (i.prior_grade && i.prior_grade.score != null) console.log(`PRIOR COVERAGE GRADE: ${i.prior_grade.ticker} ${i.prior_grade.score} (moved from Coverage; zenith-core keeps this score when a regrade is lower)`);
     if (Array.isArray(i.body_names) && i.body_names.length) console.log(`BODY NAMES: ${i.body_names.join(",")} (a candidate only: names:<T> needs T named in full as a party, not in a list)`);
     console.log(`TITLE: ${i.title}`);
     console.log(`URL: ${i.url}`);

@@ -392,7 +392,8 @@ async function namedFields(env, items) {
     if (aux != null) {
       it.named_by = "aux";
       const g = prior.get(aux);
-      if (g) it.prior_aux_grade = { entity: g.entity, score: g.score };
+      // Only a scored aux grade is a floor (submitGrades); a scoreless covered_name grade prints none.
+      if (g && g.score != null) it.prior_aux_grade = { entity: g.entity, score: g.score };
     }
     delete it.named_via;
   }
