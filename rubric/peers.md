@@ -683,7 +683,7 @@ Direction: **+** partner / customer / validation · **−** competitor · **±**
 
 ### Havoc, formerly HavocAI (private)
 - **Reads through to:** RCAT + (Aug 2026 deal puts Havoc autonomy on Blue Ops USVs, incl. Variant 7)
-- **Matters:** Navy/DIU USV orders or program selections (e.g., MASC with Hanwha), funded work with Red Cat Blue Ops, foreign navy sales, raises of $100M+.
+- **Matters:** USV, maritime-autonomy or collaborative-autonomy contracts, awards and program selections from the Navy, DIU, DHS or Coast Guard (e.g., MASC with Hanwha) (owner:2026-12-10: Digest 80-89, about 88 for a DHS, Navy or Coast Guard contract; Havoc is Red Cat's Blue Ops USV autonomy partner), funded work with Red Cat Blue Ops, foreign navy sales, raises of $100M+.
 - **Usually noise:** Medium reposts, exercise/demo recaps, hiring and facility posts, and partnership MOUs without funding.
 
 ### ICEYE (private)
