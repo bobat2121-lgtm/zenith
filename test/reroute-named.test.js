@@ -171,3 +171,19 @@ test("RR-4: the ledger checks accept a carried grade: a move turns no check wors
   for (const id of Object.keys(before)) if (id !== "triage") assert.equal(after[id], before[id], id);
   for (const id of ["seal", "partition", "stamps", "versions", "valve_coverage", "valve_aux", "named_valve"]) assert.equal(after[id], "ok", id);
 });
+
+test("RR-5: a covered_name regrade of a moved row keeps its null score (the carried floor applies only to a lower score)", async () => {
+  const env = await gradedEnv({ ROUTE_NAMED: "on" });
+  const sub = byTitle(env, "items", /substation/);
+  await reroute(env, { item_ids: [sub.id], dry_run: false });
+  const aux = byTitle(env, "aux_items", /substation/);
+  env.DB.db.prepare("UPDATE aux_items SET ingested_at = ? WHERE id = ?").run(iso(HOUR), aux.id);
+  const claim = await claimAux(env);
+  const res = await request(worker, env, "POST", "/v1/aux/grades", { role: "grader", body: { claim_id: claim.claim_id, run_id: "run-a",
+    grades: [auxGrade(aux.id, { entity: "Synthondo Systems", score: null, band: "covered", event_type: "covered", flags: ["reason:covered_name"], covered_ticker: "ONDS" })] } });
+  assert.equal(res.body.accepted, 1, JSON.stringify(res.body));
+  const cur = one(env, "SELECT g.score, g.band, g.flags FROM aux_items a JOIN aux_grades g ON g.id = a.grade_id WHERE a.id = ?", aux.id);
+  assert.deepEqual([cur.score, cur.band, JSON.parse(cur.flags).includes("floor:carried")], [null, "covered", false]);
+  assert.deepEqual(res.body.promoted, [], "an owner-moved row is not promoted back");
+  assert.ok((await feedIds(env, "/v1/aux/feed?order=newest")).includes(aux.id), "its Coverage copy is parked: the covered aux card shows");
+});

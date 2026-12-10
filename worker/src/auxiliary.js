@@ -723,10 +723,10 @@ export async function submitAuxGrades(env, body, role) {
     const item = items.get(g.item_id);
     if (!item) { rejected.push({ item_id: raw.item_id, error: `unknown item_id ${g.item_id}: not an auxiliary item` }); continue; }
     // ROUTE_NAMED: raise-only on a moved row. An item whose current grade carries its Coverage grade (flag carried:<id>)
-    // keeps that score and band when the regrade scores it lower (or gives no score), flagged floor:carried; entity,
-    // why and reads_through are the regrade's. A duplicate is left as graded.
+    // keeps that score and band when the regrade scores it lower, flagged floor:carried; entity, why and reads_through
+    // are the regrade's. A duplicate or covered regrade (no score) is left as graded.
     const curFlags = (() => { try { return JSON.parse(item.cur_flags || "[]"); } catch { return []; } })();
-    if (curFlags.some((f) => String(f).startsWith("carried:")) && item.cur_score != null && g.band !== "duplicate" && (g.score == null || g.score < item.cur_score)) {
+    if (curFlags.some((f) => String(f).startsWith("carried:")) && item.cur_score != null && g.score != null && g.score < item.cur_score) {
       Object.assign(g, { score: item.cur_score, band: item.cur_band, flags: JSON.stringify([...new Set([...JSON.parse(g.flags), "floor:carried"])]) });
     }
     // Phase 0 gates (e): an undated item is never a Lead. The grader's band is
