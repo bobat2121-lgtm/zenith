@@ -31,7 +31,7 @@
 // found keeps UNANCHORED_CHARS. The shadow aux reader (aux-text.js) uses the
 // same reader at the class budgets. text-class.js reads the source catalogs
 // (JSON), so enrich loads it when it runs and this module imports no JSON.
-import { nowIso, isHttpUrl } from "./lib.js";
+import { nowIso, isHttpUrl, routeNamedOn } from "./lib.js";
 import { pdfText } from "./pdf-text.js";
 
 // --- Document store (DOC_STORE) ---------------------------------------------------------------
@@ -1117,22 +1117,41 @@ async function visibleBudgetOf(env) {
   return (row) => budgets[textClass(row)];
 }
 
+// ROUTE_NAMED (switch on): enrich also reads the page of a recent Coverage stub
+// skipped not_named whose aux twin waits without text, so the aux grader sees
+// the body (the name gate read only the title and the feed lead). Same order
+// and per-tick bounds as pending rows. The stub's final text (its page, else
+// the feed summary) is copied to the twin in the same batch, while the twin
+// still waits without text.
+export const STUB_READ_DAYS = 3;
+const STUB_PICK_SQL = `(state = 'skipped' AND skip_reason = 'not_named' AND nm_first_seen >= ?4
+        AND EXISTS (SELECT 1 FROM aux_items a WHERE a.nm_rowid = items.nm_rowid AND a.state IN ('pending','claimed') AND a.excerpt IS NULL))`;
+export const STUB_COPY_SQL = `UPDATE aux_items SET excerpt = (SELECT c.excerpt FROM items c WHERE c.id = ?1),
+       excerpt_status = (SELECT c.excerpt_status FROM items c WHERE c.id = ?1)
+ WHERE nm_rowid = ?2 AND excerpt IS NULL AND (state = 'pending' OR (state = 'claimed' AND claimed_until < ?3))
+   AND (SELECT c.excerpt FROM items c WHERE c.id = ?1) IS NOT NULL`;
 export async function enrich(env) {
   const now = nowIso();
   const contact = env.CONTACT_EMAIL ? 1 : 0;
   const budgetOf = await visibleBudgetOf(env);
+  const stubs = routeNamedOn(env);
+  const stubSince = nowIso(Date.now() - STUB_READ_DAYS * 86_400_000);
   const pick = (secOnly, limit) => env.DB.prepare(
-    `SELECT id, url, title, excerpt_tries, role, excerpt_source, source_key FROM items
-      WHERE excerpt_status IS NULL AND state IN ('pending','claimed') AND ${DUE_SQL()} AND ${secOnly ? "" : "NOT "}${SEC_URL_SQL}
+    `SELECT id, url, title, excerpt_tries, role, excerpt_source, source_key${stubs ? ", nm_rowid, state" : ""} FROM items
+      WHERE excerpt_status IS NULL AND ${stubs ? `(state IN ('pending','claimed') OR ${STUB_PICK_SQL})` : "state IN ('pending','claimed')"} AND ${DUE_SQL()} AND ${secOnly ? "" : "NOT "}${SEC_URL_SQL}
       ORDER BY (admit IS NOT NULL AND released_at IS NULL), nm_first_seen DESC LIMIT ?3`,
-  ).bind(now, contact, limit).all().then((r) => r.results || []);
+  ).bind(now, contact, limit, ...(stubs ? [stubSince] : [])).all().then((r) => r.results || []);
   // An admin SEC refresh in progress has sec.gov's budget to itself.
   const secBusy = await secLeaseHeld(env, now);
   const results = [
     ...await fetchAll(env, await pick(false, PER_TICK - SEC_PER_TICK), CONCURRENCY, undefined, budgetOf),
     ...(secBusy ? [] : await fetchAll(env, await pick(true, SEC_PER_TICK), SEC_CONCURRENCY, undefined, budgetOf)),
   ];
-  const stmts = results.map((r) => resultStatement(env, r, now));
+  const stmts = [];
+  for (const r of results) {
+    stmts.push(resultStatement(env, r, now));
+    if (stubs && r.item.state === "skipped") stmts.push(env.DB.prepare(STUB_COPY_SQL).bind(r.item.id, r.item.nm_rowid, now));
+  }
   if (stmts.length) await env.DB.batch(stmts);
   stashReads(results, { pipeline: "coverage", at: now, env }); // document store (DOC_STORE): written at the end of the tick
   const count = (status) => results.filter((r) => r.status === status).length;

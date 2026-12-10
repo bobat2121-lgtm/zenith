@@ -339,7 +339,10 @@ export const LATE_SIGHTING_DAYS = 21;
 // item carries id and ticker, and (for the timing, floor and SEC checks) title,
 // excerpt, source_key, url, published and first_seen when known.
 export const INDUSTRY_CEILING = { core: 74, other: 69 };
-export function normalizeGrade(raw, item, alsoTicker = null, covered = null, floors = null, { industry = null } = {}) {
+//   alsoNamed:  (ROUTE_NAMED on, optional) (ticker, flags) => whether the item
+//               names that ticker; a "<id>#T" grade for a ticker it does not
+//               name is rejected. null (off): not checked.
+export function normalizeGrade(raw, item, alsoTicker = null, covered = null, floors = null, { industry = null, alsoNamed = null } = {}) {
   if (!raw || typeof raw !== "object") return { ok: false, error: "grade must be an object" };
   if (!item) return { ok: false, error: "unknown item_id" };
   // "<id>#<the item's own ticker>" is the item's primary grade.
@@ -365,6 +368,9 @@ export function normalizeGrade(raw, item, alsoTicker = null, covered = null, flo
   const given = raw.ticker == null ? "" : String(raw.ticker).toUpperCase();
   if (alsoTicker) {
     if (covered && !covered.includes(alsoTicker)) return { ok: false, error: `${alsoTicker} is not a covered ticker` };
+    if (alsoNamed && !alsoNamed(alsoTicker, flags)) {
+      return { ok: false, error: `#${alsoTicker}: the item does not name ${alsoTicker} in its title or lead; grade <id>#${alsoTicker} only for a ticker the item names (its NAMED line), or flag named_in_body when ${alsoTicker}'s full company or brand name is in the body as a party (not a list)` };
+    }
     if (given && given !== alsoTicker) return { ok: false, error: `ticker ${given} does not match item_id suffix #${alsoTicker}` };
     ticker = alsoTicker;
   } else if (given && given !== item.ticker && !flags.some((f) => MISMATCH_OK.includes(f))) {
