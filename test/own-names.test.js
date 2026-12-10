@@ -147,3 +147,23 @@ test("ON-9: the bundled list on synthetic headlines of the shapes it was tuned f
     setOwnNamesForTest(LIST);
   }
 });
+
+test("ON-10: Title Case headlines about another company's bitcoin treasury do not name MSTR or ASST", () => {
+  setOwnNamesForTest(null);
+  try {
+    const on = (title) => namedTickers(nameText({ title }), ["MSTR", "ASST"]);
+    assert.deepEqual(on("Synthco Expands Bitcoin Treasury Strategy, Buys 1,000 BTC"), []);
+    assert.deepEqual(on("Synthco Adopts Bitcoin Treasury Strategy"), []);
+    assert.deepEqual(on("Synthco Unveils Bitcoin Strategy"), []);
+    assert.deepEqual(on("Treasury Strategy Shifts as Fed Weighs Preferred Stock Rules"), []);
+    assert.deepEqual(on("Companies Strive to Add Bitcoin to Balance Sheets"), []);
+    assert.deepEqual(on("Miners Strive for Bitcoin Yield"), []);
+    // The companies themselves still hit.
+    assert.deepEqual(on("Strategy Buys 1,000 Bitcoin"), ["MSTR"]);
+    assert.deepEqual(on("Synthco Sells Its Bitcoin Stake to Strategy"), ["MSTR"]);
+    assert.deepEqual(on("Strive Raises $500 Million for Its Bitcoin Treasury"), ["ASST"]);
+    assert.deepEqual(on("Synthco and Strive Agree a Bitcoin Treasury Merger"), ["ASST"]);
+  } finally {
+    setOwnNamesForTest(LIST);
+  }
+});
