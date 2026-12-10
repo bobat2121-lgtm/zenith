@@ -13,10 +13,11 @@
 // rubric), not to a covered ticker. Read-through to covered tickers is a side
 // note (reads_through) and never a score.
 import COVERED from "./covered.json";
-import { AUX_RUBRIC_VERSION } from "./rubric.generated.js";
+import { AUX_RUBRIC_VERSION, MATCH } from "./rubric.generated.js";
 import { auxRoute } from "./aux-route.js";
-import { BATCH, MAX_BATCHES, newsRows, feedFields, getMeta, setMeta, initialCursor, storedArchiveCounts, seedMap, isSeedRow, gateContext, parkGroupStatement,
-  coverageOwner } from "./ingest.js";
+import { BATCH, MAX_BATCHES, newsRows, newsRowsByIds, feedFields, getMeta, setMeta, initialCursor, storedArchiveCounts, seedMap, isSeedRow, gateContext, parkGroupStatement,
+  coverageOwner, storedOwner, decideOnce, NOT_NAMED } from "./ingest.js";
+import { routeNamedOn, namedTickers, nameText } from "./own-names.js";
 import { isOfficialRecord, tagLastSql, tagLastProbe, wideNetListSql } from "./records.js";
 import { budgetSettings, fastPathCounter } from "./budget.js";
 // INTAKE_STALE_LINE, INTAKE_DEFAULTS: the 21-day late line and the no-ceiling budget values (intake-gates.js).
@@ -26,7 +27,7 @@ import { textClass, visibleBudgets, classBudgets, auxTextShown, LEGACY_BUDGET } 
 import { AUX_TEXT_HOLD_MINUTES } from "./aux-text.js";
 import { pickText, EXCERPT_CHARS, LEAD_CHARS } from "./excerpt.js";
 import { storyPlanner, storyDedupOn, hasFeedText, storyOfSql, storyOfArgs, swapStatement } from "./story.js";
-import { json, nowIso, bandFor, chunk, isHttpUrl, archiveGroupKey, archiveSeedGroups, arrivalGate, sightingAgeDays,
+import { json, nowIso, bandFor, chunk, isHttpUrl, archiveGroupKey, archiveSeedGroups, arrivalGate, sightingAgeDays, LATE_SIGHTING_DAYS,
   olderEventDate, normalizeHeadline, normalizeRelations, labelReason, ownerRank, ownerPick, rivalDroppedSql, rivalOnCoverageSql, auxBandShownSql, LABELS, LEASE_MINUTES, MAX_ATTEMPTS, TO_LABEL_DAYS, TO_LABEL_ORDER,
   HELD_SQL, capUndated, audit, universeOf } from "./lib.js";
 import { mutedSources, MUTED_SQL, DEMOTED_SQL, DEMOTE_POINTS } from "./tuning.js";
@@ -113,10 +114,57 @@ export async function ingestAux(env) {
   const budgets = visibleBudgets(env);
   // Phase 0 gates (d): once, before the scan, the waiting aux copies of rows Coverage owns leave the queue.
   const ownerCleanup = await auxOwnerCleanup(db);
-  const main = await scanAux(db, news, { cursorKey: "aux_nm_cursor", cursor, muted, fastCap, dedupOn, budgets, lateLine });
-  const subjects = await catchUp(db, news, main.cursor, "aux_cs_cursor", { muted, fastCap, dedupOn, budgets, lateLine, only: (route) => route.coverage_subject === true });
-  const rivals = await catchUp(db, news, main.cursor, "aux_rv_cursor", { muted, fastCap, dedupOn, budgets, lateLine, rivalCatchUp: true });
-  return { ...main, owner_cleanup: ownerCleanup, coverage_subject_catch_up: subjects, rival_catch_up: rivals };
+  // ROUTE_NAMED decide-once mode (the switch on, or meta route_named_since): the main scan stops at Coverage's cursor
+  // and takes each row's owner from its stored Coverage row (ingest.js storedOwner). Off with no meta key: today's scan.
+  const on = routeNamedOn(env);
+  const decide = await decideOnce(env);
+  const stop = decide ? Number(await getMeta(db, "nm_cursor")) : null;
+  const named = { decide, on, stop: decide && Number.isFinite(stop) ? stop : null };
+  const main = await scanAux(db, news, { cursorKey: "aux_nm_cursor", cursor, muted, fastCap, dedupOn, budgets, lateLine, ...named });
+  const subjects = await catchUp(db, news, main.cursor, "aux_cs_cursor", { muted, fastCap, dedupOn, budgets, lateLine, only: (route) => route.coverage_subject === true,
+    decide, on });
+  const rivals = await catchUp(db, news, main.cursor, "aux_rv_cursor", { muted, fastCap, dedupOn, budgets, lateLine, rivalCatchUp: true, decide, on });
+  // ROUTE_NAMED valve guard, switch on or off: a recent not_named stub at or below the aux cursor with no aux row is stored now.
+  const guard = await namedOrphans(db, news, { cursor: main.cursor, muted, fastCap, dedupOn, budgets, lateLine });
+  return { ...main, owner_cleanup: ownerCleanup, coverage_subject_catch_up: subjects, rival_catch_up: rivals, ...(guard ? { named_orphans: guard } : {}) };
+}
+
+// ROUTE_NAMED valve guard (every ingestAux, the switch on or off): up to
+// NAMED_ORPHAN_LIMIT Coverage stubs skipped not_named, first seen in the last
+// NAMED_ORPHAN_DAYS days, at or below the aux cursor, with no aux row (rows the
+// aux scan passed before Coverage stored them as stubs: the flip moment). Their
+// news-monitor rows are read again (SELECT only) and stored through the scan's
+// own store step (storeAuxRows: the arrival gate with Coverage's record rule,
+// the muted set, story keys under the aux entity_key, the fast-path counter,
+// INSERT OR IGNORE). null when there is none (nothing written).
+export const NAMED_ORPHAN_LIMIT = 200;
+export const NAMED_ORPHAN_DAYS = 3;
+export async function namedOrphans(db, news, { cursor, muted = new Set(), fastCap = 0, dedupOn = true, budgets = LEGACY_BUDGET, lateLine = false, now = nowIso() }) {
+  const since = nowIso(Date.parse(now) - NAMED_ORPHAN_DAYS * 86_400_000);
+  const stubs = (await db.prepare(
+    `SELECT c.nm_rowid, c.state, c.skip_reason FROM items c
+      WHERE c.state = 'skipped' AND c.skip_reason = 'not_named' AND c.nm_first_seen >= ?1 AND c.nm_rowid <= ?2
+        AND NOT EXISTS (SELECT 1 FROM aux_items a WHERE a.nm_rowid = c.nm_rowid)
+      ORDER BY c.nm_rowid LIMIT ${NAMED_ORPHAN_LIMIT}`,
+  ).bind(since, cursor).all()).results || [];
+  if (!stubs.length) return null;
+  const covOf = new Map(stubs.map((x) => [x.nm_rowid, x]));
+  const routed = [];
+  for (const r of await newsRowsByIds(news, stubs.map((x) => x.nm_rowid))) {
+    let route = auxRoute(r.source_key);
+    if (!route) continue;
+    const own = storedOwner(r, covOf.get(r.nm_rowid) || null);
+    if (own.owns) continue;
+    if (own.affects) route = { ...route, coverage_subject: true, affects: own.affects };
+    if (own.dropped === NOT_NAMED) route = { ...route, gate_pipeline: "coverage" };
+    routed.push({ r, route });
+  }
+  const tally = newAuxTally();
+  if (routed.length) {
+    const store = await storeAuxRows(db, news, routed, { cursor, hi: cursor, now, muted, fastCap, dedupOn, budgets, lateLine, merge: true });
+    if (store.stmts.length) store.count(await db.batch(store.stmts), tally);
+  }
+  return { found: stubs.length, routed: routed.length, inserted: tally.inserted, skipped_on_arrival: tally.skipped };
 }
 
 // One-time deploy cleanup (meta aux_owner_cleanup = 'done'): parks every
@@ -175,122 +223,179 @@ export function rivalGate(r) {
 // windows, MAX_BATCHES a run, storing every row whose route passes `only`, and
 // keeps the cursor in meta cursorKey with each window. done: the scan reached
 // `end`. rivalCatchUp: rival rows only, as the aux_rv_cursor catch-up above.
-async function scanAux(db, news, { cursorKey, cursor, end = null, only = () => true, muted = new Set(), rivalCatchUp = false, fastCap = 0, dedupOn = true,
-  budgets = LEGACY_BUDGET, lateLine = false }) {
+// ROUTE_NAMED decide-once mode (decide: the switch on, or meta route_named_since
+// set): the main scan stops at `stop` (meta nm_cursor, so Auxiliary never scans
+// a row Coverage has not stored; its cursor key stays aux_nm_cursor and it is
+// no catch-up), and each window reads the stored Coverage rows once, so a row's
+// owner is its stored verdict (ingest.js storedOwner). on: the switch itself
+// (the name gate, for a row Coverage never stored).
+async function scanAux(db, news, { cursorKey, cursor, end = null, stop = null, only = () => true, muted = new Set(), rivalCatchUp = false, fastCap = 0, dedupOn = true,
+  budgets = LEGACY_BUDGET, lateLine = false, decide = false, on = false }) {
   const bounded = end !== null;
-  let scanned = 0, matched = 0, inserted = 0, skipped = 0, parkedEarlier = 0, fromFeed = 0, moved = 0, held = 0, done = false, storyHeld = 0, storySwapped = 0;
+  const limit = bounded ? end : stop;
+  const tally = newAuxTally();
+  let scanned = 0, matched = 0, done = false;
   for (let b = 0; b < MAX_BATCHES; b++) {
+    if (!bounded && stop !== null && cursor >= stop) break;
     // Find the window end first so the cursor can advance past unmatched rows.
-    const win = await news.prepare(`SELECT MAX(rowid) AS hi, COUNT(*) AS n FROM (SELECT rowid FROM items WHERE rowid > ?${bounded ? " AND rowid <= ?" : ""} ORDER BY rowid LIMIT ?)`)
-      .bind(...(bounded ? [cursor, end, BATCH] : [cursor, BATCH])).first();
+    const win = await news.prepare(`SELECT MAX(rowid) AS hi, COUNT(*) AS n FROM (SELECT rowid FROM items WHERE rowid > ?${limit !== null ? " AND rowid <= ?" : ""} ORDER BY rowid LIMIT ?)`)
+      .bind(...(limit !== null ? [cursor, limit, BATCH] : [cursor, BATCH])).first();
     if (!win || win.hi == null) { done = bounded; break; }
     const routed = [], onCoverage = [];
-    for (const r of await newsRows(news, cursor, win.hi)) {
+    const scannedRows = await newsRows(news, cursor, win.hi);
+    // ROUTE_NAMED decide-once: the stored Coverage rows of this window, read once.
+    const covOf = decide ? await storedCoverage(db, cursor, win.hi) : null;
+    for (const r of scannedRows) {
       let route = auxRoute(r.source_key);
       if (!route) continue;
       if (rivalCatchUp && COUNTERPARTY[r.source_key]?.role !== "rival") continue;
       // One pipeline per item (ingest.js coverageOwner): a row Coverage owns is never stored here.
-      const own = coverageOwner(r);
+      const own = covOf ? storedOwner(r, covOf.get(r.nm_rowid) || null, { on }) : coverageOwner(r);
       if (own.owns) { if (rivalCatchUp) onCoverage.push(r); continue; }
       // A dropped rival row, or a row tagged only for covered tickers without a sheet (ingest.js unsheetedTag): its affects narrow.
       if (own.affects) route = { ...route, coverage_subject: true, affects: own.affects };
+      // ROUTE_NAMED: a not_named row keeps Coverage's arrival rules (record_late, auxiliary.md section 5).
+      if (own.dropped === NOT_NAMED) route = { ...route, gate_pipeline: "coverage" };
       if (only(route)) routed.push({ r, route });
     }
     matched += routed.length;
-    const rows = routed.map((x) => x.r);
     const now = nowIso();
-    const stmts = [];
-    // Day-one archive rows (a seed or backfill of undated or old pages) are
-    // parked, not queued; earlier rows of the same poll are parked too.
-    const park = archiveSeedGroups(rows, await storedArchiveCounts(db, rows, cursor, "aux_items"));
-    // Phase 0 gates: seed membership (news-monitor MIN(first_seen), SELECT only).
-    const first = await seedMap(news, rows);
-    const groupRow = new Map(rows.map((r) => [archiveGroupKey(r.source_key, r.first_seen), r]));
-    for (const key of park) {
-      const g = groupRow.get(key);
-      stmts.push(parkGroupStatement(db, "aux_items", { sourceKey: g.source_key, firstSeen: g.first_seen, cursor, seed: isSeedRow(g, first) }));
-    }
-    const updates = stmts.length;
-    // Rival rows the coverage gate keeps, stored here before Z11: graded on Coverage.
-    for (const r of onCoverage) {
-      stmts.push(db.prepare(
-        `UPDATE aux_items SET state = 'skipped', skip_reason = 'on_coverage', claim_id = NULL, claimed_until = NULL
-          WHERE nm_rowid = ? AND (state = 'pending' OR (state = 'claimed' AND claimed_until < ?))`,
-      ).bind(r.nm_rowid, now));
-    }
-    const movedTo = stmts.length;
-    // Phase 1: the per-source fast-path cap (budget.js fastPathCounter). A
-    // catch-up (bounded) rescans rows the main scan may have stored already;
-    // the DB count holds those, so only rows not yet stored add to it.
-    const fast = await fastPathCounter(db, rows, fastCap);
-    // Phase 2: story dedup also needs the stored rows, so a rescanned row is never evaluated against itself.
-    const stored = bounded && (fastCap > 0 || dedupOn) && rows.length ? new Set(((await db.prepare(
-      "SELECT nm_rowid FROM aux_items WHERE nm_rowid > ? AND nm_rowid <= ?",
-    ).bind(cursor, win.hi).all()).results || []).map((x) => x.nm_rowid)) : null;
-    // Only http(s) links are ever shown in the feed. Precedence: bad_url, the
-    // arrival gate, a muted source, then (phase 2) story_dup. The gate's skip
-    // reason never depends on the fast-path cap.
-    const skipOf = (r, gate) => (!isHttpUrl(r.url) ? "bad_url" : gate.reason || (muted.has(r.source_key) ? "muted_source" : null));
-    // Phase 2: exact-key story dedup (story.js), scoped by entity, with the
-    // URL key. Rows skipped on arrival, and rows a catch-up finds already
-    // stored, get no keys and are never held. Only the excerpt is stored here
-    // (no fallback), so only it counts as the row's text.
-    const entries = routed.map(({ r, route }) => {
-      const feed = feedFields(r, { role: null }, now, { budget: budgets[textClass(r)] });
-      return { r, route, feed, scope: route.entity_key, has_text: hasFeedText({ status: feed.status, excerpt: feed.status ? feed.excerpt : null }),
-        live: !stored?.has(r.nm_rowid) && !skipOf(r, arrivalGate(r, gateContext(r, "aux", first, park))) };
-    });
-    const story = await storyPlanner(db, "aux", entries, { on: dedupOn });
-    const holds = [], swaps = [];
-    for (const e of entries) {
-      const { r, route, feed } = e;
-      // The arrival gate (lib.js arrivalGate) with the Auxiliary rules: no
-      // record exception past 21 days (auxiliary.md section 5).
-      // INTAKE_STALE_LINE: not for a muted source, whose late row keeps stale_on_arrival (so Left out's Grade it still takes it).
-      const gate = arrivalGate(r, gateContext(r, "aux", first, park, { capped: fast.capped(r), lateLine: lateLine && !muted.has(r.source_key) }));
-      let reason = skipOf(r, gate);
-      const d = story.decide(e, reason ? null : gate.admit);
-      if (!reason && d.action === "hold") reason = "story_dup";
-      const admit = reason ? null : gate.admit;
-      if (reason) skipped++;
-      if (admit) held++;
-      if (!reason && !admit && !stored?.has(r.nm_rowid)) fast.add(r);
-      if (feed.status) fromFeed++;
-      const subject = route.coverage_subject === true;
-      if (d.action === "hold") holds.push(stmts.length);
-      // The rival catch-up also marks a stored row it would have routed this way (never its story columns).
-      stmts.push(db.prepare(
-        `INSERT${rivalCatchUp ? "" : " OR IGNORE"} INTO aux_items (nm_rowid, source_key, entity_key, entity_name, status, url, title, published, category, nm_first_seen,
-           ingested_at, state, skip_reason, excerpt, excerpt_status, coverage_subject, affects, admit, story_key, url_key, story_of)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${storyOfSql("aux_items")})${rivalCatchUp
-          ? " ON CONFLICT (nm_rowid) DO UPDATE SET coverage_subject = 1, affects = excluded.affects WHERE aux_items.state != 'graded'" : ""}`,
-      ).bind(r.nm_rowid, r.source_key, route.entity_key, route.entity_name, route.status, r.url || "", r.title || "(untitled)", r.published ?? null,
-        r.category ?? null, r.first_seen, now, reason ? "skipped" : "pending", reason || null, feed.status ? feed.excerpt : null, feed.status,
-        subject ? 1 : 0, subject && route.affects?.length ? route.affects.join(",") : null, admit, d.keys.story_key, d.keys.url_key, ...storyOfArgs(d)));
-      if (d.action === "swap") {
-        swaps.push(stmts.length);
-        stmts.push(swapStatement(db, "aux_items", r.nm_rowid, d.canonical.nm_rowid));
-      }
-    }
-    const n = stmts.length;
+    const store = await storeAuxRows(db, news, routed, { cursor, hi: win.hi, now, muted, fastCap, dedupOn, budgets, lateLine, bounded, rivalCatchUp, onCoverage,
+      merge: decide });
+    const stmts = store.stmts;
     stmts.push(setMeta(db, cursorKey, win.hi));
     stmts.push(setMeta(db, "aux_last_ingest_at", now));
     const res = await db.batch(stmts);
-    const changes = (from, to) => res.slice(from, to).reduce((k, x) => k + (x.meta?.changes || 0), 0);
-    const swapSet = new Set(swaps);
-    inserted += res.slice(movedTo, n).reduce((k, x, j) => k + (swapSet.has(movedTo + j) ? 0 : x.meta?.changes || 0), 0);
-    storyHeld += holds.reduce((k, j) => k + (res[j]?.meta?.changes || 0), 0);
-    storySwapped += swaps.reduce((k, j) => k + (res[j]?.meta?.changes || 0), 0);
-    parkedEarlier += changes(0, updates);
-    moved += changes(updates, movedTo);
+    store.count(res, tally);
     scanned += win.n;
     cursor = win.hi;
-    if (win.n < BATCH || (bounded && cursor >= end)) { done = bounded; break; }
+    if (win.n < BATCH || (limit !== null && cursor >= limit)) { done = bounded; break; }
   }
-  const out = { cursor, scanned, matched, inserted, skipped_on_arrival: skipped, archive_parked_after_insert: parkedEarlier, feed_excerpts: fromFeed, held,
-    story_held: storyHeld, story_swapped: storySwapped };
-  if (rivalCatchUp) out.parked_on_coverage = moved;
+  const out = { cursor, scanned, matched, inserted: tally.inserted, skipped_on_arrival: tally.skipped, archive_parked_after_insert: tally.parkedEarlier,
+    feed_excerpts: tally.fromFeed, held: tally.held, story_held: tally.storyHeld, story_swapped: tally.storySwapped };
+  if (rivalCatchUp) out.parked_on_coverage = tally.moved;
   return bounded ? { ...out, done } : out;
+}
+
+// ROUTE_NAMED: the stored Coverage rows of rowids (from, to], by nm_rowid (one read).
+async function storedCoverage(db, from, to) {
+  const rows = (await db.prepare("SELECT nm_rowid, state, skip_reason FROM items WHERE nm_rowid > ?1 AND nm_rowid <= ?2").bind(from, to).all()).results || [];
+  return new Map(rows.map((x) => [x.nm_rowid, x]));
+}
+
+const newAuxTally = () => ({ inserted: 0, skipped: 0, parkedEarlier: 0, fromFeed: 0, moved: 0, held: 0, storyHeld: 0, storySwapped: 0 });
+
+// The store step of one scan window (and of the valve guard, ingestAux): the
+// archive parking, the on_coverage parking of the rival catch-up, the arrival
+// gate (a row routed with gate_pipeline "coverage" keeps Coverage's record
+// rule), the muted set, the fast-path cap, story dedup under the aux
+// entity_key, and the INSERT. Returns the statements (the caller adds its meta
+// writes and runs one batch) and count(res, tally), which adds the batch's
+// counts to tally. merge (ROUTE_NAMED decide-once): a coverage-subject row held
+// as story_dup behind a canonical that is not one and not graded makes that
+// canonical a coverage subject with the copy's affects.
+async function storeAuxRows(db, news, routed, { cursor, hi, now, muted, fastCap, dedupOn, budgets, lateLine, bounded = false, rivalCatchUp = false, onCoverage = [],
+  merge = false }) {
+  const rows = routed.map((x) => x.r);
+  const stmts = [];
+  // Day-one archive rows (a seed or backfill of undated or old pages) are
+  // parked, not queued; earlier rows of the same poll are parked too.
+  const park = archiveSeedGroups(rows, await storedArchiveCounts(db, rows, cursor, "aux_items"));
+  // Phase 0 gates: seed membership (news-monitor MIN(first_seen), SELECT only).
+  const first = await seedMap(news, rows);
+  const groupRow = new Map(rows.map((r) => [archiveGroupKey(r.source_key, r.first_seen), r]));
+  for (const key of park) {
+    const g = groupRow.get(key);
+    stmts.push(parkGroupStatement(db, "aux_items", { sourceKey: g.source_key, firstSeen: g.first_seen, cursor, seed: isSeedRow(g, first) }));
+  }
+  const updates = stmts.length;
+  // Rival rows the coverage gate keeps, stored here before Z11: graded on Coverage.
+  for (const r of onCoverage) {
+    stmts.push(db.prepare(
+      `UPDATE aux_items SET state = 'skipped', skip_reason = 'on_coverage', claim_id = NULL, claimed_until = NULL
+        WHERE nm_rowid = ? AND (state = 'pending' OR (state = 'claimed' AND claimed_until < ?))`,
+    ).bind(r.nm_rowid, now));
+  }
+  const movedTo = stmts.length;
+  // Phase 1: the per-source fast-path cap (budget.js fastPathCounter). A
+  // catch-up (bounded) rescans rows the main scan may have stored already;
+  // the DB count holds those, so only rows not yet stored add to it.
+  const fast = await fastPathCounter(db, rows, fastCap);
+  // Phase 2: story dedup also needs the stored rows, so a rescanned row is never evaluated against itself.
+  const stored = bounded && (fastCap > 0 || dedupOn) && rows.length ? new Set(((await db.prepare(
+    "SELECT nm_rowid FROM aux_items WHERE nm_rowid > ? AND nm_rowid <= ?",
+  ).bind(cursor, hi).all()).results || []).map((x) => x.nm_rowid)) : null;
+  // Only http(s) links are ever shown in the feed. Precedence: bad_url, the
+  // arrival gate, a muted source, then (phase 2) story_dup. The gate's skip
+  // reason never depends on the fast-path cap.
+  const skipOf = (r, gate) => (!isHttpUrl(r.url) ? "bad_url" : gate.reason || (muted.has(r.source_key) ? "muted_source" : null));
+  const pipeOf = (route) => route.gate_pipeline || "aux";
+  // Phase 2: exact-key story dedup (story.js), scoped by entity, with the
+  // URL key. Rows skipped on arrival, and rows a catch-up finds already
+  // stored, get no keys and are never held. Only the excerpt is stored here
+  // (no fallback), so only it counts as the row's text.
+  const entries = routed.map(({ r, route }) => {
+    const feed = feedFields(r, { role: null }, now, { budget: budgets[textClass(r)] });
+    return { r, route, feed, scope: route.entity_key, has_text: hasFeedText({ status: feed.status, excerpt: feed.status ? feed.excerpt : null }),
+      live: !stored?.has(r.nm_rowid) && !skipOf(r, arrivalGate(r, gateContext(r, pipeOf(route), first, park))) };
+  });
+  const story = await storyPlanner(db, "aux", entries, { on: dedupOn });
+  const holds = [], swaps = [], mergeSet = new Set();
+  const c = { skipped: 0, held: 0, fromFeed: 0 };
+  for (const e of entries) {
+    const { r, route, feed } = e;
+    // The arrival gate (lib.js arrivalGate) with the Auxiliary rules: no
+    // record exception past 21 days (auxiliary.md section 5), except for a
+    // ROUTE_NAMED not_named row, which keeps Coverage's (gate_pipeline).
+    // INTAKE_STALE_LINE: not for a muted source, whose late row keeps stale_on_arrival (so Left out's Grade it still takes it).
+    const gate = arrivalGate(r, gateContext(r, pipeOf(route), first, park, { capped: fast.capped(r), lateLine: lateLine && !muted.has(r.source_key) }));
+    let reason = skipOf(r, gate);
+    const d = story.decide(e, reason ? null : gate.admit);
+    if (!reason && d.action === "hold") reason = "story_dup";
+    const admit = reason ? null : gate.admit;
+    if (reason) c.skipped++;
+    if (admit) c.held++;
+    if (!reason && !admit && !stored?.has(r.nm_rowid)) fast.add(r);
+    if (feed.status) c.fromFeed++;
+    const subject = route.coverage_subject === true;
+    if (d.action === "hold") holds.push(stmts.length);
+    // The rival catch-up also marks a stored row it would have routed this way (never its story columns).
+    stmts.push(db.prepare(
+      `INSERT${rivalCatchUp ? "" : " OR IGNORE"} INTO aux_items (nm_rowid, source_key, entity_key, entity_name, status, url, title, published, category, nm_first_seen,
+         ingested_at, state, skip_reason, excerpt, excerpt_status, coverage_subject, affects, admit, story_key, url_key, story_of)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${storyOfSql("aux_items")})${rivalCatchUp
+        ? " ON CONFLICT (nm_rowid) DO UPDATE SET coverage_subject = 1, affects = excluded.affects WHERE aux_items.state != 'graded'" : ""}`,
+    ).bind(r.nm_rowid, r.source_key, route.entity_key, route.entity_name, route.status, r.url || "", r.title || "(untitled)", r.published ?? null,
+      r.category ?? null, r.first_seen, now, reason ? "skipped" : "pending", reason || null, feed.status ? feed.excerpt : null, feed.status,
+      subject ? 1 : 0, subject && route.affects?.length ? route.affects.join(",") : null, admit, d.keys.story_key, d.keys.url_key, ...storyOfArgs(d)));
+    if (d.action === "swap") {
+      swaps.push(stmts.length);
+      stmts.push(swapStatement(db, "aux_items", r.nm_rowid, d.canonical.nm_rowid));
+    }
+    // ROUTE_NAMED (decide-once): the story is graded on its canonical, so the canonical carries the subject.
+    if (merge && subject && d.action === "hold" && route.affects?.length) {
+      mergeSet.add(stmts.length);
+      stmts.push(db.prepare(
+        `UPDATE aux_items SET coverage_subject = 1, affects = ?2
+          WHERE nm_rowid = ?1 AND coverage_subject = 0 AND grade_id IS NULL AND state != 'graded'`,
+      ).bind(d.canonical.nm_rowid, route.affects.join(",")));
+    }
+  }
+  const n = stmts.length;
+  const count = (res, tally) => {
+    const changes = (from, to) => res.slice(from, to).reduce((k, x) => k + (x.meta?.changes || 0), 0);
+    const swapSet = new Set(swaps);
+    tally.inserted += res.slice(movedTo, n).reduce((k, x, j) => k + (swapSet.has(movedTo + j) || mergeSet.has(movedTo + j) ? 0 : x.meta?.changes || 0), 0);
+    tally.storyHeld += holds.reduce((k, j) => k + (res[j]?.meta?.changes || 0), 0);
+    tally.storySwapped += swaps.reduce((k, j) => k + (res[j]?.meta?.changes || 0), 0);
+    tally.parkedEarlier += changes(0, updates);
+    tally.moved += changes(updates, movedTo);
+    tally.skipped += c.skipped;
+    tally.held += c.held;
+    tally.fromFeed += c.fromFeed;
+    return tally;
+  };
+  return { stmts, count };
 }
 
 // --- Claim ------------------------------------------------------------------
@@ -302,6 +407,24 @@ const CLAIM_COLS = `i.id AS item_id, i.source_key, i.entity_key, i.entity_name, 
 // ?1 is the AUX_OLD_HOURS cutoff.
 export const AUX_OLD_HOURS = 72;
 const CLAIM_ORDER = "(i.nm_first_seen >= ?1), CASE WHEN i.nm_first_seen < ?1 THEN i.nm_first_seen END, i.nm_first_seen DESC, i.id DESC";
+// ROUTE_NAMED (switch on): fresh coverage-subject rows (news moved off Coverage) go before the >72h backlog, so
+// news does not wait.
+const CLAIM_ORDER_NAMED = `(i.coverage_subject = 1 AND i.nm_first_seen >= ?1) DESC, ${CLAIM_ORDER}`;
+// ROUTE_NAMED (switch on): a coverage-subject row without text whose Coverage stub is not_named and not read yet
+// waits up to STUB_READ_HOLD_MINUTES after it was stored, for enrich to read the stub's page (excerpt.js).
+// p: the bound parameter holding the cutoff.
+export const STUB_READ_HOLD_MINUTES = 45;
+const stubHoldSql = (p) => `(i.coverage_subject = 1 AND i.excerpt IS NULL AND i.ingested_at > ${p}
+                      AND EXISTS (SELECT 1 FROM items c WHERE c.nm_rowid = i.nm_rowid AND c.state = 'skipped' AND c.skip_reason = 'not_named'
+                                  AND c.excerpt_status IS NULL))`;
+// ROUTE_NAMED (switch on): the claimed rows' Coverage copies, one read: the claim prints ROLE, whether a Coverage
+// copy is shown, and the Coverage grade a moved row carried. moved: the Coverage copy is parked not_named and the aux
+// row's current grade is the carried one (flag carried:<id>), the only case submitAuxGrades floors; a graded Coverage
+// copy that was never moved (a shown twin) is not a prior grade.
+export const AUX_CLAIM_COVERAGE_SQL = `SELECT a.id AS item_id, c.state, c.skip_reason, c.role, c.named_via, g.ticker AS prior_ticker, g.score AS prior_score,
+       (c.state = 'skipped' AND c.skip_reason = 'not_named' AND COALESCE(ag.flags, '') LIKE '%"carried:%') AS moved
+  FROM aux_items a JOIN items c ON c.nm_rowid = a.nm_rowid LEFT JOIN grades g ON g.id = c.grade_id LEFT JOIN aux_grades ag ON ag.id = a.grade_id
+ WHERE a.claim_id = ?1`;
 // Phase 5 (wide net): claimable rows of wide-net sources (records.js
 // isWideNetSource, keyed on the catalog flags) come after every other claimable
 // row, in the claim and in the answer. Only when the probe finds one: a queue
@@ -332,6 +455,11 @@ const tagProbeSql = (show) => TAG_LAST && `SELECT 1 AS x FROM aux_items i INDEXE
 const TAG_PROBE_SQL = tagProbeSql(false);
 const TAG_PROBE_SHOW_SQL = tagProbeSql(true);
 
+// ROUTE_NAMED: the moved rows whose regrade failed MAX_ATTEMPTS times keep their carried grade (auxClaim).
+export const CARRIED_GIVE_UP_SQL = `UPDATE aux_items SET state = 'graded', claim_id = NULL, claimed_until = NULL
+ WHERE state IN ('pending','claimed') AND attempts >= ?1 AND (claimed_until IS NULL OR claimed_until < ?2) AND grade_id IS NOT NULL
+   AND EXISTS (SELECT 1 FROM aux_grades g WHERE g.id = aux_items.grade_id AND g.flags LIKE '%"carried:%')`;
+
 // Same lease rules as the coverage claim: a 45-minute lease, attempts + 1, and
 // items that failed grading MAX_ATTEMPTS times leave the queue.
 // With AUX_TEXT_SHOW unset (the default) the claim's SQL and payload are the
@@ -342,6 +470,11 @@ export async function auxClaim(env, body) {
   const now = nowIso();
   const until = nowIso(Date.now() + LEASE_MINUTES * 60_000);
   const claimId = crypto.randomUUID();
+  // ROUTE_NAMED: a row moved off Coverage (reroute-named.js) waits for its regrade with the carried Coverage grade
+  // already shown; when its regrade fails MAX_ATTEMPTS times it goes back to graded with that grade, never to
+  // grading_failed (its Coverage copy is parked: it would show on neither tab). Runs with the switch off too, so a
+  // rollback never hides a moved row.
+  await env.DB.prepare(CARRIED_GIVE_UP_SQL).bind(MAX_ATTEMPTS, now).run();
   await env.DB.prepare("UPDATE aux_items SET state='skipped', skip_reason='grading_failed' WHERE state IN ('pending','claimed') AND attempts >= ? AND (claimed_until IS NULL OR claimed_until < ?)")
     .bind(MAX_ATTEMPTS, now).run();
   // One statement, so concurrent claims can never share items or reopen a
@@ -355,16 +488,21 @@ export async function auxClaim(env, body) {
   const wargovFrom = nowIso(Date.now() - WARGOV_HOLD_MINUTES * 60_000);
   // Phase 5 (wide net): wide-net rows last, only when the claim could take one.
   const probed = await tagLastProbe(env.DB, show ? TAG_PROBE_SHOW_SQL : TAG_PROBE_SQL, [now, wargovFrom, ...(show ? [holdFrom] : [])]);
-  const order = probed ? `${TAG_LAST}, ${CLAIM_ORDER}` : CLAIM_ORDER;
+  // ROUTE_NAMED (switch on): fresh coverage subjects first, and the stub-read hold. Off: today's text.
+  const named = routeNamedOn(env);
+  const claimOrder = named ? CLAIM_ORDER_NAMED : CLAIM_ORDER;
+  const order = probed ? `${TAG_LAST}, ${claimOrder}` : claimOrder;
+  const stubFrom = nowIso(Date.now() - STUB_READ_HOLD_MINUTES * 60_000);
   await env.DB.prepare(
     `UPDATE aux_items SET state='claimed', claim_id=?2, claimed_until=?3, attempts=attempts+1
       WHERE id IN (SELECT i.id FROM aux_items i WHERE (i.state='pending' OR (i.state='claimed' AND i.claimed_until < ?4))
                       AND NOT ${HELD_SQL("i.")}
                       AND NOT (i.source_key = 'wargov_contracts' AND i.excerpt_status IS NULL AND i.nm_first_seen > ?6)${show ? `
-                      AND NOT ${textHoldSql("i.", "?7")}` : ""}
+                      AND NOT ${textHoldSql("i.", "?7")}` : ""}${named ? `
+                      AND NOT ${stubHoldSql(show ? "?8" : "?7")}` : ""}
                     ORDER BY ${order} LIMIT ?5)
         AND (state='pending' OR (state='claimed' AND claimed_until < ?4))`,
-  ).bind(old, claimId, until, now, limit, wargovFrom, ...(show ? [holdFrom] : [])).run();
+  ).bind(old, claimId, until, now, limit, wargovFrom, ...(show ? [holdFrom] : []), ...(named ? [stubFrom] : [])).run();
   let items = (await env.DB.prepare(`SELECT ${CLAIM_COLS}${show ? ", i.page_excerpt, i.page_status" : ""} FROM aux_items i WHERE i.claim_id = ?2 ORDER BY ${order}`)
     .bind(old, claimId).all()).results || [];
   // AUX_TEXT_SHOW=1: a row without feed text shows its page text (cut to 2,500
@@ -412,6 +550,21 @@ export async function auxClaim(env, body) {
     // Phase 0 gates: whether it is an official record (admit says why the gate let it in).
     it.record = isOfficialRecord(it);
   }
+  // ROUTE_NAMED (switch on): each coverage-subject item says whether a Coverage copy is shown (coverage_copy), its
+  // ROLE, the Coverage grade a moved row carried (prior_grade), and, with no Coverage copy, the covered companies the
+  // whole text names (body_names: a candidate for names:<T>, never a promotion by itself). Off: no field, no read.
+  if (named && items.length) {
+    const cov = new Map(((await env.DB.prepare(AUX_CLAIM_COVERAGE_SQL).bind(claimId).all()).results || []).map((r) => [r.item_id, r]));
+    const sheeted = Object.keys(MATCH);
+    for (const it of items) {
+      const c = cov.get(it.item_id);
+      if (c?.moved && c.prior_score != null) it.prior_grade = { ticker: c.prior_ticker, score: c.prior_score };
+      if (!it.coverage_subject) continue;
+      if (c?.role) it.role = c.role;
+      it.coverage_copy = c && c.state !== "skipped" ? "shown" : "none";
+      if (it.coverage_copy === "none") it.body_names = namedTickers(nameText({ title: it.title, body: it.excerpt }, { lead: Infinity }), sheeted);
+    }
+  }
   if (cutOn(env, "aux")) await attachCut(env, "aux", items, { now }); // CLAIM_CUT: what the excerpt left out
   const pending = show
     ? await env.DB.prepare(`SELECT COUNT(*) AS n FROM aux_items WHERE state IN ('pending','claimed') AND NOT ${HELD_SQL()} AND NOT ${textHoldSql("", "?1")}`).bind(holdFrom).first()
@@ -435,7 +588,11 @@ const given = (v) => v !== null && v !== undefined && v !== "";
 // saying how to fix it; warnings say why each dropped relation was dropped.
 //   covered:   the covered ticker list (covered_ticker, reads_through)
 //   dupExists: (id) => whether id is an auxiliary item (dup_of)
-export function normalizeAuxGrade(raw, { covered = COVERED.tickers, dupExists = () => true } = {}) {
+//   named:     ROUTE_NAMED on: names:<T> flags (at most 3, covered tickers, never on a duplicate) are checked, and
+//              late_first_sighting needs item (published, nm_first_seen) more than 21 days apart (as core.md 4.5).
+//   item:      the aux item (published, nm_first_seen), for that check.
+export const MAX_NAMES_FLAGS = 3;
+export function normalizeAuxGrade(raw, { covered = COVERED.tickers, dupExists = () => true, named = false, item = null } = {}) {
   const bad = (error) => ({ ok: false, error });
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return bad("grade must be an object");
   const itemId = auxItemId(raw.item_id);
@@ -475,6 +632,19 @@ export function normalizeAuxGrade(raw, { covered = COVERED.tickers, dupExists = 
     score = s;
     finalBand = bandFor(score);
     if (band !== finalBand) return bad(`band must be "${finalBand}" for score ${score} (lead 90-100, digest 70-89, borderline 40-69, reject 0-39); got ${band ? `"${band}"` : "none"}`);
+  }
+  if (named) {
+    const names = flags.filter((f) => f.startsWith("names:"));
+    if (names.length > MAX_NAMES_FLAGS) return bad(`at most ${MAX_NAMES_FLAGS} names:<T> flags (got ${names.length})`);
+    for (const f of names) {
+      const t = f.slice(6).trim().toUpperCase();
+      if (!covered.includes(t)) return bad(`${f}: names:<T> needs a covered ticker (${covered.join(", ")})`);
+    }
+    if (names.length && finalBand === "duplicate") return bad("names:<T> is never on a duplicate: grade the original");
+    const age = sightingAgeDays(item?.published, item?.nm_first_seen);
+    if (flags.includes("late_first_sighting") && age != null && age <= LATE_SIGHTING_DAYS && !flags.includes("event_predates_publication")) {
+      return bad(`late_first_sighting does not apply: item ${itemId} was first seen ${age} day(s) after its published date; timeliness runs from first sighting (auxiliary.md section 5). Only if the event itself predates this record by more than 21 days, keep the flag, add event_predates_publication and give the event date in why.`);
+    }
   }
   if (reason !== "duplicate" && given(raw.dup_of)) return bad("dup_of is only for reason:duplicate; set it to null");
   if (reason !== "covered_name" && given(raw.covered_ticker)) return bad("covered_ticker is only for reason:covered_name; set it to null");
@@ -542,7 +712,10 @@ export async function submitAuxGrades(env, body, role) {
   const already = new Set();
   for (const part of chunk(ids)) {
     const ph = part.map(() => "?").join(",");
-    for (const r of (await env.DB.prepare(`SELECT id, state, claim_id, url, title, published, nm_first_seen FROM aux_items WHERE id IN (${ph})`).bind(...part).all()).results || []) items.set(r.id, r);
+    for (const r of (await env.DB.prepare(
+      `SELECT i.id, i.state, i.claim_id, i.url, i.title, i.published, i.nm_first_seen, i.nm_rowid, i.grade_id AS cur_grade_id, cg.score AS cur_score, cg.band AS cur_band, cg.flags AS cur_flags
+         FROM aux_items i LEFT JOIN aux_grades cg ON cg.id = i.grade_id WHERE i.id IN (${ph})`,
+    ).bind(...part).all()).results || []) items.set(r.id, r);
     for (const r of (await env.DB.prepare(`SELECT item_id FROM aux_grades WHERE run_id = ? AND item_id IN (${ph})`).bind(runId, ...part).all()).results || []) {
       already.add(r.item_id);
     }
@@ -553,12 +726,23 @@ export async function submitAuxGrades(env, body, role) {
   const accepted = [], rejected = [], skipped = [];
   const stmts = [];
   const sightings = [], warnings = [];
+  // ROUTE_NAMED (switch on): a grade naming a covered company promotes its Coverage stub (promoteStatement).
+  const named = routeNamedOn(env);
+  const promotions = [];
   for (const raw of body.grades) {
-    const res = normalizeAuxGrade(raw, { covered: COVERED.tickers, dupExists: (id) => items.has(id) });
+    const res = normalizeAuxGrade(raw, { covered: COVERED.tickers, dupExists: (id) => items.has(id), named, item: items.get(auxItemId(raw?.item_id)) });
     if (!res.ok) { rejected.push({ item_id: raw?.item_id ?? null, error: res.error }); continue; }
     const g = res.grade;
     const item = items.get(g.item_id);
     if (!item) { rejected.push({ item_id: raw.item_id, error: `unknown item_id ${g.item_id}: not an auxiliary item` }); continue; }
+    // ROUTE_NAMED: raise-only on a moved row. An item whose current grade carries its Coverage grade (flag carried:<id>)
+    // keeps that score and band when the regrade scores it lower, flagged floor:carried; entity, why and reads_through
+    // are the regrade's. A duplicate or covered regrade (no score) is left as graded.
+    const curFlags = (() => { try { return JSON.parse(item.cur_flags || "[]"); } catch { return []; } })();
+    const carriedCur = curFlags.some((f) => String(f).startsWith("carried:")) && item.cur_score != null;
+    if (carriedCur && g.score != null && g.score < item.cur_score) {
+      Object.assign(g, { score: item.cur_score, band: item.cur_band, flags: JSON.stringify([...new Set([...JSON.parse(g.flags), "floor:carried"])]) });
+    }
     // Phase 0 gates (e): an undated item is never a Lead. The grader's band is
     // accepted as written and stored capped (89, digest) with the flag.
     if (g.score != null) {
@@ -590,6 +774,17 @@ export async function submitAuxGrades(env, body, role) {
       ).bind(g.headline, g.headline_tag, now, item.id));
     }
     accepted.push({ item_id: raw.item_id, entity: g.entity, score: g.score, band: g.band });
+    if (named) {
+      const promote = g.covered_ticker ? [g.covered_ticker]
+        : JSON.parse(g.flags).filter((f) => f.startsWith("names:")).map((f) => f.slice(6).trim().toUpperCase());
+      const t = [...new Set(promote)].find((x) => MATCH[x]);
+      if (t) {
+        promotions.push({ item_id: raw.item_id, ticker: t, at: stmts.length });
+        // A scoreless (covered_name) regrade of a moved row: the promoted copy is floored at the carried grade it replaced.
+        const viaGradeId = carriedCur && g.score == null ? item.cur_grade_id : null;
+        stmts.push(promoteStatement(env.DB, { nmRowid: item.nm_rowid, ticker: t, named: [...new Set(promote)].join(","), itemId: item.id, runId, viaGradeId }));
+      }
+    }
     // Aux entity rule (plans/round5-expansion-approve-queue.md, C2): a financing or acquisition grade at 70+.
     const sighting = auxEntitySighting(g, item);
     if (sighting) sightings.push(sighting);
@@ -601,12 +796,39 @@ export async function submitAuxGrades(env, body, role) {
       item: { id: item.id, url: item.url, title: item.title, at: item.nm_first_seen } }));
   }
   // All-or-nothing: a failure part-way through commits nothing, so a retry is safe.
-  if (stmts.length) await env.DB.batch(stmts);
+  const res = stmts.length ? await env.DB.batch(stmts) : [];
   // A second batch, after the grades commit: a failure (a zenith-db before
   // migration 0012 included) is a warning and never touches the grades.
   warnings.push(...await upsertAfterGrades(env.DB, sightings, { now }));
-  return json({ accepted: accepted.length, already_accepted: skipped.length, already: skipped.map((s) => s.item_id), rejected, results: accepted, warnings });
+  const out = { accepted: accepted.length, already_accepted: skipped.length, already: skipped.map((s) => s.item_id), rejected, results: accepted, warnings };
+  if (named) {
+    const done = promotions.filter((p) => (res[p.at]?.meta?.changes || 0) > 0);
+    out.promoted = done.map((p) => ({ item_id: p.item_id, ticker: p.ticker }));
+    out.names_no_stub = promotions.length - done.length;
+  }
+  return json(out);
 }
+
+// ROUTE_NAMED: the promotion of an aux grade naming covered ticker T (reason:covered_name with covered_ticker, or a
+// names:<T> flag). The Coverage stub of the graded row goes back to pending under T: named = the named tickers,
+// named_via 'aux:<the floor aux grade id>', grade_id kept only when T is its old ticker (another ticker's grade never
+// points here). The floor aux grade is the new aux grade, or (?6, viaGradeId) the carried grade a scoreless regrade of
+// a moved row replaced, so the Coverage regrade is still floored at the carried score. Only a graded row with no
+// Coverage row at all (a canonical from a plain aux channel) falls back to the first not_named stub among its held
+// story copies. Never an owner-moved row or a row already promoted (named_via IS NULL), never a row that is not a gate
+// stub, and never a story copy of a row that has its own Coverage row: a resubmit, a regrade or a second flag is a no-op.
+export const PROMOTE_SQL = `UPDATE items SET state = 'pending', skip_reason = NULL, ticker = ?2, named = ?3,
+       grade_id = CASE WHEN ticker = ?2 THEN grade_id ELSE NULL END,
+       named_via = 'aux:' || CAST(COALESCE(?6, (SELECT id FROM aux_grades WHERE item_id = ?4 AND run_id = ?5)) AS INTEGER),
+       claim_id = NULL, claimed_until = NULL, attempts = 0, admit = NULL, released_at = NULL
+ WHERE nm_rowid = COALESCE(
+         (SELECT c.nm_rowid FROM items c WHERE c.nm_rowid = ?1 AND c.state = 'skipped' AND c.skip_reason IN ('not_named', 'rival_no_key_account') AND c.named_via IS NULL),
+         (SELECT c.nm_rowid FROM aux_items d JOIN items c ON c.nm_rowid = d.nm_rowid
+           WHERE d.story_of = ?4 AND c.state = 'skipped' AND c.skip_reason = 'not_named' AND c.named_via IS NULL
+             AND NOT EXISTS (SELECT 1 FROM items o WHERE o.nm_rowid = ?1) ORDER BY d.nm_rowid LIMIT 1))
+   AND state = 'skipped' AND skip_reason IN ('not_named', 'rival_no_key_account') AND named_via IS NULL`;
+export const promoteStatement = (db, { nmRowid, ticker, named, itemId, runId, viaGradeId = null }) =>
+  db.prepare(PROMOTE_SQL).bind(nmRowid, ticker, named, itemId, runId, viaGradeId);
 
 // --- Entity filter (feed and recent) ----------------------------------------
 // A name matches, case-insensitively, the shown entity (the grade's, else the
@@ -777,7 +999,10 @@ export async function auxFeed(env, url, opts = {}) {
   const withDups = q.get("include_duplicates") === "1";
   if (!withDups) where.push(DUP_HIDE_SQL);
   if (q.get("include_covered") !== "1") {
-    where.push(`(g.band IS NULL OR g.band != 'covered' OR ${RIVAL_DROPPED})`, "(i.coverage_subject = 0 OR i.grade_id IS NOT NULL)", `NOT ${RIVAL_ON_COVERAGE}`);
+    // ROUTE_NAMED (switch on): a gate-dropped coverage-subject row shows ungraded, like a pending Coverage row.
+    where.push(`(g.band IS NULL OR g.band != 'covered' OR ${RIVAL_DROPPED})`,
+      routeNamedOn(env) ? `(i.coverage_subject = 0 OR i.grade_id IS NOT NULL OR ${RIVAL_DROPPED})` : "(i.coverage_subject = 0 OR i.grade_id IS NOT NULL)",
+      `NOT ${RIVAL_ON_COVERAGE}`);
   }
   const minScore = Number(q.get("min_score"));
   const floor = q.get("min_score") !== null && q.get("min_score") !== "" && Number.isFinite(minScore) ? minScore : null;

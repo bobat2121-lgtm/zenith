@@ -81,13 +81,22 @@ above ends the whole run.
      from a partner, customer, program, rival or index source, not the company's own
      source. Grade it only through core.md section 9 ("Counterparty sources"); add
      `"<item_id>#<TICKER>"` grades for other tickers in `affects` that it also passes.
+     **Only when the item prints a `NAMED:` line** (no such line: the rule just given
+     and the Driver lines rule below apply as written), add `"<item_id>#<TICKER>"` only
+     for another covered ticker the item names (on the `NAMED:` line), or names by
+     its full company or brand name in the body as a party, not in a list (then flag
+     `named_in_body`); for such a ticker, Driver lines and core.md section 9 then set
+     its band. With a `NAMED:` line, zenith-core rejects a `#<TICKER>` grade for a
+     ticker the item does not name. A `NAMED: <T> (aux grader: body)` item was put on
+     Coverage by an auxiliary grade; its `PRIOR AUX GRADE` is a floor zenith-core keeps.
      **Driver lines (the one exception to "never whole sheets").** For a COUNTERPARTY
      item with `role=program` and more than one ticker in `affects`, read the
      `## Driver lines (owner:<date>)` section of each `affects` ticker's sheet, and
      nothing else of those sheets: `awk '/^## Driver lines/{p=1;print;next} p&&/^## /{exit} p' .zenith/rubric/<TICKER>.md`
      prints it up to the next `## ` heading (no output: that sheet has no Driver
      lines). Add a `"<item_id>#<TICKER>"` grade only for a ticker whose Driver lines
-     cover the item, at that ticker's band; a line that says "does not apply to
+     cover the item, at that ticker's band (with a `NAMED:` line, also only for a
+     ticker the item names, as above); a line that says "does not apply to
      <TICKER>" means no grade for it. The bare `item_id` grade for the item's own
      ticker is still required: if that sheet's Driver lines do not cover the item,
      grade it by core.md section 9 as usual (`reason:out_of_scope`, 0-15).
@@ -161,8 +170,18 @@ above ends the whole run.
      core.md and the company sheets do not apply to auxiliary items.
    - **Coverage subjects.** An item printed with `COVERAGE_SUBJECT affects=<TICKERS>`
      comes from a feed built for those covered companies (co-mention searches, FPDS
-     and war.gov contract feeds, Drone Dominance); its Coverage copy is graded in the
-     coverage pass. Grade it as auxiliary only if it is mainly about an OUTSIDE
+     and war.gov contract feeds, Drone Dominance). The line says whether a Coverage
+     copy exists: `coverage_copy=shown` (graded in the coverage pass) or
+     `coverage_copy=none` (moved off Coverage: name the parent, aux.md section 1, and
+     run `node grader/zenith.mjs aux-lines <TICKER>` once per run for each `affects`
+     ticker and each ticker on the entity's peers.md Reads through to line; its
+     sheet lines are raise-only floors, aux.md section 6a, flag `sheet_line:<T>`; the
+     second exception to "never whole sheets", like Driver lines). A `BODY NAMES`
+     line is a candidate only: flag `names:<T>` when the body names T in full as a
+     party, not in a list (aux.md section 1); zenith-core then puts the item on T's
+     Coverage page. `ROLE` and `PRIOR COVERAGE GRADE` describe a row moved from
+     Coverage: zenith-core keeps that score when your grade is lower. Grade it as
+     auxiliary only if it is mainly about an OUTSIDE
      company or program, with `entity` that real company (not the routed feed
      name). If it is mainly about a covered company, grade it `reason:covered_name`
      with `covered_ticker` (aux.md section 1): it is hidden from the Auxiliary page.
@@ -240,8 +259,9 @@ above ends the whole run.
 8. **Report.** End with one line: items graded, how many Lead/Digest, the highest
    item, and anything that looked broken (e.g. many items with no excerpt from one
    source, or sheets flagged `sheet_stale`); then the auxiliary counts: auxiliary
-   items graded, how many Lead/Digest, how many `covered_name`, and the highest
-   auxiliary item; then how many headlines the headline pass wrote; then, when the
+   items graded, how many Lead/Digest, how many `covered_name`, how many promoted
+   (`names:<T>` or `covered_name` items the submit reported as promoted), and the
+   highest auxiliary item; then how many headlines the headline pass wrote; then, when the
    replay pass graded anything, "replay: N graded (<kind> <version>)". When no pass had
    items, report "nothing to grade".
 

@@ -182,6 +182,8 @@ test("Q2, Q2e and Q3 return the right synthetic rows through the new indexes", a
 
 test("T23 plan record: existing queries keep their indexes; none becomes a SCAN where it was a SEARCH", async () => {
   const before = before0023(), after = zenithDb();
+  // ROUTE_NAMED (migration 0051): the twin SQL names items.named_via; the before-0023 schema gets the column (no index).
+  before.exec("ALTER TABLE items ADD COLUMN named_via TEXT");
   // The real statements of existing code, captured from a run on the migrated fixture.
   const rec = recorder(after);
   await auxFeed({ DB: rec }, new URL("https://example.com/v1/aux/feed?entity=Test%20Co"));

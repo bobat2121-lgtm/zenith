@@ -31,7 +31,7 @@ import { claudeVsYouCheck, testCapacityCheck } from "./owner-tiles.js"; // the c
 // The checks, in the order they run (partition reads what events and retractions wrote).
 export const CHECKS = Object.freeze(["seal", "evidence_seal", "counts", "conservation", "events", "retractions", "partition", "stamps",
   "versions", "journal", "runs", "valve_coverage", "valve_aux", "text_kept", "intake", "triage", "text_cuts", "why_kept", "raise_kept", "raise_shown",
-  "more_reads", "figures_quoted", "claude_vs_you", "test_capacity"]);
+  "more_reads", "figures_quoted", "claude_vs_you", "test_capacity", "named_valve"]);
 // Rows written by POST /v1/admin/ledger {action: "report"} (the backup tool, the reachability check).
 export const REPORTED = Object.freeze(["backup", "reachable"]);
 // RECALL_CHECK: rows the weekly recall check writes (recall-standing.js), dated by the Monday of the week it checked.
@@ -73,6 +73,7 @@ const LABEL = Object.freeze({
   reachable: "Every grade can be reached",
   claude_vs_you: "Claude vs you", // the honest monitor (owner-tiles.js)
   test_capacity: "Test capacity: test grades, idle and drained runs", // owner-tiles.js
+  named_valve: "Every row moved off Coverage is on Auxiliary", // ROUTE_NAMED
 });
 
 export const LEDGER_FULLCOUNT_MAX = 500_000; // a full-table count stops above this many rows (MAX(id))
@@ -612,6 +613,24 @@ async function valveCheck(c, pipe) {
   return { status: red ? "red" : truncated || v.added_other > 0 ? "warn" : "ok", value: v.removed_other, expect: 0, detail: v };
 }
 
+// ROUTE_NAMED valve (report-only): Coverage stubs skipped not_named, first seen in the last 14 days, whose row is on
+// neither tab: no aux row an hour after the stub was stored, or an aux row skipped for a reason other than the ones
+// the row would have had on Coverage too. Counted by the aux row's skip reason ('no_aux_row' when none). Warn, never red.
+export const NAMED_VALVE_DAYS = 14;
+export const NAMED_VALVE_OK_REASONS = Object.freeze(["muted_source", "bad_url", "story_dup", "archive_seed", "undated_burst"]);
+export const NAMED_VALVE_SQL = `SELECT COALESCE(a.skip_reason, CASE WHEN a.id IS NULL THEN 'no_aux_row' ELSE 'skipped' END) AS k, COUNT(*) AS n
+  FROM items c LEFT JOIN aux_items a ON a.nm_rowid = c.nm_rowid
+ WHERE c.state = 'skipped' AND c.skip_reason = 'not_named' AND c.nm_first_seen >= ?1
+   AND ((a.id IS NULL AND c.ingested_at <= ?2)
+        OR (a.state = 'skipped' AND COALESCE(a.skip_reason, '') NOT IN (${NAMED_VALVE_OK_REASONS.map((r) => `'${r}'`).join(", ")})))
+ GROUP BY 1 ORDER BY 1`;
+async function namedValveCheck(c) {
+  const rows = (await c.db.prepare(NAMED_VALVE_SQL).bind(at(c.now - NAMED_VALVE_DAYS * DAY), at(c.now - HOUR)).all()).results || [];
+  const byReason = Object.fromEntries(rows.map((r) => [r.k, Number(r.n) || 0]));
+  const total = Object.values(byReason).reduce((a, b) => a + b, 0);
+  return { status: total > 0 ? "warn" : "ok", value: total, expect: 0, detail: { by_reason: byReason } };
+}
+
 const RUNNERS = {
   text_kept: textKeptCheck, // document store (DOC_STORE)
   text_cuts: textCutsCheck, // cut record (CUT_MANIFEST)
@@ -627,6 +646,7 @@ const RUNNERS = {
   raise_shown: raiseShownCheck, // RAISE_EXAMPLES (raise-examples.js)
   claude_vs_you: claudeVsYouCheck, // owner-tiles.js
   test_capacity: testCapacityCheck, // owner-tiles.js
+  named_valve: namedValveCheck, // ROUTE_NAMED
 };
 
 async function writeRow(c, row) {

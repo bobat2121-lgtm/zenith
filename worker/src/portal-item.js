@@ -19,7 +19,7 @@
 import { html, itemCard, safeHref, tickerHref } from "./portal-html.js";
 import { denied } from "./portal-stub.js";
 import { fmtEt } from "./et.js";
-import { loadItemRecord, parseItemQuery, QUOTED_LEVELS, dupFoldOn, DUP_CHECK_TEXT, fullWhyOn, moreViewOn, checksPageOn } from "./item-record.js"; // DUP_FOLD, FULL_WHY, MORE_VIEW, CHECKS_PAGE: the switches, the guard words
+import { loadItemRecord, parseItemQuery, QUOTED_LEVELS, dupFoldOn, DUP_CHECK_TEXT, fullWhyOn, moreViewOn, checksPageOn, routeNamedOn } from "./item-record.js"; // DUP_FOLD, FULL_WHY, MORE_VIEW, CHECKS_PAGE: the switches, the guard words
 import { ledgerUniverse } from "./grade-current.js";
 import { readsPart } from "./portal-item-reads.js"; // MORE_VIEW: what the grader read with more
 import { documentsPart, leftOutPart } from "./portal-item-text.js"; // document store (DOC_STORE), cut record (CUT_MANIFEST)
@@ -250,7 +250,7 @@ export async function itemView(vctx) {
   if (!q) return NOT_FOUND;
   const ctx = { now: vctx.now ?? Date.now(), tickers: Array.isArray(vctx.tickers) ? vctx.tickers : [], grade: vctx.grade ?? null };
   const rec = await loadItemRecord(vctx.env.DB, { kind: q.kind, id: q.id, tickers: ctx.tickers, muted: vctx.muted, wide: vctx.wide, universe: ledgerUniverse(vctx.who),
-    fold: dupFoldOn(vctx.env), fullWhy: fullWhyOn(vctx.env), reads: moreViewOn(vctx.env), checks: checksPageOn(vctx.env) }); // DUP_FOLD, FULL_WHY, MORE_VIEW, CHECKS_PAGE
+    fold: dupFoldOn(vctx.env), fullWhy: fullWhyOn(vctx.env), reads: moreViewOn(vctx.env), checks: checksPageOn(vctx.env), routeNamed: routeNamedOn(vctx.env) }); // DUP_FOLD, FULL_WHY, MORE_VIEW, CHECKS_PAGE, ROUTE_NAMED
   if (!rec) return NOT_FOUND;
   // DUP_FOLD: the one grade whose guard word is said as "shown as its own card".
   ctx.aloneGrade = rec.hidden_by.length || rec.now.current_grade_id == null ? null : `${rec.kind}:${rec.now.current_grade_id}`;

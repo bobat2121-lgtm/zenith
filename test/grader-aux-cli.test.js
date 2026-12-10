@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { normalizeHeadline } from "../worker/src/lib.js";
+import { readThroughSections } from "../grader/aux-lines.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const CLI = join(root, "grader", "zenith.mjs");
@@ -482,9 +483,96 @@ test("API errors stop with the status, an unreachable API stops with its reason,
 test("usage lists the auxiliary commands", async () => {
   const r = await run(workdir(), ["help"]);
   assert.equal(r.code, 0);
-  assert.match(r.stdout, /aux-claim \[limit\] \| aux-rubric \| aux-recent <entity\|-> \[days\] \| aux-labels \[limit\] \| aux-submit <grades\.json>/);
+  assert.match(r.stdout, /aux-claim \[limit\] \| aux-rubric \| aux-lines <TICKER> \| aux-recent <entity\|-> \[days\] \| aux-labels \[limit\] \| aux-submit <grades\.json>/);
   assert.match(r.stdout, /headlines-claim \[limit\] \[days\] \| headlines-submit <headlines\.json>/);
   assert.equal(requests.length, 0);
+});
+
+// ROUTE_NAMED: aux-lines (aux.md section 6a) and the claim lines the switch adds; without the fields the print is today's.
+const SHEET = [
+  "# TST: Synthetic Corp", "## What the stock trades on", "- revenue",
+  "## Event ladder for this name", "- Contract award 70-85",
+  "## Customers, programs, agencies & counterparties", "| Customer | Kind |", "| Syntharbor Port | customer |",
+  "## Competitors & read-through", "- Synthrival: a rival win reads - for TST.",
+  "## Noise patterns", "- none",
+  "## Driver lines (owner:2026-12-08)", "- A program award to a peer: 70-80.",
+  "## Catalyst calendar", "- none", "",
+].join("\n");
+test("readThroughSections keeps the ladder, customers, competitors and owner sections in sheet order, each to the next heading", () => {
+  const out = readThroughSections(SHEET);
+  assert.equal(out, [
+    "## Event ladder for this name", "- Contract award 70-85", "",
+    "## Customers, programs, agencies & counterparties", "| Customer | Kind |", "| Syntharbor Port | customer |", "",
+    "## Competitors & read-through", "- Synthrival: a rival win reads - for TST.", "",
+    "## Driver lines (owner:2026-12-08)", "- A program award to a peer: 70-80.",
+  ].join("\n"));
+  assert.equal(readThroughSections(SHEET.replace(/\n/g, "\r\n")), out, "CRLF");
+  assert.equal(readThroughSections("# X\n## Noise patterns\n- n\n"), "");
+});
+
+test("aux-lines fetches a missing sheet once, prints its lines, and reads the cached sheet next time", async () => {
+  const cwd = workdir();
+  routes.set("GET /v1/rubric/TST", () => ({ json: { ticker: "TST", sheet: SHEET } }));
+  const r = await run(cwd, ["aux-lines", "tst"]);
+  assert.equal(r.code, 0, r.stderr);
+  assert.match(r.stdout, /^TST: sheet lines for aux\.md section 6a/);
+  assert.ok(r.stdout.includes("## Driver lines (owner:2026-12-08)") && !r.stdout.includes("Noise patterns"));
+  assert.equal(readFileSync(zen(cwd, "rubric", "TST.md"), "utf8"), SHEET);
+  const again = await run(cwd, ["aux-lines", "TST"]);
+  assert.equal(again.stdout, r.stdout);
+  assert.deepEqual(requests.map((q) => `${q.method} ${q.path}`), ["GET /v1/rubric/TST"]);
+  writeFileSync(zen(cwd, "rubric", "TST.md"), "# TST\n## Noise patterns\n");
+  assert.match((await run(cwd, ["aux-lines", "TST"])).stdout, /\(no read-through lines\)/);
+  assert.equal((await run(cwd, ["aux-lines"])).code, 1);
+});
+
+test("aux-claim prints coverage_copy, ROLE, PRIOR COVERAGE GRADE and BODY NAMES when the claim carries them", async () => {
+  const cwd = workdir();
+  const base = { source_key: "syn_cp", entity_key: "syn_cp", entity_name: "Synthco", status: "public", url: "https://example.com/x",
+    published: "2026-11-22T14:00:00Z", first_seen: "2026-11-22T15:00:00Z", seen_after_days: 0, excerpt: null, coverage_subject: true, affects: ["TST"] };
+  routes.set("POST /v1/aux/claim", () => ({ json: { claim_id: "c1", run_id: "r1", rubric_version: "a-1", remaining: 0, items: [
+    { ...base, item_id: 1, title: "Synthco picks a vendor", coverage_copy: "none", role: "customer", body_names: ["TST"], prior_grade: { ticker: "TST", score: 72 } },
+    { ...base, item_id: 2, title: "Synthco and TST", coverage_copy: "shown", role: "customer" },
+    { ...base, item_id: 3, title: "Synthco plain" },
+  ] } }));
+  const r = await run(cwd, ["aux-claim"]);
+  assert.equal(r.code, 0, r.stderr);
+  const block = (id) => r.stdout.split("\n### ").find((b) => b.startsWith(`item_id=${id} `));
+  assert.match(block(1), /\nCOVERAGE_SUBJECT affects=TST coverage_copy=none \(no Coverage copy: /);
+  assert.match(block(1), /\nROLE: customer\nPRIOR COVERAGE GRADE: TST 72 .*\nBODY NAMES: TST /);
+  assert.match(block(2), /\nCOVERAGE_SUBJECT affects=TST coverage_copy=shown /);
+  assert.ok(!/BODY NAMES|PRIOR COVERAGE/.test(block(2)));
+  assert.match(block(3), /\nCOVERAGE_SUBJECT affects=TST \(a feed built for these covered companies: /);
+  assert.ok(!/ROLE:/.test(block(3)));
+});
+
+test("claim prints NAMED and PRIOR AUX GRADE when the claim carries them, and neither line without", async () => {
+  const cwd = workdir();
+  const base = { ticker: "TST", source_key: "syn_cp", url: "https://example.com/c", published: "2026-11-22T14:00:00Z", first_seen: "2026-11-22T15:00:00Z",
+    seen_after_days: 0, excerpt: null, role: "customer", affects: "TST" };
+  routes.set("POST /v1/queue/claim", () => ({ json: { claim_id: "c2", run_id: "r2", rubric_version: "r-1", remaining: 0, items: [
+    { ...base, item_id: 11, title: "Synthco picks TST", named: "TST" },
+    { ...base, item_id: 12, title: "Synthco and TST", named: "TST", named_by: "aux", prior_aux_grade: { entity: "Synthco", score: 75 } },
+    { ...base, item_id: 13, title: "Synthco plain" },
+  ] } }));
+  const r = await run(cwd, ["claim"]);
+  assert.equal(r.code, 0, r.stderr);
+  const block = (id) => r.stdout.split("\n### ").find((b) => b.startsWith(`item_id=${id} `));
+  assert.match(block(11), /\nNAMED: TST\nTITLE: /);
+  assert.match(block(12), /\nNAMED: TST \(aux grader: body\)\nPRIOR AUX GRADE: Synthco 75 /);
+  assert.ok(!/NAMED|PRIOR AUX/.test(block(13)));
+});
+
+test("aux-submit prints the promoted line only when the answer carries promoted", async () => {
+  const cwd = claimDir();
+  writeFileSync(join(cwd, "g.json"), JSON.stringify([grade(101), grade(102), grade(103)]));
+  routes.set("POST /v1/aux/grades", () => ({ json: { accepted: 3, already_accepted: 0, already: [], rejected: [],
+    results: [{ item_id: 101 }, { item_id: 102 }, { item_id: 103 }], promoted: [{ item_id: 101, ticker: "TST" }], names_no_stub: 1 } }));
+  const r = await run(cwd, ["aux-submit", "g.json"]);
+  assert.equal(r.code, 0, r.stderr);
+  assert.match(r.stdout, /^accepted 3, already accepted 0, rejected 0\npromoted 1: 101->TST \(1 naming a covered company had no Coverage copy to promote\)\n/);
+  routes.set("POST /v1/aux/grades", () => ({ json: { accepted: 0, already_accepted: 3, already: [101, 102, 103], rejected: [], results: [] } }));
+  assert.ok(!/promoted/.test((await run(cwd, ["aux-submit", "g.json"])).stdout));
 });
 
 // rubric/auxiliary.md (served as aux.md) is what the grader follows; the API validates against spec
@@ -670,7 +758,7 @@ test("rubric and GRADER.md: relations are optional, evidence-bound and printed a
     assert.match(s, /`WARN` line/);
   }
   assert.match(core, /^Version 3\.5, /m);
-  assert.match(auxMd, /^Version 1\.6, /m);
+  assert.match(auxMd, /^Version 1\.7, /m);
   const sec10 = core.slice(core.indexOf("## 10. Output contract"), core.indexOf("## 11."));
   assert.match(sec10, /^- \*\*relations:\*\* optional/m);
   const relations = sec10.slice(sec10.indexOf("### Relations"));

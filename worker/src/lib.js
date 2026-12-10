@@ -63,13 +63,29 @@ export function ownerPick(row, minScore, demotePoints) {
 }
 // Rival twins (auxiliary.js auxFeed): one news-monitor row stored in both
 // pipelines. `a` is the SQL alias (or table name) of the aux_items row.
-// rivalDropped: its coverage copy was dropped by the key-account gate, so a
-// 'covered' aux grade still shows. rivalOnCoverage: its coverage copy is shown
-// (a rival row the gate keeps), so the aux copy is hidden. Shared with the
-// headline pass (headlines.js), so a card gets a headline exactly when it shows.
-export const rivalDroppedSql = (a) => `EXISTS (SELECT 1 FROM items c WHERE c.nm_rowid = ${a}.nm_rowid AND c.state = 'skipped'
-      AND c.skip_reason = 'rival_no_key_account')`;
-export const rivalOnCoverageSql = (a) => `EXISTS (SELECT 1 FROM items c WHERE c.nm_rowid = ${a}.nm_rowid AND c.state != 'skipped' AND c.role = 'rival')`;
+// The gate labels (GATE_DROP_REASONS): rival_no_key_account (the key-account
+// gate) and, with ROUTE_NAMED, not_named (the name gate, or a row moved off
+// Coverage). Both mean the row is Auxiliary's.
+// rivalDropped (gate-dropped): its coverage copy is a gate stub, or a copy an
+// aux grade promoted that is not graded yet (pending, or skipped later for any
+// reason), so a 'covered' aux grade still shows. rivalOnCoverage (twin shown):
+// its coverage copy is live, a rival row the gate kept or a promoted copy once
+// graded, so the aux copy is hidden. Shared with the headline pass
+// (headlines.js), so a card gets a headline exactly when it shows. With no
+// not_named row and no named_via (ROUTE_NAMED off) the rows are today's.
+export const GATE_DROP_REASONS = ["rival_no_key_account", "not_named"];
+// ROUTE_NAMED: "on" (any case, trimmed) turns the name gate on (own-names.js re-exports it); anything else is off.
+export const routeNamedOn = (env) => String(env?.ROUTE_NAMED ?? "").trim().toLowerCase() === "on";
+const DROP_LIST = "('rival_no_key_account', 'not_named')";
+// Moved off Coverage: a coverage row the name gate (or a move) put on Auxiliary;
+// Coverage display reads leave it out (it may keep a grade). `a` is the items alias.
+export const movedOffSql = (a) => `(${a}.state = 'skipped' AND ${a}.skip_reason IN ${DROP_LIST})`;
+export const rivalDroppedSql = (a) => `EXISTS (SELECT 1 FROM items c WHERE c.nm_rowid = ${a}.nm_rowid
+      AND ((c.state = 'skipped' AND c.skip_reason IN ${DROP_LIST}) OR (c.named_via LIKE 'aux:%' AND c.state != 'graded')))`;
+export const rivalOnCoverageSql = (a) => `EXISTS (SELECT 1 FROM items c WHERE c.nm_rowid = ${a}.nm_rowid AND c.state != 'skipped'
+      AND ((c.role = 'rival' AND COALESCE(c.named_via, '') NOT LIKE 'aux:%') OR (c.named_via LIKE 'aux:%' AND c.state = 'graded')))`;
+export const gateDroppedSql = rivalDroppedSql;
+export const twinShownSql = rivalOnCoverageSql;
 // The aux band hides of the feed: duplicate always; covered unless its rival
 // twin was gate-dropped; and every copy whose rival twin is on Coverage.
 export const auxBandShownSql = (a, band) =>
@@ -323,7 +339,10 @@ export const LATE_SIGHTING_DAYS = 21;
 // item carries id and ticker, and (for the timing, floor and SEC checks) title,
 // excerpt, source_key, url, published and first_seen when known.
 export const INDUSTRY_CEILING = { core: 74, other: 69 };
-export function normalizeGrade(raw, item, alsoTicker = null, covered = null, floors = null, { industry = null } = {}) {
+//   alsoNamed:  (ROUTE_NAMED on, optional) (ticker, flags) => whether the item
+//               names that ticker; a "<id>#T" grade for a ticker it does not
+//               name is rejected. null (off): not checked.
+export function normalizeGrade(raw, item, alsoTicker = null, covered = null, floors = null, { industry = null, alsoNamed = null } = {}) {
   if (!raw || typeof raw !== "object") return { ok: false, error: "grade must be an object" };
   if (!item) return { ok: false, error: "unknown item_id" };
   // "<id>#<the item's own ticker>" is the item's primary grade.
@@ -349,6 +368,9 @@ export function normalizeGrade(raw, item, alsoTicker = null, covered = null, flo
   const given = raw.ticker == null ? "" : String(raw.ticker).toUpperCase();
   if (alsoTicker) {
     if (covered && !covered.includes(alsoTicker)) return { ok: false, error: `${alsoTicker} is not a covered ticker` };
+    if (alsoNamed && !alsoNamed(alsoTicker, flags)) {
+      return { ok: false, error: `#${alsoTicker}: the item does not name ${alsoTicker} in its title or lead; grade <id>#${alsoTicker} only for a ticker the item names (its NAMED line), or flag named_in_body when ${alsoTicker}'s full company or brand name is in the body as a party (not a list)` };
+    }
     if (given && given !== alsoTicker) return { ok: false, error: `ticker ${given} does not match item_id suffix #${alsoTicker}` };
     ticker = alsoTicker;
   } else if (given && given !== item.ticker && !flags.some((f) => MISMATCH_OK.includes(f))) {

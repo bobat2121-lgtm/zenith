@@ -266,14 +266,14 @@ const graderDigests = (answers) => Object.fromEntries(Object.entries(answers).fi
 // --- The record ----------------------------------------------------------------------------------
 const BASE = {
  views: {
-  "/v1/company?ticker=TST": { body: "200 e64eaac272e8fe30e91f47a4c435999bd08c5a6ed5f70c524ff9824a0d2adca9", sql: "8b64de432b079d6fdc9637369df88d85d67b8393a6f46326f25f266c0e975333" },
-  "/v1/company?ticker=TST&days=7": { body: "200 9a3bacc30369dc5c5e4fe59f1e500e9fc15ddcfb85da7ee7fbefd3d529f202ee", sql: "8b64de432b079d6fdc9637369df88d85d67b8393a6f46326f25f266c0e975333" },
-  "/v1/company?ticker=TST&section=own": { body: "200 44bf06cfa72a402457e6383ac666cd11a4a712b669f78e02d4363d624d8d63ff", sql: "8b64de432b079d6fdc9637369df88d85d67b8393a6f46326f25f266c0e975333" },
-  "/v1/company?ticker=TS2": { body: "200 5879dd212471cc79a70f7bbf7d2e24f98722cec0ea2efea88f3f8633adadd712", sql: "92a192bfe36138195402cbf1733c33e21328e41cba673f17408f5b1e3c6e0c0f" },
-  "/p/c/TST": { body: "200 ca0681360267b57ec1e0e2101c5fb81f3ac69b7db87031d8aca4f5ec71240c87", sql: "c3603a62a4992df0c0dd5e4992b2158838361c3a37710a6c504e31feeb06a4ac" },
-  "/p/c/TST?days=7": { body: "200 2911e39661973239115722bcb0bc716b60c87fd1734c0e3db3e6dd137ad9cff9", sql: "c3603a62a4992df0c0dd5e4992b2158838361c3a37710a6c504e31feeb06a4ac" },
-  "/p/c/TST?section=own": { body: "200 acfc01002ef0fbc75b8b5779bd132a599a7a0f23a6e4b26270179bc6cf193f87", sql: "c3603a62a4992df0c0dd5e4992b2158838361c3a37710a6c504e31feeb06a4ac" },
-  "/p/c/TS2": { body: "200 e4878fcf91d4dc67537661dadf9a1b6d2765c552715e2a96893bc31754f89ffc", sql: "6dea2dd192f6640a15c80703535d1386b01131944d3b76ad9bab3590584a546e" },
+  "/v1/company?ticker=TST": { body: "200 e64eaac272e8fe30e91f47a4c435999bd08c5a6ed5f70c524ff9824a0d2adca9", sql: "2101d8449cb5cecc2f84e80628f3de20b81dbd1dae3216864979036eb01794dd" },
+  "/v1/company?ticker=TST&days=7": { body: "200 9a3bacc30369dc5c5e4fe59f1e500e9fc15ddcfb85da7ee7fbefd3d529f202ee", sql: "2101d8449cb5cecc2f84e80628f3de20b81dbd1dae3216864979036eb01794dd" },
+  "/v1/company?ticker=TST&section=own": { body: "200 44bf06cfa72a402457e6383ac666cd11a4a712b669f78e02d4363d624d8d63ff", sql: "2101d8449cb5cecc2f84e80628f3de20b81dbd1dae3216864979036eb01794dd" },
+  "/v1/company?ticker=TS2": { body: "200 5879dd212471cc79a70f7bbf7d2e24f98722cec0ea2efea88f3f8633adadd712", sql: "753b22e592fd1a0f3f50911a36436757d0d70642d23bbf0b274333e1db604c7b" },
+  "/p/c/TST": { body: "200 ca0681360267b57ec1e0e2101c5fb81f3ac69b7db87031d8aca4f5ec71240c87", sql: "d636a3124801fc30b67e2a2dfe6c03ac46e678c502c7092fccff5bce7348f581" },
+  "/p/c/TST?days=7": { body: "200 2911e39661973239115722bcb0bc716b60c87fd1734c0e3db3e6dd137ad9cff9", sql: "d636a3124801fc30b67e2a2dfe6c03ac46e678c502c7092fccff5bce7348f581" },
+  "/p/c/TST?section=own": { body: "200 acfc01002ef0fbc75b8b5779bd132a599a7a0f23a6e4b26270179bc6cf193f87", sql: "d636a3124801fc30b67e2a2dfe6c03ac46e678c502c7092fccff5bce7348f581" },
+  "/p/c/TS2": { body: "200 e4878fcf91d4dc67537661dadf9a1b6d2765c552715e2a96893bc31754f89ffc", sql: "100cc91ca2eccde99f550ff4b87ca58c57e8d60771cc038ddcc59b95d8b83cc9" },
   "/v1/search?q=widget": { body: "200 fbfb2f3516d1438ecfff16fdac02ba4b77bc864327b08d309d827c0b9242a9d8", sql: "f9dcea4f18a2c16add97229c38c7b80b7a23e5b799001e5d2491fb4b37695127" },
   "/v1/search?q=widget&sort=newest": { body: "200 beb585789d240f831f1dfd88160af4467cd47de69a8350a252c4f4819d4e216d", sql: "d93c516d0478425fc0a876ec4489b553f2510964bb6ef252a267a4a2fac54527" },
   "/v1/search?q=widget&sort=newest&limit=3": { body: "200 3747556e7d240203dcc11cf4c85fc708583fcd44c3afde48695b6cc0e64bfc4f", sql: "d93c516d0478425fc0a876ec4489b553f2510964bb6ef252a267a4a2fac54527" },

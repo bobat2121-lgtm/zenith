@@ -8,7 +8,7 @@
 //     GET /v1/calibration: analyst labels against the grades they were given on.
 // Crons fire at both candidate UTC times (EST and EDT); slotsAt() keeps only the
 // one that is the slot's ET wall time. The 5-minute tick retries missed slots.
-import { json, nowIso, HELD_SQL } from "./lib.js";
+import { json, nowIso, HELD_SQL, movedOffSql } from "./lib.js";
 import { etParts, etToUtc, addDays, fmtEt, fmtAge, fmtDay, DAY_MS } from "./et.js";
 import { discordSendAll, escapeMd, clip, link, figures, bandName, splitMessages } from "./discord.js";
 import { CALENDAR, CALENDAR_VERSION } from "./calendar.generated.js";
@@ -91,6 +91,7 @@ export async function pickToLabel(db, now, n = 3, tickers = null) {
     `SELECT i.id AS item_id, i.ticker, i.title, i.url, g.score, g.band, g.confidence, g.read_source
        FROM items i JOIN grades g ON g.id = i.grade_id
       WHERE i.nm_first_seen >= ? AND g.score IS NOT NULL AND NOT EXISTS (SELECT 1 FROM feedback f WHERE f.item_id = i.id)
+        AND NOT ${movedOffSql("i")}
         ${tickers ? "AND i.ticker IN (SELECT value FROM json_each(?))" : ""}
       ORDER BY g.score DESC, i.id DESC LIMIT 300`,
   ).bind(nowIso(now - 7 * DAY_MS), ...(tickers ? [JSON.stringify(tickers)] : [])).all()).results || [];
@@ -121,7 +122,7 @@ export async function buildBrief(env, covered, { from, to, now = Date.now(), kin
             g.magnitude_pct, g.read_source, g.graded_at, i.title, i.url, i.role, i.affects, i.ticker AS item_ticker,
             i.source_key, i.nm_first_seen, i.headline, i.headline_tag
        FROM grades g JOIN items i ON i.id = g.item_id LEFT JOIN grades p ON p.id = i.grade_id
-      WHERE g.graded_at >= ?1 AND g.graded_at < ?2 AND g.score >= 70 AND ${CURRENT_GRADE}
+      WHERE g.graded_at >= ?1 AND g.graded_at < ?2 AND g.score >= 70 AND ${CURRENT_GRADE} AND NOT ${movedOffSql("i")}
       ORDER BY g.score DESC, g.id DESC LIMIT 400`,
   ).bind(from, to).all()).results || []).filter((r) => !covered?.tickers || covered.tickers.includes(r.ticker)); // dropped names stay out
   const groups = new Map();

@@ -11,7 +11,7 @@
 //   precision: day | part (early/mid/late month) | month | quarter | half | season | year | range
 import { addDays, weekdayOf } from "./et.js";
 import { MATCH } from "./rubric.generated.js";
-import { phraseRegex } from "./lib.js";
+import { phraseRegex, movedOffSql } from "./lib.js";
 
 const MONTHS = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, sept: 9, oct: 10, nov: 11, dec: 12 };
 const MONTH_RE = "(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)";
@@ -370,7 +370,7 @@ export async function gradedNotices(db, { sinceIso }) {
   const rows = (await db.prepare(
     `SELECT i.id AS item_id, i.ticker, i.title, i.url, i.published, i.nm_first_seen, g.why, g.score, g.band, g.graded_at
        FROM items i JOIN grades g ON g.id = i.grade_id
-      WHERE i.nm_first_seen >= ? AND g.score IS NOT NULL AND (${like})
+      WHERE i.nm_first_seen >= ? AND g.score IS NOT NULL AND (${like}) AND NOT ${movedOffSql("i")}
       ORDER BY i.nm_first_seen DESC, i.id DESC LIMIT 300`,
   ).bind(sinceIso, ...NOTICE_FLAGS.map((f) => `%"${f}"%`)).all()).results || [];
   const out = [];
