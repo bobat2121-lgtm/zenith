@@ -2413,6 +2413,21 @@
   "noise": "Gaming GPUs and consumer graphics, GTC sessions without a customer or figure, stock-move pieces."
  },
  {
+  "key": "spacex",
+  "name": "SpaceX (private)",
+  "status": "private",
+  "status_note": "SpaceX's own updates feed and its Starmind filter join this entity; xAI keeps its own entry.",
+  "reads_through": [
+   {
+    "ticker": "PL",
+    "direction": "+",
+    "why": "Starmind orbital data centers (FCC grant 2026-11-25, NVIDIA Kyber Galaxy) advance the orbital-compute market Planet serves with Google's Suncatcher"
+   }
+  ],
+  "matters": "Starmind orbital data centers: FCC authorizations, modifications and milestone filings, first launches and on-orbit demos, compute partners (NVIDIA Kyber Galaxy) and customers; Transporter and Bandwagon rideshare changes that carry Planet satellites.",
+  "noise": "Starlink consumer pricing and country launches, routine Falcon 9 and Starlink launches, crew-mission recaps, executive commentary with no filing, launch or contract."
+ },
+ {
   "key": "microsoft",
   "name": "Microsoft (MSFT)",
   "status": "public",

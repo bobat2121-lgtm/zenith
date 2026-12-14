@@ -6,7 +6,7 @@
 //     or covered items wait too long for a grade, and one recovery notice.
 //   * Catch-up for scheduled reports whose cron was missed (brief.js).
 // Every channel is a no-op while its webhook secret is unset.
-import { nowIso, HELD_SQL } from "./lib.js";
+import { nowIso, HELD_SQL, movedOffSql } from "./lib.js";
 import { etParts, etToUtc, fmtEt, fmtAge } from "./et.js";
 import { discordSend, escapeMd, clip, link, figures, bandName } from "./discord.js";
 import { catchUpReports, CURRENT_GRADE as CURRENT } from "./brief.js";
@@ -143,7 +143,7 @@ export async function pushLeads(env, { now = Date.now(), fetchImpl = globalThis.
        FROM grades g JOIN items i ON i.id = g.item_id
        LEFT JOIN grades p ON p.id = i.grade_id
        LEFT JOIN deliveries d ON d.channel = 'lead' AND d.item_id = g.item_id AND d.ticker = g.ticker
-      WHERE g.graded_at >= ?1 AND ${CURRENT} AND ${pushable("g")}
+      WHERE g.graded_at >= ?1 AND ${CURRENT} AND ${pushable("g")} AND NOT ${movedOffSql("i")}
         AND ((d.id IS NULL AND i.nm_first_seen >= ?2
               AND (julianday(i.published) IS NULL OR (julianday(i.nm_first_seen) - julianday(i.published)) * 24 <= ?7))
           OR (d.id IS NOT NULL AND d.created_at >= ?3 AND (

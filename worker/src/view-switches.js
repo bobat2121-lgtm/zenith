@@ -8,3 +8,5 @@ export const notShownOn = (env) => !off(env?.NOT_SHOWN); // "not shown" counts: 
 // view, and on the All view (the page with no segment) only when SEGMENT_FILTER is exactly "on" (trimmed, any case).
 export const segmentFilterOn = (env) => !off(env?.SEGMENT_FILTER);
 export const segmentChipsOnAll = (env) => String(env?.SEGMENT_FILTER ?? "").trim().toLowerCase() === "on";
+// Latest's wide-net collapse (wide-collapse.js): wide=split / wide=low honoured on the portal's Latest query unless "off".
+export const wideCollapseOn = (env) => !off(env?.WIDE_COLLAPSE);

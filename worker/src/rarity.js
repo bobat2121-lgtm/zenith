@@ -15,7 +15,7 @@
 import COVERED from "./covered.json";
 import AUX from "./aux-sources.json";
 import { OFFICIAL_HOST_RE, isWideNetSource, notWideNetSql } from "./records.js";
-import { json, nowIso, universeSql, auxBandShownSql, ownNewsSql } from "./lib.js";
+import { json, nowIso, universeSql, auxBandShownSql, ownNewsSql, movedOffSql } from "./lib.js";
 
 // The covered peers whose peer entry reads through to ticker (relations.js), [] for none.
 export const peersReadingTo = (rel, ticker) => (typeof rel?.coveredPeersReadingTo === "function" ? rel.coveredPeersReadingTo(ticker) : []);
@@ -133,7 +133,7 @@ export async function rareData(env, { since, until = null, floor, ticker = null,
     `SELECT i.id AS item_id, COALESCE(g.ticker, i.ticker) AS ticker, i.source_key, i.url, i.title, i.headline, i.headline_tag,
         i.nm_first_seen AS first_seen, g.id AS grade_id, g.score, g.band, g.graded_at
        FROM grades g JOIN items i ON i.id = g.item_id AND i.grade_id = g.id
-      WHERE g.graded_at >= ? AND g.score >= ?${covExtra} AND COALESCE(g.ticker, i.ticker) IN ${universe} ${notMuted("i")}${notWideNetSql("i.source_key")}
+      WHERE g.graded_at >= ? AND g.score >= ?${covExtra} AND COALESCE(g.ticker, i.ticker) IN ${universe} AND NOT ${movedOffSql("i")} ${notMuted("i")}${notWideNetSql("i.source_key")}
       ORDER BY g.score DESC, i.id DESC LIMIT ${SCAN}`,
   ).bind(...covBinds).all()).results || [];
   const auxBinds = [since, floor];

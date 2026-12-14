@@ -30,6 +30,8 @@
 //           POST /v1/admin/recall (loads the recall events; recall.js),
 //           POST /v1/admin/requeue {mode: "rescue"} (skipped rows back as held rows; budget.js; not before 2026-11-29, dry_run first),
 //           POST /v1/admin/requeue {mode: "story_release"} (story_dup copies back as held rows; budget.js; dry_run first),
+//           POST /v1/admin/requeue {mode: "reroute_named"} (Coverage rows naming no covered company move to Auxiliary with their
+//           grade carried; reroute-named.js; dry_run by default, live only with ROUTE_NAMED=on),
 //           POST /v1/admin/story-backfill (story keys for the last 14 days' live rows; story.js; run once after the deploy)
 //   budget: rows the arrival gate holds are released by the cron under a daily grading budget,
 //           20 a UTC day, 5 per source, queue guard 60 (budget.js)
@@ -51,6 +53,9 @@
 //           admin: events and their cards, never a text body; view=tile; 409 while off) (earnings-api.js)
 //   earnings: POST /v1/earnings/action (app, admin: paste a URL, mark a summary wrong, regenerate, set the call time;
 //           409 while off) (earnings-actions.js)
+//   grader fast lane: the last cron stage starts the grader routine early when priority rows wait (grader-fire.js;
+//           switch GRADER_FIRE off | dry | on, off when unset; secrets GRADER_FIRE_URL, GRADER_FIRE_TOKEN); while on,
+//           GET /v1/ops carries grader_fire
 import COVERED from "./covered.json";
 import { RUBRIC_VERSION, CORE, COMPANIES, PEERS, AUX_RUBRIC, AUX_RUBRIC_VERSION, INDUSTRY } from "./rubric.generated.js";
 import { ingest } from "./ingest.js";
@@ -58,13 +63,15 @@ import { ingestAux, auxClaim, submitAuxGrades, auxRecent, auxLabels, auxFeed, au
 import { enrich, refreshSecExcerpts } from "./excerpt.js";
 import { json, roleFor, nowIso, universeSql, normalizeGrade, parseItemRef, chunk, parseFloors, sightingAgeDays, olderEventDate, labelReason, ownerRank, ownerPick, TO_LABEL_DAYS, TO_LABEL_ORDER, LABELS, MAX_CLAIM, LEASE_MINUTES, MAX_ATTEMPTS, HELD_SQL } from "./lib.js";
 // Phase 1: the audit log (migration 0017): who did what, for every human or token action that changes state.
-import { audit, whoFor, universeOf } from "./lib.js";
+import { audit, whoFor, universeOf, routeNamedOn, movedOffSql, bandFor } from "./lib.js";
+import { namedTickers, nameText } from "./own-names.js"; // ROUTE_NAMED: the #T check
+import { rerouteNamed } from "./reroute-named.js"; // ROUTE_NAMED: POST /v1/admin/requeue {mode: "reroute_named"}
 // Phase 0 gates: the daily grading budget (held rows) and the admin rescue.
 import { releaseHeld, rescueSkipped } from "./budget.js";
 // Phase 2: exact-key story dedup (story.js): the key backfill, orphaned copies and the copies' rollback.
 import { storyOrphans, storyRelease, isStoryOrphanTick } from "./budget.js";
 import { storyBackfill } from "./story.js";
-import { isOfficialRecord, isWideNetSource, tagLastSql, tagLastProbe, wideNetListSql } from "./records.js";
+import { isOfficialRecord, isWideNetSource, tagLastSql, tagLastProbe, wideNetListSql, recordCounterpartyKeys } from "./records.js";
 import { enrichAuxWargov } from "./wargov.js";
 import { enrichAuxText } from "./aux-text.js";
 import { deliveryTick } from "./delivery.js";
@@ -95,8 +102,10 @@ import { raiseOn, raiseRank, raiseMark, raiseWarnOnce, OWNER_PLACE_MIN } from ".
 import { nearMissRoute } from "./near-miss.js"; // Grade ledger GL-C3: the near-miss shelf
 import { liftOn, loadLift, liftSql, cardLift, liftPreview } from "./lift.js"; // Grade ledger GL-C5: the gentle lift (RAISE_LIFT=on only)
 // DUP_FOLD: duplicates under their original in the feeds (dup-fold.js; on unless "off").
-import { dupGuardSql, guardRowsSql, readRows, mergeGuardRows, loadFolds, foldOf, DUP_HIDE_SQL } from "./dup-fold.js";
-import { dupFoldOn, segmentFilterOn } from "./view-switches.js";
+import { dupGuardSql, guardRowsSql, readRows, mergeGuardRows, loadFolds, foldOf, DUP_HIDE_SQL, latestAsked, latestCardSql, latestRowsSql, latestWithSql, loadLatestFolds, latestKeepSql } from "./dup-fold.js";
+import { dupFoldOn, segmentFilterOn, wideCollapseOn } from "./view-switches.js";
+// Latest's wide-net collapse (wide-collapse.js): the portal's Latest asks wide=split or wide=low.
+import { wideAsked, wideLowSql, wideGradeLowSql, wideCountSql, wideCountOf, WIDE_COUNT_HOURS } from "./wide-collapse.js";
 // The segment filter (segments.js): GET /v1/feed?segment=physical_ai|ai_apps narrows the feed to that segment.
 import { parseSegment, segmentTickers, segmentShownGradeSql, ALL as SEGMENT_ALL } from "./segments.js";
 // Phase 2: the golden-set replay harness (migration 0018).
@@ -109,6 +118,8 @@ import { briefStoreTick } from "./brief-store.js";
 import { pushTick } from "./push.js";
 // Phase 3: the portal (portal.js): /p/* behind its own gate, /s/* public install files.
 import { portal } from "./portal.js";
+import { linkText } from "./portal-feed.js"; // the app's link text, for holding_title
+import { holdingTitle } from "./holdings.js"; // the display-time holding label
 import { searchRoute } from "./search.js";
 // A covered peer's read-through on /v1/feed (relations.js readThrough).
 import { loadRelations } from "./relations.js";
@@ -144,6 +155,10 @@ import { earningsOn } from "./earnings-mode.js";
 import { earningsClaim, earningsSummary, earningsRoute } from "./earnings-api.js"; // EARNINGS: the routine's claim and summary routes, the read route
 import { earningsActionRoute, earningsAction } from "./earnings-actions.js"; // EARNINGS: the owner's actions on an event (also the portal's)
 import { logoAdmin } from "./logo-admin.js"; // Eclipse: approve a portal logo (admin); the portal reads them (portal-logo.js)
+import { answerKeyTick, isAnswerKeyTick } from "./answer-key.js"; // the owner's answer key, record only (never read by a grader route)
+import { buildHonestCalibration } from "./owner-monitor.js"; // the honest calibration for the app and admin (GET /v1/calibration)
+import { lessonArm, lessonsBlock, logArm, numberedOf } from "./owner-number.js"; // OWNER_NUMBER: the owner's number on the grader's lessons (off: today's label routes)
+import { graderFireTick } from "./grader-fire.js"; // GRADER_FIRE: the grader fast lane, last cron stage (off unless GRADER_FIRE is on or dry)
 import { ownerGradesOn, hasOwnerScore, parseOwnerScore, storedOwnerLabel, ownerLiftOf, scaleRoute, tuneStateRoute, overOwnerBudget, ownerFloorSql } from "./owner-grades.js"; // Owner grades 1-100, upward only (dark: OWNER_GRADES=on)
 
 // Exported for the /v1 auth walk (test/v1-auth-walk.test.js); no behaviour change.
@@ -265,6 +280,8 @@ const TAG_LAST = tagLastSql("source_key");
 // The wide-net keys as an SQL list (the probe; the duplicate guard of the feeds, the item record and portal Today,
 // dup-fold.js target_wide; the near-miss shelf and Next up leave them out); null for none.
 const WIDE_LIST = wideNetListSql();
+// The counterparty record keys: on Latest's one card per story a record ranks with the company's own lane (dup-fold.js tier).
+const RECORD_KEYS = recordCounterpartyKeys();
 const TAG_PROBE_SQL = TAG_LAST && `SELECT 1 AS x FROM items INDEXED BY idx_items_source WHERE source_key IN ${WIDE_LIST} AND state IN ('pending','claimed')
                       AND ${coverageClaimableSql("?1", "?2")} LIMIT 1`;
 
@@ -294,8 +311,10 @@ async function claim(env, body) {
                     ORDER BY ${tagLast ? `${TAG_LAST}, ` : ""}${drain.backlog ? DRAIN_ORDER : "(excerpt_status IS NULL), nm_first_seen DESC, id DESC"} LIMIT ?4)
         AND (state='pending' OR (state='claimed' AND claimed_until < ?3))`,
   ).bind(claimId, until, now, limit, holdCutoff, ...(drain.backlog ? [drain.cutoff] : [])).run();
+  // ROUTE_NAMED (switch on): the covered tickers the item names (NAMED line) and how; off, today's text.
+  const named = routeNamedOn(env);
   let items = (await env.DB.prepare(
-    `SELECT ${ITEM_COLS}, i.excerpt, i.excerpt_status, i.bill_lines, i.admit FROM items i WHERE i.claim_id = ? ORDER BY i.nm_first_seen DESC`,
+    `SELECT ${ITEM_COLS}, i.excerpt, i.excerpt_status, i.bill_lines, i.admit${named ? ", i.named, i.named_via" : ""} FROM items i WHERE i.claim_id = ? ORDER BY i.nm_first_seen DESC`,
   ).bind(claimId).all()).results || [];
   // Phase 2 (claim text budget): with max_chars, keep items in the claim's own
   // order while their excerpts (+200 a frame) fit, always at least one; the rest
@@ -342,6 +361,9 @@ async function claim(env, body) {
       if (bl.status !== "ok") it.autonomy_lines_status = bl.status === "failed" ? `failed${bl.error ? ` (${bl.error})` : ""}` : "still reading";
     }
   }
+  // ROUTE_NAMED (switch on): named only when the gate tested the row; a copy an aux grade promoted also carries that
+  // aux grade (prior_aux_grade: entity, score), so the grader sees it and the server floors the regrade (submitGrades).
+  if (named) await namedFields(env, items);
   if (cutOn(env, "coverage")) await attachCut(env, "coverage", items, { now }); // CLAIM_CUT: what the excerpt left out
   await env.DB.prepare(
     `INSERT INTO runs (id, started_at, last_seen_at, claimed, rubric_version, model) VALUES (?, ?, ?, ?, ?, ?)
@@ -350,6 +372,31 @@ async function claim(env, body) {
   // Phase 0 gates: held rows are not waiting.
   const pending = await env.DB.prepare(`SELECT COUNT(*) AS n FROM items WHERE state IN ('pending','claimed') AND NOT ${HELD_SQL()}`).first();
   return { claim_id: claimId, run_id: runId, lease_minutes: LEASE_MINUTES, rubric_version: RUBRIC_VERSION, items, remaining: Math.max(0, (pending?.n || 0) - items.length), trimmed };
+}
+
+// ROUTE_NAMED: the claim's named fields (see claim). Items keep `named` (when not NULL) and `named_by: "aux"` with
+// `prior_aux_grade` for a promoted copy; named_via never reaches the payload.
+const auxGradeIdOf = (namedVia) => {
+  const m = /^aux:(\d+)$/.exec(String(namedVia ?? ""));
+  return m ? Number(m[1]) : null;
+};
+async function namedFields(env, items) {
+  const auxIds = [...new Set(items.map((it) => auxGradeIdOf(it.named_via)).filter((x) => x != null))];
+  const prior = new Map();
+  for (const part of chunk(auxIds)) {
+    for (const g of (await env.DB.prepare(`SELECT id, entity, score FROM aux_grades WHERE id IN (${part.map(() => "?").join(",")})`).bind(...part).all()).results || []) prior.set(g.id, g);
+  }
+  for (const it of items) {
+    const aux = auxGradeIdOf(it.named_via);
+    if (it.named == null) delete it.named;
+    if (aux != null) {
+      it.named_by = "aux";
+      const g = prior.get(aux);
+      // Only a scored aux grade is a floor (submitGrades); a scoreless covered_name grade prints none.
+      if (g && g.score != null) it.prior_aux_grade = { entity: g.entity, score: g.score };
+    }
+    delete it.named_via;
+  }
 }
 
 async function submitGrades(env, body, role) {
@@ -364,7 +411,8 @@ async function submitGrades(env, body, role) {
   for (const part of chunk(ids)) {
     const ph = part.map(() => "?").join(",");
     for (const r of (await env.DB.prepare(
-      `SELECT i.id, i.ticker, i.state, i.claim_id, i.title, i.excerpt, i.source_key, i.url, i.published, i.nm_first_seen AS first_seen, g.run_id AS primary_run
+      `SELECT i.id, i.ticker, i.state, i.claim_id, i.title, i.excerpt, i.source_key, i.url, i.published, i.nm_first_seen AS first_seen, g.run_id AS primary_run,
+              i.role, i.named, i.named_via
          FROM items i LEFT JOIN grades g ON g.id = i.grade_id WHERE i.id IN (${ph})`,
     ).bind(...part).all()).results || []) items.set(r.id, r);
     if (runId) {
@@ -379,14 +427,34 @@ async function submitGrades(env, body, role) {
   const accepted = [], rejected = [], skipped = [];
   const stmts = [];
   const warnings = [], sightings = [];
+  // ROUTE_NAMED: a promoted copy's aux grade (named_via 'aux:<id>'), read once: its regrade is floored at that score
+  // (raise-first), switch on or off, so the move never lowers a grade.
+  const auxPrior = new Map();
+  const auxIds = [...new Set([...items.values()].map((it) => auxGradeIdOf(it.named_via)).filter((x) => x != null))];
+  for (const part of chunk(auxIds)) {
+    for (const r of (await env.DB.prepare(`SELECT id, score, band FROM aux_grades WHERE id IN (${part.map(() => "?").join(",")})`).bind(...part).all()).results || []) {
+      auxPrior.set(r.id, r);
+    }
+  }
+  const named = routeNamedOn(env);
   for (const raw of body.grades) {
     const ref = parseItemRef(raw?.item_id);
     const item = ref ? items.get(ref.id) : undefined;
+    // ROUTE_NAMED (switch on): "<id>#T" only for a ticker the item names: its named column, its title or lead, or a
+    // named_in_body flag (the grader read T's full name in the body as a party).
+    const alsoNamed = named && item ? (t, flags) => flags.includes("named_in_body") || String(item.named ?? "").split(",").includes(t)
+      || namedTickers(nameText({ title: item.title, body: item.excerpt }), [t]).length > 0 : null;
     // Phase 2: the bundled industry_links (INDUSTRY, {} until the ladder is promoted): any
     // industry:<id> flag the ticker's sheet does not declare is rejected (core.md section 9A).
-    const res = normalizeGrade(raw, item, ref?.alsoTicker || null, COVERED.tickers, FLOORS, { industry: INDUSTRY });
+    const res = normalizeGrade(raw, item, ref?.alsoTicker || null, COVERED.tickers, FLOORS, { industry: INDUSTRY, alsoNamed });
     if (!res.ok) { rejected.push({ item_id: raw?.item_id ?? null, error: res.error }); continue; }
     const g = res.grade;
+    // ROUTE_NAMED: raise-first. A promoted copy's own-ticker grade scored below the aux grade that promoted it keeps
+    // the aux score and band, flagged floor:aux_prior.
+    const prior = g.primary ? auxPrior.get(auxGradeIdOf(item.named_via)) : null;
+    if (prior && prior.score != null && prior.band !== "duplicate" && g.score != null && g.band !== "duplicate" && g.score < prior.score) {
+      Object.assign(g, { score: prior.score, band: bandFor(prior.score), flags: JSON.stringify([...new Set([...JSON.parse(g.flags), "floor:aux_prior"])]) });
+    }
     const key = `${item.id}|${g.ticker}`;
     // Idempotent: a resubmitted file never stores the same grade twice.
     if (already.has(key)) { skipped.push({ item_id: raw.item_id, note: "already accepted in this run" }); continue; }
@@ -445,8 +513,8 @@ async function submitGrades(env, body, role) {
 const SHOWN_GRADE = `(SELECT MAX(gt.id) FROM grades gt WHERE gt.item_id = i.id AND gt.ticker = ?
          AND (gt.ticker = i.ticker OR gt.run_id IS (SELECT run_id FROM grades WHERE id = i.grade_id)))`;
 
-// Lead items (and owner-High cards, Z13) first seen in the last PIN_LEAD_HOURS come first, then newest.
-const PIN_LEAD_HOURS = 72;
+// Lead items (and owner-High cards, Z13) first seen in the last PIN_LEAD_HOURS (36, owner 2026-12-07) come first, then newest.
+const PIN_LEAD_HOURS = 36;
 // The feed shows today's universe only: a ticker dropped from covered.json
 // leaves the app with its old items (owner, 2026-11-23).
 const IN_UNIVERSE = universeSql(COVERED.tickers);
@@ -487,6 +555,10 @@ async function feed(env, url, opts = {}) {
   // DUP_FOLD (dup-fold.js): duplicates fold under their original; one whose original cannot carry it shows on its
   // own, flagged. Off, or the fail-open passes (noFold, plain), build today's text and rows exactly.
   const fold = !opts.plain && !opts.noFold && dupFoldOn(env);
+  // fold=latest (dup-fold.js Latest; the portal's Latest tab): one card per story, its copies under it. Only on the plain
+  // Latest query with the fold on; noLatest (a failed Latest read) answers as without it.
+  const latest = fold && !opts.noLatest && latestAsked(q);
+  const latestOpts = { pipeline: "coverage", universe: IN_UNIVERSE, muted: MUTED_SQL, wide: WIDE_LIST, records: RECORD_KEYS };
   // Owner grades (owner-grades.js), OWNER_GRADES=on only: rows carry the latest label's owner_score, and on the raise
   // path a grade of 30+ places its card at the largest of the raise rule, its lifted Claude score as if unlabelled
   // (keep) and the grade. Off, or the fail-open pass (opts.plain), build today's text exactly.
@@ -541,6 +613,26 @@ async function feed(env, url, opts = {}) {
     where.push("i.state = 'graded'", "g.score IS NOT NULL", "i.nm_first_seen >= ?");
     binds.push(nowIso(Date.now() - TO_LABEL_DAYS * 86_400_000));
   }
+  // Wide-net collapse (wide-collapse.js; the portal's Latest only): split leaves the low wide-net rows out of the list,
+  // low lists only them; row by row, so pages stay full and the cursor works. Every pass keeps it (it adds no bind).
+  const wideMode = WIDE_LIST && wideCollapseOn(env) ? wideAsked(q) : null;
+  // On the Latest fold, a low card with a copy under it that is not low itself stays (dup-fold.js latestKeepSql).
+  const wideKeep = wideMode && latest ? latestKeepSql({ ...latestOpts, x: "i", xg: "g", lowOf: (y, yg) => wideGradeLowSql({ wide: WIDE_LIST, i: y, g: yg }) }) : null;
+  const wideLow = wideMode ? wideLowSql({ pipeline: "coverage", wide: WIDE_LIST, keep: wideKeep }) : null;
+  const notWideLow = wideLow && `NOT ${wideLow}`;
+  if (wideMode) where.push(wideMode === "low" ? wideLow : notWideLow);
+  // fold=latest: a row that folds under a better copy of its story leaves the list (row by row, so pages stay full).
+  const latestCard = latest ? latestCardSql({ ...latestOpts, x: "i", xg: "g" }) : null;
+  const baseWhere = latestCard ? [...where, latestCard] : where;
+  // wide=split, first page: one more statement, the low rows of the last WIDE_COUNT_HOURS as wide=low lists them (fail-open).
+  const wideOut = async () => {
+    if (!wideMode) return {};
+    if (wideMode === "low" || (Number.isInteger(before) && before !== 0)) return { wide: wideMode };
+    const sql = wideCountSql({ with: latestCard ? latestWithSql(latestOpts) : "", from: `items i INDEXED BY idx_items_seen ${gradeJoin}`,
+      where: baseWhere.map((w) => (w === notWideLow ? wideLow : w)) });
+    const count = wideCountOf(await readRows(env.DB, sql, [...joinBinds, ...binds, nowIso(Date.now() - WIDE_COUNT_HOURS * 3_600_000)], "feed wide count"));
+    return { wide: wideMode, ...(count ? { wide_count: count } : {}) };
+  };
   const cols = `${ITEM_COLS}, i.headline, i.headline_tag, substr(i.excerpt, 1, 420) AS snippet, g.id AS grade_id, g.ticker AS grade_ticker, g.score,
       CASE WHEN g.band = 'lead' AND i.published IS NULL THEN 'digest' ELSE g.band END AS band, g.band AS stored_band, g.rung,
       g.event_type, g.status_label, g.magnitude_usd, g.magnitude_pct, g.thesis_drivers, g.why, g.note_hook, g.confidence, g.read_source,
@@ -552,10 +644,11 @@ async function feed(env, url, opts = {}) {
   const labelJoin = `LEFT JOIN feedback lf ON lf.id = (SELECT MAX(f.id) FROM feedback f WHERE ${LABEL_OF})`;
   // DUP_FOLD: the guard word of a duplicate (dup-fold.js); in the base select only with include_duplicates=1.
   const guard = fold ? dupGuardSql({ pipeline: "coverage", g: "g", d: "i", universe: IN_UNIVERSE, muted: MUTED_SQL, wide: WIDE_LIST }) : "";
-  const sql = `SELECT ${cols}${fold && withDups ? `, NULLIF(${guard}, '') AS dup_check` : ""}
+  // fold=latest: the statement starts with the CTEs latestCardSql reads (dup-fold.js latestWithSql).
+  const sql = `${latestCard ? latestWithSql(latestOpts) : ""}SELECT ${cols}${fold && withDups ? `, NULLIF(${guard}, '') AS dup_check` : ""}
     FROM items i ${gradeJoin}
     ${labelJoin}
-    ${where.length ? "WHERE " + where.join(" AND ") : ""}
+    ${baseWhere.length ? "WHERE " + baseWhere.join(" AND ") : ""}
     ORDER BY ${toLabel ? `${TO_LABEL_ORDER}, i.id DESC` : "pinned DESC, i.id DESC"} LIMIT ?`;
   // Owner grades: a statement (or its guard-rows twin) that could pass D1's size limit is built again without keep
   // (owner-grades.js OWNER_SQL_BUDGET), not left to the plain pass.
@@ -563,13 +656,20 @@ async function feed(env, url, opts = {}) {
   // Fail-open: if the tuned statement throws, answer with today's text (raise_on false); with DUP_FOLD on, first
   // without the fold (raised and lifted cards kept), then today's text.
   let res;
-  try { res = await env.DB.prepare(sql).bind(...pinBinds, ...joinBinds, ...binds, limit).all(); } catch (e) { if (!tuned && !lift && !fold && !ownerOn) throw e; raiseWarnOnce("feed", e); return feed(env, url, fold ? { ...opts, noFold: true } : { plain: true }); }
+  try { res = await env.DB.prepare(sql).bind(...pinBinds, ...joinBinds, ...binds, limit).all(); } catch (e) { if (!tuned && !lift && !fold && !ownerOn) throw e; raiseWarnOnce("feed", e); return feed(env, url, latest ? { ...opts, noLatest: true } : fold ? { ...opts, noFold: true } : { plain: true }); }
   const rows = res.results || [];
   // DUP_FOLD: the duplicates shown on their own, a second fail-open statement outside LIMIT (none for sort=to_label:
   // a duplicate has no score). The base's filters and paging; the grade the base shows, written as a condition.
-  const alone = fold && !withDups && !toLabel ? await readRows(env.DB, guardRowsSql({ pipeline: "coverage", select: cols,
-    shown: ticker ? `g.id = ${SHOWN_GRADE}` : segment === SEGMENT_ALL ? "i.grade_id = g.id" : `g.id = ${shownId}`, joins: labelJoin, where: where.filter((w) => w !== DUP_HIDE_SQL), guard }),
+  // fold=latest: the duplicates that do not fold under their story's card (dup-fold.js latestRowsSql), same binds.
+  // wide=low: no read (a duplicate is never a low wide-net row; its cards stay on Latest). wide=split: the test leaves the
+  // read (true of every duplicate; its keep term reads CTEs this statement names after its own).
+  const alone = wideMode === "low" ? [] : fold && !withDups && !toLabel ? await readRows(env.DB, latest
+    ? latestRowsSql({ ...latestOpts, select: cols, joins: labelJoin, where: where.filter((w) => w !== DUP_HIDE_SQL && w !== notWideLow) })
+    : guardRowsSql({ pipeline: "coverage", select: cols,
+      shown: ticker ? `g.id = ${SHOWN_GRADE}` : segment === SEGMENT_ALL ? "i.grade_id = g.id" : `g.id = ${shownId}`, joins: labelJoin, where: where.filter((w) => w !== DUP_HIDE_SQL), guard }),
   [...pinBinds, ...joinBinds, ...binds], "feed guard rows") : null;
+  // fold=latest: without that read the list would miss a story's card; answer as without the Latest fold.
+  if (latest && !alone) return feed(env, url, { ...opts, noLatest: true });
   const liftField = liftOn(env);
   // A covered peer's own row (relations.js readThrough) says which covered names it reads through to,
   // as its auxiliary rows did on /v1/aux/feed before the company was covered (the app draws the chips).
@@ -595,6 +695,10 @@ async function feed(env, url, opts = {}) {
     r.bill_lines = parseStored(r.bill_lines);
     // DUP_FOLD: dup_check only where a duplicate has a word.
     if (fold && r.dup_check == null) delete r.dup_check;
+    // A covered fund's holding card (holdings.js): holding, the short name from the holding key or the stored
+    // original title, and holding_title, the app's link text with the label in front. Other rows carry neither key.
+    const held = holdingTitle(r, linkText(r));
+    if (held.holding) { r.holding = held.holding; r.holding_title = held.text; }
   }
   let next = null;
   if (rows.length === limit && !toLabel) {
@@ -602,17 +706,21 @@ async function feed(env, url, opts = {}) {
     next = last.pinned ? -last.item_id : last.item_id;
   }
   const seg = segment === SEGMENT_ALL ? {} : { segment };
-  if (!fold) return json({ items: rows, next_before_id: next, raise_on: tuned, ...seg });
+  if (!fold) return json({ items: rows, next_before_id: next, raise_on: tuned, ...seg, ...await wideOut() });
   // DUP_FOLD: guard rows in the base order (not counted in limit; the cursor is the base rows'), then the fold.
   // dups_alone_cut: the guard-rows read hit its cap with more of them due on this page.
   const merged = alone?.length ? mergeGuardRows(rows, alone, { full: rows.length === limit, key: (r) => r.item_id }) : { items: rows, cut: false };
   const items = merged.items;
-  const folds = await loadFolds(env.DB, "coverage", items.map((r) => r.item_id), { universe: IN_UNIVERSE, muted: MUTED_SQL, wide: WIDE_LIST });
+  const folds = latest ? await loadLatestFolds(env.DB, "coverage", items.map((r) => r.item_id), latestOpts)
+    : await loadFolds(env.DB, "coverage", items.map((r) => r.item_id), { universe: IN_UNIVERSE, muted: MUTED_SQL, wide: WIDE_LIST });
+  // fold=latest: the rows that left the list are only under their card; without this read, answer as without the Latest fold.
+  if (latest && !folds) return feed(env, url, { ...opts, noLatest: true });
   for (const r of items) {
-    const dups = foldOf(folds, r.item_id, "coverage");
+    const dups = foldOf(folds, r.item_id, "coverage", { latest });
     if (dups) r.dups = dups;
   }
-  return json({ items, next_before_id: next, raise_on: tuned, ...(folds?.cut ? { dups_cut: true } : {}), ...(merged.cut ? { dups_alone_cut: true } : {}), ...seg });
+  return json({ items, next_before_id: next, raise_on: tuned, ...(folds?.cut ? { dups_cut: true } : {}), ...(merged.cut ? { dups_alone_cut: true } : {}), ...seg,
+    ...(latest ? { fold: "latest" } : {}), ...await wideOut() });
 }
 
 // Records a label against the grade being shown: grade_id, or ticker (that
@@ -692,11 +800,13 @@ async function feedback(env, body, who) {
 
 // Latest label per item and ticker (a corrected label supersedes the earlier
 // one), with the grade shown when labelled and that ticker's current grade.
-async function labels(env, url) {
+// OWNER_NUMBER (owner-number.js): arm null (switch off) runs today's statement and answers today's bytes; otherwise
+// the answer adds `lessons` and, in the "number" arm, each row's owner_score.
+async function labels(env, url, arm = null) {
   const since = url.searchParams.get("since") || "1970-01-01";
   const limit = Math.max(1, Math.min(500, Number(url.searchParams.get("limit")) || 200));
   const rows = (await env.DB.prepare(
-    `SELECT f.id AS feedback_id, f.label, f.reason, f.note, f.created_at, i.id AS item_id, COALESCE(f.ticker, i.ticker) AS ticker,
+    `SELECT f.id AS feedback_id, f.label, f.reason, f.note, f.created_at, i.id AS item_id, COALESCE(f.ticker, i.ticker) AS ticker,${arm?.arm === "number" ? " f.owner_score," : ""}
             i.ticker AS item_ticker, i.title, i.url, i.source_key,
             g.score AS graded_score, g.band AS graded_band, g.why AS graded_why,
             cg.score AS current_score, cg.band AS current_band
@@ -707,7 +817,8 @@ async function labels(env, url) {
       WHERE f.id IN (SELECT MAX(id) FROM feedback GROUP BY item_id, ticker) AND f.created_at >= ?
       ORDER BY f.id DESC LIMIT ?`,
   ).bind(since, limit).all()).results || [];
-  return json({ labels: rows });
+  if (!arm) return json({ labels: rows });
+  return json({ labels: rows, lessons: lessonsBlock(arm) });
 }
 
 // Recently graded items for one ticker, so the grader can apply the
@@ -722,7 +833,7 @@ async function recent(env, url) {
     `SELECT i.id AS item_id, i.source_key, i.title, i.published, i.nm_first_seen AS first_seen,
             g.score, g.band, g.event_type, g.dup_of, substr(g.why, 1, 160) AS why
        FROM items i JOIN grades g ON g.id = i.grade_id
-      WHERE i.ticker = ? AND i.nm_first_seen >= ? ORDER BY i.nm_first_seen DESC LIMIT ?`,
+      WHERE i.ticker = ? AND i.nm_first_seen >= ? AND NOT ${movedOffSql("i")} ORDER BY i.nm_first_seen DESC LIMIT ?`,
   ).bind(ticker, since, limit).all()).results || [];
   return json({ ticker, days, items: rows });
 }
@@ -823,6 +934,8 @@ async function requeueLateFlags(env, body, who) {
 // Audited (phase 1) only when it is not a dry run and changed at least one row.
 async function requeue(env, body, who) {
   if (body?.mode === "late_flags") return requeueLateFlags(env, body, who);
+  // ROUTE_NAMED: existing Coverage rows moved to Auxiliary with their grade carried (reroute-named.js; dry_run by default).
+  if (body?.mode === "reroute_named") return rerouteNamed(env, body, who);
   if (body?.mode === "sec_excerpts") {
     const r = await refreshSecExcerpts(env, body, COVERED.tickers);
     if (!r.error && !r.dry_run && ((r.processed || 0) > 0 || (r.cleared || 0) > 0)) {
@@ -925,7 +1038,12 @@ export default {
         gradeChecks(env, ctx, "coverage", body, res, who); // GRADE_CHECKS: after the response, reads a clone, never throws
         return role === "admin" ? auditGradeOverride(env, who, "coverage_grades", res) : res;
       }
-      case "GET /v1/labels": return ledgerRead(env, ctx, "labels", url, await labels(env, url), who);
+      case "GET /v1/labels": { // OWNER_NUMBER: off = today's route (no arm, no log)
+        const arm = lessonArm(env);
+        const res = await labels(env, url, arm);
+        if (arm) logArm(env, ctx, { pipeline: "coverage", arm, numbered: await numberedOf(res), who });
+        return ledgerRead(env, ctx, "labels", url, res, who, arm?.at); // the read row and the arm log share one time
+      }
       case "GET /v1/recent": return ledgerRead(env, ctx, "recent", url, await recent(env, url), who);
       case "GET /v1/rubric": return ledgerRead(env, ctx, "rubric", url, rubric(url), who);
       case "GET /v1/feed": return feed(env, url);
@@ -937,7 +1055,7 @@ export default {
         if (role === "grader" || !earningsOn(env) || res.status !== 200) return res; // EARNINGS: grader bytes identical; off: not entered
         return earningsCalendar(env, res, url, COVERED); // earnings-calendar.js: adds earnings entries, fail-open (the plain route's bytes on any error)
       }
-      case "GET /v1/calibration": return calibrationRoute(env);
+      case "GET /v1/calibration": return calibrationRoute(env, role, buildHonestCalibration); // the grader role: the earlier answer, byte for byte
       case "GET /v1/company": return companyRoute(env, url);
       case "GET /v1/registry": return registryRoute(env, url, who);
       case "GET /v1/entity": return entityRoute(env, url, who);
@@ -967,7 +1085,12 @@ export default {
         return role === "admin" ? auditGradeOverride(env, who, "aux_grades", res) : res;
       }
       case "GET /v1/aux/recent": return ledgerRead(env, ctx, "aux_recent", url, await auxRecent(env, url), who);
-      case "GET /v1/aux/labels": return ledgerRead(env, ctx, "aux_labels", url, await auxLabels(env, url), who);
+      case "GET /v1/aux/labels": { // OWNER_NUMBER: off = today's route (no arm, no log)
+        const arm = lessonArm(env);
+        const res = await auxLabels(env, url, arm);
+        if (arm) logArm(env, ctx, { pipeline: "aux", arm, numbered: await numberedOf(res), who });
+        return ledgerRead(env, ctx, "aux_labels", url, res, who, arm?.at); // the read row and the arm log share one time
+      }
       case "GET /v1/aux/feed": return auxFeed(env, url);
       case "POST /v1/aux/feedback": return auxFeedback(env, await readJson(request), who);
       case "POST /v1/admin/aux-ingest": return json(await auditRun(env, who, "aux-ingest", await ingestAux(env)));
@@ -1085,9 +1208,17 @@ export default {
       try { await textStages(env, { now: event.scheduledTime }); } catch (e) { console.warn("text stages unavailable", String(e?.message || e).slice(0, 200)); }
       // RAISE_EXAMPLES: keep each owner raise as a standing example; silent, fail-open (raise-examples.js).
       try { await raiseExamplesTick(env, { now: event.scheduledTime }); } catch (e) { console.warn("raise examples unavailable", e?.name || "Error"); }
+      // The owner's answer key, record only: one version a night, 04:20-04:24 UTC; outside it no D1 call and no log (answer-key.js).
+      if (isAnswerKeyTick(event.scheduledTime)) {
+        const r = await answerKeyTick(env, { now: event.scheduledTime });
+        if (r.ran) console.log("answer key", JSON.stringify(r));
+      }
       // EARNINGS: earnings release detection, transcript polling and routine fires (earnings-tick.js): silent, bounded, fail-open; off unless EARNINGS is detect or summarize.
       try { const r = await earningsTick(env, { now: event.scheduledTime }); if (r.ran && r.changed) console.log("earnings", JSON.stringify(r)); }
       catch (e) { console.warn("earnings unavailable", String(e?.message || e).slice(0, 200)); }
+      // GRADER_FIRE: start the grader routine early for priority rows (grader-fire.js); off (the default): no statement and no log.
+      try { const r = await graderFireTick(env); if (r.ran && r.changed) console.log("grader fire", JSON.stringify(r)); }
+      catch (e) { console.warn("grader fire unavailable", String(e?.message || e).slice(0, 200)); }
     })());
   },
 };

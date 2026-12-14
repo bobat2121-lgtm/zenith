@@ -1645,7 +1645,7 @@
       "nope"
      ],
      "code": 0,
-     "stdout": "usage: zenith.mjs stats | rubric | labels [days] | recent <TICKER> [days] | claim [limit] | submit <grades.json>\n       zenith.mjs aux-claim [limit] | aux-rubric | aux-recent <entity|-> [days] | aux-labels [limit] | aux-submit <grades.json>\n       zenith.mjs headlines-claim [limit] [days] | headlines-submit <headlines.json>\n       zenith.mjs replay-claim [limit] | replay-submit <grades.json>\n",
+     "stdout": "usage: zenith.mjs stats | rubric | labels [days] | recent <TICKER> [days] | claim [limit] | submit <grades.json>\n       zenith.mjs aux-claim [limit] | aux-rubric | aux-lines <TICKER> | aux-recent <entity|-> [days] | aux-labels [limit] | aux-submit <grades.json>\n       zenith.mjs headlines-claim [limit] [days] | headlines-submit <headlines.json>\n       zenith.mjs replay-claim [limit] | replay-submit <grades.json>\n",
      "stderr": "",
      "requests": [],
      "files": {

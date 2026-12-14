@@ -162,6 +162,46 @@ function candidate(live) {
   return { version: versionOf(set), floors: parseFloors(set.core), industry: industry.map, scope, problems };
 }
 
+// --- the own-name list (ROUTE_NAMED) -------------------------------------------------
+// rubric/own-names.json, bundled as OWN_NAMES (its "_about" and "never" notes
+// stay out of the bundle). Checks (warnings; --strict fails on any): every
+// covered ticker has a names entry; a phrase is at least 3 characters; no
+// phrase equals (case-insensitively) a never.programs entry or a key account of
+// its own ticker; a never.generic word appears only with case "exact" plus a
+// context or not_after; a context names a context_sets key.
+function checkOwnNames(list, tickers, match) {
+  const problems = [];
+  const lower = (s) => String(s).toLowerCase();
+  const names = list?.names && typeof list.names === "object" ? list.names : {};
+  const sets = list?.context_sets && typeof list.context_sets === "object" ? list.context_sets : {};
+  const programs = new Set((list?.never?.programs || []).map(lower));
+  const generic = new Set((list?.never?.generic || []).map(lower));
+  for (const t of tickers) if (!Array.isArray(names[t]) || !names[t].length) problems.push(`${t}: no names entry`);
+  for (const [t, entries] of Object.entries(names)) {
+    const accounts = new Set((match?.[t]?.accounts || []).map(lower));
+    for (const n of Array.isArray(entries) ? entries : []) {
+      const p = typeof n?.phrase === "string" ? n.phrase.trim() : "";
+      if (p.length < 3) { problems.push(`${t}: phrase "${p}" is shorter than 3 characters`); continue; }
+      if (n.case !== "i" && n.case !== "exact") problems.push(`${t}: "${p}" case must be "i" or "exact"`);
+      if (programs.has(lower(p))) problems.push(`${t}: "${p}" is a program name (never.programs)`);
+      if (accounts.has(lower(p))) problems.push(`${t}: "${p}" is a key account of ${t}`);
+      if (generic.has(lower(p)) && !(n.case === "exact" && (n.context || (Array.isArray(n.not_after) && n.not_after.length)))) {
+        problems.push(`${t}: "${p}" is a generic word: only with case "exact" plus context or not_after`);
+      }
+      if (n.context != null && !Array.isArray(sets[n.context])) problems.push(`${t}: "${p}" context ${n.context} is not a context_sets key`);
+    }
+  }
+  return problems;
+}
+function readOwnNames(tickers, match) {
+  const path = join(rubricDir, "own-names.json");
+  if (!existsSync(path)) return { value: null, problems: [] };
+  let list;
+  try { list = JSON.parse(readFileSync(path, "utf8")); } catch (e) { return { value: null, problems: [`rubric/own-names.json is not valid JSON (${e.message})`] }; }
+  const value = { near_default: Number(list.near_default) || 60, context_sets: list.context_sets || {}, names: list.names || {}, traps: list.traps || {} };
+  return { value, problems: checkOwnNames(list, tickers, match) };
+}
+
 // --- the build ------------------------------------------------------------------------
 function build() {
   const live = loadRubric(root);
@@ -214,6 +254,11 @@ function build() {
     const primary = nameLine ? unquote(nameLine[1]) : sheetTerms(companies[t])[0];
     COVERED_NAMES[t] = [...new Set([primary, ...(keyAccounts.company_names?.[t] || [])].filter((x) => typeof x === "string" && x.trim()))];
   }
+  // ROUTE_NAMED: the own-name list (rubric/own-names.json), the names that mean
+  // each covered company itself (worker/src/own-names.js). Not part of
+  // RUBRIC_VERSION: it changes no grade. Without the file OWN_NAMES is null.
+  const ownNames = readOwnNames(tickers, MATCH);
+  for (const p of ownNames.problems) console.log(`WARNING own-names ${p}`);
   const noTerms = Object.entries(MATCH).filter(([, v]) => !v.terms.length).map(([t]) => t);
   if (noTerms.length) console.log(`WARNING sheets with no parseable terms: ${noTerms.join(", ")}`);
 
@@ -265,6 +310,7 @@ export const COMPANIES = ${JSON.stringify(companies)};
 export const PEERS = ${JSON.stringify(peers)};
 export const MATCH = ${JSON.stringify(MATCH)};
 export const COVERED_NAMES = ${JSON.stringify(COVERED_NAMES)};
+export const OWN_NAMES = ${JSON.stringify(ownNames.value)};
 export const AUX_RUBRIC_VERSION = ${JSON.stringify(auxVersion)};
 export const AUX_RUBRIC = ${JSON.stringify(aux)};
 export const INDUSTRY = ${JSON.stringify(industry.map)};
@@ -280,7 +326,9 @@ export const CANDIDATE_SCOPE = ${JSON.stringify(cand ? cand.scope : null)};
   if (auxFound.length > 1) console.log(`WARNING several auxiliary rubrics (${auxFound.join(", ")}); using rubric/${auxFile}`);
   if (missing.length) console.log(`WARNING missing sheets: ${missing.join(", ")}`);
   if (extra.length) console.log(`WARNING sheets for non-covered tickers: ${extra.join(", ")}`);
-  const failed = !core || missing.length || incomplete.length || badMarks.length || industry.problems.length || uncovered.length || (cand?.problems.length || 0);
+  console.log(ownNames.value ? `own names: ${Object.keys(ownNames.value.names || {}).length} tickers` : "own names: none (no rubric/own-names.json)");
+  const failed = !core || missing.length || incomplete.length || badMarks.length || industry.problems.length || uncovered.length || (cand?.problems.length || 0)
+    || ownNames.problems.length;
   return { version, candidateVersion: cand?.version ?? null, failed: Boolean(failed), live };
 }
 

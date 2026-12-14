@@ -49,6 +49,7 @@ function checkout({ candidate = false } = {}) {
   dirs.push(root);
   for (const d of ["grader", "scripts", "rubric/companies", "worker/src", "work"]) mkdirSync(join(root, d), { recursive: true });
   copyFileSync(join(repo, "grader", "zenith.mjs"), join(root, "grader", "zenith.mjs"));
+  copyFileSync(join(repo, "grader", "aux-lines.mjs"), join(root, "grader", "aux-lines.mjs"));
   copyFileSync(join(repo, "scripts", "rubric-hash.mjs"), join(root, "scripts", "rubric-hash.mjs"));
   writeFileSync(join(root, "rubric", "core.md"), "# Synthetic core rubric\n");
   writeFileSync(join(root, "rubric", "peers.md"), "# Peers\n");

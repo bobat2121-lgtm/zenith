@@ -9,7 +9,8 @@
 //        Re-recorded for the grading-direction hint and the near-miss shelf's removal (2026-12-02; shell CSS and script,
 //        no shelf on Today): the same entries only (page digests and the two HTML "Not saved" bodies). Re-recorded
 //        again when the hint line stopped telling a direction in the noise bucket (the shell script's dirOf): the same
-//        entries only.
+//        entries only. Re-recorded again for the taller tap targets of the copies under a card (shell CSS .dups li,
+//        2026-12-03): the same entries only.
 //  PG-1: switch off (unset or not exactly "on"): every recorded entry is equal; every card has the Grade panel and no
 //        label button.
 //  PG-2: itemCard with grade null and page with owner false are byte-equal to the calls without them.
@@ -595,7 +596,8 @@ test("PG-9: the panel script posts only the grade, the label the route derives f
   assert.doesNotThrow(() => new Function(script), "the page script parses");
   for (const w of NO_UNDO) assert.ok(!script.includes(w), `the script holds ${w}: the system has no undo`);
   assert.doesNotMatch(script, /innerHTML|outerHTML|insertAdjacentHTML|document\.write/);
-  assert.deepEqual([...script.matchAll(/\.open\(([^)]*)\)/g)].map((m) => m[1]), ['"POST", path', '"GET", "/p/logo"', '"POST", path']);
+  assert.deepEqual([...script.matchAll(/\.open\(([^)]*)\)/g)].map((m) => m[1]), ['"POST", path', '"GET", "/p/logo"', '"GET", href', '"POST", path'],
+    "the label post, the logo list, the feed tabs' pager (the link's own page, same origin) and the push panel's post");
   const grade = /form\.addEventListener\("submit"[\s\S]*?\n {4}\}\);/.exec(script)[0];
   assert.match(grade, /var body = \{ item_id: Number\(form\.dataset\.item\), owner_score: v, label: labelFor\(v\) \};/);
   assert.match(grade, /post\(form\.dataset\.endpoint, body,/);

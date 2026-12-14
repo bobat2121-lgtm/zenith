@@ -3,7 +3,7 @@
 // and news cards drawn without the grader's note hook (the third point).
 //  FD-1  For You (fixed at Balanced 60+, no Signal choice, ?signal= ignored; owner 2026-12-01) and Latest show
 //        the very cards, in the very order, that GET /v1/feed and /v1/aux/feed answer the app for the same
-//        query (zenith_feed.py feed_params, limit 40).
+//        query (zenith_feed.py feed_params, limit 40; Latest with fold=latest, one card per story: test/latest-dedupe.test.js).
 //  FD-2  Paging as the app's Load more: 40, then +40 up to 200; anything malformed falls back to the defaults.
 //  FD-3  The owner's labels place cards as in the app: High always in For You, Noise out, Medium raised to 70.
 //  FD-4  No near-miss shelf ("Just below your line", removed by the owner 2026-12-02): no shelf text and no shelf
@@ -19,6 +19,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { loadWorkerModule, pfetch, sessionEnv, sessionCookie, spyDb, APP, ORIGIN } from "./helpers/portal.js";
+import { hookJsonImports } from "./helpers/worker-env.js";
+
+// portal-html.js's holding label reads covered.json: direct imports of the portal modules need the hook.
+hookJsonImports();
 
 const { worker, imp } = await loadWorkerModule();
 const F = await imp("portal-feed.js");
@@ -98,7 +102,7 @@ test("FD-1: For You (Balanced 60+, any old ?signal= ignored) and Latest show the
   seed(env);
   const cases = [
     ["", "min_score=60&limit=40"], ["?signal=90", "min_score=60&limit=40"], ["?signal=70", "min_score=60&limit=40"],
-    ["?signal=bogus", "min_score=60&limit=40"], ["?mode=latest", "order=newest&limit=40"], ["?mode=latest&signal=90", "order=newest&limit=40"],
+    ["?signal=bogus", "min_score=60&limit=40"], ["?mode=latest", "order=newest&fold=latest&wide=split&limit=40"], ["?mode=latest&signal=90", "order=newest&fold=latest&wide=split&limit=40"],
   ];
   for (const [kind, page, route] of [["coverage", "/p/coverage", "/v1/feed"], ["aux", "/p/aux", "/v1/aux/feed"]]) {
     for (const [q, qs] of cases) {
@@ -113,7 +117,7 @@ test("FD-1: For You (Balanced 60+, any old ?signal= ignored) and Latest show the
   assert.equal(F.FOR_YOU_MIN, 60);
   assert.equal(F.feedQuery({ mode: "foryou", limit: 40 }), "min_score=60&limit=40");
   assert.equal(F.feedQuery({ mode: "foryou", signal: 90, limit: 40 }), "min_score=60&limit=40", "a stray signal is not read");
-  assert.equal(F.feedQuery({ mode: "latest", limit: 80 }), "order=newest&limit=80");
+  assert.equal(F.feedQuery({ mode: "latest", limit: 80 }), "order=newest&fold=latest&wide=split&limit=80", "Latest asks for one card per story (dup-fold.js) and the wide net's split (wide-collapse.js)");
 });
 
 test("FD-1: For You on Coverage and Auxiliary asks the feed for min_score=60 whatever ?signal= says", async () => {
@@ -124,7 +128,7 @@ test("FD-1: For You on Coverage and Auxiliary asks the feed for min_score=60 wha
       const sent = [];
       const feeds = { [key]: async (qs) => { sent.push(qs); return Response.json({ items: [] }); } };
       const r = await F[key === "aux" ? "auxView" : "coverageView"]({ auth: { ok: true }, env, url: new URL(`${ORIGIN}${page}${q}`), now: Date.now(), feeds });
-      assert.deepEqual(sent, [q === "?mode=latest" ? "order=newest&limit=40" : "min_score=60&limit=40"], `${page}${q}`);
+      assert.deepEqual(sent, [q === "?mode=latest" ? "order=newest&fold=latest&wide=split&limit=40" : "min_score=60&limit=40"], `${page}${q}`);
       assert.match(String(r.head), /aria-label="Sort"/, `${page}${q}: the page drew its For You / Latest switch beside the title`);
       assert.doesNotMatch(String(r.body), /Cards graded \d+ and up|<span class="chip"><i><\/i>Balanced/, `${page}${q}: no For You caption (owner, 2026-12-02)`);
       assert.doesNotMatch(String(r.body), /aria-label="Signal"|Broad|Tight|Lead 90\+|Balanced 70/, `${page}${q}: no Signal choice`);

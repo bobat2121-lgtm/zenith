@@ -89,7 +89,8 @@ function filed(env, n, remarks) {
   fn.remarksUrl = `${f.folder}ex992.htm`;
   return fn;
 }
-const tick = (env, fetchImpl, now = NOW) => earningsTick(env, { now, fetchImpl });
+// The 3 s wait between two transcript-host requests is not slept here (no test in this file times it).
+const tick = (env, fetchImpl, now = NOW) => earningsTick(env, { now, fetchImpl, sleep: async () => {} });
 
 // --- the rule, end to end ------------------------------------------------------------------------------
 test("remarks that fail the company check (watch with no transcript source): released, first take fired, claimed and served by the backstop; never full", async () => {

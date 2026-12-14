@@ -26,6 +26,11 @@ import { storyPlanner, storyDedupOn, hasFeedText, storyOfSql, storyOfArgs, swapS
 // INTAKE_TRACE: the news-monitor rows neither pipeline stores, counted once a run (intake-trace.js).
 import { traceOn, newTally, noteUnrouted, traceUnrouted } from "./intake-trace.js";
 import { auxRoute } from "./aux-route.js";
+// ROUTE_NAMED: the own-name matcher (own-names.js) and the holdings exemption (holdings.js).
+import { namedTickers, nameText, NOT_NAMED, routeNamedOn } from "./own-names.js";
+import { holdingKeyOf, holdingTickers, holdingInTitle } from "./holdings.js";
+import { GATE_DROP_REASONS } from "./lib.js";
+export { NOT_NAMED };
 
 // Windowing, shared with the auxiliary ingest (auxiliary.js).
 export const BATCH = 400;
@@ -68,6 +73,26 @@ export async function newsRows(news, from, to) {
     }
   }
   return (await select(ROW_COLS)).results || [];
+}
+
+// ROUTE_NAMED (auxiliary.js namedOrphans): the news-monitor rows of a rowid list, as newsRows reads them, in rowid
+// order (SELECT only; at most 80 rowids a statement).
+export async function newsRowsByIds(news, ids) {
+  const out = [];
+  for (const part of chunk([...new Set(ids)], 80)) {
+    const ph = part.map(() => "?").join(",");
+    const select = (cols) => news.prepare(`SELECT ${cols} FROM items WHERE rowid IN (${ph}) ORDER BY rowid`).bind(...part).all();
+    let rows = null;
+    if (await newsHasBody(news)) {
+      try { rows = (await select(`${ROW_COLS}, body`)).results || []; }
+      catch (e) {
+        if (!missingBody(e)) throw e;
+        bodyColumn.set(news, { has: false, at: Date.now() });
+      }
+    }
+    out.push(...(rows ?? ((await select(ROW_COLS)).results || [])));
+  }
+  return out.sort((a, b) => a.nm_rowid - b.nm_rowid);
 }
 
 // The excerpt fields an item starts with. Feed text that is the release itself
@@ -193,26 +218,81 @@ export function parkGroupStatement(db, table, { sourceKey, firstSeen, cursor, se
 // A row whose leading tag names only covered tickers that have no rubric sheet
 // yet (unsheetedTag) has no ticker: Auxiliary stores it as a coverage-subject
 // row whose affects are those tagged tickers.
-export function coverageOwner(r) {
+// ROUTE_NAMED (opts.on): the name gate (nameGate) runs after routeFor, so a
+// counterparty row whose title or feed lead names no affected covered company
+// is dropped (not_named) and stored on Auxiliary. Off (the default): today's.
+export function coverageOwner(r, { on = false } = {}) {
   if (isOwnLane(r.source_key)) return { owns: true };
   const cp = COUNTERPARTY[r.source_key];
   if (!cp) return { owns: false };
-  const route = routeFor(r, cp);
+  const route = nameGate(r, cp, routeFor(r, cp), { on });
   if (!route?.ticker) {
     const unsheeted = unsheetedTag(r, cp);
     return unsheeted ? { owns: false, affects: unsheeted } : { owns: false };
   }
   if (route.skip === TAG_OUTSIDE) return { owns: true };
-  // A dropped tag_affects row keeps only its tagged tickers (tagRoute narrowed them).
-  const affects = cp.tag_affects ? String(route.affects || "").split(",").filter(Boolean) : [...(cp.affects || [])];
-  return route.skip ? { owns: false, dropped: route.skip, affects } : { owns: true };
+  return route.skip ? { owns: false, dropped: route.skip, affects: droppedAffects(cp, route, on) } : { owns: true };
+}
+// A dropped tag_affects row keeps only its tagged tickers (tagRoute narrowed them); with ROUTE_NAMED a
+// group_routed row keeps its group's tickers too.
+const droppedAffects = (cp, route, on) => (cp.tag_affects || (on && cp.group_routed)
+  ? String(route.affects || "").split(",").filter(Boolean) : [...(cp.affects || [])]);
+
+// ROUTE_NAMED, ownership decided once (decide-once mode: the switch on, or meta
+// route_named_since set): a row's owner comes from its stored Coverage row,
+// never from routing it again. cov: { state, skip_reason } of the stored
+// Coverage row for r.nm_rowid, or null when Coverage stored none (then
+// coverageOwner, as today). A stored row is Auxiliary's only when its Coverage
+// row is a gate stub (GATE_DROP_REASONS); its affects are the ones
+// coverageOwner gives a dropped row.
+export function storedOwner(r, cov, { on = false } = {}) {
+  if (!cov) return coverageOwner(r, { on });
+  if (!(cov.state === "skipped" && GATE_DROP_REASONS.includes(cov.skip_reason))) return { owns: true };
+  const cp = COUNTERPARTY[r.source_key];
+  const route = cp ? routeFor(r, cp) : null;
+  const affects = cp && route?.ticker ? droppedAffects(cp, route, true) : (cp ? [...(cp.affects || [])] : []);
+  return { owns: false, dropped: cov.skip_reason, affects };
 }
 
-// Ticker, role and skip reason for one news-monitor row.
-export function routeRow(r) {
+// Ticker, role and skip reason for one news-monitor row (opts.on: ROUTE_NAMED's name gate).
+export function routeRow(r, { on = false } = {}) {
   const cp = COUNTERPARTY[r.source_key];
   if (!cp) return { ticker: COVERED.sources[r.source_key], role: null, affects: null, skip: null };
-  return routeFor(r, cp);
+  return nameGate(r, cp, routeFor(r, cp), { on });
+}
+
+// --- ROUTE_NAMED: the name gate ----------------------------------------------
+// Exempt from the name test: the rows of a covered fund's holding keys, and a
+// holdings ticker's row that names exactly one holding in its title (they show
+// under that fund as "[Holding] ..."), and FPDS award records (per-vendor feeds
+// of the covered company itself). Everything else is tested, whatever its tag
+// or topic: wide-net tags come from counterparty aliases too.
+export function nameExempt(r, cp) {
+  if (holdingKeyOf(r?.source_key)) return "holding";
+  const held = holdingTickers();
+  if ((cp?.affects || []).some((t) => held.includes(t) && holdingInTitle(r?.title, t))) return "holding";
+  if (isFpdsSource(r?.source_key)) return "fpds";
+  return null;
+}
+// Post-processes a route (never changes routeFor): with the switch on, a
+// routed counterparty row (not tag_outside_affects) that is not exempt and
+// whose title or feed lead names none of its affected tickers gets skip
+// not_named and named ''; one that names some keeps routeCounterparty's ticker
+// when that one is named (else the first named), loses any gate skip (the
+// key-account skip included), and carries named. Off: the route as given.
+export function nameGate(r, cp, route, { on = false } = {}) {
+  if (!on || !route?.ticker || route.skip === TAG_OUTSIDE) return route;
+  const exempt = nameExempt(r, cp);
+  if (exempt) return { ...route, exempt };
+  const affects = String(route.affects || "").split(",").filter(Boolean);
+  const named = namedTickers(nameText(r), affects);
+  if (!named.length) return { ...route, skip: NOT_NAMED, named: "" };
+  return { ...route, ticker: named.includes(route.ticker) ? route.ticker : named[0], skip: null, named: named.join(",") };
+}
+// Decide-once mode (storedOwner): the switch on, or the meta key the first on ingest wrote.
+export const ROUTE_NAMED_SINCE = "route_named_since";
+export async function decideOnce(env) {
+  return routeNamedOn(env) || (await getMeta(env.DB, ROUTE_NAMED_SINCE)) !== null;
 }
 
 // --- Phase 5: routing for tagged and media rows ------------------------------
@@ -247,7 +327,9 @@ export function tagRoute(r, cp, match = MATCH) {
 // (covered.json media_accounts). Everything else is the skipped stub on
 // Coverage and a coverage_subject row on Auxiliary: graded there, never lost.
 // The stub keeps rival_no_key_account so the existing rescue and aux-band SQL
-// work unchanged.
+// work unchanged (with ROUTE_NAMED on, the name gate relabels it not_named or
+// keeps the row when it names an affected company; both labels are
+// lib.js GATE_DROP_REASONS).
 const stripSuffix = (n) => String(n).replace(/,?\s+(?:Inc\.?|Corp\.?|Corporation|Ltd\.?|LLC|plc)$/i, "").replace(/\s+(?:Holdings|Group)$/i, "");
 // A stripped name that is now one bare word is kept only when MATCH already
 // uses that word as a term; otherwise the full legal name stays, so a legal
@@ -354,8 +436,10 @@ async function ingestWindows(env, trace) {
   const fastCap = budgetSettings(gateEnv(env)).fast_cap, lateLine = staleLineOn(env);
   const dedupOn = storyDedupOn(env);
   const budgets = visibleBudgets(env);
+  // ROUTE_NAMED: the name gate (nameGate), on only with the switch.
+  const on = routeNamedOn(env);
   // INTAKE_TRACE: the auxiliary ingest stores a row auxRoute names and Coverage does not own.
-  const auxStores = (r) => auxRoute(r.source_key) != null && !coverageOwner(r).owns;
+  const auxStores = (r) => auxRoute(r.source_key) != null && !coverageOwner(r, { on }).owns;
   for (let b = 0; b < MAX_BATCHES; b++) {
     // Find the window end first so the cursor can advance past unmatched rows.
     const win = await news.prepare("SELECT MAX(rowid) AS hi, COUNT(*) AS n FROM (SELECT rowid FROM items WHERE rowid > ? ORDER BY rowid LIMIT ?)")
@@ -365,7 +449,7 @@ async function ingestWindows(env, trace) {
     const rows = scannedRows.filter((r) => SOURCE_KEYS.has(r.source_key));
     const now = nowIso();
     const stmts = [];
-    const routed = rows.map((r) => ({ r, route: routeRow(r) })).filter((x) => x.route?.ticker);
+    const routed = rows.map((r) => ({ r, route: routeRow(r, { on }) })).filter((x) => x.route?.ticker);
     // Phase 4 Part B: group-routed rows whose URL names no known group (routed among all the source's affects).
     groupUnknown += rows.filter((r) => COUNTERPARTY[r.source_key]?.group_routed && !groupRoute(r, COUNTERPARTY[r.source_key])).length;
     // Day-one archive rows (a seed or backfill of undated or old pages): parked,
@@ -385,7 +469,7 @@ async function ingestWindows(env, trace) {
     // Only http(s) links are ever fetched or shown in the feed. Precedence:
     // bad_url, then the key-account gate (a rival row it drops is labelled
     // rival_no_key_account whatever its age, so its Auxiliary copy is the
-    // one graded), then the arrival gate, then a muted source, then (phase 2)
+    // one graded; ROUTE_NAMED: the name gate's not_named likewise), then the arrival gate, then a muted source, then (phase 2)
     // story_dup. The gate's skip reason never depends on the fast-path cap.
     const skipOf = (r, route, gate) => (!isHttpUrl(r.url) ? "bad_url" : route.skip || gate.reason || (muted.has(r.source_key) ? "muted_source" : null));
     // Phase 2: exact-key story dedup (story.js). Rows skipped on arrival get
@@ -415,13 +499,16 @@ async function ingestWindows(env, trace) {
       if (feed.status) fromFeed++;
       if (d.action === "hold") holds.push(stmts.length);
       inserts.push([r.nm_rowid, stmts.length]);
+      // ROUTE_NAMED: the gate's verdict (named, named_via 'title'); off, today's statement.
+      const tested = on && route.named != null;
       stmts.push(db.prepare(
         `INSERT OR IGNORE INTO items (nm_rowid, source_key, ticker, url, title, published, category, nm_first_seen, nm_notified, ingested_at, state, skip_reason, role, affects,
-           excerpt, excerpt_status, excerpt_at, excerpt_source, excerpt_fallback, admit, story_key, story_of)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${storyOfSql("items")})`,
+           excerpt, excerpt_status, excerpt_at, excerpt_source, excerpt_fallback, admit, story_key, story_of${tested ? ", named, named_via" : ""})
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${storyOfSql("items")}${tested ? ", ?, ?" : ""})`,
       ).bind(r.nm_rowid, r.source_key, route.ticker, r.url, r.title || "(untitled)", r.published, r.category,
         r.first_seen, r.notified, now, reason ? "skipped" : "pending", reason || null, route.role, route.affects,
-        feed.excerpt, feed.status, feed.at, feed.source, feed.fallback, admit, d.keys.story_key, ...storyOfArgs(d)));
+        feed.excerpt, feed.status, feed.at, feed.source, feed.fallback, admit, d.keys.story_key, ...storyOfArgs(d),
+        ...(tested ? [route.named, route.named ? "title" : null] : [])));
       if (d.action === "swap") {
         swaps.push(stmts.length);
         stmts.push(swapStatement(db, "items", r.nm_rowid, d.canonical.nm_rowid));
@@ -430,6 +517,8 @@ async function ingestWindows(env, trace) {
     const n = stmts.length;
     stmts.push(setMeta(db, "nm_cursor", win.hi));
     stmts.push(setMeta(db, "last_ingest_at", now));
+    // ROUTE_NAMED: decide-once mode from the first on window on (never cleared, never rewritten).
+    if (on) stmts.push(db.prepare("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO NOTHING").bind(ROUTE_NAMED_SINCE, now));
     const res = await db.batch(stmts);
     noteUnrouted(trace, scannedRows, { inserts, results: res, auxStores }); // INTAKE_TRACE: pure, no D1
     const swapSet = new Set(swaps);

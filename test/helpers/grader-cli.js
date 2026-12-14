@@ -6,7 +6,7 @@
 //   const r = await cli.runCli(["claim", "20"], { checkout: co, routes, files, env });
 //   await cli.close();
 //
-// checkout({ extra })  a temp checkout: copies of grader/zenith.mjs and scripts/rubric-hash.mjs, a
+// checkout({ extra })  a temp checkout: copies of grader/zenith.mjs (and its grader/aux-lines.mjs) and scripts/rubric-hash.mjs, a
 //                      synthetic rubric/ (core, sheets TST and TS2, peers), worker/src/covered.json,
 //                      plus each repo-relative path in `extra` (copied from this repo). Only these
 //                      files are copied: a module the CLI loads goes in `extra` (or is absent on
@@ -83,7 +83,7 @@ export async function cliHarness() {
     const root = mkdtempSync(join(tmpdir(), "zenith-cli-"));
     dirs.push(root);
     const put = (rel, text) => { mkdirSync(dirname(join(root, rel)), { recursive: true }); writeFileSync(join(root, rel), text); };
-    for (const rel of ["grader/zenith.mjs", "scripts/rubric-hash.mjs", ...extra]) {
+    for (const rel of ["grader/zenith.mjs", "grader/aux-lines.mjs", "scripts/rubric-hash.mjs", ...extra]) {
       mkdirSync(dirname(join(root, rel)), { recursive: true });
       copyFileSync(join(REPO, rel), join(root, rel));
     }

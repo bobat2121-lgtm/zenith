@@ -160,3 +160,16 @@ test("a company named in the title outranks another ticker's key account", () =>
   assert.equal(routeCounterparty("Charger Logistics adds 20 Kodiak driverless trucks", cp, MATCH).ticker, "KDK");
   assert.equal(routeCounterparty("Charger Logistics expands Laredo terminal", cp, MATCH).ticker, "AUR");
 });
+
+test("a FlightBrief Blue UAS list story that names no company routes to UMAC and its first poll is admitted seed_fresh", async () => {
+  const { arrivalGate } = await import("../worker/src/lib.js");
+  const cp = covered.counterparty.flightbrief_blue_uas;
+  assert.deepEqual([cp.role, cp.affects[0]], ["program", "UMAC"]);
+  const r = routeCounterparty("Approved drone parts list loses most of its entries overnight", cp, MATCH);
+  assert.deepEqual([r.ticker, r.skip], ["UMAC", null]);
+  const row = { source_key: "flightbrief_blue_uas", published: "2030-01-01T12:00:00Z", first_seen: "2030-01-02T20:00:00Z" };
+  const ctx = { pipeline: "coverage", seed: true, burst: false, ownLane: false, sec: false };
+  assert.equal(arrivalGate(row, ctx).admit, "seed_fresh");
+  assert.equal(arrivalGate(row, { ...ctx, burst: true }).admit, "seed_fresh", "a dated fresh row is never parked with an archive burst");
+  assert.equal(arrivalGate({ ...row, first_seen: "2030-01-19T00:00:00Z" }, ctx).admit, "seed_window");
+});

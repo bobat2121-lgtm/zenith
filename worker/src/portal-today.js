@@ -25,7 +25,7 @@
 // the chips added only when SEGMENT_FILTER is "on".
 import { html, parseRange, rangeControl, itemCard, tickerHref } from "./portal-html.js";
 import { denied } from "./portal-stub.js";
-import { HELD_SQL, universeSql } from "./lib.js";
+import { HELD_SQL, universeSql, movedOffSql } from "./lib.js";
 import { etParts, fmtEt, fmtDay, fmtAge } from "./et.js";
 import { briefCatalysts } from "./calendar.js";
 import { CALENDAR } from "./calendar.generated.js";
@@ -102,13 +102,13 @@ export function dupsSql(tickers, muted, wide) {
        ${SHOWN_BAND} AS band, g.why, g.note_hook, g.event_type, g.read_source, ${lbl} AS label, NULLIF(${guard}, '') AS alone`;
   return `SELECT * FROM (SELECT ${cols("fold", "NULL")}
   FROM grades g JOIN items i ON i.id = g.item_id
- WHERE g.dup_of IN (SELECT value FROM json_each(?3)) AND +g.band = 'duplicate' AND ${shownDupSql(o)}
+ WHERE g.dup_of IN (SELECT value FROM json_each(?3)) AND +g.band = 'duplicate' AND ${shownDupSql(o)} AND NOT ${movedOffSql("i")}
  ORDER BY g.dup_of, g.id DESC LIMIT ${DUPS_LIMIT})
 UNION ALL
 SELECT * FROM (SELECT ${cols("alone", label)}
   FROM grades g INDEXED BY idx_grades_band_graded CROSS JOIN items i ON i.id = g.item_id
  WHERE g.band = 'duplicate' AND g.graded_at >= ?1 AND i.nm_first_seen >= ?1 AND i.nm_first_seen < ?2 AND ${shownDupSql(o)}
-   AND NULLIF(${guard}, '') IS NOT NULL
+   AND NULLIF(${guard}, '') IS NOT NULL AND NOT ${movedOffSql("i")}
  ORDER BY i.nm_first_seen DESC, i.id DESC LIMIT ${DUPS_LIMIT})`;
 }
 

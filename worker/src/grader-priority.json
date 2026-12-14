@@ -1,0 +1,5 @@
+{
+  "about": "Owner priority list for the grader fast lane (GRADER_FIRE, grader-fire.js): news-monitor source keys and auxiliary entity keys whose new rows start the grader routine early, beside the built-in priority (covered names' own channels, SEC filings, official records). Empty by default; one key per entry.",
+  "sources": [],
+  "entities": []
+}

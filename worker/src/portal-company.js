@@ -17,7 +17,7 @@
 // import rule, S18: company.js is the one module that may read news-monitor-db).
 import { html, itemCard, safeHref, tickerHref, TICKER_RE } from "./portal-html.js";
 import { denied } from "./portal-stub.js";
-import { companyData, redactError, SECTIONS, SECTION_ROWS, MAX_DAYS, DEFAULT_DAYS, NOT_SHOWN_CAP } from "./company.js";
+import { companyData, redactError, SECTIONS, SECTION_ROWS, MAX_DAYS, DEFAULT_DAYS, NOT_SHOWN_CAP, sectionsOf, HOLDINGS_SECTION } from "./company.js";
 import { etParts, addDays, fmtDay, fmtEt } from "./et.js";
 import { companyLine } from "./not-shown.js"; // NOT_SHOWN
 import { companyEarnings } from "./portal-earnings.js"; // EARNINGS=summarize only: "Latest results" before the sections
@@ -29,14 +29,14 @@ const BRIEF_PATH = "/p/brief";
 
 export const SECTION_TITLES = {
   own: "Own items", filings: "Filings", ownership: "Ownership", registers: "Registers", series: "Series", rivals: "Rivals",
-  key_accounts: "Key accounts", calendar: "Calendar", source_health: "Source health",
+  key_accounts: "Key accounts", calendar: "Calendar", source_health: "Source health", holdings: "Holdings",
 };
 const GROUP_LABELS = { own: "own channels", sec: "SEC", registers: "registers", key_accounts: "key accounts", rivals: "rivals" };
 // Which read feeds which section, for the "more stored than one read returns" note.
 // Q2e feeds own items and registers too: a covered-band row about T (company.js step 10).
 const TRUNCATES = {
   own: ["q1", "q2", "q2e"], filings: ["q1"], ownership: ["q1"], registers: ["q1", "q2", "q2e"], series: ["q6"], rivals: ["q1", "q1p", "q2", "q2e"],
-  key_accounts: ["q1", "q2", "q3"], calendar: ["q1"], source_health: ["q4", "q4m"],
+  key_accounts: ["q1", "q2", "q3"], calendar: ["q1"], source_health: ["q4", "q4m"], holdings: ["q1", "q2", "q2e"],
 };
 // The reads ordered newest first; a cut on any other read (Q2e, Q4, Q4m, Q6) keeps rows in index order.
 const NEWEST_FIRST = new Set(["q1", "q1p", "q2", "q3"]);
@@ -61,7 +61,7 @@ export function parsePage(vctx) {
   const d = String(q.get("days") ?? "");
   const days = /^\d{1,2}$/.test(d) && Number(d) >= 1 && Number(d) <= MAX_DAYS ? Number(d) : DEFAULT_DAYS;
   const s = q.get("section");
-  const section = SECTIONS.includes(s) ? s : null;
+  const section = ticker && sectionsOf(ticker).includes(s) ? s : null;
   return { ticker, days, section };
 }
 
@@ -89,14 +89,17 @@ function copiesList(copies) {
   return html`<details class="copies"><summary>${plural(copies.length, "copy", "copies")}</summary><ul>${copies.map((c) => {
     const href = safeHref(c.url);
     const title = c.title || c.headline || "(untitled)";
-    return html`<li>${href ? html`<a href="${href}" target="_blank" rel="noopener noreferrer">${title}</a>` : title} <span class="meta">${c.source_key || ""}</span></li>`;
+    const meta = [c.source_key || "", c.held_copy ? "held as a copy, not graded" : ""].filter(Boolean).join(" · ");
+    return html`<li>${href ? html`<a href="${href}" target="_blank" rel="noopener noreferrer">${title}</a>` : title} <span class="meta">${meta}</span></li>`;
   })}</ul></details>`;
 }
 
 function rowCard(r, ctx) {
   const badges = [];
-  if (r.copy) badges.push("copy");
+  if (r.held_copy) badges.push(`held as a copy of ${r.held_copy_of || "an earlier row"}`);
+  else if (r.copy) badges.push("copy");
   if (r.on_record) badges.push("on record, not graded");
+  else if (r.held_copy) badges.push("not graded");
   else if ((r.score === null || r.score === undefined) && !r.band) badges.push("waiting for a grade");
   if (r.undated) badges.push("undated");
   if (r.about) badges.push(r.about);
@@ -105,7 +108,19 @@ function rowCard(r, ctx) {
   const meta = [r.undated ? `first seen ${etDay(r.nm_first_seen)}` : `published ${etDay(r.published)}`];
   if (r.kind === "aux" && r.channel) meta.push(r.channel);
   const kind = r.kind === "aux" ? "aux" : "coverage";
-  return html`${itemCard(r, { kind, now: ctx.now, returnTo: ctx.returnTo, extra: { badges, meta }, grade: ctx.grade })}${copiesList(r.copies)}`;
+  return html`${itemCard(r, { kind, now: ctx.now, returnTo: ctx.returnTo, extra: { badges, meta }, grade: ctx.grade })}${auxCopies(r.aux_copies)}${copiesList(r.copies)}`;
+}
+
+// A Holdings row's auxiliary copies (company.js: the same URL from a rival channel), each grade on its own line.
+const BAND_TEXT = { lead: "Lead", digest: "Digest", borderline: "Borderline", reject: "Reject", duplicate: "Duplicate", covered: "Covered" };
+function auxCopies(copies) {
+  if (!copies?.length) return "";
+  return html`${copies.map((c) => {
+    const score = c.score === null || c.score === undefined ? "waiting for a grade" : `${c.score}${BAND_TEXT[c.band] ? ` ${BAND_TEXT[c.band]}` : ""}`;
+    const id = Number(c.id);
+    return html`<p class="meta aux-grade">Auxiliary grade${c.entity_name ? ` (${c.entity_name})` : ""}: ${score}${
+      Number.isInteger(id) ? html` · <a href="${`/p/item?kind=aux&id=${id}`}">open</a>` : ""}</p>`;
+  })}`;
 }
 
 function moreLinks(name, s, ctx) {
@@ -150,6 +165,8 @@ function emptyText(name, data, ctx) {
       return `No rival news shown for ${T} in the last ${days} days (${plural(keys("rivals"), "rival source")} checked; ${plural(lo, "stored headline")} left out).`;
     case "key_accounts":
       return `No key-account news shown for ${T} in the last ${days} days (${plural(keys("key_accounts"), "source")} checked).`;
+    case "holdings":
+      return `No news on ${T}'s holdings in the last ${days} days.`;
     case "calendar":
       return `No dated catalyst for ${T} between ${fmtDay(addDays(ctx.today, -days))} and ${fmtDay(addDays(ctx.today, 30))}.`;
     default:
@@ -258,7 +275,8 @@ function section(name, data, ctx) {
   else if (name === "source_health") inner = healthSection(data);
   else inner = rowSection(name, data, ctx);
   const n = name === "source_health" ? list(s.rows).length : Number(s.total ?? s.shown) || 0;
-  const filled = name === "source_health" ? "" : `${s.filled ? "filled" : "not filled"}${name === "calendar" ? ` · ${Number(s.counted) || 0} counted` : ""}`;
+  // Holdings never counts as filled (its rows count toward the sections they would have taken, company.js).
+  const filled = name === "source_health" || name === HOLDINGS_SECTION ? "" : `${s.filled ? "filled" : "not filled"}${name === "calendar" ? ` · ${Number(s.counted) || 0} counted` : ""}`;
   return html`<section id="${name}" data-filled="${s.filled ? "1" : "0"}"><h2>${SECTION_TITLES[name]} (${n})</h2>${
     filled ? html`<p class="meta">${filled}</p>` : ""}${truncatedNote(name, data)}${inner}</section>`;
 }
@@ -287,6 +305,6 @@ export async function companyView(vctx) {
 <p><a href="${BRIEF_PATH}">Full calendar</a> · <a href="${searchHref(T)}">Search this company</a></p>
 <p class="quiet" data-new="${data.quiet?.new_24h ?? 0}">${data.quiet?.text || ""}</p>
 ${counts}${notShownLine(data, T)}
-${panel}${SECTIONS.map((name) => section(name, data, ctx))}`;
+${panel}${sectionsOf(T).filter((name) => data.sections?.[name]).map((name) => section(name, data, ctx))}`;
   return { title: T, active: "companies", body };
 }

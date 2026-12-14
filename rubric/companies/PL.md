@@ -39,6 +39,8 @@ status_events:
   - {date: 2025-11, event: "Bedrock asset purchase closed (10-Q)"}
   - {date: 2026-04-27, event: "public warrants redeemed; warrant 25-NSE (not common stock)"}
   - {pending: none}
+owner_marks:
+  - {line: "Orbital compute read-through", mark: "owner:2026-12-08", overrides: "core 1 out-of-scope rule and the core 9 read-through boundary for orbital data-center and space-computing items that name no Planet program, the sheet's rival and sector out-of-scope line for them, and the core 4.5 timeliness deduction for the 80-90 band below only"}
 ---
 
 # PL — Planet Labs PBC
@@ -257,6 +259,27 @@ Core §9 governs. Rival news is `out_of_scope` (0–15) unless one of these hold
 - **Satellogic (SATL)** is covered under its own sheet. A Planet item that names Satellogic counts for both companies.
 
 Published text states the event only. Write "NRO cuts EOCL commercial imagery line", never "negative for PL". Rival financings, launches and sector budgets that name no Planet program are out of scope.
+- **Orbital data centers and space computing** follow "Orbital compute read-through" below (owner:2026-12-08), not the out-of-scope line above.
+
+## Orbital compute read-through (owner:2026-12-08)
+On 2026-12-08 the owner asked for orbital data-center collection, in these words: "Google's Project suncatcher is in conjunction with one of my covered names, Planet Labs. Progress on the SpaceX or Google front is indicative of the coming future of orbital computing." Of the FCC's SpaceX authorization and NVIDIA's Vera Rubin space computing launch, the owner said: "I would grade both of these articles above 80." Planet built the Suncatcher demo satellite (`suncatcher`), so for PL orbital compute is an explicit link. The item does not have to name Planet.
+
+This line carries the `owner:2026-12-08` mark, so for these items only (core 12.1) it overrides the core 1 out-of-scope rule and the core 9 read-through boundary, the out-of-scope line in "Competitors & read-through" above, and, for the 80-90 band only, the core 4.5 timeliness deduction. Everything else in core still applies: entity checks and traps, the core 8 freshness gate (over 21 days at first sighting is stale), dedupe, stage words and the output contract. It only raises: an item that names Planet or a Planet product, or a Suncatcher follow-on order (Lead ladder, floor 90), keeps its higher sheet score.
+
+- **What counts:** a concrete event (an authorization, filing, launch, on-orbit demo, product launch, contract, partnership with substance or financing) about orbital data centers or computing in space. These items mostly arrive from the program sources for orbital compute (SpaceX updates, Google's blogs, NVIDIA's newsroom and the SpaceNews, Via Satellite and DatacenterDynamics feeds), and from the Google Suncatcher news watch; the rule applies to any source.
+- **Scores:**
+  - **SpaceX or Google orbital data-center progress, and NVIDIA space-computing platform launches:** Digest 80-90. This covers FCC (Space Bureau) authorizations, grants, modifications and milestone decisions for SpaceX's Starmind or Google's Suncatcher; their launches, first light or on-orbit compute demos; Suncatcher milestones (a launch contract, a new prototype, a published result); and an NVIDIA platform built for orbit. Score 85-90 for an FCC grant or a first launch of the constellation; 80-84 for an application accepted for filing, a launch contract or a demo result. With `suncatcher` hit when the item is about Suncatcher.
+  - **Other orbital compute news:** 60-75. A concrete event by another company or agency: Starcloud, Axiom Space, Lonestar, Blue Origin (Project Sunrise), Sophia Space, Thales Alenia Space, Aetherflux or Cowboy Space, an FCC filing or grant for any of them, a financing, contract or launch. A concept study or MOU scores 60-65; a grant, launch or valued contract 70-75.
+  - **Commentary, op-eds, explainers, interviews, sponsored posts and reactions with no filing** keep core section 7: under 40.
+- **Timeliness:** the core 4.5 deduction does not apply to the 80-90 band above (the owner wants this progress surfaced even when it is seen late). Over 21 days at first sighting, core 8 applies unchanged. The 60-75 band takes the full 4.5 deduction. This is sheet text, not a core floor: flag no `floor:` id for it.
+- **Canonical copy:** the FCC order or public notice is the official record and outranks press; a company's own release outranks press. One event, one item: later articles on the same grant are `duplicate` unless they add a fact (a milestone date, a condition, a new applicant).
+- **Published text:** state the facts only (core 9). Never write Planet, PL or "read-through" unless the item names them. Tag an FCC document `Program notice`, a company release `Press release` and an outlet article `News`.
+- **Worked examples:**
+  - **2026-11-25, FCC Space Bureau, DA 26-1273** (Memorandum Opinion and Order and Authorization; ICFS SAT-LOA-20260108-00016, call sign S00798): authority for up to 1,000,000 Starmind satellites as orbital data centers, granted in part and deferred in part; milestones of one satellite by 2033-11-25, 10% by 2035, 50% by 2038 and all by 2040; Viasat, Kuiper and AAS petitions denied. The trade press ran it the same day ("FCC authorizes SpaceX to deploy one million orbital data centers", SpaceNews). About 88. Example headline: "FCC authorizes SpaceX to deploy up to one million Starmind orbital data-center satellites".
+  - **2026-12-01, "NVIDIA Launches Vera Rubin NVL72 Space Computing Platform in Partnership With SpaceX"** (NVIDIA release; Kyber Galaxy infrastructure for orbital data centers, codesigned with SpaceX for Starmind). About 86. Tag `Press release`.
+  - **2026-11-19, Google picks a heavy-lift launcher for its Suncatcher constellation** (a launch contract with Blue Origin, satellites from 2029): about 82, `suncatcher`.
+  - **2026-12-02, "Thales Alenia and Cisco partner on European orbital data center concept"**: a concept partnership, about 62.
+  - **2026-12-07, "Orbital data centers won't scale until space has a service industry"** (op-ed): under 40.
 
 ## Source coverage gaps
 Collector and ops notes (USAspending, EU TED, JSAT, NGA and FMV feeds, the EDGAR submissions feed, transcripts, launch-provider notices) belong in `sources/PL.md` for the worker. Grader-facing facts only:

@@ -482,7 +482,7 @@ test("LX-GR: every statement of a cron tick, the grader routes and the app route
   for (const label of Object.keys(ALLOW_0031)) assert.ok([...all].some((s) => ALLOW_0031[label](s)), `captured: ${label}`);
   for (const s of new Set(a.seen.grader)) assert.equal(allowedBy(s), null, `a grader-route statement is on the allow-list: ${shown(s)}`);
   // The two grader-visible reads with no total order (recent, by_band of /v1/stats) were captured and kept their plans.
-  const recent = [...all].find((s) => /FROM items i JOIN grades g ON g\.id = i\.grade_id\s+WHERE i\.ticker = \? AND i\.nm_first_seen >= \? ORDER BY i\.nm_first_seen DESC LIMIT \?/.test(s));
+  const recent = [...all].find((s) => /FROM items i JOIN grades g ON g\.id = i\.grade_id\s+WHERE i\.ticker = \? AND i\.nm_first_seen >= \? AND NOT \(i\.state = 'skipped' AND i\.skip_reason IN \('rival_no_key_account', 'not_named'\)\) ORDER BY i\.nm_first_seen DESC LIMIT \?/.test(s));
   const byBand = [...all].find((s) => /^SELECT g\.band, COUNT\(\*\) AS n FROM items i JOIN grades g ON g\.id = i\.grade_id WHERE i\.ticker IN .* GROUP BY g\.band$/.test(s));
   for (const [label, s] of [["recent", recent], ["stats by_band", byBand]]) {
     assert.ok(s, `${label} captured`);

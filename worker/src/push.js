@@ -50,7 +50,7 @@ export const Q7_SQL = `SELECT g.id AS grade_id, g.item_id, g.ticker, g.score, g.
        i.source_key, i.ticker AS item_ticker
   FROM grades g JOIN items i ON i.id = g.item_id LEFT JOIN grades p ON p.id = i.grade_id
  WHERE g.graded_at > ?1 AND g.graded_at <= ?2 AND g.band = 'lead' AND ${CURRENT_GRADE_LITERAL}
-   AND i.source_key NOT IN ${MUTED_LITERAL}
+   AND i.source_key NOT IN ${MUTED_LITERAL} AND NOT (i.state = 'skipped' AND i.skip_reason IN ('rival_no_key_account', 'not_named'))
  ORDER BY g.graded_at, g.id LIMIT ${Q7_LIMIT}`;
 // The item's current grade for one ticker (idx_grades_item), with the text the payload
 // uses and the two dates the send-time freshness check reads.
