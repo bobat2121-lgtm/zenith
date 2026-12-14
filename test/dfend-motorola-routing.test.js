@@ -1,0 +1,58 @@
+// D-Fend Solutions (a Motorola Solutions company): its items reach the
+// Motorola Solutions peers.md entry, that entry's owner band and its
+// reads-through, whatever source they come from. The grader names the entity
+// (auxiliary.md section 1) and then looks peer notes up by heading
+// (grader/GRADER.md: grep -i -A5 "^### <name>" peers.md), so the entity rule
+// must lead to a heading the grep finds. Titles below are made up.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { hookJsonImports } from "./helpers/worker-env.js";
+
+hookJsonImports();
+const { coverageOwner } = await import("../worker/src/ingest.js");
+const { auxRoute } = await import("../worker/src/aux-route.js");
+const { default: COVERED } = await import("../worker/src/covered.json");
+
+const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), "utf8");
+const aux = read("rubric/auxiliary.md");
+const peersMd = read("rubric/peers.md");
+const peers = JSON.parse(read("rubric/peers.json"));
+
+// The grader's peer-notes step: the heading line and the five lines after it.
+function grepPeer(name) {
+  const lines = peersMd.split("\n");
+  const at = lines.findIndex((l) => l.toLowerCase().startsWith(`### ${name.toLowerCase()}`));
+  return at < 0 ? "" : lines.slice(at, at + 6).join("\n");
+}
+
+test("auxiliary.md section 1 gives D-Fend items the entity Motorola Solutions, and its heading grep finds the D-Fend lines", () => {
+  const rule = aux.split("\n").find((l) => l.startsWith("- **Subsidiaries are their own entity**"));
+  assert.ok(rule, "section 1 subsidiaries rule");
+  assert.match(rule, /D-Fend Solutions items, from any source [^:]*, take the entity "Motorola Solutions"/);
+  const entry = grepPeer("Motorola Solutions");
+  assert.ok(entry, "peers.md has a Motorola Solutions heading");
+  assert.match(entry, /\*\*Reads through to:\*\*[^\n]*AXON −[^\n]*ONDS −/);
+  assert.match(entry, /\*\*Matters:\*\*[^\n]*counter-UAS contract awards to D-Fend/);
+  assert.equal(grepPeer("D-Fend"), "", "no heading of its own: the entity rule is what leads there");
+});
+
+test("the D-Fend owner band is a floor, and the 1.8 mechanism never caps a higher ladder score", () => {
+  const msi = peers.find((p) => p.key === "motorola");
+  assert.match(msi.matters, /owner:2026-12-14: Lead, at least 90/);
+  assert.doesNotMatch(msi.matters, /Lead 90-\d\d/, "no upper bound on a Lead band");
+  const mechanism = aux.split("\n").find((l) => l.startsWith("- **peers.md overrides this ladder for its company.**"));
+  assert.match(mechanism, /the band is a floor, never a cap; an event this ladder scores above the band keeps the ladder's score/);
+});
+
+test("a D-Fend press-list item is routed to Auxiliary under Motorola Solutions with AXON and ONDS", () => {
+  assert.deepEqual(COVERED.counterparty.motorola_dfend, { role: "rival", affects: ["AXON", "ONDS"] });
+  assert.deepEqual(auxRoute("motorola_dfend"), auxRoute("motorola"), "the same entity, name and status as the Motorola newsroom");
+  assert.equal(auxRoute("motorola_dfend")?.entity_key, "motorola");
+  const r = { source_key: "motorola_dfend", title: "D-Fend Solutions Receives Example Agency C-UAS Award", url: "https://example.com/a" };
+  for (const on of [false, true]) {
+    const owner = coverageOwner(r, { on });
+    assert.equal(owner.owns, false, `on=${on}: not a Coverage row`);
+    assert.deepEqual(owner.affects, ["AXON", "ONDS"], `on=${on}`);
+  }
+});

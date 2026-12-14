@@ -1770,6 +1770,12 @@
       "status": "public",
       "lane": "public_adjacent"
     },
+    "motorola_dfend": {
+      "entity": "motorola",
+      "name": "Motorola Solutions (MSI)",
+      "status": "public",
+      "lane": "public_adjacent"
+    },
     "mrln_rel": {
       "entity": "mrln_rel",
       "name": "Merlin partner mentions",
