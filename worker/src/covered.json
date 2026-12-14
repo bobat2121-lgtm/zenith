@@ -1043,6 +1043,14 @@
         "AI"
       ]
     },
+    "jiatf401_dvids": {
+      "role": "program",
+      "affects": [
+        "ONDS",
+        "AXON",
+        "PUSA"
+      ]
+    },
     "fpds_onds": {
       "role": "customer",
       "affects": [
@@ -1669,6 +1677,13 @@
         "AXON"
       ]
     },
+    "motorola_dfend": {
+      "role": "rival",
+      "affects": [
+        "AXON",
+        "ONDS"
+      ]
+    },
     "flock": {
       "role": "rival",
       "affects": [
@@ -2037,6 +2052,7 @@
     "mobilicom": "mobilicom.com",
     "motive": "gomotive.com",
     "motorola": "motorolasolutions.com",
+    "motorola_dfend": "d-fendsolutions.com",
     "mrln_events": "merlinlabs.com",
     "mrln_presentations": "merlinlabs.com",
     "mujin": "mujin-corp.com",
