@@ -25,7 +25,7 @@
 // the chips added only when SEGMENT_FILTER is "on".
 import { html, parseRange, rangeControl, itemCard, tickerHref } from "./portal-html.js";
 import { denied } from "./portal-stub.js";
-import { HELD_SQL, universeSql } from "./lib.js";
+import { HELD_SQL, universeSql, movedOffSql } from "./lib.js";
 import { etParts, fmtEt, fmtDay, fmtAge } from "./et.js";
 import { briefCatalysts } from "./calendar.js";
 import { CALENDAR } from "./calendar.generated.js";
@@ -42,6 +42,8 @@ import { dupFoldOn } from "./view-switches.js";
 import { dupGuardSql, shownDupSql, groupFolds, foldOf, readRows, DUP_CHECK_TEXT } from "./dup-fold.js";
 import { viewSegment, segmentChips, segmentParam } from "./portal-segment.js";
 import { ALL, SEGMENT_LABEL, segmentShownGradeSql } from "./segments.js";
+// Earnings summaries (EARNINGS=summarize only): the band of recent results first in the body, the view's last read.
+import { todayEarnings } from "./portal-earnings.js";
 
 export const TODAY_MAX_DAYS = 14;
 export const T1_LIMIT = 400;      // one statement, rejects included (sorted last)
@@ -100,13 +102,13 @@ export function dupsSql(tickers, muted, wide) {
        ${SHOWN_BAND} AS band, g.why, g.note_hook, g.event_type, g.read_source, ${lbl} AS label, NULLIF(${guard}, '') AS alone`;
   return `SELECT * FROM (SELECT ${cols("fold", "NULL")}
   FROM grades g JOIN items i ON i.id = g.item_id
- WHERE g.dup_of IN (SELECT value FROM json_each(?3)) AND +g.band = 'duplicate' AND ${shownDupSql(o)}
+ WHERE g.dup_of IN (SELECT value FROM json_each(?3)) AND +g.band = 'duplicate' AND ${shownDupSql(o)} AND NOT ${movedOffSql("i")}
  ORDER BY g.dup_of, g.id DESC LIMIT ${DUPS_LIMIT})
 UNION ALL
 SELECT * FROM (SELECT ${cols("alone", label)}
   FROM grades g INDEXED BY idx_grades_band_graded CROSS JOIN items i ON i.id = g.item_id
  WHERE g.band = 'duplicate' AND g.graded_at >= ?1 AND i.nm_first_seen >= ?1 AND i.nm_first_seen < ?2 AND ${shownDupSql(o)}
-   AND NULLIF(${guard}, '') IS NOT NULL
+   AND NULLIF(${guard}, '') IS NOT NULL AND NOT ${movedOffSql("i")}
  ORDER BY i.nm_first_seen DESC, i.id DESC LIMIT ${DUPS_LIMIT})`;
 }
 
@@ -270,13 +272,14 @@ export async function todayView(vctx) {
   // The not-shown read runs after T6, so it stays the statement just before the view counter.
   const hidden = ledger === "all" ? await loadNotShown(db, tickers, muted, range, SHOWN_BAND,
     seg.segment === ALL ? null : { shown, covered }) : null;
+  const band = await todayEarnings(vctx, { range, tickers });
 
   const rangeKeep = range.key === "custom" ? { start: range.start, end: range.end } : { range: range.key };
   const chips = segmentChips(seg, PATH, { ...rangeKeep, rejects: showRejects ? "1" : null });
   const segEmpty = seg.segment !== ALL && !tickers.length
     ? html`<p class="empty">No ${SEGMENT_LABEL[seg.segment]} name is in the covered universe yet.</p>
 ` : "";
-  const body = html`<p class="meta">${range.label} · Updated ${fmtEt(now, { day: false })}</p>
+  const body = html`${band}<p class="meta">${range.label} · Updated ${fmtEt(now, { day: false })}</p>
 ${rangeControl(range, PATH, TODAY_MAX_DAYS, { rejects: showRejects ? "1" : null, segment: segP })}
 ${chips}${segEmpty}${statusStrip(g, q, now)}
 ${shownSections}

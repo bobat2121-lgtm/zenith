@@ -3,7 +3,7 @@
 //   wordCount: the words of a card or a summary (titles, texts and lines; the links line excluded);
 //   foldQuotes / quotedSpans / splitUnits: quotes and clauses of one bullet line;
 //   labelBans / titleBans / linkBans: wording a card never carries;
-//   extraFigures: figures textExpressions does not read ("88.3M" shares, "12x");
+//   multiplesIn / extraFigures: multiples ("12x", "2-3x") and other figures textExpressions does not read ("88.3M" shares);
 //   cardMarkdown: the card as markdown (the one rendering every surface starts from).
 // Pure, no imports: loads in plain Node with no build step.
 
@@ -164,12 +164,76 @@ export function linkBans(s) {
 
 export const capitalise = (s) => { const t = String(s ?? "").trim(); return t ? t[0].toUpperCase() + t.slice(1) : t; };
 
+// --- Multiples ------------------------------------------------------------------------------------------
+// A multiple is a number followed by "x" ("X", or the sign U+00D7), by the word "times" or by "-fold": "12x",
+// "1,000x", "2.5 times", "12-fold". A range ("2-3x", "2x-3x", "2 to 3x", "2- to 3-fold", "between 2 and 3x") is one
+// multiple { range: true, lo, hi }, so its top is never read as a point. A range whose bottom is glued to a letter or
+// digit ("Q2-3x") is { range: true, lo: NaN }: it matches no fact.
+// strict (a quote, folded): "10x 12", "24x 7" and "12x-ray" state no multiple. The card side reads them (and "12 x")
+// as multiples, so such a card figure needs a multiple fact, which no quote gives: it fails closed.
+// Digit runs and thousands groups are bounded (at most 6 groups, as in RE_SCALED below), so a long run of digits or
+// of ",000" groups costs linear time, not quadratic. A number past those bounds (or with a broken group: "1,0000x")
+// is read from where the reader could start, just after a digit or a digit and comma: that is a multiple with no
+// value, spanning the whole number, so a card figure fails closed (it matches no fact) instead of passing unread.
+const MULT_NUM = String.raw`(?:\d{1,3}(?:,\d{3}){1,6}|\d{1,15})(?:\.\d{1,15})?`;
+const MULT_TAIL = String.raw`(?:[x\u00d7]|\s?times\b|-fold\b)`;
+const MULT_DASH = String.raw`[-\u2010-\u2015\u2212]`;
+const MULT_HEAD = String.raw`(?:(between\s)(${MULT_NUM})${MULT_TAIL}?\sand\s|(${MULT_NUM})${MULT_TAIL}?\s?(?:${MULT_DASH}\s?to|${MULT_DASH}|to)\s?)`;
+const RE_MULT_STRICT = new RegExp(String.raw`${MULT_HEAD}?(${MULT_NUM})${MULT_TAIL}(?![\p{L}\p{N}]|\s?\d|${MULT_DASH}\p{L})`, "dgiu");
+const RE_MULT_CARD = new RegExp(String.raw`${MULT_HEAD}?(${MULT_NUM})(?:${MULT_TAIL}|\s[x\u00d7](?=[\s,.;:)]|$))(?![\p{L}\p{N}])`, "dgiu");
+// The bottom of a range just before a number the head above did not take.
+const RE_RANGE_BEFORE = new RegExp(String.raw`\d${MULT_TAIL}?\s?(?:${MULT_DASH}\s?to|${MULT_DASH}|to)\s?$`, "iu");
+// True when the number read at i runs on to the left (a digit, or a digit and a comma, just before it): the bounded
+// readers could not take it whole. numberStart: where that number starts (its run of digits, commas and points).
+// A read ends on a letter (x, times, -fold, a scale), so the runs scanned are disjoint: linear time in all.
+const isDigit = (c) => c !== undefined && c >= "0" && c <= "9";
+const runsOnLeft = (str, i) => i > 0 && (isDigit(str[i - 1]) || (str[i - 1] === "," && isDigit(str[i - 2])));
+function numberStart(str, i) {
+  let k = i;
+  while (k > 0 && (isDigit(str[k - 1]) || str[k - 1] === "," || str[k - 1] === ".")) k--;
+  while (k < i && !isDigit(str[k])) k++;
+  return k;
+}
+
+// The multiples of a string: [{ start, end, text, range, value, lo, hi, decimals }] (value: the point, or lo).
+export function multiplesIn(s, { strict = false } = {}) {
+  const str = String(s ?? "");
+  const out = [];
+  const num = (t) => Number(t.split(",").join(""));
+  const decimalsOf = (t) => { const d = t.indexOf("."); return d < 0 ? 0 : t.length - d - 1; };
+  for (const m of str.matchAll(strict ? RE_MULT_STRICT : RE_MULT_CARD)) {
+    const i = m.index;
+    const end = i + m[0].length;
+    const hiAt = m.indices[4][0];
+    const loText = m[2] ?? m[3];
+    const glued = i > 0 && /[\p{L}\p{N}.,]/u.test(str[i - 1]);
+    const hi = num(m[4]);
+    const decimals = decimalsOf(m[4]);
+    if (loText === undefined) {
+      if (runsOnLeft(str, i)) {
+        // Over 15 digits or 6 thousands groups ("1" + ",000" x 7 + "x"): a multiple with no value over the whole number.
+        const from = numberStart(str, i);
+        out.push({ start: from, end, text: str.slice(from, end), range: false, value: NaN, decimals });
+        continue;
+      }
+      if (glued) continue; // "a12x", "FY27x": no multiple
+      if (RE_RANGE_BEFORE.test(str.slice(Math.max(0, hiAt - 40), hiAt))) {
+        out.push({ start: hiAt, end, text: str.slice(hiAt, end), range: true, value: NaN, lo: NaN, hi, decimals });
+      } else out.push({ start: i, end, text: m[0], range: false, value: hi, decimals });
+    } else if (glued) {
+      out.push({ start: hiAt, end, text: str.slice(hiAt, end), range: true, value: NaN, lo: NaN, hi, decimals });
+    } else {
+      const lo = num(loText);
+      out.push({ start: i, end, text: m[0], range: true, value: lo, lo, hi, decimals });
+    }
+  }
+  return out;
+}
+
 // --- Figures textExpressions does not read --------------------------------------------------------------
-// "88.3M" (no currency mark) is a count times its scale; "12x" is a count (a multiple).
+// "88.3M" (no currency mark) is a count times its scale; "12x" (any multiple above) is a count marked as a multiple.
 const EXTRA_SCALE = Object.freeze({ K: 1e3, M: 1e6, B: 1e9, T: 1e12, bn: 1e9, mn: 1e6 });
-// Digit runs are bounded, so a long run of digits costs linear time, not quadratic.
 const RE_SCALED = /((?:\d{1,3}(?:,\d{3}){1,6}|\d{1,15})(?:\.\d{1,15})?)\s?(K|M|B|T|bn|mn)\b/g;
-const RE_MULTIPLE = /(\d{1,15}(?:\.\d{1,15})?)x\b/g;
 const RE_NUMBER_OK = /^(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?$/;
 const RE_MARK_BEFORE = /(?:[$\u20ac\u00a3\u00a5]|\b(?:usd|eur|gbp|jpy|cny|chf|cad|aud))\s?$/i;
 
@@ -185,7 +249,17 @@ export function extraFigures(s) {
   for (const m of str.matchAll(RE_SCALED)) {
     const i = m.index;
     if (/[-+\u2212]/.test(str[i - 1] || "")) { if (signAt(i).at === i) continue; }
-    else if (!startOk(i)) continue;
+    else if (!startOk(i)) {
+      // Over 15 digits or 6 thousands groups ("1" + ",000" x 7 + "M"): a count with no value over the whole number,
+      // so the card figure fails closed. A currency mark before it leaves it to textExpressions, as below.
+      if (runsOnLeft(str, i)) {
+        const from = numberStart(str, i), to = i + m[0].length;
+        if (!RE_MARK_BEFORE.test(str.slice(Math.max(0, from - 4), from))) {
+          out.push({ kind: "count", value: NaN, start: from, end: to, decimals: 0, printedScale: EXTRA_SCALE[m[2]], extra: "scaled", text: str.slice(from, to) });
+        }
+      }
+      continue;
+    }
     if (!RE_NUMBER_OK.test(m[1])) continue;
     if (RE_MARK_BEFORE.test(str.slice(Math.max(0, i - 4), i))) continue;
     const sg = signAt(i);
@@ -195,12 +269,10 @@ export function extraFigures(s) {
     out.push({ kind: "count", value: sg.sign * num * scale, start: sg.at, end: i + m[0].length, decimals: dot < 0 ? 0 : m[1].length - dot - 1,
       printedScale: scale, extra: "scaled", text: str.slice(sg.at, i + m[0].length) });
   }
-  for (const m of str.matchAll(RE_MULTIPLE)) {
-    const i = m.index;
-    if (!startOk(i)) continue;
-    const dot = m[1].indexOf(".");
-    out.push({ kind: "count", value: Number(m[1]), start: i, end: i + m[0].length, decimals: dot < 0 ? 0 : m[1].length - dot - 1,
-      printedScale: 1, extra: "multiple", text: m[0] });
+  for (const x of multiplesIn(str)) {
+    const fig = { kind: "count", value: x.value, start: x.start, end: x.end, decimals: x.decimals, printedScale: 1, extra: "multiple", text: x.text };
+    if (x.range) Object.assign(fig, { range: true, lo: x.lo, hi: x.hi });
+    out.push(fig);
   }
   return out.sort((a, b) => a.start - b.start);
 }

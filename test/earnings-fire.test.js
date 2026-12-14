@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { hookJsonImports, zenithDb, newsDb, TOKENS } from "./helpers/worker-env.js";
 import { insertRow, rows, roundTrips, addItem, filing, edgarIndexHtml, releaseHtml, remarksHtml, TESTCO_TRANSCRIPT } from "./helpers/earnings-fixtures.js";
+import { virtualTick, slow } from "./helpers/earnings-clock.js";
 import { fireFor, sendFire, fireSecrets, fireStage, FIRE_BETA, FIRE_URL_RE, FIRE_TIMEOUT_MS, DUE_FIRES_SQL } from "../worker/src/earnings-fire.js";
 
 hookJsonImports();
@@ -400,23 +401,87 @@ test("EF-9: the fire token never appears in a log line, a tick result or a store
 test("EF-10: EX-99.2 prepared remarks: a watch with no transcript source fires full only; one with a source fires first_take and keeps polling", async () => {
   const index = (f) => edgarIndexHtml(f, [{ type: "8-K", description: "Current report", file: "tst-8k.htm" }, { type: "EX-99.1", description: "Press release", file: "ex991.htm" },
     { type: "EX-99.2", description: "Prepared remarks", file: "ex992.htm" }]);
-  for (const [watch, state, stage] of [["ts2", "transcript_found", "full"], ["tst", "released", "first_take"]]) {
+  // remarksHtml() names "Testco" only: it passes the company check for TST and fails it for TS2 ("Testco Two"). Remarks that
+  // fail it are not full-source text: that TS2 event fires its first take like any other release.
+  const named = remarksHtml("Prepared remarks of the Testco Two fourth quarter 2025 earnings call.");
+  for (const [i, [watch, remarks, state, stage]] of [["ts2", named, "transcript_found", "full"], ["ts2", remarksHtml(), "released", "first_take"],
+    ["tst", remarksHtml(), "released", "first_take"]].entries()) {
     const env = newEnv();
-    const f = filing(watch === "ts2" ? 91 : 92);
+    const f = filing(91 + i);
     addItem(env.DB, { source_key: `edgar_${watch}`, ticker: watch.toUpperCase(), title: "Testco Two Inc.: 8-K [Items 2.02, 9.01] filed 2026-11-10", url: f.filingUrl,
       nm_first_seen: REL, ingested_at: REL });
     const fetchImpl = stub({ routes: { [f.indexUrl]: { body: index(f) }, [`${f.folder}ex991.htm`]: { body: releaseHtml({ headline: "Testco Two Reports Fourth Quarter 2025 Results" }) },
-      [`${f.folder}ex992.htm`]: { body: remarksHtml() } } });
+      [`${f.folder}ex992.htm`]: { body: remarks } } });
     await tick(env, fetchImpl);
     const [ev] = q(env, "SELECT * FROM earnings_events");
-    assert.equal(ev.state, state, watch);
+    const label = `${watch} ${stage}`;
+    assert.equal(ev.state, state, label);
     assert.deepEqual(q(env, "SELECT kind, source FROM earnings_texts ORDER BY id").map((t) => t.kind), ["release", "remarks"]);
-    assert.deepEqual(fires(env).map((x) => [x.event_id, x.stage, x.attempt]), [[ev.id, stage, 1]], `${watch}: exactly one fire`);
+    assert.deepEqual(fires(env).map((x) => [x.event_id, x.stage, x.attempt]), [[ev.id, stage, 1]], `${label}: exactly one fire`);
     assert.equal(fetchImpl.fires()[0].init.body, `{"text":"event=${ev.id} stage=${stage}"}`);
     assert.equal(ev.poll_next_at != null, watch === "tst", "polling continues only for a watch with a source");
-    // Later ticks: no first_take for the no-source watch, no second fire for either.
+    // Later ticks: no first_take for the no-source watch with full-source remarks, no second fire for any.
     await tick(env, fetchImpl, NOW + 5 * MIN);
     assert.equal(fires(env).length, 1);
+  }
+});
+
+// --- the fire and the Stock Analysis requests --------------------------------------------------------
+// The transcript host open (robots.txt fresh), events due an index read (periods the index does not list) and one whose
+// index entry was found (its page is due first, on the host's page slot). Ticks on the virtual clock, every request
+// (the fire too) taking 300 ms of it.
+const INDEX = `${SA}/stocks/tst/transcripts/`;
+const PAGE = `${SA}/stocks/tst/transcripts/1003-q3-2026/`;
+const NOT_READY = fixture("tst-transcript.html").replace(/<section aria-label="Full transcript">[\s\S]*<\/section>/, '<section aria-label="Full transcript"></section>');
+function openHost(env, at, polls) {
+  insertRow(env.DB, "earnings_hosts", rows.host({ robots_status: "ok", robots_text: "User-agent: *\nDisallow: /e/\n", robots_at: iso(at - HOUR), hour_key: null, hour_count: 0 }));
+  for (let i = 0; i < polls; i++) {
+    insertRow(env.DB, "earnings_events", rows.event({ watch_id: env.tst, period_key: `FY2030Q${i + 1}`, period_label: null, release_at: REL, release_src: "sec",
+      call_at: CALL, call_at_source: "release", poll_next_at: iso(at - 20 * MIN) }));
+  }
+  return insertRow(env.DB, "earnings_events", rows.event({ watch_id: env.tst, release_at: REL, release_src: "sec", call_at: CALL, call_at_source: "release",
+    poll_next_at: iso(at - MIN), poll_last_status: "entry_found", transcript_candidate_url: PAGE }));
+}
+
+test("EF-11: transcript requests never hold a fire: a first take due while polls are due and answers are slow is sent first, every tick", async () => {
+  const T = Date.parse(CALL) + 31 * MIN;
+  const env = newEnv({ paused: false });
+  openHost(env, T, 3);
+  const f = slow(stub({ routes: { [INDEX]: { body: fixture("tst-index.html") }, [PAGE]: { body: NOT_READY } } }), 300);
+  for (let k = 0; k < 4; k++) {
+    const at = T + k * 5 * MIN;
+    const id = released(env, { releaseAt: iso(at - MIN) });    // a new release this tick: its first take is due
+    const n = f.calls.length;
+    const r = await virtualTick(earningsTick, env, { now: at, fetchImpl: f });
+    const sent = f.calls.slice(n).map((c) => (c.url.startsWith("https://api.anthropic.com/") ? "fire" : c.url));
+    assert.equal(r.fire.fired, 1, `tick ${k}: ${JSON.stringify(r.fire)}`);
+    assert.equal(sent[0], "fire", `tick ${k}: ${JSON.stringify(sent)}`);
+    assert.ok(r.poll.requests >= 1, `tick ${k}: the polls go on`);
+    if (k === 0) assert.deepEqual(sent, ["fire", PAGE, INDEX], "two transcript requests 3 s apart after the fire");
+    assert.deepEqual(fires(env).filter((x) => x.event_id === id).map((x) => [x.stage, x.attempt, x.outcome]), [["first_take", 1, "sent"]]);
+  }
+});
+
+test("EF-12: a transcript the poll stores fires full in the same tick (fire_late); a re-fire due waits for that pass; no request eats its time", async () => {
+  const T = Date.parse(CALL) + 31 * MIN;
+  for (const mode of ["summarize", "detect"]) {
+    const env = newEnv({ paused: false, mode });
+    const id = openHost(env, T, 2);
+    insertRow(env.DB, "earnings_texts", rows.text({ event_id: id }));
+    insertRow(env.DB, "earnings_fires", rows.fire({ event_id: id, at: iso(T - 30 * MIN) }));   // first take sent, no claim: a re-fire is due
+    const f = slow(stub({ routes: { [INDEX]: { body: fixture("tst-index.html") }, [PAGE]: { body: fixture("tst-transcript.html") } } }), 300);
+    const r = await virtualTick(earningsTick, env, { now: T, fetchImpl: f });
+    assert.equal(r.poll.found, 1, mode);
+    if (mode === "summarize") {
+      assert.equal(r.fire.deferred, 1, "the re-fire waits for the late pass");
+      assert.deepEqual([r.poll.requests, r.poll.refused], [1, "deadline"], "no index read after the find: it would leave the fire no time");
+      assert.equal(r.fire_late.fired, 1);
+      assert.deepEqual(fires(env).map((x) => [x.stage, x.attempt, x.reason, x.outcome]), [["first_take", 1, "release", "sent"], ["full", 1, "transcript", "sent"]],
+        "full, and no first-take re-fire");
+    } else {
+      assert.equal(r.poll.requests, 2, "detect owes no fire: the index read goes");
+      assert.equal(r.fire_late, undefined);
+    }
   }
 });
 

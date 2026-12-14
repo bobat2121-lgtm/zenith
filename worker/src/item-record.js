@@ -26,7 +26,7 @@
 //     stored why keeps only the first 400 characters ({ chars, stored_chars, text }), else null; fullwhys is "ok",
 //     or "unavailable" when the read throws (then every why_full is null and the rest is unchanged).
 // Imports lib.js, grade-current.js, dup-fold.js and view-switches.js only (the portal import rule, S18, allows all four).
-import { json, HELD_SQL } from "./lib.js";
+import { json, HELD_SQL, GATE_DROP_REASONS, routeNamedOn } from "./lib.js";
 import { coverageStatusSql, auxStatusSql, ledgerUniverse } from "./grade-current.js";
 // DUP_FOLD: the feeds' duplicate guard (dup-fold.js imports lib.js only; view-switches.js nothing). The item page
 // (portal-item.js) takes the switch and the guard words from here.
@@ -34,6 +34,7 @@ import { dupGuardSql, DUP_CHECK_TEXT } from "./dup-fold.js";
 import { dupFoldOn, fullWhyOn } from "./view-switches.js";
 export { dupFoldOn, DUP_CHECK_TEXT };
 export { fullWhyOn }; // FULL_WHY: the item page takes the switch from here
+export { routeNamedOn }; // ROUTE_NAMED: the item page takes the switch from here
 
 export const RECORD_CAPS = { grades: 200, labels: 200, copies: 20, dups: 20, audit: 25, quote: 600, snippet: 420 };
 // R8: the input-stamp reader's statement per pipeline, one SELECT over a json_each list of grade ids
@@ -137,7 +138,7 @@ export const AUDIT_LABEL_SQL = `SELECT id, at, actor, via, action FROM audit_log
 // R7: the same news row in the other pipeline (nm_rowid is unique in both tables). Its title is
 // what the twin's input stamps are compared with (title_differs).
 export const AUX_TWIN_SQL = "SELECT a.id, a.state, a.skip_reason, a.title FROM aux_items a WHERE a.nm_rowid = ?1 AND a.universe_id = ?2";
-export const COVERAGE_TWIN_SQL = "SELECT c.id, c.ticker, c.state, c.skip_reason, c.role, c.title FROM items c WHERE c.nm_rowid = ?1 AND c.universe_id = ?2";
+export const COVERAGE_TWIN_SQL = "SELECT c.id, c.ticker, c.state, c.skip_reason, c.role, c.named_via, c.title FROM items c WHERE c.nm_rowid = ?1 AND c.universe_id = ?2";
 // Check results (CHECKS_PAGE): the shadow checks of this item's grades in its own pipeline, newest first, found by
 // grade_checks_item (pipeline, item_id, grade_id), named so the planner never walks the whole pipeline in grade order. Off (unset, "off" or any value but "on"): no statement, no `checks` key.
 // On: each kind of result shows only 14 days after its own shadow start, per pipeline (the grade's own): the auto lines
@@ -241,7 +242,8 @@ async function readTwin(db, kind, nmRowid, universe) {
   const row = await db.prepare(twinKind === "aux" ? AUX_TWIN_SQL : COVERAGE_TWIN_SQL).bind(nmRowid, universe).first();
   if (!row) return null;
   const gl = await gradesAndLabels(db, twinKind, row.id, universe, { ticker: row.ticker ?? null });
-  return { kind: twinKind, item_id: row.id, state: row.state, skip_reason: row.skip_reason, role: row.role ?? null, title: row.title ?? null, ...gl };
+  return { kind: twinKind, item_id: row.id, state: row.state, skip_reason: row.skip_reason, role: row.role ?? null, named_via: row.named_via ?? null,
+    title: row.title ?? null, ...gl };
 }
 
 // Audit lines: R6a (target "<id>"), and for coverage R6b (labels, "<id>:<TICKER>"); newest first.
@@ -434,16 +436,20 @@ async function readReads(db, kind, id, universe) {
 // Why the item is hidden from For You and Today, in this order, each a fixed word. Mirrors the
 // feeds' WHERE clauses (index.js feed, auxiliary.js auxFeed, portal-today.js cardsSql).
 // DUP_FOLD: a duplicate with a guard word (dup_check) shows as its own card, so it is not hidden as a duplicate.
-export function hiddenBy(kind, item, current, twin) {
+// The twin rules mirror lib.js rivalDroppedSql / rivalOnCoverageSql exactly (a promoted copy: named_via 'aux:<id>').
+// routeNamed (ROUTE_NAMED on): a gate-dropped coverage-subject row shows ungraded, as auxiliary.js auxFeed lists it.
+export function hiddenBy(kind, item, current, twin, { routeNamed = false } = {}) {
   const out = [];
   if (current?.band === "duplicate" && !current.dup_check) out.push("duplicate");
   if (item.state === "skipped") out.push("skipped");
   if (Number(item.held) === 1) out.push("held");
   if (Number(item.muted_source) === 1) out.push("muted_source");
   if (kind === "aux") {
-    const rivalDropped = twin?.kind === "coverage" && twin.state === "skipped" && twin.skip_reason === "rival_no_key_account";
-    const rivalOnCoverage = twin?.kind === "coverage" && twin.state !== "skipped" && twin.role === "rival";
-    const waitingSubject = Number(item.coverage_subject) === 1 && (item.grade_id === null || item.grade_id === undefined);
+    const cov = twin?.kind === "coverage";
+    const promoted = cov && String(twin.named_via ?? "").startsWith("aux:");
+    const rivalDropped = cov && ((twin.state === "skipped" && GATE_DROP_REASONS.includes(twin.skip_reason)) || (promoted && twin.state !== "graded"));
+    const rivalOnCoverage = cov && twin.state !== "skipped" && ((twin.role === "rival" && !promoted) || (promoted && twin.state === "graded"));
+    const waitingSubject = Number(item.coverage_subject) === 1 && (item.grade_id === null || item.grade_id === undefined) && !(routeNamed && rivalDropped);
     if ((current?.band === "covered" && !rivalDropped) || waitingSubject || rivalOnCoverage) out.push("covered");
   } else if (item.in_universe === false) {
     out.push("not_covered");
@@ -466,7 +472,8 @@ function itemPart(kind, r, tickers) {
 // loadItemRecord(db, { kind, id, tickers, muted, wide, universe }) -> the record, or null for an unknown
 // item (or one of another universe). R1 first; the rest in parallel. Throws only when R1, R2, R3 or
 // the twin's reads throw (itemRoute answers 500).
-export async function loadItemRecord(db, { kind, id, tickers = [], muted, wide, universe = "u1", fold = false, fullWhy = false, reads = false, checks: checksOn = false } = {}) {
+export async function loadItemRecord(db, { kind, id, tickers = [], muted, wide, universe = "u1", fold = false, fullWhy = false, reads = false, checks: checksOn = false,
+  routeNamed = false } = {}) {
   if (!ITEM_KINDS.includes(kind) || !Number.isInteger(id)) return null;
   const aux = kind === "aux";
   const r = await db.prepare(aux ? auxItemSql(muted) : itemSql(muted)).bind(id, universe).first();
@@ -512,7 +519,7 @@ export async function loadItemRecord(db, { kind, id, tickers = [], muted, wide, 
       audit_more: audit.more,
       recorded: RECORDED_TEXT,
     },
-    hidden_by: hiddenBy(kind, { ...r, in_universe: item.in_universe }, current, twin),
+    hidden_by: hiddenBy(kind, { ...r, in_universe: item.in_universe }, current, twin, { routeNamed }),
     twin: twin ? { kind: twin.kind, item_id: twin.item_id, state: twin.state, skip_reason: twin.skip_reason, grades: twin.grades,
       labels: twin.labels, truncated: twin.truncated } : null,
     truncated: own.truncated,
@@ -531,7 +538,7 @@ export async function itemRoute(env, url, { tickers = [], muted, wide, who } = {
   if (!q) return json({ error: BAD_QUERY }, 400);
   try {
     // DUP_FOLD: the guard word and current, on unless "off".
-    const record = await loadItemRecord(env.DB, { kind: q.kind, id: q.id, tickers, muted, wide, universe: ledgerUniverse(who), fold: dupFoldOn(env),
+    const record = await loadItemRecord(env.DB, { kind: q.kind, id: q.id, tickers, muted, wide, universe: ledgerUniverse(who), fold: dupFoldOn(env), routeNamed: routeNamedOn(env),
       fullWhy: fullWhyOn(env), reads: moreViewOn(env), checks: checksPageOn(env) }); // FULL_WHY, MORE_VIEW, CHECKS_PAGE
     if (!record) return json({ error: "unknown item" }, 404);
     return json(record);

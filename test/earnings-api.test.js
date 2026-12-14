@@ -182,7 +182,7 @@ test("EAPI-3: claim with an event id: the payload, the lease row, texts in trust
     assert.equal(c.lease_until, iso(NOW + 30 * MIN));
     assert.equal(c.stage, "full");
     assert.equal(c.format, "coverage");
-    assert.equal(c.verifier_version, "ev1");
+    assert.equal(c.verifier_version, "ev2");
     assert.deepEqual(c.event, { id: ev.event, pipeline: "coverage", subject: T, display_name: "Testco Corp.", ticker: T, period_key: "FY2026Q3",
       period_label: "third quarter 2026", release_at: "2026-03-18T14:00:00.000Z", call_at: "2026-03-18T15:30:00.000Z", call_at_source: "release", state: "released" });
     assert.deepEqual(c.texts.map((t) => [t.text_id, t.kind]), [[rel, "release"], [rm, "remarks"], [tr, "transcript"]]);
@@ -319,7 +319,7 @@ test("EAPI-5: more summarized events than the scan holds never hide a due one; t
     }
     assert.equal(count(env, "earnings_events"), n + 2);
     // The scan query itself returns only due events, oldest release first.
-    const scan = env.DB.rows(API.BACKSTOP_EVENTS_SQL, iso(NOW), iso(NOW - 14 * DAY));
+    const scan = env.DB.rows(API.BACKSTOP_EVENTS_SQL, iso(NOW), iso(NOW - 14 * DAY), iso(NOW - DAY));
     assert.deepEqual(scan.map((r) => r.id), [older, newer]);
     for (const r of scan) assert.equal(API.dueStage(r), "first_take");
     const first = await claim(env, {});
@@ -412,7 +412,7 @@ test("EAPI-7/8: summaries: blocking 422 stores nothing; first take v1; duplicate
     const s1 = env.DB.rows("SELECT * FROM earnings_summaries WHERE id = 1")[0];
     assert.equal(s1.claim_id, c1.json.claim_id);
     assert.equal(s1.summary_sha, sha(JSON.stringify(good)));
-    assert.equal(s1.verifier_version, "ev1");
+    assert.equal(s1.verifier_version, "ev2");
     assert.equal(s1.format, "coverage");
     assert.equal(s1.text_ids_json, JSON.stringify([ev.texts.release, ev.texts.remarks]));
     assert.equal(s1.submitted_json, JSON.stringify(good));
@@ -559,7 +559,7 @@ test("EAPI-8: GET /v1/earnings: params, filters, the event view (metadata only),
     assert.deepEqual((await list(env, "?ticker=TS2")).json.events, []);
     const tst = all.json.events.find((e) => e.event_id === ids.evTst);
     assert.deepEqual(Object.keys(tst), ["event_id", "pipeline", "subject", "display_name", "ticker", "period_label", "state", "release_at", "call_at",
-      "first_take_at", "full_at", "transcript", "latest"]);
+      "first_take_at", "full_at", "transcript", "latest", "expected_date", "expected_time"]);
     assert.deepEqual(tst.transcript, { seen_at: iso(NOW - 10 * MIN), url: "https://stockanalysis.com/stocks/tst/transcripts/1-q3-2026/", source: "stockanalysis" });
     assert.equal(tst.latest.summary_id, ids.summary);
     assert.equal(tst.latest.marked_wrong, false);
@@ -578,7 +578,10 @@ test("EAPI-8: GET /v1/earnings: params, filters, the event view (metadata only),
     const v = await list(env, `?view=event&e=${ids.evTst}`);
     assert.equal(v.status, 200);
     const keys = Object.keys(v.json);
-    for (const k of ["mode", "event_id", "latest", "versions", "facts", "detail", "texts", "fires", "actions", "timing"]) assert.ok(keys.includes(k), k);
+    for (const k of ["mode", "event_id", "latest", "versions", "facts", "detail", "texts", "fires", "actions", "timing", "notice_item_id", "release_item_id"]) assert.ok(keys.includes(k), k);
+    assert.deepEqual([v.json.release_item_id, v.json.notice_item_id], [9001, null], "the event's items (the portal's item links)");
+    const ts2 = await list(env, `?view=event&e=${ids.evTs2}`);
+    assert.deepEqual([ts2.json.expected_date, ts2.json.expected_time, ts2.json.notice_item_id, ts2.json.release_item_id], ["2026-03-24", "4:30 p.m. ET", 9002, null]);
     assert.equal(v.json.versions.length, 1);
     assert.equal(v.json.versions[0].marked_wrong, true);
     assert.deepEqual(v.json.versions[0].counts, { figures_total: 2, figures_withheld: 0, quotes_total: 0, quotes_withheld: 0 });

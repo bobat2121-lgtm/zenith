@@ -5,7 +5,10 @@
 //  without earnings/. EI-5 the file's worked example passes the verifier with no failure or warning, renders exactly as
 //  the file shows it, and the CLI's check says OK on it. EI-6 the CLI lines, titles, limits, label bans, FAIL
 //  classes and reasons and WARN classes the file names are the ones the code uses. EI-7 the rules the checker enforces
-//  (card quotes, the sizing warning, entity_ok and links) are the rules the file states.
+//  (card quotes, the sizing warning, entity_ok and links) are the rules the file states. EI-8 multiples, the inclusive
+//  half unit, facts shared across bullets, dates and names, and two release copies, as the file states and the checker does.
+//  EI-10 the format choices: a gross margin computed when none is stated (the example does it), the forecast picks and
+//  the full stage's fresh choice, easy-to-miss, the balance-sheet line, and the auxiliary prints and news bullets.
 // Synthetic data only: the file's own made-up Testco example (TST, example.com).
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
@@ -88,9 +91,18 @@ test("EI-1: the file has sections 0-8 in order, and section 0 holds the saved pr
   const s1 = flat(section(MD, "## 1."));
   for (const step of ["node earnings/earnings.mjs claim E --stage S", "node earnings/earnings.mjs claim`", "event.md", "texts/INDEX.md", "format.md",
     "sheet.md", "first-take.md", ".zenith/earnings/summary.json", "node earnings/earnings.mjs check", "at most two fix rounds",
-    "node earnings/earnings.mjs submit`", "node earnings/earnings.mjs submit --final", "3 events"]) {
+    "node earnings/earnings.mjs submit`", "node earnings/earnings.mjs submit --final", "3 stages in this run"]) {
     assert.ok(s1.includes(step), `the run flow names ${step}`);
   }
+  // Where the commands run and where state lives; what the per-run limit counts, said the same way in sections 1 and
+  // 8; and what a fire run does after NOTHING DUE.
+  assert.ok(s1.includes("Run every command from the repository root (the folder that holds `earnings/`) and stay there: the CLI keeps its state in `.zenith/earnings/` under the folder it runs from"));
+  assert.ok(s1.includes("**The limit: 3 stages per run.** Each stage you claim counts as one, posted or given up: an event's first take and its full summary are two."));
+  assert.ok(s1.includes("A fire run handles its one claimed stage and stops, even when the next stage is due."));
+  const s8 = flat(section(MD, "## 8."));
+  assert.ok(s8.includes("never work on more than 3 stages in one run (each claimed stage counts as one: an event's first take and its full summary are two)"));
+  assert.ok(!/\b3 events\b/.test(flat(MD)), "the limit is never stated in events");
+  assert.ok(flat(s0).includes("`NOTHING DUE`: nothing is waiting; stop the run. In a fire run the stage was already done or the next one is not due yet: do not wait and do not claim again; a later run does the next stage."));
   // A card over its word budget is trimmed while a fix round is left, even after CHECK OK.
   assert.ok(s1.includes("After `CHECK OK` with such a warning: if a fix round is left, use it to trim, check again, then submit"));
   assert.ok(s1.includes("`words_total` or `bullet_words` warning"));
@@ -163,7 +175,7 @@ const TEXTS = [
 const SUMMARY = JSON.parse(fenced(MD, "testco-summary"));
 const CARD = fenced(MD, "testco-card");
 const claimOf = (format, event) => ({ claim_id: "00000000-0000-4000-8000-00000000e111", lease_until: "2026-11-12T22:40:00.000Z", stage: "full",
-  format, verifier_version: "ev1", event, texts: TEXTS, first_take: null, sheet: null, limits: limitsFor(format) });
+  format, verifier_version: "ev2", event, texts: TEXTS, first_take: null, sheet: null, limits: limitsFor(format) });
 const claimRoute = (claim) => ({ "POST /v1/earnings/claim": { status: 200, json: claim } });
 const verifierTexts = () => TEXTS.map(({ text_id, kind, trust, url, sha256, body, entity_ok }) => ({ text_id, kind, trust, url, sha256, body, entity_ok }));
 
@@ -300,15 +312,22 @@ test("EI-7: the rules the checker enforces are the rules the file states", () =>
   const quoted = [section(MD, "## 4."), section(MD, "## 5.")].flatMap((s) => [...prose(s).matchAll(/"([^"]*)"/g)].map((m) => m[1]));
   assert.deepEqual(quoted, ["Physical AI: ...; AI Applications: ...", "Chosen"]);
 
-  // A share the company itself states draws the sizing warning, which section 7 says needs no fix.
+  // A share the company itself states (its figure rests on a quote fact stating that share) draws no sizing warning;
+  // a share the summary computed does.
   const sized = structuredClone(SUMMARY);
   sized.bullets[3].text = sized.bullets[3].text.replace("55% of sales", "55% of revenue");
   assert.notEqual(sized.bullets[3].text, SUMMARY.bullets[3].text);
   const rs = verifySummary(sized, { event: EVENT, stage: "full", format: "coverage", texts: verifierTexts() });
   assert.deepEqual(rs.failures, []);
-  assert.deepEqual(rs.warnings.map((w) => `${w.class} b${w.bullet}`), ["sizing_comparison b4"]);
+  assert.deepEqual(rs.warnings.map((w) => `${w.class} b${w.bullet}`), []);
+  const computed = structuredClone(SUMMARY);
+  computed.bullets[1].text = computed.bullets[1].text.replace("; deployment starts", ", worth 127% of quarterly revenue; deployment starts");
+  computed.bullets[1].facts.push({ id: "deal_share", kind: "pct", value: 126.6, src: "calc", op: "ratio_pct", from: ["deal", "rev"] });
+  const rc = verifySummary(computed, { event: EVENT, stage: "full", format: "coverage", texts: verifierTexts() });
+  assert.deepEqual(rc.failures, []);
+  assert.deepEqual(rc.warnings.map((w) => `${w.class} b${w.bullet}`), ["sizing_comparison b2"]);
   const s7 = flat(section(MD, "## 7."));
-  assert.ok(s7.includes("A share the company itself states (copied from a text, such as a segment's share of revenue) may stay; this warning then needs no fix."));
+  assert.ok(s7.includes("A share the company itself states may stay: the warning is not raised when the comparison's figure rests on a quote fact whose quote states that share"));
 
   // entity_ok 0 on the release: it is still the press_release link (never a links failure), but no fact rests on it.
   const noRelease = verifierTexts().map((t) => (t.kind === "release" ? { ...t, entity_ok: 0 } : t));
@@ -326,4 +345,193 @@ test("EI-7: the rules the checker enforces are the rules the file states", () =>
   const s4 = flat(section(MD, "## 4."));
   assert.ok(s4.includes("with its y/y change in bps"));
   assert.ok(flat(section(MD, "## 6.")).includes("one line per computation (`name: inputs = result`) or methodology note (a basis change, a y/y that is not like-for-like)"));
+});
+
+test("EI-8: the file says how a multiple is written and backed, that the half unit is inclusive, that a fact serves any bullet, that dates and names need facts, and which release copy to read; the checker agrees", () => {
+  const s1 = flat(section(MD, "## 1."));
+  const s6 = flat(section(MD, "## 6."));
+  const s7 = flat(section(MD, "## 7."));
+  const run = (s, texts = verifierTexts()) => verifySummary(s, { event: EVENT, stage: "full", format: "coverage", texts });
+  const fails = (r) => r.failures.map((f) => [f.bullet, f.reason, f.snippet]);
+  const withRelease = (extra) => verifierTexts().map((t) => (t.kind === "release" ? { ...t, body: `${t.body}${extra}` } : t));
+
+  // Two copies of the release: the company's own read in full, the SEC copy to check.
+  assert.ok(s1.includes("When two copies of the release are stored (the company's own page and the SEC copy), read the company's own copy in full and use the SEC copy only to check figures and tables"));
+
+  // A figure may rest on a fact of any bullet: a forecast item reuses bullet 2's fact.
+  assert.ok(s6.includes("A figure may rest on a fact attached to any bullet. Write each fact once, with the bullet where its figure first appears"));
+  assert.ok(!s6.includes("holds the evidence for every figure of that bullet"));
+  const reuse = structuredClone(SUMMARY);
+  reuse.bullets[2].lines.push('$12.5M deal: "Deployment begins in January 2027"');
+  const ru = run(reuse);
+  assert.deepEqual(ru.failures, []);
+  assert.deepEqual(ru.verdicts.find((v) => v.id === "deal").figures, ["$12.5M", "$12.5M"]);
+
+  // A multiple: the file's own example fact backs "~12x"; a count fact does not, and the reason says so.
+  assert.ok(s6.includes("A `count` fact never backs a multiple, and a `multiple` fact backs nothing else."));
+  const example = JSON.parse(/`(\{ "id": "orders_x"[^`]*\})`/.exec(s6)[1]);
+  assert.deepEqual(example, { id: "orders_x", kind: "multiple", value: 12, quote: "widget orders grew nearly 12x year-over-year", src: "release" });
+  const texts = withRelease("\nWidget orders grew nearly 12x year-over-year.\n");
+  const multiple = (fact) => {
+    const s = structuredClone(SUMMARY);
+    s.bullets[1].text = s.bullets[1].text.replace(/\.$/, "; widget orders up ~12x y/y.");
+    if (fact) s.bullets[1].facts.push(fact);
+    return run(s, texts);
+  };
+  assert.deepEqual(multiple(example).failures, []);
+  assert.deepEqual(fails(multiple({ ...example, kind: "count" })), [[2, "multiple_uncovered", "12x"]]);
+  assert.deepEqual(fails(multiple(null)), [[2, "multiple_uncovered", "12x"]]);
+  assert.ok(s7.includes("`multiple_uncovered`: a multiple in the card (`12x`, `2-3x`) has no `multiple` fact with the same number (or range)"));
+  assert.ok(readFileSync(join(ROOT, "worker", "src", "earnings-verify.js"), "utf8").includes('"multiple_uncovered"'));
+
+  // The half-unit match is inclusive, and the more precise form passes.
+  assert.ok(s7.includes("The half-unit match is inclusive: a value exactly half a unit away passes."));
+  assert.ok(s7.includes("for a made-up table cell `9,900` under \"(in thousands)\", `$9.90M` passes (within $0.005M), just as `$9.9M` does."));
+  for (const shown of ["$9.90M", "$9.9M"]) {
+    const s = structuredClone(SUMMARY);
+    s.bullets[4].text = s.bullets[4].text.replace("; a $2.0M", `; order backlog ${shown}; a $2.0M`);
+    s.bullets[4].facts.push({ id: "backlog", kind: "money", value: 9900, unit: "USD", scale: 1000, quote: "Order backlog 9,900", src: "release" });
+    const r = run(s, withRelease("Order backlog                   9,900         7,100\n"));
+    assert.deepEqual(r.failures, [], shown);
+    assert.deepEqual(r.verdicts.find((v) => v.id === "backlog").figures, [shown]);
+  }
+
+  // A calendar date needs a date fact; a number in a name is a figure.
+  assert.ok(s7.includes("A calendar date in a bullet (`June 30`, `Aug 4`) is a figure: it needs a `date` fact (`2026-06-30`) or must go."));
+  assert.ok(s7.includes("A number that is part of a name (`Top 100`, `Model 300`) is a figure too: give it a fact or leave it out."));
+  const dated = structuredClone(SUMMARY);
+  dated.bullets[6].text = dated.bullets[6].text.replace("short-term investments $61.3M", "short-term investments $61.3M at Sept 30");
+  assert.deepEqual(fails(run(dated)), [[7, "uncovered", "Sept 30"]]);
+  dated.bullets[6].facts.push({ id: "cash_at", kind: "date", value: "2026-09-30",
+    quote: "Cash, cash equivalents and short-term investments were $61.3 million as of September 30, 2026", src: "release" });
+  assert.deepEqual(run(dated).failures, []);
+  const named = structuredClone(SUMMARY);
+  named.bullets[5].text = named.bullets[5].text.replace("second assembly line opened", "Model 300 assembly line opened");
+  assert.deepEqual(fails(run(named)), [[6, "uncovered", "300"]]);
+});
+
+test("EI-9: the file says how a range of multiples and the other written forms are read and backed, that a multiple is read from the text as stored, when a stated share draws no sizing warning, and names the CLI's version warning; the checker agrees", () => {
+  const s6 = flat(section(MD, "## 6."));
+  const s7 = flat(section(MD, "## 7."));
+  const run = (s, texts) => verifySummary(s, { event: EVENT, stage: "full", format: "coverage", texts });
+  const fails = (r) => r.failures.map((f) => [f.bullet, f.reason, f.snippet]);
+  const texts = verifierTexts().map((t) => (t.kind === "release"
+    ? { ...t, body: `${t.body}\nWidget orders grew 2-3x year-over-year. Gizmo orders grew nearly 12x year-over-year. Each Testco pod is a 10 x 12 foot module.\n` } : t));
+  const card = (shown, fact) => {
+    const s = structuredClone(SUMMARY);
+    s.bullets[1].text = s.bullets[1].text.replace(/\.$/, `; orders up ${shown} y/y.`);
+    if (fact) s.bullets[1].facts.push(fact);
+    return run(s, texts);
+  };
+
+  // A range stays a range and rests on one range fact; its top alone is no multiple.
+  assert.ok(s6.includes("A range stays a range, written `2-3x` (for \"2-3x\", \"2 to 3 times\" or \"between 2x and 3x\"); never show only one end of it."));
+  assert.ok(s6.includes("A range rests on one such fact with `range: true` and `value: [lo, hi]` (`[2, 3]` for \"grew 2-3x\")."));
+  assert.ok(s7.includes("A range (`2-3x`) needs a `multiple` fact with that same range: a range in the text never backs one of its ends, and a single multiple never backs a range."));
+  const range = { id: "orders_x", kind: "multiple", range: true, value: [2, 3], quote: "Widget orders grew 2-3x year-over-year", src: "release" };
+  assert.deepEqual(card("2-3x", range).failures, []);
+  assert.deepEqual(fails(card("3x", range)), [[2, "multiple_uncovered", "3x"]]);
+  assert.deepEqual(fails(card("3x", { ...range, range: undefined, value: 3 })), [[2, "value_mismatch", "3x"]]);
+  assert.deepEqual(fails(card("1-3x", range)), [[2, "multiple_uncovered", "1-3x"]]);
+
+  // Every written form of a multiple is one, and needs a multiple fact.
+  assert.ok(s6.includes("The checker reads `12X`, `12\u00d7`, `12 times`, `12-fold` and `12 x` in a card as multiples too: each needs a multiple fact, as `12x` does."));
+  assert.ok(s7.includes("A multiple is checked whatever its size (`3x` too) and however it is written (`12x`, `12X`, `12\u00d7`, `12 times`, `12-fold`, `1,000x`)."));
+  const gizmo = { id: "gizmo_x", kind: "multiple", value: 12, quote: "Gizmo orders grew nearly 12x year-over-year", src: "release" };
+  for (const shown of ["12X", "12\u00d7", "12 times", "12-fold", "~12x"]) {
+    assert.deepEqual(card(shown, gizmo).failures, [], shown);
+    assert.deepEqual(fails(card(shown, { ...gizmo, kind: "count" })), [[2, "multiple_uncovered", shown.replace("~", "")]], shown);
+  }
+
+  // The multiple is read from the text as stored: a re-spaced quote fails.
+  assert.ok(s7.includes("a quote re-spaced into a multiple (`10x 12` for the text's `10 x 12`) fails, and so do `24x 7`, `12x-ray` and the top of a range"));
+  const pod = { id: "pod_x", kind: "multiple", value: 10, quote: "Each Testco pod is a 10x", src: "release" };
+  assert.deepEqual(fails(card("10x", pod)), [[2, "value_mismatch", "10x"]]);
+
+  // A stated share draws no sizing warning only from its own bullet or naming its item, and not under a computed fact.
+  assert.ok(s7.includes("that fact is attached to the same bullet or the card's clause names its item (`services`), and no computed fact covers the figure."));
+  const sizing = (r) => r.warnings.filter((w) => w.class === "sizing_comparison").map((w) => w.bullet);
+  const other = structuredClone(SUMMARY);
+  other.bullets[1].text = other.bullets[1].text.replace(/\.$/, "; deal 55% of revenue.");
+  assert.deepEqual(run(other, texts).failures, []);
+  assert.deepEqual(sizing(run(other, texts)), [2], "the 55% stated for utility inspections in bullet 4 is no share stated for the deal");
+
+  // The CLI warns when the server runs another verifier.
+  assert.ok(s7.includes("`verifier_version` (from `check` only): the claim says the server runs another version of this checker than your checkout"));
+  assert.ok(CLI_SRC.includes('class: "verifier_version"'));
+});
+
+test("EI-10: the format sections say how to compute an unstated gross margin, what the auxiliary prints and news hold, how the full forecast is chosen, and what the balance sheet shows; the example and the checker agree", () => {
+  const s4 = flat(section(MD, "## 4."));
+  const s5 = flat(section(MD, "## 5."));
+  const run = (s, texts = verifierTexts()) => verifySummary(s, { event: EVENT, stage: "full", format: "coverage", texts });
+
+  // Gross margin: from the release at both stages; computed from the income statement when the release states none
+  // (from a gross profit line, or revenue less the cost lines, added up when split); "not reported" only with neither.
+  assert.ok(s4.includes("gross margin, with its y/y change in bps, taken from the release at both stages so that the first take and the full summary show the same figure."));
+  assert.ok(s4.includes("When it states none, compute it for the period and the year-ago period from the income statement, as facts on the table cells with the inputs in `detail`: gross profit / revenue (`ratio_pct`) when there is a gross profit line, else (revenue - cost of revenue, or cost of sales) / revenue (`diff`, then `ratio_pct`); a cost of revenue split into several lines with no total line is added up first (`sum`)."));
+  assert.ok(s4.includes("If the cost line is stated on a particular basis, say so in a word or two (`ex-depreciation` for costs exclusive of depreciation)."));
+  assert.ok(s4.includes("A different margin stated only on the call goes in `detail`. Only when the release shows neither a gross profit line nor a cost line, use a margin the call states, or else write `gross margin not reported`"));
+  assert.ok(!s4.includes("no cost line at all"));
+  // The example's release states no gross margin; the card shows one computed from the table, named by its basis.
+  const release = fenced(MD, "testco-release");
+  assert.ok(!/gross margin/i.test(release) && /^Cost of revenue \(exclusive of depreciation\)$/m.test(release));
+  const facts = Object.fromEntries(SUMMARY.bullets.flatMap((b) => b.facts).map((f) => [f.id, f]));
+  assert.deepEqual([facts.gp.op, facts.gm.op, facts.gm_ly.op, facts.gm_bps.op], ["diff", "ratio_pct", "ratio_pct", "diff"]);
+  assert.ok(SUMMARY.bullets[0].text.includes("gross margin ex-depreciation 64.2% (+551 bps)"));
+  assert.equal(SUMMARY.detail.filter((d) => /^gross margin Q3 202[56]\b.*=/.test(d)).length, 2);
+  // Without the cost facts the computed margin cannot pass.
+  const noCost = structuredClone(SUMMARY);
+  noCost.bullets[0].facts = noCost.bullets[0].facts.filter((f) => !["cost", "cost_ly", "gp", "gp_ly", "gm", "gm_ly", "gm_bps"].includes(f.id));
+  assert.deepEqual(run(noCost).failures.map((f) => [f.bullet, f.reason, f.snippet]), [[1, "uncovered", "64.2%"], [1, "uncovered", "+551 bps"]]);
+  // With a gross profit line, the margin is gross profit / revenue, no diff needed.
+  const gpNow = facts.rev.value - facts.cost.value, gpLy = facts.rev_ly.value - facts.cost_ly.value;
+  const gpA = gpNow.toLocaleString("en-US"), gpB = gpLy.toLocaleString("en-US");
+  const gpTexts = verifierTexts().map((t) => (t.kind === "release" ? { ...t, body: `${t.body}Gross profit                    ${gpA}         ${gpB}\n` } : t));
+  const viaGp = structuredClone(SUMMARY);
+  viaGp.bullets[0].facts = viaGp.bullets[0].facts.filter((f) => !["cost", "cost_ly"].includes(f.id)).map((f) => (
+    f.id === "gp" ? { id: "gp", kind: "money", value: gpNow, unit: "USD", scale: 1000, quote: `Gross profit ${gpA}`, src: "release" }
+      : f.id === "gp_ly" ? { id: "gp_ly", kind: "money", value: gpLy, unit: "USD", scale: 1000, quote: `Gross profit ${gpA} ${gpB}`, src: "release" } : f));
+  assert.equal(viaGp.bullets[0].facts.filter((f) => f.op === "diff").length, 1, "only the bps change is a diff");
+  assert.deepEqual(run(viaGp, gpTexts).failures, []);
+  // The example puts each computation on its own detail line: the growth figures too, and the bps change apart.
+  for (const re of [/^revenue growth: .* = \+61\.3%$/, /^robots in service growth: .* = \+44\.2%$/, /^basic weighted shares growth: .* = \+12\.1%$/,
+    /^gross margin change: 64\.24% - 58\.73% = \+5\.51 points \(\+551 bps\)$/]) {
+    assert.equal(SUMMARY.detail.filter((d) => re.test(d)).length, 1, String(re));
+  }
+  assert.deepEqual(SUMMARY.detail.filter((d) => d.split(" = ").length !== 2), [], "one computation per detail line");
+
+  // Forecast: the picks, a future dilution event, and the full stage choosing again from the release and the call.
+  assert.ok(s4.includes("backlog or RPO conversion, when a signed deal enters backlog or remaining performance obligations, a qualified pipeline,"));
+  assert.ok(s4.includes("a future dilution event (a warrant expiry, a note maturity)"));
+  assert.ok(s4.includes("No run-rate line: this period's cash, debt, FCF, share-count change and new issuance stay in bullet 7."));
+  assert.ok(s4.includes("Pick bullet 3's lines afresh from the release and the call together rather than carrying over the first take's"));
+  // Easy to miss: one item, or two. Balance sheet: the count with its change, one decimal, the FCF definition in detail.
+  assert.ok(s4.includes("One subtle item a fast reader would pass over, or two when both matter and fit the line"));
+  assert.ok(s4.includes("(say which period; its definition goes in `detail`, not the card)"));
+  assert.ok(s4.includes("the share count and its change y/y or q/q (say which count: `basic weighted shares 52.8M, +12% y/y`)"));
+  // One decimal is a rule of the whole card (section 3); section 7 says a more precise form also passes, never a shorter one.
+  assert.ok(flat(section(MD, "## 3.")).includes("**One decimal.** Amounts in millions or billions keep one decimal when the text supports it, anywhere in the card (a cell `12,040` in thousands is `$12.0M`, not `$12M`)."));
+  assert.ok(!s4.includes("keep one decimal"));
+  const s7 = flat(section(MD, "## 7."));
+  assert.ok(s7.includes("Never show fewer digits than section 3 asks (one decimal in millions or billions: `$12.0M`, not `$12M`); a more precise form passes too"));
+  assert.ok(!s7.includes("Show every digit the text supports"));
+  assert.ok(SUMMARY.bullets[6].text.includes("basic weighted shares 52.8M, +12% y/y"));
+  const oneDecimal = structuredClone(SUMMARY);
+  oneDecimal.bullets[6].text = oneDecimal.bullets[6].text.replace("; Q3 FCF", "; lease liability $12.0M; Q3 FCF");
+  oneDecimal.bullets[6].facts.push({ id: "lease", kind: "money", value: 12040, unit: "USD", scale: 1000, quote: "Lease liability 12,040", src: "release" });
+  const leaseTexts = verifierTexts().map((t) => (t.kind === "release" ? { ...t, body: `${t.body}Lease liability                 12,040        9,800\n` } : t));
+  assert.deepEqual(run(oneDecimal, leaseTexts).failures, []);
+
+  // Auxiliary: bullet 1 carries the KPI's stated target; bullet 2 is news (the KPI's target or run rate goes to bullet 1,
+  // with no blanket ban on targets), and a partner on the platform is named.
+  assert.ok(s5.includes("with its y/y, why it matters in two or three words of your own without quote marks, and its stated target, quoted, when the company gives one."));
+  assert.ok(s5.includes("such as a product launch, a partnership or deal, or a change to the company's platform. A target or run rate of bullet 1's KPI is a print: it goes in bullet 1, not here."));
+  assert.ok(!s5.includes("never a financial target"));
+
+  // Where the claim's files are, and which value an item takes when the release and the transcript differ.
+  assert.ok(flat(section(MD, "## 1.")).includes("Paths that start with `earnings/` or `.zenith/` are relative to the root; the claim's files (`event.md`, `texts/...`, `format.md`, `summary.template.json` and the others named in steps 2 and 3) are in `.zenith/earnings/`."));
+  assert.ok(!flat(MD).includes("every path in this file is relative to the root"));
+  assert.ok(flat(section(MD, "## 6.")).includes("When the release and the transcript give the same `item` different values, use the release's (section 7, `release_differs`)."));
+  assert.ok(s5.includes("When another company's models, agents or hardware arrive on the company's platform, name that partner"));
 });

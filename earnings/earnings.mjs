@@ -15,7 +15,8 @@
 //           first-take.md, summary.template.json}; prints CLAIMED ... | NOTHING DUE | CLAIMED BY ANOTHER RUN until <iso> |
 //           SUMMARIES OFF | STAGE NOT DUE (due: <stage>); exit 0
 //   node earnings/earnings.mjs check [file]     -> the server's verifier (same module) against claim.json;
-//        exit 0 ok (warnings allowed), 1 figure/quote failures only, 2 blocking
+//        exit 0 ok (warnings allowed), 1 figure/quote failures only, 2 blocking; WARN verifier_version when the
+//        claim names a server verifier other than this checkout's
 //   node earnings/earnings.mjs submit [file] [--final]
 //        -> runs check; blocking: no request; failures without --final: no request; else posts the summary;
 //           exit 0 posted, 2 not submitted or rejected, 3 not posted
@@ -28,7 +29,7 @@ import { connect as tlsConnect } from "node:tls";
 import { createGunzip, createInflate, createBrotliDecompress } from "node:zlib";
 import { join, dirname, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { verifySummary } from "../worker/src/earnings-verify.js";
+import { verifySummary, VERIFIER_VERSION } from "../worker/src/earnings-verify.js";
 import { cardMarkdown } from "../worker/src/earnings-format.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -523,6 +524,11 @@ function runCheck(file) {
   for (const f of r.blocking) lines.push(problem("FAIL", f));
   for (const f of r.failures) lines.push(problem("FAIL", f));
   for (const w of r.warnings) lines.push(problem("WARN", w));
+  // The claim names the verifier the server runs: another one here means this check may not be what the server decides.
+  if (claimed.verifier_version !== VERIFIER_VERSION) {
+    lines.push(problem("WARN", { class: "verifier_version", bullet: null, reason: "the server's verifier is not this checkout's",
+      snippet: `server ${oneLine(claimed.verifier_version, 16) || "unknown"}, checkout ${VERIFIER_VERSION}` }));
+  }
   if (r.blocking.length) {
     lines.push(`CHECK FAILED (${r.blocking.length} blocking, ${r.failures.length} figure/quote)`);
     return { code: 2, lines, claimed, summary, result: r };

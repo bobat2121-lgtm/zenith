@@ -4,8 +4,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
-import { encryptPayload, vapidHeaders, vapidKey, vapidKeysMatch, clearVapidCache, sendPush, RECORD_SIZE } from "../worker/src/webpush.js";
-import { b64uDecode, b64uEncode } from "../worker/src/push-routes.js";
+import { hookJsonImports } from "./helpers/worker-env.js";
+
+// push-routes.js reaches portal-html.js, whose holding label reads covered.json: the hook comes first.
+hookJsonImports();
+const { encryptPayload, vapidHeaders, vapidKey, vapidKeysMatch, clearVapidCache, sendPush, RECORD_SIZE } = await import("../worker/src/webpush.js");
+const { b64uDecode, b64uEncode } = await import("../worker/src/push-routes.js");
 
 const SRC = new URL("../worker/src/", import.meta.url);
 const subtle = crypto.subtle;

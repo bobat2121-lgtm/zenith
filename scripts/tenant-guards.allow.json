@@ -1,5 +1,5 @@
 {
-  "about": "Hand-kept allow-list for scripts/tenant-guards.mjs (run by npm test). It records the worker/src sites of 2026-12-03. news_binding counts every use of the name news or NEWS in code (views-page.js is a label key, not the binding). Add a file or raise a count only on purpose; lower or strike an entry when a site goes away.",
+  "about": "Hand-kept allow-list for scripts/tenant-guards.mjs (run by npm test). It records the worker/src sites of 2026-12-03, updated 2026-12-14 to main at merge (grader-fire.js, holdings.js and reroute-named.js import covered.json; auxiliary.js and ingest.js name news more often). news_binding counts every use of the name news or NEWS in code (views-page.js is a label key, not the binding). Add a file or raise a count only on purpose; lower or strike an entry when a site goes away.",
   "covered_imports": [
     "aux-route.js",
     "auxiliary.js",
@@ -7,7 +7,9 @@
     "company.js",
     "expansion-decide.js",
     "expansion.js",
+    "grader-fire.js",
     "headlines.js",
+    "holdings.js",
     "index.js",
     "ingest.js",
     "intake-trace.js",
@@ -19,6 +21,7 @@
     "records.js",
     "relations.js",
     "replay.js",
+    "reroute-named.js",
     "search.js",
     "sec-parties.js",
     "story.js",
@@ -28,12 +31,12 @@
     "tuning.js"
   ],
   "news_binding": {
-    "auxiliary.js": { "uses": 13 },
+    "auxiliary.js": { "uses": 19 },
     "brief-sections.js": { "uses": 2 },
     "brief.js": { "uses": 2 },
     "company.js": { "uses": 19 },
     "doc-store.js": { "uses": 1 },
-    "ingest.js": { "uses": 24 },
+    "ingest.js": { "uses": 28 },
     "intake-trace.js": { "uses": 3 },
     "ledger-checks.js": { "uses": 2 },
     "recall-standing.js": { "uses": 6 },

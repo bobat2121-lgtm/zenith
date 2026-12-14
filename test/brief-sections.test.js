@@ -153,7 +153,7 @@ test("brief sections: the inlined mute and twin SQL equal tuning.js MUTED_SQL an
   const src = readFileSync(new URL("../worker/src/brief-sections.js", import.meta.url), "utf8");
   const imports = [...src.matchAll(/(?:from\s+|import\()\s*"([^"]+)"/g)].map((m) => m[1]).sort();
   assert.deepEqual(imports, ["./aux-sources.json", "./lib.js", "./relations.js"]);
-  assert.ok(/^import \{ isHttpUrl \} from "\.\/lib\.js";$/m.test(src) && !/^import .*(relations\.js|aux-sources)/m.test(src),
+  assert.ok(/^import \{ isHttpUrl, movedOffSql \} from "\.\/lib\.js";$/m.test(src) && !/^import .*(relations\.js|aux-sources)/m.test(src),
     "lib.js is the only static import, so the default brief never loads the JSON bundles");
   assert.ok(!/tuning\.js|delivery\.js|discord\.js/.test(src.replace(/^\s*\/\/.*$/gm, "")));
 });

@@ -100,6 +100,11 @@ export const wideNetKeys = (covered = COVERED, aux = AUX) =>
 // doubled), so no bound parameter is added to the statement that uses it.
 export const wideNetListSql = (keys = wideNetKeys()) =>
   (keys.length ? `(${keys.map((k) => `'${String(k).replaceAll("'", "''")}'`).join(", ")})` : null);
+// The covered lane's counterparty keys that are official records
+// (isRecordSource) and not wide-net, sorted: on Latest (dup-fold.js tier) a
+// record ranks with the company's own lane as a story's card.
+export const recordCounterpartyKeys = (covered = COVERED) =>
+  Object.keys(covered?.counterparty || {}).filter((k) => isRecordSource(k) && !isWideNetSource(k, covered)).sort();
 // " AND <col> NOT IN (<keys>)", or "" with no wide-net key (the statement is
 // then today's text): a read that leaves the wide-net rows out.
 export const notWideNetSql = (col = "source_key", keys = wideNetKeys()) => {

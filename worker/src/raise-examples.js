@@ -56,10 +56,9 @@ const scoreOf = (x) => (x === null || x === undefined || x === "" || typeof x ==
 // 0 for a label that is not a raise or a card without a score. Grading direction (2026-12-02): a Too low stored with an
 // owner 1-100 grade (raise.js isDirectionRow) moved its card by the grade's own distance, max(0, grade - score), as the
 // lift counts an owner grade; every other row (a label alone, or High / Medium with a grade) as before.
-// The rank stored and served with such a row is still RAISE_RANK.too_low (70: the table's CHECK allows 70 or 90 only),
-// not the grade, so it can overstate the owner's number (a 45 over Claude's 33 reads "too_low, rank 70"); its residual
-// column holds the real distance. Harmless while RAISE_EXAMPLES=record (nothing served); before the block is served
-// to the grader (RAISE_EXAMPLES=on), the owner decides whether a direction row is served, and with what number.
+// The rank stored with such a row is still RAISE_RANK.too_low (70: the table's CHECK allows 70 or 90 only), not the
+// grade, and its residual column holds the real distance. When served (RAISE_EXAMPLES=on, or a replay arm), a row with
+// the owner's number is served at that number (servedRank), so "a 45 over Claude's 33" reads rank 45, not 70.
 export function raiseResidual(label, score, ownerScore = null) {
   const s = scoreOf(score);
   if (!RAISE_LABELS.includes(label) || !Number.isFinite(s)) return 0;
@@ -231,7 +230,7 @@ const poolSql = (pipeline) => {
   UNION
   SELECT id FROM raise_examples WHERE pipeline = '${pipeline}' AND universe_id = ?1 AND source_key IN (SELECT value FROM json_each(?4)))
 SELECT x.id, x.feedback_id, x.item_id, x.subject, x.subject_name, x.source_key, x.event_type, x.label, x.rank, x.seen_score, x.seen_band,
-       x.residual, x.headline, x.title, x.labelled_at, f.note, f.reason
+       x.residual, x.headline, x.title, x.labelled_at, f.note, f.reason, f.owner_score
   FROM pick p CROSS JOIN raise_examples x ON x.id = p.id JOIN ${labels} f ON f.id = x.feedback_id
  WHERE x.at <= ?2
    AND NOT EXISTS (${later})
@@ -401,12 +400,21 @@ export function pickRaises(items, pool, { pipeline, golden = new Set(), twins = 
   return { chosen: [...chosen], records, subjects };
 }
 
+// The rank an example is served with. The stored rank is 70 or 90 (the column CHECK) and the table refuses updates, so a
+// raise stored with the owner's 1-100 number (a Too low by direction, or a High or Medium from the slider) is served at
+// that number, read from its label row (for a direction row it equals the score seen plus the stored residual); a
+// label alone keeps its stored rank.
+export function servedRank(x) {
+  const o = x?.owner_score;
+  return Number.isInteger(o) && o >= 1 && o <= 100 ? o : x.rank;
+}
+
 // One served example, at most EXAMPLE_BYTES of JSON: a shorter note first, then a shorter text.
 function exampleOf(x, pipeline) {
   const day = typeof x.labelled_at === "string" ? x.labelled_at.slice(0, 10) : "";
   const e = { id: x.id, feedback_id: x.feedback_id, item_id: x.item_id, subject: x.subject,
     subject_name: pipeline === "aux" ? cleanText(x.subject_name, NAME_CHARS) : null, source_key: x.source_key,
-    event_type: typeof x.event_type === "string" && EVENT_RE.test(x.event_type) ? x.event_type : null, label: x.label, rank: x.rank,
+    event_type: typeof x.event_type === "string" && EVENT_RE.test(x.event_type) ? x.event_type : null, label: x.label, rank: servedRank(x),
     seen_score: x.seen_score, seen_band: x.seen_band, labelled_on: DAY_RE.test(day) ? day : null,
     text: cleanText(x.headline, TEXT_CHARS) ?? cleanText(x.title, TEXT_CHARS) ?? "", note: cleanText(x.note, NOTE_CHARS),
     reason: LABEL_REASONS.includes(x.reason) ? x.reason : null };

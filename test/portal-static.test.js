@@ -5,6 +5,10 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { loadWorkerModule, pfetch, sessionEnv, sessionCookie } from "./helpers/portal.js";
+import { hookJsonImports } from "./helpers/worker-env.js";
+
+// portal-html.js's holding label reads covered.json: direct imports of the portal modules need the hook.
+hookJsonImports();
 import { ICONS } from "../worker/src/portal-icons.generated.js";
 
 const { worker } = await loadWorkerModule();

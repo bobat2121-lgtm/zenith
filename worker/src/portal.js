@@ -14,7 +14,7 @@ import { portalAuth, portalMode, whoForPortal, mintSession, sessionSetCookie, se
 import { sameOrigin, parseLabelBody } from "./mobile.js";
 import { tokenMatches } from "./lib.js";
 import { labelFor } from "./score-bands.js";
-import { fmtEt } from "./et.js";
+import { fmtEt, etToUtc } from "./et.js";
 import { html, safeReturn, TICKER_RE } from "./portal-html.js";
 import { page, htmlResponse, messagePage, errorPage, newNonce, portalHeaders } from "./portal-shell.js";
 import { staticResponse } from "./portal-static.js";
@@ -32,6 +32,9 @@ import { recsView } from "./portal-recs.js";
 import { ownerScale } from "./portal-grade.js";
 import { coverageView, auxView } from "./portal-feed.js";
 import { logoRoute } from "./portal-logo.js"; // Eclipse: approved logos (GET /p/logo, /p/logo/<key>), reads only
+// Earnings summaries (switch EARNINGS): the list and event pages; the read and action handlers arrive as deps.earnings.
+import { earningsView } from "./portal-earnings.js";
+import { earningsOn } from "./earnings-mode.js";
 
 // One line per view; each later part replaces its own line (and adds one import).
 export const VIEWS = {
@@ -48,6 +51,7 @@ export const VIEWS = {
   item: itemView,
   archive: archiveView,
   recs: recsView,
+  earnings: earningsView,
 };
 
 // Every path the portal serves: { method, path } plus how it is handled. A path
@@ -67,11 +71,13 @@ export const ROUTES = [
   { method: "GET", path: "/p/item", view: "item" },
   { method: "GET", path: "/p/archive", view: "archive" },
   { method: "GET", path: "/p/recs", view: "recs" },
+  { method: "GET", path: "/p/earnings", view: "earnings", earnings: "page" },
   { method: "GET", path: "/p/logo", logo: true },
   { method: "GET", path: "/p/logo/:key", logo: true },
   { method: "POST", path: "/p/api/feedback", api: "coverage" },
   { method: "POST", path: "/p/api/aux-feedback", api: "aux" },
   { method: "POST", path: "/p/api/recs/decide", recs: "decide" },
+  { method: "POST", path: "/p/api/earnings", earnings: "action" },
   { method: "GET", path: "/p/api/push/key", push: "key" },
   { method: "POST", path: "/p/api/push/subscribe", push: "subscribe" },
   { method: "POST", path: "/p/api/push/unsubscribe", push: "unsubscribe" },
@@ -201,7 +207,8 @@ function logout(request, url, mode) {
 async function pair(request, env, url, auth, deps, now) {
   if (auth.mode !== "session") return notFound();
   const nonce = newNonce();
-  const done = (body) => htmlResponse(page({ title: "Pair a device", active: "", body, nonce, mode: auth.mode, recs: deps.recsOn === true }), nonce);
+  const done = (body) => htmlResponse(page({ title: "Pair a device", active: "", body, nonce, mode: auth.mode, recs: deps.recsOn === true,
+    earnings: earningsOn(env) }), nonce);
   if (request.method !== "POST") {
     const res = done(html`<p>A pairing code signs in one more device (for example this phone's home-screen app). It works once, for 10 minutes.</p>
 <form class="pair" method="post" action="${ROUTES.find((x) => x.pair).path}"><button type="submit">Make a pairing code</button></form>`);
@@ -293,6 +300,92 @@ async function recsDecide(request, url, auth, deps) {
   }
 }
 
+// --- Earnings owner actions (switch EARNINGS; the router answers an unknown path while it is off) -----------------
+// JSON or a native form. The body passed on holds the allowed keys only: action, event_id and summary_id (integers
+// when they read as one; anything else is passed as given and refused by the handler), url, kind, note, and call_at
+// (JSON) or call_at_et (a form's datetime-local, read as New York wall time, sent as ISO). The handler
+// (earnings-actions.js earningsAction) arrives as deps.earnings.action and records the portal channel.
+const ACTION_KEYS = ["action", "url", "kind", "note"];
+const asInt = (v) => (typeof v === "string" && /^\s*\d{1,15}\s*$/.test(v) ? Number(v) : v);
+const ET_LOCAL = /^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2})(?::\d{2})?$/;
+function earningsBody(raw, type) {
+  const body = {};
+  for (const k of ACTION_KEYS) if (raw[k] !== undefined) body[k] = raw[k];
+  if (raw.event_id !== undefined) body.event_id = asInt(raw.event_id);
+  if (raw.summary_id !== undefined) body.summary_id = asInt(raw.summary_id);
+  if (type === "json") {
+    if (raw.call_at !== undefined) body.call_at = raw.call_at;
+  } else if (raw.call_at_et !== undefined) {
+    const m = ET_LOCAL.exec(String(raw.call_at_et).trim());
+    const ms = m && Number(m[2]) < 24 && Number(m[3]) < 60 ? etToUtc(m[1], Number(m[2]), Number(m[3])) : NaN;
+    body.call_at = Number.isFinite(ms) ? new Date(ms).toISOString() : String(raw.call_at_et);
+  }
+  return body;
+}
+
+// The body cap, the same 8 KiB as POST /v1/earnings/action (earnings-actions.js ACTION_BODY_MAX; a test holds them
+// equal, as this file does not import that module). A declared Content-Length over it is refused before any read; an
+// undeclared body is read in chunks and dropped once past it. -> { raw } | { tooLarge: true } | {} (unreadable).
+export const EARN_BODY_MAX = 8 * 1024;
+async function readEarningsBody(request, kind) {
+  const declared = request.headers.get("content-length");
+  if (declared != null && /^\d+$/.test(declared.trim()) && Number(declared) > EARN_BODY_MAX) return { tooLarge: true };
+  try {
+    const chunks = [];
+    let n = 0;
+    if (request.body) {
+      const reader = request.body.getReader();
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        n += value.byteLength;
+        if (n > EARN_BODY_MAX) {
+          try { await reader.cancel(); } catch { /* closed */ }
+          return { tooLarge: true };
+        }
+        chunks.push(value);
+      }
+    }
+    const buf = new Uint8Array(n);
+    let o = 0;
+    for (const c of chunks) { buf.set(c, o); o += c.byteLength; }
+    const text = new TextDecoder().decode(buf);
+    const raw = kind === "form" ? Object.fromEntries(new URLSearchParams(text)) : JSON.parse(text);
+    return raw && typeof raw === "object" && !Array.isArray(raw) ? { raw } : {};
+  } catch {
+    return {};
+  }
+}
+
+async function earningsPost(request, url, auth, deps) {
+  if (!sameOrigin(request, url)) return forbiddenJson();
+  const type = contentType(request);
+  if (!type) return unsupported();
+  const { raw: read, tooLarge } = await readEarningsBody(request, type);
+  if (tooLarge) {
+    return type === "form" ? messagePage("Not saved", "Not saved: body over 8 KB.", 413, { link: [pathOf("earnings"), "Back"] })
+      : jsonP({ error: "body over 8 KB" }, 413);
+  }
+  if (!read) return type === "form" ? messagePage("Not saved", "Not saved: unreadable form.", 400) : jsonP({ error: "body must be JSON" }, 400);
+  const handler = deps.earnings && typeof deps.earnings.action === "function" ? deps.earnings.action : null;
+  if (!handler) return jsonP({ error: "earnings unavailable" }, 500);
+  const body = earningsBody(read, type);
+  // Back to the event page, built from the integer only.
+  const back = Number.isSafeInteger(body.event_id) && body.event_id > 0 ? `/p/earnings?e=${body.event_id}` : pathOf("earnings");
+  let res;
+  try {
+    res = await handler(body, await whoForPortal(auth, request));
+  } catch {
+    console.error("portal view failed", "earnings-action");
+    return type === "form" ? errorPage() : jsonP({ error: "not saved" }, 500);
+  }
+  if (type === "json") return withPortalHeaders(res);
+  if (res.status >= 200 && res.status < 300) return redirect(back, 303);
+  let err = `HTTP ${res.status}`;
+  try { err = (await res.json()).error || err; } catch { /* keep */ }
+  return messagePage("Not saved", `Not saved: ${err}`, res.status, { link: [back, "Back"] });
+}
+
 // --- Views --------------------------------------------------------------------------
 async function renderView(name, request, env, url, auth, deps, now) {
   const view = VIEWS[name];
@@ -300,12 +393,12 @@ async function renderView(name, request, env, url, auth, deps, now) {
   let res;
   try {
     const vctx = { env, url, request, auth, who: await whoForPortal(auth, request), tickers: deps.tickers || [], muted: deps.muted, wide: deps.wide, now, nonce,
-      recsOn: deps.recsOn === true, grade: deps.ownerOn === true ? ownerScale() : null, feeds: deps.feeds || null };
+      recsOn: deps.recsOn === true, grade: deps.ownerOn === true ? ownerScale() : null, feeds: deps.feeds || null, earnings: deps.earnings || null };
     const out = await view(vctx);
     const status = out?.status || 200;
     // head and rail: the feed tabs' For You / Latest switch and their right rail (counts and Next up).
     const doc = page({ title: out?.title, active: out?.active ?? name, body: out?.body, nonce, mode: auth.mode,
-      recs: deps.recsOn === true, head: out?.head || "", rail: out?.rail || "", now });
+      recs: deps.recsOn === true, head: out?.head || "", rail: out?.rail || "", now, earnings: earningsOn(env) });
     res = htmlResponse(request.method === "HEAD" ? null : doc, nonce, status);
   } catch {
     console.error("portal view failed", name);
@@ -321,7 +414,8 @@ async function renderView(name, request, env, url, auth, deps, now) {
 // --- Router -------------------------------------------------------------------------
 // deps: { feedback(body, who), auxFeedback(body, who), tickers, muted, wide (phase 5: the wide-net keys as an SQL
 // list, records.js wideNetListSql), ctx, now?, fetchImpl?, recDecide(body, who)?, recsOn?, ownerOn?,
-//         feeds? { coverage(qs), aux(qs) } (the /v1/feed and /v1/aux/feed handlers, for the Coverage and Auxiliary tabs) }
+//         feeds? { coverage(qs), aux(qs) } (the /v1/feed and /v1/aux/feed handlers, for the Coverage and Auxiliary tabs),
+//         earnings? { get(qs), action(body, who) } (the GET /v1/earnings read handler and the owner-action handler) }
 export async function portal(request, env, url, deps = {}) {
   if (url.pathname.startsWith("/s/")) return staticResponse(request, url, env);
   const now = typeof deps.now === "function" ? deps.now() : Date.now();
@@ -343,6 +437,8 @@ export async function portal(request, env, url, deps = {}) {
   }
 
   if (!hits.length) return notFound();
+  // EARNINGS off: the earnings paths answer as an unknown path, for every method, with no statement.
+  if (hits.some((h) => h.r.earnings) && !earningsOn(env)) return notFound();
   const method = request.method === "HEAD" ? "GET" : request.method;
   const hit = hits.find((h) => h.r.method === method);
   if (!hit) {
@@ -358,6 +454,7 @@ export async function portal(request, env, url, deps = {}) {
   if (r.pair) return pair(request, env, url, auth, deps, now);
   if (r.api) return label(r.api, request, url, auth, deps);
   if (r.recs) return recsDecide(request, url, auth, deps);
+  if (r.earnings === "action") return earningsPost(request, url, auth, deps);
   if (r.push) return pushRoute(r.push, request, env, url, auth, { now });
   if (r.logo) {
     const res = await logoRoute(env, url, param, (extra) => portalHeaders(null, extra));

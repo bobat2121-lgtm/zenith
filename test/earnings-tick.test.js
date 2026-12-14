@@ -267,18 +267,24 @@ test("ED-7 (tick): an EX-99.3 with no description costs one sec.gov request and 
   }
 });
 
-test("remarks of a watch with no transcript source are full-source text: the event goes straight to transcript_found", async () => {
-  for (const [watch, state] of [["ts2", "transcript_found"], ["tst", "released"]]) {
+test("remarks of a watch with no transcript source that name the company are full-source text: the event goes straight to transcript_found", async () => {
+  // remarksHtml() names "Testco" only: it passes the company check for TST and fails it for TS2 ("Testco Two").
+  const named = remarksHtml("Prepared remarks of the Testco Two fourth quarter 2025 earnings call.");
+  for (const [i, [watch, remarks, entity, state]] of [["ts2", named, 1, "transcript_found"], ["ts2", remarksHtml(), 0, "released"],
+    ["tst", remarksHtml(), 1, "released"]].entries()) {
     const env = newEnv();
-    const f = filing(watch === "ts2" ? 81 : 82);
+    const f = filing(81 + i);
     addItem(env.DB, { source_key: `edgar_${watch}`, ticker: watch.toUpperCase(), title: "Testco Two Inc.: 8-K [Items 2.02, 9.01] filed 2026-11-10", url: f.filingUrl,
       nm_first_seen: REL, ingested_at: REL });
     const fetchImpl = stub({ [f.indexUrl]: { body: index(f, [{ type: "EX-99.2", description: "Prepared remarks", file: "ex992.htm" }]) },
-      [`${f.folder}ex991.htm`]: { body: releaseHtml({ headline: "Testco Two Reports Fourth Quarter 2025 Results" }) }, [`${f.folder}ex992.htm`]: { body: remarksHtml() } });
+      [`${f.folder}ex991.htm`]: { body: releaseHtml({ headline: "Testco Two Reports Fourth Quarter 2025 Results" }) }, [`${f.folder}ex992.htm`]: { body: remarks } });
     await tick(env, fetchImpl);
     const [ev] = events(env);
-    assert.equal(ev.state, state, watch);
-    assert.equal(ev.transcript_seen_at != null, state === "transcript_found");
+    const label = `${watch} remarks entity_ok ${entity}`;
+    assert.deepEqual(texts(env).map((t) => [t.kind, t.entity_ok]), [["release", 1], ["remarks", entity]], label);
+    // Remarks that fail the company check are stored (first-take context) but never make the event transcript_found.
+    assert.equal(ev.state, state, label);
+    assert.equal(ev.transcript_seen_at != null, state === "transcript_found", label);
     assert.equal(ev.poll_next_at == null, watch === "ts2", "a watch with no source never polls; one with a source keeps polling");
   }
 });
@@ -541,7 +547,7 @@ test("house: expected events with no release in 14 days close, releases with no 
   insertRow(env.DB, "earnings_candidates", rows.candidate({ watch_id: env.tst, item_id: 1, next_at: iso(NOW + DAY), created_at: iso(NOW - 49 * HOUR) }));
   insertRow(env.DB, "earnings_candidates", rows.candidate({ watch_id: env.tst, item_id: 2, next_at: iso(NOW + DAY), created_at: iso(NOW - 47 * HOUR) }));
   const r = await tick(env);
-  assert.deepEqual(r.house, { closed: 1, missing: 1, expired: 1, changed: true });
+  assert.deepEqual(r.house, { closed: 1, missing: 1, expired: 1, reopened: 0, changed: true });
   assert.deepEqual(events(env).map((e) => [e.period_key, e.state]), [["N2026-10-20", "closed"], ["N2026-10-30", "expected"], ["FY2026Q2", "transcript_missing"], ["FY2026Q3", "released"]]);
   assert.deepEqual(q(env, "SELECT status FROM earnings_candidates ORDER BY id").map((c) => c.status), ["expired", "pending"]);
 });

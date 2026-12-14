@@ -10,12 +10,13 @@
 //     forms carry ids in data-* attributes and hidden inputs.
 //   - Links: safeHref (http and https only), tickerHref (/p/c/<T> for a
 //     well-formed ticker only), safeReturn (a /p/ path only).
-// Imports only mobile.js, lib.js, et.js and rubric.generated.js (the covered names; already in the brief's import
-// closure), the portal import rule, S18.
+// Imports only mobile.js, lib.js, et.js, rubric.generated.js (the covered names; already in the brief's import
+// closure) and holdings.js (the display-time holding label; covered.json only), the portal import rule, S18.
 import { esc as mobileEsc } from "./mobile.js";
 import { isHttpUrl } from "./lib.js";
 import { etParts, etToUtc, addDays, fmtDay } from "./et.js";
 import { COVERED_NAMES } from "./rubric.generated.js";
+import { holdingFor, holdingKeyOf, labelText } from "./holdings.js";
 
 export const esc = mobileEsc;
 
@@ -129,6 +130,9 @@ export function rangeControl(range, basePath, maxDaysOrKeep, keepArg) {
 //   kind "coverage": row has id (or item_id), ticker, grade_ticker, title (or headline), headline_tag?, url, score, band,
 //     event_type, why, role, source_key, nm_first_seen, read_source, label, owner_score?. A row's note_hook is not drawn
 //     (owner, 2026-12-02: it mostly repeated the why); it stays in the stored grade and the /v1/item JSON.
+//     holding?: the card's holding short name (or null), when the caller computed it (the /v1/feed JSON); else it is
+//     computed here from orig_title (the stored original title; title when absent), source_key and the ticker
+//     (holdings.js). The title is drawn with the "[<holding>] " label in front (display only).
 //   kind "aux": row has id (or item_id), entity_name (or entity), entity_key?, status?, title, url, score, band,
 //     event_type, why, source_key, nm_first_seen, label, owner_score?.
 //   extra: { badges: [string], meta: [string] }, plain strings (escaped), drawn as tags.
@@ -154,7 +158,8 @@ export const zoneFor = (v) => ZONES.find((z) => v >= z.lo && v <= z.hi) || null;
 export const zoneLine = (z) => (z ? `${z.lo}-${z.hi} · ${z.text}` : "");
 
 const BAND_WORD = { lead: "Lead", digest: "Digest", borderline: "Borderline", reject: "Reject", duplicate: "Duplicate", covered: "Covered" };
-const ROLE_TAG = { relationship: "Partner", customer: "Customer", program: "Program", rival: "Rival", index_event: "Index" };
+// "holding": a row from a covered fund's holding key (holdings.js), shown as Holding instead of Partner.
+const ROLE_TAG = { relationship: "Partner", customer: "Customer", program: "Program", rival: "Rival", index_event: "Index", holding: "Holding" };
 const EVENT_WORD = {
   order: "Order", acquisition: "Acquisition", regulatory: "Regulation", insider_trade: "Insider trade", earnings_date: "Earnings date",
   product: "Product", commentary: "Commentary", deployment: "Deployment", pre_award: "Pre-award", contract: "Contract", layoffs: "Cost cuts",
@@ -190,7 +195,8 @@ export function coName(ticker) {
 }
 
 // The source in plain words: never the raw key. status: an aux row's status; role: a coverage row's source role.
-const ROLE_SOURCE = { relationship: "Partner news", customer: "Customer news", program: "Program news", rival: "Rival news", index_event: "Index news" };
+const ROLE_SOURCE = { relationship: "Partner news", customer: "Customer news", program: "Program news", rival: "Rival news", index_event: "Index news",
+  holding: "Holding news" };
 export function sourceLabel(key, { status = null, role = null } = {}) {
   const raw = String(key ?? "");
   const k = raw.toLowerCase();
@@ -285,13 +291,18 @@ export function itemCard(row, { kind = "coverage", now = Date.now(), extra = {},
   const id = Number(row.item_id ?? row.id);
   const itemId = Number.isInteger(id) ? id : "";
   const href = safeHref(row.url);
-  const title = row.title || row.headline || "(untitled)";
   const shownTicker = row.grade_ticker || row.ticker || "";
+  // The holding label (holdings.js): never on an aux card; from the caller's holding, else from the stored original title.
+  const holding = aux ? null : Object.prototype.hasOwnProperty.call(row, "holding") ? (typeof row.holding === "string" && row.holding ? row.holding : null)
+    : holdingFor({ ticker: row.ticker, grade_ticker: row.grade_ticker, source_key: row.source_key, title: Object.prototype.hasOwnProperty.call(row, "orig_title") ? row.orig_title : row.title });
+  const plainTitle = row.title || row.headline || "(untitled)";
+  const title = holding ? labelText(plainTitle, holding, shownTicker) : plainTitle;
+  const role = !aux && row.role && holdingKeyOf(row.source_key, shownTicker) ? "holding" : row.role;
   const tHref = aux ? null : tickerHref(shownTicker);
   const entity = aux ? String(row.entity_name || row.entity || "") : "";
   const name = aux ? entity : coName(shownTicker) || shownTicker;
   const seen = Date.parse(row.nm_first_seen || "");
-  const src = sourceLabel(row.source_key, { status: aux ? row.status ?? null : null, role: aux ? null : row.role ?? null });
+  const src = sourceLabel(row.source_key, { status: aux ? row.status ?? null : null, role: aux ? null : role ?? null });
   const srcLine = [src, Number.isFinite(seen) ? shortAge(now - seen) : ""].filter(Boolean).join(" · ");
   const score = row.score !== null && row.score !== undefined && row.score !== "" && Number.isFinite(Number(row.score)) ? Number(row.score) : null;
   const zone = score !== null ? zoneFor(Math.min(100, Math.max(1, Math.round(score)))) : null;
@@ -311,7 +322,7 @@ export function itemCard(row, { kind = "coverage", now = Date.now(), extra = {},
   };
   if (row.headline_tag) tag(String(row.headline_tag));
   tag(eventWord(row.event_type));
-  if (!aux && row.role) tag(ROLE_TAG[row.role] || "Counterparty");
+  if (!aux && role) tag(ROLE_TAG[role] || "Counterparty");
   for (const b of Array.isArray(extra.badges) ? extra.badges : []) tag(b, "badge");
   for (const m of Array.isArray(extra.meta) ? extra.meta : []) tag(m, /^event /.test(String(m)) ? "when" : "m");
   if (row.read_source === 0) tag("Source not read", "q");

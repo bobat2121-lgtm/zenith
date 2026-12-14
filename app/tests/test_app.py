@@ -1163,6 +1163,15 @@ class TuningFunctions(unittest.TestCase):
         self.assertFalse(zf.calibration_empty(cov, aux, reasons))
         self.assertTrue(zf.calibration_empty({"all_time": summary(0, 0, 0, 0)}, None, {"stale": 0}))
         self.assertFalse(zf.calibration_empty(None, None, {"stale": 1}))
+        # The honest calibration: judged by your number; the Your number rows only where you gave numbers.
+        self.assertFalse(zf.calibration_by_owner(cov, aux))
+        self.assertEqual(zf.calibration_number_rows(cov, aux), [])
+        honest = {"judged_by": "owner", "all_time": {"numbered": {"n": 3, "mean_signed": -7.3, "mean_abs": 12.5, "within_10": 1, "within_10_pct": 33}}}
+        self.assertTrue(zf.calibration_by_owner(honest, None))
+        self.assertEqual(zf.calibration_number_rows(honest, {"all_time": {"numbered": {"n": 0}}}),
+                         [["Coverage", 3, "-7.3", 12.5, "1 (33%)"]])
+        self.assertEqual(zf.calibration_number_rows({"all_time": {"numbered": {"n": 2, "mean_signed": 4, "mean_abs": 4, "within_10": 2,
+                                                                                "within_10_pct": 100}}}, None)[0][2], "+4")
 
     def test_html_table_escapes(self):
         out = zf.html_table(["<h>", "T"], [["<td>", "Red <b>x</b>"]], wrap=1)
