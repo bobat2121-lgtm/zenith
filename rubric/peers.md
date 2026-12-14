@@ -271,7 +271,7 @@ Direction: **+** partner / customer / validation · **−** competitor · **±**
 
 ### Motorola Solutions (MSI)
 - **Reads through to:** EVLV + (OEM partner reselling Motorola-branded CWD built on Evolv Express); AXON − (Main platform rival: body cams, evidence, CAD, ALPR, DFR drones); ONDS − (D-Fend acquisition ($1.5B, 2026) competes with Sentrycs cyber-takeover C-UAS)
-- **Matters:** Concealed-weapons-detection deals (credit EVLV), body-camera/evidence/CAD wins or losses vs Axon, Vigilant ALPR contracts (REKR, SSTI), D-Fend closing and C-UAS orders, DFR acquisitions.
+- **Matters:** Concealed-weapons-detection deals (credit EVLV), body-camera/evidence/CAD wins or losses vs Axon, Vigilant ALPR contracts (REKR, SSTI), D-Fend closing and C-UAS orders, U.S. military or federal counter-UAS contract awards to D-Fend or Motorola with a value or ceiling of about $100M or more (an IDIQ, production or program award) (owner:2026-12-14: Lead 90-94, about 92; D-Fend competes with Ondas Sentrycs and Axon Dedrone; D-Fend is a Motorola Solutions company, so a D-Fend item takes this entry, this band and its Reads through to line), DFR acquisitions.
 - **Usually noise:** LMR and APX radio orders, international P25 networks, dividends, buybacks, generic AI-assistant product launches.
 
 ### Nauticus Robotics (KITT)
