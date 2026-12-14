@@ -45,6 +45,26 @@ test("the D-Fend owner band is a floor, and the 1.8 mechanism never caps a highe
   assert.match(mechanism, /the band is a floor, never a cap; an event this ladder scores above the band keeps the ladder's score/);
 });
 
+test("a D-Fend item scores no lower than as D-Fend itself: the Motorola entry only adds", () => {
+  const rule = aux.split("\n").find((l) => l.startsWith("- **Subsidiaries are their own entity**"));
+  assert.match(rule, /scores the higher of two gradings: under the Motorola Solutions entry[^.]*and as D-Fend, its own entity sized against itself/);
+  assert.match(rule, /the entity written is "Motorola Solutions" and `reads_through` comes from its line/);
+});
+
+test("the D-Fend award band holds through the first 21 days, and the AXON link names counter-UAS", () => {
+  const msi = peers.find((p) => p.key === "motorola");
+  assert.match(msi.matters, /owner:2026-12-14: Lead, at least 90, about 92 for an award near \$200M, with no section 5 age deduction when first seen within 21 days of the award/);
+  const age = aux.split("\n").find((l) => l.startsWith("- **The clock is first sighting**"));
+  assert.match(age, /4-21 days: -5 to -10, with the original date in `why`, unless a band that covers the event waives it \(a peers\.md owner band with its own timeliness rule, section 3/);
+  const mechanism = aux.split("\n").find((l) => l.startsWith("- **peers.md overrides this ladder for its company.**"));
+  assert.match(mechanism, /that rule replaces section 5's age deduction for the event/);
+  const axon = msi.reads_through.find((r) => r.ticker === "AXON");
+  assert.equal(axon.direction, "-");
+  assert.match(axon.why, /counter-UAS \(D-Fend vs Dedrone\)/);
+  assert.match(grepPeer("Motorola Solutions"), /AXON − \([^)]*counter-UAS \(D-Fend vs Dedrone\)\)/);
+  assert.match(aux, /a ticker the entity's peers\.md Reads through to line already lists keeps that line's direction/);
+});
+
 test("a D-Fend press-list item is routed to Auxiliary under Motorola Solutions with AXON and ONDS", () => {
   assert.deepEqual(COVERED.counterparty.motorola_dfend, { role: "rival", affects: ["AXON", "ONDS"] });
   assert.deepEqual(auxRoute("motorola_dfend"), auxRoute("motorola"), "the same entity, name and status as the Motorola newsroom");
