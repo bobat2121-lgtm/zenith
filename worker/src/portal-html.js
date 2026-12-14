@@ -349,23 +349,27 @@ ${row.why ? html`<p class="why">${row.why}</p>` : ""}
 <div class="foot">${tags}<button type="button" class="gbtn" aria-expanded="false" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 12h16"/><circle cx="14" cy="12" r="3" fill="currentColor" stroke="none"/></svg><span>${graded ? "Edit grade" : "Grade"}</span></button></div>
 ${gradePanel({ aux, itemId, shownTicker, endpoint, returnTo, score, ownerScore, name: aux ? entity : shownTicker })}
 <p class="status" aria-live="polite">${label && !graded ? `Labelled ${LABEL_WORD[label] || label.replace("_", " ")}` : ""}</p>
-${remove === true && (label || graded) && itemId !== "" ? removeControl({ aux, itemId, shownTicker, label, ownerScore, returnTo }) : ""}</div></article>`;
+${remove === true && (label || graded) && itemId !== "" ? removeControl({ aux, itemId, shownTicker, label, ownerScore, returnTo, now }) : ""}</div></article>`;
 }
 
 // The Remove label control (LABEL_REMOVE): a native form inside <details>, so the confirm needs no JavaScript and works
 // in the home-screen app (no window.confirm). It posts to /p/api/label-remove, which removes the label in force on the
 // card (label-remove.js; the label is a guard against a stale page) and answers 303 to the card's place on the page.
 // The card then shows its earlier label or grade, or none; the item's history keeps the removed one, marked removed.
+// shown_at (the page's time) makes a second submit of the same form a refusal, never a second removal. The return
+// place keeps the #card anchor only while it still passes safeReturn (a long return path drops the anchor).
 export const REMOVE_PATH = "/p/api/label-remove";
 const LABEL_TITLE = { high: "High", medium: "Medium", low: "Low", noise: "Noise", too_high: "Too high", too_low: "Too low" };
-export function removeControl({ aux, itemId, shownTicker, label, ownerScore, returnTo }) {
+export function removeControl({ aux, itemId, shownTicker, label, ownerScore, returnTo, now = Date.now() }) {
   const what = ownerScore !== null && ownerScore !== undefined ? `grade of ${ownerScore}` : `${LABEL_TITLE[label] || String(label).replace("_", " ")} label`;
   const back = safeReturn(returnTo);
-  const ret = back.includes("#") ? back : `${back}#${aux ? "a" : "i"}${itemId}`;
+  const anchored = `${back}#${aux ? "a" : "i"}${itemId}`;
+  const ret = back.includes("#") || safeReturn(anchored) !== anchored ? back : anchored;
+  const at = new Date(Number.isFinite(now) ? now : Date.now()).toISOString();
   return html`<details class="rm"><summary>Remove label</summary><form class="rmf" method="post" action="${REMOVE_PATH}">
 <input type="hidden" name="kind" value="${aux ? "aux" : "coverage"}"><input type="hidden" name="item_id" value="${itemId}">${
   aux ? "" : html`<input type="hidden" name="ticker" value="${shownTicker}">`}${
-  label && Object.hasOwn(LABEL_TITLE, label) ? html`<input type="hidden" name="label" value="${label}">` : ""}<input type="hidden" name="return" value="${ret}">
+  label && Object.hasOwn(LABEL_TITLE, label) ? html`<input type="hidden" name="label" value="${label}">` : ""}<input type="hidden" name="shown_at" value="${at}"><input type="hidden" name="return" value="${ret}">
 <p class="rmq">Remove your ${what}? The card goes back to your earlier label, or to none. It stays in the item's history, marked removed.</p>
 <button type="submit" class="rm-yes">Yes, remove</button></form></details>`;
 }

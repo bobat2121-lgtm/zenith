@@ -6,7 +6,9 @@
 // POST /p/api/label-remove calls removeLabel with the portal sign-in.
 // Body: exactly one of { feedback_id } (a label row of this route's table) or { item_id, ticker? } (coverage) /
 // { item_id } (aux): the label in force on that card. Optional: label (the label the caller believes is in force; a
-// guard against a stale page) and pipeline (must name this route's).
+// guard against a stale page), shown_at (the ISO time the page showing the card was drawn: refused when a label on
+// this card was removed at or after it, so a second tap of the same control, or a page older than a removal, never
+// removes one more label) and pipeline (must name this route's).
 // Audit: one "label_remove" row of counts plus the removal id; never a label code, a note, a reason or a title.
 // Imports lib.js and label-live.js only.
 import { json, nowIso, audit, universeOf, LABELS } from "./lib.js";
@@ -49,6 +51,13 @@ const inForceSql = (p, owner) => {
     ? `SELECT ${cols} FROM aux_feedback f WHERE f.id = ${inForceIdSql("aux", { item: "?1" })}`
     : `SELECT ${cols} FROM feedback f WHERE f.id = ${inForceIdSql("coverage", { item: "?1", ticker: "?2" })}`;
 };
+// A removal on the card at or after shown_at (the last parameter). Through the card's label rows, so label_removals
+// is probed on its unique index and never scanned (CROSS JOIN keeps the label rows outer).
+export const REMOVED_SINCE_SQL = Object.freeze({
+  coverage: `SELECT lr.id FROM feedback x_ CROSS JOIN label_removals lr ON lr.pipeline = 'coverage' AND lr.feedback_id = x_.id WHERE x_.item_id = ?1 AND x_.ticker = ?2 AND lr.removed_at >= ?3 LIMIT 1`,
+  aux: `SELECT lr.id FROM aux_feedback x_ CROSS JOIN label_removals lr ON lr.pipeline = 'aux' AND lr.feedback_id = x_.id WHERE x_.item_id = ?1 AND lr.removed_at >= ?2 LIMIT 1`,
+});
+const ISO_RE = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,3})?Z$/;
 // Every label row of the card (the history count) and the removed ones.
 const countsSql = (p) => p === "aux"
   ? `SELECT COUNT(*) AS labels, COALESCE(SUM(CASE WHEN ${liveSql("f", "aux")} THEN 0 ELSE 1 END), 0) AS removed FROM aux_feedback f WHERE f.item_id = ?1`
@@ -73,6 +82,12 @@ export function parseRemoveBody(pipeline, body) {
       out.ticker = String(body.ticker).toUpperCase();
       if (!TICKER_RE.test(out.ticker)) return { ok: false, error: "ticker must be a ticker (A-Z first, then A-Z, 0-9 or dots; 10 at most)" };
     }
+  }
+  if (has(body, "shown_at")) {
+    const v = String(body.shown_at);
+    const ms = ISO_RE.test(v) ? Date.parse(v) : NaN;
+    if (!Number.isFinite(ms)) return { ok: false, error: "shown_at must be an ISO time (UTC, Z)" };
+    out.shownAt = new Date(ms).toISOString(); // the removed_at form (nowIso), so the strings compare as times
   }
   if (has(body, "label")) {
     out.label = String(body.label).toLowerCase();
@@ -120,6 +135,10 @@ export async function removeLabel(env, pipeline, body, who) {
   if (gone) return json({ error: "label already removed" }, 409);
   const idSql = p === "aux" ? inForceIdSql("aux", { item: "?1" }) : inForceIdSql("coverage", { item: "?1", ticker: "?2" });
   const card = p === "aux" ? [target.item_id] : [target.item_id, target.ticker];
+  if (b.shownAt) {
+    const since = await db.prepare(REMOVED_SINCE_SQL[p]).bind(...card, b.shownAt).first();
+    if (since) return json({ error: "a label on this card was already removed after this page was drawn: reload" }, 409);
+  }
   const live = target.ticker === null && p === "coverage" ? null : await db.prepare(`SELECT ${idSql} AS id`).bind(...card).first();
   if (live?.id == null || Number(live.id) !== fid) return json({ error: "not the label in force: a later label replaced it" }, 409);
   if (b.label && b.label !== target.label) return json({ error: `the label in force is ${target.label}, not ${b.label}: reload` }, 409);

@@ -286,10 +286,12 @@ async function label(kind, request, url, auth, deps) {
 
 // --- Remove label (LABEL_REMOVE, on unless "off") ------------------------------------
 // The views that draw the Remove label control and carry its style and script, by view name (never by markup: the
-// brief, competitors, industry and rare pages render the same cards and stay as they were).
+// brief, competitors, industry and rare pages render the same cards and stay as they were). Company carries the style
+// and script only: its rows hold no label (company.js), so it draws no server-side control, and a card there gets one
+// only after the owner grades it in that page (REMOVE_SCRIPT).
 export const REMOVE_VIEWS = Object.freeze(new Set(["coverage", "aux", "today", "search", "item", "company"]));
 // POST /p/api/label-remove: same origin; off, 409 before the body is read. Form or JSON: { kind, item_id, ticker?,
-// label? , return? }. The handler (label-remove.js removeLabel) arrives as deps.removeLabel; the portal never sends a
+// label?, shown_at?, return? } (shown_at: when the page was drawn; a second submit of one control is refused). The handler (label-remove.js removeLabel) arrives as deps.removeLabel; the portal never sends a
 // feedback_id (its pages carry no label ids). A form gets 303 to its return place on success, else a short message page.
 async function labelRemove(request, url, auth, deps) {
   if (!sameOrigin(request, url)) return forbiddenJson();
@@ -305,6 +307,7 @@ async function labelRemove(request, url, auth, deps) {
   const body = { item_id: raw.item_id };
   if (kind === "coverage" && raw.ticker !== undefined && raw.ticker !== null && raw.ticker !== "") body.ticker = raw.ticker;
   if (raw.label !== undefined && raw.label !== null && raw.label !== "") body.label = raw.label;
+  if (raw.shown_at !== undefined && raw.shown_at !== null && raw.shown_at !== "") body.shown_at = raw.shown_at;
   let res;
   try {
     res = await deps.removeLabel(kind, body, await whoForPortal(auth, request));

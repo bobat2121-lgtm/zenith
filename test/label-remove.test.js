@@ -7,6 +7,7 @@
 //        the replay of a claim made before it.
 //  LR-8  lift, tune state, the owner-vs-Claude gap and the honest monitor (owner number) skip a removed grade.
 //  LR-9  route refusals and roles; LR-10 race; LR-11 audit; LR-12 portal; LR-14 cross-ticker and tickers.
+//  LR-13 a second submit of one control (shown_at) is refused, never a second removal; the script's control.
 //  LR-S  the switch: off, the routes refuse and every reader counts removed labels again (nothing is deleted).
 // Synthetic rows only (test/helpers/label-remove.js).
 import test, { mock } from "node:test";
@@ -264,6 +265,8 @@ test("LR-9: route refusals in order, both pipelines; roles app and admin only", 
       [{ item_id: c.three, ticker: "TS2_" }, 400, /ticker/],
       [{ item_id: c.three, ticker: "ABCDEFGHIJK" }, 400, /ticker/],
       [{ item_id: c.three, label: "great" }, 400, /label must be/],
+      [{ item_id: c.three, shown_at: "yesterday" }, 400, /shown_at must be/],
+      [{ item_id: c.three, shown_at: "2026-02-30T25:00:00Z" }, 400, /shown_at must be/],
       [{ item_id: c.three, pipeline: "aux" }, 400, /wrong pipeline/],
       [{ feedback_id: 987_654 }, 404, /unknown label/],
       [{ item_id: 987_654 }, 404, /unknown item/],
@@ -388,6 +391,62 @@ test("LR-12: the portal control: on labelled and graded cards only, a native for
   });
 });
 
+// --- LR-13: a second submit ------------------------------------------------------------------------------------------
+test("LR-13: a second submit of one control is refused (shown_at), never a second removal; a later page may remove again; the script's control", async () => {
+  const first = await frozen(async () => {
+    const { env } = seed({ OWNER_GRADES: "on" });
+    // A coverage card graded 85 (high) and later regraded 88 (high): one label guard fits both rows.
+    const id = item(env); grade(env, id, 70);
+    const f85 = label(env, id, "high", ago(2 * HOUR), { owner: 85 });
+    const f88 = label(env, id, "high", ago(HOUR), { owner: 88 });
+    const today = await portal(env, "GET", "/p/today?range=7d");
+    const card = today.text.split(`id="i${id}"`)[1].split("</article>")[0];
+    const shown = new Date(NOW).toISOString();
+    assert.match(card, new RegExp(`name="shown_at" value="${shown.replace(/\./g, "\\.")}"`));
+    assert.match(today.text, new RegExp(`<body data-rm-at="${shown.replace(/\./g, "\\.")}">`));
+    const form = { kind: "coverage", item_id: String(id), ticker: CT, label: "high", shown_at: shown, return: `/p/today#i${id}` };
+    assert.equal((await portal(env, "POST", "/p/api/label-remove", { form })).status, 303);
+    const again = await portal(env, "POST", "/p/api/label-remove", { form });
+    assert.equal(again.status, 409);
+    assert.match(again.text, /already removed after this page was drawn: reload/);
+    assert.deepEqual(removals(env).map((r) => r.feedback_id), [f88], "one removal: the 85 grade stays in force");
+    // The core route too; a page drawn after the removal may remove the next label.
+    assert.equal((await rm(env, { item_id: id, ticker: CT, shown_at: shown })).status, 409);
+    return { env, id, f85 };
+  });
+  await frozen(async () => {
+    const r = await rm(first.env, { item_id: first.id, ticker: CT, shown_at: new Date(NOW + MIN).toISOString() });
+    assert.equal(r.status, 200, r.text);
+    assert.equal(r.body.removed.feedback_id, first.f85);
+  }, NOW + MIN);
+  await frozen(async () => {
+    const { env, a, f } = seed();
+    const shown = new Date(NOW).toISOString();
+    assert.equal((await rm(env, { item_id: a.three, shown_at: shown }, "aux")).status, 200);
+    assert.match((await rm(env, { item_id: a.three, shown_at: shown }, "aux")).body.error, /already removed after this page was drawn/);
+    assert.deepEqual(removals(env).map((r) => r.feedback_id), [f.aThreeHigh]);
+    // Without shown_at (the app's calls) a second removal walks one more step back, as before.
+    assert.equal((await rm(env, { item_id: a.three }, "aux")).status, 200);
+  });
+  // The script: replaces a control drawn for the earlier label, sends the page's time, disables a sent button, and
+  // keeps the #card anchor only while the return place stays inside safeReturn's length.
+  assert.doesNotMatch(shell.REMOVE_SCRIPT, /ic\.querySelector\("details\.rm"\) \|\|/);
+  assert.match(shell.REMOVE_SCRIPT, /removeChild\(old\)/);
+  assert.match(shell.REMOVE_SCRIPT, /hid\("shown_at", at\)/);
+  assert.match(shell.REMOVE_SCRIPT, /data-rm-at/);
+  assert.match(shell.REMOVE_SCRIPT, /b\.disabled = true/);
+  assert.match(shell.REMOVE_SCRIPT, /r\.length <= 203 \? r : p/);
+  // A long return path: the anchor is dropped rather than failing safeReturn on the POST (which lands on /p/today).
+  const { itemCard, safeReturn } = await imp("portal-html.js");
+  const long = `/p/today?q=${"x".repeat(191)}`;
+  assert.equal(long.length, 202);
+  assert.equal(safeReturn(long), long);
+  assert.equal(safeReturn(`${long}#i5`), "/p/today", "the anchored path is past the limit");
+  const ret = (html) => html.split('class="rmf"')[1].match(/name="return" value="([^"]*)"/)[1];
+  assert.equal(ret(String(itemCard({ item_id: 5, ticker: CT, label: "high", score: 70, title: "t" }, { remove: true, returnTo: long }))), long);
+  assert.equal(ret(String(itemCard({ item_id: 5, ticker: CT, label: "high", score: 70, title: "t" }, { remove: true, returnTo: "/p/today?range=7d" }))), "/p/today?range=7d#i5");
+});
+
 // --- LR-14: cross-ticker ----------------------------------------------------------------------------------------------
 test("LR-14: removing one ticker's label of an item leaves the other ticker's in force; a body with no ticker names the card the label route writes", async () => {
   await frozen(async () => {
@@ -432,6 +491,7 @@ test("LR-P: the live reads probe label_removals on its unique index and never sc
     [LL.IN_FORCE_IDS.coverage], [LL.IN_FORCE_IDS.aux], [RX.RAISE_SQL.inForce.coverage, "u1", null], [RX.RAISE_SQL.candidates.aux, 0],
     [RX.CLAIM_SQL.pool.coverage, "u1", "x", "[]", "[]"], [OG.GAP_SQL.coverage, "x", "u1"], [MON.MONITOR_SQL.coverage, ""], [MON.MONITOR_SQL.aux, ""],
     [LR.REMOVE_SQL.coverage, 1, "x", "u1"], [LR.REMOVE_SQL.aux, 1, "x", "u1"],
+    [LR.REMOVED_SINCE_SQL.coverage, 1, "TST", "x"], [LR.REMOVED_SINCE_SQL.aux, 1, "x"],
   ];
   for (const [sql, ...args] of stmts) {
     const p = plan(sql, ...args);

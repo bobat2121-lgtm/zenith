@@ -374,7 +374,9 @@ export const EARN_LINK = Object.freeze(["earnings", "Earnings", "/p/earnings"]);
 // lists in REMOVE_VIEWS while the switch is on (page({ remove: true })). The control itself is a native form inside
 // <details> (portal-html.js removeControl), so it works without the script. The script only adds the same control to
 // a card the owner grades in this page session (the grade panel's status turns "Graded ..."), built with DOM calls and
-// textContent. Never on a "Just below your line" shelf card (article.card.near).
+// textContent, replacing a control drawn for the card's earlier label (its label guard would refuse). Never on a "Just
+// below your line" shelf card (article.card.near). Its shown_at is the page's time (body data-rm-at, from the server),
+// and a sent form's button is disabled, so a second tap is never a second removal.
 export const REMOVE_STYLE = `.ic .rm{grid-column:2/-1;margin:2px 0 0;font-size:12.5px;color:var(--text3)}
 .rm summary{min-height:44px;display:inline-flex;align-items:center;cursor:pointer;color:var(--text3);text-decoration:underline;text-decoration-color:rgba(183,194,212,.3);text-underline-offset:3px;list-style:none}
 .rm summary::-webkit-details-marker{display:none}.rm[open] summary{color:var(--text2)}
@@ -385,10 +387,20 @@ export const REMOVE_STYLE = `.ic .rm{grid-column:2/-1;margin:2px 0 0;font-size:1
 export const REMOVE_SCRIPT = `
 (function () {
   var D = document;
-  var ret = function (card) { var p = location.pathname + location.search; return p + "#" + card.id; };
+  var at = D.body.getAttribute("data-rm-at") || "";
+  var ret = function (card) { var p = location.pathname + location.search, r = p + "#" + card.id; return r.length <= 203 ? r : p; };
+  D.addEventListener("submit", function (e) {
+    var f = e.target, b = f && f.classList && f.classList.contains("rmf") ? f.querySelector(".rm-yes") : null;
+    if (b) setTimeout(function () { b.disabled = true; }, 0);
+  });
+  window.addEventListener("pageshow", function (e) {
+    if (e.persisted) D.querySelectorAll(".rm-yes").forEach(function (b) { b.disabled = false; });
+  });
   var add = function (card) {
     var ic = card.querySelector(".ic"), gp = card.querySelector("form.gp");
-    if (!ic || !gp || ic.querySelector("details.rm") || !card.id) return;
+    if (!ic || !gp || !card.id) return;
+    var old = ic.querySelector("details.rm");
+    if (old) old.parentNode.removeChild(old);
     var aux = card.classList.contains("aux");
     var det = D.createElement("details"); det.className = "rm";
     var sum = D.createElement("summary"); sum.textContent = "Remove label"; det.appendChild(sum);
@@ -396,6 +408,7 @@ export const REMOVE_SCRIPT = `
     var hid = function (n, v) { var i = D.createElement("input"); i.type = "hidden"; i.name = n; i.value = v; f.appendChild(i); };
     hid("kind", aux ? "aux" : "coverage"); hid("item_id", gp.dataset.item || "");
     if (!aux && gp.dataset.ticker) hid("ticker", gp.dataset.ticker);
+    if (at) hid("shown_at", at);
     hid("return", ret(card));
     var q = D.createElement("p"); q.className = "rmq";
     q.textContent = "Remove the grade you just gave? The card goes back to your earlier label, or to none. It stays in the item's history, marked removed.";
@@ -980,8 +993,8 @@ export function eyebrowDate(now = Date.now()) {
 // earnings: true only while EARNINGS is not off (portal.js passes earningsOn(env)); it appends the Earnings link
 // (EARN_LINK) to the local nav copy, after Recommendations, and EARN_STYLE after STYLE in the one style element. Absent
 // or anything but true: the page as before, byte for byte. Bare pages never carry either.
-// remove: true only on portal.js REMOVE_VIEWS while LABEL_REMOVE is on: REMOVE_STYLE after the styles and REMOVE_SCRIPT
-// after the script. Absent or anything but true: the page as before, byte for byte.
+// remove: true only on portal.js REMOVE_VIEWS while LABEL_REMOVE is on: REMOVE_STYLE after the styles, the page's time
+// on the body (data-rm-at, the script's shown_at) and REMOVE_SCRIPT after the script. Absent or anything but true: the page as before, byte for byte.
 export function page({ title, active = "", body, nonce, mode = "", bare = false, recs = false, head = "", rail = "", now = Date.now(), earnings = false, remove = false }) {
   const base = recs === true ? [...NAV, ["recs", "Recommendations", "/p/recs"]] : NAV;
   const nav = earnings === true ? [...base, EARN_LINK] : base;
@@ -1002,7 +1015,7 @@ export function page({ title, active = "", body, nonce, mode = "", bare = false,
 <meta name="apple-mobile-web-app-title" content="Zenith">
 <title>${title ? `${title} · Zenith` : "Zenith"}</title>
 <style nonce="${nonce}">${raw(STYLE)}${earnings === true && !bare ? raw(EARN_STYLE) : ""}${remove === true && !bare ? raw(REMOVE_STYLE) : ""}</style></head>
-<body${bare ? html` class="bare"` : ""}><div class="corona" aria-hidden="true"><div class="disc"></div></div>
+<body${bare ? html` class="bare"` : ""}${remove === true && !bare ? html` data-rm-at="${new Date(now).toISOString()}"` : ""}><div class="corona" aria-hidden="true"><div class="disc"></div></div>
 <div class="app">${bare ? "" : html`<div class="sidecol"><nav class="side" aria-label="Sections">${brand}${tabs.map(navLink(active, true))}<p class="more-h">More</p>${more.map(navLink(active))}</nav></div>
 <div class="mhead">${brand}<a class="sbtn" href="/p/search" aria-label="Search">${ICON.search}</a></div>`}
 <main${rail ? html` class="has-rail"` : ""}><div class="col">
