@@ -61,7 +61,7 @@ test("LF-1: the lift uses tune-math.js TUNE and scopeOffset, Part F's numbers; o
   assert.equal(lift.liftOn(undefined), false);
   assert.match(lift.LIFT_UNIVERSE, /^u[0-9]{1,6}$/);
   const src = readFileSync(new URL("../worker/src/lift.js", import.meta.url), "utf8");
-  assert.deepEqual([...src.matchAll(/^\s*import\s[^;]*?from\s+"\.\/([^"]+)"/gm)].map((m) => m[1]).sort(), ["lib.js", "raise.js", "tune-math.js"]);
+  assert.deepEqual([...src.matchAll(/^\s*import\s[^;]*?from\s+"\.\/([^"]+)"/gm)].map((m) => m[1]).sort(), ["label-live.js", "lib.js", "raise.js", "tune-math.js"]); // label-live.js: LABEL_REMOVE (no imports of its own)
   assert.doesNotMatch(src, /\b(INSERT|UPDATE|DELETE|REPLACE)\b/, "lift.js writes nothing");
 });
 

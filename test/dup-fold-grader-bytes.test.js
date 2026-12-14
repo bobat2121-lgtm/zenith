@@ -313,7 +313,7 @@ function viewPaths({ c, a }) {
   return out;
 }
 
-const freshEnv = (extra = {}) => ({ DB: zenithDb(), NEWS: newsDb(), ...TOKENS, ...extra });
+const freshEnv = (extra = {}) => ({ DB: zenithDb(), NEWS: newsDb(), ...TOKENS, LABEL_REMOVE: "off", ...extra }); // LABEL_REMOVE=off: the base's label reads (label removal: test/label-remove.test.js)
 const mainOf = (text) => /<main>.*<\/main>/s.exec(text)?.[0] ?? text;
 
 async function graderDigests(extra = {}) {

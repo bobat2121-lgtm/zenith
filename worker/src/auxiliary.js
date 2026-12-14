@@ -43,6 +43,8 @@ import { raiseOn, raiseRank, raiseMark, raiseWarnOnce, OWNER_PLACE_MIN } from ".
 import { liftOn, loadLift, liftSql, cardLift } from "./lift.js";
 import { attachCut, cutOn } from "./cut-line.js"; // CLAIM_CUT: the cut object on claimed items (numbers only)
 // Owner grades 1-100, upward only (owner-grades.js): OWNER_GRADES=on only.
+// Label removal (LABEL_REMOVE, on unless "off"; label-live.js): the readers skip a removed label.
+import { andLive, inForceIds, labelRemoveOn } from "./label-live.js";
 import { ownerGradesOn, hasOwnerScore, parseOwnerScore, storedOwnerLabel, ownerLiftOf, overOwnerBudget, ownerFloorSql } from "./owner-grades.js";
 import { lessonsBlock, numberGap, isNumberLesson } from "./owner-number.js"; // OWNER_NUMBER: the owner's number on the auxiliary lessons
 
@@ -898,7 +900,7 @@ export async function auxLabels(env, url, arm = null) {
        FROM aux_feedback f JOIN aux_items i ON i.id = f.item_id
        LEFT JOIN aux_grades g ON g.id = f.grade_id
        LEFT JOIN aux_grades cg ON cg.id = i.grade_id
-      WHERE f.id IN (SELECT MAX(id) FROM aux_feedback GROUP BY item_id) AND f.created_at >= ?
+      WHERE f.id IN (${inForceIds(labelRemoveOn(env), "aux")}) AND f.created_at >= ?
       ORDER BY f.id DESC LIMIT 1000`,
   ).bind(since).all()).results || [];
   const out = [];
@@ -1023,7 +1025,10 @@ export async function auxFeed(env, url, opts = {}) {
   if (q.get("include_skipped") !== "1" && !state) where.push("i.state != 'skipped'");
   // Held rows (waiting for the daily grading budget, budget.js) only with include_held=1.
   if (q.get("include_held") !== "1") where.push(`NOT ${HELD_SQL("i.")}`);
-  if (q.get("unlabeled") === "1" || toLabel) where.push("NOT EXISTS (SELECT 1 FROM aux_feedback f WHERE f.item_id = i.id)");
+  // The card's labels; LABEL_REMOVE: a removed label is skipped (label-live.js), every pass included.
+  const removeOn = labelRemoveOn(env);
+  const AUX_LABEL_OF = `f.item_id = i.id${andLive(removeOn, "f", "aux")}`;
+  if (q.get("unlabeled") === "1" || toLabel) where.push(`NOT EXISTS (SELECT 1 FROM aux_feedback f WHERE ${AUX_LABEL_OF})`);
   // sort=to_label (Z10, lib.js TO_LABEL_ORDER): graded, unlabeled, recent; no paging.
   if (toLabel) {
     where.push("i.state = 'graded'", "g.score IS NOT NULL", "i.nm_first_seen >= ?");
@@ -1055,7 +1060,7 @@ export async function auxFeed(env, url, opts = {}) {
       g.id AS grade_id, g.score, CASE WHEN g.band = 'lead' AND i.published IS NULL THEN 'digest' ELSE g.band END AS band, g.band AS stored_band, g.event_type, g.why, g.reads_through, g.confidence, g.read_source, g.flags, g.covered_ticker, g.dup_of,
       g.graded_at, ${PINNED} AS pinned, (i.source_key IN ${DEMOTED_SQL}) AS demoted,
       lf.label AS label, lf.note AS label_note, lf.reason AS my_reason${ownerOn ? ", lf.owner_score AS owner_score" : ""}`;
-  const labelJoin = "LEFT JOIN aux_feedback lf ON lf.id = (SELECT MAX(f.id) FROM aux_feedback f WHERE f.item_id = i.id)";
+  const labelJoin = `LEFT JOIN aux_feedback lf ON lf.id = (SELECT MAX(f.id) FROM aux_feedback f WHERE ${AUX_LABEL_OF})`;
   // DUP_FOLD: the guard word of a duplicate (dup-fold.js); in the base select only with include_duplicates=1.
   const guard = fold ? dupGuardSql({ pipeline: "aux", g: "g", d: "i", muted: MUTED_SQL, wide: WIDE_LIST }) : "";
   // fold=latest: the statement starts with the CTEs latestCardSql reads (dup-fold.js latestWithSql).
@@ -1108,7 +1113,8 @@ export async function auxFeed(env, url, opts = {}) {
     const last = rows[rows.length - 1];
     next = last.pinned ? -last.item_id : last.item_id;
   }
-  if (!fold) return json({ items: rows, next_before_id: next, raise_on: tuned, ...await wideOut() });
+  const rm = removeOn ? { label_remove: "on" } : {};
+  if (!fold) return json({ items: rows, next_before_id: next, raise_on: tuned, ...rm, ...await wideOut() });
   // DUP_FOLD: guard rows in the base order (not counted in limit; the cursor is the base rows'), then the fold.
   // dups_alone_cut: the guard-rows read hit its cap with more of them due on this page.
   const merged = alone ? mergeGuardRows(rows, alone, { full: rows.length === limit, key: (r) => order.get(Number(r.item_id)) ?? 0 }) : { items: rows, cut: false };
@@ -1121,7 +1127,7 @@ export async function auxFeed(env, url, opts = {}) {
     const dups = foldOf(folds, r.item_id, "aux", { latest });
     if (dups) r.dups = dups;
   }
-  return json({ items, next_before_id: next, raise_on: tuned, ...(folds?.cut ? { dups_cut: true } : {}), ...(merged.cut ? { dups_alone_cut: true } : {}),
+  return json({ items, next_before_id: next, raise_on: tuned, ...rm, ...(folds?.cut ? { dups_cut: true } : {}), ...(merged.cut ? { dups_alone_cut: true } : {}),
     ...(latest ? { fold: "latest" } : {}), ...await wideOut() });
 }
 
@@ -1149,7 +1155,10 @@ export async function auxFeedback(env, body, who) {
   // Grading direction (owner grades only; owner-grades.js directionLabel): against the item's current grade, read above.
   if (own) label = storedOwnerLabel(own, item.score);
   const note = body?.note ? String(body.note).slice(0, 1000) : null;
-  const prev = await env.DB.prepare("SELECT id, label, reason FROM aux_feedback WHERE item_id = ? ORDER BY id DESC LIMIT 1").bind(itemId).first();
+  // LABEL_REMOVE: the label in force (a removed label is not the one superseded).
+  const prev = await env.DB.prepare(labelRemoveOn(env)
+    ? `SELECT f.id, f.label, f.reason FROM aux_feedback f WHERE f.item_id = ?${andLive(true, "f", "aux")} ORDER BY f.id DESC LIMIT 1`
+    : "SELECT id, label, reason FROM aux_feedback WHERE item_id = ? ORDER BY id DESC LIMIT 1").bind(itemId).first();
   const now = Date.now();
   const res = own
     ? await env.DB.prepare("INSERT INTO aux_feedback (item_id, grade_id, label, note, reason, created_at, owner_score, universe_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")

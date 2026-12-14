@@ -12,7 +12,8 @@
 //          (meta answer_key:<version>) costs one primary-key read. Kill switch: ANSWER_KEY=off. Fail-open and quiet:
 //          a missing table (migration not applied) warns once per isolate.
 import { nowIso } from "./lib.js";
-import { MONITOR_SQL, OWNER_LINES, ownerZone, claudeZone } from "./owner-monitor.js";
+import { MONITOR_SQL, MONITOR_SQL_OFF, OWNER_LINES, ownerZone, claudeZone } from "./owner-monitor.js";
+import { labelRemoveOn } from "./label-live.js"; // LABEL_REMOVE: a removed label is not the owner's answer
 
 export const BAND = 10;
 export const OLD_BEFORE = "2026-12-02";
@@ -85,7 +86,7 @@ export async function buildAnswerKey(env, { now = Date.now() } = {}) {
   if (await db.prepare(KEY_SQL.done).bind(mark).first()) return { ran: false, skipped: "done" };
   const counts = { coverage: 0, aux: 0 }, traced = { coverage: 0, aux: 0 };
   for (const pipeline of ["coverage", "aux"]) {
-    const rows = (await db.prepare(MONITOR_SQL[pipeline]).bind("").all())?.results || [];
+    const rows = (await db.prepare((labelRemoveOn(env) ? MONITOR_SQL : MONITOR_SQL_OFF)[pipeline]).bind("").all())?.results || [];
     const ids = [...new Set(rows.map((r) => int(r.grade_id)).filter((x) => x != null))];
     const inputs = new Map();
     if (ids.length) {

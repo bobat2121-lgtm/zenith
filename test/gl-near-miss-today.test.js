@@ -55,7 +55,7 @@ const mute = (env, key) => env.DB.db.prepare("INSERT INTO source_prefs (source_k
 // them in the last 6 days, two more 9 and 10 days back) and every kind the shelf leaves out.
 async function t6Fixture() {
   serial = 0;
-  const env = sessionEnv({ DUP_FOLD: "off" }); // DUP_FOLD=off: the base's duplicate hide (the fold: test/dup-fold.test.js)
+  const env = sessionEnv({ DUP_FOLD: "off", LABEL_REMOVE: "off" }); // LABEL_REMOVE=off: the base's label reads; DUP_FOLD=off: the base's duplicate hide (the fold: test/dup-fold.test.js)
   mute(env, "syn_m");
   const rej = await item(env, {}, { score: 20 });
   await item(env, {}, { score: 15 });

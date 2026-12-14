@@ -32,9 +32,11 @@ import { coverageStatusSql, auxStatusSql, ledgerUniverse } from "./grade-current
 // (portal-item.js) takes the switch and the guard words from here.
 import { dupGuardSql, DUP_CHECK_TEXT } from "./dup-fold.js";
 import { dupFoldOn, fullWhyOn } from "./view-switches.js";
+import { labelRemoveOn } from "./label-live.js"; // LABEL_REMOVE: a removed label is marked removed in the history
 export { dupFoldOn, DUP_CHECK_TEXT };
 export { fullWhyOn }; // FULL_WHY: the item page takes the switch from here
 export { routeNamedOn }; // ROUTE_NAMED: the item page takes the switch from here
+export { labelRemoveOn }; // LABEL_REMOVE: the item page takes the switch from here
 
 export const RECORD_CAPS = { grades: 200, labels: 200, copies: 20, dups: 20, audit: 25, quote: 600, snippet: 420 };
 // R8: the input-stamp reader's statement per pipeline, one SELECT over a json_each list of grade ids
@@ -95,10 +97,15 @@ export const AUX_GRADES_SQL = `SELECT g.id AS grade_id, g.run_id, g.entity, g.co
        g.reads_through, g.flags, g.confidence, g.read_source, g.dup_of, g.rubric_version, g.model, g.graded_at, ${auxStatusSql("g", "a")} AS status
   FROM aux_grades g CROSS JOIN aux_items a ON a.id = g.item_id
  WHERE g.item_id = ?1 AND g.universe_id = ?2 ORDER BY g.id DESC LIMIT ${C.grades + 1}`;
-// R3 / R3a: every label of an item.
-export const LABELS_SQL = `SELECT f.id AS feedback_id, f.label, f.reason, f.note, f.grade_id, f.ticker, f.created_at
+// R3 / R3a: every label of an item; LABEL_REMOVE on (the default): with each row's removal time (the history keeps a
+// removed label, marked removed). The _OFF forms are the reads before label removal.
+export const LABELS_SQL = `SELECT f.id AS feedback_id, f.label, f.reason, f.note, f.grade_id, f.ticker, f.created_at, lr.removed_at
+  FROM feedback f LEFT JOIN label_removals lr ON lr.pipeline = 'coverage' AND lr.feedback_id = f.id WHERE f.item_id = ?1 AND f.universe_id = ?2 ORDER BY f.id DESC LIMIT ${C.labels + 1}`;
+export const AUX_LABELS_SQL = `SELECT f.id AS feedback_id, f.label, f.reason, f.note, f.grade_id, f.created_at, lr.removed_at
+  FROM aux_feedback f LEFT JOIN label_removals lr ON lr.pipeline = 'aux' AND lr.feedback_id = f.id WHERE f.item_id = ?1 AND f.universe_id = ?2 ORDER BY f.id DESC LIMIT ${C.labels + 1}`;
+export const LABELS_SQL_OFF = `SELECT f.id AS feedback_id, f.label, f.reason, f.note, f.grade_id, f.ticker, f.created_at
   FROM feedback f WHERE f.item_id = ?1 AND f.universe_id = ?2 ORDER BY f.id DESC LIMIT ${C.labels + 1}`;
-export const AUX_LABELS_SQL = `SELECT f.id AS feedback_id, f.label, f.reason, f.note, f.grade_id, f.created_at
+export const AUX_LABELS_SQL_OFF = `SELECT f.id AS feedback_id, f.label, f.reason, f.note, f.grade_id, f.created_at
   FROM aux_feedback f WHERE f.item_id = ?1 AND f.universe_id = ?2 ORDER BY f.id DESC LIMIT ${C.labels + 1}`;
 // R4: the story copies of this item (rows whose story_of is this item).
 export const COPIES_SQL = `SELECT c.id AS item_id, c.state, c.skip_reason, c.nm_first_seen AS first_seen
@@ -204,10 +211,11 @@ const auxGrade = (g) => ({
   confidence: g.confidence, read_source: g.read_source, flags: list(g.flags), dup_of: g.dup_of,
   graded_at: g.graded_at, rubric_version: g.rubric_version, model: g.model, run_id: g.run_id, input: null,
 });
+// removed_at only on a removed label (LABEL_REMOVE), so every other label is as before.
 const coverageLabel = (f) => ({ feedback_id: f.feedback_id, pipeline: "coverage", label: f.label, reason: f.reason, note: f.note,
-  grade_id: f.grade_id, ticker: f.ticker, created_at: f.created_at });
+  grade_id: f.grade_id, ticker: f.ticker, created_at: f.created_at, ...(f.removed_at ? { removed_at: f.removed_at } : {}) });
 const auxLabel = (f) => ({ feedback_id: f.feedback_id, pipeline: "aux", label: f.label, reason: f.reason, note: f.note,
-  grade_id: f.grade_id, created_at: f.created_at });
+  grade_id: f.grade_id, created_at: f.created_at, ...(f.removed_at ? { removed_at: f.removed_at } : {}) });
 
 // A part of the record that must never fail the page: its rows, or [] on any error.
 async function optional(fn) {
@@ -219,11 +227,11 @@ async function optional(fn) {
 }
 
 // The grades and labels of one item of a pipeline (R2 + R3, or R2a + R3a).
-async function gradesAndLabels(db, kind, id, universe, item) {
+async function gradesAndLabels(db, kind, id, universe, item, live = true) {
   const aux = kind === "aux";
   const [g, f] = await Promise.all([
     db.prepare(aux ? AUX_GRADES_SQL : GRADES_SQL).bind(id, universe).all(),
-    db.prepare(aux ? AUX_LABELS_SQL : LABELS_SQL).bind(id, universe).all(),
+    db.prepare(live ? (aux ? AUX_LABELS_SQL : LABELS_SQL) : (aux ? AUX_LABELS_SQL_OFF : LABELS_SQL_OFF)).bind(id, universe).all(),
   ]);
   const grades = capped(rowsOf(g), C.grades);
   const labels = capped(rowsOf(f), C.labels);
@@ -236,12 +244,12 @@ async function gradesAndLabels(db, kind, id, universe, item) {
 
 // R7 and the twin's grades and labels. For an aux item the twin is the coverage row, whose state
 // and role also decide the aux "covered" hide (lib.js rivalDroppedSql / rivalOnCoverageSql).
-async function readTwin(db, kind, nmRowid, universe) {
+async function readTwin(db, kind, nmRowid, universe, live = true) {
   if (nmRowid === null || nmRowid === undefined) return null;
   const twinKind = kind === "aux" ? "coverage" : "aux";
   const row = await db.prepare(twinKind === "aux" ? AUX_TWIN_SQL : COVERAGE_TWIN_SQL).bind(nmRowid, universe).first();
   if (!row) return null;
-  const gl = await gradesAndLabels(db, twinKind, row.id, universe, { ticker: row.ticker ?? null });
+  const gl = await gradesAndLabels(db, twinKind, row.id, universe, { ticker: row.ticker ?? null }, live);
   return { kind: twinKind, item_id: row.id, state: row.state, skip_reason: row.skip_reason, role: row.role ?? null, named_via: row.named_via ?? null,
     title: row.title ?? null, ...gl };
 }
@@ -473,15 +481,15 @@ function itemPart(kind, r, tickers) {
 // item (or one of another universe). R1 first; the rest in parallel. Throws only when R1, R2, R3 or
 // the twin's reads throw (itemRoute answers 500).
 export async function loadItemRecord(db, { kind, id, tickers = [], muted, wide, universe = "u1", fold = false, fullWhy = false, reads = false, checks: checksOn = false,
-  routeNamed = false } = {}) {
+  routeNamed = false, labelLive = true } = {}) {
   if (!ITEM_KINDS.includes(kind) || !Number.isInteger(id)) return null;
   const aux = kind === "aux";
   const r = await db.prepare(aux ? auxItemSql(muted) : itemSql(muted)).bind(id, universe).first();
   if (!r) return null;
   const item = itemPart(kind, r, tickers);
   const [own, twin, copies, dups, audit] = await Promise.all([
-    gradesAndLabels(db, kind, id, universe, { ticker: r.ticker }),
-    readTwin(db, kind, r.nm_rowid, universe),
+    gradesAndLabels(db, kind, id, universe, { ticker: r.ticker }, labelLive),
+    readTwin(db, kind, r.nm_rowid, universe, labelLive),
     optional(async () => rowsOf(await db.prepare(aux ? AUX_COPIES_SQL : COPIES_SQL).bind(id, universe).all())),
     optional(async () => rowsOf(await db.prepare(aux ? AUX_DUPS_SQL : DUPS_SQL).bind(aux ? id : String(id), universe).all())),
     readAudit(db, kind, id, universe),
@@ -539,7 +547,7 @@ export async function itemRoute(env, url, { tickers = [], muted, wide, who } = {
   try {
     // DUP_FOLD: the guard word and current, on unless "off".
     const record = await loadItemRecord(env.DB, { kind: q.kind, id: q.id, tickers, muted, wide, universe: ledgerUniverse(who), fold: dupFoldOn(env), routeNamed: routeNamedOn(env),
-      fullWhy: fullWhyOn(env), reads: moreViewOn(env), checks: checksPageOn(env) }); // FULL_WHY, MORE_VIEW, CHECKS_PAGE
+      fullWhy: fullWhyOn(env), reads: moreViewOn(env), checks: checksPageOn(env), labelLive: labelRemoveOn(env) }); // FULL_WHY, MORE_VIEW, CHECKS_PAGE, LABEL_REMOVE
     if (!record) return json({ error: "unknown item" }, 404);
     return json(record);
   } catch (e) {

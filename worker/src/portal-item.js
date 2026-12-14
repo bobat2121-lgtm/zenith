@@ -19,7 +19,7 @@
 import { html, itemCard, safeHref, tickerHref } from "./portal-html.js";
 import { denied } from "./portal-stub.js";
 import { fmtEt } from "./et.js";
-import { loadItemRecord, parseItemQuery, QUOTED_LEVELS, dupFoldOn, DUP_CHECK_TEXT, fullWhyOn, moreViewOn, checksPageOn, routeNamedOn } from "./item-record.js"; // DUP_FOLD, FULL_WHY, MORE_VIEW, CHECKS_PAGE: the switches, the guard words
+import { loadItemRecord, parseItemQuery, QUOTED_LEVELS, dupFoldOn, DUP_CHECK_TEXT, fullWhyOn, moreViewOn, checksPageOn, routeNamedOn, labelRemoveOn } from "./item-record.js"; // DUP_FOLD, FULL_WHY, MORE_VIEW, CHECKS_PAGE: the switches, the guard words
 import { ledgerUniverse } from "./grade-current.js";
 import { readsPart } from "./portal-item-reads.js"; // MORE_VIEW: what the grader read with more
 import { documentsPart, leftOutPart } from "./portal-item-text.js"; // document store (DOC_STORE), cut record (CUT_MANIFEST)
@@ -87,7 +87,9 @@ function cardBadges(rec, current) {
 }
 
 // The latest label on the card's grade: the item's own ticker (coverage) or the item (aux).
-const cardLabel = (rec) => (rec.kind === "aux" ? rec.labels[0] : rec.labels.find((f) => f.ticker === rec.item.ticker || f.ticker == null))?.label ?? null;
+// The label in force on the card: the newest label not removed (LABEL_REMOVE marks removed_at; off, none is).
+const cardLabel = (rec) => (rec.kind === "aux" ? rec.labels.find((f) => !f.removed_at)
+  : rec.labels.find((f) => !f.removed_at && (f.ticker === rec.item.ticker || f.ticker == null)))?.label ?? null;
 
 function theCard(rec, ctx) {
   const current = rec.grades.find((g) => g.grade_id === rec.now.current_grade_id) || null;
@@ -110,7 +112,7 @@ function theCard(rec, ctx) {
       score: current?.score, band: current?.band, event_type: current?.event_type, why: current?.why, note_hook: current?.note_hook,
       role: it.role, source_key: it.source_key, nm_first_seen: it.first_seen, read_source: current?.read_source, label: cardLabel(rec) };
   return html`${hiddenLine(rec, true)}${itemCard(row, { kind: rec.kind, now: ctx.now, returnTo: itemHref(rec.kind, rec.item_id),
-    extra: { badges: cardBadges(rec, current) }, grade: ctx.grade })}`;
+    extra: { badges: cardBadges(rec, current) }, grade: ctx.grade, remove: ctx.remove === true })}`;
 }
 
 function tickerTag(t, ctx) {
@@ -185,7 +187,7 @@ ${inputPart(g)}
 function labelLine(f, scores) {
   const s = scores.get(`${f.pipeline}:${f.grade_id}`);
   const on = f.grade_id == null ? "no grade" : `on grade ${f.grade_id}${s === undefined || s === null ? "" : ` (score ${s})`}`;
-  const parts = filled([String(f.label || "").replace("_", " "), f.reason ? `reason ${f.reason}` : "", when(f.created_at), on,
+  const parts = filled([String(f.label || "").replace("_", " "), f.removed_at ? `removed ${when(f.removed_at)}` : "", f.reason ? `reason ${f.reason}` : "", when(f.created_at), on,
     f.pipeline === "aux" ? "Auxiliary" : f.ticker ? String(f.ticker) : ""]);
   return html`<p class="meta">${parts.join(" · ")}${f.note ? html`<br>${f.note}` : ""}</p>`;
 }
@@ -248,9 +250,10 @@ export async function itemView(vctx) {
   if (vctx?.auth?.ok !== true) return denied("");
   const q = parseItemQuery(vctx.url?.searchParams);
   if (!q) return NOT_FOUND;
-  const ctx = { now: vctx.now ?? Date.now(), tickers: Array.isArray(vctx.tickers) ? vctx.tickers : [], grade: vctx.grade ?? null };
+  const ctx = { now: vctx.now ?? Date.now(), tickers: Array.isArray(vctx.tickers) ? vctx.tickers : [], grade: vctx.grade ?? null, remove: vctx.remove === true };
   const rec = await loadItemRecord(vctx.env.DB, { kind: q.kind, id: q.id, tickers: ctx.tickers, muted: vctx.muted, wide: vctx.wide, universe: ledgerUniverse(vctx.who),
-    fold: dupFoldOn(vctx.env), fullWhy: fullWhyOn(vctx.env), reads: moreViewOn(vctx.env), checks: checksPageOn(vctx.env), routeNamed: routeNamedOn(vctx.env) }); // DUP_FOLD, FULL_WHY, MORE_VIEW, CHECKS_PAGE, ROUTE_NAMED
+    fold: dupFoldOn(vctx.env), fullWhy: fullWhyOn(vctx.env), reads: moreViewOn(vctx.env), checks: checksPageOn(vctx.env), routeNamed: routeNamedOn(vctx.env),
+    labelLive: labelRemoveOn(vctx.env) }); // DUP_FOLD, FULL_WHY, MORE_VIEW, CHECKS_PAGE, ROUTE_NAMED, LABEL_REMOVE
   if (!rec) return NOT_FOUND;
   // DUP_FOLD: the one grade whose guard word is said as "shown as its own card".
   ctx.aloneGrade = rec.hidden_by.length || rec.now.current_grade_id == null ? null : `${rec.kind}:${rec.now.current_grade_id}`;

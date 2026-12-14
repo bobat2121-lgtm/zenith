@@ -12,7 +12,8 @@
 // cross-ticker grade at 40-69 are not on the shelf). The feed's hides apply: skipped,
 // held, muted source, outside the universe; on aux also the duplicate, covered and
 // rival-twin bands. The mute fragment and the universe are passed in (the views.js
-// pattern), so this module imports lib.js and lift.js only and portal modules may import it.
+// pattern), so this module imports lib.js, lift.js and label-live.js only and portal modules may import it.
+// Label removal (LABEL_REMOVE, on unless "off"; label-live.js): a card whose labels were all removed is unlabelled again.
 // Phase 5 (wide net): rows of the wide-net drains (records.js isWideNetSource; their keys arrive as
 // deps.wide, an SQL list, as the mute fragment does) are left out of both shelves, so third-party
 // articles graded borderline never fill the newest-first limit. Absent, the text is as before.
@@ -21,6 +22,7 @@
 // The statement, the cards and their order are the same: the lift never removes a shelf card.
 import { json, nowIso, universeSql, HELD_SQL, auxBandShownSql, olderEventDate } from "./lib.js";
 import { liftOn, loadLift, cardLift } from "./lift.js";
+import { andLive, labelRemoveOn } from "./label-live.js";
 
 export const NEAR_MIN = 40;           // the borderline line (lib.js BANDS)
 export const NEAR_MAX = 69;           // just under the digest line
@@ -40,7 +42,7 @@ const wideSql = (wide) => (typeof wide === "string" && wide ? ` AND i.source_key
 // N1 (coverage). ?1 window start, ?2 window end (exclusive), ?3 max score, ?4 limit + 1,
 // ?5 (filter only) a JSON list of tickers. The unary + on i.ticker keeps the planner on
 // idx_items_seen (newest first, early stop at the limit) instead of idx_items_ticker.
-export function nearMissSql(tickers, muted, { filter = false, wide } = {}) {
+export function nearMissSql(tickers, muted, { filter = false, wide, live = false } = {}) {
   return `SELECT /* gl-c */ i.id AS item_id, i.ticker, i.source_key, i.role, i.title, i.url, i.published, i.nm_first_seen AS first_seen,
        i.headline, i.headline_tag, g.id AS grade_id, g.ticker AS grade_ticker, g.score, g.band, g.event_type,
        g.why, g.note_hook, g.confidence, g.read_source
@@ -50,13 +52,13 @@ export function nearMissSql(tickers, muted, { filter = false, wide } = {}) {
    AND NOT ${HELD_SQL("i.")}
    AND +i.ticker IN ${universeSql(tickers)}
    ${muteSql(muted)}${wideSql(wide)}
-   AND NOT EXISTS (SELECT 1 FROM feedback f WHERE f.item_id = i.id AND f.ticker = g.ticker)
+   AND NOT EXISTS (SELECT 1 FROM feedback f WHERE f.item_id = i.id AND f.ticker = g.ticker${andLive(live, "f", "coverage")})
    ${filter ? "AND +i.ticker IN (SELECT value FROM json_each(?5))" : ""}
  ORDER BY i.nm_first_seen DESC, i.id DESC LIMIT ?4`;
 }
 
 // N2 (auxiliary): the same shape on aux_items, with the feed's band hides (lib.js auxBandShownSql).
-export function auxNearMissSql(muted, wide) {
+export function auxNearMissSql(muted, wide, live = false) {
   return `SELECT /* gl-c */ i.id AS item_id, COALESCE(g.entity, i.entity_name) AS entity, i.entity_key, i.status, i.source_key, i.title, i.url,
        i.published, i.nm_first_seen AS first_seen, i.headline, i.headline_tag, g.id AS grade_id, g.score, g.band, g.event_type,
        g.why, g.reads_through, g.confidence, g.read_source
@@ -66,7 +68,7 @@ export function auxNearMissSql(muted, wide) {
    AND NOT ${HELD_SQL("i.")}
    AND ${auxBandShownSql("i", "g.band")}
    ${muteSql(muted)}${wideSql(wide)}
-   AND NOT EXISTS (SELECT 1 FROM aux_feedback f WHERE f.item_id = i.id)
+   AND NOT EXISTS (SELECT 1 FROM aux_feedback f WHERE f.item_id = i.id${andLive(live, "f", "aux")})
  ORDER BY i.nm_first_seen DESC, i.id DESC LIMIT ?4`;
 }
 
@@ -108,7 +110,8 @@ export async function nearMissRoute(env, url, deps = {}) {
   if (!nearMissOn(env)) return json({ ...head, items: [], more: false, off: true });
   const now = Date.now();
   const binds = [nowIso(now - p.days * DAY), nowIso(now), p.max_score, p.limit + 1];
-  const sql = p.kind === "aux" ? auxNearMissSql(deps.muted, deps.wide) : nearMissSql(deps.tickers, deps.muted, { filter: !!p.tickers, wide: deps.wide });
+  const live = labelRemoveOn(env);
+  const sql = p.kind === "aux" ? auxNearMissSql(deps.muted, deps.wide, live) : nearMissSql(deps.tickers, deps.muted, { filter: !!p.tickers, wide: deps.wide, live });
   if (p.tickers) binds.push(JSON.stringify(p.tickers));
   const rows = (await env.DB.prepare(sql).bind(...binds).all()).results || [];
   const items = rows.slice(0, p.limit);

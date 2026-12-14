@@ -205,7 +205,7 @@ const viewPaths = () => [
 ];
 
 const mainOf = (text) => /<main>.*<\/main>/s.exec(text)?.[0] ?? text;
-const freshEnv = (extra = {}) => ({ DB: zenithDb(), ...TOKENS, ...extra });
+const freshEnv = (extra = {}) => ({ DB: zenithDb(), ...TOKENS, LABEL_REMOVE: "off", ...extra }); // LABEL_REMOVE=off: the base's label reads (label removal: test/label-remove.test.js)
 
 async function viewDigests(extra = {}) {
   seq = 0;

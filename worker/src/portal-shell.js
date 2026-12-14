@@ -370,6 +370,65 @@ export const EARN_STYLE = `.earn-card{padding:16px 18px 14px;animation:enter 280
 // The More entry for /p/earnings (page({ earnings: true })), appended after Recommendations.
 export const EARN_LINK = Object.freeze(["earnings", "Earnings", "/p/earnings"]);
 
+// LABEL_REMOVE (label-remove.js): the Remove label control's style and script, appended only on the views portal.js
+// lists in REMOVE_VIEWS while the switch is on (page({ remove: true })). The control itself is a native form inside
+// <details> (portal-html.js removeControl), so it works without the script. The script only adds the same control to
+// a card the owner grades in this page session (the grade panel's status turns "Graded ..."), built with DOM calls and
+// textContent, replacing a control drawn for the card's earlier label (its label guard would refuse). Never on a "Just
+// below your line" shelf card (article.card.near). Its shown_at is the page's time (body data-rm-at, from the server),
+// and a sent form's button is disabled, so a second tap is never a second removal.
+export const REMOVE_STYLE = `.ic .rm{grid-column:2/-1;margin:2px 0 0;font-size:12.5px;color:var(--text3)}
+.rm summary{min-height:44px;display:inline-flex;align-items:center;cursor:pointer;color:var(--text3);text-decoration:underline;text-decoration-color:rgba(183,194,212,.3);text-underline-offset:3px;list-style:none}
+.rm summary::-webkit-details-marker{display:none}.rm[open] summary{color:var(--text2)}
+.rmq{margin:2px 0 8px;color:var(--text2);font-size:13px;max-width:56ch}
+.rm-yes{min-height:44px;padding:8px 16px;border-radius:10px;border:1px solid rgba(255,69,58,.5);background:rgba(255,69,58,.12);color:var(--text);font-size:14px;font-weight:600;cursor:pointer}
+.rm-yes:hover{background:rgba(255,69,58,.22)}
+@media (max-width:899px){.ic .rm{grid-column:1/-1}}`;
+export const REMOVE_SCRIPT = `
+(function () {
+  var D = document;
+  var at = D.body.getAttribute("data-rm-at") || "";
+  var ret = function (card) { var p = location.pathname + location.search, r = p + "#" + card.id; return r.length <= 203 ? r : p; };
+  D.addEventListener("submit", function (e) {
+    var f = e.target, b = f && f.classList && f.classList.contains("rmf") ? f.querySelector(".rm-yes") : null;
+    if (b) setTimeout(function () { b.disabled = true; }, 0);
+  });
+  window.addEventListener("pageshow", function (e) {
+    if (e.persisted) D.querySelectorAll(".rm-yes").forEach(function (b) { b.disabled = false; });
+  });
+  var add = function (card) {
+    var ic = card.querySelector(".ic"), gp = card.querySelector("form.gp");
+    if (!ic || !gp || !card.id) return;
+    var old = ic.querySelector("details.rm");
+    if (old) old.parentNode.removeChild(old);
+    var aux = card.classList.contains("aux");
+    var det = D.createElement("details"); det.className = "rm";
+    var sum = D.createElement("summary"); sum.textContent = "Remove label"; det.appendChild(sum);
+    var f = D.createElement("form"); f.className = "rmf"; f.method = "post"; f.action = "${"/p/api/label-remove"}";
+    var hid = function (n, v) { var i = D.createElement("input"); i.type = "hidden"; i.name = n; i.value = v; f.appendChild(i); };
+    hid("kind", aux ? "aux" : "coverage"); hid("item_id", gp.dataset.item || "");
+    if (!aux && gp.dataset.ticker) hid("ticker", gp.dataset.ticker);
+    if (at) hid("shown_at", at);
+    hid("return", ret(card));
+    var q = D.createElement("p"); q.className = "rmq";
+    q.textContent = "Remove the grade you just gave? The card goes back to your earlier label, or to none. It stays in the item's history, marked removed.";
+    f.appendChild(q);
+    var b = D.createElement("button"); b.type = "submit"; b.className = "rm-yes"; b.textContent = "Yes, remove"; f.appendChild(b);
+    det.appendChild(f);
+    var st = ic.querySelector(".status");
+    if (st && st.nextSibling) ic.insertBefore(det, st.nextSibling); else ic.appendChild(det);
+  };
+  if (!window.MutationObserver) return;
+  new MutationObserver(function (list) {
+    list.forEach(function (m) {
+      var t = m.target && m.target.nodeType === 1 ? m.target : m.target && m.target.parentElement;
+      if (!t || !t.classList || !t.classList.contains("status")) return;
+      var card = t.closest("article.card:not(.near)");
+      if (card && /^Graded /.test(t.textContent || "")) add(card);
+    });
+  }).observe(D.body, { subtree: true, childList: true, characterData: true });
+})();`;
+
 // The zones and the label map the panel script uses. LABEL_MAP is score-bands.js OWNER_LABEL_MAP (a test asserts they
 // agree; this module stays inside the brief's import closure, which does not hold score-bands.js).
 export const LABEL_MAP = Object.freeze([[90, "high"], [70, "medium"], [30, "low"], [1, "noise"]]);
@@ -934,7 +993,9 @@ export function eyebrowDate(now = Date.now()) {
 // earnings: true only while EARNINGS is not off (portal.js passes earningsOn(env)); it appends the Earnings link
 // (EARN_LINK) to the local nav copy, after Recommendations, and EARN_STYLE after STYLE in the one style element. Absent
 // or anything but true: the page as before, byte for byte. Bare pages never carry either.
-export function page({ title, active = "", body, nonce, mode = "", bare = false, recs = false, head = "", rail = "", now = Date.now(), earnings = false }) {
+// remove: true only on portal.js REMOVE_VIEWS while LABEL_REMOVE is on: REMOVE_STYLE after the styles, the page's time
+// on the body (data-rm-at, the script's shown_at) and REMOVE_SCRIPT after the script. Absent or anything but true: the page as before, byte for byte.
+export function page({ title, active = "", body, nonce, mode = "", bare = false, recs = false, head = "", rail = "", now = Date.now(), earnings = false, remove = false }) {
   const base = recs === true ? [...NAV, ["recs", "Recommendations", "/p/recs"]] : NAV;
   const nav = earnings === true ? [...base, EARN_LINK] : base;
   const tabs = nav.filter(([k]) => TABS.includes(k));
@@ -953,8 +1014,8 @@ export function page({ title, active = "", body, nonce, mode = "", bare = false,
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Zenith">
 <title>${title ? `${title} · Zenith` : "Zenith"}</title>
-<style nonce="${nonce}">${raw(STYLE)}${earnings === true && !bare ? raw(EARN_STYLE) : ""}</style></head>
-<body${bare ? html` class="bare"` : ""}><div class="corona" aria-hidden="true"><div class="disc"></div></div>
+<style nonce="${nonce}">${raw(STYLE)}${earnings === true && !bare ? raw(EARN_STYLE) : ""}${remove === true && !bare ? raw(REMOVE_STYLE) : ""}</style></head>
+<body${bare ? html` class="bare"` : ""}${remove === true && !bare ? html` data-rm-at="${new Date(now).toISOString()}"` : ""}><div class="corona" aria-hidden="true"><div class="disc"></div></div>
 <div class="app">${bare ? "" : html`<div class="sidecol"><nav class="side" aria-label="Sections">${brand}${tabs.map(navLink(active, true))}<p class="more-h">More</p>${more.map(navLink(active))}</nav></div>
 <div class="mhead">${brand}<a class="sbtn" href="/p/search" aria-label="Search">${ICON.search}</a></div>`}
 <main${rail ? html` class="has-rail"` : ""}><div class="col">
@@ -964,7 +1025,7 @@ ${body}
 ${bare ? "" : html`<nav class="tabs" aria-label="Sections">${tabs.map(navLink(active, true))}<details><summary${
     moreOpen ? html` aria-current="page"` : ""}>More</summary><div class="more">${more.map(navLink(active))}</div></details></nav>
 <div class="toast" role="status" aria-live="polite"><span class="ok" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="m5 12 5 5 9-10"/></svg></span><span class="msg"></span></div>`}
-<script nonce="${nonce}">${raw(SCRIPT)}</script></body></html>`}`;
+<script nonce="${nonce}">${raw(SCRIPT)}${remove === true && !bare ? raw(REMOVE_SCRIPT) : ""}</script></body></html>`}`;
 }
 
 export function htmlResponse(doc, nonce, status = 200, extra = {}) {

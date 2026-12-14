@@ -27,6 +27,7 @@ import { raiseKeptCheck, raiseShownCheck, raiseMode } from "./raise-examples.js"
 import { json, nowIso, universeSql, HELD_SQL, rivalDroppedSql, rivalOnCoverageSql } from "./lib.js";
 import { whyKeptCheck } from "./why-kept.js"; // FULL_WHY: the why_kept tile
 import { claudeVsYouCheck, testCapacityCheck } from "./owner-tiles.js"; // the claude_vs_you and test_capacity tiles (read-only)
+import { labelRemoveOn } from "./label-live.js"; // LABEL_REMOVE: the claude_vs_you tile skips a removed label
 
 // The checks, in the order they run (partition reads what events and retractions wrote).
 export const CHECKS = Object.freeze(["seal", "evidence_seal", "counts", "conservation", "events", "retractions", "partition", "stamps",
@@ -665,6 +666,7 @@ export async function runChecks(env, { now = Date.now(), day, dry = true, deps =
   const c = { db: env.DB, news: env.NEWS, trace: traceOn(env), raises: raiseMode(env), now: Number(now), day: day ?? dayOf(Number(now) - DAY), dry: dry !== false, deps, universe: universeFor(),
     writeFailed: 0 };
   c.figures = tileMode(env); // GRADE_CHECKS: the figures_quoted tile reads its mode here
+  c.labelLive = labelRemoveOn(env); // LABEL_REMOVE: the claude_vs_you, raise_kept and raise_shown tiles skip a removed label
   const start = Date.now();
   const rows = [];
   c.moreView = moreViewOn(env); // MORE_VIEW: the more_reads tile reads only when on

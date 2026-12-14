@@ -19,6 +19,7 @@
 import { OWNER_PLACE_MIN, RAISE_RANK, placedBand, labelRank } from "./raise.js";
 import { HELD_SQL, universeSql } from "./lib.js";
 import { cardLift, liftedBand } from "./lift.js";
+import { andLive } from "./label-live.js"; // LABEL_REMOVE: a removed raise leaves "raised by you"
 
 // At most this many cards raised in the range but first seen before it; T4 reads one more,
 // so a full answer says "more raised cards may exist".
@@ -28,7 +29,8 @@ export const RAISED_EXTRA_CAP = 50;
 // owner (OWNER_GRADES=on only): that label row's owner grade too, and a Too high graded 70+ (grading direction: it
 // replaced a High or a Medium, which T4 read, so it is read as they were; labelRank ranks it 90 or 70).
 // shown: the SQL id of the grade each item shows (portal-today.js cardsSql; a segment view's own grade).
-export function raisedSql(tickers, muted, { owner = false, shown = "i.grade_id" } = {}) {
+// live (LABEL_REMOVE on, the default): the label in force skips a removed label row.
+export function raisedSql(tickers, muted, { owner = false, shown = "i.grade_id", live = true } = {}) {
   const mute = typeof muted === "string" && muted ? `AND i.source_key NOT IN ${muted}` : "";
   return `SELECT /* gl-c */ i.id, i.ticker, i.title, i.url, i.source_key, i.role, i.state, i.nm_first_seen, i.published,
        g.ticker AS grade_ticker, g.score,
@@ -37,7 +39,7 @@ export function raisedSql(tickers, muted, { owner = false, shown = "i.grade_id" 
   FROM feedback f JOIN items i ON i.id = f.item_id LEFT JOIN grades g ON g.id = ${shown}
  WHERE f.created_at >= ?1 AND f.created_at < ?2 AND ${owner ? `(f.label IN ('high','medium','too_low') OR (f.label = 'too_high' AND f.owner_score >= ${RAISE_RANK.medium}))` : "f.label IN ('high','medium','too_low')"}
    AND f.ticker = COALESCE(g.ticker, i.ticker)
-   AND f.id = (SELECT MAX(x.id) FROM feedback x WHERE x.item_id = f.item_id AND x.ticker = f.ticker)
+   AND f.id = (SELECT MAX(x.id) FROM feedback x WHERE x.item_id = f.item_id AND x.ticker = f.ticker${andLive(live, "x", "coverage")})
    AND i.state != 'skipped' AND NOT ${HELD_SQL("i.")}
    AND (g.band IS NULL OR g.band != 'duplicate')
    AND COALESCE(g.ticker, i.ticker) IN ${universeSql(tickers)}

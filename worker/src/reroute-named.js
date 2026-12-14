@@ -21,6 +21,7 @@ import { storyKeys } from "./story.js";
 import { nameExempt, storedOwner } from "./ingest.js";
 import { namedTickers, nameText } from "./own-names.js";
 import { loadRelations } from "./relations.js";
+import { andLive, labelRemoveOn } from "./label-live.js"; // LABEL_REMOVE: the label carried is the label in force
 
 const COUNTERPARTY = COVERED.counterparty || {};
 export const REROUTE_DEFAULT_LIMIT = 50;
@@ -71,12 +72,15 @@ ON CONFLICT (item_id, run_id) DO NOTHING`;
 export const CARRY_POINT_SQL = `UPDATE aux_items SET grade_id = (SELECT x.id FROM aux_grades x WHERE x.item_id = aux_items.id AND x.run_id = 'reroute:' || ?2)
  WHERE nm_rowid = (SELECT nm_rowid FROM items WHERE id = ?1) AND grade_id IS NULL
    AND EXISTS (SELECT 1 FROM aux_grades x WHERE x.item_id = aux_items.id AND x.run_id = 'reroute:' || ?2)`;
-// 3. carry the owner's latest label, pointing at the carried grade, once.
-export const LABEL_SQL = `INSERT INTO aux_feedback (item_id, grade_id, label, note, reason, created_at, owner_score, universe_id)
+// 3. carry the owner's latest label, pointing at the carried grade, once. live (LABEL_REMOVE on): a removed label is
+// skipped, so the label carried is the one in force (none when every label was removed).
+const labelSql = (live) => `INSERT INTO aux_feedback (item_id, grade_id, label, note, reason, created_at, owner_score, universe_id)
 SELECT a.id, a.grade_id, f.label, f.note, f.reason, f.created_at, f.owner_score, f.universe_id
   FROM feedback f JOIN items c ON c.id = f.item_id JOIN aux_items a ON a.nm_rowid = c.nm_rowid
- WHERE f.item_id = ?1 AND f.id = (SELECT MAX(x.id) FROM feedback x WHERE x.item_id = ?1 AND (x.ticker IS NULL OR x.ticker = c.ticker))
+ WHERE f.item_id = ?1 AND f.id = (SELECT MAX(x.id) FROM feedback x WHERE x.item_id = ?1 AND (x.ticker IS NULL OR x.ticker = c.ticker)${andLive(live, "x", "coverage")})
    AND NOT EXISTS (SELECT 1 FROM aux_feedback y WHERE y.item_id = a.id)`;
+export const LABEL_SQL = labelSql(true);
+export const LABEL_SQL_OFF = labelSql(false);
 export const BACKLOG_SQL = "SELECT COUNT(*) AS n, MIN(nm_first_seen) AS oldest FROM aux_items WHERE state IN ('pending','claimed')";
 
 function params(body) {
@@ -149,7 +153,7 @@ export async function rerouteNamed(env, body, who) {
       db.prepare(AUX_ROW_SQL).bind(r.id, route.entity_key, route.entity_name, route.status, now, affects.join(",") || null, keys.story_key, keys.url_key),
       db.prepare(CARRY_SQL).bind(r.id, run, rt, now),
       db.prepare(CARRY_POINT_SQL).bind(r.id, run),
-      db.prepare(LABEL_SQL).bind(r.id),
+      db.prepare(labelRemoveOn(env) ? LABEL_SQL : LABEL_SQL_OFF).bind(r.id),
     );
     moved.push(r.id);
   }

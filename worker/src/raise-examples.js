@@ -23,6 +23,9 @@
 import { json, nowIso, LABEL_REASONS } from "./lib.js";
 import { RAISE_RANK, RAISE_LABELS, isDirectionRow } from "./raise.js";
 import { residualOf } from "./tune-math.js";
+// Label removal (LABEL_REMOVE, on unless "off"; label-live.js): a removed label is never captured, leaves raise_kept and
+// leaves every claim made after the removal (as of the claim's time, so a claim made before it replays unchanged).
+import { andLive, andLiveAsOf, inForceIds, labelRemoveOn } from "./label-live.js";
 
 // The one universe until a universe reader exists (the lift's).
 export const RAISE_UNIVERSE = "u1";
@@ -84,25 +87,25 @@ export function resetRaiseWarnings() { warned.clear(); }
 const RAISE_MOVED = `f.grade_id IS NOT NULL AND g.score IS NOT NULL
    AND ((f.label = 'too_low' AND (f.owner_score IS NULL OR f.owner_score > g.score)) OR (f.label = 'high' AND g.score < ${RAISE_RANK.high}) OR (f.label = 'medium' AND g.score < ${RAISE_RANK.medium}))`;
 
-export const RAISE_SQL = Object.freeze({
+const raiseSql = (B) => Object.freeze({
   // The newest captured label id of one pipeline (covering unique index).
   cursor: "SELECT COALESCE(MAX(feedback_id), 0) AS n FROM raise_examples WHERE pipeline = ?1",
   // Raise labels after the cursor that moved their card: label rows by primary-key range, item and grade by primary
   // key. The score test is raiseResidual > 0 for these three labels (High below 90, Medium below 70, Too low on any
   // score, or with an owner grade above the score), so every row read is one the stage writes and a label that moved nothing never holds the cursor back;
   // exampleValues stays the authority.
-  candidates: {
+  candidates: (live) => Object.freeze({
     coverage: `SELECT f.id AS feedback_id, f.universe_id, f.item_id, COALESCE(f.ticker, i.ticker) AS subject, NULL AS subject_name, i.source_key,
        f.label, f.owner_score, f.grade_id, f.created_at, g.score, g.band, g.event_type, i.title, i.headline
   FROM feedback f JOIN items i ON i.id = f.item_id LEFT JOIN grades g ON g.id = f.grade_id
- WHERE f.id > ?1 AND f.label IN ('high','medium','too_low') AND ${RAISE_MOVED}
+ WHERE f.id > ?1 AND f.label IN ('high','medium','too_low')${andLive(live, "f", "coverage")} AND ${RAISE_MOVED}
  ORDER BY f.id LIMIT ${CAPTURE_LIMIT}`,
     aux: `SELECT f.id AS feedback_id, f.universe_id, f.item_id, i.entity_key AS subject, COALESCE(g.entity, i.entity_name) AS subject_name, i.source_key,
        f.label, f.owner_score, f.grade_id, f.created_at, g.score, g.band, g.event_type, i.title, i.headline
   FROM aux_feedback f JOIN aux_items i ON i.id = f.item_id LEFT JOIN aux_grades g ON g.id = f.grade_id
- WHERE f.id > ?1 AND f.label IN ('high','medium','too_low') AND ${RAISE_MOVED}
+ WHERE f.id > ?1 AND f.label IN ('high','medium','too_low')${andLive(live, "f", "aux")} AND ${RAISE_MOVED}
  ORDER BY f.id LIMIT ${CAPTURE_LIMIT}`,
-  },
+  }),
   // One per kept row, each its own batch call (19 parameters).
   insert: `INSERT INTO raise_examples (universe_id, pipeline, feedback_id, item_id, subject, subject_name, source_key, event_type, label, rank,
   seen_grade_id, seen_score, seen_band, residual, headline, title, labelled_at, at, v)
@@ -111,25 +114,29 @@ ON CONFLICT (pipeline, feedback_id) DO NOTHING`,
   // The raise labels in force of one universe (?1): the latest label of each card (coverage: item and ticker;
   // aux: item), with the score of the grade the analyst saw and whether it was captured. ?2: null, or a time; a label
   // made at or after it is left out (the tile leaves out labels the capture stage may not have reached yet).
-  inForce: {
+  inForce: (live) => Object.freeze({
     coverage: `SELECT f.id AS feedback_id, f.item_id, COALESCE(f.ticker, i.ticker) AS subject, i.source_key, f.label, f.owner_score, f.grade_id, g.score,
        CASE WHEN x.id IS NULL THEN 0 ELSE 1 END AS kept
   FROM feedback f JOIN items i ON i.id = f.item_id LEFT JOIN grades g ON g.id = f.grade_id
   LEFT JOIN raise_examples x ON x.pipeline = 'coverage' AND x.feedback_id = f.id
- WHERE f.id IN (SELECT MAX(id) FROM feedback GROUP BY item_id, ticker) AND f.universe_id = ?1 AND f.label IN ('high','medium','too_low')
+ WHERE f.id IN (${inForceIds(live, "coverage")}) AND f.universe_id = ?1 AND f.label IN ('high','medium','too_low')
    AND (?2 IS NULL OR f.created_at < ?2)
  ORDER BY f.id LIMIT ${IN_FORCE_LIMIT}`,
     aux: `SELECT f.id AS feedback_id, f.item_id, i.entity_key AS subject, i.source_key, f.label, f.owner_score, f.grade_id, g.score,
        CASE WHEN x.id IS NULL THEN 0 ELSE 1 END AS kept
   FROM aux_feedback f JOIN aux_items i ON i.id = f.item_id LEFT JOIN aux_grades g ON g.id = f.grade_id
   LEFT JOIN raise_examples x ON x.pipeline = 'aux' AND x.feedback_id = f.id
- WHERE f.id IN (SELECT MAX(id) FROM aux_feedback GROUP BY item_id) AND f.universe_id = ?1 AND f.label IN ('high','medium','too_low')
+ WHERE f.id IN (${inForceIds(live, "aux")}) AND f.universe_id = ?1 AND f.label IN ('high','medium','too_low')
    AND (?2 IS NULL OR f.created_at < ?2)
  ORDER BY f.id LIMIT ${IN_FORCE_LIMIT}`,
-  },
+  }),
   // Golden test items that are stored cards (no LIKE: D1's pattern limit).
   golden: `SELECT ref FROM golden_items WHERE universe_id = ?1 AND substr(ref, 1, 5) = 'item:' LIMIT ${GOLDEN_LIMIT}`,
 });
+// The live forms (LABEL_REMOVE on, the default) and the LABEL_REMOVE=off forms (the text before label removal).
+const raiseSqlOf = (live) => { const B = raiseSql(); return Object.freeze({ ...B, candidates: B.candidates(live), inForce: B.inForce(live) }); };
+export const RAISE_SQL = raiseSqlOf(true);
+export const RAISE_SQL_OFF = raiseSqlOf(false);
 
 // The insert's 19 values for one candidate row, or null when the row is not a raise (no grade, no score, or a
 // label that moved nothing).
@@ -142,10 +149,10 @@ export function exampleValues(r, pipeline, at) {
     clipOrNull(r.headline, HEADLINE_KEEP), clipPoints(r.title ?? "", TITLE_KEEP), r.created_at, at, V];
 }
 
-async function capturePipeline(db, pipeline, at) {
+async function capturePipeline(db, pipeline, at, live = true) {
   const n = { read: 0, kept: 0, written: 0, refused: 0 };
   const cursor = Number((await db.prepare(RAISE_SQL.cursor).bind(pipeline).first())?.n) || 0;
-  const rows = (await db.prepare(RAISE_SQL.candidates[pipeline]).bind(cursor).all())?.results || [];
+  const rows = (await db.prepare((live ? RAISE_SQL : RAISE_SQL_OFF).candidates[pipeline]).bind(cursor).all())?.results || [];
   n.read = rows.length;
   for (const r of rows) {
     const values = exampleValues(r, pipeline, at);
@@ -172,7 +179,7 @@ export async function raiseExamplesTick(env, { now = Date.now(), timerMs = CAPTU
   const work = (async () => {
     const out = {};
     for (const p of PIPELINES) {
-      try { out[p] = await capturePipeline(env.DB, p, at); } catch (e) { out[p] = { error: true }; warnOnce("capture", e); }
+      try { out[p] = await capturePipeline(env.DB, p, at, labelRemoveOn(env)); } catch (e) { out[p] = { error: true }; warnOnce("capture", e); }
     }
     return out;
   })();
@@ -190,8 +197,8 @@ export async function raiseExamplesTick(env, { now = Date.now(), timerMs = CAPTU
 
 // The raise labels in force of one pipeline: [{ feedback_id, item_id, subject, source_key, kept }] (residual above 0
 // on a scored grade), and cut when the read hit its limit. before: null, or an ISO time labels must be older than.
-async function inForce(db, pipeline, universe, before = null) {
-  const rows = (await db.prepare(RAISE_SQL.inForce[pipeline]).bind(universe, before).all())?.results || [];
+async function inForce(db, pipeline, universe, before = null, live = true) {
+  const rows = (await db.prepare((live ? RAISE_SQL : RAISE_SQL_OFF).inForce[pipeline]).bind(universe, before).all())?.results || [];
   const raises = rows.filter((r) => r.grade_id !== null && r.grade_id !== undefined && raiseResidual(r.label, r.score, r.owner_score) > 0)
     .map((r) => ({ feedback_id: Number(r.feedback_id), item_id: Number(r.item_id), subject: r.subject, source_key: r.source_key, kept: Number(r.kept) === 1 }));
   return { raises, cut: rows.length >= IN_FORCE_LIMIT };
@@ -220,11 +227,14 @@ const STRIP_RE = /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028\u2029\u20
 const DIGITS_RE = /^[0-9]{1,12}$/;
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 
-const poolSql = (pipeline) => {
+// live (LABEL_REMOVE on): a later label removed by the claim time (?2) does not supersede the example, and an example
+// whose own label was removed by then leaves the block.
+const poolSql = (pipeline, live = true) => {
   const labels = pipeline === "aux" ? "aux_feedback" : "feedback";
-  const later = pipeline === "aux"
+  const later = (pipeline === "aux"
     ? "SELECT 1 FROM aux_feedback n WHERE n.item_id = x.item_id AND n.id > x.feedback_id AND n.created_at <= ?2"
-    : "SELECT 1 FROM feedback n WHERE n.item_id = x.item_id AND n.ticker = x.subject AND n.id > x.feedback_id AND n.created_at <= ?2";
+    : "SELECT 1 FROM feedback n WHERE n.item_id = x.item_id AND n.ticker = x.subject AND n.id > x.feedback_id AND n.created_at <= ?2")
+    + andLiveAsOf(live, "n", pipeline, "?2");
   return `WITH pick AS (
   SELECT id FROM raise_examples WHERE pipeline = '${pipeline}' AND universe_id = ?1 AND subject IN (SELECT value FROM json_each(?3))
   UNION
@@ -232,7 +242,7 @@ const poolSql = (pipeline) => {
 SELECT x.id, x.feedback_id, x.item_id, x.subject, x.subject_name, x.source_key, x.event_type, x.label, x.rank, x.seen_score, x.seen_band,
        x.residual, x.headline, x.title, x.labelled_at, f.note, f.reason, f.owner_score
   FROM pick p CROSS JOIN raise_examples x ON x.id = p.id JOIN ${labels} f ON f.id = x.feedback_id
- WHERE x.at <= ?2
+ WHERE x.at <= ?2${andLiveAsOf(live, "f", pipeline, "?2")}
    AND NOT EXISTS (${later})
  ORDER BY x.id DESC LIMIT ${POOL_LIMIT}`;
 };
@@ -240,6 +250,8 @@ SELECT x.id, x.feedback_id, x.item_id, x.subject, x.subject_name, x.source_key, 
 export const CLAIM_SQL = Object.freeze({
   // The raises in force as of ?2 whose company (?3) or source (?4) is in the claim (?1 universe).
   pool: Object.freeze({ coverage: poolSql("coverage"), aux: poolSql("aux") }),
+  // LABEL_REMOVE=off: the pool before label removal.
+  poolOff: Object.freeze({ coverage: poolSql("coverage", false), aux: poolSql("aux", false) }),
   // Golden refs that are stored cards (RAISE_SQL.golden); then their twins, each by the JSON array ?1 of the refs' ids.
   golden: RAISE_SQL.golden,
   // Story twins: the same story_key, story_of either way.
@@ -449,10 +461,10 @@ const firstDistinct = (values, n) => [...new Set(values.filter((v) => typeof v =
 
 // The plan for one claim: { block, records } (records aligned with items; null = no per-item key). Reads only; throws
 // on a failed pool or golden read. asOf: the ISO time the raises are in force at.
-export async function raisePlan(db, pipeline, items, { asOf, now = Date.now(), claimIds = new Set(), universe = RAISE_UNIVERSE } = {}) {
+export async function raisePlan(db, pipeline, items, { asOf, now = Date.now(), claimIds = new Set(), universe = RAISE_UNIVERSE, live = true } = {}) {
   const subjects = firstDistinct(items.map((it) => subjectOf(it, pipeline)), CLAIM_KEYS_MAX);
   const sources = firstDistinct(items.map((it) => it?.source_key), CLAIM_KEYS_MAX);
-  const pool = (await rowsOf(db.prepare(CLAIM_SQL.pool[pipeline]).bind(universe, asOf, JSON.stringify(subjects), JSON.stringify(sources))))
+  const pool = (await rowsOf(db.prepare((live ? CLAIM_SQL.pool : CLAIM_SQL.poolOff)[pipeline]).bind(universe, asOf, JSON.stringify(subjects), JSON.stringify(sources))))
     .map((x) => ({ ...x, id: Number(x.id), item_id: Number(x.item_id), residual: Number(x.residual) }));
   let golden = new Set(), twins = new Set();
   if (pipeline === "coverage" && pool.length) {
@@ -480,7 +492,7 @@ export async function attachRaises(env, pipeline, out, { now = Date.now(), timer
     if (!raisesServed(env, pipeline) || !Array.isArray(out?.items) || !out.items.length) return out;
     const items = out.items;
     const claimIds = new Set(items.map((it) => Number(it?.item_id)).filter(Number.isFinite));
-    const work = raisePlan(env.DB, pipeline, items, { asOf: nowIso(now), now, claimIds });
+    const work = raisePlan(env.DB, pipeline, items, { asOf: nowIso(now), now, claimIds, live: labelRemoveOn(env) });
     work.catch(() => {});
     let timer;
     const late = new Promise((resolve) => { timer = setTimeout(() => resolve(null), timerMs); });
@@ -510,7 +522,7 @@ export async function raiseReplay(env, out, arm, { now = Date.now(), timerMs = A
     const asOfMs = typeof arm.as_of === "string" ? Date.parse(arm.as_of) : NaN;
     if (!Number.isFinite(asOfMs)) return out;
     const items = out.items;
-    const work = raisePlan(env.DB, "coverage", items, { asOf: nowIso(asOfMs), now, claimIds: new Set() });
+    const work = raisePlan(env.DB, "coverage", items, { asOf: nowIso(asOfMs), now, claimIds: new Set(), live: labelRemoveOn(env) });
     work.catch(() => {});
     let timer;
     const late = new Promise((resolve) => { timer = setTimeout(() => resolve(null), timerMs); });
@@ -538,7 +550,13 @@ export const SHOWN_SQL = Object.freeze({
   // Listed raises of another company (primary key; the unary + keeps the planner off the pipeline index).
   byId: "SELECT id, feedback_id, item_id, subject, at FROM raise_examples WHERE +pipeline = ?1 AND id IN (SELECT value FROM json_each(?2))",
   // The label rows of the raised items, to tell what was in force when.
+  // LABEL_REMOVE on: with each row's removal time (unaliased, so the plan keeps naming the label table).
   later: Object.freeze({
+    coverage: "SELECT feedback.id, feedback.item_id, feedback.ticker, feedback.created_at, lr.removed_at FROM feedback LEFT JOIN label_removals lr ON lr.pipeline = 'coverage' AND lr.feedback_id = feedback.id WHERE feedback.item_id IN (SELECT value FROM json_each(?1))",
+    aux: "SELECT aux_feedback.id, aux_feedback.item_id, NULL AS ticker, aux_feedback.created_at, lr.removed_at FROM aux_feedback LEFT JOIN label_removals lr ON lr.pipeline = 'aux' AND lr.feedback_id = aux_feedback.id WHERE aux_feedback.item_id IN (SELECT value FROM json_each(?1))",
+  }),
+  // LABEL_REMOVE=off: the reads before label removal.
+  laterOff: Object.freeze({
     coverage: "SELECT id, item_id, ticker, created_at FROM feedback WHERE item_id IN (SELECT value FROM json_each(?1))",
     aux: "SELECT id, item_id, NULL AS ticker, created_at FROM aux_feedback WHERE item_id IN (SELECT value FROM json_each(?1))",
   }),
@@ -591,13 +609,16 @@ export async function raiseShownCheck(c) {
     const other = [...new Set(recs.flatMap((r) => (Array.isArray(r?.ids) ? r.ids : [])).filter((id) => Number.isSafeInteger(id) && !rows.has(id)))];
     for (const x of await readChunks(c.db, SHOWN_SQL.byId, other, pipeline)) rows.set(Number(x.id), x);
     const labels = new Map();
-    for (const l of await readChunks(c.db, SHOWN_SQL.later[pipeline], [...new Set([...rows.values()].map((x) => Number(x.item_id)))])) {
+    for (const l of await readChunks(c.db, (c.labelLive === false ? SHOWN_SQL.laterOff : SHOWN_SQL.later)[pipeline], [...new Set([...rows.values()].map((x) => Number(x.item_id)))])) {
       const k = Number(l.item_id);
       if (!labels.has(k)) labels.set(k, []);
       labels.get(k).push(l);
     }
-    const inForce = (x, at) => typeof x.at === "string" && x.at <= at && !(labels.get(Number(x.item_id)) || []).some((l) => Number(l.id) > Number(x.feedback_id)
-      && l.created_at <= at && (pipeline === "aux" || l.ticker === x.subject));
+    // A label removed by `at` (removed_at only on the live read) counts as never given, as the pool reads it.
+    const gone = (l, at) => typeof l.removed_at === "string" && l.removed_at <= at;
+    const inForce = (x, at) => typeof x.at === "string" && x.at <= at && !(labels.get(Number(x.item_id)) || []).some((l) =>
+      (Number(l.id) === Number(x.feedback_id) && gone(l, at))
+      || (Number(l.id) > Number(x.feedback_id) && l.created_at <= at && !gone(l, at) && (pipeline === "aux" || l.ticker === x.subject)));
     mine.forEach((s, k) => {
       const t = Date.parse(s.at);
       const settled = Number.isFinite(t) ? nowIso(t - SHOWN_LAG_MS) : s.at;
@@ -626,11 +647,11 @@ export const RAISE_BAD_QUERY = "kind must be coverage or aux; subject and source
 
 // The block and per-item record a one-item claim of (subject, source) would get now, whatever the switches; null when
 // it cannot be read.
-async function previewOf(db, kind, subject, source) {
+async function previewOf(db, kind, subject, source, live = true) {
   try {
     const item = kind === "aux" ? { item_id: null, entity_key: subject, source_key: source } : { item_id: null, ticker: subject, source_key: source };
     const now = Date.now();
-    const plan = await raisePlan(db, kind, [item], { asOf: nowIso(now), now });
+    const plan = await raisePlan(db, kind, [item], { asOf: nowIso(now), now, live });
     return { owner_raises: plan.block, item: plan.records[0] };
   } catch (e) {
     warnOnce("preview", e);
@@ -648,7 +669,8 @@ export async function raiseExamplesRoute(env, url) {
     return json({ error: RAISE_BAD_QUERY }, 400);
   }
   try {
-    const { raises: all, cut } = await inForce(env.DB, kind, RAISE_UNIVERSE);
+    const live = labelRemoveOn(env);
+    const { raises: all, cut } = await inForce(env.DB, kind, RAISE_UNIVERSE, null, live);
     const raises = all.filter((r) => (subject === null || r.subject === subject) && (source === null || r.source_key === source));
     // Held as golden test items: the refs, their story and duplicate twins and the no-ref twins (coverage only).
     const golden = kind === "coverage"
@@ -670,7 +692,7 @@ export async function raiseExamplesRoute(env, url) {
     const kept = raises.filter((r) => r.kept).length;
     return json({ switch: { examples: raiseMode(env), aux: auxSwitch(env) }, kind, as_of: nowIso(), in_feedback: raises.length, kept,
       missing: raises.length - kept, held_test: golden === null ? null : raises.filter(held).length, subjects,
-      preview: subject !== null && source !== null ? await previewOf(env.DB, kind, subject, source) : null, cut });
+      preview: subject !== null && source !== null ? await previewOf(env.DB, kind, subject, source, live) : null, cut });
   } catch (e) {
     warnOnce("route", e);
     return json({ error: "raise examples unavailable" }, 500);
@@ -687,7 +709,7 @@ export async function raiseKeptCheck(c) {
   const now = typeof c.now === "number" && Number.isFinite(c.now) ? c.now : Date.now();
   const before = nowIso(now - KEPT_YOUNG_MS);
   for (const p of PIPELINES) {
-    const { raises, cut } = await inForce(c.db, p, c.universe ?? RAISE_UNIVERSE, before);
+    const { raises, cut } = await inForce(c.db, p, c.universe ?? RAISE_UNIVERSE, before, c.labelLive !== false);
     const kept = raises.filter((r) => r.kept).length;
     detail[p] = { expect: raises.length, kept, missing: raises.length - kept, ...(cut ? { cut: 1 } : {}) };
     expect += raises.length;

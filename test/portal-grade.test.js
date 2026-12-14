@@ -149,7 +149,7 @@ function auxGrade(env, itemId, score) {
 // a rival card for Competitors, and aux cards.
 function seed(extra = {}) {
   serial = 0;
-  const env = sessionEnv(extra);
+  const env = sessionEnv({ LABEL_REMOVE: "off", ...extra }); // LABEL_REMOVE=off: the base's label reads (label removal: test/label-remove.test.js)
   const c = {}, a = {};
   const add = (k, over, score) => { c[k] = item(env, over); if (score !== undefined) grade(env, c[k], score); return c[k]; };
   add("c92", {}, 92);
