@@ -105,8 +105,8 @@ function keysDeep(v, out = new Set()) {
 }
 const FORBIDDEN = ["expect", "class", "basis", "code", "ref", "note", "first_seen_rule", "pass"];
 
-test("T3: replay/claim reasons in order, then a claim when every check is clear", async () => {
-  const env = newEnv();
+test("T3 (REPLAY_TAIL=off): replay/claim reasons in order, then a claim when every check is clear", async () => {
+  const env = newEnv({ REPLAY_TAIL: "off" });
   assert.equal((await rclaim(env)).reason, "none_armed");
   addGolden(env);
   assert.equal((await arm(env)).status, 200);
@@ -417,6 +417,20 @@ test("T10: arm rules: 409 while armed, 400 without a candidate, stale versions a
   const fourth = await arm(env, { kind: "candidate" }, cworker);
   assert.equal(fourth.status, 400);
   assert.match(fourth.body.error, /^owner_review/);
+});
+
+test("T10 (step 2): a baseline armed under one bundle stays armed and claimable after the live rubric moves; only a version with no sealed copy aborts", async () => {
+  const env = newEnv();
+  idleRun(env);
+  addGolden(env, { code: "MV-1" });
+  assert.equal((await arm(env)).status, 200);
+  const movedLive = await loadWorker({ patch: (f, code) => (f === "rubric.generated.js"
+    ? code.replace(`export const RUBRIC_VERSION = ${JSON.stringify(RUBRIC_VERSION)};`, 'export const RUBRIC_VERSION = "r-00000000a1b2";') : code) });
+  const c = await rclaim(env, { local: { live: "r-00000000a1b2" }, pack: true }, movedLive);
+  assert.equal(c.items?.length, 1, `claimable from its sealed copy (${c.reason})`);
+  assert.equal(c.rubric_version, RUBRIC_VERSION);
+  assert.equal(env.DB.rows("SELECT status FROM replays")[0].status, "armed");
+  assert.equal((await arm(env, {}, movedLive)).status, 409, "still one armed test at a time (step 3 lifts it)");
 });
 
 test("T10: the 21st arm deletes the oldest replay's rows only", async () => {

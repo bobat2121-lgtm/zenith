@@ -38,9 +38,12 @@
 //   dedup : exact-key story copies are stored skipped 'story_dup' at ingest (story.js; secret STORY_DEDUP=off
 //           holds nothing); once a UTC day the 00:00 tick promotes orphaned copies (budget.js storyOrphans)
 //   replay: the golden-set replay (replay.js; phase 2): grader POST /v1/replay/claim, POST /v1/replay/grades
-//           (idle runs only, own caps REPLAY_DAILY 20 and REPLAY_WEEKLY 100; never a live grade);
+//           (after a run's live passes, REPLAY_TAIL; own caps REPLAY_DAILY 20 and REPLAY_WEEKLY 100; never a live grade);
 //           app GET /v1/replay (counts and a verdict); admin POST /v1/admin/replay {action: arm|abort},
 //           POST /v1/admin/golden (the golden set; expectations live only in zenith-db)
+//   packs : sealed rubric copies (packs.js; migrations 0052, 0053; REPLAY_PACKS, on unless "off"): grader
+//           GET /v1/replay/pack?version= (one verified copy for the CLI); admin GET /v1/admin/packs (the list),
+//           POST /v1/admin/packs (store a branch copy, or {store: "bundle"} the deployed bundle)
 //   portal: /p/* (the phone and desktop portal behind its own sign-in gate) and /s/* (its public
 //           manifest and icons; no data); portal.js. /p never reaches the bearer-token roles below
 //   ledger: fail-open records of every claim, grade and grader read (ledger.js; migration 0030);
@@ -110,6 +113,7 @@ import { wideAsked, wideLowSql, wideGradeLowSql, wideCountSql, wideCountOf, WIDE
 import { parseSegment, segmentTickers, segmentShownGradeSql, ALL as SEGMENT_ALL } from "./segments.js";
 // Phase 2: the golden-set replay harness (migration 0018).
 import { replayClaim, replaySubmit, replayRoute, adminReplay, goldenLoad } from "./replay.js";
+import { packRoute, packsList, packsUpload } from "./packs.js"; // Evaluation redesign step 2: sealed rubric copies
 // Phase 2: the read-time rarity class (rarity.js); nothing is stored.
 import { rareRoute } from "./rarity.js";
 // Phase 3 Part E: the stored weekday brief (migration 0022, brief_days).
@@ -227,12 +231,15 @@ export const ALLOW = {
   "POST /v1/admin/ledger": ["admin"],
   "GET /v1/ledger": ["app", "admin"],
   // Phase 2: the golden-set replay (replay.js). The grader claims and grades frozen
-  // test items in idle runs; the app sees counts and a verdict only.
+  // test items after a run's live passes (REPLAY_TAIL); the app sees counts and a verdict only.
   "POST /v1/replay/claim": ["grader", "admin"],
   "POST /v1/replay/grades": ["grader", "admin"],
   "GET /v1/replay": ["app", "admin"],
   "POST /v1/admin/replay": ["admin"],
   "POST /v1/admin/golden": ["admin"],
+  "GET /v1/replay/pack": ["grader", "admin"], // sealed rubric copies (packs.js): one verified copy for the CLI
+  "GET /v1/admin/packs": ["admin"],
+  "POST /v1/admin/packs": ["admin"],
   "GET /v1/admin/replay-ground": ["admin"], // GROUND_REPLAY: one replay's grounding arm and counts, never a text (ground-replay.js)
   // Phase 2: rare finds (register and original rows at or above a score floor; rarity.js).
   "GET /v1/rare": ["app", "admin"],
@@ -1133,6 +1140,9 @@ export default {
       case "GET /v1/replay": return replayRoute(env, url, role);
       case "POST /v1/admin/replay": return adminReplay(env, await readJson(request), who);
       case "POST /v1/admin/golden": return goldenLoad(env, await readJson(request), who);
+      case "GET /v1/replay/pack": return packRoute(env, url); // sealed rubric copies (packs.js)
+      case "GET /v1/admin/packs": return packsList(env);
+      case "POST /v1/admin/packs": return packsUpload(env, await readJson(request), who);
       case "GET /v1/admin/replay-ground": return replayGroundRoute(env, url); // GROUND_REPLAY report (read-only)
       case "GET /v1/rare": return rareRoute(env, url, { muted: MUTED_SQL, universe: IN_UNIVERSE });
       case "GET /v1/search": return searchRoute(env, url, { tickers: COVERED.tickers, muted: MUTED_SQL });

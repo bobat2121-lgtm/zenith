@@ -93,7 +93,7 @@ test("columns of the 4 tables", () => {
     "targets", "reference_id", "armed_at", "finished_at", "n_items", "n_graded", "summary", "universe_id"]);
   assert.deepEqual(cols(d1, "replay_queue"), ["replay_id", "golden_id", "pass", "state", "claim_id", "claimed_until", "attempts"]);
   assert.deepEqual(cols(d1, "replay_grades"), ["replay_id", "golden_id", "ticker", "pass", "run_id", "model", "score", "band", "rung",
-    "event_type", "flags", "why", "confidence", "read_source", "graded_at"]);
+    "event_type", "flags", "why", "confidence", "read_source", "graded_at", "live_first"]); // live_first: 0053 (evaluation redesign step 2)
   const pk = (t) => tableInfo(d1, t).filter((c) => c.pk > 0).sort((a, b) => a.pk - b.pk).map((c) => c.name);
   assert.deepEqual(pk("golden_items"), ["id"]);
   assert.deepEqual(pk("replays"), ["id"]);

@@ -6,6 +6,8 @@
 //         each request prepared (SQL text and bound values, waitUntil work included). It was recorded on the
 //         commit before the wrapper existed (GROUND_REPLAY_BYTES_RECORD=1 rewrites it, on that commit only); later
 //         commits only compare. GROUND_REPLAY unset, off, OFF and unknown give every recorded digest.
+//         Evaluation redesign step 2 (sealed copies, the drained tail) changed the statements the replay claim and
+//         grades prepare, never an answer: the statements were re-recorded on that branch, the answer digests kept.
 // The Worker runs from a temp copy of worker/src whose covered.json and aux-sources.json are synthetic (TST, TS2),
 // so a sync of the real bundle never changes these digests. Synthetic rows only (example.com, syn_* sources and run
 // ids). Fixed clock (mock.timers, Date only) and a fixed crypto.randomUUID. Every request passes a ctx whose
@@ -184,7 +186,7 @@ test("GW-0: replay claim and grades answer the recorded bytes and prepare the re
   assert.equal(JSON.parse(out["POST /v1/replay/claim (after the verdict)"].text).reason, "none_armed");
   if (process.env.GROUND_REPLAY_BYTES_RECORD === "1") {
     writeFileSync(FIXTURE, `${JSON.stringify({
-      about: "GW-0 (test/ground-replay.test.js): status and SHA-256 of each replay claim and grades answer, and SHA-256 of the statements it prepared, synthetic rows, recorded before the grounding replay wrapper existed",
+      about: "GW-0 (test/ground-replay.test.js): status and SHA-256 of each replay claim and grades answer, and SHA-256 of the statements it prepared, synthetic rows, recorded before the grounding replay wrapper existed; statements re-recorded for evaluation redesign step 2",
       digests: Object.fromEntries(Object.entries(out).map(([k, r]) => [k, digestOf(r)])),
       statements: Object.fromEntries(Object.entries(out).map(([k, r]) => [k, stmtsDigest(r.stmts)])),
     }, null, 1)}\n`);
