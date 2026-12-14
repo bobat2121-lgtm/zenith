@@ -167,7 +167,7 @@ test("RP-B1: every grader route, replay routes included, answers the bytes recor
   assert.ok(T && T2, "two plain covered tickers");
   const unset = await digests("unset");
   if (process.env.REPLAY_CHECKS_BYTES_RECORD === "1") {
-    writeFileSync(FIXTURE, `${JSON.stringify({ about: "RP-B1 (test/replay-checks-grader-bytes.test.js): status and SHA-256 of each grader route's answer around replay grade submits, synthetic rows, recorded on the base commit", digests: unset }, null, 1)}\n`);
+    writeFileSync(FIXTURE, `${JSON.stringify({ about: "RP-B1 (test/replay-checks-grader-bytes.test.js): status and SHA-256 of each grader route's answer around replay grade submits, synthetic rows, recorded on the base commit; GET /v1/replay re-recorded for evaluation redesign step 3 (its caps)", digests: unset }, null, 1)}\n`);
   }
   const want = JSON.parse(readFileSync(FIXTURE, "utf8")).digests;
   for (const [mode, got] of [["unset", unset], ["on", await digests("on")]]) {

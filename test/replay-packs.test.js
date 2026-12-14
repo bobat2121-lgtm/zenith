@@ -349,10 +349,15 @@ test("PK-9: a passing database error while reading the sealed copy leaves the ar
   const s = await submit(fenv, { claim_id: "syn-claim", rubric_version: R.RUBRIC_VERSION }, [gr(ids[0], 50)], moved);
   assert.equal(s.status, 503, JSON.stringify(s.body));
   assert.match(s.body.error, /could not be read just now: nothing stored/);
-  assert.equal((await arm(fenv, {}, moved)).status, 409, "arm: a replay is still armed");
-  const gl = await request(moved, fenv, "POST", "/v1/admin/golden", { body: { items: [{ code: "PK-x" }] } });
+  // REPLAY_MANY=off (today's rules): the unreadable test still counts as armed for arm and the golden load.
+  const offEnv = { ...fenv, REPLAY_MANY: "off" };
+  assert.equal((await arm(offEnv, {}, moved)).status, 409, "arm: a replay is still armed");
+  const gl = await request(moved, offEnv, "POST", "/v1/admin/golden", { body: { items: [{ code: "PK-x" }] } });
   assert.equal(gl.status, 409, "the golden set stays frozen");
   assert.match(gl.body.error, /a replay is armed/);
+  // Step 3: the test reads its own item copy, so the golden set is not frozen, and the outage refuses nothing else.
+  const gl3 = await request(moved, fenv, "POST", "/v1/admin/golden", { body: { items: [{ code: "PK-x" }] } });
+  assert.equal(gl3.status, 400, "validated, not frozen");
   assert.equal(armed(env).status, "armed");
   // The database recovers: the same isolate claims from the copy and grades.
   state.on = false;

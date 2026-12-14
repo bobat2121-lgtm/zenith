@@ -90,7 +90,8 @@ test("columns of the 4 tables", () => {
   assert.deepEqual(cols(d1, "golden_items"), ["id", "code", "class", "basis", "ticker", "source_key", "role", "affects", "title", "url",
     "published", "first_seen", "first_seen_rule", "excerpt", "excerpt_status", "admit", "expect", "ref", "note", "active", "added_at", "universe_id"]);
   assert.deepEqual(cols(d1, "replays"), ["id", "rubric_version", "base_version", "kind", "scope", "scope_tickers", "iteration", "status",
-    "targets", "reference_id", "armed_at", "finished_at", "n_items", "n_graded", "summary", "universe_id"]);
+    "targets", "reference_id", "armed_at", "finished_at", "n_items", "n_graded", "summary", "universe_id",
+    "copied", "purpose", "pair_id", "change_key", "keep", "sample"]); // the last six: 0054 (evaluation redesign step 3)
   assert.deepEqual(cols(d1, "replay_queue"), ["replay_id", "golden_id", "pass", "state", "claim_id", "claimed_until", "attempts"]);
   assert.deepEqual(cols(d1, "replay_grades"), ["replay_id", "golden_id", "ticker", "pass", "run_id", "model", "score", "band", "rung",
     "event_type", "flags", "why", "confidence", "read_source", "graded_at", "live_first"]); // live_first: 0053 (evaluation redesign step 2)
@@ -105,14 +106,17 @@ test("columns of the 4 tables", () => {
   assert.deepEqual(notNull("replay_grades"), ["replay_id", "golden_id", "ticker", "pass", "band", "flags", "graded_at"]);
 });
 
-test("the 2 named indexes, and their columns", () => {
+test("the 4 named indexes, and their columns (replay_queue_claim and replays_change: 0054)", () => {
   const d1 = zenithDb();
   const idx = d1.rows(`SELECT name, tbl_name FROM sqlite_master WHERE type='index' AND sql IS NOT NULL
     AND tbl_name IN ('golden_items','replays','replay_queue','replay_grades') ORDER BY name`).map((r) => ({ ...r }));
-  assert.deepEqual(idx, [{ name: "replay_grades_at", tbl_name: "replay_grades" }, { name: "replays_status", tbl_name: "replays" }]);
+  assert.deepEqual(idx, [{ name: "replay_grades_at", tbl_name: "replay_grades" }, { name: "replay_queue_claim", tbl_name: "replay_queue" },
+    { name: "replays_change", tbl_name: "replays" }, { name: "replays_status", tbl_name: "replays" }]);
   const icols = (name) => d1.rows(`SELECT name FROM pragma_index_info('${name}') ORDER BY seqno`).map((r) => r.name);
   assert.deepEqual(icols("replays_status"), ["status", "armed_at"]);
   assert.deepEqual(icols("replay_grades_at"), ["graded_at"]);
+  assert.deepEqual(icols("replay_queue_claim"), ["claim_id"]);
+  assert.deepEqual(icols("replays_change"), ["change_key", "armed_at"]);
 });
 
 test("the armed-replay lookup and the daily cap count are index-backed", () => {

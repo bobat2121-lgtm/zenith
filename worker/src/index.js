@@ -38,7 +38,8 @@
 //   dedup : exact-key story copies are stored skipped 'story_dup' at ingest (story.js; secret STORY_DEDUP=off
 //           holds nothing); once a UTC day the 00:00 tick promotes orphaned copies (budget.js storyOrphans)
 //   replay: the golden-set replay (replay.js; phase 2): grader POST /v1/replay/claim, POST /v1/replay/grades
-//           (after a run's live passes, REPLAY_TAIL; own caps REPLAY_DAILY 20 and REPLAY_WEEKLY 100; never a live grade);
+//           (after a run's live passes, REPLAY_TAIL; own caps REPLAY_DAILY 400 and REPLAY_WEEKLY 2800, batch REPLAY_BATCH 20;
+//           several tests at once, each with its own item copy, REPLAY_MANY and migration 0054; never a live grade);
 //           app GET /v1/replay (counts and a verdict); admin POST /v1/admin/replay {action: arm|abort},
 //           POST /v1/admin/golden (the golden set; expectations live only in zenith-db)
 //   packs : sealed rubric copies (packs.js; migrations 0052, 0053; REPLAY_PACKS, on unless "off"): grader
@@ -253,7 +254,7 @@ export const ALLOW = {
   "GET /v1/admin/doc": ["admin"], // Document store (DOC_STORE): a stored document's metadata, never its text (doc-store.js)
   "GET /v1/admin/trust": ["admin"], // Trust texts: one grade's text classes, counts and short hashes, never a text (trust-texts.js)
   "POST /v1/more": ["grader", "admin"], // the more route (MORE_READS): windows of a claimed item's stored document
-  "POST /v1/admin/golden-docs": ["admin"], // Golden documents: capture for a grounding replay; 409 while a replay is armed (golden-docs.js)
+  "POST /v1/admin/golden-docs": ["admin"], // Golden documents: capture for a grounding replay; 409 while a replay armed before item copies (0054) runs (golden-docs.js)
   "GET /v1/admin/earnings": ["admin"],              // EARNINGS: watch list, hosts, candidates, events (earnings-admin.js; works with EARNINGS off)
   "POST /v1/admin/earnings": ["admin"],             // EARNINGS: watch seed/upsert, host resume, rescan, probe, tick (earnings-admin.js)
   "POST /v1/earnings/claim": ["earnings", "admin"], // EARNINGS: an event's texts under a 30-minute lease (earnings-api.js; the only route that returns a text)

@@ -186,7 +186,7 @@ test("GW-0: replay claim and grades answer the recorded bytes and prepare the re
   assert.equal(JSON.parse(out["POST /v1/replay/claim (after the verdict)"].text).reason, "none_armed");
   if (process.env.GROUND_REPLAY_BYTES_RECORD === "1") {
     writeFileSync(FIXTURE, `${JSON.stringify({
-      about: "GW-0 (test/ground-replay.test.js): status and SHA-256 of each replay claim and grades answer, and SHA-256 of the statements it prepared, synthetic rows, recorded before the grounding replay wrapper existed; statements re-recorded for evaluation redesign step 2",
+      about: "GW-0 (test/ground-replay.test.js): status and SHA-256 of each replay claim and grades answer, and SHA-256 of the statements it prepared, synthetic rows, recorded before the grounding replay wrapper existed; statements re-recorded for evaluation redesign steps 2 and 3",
       digests: Object.fromEntries(Object.entries(out).map(([k, r]) => [k, digestOf(r)])),
       statements: Object.fromEntries(Object.entries(out).map(([k, r]) => [k, stmtsDigest(r.stmts)])),
     }, null, 1)}\n`);
@@ -485,12 +485,13 @@ test("GW-4, GW-14: a submit with an arm writes one envelope row and one check ro
   assert.equal(countOf(env, "ground_submits"), 1);
 });
 
-test("GW-14: the claim-id lookup scans replay_queue within its bound and reads replays by primary key", () => {
+test("GW-14: the claim-id lookup reads replay_queue by its claim_id index (0054) and replays by primary key", () => {
   const db = zenithDb();
   const plan = db.rows(`EXPLAIN QUERY PLAN ${GR.LOOKUP_SQL}`, "x").map((r) => r.detail).join(" | ");
-  assert.match(plan, /SCAN q\b/);
+  assert.match(plan, /SEARCH q USING INDEX replay_queue_claim \(claim_id=\?\)/, "step 3: no scan, however many tests are kept");
   assert.match(plan, /SEARCH r USING INDEX sqlite_autoindex_replays_1 \(id=\?\)/);
-  assert.ok(REPLAY.REPLAY_KEEP * 2 * REPLAY.GOLDEN_MAX <= 2560, "at most REPLAY_KEEP x 2 passes x GOLDEN_MAX queue rows");
+  const own = db.rows(`EXPLAIN QUERY PLAN ${REPLAY.CLAIM_LOOKUP_SQL}`, "x").map((r) => r.detail).join(" | ");
+  assert.match(own, /USING (COVERING )?INDEX replay_queue_claim \(claim_id=\?\)/, "the submit's own lookup too");
   assert.equal(GR.LOOKUP_SQL, CLAIM_LOOKUP);
 });
 

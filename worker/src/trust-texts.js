@@ -367,7 +367,12 @@ export async function loadTrustSets(db, { pipeline, universe, grades = [], maxCh
 // --- Replay grades ------------------------------------------------------------------------------
 // R1. The golden items (primary key). R2. Their usable documents, newest first (golden_docs_golden).
 // R3. The replay windows served under the grades' claims (more_reads_claim).
-export const REPLAY_GOLDEN_SQL = "SELECT id, title, excerpt, excerpt_status, url FROM golden_items WHERE id IN (SELECT value FROM json_each(?1)) AND universe_id = ?2";
+// R1 reads the replay's own copy of each item (replay_items, evaluation redesign step 3) and golden_items only for
+// an id the copy lacks (a test armed before 0054); REPLAY_GOLDEN_SQL_PRE is the read before 0054.
+export const REPLAY_GOLDEN_SQL = `SELECT golden_id AS id, title, excerpt, excerpt_status, url FROM replay_items WHERE replay_id = ?3 AND golden_id IN (SELECT value FROM json_each(?1)) AND universe_id = ?2
+UNION ALL SELECT id, title, excerpt, excerpt_status, url FROM golden_items WHERE id IN (SELECT value FROM json_each(?1)) AND universe_id = ?2
+  AND NOT EXISTS (SELECT 1 FROM replay_items c WHERE c.replay_id = ?3 AND c.golden_id = golden_items.id)`;
+export const REPLAY_GOLDEN_SQL_PRE = "SELECT id, title, excerpt, excerpt_status, url FROM golden_items WHERE id IN (SELECT value FROM json_each(?1)) AND universe_id = ?2";
 export const REPLAY_DOCS_SQL = "SELECT id, golden_id, source_kind, excerpt_sha, parts_json, body FROM golden_docs WHERE golden_id IN (SELECT value FROM json_each(?1)) AND universe_id = ?2 AND rebuilt = 1 AND id <= ?3 ORDER BY id DESC LIMIT 200";
 export const REPLAY_WINDOWS_SQL = "SELECT id, item_id, claim_id, doc_id, win, start_at, end_at, text_sha, at FROM more_reads WHERE claim_id IN (SELECT value FROM json_each(?1)) AND pipeline = 'replay' AND replay_id = ?2 AND mode = 'window' AND outcome = 'served' LIMIT 400";
 const missingTable = (e) => /no such table/i.test(String(e?.message ?? ""));
@@ -405,7 +410,12 @@ export async function loadTrustSetsReplay(db, { replay_id, universe, docs_max_id
     // R1: the golden items.
     const golden = new Map();
     try {
-      for (const part of chunks(ids)) for (const r of await all(db, REPLAY_GOLDEN_SQL, JSON.stringify(part), universe)) golden.set(r.id, r);
+      for (const part of chunks(ids)) {
+        let rows;
+        try { rows = await all(db, REPLAY_GOLDEN_SQL, JSON.stringify(part), universe, replay_id); }
+        catch (e) { if (!/no such table: replay_items/i.test(String(e?.message ?? ""))) throw e; rows = await all(db, REPLAY_GOLDEN_SQL_PRE, JSON.stringify(part), universe); }
+        for (const r of rows) golden.set(r.id, r);
+      }
     } catch (e) {
       warn(e);
       for (const w of work) answer(w.g, "unavailable");
