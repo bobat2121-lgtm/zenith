@@ -361,12 +361,13 @@ ${remove === true && (label || graded) && itemId !== "" ? removeControl({ aux, i
 export const REMOVE_PATH = "/p/api/label-remove";
 const LABEL_TITLE = { high: "High", medium: "Medium", low: "Low", noise: "Noise", too_high: "Too high", too_low: "Too low" };
 export function removeControl({ aux, itemId, shownTicker, label, ownerScore, returnTo, now = Date.now() }) {
-  const what = ownerScore !== null && ownerScore !== undefined ? `grade of ${ownerScore}` : `${LABEL_TITLE[label] || String(label).replace("_", " ")} label`;
+  const graded = ownerScore !== null && ownerScore !== undefined;
+  const what = graded ? `grade of ${ownerScore}` : `${LABEL_TITLE[label] || String(label).replace("_", " ")} label`;
   const back = safeReturn(returnTo);
   const anchored = `${back}#${aux ? "a" : "i"}${itemId}`;
   const ret = back.includes("#") || safeReturn(anchored) !== anchored ? back : anchored;
   const at = new Date(Number.isFinite(now) ? now : Date.now()).toISOString();
-  return html`<details class="rm"><summary>Remove label</summary><form class="rmf" method="post" action="${REMOVE_PATH}">
+  return html`<details class="rm"><summary>${graded ? "Remove grade" : "Remove label"}</summary><form class="rmf" method="post" action="${REMOVE_PATH}">
 <input type="hidden" name="kind" value="${aux ? "aux" : "coverage"}"><input type="hidden" name="item_id" value="${itemId}">${
   aux ? "" : html`<input type="hidden" name="ticker" value="${shownTicker}">`}${
   label && Object.hasOwn(LABEL_TITLE, label) ? html`<input type="hidden" name="label" value="${label}">` : ""}<input type="hidden" name="shown_at" value="${at}"><input type="hidden" name="return" value="${ret}">
