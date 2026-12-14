@@ -71,7 +71,7 @@ Some tests read a news-monitor checkout next to this clone. From a worktree else
 
 **How work ships, and what done means**
 Work on a branch (a git worktree per branch when several builds run at once). Done means: every commit passes `npm test` (and the app tests when `app/` changed), nothing private is committed, and the pull request is open. Merging it (with a merge commit) is a live step: the hosted app runs from `main`, so the merge ships app changes.
-The Worker's code changes only by a deploy, a separate step. Take one live step at a time, here or in news-monitor (a migration, a deploy or a secret change). When the owner has approved the live steps: apply a new migration first, then merge, then `git pull --ff-only`, `npm test` and deploy from `main`. Note the version to roll back to before the deploy; check `GET /health` after it.
+The Worker's code changes only by a deploy, a separate step. Take one live step at a time, here or in news-monitor (a migration, a deploy or a secret change). When the owner has approved the live steps: merge, then apply the new migration within minutes (backup first), then `git pull --ff-only`, `npm test` and deploy from `main`. Never merge a migration pull request unless the apply can follow within minutes, because `main` would then hold code for a schema the database lacks. Note the version to roll back to before the deploy; check `GET /health` after it.
 A new behaviour behind a switch (a Worker secret or var, for example `ROUTE_NAMED` or `AUX_TEXT_SHOW`) ships with the switch on once it is proven an improvement; turning the switch off is the rollback and needs no deploy. Each switch change is its own live step.
 
 **Gotchas**
