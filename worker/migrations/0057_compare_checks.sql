@@ -1,14 +1,14 @@
--- 0055: automatic old-versus-new checks, per-item noise, the daily sentinel and the watches (evaluation redesign
+-- 0057: automatic old-versus-new checks, per-item noise, the daily sentinel and the watches (evaluation redesign
 -- step 4). Additive only: seven new tables with their indexes and triggers; no existing table or row is changed.
 -- Public repo: schema only, no golden expectation, grade, name or id is seeded here.
 -- Until this file is applied the Worker keeps step 3's behaviour: compare.js reads these objects fail-open, and the
 -- cron step makes no statement while its switches (COMPARE_CHECKS, COMPARE_SENTINEL, COMPARE_WATCH) are off.
--- The Worker uses it only once 0053 (rubric_packs) and 0054 (replay_items) are applied too; it creates objects of its own only,
+-- The Worker uses it only once 0055 (rubric_packs) and 0056 (replay_items) are applied too; it creates objects of its own only,
 -- so it applies in any order with those and the grounding files.
 
 -- The tests compare.js armed: the check each is an arm of, its purpose, and whether 1 card in 5 is graded twice (pass
 -- 2 queued once its pass 1 is graded), for the per-item noise figure. A table of its own rather than columns on replays,
--- so this file and 0054 (which adds columns to replays) give one schema in either order. A test armed by hand has no
+-- so this file and 0056 (which adds columns to replays) give one schema in either order. A test armed by hand has no
 -- row. Written with the test; rows go with their test (retention of a later arm).
 CREATE TABLE IF NOT EXISTS compare_arms (
   replay_id  TEXT PRIMARY KEY CHECK (length(replay_id) BETWEEN 1 AND 80),

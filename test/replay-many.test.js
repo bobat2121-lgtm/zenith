@@ -1,9 +1,9 @@
-// Evaluation redesign step 3 (synthetic fixtures only): many tests at once (replay.js REPLAY_MANY, migration 0054).
+// Evaluation redesign step 3 (synthetic fixtures only): many tests at once (replay.js REPLAY_MANY, migration 0056).
 // MN-1 two tests armed at once both finish; MN-2 editing the golden set mid-test does not change that test's
 // verdict; MN-3 no run receives items from two rubric versions; MN-4 retention never deletes a test a kept test
 // points to; MN-5 two reds in a row on one change; MN-6 a submit finds its test by claim id; MN-7 fingerprints;
 // MN-8 pacing settings; MN-9 the golden set (GOLDEN_MAX, frozen only by a test armed before copies, documents);
-// MN-10 the stratified sample; MN-11 before 0054 and with REPLAY_MANY=off every rule is today's; MN-12 abort
+// MN-10 the stratified sample; MN-11 before 0056 and with REPLAY_MANY=off every rule is today's; MN-12 abort
 // names its test; MN-13 the grounding reads take the test's item copy.
 // Tickers are picked from the bundled covered list at run time; titles, sources and URLs are synthetic.
 import test from "node:test";
@@ -302,7 +302,7 @@ test("MN-8: pacing is settings: batch 20, today's 20 a day and 100 a week until 
   await arm(env3);
   run(env3, "syn_run_s");
   assert.deepEqual((await claim(env3, "syn_run_s")).pacing, { run_claims: 6, box_minutes: 25 });
-  // Before 0054 or with REPLAY_MANY=off: never a pacing key.
+  // Before 0056 or with REPLAY_MANY=off: never a pacing key.
   const off = newEnv({ REPLAY_MANY: "off", REPLAY_RUN_CLAIMS: "6" });
   addGolden(off);
   await arm(off);
@@ -358,7 +358,7 @@ test("MN-10: an arm may draw a stratified sample; guards, sheet sentinels and ta
   assert.equal(s1.filter((id) => id > 6).length, 2, "groups take turns");
 });
 
-test("MN-11: before migration 0054, and with REPLAY_MANY=off, every rule is today's", async () => {
+test("MN-11: before migration 0056, and with REPLAY_MANY=off, every rule is today's", async () => {
   for (const env of [{ DB: dbWithout(/_replay_many\.sql$/), ...TOKENS }, newEnv({ REPLAY_MANY: "off" })]) {
     for (let i = 0; i < 12; i++) addGolden(env);
     assert.deepEqual((await request(worker, env, "GET", "/v1/replay", { role: "app" })).body.caps, { daily: 20, weekly: 100, batch: 10 });
@@ -407,7 +407,7 @@ test("MN-13: the more route's lease, the replay trust texts and the grounding re
   assert.deepEqual(texts.map((r) => [r.id, r.excerpt]), [[id, "Excerpt at arm."]]);
   assert.deepEqual(env.DB.rows(TT.REPLAY_GOLDEN_SQL, JSON.stringify([id]), "u1", "rp-other").map((r) => r.excerpt), ["Edited excerpt."], "no copy: golden_items");
   assert.deepEqual(env.DB.rows(GR.REPORT_SQL.golden, JSON.stringify([id]), a.replay_id).map((r) => r.excerpt), ["Excerpt at arm."]);
-  // Before 0054 the reads fall back to golden_items.
+  // Before 0056 the reads fall back to golden_items.
   const pre = dbWithout(/_replay_many\.sql$/);
   assert.throws(() => pre.rows(MR.REPLAY_LEASE_SQL, "x", 1), /no such table: replay_items/);
   assert.doesNotThrow(() => pre.rows(MR.REPLAY_LEASE_SQL_PRE, "x", 1));

@@ -1,5 +1,5 @@
-// Evaluation redesign step 4 (synthetic fixtures only): automatic checks (compare.js, migration 0055).
-// CP-1 every switch off: no statement; before 0055: fail-open. CP-2 a newly seen version gets a check with the scope of
+// Evaluation redesign step 4 (synthetic fixtures only): automatic checks (compare.js, migration 0057).
+// CP-1 every switch off: no statement; before 0057: fail-open. CP-2 a newly seen version gets a check with the scope of
 // the parts that changed within one tick (dry plans it; on arms two tests on the same items). CP-3 a shared-rule
 // version scopes every item and opens the 72-hour watch. CP-4 a red result always has two grades on both versions
 // behind it (confirm arms) and writes one alert. CP-5 versions landing back to back are tested together and split on
@@ -87,14 +87,14 @@ function dbWithout(skip) {
   return d;
 }
 
-test("CP-1: with every switch off the cron step makes no statement; before 0055 it is fail-open and the admin route answers 409", async () => {
+test("CP-1: with every switch off the cron step makes no statement; before 0057 it is fail-open and the admin route answers 409", async () => {
   const env = { DB: zenithDb(), ...TOKENS };
   const seen = [];
   const prepare = env.DB.prepare.bind(env.DB);
   env.DB.prepare = (sql) => { seen.push(sql); return prepare(sql); };
   assert.deepEqual(await C.compareTick(env), { ran: false, skipped: "off" });
   assert.equal(seen.length, 0, "no statement while off");
-  const old = { DB: dbWithout(/^0055_/), ...TOKENS, COMPARE_CHECKS: "on", COMPARE_SENTINEL: "on", COMPARE_WATCH: "on" };
+  const old = { DB: dbWithout(/_compare_checks\.sql$/), ...TOKENS, COMPARE_CHECKS: "on", COMPARE_SENTINEL: "on", COMPARE_WATCH: "on" };
   assert.deepEqual(await C.compareTick(old), { ran: false, skipped: "unmigrated" });
   const r = await request(worker, old, "POST", "/v1/admin/compare", { body: { action: "noise" } });
   assert.equal(r.status, 409);

@@ -1,4 +1,4 @@
--- 0052: the evidence seal (evaluation redesign step 2). The six evidence tables of 0030 and the rubric texts'
+-- 0054: the evidence seal (evaluation redesign step 2). The six evidence tables of 0030 and the rubric texts'
 -- index (rule_manifests) become append-only: every stored rubric copy, claim input, stamp, event, refusal and
 -- grader read stays exactly as written, so a test can grade a stored rubric copy and trust it.
 -- Additive only: 14 triggers, the 12 names worker/src/ledger.js EVIDENCE_SEAL_TRIGGERS expects (the ledger's

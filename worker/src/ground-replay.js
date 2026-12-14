@@ -124,7 +124,7 @@ export async function groundReplayClaim(env, out, ctx, { ms = CLAIM_TIMER_MS } =
 
 // --- The submit ------------------------------------------------------------------------------------
 // The replay of a claim and its universe: claim ids are UUIDs, unique across replays. replay_queue by its claim_id
-// index (replay_queue_claim, migration 0054; a scan before it); replays by primary key.
+// index (replay_queue_claim, migration 0056; a scan before it); replays by primary key.
 export const LOOKUP_SQL = "SELECT q.replay_id, r.universe_id FROM replay_queue q JOIN replays r ON r.id = q.replay_id WHERE q.claim_id = ?1 LIMIT 1";
 
 // After a replay grades answer. Returns nothing; never throws. `deps` replaces the envelope and check writers (tests).
@@ -185,7 +185,7 @@ export const REPORT_SQL = Object.freeze({
   more_items: `SELECT DISTINCT item_id FROM more_reads WHERE at >= ?2 AND pipeline = 'replay' AND replay_id = ?1 AND mode = 'window' AND outcome = 'served'
   LIMIT 200`,
   pass1: "SELECT golden_id, ticker, score FROM replay_grades WHERE replay_id = ?1 AND pass = 1",
-  // The replay's own copy of each item (replay_items, step 3); golden_items for an id the copy lacks (golden_pre: before 0054).
+  // The replay's own copy of each item (replay_items, step 3); golden_items for an id the copy lacks (golden_pre: before 0056).
   golden: `SELECT golden_id AS id, code, ticker, excerpt FROM replay_items WHERE replay_id = ?2 AND golden_id IN (SELECT value FROM json_each(?1))
   UNION ALL SELECT id, code, ticker, excerpt FROM golden_items WHERE id IN (SELECT value FROM json_each(?1))
     AND NOT EXISTS (SELECT 1 FROM replay_items c WHERE c.replay_id = ?2 AND c.golden_id = golden_items.id)`,

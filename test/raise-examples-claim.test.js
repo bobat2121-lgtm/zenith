@@ -18,8 +18,8 @@
 //   EC-13 distinct event types first within an item's raises
 //   EC-14 the pool's limit: 500 rows set cut
 //   EC-15 the golden and twin reads carry their limit; at the limit every ref and twin is still held, one warning
-//   EC-16 the item copies of an armed test (replay_items, 0054) are held as golden rows, so a golden edit mid-test
-//         unholds nothing that test grades; a finished test's copies hold nothing; before 0054 the golden reads alone
+//   EC-16 the item copies of an armed test (replay_items, 0056) are held as golden rows, so a golden edit mid-test
+//         unholds nothing that test grades; a finished test's copies hold nothing; before 0056 the golden reads alone
 // Synthetic rows only: tickers TST, TS2, syn_* sources and keys, example.com URLs.
 import test, { mock } from "node:test";
 import assert from "node:assert/strict";
@@ -854,10 +854,10 @@ test("EC-16: an armed test's item copies are held as golden rows: editing golden
   await capture(done);
   const listed = await listedOf(done);
   for (const i of [ids2.refCard, ids2.twin, ids2.free]) assert.ok(listed.has(i), `item ${i} is listed once its test finished`);
-  // Before migration 0054 (no replay_items): the golden reads alone, no error, no warning.
+  // Before migration 0056 (no replay_items): the golden reads alone, no error, no warning.
   const pre = new FakeD1();
   const dir = new URL("../worker/migrations/", import.meta.url);
-  for (const f of readdirSync(dir).filter((f) => f.endsWith(".sql") && !/^0054/.test(f)).sort()) pre.exec(readFileSync(new URL(f, dir), "utf8"));
+  for (const f of readdirSync(dir).filter((f) => f.endsWith(".sql") && !/_replay_many\.sql$/.test(f)).sort()) pre.exec(readFileSync(new URL(f, dir), "utf8"));
   const penv = { ...newEnv(), DB: pre };
   const ids3 = setup(penv);
   golden(penv, { ref: `item:${ids3.refCard}` });
@@ -868,6 +868,6 @@ test("EC-16: an armed test's item copies are held as golden rows: editing golden
     const plisted = await listedOf(penv);
     assert.ok(!plisted.has(ids3.refCard), "the golden_items ref is held");
     assert.ok(plisted.has(ids3.twin) && plisted.has(ids3.free));
-    assert.equal(warn.mock.calls.length, 0, "no warning before 0054");
+    assert.equal(warn.mock.calls.length, 0, "no warning before 0056");
   } finally { warn.mock.restore(); }
 });

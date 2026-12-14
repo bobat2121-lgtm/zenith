@@ -13,7 +13,7 @@
 //          raises in force that match each claimed item (same company, same source), capped per item and per claim,
 //          the rest counted, so for every served item: listed of its company + more + held = on record. A raise
 //          on a golden test item or on a twin of one is held: counted, never shown. "Golden test item" is a row of
-//          golden_items or of the item copies of an armed test (replay_items, migration 0054): the golden set can be
+//          golden_items or of the item copies of an armed test (replay_items, migration 0056): the golden set can be
 //          edited while a test runs, so the hold also covers the copy that test grades.
 //   tile : raise_shown "Raises shown to the grader add up to raises on record" (raiseShownCheck).
 //   replay: raiseReplay(env, out, arm): the same block on the items of a grounding replay arm that lists "raises",
@@ -266,7 +266,7 @@ export const CLAIM_SQL = Object.freeze({
   dupTwins: `SELECT item_id FROM grades WHERE dup_of IN (SELECT CAST(value AS TEXT) FROM json_each(?1)) AND dup_of IS NOT NULL LIMIT ${GOLDEN_LIMIT}`,
   // The items a ref was itself graded a duplicate of.
   refDups: `SELECT DISTINCT dup_of FROM grades WHERE item_id IN (SELECT CAST(value AS INTEGER) FROM json_each(?1)) AND dup_of IS NOT NULL LIMIT ${GOLDEN_LIMIT}`,
-  // The item copies of the armed tests (replay_items, migration 0054; ?1 universe): each copy is held as its golden
+  // The item copies of the armed tests (replay_items, migration 0056; ?1 universe): each copy is held as its golden
   // row is (a ref that is a stored card, else a no-ref item), so editing golden_items mid-test never unholds an item
   // a running test grades. Every copy counts: a copy is made only of an item the test grades.
   copies: `SELECT DISTINCT ref, ticker, source_key, first_seen FROM replay_items WHERE universe_id = ?1 AND replay_id IN (SELECT id FROM replays WHERE status = 'armed') LIMIT ${GOLDEN_LIMIT}`,
@@ -288,7 +288,7 @@ const rowsOf = async (stmt) => (await stmt.all())?.results || [];
 // A golden or twin read that returns its whole LIMIT warns once with a fixed tag ("golden refs at limit") and goes on.
 const atLimit = (rows) => { if (rows.length >= GOLDEN_LIMIT) warnOnce("golden refs", { name: "Limit" }, "at limit"); return rows; };
 
-// The item copies of the armed tests (CLAIM_SQL.copies): [] before migration 0054 (no replay_items table); any other
+// The item copies of the armed tests (CLAIM_SQL.copies): [] before migration 0056 (no replay_items table); any other
 // failure throws.
 const isCardRef = (ref) => typeof ref === "string" && ref.slice(0, 5) === "item:";
 async function armedCopies(db, universe) {

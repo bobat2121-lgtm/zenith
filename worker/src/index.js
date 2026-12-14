@@ -40,14 +40,14 @@
 //   replay: the golden-set replay (replay.js; phase 2): grader POST /v1/replay/claim, POST /v1/replay/grades
 //           (after a run's live passes, REPLAY_TAIL; own caps REPLAY_DAILY 20 and REPLAY_WEEKLY 100 until one run
 //           is measured, then raised by secret (planned 400 and 2800), batch REPLAY_BATCH 20;
-//           several tests at once, each with its own item copy, REPLAY_MANY and migration 0054; never a live grade);
+//           several tests at once, each with its own item copy, REPLAY_MANY and migration 0056; never a live grade);
 //           app GET /v1/replay (counts and a verdict); admin POST /v1/admin/replay {action: arm|abort},
 //           POST /v1/admin/golden (the golden set; expectations live only in zenith-db)
-//   packs : sealed rubric copies (packs.js; migrations 0052, 0053; REPLAY_PACKS, on unless "off"): grader
+//   packs : sealed rubric copies (packs.js; migrations 0054, 0055; REPLAY_PACKS, on unless "off"): grader
 //           GET /v1/replay/pack?version= (one verified copy for the CLI); admin GET /v1/admin/packs (the list),
 //           POST /v1/admin/packs (store a branch copy, or {store: "bundle"} the deployed bundle)
 //   compare: automatic old-versus-new checks, per-item noise, the daily sentinel, the 48/72-hour watches (compare.js;
-//           migration 0055; COMPARE_CHECKS off|dry|on, COMPARE_SENTINEL, COMPARE_WATCH, all off by default): admin
+//           migration 0057; COMPARE_CHECKS off|dry|on, COMPARE_SENTINEL, COMPARE_WATCH, all off by default): admin
 //           GET /v1/compare, POST /v1/admin/compare {action: noise|check|watch|abort}; the cron step after the answer key
 //   portal: /p/* (the phone and desktop portal behind its own sign-in gate) and /s/* (its public
 //           manifest and icons; no data); portal.js. /p never reaches the bearer-token roles below
@@ -265,7 +265,7 @@ export const ALLOW = {
   "GET /v1/admin/doc": ["admin"], // Document store (DOC_STORE): a stored document's metadata, never its text (doc-store.js)
   "GET /v1/admin/trust": ["admin"], // Trust texts: one grade's text classes, counts and short hashes, never a text (trust-texts.js)
   "POST /v1/more": ["grader", "admin"], // the more route (MORE_READS): windows of a claimed item's stored document
-  "POST /v1/admin/golden-docs": ["admin"], // Golden documents: capture for a grounding replay; 409 while a replay armed before item copies (0054) runs (golden-docs.js)
+  "POST /v1/admin/golden-docs": ["admin"], // Golden documents: capture for a grounding replay; 409 while a replay armed before item copies (0056) runs (golden-docs.js)
   "GET /v1/admin/earnings": ["admin"],              // EARNINGS: watch list, hosts, candidates, events (earnings-admin.js; works with EARNINGS off)
   "POST /v1/admin/earnings": ["admin"],             // EARNINGS: watch seed/upsert, host resume, rescan, probe, tick (earnings-admin.js)
   "POST /v1/earnings/claim": ["earnings", "admin"], // EARNINGS: an event's texts under a 30-minute lease (earnings-api.js; the only route that returns a text)

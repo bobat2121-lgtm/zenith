@@ -223,7 +223,7 @@ test("LS-5: 0030 is idempotent: a second run changes nothing and does not throw"
 
 // --- LS-6: the lint ---------------------------------------------------------------------------------------
 
-const SEALED_ROWS = [...GRADE_TABLES, ...EVIDENCE, "rule_manifests", "rubric_packs"]; // no UPDATE, DELETE or upsert-update (the last two: 0052, 0053)
+const SEALED_ROWS = [...GRADE_TABLES, ...EVIDENCE, "rule_manifests", "rubric_packs"]; // no UPDATE, DELETE or upsert-update (the last two: 0054, 0055)
 const NO_DELETE = [...SEALED_ROWS, ...ITEM_TABLES];
 const Q = `["\`\\[]?`; // an optional identifier quote
 const S = `(?:${Q}\\w+["\`\\]]?\\s*\\.\\s*)?`; // an optional schema prefix (main.feedback, "main"."feedback")

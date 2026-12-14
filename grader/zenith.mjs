@@ -59,7 +59,7 @@ const CHECKOUT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const RUN_STATE_FILE = join(OUT, "run-state.json");
 const REPLAY_DIR = join(OUT, "replay");
 // The most one replay claim asks for: the top of zenith-core's REPLAY_BATCH range. zenith-core serves at most its
-// REPLAY_BATCH in force (20 by default; 10 before migration 0054 or with REPLAY_MANY=off), so a raised batch needs
+// REPLAY_BATCH in force (20 by default; 10 before migration 0056 or with REPLAY_MANY=off), so a raised batch needs
 // no CLI change.
 const REPLAY_MAX_CLAIM = 50;
 // The drained tail (zenith-core REPLAY_RUN_CLAIMS and REPLAY_BOX_MINUTES): replay claims a run, and its box. These

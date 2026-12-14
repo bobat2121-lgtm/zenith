@@ -1,4 +1,4 @@
-// Sealed rubric copies ("packs"; evaluation redesign step 2, migrations 0052 and 0053). A test grades a
+// Sealed rubric copies ("packs"; evaluation redesign step 2, migrations 0054 and 0055). A test grades a
 // stored copy of its rubric version, not the deployed bundle, so a rubric deploy no longer aborts it.
 //   store : ensureBundlePack(env) stores the deployed bundle's copy: its texts go to ledger_texts and
 //           rule_manifests through the ledger (ensureManifest), the Worker reads them back, hashes them
@@ -11,7 +11,7 @@
 //           hash, and the floors and industry_links against the parts; anything else is "tampered".
 //           GET /v1/replay/pack?version=<v> (grader, admin) serves a verified copy for the CLI, which
 //           checks it again before grading; GET /v1/admin/packs lists the stored copies.
-// Every table here is append-only (0052, 0053). The switch REPLAY_PACKS (Worker secret): on unless
+// Every table here is append-only (0054, 0055). The switch REPLAY_PACKS (Worker secret): on unless
 // "off"; off = today's behaviour (no copy is stored or read, a rubric deploy aborts an armed test).
 // The coverage rubric only: the auxiliary rubric has its own version and no test.
 import { RUBRIC_VERSION } from "./rubric.generated.js";
@@ -20,7 +20,7 @@ import { json, nowIso, chunk, parseFloors, audit } from "./lib.js";
 import { versionOfParts, sortedSheets } from "./rubric-text.js";
 import { industryOf } from "./industry-links.js";
 
-// The four triggers that keep a stored copy sealed (0052 rule_manifests, 0053 rubric_packs).
+// The four triggers that keep a stored copy sealed (0054 rule_manifests, 0055 rubric_packs).
 export const PACK_SEAL_TRIGGERS = ["rule_manifests_no_update", "rule_manifests_no_delete", "rubric_packs_no_update", "rubric_packs_no_delete"];
 const VERSION_RE = /^r-[0-9a-f]{12}$/;
 const TICKER_RE = /^[A-Z]{1,10}$/;
@@ -70,7 +70,7 @@ async function derive(parts) {
 
 // One stored copy, read back and verified: { ok: true, version, source, label, core, companies, peers,
 // matchText, floors, industry, parts: [{scope, sha, chars, body}] }, { ok: false, version, reason }, or
-// null when no copy of `version` is stored (or before 0053).
+// null when no copy of `version` is stored (or before 0055).
 export async function loadPack(db, version, universe = universeFor()) {
   if (!VERSION_RE.test(String(version || ""))) return null;
   const m = memoFor(db);
@@ -157,17 +157,17 @@ async function sealPack(db, universe, version, source, label, at) {
 }
 
 // The deployed bundle's copy: stored once per database and version. Fail-open: null when packs are
-// off, before 0053, or on any error; never throws.
+// off, before 0055, or on any error; never throws.
 const bundleDone = new WeakMap();
 export async function ensureBundlePack(env, { universe = universeFor(), version = RUBRIC_VERSION } = {}) {
   try {
     if (!packsOn(env) || !env?.DB) return null;
     const db = env.DB;
     if (bundleDone.get(db) === `${universe}|${version}`) return loadPack(db, version, universe);
-    if (bundleDone.get(db) === "unmigrated") return null; // before 0053: not tried again in this isolate
+    if (bundleDone.get(db) === "unmigrated") return null; // before 0055: not tried again in this isolate
     const have = await loadPack(db, version, universe);
     if (have) { if (have.ok) bundleDone.set(db, `${universe}|${version}`); return have; }
-    await db.prepare("SELECT 1 FROM rubric_packs LIMIT 1").first(); // throws before 0053 (loadPack answers null then)
+    await db.prepare("SELECT 1 FROM rubric_packs LIMIT 1").first(); // throws before 0055 (loadPack answers null then)
     // Only the bundle's own version can be stored from the bundle.
     const m = await ruleManifest();
     if (m.coverage.version !== version) return null;
@@ -243,7 +243,7 @@ export async function packsUpload(env, body, who) {
   const universe = universeFor(who);
   if (body.store === "bundle") {
     const p = await ensureBundlePack(env, { universe });
-    if (!p) return json({ error: "the bundle's copy could not be stored (see the Worker log; is migration 0053 applied?)" }, 503);
+    if (!p) return json({ error: "the bundle's copy could not be stored (see the Worker log; is the rubric_packs table there?)" }, 503);
     if (!p.ok) return json({ error: `the bundle's copy failed its check: ${p.reason}` }, 409);
     return json({ ok: true, version: p.version, source: p.source, parts: p.parts.length });
   }

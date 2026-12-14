@@ -1,8 +1,8 @@
-// Evaluation redesign step 2 (synthetic fixtures only): sealed rubric copies (packs.js, migrations 0052 and
-// 0053) and the drained-tail rule (replay.js REPLAY_TAIL). PK-1 the Worker's hash reproduces the bundle's
+// Evaluation redesign step 2 (synthetic fixtures only): sealed rubric copies (packs.js, migrations 0054 and
+// 0055) and the drained-tail rule (replay.js REPLAY_TAIL). PK-1 the Worker's hash reproduces the bundle's
 // version and a second, uploaded version; PK-2 a rubric deploy leaves an armed test armed and claimable;
 // PK-3 a tampered copy is refused; PK-4 the upload route and a candidate armed on an uploaded copy; PK-5 the
-// seal; PK-6 the drained tail; PK-7 fail-open before 0053; PK-8 the switches off give today's behaviour.
+// seal; PK-6 the drained tail; PK-7 fail-open before 0055; PK-8 the switches off give today's behaviour.
 // Tickers are picked from the bundled covered list at run time; titles, sources and URLs are synthetic.
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -282,7 +282,7 @@ test("PK-6: the drained tail: test claims after a run's live passes, live news f
   assert.ok(ids.length);
 });
 
-test("PK-7: before migration 0053 every route keeps today's behaviour: no copy, a deploy aborts the test, grades stored without live_first", async () => {
+test("PK-7: before migration 0055 every route keeps today's behaviour: no copy, a deploy aborts the test, grades stored without live_first", async () => {
   const d1 = new FakeD1();
   for (const f of readdirSync(MIGRATIONS).filter((f) => f.endsWith(".sql") && !f.endsWith("_rubric_packs.sql")).sort()) d1.exec(readFileSync(new URL(f, MIGRATIONS), "utf8"));
   const env = { DB: d1, ...TOKENS };

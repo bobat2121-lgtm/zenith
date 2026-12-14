@@ -368,7 +368,7 @@ export async function loadTrustSets(db, { pipeline, universe, grades = [], maxCh
 // R1. The golden items (primary key). R2. Their usable documents, newest first (golden_docs_golden).
 // R3. The replay windows served under the grades' claims (more_reads_claim).
 // R1 reads the replay's own copy of each item (replay_items, evaluation redesign step 3) and golden_items only for
-// an id the copy lacks (a test armed before 0054); REPLAY_GOLDEN_SQL_PRE is the read before 0054.
+// an id the copy lacks (a test armed before 0056); REPLAY_GOLDEN_SQL_PRE is the read before 0056.
 export const REPLAY_GOLDEN_SQL = `SELECT golden_id AS id, title, excerpt, excerpt_status, url FROM replay_items WHERE replay_id = ?3 AND golden_id IN (SELECT value FROM json_each(?1)) AND universe_id = ?2
 UNION ALL SELECT id, title, excerpt, excerpt_status, url FROM golden_items WHERE id IN (SELECT value FROM json_each(?1)) AND universe_id = ?2
   AND NOT EXISTS (SELECT 1 FROM replay_items c WHERE c.replay_id = ?3 AND c.golden_id = golden_items.id)`;

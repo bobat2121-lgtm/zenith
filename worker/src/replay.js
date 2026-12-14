@@ -27,12 +27,12 @@
 //     coverage row and the aux queue under REPLAY_AUX_GUARD; its second and third
 //     need no claimable coverage or aux item at all; none after REPLAY_RUN_CLAIMS
 //     claims or REPLAY_BOX_MINUTES after the run's first test claim (replay_runs,
-//     0053). Each grade records whether its run graded live news first (live_first).
+//     0055). Each grade records whether its run graded live news first (live_first).
 //     REPLAY_TAIL=off: today's rule, a claim only in a run that claimed and graded
 //     no live news, while no live coverage row is claimable and the aux queue is
 //     under REPLAY_AUX_GUARD.
 // Evaluation redesign step 3, many tests at once (switch REPLAY_MANY, on unless "off";
-// needs migration 0054, read by the presence of replay_items; before it, or off, every
+// needs migration 0056, read by the presence of replay_items; before it, or off, every
 // rule below is today's):
 //   items are copied into replay_items when a test is armed, and the test reads only its
 //     copy, so the golden set (admin/golden) and its documents (admin/golden-docs) can be
@@ -53,10 +53,10 @@
 //     that is the base or pair of a kept test (or of its grounding arm), or the last noise run;
 //   "two reds in a row on one change" (change_key) replaces the cap of 3 candidate tests per
 //     base; GOLDEN_MAX is 256; an arm may draw a stratified sample of its scope (sample).
-// Evaluation redesign step 4, automatic checks (compare.js, migration 0055; every rule below applies only to tests
+// Evaluation redesign step 4, automatic checks (compare.js, migration 0057; every rule below applies only to tests
 // that compare.js arms, so a test armed by hand behaves as in step 3):
 //   armTest() arms one arm of a check: a test on a stored version, on golden items chosen by the check (or copied
-//     from another test, for a confirm arm), tagged with its check (compare_arms, 0055);
+//     from another test, for a confirm arm), tagged with its check (compare_arms, 0057);
 //   a test armed with twice grades 1 card in 5 twice (pass 2 queued once pass 1 is graded), for per-item noise;
 //   the timing rule: an old-versus-new arm (purpose check) is served after live news (the drained tail) only once the
 //     same-against-itself run found tail grades within the noise (COMPARE_TAIL: auto, the default; on; off).
@@ -72,7 +72,7 @@ import { isBlockPage } from "./excerpt.js";
 import { isOfficialRecord } from "./records.js";
 import { packsOn, loadPack, loadPackSafe, ensureBundlePack } from "./packs.js";
 
-// Today's pacing (before 0054, or REPLAY_MANY=off), and step 3's defaults. Step 3 keeps today's daily and weekly
+// Today's pacing (before 0056, or REPLAY_MANY=off), and step 3's defaults. Step 3 keeps today's daily and weekly
 // ceilings until one test run is measured; raising them to the planned values is an explicit secret change.
 export const LEGACY_PACING = Object.freeze({ batch: 10, daily: 20, weekly: 100 });
 export const REPLAY_BATCH = 20;
@@ -117,7 +117,7 @@ const LIVE_FLOORS = parseFloors(CORE);
 
 // REPLAY_MANY (Worker secret): on unless "off".
 export function manyOn(env) { return String(env?.REPLAY_MANY ?? "").trim().toLowerCase() !== "off"; }
-// Whether migration 0054 is applied (replay_items exists): remembered once true, asked again while not.
+// Whether migration 0056 is applied (replay_items exists): remembered once true, asked again while not.
 const migrated = new WeakMap();
 async function hasCopies(db) {
   if (migrated.get(db)) return true;
@@ -127,10 +127,10 @@ async function hasCopies(db) {
   if (ok) migrated.set(db, true);
   return ok;
 }
-// Step 3's rules are in force: the switch is on and 0054 is applied.
+// Step 3's rules are in force: the switch is on and 0056 is applied.
 export async function manyMode(env) { return manyOn(env) && Boolean(env?.DB) && await hasCopies(env.DB); }
 
-// The pacing in force: step 3's defaults (today's before 0054 or with REPLAY_MANY=off; the ceilings today's in both), each
+// The pacing in force: step 3's defaults (today's before 0056 or with REPLAY_MANY=off; the ceilings today's in both), each
 // overridable by its Worker secret: REPLAY_DAILY / REPLAY_WEEKLY (whole numbers; 0 stops every
 // replay claim), REPLAY_BATCH (1-50), REPLAY_RUN_CLAIMS (1-10), REPLAY_BOX_MINUTES (5-120).
 export function replaySettings(env = {}, many = true) {
@@ -138,7 +138,7 @@ export function replaySettings(env = {}, many = true) {
     const n = Number(v);
     return v != null && v !== "" && Number.isInteger(n) && n >= lo && n <= hi ? n : dflt;
   };
-  // Before 0054 or switched off: today's object and bounds, unchanged.
+  // Before 0056 or switched off: today's object and bounds, unchanged.
   if (!many) return { daily: read(env.REPLAY_DAILY, LEGACY_PACING.daily, 0, 1000), weekly: read(env.REPLAY_WEEKLY, LEGACY_PACING.weekly, 0, 1000), batch: LEGACY_PACING.batch };
   return { daily: read(env.REPLAY_DAILY, REPLAY_DAILY, 0, 5000), weekly: read(env.REPLAY_WEEKLY, REPLAY_WEEKLY, 0, 35000), batch: read(env.REPLAY_BATCH, REPLAY_BATCH, 1, 50),
     run_claims: read(env.REPLAY_RUN_CLAIMS, REPLAY_RUN_CLAIMS, 1, 10), box_minutes: read(env.REPLAY_BOX_MINUTES, REPLAY_BOX_MINUTES, 5, 120) };
@@ -165,7 +165,7 @@ export class PackUnavailable extends Error {
 
 // The rubric a replay validates with: the bundle while it holds the replay's
 // version, else the replay's verified sealed copy (packs.js), else null (no copy
-// stored, before migration 0053, or a copy that fails its check). Throws
+// stored, before migration 0055, or a copy that fails its check). Throws
 // PackUnavailable when reading the copy fails, so a passing error never aborts.
 async function replayRubric(db, replay, { bundle, packs }) {
   const b = bundleFor(replay.kind, bundle);
@@ -232,7 +232,7 @@ async function armedList(db, { now, bundle, packs }) {
 }
 
 // Where a test's items are read: its copy (replay_items, step 3) once copied, else golden_items (a
-// test armed before 0054). The copy's columns are golden_items' without the note; golden_id is the id.
+// test armed before 0056). The copy's columns are golden_items' without the note; golden_id is the id.
 export const COPY_COLS = ["universe_id", "code", "class", "basis", "ticker", "source_key", "role", "affects", "title", "url", "published",
   "first_seen", "first_seen_rule", "excerpt", "excerpt_status", "admit", "expect", "ref"];
 const copiedOf = (replay) => Number(replay?.copied) === 1;
@@ -398,7 +398,7 @@ export async function replayClaim(env, body, { now = Date.now(), bundle = BUNDLE
 // reads), so a test armed by hand costs no extra statement here.
 export const isCheckArm = (r) => r?.kind === "baseline" && typeof r?.change_key === "string" && r.change_key.startsWith("ck-");
 const heldInTail = (r) => isCheckArm(r) && r.purpose === "check";
-// Whether a test compare.js armed grades 1 card in 5 twice (compare_arms.twice, 0055); false for any other test.
+// Whether a test compare.js armed grades 1 card in 5 twice (compare_arms.twice, 0057); false for any other test.
 async function twiceArm(db, replay) {
   if (!isCheckArm(replay)) return false;
   try { return Number((await db.prepare("SELECT twice FROM compare_arms WHERE replay_id = ?").bind(replay.id).first())?.twice) === 1; }
@@ -430,12 +430,12 @@ async function bindRun(db, runId, replay, at) {
     .bind(runId, replay.rubric_version, replay.id, at).run();
 }
 
-// The run's replay_runs row, or null (also before migration 0053).
+// The run's replay_runs row, or null (also before migration 0055).
 async function replayRunRow(db, runId) {
   try { return await db.prepare("SELECT claims, first_at, live_first FROM replay_runs WHERE run_id = ?").bind(runId).first(); }
   catch (e) { if (/no such table/i.test(String(e?.message || e))) return null; throw e; }
 }
-// One more test claim in this run (the first opens its box). Fail-open before 0053.
+// One more test claim in this run (the first opens its box). Fail-open before 0055.
 async function noteReplayRun(db, runId, liveFirst, at) {
   try {
     await db.prepare(`INSERT INTO replay_runs (run_id, claims, live_first, first_at, last_at) VALUES (?1, 1, ?2, ?3, ?3)
@@ -529,7 +529,7 @@ export async function replaySubmit(env, body, role, { now = Date.now(), bundle =
   }
   if (done.size) stmts.push(db.prepare("UPDATE replays SET n_graded = n_graded + ? WHERE id = ?").bind(done.size, replay.id));
   // All-or-nothing, as the live submit: a retry after a failure is safe. Before
-  // migration 0053 (no live_first column) the grades are stored without it.
+  // migration 0055 (no live_first column) the grades are stored without it.
   const gradeStmts = (withLive) => inserts.map((v) => (withLive
     ? db.prepare(`INSERT OR IGNORE INTO replay_grades (replay_id, golden_id, ticker, pass, run_id, model, score, band, rung, event_type, flags, why, confidence, read_source, graded_at, live_first)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).bind(...v, liveFirst)
@@ -690,7 +690,7 @@ export function verdict(replay, list, { reference = null, extra = [], live = [] 
   };
 }
 
-// The rows of a replay (its item copy once copied, step 3; golden_items for a test armed before 0054).
+// The rows of a replay (its item copy once copied, step 3; golden_items for a test armed before 0056).
 async function replayRows(db, replay) {
   const replayId = replay.id;
   const queue = (await db.prepare("SELECT golden_id, pass, state FROM replay_queue WHERE replay_id = ?").bind(replayId).all()).results || [];
@@ -782,7 +782,7 @@ export async function adminReplay(env, body, who, opts = {}) {
   return (await manyMode(env)) ? adminReplayMany(env, body, who, opts) : adminReplayLegacy(env, body, who, opts);
 }
 
-// Before 0054 or with REPLAY_MANY=off: one armed test at a time, today's rules.
+// Before 0056 or with REPLAY_MANY=off: one armed test at a time, today's rules.
 async function adminReplayLegacy(env, body, who, { now = Date.now(), bundle = BUNDLE } = {}) {
   const db = env.DB;
   const action = body?.action;
@@ -1046,12 +1046,12 @@ export async function scopeIds(db, { scope = "full", tickers = [], targets = [],
 // copied from golden_items, or from test `copyFrom`'s own copy (a confirm arm grades exactly what its arm graded).
 // `compareId` (a "ck-" id) is stored as the test's change_key and in compare_arms.
 // kind is baseline, so the test's own verdict is "done" and the check's verdict is compare.js's; it never counts
-// toward "two reds in a row". `at` orders the arms (claims take the oldest armed test first). Needs 0054 and 0055.
+// toward "two reds in a row". `at` orders the arms (claims take the oldest armed test first). Needs 0056 and 0057.
 // Returns { ok: true, replay_id, n_items } or { error }.
 export async function armTest(env, { version, ids, copyFrom = null, purpose = "check", pairId = null, compareId, twice = false, scope = "full",
   scopeTickers = [], at, now = Date.now(), bundle = BUNDLE } = {}) {
   const db = env.DB;
-  if (!(await manyMode(env))) return { error: "many tests at once is off or migration 0054 is not applied" };
+  if (!(await manyMode(env))) return { error: "many tests at once is off (REPLAY_MANY) or the replay_items table is missing" };
   if (!PURPOSES.includes(purpose)) return { error: `purpose must be one of ${PURPOSES.join(", ")}` };
   const list = [...new Set((ids || []).map(Number).filter((n) => Number.isInteger(n) && n > 0))];
   if (!list.length) return { error: "no items" };
@@ -1131,7 +1131,7 @@ export function retentionPick(rows, ground = [], { now = Date.now(), protect = [
 
 // --- Admin: the golden set ----------------------------------------------------------------
 // POST /v1/admin/golden {items: [1-GOLDEN_MAX], replace?, dry_run?}: upsert by code (1-64 and
-// frozen while any test is armed, before 0054 or with REPLAY_MANY=off).
+// frozen while any test is armed, before 0056 or with REPLAY_MANY=off).
 // replace: every active item not in the payload is set inactive. The response
 // never echoes expectations.
 const nameRegex = new Map();
@@ -1188,7 +1188,7 @@ export async function goldenLoad(env, body, who, { now = Date.now(), bundle = BU
   const db = env.DB;
   const list = body?.items;
   // Step 3: tests read their own copy of the items, so the set is frozen only while a test armed
-  // before item copies (0054) is running; the active cap is GOLDEN_MAX (LEGACY_GOLDEN_MAX before).
+  // before item copies (0056) is running; the active cap is GOLDEN_MAX (LEGACY_GOLDEN_MAX before).
   const many = await manyMode(env);
   const max = many ? GOLDEN_MAX : LEGACY_GOLDEN_MAX;
   if (!Array.isArray(list) || !list.length || list.length > max) return json({ error: `items must be an array of 1-${max} golden items` }, 400);
@@ -1246,7 +1246,7 @@ export async function replayRoute(env, url, role) {
     if (role !== "admin") return base;
     return { id: r.id, ...base, base_version: r.base_version, iteration: r.iteration, reference_id: r.reference_id, reasons: s.reasons ?? [], misses: s.misses ?? [],
       regressions: s.regressions ?? [], targets: s.targets ?? {}, extra: s.extra ?? [], warn: s.warn ?? null, reason: s.reason ?? null,
-      // Step 3 (0054): the test's copy, purpose, pair, change, pin and sample.
+      // Step 3 (0056): the test's copy, purpose, pair, change, pin and sample.
       ...(many ? { copied: Number(r.copied) === 1, purpose: r.purpose ?? null, pair_id: r.pair_id ?? null, change: r.change_key ?? null, keep: Number(r.keep) === 1, sample: r.sample ?? null } : {}) };
   });
   const body = { replays: out, caps: replaySettings(env, many) };

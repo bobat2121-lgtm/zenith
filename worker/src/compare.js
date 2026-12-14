@@ -1,4 +1,4 @@
-// Automatic checks (evaluation redesign step 4, migration 0055). Every new rubric version gets an old-versus-new
+// Automatic checks (evaluation redesign step 4, migration 0057). Every new rubric version gets an old-versus-new
 // check on the same cards; nothing here blocks a deploy or changes a live grade: a check reports, and only a red
 // result writes an alert (compare_alerts; step 6 shows it on the Tests page and the Today banner).
 //   discover : the cron step sees each newly deployed version (the bundle's RUBRIC_VERSION, its sealed copy stored by
@@ -78,7 +78,7 @@ function warnOnce(stage, e) {
   try { if (!warned.has(stage)) { warned.add(stage); console.warn(`compare: ${stage} unavailable`, String(e?.message ?? e).slice(0, 200)); } } catch { /* never throws */ }
 }
 
-// Whether migration 0055 is applied.
+// Whether migration 0057 is applied.
 async function hasCompare(db) {
   try { return Boolean(await db.prepare("SELECT 1 AS x FROM sqlite_master WHERE type = 'table' AND name = 'compare_checks'").first()); }
   catch { return false; }
@@ -813,11 +813,11 @@ const switches = (env) => ({ checks: compareMode(env), sentinel: sentinelOn(env)
 //   check {base?, version, targets?, label?}  one old-versus-new check by hand (base defaults to the live version)
 //   watch {change, hours?}           a 48-hour watch for a grader-input switch (72 for a shared rule)
 //   abort {id}                       aborts an open check and its armed tests
-// Works whatever the switches say once 0054 and 0055 are applied; the cron advances a check only while one of the
+// Works whatever the switches say once 0056 and 0057 are applied; the cron advances a check only while one of the
 // switches is on (COMPARE_CHECKS=dry advances without discovering new versions).
 export async function compareAdmin(env, body, who, { now = Date.now(), live = RUBRIC_VERSION } = {}) {
   const db = env.DB;
-  if (!packsOn(env) || !(await manyMode(env)) || !(await hasCompare(db))) return json({ error: "automatic checks need sealed copies (0053), many tests at once (0054) and migration 0055" }, 409);
+  if (!packsOn(env) || !(await manyMode(env)) || !(await hasCompare(db))) return json({ error: "automatic checks need sealed copies (REPLAY_PACKS and the rubric_packs table), many tests at once (REPLAY_MANY and the replay_items table) and the compare_checks table" }, 409);
   const action = body?.action;
   if (action === "noise" || action === "check") {
     const targets = Array.isArray(body?.targets) ? [...new Set(body.targets.map(String))].slice(0, 50) : [];

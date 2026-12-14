@@ -67,8 +67,8 @@ export const USABLE_SQL = `SELECT id, golden_id, source_kind, chars, full_chars,
 export const REPLAY_DOC_SQL = "SELECT id, source_kind, chars, full_chars, truncated, parts_json, body FROM golden_docs WHERE golden_id = ?1 AND universe_id = ?2 AND rebuilt = 1 AND excerpt_sha = ?3 AND id <= ?4 AND (?5 IS NULL OR id = ?5) ORDER BY id DESC LIMIT 1";
 // A replay is armed (replays_status).
 export const ARMED_SQL = "SELECT id FROM replays WHERE status = 'armed' LIMIT 1";
-// Evaluation redesign step 3 (REPLAY_MANY, on unless "off"; migration 0054): a test reads its own copy of its items,
-// so only a test armed before item copies freezes the capture (ARMED_SQL before 0054 or with the switch off).
+// Evaluation redesign step 3 (REPLAY_MANY, on unless "off"; migration 0056): a test reads its own copy of its items,
+// so only a test armed before item copies freezes the capture (ARMED_SQL before 0056 or with the switch off).
 export const ARMED_UNCOPIED_SQL = "SELECT id FROM replays WHERE status = 'armed' AND copied = 0 LIMIT 1";
 async function armedFrozen(env) {
   const db = env.DB;

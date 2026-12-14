@@ -485,7 +485,7 @@ test("GW-4, GW-14: a submit with an arm writes one envelope row and one check ro
   assert.equal(countOf(env, "ground_submits"), 1);
 });
 
-test("GW-14: the claim-id lookup reads replay_queue by its claim_id index (0054) and replays by primary key", () => {
+test("GW-14: the claim-id lookup reads replay_queue by its claim_id index (0056) and replays by primary key", () => {
   const db = zenithDb();
   const plan = db.rows(`EXPLAIN QUERY PLAN ${GR.LOOKUP_SQL}`, "x").map((r) => r.detail).join(" | ");
   assert.match(plan, /SEARCH q USING INDEX replay_queue_claim \(claim_id=\?\)/, "step 3: no scan, however many tests are kept");

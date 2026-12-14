@@ -1,4 +1,4 @@
--- 0054: many tests at once (evaluation redesign step 3). Additive only: four new tables, two new indexes, one
+-- 0056: many tests at once (evaluation redesign step 3). Additive only: four new tables, two new indexes, one
 -- trigger, and six nullable or defaulted columns on replays. No existing row is changed. Public repo: schema only,
 -- no golden expectation, grade, name or id is seeded here.
 -- Until this file is applied the Worker keeps today's behaviour (replay.js reads the replay_items table's presence

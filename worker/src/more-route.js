@@ -58,7 +58,7 @@ export const LEASE_SQL = {
 };
 // The replay lease: the queue row of the golden item in the claim, with its replay, pass and golden excerpt:
 // the test's own copy of the item (replay_items, evaluation redesign step 3) when it has one, else golden_items
-// (a test armed before 0054). REPLAY_LEASE_SQL_PRE is the read before 0054 (no replay_items table).
+// (a test armed before 0056). REPLAY_LEASE_SQL_PRE is the read before 0056 (no replay_items table).
 export const REPLAY_LEASE_SQL = `SELECT q.replay_id, q.pass, q.claimed_until, q.state,
   CASE WHEN c.golden_id IS NULL THEN g.universe_id ELSE c.universe_id END AS universe_id,
   CASE WHEN c.golden_id IS NULL THEN g.excerpt ELSE c.excerpt END AS excerpt,
