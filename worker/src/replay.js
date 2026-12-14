@@ -53,6 +53,13 @@
 //     that is the base or pair of a kept test (or of its grounding arm), or the last noise run;
 //   "two reds in a row on one change" (change_key) replaces the cap of 3 candidate tests per
 //     base; GOLDEN_MAX is 256; an arm may draw a stratified sample of its scope (sample).
+// Evaluation redesign step 4, automatic checks (compare.js, migration 0055; every rule below applies only to tests
+// that compare.js arms, so a test armed by hand behaves as in step 3):
+//   armTest() arms one arm of a check: a test on a stored version, on golden items chosen by the check (or copied
+//     from another test, for a confirm arm), tagged with its check (compare_arms, 0055);
+//   a test armed with twice grades 1 card in 5 twice (pass 2 queued once pass 1 is graded), for per-item noise;
+//   the timing rule: an old-versus-new arm (purpose check) is served after live news (the drained tail) only once the
+//     same-against-itself run found tail grades within the noise (COMPARE_TAIL: auto, the default; on; off).
 import COVERED from "./covered.json";
 import { RUBRIC_VERSION, CORE, INDUSTRY, MATCH, CANDIDATE_VERSION, CANDIDATE_FLOORS, CANDIDATE_INDUSTRY, CANDIDATE_SCOPE } from "./rubric.generated.js";
 import { json, nowIso, normalizeGrade, parseItemRef, parseFloors, sightingAgeDays, phraseRegex, LEASE_MINUTES, MAX_ATTEMPTS, chunk, audit, routeNamedOn } from "./lib.js";
@@ -96,6 +103,8 @@ export const RETAIN_DAYS = Object.freeze({ aborted: 14, candidate: 60, baseline:
 export const RETAIN_DELETE_MAX = 10; // tests deleted by one arm
 export const RUN_BIND_DAYS = 2; // replay_run_versions rows kept
 const PURPOSES = ["check", "noise", "sentinel"];
+// Step 4: the share of a twice test's cards graded twice (1 in TWICE_EVERY).
+export const TWICE_EVERY = 5;
 const HEX16 = /^[0-9a-f]{16}$/;
 
 const CLASSES = ["anchor", "recall", "ladder", "holdout", "guard"];
@@ -330,9 +339,17 @@ export async function replayClaim(env, body, { now = Date.now(), bundle = BUNDLE
       if (!servable.length) return empty("run_bound", { rubric_version: bound });
     }
   }
-  const open = [];
+  let open = [];
   for (const replay of servable) if ((await closeLapsed(env, replay, { now })) === "armed") open.push(replay);
   if (!open.length) return empty("replay_finished");
+  // Step 4, the timing rule: an old-versus-new arm of an automatic check waits for an idle run until the
+  // same-against-itself run found tail grades within the noise. Only tests compare.js armed are held.
+  if (many && liveFirst && open.some(heldInTail)) {
+    if (!(await tailAllowed(env, db))) {
+      open = open.filter((r) => !heldInTail(r));
+      if (!open.length) return empty("tail_gated");
+    }
+  }
   const today = await usedSince(db, utcMidnight(now), now);
   if (today >= caps.daily) return empty("daily_cap");
   const week = await usedSince(db, now - 7 * DAY, now);
@@ -372,6 +389,29 @@ export async function replayClaim(env, body, { now = Date.now(), bundle = BUNDLE
       items: rows.map(claimItem), remaining: Math.max(0, left - rows.length), ...pacingKey(many, runClaims, boxMinutes) };
   }
   return empty(anyLeft ? "nothing_claimable" : "replay_finished");
+}
+
+// Step 4: an arm of an automatic old-versus-new check (compare.js) is held from runs that graded live news first
+// unless tailAllowed(). COMPARE_TAIL (Worker secret): "on" always serves it in the tail, "off" never does, anything
+// else (the default, auto) follows the newest finished same-against-itself run (its summary's tail.ok).
+// A test compare.js armed carries its check's id as its change_key (kind baseline, which "two reds in a row" never
+// reads), so a test armed by hand costs no extra statement here.
+export const isCheckArm = (r) => r?.kind === "baseline" && typeof r?.change_key === "string" && r.change_key.startsWith("ck-");
+const heldInTail = (r) => isCheckArm(r) && r.purpose === "check";
+// Whether a test compare.js armed grades 1 card in 5 twice (compare_arms.twice, 0055); false for any other test.
+async function twiceArm(db, replay) {
+  if (!isCheckArm(replay)) return false;
+  try { return Number((await db.prepare("SELECT twice FROM compare_arms WHERE replay_id = ?").bind(replay.id).first())?.twice) === 1; }
+  catch (e) { if (/no such table/i.test(String(e?.message || e))) return false; throw e; }
+}
+export async function tailAllowed(env, db = env.DB) {
+  const mode = String(env?.COMPARE_TAIL ?? "").trim().toLowerCase();
+  if (mode === "on") return true;
+  if (mode === "off") return false;
+  try {
+    const row = await db.prepare("SELECT summary FROM compare_checks WHERE purpose = 'noise' AND status = 'done' ORDER BY finished_at DESC, id DESC LIMIT 1").first();
+    return parse(row?.summary, null)?.tail?.ok === true;
+  } catch (e) { if (/no such table/i.test(String(e?.message || e))) return false; throw e; }
 }
 
 // Step 3: the run's claim count and box in force, for the CLI's own guard, only when one differs from its default
@@ -553,7 +593,7 @@ export async function fingerprintOf(sent, model, liveFirst) {
 // One pair per golden item and expected ticker. pairs(): the pair results of a
 // replay from its golden rows, queue rows and grades.
 const pairLabel = (code, ticker, own) => (own ? code : `${code}#${ticker}`);
-function expectOf(g) {
+export function expectOf(g) {
   const e = parse(g.expect, {});
   return e && typeof e === "object" && !Array.isArray(e) ? e : {};
 }
@@ -671,16 +711,26 @@ async function replayRows(db, replay) {
 // pair whose pass-1 grade missed, then the verdict once nothing is pending or
 // claimed. A pair with no pass-1 grade gets no confirm: pairs() judges it on
 // pass 1 alone (a hit when out of scope, else R1 incomplete).
-function confirmIds(list, queue) {
+// Step 4: a test armed with twice also re-grades 1 card in TWICE_EVERY (twiceOf) once its pass 1 is graded.
+function confirmIds(list, queue, replay = null, twice = false) {
   const hasPass2 = new Set(queue.filter((q) => q.pass === 2).map((q) => q.golden_id));
   const graded1 = new Set(queue.filter((q) => q.pass === 1 && q.state === "graded").map((q) => q.golden_id));
-  return [...new Set(list.filter((p) => p.graded && !p.first_hit && graded1.has(p.golden_id) && !hasPass2.has(p.golden_id)).map((p) => p.golden_id))];
+  const out = new Set(list.filter((p) => p.graded && !p.first_hit && graded1.has(p.golden_id) && !hasPass2.has(p.golden_id)).map((p) => p.golden_id));
+  if (twice) for (const id of graded1) if (!hasPass2.has(id) && twiceOf(replay.id, id)) out.add(id);
+  return [...out];
+}
+// Whether a twice test grades this card twice: a seeded hash, about 1 card in TWICE_EVERY.
+export function twiceOf(replayId, goldenId) {
+  let h = 0x811c9dc5;
+  const s = `${replayId}|${goldenId}|twice`;
+  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
+  return h % TWICE_EVERY === 0;
 }
 async function afterGrades(env, replay, { now }) {
   const db = env.DB;
   const { queue, golden, grades } = await replayRows(db, replay);
   const list = pairs(golden, queue, grades);
-  const confirm = confirmIds(list, queue);
+  const confirm = confirmIds(list, queue, replay, await twiceArm(db, replay));
   if (confirm.length) {
     await db.batch(confirm.map((id) => db.prepare("INSERT OR IGNORE INTO replay_queue (replay_id, golden_id, pass) VALUES (?, ?, 2)").bind(replay.id, id)));
   }
@@ -968,6 +1018,83 @@ export function stratifiedSample(items, n, seed) {
     for (const l of lists) if (out.length < n && l.length > i) out.push(l[i]);
   }
   return out;
+}
+
+// --- Step 4: arms of an automatic check (compare.js) ------------------------------------------------------
+// The active golden items a check's scope reaches: guards, sheet sentinels and targets always; for "sheets" the
+// items touching one of the tickers; for "full" all, as a stratified sample of the rest when there are more than
+// `sample`. Returns golden ids, ordered by ticker and id.
+export async function scopeIds(db, { scope = "full", tickers = [], targets = [], sample = null, seed = "scope" } = {}) {
+  const golden = (await db.prepare("SELECT id, code, class, basis, ticker, affects, expect FROM golden_items WHERE active = 1 ORDER BY ticker, id").all()).results || [];
+  const want = new Set(splitList(tickers));
+  const always = (g) => g.class === "guard" || g.basis === "sheet" || targets.includes(g.code);
+  let picked;
+  if (scope === "guards") picked = golden.filter(always);
+  else if (scope === "sheets") picked = golden.filter((g) => always(g) || [g.ticker, ...splitList(g.affects), ...Object.keys(expectOf(g))].some((t) => want.has(t)));
+  else picked = golden;
+  if (sample != null) {
+    const rest = picked.filter((g) => !always(g));
+    if (sample < rest.length) {
+      const keep = new Set(stratifiedSample(rest, sample, seed).map((g) => g.id));
+      picked = picked.filter((g) => always(g) || keep.has(g.id));
+    }
+  }
+  return picked.map((g) => g.id);
+}
+
+// Arms one test of a check: `version` (the deployed bundle's or a verified stored copy's), on golden items `ids`
+// copied from golden_items, or from test `copyFrom`'s own copy (a confirm arm grades exactly what its arm graded).
+// `compareId` (a "ck-" id) is stored as the test's change_key and in compare_arms.
+// kind is baseline, so the test's own verdict is "done" and the check's verdict is compare.js's; it never counts
+// toward "two reds in a row". `at` orders the arms (claims take the oldest armed test first). Needs 0054 and 0055.
+// Returns { ok: true, replay_id, n_items } or { error }.
+export async function armTest(env, { version, ids, copyFrom = null, purpose = "check", pairId = null, compareId, twice = false, scope = "full",
+  scopeTickers = [], at, now = Date.now(), bundle = BUNDLE } = {}) {
+  const db = env.DB;
+  if (!(await manyMode(env))) return { error: "many tests at once is off or migration 0054 is not applied" };
+  if (!PURPOSES.includes(purpose)) return { error: `purpose must be one of ${PURPOSES.join(", ")}` };
+  const list = [...new Set((ids || []).map(Number).filter((n) => Number.isInteger(n) && n > 0))];
+  if (!list.length) return { error: "no items" };
+  if (version === bundle.live.version) { if (packsOn(env)) await ensureBundlePack(env, { version }); }
+  else {
+    const p = packsOn(env) ? await loadPackSafe(db, String(version)) : null;
+    if (!p?.ok) return { error: `no verified sealed copy of ${String(version).slice(0, 20)} is stored` };
+  }
+  const id = `rp-${crypto.randomUUID()}`;
+  const armedAt = at || nowIso(now);
+  const json = JSON.stringify(list);
+  const copy = copyFrom
+    ? db.prepare(`INSERT INTO replay_items (replay_id, golden_id, ${COPY_COLS.join(", ")}, copied_at)
+        SELECT ?1, golden_id, ${COPY_COLS.join(", ")}, ?2 FROM replay_items WHERE replay_id = ?4 AND golden_id IN (SELECT value FROM json_each(?3))`).bind(id, armedAt, json, copyFrom)
+    : db.prepare(`INSERT INTO replay_items (replay_id, golden_id, ${COPY_COLS.join(", ")}, copied_at)
+        SELECT ?1, id, ${COPY_COLS.join(", ")}, ?2 FROM golden_items WHERE id IN (SELECT value FROM json_each(?3))`).bind(id, armedAt, json);
+  const stmts = [
+    db.prepare(
+      `INSERT INTO replays (id, rubric_version, base_version, kind, scope, scope_tickers, iteration, status, targets, reference_id, armed_at, n_items, summary,
+                            copied, purpose, pair_id, change_key, keep, sample)
+       VALUES (?1, ?2, ?3, 'baseline', ?4, ?5, 1, 'armed', '[]', NULL, ?6, ?7, NULL, 1, ?8, ?9, ?10, 0, NULL)`,
+    ).bind(id, String(version), bundle.live.version, SCOPES.includes(scope) ? scope : "full", JSON.stringify(splitList(scopeTickers)), armedAt, list.length, purpose, pairId,
+      String(compareId).slice(0, 80)),
+    db.prepare("INSERT INTO compare_arms (replay_id, compare_id, purpose, twice) VALUES (?1, ?2, ?3, ?4)").bind(id, String(compareId).slice(0, 80), purpose, twice ? 1 : 0),
+    copy,
+    db.prepare("INSERT INTO replay_queue (replay_id, golden_id, pass) SELECT ?1, golden_id, 1 FROM replay_items WHERE replay_id = ?1").bind(id),
+  ];
+  const gone = await retentionPlan(db, { now, protect: [pairId, copyFrom] });
+  if (gone.length) {
+    const g = JSON.stringify(gone);
+    for (const t of ["replay_grades", "replay_grade_prints", "replay_queue", "replay_items", "compare_arms"]) stmts.push(db.prepare(`DELETE FROM ${t} WHERE replay_id IN (SELECT value FROM json_each(?))`).bind(g));
+    stmts.push(db.prepare("DELETE FROM replays WHERE id IN (SELECT value FROM json_each(?)) AND status != 'armed'").bind(g));
+  }
+  await db.batch(stmts);
+  const n = (await db.prepare("SELECT COUNT(*) AS n FROM replay_items WHERE replay_id = ?").bind(id).first())?.n || 0;
+  if (n !== list.length) await db.prepare("UPDATE replays SET n_items = ? WHERE id = ?").bind(n, id).run();
+  return { ok: true, replay_id: id, n_items: n, deleted: gone };
+}
+
+// Aborts one test (a superseded or aborted check's arm). Returns whether it was armed.
+export async function abortTest(db, replayId, reason, now = Date.now()) {
+  const r = await db.prepare(ABORT_SQL).bind(nowIso(now), JSON.stringify({ verdict: "aborted", reason }), replayId).run();
+  return (r?.meta?.changes || 0) > 0;
 }
 
 // Step 3 retention: the replays to delete now (at most RETAIN_DELETE_MAX, oldest first).
