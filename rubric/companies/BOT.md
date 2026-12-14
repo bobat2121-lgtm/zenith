@@ -36,16 +36,17 @@ thesis_drivers:
   - {id: nav_marks, text: "Monthly NAV per share, position marks, and priced events at holdings"}
   - {id: funding_need, text: "Cash vs the $33M unfunded commitment"}
   - {id: overhang_governance, text: "Resale overhang, CEO control, fees, RIC status"}
-open_items:   # roth_first_draw closed 2026-12-14: the N-CSR (2026-11-09) Note 11 discloses the first draws (see Funding need)
+open_items:   # roth_first_draw closed 2026-12-14: the N-CSR (2026-11-09) Note 11 discloses the first draws (see Funding need); that N-CSR keeps floor:open_item 80 with resolves:roth_first_draw (Always surface)
   - {id: unfunded_commitment, text: "How the $33M unfunded commitment (at 2026-08-31) is funded or called", expires_at: 2027-05-31}
   - {id: ric_fy27, text: "Whether the fund qualifies as a RIC for FY ending 2027-08-31", expires_at: 2027-11-30}
 removed: []
 owner_marks:
-  - {line: "Holdings", mark: "owner:2026-12-14", overrides: "the core 9 investee boundary (core.md:343), the counterparty out-of-scope rule (core.md:345) and the core 9 rule on naming a covered company in published text (the fund's last disclosed position in the holding may be stated); applies the core 4.2.3 BOT position bands to a holding's NAV effect and lifts the 4.2.3 remark cap of 85 to 86-90 for an effect of 10% of NAV or more; sets 70-80 for customer deals and partnerships and for major new hardware, software or AI products and model updates, and 60-70 for manufacturing updates, at a holding; for news about the 16 holdings listed in Holdings only"}
+  - {line: "Holdings", mark: "owner:2026-12-14", overrides: "the core 9 investee boundary (core.md:343), the counterparty out-of-scope rule (core.md:345) and the core 9 rule on naming a covered company in published text (the fund's last disclosed position in the holding may be stated); applies the core 4.2.3 BOT position bands to a holding's NAV effect and lifts the 4.2.3 remark cap of 85 to 86-90 for an effect of 10% of NAV or more; sets 70-80 for customer deals and partnerships (the core 4.1 Scope rule bands do not apply to them) and for major new hardware, software or AI products and model updates, and 60-70 for manufacturing updates, at a holding; for news about the 16 holdings listed in Holdings only"}
+  - {line: "NAV moves of 10% or more", mark: "owner:2026-12-14", overrides: "the core 4.2.3 BOT monthly NAV band for a move of 10% or more (80-90) and the 4.2.3 remark cap of 85: the fund's own NAV release, 424B3 first NAV record or remark with a NAV per share move of 10% or more scores 86-90 (owner, 2026-12-14: 'A 10% NAV move should be above 85')"}
 ---
 
 # BOT — RoboStrategy, Inc.
-_Researched 2026-11-18. Nasdaq: BOT, listed 2026-05-11. CIK 0002081119. It is a Maryland corporation with its business address in Puerto Rico. 1940 Act file 811-24118; 1933 Act files 333-291400, 333-295823, 333-297289, 333-298538 and 333-299397. It is a non-diversified closed-end fund (N-2 registrant), so it files no 10-Q, 10-K or 8-K. Fiscal year ends August 31. There is no earnings date and no `earnings_calendar` card. NAV is released monthly; observed lags have been 2-16 days after month-end (7/31 on 8/12, 8/31 on 9/2, 9/30 on 10/5, 10/31 on 11/16). Scores below follow core v3.0 bands (4.2.2, 4.2.3, section 5). Only the Holdings section carries an `owner:<date>` mark. No other line here overrides a core band or hard rule._
+_Researched 2026-11-18. Nasdaq: BOT, listed 2026-05-11. CIK 0002081119. It is a Maryland corporation with its business address in Puerto Rico. 1940 Act file 811-24118; 1933 Act files 333-291400, 333-295823, 333-297289, 333-298538 and 333-299397. It is a non-diversified closed-end fund (N-2 registrant), so it files no 10-Q, 10-K or 8-K. Fiscal year ends August 31. There is no earnings date and no `earnings_calendar` card. NAV is released monthly; observed lags have been 2-16 days after month-end (7/31 on 8/12, 8/31 on 9/2, 9/30 on 10/5, 10/31 on 11/16). Scores below follow core v3.0 bands (4.2.2, 4.2.3, section 5). Two sections carry an `owner:2026-12-14` mark: Holdings, and NAV moves of 10% or more (the 86-90 band, also cited in Materiality bases and the Event ladder). No other line here overrides a core band or hard rule._
 
 ## Identity & matching
 - **Entities:**
@@ -108,7 +109,7 @@ _Researched 2026-11-18. Nasdaq: BOT, listed 2026-05-11. CIK 0002081119. It is a 
 | New investment or follow-on, h = $ invested ÷ prior net assets (flag `pct_is_holdings`) | 4.2.3 purchase | <1%: <$2.89M / 1-5%: $2.89-14.45M / ≥5%: ≥$14.45M | 55-65 `group:treasury_BOT` / 68-80 / 80-90 |
 | New position ≥5% of NAV | 4.2.3 | ≥$14.45M | 75-90 |
 | Monthly NAV, mNAV or premium update | 4.2.3 | any | 60-68 `group:nav_BOT` |
-| NAV per share move month on month | 4.2.3 | ≥10% (≥$1.18 on $11.80) | 75-90 |
+| NAV per share move month on month | 4.2.3; NAV moves of 10% or more (owner:2026-12-14) | ≥10% (≥$1.18 on $11.80) | 86-90 (86 at 10%, rising to 90 at 20% or more) |
 | Share issuance, d = new shares ÷ shares before (flag `pct_is_dilution`) | 4.2.2 | <5%: <1.22M sh (~$24M) / 5-10% / 10-20%: 2.45-4.90M sh / ≥20%: ≥4.90M sh (~$96M) | 55-70 / 70-80 / 78-88 / 85-95 |
 | New ATM-type facility | 4.2.2, 4.2.3 | capacity ≥20% of market cap (≥$96M) | 75-85; new security class 75-90 |
 | Buyback or tender | 4.2.2 | ≥5% of market cap (≥$24M) / smaller | 70-80 / 50-60 |
@@ -121,7 +122,7 @@ Examples are calibration only. As of 2026-11-18 every item dated before 2026-10-
 - **Lead (90-100):**
   - Event types:
     - Merger, conversion or liquidation of the fund (`control`, 85-100; agreement or close 90+).
-    - A NAV per share move of 10% or more with a large repricing of a top-3 holding reaching the top of the 75-90 band plus thesis lift (`nav_marks`, +5-15), so Lead only when both apply.
+    - A NAV per share move of 10% or more with a large repricing of a top-3 holding reaching the top of the 86-90 band (see NAV moves of 10% or more) plus thesis lift (`nav_marks`, +5-15), so Lead only when both apply.
     - An issuance with d ≥20% (85-95), plus +5 for a ≥15% discount to last close or toxic terms.
     - A new financing structure whose capacity is a large multiple of market cap, with first-of-kind novelty (75-90 core, +5-10 novelty).
   - Examples:
@@ -131,10 +132,10 @@ Examples are calibration only. As of 2026-11-18 every item dated before 2026-10-
   - Event types:
     - CEO, CFO or COO in or out, 75-88 (`floor:neo_ceo_cfo`). An adviser or advisory-agreement change counts as a treasury policy change, 85+.
     - A new position ≥5% of NAV (75-90), or an investment with h ≥1% (68-80).
-    - A NAV per share move ≥10% month on month (75-90).
+    - A NAV per share move ≥10% month on month, in the fund's NAV release, the 424B3 that first records it, or a remark: 86-90 (see NAV moves of 10% or more). A remark that moves NAV 5-10% stays 75-85 (core 4.2.3).
     - A new security class (preferred series, convert, new ATM-type facility), 75-90.
     - Issuance with d ≥5% (70-80), or d ≥10% (78-88, `floor:capital_big`).
-    - A disclosed RIC qualification or failure: grade by its NAV impact, ≥10% of NAV 75-90, else 60-68 in `group:nav_BOT`.
+    - A disclosed RIC qualification or failure: grade by its NAV impact, ≥10% of NAV 86-90 (see NAV moves of 10% or more), else 60-68 in `group:nav_BOT`.
     - A shareholder letter or presentation with new figures, targets or guidance (core §5 7.01 analog), 70-85.
   - Examples:
     - 'RoboStrategy Announces Andrew Kang as Chief Executive Officer', 2026-05-20. 80-88 on its date (`floor:neo_ceo_cfo`).
@@ -155,7 +156,7 @@ Examples are calibration only. As of 2026-11-18 every item dated before 2026-10-
     - The raises of about $28.9M (2026-06-18), $36.5M (6/26) and $33.9M (6/29): grade each by its own d.
     - N-2 333-298538 resale, filed 2026-08-24, 23.9M shares (about 98% of outstanding): about 60-70 on its date.
     - N-2 333-299397 primary shelf (common, preferred, rights, debt), filed 2026-10-09: 40-55 (55-65 if sized at or above market cap).
-    - N-CSR filed 2026-11-09: 45-60, less 5-10 for a first sighting 9 days after the event.
+    - N-CSR filed 2026-11-09: it first discloses the Roth facility draws, so `floor:open_item` 80 with `resolves:roth_first_draw` (see Always surface). Without that, an N-CSR is 45-60, less 5-10 for a first sighting 9 days after the event.
     - 'Releases First Shareholder Letter', 2026-08-24: 70-85 only if it carries figures or targets not already released; NAV already released makes it 20-35.
 - **Reject (<40):**
   - 497AD sponsored videos and ads: 0-10, `reason:promotional` (core 4.2.3).
@@ -165,6 +166,13 @@ Examples are calibration only. As of 2026-11-18 every item dated before 2026-10-
   - A DEF 14A that only elects a director: 10-20. Example: Carter's re-election for the 2026-12-09 meeting.
   - EFFECT notices: 0-15.
 
+## NAV moves of 10% or more (owner:2026-12-14)
+On 2026-12-14 the owner set this band (owner, 2026-12-14: "A 10% NAV move should be above 85"). It carries the owner's mark, so it overrides the core 4.2.3 BOT monthly NAV band for a move of 10% or more (80-90) and the 4.2.3 remark cap of 85. It only raises; every other core rule still applies.
+- **The fund's own NAV move of 10% or more:** a monthly NAV release, the 424B3 that first records a NAV figure, a remark, or a disclosed RIC qualification or failure, with a NAV per share move (or NAV impact) of 10% or more month on month: 86-90. 86 at 10%, rising with the move to 90 at 20% or more. Up and down moves score alike; `group:nav_BOT` still applies to NAV releases.
+- **A holding event with an effect of 10% of NAV or more** is on the Holdings priced-event lines (86-90), under that section's mark.
+- A remark that moves NAV 5-10% stays 75-85, and a NAV move under 10% stays on the NAV update bands above.
+- A holding event and the fund's later NAV release reporting the same move are separate events; each is graded on its own line.
+
 ## Always surface (floors)
 These are core §6 floors as they apply to BOT. No sheet-local floors.
 - `floor:listing` 85: listing, uplisting.
@@ -172,6 +180,7 @@ These are core §6 floors as they apply to BOT. No sheet-local floors.
 - `floor:neo_ceo_cfo` 75: CEO or CFO in or out (COO and other officers `floor:neo` 70).
 - `floor:capital_big` 75: priced issuance with d ≥10% or a ≥15% discount to last close.
 - `floor:open_item` 80: an item that resolves `unfunded_commitment` or `ric_fy27` before its `expires_at`. Record `resolves:<id>`.
+  - The closed item `roth_first_draw` keeps this floor for the item that resolved it: the N-CSR filed 2026-11-09 (Note 11, the first Roth draws) scores at least 80 with `resolves:roth_first_draw`, on a regrade or replay too. Later Roth draws do not resolve it again; they are issuance, graded by d (4.2.2).
 - **Event-date gate first:** every floor applies only after the item passes the core §8 freshness gate on its own event date.
 
 ## Noise patterns
@@ -196,7 +205,7 @@ Context for freshness and for matching; nothing here scores by itself.
 ## Holdings (owner:2026-12-14)
 On 2026-12-14 the owner approved grading news about RoboStrategy's holdings for BOT, with these bands (owner, 2026-12-14: "customer deals are 70+ even without a disclosed value. Any major new hardware or software / AI update is also 70+. Manufacturing updates are 60+. A 10% NAV move should be above 85"). The fund is a closed-end fund whose NAV is almost entirely these 16 private positions (the top 7 were 95.1% of net assets at 2026-10-31), so a priced event at a holding moves BOT's NAV directly, and the holdings' own business news drives their next marks. The item does not have to name RoboStrategy.
 
-This line carries the owner's mark, so for these items only (core 12.1) it overrides the core 9 investee boundary (core.md:343) and the counterparty out-of-scope rule (core.md:345), applies the core 4.2.3 BOT position bands to a holding's NAV effect, lifts the 4.2.3 remark cap of 85 for an effect of 10% of NAV or more, and sets the event-type bands below. Everything else in core still applies: entity checks and the traps below, the core 8 freshness gate, dedupe, status and certainty (4.1), the output contract and the floors.
+This line carries the owner's mark, so for these items only (core 12.1) it overrides the core 9 investee boundary (core.md:343) and the counterparty out-of-scope rule (core.md:345), applies the core 4.2.3 BOT position bands to a holding's NAV effect, lifts the 4.2.3 remark cap of 85 for an effect of 10% of NAV or more, and sets the event-type bands below. Everything else in core still applies: entity checks and the traps below, the core 8 freshness gate, dedupe, status and certainty (4.1) except the Scope rule bands for customer deals and partnerships (see that line), the output contract and the floors.
 
 - **Holdings table** (weights at 2026-10-31, 424B3 Supplement No. 9; reference price = the fund's mark per share in that table):
 
@@ -234,6 +243,7 @@ This line carries the owner's mark, so for these items only (core 12.1) it overr
   - **SAFE conversion:** compute at the conversion price.
   - **Price not disclosed** (a round with no price or valuation, the company's own Form D): for a holding of 5% or more, 60-65; otherwise 40-55, `group:treasury_BOT`. A later disclosure of the price is an update (core 8).
   - **Customer deals and partnerships** at any holding, with or without a disclosed value: 70-80. Higher in the band for a larger, binding or named major customer or partner; a binding deal with a disclosed value of $100M or more, or a government award to the holding, at a holding of 5% or more: toward the top (78-80).
+    - The core 4.1 Scope rule bands (55-60 for a small or private counterparty, 25-39 for generic) and the -5 for an unpaid pilot do not apply here: a `mou` or `pilot` status (non-binding MOU, LOI, framework, teaming, trial) only places the item lower within 70-80, never below 70. The 4.1 `mgmt_claim`, `reported`, `rumor` and `prospective` caps still apply.
   - **Major new hardware, software or AI products and model updates** at any holding (a new product, robot, model or generation, or a major new capability the company releases): 70-80. Higher in the band for a flagship product or a holding of 5% or more. Minor updates (patches, small features, demos of an existing product) stay context: 40-55, `group:treasury_BOT`.
   - **Manufacturing updates** at any holding (a new plant or line, a production scale-up, the start of volume production, a units-built or units-shipped milestone): 60-70. Higher in the band for larger volumes or a holding of 5% or more.
   - **Hires, awards, rankings, events and other company news:** context, 40-55, `group:treasury_BOT`.
