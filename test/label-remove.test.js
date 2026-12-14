@@ -348,8 +348,10 @@ test("LR-12: the portal control: on labelled and graded cards only, a native for
     const { env, c, f } = seed({ OWNER_GRADES: "on" });
     const today = await portal(env, "GET", "/p/today?range=7d");
     const cardOf = (html, id) => html.split(`id="i${id}"`)[1].split("</article>")[0];
-    assert.match(cardOf(today.text, c.three), /<details class="rm"><summary>Remove label<\/summary>/);
+    // The link names what goes: "Remove grade" when the row in force carries an owner grade, else "Remove label".
+    assert.match(cardOf(today.text, c.three), /<details class="rm"><summary>Remove grade<\/summary>/);
     assert.match(cardOf(today.text, c.three), /Remove your grade of 92\?/);
+    assert.match(cardOf(today.text, c.one), /<details class="rm"><summary>Remove label<\/summary>/);
     assert.match(cardOf(today.text, c.one), /Remove your Medium label\?/);
     assert.match(cardOf(today.text, c.one), /name="label" value="medium"/);
     assert.match(cardOf(today.text, c.one), new RegExp(`name="return" value="/p/today\\?range=7d#i${c.one}"`));
@@ -358,6 +360,9 @@ test("LR-12: the portal control: on labelled and graded cards only, a native for
     // The script adds the control only to cards of the main list (never a shelf card) and builds it with textContent.
     assert.match(shell.REMOVE_SCRIPT, /article\.card:not\(\.near\)/);
     assert.doesNotMatch(shell.REMOVE_SCRIPT, /innerHTML/);
+    // The script's control follows a grade given on the page, so it says "Remove grade", as a server-drawn graded card.
+    assert.match(shell.REMOVE_SCRIPT, /sum\.textContent = "Remove grade";/);
+    assert.doesNotMatch(shell.REMOVE_SCRIPT, /Remove label/);
     // Native form: 303 back to the card; the card then shows the fallback.
     const res = await portal(env, "POST", "/p/api/label-remove", { form: { kind: "coverage", item_id: String(c.one), ticker: CT, label: "medium", return: `/p/today#i${c.one}` } });
     assert.equal(res.status, 303);

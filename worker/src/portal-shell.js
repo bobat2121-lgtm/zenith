@@ -403,7 +403,7 @@ export const REMOVE_SCRIPT = `
     if (old) old.parentNode.removeChild(old);
     var aux = card.classList.contains("aux");
     var det = D.createElement("details"); det.className = "rm";
-    var sum = D.createElement("summary"); sum.textContent = "Remove label"; det.appendChild(sum);
+    var sum = D.createElement("summary"); sum.textContent = "Remove grade"; det.appendChild(sum);
     var f = D.createElement("form"); f.className = "rmf"; f.method = "post"; f.action = "${"/p/api/label-remove"}";
     var hid = function (n, v) { var i = D.createElement("input"); i.type = "hidden"; i.name = n; i.value = v; f.appendChild(i); };
     hid("kind", aux ? "aux" : "coverage"); hid("item_id", gp.dataset.item || "");

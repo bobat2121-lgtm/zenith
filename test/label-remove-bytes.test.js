@@ -119,7 +119,7 @@ async function routeDocs(extra = {}) {
 const loadFixture = () => JSON.parse(readFileSync(FIXTURE, "utf8"));
 
 // The switch-gated additions, taken out (LR-2).
-const CONTROL_RE = /<details class="rm"><summary>Remove label<\/summary>[\s\S]*?<\/details>/g;
+const CONTROL_RE = /<details class="rm"><summary>Remove (?:label|grade)<\/summary>[\s\S]*?<\/details>/g;
 function strip(text) {
   let t = text.replace(CONTROL_RE, "").replace(/ data-rm-at="[^"]*"/g, "");
   if (shell.REMOVE_STYLE) t = t.split(shell.REMOVE_STYLE).join("");
