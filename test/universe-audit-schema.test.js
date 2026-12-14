@@ -107,6 +107,36 @@ test("no positional INSERT in worker/src", () => {
   assert.deepEqual(hits, [], "every INSERT names its columns, so the universe_id default fills in");
 });
 
+test("a label-only POST names universe_id and stores the row the column default gave", async () => {
+  const env = newEnv();
+  const run = (sql, ...args) => env.DB.db.prepare(sql).run(...args);
+  run(`INSERT INTO items (id, nm_rowid, source_key, ticker, url, title, nm_first_seen, ingested_at, state)
+       VALUES (1, 1, 'testsrc', 'SYM', 'https://example.com/label/1', 'Test item', ?, ?, 'graded')`, AT, AT);
+  run(`INSERT INTO grades (id, item_id, ticker, run_id, rubric_version, model, score, band, why, graded_at)
+       VALUES (7, 1, 'SYM', 'run-1', 'r-test', 'm', 80, 'digest', 'why', ?)`, AT);
+  run("UPDATE items SET grade_id = 7 WHERE id = 1");
+  // Every feedback INSERT the route prepares, with the values it binds.
+  const seen = [];
+  const prepare = env.DB.prepare.bind(env.DB);
+  env.DB.prepare = (sql) => {
+    const s = prepare(sql);
+    if (!/^\s*INSERT INTO feedback\b/.test(sql)) return s;
+    return { bind: (...args) => { seen.push({ sql, args }); return s.bind(...args); } };
+  };
+  const r = await request(worker, env, "POST", "/v1/feedback", { role: "app", body: { item_id: 1, label: "high", note: "Synthetic note", reason: "not_material" } });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(seen.length, 1);
+  assert.match(seen[0].sql, /\(item_id, label, note, grade_id, ticker, reason, created_at, universe_id\) VALUES \(\?(, \?){7}\)$/);
+  assert.equal(seen[0].args.at(-1), "u1");
+  // The same values through the old statement, which left universe_id to the column default: the same row.
+  const [row] = env.DB.rows("SELECT * FROM feedback WHERE id = ?", r.body.feedback_id);
+  run("INSERT INTO feedback (item_id, label, note, grade_id, ticker, reason, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    row.item_id, row.label, row.note, row.grade_id, row.ticker, row.reason, row.created_at);
+  const [old] = env.DB.rows("SELECT * FROM feedback WHERE id <> ?", r.body.feedback_id);
+  assert.deepEqual({ ...row, id: null }, { ...old, id: null });
+  assert.deepEqual([row.universe_id, row.grade_id, row.ticker, row.label, row.owner_score], ["u1", 7, "SYM", "high", null]);
+});
+
 test("grader claim keys unchanged", async () => {
   const env = newEnv();
   env.DB.db.prepare(`INSERT INTO items (nm_rowid, source_key, ticker, url, title, published, nm_first_seen, nm_notified, ingested_at, state)
