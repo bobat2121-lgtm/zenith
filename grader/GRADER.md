@@ -22,8 +22,8 @@ the analyst has to fix the environment. Do not retry in a loop.
 
 Steps 1-4 are the coverage pass. Where they say to stop (a claim printed
 `NOTHING WAITING`), only the coverage pass ends: go on to the auxiliary pass (step 5),
-then the headline pass (step 6), then the replay pass (step 7, only in a run with
-nothing else to grade), and report once, at the end (step 8). A stop condition
+then the headline pass (step 6), then the replay pass (step 7, after the live
+passes, at most 25 minutes), and report once, at the end (step 8). A stop condition
 above ends the whole run.
 
 1. **Claim first.** `node grader/zenith.mjs claim 20`. If it prints `NOTHING WAITING`,
@@ -236,17 +236,25 @@ above ends the whole run.
    - **At most 2 batches of 40 per run.** Stop when a claim prints `NOTHING WAITING`
      or after the second batch.
 7. **Replay pass** (frozen test items that check a rubric version; never live news).
-   Start it only when step 1, the auxiliary claim and the headline claim all printed
-   `NOTHING WAITING` in this run and no rubric was loaded in it. Never start it after a
-   stop condition.
-   - **Claim once per run.** `node grader/zenith.mjs replay-claim 10`. If it prints
-     `NOTHING TO REPLAY` (with a reason such as `busy run`, `none_armed` or
-     `not deployed`), the replay pass is over. Never claim a second replay batch in
-     the same run.
+   Start it after the headline pass, in any run, once step 1 and the auxiliary pass
+   have run; never after a stop condition. Live news always comes first.
+   - **Claim.** `node grader/zenith.mjs replay-claim 10`. If it prints
+     `NOTHING TO REPLAY` (with a reason such as `none_armed`, `box closed`,
+     `claims done` or `not deployed`), the replay pass is over. If it prints
+     `LIVE NEWS WAITING`, live news arrived: go back to step 1 and grade it (the batch
+     limits of steps 4 to 6 count from the start of the run), then come back to this
+     step.
+   - **At most 3 replay claims per run, and none 25 minutes after the first.** The CLI
+     and zenith-core both stop them. After each replay-submit, claim the next batch if
+     that time is not up.
    - **Load from the replay folder only.** Read `.zenith/replay/core.md` in full, and
      `.zenith/replay/<TICKER>.md` for each ticker in the batch. For other sheets read
      only their front matter, as in step 4, including `industry_links`. The CLI wrote
-     these files from this checkout; never use `.zenith/rubric/` for replay items.
+     these files from the rubric copy sealed in zenith-core, after checking its hash
+     (from this checkout only when no copy is stored). Never use `.zenith/rubric/` for
+     replay items: where the replay files differ from a rubric read for live news in
+     this run, the replay files win. Read core.md again only when a claim prints a
+     different version.
    - **Grade every item by step 4's rules, except:** no labels; no `recent`, and no
      duplicates unless the other copy is in the same batch; no WebFetch or WebSearch,
      and `read_source: true` only when the facts are in the printed excerpt. A
