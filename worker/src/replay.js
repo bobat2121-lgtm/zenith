@@ -43,8 +43,12 @@
 //   each test grade records its fingerprint (replay_grade_prints, replay_prints): a hash of
 //     the CLI's GRADER.md grading steps and its own source (sent by the CLI), the model and
 //     whether the run graded live news first;
-//   pacing is settings (replaySettings): REPLAY_BATCH (20), REPLAY_DAILY (400),
-//     REPLAY_WEEKLY (2800), REPLAY_RUN_CLAIMS (3), REPLAY_BOX_MINUTES (25);
+//   pacing is settings (replaySettings): REPLAY_BATCH (20), REPLAY_DAILY (20), REPLAY_WEEKLY (100),
+//     REPLAY_RUN_CLAIMS (3), REPLAY_BOX_MINUTES (25). The daily and weekly ceilings start at today's 20 and 100: one
+//     test run is measured first, then they are raised by setting the secrets (planned starting point 400 and 2800,
+//     REPLAY_DAILY_PLANNED / REPLAY_WEEKLY_PLANNED); GET /v1/replay shows the ceilings in force. A claim that
+//     serves items carries `pacing: {run_claims, box_minutes}` only when one differs from its default, so the CLI
+//     follows a raised setting (a default claim answers today's bytes);
 //   retention keeps by kind and age (RETAIN_DAYS), never an armed or pinned test, a test
 //     that is the base or pair of a kept test (or of its grounding arm), or the last noise run;
 //   "two reds in a row on one change" (change_key) replaces the cap of 3 candidate tests per
@@ -61,11 +65,14 @@ import { isBlockPage } from "./excerpt.js";
 import { isOfficialRecord } from "./records.js";
 import { packsOn, loadPack, loadPackSafe, ensureBundlePack } from "./packs.js";
 
-// Today's pacing (before 0054, or REPLAY_MANY=off), and step 3's defaults.
+// Today's pacing (before 0054, or REPLAY_MANY=off), and step 3's defaults. Step 3 keeps today's daily and weekly
+// ceilings until one test run is measured; raising them to the planned values is an explicit secret change.
 export const LEGACY_PACING = Object.freeze({ batch: 10, daily: 20, weekly: 100 });
 export const REPLAY_BATCH = 20;
-export const REPLAY_DAILY = 400;
-export const REPLAY_WEEKLY = 2800;
+export const REPLAY_DAILY = LEGACY_PACING.daily;
+export const REPLAY_WEEKLY = LEGACY_PACING.weekly;
+export const REPLAY_DAILY_PLANNED = 400;
+export const REPLAY_WEEKLY_PLANNED = 2800;
 export const REPLAY_AUX_GUARD = 30;
 export const GOLDEN_MAX = 256;
 export const LEGACY_GOLDEN_MAX = 64;
@@ -114,7 +121,7 @@ async function hasCopies(db) {
 // Step 3's rules are in force: the switch is on and 0054 is applied.
 export async function manyMode(env) { return manyOn(env) && Boolean(env?.DB) && await hasCopies(env.DB); }
 
-// The pacing in force: step 3's defaults (today's before 0054 or with REPLAY_MANY=off), each
+// The pacing in force: step 3's defaults (today's before 0054 or with REPLAY_MANY=off; the ceilings today's in both), each
 // overridable by its Worker secret: REPLAY_DAILY / REPLAY_WEEKLY (whole numbers; 0 stops every
 // replay claim), REPLAY_BATCH (1-50), REPLAY_RUN_CLAIMS (1-10), REPLAY_BOX_MINUTES (5-120).
 export function replaySettings(env = {}, many = true) {
@@ -362,9 +369,16 @@ export async function replayClaim(env, body, { now = Date.now(), bundle = BUNDLE
     if (many) await bindRun(db, runId, replay, nowS);
     await noteReplayRun(db, runId, liveFirst, nowS);
     return { claim_id: claimId, replay_id: replay.id, rubric_version: replay.rubric_version, kind: replay.kind, lease_minutes: LEASE_MINUTES,
-      items: rows.map(claimItem), remaining: Math.max(0, left - rows.length) };
+      items: rows.map(claimItem), remaining: Math.max(0, left - rows.length), ...pacingKey(many, runClaims, boxMinutes) };
   }
   return empty(anyLeft ? "nothing_claimable" : "replay_finished");
+}
+
+// Step 3: the run's claim count and box in force, for the CLI's own guard, only when one differs from its default
+// (the CLI's defaults are the same), so a default claim's answer is unchanged.
+function pacingKey(many, runClaims, boxMinutes) {
+  if (!many || (runClaims === REPLAY_RUN_CLAIMS && boxMinutes === REPLAY_BOX_MINUTES)) return {};
+  return { pacing: { run_claims: runClaims, box_minutes: boxMinutes } };
 }
 
 // Step 3: the rubric version a run is bound to (its first test claim's), or null.

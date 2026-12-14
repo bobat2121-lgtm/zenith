@@ -148,11 +148,14 @@ test("replay-claim sends the checkout's versions; a 404 prints (not deployed) an
   assert.equal(nd.code, 0, nd.stderr);
   assert.match(nd.stdout, /^NOTHING TO REPLAY \(not deployed\)/);
   assert.equal(requests.length, 1);
-  assert.deepEqual(requests[0].body, { limit: 20, run_id: RUN, model: "claude-routine", local: { live: co.live, candidate: null }, pack: true }, "step 3: 20 a claim by default");
+  assert.deepEqual(requests[0].body, { limit: 50, run_id: RUN, model: "claude-routine", local: { live: co.live, candidate: null }, pack: true },
+    "step 3: the top of zenith-core's REPLAY_BATCH range by default; zenith-core serves at most its batch in force");
   routes.set("POST /v1/replay/claim", () => ({ json: { items: [], reason: "none_armed" } }));
   const none = await run(co, ["replay-claim", "25"]);
   assert.match(none.stdout, /^NOTHING TO REPLAY \(none_armed\)/);
-  assert.equal(requests[1].body.limit, 20, "at most 20 a claim (zenith-core REPLAY_BATCH)");
+  assert.equal(requests[1].body.limit, 25, "an asked limit up to 50 is sent as is");
+  await run(co, ["replay-claim", "80"]);
+  assert.equal(requests[2].body.limit, 50, "at most 50 a claim (the top of zenith-core's REPLAY_BATCH range)");
   for (const reason of ["live_coverage", "live_aux"]) {
     marker(co, {});
     routes.set("POST /v1/replay/claim", () => ({ json: { items: [], reason } }));
@@ -322,4 +325,37 @@ test("replay-claim refuses a tampered sealed copy: a changed part, a wrong hash,
   const r2 = await run(co2, ["replay-claim"]);
   assert.equal(r2.code, 1);
   assert.equal(existsSync(zen(co2, "replay", "VERSION")), false);
+});
+
+test("replay-claim follows the run claims and box zenith-core sends (pacing): a raised setting is used from the run's next claim; absent, the defaults", async () => {
+  const co = checkout();
+  marker(co, {});
+  let pacing = { run_claims: 5, box_minutes: 45 };
+  routes.set("POST /v1/replay/claim", () => ({ json: { claim_id: "rc-p", replay_id: "rp-p", rubric_version: co.live, kind: "baseline", items: [ITEM], remaining: 9,
+    ...(pacing ? { pacing } : {}) } }));
+  assert.equal((await run(co, ["replay-claim"])).code, 0);
+  assert.deepEqual(JSON.parse(readFileSync(zen(co, "run-state.json"), "utf8")).replay_pacing, { run_claims: 5, box_minutes: 45 });
+  for (let k = 2; k <= 5; k++) assert.doesNotMatch((await run(co, ["replay-claim"])).stdout, /^NOTHING TO REPLAY/, `claim ${k} of 5`);
+  const asked = requests.length;
+  assert.match((await run(co, ["replay-claim"])).stdout, /^NOTHING TO REPLAY \(claims done\): at most 5 replay claims per run/);
+  assert.equal(requests.length, asked, "the sixth makes no request");
+  // The box: 30 minutes after the first claim is still open under 45; 45 minutes closes it.
+  const st = JSON.parse(readFileSync(zen(co, "run-state.json"), "utf8"));
+  writeFileSync(zen(co, "run-state.json"), JSON.stringify({ ...st, replay_claims: 1, replay_first_at: new Date(Date.now() - 30 * 60_000).toISOString() }));
+  assert.doesNotMatch((await run(co, ["replay-claim"])).stdout, /^NOTHING TO REPLAY/, "open at 30 minutes under a 45-minute box");
+  writeFileSync(zen(co, "run-state.json"), JSON.stringify({ ...st, replay_claims: 1, replay_first_at: new Date(Date.now() - 45 * 60_000).toISOString() }));
+  assert.match((await run(co, ["replay-claim"])).stdout, /^NOTHING TO REPLAY \(box closed\): the replay pass stops 45 minutes after its first claim/);
+  // A new run starts from the defaults; a claim with no pacing (every setting at its default) stores none.
+  pacing = null;
+  writeFileSync(zen(co, "run.json"), JSON.stringify({ id: "run-replay-2", started_at: new Date().toISOString() }));
+  writeFileSync(zen(co, "run-state.json"), JSON.stringify({ run_id: "run-replay-2", coverage_claimed: 0, aux_claimed: 0, headlines_claimed: 0, rubric_loaded: false, aux_rubric_loaded: false }));
+  for (let k = 1; k <= 3; k++) assert.equal((await run(co, ["replay-claim"])).code, 0);
+  assert.equal(JSON.parse(readFileSync(zen(co, "run-state.json"), "utf8")).replay_pacing, undefined);
+  assert.match((await run(co, ["replay-claim"])).stdout, /^NOTHING TO REPLAY \(claims done\): at most 3 replay claims per run/);
+  // Out-of-range values are ignored: the defaults hold.
+  pacing = { run_claims: 99, box_minutes: 1 };
+  writeFileSync(zen(co, "run.json"), JSON.stringify({ id: "run-replay-3", started_at: new Date().toISOString() }));
+  writeFileSync(zen(co, "run-state.json"), JSON.stringify({ run_id: "run-replay-3", coverage_claimed: 0, aux_claimed: 0, headlines_claimed: 0, rubric_loaded: false, aux_rubric_loaded: false }));
+  assert.equal((await run(co, ["replay-claim"])).code, 0);
+  assert.equal(JSON.parse(readFileSync(zen(co, "run-state.json"), "utf8")).replay_pacing, undefined);
 });

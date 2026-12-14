@@ -105,7 +105,7 @@ function keysDeep(v, out = new Set()) {
 }
 const FORBIDDEN = ["expect", "class", "basis", "code", "ref", "note", "first_seen_rule", "pass"];
 
-// The caps these tests count against, set by their secrets (step 3's defaults are 20 a claim, 400 a day, 2800 a week).
+// The caps these tests count against, set by their secrets (step 3's defaults are 20 a claim, 20 a day, 100 a week until one run is measured).
 const CAPS = { REPLAY_BATCH: "10", REPLAY_DAILY: "20", REPLAY_WEEKLY: "100" };
 
 test("T3 (REPLAY_TAIL=off): replay/claim reasons in order, then a claim when every check is clear", async () => {

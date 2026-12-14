@@ -58,10 +58,16 @@ const AUX_CLAIM_CHARS = 30000;
 const CHECKOUT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const RUN_STATE_FILE = join(OUT, "run-state.json");
 const REPLAY_DIR = join(OUT, "replay");
-const REPLAY_MAX_CLAIM = 20; // zenith-core REPLAY_BATCH (20; 10 before migration 0054 or with REPLAY_MANY=off)
-// The drained tail (zenith-core REPLAY_RUN_CLAIMS and REPLAY_BOX_MINUTES): replay claims a run, and its box.
+// The most one replay claim asks for: the top of zenith-core's REPLAY_BATCH range. zenith-core serves at most its
+// REPLAY_BATCH in force (20 by default; 10 before migration 0054 or with REPLAY_MANY=off), so a raised batch needs
+// no CLI change.
+const REPLAY_MAX_CLAIM = 50;
+// The drained tail (zenith-core REPLAY_RUN_CLAIMS and REPLAY_BOX_MINUTES): replay claims a run, and its box. These
+// are zenith-core's defaults; a claim that serves items carries `pacing` when a setting differs, and this run's
+// guard then uses it (run-state replay_pacing), so a raised setting is followed from the run's next claim.
 const REPLAY_RUN_CLAIMS = 3;
-const REPLAY_BOX_MS = 25 * 60_000;
+const REPLAY_BOX_MINUTES = 25;
+const intIn = (v, lo, hi) => (Number.isInteger(v) && v >= lo && v <= hi ? v : null);
 const LIVE_REASONS = ["live_coverage", "live_aux"];
 const HEADLINE_REMINDER = "Every grade includes headline and tag: a plain description of what the item highlights, key figures first (at most ~110 characters), and the SEC form exactly as filed or the item type";
 
@@ -512,17 +518,22 @@ if (cmd === "stats") {
 } else if (cmd === "replay-claim") {
   // Local guard first, no request otherwise: the run's live passes are over
   // (its coverage and auxiliary claims both ran), at most REPLAY_RUN_CLAIMS
-  // replay claims a run, none REPLAY_BOX_MS after its first. zenith-core checks
-  // the same and that no live news is waiting.
+  // replay claims a run, none REPLAY_BOX_MINUTES after its first (or the values
+  // zenith-core sent this run). zenith-core checks the same and that no live news
+  // is waiting. The claim asks for up to REPLAY_MAX_CLAIM; zenith-core serves at
+  // most its REPLAY_BATCH.
   const st = readRunState();
   const mine = Boolean(st) && st.run_id === runId();
   const claims = mine ? Number(st.replay_claims) || (st.replay_claimed > 0 ? 1 : 0) : 0;
-  if (claims >= REPLAY_RUN_CLAIMS) {
-    console.log(`NOTHING TO REPLAY (claims done): at most ${REPLAY_RUN_CLAIMS} replay claims per run. The replay pass is over.`);
+  const pace = mine && st.replay_pacing && typeof st.replay_pacing === "object" ? st.replay_pacing : {};
+  const runClaims = intIn(pace.run_claims, 1, 10) ?? REPLAY_RUN_CLAIMS;
+  const boxMinutes = intIn(pace.box_minutes, 5, 120) ?? REPLAY_BOX_MINUTES;
+  if (claims >= runClaims) {
+    console.log(`NOTHING TO REPLAY (claims done): at most ${runClaims} replay claims per run. The replay pass is over.`);
     process.exit(0);
   }
-  if (mine && st.replay_first_at && Date.now() - Date.parse(st.replay_first_at) >= REPLAY_BOX_MS) {
-    console.log("NOTHING TO REPLAY (box closed): the replay pass stops 25 minutes after its first claim. The replay pass is over.");
+  if (mine && st.replay_first_at && Date.now() - Date.parse(st.replay_first_at) >= boxMinutes * 60_000) {
+    console.log(`NOTHING TO REPLAY (box closed): the replay pass stops ${boxMinutes} minutes after its first claim. The replay pass is over.`);
     process.exit(0);
   }
   if (!mine || st.coverage_claimed == null || st.aux_claimed == null) {
@@ -559,7 +570,10 @@ if (cmd === "stats") {
     process.exit(0);
   }
   // The marker counts this run's replay claims and opens its box before any check below.
-  markRun({ replay_claims: 1, replay_claimed: c.items.length, ...(mine && st.replay_first_at ? {} : { replay_first_at: new Date().toISOString() }) });
+  // zenith-core's run claims and box when one differs from its default: this run's guard follows them.
+  const sent = c.pacing && typeof c.pacing === "object" ? { run_claims: intIn(c.pacing.run_claims, 1, 10), box_minutes: intIn(c.pacing.box_minutes, 5, 120) } : null;
+  markRun({ replay_claims: 1, replay_claimed: c.items.length, ...(mine && st.replay_first_at ? {} : { replay_first_at: new Date().toISOString() }),
+    ...(sent && sent.run_claims != null && sent.box_minutes != null ? { replay_pacing: sent } : {}) });
   // The replay rubric: the copy sealed in zenith-core, checked here part by part
   // and by its version hash; only when none is stored, this checkout (the live
   // files for a baseline, with rubric/candidate/ in their place for a candidate).

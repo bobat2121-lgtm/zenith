@@ -238,7 +238,7 @@ above ends the whole run.
 7. **Replay pass** (frozen test items that check a rubric version; never live news).
    Start it after the headline pass, in any run, once step 1 and the auxiliary pass
    have run; never after a stop condition. Live news always comes first.
-   - **Claim.** `node grader/zenith.mjs replay-claim 20`. If it prints
+   - **Claim.** `node grader/zenith.mjs replay-claim` (zenith-core sets the batch size). If it prints
      `NOTHING TO REPLAY` (with a reason such as `none_armed`, `box closed`,
      `claims done` or `not deployed`), the replay pass is over. If it prints
      `LIVE NEWS WAITING`, live news arrived: go back to step 1 and grade it (the batch
@@ -247,9 +247,10 @@ above ends the whole run.
      for `live_coverage`, 3 auxiliary batches for `live_aux`), do not claim more: the
      replay pass is over and the next run grades that news. A second refusal with no
      live claim in between prints `NOTHING TO REPLAY` and ends the pass.
-   - **At most 3 replay claims per run, and none 25 minutes after the first.** The CLI
-     and zenith-core both stop them. After each replay-submit, claim the next batch if
-     that time is not up.
+   - **At most 3 replay claims per run, and none 25 minutes after the first,** unless
+     zenith-core sets other limits (the CLI then follows them). The CLI and zenith-core
+     both stop them. After each replay-submit, claim the next batch until a claim prints
+     `NOTHING TO REPLAY`.
    - **Load from the replay folder only.** Read `.zenith/replay/core.md` in full, and
      `.zenith/replay/<TICKER>.md` for each ticker in the batch. For other sheets read
      only their front matter, as in step 4, including `industry_links`. The CLI wrote

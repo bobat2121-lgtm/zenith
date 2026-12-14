@@ -12,7 +12,9 @@
 //   claim: attachRaises (index.js, the coverage and aux claim cases, before the ledger stamps the claim): the few
 //          raises in force that match each claimed item (same company, same source), capped per item and per claim,
 //          the rest counted, so for every served item: listed of its company + more + held = on record. A raise
-//          on a golden test item or on a twin of one is held: counted, never shown.
+//          on a golden test item or on a twin of one is held: counted, never shown. "Golden test item" is a row of
+//          golden_items or of the item copies of an armed test (replay_items, migration 0054): the golden set can be
+//          edited while a test runs, so the hold also covers the copy that test grades.
 //   tile : raise_shown "Raises shown to the grader add up to raises on record" (raiseShownCheck).
 //   replay: raiseReplay(env, out, arm): the same block on the items of a grounding replay arm that lists "raises",
 //          as of the arm's as_of; the arm alone decides (no switch is read). Golden refs and their twins are held.
@@ -252,6 +254,10 @@ export const CLAIM_SQL = Object.freeze({
   dupTwins: `SELECT item_id FROM grades WHERE dup_of IN (SELECT CAST(value AS TEXT) FROM json_each(?1)) AND dup_of IS NOT NULL LIMIT ${GOLDEN_LIMIT}`,
   // The items a ref was itself graded a duplicate of.
   refDups: `SELECT DISTINCT dup_of FROM grades WHERE item_id IN (SELECT CAST(value AS INTEGER) FROM json_each(?1)) AND dup_of IS NOT NULL LIMIT ${GOLDEN_LIMIT}`,
+  // The item copies of the armed tests (replay_items, migration 0054; ?1 universe): each copy is held as its golden
+  // row is (a ref that is a stored card, else a no-ref item), so editing golden_items mid-test never unholds an item
+  // a running test grades. Every copy counts: a copy is made only of an item the test grades.
+  copies: `SELECT DISTINCT ref, ticker, source_key, first_seen FROM replay_items WHERE universe_id = ?1 AND replay_id IN (SELECT id FROM replays WHERE status = 'armed') LIMIT ${GOLDEN_LIMIT}`,
   // Active golden items that are not stored cards (?1 universe).
   noRef: `SELECT ticker, source_key, first_seen FROM golden_items WHERE universe_id = ?1 AND active = 1 AND (ref IS NULL OR substr(ref, 1, 5) != 'item:') LIMIT ${GOLDEN_LIMIT}`,
   // First sightings of the pool rows' items that share a company and source with a no-ref golden item.
@@ -270,15 +276,25 @@ const rowsOf = async (stmt) => (await stmt.all())?.results || [];
 // A golden or twin read that returns its whole LIMIT warns once with a fixed tag ("golden refs at limit") and goes on.
 const atLimit = (rows) => { if (rows.length >= GOLDEN_LIMIT) warnOnce("golden refs", { name: "Limit" }, "at limit"); return rows; };
 
+// The item copies of the armed tests (CLAIM_SQL.copies): [] before migration 0054 (no replay_items table); any other
+// failure throws.
+const isCardRef = (ref) => typeof ref === "string" && ref.slice(0, 5) === "item:";
+async function armedCopies(db, universe) {
+  try { return atLimit(await rowsOf(db.prepare(CLAIM_SQL.copies).bind(universe))); }
+  catch (e) { if (/no such table: replay_items/i.test(String(e?.message ?? ""))) return []; throw e; }
+}
+
 // The golden hold of a universe: { items: Set of held item ids (refs, story twins, duplicate twins), noRef: [{ ticker,
-// source_key, at }] }. Every item: ref counts, active or not. Cached per D1 binding for GOLDEN_CACHE_MS. Throws when
-// a read fails (the caller decides).
+// source_key, at }] }. Every item: ref counts, active or not. The armed tests' item copies count as golden rows (a
+// copy's card ref as a ref, a copy with none as a no-ref item), so a golden edit mid-test never unholds a test item.
+// Cached per D1 binding for GOLDEN_CACHE_MS. Throws when a read fails (the caller decides).
 const goldenCache = new WeakMap();
 async function goldenHold(db, universe, now) {
   const hit = goldenCache.get(db);
   if (hit && hit.universe === universe && now >= hit.at && now - hit.at < GOLDEN_CACHE_MS) return hit.value;
+  const copies = await armedCopies(db, universe);
   const refs = new Set();
-  for (const r of atLimit(await rowsOf(db.prepare(CLAIM_SQL.golden).bind(universe)))) {
+  for (const r of [...atLimit(await rowsOf(db.prepare(CLAIM_SQL.golden).bind(universe))), ...copies.filter((c) => isCardRef(c.ref))]) {
     const digits = typeof r.ref === "string" ? r.ref.slice(5) : "";
     if (DIGITS_RE.test(digits)) refs.add(Number(digits));
   }
@@ -292,7 +308,7 @@ async function goldenHold(db, universe, now) {
       if (DIGITS_RE.test(v)) items.add(Number(v));
     }
   }
-  const noRef = atLimit(await rowsOf(db.prepare(CLAIM_SQL.noRef).bind(universe)))
+  const noRef = [...atLimit(await rowsOf(db.prepare(CLAIM_SQL.noRef).bind(universe))), ...copies.filter((c) => !isCardRef(c.ref))]
     .map((r) => ({ ticker: r.ticker, source_key: r.source_key, at: Date.parse(r.first_seen) })).filter((g) => Number.isFinite(g.at));
   const value = { items, noRef };
   goldenCache.set(db, { at: now, universe, value });

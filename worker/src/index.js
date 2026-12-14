@@ -38,7 +38,8 @@
 //   dedup : exact-key story copies are stored skipped 'story_dup' at ingest (story.js; secret STORY_DEDUP=off
 //           holds nothing); once a UTC day the 00:00 tick promotes orphaned copies (budget.js storyOrphans)
 //   replay: the golden-set replay (replay.js; phase 2): grader POST /v1/replay/claim, POST /v1/replay/grades
-//           (after a run's live passes, REPLAY_TAIL; own caps REPLAY_DAILY 400 and REPLAY_WEEKLY 2800, batch REPLAY_BATCH 20;
+//           (after a run's live passes, REPLAY_TAIL; own caps REPLAY_DAILY 20 and REPLAY_WEEKLY 100 until one run
+//           is measured, then raised by secret (planned 400 and 2800), batch REPLAY_BATCH 20;
 //           several tests at once, each with its own item copy, REPLAY_MANY and migration 0054; never a live grade);
 //           app GET /v1/replay (counts and a verdict); admin POST /v1/admin/replay {action: arm|abort},
 //           POST /v1/admin/golden (the golden set; expectations live only in zenith-db)

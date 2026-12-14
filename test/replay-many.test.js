@@ -263,24 +263,55 @@ test("MN-7: each test grade records its fingerprint: GRADER.md steps, CLI, model
     await RP.fingerprintOf(sent, "m2", 1), await RP.fingerprintOf(sent, "m", 0)]) assert.notEqual(v.fingerprint, base);
 });
 
-test("MN-8: pacing is settings: batch 20, 400 a day, 2800 a week, 3 claims and 25 minutes a run, each overridable", async () => {
+test("MN-8: pacing is settings: batch 20, today's 20 a day and 100 a week until one run is measured, 3 claims and 25 minutes a run, each overridable", async () => {
   const env = newEnv();
   for (let i = 0; i < 25; i++) addGolden(env);
-  assert.deepEqual((await request(worker, env, "GET", "/v1/replay", { role: "app" })).body.caps, { daily: 400, weekly: 2800, batch: 20, run_claims: 3, box_minutes: 25 });
+  const DEFAULTS = { daily: 20, weekly: 100, batch: 20, run_claims: 3, box_minutes: 25 };
+  assert.deepEqual((await request(worker, env, "GET", "/v1/replay", { role: "app" })).body.caps, DEFAULTS, "the ceilings stay today's until raised by secret");
+  assert.deepEqual([RP.REPLAY_DAILY, RP.REPLAY_WEEKLY, RP.REPLAY_DAILY_PLANNED, RP.REPLAY_WEEKLY_PLANNED], [20, 100, 400, 2800]);
   await arm(env);
   run(env, "syn_run_p");
   const c = await claim(env, "syn_run_p", { limit: 50 });
   assert.equal(c.items.length, 20, "a claim of at most 20");
   assert.equal(c.remaining, 5);
+  assert.equal("pacing" in c, false, "every setting at its default: no pacing key (today's bytes)");
+  run(env, "syn_run_p2");
+  assert.equal((await claim(env, "syn_run_p2")).reason, "daily_cap", "one measured batch of 20, then today's daily ceiling");
+  // Raising the ceilings to the planned values is an explicit secret change.
+  const raised = newEnv({ REPLAY_DAILY: String(RP.REPLAY_DAILY_PLANNED), REPLAY_WEEKLY: String(RP.REPLAY_WEEKLY_PLANNED) });
+  for (let i = 0; i < 45; i++) addGolden(raised);
+  await arm(raised);
+  for (const id of ["syn_run_r1", "syn_run_r2"]) {
+    run(raised, id);
+    const r = await claim(raised, id);
+    assert.equal(r.items.length, 20, `${id}: a full batch under the raised ceiling`);
+    assert.equal("pacing" in r, false, "run claims and box at their defaults: no pacing key");
+  }
   const env2 = newEnv({ REPLAY_BATCH: "4", REPLAY_RUN_CLAIMS: "1", REPLAY_DAILY: "900", REPLAY_WEEKLY: "5000", REPLAY_BOX_MINUTES: "40" });
   for (let i = 0; i < 6; i++) addGolden(env2);
   assert.deepEqual((await request(worker, env2, "GET", "/v1/replay", { role: "app" })).body.caps, { daily: 900, weekly: 5000, batch: 4, run_claims: 1, box_minutes: 40 });
   await arm(env2);
   run(env2, "syn_run_q");
-  assert.equal((await claim(env2, "syn_run_q")).items.length, 4);
+  const q = await claim(env2, "syn_run_q");
+  assert.equal(q.items.length, 4);
+  assert.deepEqual(q.pacing, { run_claims: 1, box_minutes: 40 }, "a raised or lowered run setting is sent, so the CLI's guard follows it");
+  assert.deepEqual(Object.keys(q).slice(-2), ["remaining", "pacing"], "pacing last");
   assert.equal((await claim(env2, "syn_run_q")).reason, "run_claims", "REPLAY_RUN_CLAIMS=1");
+  const env3 = newEnv({ REPLAY_RUN_CLAIMS: "6" });
+  addGolden(env3);
+  await arm(env3);
+  run(env3, "syn_run_s");
+  assert.deepEqual((await claim(env3, "syn_run_s")).pacing, { run_claims: 6, box_minutes: 25 });
+  // Before 0054 or with REPLAY_MANY=off: never a pacing key.
+  const off = newEnv({ REPLAY_MANY: "off", REPLAY_RUN_CLAIMS: "6" });
+  addGolden(off);
+  await arm(off);
+  run(off, "syn_run_o");
+  const o = await claim(off, "syn_run_o");
+  assert.equal(o.items.length, 1);
+  assert.equal("pacing" in o, false, "REPLAY_MANY=off: today's answer");
   const bad = newEnv({ REPLAY_BATCH: "500", REPLAY_DAILY: "-1" });
-  assert.deepEqual((await request(worker, bad, "GET", "/v1/replay", { role: "app" })).body.caps, { daily: 400, weekly: 2800, batch: 20, run_claims: 3, box_minutes: 25 }, "out of range: the default");
+  assert.deepEqual((await request(worker, bad, "GET", "/v1/replay", { role: "app" })).body.caps, DEFAULTS, "out of range: the default");
 });
 
 test("MN-9: the golden set holds up to 256 active items and is frozen only by a test armed before item copies; documents likewise", async () => {
