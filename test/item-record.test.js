@@ -737,6 +737,8 @@ test("IR-20: no quote reads as no excerpt only when the stamp records no text: a
   const gInput = grade(db2, item(db2), { run: "syn_r2" });
   await served(db2, "coverage", gText, { text: unitText("gone", 1200) });
   await served(db2, "coverage", gInput, { text: unitText("row", 300) });
+  // Lost rows, as a database from before the evidence seal could hold them: the seal's triggers go first.
+  for (const t of ["ledger_texts_no_delete", "claim_inputs_no_delete"]) db2.db.exec(`DROP TRIGGER IF EXISTS ${t}`);
   db2.db.prepare("DELETE FROM ledger_texts WHERE sha = (SELECT c.text_sha FROM claim_inputs c JOIN grade_stamps s ON s.input_id = c.id WHERE s.grade_id = ?)").run(gText);
   db2.db.prepare("DELETE FROM claim_inputs WHERE id = (SELECT input_id FROM grade_stamps WHERE grade_id = ?)").run(gInput);
   const one = async (g) => {
@@ -820,7 +822,7 @@ test("IR-22: the stamp tables missing: 200, stamps unavailable, every input null
   assert.equal((m.match(new RegExp(NO_STAMP.replace(/\./g, "\\."), "g")) || []).length, 3, "every grade reads no input stamp");
   // (b) A database built without the ledger files (every migration except 0030 and 0033).
   const bare = new D1({ migrations: false });
-  for (const f of readdirSync(MIGRATIONS).filter((f) => f.endsWith(".sql") && !["0030_grade_ledger.sql", "0033_ledger_evidence_seal.sql"].includes(f)).sort()) {
+  for (const f of readdirSync(MIGRATIONS).filter((f) => f.endsWith(".sql") && !f.endsWith("_grade_ledger.sql") && !f.endsWith("_ledger_evidence_seal.sql")).sort()) {
     bare.exec(readFileSync(new URL(f, MIGRATIONS), "utf8"));
   }
   const full = new D1();

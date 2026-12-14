@@ -1,6 +1,6 @@
 // Grade ledger GL-A1: migration 0030 seals grades, labels and item rows (10 triggers) and creates the
-// 9 ledger tables. Tests LS-1 to LS-8 and LS-10; in this PR LS-9 only asserts that the six evidence
-// tables have no trigger yet (their seal is a later, separate migration). Plus the source and
+// 9 ledger tables. Tests LS-1 to LS-8 and LS-10; LS-9 checks the later evidence seal (the six evidence
+// tables and rule_manifests, evaluation redesign step 2). Plus the source and
 // migration lint (LS-6). Schema only: no Worker code reads or writes the new tables yet.
 // Synthetic rows only: tickers TST / TS2, syn_* keys and run ids, example.com URLs.
 import test from "node:test";
@@ -11,7 +11,8 @@ import { FakeD1, zenithDb } from "./helpers/worker-env.js";
 const ROOT = new URL("../", import.meta.url);
 const MIGRATIONS = new URL("../worker/migrations/", import.meta.url);
 const FILE = "0030_grade_ledger.sql";
-const EVIDENCE_SEAL_FILE = "0033_ledger_evidence_seal.sql";
+// The evidence seal file, found by name (its number is set when it lands).
+const EVIDENCE_SEAL_FILE = readdirSync(MIGRATIONS).find((f) => /^\d{4}_ledger_evidence_seal\.sql$/.test(f));
 // "Without the ledger" is every migration file except these two names (never "files numbered below N"),
 // so the tests keep passing when other numbered files arrive.
 const LEDGER_FILES = [FILE, EVIDENCE_SEAL_FILE];
@@ -386,13 +387,34 @@ test("LS-8: universe: each of the eight universe tables requires universe_id and
   assert.equal(d1.rows("SELECT COUNT(*) AS n FROM pragma_table_info('ledger_texts') WHERE name = 'universe_id'")[0].n, 0);
 });
 
-test("LS-9 (this PR): the six evidence tables have no trigger yet; run_facts, ledger_checks, rule_manifests have none", () => {
+test("LS-9: the evidence seal: the six evidence tables and rule_manifests refuse every update and delete; run_facts and ledger_checks have none", () => {
+  assert.ok(EVIDENCE_SEAL_FILE, "the evidence seal file exists");
   const d1 = zenithDb();
-  const on = (t) => d1.rows("SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = ?", t).map((r) => r.name);
-  for (const t of TABLES) assert.deepEqual(on(t), [], `${t} has no trigger`);
+  const on = (t) => d1.rows("SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = ?", t).map((r) => r.name).sort();
+  const sealed = [...EVIDENCE, "rule_manifests"];
+  for (const t of sealed) assert.deepEqual(on(t), [`${t}_no_delete`, `${t}_no_update`], `${t} is sealed`);
+  for (const t of ["run_facts", "ledger_checks"]) assert.deepEqual(on(t), [], `${t} has no trigger`);
   const run = (sql, ...args) => d1.db.prepare(sql).run(...args);
-  run("INSERT INTO ledger_texts (sha, kind, chars, body, first_at) VALUES (?, 'input', 9, 'syn text.', ?)", "a".repeat(64), AT);
-  assert.equal(run("UPDATE ledger_texts SET first_at = ?", AT).changes, 1, "an evidence row can still be corrected");
+  run("INSERT INTO ledger_texts (sha, kind, chars, body, first_at) VALUES (?, 'rule', 9, 'syn text.', ?)", "a".repeat(64), AT);
+  run("INSERT INTO rule_manifests (universe_id, version, scope, sha, chars, first_at) VALUES ('u1', 'r-syn', 'core', ?, 9, ?)", "a".repeat(64), AT);
+  throwsExactly(() => run("UPDATE ledger_texts SET first_at = ?", AT), "ledger_texts is append-only", "a stored text cannot be changed");
+  throwsExactly(() => run("DELETE FROM ledger_texts"), "ledger_texts is append-only", "a stored text cannot be removed");
+  throwsExactly(() => run("UPDATE rule_manifests SET sha = ?", "b".repeat(64)), "rule_manifests is append-only", "a rubric part cannot be repointed");
+  throwsExactly(() => run("DELETE FROM rule_manifests"), "rule_manifests is append-only", "a rubric part cannot be removed");
+  // The writers' form stays free: a repeat insert is a no-op, not an update.
+  assert.equal(run("INSERT INTO ledger_texts (sha, kind, chars, body, first_at) VALUES (?, 'rule', 9, 'syn text.', ?) ON CONFLICT (sha) DO NOTHING", "a".repeat(64), AT).changes, 0);
+  assert.equal(run("INSERT INTO rule_manifests (universe_id, version, scope, sha, chars, first_at) VALUES ('u1', 'r-syn', 'core', ?, 9, ?) ON CONFLICT DO NOTHING", "b".repeat(64), AT).changes, 0);
+  // The file: 14 trigger blocks of 0030's form, nothing else.
+  const src = stripComments(text(EVIDENCE_SEAL_FILE));
+  const blocks = src.match(TRIGGER_BLOCK) || [];
+  assert.equal(blocks.length, 14);
+  for (const blk of blocks) {
+    const m = blk.replace(/\s+/g, " ").match(/^CREATE TRIGGER IF NOT EXISTS (\w+) BEFORE (UPDATE|DELETE) ON (\w+) BEGIN SELECT RAISE\(ABORT, '([^']+)'\); END;$/);
+    assert.ok(m, `trigger block form: ${blk}`);
+    assert.equal(m[1], `${m[3]}_no_${m[2].toLowerCase()}`);
+    assert.equal(m[4], `${m[3]} is append-only`);
+  }
+  assert.equal(src.replace(TRIGGER_BLOCK, " ").trim(), "");
 });
 
 // --- LS-10: live order (standing) ---------------------------------------------------------------------------

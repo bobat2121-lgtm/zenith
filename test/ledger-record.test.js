@@ -23,8 +23,8 @@ const NOW = Date.parse("2026-05-12T14:00:00.000Z");
 const sha = (s) => createHash("sha256").update(s).digest("hex");
 const iso = (ms = 0) => new Date(Date.now() + ms).toISOString();
 const LEDGER_RE = /\b(ledger_texts|rule_manifests|claim_inputs|grade_stamps|grade_events|grade_submissions|run_facts|grader_reads|ledger_checks)\b/;
-const LEDGER_FILES = ["0030_grade_ledger.sql", "0033_ledger_evidence_seal.sql"];
 const MIGRATIONS = new URL("../worker/migrations/", import.meta.url);
+const LEDGER_FILES = ["0030_grade_ledger.sql", readdirSync(MIGRATIONS).find((f) => /^\d{4}_ledger_evidence_seal\.sql$/.test(f))];
 
 // --- Harness -----------------------------------------------------------------------------------
 const newEnv = (extra = {}) => ({ DB: zenithDb(), NEWS: newsDb(), ...TOKENS, ...extra });
