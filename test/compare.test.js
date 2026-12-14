@@ -7,6 +7,9 @@
 // per-item noise. CP-7 judgeCheck's rules. CP-8 the timing rule holds a check arm from a tail run until the noise run
 // allows it; hand-armed tests are untouched. CP-9 the daily sentinel. CP-10 the watches. CP-11 the admin routes.
 // CP-12 a branch copy upload gets a check against the live version; a newer copy of one branch supersedes it.
+// CP-13 a check is stepped only once its arms are recorded: an arm that throws fails it and aborts the arms made.
+// CP-14 after a rollback the next version's base is the version rolled back to. CP-15 the 72-hour watch opens with
+// the checks off or dry and when the check fails. CP-16 R1 is red once the new version left a card ungraded twice.
 // Tickers are picked from the bundled covered list at run time; titles, sources and URLs are synthetic.
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -133,7 +136,7 @@ test("CP-2: a newly seen version gets a check with the scope of the parts that c
 });
 
 test("CP-3: a shared-rule version scopes every item and opens the 72-hour watch; a MATCH change reaches only its ticker", async () => {
-  const env = newEnv();
+  const env = newEnv({ COMPARE_WATCH: "on" });
   addGolden(env); addGolden(env, { ticker: T2, expect: { [T2]: [40, 60] } });
   const v0 = await pack(env);
   await tick(env, v0);
@@ -409,4 +412,108 @@ test("CP-12: a branch copy gets a check against the live version; a newer copy o
   const all = checks(env);
   assert.deepEqual(all.map((c) => [c.source, c.base_version, c.new_version, c.status]), [["upload", R.RUBRIC_VERSION, b1, "superseded"], ["upload", R.RUBRIC_VERSION, b2, "armed"]]);
   assert.equal(all[1].scope, "full", "a branch copy with another core text scopes every item");
+});
+
+test("CP-13: a check is stepped only once its arms are recorded; an arm that throws fails it and aborts every arm made", async () => {
+  for (const throwAt of [1, 2]) {
+    const env = newEnv();
+    addGolden(env);
+    const v0 = await pack(env);
+    await tick(env, v0);
+    const v1 = await pack(env, { sheets: { [T]: "\n\nA synthetic edit." } });
+    const batch = env.DB.batch.bind(env.DB);
+    let calls = 0;
+    env.DB.batch = async (stmts) => { calls += 1; if (calls === throwAt) throw new Error("synthetic D1 error"); return batch(stmts); };
+    const r = await tick(env, v1);
+    env.DB.batch = batch;
+    assert.equal(r.discover.made[0].status, "aborted", JSON.stringify(r));
+    const [c] = checks(env);
+    assert.deepEqual([c.status, c.verdict], ["aborted", null]);
+    assert.match(JSON.parse(c.summary).error, /arming failed: synthetic D1 error/);
+    assert.equal(n(env, "SELECT COUNT(*) AS n FROM replays WHERE status = 'armed'"), 0, `no arm left armed (throw on arm ${throwAt})`);
+    assert.equal(n(env, "SELECT COUNT(*) AS n FROM replays"), throwAt - 1);
+    await tick(env, v1);
+    assert.equal(checks(env).length, 1, "seen once: no second check");
+    assert.equal(checks(env)[0].status, "aborted", "never finished as clean");
+  }
+  // A row still arming is left alone, then failed once stale; an armed row whose arm ids are missing is aborted, and
+  // the arms tagged with it are aborted too.
+  const env = newEnv({ COMPARE_CHECKS: "dry" });
+  const now = Date.now();
+  const ins = (id, status, at) => env.DB.db.prepare(`INSERT INTO compare_checks (id, universe_id, purpose, source, base_version, new_version, scope, status, created_at)
+    VALUES (?1, 'u1', 'check', 'admin', 'r-000000000001', 'r-000000000002', 'sheets', ?2, ?3)`).run(id, status, new Date(at).toISOString());
+  ins("ck-syn-arming", "arming", now - 60_000);
+  ins("ck-syn-stale", "arming", now - C.ARMING_STALE_MS - 60_000);
+  ins("ck-syn-noids", "armed", now - 60_000);
+  addGolden(env);
+  const orphan = await RP.armTest(env, { version: R.RUBRIC_VERSION, ids: rows(env, "SELECT id FROM golden_items").map((x) => x.id), compareId: "ck-syn-noids", now });
+  assert.ok(orphan.ok, JSON.stringify(orphan));
+  const r = await tick(env, R.RUBRIC_VERSION, now);
+  assert.deepEqual(r.advance.map((x) => [x.id, x.status]).sort(), [["ck-syn-noids", "aborted"], ["ck-syn-stale", "aborted"]]);
+  const st = Object.fromEntries(rows(env, "SELECT id, status, verdict FROM compare_checks").map((x) => [x.id, [x.status, x.verdict]]));
+  assert.deepEqual(st, { "ck-syn-arming": ["arming", null], "ck-syn-stale": ["aborted", null], "ck-syn-noids": ["aborted", null] });
+  assert.equal(rows(env, "SELECT status FROM replays WHERE id = ?", orphan.replay_id)[0].status, "aborted", "the arm tagged with the check is aborted");
+});
+
+test("CP-14: after a rollback the next version's base is the version rolled back to, not the rolled-back one", async () => {
+  const env = newEnv();
+  addGolden(env);
+  const v0 = await pack(env);
+  await tick(env, v0);
+  const v1 = await pack(env, { sheets: { [T]: "\n\nA synthetic edit." } });
+  await tick(env, v1);
+  await gradeAll(env, () => 50, { max: 1 }); // v1's check has graded a card: it is not folded
+  await tick(env, v0); // rolled back
+  const v2 = await pack(env, { sheets: { [T]: "\n\nA synthetic edit.\n\nAnd another." } });
+  await tick(env, v2);
+  const all = checks(env);
+  assert.deepEqual(all.map((c) => [c.base_version, c.new_version]), [[v0, v1], [v0, v2]], "v2 is measured against v0, live just before it");
+  assert.deepEqual(rows(env, "SELECT version FROM compare_live"), [{ version: v2 }]);
+  // A version that went live while the checks were off is adopted, not compared with itself.
+  const off = { ...env, COMPARE_CHECKS: "off", COMPARE_WATCH: "on" };
+  const v3 = await pack(env, { sheets: { [T]: "\n\nA third edit." } });
+  await C.compareTick(off, { live: v3 });
+  await tick(env, v3);
+  assert.equal(checks(env).length, 2, "no check of v3 against itself");
+});
+
+test("CP-15: the 72-hour watch opens on a core change with the checks off or dry, and when the check fails", async () => {
+  for (const mode of ["off", "dry", "on"]) {
+    const env = newEnv({ COMPARE_CHECKS: mode, COMPARE_WATCH: "on" });
+    addGolden(env);
+    const v0 = await pack(env);
+    await tick(env, v0);
+    const v1 = await pack(env, { core: "\n\nA synthetic shared rule." });
+    const batch = env.DB.batch.bind(env.DB);
+    if (mode === "on") env.DB.batch = async () => { throw new Error("synthetic D1 error"); };
+    await tick(env, v1);
+    env.DB.batch = batch;
+    const w = rows(env, "SELECT kind, change, hours, check_id, status FROM compare_watches");
+    assert.deepEqual(w.map((x) => [x.kind, x.change, x.hours, x.status]), [["rubric", v1, 72, "open"]], mode);
+    assert.equal(Boolean(w[0].check_id), mode !== "off", "linked to its check when one was made");
+    await tick(env, v1);
+    assert.equal(n(env, "SELECT COUNT(*) AS n FROM compare_watches"), 1, "once");
+    // A sheet-only change opens none.
+    const v2 = await pack(env, { core: "\n\nA synthetic shared rule.", sheets: { [T]: "\n\nAn edit." } });
+    await tick(env, v2);
+    assert.equal(n(env, "SELECT COUNT(*) AS n FROM compare_watches"), 1, `${mode}: a sheet change opens no watch`);
+  }
+});
+
+test("CP-16: R1 is red once the new version left a card ungraded in its arm and its confirm arm; once only, worth a look", () => {
+  const v = (score) => ({ score, band: "digest", at: "2026-01-05T00:00:00Z", key: "k", live: 0 });
+  const card = (base, nw, tried, over = {}) => ({ label: "A", code: "A", golden_id: 1, class: "anchor", basis: "rule", ticker: T, own: true, lo: 40, hi: 70, duplicate: false,
+    base: base.map(v), new: nw.map(v), failed: { base: 0, new: nw.length ? 0 : tried.new }, tried, ...over });
+  const once = C.judgeCheck([card([50], [], { base: 1, new: 1 })]);
+  assert.deepEqual([once.verdict, once.red], ["look", []]);
+  assert.match(once.look.join(" "), /R1 incomplete under the new version, not re-tried: A/);
+  const twice = C.judgeCheck([card([50, 50], [], { base: 2, new: 2 })]);
+  assert.deepEqual([twice.verdict, twice.red], ["red", ["R1 incomplete under the new version: A"]]);
+  assert.equal(C.judgeCheck([card([50], [], { base: 1, new: 2 }, { own: false, ticker: T2, hi: 30, lo: 0 })]).verdict, "clean", "an out-of-scope pair needs no grade");
+  // A card with no grade on one side triggers a confirm of that side.
+  const need = C.confirmNeeds([card([50, 50], [], { base: 1, new: 1 }), card([], [50, 50], { base: 1, new: 1 })]);
+  assert.deepEqual([need.triggered, need.base.length, need.new.length], [2, 1, 1]);
+  // The bootstrap swaps the tries with the arms: the side ungraded twice is red only when it is drawn as the new side.
+  const rate = C.falseRedRate([card([], [50, 50], { base: 2, new: 1 })], { noiseOf: () => 7, iterations: 40 });
+  assert.ok(rate > 0 && rate < 1, String(rate));
 });

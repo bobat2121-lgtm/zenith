@@ -24,7 +24,8 @@ CREATE INDEX IF NOT EXISTS compare_arms_check ON compare_arms(compare_id);
 -- live version). source: live (a newly seen deployed version), upload (a newly seen branch copy), admin (started by
 -- hand), split (one version of a red check that tested several together). versions: the versions tested together,
 -- oldest first, new_version last. scope_json: the parts that changed and the tickers they reach. status: dry (the
--- switch is "dry": the check was planned, nothing armed), armed, confirming (the confirm arms run), done, aborted,
+-- switch is "dry": the check was planned, nothing armed), arming (its arms are being made; never stepped, and failed
+-- by the cron if it stays so), armed (both arm ids written), confirming (the confirm arms run), done, aborted,
 -- superseded (an unstarted check folded into the next version's), split (red over several versions: one check each).
 -- verdict: clean | look (worth a look) | red, with the reasons and figures in summary (codes and counts only).
 CREATE TABLE IF NOT EXISTS compare_checks (
@@ -39,7 +40,7 @@ CREATE TABLE IF NOT EXISTS compare_checks (
   scope           TEXT NOT NULL CHECK (scope IN ('full', 'sheets', 'guards', 'items')),
   scope_json      TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(scope_json)),
   targets         TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(targets)),
-  status          TEXT NOT NULL CHECK (status IN ('dry', 'armed', 'confirming', 'done', 'aborted', 'superseded', 'split')),
+  status          TEXT NOT NULL CHECK (status IN ('dry', 'arming', 'armed', 'confirming', 'done', 'aborted', 'superseded', 'split')),
   first_arm       TEXT CHECK (first_arm IS NULL OR first_arm IN ('base', 'new')),
   base_replay_id  TEXT,
   new_replay_id   TEXT,
@@ -69,6 +70,15 @@ CREATE TRIGGER IF NOT EXISTS compare_seen_no_update BEFORE UPDATE ON compare_see
 BEGIN SELECT RAISE(ABORT, 'compare_seen is insert-only'); END;
 CREATE TRIGGER IF NOT EXISTS compare_seen_no_delete BEFORE DELETE ON compare_seen
 BEGIN SELECT RAISE(ABORT, 'compare_seen is insert-only'); END;
+
+-- The live rubric version on the cron's last pass, one row per universe, rewritten whenever the live version changes
+-- (a rollback to an earlier version included). A newly seen live version's check takes this as its base, and a change
+-- of it that touches core or peers opens the 72-hour watch.
+CREATE TABLE IF NOT EXISTS compare_live (
+  universe_id TEXT PRIMARY KEY,
+  version     TEXT NOT NULL CHECK (length(version) BETWEEN 1 AND 40),
+  since       TEXT NOT NULL
+) WITHOUT ROWID;
 
 -- The noise figure of each golden item and ticker, built from repeated grades of one version (pass 1 against pass 2
 -- in any check arm, and the two arms of a same-against-itself run): n repeat pairs, the sum and the largest of their

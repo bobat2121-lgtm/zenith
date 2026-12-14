@@ -3,7 +3,8 @@
 // result writes an alert (compare_alerts; step 6 shows it on the Tests page and the Today banner).
 //   discover : the cron step sees each newly deployed version (the bundle's RUBRIC_VERSION, its sealed copy stored by
 //              packs.js) and each newly uploaded branch copy (POST /v1/admin/packs) once (compare_seen). The base is
-//              the previous live version (for a branch copy: the live version when it was seen). The scope comes
+//              the version live on the previous cron pass (compare_live, which follows rollbacks too; for a branch
+//              copy: the live version when it was seen). The scope comes
 //              from which stored parts changed (rule_manifests): core or peers -> every golden item (a stratified
 //              sample above COMPARE_SAMPLE); sheets and MATCH -> the items touching those tickers; guards, sheet
 //              sentinels and targets always. A live version that lands while the previous version's check has not
@@ -12,9 +13,10 @@
 //              random (claims take the oldest armed test first; a run is bound to one version, step 3); 1 card in 5
 //              is graded twice in each arm (per-item noise). The timing rule: an arm is served after live news only
 //              once the same-against-itself run found tail grades within the noise (replay.js tailAllowed).
-//   confirm  : when either version triggers on a card (a miss, a For You or pin crossing, mixed fingerprints) and a
-//              version has fewer than 2 grades of it, a confirm arm re-grades it under that version (copied from its
-//              arm). A red result therefore always has two grades on both versions behind it.
+//   confirm  : when either version triggers on a card (a miss, a For You or pin crossing, mixed fingerprints, or no
+//              grade on one side where the other has one) and a version has fewer than 2 grades of it, a confirm arm
+//              re-grades it under that version (copied from its arm). A red result therefore always has two grades on
+//              both versions behind it, or (R1) two tries under the new version that gave none.
 //   verdict  : judgeCheck(): R1-R6 against the paired base and the For You rule, each with the card's own noise
 //              (item_noise: the larger of 7 points and twice its mean repeat difference). clean | look | red.
 //   noise    : POST /v1/admin/compare {action: "noise"} arms one same-version-against-itself check over every active
@@ -22,7 +24,8 @@
 //              validates the red rules: clean on itself and a bootstrapped false-red rate under FALSE_RED_MAX.
 //   sentinel : COMPARE_SENTINEL=on: about 15 fixed items graded once a UTC day on the live version; an alert only on a
 //              step beyond the noise on the same version, naming the old and new model ids.
-//   watches  : COMPARE_WATCH=on: the 72-hour watch after a shared-rule version (opened with its check) and the 48-hour
+//   watches  : COMPARE_WATCH=on: the 72-hour watch after every live version change that touches core or peers
+//              (whatever COMPARE_CHECKS says or the check's outcome; linked to its check when one is made) and the 48-hour
 //              watch after a grader-input switch (POST /v1/admin/compare {action: "watch"}): each company's daily For
 //              You entries and pins against its own previous 14 days; an alert when one falls more than 2 standard
 //              deviations below its mean, and by at least 3 cards, on 2 days running.
@@ -51,6 +54,7 @@ export const SENTINEL_STEP_CARDS = 3;
 export const WATCH_SD = 2;
 export const WATCH_MIN_DROP = 3;
 export const WATCH_BASE_DAYS = 14;
+export const ARMING_STALE_MS = 20 * 60_000; // longer than any one Worker invocation that makes arms
 const DAY = 86_400_000;
 const VERSION_RE = /^r-[0-9a-f]{12}$/;
 
@@ -134,7 +138,8 @@ async function createCheck(env, { purpose = "check", source, base, version, vers
   const at = nowIso(now);
   const scopeJson = { parts: sc.parts, tickers: sc.tickers, shared: sc.shared, n_items: ids.length, ...(purpose === "sentinel" ? { codes: await codesOf(db, ids) } : {}) };
   const order = purpose === "sentinel" ? null : first || pickFirst();
-  const status = dry ? "dry" : ids.length ? "armed" : "done";
+  // "arming" until both arms exist: advance() never steps a check whose arm ids are not written yet.
+  const status = dry ? "dry" : ids.length ? "arming" : "done";
   await db.prepare(`INSERT INTO compare_checks (id, universe_id, purpose, source, base_version, new_version, versions, label, scope, scope_json, targets, status,
       first_arm, split_of, verdict, summary, created_at, finished_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, NULL, ?15, ?16, ?17)`)
     .bind(id, universe, purpose, source, base, version, JSON.stringify(versions || [version]), label, sc.scope, JSON.stringify(scopeJson), JSON.stringify(targets),
@@ -143,31 +148,42 @@ async function createCheck(env, { purpose = "check", source, base, version, vers
   const armOne = (v, pairId, ms) => armTest(env, { version: v, ids, purpose, pairId, compareId: id, twice: purpose !== "sentinel", scope: sc.scope === "items" ? "full" : sc.scope,
     scopeTickers: sc.tickers, at: nowIso(ms), now });
   let baseId = null, newId = null;
-  if (purpose === "sentinel") {
-    const r = await armOne(version, null, now);
-    if (r.error) return failCheck(db, id, r.error, now);
-    newId = r.replay_id;
-  } else if (order === "base") {
-    const a = await armOne(base, null, now);
-    if (a.error) return failCheck(db, id, a.error, now);
-    const b = await armOne(version, a.replay_id, now + 1);
-    if (b.error) { await abortTest(db, a.replay_id, "compare_arm_failed", now); return failCheck(db, id, b.error, now); }
-    [baseId, newId] = [a.replay_id, b.replay_id];
-  } else {
-    const b = await armOne(version, null, now);
-    if (b.error) return failCheck(db, id, b.error, now);
-    const a = await armOne(base, b.replay_id, now + 1);
-    if (a.error) { await abortTest(db, b.replay_id, "compare_arm_failed", now); return failCheck(db, id, a.error, now); }
-    [baseId, newId] = [a.replay_id, b.replay_id];
+  // An arm that errors or throws fails the check, and failCheck aborts every arm already made (compare_arms).
+  try {
+    if (purpose === "sentinel") {
+      const r = await armOne(version, null, now);
+      if (r.error) return failCheck(db, id, r.error, now);
+      newId = r.replay_id;
+    } else {
+      const [v1, v2] = order === "base" ? [base, version] : [version, base];
+      const a = await armOne(v1, null, now);
+      if (a.error) return failCheck(db, id, a.error, now);
+      const b = await armOne(v2, a.replay_id, now + 1);
+      if (b.error) return failCheck(db, id, b.error, now);
+      [baseId, newId] = order === "base" ? [a.replay_id, b.replay_id] : [b.replay_id, a.replay_id];
+    }
+  } catch (e) {
+    return failCheck(db, id, `arming failed: ${String(e?.message ?? e)}`, now);
   }
-  await db.prepare("UPDATE compare_checks SET base_replay_id = ?2, new_replay_id = ?3 WHERE id = ?1").bind(id, baseId, newId).run();
-  // A shared-rule version (class 4) opens the 72-hour watch.
-  if (purpose === "check" && sc.shared && source === "live") await openWatch(db, { kind: "rubric", change: version, hours: 72, checkId: id, now });
-  return { id, status, scope: sc.scope, n_items: ids.length, base_replay_id: baseId, new_replay_id: newId };
+  const u = await db.prepare("UPDATE compare_checks SET status = 'armed', base_replay_id = ?2, new_replay_id = ?3 WHERE id = ?1 AND status = 'arming'").bind(id, baseId, newId).run();
+  if (!((u?.meta?.changes || 0) > 0)) {
+    // Closed meanwhile (an admin abort, or the stale-arming sweep): its arms go too.
+    await abortArmsOf(db, id, now);
+    return { id, status: "aborted", error: "the check was closed while its arms were made" };
+  }
+  return { id, status: "armed", scope: sc.scope, n_items: ids.length, base_replay_id: baseId, new_replay_id: newId };
 }
+// Fails an open check and aborts every test armed for it (its arms and confirm arms, found through compare_arms, so
+// an arm whose id was never written to the check is aborted too).
 async function failCheck(db, id, error, now) {
-  await db.prepare("UPDATE compare_checks SET status = 'aborted', finished_at = ?2, summary = ?3 WHERE id = ?1").bind(id, nowIso(now), JSON.stringify({ error: String(error).slice(0, 200) })).run();
+  await db.prepare("UPDATE compare_checks SET status = 'aborted', finished_at = ?2, summary = ?3 WHERE id = ?1 AND status IN ('dry', 'arming', 'armed', 'confirming')")
+    .bind(id, nowIso(now), JSON.stringify({ error: String(error).slice(0, 200) })).run();
+  await abortArmsOf(db, id, now);
   return { id, status: "aborted", error };
+}
+async function abortArmsOf(db, id, now) {
+  const arms = (await db.prepare("SELECT replay_id FROM compare_arms WHERE compare_id = ?").bind(id).all()).results || [];
+  for (const a of arms) await abortTest(db, a.replay_id, "compare_check_aborted", now);
 }
 async function codesOf(db, ids) {
   const out = [];
@@ -189,13 +205,26 @@ async function supersede(db, check, by, now) {
     .bind(check.id, nowIso(now), JSON.stringify({ superseded_by: by })).run();
 }
 
-// The cron's discovery: newly seen versions get a check. The first run adopts what is there.
-async function discover(env, { now, live, dry }) {
+// The live version on the cron's previous pass (compare_live), then this pass's: rewritten whenever the live version
+// changes, a rollback to an earlier version included, once its sealed copy is stored. { prev, pack, changed }.
+async function liveState(env, { now, live }) {
   const db = env.DB, universe = universeFor();
   if (live === RUBRIC_VERSION) await ensureBundlePack(env);
+  const pack = await loadPackSafe(db, live);
+  const prev = (await db.prepare("SELECT version FROM compare_live WHERE universe_id = ?").bind(universe).first())?.version ?? null;
+  if (pack?.ok && prev !== live) {
+    await db.prepare(`INSERT INTO compare_live (universe_id, version, since) VALUES (?1, ?2, ?3)
+      ON CONFLICT (universe_id) DO UPDATE SET version = excluded.version, since = excluded.since`).bind(universe, live, nowIso(now)).run();
+  }
+  return { prev, pack, changed: Boolean(pack?.ok && prev && prev !== live) };
+}
+
+// The cron's discovery: newly seen versions get a check. The first run adopts what is there. The base of a newly seen
+// live version is the version live on the previous pass (after a rollback, the version rolled back to).
+async function discover(env, { now, live, dry, prev = null, livePack = null }) {
+  const db = env.DB, universe = universeFor();
   const seen = (await db.prepare("SELECT version, source, seen_at FROM compare_seen WHERE universe_id = ? ORDER BY seen_at, version").bind(universe).all()).results || [];
   const uploads = (await db.prepare("SELECT version, label FROM rubric_packs WHERE universe_id = ? AND source = 'upload' ORDER BY first_at, version").bind(universe).all()).results || [];
-  const livePack = await loadPackSafe(db, live);
   const mark = (version, source, checkId) => db.prepare("INSERT OR IGNORE INTO compare_seen (universe_id, version, source, seen_at, check_id) VALUES (?1, ?2, ?3, ?4, ?5)")
     .bind(universe, version, source, nowIso(now), checkId).run();
   if (!seen.length) {
@@ -208,7 +237,9 @@ async function discover(env, { now, live, dry }) {
   const liveSeen = new Set(seen.filter((s) => s.source === "live").map((s) => s.version));
   const made = [];
   if (!has.has(`live|${live}`) && livePack?.ok) {
-    const base = seen.filter((s) => s.source === "live").pop()?.version;
+    // A version that went live while the checks were off is adopted (prev already names it): no check.
+    const base0 = prev ?? seen.filter((s) => s.source === "live").pop()?.version;
+    const base = base0 === live ? null : base0;
     let from = base, versions = [live], folded = null;
     const pending = base ? await db.prepare("SELECT * FROM compare_checks WHERE universe_id = ?1 AND purpose = 'check' AND source = 'live' AND new_version = ?2 AND status IN ('dry', 'armed') ORDER BY created_at DESC LIMIT 1")
       .bind(universe, base).first() : null;
@@ -264,9 +295,12 @@ export async function loadCards(db, check, { tailOk = false } = {}) {
       const lo = Array.isArray(exp) ? exp[0] : null, hi = Array.isArray(exp) ? exp[1] : null;
       const outOfScope = !own && hi != null && hi <= GUARD_CEILING;
       const card = { label: own ? g.code : `${g.code}#${ticker}`, code: g.code, golden_id: g.golden_id, class: g.class, basis: g.basis, ticker, own, lo, hi,
-        duplicate: exp === "duplicate", base: [], new: [], failed: { base: 0, new: 0 } };
+        duplicate: exp === "duplicate", base: [], new: [], failed: { base: 0, new: 0 }, tried: { base: 0, new: 0 } };
       for (const side of ["base", "new"]) {
-        for (const r of queue.filter((x) => sides[side].includes(x.replay_id) && x.golden_id === g.golden_id)) {
+        const rowsOf = queue.filter((x) => sides[side].includes(x.replay_id) && x.golden_id === g.golden_id);
+        // How many of the side's tests (its arm, its confirm arm) finished this item, graded or failed.
+        card.tried[side] = new Set(rowsOf.filter((r) => r.state === "failed" || r.state === "graded").map((r) => r.replay_id)).size;
+        for (const r of rowsOf) {
           if (r.state === "failed") { card.failed[side] += 1; continue; }
           if (r.state !== "graded") continue;
           const k = `${r.replay_id}|${g.golden_id}|${ticker}|${r.pass}`;
@@ -305,8 +339,11 @@ export function sideOf(card, values) {
   return { n, mean: m, gap, scores, all: (f) => scores.length > 0 && scores.length === n && scores.every(f) };
 }
 
-// Which cards trigger (either version misses, a line is crossed, or the sides share no fingerprint), and which side
-// of each lacks its second grade: { base: [golden ids], new: [golden ids], triggered: n }.
+// Whether a card expects a grade on every graded pass (its own ticker, or a #TICKER expectation that reaches 40).
+const expectsGrade = (c) => c.own || c.hi == null || c.hi > GUARD_CEILING;
+// Which cards trigger (either version misses, a line is crossed, the sides share no fingerprint, or one side has no
+// grade where the other has: R1), and which side of each lacks its second grade (for R1, the side with none):
+// { base: [golden ids], new: [golden ids], triggered: n }.
 export function confirmNeeds(cards) {
   const need = { base: new Set(), new: new Set() };
   let triggered = 0;
@@ -315,7 +352,8 @@ export function confirmNeeds(cards) {
     const b = sideOf(c, cmp.base), n = sideOf(c, cmp.new);
     const crossed = b.mean != null && n.mean != null && [FOR_YOU_LINE, PIN_LINE].some((L) => (b.mean >= L) !== (n.mean >= L));
     const miss = (b.n && b.gap > 0) || (n.n && n.gap > 0);
-    if (!(crossed || miss || cmp.mixed)) continue;
+    const incomplete = expectsGrade(c) && !b.n !== !n.n;
+    if (!(crossed || miss || cmp.mixed || incomplete)) continue;
     triggered += 1;
     if (b.n < 2 || cmp.mixed) need.base.add(c.golden_id);
     if (n.n < 2 || cmp.mixed) need.new.add(c.golden_id);
@@ -324,7 +362,8 @@ export function confirmNeeds(cards) {
 }
 
 // The paired verdict. cards: loadCards(); noiseOf(code, ticker) -> points; targets: codes. Pure (the bootstrap reuses
-// it). A rule counts a card only when both versions graded it at least twice (confirmed).
+// it). A rule counts a card only when both versions graded it at least twice (confirmed); R1 counts a card the new
+// version left without a grade in two tests (its arm and its confirm arm) where the base graded it.
 export function judgeCheck(cards, { noiseOf = () => NOISE_POINTS, targets = [] } = {}) {
   const red = [], look = [];
   const isTarget = (c) => c.own && targets.includes(c.code);
@@ -335,9 +374,13 @@ export function judgeCheck(cards, { noiseOf = () => NOISE_POINTS, targets = [] }
   });
   const confirmed = rows.filter((r) => r.ok);
   const label = (r) => r.c.label;
-  // R1 (worth a look: an incomplete pair is not a confirmed score): the new version has no grade where the base has.
-  const incomplete = rows.filter((r) => !r.n.n && r.b.n && (r.c.own || r.c.hi == null || r.c.hi >= 40));
-  if (incomplete.length) look.push(`R1 incomplete under the new version: ${incomplete.map(label).join(", ")}`);
+  // R1: the new version has no grade where the base has. Red once a confirm arm re-tried it under the new version (a
+  // version that breaks grading); worth a look while it was tried once only.
+  const incomplete = rows.filter((r) => !r.n.n && r.b.n && expectsGrade(r.c));
+  const retried = incomplete.filter((r) => (r.c.tried?.new ?? 0) >= 2);
+  const once = incomplete.filter((r) => (r.c.tried?.new ?? 0) < 2);
+  if (retried.length) red.push(`R1 incomplete under the new version: ${retried.map(label).join(", ")}`);
+  if (once.length) look.push(`R1 incomplete under the new version, not re-tried: ${once.map(label).join(", ")}`);
   // R2 guards: both new grades above 39 where the base was not.
   const g2 = confirmed.filter((r) => r.c.class === "guard" && r.n.all((s) => s > GUARD_CEILING) && r.b.mean <= GUARD_CEILING);
   if (g2.length) red.push(`R2 guards above ${GUARD_CEILING}: ${g2.map(label).join(", ")}`);
@@ -403,6 +446,7 @@ function rng(seed) {
 }
 // The bootstrapped false-red rate of a same-against-itself run: resample its cards with replacement, swap the arms of
 // each card at random, and count how often the red rules fire.
+const swap = (x) => (x ? { base: x.new, new: x.base } : x);
 export function falseRedRate(cards, { noiseOf, iterations = BOOT_ITERATIONS, seed = "noise" } = {}) {
   if (!cards.length) return null;
   const r = rng(seed);
@@ -411,7 +455,7 @@ export function falseRedRate(cards, { noiseOf, iterations = BOOT_ITERATIONS, see
     const sample = [];
     for (let j = 0; j < cards.length; j++) {
       const c = cards[Math.floor(r() * cards.length)];
-      sample.push(r() < 0.5 ? c : { ...c, base: c.new, new: c.base });
+      sample.push(r() < 0.5 ? c : { ...c, base: c.new, new: c.base, failed: swap(c.failed), tried: swap(c.tried) });
     }
     if (judgeCheck(sample, { noiseOf }).red.length) reds += 1;
   }
@@ -486,13 +530,27 @@ const FINISHED = new Set(["done", "passed", "failed"]);
 
 async function advance(env, { now }) {
   const db = env.DB;
-  const open = (await db.prepare("SELECT * FROM compare_checks WHERE universe_id = ? AND status IN ('armed', 'confirming') ORDER BY created_at, id").bind(universeFor()).all()).results || [];
+  const open = (await db.prepare("SELECT * FROM compare_checks WHERE universe_id = ? AND status IN ('arming', 'armed', 'confirming') ORDER BY created_at, id").bind(universeFor()).all()).results || [];
   const out = [];
   for (const c of open) {
+    // Still making its arms (another request, or a pass that died midway): left alone, and failed once stale.
+    if (c.status === "arming") {
+      if (now - Date.parse(c.created_at) > ARMING_STALE_MS) {
+        await failCheck(db, c.id, "its arms were not all made", now);
+        out.push({ id: c.id, status: "aborted" });
+      }
+      continue;
+    }
     const st = await statusOf(db, [c.base_replay_id, c.new_replay_id, c.confirm_base_id, c.confirm_new_id]);
     // A sentinel's base is the previous day's test (finished, perhaps deleted by retention): only its own test counts.
     const arms = c.purpose === "sentinel" ? [c.new_replay_id] : c.status === "armed" ? [c.base_replay_id, c.new_replay_id] : [c.confirm_base_id, c.confirm_new_id];
     const live = arms.filter(Boolean);
+    // A stage with its arm ids missing never finishes (it would judge zero cards): it is aborted.
+    if (c.status === "armed" ? live.length < arms.length : !live.length) {
+      await failCheck(db, c.id, "its arms were never recorded", now);
+      out.push({ id: c.id, status: "aborted" });
+      continue;
+    }
     if (live.some((id) => !st.has(id) || st.get(id) === "aborted")) {
       for (const id of [c.purpose === "sentinel" ? null : c.base_replay_id, c.new_replay_id, c.confirm_base_id, c.confirm_new_id]) if (id && st.get(id) === "armed") await abortTest(db, id, "compare_arm_aborted", now);
       await failCheck(db, c.id, "an arm was aborted or deleted", now);
@@ -518,12 +576,18 @@ async function step(env, c, { now }) {
       const arm = (version, ids, from, ms) => (ids.length ? armTest(env, { version, ids, copyFrom: from, purpose: c.purpose, pairId: from, compareId: c.id, at: nowIso(ms), now }) : null);
       const order = pickFirst() === "base" ? ["base", "new"] : ["new", "base"];
       const made = {};
-      for (const [i, side] of order.entries()) {
-        made[side] = await arm(side === "base" ? c.base_version : c.new_version, need[side], side === "base" ? c.base_replay_id : c.new_replay_id, now + i);
-        if (made[side]?.error) return failCheck(db, c.id, made[side].error, now);
+      // An error or a throw fails the check; failCheck aborts any confirm arm already made (compare_arms).
+      try {
+        for (const [i, side] of order.entries()) {
+          made[side] = await arm(side === "base" ? c.base_version : c.new_version, need[side], side === "base" ? c.base_replay_id : c.new_replay_id, now + i);
+          if (made[side]?.error) return failCheck(db, c.id, made[side].error, now);
+        }
+      } catch (e) {
+        return failCheck(db, c.id, `confirm arm failed: ${String(e?.message ?? e)}`, now);
       }
-      await db.prepare("UPDATE compare_checks SET status = 'confirming', confirm_base_id = ?2, confirm_new_id = ?3 WHERE id = ?1")
+      const u = await db.prepare("UPDATE compare_checks SET status = 'confirming', confirm_base_id = ?2, confirm_new_id = ?3 WHERE id = ?1 AND status = 'armed'")
         .bind(c.id, made.base?.replay_id ?? null, made.new?.replay_id ?? null).run();
+      if (!((u?.meta?.changes || 0) > 0)) { await abortArmsOf(db, c.id, now); return { id: c.id, status: "aborted" }; }
       return { id: c.id, status: "confirming", confirm: { base: need.base.length, new: need.new.length } };
     }
   }
@@ -630,6 +694,15 @@ function topModel(m) {
 }
 
 // --- The watches ------------------------------------------------------------------------------------------------
+// The 72-hour watch follows every change of the live version that touches core or peers (class 4; a rollback of one
+// included), whatever COMPARE_CHECKS says and however that version's check ends. checkId: its check, when one was made.
+async function rubricWatch(db, { prev, live, checkId = null, now }) {
+  const universe = universeFor();
+  const s = scopeOfParts(await manifestOf(db, universe, prev), await manifestOf(db, universe, live));
+  if (!s.shared) return null;
+  if (await db.prepare("SELECT 1 AS x FROM compare_watches WHERE universe_id = ?1 AND kind = 'rubric' AND change = ?2 AND status = 'open' LIMIT 1").bind(universe, live).first()) return null;
+  return openWatch(db, { kind: "rubric", change: live, hours: 72, checkId, now });
+}
 async function openWatch(db, { kind, change, hours, checkId = null, now }) {
   const id = `wt-${crypto.randomUUID()}`;
   await db.prepare(`INSERT INTO compare_watches (id, universe_id, kind, change, hours, check_id, status, started_at, ends_at, last_day)
@@ -696,11 +769,17 @@ export async function compareTick(env, { now = Date.now(), live = RUBRIC_VERSION
   try {
     if (!env?.DB || !packsOn(env) || !(await manyMode(env)) || !(await hasCompare(env.DB))) return { ran: false, skipped: "unmigrated" };
     const out = { ran: true };
-    if (mode !== "off") out.discover = await discover(env, { now, live, dry: mode === "dry" });
+    const lv = await liveState(env, { now, live });
+    if (mode !== "off") out.discover = await discover(env, { now, live, dry: mode === "dry", prev: lv.prev, livePack: lv.pack });
+    if (watch && lv.changed) {
+      const made = out.discover?.made?.find((c) => c.source === "live" && c.id);
+      const w = await rubricWatch(env.DB, { prev: lv.prev, live, checkId: made?.id ?? null, now });
+      if (w) out.watch_opened = w;
+    }
     out.advance = await advance(env, { now });
     if (sent && isSentinelTick(now)) out.sentinel = await sentinelTick(env, { now, live });
     if (watch && isWatchTick(now)) out.watch = await watchTick(env, { now });
-    out.changed = Boolean(out.discover?.made?.length || out.discover?.adopted || out.advance?.length || out.sentinel?.id || out.watch?.watches?.length);
+    out.changed = Boolean(out.discover?.made?.length || out.discover?.adopted || out.watch_opened || out.advance?.length || out.sentinel?.id || out.watch?.watches?.length);
     return out;
   } catch (e) { warnOnce("tick", e); return { ran: false, skipped: "error" }; }
 }
@@ -770,7 +849,7 @@ export async function compareAdmin(env, body, who, { now = Date.now(), live = RU
   }
   if (action === "abort") {
     const c = await db.prepare("SELECT * FROM compare_checks WHERE id = ?").bind(String(body?.id ?? "")).first();
-    if (!c || !["dry", "armed", "confirming"].includes(c.status)) return json({ error: "no open check with that id" }, 409);
+    if (!c || !["dry", "arming", "armed", "confirming"].includes(c.status)) return json({ error: "no open check with that id" }, 409);
     for (const r of [c.base_replay_id, c.new_replay_id, c.confirm_base_id, c.confirm_new_id]) if (r) await abortTest(db, r, "compare_abort", now);
     await failCheck(db, c.id, "admin_abort", now);
     await audit(db, who, { action: "admin_run", target_kind: "job", target_id: "compare_abort", after: { check_id: c.id } });

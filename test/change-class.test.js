@@ -1,8 +1,9 @@
 // Evaluation redesign step 4 (synthetic fixtures only): the class script (scripts/change-class.mjs, report only) and
 // the class 4b offline recompute (scripts/regrade-offline.mjs).
 // CC-1 the raise-only rules for an added sheet line; CC-2 each class on a synthetic repository; CC-3 the covered-list
-// rules; CC-4 a MATCH change: removed terms and the routing diff; CC-5 a revert; RG-1 the offline recompute lists every
-// changed result and the fields a stored grade lacks; RG-2 the working tree's normalizeGrade loads and re-checks a grade.
+// rules; CC-4 a MATCH change: removed terms and the routing diff; CC-5 a revert; CC-6 GRADER.md steps 4 and 7 found
+// by line number; RG-1 the offline recompute lists every changed result and the fields a stored grade lacks; RG-2
+// the working tree's normalizeGrade loads and re-checks a grade.
 // Tickers TST and SYN, example.com URLs; the synthetic repository lives in a temporary folder.
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -135,6 +136,29 @@ test("CC-5: a revert is class R", async () => {
     const head = r.g("rev-parse", "HEAD").trim();
     const x = await CC.classify({ base: c, head, cwd: r.root });
     assert.equal(x.primary, "R");
+  } finally { r.done(); }
+});
+
+test("CC-6: a GRADER.md edit deep inside a numbered step 4 or 7 is class 4 though no hunk shows the step; elsewhere it is 6", async () => {
+  const filler = (k) => Array.from({ length: 20 }, (_, i) => `   Synthetic line ${k}.${i + 1}.`).join("\n");
+  const md = (four = "", seven = "", eight = "") => `# Grader\n\n## Procedure\n\n1. **One.** x\n${filler(1)}\n4. **Grade in batches.** x\n${filler(4)}${four}\n5. **Five.** x\n${filler(5)}\n` +
+    `7. **Replay pass.** x\n${filler(7)}${seven}\n8. **Report.** x\n${filler(8)}${eight}\n\n## Rules\n\nA rule.\n`;
+  const r = repo();
+  try {
+    r.put("grader/GRADER.md", md());
+    r.commit("numbered steps");
+    const base = r.g("rev-parse", "HEAD").trim();
+    const at = async (text) => { r.put("grader/GRADER.md", text); const head = r.commit(); const x = await CC.classify({ base, head, cwd: r.root }); r.g("reset", "-q", "--hard", base); return x; };
+    for (const [name, text] of [["step 4", md("\n   Score it lower.")], ["step 7", md("", "\n   Score replays lower.")]]) {
+      const x = await at(text);
+      assert.deepEqual([x.primary, x.files[0].cls], ["4", "4"], `${name}: ${JSON.stringify(x.files)}`);
+    }
+    const removed = await at(md().replace("   Synthetic line 4.12.\n", ""));
+    assert.equal(removed.primary, "4", "a removed line inside step 4");
+    const x = await at(md("", "", "\n   Print the counts."));
+    assert.deepEqual([x.primary, x.files[0].why], ["6", "grader mechanics"], "step 8 is mechanics");
+    assert.deepEqual(CC.stepRanges("x\n4. A\nb\n5. C\n## R\n7. D\n"), { 4: [2, 3], 5: [4, 4], 7: [6, 7] });
+    assert.equal(CC.graderScoring("@@ -1 +1 @@\n-a\n+b\n", "a\n", "b\n").scoring, true, "no step 4 or 7 found: scoring");
   } finally { r.done(); }
 });
 

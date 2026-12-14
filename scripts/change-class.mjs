@@ -77,6 +77,61 @@ export function diffLines(patch) {
   return { added, removed, hunks };
 }
 
+// The line numbers a diff of one file removes (in the base) and adds (in the head), from its hunk headers.
+export function changedLineNumbers(patch) {
+  const old = [], add = [];
+  let o = 0, n = 0, inHunk = false;
+  for (const l of String(patch || "").split("\n")) {
+    const h = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(l);
+    if (h) { o = Number(h[1]); n = Number(h[2]); inHunk = true; continue; }
+    if (!inHunk || l.startsWith("\\")) continue;
+    if (l.startsWith("-")) old.push(o++);
+    else if (l.startsWith("+")) add.push(n++);
+    else if (l.startsWith(" ") || l === "") { o++; n++; }
+    else inHunk = false; // the next file's header
+  }
+  return { old, add };
+}
+
+// The line ranges (1-based, inclusive) of GRADER.md's procedure steps: { 4: [from, to], ... }. A step starts at a
+// top-level numbered item ("4. **Grade in batches**") or a numbered heading ("## 4. Score") and runs until the next
+// step with a higher number or a level 1-2 heading.
+export function stepRanges(text) {
+  const lines = String(text ?? "").split("\n");
+  const marks = lines.map((l) => {
+    const m = /^(?:#{1,6}\s+)?(\d+)\.\s/.exec(l);
+    if (m) return { step: Number(m[1]) };
+    return /^#{1,2}\s/.test(l) ? { step: null } : null;
+  });
+  const out = {};
+  marks.forEach((m, i) => {
+    if (!m || m.step == null || out[m.step]) return;
+    let end = lines.length;
+    for (let j = i + 1; j < lines.length; j++) if (marks[j] && (marks[j].step == null || marks[j].step > m.step)) { end = j; break; }
+    out[m.step] = [i + 1, end];
+  });
+  return out;
+}
+export const SCORING_STEPS = [4, 7];
+// Whether a GRADER.md diff touches scoring wording: a changed line inside step 4 or 7 of the file it belongs to (base
+// for removed lines, head for added ones), or wording that names those steps. When neither step 4 nor step 7 can be
+// found in a file the edit counts as scoring (a class may be raised, never lowered). { scoring, why }.
+export function graderScoring(patch, baseText, headText) {
+  const d = diffLines(patch);
+  if ([...d.hunks, ...d.added, ...d.removed].some((l) => /step\s*[47]\b|^#+\s*[47]\./i.test(l))) return { scoring: true, why: "names step 4 or 7" };
+  const { old, add } = changedLineNumbers(patch);
+  const inside = (text, nums) => {
+    if (text == null || !nums.length) return { found: true, hit: false };
+    const r = stepRanges(text);
+    const ks = SCORING_STEPS.filter((k) => r[k]);
+    if (!ks.length) return { found: false, hit: true };
+    return { found: true, hit: nums.some((x) => ks.some((k) => x >= r[k][0] && x <= r[k][1])) };
+  };
+  const a = inside(baseText, old), b = inside(headText, add);
+  if (!a.found || !b.found) return { scoring: true, why: "neither step 4 nor step 7 could be found" };
+  return a.hit || b.hit ? { scoring: true, why: "a changed line inside step 4 or 7" } : { scoring: false, why: "no changed line inside steps 4 and 7" };
+}
+
 // The class of a sheet edit from its added and removed lines: { cls, why }.
 export function sheetClass({ added, removed }) {
   const real = (xs) => xs.filter((l) => l.trim() !== "");
@@ -132,9 +187,8 @@ export async function classify({ base, head = "HEAD", items = null, cwd = ROOT }
       if ([...d.added, ...d.removed, ...d.hunks].some((l) => GRADE_CHECK_FNS.test(l))) put(p, "4b", "touches normalizeGrade or the floor code");
       else put(p, 0, "shared helpers (raise the class if it changes what the grader is sent)");
     } else if (p === "grader/GRADER.md") {
-      const d = diffLines(patch(p));
-      const scoring = [...d.hunks, ...d.added, ...d.removed].some((l) => /step\s*[47]\b|^#+\s*[47]\./i.test(l));
-      put(p, scoring ? 4 : 6, scoring ? "scoring wording in GRADER.md steps 4 or 7 (only the daily sentinel sees it until step 8)" : "grader mechanics");
+      const g = graderScoring(patch(p), show(base, p), show(head, p));
+      put(p, g.scoring ? 4 : 6, g.scoring ? `scoring wording in GRADER.md steps 4 or 7 (${g.why}; only the daily sentinel sees it until step 8)` : "grader mechanics");
     } else if (p.startsWith("grader/")) put(p, 6, "the grader CLI (mechanics)");
     else if (p === "wrangler.toml") {
       const d = diffLines(patch(p));

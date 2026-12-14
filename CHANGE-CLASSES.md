@@ -43,8 +43,8 @@ node scripts/change-class.mjs --json
 Every new rubric version gets an old-versus-new check on the same cards.
 
 - **When.** Within one cron tick of seeing a newly deployed version (its sealed copy is stored by the Worker) or a newly
-  uploaded branch copy (`POST /v1/admin/packs`). The base is the previous live version; for a branch copy, the live
-  version when it was seen. The first tick after the switch goes on adopts what is there.
+  uploaded branch copy (`POST /v1/admin/packs`). The base is the version that was live on the cron's previous pass
+  (after a rollback, the version rolled back to); for a branch copy, the live version when it was seen. The first tick after the switch goes on adopts what is there.
 - **Scope.** From which stored parts changed: `core` or `peers` reach every golden item (a stratified sample above
   120); a sheet or a MATCH entry reaches the items touching that ticker. Guards, sheet sentinels and targets are
   always in.
@@ -53,9 +53,10 @@ Every new rubric version gets an old-versus-new check on the same cards.
 - **Arms.** Two tests on the same copied items, base and new. Each runs on its own (a grading run is bound to one rubric
   version); which arm goes first is picked at random, and each pair records the hours between its two grades (more
   than 12 is flagged). One card in five is graded twice in each arm.
-- **Confirms.** When either version triggers on a card (a miss, a For You or pin crossing, or mixed fingerprints) and a
-  version has fewer than two grades of it, a confirm arm re-grades it under that version. A red result therefore always
-  has two grades on both versions behind it.
+- **Confirms.** When either version triggers on a card (a miss, a For You or pin crossing, mixed fingerprints, or no
+  grade on one side where the other has one) and a version has fewer than two grades of it, a confirm arm re-grades it
+  under that version. A red result therefore always has two grades on both versions behind it, or, for R1, two tries
+  under the new version that gave no grade.
 - **Fingerprints.** Old and new are compared only on grades made under the same grading steps, CLI and model (and the
   same live-news-first state until the noise run clears it). A card with no shared fingerprint is re-graded once; if
   it still has none, it is reported as "mixed instructions" and left out of the rules.
@@ -67,6 +68,7 @@ versions graded it at least twice. Each card's noise is the larger of 7 points a
 
 Red (any one):
 
+- R1: the new version leaves a card ungraded in its arm and again in its confirm arm, where the base graded it.
 - R2: a guard's new grades are both above 39 where the base was not.
 - R3: a rule's own target item misses under the new version.
 - R3b: ladder and holdout misses exceed the base's by more than 2.
@@ -77,7 +79,7 @@ Red (any one):
 - The For You rule, on every card alike: both new grades fall below the For You line (60) or the pin line (90) where
   the base's were above it, by more than the card's noise.
 
-Worth a look: a pair the new version left ungraded (R1), guards above 39 under both versions, mixed instructions,
+Worth a look: a pair the new version left ungraded once and has not re-tried (R1), guards above 39 under both versions, mixed instructions,
 cards that triggered but could not be confirmed, and pairs graded more than 12 hours apart.
 
 ### The noise run
@@ -95,7 +97,8 @@ Run it once, and again after a model change. It:
 
 - **Sentinel** (`COMPARE_SENTINEL=on`): about 15 fixed items graded once a UTC day (06:00) on the live version. It alerts
   only on a step beyond the noise on three or more items with the rubric unchanged, naming the old and new model ids.
-- **Watches** (`COMPARE_WATCH=on`): the 72-hour watch opens with the check of a shared-rule version; the 48-hour watch
+- **Watches** (`COMPARE_WATCH=on`): the 72-hour watch opens on every change of the live version that touches `core` or
+  `peers` (a rollback included), whatever `COMPARE_CHECKS` says and however that version's check ends; the 48-hour watch
   for a grader-input switch opens with `POST /v1/admin/compare {"action": "watch", "change": "NAME=value"}`. Each
   morning (05:30 UTC) every company's For You entries and pins of the last two days are compared with its own previous
   14 days; a watch alerts when one falls more than 2 standard deviations below its mean, and by at least 3 cards, on 2
