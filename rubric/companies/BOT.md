@@ -46,7 +46,9 @@ owner_marks:
 ---
 
 # BOT — RoboStrategy, Inc.
-_Researched 2026-11-18. Nasdaq: BOT, listed 2026-05-11. CIK 0002081119. It is a Maryland corporation with its business address in Puerto Rico. 1940 Act file 811-24118; 1933 Act files 333-291400, 333-295823, 333-297289, 333-298538 and 333-299397. It is a non-diversified closed-end fund (N-2 registrant), so it files no 10-Q, 10-K or 8-K. Fiscal year ends August 31. There is no earnings date and no `earnings_calendar` card. NAV is released monthly; observed lags have been 2-16 days after month-end (7/31 on 8/12, 8/31 on 9/2, 9/30 on 10/5, 10/31 on 11/16). Scores below follow core v3.0 bands (4.2.2, 4.2.3, section 5). Two sections carry an `owner:2026-12-14` mark: Holdings, and NAV moves of 10% or more (the 86-90 band, also cited in Materiality bases and the Event ladder). No other line here overrides a core band or hard rule._
+_Researched 2026-11-18. Nasdaq: BOT, listed 2026-05-11. CIK 0002081119. It is a Maryland corporation with its business address in Puerto Rico. 1940 Act file 811-24118; 1933 Act files 333-291400, 333-295823, 333-297289, 333-298538 and 333-299397. It is a non-diversified closed-end fund (N-2 registrant), so it files no 10-Q, 10-K or 8-K. Fiscal year ends August 31. There is no earnings date and no `earnings_calendar` card. NAV is released monthly; observed lags have been 2-16 days after month-end (7/31 on 8/12, 8/31 on 9/2, 9/30 on 10/5, 10/31 on 11/16). Scores below follow core v3.0 bands (4.2.2, 4.2.3, section 5). Nothing on this sheet carries an `owner:` mark, so no line here overrides a core band._
+
+_Since 2026-12-14 two sections carry the owner's mark: **Holdings** and **NAV moves of 10% or more**. For their items they override core as each section says; no other line here overrides a core band or hard rule._
 
 ## Identity & matching
 - **Entities:**
@@ -265,7 +267,7 @@ This line carries the owner's mark, so for these items only (core 12.1) it overr
 | 2 | [Standard Bots] Raises $150M at a $1.2B valuation | 30.1% | +20% ($1.2B ÷ $1B) | +6.0% | 77: priced, \|e\| 5-10% (75-85) |
 | 3 | [Path Robotics] Raises at $1.7B post-money, 30% below its Series E | 6.4% | -30% | -1.9% | 62: priced, \|e\| 1-5% (60-70); down moves score like up moves |
 | 4 | [Allonic] Winds down operations | 0.1% | -100% | -0.1% | 42, `group:treasury_BOT`: shutdown, \|e\| under 1% |
-| 5 | [Apptronik] GXO and Apptronik Expand Partnership to Scale Humanoid Deployment (GXO, 2026-11-12) | 13.6% | none | not computed | 75: customer deal with a named major customer, no disclosed value (70-80) |
+| 5 | [Apptronik] A named major logistics customer expands its humanoid deployment partnership (2026-11) | 13.6% | none | not computed | 75: customer deal with a named major customer, no disclosed value (70-80) |
 | 6 | [Dexmate] Form D: $60M sold in a new equity offering | 8.8% | none | not computed | 62: own Form D, price not disclosed, holding ≥5% (60-65) |
 | 7 | [Figure AI] Unveils its next-generation humanoid robot | 13.2% | none | not computed | 76: major new hardware at a holding ≥5% (70-80) |
 | 8 | [Standard Bots] Opens a second US factory to double robot output | 30.1% | none | not computed | 66: manufacturing update at a holding ≥5% (60-70) |
