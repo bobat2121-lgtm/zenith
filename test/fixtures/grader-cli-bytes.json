@@ -1,5 +1,5 @@
 {
- "base": "75d567138bdeb804ea005f3dfd430a1ebfad72b2",
+ "base": "5e3514ec168a6c5db872cecd19d817354227c30d",
  "cases": {
   "CX-1": {
    "title": "stats",
@@ -1643,10 +1643,10 @@
         ],
         [
          "content-length",
-         "170"
+         "224"
         ]
        ],
-       "body": "{\"claim_id\":\"syn-rc-21\",\"run_id\":\"syn-run-0001\",\"rubric_version\":\"r-000000000001\",\"model\":\"syn-model\",\"grades\":[{\"item_id\":1101,\"score\":60},{\"item_id\":1102,\"score\":101}]}"
+       "body": "{\"claim_id\":\"syn-rc-21\",\"run_id\":\"syn-run-0001\",\"rubric_version\":\"r-000000000001\",\"model\":\"syn-model\",\"grades\":[{\"item_id\":1101,\"score\":60},{\"item_id\":1102,\"score\":101}],\"fingerprint\":{\"steps\":null,\"cli\":\"<HEX16>\"}}"
       }
      ],
      "files": {
@@ -1714,10 +1714,10 @@
         ],
         [
          "content-length",
-         "141"
+         "195"
         ]
        ],
-       "body": "{\"claim_id\":\"syn-rc-22\",\"run_id\":\"syn-run-0001\",\"rubric_version\":\"r-000000000001\",\"model\":\"syn-model\",\"grades\":[{\"item_id\":1201,\"score\":60}]}"
+       "body": "{\"claim_id\":\"syn-rc-22\",\"run_id\":\"syn-run-0001\",\"rubric_version\":\"r-000000000001\",\"model\":\"syn-model\",\"grades\":[{\"item_id\":1201,\"score\":60}],\"fingerprint\":{\"steps\":null,\"cli\":\"<HEX16>\"}}"
       }
      ],
      "files": {

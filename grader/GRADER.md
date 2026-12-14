@@ -238,7 +238,7 @@ above ends the whole run.
 7. **Replay pass** (frozen test items that check a rubric version; never live news).
    Start it after the headline pass, in any run, once step 1 and the auxiliary pass
    have run; never after a stop condition. Live news always comes first.
-   - **Claim.** `node grader/zenith.mjs replay-claim 10`. If it prints
+   - **Claim.** `node grader/zenith.mjs replay-claim 20`. If it prints
      `NOTHING TO REPLAY` (with a reason such as `none_armed`, `box closed`,
      `claims done` or `not deployed`), the replay pass is over. If it prints
      `LIVE NEWS WAITING`, live news arrived: go back to step 1 and grade it (the batch

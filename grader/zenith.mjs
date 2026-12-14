@@ -22,12 +22,14 @@
 //   node grader/zenith.mjs headlines-claim [limit=40] [days=30] -> .zenith/headlines-claim.json, prints the batch ("NOTHING WAITING" when empty)
 //   node grader/zenith.mjs headlines-submit <headlines.json>    -> posts {kind, item_id, headline, tag} for the current headline claim (safe to resubmit)
 // Golden-set replay (frozen test items; after this run's live passes, at most 3 claims and 25 minutes a run):
-//   node grader/zenith.mjs replay-claim [limit=10]      -> .zenith/replay/{core.md,<TICKER>.md,peers.md,VERSION} from the sealed copy
+//   node grader/zenith.mjs replay-claim [limit=20]      -> .zenith/replay/{core.md,<TICKER>.md,peers.md,VERSION} from the sealed copy
 //                                                          zenith-core stores (hash-checked; this checkout when none is stored),
 //                                                          .zenith/replay-claim.json, prints the batch ("NOTHING TO REPLAY (<reason>)"
 //                                                          when none, "LIVE NEWS WAITING (<reason>)" when live news arrived
 //                                                          and the run claimed live news since its last such line)
-//   node grader/zenith.mjs replay-submit <grades.json>  -> posts replay grades for the current replay claim (safe to resubmit)
+//   node grader/zenith.mjs replay-submit <grades.json>  -> posts replay grades for the current replay claim (safe to resubmit),
+//                                                          with the fingerprint parts zenith-core records on each test grade
+//                                                          (hashes of GRADER.md steps 4 and 7 and of this CLI)
 // claim, aux-claim, headlines-claim, rubric and aux-rubric record what this run did in .zenith/run-state.json.
 import { mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from "node:fs";
 import { join, dirname } from "node:path";
@@ -56,7 +58,7 @@ const AUX_CLAIM_CHARS = 30000;
 const CHECKOUT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const RUN_STATE_FILE = join(OUT, "run-state.json");
 const REPLAY_DIR = join(OUT, "replay");
-const REPLAY_MAX_CLAIM = 10;
+const REPLAY_MAX_CLAIM = 20; // zenith-core REPLAY_BATCH (20; 10 before migration 0054 or with REPLAY_MANY=off)
 // The drained tail (zenith-core REPLAY_RUN_CLAIMS and REPLAY_BOX_MINUTES): replay claims a run, and its box.
 const REPLAY_RUN_CLAIMS = 3;
 const REPLAY_BOX_MS = 25 * 60_000;
@@ -64,6 +66,22 @@ const LIVE_REASONS = ["live_coverage", "live_aux"];
 const HEADLINE_REMINDER = "Every grade includes headline and tag: a plain description of what the item highlights, key figures first (at most ~110 characters), and the SEC form exactly as filed or the item type";
 
 function die(msg) { console.error(`zenith: ${msg}`); process.exit(1); }
+
+// The fingerprint parts zenith-core records with each test grade (evaluation redesign step 3): the
+// grading steps of this checkout's GRADER.md (steps 4 and 7, where test items take their rules) and
+// this CLI's own source, each the first 16 hex of its SHA-256 (line ends as LF); null when unreadable.
+function fingerprintParts() {
+  const hex = (s) => createHash("sha256").update(s).digest("hex").slice(0, 16);
+  let steps = null, cli = null;
+  try {
+    const md = readFileSync(join(CHECKOUT, "grader", "GRADER.md"), "utf8").replace(/\r\n/g, "\n");
+    const step = (n) => new RegExp(`^${n}\\. \\*\\*[\\s\\S]*?(?=^${n + 1}\\. \\*\\*)`, "m").exec(md)?.[0] ?? null;
+    const four = step(4), seven = step(7);
+    if (four && seven) steps = hex(`${four}\n${seven}`);
+  } catch { steps = null; }
+  try { cli = hex(readFileSync(fileURLToPath(import.meta.url), "utf8").replace(/\r\n/g, "\n")); } catch { cli = null; }
+  return { steps, cli };
+}
 
 // An excerpt is printed with every line behind "| " (an empty line as "|"), so a
 // line of page text can never pose as a frame line (### item_id=..., COUNTERPARTY: ...).
@@ -594,7 +612,8 @@ if (cmd === "stats") {
   const claim = JSON.parse(readFileSync(claimFile, "utf8"));
   const version = readText(join(REPLAY_DIR, "VERSION"));
   if (!version) die("no .zenith/replay/VERSION; run replay-claim first");
-  const r = await call("POST", "/v1/replay/grades", { claim_id: claim.claim_id, run_id: runId(), rubric_version: version, model: MODEL, grades: list }, { allow409: true });
+  const r = await call("POST", "/v1/replay/grades", { claim_id: claim.claim_id, run_id: runId(), rubric_version: version, model: MODEL, grades: list,
+    fingerprint: fingerprintParts() }, { allow409: true });
   if (r.conflict) {
     console.log("REPLAY CLOSED: no replay is armed now (it finished or was aborted); nothing was stored. Do not resubmit; the replay pass is over.");
     process.exit(0);

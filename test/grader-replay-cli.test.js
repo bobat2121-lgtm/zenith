@@ -148,11 +148,11 @@ test("replay-claim sends the checkout's versions; a 404 prints (not deployed) an
   assert.equal(nd.code, 0, nd.stderr);
   assert.match(nd.stdout, /^NOTHING TO REPLAY \(not deployed\)/);
   assert.equal(requests.length, 1);
-  assert.deepEqual(requests[0].body, { limit: 10, run_id: RUN, model: "claude-routine", local: { live: co.live, candidate: null }, pack: true });
+  assert.deepEqual(requests[0].body, { limit: 20, run_id: RUN, model: "claude-routine", local: { live: co.live, candidate: null }, pack: true }, "step 3: 20 a claim by default");
   routes.set("POST /v1/replay/claim", () => ({ json: { items: [], reason: "none_armed" } }));
   const none = await run(co, ["replay-claim", "25"]);
   assert.match(none.stdout, /^NOTHING TO REPLAY \(none_armed\)/);
-  assert.equal(requests[1].body.limit, 10, "at most 10 a claim");
+  assert.equal(requests[1].body.limit, 20, "at most 20 a claim (zenith-core REPLAY_BATCH)");
   for (const reason of ["live_coverage", "live_aux"]) {
     marker(co, {});
     routes.set("POST /v1/replay/claim", () => ({ json: { items: [], reason } }));
@@ -230,6 +230,19 @@ test("replay-claim writes .zenith/replay/ from the checkout when no sealed copy 
   assert.equal(sub.path, "/v1/replay/grades");
   assert.deepEqual([sub.body.claim_id, sub.body.rubric_version, sub.body.run_id], ["rc-1", co.candidate, RUN]);
   assert.match(s.stdout, /^accepted 1, rejected 0; replay armed/);
+  // Step 3: the fingerprint parts. No GRADER.md in this checkout: steps null; cli is this CLI's own hash.
+  const cliHash = createHash("sha256").update(readFileSync(join(co.root, "grader", "zenith.mjs"), "utf8").replace(/\r\n/g, "\n")).digest("hex").slice(0, 16);
+  assert.deepEqual(sub.body.fingerprint, { steps: null, cli: cliHash });
+  // With GRADER.md: steps hashes steps 4 and 7 only, so an edit to another step leaves it unchanged.
+  const steps = (md) => { writeFileSync(join(co.root, "grader", "GRADER.md"), md); return null; };
+  const md = (four, seven, other) => `# Synthetic\n\n## Procedure\n\n1. **One.** ${other}\n4. **Four.** ${four}\n5. **Five.** x\n7. **Seven.** ${seven}\n8. **Eight.** x\n`;
+  const sent = async (text) => { steps(text); await run(co, ["replay-submit", "g.json"]); return requests.at(-1).body.fingerprint.steps; };
+  const a = await sent(md("grade by the rules", "replay rules", "claim"));
+  assert.match(a, /^[0-9a-f]{16}$/);
+  assert.equal(await sent(md("grade by the rules", "replay rules", "claim first")), a, "step 1 edited: same steps hash");
+  assert.notEqual(await sent(md("grade by new rules", "replay rules", "claim")), a, "step 4 edited: another hash");
+  assert.notEqual(await sent(md("grade by the rules", "new replay rules", "claim")), a, "step 7 edited: another hash");
+  rmSync(join(co.root, "grader", "GRADER.md"));
 
   routes.set("POST /v1/replay/grades", () => ({ status: 409, json: { error: "no replay is armed" } }));
   const closed = await run(co, ["replay-submit", "g.json"]);
