@@ -1130,17 +1130,24 @@ export const STUB_COPY_SQL = `UPDATE aux_items SET excerpt = (SELECT c.excerpt F
        excerpt_status = (SELECT c.excerpt_status FROM items c WHERE c.id = ?1)
  WHERE nm_rowid = ?2 AND excerpt IS NULL AND (state = 'pending' OR (state = 'claimed' AND claimed_until < ?3))
    AND (SELECT c.excerpt FROM items c WHERE c.id = ?1) IS NOT NULL`;
+// The enrich pick (?1 = now, ?2 = 1 with a contact address, ?3 = limit, ?4 =
+// the stub window start when stubs is on). The unary plus on excerpt_status
+// matches the same rows but keeps SQLite off idx_items_excerpt, whose
+// excerpt_status IS NULL range holds every skipped row; the planner takes
+// idx_items_state on the pending/claimed rows instead (and, with stubs on,
+// the not_named stub index for the OR's other arm).
+export const enrichPickSql = (secOnly, stubs = false) =>
+  `SELECT id, url, title, excerpt_tries, role, excerpt_source, source_key${stubs ? ", nm_rowid, state" : ""} FROM items
+      WHERE +excerpt_status IS NULL AND ${stubs ? `(state IN ('pending','claimed') OR ${STUB_PICK_SQL})` : "state IN ('pending','claimed')"} AND ${DUE_SQL()} AND ${secOnly ? "" : "NOT "}${SEC_URL_SQL}
+      ORDER BY (admit IS NOT NULL AND released_at IS NULL), nm_first_seen DESC LIMIT ?3`;
 export async function enrich(env) {
   const now = nowIso();
   const contact = env.CONTACT_EMAIL ? 1 : 0;
   const budgetOf = await visibleBudgetOf(env);
   const stubs = routeNamedOn(env);
   const stubSince = nowIso(Date.now() - STUB_READ_DAYS * 86_400_000);
-  const pick = (secOnly, limit) => env.DB.prepare(
-    `SELECT id, url, title, excerpt_tries, role, excerpt_source, source_key${stubs ? ", nm_rowid, state" : ""} FROM items
-      WHERE excerpt_status IS NULL AND ${stubs ? `(state IN ('pending','claimed') OR ${STUB_PICK_SQL})` : "state IN ('pending','claimed')"} AND ${DUE_SQL()} AND ${secOnly ? "" : "NOT "}${SEC_URL_SQL}
-      ORDER BY (admit IS NOT NULL AND released_at IS NULL), nm_first_seen DESC LIMIT ?3`,
-  ).bind(now, contact, limit, ...(stubs ? [stubSince] : [])).all().then((r) => r.results || []);
+  const pick = (secOnly, limit) => env.DB.prepare(enrichPickSql(secOnly, stubs))
+    .bind(now, contact, limit, ...(stubs ? [stubSince] : [])).all().then((r) => r.results || []);
   // An admin SEC refresh in progress has sec.gov's budget to itself.
   const secBusy = await secLeaseHeld(env, now);
   const results = [
