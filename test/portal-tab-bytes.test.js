@@ -75,7 +75,7 @@ const PINNED = {
 test("TB-1: the feed JSON and the grader-role reads keep their bytes", async () => {
   mock.timers.enable({ apis: ["Date"], now: NOW });
   try {
-    const env = sessionEnv();
+    const env = sessionEnv({ LABEL_REMOVE: "off" }); // LABEL_REMOVE=off: the base's label reads (label removal: test/label-remove.test.js)
     seed(env);
     const got = {};
     for (const [path, tok] of ROUTES) got[path] = await bytes(env, path, TOKENS[tok]);

@@ -76,6 +76,7 @@ export const ROUTES = [
   { method: "GET", path: "/p/logo/:key", logo: true },
   { method: "POST", path: "/p/api/feedback", api: "coverage" },
   { method: "POST", path: "/p/api/aux-feedback", api: "aux" },
+  { method: "POST", path: "/p/api/label-remove", remove: true }, // LABEL_REMOVE: the Remove label control (label-remove.js)
   { method: "POST", path: "/p/api/recs/decide", recs: "decide" },
   { method: "POST", path: "/p/api/earnings", earnings: "action" },
   { method: "GET", path: "/p/api/push/key", push: "key" },
@@ -283,6 +284,41 @@ async function label(kind, request, url, auth, deps) {
   return messagePage("Not saved", `Not saved: ${err}`, res.status, { link: [safeReturn(raw.return), "Back"] });
 }
 
+// --- Remove label (LABEL_REMOVE, on unless "off") ------------------------------------
+// The views that draw the Remove label control and carry its style and script, by view name (never by markup: the
+// brief, competitors, industry and rare pages render the same cards and stay as they were).
+export const REMOVE_VIEWS = Object.freeze(new Set(["coverage", "aux", "today", "search", "item", "company"]));
+// POST /p/api/label-remove: same origin; off, 409 before the body is read. Form or JSON: { kind, item_id, ticker?,
+// label? , return? }. The handler (label-remove.js removeLabel) arrives as deps.removeLabel; the portal never sends a
+// feedback_id (its pages carry no label ids). A form gets 303 to its return place on success, else a short message page.
+async function labelRemove(request, url, auth, deps) {
+  if (!sameOrigin(request, url)) return forbiddenJson();
+  if (deps.removeOn !== true) return jsonP({ error: "label removal is off" }, 409);
+  const type = contentType(request);
+  if (!type) return unsupported();
+  const raw = await readBody(request, type);
+  if (!raw) return type === "form" ? messagePage("Not removed", "Not removed: unreadable form.", 400) : jsonP({ error: "body must be JSON" }, 400);
+  const back = safeReturn(raw.return);
+  const kind = raw.kind === "aux" ? "aux" : raw.kind === "coverage" ? "coverage" : null;
+  if (!kind) return type === "form" ? messagePage("Not removed", "Not removed: kind must be coverage or aux.", 400, { link: [back, "Back"] }) : jsonP({ error: "kind must be coverage or aux" }, 400);
+  if (typeof deps.removeLabel !== "function") return jsonP({ error: "label removal unavailable" }, 500);
+  const body = { item_id: raw.item_id };
+  if (kind === "coverage" && raw.ticker !== undefined && raw.ticker !== null && raw.ticker !== "") body.ticker = raw.ticker;
+  if (raw.label !== undefined && raw.label !== null && raw.label !== "") body.label = raw.label;
+  let res;
+  try {
+    res = await deps.removeLabel(kind, body, await whoForPortal(auth, request));
+  } catch {
+    console.error("portal view failed", "label-remove");
+    return type === "form" ? errorPage() : jsonP({ error: "not removed" }, 500);
+  }
+  if (type === "json") return withPortalHeaders(res);
+  if (res.ok) return redirect(back, 303);
+  let err = `HTTP ${res.status}`;
+  try { err = (await res.json()).error || err; } catch { /* keep */ }
+  return messagePage("Not removed", `Not removed: ${err}`, res.status, { link: [back, "Back"] });
+}
+
 // --- Recommendation decisions (phase 4; dark: RECS=on) -------------------------------
 // JSON bodies only. The handler (rec-decide.js recDecide) arrives as deps.recDecide; this file never
 // imports it. With RECS off: 409 before the body is read, with no statement.
@@ -390,15 +426,18 @@ async function earningsPost(request, url, auth, deps) {
 async function renderView(name, request, env, url, auth, deps, now) {
   const view = VIEWS[name];
   const nonce = newNonce();
+  const removeHere = deps.removeOn === true && REMOVE_VIEWS.has(name);
   let res;
   try {
     const vctx = { env, url, request, auth, who: await whoForPortal(auth, request), tickers: deps.tickers || [], muted: deps.muted, wide: deps.wide, now, nonce,
-      recsOn: deps.recsOn === true, grade: deps.ownerOn === true ? ownerScale() : null, feeds: deps.feeds || null, earnings: deps.earnings || null };
+      recsOn: deps.recsOn === true, grade: deps.ownerOn === true ? ownerScale() : null, feeds: deps.feeds || null, earnings: deps.earnings || null,
+      // LABEL_REMOVE: only the REMOVE_VIEWS get the control (and the page its style and script); absent elsewhere.
+      ...(removeHere ? { remove: true } : {}) };
     const out = await view(vctx);
     const status = out?.status || 200;
     // head and rail: the feed tabs' For You / Latest switch and their right rail (counts and Next up).
     const doc = page({ title: out?.title, active: out?.active ?? name, body: out?.body, nonce, mode: auth.mode,
-      recs: deps.recsOn === true, head: out?.head || "", rail: out?.rail || "", now, earnings: earningsOn(env) });
+      recs: deps.recsOn === true, head: out?.head || "", rail: out?.rail || "", now, earnings: earningsOn(env), ...(removeHere ? { remove: true } : {}) });
     res = htmlResponse(request.method === "HEAD" ? null : doc, nonce, status);
   } catch {
     console.error("portal view failed", name);
@@ -453,6 +492,7 @@ export async function portal(request, env, url, deps = {}) {
   if (r.redirect) return redirect(pathOf(r.redirect), 302);
   if (r.pair) return pair(request, env, url, auth, deps, now);
   if (r.api) return label(r.api, request, url, auth, deps);
+  if (r.remove) return labelRemove(request, url, auth, deps);
   if (r.recs) return recsDecide(request, url, auth, deps);
   if (r.earnings === "action") return earningsPost(request, url, auth, deps);
   if (r.push) return pushRoute(r.push, request, env, url, auth, { now });

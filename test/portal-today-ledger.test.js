@@ -59,7 +59,7 @@ async function crossGrade(env, id, grade) {
 // and Borderline cards first seen before the range (the near-miss strip listed them until it was removed, 2026-12-02).
 async function tnFixture() {
   serial = 0;
-  const env = sessionEnv({ DUP_FOLD: "off" }); // DUP_FOLD=off: the base's duplicate hide (the fold: test/dup-fold.test.js)
+  const env = sessionEnv({ DUP_FOLD: "off", LABEL_REMOVE: "off" }); // LABEL_REMOVE=off: the base's label reads; DUP_FOLD=off: the base's duplicate hide (the fold: test/dup-fold.test.js)
   mute(env, "syn_m");
   const ids = {};
   ids.lead = await item(env, {}, { score: 93 });

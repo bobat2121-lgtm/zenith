@@ -12,7 +12,10 @@
 //            the numbered rows; agreement over every judged row.
 // Used by: GET /v1/calibration for the app and admin (buildHonestCalibration, passed to brief.js), the claude_vs_you
 // tile (ledger-checks.js) and GET /v1/tune/state's gap_by (owner-grades.js).
+// Label removal (LABEL_REMOVE, on unless "off"; label-live.js): a removed label row is skipped, so a card's row is its
+// newest live label (or none); off (live false), the earlier reads.
 import { DIRECTION_POINTS, nowIso } from "./lib.js";
+import { andLive, inForceIds, liveSql } from "./label-live.js";
 import { OWNER_LABEL_MAP, labelFor, zoneOf } from "./score-bands.js";
 
 export const WITHIN = DIRECTION_POINTS;
@@ -25,14 +28,14 @@ const CURRENT_COV = `LEFT JOIN grades cg ON cg.id = CASE WHEN f.ticker IS NULL O
                                            ELSE (SELECT MAX(x.id) FROM grades x WHERE x.item_id = i.id AND x.ticker = f.ticker) END`;
 
 // ?1: the oldest label time read ('' = every label). One row per card and ticker: the latest label wins.
-export const MONITOR_SQL = Object.freeze({
+const monitorSql = (live) => Object.freeze({
   coverage: `SELECT f.id AS feedback_id, f.item_id, COALESCE(f.ticker, i.ticker) AS subject, COALESCE(f.ticker, i.ticker) AS ticker, i.source_key,
        f.label, f.reason, f.owner_score, f.created_at, f.grade_id, g.score AS seen_score, g.band AS seen_band,
        cg.id AS current_grade_id, cg.score AS current_score, cg.band AS current_band, i.title
   FROM feedback f JOIN items i ON i.id = f.item_id
   LEFT JOIN grades g ON g.id = f.grade_id
   ${CURRENT_COV}
- WHERE f.id IN (SELECT MAX(f2.id) FROM feedback f2 JOIN items i2 ON i2.id = f2.item_id GROUP BY f2.item_id, COALESCE(f2.ticker, i2.ticker))
+ WHERE f.id IN (SELECT MAX(f2.id) FROM feedback f2 JOIN items i2 ON i2.id = f2.item_id${live ? ` WHERE ${liveSql("f2", "coverage")}` : ""} GROUP BY f2.item_id, COALESCE(f2.ticker, i2.ticker))
    AND f.created_at >= ?1
  ORDER BY f.id`,
   aux: `SELECT f.id AS feedback_id, f.item_id, i.entity_key AS subject, COALESCE(cg.entity, g.entity, i.entity_name) AS entity, i.source_key,
@@ -41,10 +44,12 @@ export const MONITOR_SQL = Object.freeze({
   FROM aux_feedback f JOIN aux_items i ON i.id = f.item_id
   LEFT JOIN aux_grades g ON g.id = f.grade_id
   LEFT JOIN aux_grades cg ON cg.id = i.grade_id
- WHERE f.id IN (SELECT MAX(id) FROM aux_feedback GROUP BY item_id)
+ WHERE f.id IN (${inForceIds(live, "aux")})
    AND f.created_at >= ?1
  ORDER BY f.id`,
 });
+export const MONITOR_SQL = monitorSql(true);
+export const MONITOR_SQL_OFF = monitorSql(false); // LABEL_REMOVE=off
 
 const DAY = 86_400_000;
 const num = (v) => (v === null || v === undefined || v === "" ? null : Number.isFinite(Number(v)) ? Number(v) : null);
@@ -137,8 +142,8 @@ export function honestCalibration(rows, { weekFrom, labelledThisWeek, by, pipeli
 }
 
 // The rows of one pipeline (labels at or after `since`, '' for all).
-export async function monitorRows(db, pipeline, since = "") {
-  return (await db.prepare(MONITOR_SQL[pipeline]).bind(since).all())?.results || [];
+export async function monitorRows(db, pipeline, since = "", live = true) {
+  return (await db.prepare((live === false ? MONITOR_SQL_OFF : MONITOR_SQL)[pipeline]).bind(since).all())?.results || [];
 }
 
 // The "Claude vs you" numbers of one pipeline: every numbered row (gaps against the current score), by company and by
@@ -160,12 +165,15 @@ export function vsYou(rows, pipeline) {
 // (high 90+, medium 70-89) where there is not, Claude's current score (not the score the owner saw), and one row per
 // card and ticker. The app and admin read it at GET /v1/calibration (the Monday report keeps the earlier one); the grader role
 // keeps brief.js buildCalibration's answer, byte for byte (grader routes change only behind a switch).
-export async function buildHonestCalibration(db, { now = Date.now() } = {}) {
+// live: LABEL_REMOVE on (the default; brief.js calibrationRoute passes it): removed labels are skipped.
+export async function buildHonestCalibration(db, { now = Date.now(), live = true } = {}) {
   const weekFrom = nowIso(now - 7 * DAY);
-  const rows = await monitorRows(db, "coverage");
-  const auxRows = await monitorRows(db, "aux");
-  const labelled = await db.prepare("SELECT COUNT(DISTINCT item_id) AS n FROM feedback WHERE created_at >= ?").bind(weekFrom).first();
-  const auxLabelled = await db.prepare("SELECT COUNT(DISTINCT item_id) AS n FROM aux_feedback WHERE created_at >= ?").bind(weekFrom).first();
+  const rows = await monitorRows(db, "coverage", "", live);
+  const auxRows = await monitorRows(db, "aux", "", live);
+  const labelled = await db.prepare(live === false ? "SELECT COUNT(DISTINCT item_id) AS n FROM feedback WHERE created_at >= ?"
+    : `SELECT COUNT(DISTINCT f.item_id) AS n FROM feedback f WHERE f.created_at >= ?${andLive(true, "f", "coverage")}`).bind(weekFrom).first();
+  const auxLabelled = await db.prepare(live === false ? "SELECT COUNT(DISTINCT item_id) AS n FROM aux_feedback WHERE created_at >= ?"
+    : `SELECT COUNT(DISTINCT f.item_id) AS n FROM aux_feedback f WHERE f.created_at >= ?${andLive(true, "f", "aux")}`).bind(weekFrom).first();
   const reasons = {};
   for (const r of [...rows, ...auxRows]) if (r.reason) reasons[r.reason] = (reasons[r.reason] || 0) + 1;
   return {

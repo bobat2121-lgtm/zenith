@@ -110,7 +110,7 @@ function auxLabel(env, itemId, lbl, at, owner = null) {
 // lift), and unlabelled cards in and before Today's range.
 function seed(A, B, extra = {}) {
   serial = 0;
-  const env = sessionEnv(extra);
+  const env = sessionEnv({ LABEL_REMOVE: "off", ...extra }); // LABEL_REMOVE=off: the base's label reads (label removal: test/label-remove.test.js)
   const c = {}, a = {};
   const add = (k, over, score) => { c[k] = item(env, { ticker: A, ...over }); if (score !== undefined) grade(env, c[k], score); return c[k]; };
   add("r40", { nm_first_seen: ago(5 * DAY) }, 40); label(env, c.r40, "medium", ago(4 * DAY));

@@ -213,7 +213,9 @@ test("RX-2: raise-type labels that moved nothing never hold the cursor: 200 of t
   for (const p of ["coverage", "aux"]) {
     const plan = env.DB.rows(`EXPLAIN QUERY PLAN ${RX.RAISE_SQL.candidates[p]}`, 0).map((r) => r.detail);
     assert.match(plan[0], /^SEARCH f USING INTEGER PRIMARY KEY \(rowid>\?\)$/, plan.join(" | "));
-    assert.ok(plan.slice(1).every((l) => /USING INTEGER PRIMARY KEY \(rowid=\?\)( LEFT-JOIN)?$/.test(l)), plan.join(" | "));
+    // LABEL_REMOVE (on by default): one probe of label_removals per row read, on its covering unique index.
+    assert.ok(plan.slice(1).every((l) => /USING INTEGER PRIMARY KEY \(rowid=\?\)( LEFT-JOIN)?$/.test(l) || /^CORRELATED SCALAR SUBQUERY \d+$/.test(l)
+      || l === "SEARCH lr_ USING COVERING INDEX label_removals_label (pipeline=? AND feedback_id=?)"), plan.join(" | "));
   }
 });
 

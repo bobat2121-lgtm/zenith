@@ -177,7 +177,7 @@ function viewPaths(ids) {
 }
 
 const mainOf = (text) => /<main>.*<\/main>/s.exec(text)?.[0] ?? text;
-const freshEnv = (extra = {}) => ({ DB: zenithDb(), ...TOKENS, ...extra });
+const freshEnv = (extra = {}) => ({ DB: zenithDb(), ...TOKENS, LABEL_REMOVE: "off", ...extra }); // LABEL_REMOVE=off: the base's label reads (label removal: test/label-remove.test.js)
 
 // The item record gained parts after this recording: the document store's `documents` key and the cut record's `cuts`
 // key, each with one metadata read. Each has its own tests. They are taken out before the digest, so the recording
