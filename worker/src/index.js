@@ -46,6 +46,9 @@
 //   packs : sealed rubric copies (packs.js; migrations 0052, 0053; REPLAY_PACKS, on unless "off"): grader
 //           GET /v1/replay/pack?version= (one verified copy for the CLI); admin GET /v1/admin/packs (the list),
 //           POST /v1/admin/packs (store a branch copy, or {store: "bundle"} the deployed bundle)
+//   compare: automatic old-versus-new checks, per-item noise, the daily sentinel, the 48/72-hour watches (compare.js;
+//           migration 0055; COMPARE_CHECKS off|dry|on, COMPARE_SENTINEL, COMPARE_WATCH, all off by default): admin
+//           GET /v1/compare, POST /v1/admin/compare {action: noise|check|watch|abort}; the cron step after the answer key
 //   portal: /p/* (the phone and desktop portal behind its own sign-in gate) and /s/* (its public
 //           manifest and icons; no data); portal.js. /p never reaches the bearer-token roles below
 //   ledger: fail-open records of every claim, grade and grader read (ledger.js; migration 0030);
@@ -161,6 +164,7 @@ import { earningsOn } from "./earnings-mode.js";
 import { earningsClaim, earningsSummary, earningsRoute } from "./earnings-api.js"; // EARNINGS: the routine's claim and summary routes, the read route
 import { earningsActionRoute, earningsAction } from "./earnings-actions.js"; // EARNINGS: the owner's actions on an event (also the portal's)
 import { logoAdmin } from "./logo-admin.js"; // Eclipse: approve a portal logo (admin); the portal reads them (portal-logo.js)
+import { compareTick, compareRoute, compareAdmin } from "./compare.js"; // Evaluation step 4: automatic checks, noise, sentinel, watches (off unless COMPARE_CHECKS / COMPARE_SENTINEL / COMPARE_WATCH)
 import { answerKeyTick, isAnswerKeyTick } from "./answer-key.js"; // the owner's answer key, record only (never read by a grader route)
 import { buildHonestCalibration } from "./owner-monitor.js"; // the honest calibration for the app and admin (GET /v1/calibration)
 import { lessonArm, lessonsBlock, logArm, numberedOf } from "./owner-number.js"; // OWNER_NUMBER: the owner's number on the grader's lessons (off: today's label routes)
@@ -241,6 +245,8 @@ export const ALLOW = {
   "POST /v1/admin/golden": ["admin"],
   "GET /v1/replay/pack": ["grader", "admin"], // sealed rubric copies (packs.js): one verified copy for the CLI
   "GET /v1/admin/packs": ["admin"],
+  "GET /v1/compare": ["admin"], // automatic checks (compare.js): checks, noise, watches, alerts; codes and counts only
+  "POST /v1/admin/compare": ["admin"], // automatic checks: {action: noise | check | watch | abort}
   "POST /v1/admin/packs": ["admin"],
   "GET /v1/admin/replay-ground": ["admin"], // GROUND_REPLAY: one replay's grounding arm and counts, never a text (ground-replay.js)
   // Phase 2: rare finds (register and original rows at or above a score floor; rarity.js).
@@ -1144,6 +1150,8 @@ export default {
       case "POST /v1/admin/golden": return goldenLoad(env, await readJson(request), who);
       case "GET /v1/replay/pack": return packRoute(env, url); // sealed rubric copies (packs.js)
       case "GET /v1/admin/packs": return packsList(env);
+      case "GET /v1/compare": return compareRoute(env, url); // automatic checks (compare.js), read-only
+      case "POST /v1/admin/compare": return compareAdmin(env, await readJson(request), who); // arms tests only (replay.js armTest)
       case "POST /v1/admin/packs": return packsUpload(env, await readJson(request), who);
       case "GET /v1/admin/replay-ground": return replayGroundRoute(env, url); // GROUND_REPLAY report (read-only)
       case "GET /v1/rare": return rareRoute(env, url, { muted: MUTED_SQL, universe: IN_UNIVERSE });
@@ -1225,6 +1233,9 @@ export default {
         const r = await answerKeyTick(env, { now: event.scheduledTime });
         if (r.ran) console.log("answer key", JSON.stringify(r));
       }
+      // Evaluation step 4: automatic checks, the daily sentinel and the watches (compare.js); every switch off (the default): no statement and no log.
+      try { const r = await compareTick(env, { now: event.scheduledTime }); if (r.ran && r.changed) console.log("compare", JSON.stringify(r)); }
+      catch (e) { console.warn("compare unavailable", String(e?.message || e).slice(0, 200)); }
       // EARNINGS: earnings release detection, transcript polling and routine fires (earnings-tick.js): silent, bounded, fail-open; off unless EARNINGS is detect or summarize.
       try { const r = await earningsTick(env, { now: event.scheduledTime }); if (r.ran && r.changed) console.log("earnings", JSON.stringify(r)); }
       catch (e) { console.warn("earnings unavailable", String(e?.message || e).slice(0, 200)); }
