@@ -323,3 +323,83 @@ test("PK-8: REPLAY_TAIL=off and REPLAY_PACKS=off give today's behaviour", async 
   assert.equal((await claim(env2, { local: { live: MOVED }, pack: true }, moved, { REPLAY_PACKS: "off" })).reason, "none_armed");
   assert.equal(armed(env2).status, "aborted");
 });
+
+// A database whose statements matching `re` fail with a passing D1 error while state.on is true.
+function flakyDb(d1, re) {
+  const state = { on: true };
+  const fail = async () => { throw new Error("D1_ERROR: Network connection lost"); };
+  const db = new Proxy(d1, { get(t, k) {
+    if (k === "prepare") return (sql) => { if (state.on && re.test(sql)) { const st = { bind: () => st, first: fail, all: fail, run: fail, raw: fail }; return st; } return t.prepare(sql); };
+    const v = t[k];
+    return typeof v === "function" ? v.bind(t) : v;
+  } });
+  return { db, state };
+}
+
+test("PK-9: a passing database error while reading the sealed copy leaves the armed test armed: claim, submit, arm and golden load refuse this request only", async () => {
+  const env = newEnv();
+  const ids = [addGolden(env), addGolden(env)];
+  run(env, "syn_run_tail");
+  assert.equal((await arm(env)).status, 200);
+  const { db, state } = flakyDb(env.DB, /SELECT sha, body FROM ledger_texts/);
+  const fenv = { ...env, DB: db };
+  const moved = await movedWorker(); // a fresh isolate: nothing verified in memory
+  assert.equal((await claim(fenv, { local: { live: MOVED }, pack: true }, moved)).reason, "pack_unavailable");
+  assert.equal(armed(env).status, "armed", "a passing error never aborts the test");
+  const s = await submit(fenv, { claim_id: "syn-claim", rubric_version: R.RUBRIC_VERSION }, [gr(ids[0], 50)], moved);
+  assert.equal(s.status, 503, JSON.stringify(s.body));
+  assert.match(s.body.error, /could not be read just now: nothing stored/);
+  assert.equal((await arm(fenv, {}, moved)).status, 409, "arm: a replay is still armed");
+  const gl = await request(moved, fenv, "POST", "/v1/admin/golden", { body: { items: [{ code: "PK-x" }] } });
+  assert.equal(gl.status, 409, "the golden set stays frozen");
+  assert.match(gl.body.error, /a replay is armed/);
+  assert.equal(armed(env).status, "armed");
+  // The database recovers: the same isolate claims from the copy and grades.
+  state.on = false;
+  const c = await claim(fenv, { local: { live: MOVED }, pack: true }, moved);
+  assert.equal(c.items?.length, 2, JSON.stringify(c));
+  assert.equal((await submit(fenv, c, [gr(ids[0], 50), gr(ids[1], 55)], moved)).body.accepted, 2);
+  // An admin abort during an outage still aborts, with its own reason.
+  const env2 = newEnv();
+  addGolden(env2);
+  run(env2, "syn_run_tail");
+  assert.equal((await arm(env2)).status, 200);
+  const f2 = flakyDb(env2.DB, /SELECT sha, body FROM ledger_texts/);
+  const moved2 = await movedWorker();
+  assert.equal((await request(moved2, { ...env2, DB: f2.db }, "POST", "/v1/admin/replay", { body: { action: "abort" } })).status, 200);
+  const a = armed(env2);
+  assert.deepEqual([a.status, JSON.parse(a.summary).reason], ["aborted", "admin_abort"]);
+});
+
+test("PK-10: the live_aux check counts only rows the aux claim could take: the text and stub holds with their switches, and rows out of attempts", async () => {
+  const env = newEnv();
+  Array.from({ length: 10 }, () => addGolden(env));
+  run(env, "syn_run_tail", { claimed: 2, graded: 2 });
+  assert.equal((await arm(env)).status, 200);
+  assert.equal((await claim(env, { limit: 2 })).items?.length, 2, "the run's first test claim");
+  const auxClaim = (extra) => request(worker, { ...env, ...extra }, "POST", "/v1/aux/claim", { role: "grader", body: { limit: 5, run_id: "syn_run_tail" } });
+  // AUX_TEXT_SHOW=1: a fresh row with no feed text and no page read waits for the reader; the aux claim
+  // does not hand it out, so the test claim is not refused for it. Switch off: it is claimable and refuses.
+  const SHOW = { AUX_TEXT_SHOW: "1" };
+  addAux(env);
+  assert.equal((await claim(env, { limit: 2 }, worker, SHOW)).items?.length, 2, "text-held row: the second test claim goes ahead");
+  assert.equal((await claim(env, { limit: 2 })).reason, "live_aux", "switch off: the row is claimable");
+  assert.deepEqual((await auxClaim(SHOW)).body.items, [], "the aux claim agrees: nothing to hand out");
+  env.DB.db.exec("UPDATE aux_items SET state = 'graded'");
+  // ROUTE_NAMED=on: a coverage-subject row with no excerpt whose Coverage stub is not read yet waits too.
+  const NAMED = { ROUTE_NAMED: "on" };
+  const nm = ++rowid;
+  env.DB.db.prepare(`INSERT INTO items (nm_rowid, source_key, ticker, url, title, nm_first_seen, nm_notified, ingested_at, state, skip_reason)
+    VALUES (?, 'syn_live_src', ?, ?, 'Synthetic stub', ?, 0, ?, 'skipped', 'not_named')`).run(nm, T, `https://example.com/stub/${nm}`, iso(), iso());
+  env.DB.db.prepare(`INSERT INTO aux_items (nm_rowid, source_key, entity_key, entity_name, status, url, title, excerpt, excerpt_status, nm_first_seen, ingested_at, state, attempts, coverage_subject)
+    VALUES (?, 'syn_aux_src', 'synthco', 'Synthco', 'private', ?, 'Synthetic subject', NULL, 'http_403', ?, ?, 'pending', 0, 1)`).run(nm, `https://example.com/a/${nm}`, iso(), iso());
+  assert.equal((await claim(env, { limit: 2 }, worker, NAMED)).items?.length, 2, "stub-held row: the third test claim goes ahead");
+  assert.deepEqual((await auxClaim(NAMED)).body.items, [], "the aux claim agrees");
+  env.DB.db.exec("UPDATE aux_items SET state = 'graded'");
+  // A row out of attempts is skipped by the next aux claim, never handed out: an idle run is not refused for it.
+  run(env, "syn_run_idle");
+  for (let i = 0; i < 30; i++) addAux(env);
+  assert.equal((await claim(env, { limit: 1, run_id: "syn_run_idle" })).reason, "live_aux", "30 claimable rows reach the guard");
+  env.DB.db.exec("UPDATE aux_items SET attempts = 4 WHERE state = 'pending'");
+  assert.equal((await claim(env, { limit: 1, run_id: "syn_run_idle" })).items?.length, 1);
+});

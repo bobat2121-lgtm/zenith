@@ -25,6 +25,7 @@ import { gateEnv, staleLineOn } from "./intake-gates.js";
 import { WARGOV_HOLD_MINUTES } from "./wargov.js";
 import { textClass, visibleBudgets, classBudgets, auxTextShown, LEGACY_BUDGET } from "./text-class.js";
 import { AUX_TEXT_HOLD_MINUTES } from "./aux-text.js";
+import { auxTextHoldSql as textHoldSql, auxStubHoldSql as stubHoldSql, STUB_READ_HOLD_MINUTES } from "./claimable.js";
 import { pickText, EXCERPT_CHARS, LEAD_CHARS } from "./excerpt.js";
 import { storyPlanner, storyDedupOn, hasFeedText, storyOfSql, storyOfArgs, swapStatement } from "./story.js";
 import { json, nowIso, bandFor, chunk, isHttpUrl, archiveGroupKey, archiveSeedGroups, arrivalGate, sightingAgeDays, LATE_SIGHTING_DAYS,
@@ -413,10 +414,8 @@ const CLAIM_ORDER_NAMED = `(i.coverage_subject = 1 AND i.nm_first_seen >= ?1) DE
 // ROUTE_NAMED (switch on): a coverage-subject row without text whose Coverage stub is not_named and not read yet
 // waits up to STUB_READ_HOLD_MINUTES after it was stored, for enrich to read the stub's page (excerpt.js).
 // p: the bound parameter holding the cutoff.
-export const STUB_READ_HOLD_MINUTES = 45;
-const stubHoldSql = (p) => `(i.coverage_subject = 1 AND i.excerpt IS NULL AND i.ingested_at > ${p}
-                      AND EXISTS (SELECT 1 FROM items c WHERE c.nm_rowid = i.nm_rowid AND c.state = 'skipped' AND c.skip_reason = 'not_named'
-                                  AND c.excerpt_status IS NULL))`;
+// STUB_READ_HOLD_MINUTES and stubHoldSql live in claimable.js (the replay claim's live_aux check uses them too).
+export { STUB_READ_HOLD_MINUTES };
 // ROUTE_NAMED (switch on): the claimed rows' Coverage copies, one read: the claim prints ROLE, whether a Coverage
 // copy is shown, and the Coverage grade a moved row carried. moved: the Coverage copy is parked not_named and the aux
 // row's current grade is the carried one (flag carried:<id>), the only case submitAuxGrades floors; a graded Coverage
@@ -438,8 +437,7 @@ const WIDE_LIST = wideNetListSql();
 // text and no page read yet waits up to AUX_TEXT_HOLD_MINUTES after it became
 // claimable (released, else ingested) for the shadow reader (aux-text.js).
 // p: the bound parameter holding the cutoff.
-const textHoldSql = (a, p) => `(${a}excerpt_status IS NULL AND ${a}page_status IS NULL AND ${a}source_key != 'wargov_contracts'
-  AND COALESCE(${a}released_at, ${a}ingested_at) > ${p})`;
+// textHoldSql lives in claimable.js (auxTextHoldSql).
 
 // The wide-net probe (phase 5): the claim's own predicate, the war.gov hold and,
 // with AUX_TEXT_SHOW=1, the text hold included, with the claim's cutoffs (?1 now,

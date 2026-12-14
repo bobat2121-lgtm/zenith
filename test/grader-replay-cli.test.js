@@ -154,6 +154,7 @@ test("replay-claim sends the checkout's versions; a 404 prints (not deployed) an
   assert.match(none.stdout, /^NOTHING TO REPLAY \(none_armed\)/);
   assert.equal(requests[1].body.limit, 10, "at most 10 a claim");
   for (const reason of ["live_coverage", "live_aux"]) {
+    marker(co, {});
     routes.set("POST /v1/replay/claim", () => ({ json: { items: [], reason } }));
     const live = await run(co, ["replay-claim"]);
     assert.equal(live.code, 0, live.stderr);
@@ -167,6 +168,28 @@ test("replay-claim sends the checkout's versions; a 404 prints (not deployed) an
   await run(cand, ["replay-claim"]);
   assert.deepEqual(requests[0].body.local, { live: cand.live, candidate: cand.candidate });
   assert.notEqual(cand.candidate, cand.live);
+});
+
+test("LIVE NEWS WAITING sends the run back only after a live claim since the last one: a run that cannot claim (limits used, or nothing found) ends the replay pass", async () => {
+  for (const reason of ["live_coverage", "live_aux"]) {
+    const co = checkout();
+    // A busy run: 6 coverage batches of 20 and 3 aux batches of 30 used, live news still claimable.
+    marker(co, { coverage_claimed: 120, aux_claimed: 90 });
+    routes.set("POST /v1/replay/claim", () => ({ json: { items: [], reason } }));
+    const first = await run(co, ["replay-claim"]);
+    assert.equal(first.code, 0, first.stderr);
+    assert.match(first.stdout, new RegExp(`^LIVE NEWS WAITING \\(${reason}\\): go back to step 1.*If this run already used its ${reason === "live_coverage" ? "6 coverage" : "3 auxiliary"} batches`));
+    // The run claims nothing more (its limits are used) and comes back: the pass ends, no loop.
+    const again = await run(co, ["replay-claim"]);
+    assert.equal(again.code, 0, again.stderr);
+    assert.match(again.stdout, new RegExp(`^NOTHING TO REPLAY \\(${reason}, no live claim since the last wait\\).*The replay pass is over\\.`));
+    // A run that did claim live news in between goes back again.
+    const st = JSON.parse(readFileSync(zen(co, "run-state.json"), "utf8"));
+    writeFileSync(zen(co, "run-state.json"), JSON.stringify({ ...st, [reason === "live_coverage" ? "coverage_claimed" : "aux_claimed"]: reason === "live_coverage" ? 121 : 91 }));
+    assert.match((await run(co, ["replay-claim"])).stdout, new RegExp(`^LIVE NEWS WAITING \\(${reason}\\)`));
+    assert.match((await run(co, ["replay-claim"])).stdout, /^NOTHING TO REPLAY \(live_(coverage|aux), no live claim since the last wait\)/);
+    assert.equal(JSON.parse(readFileSync(zen(co, "run-state.json"), "utf8")).replay_claims, undefined, "a refused claim is not counted");
+  }
 });
 
 test("replay-claim writes .zenith/replay/ from the checkout when no sealed copy is stored, prints the claim block with section 9 or 9A, and replay-submit sends its VERSION", async () => {

@@ -25,7 +25,8 @@
 //   node grader/zenith.mjs replay-claim [limit=10]      -> .zenith/replay/{core.md,<TICKER>.md,peers.md,VERSION} from the sealed copy
 //                                                          zenith-core stores (hash-checked; this checkout when none is stored),
 //                                                          .zenith/replay-claim.json, prints the batch ("NOTHING TO REPLAY (<reason>)"
-//                                                          when none, "LIVE NEWS WAITING (<reason>)" when live news arrived)
+//                                                          when none, "LIVE NEWS WAITING (<reason>)" when live news arrived
+//                                                          and the run claimed live news since its last such line)
 //   node grader/zenith.mjs replay-submit <grades.json>  -> posts replay grades for the current replay claim (safe to resubmit)
 // claim, aux-claim, headlines-claim, rubric and aux-rubric record what this run did in .zenith/run-state.json.
 import { mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from "node:fs";
@@ -522,7 +523,18 @@ if (cmd === "stats") {
   if (!Array.isArray(c.items) || !c.items.length) {
     const reason = String(c.reason || "empty").replace(/[^a-z_]/g, "");
     if (LIVE_REASONS.includes(reason)) {
-      console.log(`LIVE NEWS WAITING (${reason}): go back to step 1 and grade the live news first; then this step again while the replay box is open.`);
+      // Back to the live passes only when this run claimed live news since its last
+      // LIVE NEWS WAITING (the first always goes back): a run whose batch limits are
+      // used up, or whose claims find nothing, ends the replay pass instead of looping.
+      const got = { coverage: Number(st.coverage_claimed) || 0, aux: Number(st.aux_claimed) || 0 };
+      const w = st.live_wait && typeof st.live_wait === "object" ? st.live_wait : null;
+      if (w && Number(w.coverage) === got.coverage && Number(w.aux) === got.aux) {
+        console.log(`NOTHING TO REPLAY (${reason}, no live claim since the last wait): the next run grades that news. The replay pass is over.`);
+        process.exit(0);
+      }
+      markRun({ live_wait: got });
+      const limit = reason === "live_coverage" ? "6 coverage batches (step 4)" : "3 auxiliary batches (step 5)";
+      console.log(`LIVE NEWS WAITING (${reason}): go back to step 1 and grade the live news first; then this step again while the replay box is open. If this run already used its ${limit}, the replay pass is over instead.`);
       process.exit(0);
     }
     console.log(`NOTHING TO REPLAY (${reason}). The replay pass is over.`);

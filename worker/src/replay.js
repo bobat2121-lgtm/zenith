@@ -19,7 +19,9 @@
 //     version, so a rubric deploy leaves an armed replay armed (it is aborted only
 //     when neither the bundle nor a verified copy holds its version), and a claim
 //     from a checkout on another version is served when the CLI grades from the
-//     sealed copy ({pack: true}) and one is stored.
+//     sealed copy ({pack: true}) and one is stored. A copy that cannot be read just now
+//     (a passing database error) never aborts: the replay stays armed, the claim answers
+//     reason pack_unavailable and a submit 503.
 //   the drained tail (switch REPLAY_TAIL, on unless "off"): a claim in any run once
 //     its live passes are over: the run's first test claim needs no claimable live
 //     coverage row and the aux queue under REPLAY_AUX_GUARD; its second and third
@@ -31,13 +33,15 @@
 //     under REPLAY_AUX_GUARD.
 import COVERED from "./covered.json";
 import { RUBRIC_VERSION, CORE, INDUSTRY, MATCH, CANDIDATE_VERSION, CANDIDATE_FLOORS, CANDIDATE_INDUSTRY, CANDIDATE_SCOPE } from "./rubric.generated.js";
-import { json, nowIso, normalizeGrade, parseItemRef, parseFloors, sightingAgeDays, phraseRegex, LEASE_MINUTES, MAX_ATTEMPTS, HELD_SQL, chunk, audit } from "./lib.js";
-import { coverageClaimableSql } from "./claimable.js";
+import { json, nowIso, normalizeGrade, parseItemRef, parseFloors, sightingAgeDays, phraseRegex, LEASE_MINUTES, MAX_ATTEMPTS, chunk, audit, routeNamedOn } from "./lib.js";
+import { coverageClaimableSql, auxClaimableSql, STUB_READ_HOLD_MINUTES } from "./claimable.js";
 import { HOLD_MINUTES } from "./bill-lines.js";
 import { WARGOV_HOLD_MINUTES } from "./wargov.js";
+import { auxTextShown } from "./text-class.js";
+import { AUX_TEXT_HOLD_MINUTES } from "./aux-text.js";
 import { isBlockPage } from "./excerpt.js";
 import { isOfficialRecord } from "./records.js";
-import { packsOn, loadPackSafe, ensureBundlePack } from "./packs.js";
+import { packsOn, loadPack, loadPackSafe, ensureBundlePack } from "./packs.js";
 
 export const REPLAY_BATCH = 10;
 export const REPLAY_DAILY = 20;
@@ -88,13 +92,27 @@ export function bundleFor(kind, bundle = BUNDLE) {
 // REPLAY_TAIL (Worker secret): on unless "off".
 export function tailOn(env) { return String(env?.REPLAY_TAIL ?? "").trim().toLowerCase() !== "off"; }
 
+// A sealed copy that could not be read just now (a passing database error, not a
+// missing or failed copy): the replay stays armed and only this request is refused.
+// .replay is the armed row (without .rubric).
+export class PackUnavailable extends Error {
+  constructor(replay, cause) { super(`pack_unavailable: ${String(cause?.message ?? cause).slice(0, 200)}`); this.replay = replay; }
+}
+
 // The rubric a replay validates with: the bundle while it holds the replay's
-// version, else the replay's verified sealed copy (packs.js), else null.
+// version, else the replay's verified sealed copy (packs.js), else null (no copy
+// stored, before migration 0053, or a copy that fails its check). Throws
+// PackUnavailable when reading the copy fails, so a passing error never aborts.
 async function replayRubric(db, replay, { bundle, packs }) {
   const b = bundleFor(replay.kind, bundle);
   if (b && b.version === replay.rubric_version) return { ...b, source: "bundle" };
   if (!packs) return null;
-  const p = await loadPackSafe(db, replay.rubric_version);
+  let p;
+  try { p = await loadPack(db, replay.rubric_version); }
+  catch (e) {
+    try { console.warn("replay: sealed copy unavailable", String(e?.message ?? e).slice(0, 200)); } catch { /* never throws */ }
+    throw new PackUnavailable(replay, e);
+  }
   return p?.ok ? { version: p.version, floors: p.floors, industry: p.industry, source: "pack" } : null;
 }
 
@@ -110,7 +128,8 @@ const utcMidnight = (ms) => { const d = new Date(ms); return Date.UTC(d.getUTCFu
 // The armed replay, or null, with .rubric: what it validates with (the bundle
 // or its sealed copy). An armed replay whose version is neither bundled (the
 // live rubric or the candidate moved) nor stored as a verified sealed copy is
-// aborted here, so a replay never goes on without its rubric text.
+// aborted here, so a replay never goes on without its rubric text. When its
+// copy cannot be read just now it stays armed and PackUnavailable is thrown.
 export async function armedReplay(db, { now = Date.now(), bundle = BUNDLE, packs = false } = {}) {
   const r = await db.prepare("SELECT * FROM replays WHERE status = 'armed' ORDER BY armed_at DESC LIMIT 1").first();
   if (!r) return null;
@@ -119,6 +138,12 @@ export async function armedReplay(db, { now = Date.now(), bundle = BUNDLE, packs
   await db.prepare("UPDATE replays SET status = 'aborted', finished_at = ?, summary = ? WHERE id = ? AND status = 'armed'")
     .bind(nowIso(now), JSON.stringify({ verdict: "aborted", reason: "rubric_version_not_bundled" }), r.id).run();
   return null;
+}
+// The armed replay's row for a caller that needs only to know one is armed (admin
+// arm and abort, the golden load): a copy that cannot be read just now still counts as armed.
+async function armedRow(db, opts) {
+  try { return await armedReplay(db, opts); }
+  catch (e) { if (e instanceof PackUnavailable) return e.replay; throw e; }
 }
 
 // Grades counted toward the caps since `since`: distinct (replay, item, pass).
@@ -157,7 +182,9 @@ export async function replayClaim(env, body, { now = Date.now(), bundle = BUNDLE
   const db = env.DB;
   const empty = (reason, extra = {}) => ({ items: [], reason, ...extra });
   const packs = packsOn(env);
-  const replay = await armedReplay(db, { now, bundle, packs });
+  let replay;
+  try { replay = await armedReplay(db, { now, bundle, packs }); }
+  catch (e) { if (e instanceof PackUnavailable) return empty("pack_unavailable"); throw e; }
   if (!replay) return empty("none_armed");
   // A replay on the deployed version gets its sealed copy now (once per
   // isolate), so a later rubric deploy finds it stored. Fail-open.
@@ -185,13 +212,14 @@ export async function replayClaim(env, body, { now = Date.now(), bundle = BUNDLE
   const live = await db.prepare(`SELECT 1 AS x FROM items WHERE ${coverageClaimableSql("?1", "?2")} LIMIT 1`)
     .bind(nowS, nowIso(now - HOLD_MINUTES * 60_000)).first();
   if (live) return empty("live_coverage");
-  // The aux claim's own predicate (auxiliary.js auxClaim), counted up to the
-  // guard; a run's later test claims need it empty.
+  // The aux claim's own predicate with its switches (claimable.js auxClaimableSql, as
+  // auxiliary.js auxClaim), counted up to the guard; a run's later test claims need it empty.
   const guard = prior && Number(prior.claims) > 0 ? 1 : REPLAY_AUX_GUARD;
-  const aux = await db.prepare(
-    `SELECT COUNT(*) AS n FROM (SELECT 1 FROM aux_items i WHERE (i.state='pending' OR (i.state='claimed' AND i.claimed_until < ?1))
-        AND NOT ${HELD_SQL("i.")} AND NOT (i.source_key = 'wargov_contracts' AND i.excerpt_status IS NULL AND i.nm_first_seen > ?2) LIMIT ?3)`,
-  ).bind(nowS, nowIso(now - WARGOV_HOLD_MINUTES * 60_000), guard).first();
+  const show = auxTextShown(env), named = routeNamedOn(env);
+  const aux = await db.prepare(`SELECT COUNT(*) AS n FROM (SELECT 1 FROM aux_items i WHERE ${auxClaimableSql({ nowP: "?1", wargovP: "?2", attemptsP: "?3",
+    show, holdP: "?5", named, stubP: show ? "?6" : "?5" })} LIMIT ?4)`)
+    .bind(nowS, nowIso(now - WARGOV_HOLD_MINUTES * 60_000), MAX_ATTEMPTS, guard, ...(show ? [nowIso(now - AUX_TEXT_HOLD_MINUTES * 60_000)] : []),
+      ...(named ? [nowIso(now - STUB_READ_HOLD_MINUTES * 60_000)] : [])).first();
   if ((aux?.n || 0) >= guard) return empty("live_aux");
   if ((await closeLapsed(env, replay, { now })) !== "armed") return empty("replay_finished");
   const caps = replaySettings(env);
@@ -265,7 +293,12 @@ export async function replaySubmit(env, body, role, { now = Date.now(), bundle =
   const db = env.DB;
   if (!body || !Array.isArray(body.grades)) return json({ error: "body.grades must be an array" }, 400);
   if (body.grades.length > REPLAY_BATCH * 8) return json({ error: "too many grades in one request" }, 400);
-  const replay = await armedReplay(db, { now, bundle, packs: packsOn(env) });
+  let replay;
+  try { replay = await armedReplay(db, { now, bundle, packs: packsOn(env) }); }
+  catch (e) {
+    if (e instanceof PackUnavailable) return json({ error: "the armed replay's sealed rubric copy could not be read just now: nothing stored; resubmit the same file" }, 503);
+    throw e;
+  }
   if (!replay) return json({ error: "no replay is armed" }, 409);
   if (String(body.rubric_version || "") !== replay.rubric_version) {
     return json({ error: `rubric_version ${String(body.rubric_version || "").slice(0, 40) || "(none)"} is not the armed replay's ${replay.rubric_version}: nothing stored` }, 400);
@@ -510,7 +543,7 @@ export async function adminReplay(env, body, who, { now = Date.now(), bundle = B
   const action = body?.action;
   const packs = packsOn(env);
   if (action === "abort") {
-    const r = await armedReplay(db, { now, bundle, packs });
+    const r = await armedRow(db, { now, bundle, packs });
     if (!r) return json({ error: "no replay is armed" }, 409);
     await db.prepare("UPDATE replays SET status = 'aborted', finished_at = ?, summary = ? WHERE id = ? AND status = 'armed'")
       .bind(nowIso(now), JSON.stringify({ verdict: "aborted", reason: "admin_abort" }), r.id).run();
@@ -518,7 +551,7 @@ export async function adminReplay(env, body, who, { now = Date.now(), bundle = B
     return json({ ok: true, replay_id: r.id, status: "aborted" });
   }
   if (action !== "arm") return json({ error: 'action must be "arm" or "abort"' }, 400);
-  if (await armedReplay(db, { now, bundle, packs })) return json({ error: "a replay is already armed; abort it first" }, 409);
+  if (await armedRow(db, { now, bundle, packs })) return json({ error: "a replay is already armed; abort it first" }, 409);
   const kind = body?.kind;
   if (kind !== "baseline" && kind !== "candidate") return json({ error: 'kind must be "baseline" or "candidate"' }, 400);
   let b = bundleFor(kind, bundle);
@@ -649,7 +682,7 @@ export async function goldenLoad(env, body, who, { now = Date.now(), bundle = BU
   const db = env.DB;
   const list = body?.items;
   if (!Array.isArray(list) || !list.length || list.length > GOLDEN_MAX) return json({ error: `items must be an array of 1-${GOLDEN_MAX} golden items` }, 400);
-  if (await armedReplay(db, { now, bundle, packs: packsOn(env) })) return json({ error: "a replay is armed: the golden set is frozen until it finishes or is aborted" }, 409);
+  if (await armedRow(db, { now, bundle, packs: packsOn(env) })) return json({ error: "a replay is armed: the golden set is frozen until it finishes or is aborted" }, 409);
   const items = [];
   for (const raw of list) {
     const r = validGolden(raw, covered);

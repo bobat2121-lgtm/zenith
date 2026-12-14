@@ -243,7 +243,10 @@ above ends the whole run.
      `claims done` or `not deployed`), the replay pass is over. If it prints
      `LIVE NEWS WAITING`, live news arrived: go back to step 1 and grade it (the batch
      limits of steps 4 to 6 count from the start of the run), then come back to this
-     step.
+     step. If the run already used the batch limit for that news (6 coverage batches
+     for `live_coverage`, 3 auxiliary batches for `live_aux`), do not claim more: the
+     replay pass is over and the next run grades that news. A second refusal with no
+     live claim in between prints `NOTHING TO REPLAY` and ends the pass.
    - **At most 3 replay claims per run, and none 25 minutes after the first.** The CLI
      and zenith-core both stop them. After each replay-submit, claim the next batch if
      that time is not up.
