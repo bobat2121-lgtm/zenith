@@ -820,7 +820,7 @@ test("IR-22: the stamp tables missing: 200, stamps unavailable, every input null
   assert.deepEqual(after.body, nulled(before));
   const m = await page(db, "coverage", id);
   assert.equal((m.match(new RegExp(NO_STAMP.replace(/\./g, "\\."), "g")) || []).length, 3, "every grade reads no input stamp");
-  // (b) A database built without the ledger files (every migration except 0030 and 0033).
+  // (b) A database built without the ledger files (every migration except the grade ledger and the evidence seal).
   const bare = new D1({ migrations: false });
   for (const f of readdirSync(MIGRATIONS).filter((f) => f.endsWith(".sql") && !f.endsWith("_grade_ledger.sql") && !f.endsWith("_ledger_evidence_seal.sql")).sort()) {
     bare.exec(readFileSync(new URL(f, MIGRATIONS), "utf8"));

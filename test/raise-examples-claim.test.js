@@ -815,7 +815,7 @@ const COPY = `INSERT INTO replay_items (replay_id, golden_id, universe_id, code,
     expect, ref, copied_at) VALUES (?, ?, 'u1', ?, 'anchor', 'rule', ?, ?, 'Synthetic golden copy', ?, 'real', '{}', ?, ?)`;
 const armTest = (env, id, status = "armed") => env.DB.db.prepare(`INSERT INTO replays (id, rubric_version, base_version, kind, scope, status, armed_at, n_items, copied)
     VALUES (?, 'r-syn', 'r-syn', 'baseline', 'full', ?, ?, 2, 1)`).run(id, status, ago(DAY));
-test("EC-16: an armed test's item copies are held as golden rows: editing golden_items mid-test unholds nothing it grades; finished tests and pre-0054 hold by golden_items alone", async () => {
+test("EC-16: an armed test's item copies are held as golden rows: editing golden_items mid-test unholds nothing it grades; finished tests and pre-0056 hold by golden_items alone", async () => {
   assert.match(RX.CLAIM_SQL.copies, /FROM replay_items WHERE universe_id = \?1 AND replay_id IN \(SELECT id FROM replays WHERE status = 'armed'\)/);
   const T = NOW - 10 * DAY;
   const setup = (env) => {
