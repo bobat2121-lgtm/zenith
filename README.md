@@ -103,7 +103,7 @@ The entrypoint only sets up `st.navigation`; the pages are `app/views/*.py` and 
 Hosted on Streamlit Community Cloud (for labelling from any device):
 - New app → repository `bobat2121-lgtm/zenith`, branch `main`, main file `app/streamlit_app.py`, Python 3.12.
 - App settings → Secrets: `ZENITH_API` and `ZENITH_APP_TOKEN` in TOML, as in `app/.streamlit/secrets.toml`.
-- The repository is private, so the app is private: only the owner and invited viewers can open it. The app token reaches only feed, stats and feedback (coverage and auxiliary).
+- The repository is public, and Streamlit makes an app from a public repository public by default. Anyone who can open the app uses its app token, so limit the app to the owner and invited viewers in its sharing settings. The app token reaches only feed, stats and feedback (coverage and auxiliary).
 - The theme comes from `.streamlit/config.toml` at the repository root (a copy of `app/.streamlit/config.toml`, which local runs use).
 
 Secrets live only in Worker secrets, the routine's environment variables and git-ignored
