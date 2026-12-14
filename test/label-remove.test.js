@@ -363,6 +363,8 @@ test("LR-12: the portal control: on labelled and graded cards only, a native for
     // The script's control follows a grade given on the page, so it says "Remove grade", as a server-drawn graded card.
     assert.match(shell.REMOVE_SCRIPT, /sum\.textContent = "Remove grade";/);
     assert.doesNotMatch(shell.REMOVE_SCRIPT, /Remove label/);
+    // A graded card's empty status line leaves no gap above the control (panel closed, script on).
+    assert.ok(shell.REMOVE_STYLE.includes(".js .ic:not(.open) .status:empty+.rm{margin-top:-12px}"));
     // Native form: 303 back to the card; the card then shows the fallback.
     const res = await portal(env, "POST", "/p/api/label-remove", { form: { kind: "coverage", item_id: String(c.one), ticker: CT, label: "medium", return: `/p/today#i${c.one}` } });
     assert.equal(res.status, 303);

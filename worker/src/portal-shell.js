@@ -377,7 +377,11 @@ export const EARN_LINK = Object.freeze(["earnings", "Earnings", "/p/earnings"]);
 // textContent, replacing a control drawn for the card's earlier label (its label guard would refuse). Never on a "Just
 // below your line" shelf card (article.card.near). Its shown_at is the page's time (body data-rm-at, from the server),
 // and a sent form's button is disabled, so a second tap is never a second removal.
+// A graded card has no status line (it is empty, so hidden), but the closed grade panel's empty row and its row gap
+// still sat above the control, a blank gap under the tags. With the status empty and the panel closed (the script on),
+// the control moves up by that gap, so its link sits where the status line would; its 44px tap area stays whole.
 export const REMOVE_STYLE = `.ic .rm{grid-column:2/-1;margin:2px 0 0;font-size:12.5px;color:var(--text3)}
+.js .ic:not(.open) .status:empty+.rm{margin-top:-12px}
 .rm summary{min-height:44px;display:inline-flex;align-items:center;cursor:pointer;color:var(--text3);text-decoration:underline;text-decoration-color:rgba(183,194,212,.3);text-underline-offset:3px;list-style:none}
 .rm summary::-webkit-details-marker{display:none}.rm[open] summary{color:var(--text2)}
 .rmq{margin:2px 0 8px;color:var(--text2);font-size:13px;max-width:56ch}
