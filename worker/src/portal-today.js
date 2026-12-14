@@ -34,6 +34,7 @@ import { expectedEvery, graderStatus, openGap } from "./grader-health.js";
 import { raiseOn, raiseWarnOnce } from "./raise.js";
 // The near-miss strip ("Just below your line", GL-C3) was removed (owner, 2026-12-02): no statement, no section.
 import { raisedSql, placeToday } from "./portal-raise.js";
+import { andLive, labelRemoveOn } from "./label-live.js"; // LABEL_REMOVE: removed labels skipped; the Remove label control
 import { ledgerMode, recordLink, archiveItem, loadNotShown, notShownLine, shownFromWindow } from "./portal-today-ledger.js";
 // Grade ledger GL-C5, RAISE_LIFT=on only: a lifted card moves to its placed section with a badge (two label reads, cached).
 import { liftOn, loadLift } from "./lift.js";
@@ -61,14 +62,17 @@ const SHOWN_BAND = "CASE WHEN g.band = 'lead' AND i.published IS NULL THEN 'dige
 
 // shown: the SQL id of the grade each item shows (All: its primary grade; a segment view: segments.js
 // segmentShownGradeSql, so an item graded for names in both segments is a card in both).
-export function cardsSql(tickers, muted, { owner = false, shown = "i.grade_id" } = {}) {
+// live (LABEL_REMOVE on, the default): both label subqueries skip a removed label row, so the owner grade always
+// belongs to the label shown.
+export function cardsSql(tickers, muted, { owner = false, shown = "i.grade_id", live = true } = {}) {
+  const L = andLive(live, "f", "coverage");
   const mute = typeof muted === "string" && muted ? `AND i.source_key NOT IN ${muted}` : "";
   // OWNER_GRADES=on only: the latest label's owner grade, the same subquery as the label's.
   const ownerCol = owner ? `,
-       (SELECT f.owner_score FROM feedback f WHERE f.item_id = i.id AND f.ticker = COALESCE(g.ticker, i.ticker) ORDER BY f.id DESC LIMIT 1) AS owner_score` : "";
+       (SELECT f.owner_score FROM feedback f WHERE f.item_id = i.id AND f.ticker = COALESCE(g.ticker, i.ticker)${L} ORDER BY f.id DESC LIMIT 1) AS owner_score` : "";
   return `SELECT i.id, i.ticker, i.title, i.url, i.source_key, i.role, i.state, i.nm_first_seen, i.published,
        g.ticker AS grade_ticker, g.score, ${SHOWN_BAND} AS band, g.why, g.note_hook, g.event_type, g.read_source,
-       (SELECT f.label FROM feedback f WHERE f.item_id = i.id AND f.ticker = COALESCE(g.ticker, i.ticker) ORDER BY f.id DESC LIMIT 1) AS label${ownerCol}
+       (SELECT f.label FROM feedback f WHERE f.item_id = i.id AND f.ticker = COALESCE(g.ticker, i.ticker)${L} ORDER BY f.id DESC LIMIT 1) AS label${ownerCol}
   FROM items i LEFT JOIN grades g ON g.id = ${shown}
  WHERE i.nm_first_seen >= ?1 AND i.nm_first_seen < ?2 AND i.state != 'skipped' AND NOT ${HELD_SQL("i.")}
    AND (g.band IS NULL OR g.band != 'duplicate') AND COALESCE(g.ticker, i.ticker) IN ${universeSql(tickers)}
@@ -93,10 +97,10 @@ const RUNS_SQL = `SELECT started_at, last_seen_at FROM runs ORDER BY started_at 
 export const DUPS_LIMIT = 401;
 // wide (phase 5): the wide-net keys as an SQL list (vctx.wide; index.js passes records.js wideNetListSql), for
 // the guard's target_wide, as the feeds pass them; absent, the text is as before.
-export function dupsSql(tickers, muted, wide) {
+export function dupsSql(tickers, muted, wide, live = true) {
   const o = { pipeline: "coverage", g: "g", d: "i", universe: universeSql(tickers), muted, wide };
   const guard = dupGuardSql(o);
-  const label = "(SELECT f.label FROM feedback f WHERE f.item_id = i.id AND f.ticker = COALESCE(g.ticker, i.ticker) ORDER BY f.id DESC LIMIT 1)";
+  const label = `(SELECT f.label FROM feedback f WHERE f.item_id = i.id AND f.ticker = COALESCE(g.ticker, i.ticker)${andLive(live, "f", "coverage")} ORDER BY f.id DESC LIMIT 1)`;
   const cols = (arm, lbl) => `'${arm}' AS arm, g.dup_of AS of_id, i.id, i.id AS item_id, g.id AS grade_id, COALESCE(g.ticker, i.ticker) AS ticker,
        g.ticker AS grade_ticker, i.title, i.url, i.source_key, i.role, i.nm_first_seen, i.nm_first_seen AS first_seen, i.published, g.score,
        ${SHOWN_BAND} AS band, g.why, g.note_hook, g.event_type, g.read_source, ${lbl} AS label, NULLIF(${guard}, '') AS alone`;
@@ -113,8 +117,8 @@ SELECT * FROM (SELECT ${cols("alone", label)}
 }
 
 // T6 read: { folds (dup-fold.js groupFolds), alone (rows), aloneMore }, or null on any error.
-async function loadDups(db, tickers, muted, range, ids, wide) {
-  const rows = await readRows(db, dupsSql(tickers, muted, wide), [range.fromIso, range.toIso, JSON.stringify(ids.map(String))], "today");
+async function loadDups(db, tickers, muted, range, ids, wide, live = true) {
+  const rows = await readRows(db, dupsSql(tickers, muted, wide, live), [range.fromIso, range.toIso, JSON.stringify(ids.map(String))], "today");
   if (!rows) return null;
   const fold = rows.filter((r) => r.arm === "fold"), alone = rows.filter((r) => r.arm === "alone");
   return { folds: groupFolds(fold.slice(0, DUPS_LIMIT - 1)), alone: alone.slice(0, DUPS_LIMIT - 1), aloneMore: alone.length >= DUPS_LIMIT };
@@ -231,14 +235,15 @@ export async function todayView(vctx) {
   const on = raiseOn(env);
   // Owner grades: OWNER_GRADES exactly "on" (owner-grades.js ownerGradesOn, written inline as lift.js does).
   let owner = env?.OWNER_GRADES === "on";
-  const t1 = (own) => db.prepare(cardsSql(tickers, muted, { owner: own, shown })).bind(range.fromIso, range.toIso).all();
+  const live = labelRemoveOn(env);
+  const t1 = (own) => db.prepare(cardsSql(tickers, muted, { owner: own, shown, live })).bind(range.fromIso, range.toIso).all();
   const [rowsRes, queue, runsRes, raisedRes] = await Promise.all([
     // Fail-open (owner grades only): if T1 with the owner_score column fails, T1 again without it and no owner placement.
     owner ? (async () => t1(true))().catch((e) => { raiseWarnOnce("today", e); owner = false; return t1(false); }) : t1(false),
     db.prepare(queueSql(tickers)).first(),
     db.prepare(RUNS_SQL).all(),
     // Fail-open: a T4 failure (in prepare, bind or all) regroups the range's own cards only.
-    on ? Promise.resolve().then(() => db.prepare(raisedSql(tickers, muted, { owner, shown })).bind(range.fromIso, range.toIso).all())
+    on ? Promise.resolve().then(() => db.prepare(raisedSql(tickers, muted, { owner, shown, live })).bind(range.fromIso, range.toIso).all())
       .catch((e) => { raiseWarnOnce("today", e); return null; }) : null,
   ]);
   const lift = liftOn(env) ? await loadLift(env, { now }).catch(() => null) : null;
@@ -248,7 +253,7 @@ export async function todayView(vctx) {
   const placed = placeToday(rows, raisedRes?.results || [], { on, rowBand: ROW_BAND, splitRows, limit: T1_LIMIT, lift, owner });
   const split = placed.split;
   const returnTo = todayHref(range, { rejects: showRejects, segment: segP });
-  const card = (r) => itemCard(r, { kind: "coverage", now, returnTo, extra: placed.extraOf(r), grade: vctx.grade ?? null });
+  const card = (r) => itemCard(r, { kind: "coverage", now, returnTo, extra: placed.extraOf(r), grade: vctx.grade ?? null, remove: vctx.remove === true });
   const cardL = ledger ? (r) => html`${card(r)}${recordLink(r)}` : card;
 
   const groups = SECTIONS.map(([band, label]) => [label, placed.sections[band] || []]).filter(([, list]) => list.length);
@@ -260,10 +265,10 @@ export async function todayView(vctx) {
   const quiet = quietNames(rows, tickers).map((t) => [t, tickerHref(t)]).filter(([, h]) => h);
   // DUP_FOLD: T6 after the others (it needs the page's cards); null (off, or any error) leaves the page as it was.
   const shownCards = [...Object.values(placed.sections).flat(), ...(showRejects ? split.rejectCards : [])];
-  const dups = dupFoldOn(env) ? await loadDups(db, tickers, muted, range, shownCards.map((r) => r.id), wide) : null;
+  const dups = dupFoldOn(env) ? await loadDups(db, tickers, muted, range, shownCards.map((r) => r.id), wide, live) : null;
   const cardF = dups ? (r) => { const f = foldOf(dups.folds, r.id); return html`${cardL(r)}${f ? dupsBlock(f, r.id, now) : ""}`; } : cardL;
   const aloneCard = (r) => html`${itemCard(r, { kind: "coverage", now, returnTo, extra: { badges: [r.alone === "target_wide" ? "duplicate of a wide-net copy" : "duplicate of a card not shown"],
-    meta: [`shown on its own: ${DUP_CHECK_TEXT[r.alone] || r.alone}`] }, grade: vctx.grade ?? null })}${ledger ? recordLink(r) : ""}`;
+    meta: [`shown on its own: ${DUP_CHECK_TEXT[r.alone] || r.alone}`] }, grade: vctx.grade ?? null, remove: vctx.remove === true })}${ledger ? recordLink(r) : ""}`;
   const aloneSection = dups?.alone.length ? html`<h2>Duplicates shown on their own</h2>
 <p class="meta">Each was graded a duplicate of a card this page cannot show under it.</p>${dups.alone.map(aloneCard)}${
   dups.aloneMore ? html`<p class="meta">More may exist in this range: pick a shorter range.</p>` : ""}` : "";

@@ -348,11 +348,12 @@ test("a rubric band table that does not parse leaves the modules loadable: label
     const src = (f) => readFileSync(new URL(`../worker/src/${f}`, import.meta.url), "utf8");
     writeFileSync(join(dir, "score-bands.js"), src("score-bands.js"));
     writeFileSync(join(dir, "owner-grades.js"), src("owner-grades.js"));
+    writeFileSync(join(dir, "label-live.js"), src("label-live.js")); // LABEL_REMOVE: the real file (no imports)
     writeFileSync(join(dir, "rubric.generated.js"), `export const CORE = ${JSON.stringify("# Synthetic rubric\n\nno band table here\n")};\nexport const AUX_RUBRIC = null;\n`);
     writeFileSync(join(dir, "lib.js"), "export const json = (b, s = 200) => new Response(JSON.stringify(b), { status: s, headers: { 'content-type': 'application/json' } });\n" +
       "export const nowIso = (t = Date.now()) => new Date(t).toISOString();\nexport const universeOf = () => 'u1';\nexport const DIRECTION_POINTS = 10;\n");
     writeFileSync(join(dir, "lift.js"), "export const liftOn = () => false; export const liftSql = (lift, o) => o.score; export const buildLift = () => ({}); export const scopeStats = () => ({});\n" +
-      "export const LIFT_LABELS_OWNER_SQL = {}; export const LIFT_MAX_SCOPES = 200; export const LIFT_PARAMS = {}; export const TUNE = { K: 3, MAX_AGE_DAYS: 120 }; export const round1 = (x) => x;\n");
+      "export const LIFT_LABELS_OWNER_SQL = {}; export const liftLabelsSql = () => ({}); export const LIFT_MAX_SCOPES = 200; export const LIFT_PARAMS = {}; export const TUNE = { K: 3, MAX_AGE_DAYS: 120 }; export const round1 = (x) => x;\n");
     const sb = await import(pathToFileURL(join(dir, "score-bands.js")).href);
     assert.equal(sb.SCORE_BANDS.coverage, null);
     assert.equal(sb.NECESSARY_LINE, null);

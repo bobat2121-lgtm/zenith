@@ -245,7 +245,7 @@ async function itemViews(env) {
   return out;
 }
 
-const freshEnv = (extra, seen) => ({ DB: zenithDb(), NEWS: newsDb(), ...TOKENS, ...extra, seen });
+const freshEnv = (extra, seen) => ({ DB: zenithDb(), NEWS: newsDb(), ...TOKENS, LABEL_REMOVE: "off", ...extra, seen }); // LABEL_REMOVE=off: the base's label reads (label removal: test/label-remove.test.js)
 const digestOf = (r) => `${r.status} ${sha(`${r.ct}\n${r.cc}\n${normalize(r.text)}`)}`;
 async function graderDigests(extra = {}) {
   seq = 0;

@@ -16,10 +16,13 @@
 // Routes: GET /v1/scale (the scale, the fixed note, the label map and the lift parameters; no
 // read, the same answer with the switch off) and GET /v1/tune/state (the lift in force and the
 // weekly owner-vs-Claude gap; 409 with no read while the switch is off). Both app and admin.
-// Imports lib.js, score-bands.js and lift.js only (nothing here sends or writes).
+// Label removal (LABEL_REMOVE, on unless "off"; label-live.js): the reads below skip a removed label row (a grade
+// given by mistake and removed leaves the lift and the gap); off, the earlier reads.
+// Imports lib.js, score-bands.js, lift.js and label-live.js only (nothing here sends or writes).
 import { json, nowIso, universeOf, DIRECTION_POINTS } from "./lib.js";
 import { labelFor, isOwnerScore, OWNER_LABEL_MAP, SLIDER_NOTE, sliderZones } from "./score-bands.js";
-import { liftOn, liftSql, buildLift, scopeStats, LIFT_LABELS_OWNER_SQL, LIFT_MAX_SCOPES, LIFT_PARAMS, TUNE, round1 } from "./lift.js";
+import { liftOn, liftSql, buildLift, scopeStats, liftLabelsSql, LIFT_MAX_SCOPES, LIFT_PARAMS, TUNE, round1 } from "./lift.js";
+import { andLive, labelRemoveOn } from "./label-live.js";
 
 // One mapping only: score-bands.js's, re-exported unchanged.
 export { labelFor, isOwnerScore, OWNER_LABEL_MAP } from "./score-bands.js";
@@ -108,7 +111,7 @@ export const storedOwnerLabel = (own, claudeScore) => directionLabel(own.owner_s
 export async function ownerLiftOf(env, pipeline, feedbackId, { now = Date.now() } = {}) {
   try {
     const p = pipeline === "aux" ? "aux" : "coverage";
-    const res = await env.DB.prepare(LIFT_LABELS_OWNER_SQL[p]).bind(nowIso(now - TUNE.MAX_AGE_DAYS * DAY)).all();
+    const res = await env.DB.prepare(liftLabelsSql({ owner: true, live: labelRemoveOn(env) })[p]).bind(nowIso(now - TUNE.MAX_AGE_DAYS * DAY)).all();
     const rows = res?.results || [];
     const id = Number(feedbackId);
     const own = rows.find((r) => Number(r.id) === id);
@@ -135,18 +138,20 @@ export function scaleRoute() {
 
 // G1, G2: the weekly owner-vs-Claude gap, newest week first; week = the Monday (UTC) starting it.
 // ?1 the window start (GAP_WEEKS weeks back), ?2 the caller's universe (lib.js universeOf).
-export const GAP_SQL = Object.freeze({
+const gapSql = (live) => Object.freeze({
   coverage: `SELECT date(f.created_at, '-6 days', 'weekday 1') AS week, COUNT(*) AS n,
        AVG(f.owner_score - g.score) AS mean_signed, AVG(ABS(f.owner_score - g.score)) AS mean_abs
   FROM feedback f JOIN grades g ON g.id = f.grade_id
- WHERE f.created_at >= ?1 AND f.universe_id = ?2 AND f.owner_score IS NOT NULL AND g.score IS NOT NULL
+ WHERE f.created_at >= ?1 AND f.universe_id = ?2 AND f.owner_score IS NOT NULL AND g.score IS NOT NULL${andLive(live, "f", "coverage")}
  GROUP BY week ORDER BY week DESC LIMIT ${GAP_WEEKS}`,
   aux: `SELECT date(f.created_at, '-6 days', 'weekday 1') AS week, COUNT(*) AS n,
        AVG(f.owner_score - g.score) AS mean_signed, AVG(ABS(f.owner_score - g.score)) AS mean_abs
   FROM aux_feedback f JOIN aux_grades g ON g.id = f.grade_id
- WHERE f.created_at >= ?1 AND f.universe_id = ?2 AND f.owner_score IS NOT NULL AND g.score IS NOT NULL
+ WHERE f.created_at >= ?1 AND f.universe_id = ?2 AND f.owner_score IS NOT NULL AND g.score IS NOT NULL${andLive(live, "f", "aux")}
  GROUP BY week ORDER BY week DESC LIMIT ${GAP_WEEKS}`,
 });
+export const GAP_SQL = gapSql(true);
+export const GAP_SQL_OFF = gapSql(false); // LABEL_REMOVE=off
 
 // The week's gap by company and by the owner's zone (the label of the owner's grade): the newest GAP_BY_DAYS days.
 // It measures the correction when the owner graded (the owner's number minus the grade the owner saw), one row per
@@ -154,14 +159,16 @@ export const GAP_SQL = Object.freeze({
 // ?1 the window start, ?2 the caller's universe. One row per owner grade, as GAP_SQL counts them.
 export const GAP_BY_DAYS = 7;
 export const GAP_BY_MEASURES = "gap when you graded: your number minus the grade you saw (correction size)";
-export const GAP_BY_SQL = Object.freeze({
+const gapBySql = (live) => Object.freeze({
   coverage: `SELECT COALESCE(f.ticker, i.ticker) AS company, f.owner_score AS owner, g.score AS score
   FROM feedback f JOIN items i ON i.id = f.item_id JOIN grades g ON g.id = f.grade_id
- WHERE f.created_at >= ?1 AND f.universe_id = ?2 AND f.owner_score IS NOT NULL AND g.score IS NOT NULL`,
+ WHERE f.created_at >= ?1 AND f.universe_id = ?2 AND f.owner_score IS NOT NULL AND g.score IS NOT NULL${andLive(live, "f", "coverage")}`,
   aux: `SELECT COALESCE(g.entity, i.entity_name) AS company, f.owner_score AS owner, g.score AS score
   FROM aux_feedback f JOIN aux_items i ON i.id = f.item_id JOIN aux_grades g ON g.id = f.grade_id
- WHERE f.created_at >= ?1 AND f.universe_id = ?2 AND f.owner_score IS NOT NULL AND g.score IS NOT NULL`,
+ WHERE f.created_at >= ?1 AND f.universe_id = ?2 AND f.owner_score IS NOT NULL AND g.score IS NOT NULL${andLive(live, "f", "aux")}`,
 });
+export const GAP_BY_SQL = gapBySql(true);
+export const GAP_BY_SQL_OFF = gapBySql(false); // LABEL_REMOVE=off
 // [{ key, n, mean_signed, mean_abs, within_10 }], most rows first, then by key. within_10: |owner - Claude| under
 // DIRECTION_POINTS (under 10 points apart).
 function gapGroups(rows, keyOf) {
@@ -191,16 +198,19 @@ export async function tuneStateRoute(env, url, who, { now = Date.now() } = {}) {
   if (!ownerGradesOn(env)) return json({ error: OWNER_GRADES_OFF }, 409);
   const db = env.DB;
   const since = nowIso(now - TUNE.MAX_AGE_DAYS * DAY);
-  const cov = await db.prepare(LIFT_LABELS_OWNER_SQL.coverage).bind(since).all();
-  const aux = await db.prepare(LIFT_LABELS_OWNER_SQL.aux).bind(since).all();
+  const live = labelRemoveOn(env);
+  const LIFT = liftLabelsSql({ owner: true, live });
+  const GAP = live ? GAP_SQL : GAP_SQL_OFF, GAP_BY = live ? GAP_BY_SQL : GAP_BY_SQL_OFF;
+  const cov = await db.prepare(LIFT.coverage).bind(since).all();
+  const aux = await db.prepare(LIFT.aux).bind(since).all();
   const lift = buildLift({ coverage: cov?.results || [], aux: aux?.results || [] }, { now });
   const universe = universeOf(who);
   const from = nowIso(now - GAP_WEEKS * 7 * DAY);
-  const g1 = await db.prepare(GAP_SQL.coverage).bind(from, universe).all();
-  const g2 = await db.prepare(GAP_SQL.aux).bind(from, universe).all();
+  const g1 = await db.prepare(GAP.coverage).bind(from, universe).all();
+  const g2 = await db.prepare(GAP.aux).bind(from, universe).all();
   const weekFrom = nowIso(now - GAP_BY_DAYS * DAY);
-  const b1 = await db.prepare(GAP_BY_SQL.coverage).bind(weekFrom, universe).all();
-  const b2 = await db.prepare(GAP_BY_SQL.aux).bind(weekFrom, universe).all();
+  const b1 = await db.prepare(GAP_BY.coverage).bind(weekFrom, universe).all();
+  const b2 = await db.prepare(GAP_BY.aux).bind(weekFrom, universe).all();
   return json({
     switch: "on",
     lift_switch: liftOn(env) ? "on" : "off",

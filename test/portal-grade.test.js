@@ -10,7 +10,8 @@
 //        no shelf on Today): the same entries only (page digests and the two HTML "Not saved" bodies). Re-recorded
 //        again when the hint line stopped telling a direction in the noise bucket (the shell script's dirOf): the same
 //        entries only. Re-recorded again for the taller tap targets of the copies under a card (shell CSS .dups li,
-//        2026-12-03): the same entries only.
+//        2026-12-03): the same entries only. Re-recorded when the label-only feedback insert named its universe_id (u1,
+//        the value the column default gave): only those INSERT texts changed; every answer, page and stored row is the same.
 //  PG-1: switch off (unset or not exactly "on"): every recorded entry is equal; every card has the Grade panel and no
 //        label button.
 //  PG-2: itemCard with grade null and page with owner false are byte-equal to the calls without them.
@@ -148,7 +149,7 @@ function auxGrade(env, itemId, score) {
 // a rival card for Competitors, and aux cards.
 function seed(extra = {}) {
   serial = 0;
-  const env = sessionEnv(extra);
+  const env = sessionEnv({ LABEL_REMOVE: "off", ...extra }); // LABEL_REMOVE=off: the base's label reads (label removal: test/label-remove.test.js)
   const c = {}, a = {};
   const add = (k, over, score) => { c[k] = item(env, over); if (score !== undefined) grade(env, c[k], score); return c[k]; };
   add("c92", {}, 92);

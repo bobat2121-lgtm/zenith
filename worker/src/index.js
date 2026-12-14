@@ -169,6 +169,8 @@ import { answerKeyTick, isAnswerKeyTick } from "./answer-key.js"; // the owner's
 import { buildHonestCalibration } from "./owner-monitor.js"; // the honest calibration for the app and admin (GET /v1/calibration)
 import { lessonArm, lessonsBlock, logArm, numberedOf } from "./owner-number.js"; // OWNER_NUMBER: the owner's number on the grader's lessons (off: today's label routes)
 import { graderFireTick } from "./grader-fire.js"; // GRADER_FIRE: the grader fast lane, last cron stage (off unless GRADER_FIRE is on or dry)
+import { labelRemoveOn, andLive, inForceIds } from "./label-live.js"; // LABEL_REMOVE (on unless "off"): readers skip a removed label
+import { removeLabel } from "./label-remove.js"; // LABEL_REMOVE: POST /v1/feedback/remove, /v1/aux/feedback/remove
 import { ownerGradesOn, hasOwnerScore, parseOwnerScore, storedOwnerLabel, ownerLiftOf, scaleRoute, tuneStateRoute, overOwnerBudget, ownerFloorSql } from "./owner-grades.js"; // Owner grades 1-100, upward only (dark: OWNER_GRADES=on)
 
 // Exported for the /v1 auth walk (test/v1-auth-walk.test.js); no behaviour change.
@@ -180,6 +182,7 @@ export const ALLOW = {
   "GET /v1/rubric": ["grader", "admin"],
   "GET /v1/feed": ["app", "admin"],
   "POST /v1/feedback": ["app", "admin"],
+  "POST /v1/feedback/remove": ["app", "admin"], // LABEL_REMOVE (label-remove.js)
   "GET /v1/stats": ["grader", "app", "admin"],
   "GET /v1/brief": ["app", "admin"],
   "GET /v1/calendar": ["grader", "app", "admin"],
@@ -202,6 +205,7 @@ export const ALLOW = {
   "GET /v1/aux/labels": ["grader", "admin"],
   "GET /v1/aux/feed": ["app", "admin"],
   "POST /v1/aux/feedback": ["app", "admin"],
+  "POST /v1/aux/feedback/remove": ["app", "admin"], // LABEL_REMOVE (label-remove.js)
   "POST /v1/admin/aux-ingest": ["admin"],
   // Coverage-page signals read from news-monitor-db (SELECT only).
   "GET /v1/site-changes": ["app", "admin"],
@@ -550,7 +554,9 @@ async function feed(env, url, opts = {}) {
   const gradeJoin = `LEFT JOIN grades g ON g.id = ${shownId}`;
   const joinBinds = ticker ? [ticker] : [];
   // Labels belong to the grade shown: the item under the ticker it is shown for.
-  const LABEL_OF = "f.item_id = i.id AND f.ticker = COALESCE(g.ticker, i.ticker)";
+  // LABEL_REMOVE (label-live.js): a removed label row is skipped, so the card shows its earlier live label or none.
+  const removeOn = labelRemoveOn(env);
+  const LABEL_OF = `f.item_id = i.id AND f.ticker = COALESCE(g.ticker, i.ticker)${andLive(removeOn, "f", "coverage")}`;
   // order=newest (or pin_lead_hours=0) turns Lead pinning off.
   const pinParam = Number(q.get("pin_lead_hours") ?? PIN_LEAD_HOURS);
   const pinHours = q.get("order") === "newest" || toLabel ? 0 : Math.max(0, Math.min(24 * 30, Number.isFinite(pinParam) ? pinParam : PIN_LEAD_HOURS));
@@ -721,7 +727,8 @@ async function feed(env, url, opts = {}) {
     next = last.pinned ? -last.item_id : last.item_id;
   }
   const seg = segment === SEGMENT_ALL ? {} : { segment };
-  if (!fold) return json({ items: rows, next_before_id: next, raise_on: tuned, ...seg, ...await wideOut() });
+  const rm = removeOn ? { label_remove: "on" } : {};
+  if (!fold) return json({ items: rows, next_before_id: next, raise_on: tuned, ...rm, ...seg, ...await wideOut() });
   // DUP_FOLD: guard rows in the base order (not counted in limit; the cursor is the base rows'), then the fold.
   // dups_alone_cut: the guard-rows read hit its cap with more of them due on this page.
   const merged = alone?.length ? mergeGuardRows(rows, alone, { full: rows.length === limit, key: (r) => r.item_id }) : { items: rows, cut: false };
@@ -734,7 +741,7 @@ async function feed(env, url, opts = {}) {
     const dups = foldOf(folds, r.item_id, "coverage", { latest });
     if (dups) r.dups = dups;
   }
-  return json({ items, next_before_id: next, raise_on: tuned, ...(folds?.cut ? { dups_cut: true } : {}), ...(merged.cut ? { dups_alone_cut: true } : {}), ...seg,
+  return json({ items, next_before_id: next, raise_on: tuned, ...rm, ...(folds?.cut ? { dups_cut: true } : {}), ...(merged.cut ? { dups_alone_cut: true } : {}), ...seg,
     ...(latest ? { fold: "latest" } : {}), ...await wideOut() });
 }
 
@@ -793,14 +800,18 @@ async function feedback(env, body, who) {
   }
   const note = body?.note ? String(body.note).slice(0, 1000) : null;
   // The audit's before: the latest earlier label of this item under this ticker (a correction supersedes it).
-  const prev = await env.DB.prepare("SELECT id, label, reason FROM feedback WHERE item_id = ? AND ticker = ? ORDER BY id DESC LIMIT 1")
+  // LABEL_REMOVE: the label in force (a removed label is not the one superseded).
+  const prev = await env.DB.prepare(labelRemoveOn(env)
+    ? `SELECT f.id, f.label, f.reason FROM feedback f WHERE f.item_id = ? AND f.ticker = ?${andLive(true, "f", "coverage")} ORDER BY f.id DESC LIMIT 1`
+    : "SELECT id, label, reason FROM feedback WHERE item_id = ? AND ticker = ? ORDER BY id DESC LIMIT 1")
     .bind(itemId, labelTicker).first();
   const now = Date.now();
+  // Both inserts name the universe (lib.js universeOf, u1 today), as the column default would give it.
   const res = own
     ? await env.DB.prepare("INSERT INTO feedback (item_id, label, note, grade_id, ticker, reason, created_at, owner_score, universe_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
       .bind(itemId, label, note, grade?.id ?? null, labelTicker, why.reason, nowIso(now), own.owner_score, universeOf(who)).run()
-    : await env.DB.prepare("INSERT INTO feedback (item_id, label, note, grade_id, ticker, reason, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
-      .bind(itemId, label, note, grade?.id ?? null, labelTicker, why.reason, nowIso()).run();
+    : await env.DB.prepare("INSERT INTO feedback (item_id, label, note, grade_id, ticker, reason, created_at, universe_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+      .bind(itemId, label, note, grade?.id ?? null, labelTicker, why.reason, nowIso(), universeOf(who)).run();
   await audit(env.DB, who, {
     action: "label", target_kind: "coverage_item", target_id: `${itemId}:${labelTicker}`,
     before: prev ? { feedback_id: prev.id, label: prev.label, reason: prev.reason } : null,
@@ -829,7 +840,7 @@ async function labels(env, url, arm = null) {
        LEFT JOIN grades g ON g.id = f.grade_id
        LEFT JOIN grades cg ON cg.id = CASE WHEN f.ticker IS NULL OR f.ticker = i.ticker THEN i.grade_id
                                            ELSE (SELECT MAX(x.id) FROM grades x WHERE x.item_id = i.id AND x.ticker = f.ticker) END
-      WHERE f.id IN (SELECT MAX(id) FROM feedback GROUP BY item_id, ticker) AND f.created_at >= ?
+      WHERE f.id IN (${inForceIds(labelRemoveOn(env), "coverage")}) AND f.created_at >= ?
       ORDER BY f.id DESC LIMIT ?`,
   ).bind(since, limit).all()).results || [];
   if (!arm) return json({ labels: rows });
@@ -863,7 +874,7 @@ async function stats(env) {
   const lastRun = await env.DB.prepare("SELECT * FROM runs ORDER BY last_seen_at DESC LIMIT 1").first();
   const oldestPending = await env.DB.prepare(`SELECT MIN(nm_first_seen) AS t FROM items WHERE state IN ('pending','claimed') AND NOT ${HELD_SQL()} AND ticker IN ${IN_UNIVERSE}`).first();
   const labelCount = await env.DB.prepare(
-    `SELECT COUNT(DISTINCT f.item_id) AS n FROM feedback f JOIN items i ON i.id = f.item_id WHERE COALESCE(f.ticker, i.ticker) IN ${IN_UNIVERSE}`,
+    `SELECT COUNT(DISTINCT f.item_id) AS n FROM feedback f JOIN items i ON i.id = f.item_id WHERE COALESCE(f.ticker, i.ticker) IN ${IN_UNIVERSE}${andLive(labelRemoveOn(env), "f", "coverage")}`,
   ).first();
   const meta = Object.fromEntries(((await env.DB.prepare("SELECT key, value FROM meta").all()).results || []).map((r) => [r.key, r.value]));
   // The auxiliary block never takes the coverage stats down with it.
@@ -1020,6 +1031,8 @@ export default {
     if (url.pathname === "/p" || url.pathname.startsWith("/p/") || url.pathname.startsWith("/s/")) {
       return portal(request, env, url, { feedback: (b, w) => feedback(env, b, w), auxFeedback: (b, w) => auxFeedback(env, b, w),
         tickers: COVERED.tickers, muted: MUTED_SQL, wide: WIDE_LIST, ctx, recDecide: (b, w) => recDecide(env, b, w), recsOn: recsOn(env), ownerOn: ownerGradesOn(env),
+        // LABEL_REMOVE: the portal's Remove label control and its POST /p/api/label-remove (label-remove.js).
+        removeLabel: (k, b, w) => removeLabel(env, k, b, w), removeOn: labelRemoveOn(env),
         // The Coverage and Auxiliary tabs read the very handlers GET /v1/feed and /v1/aux/feed answer with (the app's data).
         feeds: ledgerDeps(env).feeds,
         // EARNINGS: /p/earnings reads the GET /v1/earnings handler (never a text body); its owner forms post to the action
@@ -1063,6 +1076,7 @@ export default {
       case "GET /v1/rubric": return ledgerRead(env, ctx, "rubric", url, rubric(url), who);
       case "GET /v1/feed": return feed(env, url);
       case "POST /v1/feedback": return feedback(env, await readJson(request), who);
+      case "POST /v1/feedback/remove": return removeLabel(env, "coverage", await readJson(request), who);
       case "GET /v1/stats": return stats(env);
       case "GET /v1/brief": return briefRoute(env, COVERED, url);
       case "GET /v1/calendar": {
@@ -1108,6 +1122,7 @@ export default {
       }
       case "GET /v1/aux/feed": return auxFeed(env, url);
       case "POST /v1/aux/feedback": return auxFeedback(env, await readJson(request), who);
+      case "POST /v1/aux/feedback/remove": return removeLabel(env, "aux", await readJson(request), who);
       case "POST /v1/admin/aux-ingest": return json(await auditRun(env, who, "aux-ingest", await ingestAux(env)));
       case "GET /v1/site-changes": return siteChanges(env, url);
       case "GET /v1/source-health": return sourceHealth(env);

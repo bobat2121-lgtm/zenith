@@ -60,7 +60,7 @@
       "SELECT id, ticker, grade_id FROM items WHERE id = ?",
       "SELECT id, ticker, score FROM grades WHERE id = ?",
       "SELECT id, label, reason FROM feedback WHERE item_id = ? AND ticker = ? ORDER BY id DESC LIMIT 1",
-      "INSERT INTO feedback (item_id, label, note, grade_id, ticker, reason, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO feedback (item_id, label, note, grade_id, ticker, reason, created_at, universe_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
       "INSERT INTO audit_log (at, actor, via, action, target_kind, target_id, before_json, after_json, request_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
      ]
     },
@@ -72,7 +72,7 @@
       "SELECT id, ticker, grade_id FROM items WHERE id = ?",
       "SELECT id, ticker, score FROM grades WHERE id = ?",
       "SELECT id, label, reason FROM feedback WHERE item_id = ? AND ticker = ? ORDER BY id DESC LIMIT 1",
-      "INSERT INTO feedback (item_id, label, note, grade_id, ticker, reason, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO feedback (item_id, label, note, grade_id, ticker, reason, created_at, universe_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
       "INSERT INTO audit_log (at, actor, via, action, target_kind, target_id, before_json, after_json, request_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
      ]
     },
@@ -84,7 +84,7 @@
       "SELECT id, ticker, grade_id FROM items WHERE id = ?",
       "SELECT id, ticker, score FROM grades WHERE id = ?",
       "SELECT id, label, reason FROM feedback WHERE item_id = ? AND ticker = ? ORDER BY id DESC LIMIT 1",
-      "INSERT INTO feedback (item_id, label, note, grade_id, ticker, reason, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO feedback (item_id, label, note, grade_id, ticker, reason, created_at, universe_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
       "INSERT INTO audit_log (at, actor, via, action, target_kind, target_id, before_json, after_json, request_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
      ]
     },
@@ -223,7 +223,7 @@
       "SELECT id, ticker, grade_id FROM items WHERE id = ?",
       "SELECT id, ticker, score FROM grades WHERE id = ?",
       "SELECT id, label, reason FROM feedback WHERE item_id = ? AND ticker = ? ORDER BY id DESC LIMIT 1",
-      "INSERT INTO feedback (item_id, label, note, grade_id, ticker, reason, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO feedback (item_id, label, note, grade_id, ticker, reason, created_at, universe_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
       "INSERT INTO audit_log (at, actor, via, action, target_kind, target_id, before_json, after_json, request_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
      ]
     },
@@ -235,7 +235,7 @@
       "SELECT id, ticker, grade_id FROM items WHERE id = ?",
       "SELECT id, ticker, score FROM grades WHERE id = ?",
       "SELECT id, label, reason FROM feedback WHERE item_id = ? AND ticker = ? ORDER BY id DESC LIMIT 1",
-      "INSERT INTO feedback (item_id, label, note, grade_id, ticker, reason, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO feedback (item_id, label, note, grade_id, ticker, reason, created_at, universe_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
       "INSERT INTO audit_log (at, actor, via, action, target_kind, target_id, before_json, after_json, request_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
      ]
     },
@@ -247,7 +247,7 @@
       "SELECT id, ticker, grade_id FROM items WHERE id = ?",
       "SELECT id, ticker, score FROM grades WHERE id = ?",
       "SELECT id, label, reason FROM feedback WHERE item_id = ? AND ticker = ? ORDER BY id DESC LIMIT 1",
-      "INSERT INTO feedback (item_id, label, note, grade_id, ticker, reason, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO feedback (item_id, label, note, grade_id, ticker, reason, created_at, universe_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
       "INSERT INTO audit_log (at, actor, via, action, target_kind, target_id, before_json, after_json, request_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
      ]
     },
@@ -259,7 +259,7 @@
       "SELECT id, ticker, grade_id FROM items WHERE id = ?",
       "SELECT id, ticker, score FROM grades WHERE id = ?",
       "SELECT id, label, reason FROM feedback WHERE item_id = ? AND ticker = ? ORDER BY id DESC LIMIT 1",
-      "INSERT INTO feedback (item_id, label, note, grade_id, ticker, reason, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO feedback (item_id, label, note, grade_id, ticker, reason, created_at, universe_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
       "INSERT INTO audit_log (at, actor, via, action, target_kind, target_id, before_json, after_json, request_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
      ]
     },

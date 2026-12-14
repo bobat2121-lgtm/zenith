@@ -91,7 +91,7 @@ export async function claudeVsYouCheck(c) {
   const detail = {};
   let numbered = 0;
   for (const pipeline of ["coverage", "aux"]) {
-    const rows = await monitorRows(c.db, pipeline);
+    const rows = await monitorRows(c.db, pipeline, "", c.labelLive !== false); // LABEL_REMOVE: removed labels skipped
     const v = vsYou(rows, pipeline);
     numbered += v.n;
     // The arm split: only when the arm log exists (migration applied); a missing table leaves it out.

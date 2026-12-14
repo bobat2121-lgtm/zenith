@@ -48,6 +48,7 @@ import { COVERED_NAMES } from "./rubric.generated.js";
 import { json, universeSql } from "./lib.js";
 import { parseRange } from "./portal-html.js";
 import { notShownOn, fullWhyOn } from "./view-switches.js"; // NOT_SHOWN, FULL_WHY
+import { andLive, labelRemoveOn } from "./label-live.js"; // LABEL_REMOVE: a removed label is skipped
 
 export const SEARCH_DEFAULT_RANGE = "30d";
 export const SEARCH_MAX_DAYS = 90;
@@ -561,12 +562,14 @@ export async function searchRows(env, params, deps = {}) {
   const labels = new Map();
   if (shown.length) {
     const ids = (p) => JSON.stringify(shown.filter((r) => r.pipeline === p).map((r) => r.item_id));
+    // LABEL_REMOVE: removed rows leave before each arm's LIMIT; the first live row per key wins.
+    const live = labelRemoveOn(env);
     const r = await env.DB.prepare(
       `SELECT * FROM (SELECT 'coverage' AS pipeline, id, item_id, ticker, label FROM feedback
-         WHERE item_id IN (SELECT value FROM json_each(?1)) ORDER BY id DESC LIMIT ${LABEL_ROWS})
+         WHERE item_id IN (SELECT value FROM json_each(?1))${andLive(live, "feedback", "coverage")} ORDER BY id DESC LIMIT ${LABEL_ROWS})
        UNION ALL
        SELECT * FROM (SELECT 'aux' AS pipeline, id, item_id, '' AS ticker, label FROM aux_feedback
-         WHERE item_id IN (SELECT value FROM json_each(?2)) ORDER BY id DESC LIMIT ${LABEL_ROWS})
+         WHERE item_id IN (SELECT value FROM json_each(?2))${andLive(live, "aux_feedback", "aux")} ORDER BY id DESC LIMIT ${LABEL_ROWS})
        ORDER BY pipeline, id DESC`,
     ).bind(ids("coverage"), ids("aux")).all();
     cost.statements++;

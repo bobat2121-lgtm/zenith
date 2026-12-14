@@ -43,13 +43,20 @@ async function frozen(fn) {
   try { return await fn(); } finally { uuid.mock.restore(); mock.timers.reset(); }
 }
 
+// Since the base commit the label-only feedback insert names its universe_id (u1, the value the column default
+// gave). With "u1" as its last bind it is logged as the base statement, so the base digests below still hold;
+// any other universe is logged as run, and the digest no longer matches.
+const NAMED_INSERT = "INSERT INTO feedback (item_id, label, note, grade_id, ticker, reason, created_at, universe_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)";
+const BASE_INSERT = "INSERT INTO feedback (item_id, label, note, grade_id, ticker, reason, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)";
+const asBase = (sql, args) => (sql === NAMED_INSERT && args?.at(-1) === "u1" ? [BASE_INSERT, args.slice(0, -1)] : [sql, args]);
+
 // Records every statement run (SQL and binds) and every batch.
 function recorded(d) {
   const log = [];
   const wrap = (st) => ({ sql: st.sql, args: st.args, raw: st, bind: (...a) => wrap(st.bind(...a)),
-    all: () => { log.push([st.sql, st.args]); return st.all(); },
-    first: (c) => { log.push([st.sql, st.args]); return st.first(c); },
-    run: () => { log.push([st.sql, st.args]); return st.run(); } });
+    all: () => { log.push(asBase(st.sql, st.args)); return st.all(); },
+    first: (c) => { log.push(asBase(st.sql, st.args)); return st.first(c); },
+    run: () => { log.push(asBase(st.sql, st.args)); return st.run(); } });
   return { log, db: d.db, exec: (s) => d.exec(s), prepare: (sql) => wrap(d.prepare(sql)),
     batch: (stmts) => { log.push(["batch", stmts.map((s) => [s.sql, s.args])]); return d.batch(stmts.map((s) => s.raw ?? s)); } };
 }
@@ -103,7 +110,7 @@ function auxLabel(env, itemId, lbl, at, owner = null) {
 // lift), and unlabelled cards in and before Today's range.
 function seed(A, B, extra = {}) {
   serial = 0;
-  const env = sessionEnv(extra);
+  const env = sessionEnv({ LABEL_REMOVE: "off", ...extra }); // LABEL_REMOVE=off: the base's label reads (label removal: test/label-remove.test.js)
   const c = {}, a = {};
   const add = (k, over, score) => { c[k] = item(env, { ticker: A, ...over }); if (score !== undefined) grade(env, c[k], score); return c[k]; };
   add("r40", { nm_first_seen: ago(5 * DAY) }, 40); label(env, c.r40, "medium", ago(4 * DAY));

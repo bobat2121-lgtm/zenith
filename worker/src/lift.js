@@ -23,10 +23,13 @@
 // this module): the label reads add f.owner_score (LIFT_LABELS_OWNER_SQL), and a row carrying an
 // owner grade o counts as a raise when o is above the score the owner saw, s, with residual
 // min(o - s, 20), whatever its label; o <= s is never a raise. Off: today's reads and results.
-// Imports tune-math.js, raise.js and lib.js only (the portal import rule, S18).
+// Label removal (LABEL_REMOVE, on unless "off"; label-live.js): the label reads and the preview's unlabelled test skip a
+// removed label row, so the newest live row per card is the one in force. Off: the earlier reads.
+// Imports tune-math.js, raise.js, lib.js and label-live.js only (the portal import rule, S18).
 import { TUNE, residualOf, gradesInForce, scopeOffset, round1 } from "./tune-math.js";
 import { RAISE_RANK, raiseWarnOnce } from "./raise.js";
 import { json, nowIso, HELD_SQL, auxBandShownSql } from "./lib.js";
+import { andLive, labelRemoveOn } from "./label-live.js";
 
 // The one universe the label reads use until lib.js universeOf exists (phase 4).
 export const LIFT_UNIVERSE = "u1";
@@ -50,24 +53,26 @@ export const LIFT_PARAMS = Object.freeze({ k: TUNE.K, cap_source: TUNE.CAP.sourc
 // For owner-grades.js, which reads the lift through this module only.
 export { TUNE, round1 };
 
-// L1, L2: the label rows of the last MAX_AGE_DAYS (?1), with the score of the grade the owner saw.
-export const LIFT_LABELS_SQL = Object.freeze({
-  coverage: `SELECT /* gl-c */ f.id, f.item_id, f.ticker, f.label, f.created_at, f.grade_id, g.score, i.source_key
+// L1, L2: the label rows of the last MAX_AGE_DAYS (?1), with the score of the grade the owner saw. owner: with
+// f.owner_score; live (LABEL_REMOVE on, the default): a removed label row is left out before the LIMIT, so
+// gradesInForce takes the newest live row per card.
+const liftLabels = (owner, live) => Object.freeze({
+  coverage: `SELECT /* gl-c */ f.id, f.item_id, f.ticker, f.label,${owner ? " f.owner_score," : ""} f.created_at, f.grade_id, g.score, i.source_key
   FROM feedback f JOIN items i ON i.id = f.item_id LEFT JOIN grades g ON g.id = f.grade_id
- WHERE f.created_at >= ?1 AND f.universe_id = '${LIFT_UNIVERSE}' ORDER BY f.id DESC LIMIT ${LIFT_LABEL_LIMIT}`,
-  aux: `SELECT /* gl-c */ f.id, f.item_id, f.label, f.created_at, f.grade_id, g.score, i.source_key, i.entity_key
+ WHERE f.created_at >= ?1 AND f.universe_id = '${LIFT_UNIVERSE}'${andLive(live, "f", "coverage")} ORDER BY f.id DESC LIMIT ${LIFT_LABEL_LIMIT}`,
+  aux: `SELECT /* gl-c */ f.id, f.item_id, f.label,${owner ? " f.owner_score," : ""} f.created_at, f.grade_id, g.score, i.source_key, i.entity_key
   FROM aux_feedback f JOIN aux_items i ON i.id = f.item_id LEFT JOIN aux_grades g ON g.id = f.grade_id
- WHERE f.created_at >= ?1 AND f.universe_id = '${LIFT_UNIVERSE}' ORDER BY f.id DESC LIMIT ${LIFT_LABEL_LIMIT}`,
+ WHERE f.created_at >= ?1 AND f.universe_id = '${LIFT_UNIVERSE}'${andLive(live, "f", "aux")} ORDER BY f.id DESC LIMIT ${LIFT_LABEL_LIMIT}`,
 });
+export const LIFT_LABELS_SQL = liftLabels(false, true);
 // The same reads with the owner's 1-100 grade (OWNER_GRADES=on only; it needs migration 0027).
-export const LIFT_LABELS_OWNER_SQL = Object.freeze({
-  coverage: `SELECT /* gl-c */ f.id, f.item_id, f.ticker, f.label, f.owner_score, f.created_at, f.grade_id, g.score, i.source_key
-  FROM feedback f JOIN items i ON i.id = f.item_id LEFT JOIN grades g ON g.id = f.grade_id
- WHERE f.created_at >= ?1 AND f.universe_id = '${LIFT_UNIVERSE}' ORDER BY f.id DESC LIMIT ${LIFT_LABEL_LIMIT}`,
-  aux: `SELECT /* gl-c */ f.id, f.item_id, f.label, f.owner_score, f.created_at, f.grade_id, g.score, i.source_key, i.entity_key
-  FROM aux_feedback f JOIN aux_items i ON i.id = f.item_id LEFT JOIN aux_grades g ON g.id = f.grade_id
- WHERE f.created_at >= ?1 AND f.universe_id = '${LIFT_UNIVERSE}' ORDER BY f.id DESC LIMIT ${LIFT_LABEL_LIMIT}`,
-});
+export const LIFT_LABELS_OWNER_SQL = liftLabels(true, true);
+// Their LABEL_REMOVE=off forms: the text before label removal (no read of label_removals).
+export const LIFT_LABELS_OFF_SQL = liftLabels(false, false);
+export const LIFT_LABELS_OWNER_OFF_SQL = liftLabels(true, false);
+// liftLabelsSql({ owner, live }) -> the label reads of that mode.
+export const liftLabelsSql = ({ owner = false, live = true } = {}) =>
+  (owner ? (live ? LIFT_LABELS_OWNER_SQL : LIFT_LABELS_OWNER_OFF_SQL) : (live ? LIFT_LABELS_SQL : LIFT_LABELS_OFF_SQL));
 // OWNER_GRADES exactly "on" (owner-grades.js ownerGradesOn, written inline to keep this module's imports).
 const ownerMode = (env) => env?.OWNER_GRADES === "on";
 
@@ -222,12 +227,13 @@ const cache = new WeakMap();
 export async function loadLift(env, { now = Date.now() } = {}) {
   const db = env?.DB;
   if (!db || typeof db !== "object" || !UNIVERSE_OK) return null;
-  const mode = ownerMode(env) ? "on" : "off";
+  const live = labelRemoveOn(env);
+  const mode = `${ownerMode(env) ? "on" : "off"}${live ? "" : "+removals-off"}`;
   const hit = cache.get(db)?.[mode];
   if (hit && now >= hit.at && now - hit.at < LIFT_CACHE_MS) return hit.lift;
   try {
     const since = nowIso(now - TUNE.MAX_AGE_DAYS * DAY);
-    const sql = mode === "on" ? LIFT_LABELS_OWNER_SQL : LIFT_LABELS_SQL;
+    const sql = liftLabelsSql({ owner: ownerMode(env), live });
     const cov = await db.prepare(sql.coverage).bind(since).all();
     const aux = await db.prepare(sql.aux).bind(since).all();
     const lift = buildLift({ coverage: cov?.results || [], aux: aux?.results || [] }, { now });
@@ -248,7 +254,7 @@ export async function loadLift(env, { now = Date.now() } = {}) {
 // The unary + on the IN columns keeps the planner on the first-seen index inside the window.
 const muteSql = (muted) => (typeof muted === "string" && muted ? `AND i.source_key NOT IN ${muted}` : "");
 const demotedCol = (demoted) => (typeof demoted === "string" && demoted ? `(i.source_key IN ${demoted})` : "0");
-export function previewWindowSql(pipeline, { muted, demoted } = {}) {
+export function previewWindowSql(pipeline, { muted, demoted, live = true } = {}) {
   return pipeOf(pipeline) === "aux"
     ? `SELECT /* gl-c */ i.id AS item_id, i.entity_key, i.source_key, g.score, ${demotedCol(demoted)} AS demoted
   FROM aux_items i JOIN aux_grades g ON g.id = i.grade_id
@@ -257,7 +263,7 @@ export function previewWindowSql(pipeline, { muted, demoted } = {}) {
    AND NOT ${HELD_SQL("i.")}
    AND ${auxBandShownSql("i", "g.band")}
    ${muteSql(muted)}
-   AND NOT EXISTS (SELECT 1 FROM aux_feedback f WHERE f.item_id = i.id)
+   AND NOT EXISTS (SELECT 1 FROM aux_feedback f WHERE f.item_id = i.id${andLive(live, "f", "aux")})
  ORDER BY i.nm_first_seen DESC LIMIT ${WINDOW_LIMIT}`
     : `SELECT /* gl-c */ i.id AS item_id, i.ticker, i.source_key, g.score, ${demotedCol(demoted)} AS demoted
   FROM items i JOIN grades g ON g.id = i.grade_id
@@ -265,7 +271,7 @@ export function previewWindowSql(pipeline, { muted, demoted } = {}) {
    AND (i.source_key IN (SELECT value FROM json_each(?2)) OR +i.ticker IN (SELECT value FROM json_each(?3)))
    AND NOT ${HELD_SQL("i.")}
    ${muteSql(muted)}
-   AND NOT EXISTS (SELECT 1 FROM feedback f WHERE f.item_id = i.id AND f.ticker = g.ticker)
+   AND NOT EXISTS (SELECT 1 FROM feedback f WHERE f.item_id = i.id AND f.ticker = g.ticker${andLive(live, "f", "coverage")})
  ORDER BY i.nm_first_seen DESC LIMIT ${WINDOW_LIMIT}`;
 }
 
@@ -288,7 +294,8 @@ export async function liftPreview(env, url, deps = {}) {
   const since = nowIso(now - (TUNE.MAX_AGE_DAYS + 1) * DAY);
   const rows = {};
   // With OWNER_GRADES=on the owner-grade reads, so the preview measures the lift the views use.
-  const sql = ownerMode(env) ? LIFT_LABELS_OWNER_SQL : LIFT_LABELS_SQL;
+  const live = labelRemoveOn(env);
+  const sql = liftLabelsSql({ owner: ownerMode(env), live });
   for (const p of ["coverage", "aux"]) rows[p] = UNIVERSE_OK ? (await db.prepare(sql[p]).bind(since).all()).results || [] : [];
   const lift = buildLift(rows, { now });
   const dayAgo = now - DAY;
@@ -310,7 +317,7 @@ export async function liftPreview(env, url, deps = {}) {
     const keys = (kind) => [...new Set([...lift[p][kind].keys(), ...before[p][kind].keys()])];
     const sources = keys("source"), companies = keys("company");
     if (!sources.length && !companies.length) continue;
-    const res = await db.prepare(previewWindowSql(p, deps)).bind(nowIso(now - days * DAY), JSON.stringify(sources), JSON.stringify(companies)).all();
+    const res = await db.prepare(previewWindowSql(p, { ...deps, live })).bind(nowIso(now - days * DAY), JSON.stringify(sources), JSON.stringify(companies)).all();
     for (const r of res.results || []) {
       if (p === "coverage" && universe && !universe.has(r.ticker)) continue;
       const card = { pipeline: p, label: null, score: r.score, source_key: r.source_key, ticker: r.ticker, entity_key: r.entity_key };

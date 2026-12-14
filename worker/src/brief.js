@@ -16,6 +16,13 @@ import { briefCatalysts, councilOutcomes, runtimeEntries, upcoming, occurrences 
 // Phase 3 Part E: the competitor and industry sections (sections: "full" only).
 import { briefSections } from "./brief-sections.js";
 
+// Label removal (LABEL_REMOVE, on unless "off"): the brief's label reads skip a removed label row. The switch and the
+// fragment are label-live.js's labelRemoveOn and liveSql, written here as literals so the brief's import closure
+// stays the same (test/label-remove.test.js pins them equal). live false: the earlier text.
+export const briefRemovalsOn = (env) => String(env?.LABEL_REMOVE ?? "").trim().toLowerCase() !== "off";
+export const briefLive = (live, a, p) => (live === true
+  ? ` AND NOT EXISTS (SELECT 1 FROM label_removals lr_ WHERE lr_.pipeline = '${p === "aux" ? "aux" : "coverage"}' AND lr_.feedback_id = ${a}.id)` : "");
+
 // Cloudflare numbers weekdays 1 = Sunday to 7 = Saturday, so the Monday cron uses
 // the day name, which means Monday in every cron dialect.
 export const REPORT_CRONS = ["0 11,12 * * *", "30 21,22 * * *", "0 12,13 * * mon"];
@@ -86,11 +93,11 @@ async function newsHealth(env, covered) {
 // Three unlabelled items worth the analyst's time: the top grade, the one
 // nearest the Digest line, and one graded with little evidence.
 // tickers: the covered universe (a dropped name never reaches the brief); null keeps all.
-export async function pickToLabel(db, now, n = 3, tickers = null) {
+export async function pickToLabel(db, now, n = 3, tickers = null, live = false) {
   const rows = (await db.prepare(
     `SELECT i.id AS item_id, i.ticker, i.title, i.url, g.score, g.band, g.confidence, g.read_source
        FROM items i JOIN grades g ON g.id = i.grade_id
-      WHERE i.nm_first_seen >= ? AND g.score IS NOT NULL AND NOT EXISTS (SELECT 1 FROM feedback f WHERE f.item_id = i.id)
+      WHERE i.nm_first_seen >= ? AND g.score IS NOT NULL AND NOT EXISTS (SELECT 1 FROM feedback f WHERE f.item_id = i.id${briefLive(live, "f", "coverage")})
         AND NOT ${movedOffSql("i")}
         ${tickers ? "AND i.ticker IN (SELECT value FROM json_each(?))" : ""}
       ORDER BY g.score DESC, i.id DESC LIMIT 300`,
@@ -184,7 +191,7 @@ export async function buildBrief(env, covered, { from, to, now = Date.now(), kin
       graded_in_window: gradedInWindow?.n || 0,
       news_monitor: await newsHealth(env, covered),
     },
-    to_label: await pickToLabel(db, now, 3, tickers),
+    to_label: await pickToLabel(db, now, 3, tickers, briefRemovalsOn(env)),
     ...full,
   };
 }
@@ -377,20 +384,22 @@ function calibrationOf(rows, weekFrom, labelledThisWeek, by) {
 // Coverage calibration at the top level (the Monday report renders it), with
 // the auxiliary names' (aux_feedback against aux_grades, by entity) under aux
 // and the analyst's reason codes (migration 0011) over both under reasons.
-export async function buildCalibration(db, { now = Date.now() } = {}) {
+export async function buildCalibration(db, { now = Date.now(), live = false } = {}) {
   const weekFrom = nowIso(now - 7 * DAY_MS);
   const rows = (await db.prepare(
     `SELECT f.id, f.item_id, f.label, f.reason, f.created_at, g.score, g.band, COALESCE(g.ticker, i.ticker) AS ticker, i.title
        FROM feedback f JOIN items i ON i.id = f.item_id LEFT JOIN grades g ON g.id = f.grade_id
-      WHERE f.id IN (SELECT MAX(id) FROM feedback GROUP BY item_id)`,
+      WHERE f.id IN (SELECT MAX(id) FROM feedback${live ? ` WHERE${briefLive(true, "feedback", "coverage").slice(4)}` : ""} GROUP BY item_id)`,
   ).all()).results || [];
-  const labelled = await db.prepare("SELECT COUNT(DISTINCT item_id) AS n FROM feedback WHERE created_at >= ?").bind(weekFrom).first();
+  const labelled = await db.prepare(live ? `SELECT COUNT(DISTINCT f.item_id) AS n FROM feedback f WHERE f.created_at >= ?${briefLive(true, "f", "coverage")}`
+    : "SELECT COUNT(DISTINCT item_id) AS n FROM feedback WHERE created_at >= ?").bind(weekFrom).first();
   const auxRows = (await db.prepare(
     `SELECT f.id, f.item_id, f.label, f.reason, f.created_at, g.score, g.band, COALESCE(g.entity, i.entity_name) AS entity, i.title
        FROM aux_feedback f JOIN aux_items i ON i.id = f.item_id LEFT JOIN aux_grades g ON g.id = f.grade_id
-      WHERE f.id IN (SELECT MAX(id) FROM aux_feedback GROUP BY item_id)`,
+      WHERE f.id IN (SELECT MAX(id) FROM aux_feedback${live ? ` WHERE${briefLive(true, "aux_feedback", "aux").slice(4)}` : ""} GROUP BY item_id)`,
   ).all()).results || [];
-  const auxLabelled = await db.prepare("SELECT COUNT(DISTINCT item_id) AS n FROM aux_feedback WHERE created_at >= ?").bind(weekFrom).first();
+  const auxLabelled = await db.prepare(live ? `SELECT COUNT(DISTINCT f.item_id) AS n FROM aux_feedback f WHERE f.created_at >= ?${briefLive(true, "f", "aux")}`
+    : "SELECT COUNT(DISTINCT item_id) AS n FROM aux_feedback WHERE created_at >= ?").bind(weekFrom).first();
   const reasons = {};
   for (const r of [...rows, ...auxRows]) if (r.reason) reasons[r.reason] = (reasons[r.reason] || 0) + 1;
   return {
@@ -473,7 +482,7 @@ export async function runSlot(env, covered, slot, { now = Date.now(), fetchImpl 
       let windowFrom = null;
       const windowTo = nowIso(now);
       if (slot.kind === "calibration") {
-        contents = renderCalibration(await buildCalibration(db, { now }));
+        contents = renderCalibration(await buildCalibration(db, { now, live: briefRemovalsOn(env) }));
       } else {
         windowFrom = await lastBriefEnd(db, now, { slotAt: slot.at ?? now });
         contents = renderBrief(await buildBrief(env, covered, { from: windowFrom, to: windowTo, now, kind: slot.kind }),
@@ -560,7 +569,7 @@ export async function calendarRoute(env, covered, url) {
 // brief's import closure stays as it is). renderCalibration renders either.
 export async function calibrationRoute(env, role = null, honest = null) {
   const build = role !== "grader" && typeof honest === "function" ? honest : buildCalibration;
-  const c = await build(env.DB, { now: Date.now() });
+  const c = await build(env.DB, { now: Date.now(), live: briefRemovalsOn(env) });
   const { aux, reasons, ...coverage } = c;
   return json({ generated_at: c.generated_at, week_from: c.week_from, coverage: { ...coverage, text: renderCalibration(c) }, aux, reasons });
 }

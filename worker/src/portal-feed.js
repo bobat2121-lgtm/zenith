@@ -294,7 +294,7 @@ function feedView(key) {
     const fetched = items.filter((it) => !it?.dup_check).length;
     const cards = grouped(items, st.mode, now, (it) => {
       const c = cardOf(it, page.kind);
-      return html`${itemCard(c.row, { kind: page.kind, now, extra: c.extra, returnTo, grade: ctx.grade })}${dupsBlock(it, page.kind, now)}`;
+      return html`${itemCard(c.row, { kind: page.kind, now, extra: c.extra, returnTo, grade: ctx.grade, remove: vctx.remove === true })}${dupsBlock(it, page.kind, now)}`;
     });
     // The wide view past MAX_LIMIT: Older, the next cards after the last one on the feed's cursor (every row reachable).
     const next = Number(data.next_before_id);
