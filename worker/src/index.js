@@ -38,9 +38,17 @@
 //   dedup : exact-key story copies are stored skipped 'story_dup' at ingest (story.js; secret STORY_DEDUP=off
 //           holds nothing); once a UTC day the 00:00 tick promotes orphaned copies (budget.js storyOrphans)
 //   replay: the golden-set replay (replay.js; phase 2): grader POST /v1/replay/claim, POST /v1/replay/grades
-//           (idle runs only, own caps REPLAY_DAILY 20 and REPLAY_WEEKLY 100; never a live grade);
+//           (after a run's live passes, REPLAY_TAIL; own caps REPLAY_DAILY 20 and REPLAY_WEEKLY 100 until one run
+//           is measured, then raised by secret (planned 400 and 2800), batch REPLAY_BATCH 20;
+//           several tests at once, each with its own item copy, REPLAY_MANY and migration 0056; never a live grade);
 //           app GET /v1/replay (counts and a verdict); admin POST /v1/admin/replay {action: arm|abort},
 //           POST /v1/admin/golden (the golden set; expectations live only in zenith-db)
+//   packs : sealed rubric copies (packs.js; migrations 0054, 0055; REPLAY_PACKS, on unless "off"): grader
+//           GET /v1/replay/pack?version= (one verified copy for the CLI); admin GET /v1/admin/packs (the list),
+//           POST /v1/admin/packs (store a branch copy, or {store: "bundle"} the deployed bundle)
+//   compare: automatic old-versus-new checks, per-item noise, the daily sentinel, the 48/72-hour watches (compare.js;
+//           migration 0057; COMPARE_CHECKS off|dry|on, COMPARE_SENTINEL, COMPARE_WATCH, all off by default): admin
+//           GET /v1/compare, POST /v1/admin/compare {action: noise|check|watch|abort}; the cron step after the answer key
 //   portal: /p/* (the phone and desktop portal behind its own sign-in gate) and /s/* (its public
 //           manifest and icons; no data); portal.js. /p never reaches the bearer-token roles below
 //   ledger: fail-open records of every claim, grade and grader read (ledger.js; migration 0030);
@@ -110,6 +118,7 @@ import { wideAsked, wideLowSql, wideGradeLowSql, wideCountSql, wideCountOf, WIDE
 import { parseSegment, segmentTickers, segmentShownGradeSql, ALL as SEGMENT_ALL } from "./segments.js";
 // Phase 2: the golden-set replay harness (migration 0018).
 import { replayClaim, replaySubmit, replayRoute, adminReplay, goldenLoad } from "./replay.js";
+import { packRoute, packsList, packsUpload } from "./packs.js"; // Evaluation redesign step 2: sealed rubric copies
 // Phase 2: the read-time rarity class (rarity.js); nothing is stored.
 import { rareRoute } from "./rarity.js";
 // Phase 3 Part E: the stored weekday brief (migration 0022, brief_days).
@@ -155,6 +164,7 @@ import { earningsOn } from "./earnings-mode.js";
 import { earningsClaim, earningsSummary, earningsRoute } from "./earnings-api.js"; // EARNINGS: the routine's claim and summary routes, the read route
 import { earningsActionRoute, earningsAction } from "./earnings-actions.js"; // EARNINGS: the owner's actions on an event (also the portal's)
 import { logoAdmin } from "./logo-admin.js"; // Eclipse: approve a portal logo (admin); the portal reads them (portal-logo.js)
+import { compareTick, compareRoute, compareAdmin } from "./compare.js"; // Evaluation step 4: automatic checks, noise, sentinel, watches (off unless COMPARE_CHECKS / COMPARE_SENTINEL / COMPARE_WATCH)
 import { answerKeyTick, isAnswerKeyTick } from "./answer-key.js"; // the owner's answer key, record only (never read by a grader route)
 import { buildHonestCalibration } from "./owner-monitor.js"; // the honest calibration for the app and admin (GET /v1/calibration)
 import { lessonArm, lessonsBlock, logArm, numberedOf } from "./owner-number.js"; // OWNER_NUMBER: the owner's number on the grader's lessons (off: today's label routes)
@@ -231,12 +241,17 @@ export const ALLOW = {
   "POST /v1/admin/ledger": ["admin"],
   "GET /v1/ledger": ["app", "admin"],
   // Phase 2: the golden-set replay (replay.js). The grader claims and grades frozen
-  // test items in idle runs; the app sees counts and a verdict only.
+  // test items after a run's live passes (REPLAY_TAIL); the app sees counts and a verdict only.
   "POST /v1/replay/claim": ["grader", "admin"],
   "POST /v1/replay/grades": ["grader", "admin"],
   "GET /v1/replay": ["app", "admin"],
   "POST /v1/admin/replay": ["admin"],
   "POST /v1/admin/golden": ["admin"],
+  "GET /v1/replay/pack": ["grader", "admin"], // sealed rubric copies (packs.js): one verified copy for the CLI
+  "GET /v1/admin/packs": ["admin"],
+  "GET /v1/compare": ["admin"], // automatic checks (compare.js): checks, noise, watches, alerts; codes and counts only
+  "POST /v1/admin/compare": ["admin"], // automatic checks: {action: noise | check | watch | abort}
+  "POST /v1/admin/packs": ["admin"],
   "GET /v1/admin/replay-ground": ["admin"], // GROUND_REPLAY: one replay's grounding arm and counts, never a text (ground-replay.js)
   // Phase 2: rare finds (register and original rows at or above a score floor; rarity.js).
   "GET /v1/rare": ["app", "admin"],
@@ -250,7 +265,7 @@ export const ALLOW = {
   "GET /v1/admin/doc": ["admin"], // Document store (DOC_STORE): a stored document's metadata, never its text (doc-store.js)
   "GET /v1/admin/trust": ["admin"], // Trust texts: one grade's text classes, counts and short hashes, never a text (trust-texts.js)
   "POST /v1/more": ["grader", "admin"], // the more route (MORE_READS): windows of a claimed item's stored document
-  "POST /v1/admin/golden-docs": ["admin"], // Golden documents: capture for a grounding replay; 409 while a replay is armed (golden-docs.js)
+  "POST /v1/admin/golden-docs": ["admin"], // Golden documents: capture for a grounding replay; 409 while a replay armed before item copies (0056) runs (golden-docs.js)
   "GET /v1/admin/earnings": ["admin"],              // EARNINGS: watch list, hosts, candidates, events (earnings-admin.js; works with EARNINGS off)
   "POST /v1/admin/earnings": ["admin"],             // EARNINGS: watch seed/upsert, host resume, rescan, probe, tick (earnings-admin.js)
   "POST /v1/earnings/claim": ["earnings", "admin"], // EARNINGS: an event's texts under a 30-minute lease (earnings-api.js; the only route that returns a text)
@@ -1148,6 +1163,11 @@ export default {
       case "GET /v1/replay": return replayRoute(env, url, role);
       case "POST /v1/admin/replay": return adminReplay(env, await readJson(request), who);
       case "POST /v1/admin/golden": return goldenLoad(env, await readJson(request), who);
+      case "GET /v1/replay/pack": return packRoute(env, url); // sealed rubric copies (packs.js)
+      case "GET /v1/admin/packs": return packsList(env);
+      case "GET /v1/compare": return compareRoute(env, url); // automatic checks (compare.js), read-only
+      case "POST /v1/admin/compare": return compareAdmin(env, await readJson(request), who); // arms tests only (replay.js armTest)
+      case "POST /v1/admin/packs": return packsUpload(env, await readJson(request), who);
       case "GET /v1/admin/replay-ground": return replayGroundRoute(env, url); // GROUND_REPLAY report (read-only)
       case "GET /v1/rare": return rareRoute(env, url, { muted: MUTED_SQL, universe: IN_UNIVERSE });
       case "GET /v1/search": return searchRoute(env, url, { tickers: COVERED.tickers, muted: MUTED_SQL });
@@ -1228,6 +1248,9 @@ export default {
         const r = await answerKeyTick(env, { now: event.scheduledTime });
         if (r.ran) console.log("answer key", JSON.stringify(r));
       }
+      // Evaluation step 4: automatic checks, the daily sentinel and the watches (compare.js); every switch off (the default): no statement and no log.
+      try { const r = await compareTick(env, { now: event.scheduledTime }); if (r.ran && r.changed) console.log("compare", JSON.stringify(r)); }
+      catch (e) { console.warn("compare unavailable", String(e?.message || e).slice(0, 200)); }
       // EARNINGS: earnings release detection, transcript polling and routine fires (earnings-tick.js): silent, bounded, fail-open; off unless EARNINGS is detect or summarize.
       try { const r = await earningsTick(env, { now: event.scheduledTime }); if (r.ran && r.changed) console.log("earnings", JSON.stringify(r)); }
       catch (e) { console.warn("earnings unavailable", String(e?.message || e).slice(0, 200)); }

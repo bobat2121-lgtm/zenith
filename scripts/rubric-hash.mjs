@@ -1,7 +1,7 @@
 // The coverage rubric's inputs and its content hash, in one place (phase 2,
 // golden-set replay). scripts/build-rubric.mjs, grader/zenith.mjs (replay-claim)
 // and the tests all import it, so the Worker bundle, the build and the
-// routine's checkout compute one RUBRIC_VERSION. Pure Node: no Worker imports.
+// routine's checkout compute one RUBRIC_VERSION. Node, plus the pure worker/src/rubric-text.js.
 //
 //   loadRubric(root)                    the live files under <root>/rubric
 //   loadRubric(root, { overlay: true }) the live files with each file found in
@@ -9,33 +9,22 @@
 //                                       companies/<T>.md) put in their place,
 //                                       and MATCH rebuilt from the merged sheets
 //   versionOf(set)                      "r-" + 12 hex of the hash
+//   versionOfParts(parts)               the same hash of a stored copy's parts
+//                                       ({ core, companies, peers, matchText }),
+//                                       as the grader CLI verifies a sealed copy
 //
 // The hash reads text with "\r\n" normalized to "\n", which is byte-identical
 // for the LF files in the repo and gives a Windows checkout the same version.
+// The hashed string and the front-matter reader live in worker/src/rubric-text.js
+// (no imports), so the Worker hashes a stored copy the same way (packs.js).
 import { readFileSync, readdirSync, existsSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
+import { lf, frontMatter, frontMatterSpan, versionText } from "../worker/src/rubric-text.js";
 
+export { frontMatter, frontMatterSpan };
 export const CANDIDATE_DIR = "candidate";
-const lf = (s) => String(s ?? "").replace(/\r\n/g, "\n");
 const read = (p) => (existsSync(p) ? readFileSync(p, "utf8") : "");
-
-// The sheet's front-matter text: a leading --- block (optionally inside a
-// ```yaml fence) or a ```yaml fence near the top (core.md section 12).
-export function frontMatter(md) {
-  const span = frontMatterSpan(md);
-  return span ? lf(md).slice(span.start, span.end) : null;
-}
-
-// Where the front-matter text sits in the LF-normalized sheet: { start, end }.
-export function frontMatterSpan(md) {
-  const text = lf(md);
-  const dashed = /^(?:```ya?ml\n)?---\n([\s\S]*?)\n---/.exec(text);
-  const m = dashed || /```ya?ml\n([\s\S]*?)\n```/.exec(text.slice(0, 20000));
-  if (!m) return null;
-  const start = m.index + m[0].length - 4 - m[1].length;
-  return { start, end: start + m[1].length };
-}
 
 // Title-match lists for counterparty ingest: each sheet's unconditional,
 // case-insensitive `terms` (entries marked case: sensitive or carrying a
@@ -138,12 +127,11 @@ export function loadRubric(root, { overlay = false } = {}) {
 // The hash of build-rubric.mjs (core, then each sheet, then peers, then MATCH),
 // on LF-normalized text.
 export function versionOf({ core, companies, peers, MATCH }) {
+  return versionOfParts({ core, companies, peers, matchText: JSON.stringify(MATCH) });
+}
+export function versionOfParts({ core, companies, peers, matchText }) {
   if (!core) return "r-none";
-  const hash = createHash("sha256").update(lf(core));
-  for (const [t, md] of Object.entries(companies)) hash.update(`\n#${t}\n`).update(lf(md));
-  hash.update("\n#PEERS\n").update(lf(peers));
-  hash.update("\n#MATCH\n").update(JSON.stringify(MATCH));
-  return "r-" + hash.digest("hex").slice(0, 12);
+  return "r-" + createHash("sha256").update(versionText({ core, companies, peers, matchText })).digest("hex").slice(0, 12);
 }
 
 export const sha256 = (text) => createHash("sha256").update(lf(text)).digest("hex");

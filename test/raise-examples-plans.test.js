@@ -43,6 +43,11 @@ test("EC-P1: the golden twin reads: story twins on the partial story indexes, du
   has(plan(RX.CLAIM_SQL.refDups), /SEARCH grades USING INDEX idx_grades_item \(item_id=\?\)/, "the refs' own dup_of");
   assert.deepEqual(plan(RX.CLAIM_SQL.noRef), ["SCAN golden_items"]);
   assert.deepEqual(plan(RX.CLAIM_SQL.golden), ["SCAN golden_items"]);
+  // The armed tests' item copies: the armed replays on replays_status, their copies by primary key.
+  const copies = plan(RX.CLAIM_SQL.copies);
+  has(copies, /SEARCH replay_items USING PRIMARY KEY \(replay_id=\?\)/, "copies by test");
+  has(copies, /SEARCH replays USING INDEX replays_status \(status=\?\)/, "armed tests");
+  noScan(copies, ["replay_items", "replays"], "copies");
   const first = plan(RX.CLAIM_SQL.firstSeen);
   has(first, /SEARCH items USING INTEGER PRIMARY KEY \(rowid=\?\)/, "first sightings");
   noScan(first, ["items"], "first sightings");

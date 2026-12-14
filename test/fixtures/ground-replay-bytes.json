@@ -1,5 +1,5 @@
 {
- "about": "GW-0 (test/ground-replay.test.js): status and SHA-256 of each replay claim and grades answer, and SHA-256 of the statements it prepared, synthetic rows, recorded before the grounding replay wrapper existed",
+ "about": "GW-0 (test/ground-replay.test.js): status and SHA-256 of each replay claim and grades answer, and SHA-256 of the statements it prepared, synthetic rows, recorded before the grounding replay wrapper existed; statements re-recorded for evaluation redesign steps 2 and 3",
  "digests": {
   "POST /v1/replay/claim (none armed)": "200 23837a524723814032f66ce345bcff53a5b3624ccf1984ed4f917f701d07babb",
   "POST /v1/replay/claim (checkout mismatch)": "200 0cef386dae362b1ddd19bb3db9f3ad0e70fb2ce986b0e2a8fcd15bb7653699b8",
@@ -18,20 +18,20 @@
   "POST /v1/replay/grades (409 none armed)": "409 9b16fc63299633bc702782b40dd967dadc5fae848c1222914d4c8b2efa17bef0"
  },
  "statements": {
-  "POST /v1/replay/claim (none armed)": "d7ec72a4b7fd1875441856e1de842df7dae3c3dca72cd95dc225b77def9317f7",
-  "POST /v1/replay/claim (checkout mismatch)": "d7ec72a4b7fd1875441856e1de842df7dae3c3dca72cd95dc225b77def9317f7",
-  "POST /v1/replay/claim (busy run)": "06f9e293fa4166ff16a8dda828dce97f55398f18efaeec228fece59d8e23fefd",
-  "POST /v1/replay/claim": "cbbc1c0b103854f26d6e75c62e6b2320724fd1b17b3f9212135ee1bfbe0bb559",
-  "POST /v1/replay/claim (nothing claimable)": "bf0a4818cfecabac52187fcf88197318f5feac9946b1f1ae53d8cf7251e3faf8",
-  "POST /v1/replay/grades (first, envelope)": "f7b37c00e462e21001861bad8f4d9ac06835a365cc10eb0c39e9f58e9eb2117d",
-  "POST /v1/replay/grades (first, resubmitted)": "5300e9fa9f877759ec63b189bf352e58c5a6e2da53f621d3cd26eef4a692e950",
-  "POST /v1/replay/grades (400 no claim)": "d7ec72a4b7fd1875441856e1de842df7dae3c3dca72cd95dc225b77def9317f7",
+  "POST /v1/replay/claim (none armed)": "7b6c737bc155ef05fb28e92949a9098e9590ee51494165082e0401a2d93c1ea4",
+  "POST /v1/replay/claim (checkout mismatch)": "c1d65ca54e057f4aaecdc25d0bc853349f49c7ce37dad582debbea605d0d0e2f",
+  "POST /v1/replay/claim (busy run)": "7137c9be9130103134aa1ce10a1208288af0b78c9b252ccb679c8bb4d8371d65",
+  "POST /v1/replay/claim": "a8b7076064dbe2d2dd4b22f6523d5ace287517cc4484973fac2a00b903621b2a",
+  "POST /v1/replay/claim (nothing claimable)": "6ce09ec917e927414ffb0471f9f12d6484097151d7a9bbc6af597acfb24f5408",
+  "POST /v1/replay/grades (first, envelope)": "2a45d2116c6353fe054a1869c822bfd333d78b6a8bbbca9c40e0a980af23fee0",
+  "POST /v1/replay/grades (first, resubmitted)": "40cec3f790eadbbefd117b451348f4ad6b2a1fb947544f7ed5858ccf20e162b5",
+  "POST /v1/replay/grades (400 no claim)": "c1d65ca54e057f4aaecdc25d0bc853349f49c7ce37dad582debbea605d0d0e2f",
   "POST /v1/replay/grades (400 no grades)": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
-  "POST /v1/replay/grades (400 version)": "d7ec72a4b7fd1875441856e1de842df7dae3c3dca72cd95dc225b77def9317f7",
-  "POST /v1/replay/grades (second)": "5e81aa82b47e2a30c3f8b030f6031ec275c4996a0d4dbe019aaa62a8ab308645",
-  "POST /v1/replay/claim (pass 2)": "8ecead18ec66189b86531917e463910a03a92db711bc57234ea56912db011bac",
-  "POST /v1/replay/grades (pass 2, admin)": "2441de429872ff6f3db461e47e9a78beaa958948f9aa0e9989d3262a1585e789",
-  "POST /v1/replay/claim (after the verdict)": "d7ec72a4b7fd1875441856e1de842df7dae3c3dca72cd95dc225b77def9317f7",
-  "POST /v1/replay/grades (409 none armed)": "d7ec72a4b7fd1875441856e1de842df7dae3c3dca72cd95dc225b77def9317f7"
+  "POST /v1/replay/grades (400 version)": "01d7fe5a04c42254ce04888027902f5069a64c19cf6b69563726dd3474d3927d",
+  "POST /v1/replay/grades (second)": "7550e4f3ef7fff06ea1b2ee34b0e17430cfc3715811cca1f318909c0969bdc14",
+  "POST /v1/replay/claim (pass 2)": "59653d12bd1a6143a70edf013f7b509a6eb4d8776ad501e9a0e06ad4dc4daa17",
+  "POST /v1/replay/grades (pass 2, admin)": "6125ce55e7ce6f1ba1d11486a8db192a96268d95d514531b7c9bc6724f8bb944",
+  "POST /v1/replay/claim (after the verdict)": "c1d65ca54e057f4aaecdc25d0bc853349f49c7ce37dad582debbea605d0d0e2f",
+  "POST /v1/replay/grades (409 none armed)": "6b2f27e4122cb331de84946818783a2d1159b078a2ec9e613684cfcaf180a6e1"
  }
 }

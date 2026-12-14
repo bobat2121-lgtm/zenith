@@ -13,3 +13,29 @@ import { BILL_HOLD_SQL } from "./bill-lines.js";
 export function coverageClaimableSql(nowP, cutoffP) {
   return `(state='pending' OR (state='claimed' AND claimed_until < ${nowP})) AND ${BILL_HOLD_SQL(cutoffP)} AND NOT ${HELD_SQL()}`;
 }
+
+// The auxiliary claim's predicate (auxiliary.js auxClaim), in one place with its
+// two holds, so the replay claim's live_aux check (replay.js) counts only rows
+// the aux claim could hand out. Strings identical to the ones auxClaim used inline.
+// ROUTE_NAMED (switch on): a coverage-subject row without text whose Coverage stub is not_named and not read yet
+// waits up to STUB_READ_HOLD_MINUTES after it was stored, for enrich to read the stub's page (excerpt.js).
+// p: the bound parameter holding the cutoff.
+export const STUB_READ_HOLD_MINUTES = 45;
+export const auxStubHoldSql = (p) => `(i.coverage_subject = 1 AND i.excerpt IS NULL AND i.ingested_at > ${p}
+                      AND EXISTS (SELECT 1 FROM items c WHERE c.nm_rowid = i.nm_rowid AND c.state = 'skipped' AND c.skip_reason = 'not_named'
+                                  AND c.excerpt_status IS NULL))`;
+// AUX_TEXT_SHOW=1: a row with no feed text and no page read yet waits AUX_TEXT_HOLD_MINUTES (aux-text.js).
+// a: the table alias with its dot; p: the bound parameter holding the cutoff.
+export const auxTextHoldSql = (a, p) => `(${a}excerpt_status IS NULL AND ${a}page_status IS NULL AND ${a}source_key != 'wargov_contracts'
+  AND COALESCE(${a}released_at, ${a}ingested_at) > ${p})`;
+// The rows (alias i) the aux claim could take: pending or with a lapsed lease, not held, not a war.gov digest
+// inside its hold, not out of attempts (the claim skips those first), and the text and stub holds when their
+// switches are on. nowP, wargovP, attemptsP, holdP (show) and stubP (named): the bound parameters.
+export function auxClaimableSql({ nowP, wargovP, attemptsP, show = false, holdP, named = false, stubP }) {
+  return `(i.state='pending' OR (i.state='claimed' AND i.claimed_until < ${nowP}))
+        AND NOT ${HELD_SQL("i.")}
+        AND NOT (i.source_key = 'wargov_contracts' AND i.excerpt_status IS NULL AND i.nm_first_seen > ${wargovP})
+        AND NOT (i.attempts >= ${attemptsP} AND (i.claimed_until IS NULL OR i.claimed_until < ${nowP}))${show ? `
+        AND NOT ${auxTextHoldSql("i.", holdP)}` : ""}${named ? `
+        AND NOT ${auxStubHoldSql(stubP)}` : ""}`;
+}

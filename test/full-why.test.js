@@ -523,6 +523,7 @@ test("FW-5b: with the full-note write held past the recording's timer, the stamp
   const env = freshEnv();
   const c = await fixedClock(() => claimCoverage(env, 2));
   // The claim's own recording registered the rule manifest: empty it, so only the submit's recording can write it.
+  env.DB.exec("DROP TRIGGER IF EXISTS rule_manifests_no_delete"); // the evidence seal (0054) refuses the delete
   env.DB.exec("DELETE FROM rule_manifests");
   assert.equal(count(env, "rule_manifests"), 0);
   const state = { held: 0, at: null };

@@ -33,7 +33,8 @@ import { readFileSync, existsSync, writeFileSync, statSync, mkdirSync, rmSync } 
 import { createHash } from "node:crypto";
 import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { checkOwnerMarks, parseIndustryLinks, ownerSectionsEqual } from "./owner-marks.mjs";
+import { checkOwnerMarks, ownerSectionsEqual } from "./owner-marks.mjs";
+import { industryOf } from "../worker/src/industry-links.js";
 import { loadRubric, readOverlay, versionOf, frontMatter, frontMatterSpan, sheetTerms, sha256, CANDIDATE_DIR } from "./rubric-hash.mjs";
 import { parseFloors } from "../worker/src/floors.js";
 
@@ -83,17 +84,7 @@ function withIndustry(md, block) {
   const span = frontMatterSpan(text);
   return text.slice(0, span.end) + "\n" + block + text.slice(span.end);
 }
-// INDUSTRY for a set of sheets: {T: {id: {core}}}, plus the parse problems.
-function industryOf(companies) {
-  const map = {}, problems = [];
-  for (const [t, md] of Object.entries(companies)) {
-    const parsed = parseIndustryLinks(frontMatter(md) || "");
-    if (!parsed) continue;
-    for (const e of parsed.errors) problems.push(`${t}: ${e}`);
-    if (parsed.links.length) map[t] = Object.fromEntries(parsed.links.map((l) => [l.id, { core: l.core }]));
-  }
-  return { map, problems };
-}
+// INDUSTRY for a set of sheets: industryOf (worker/src/industry-links.js), shared with the Worker.
 
 // --- BASE.json ---------------------------------------------------------------------
 // The sha256 (LF-normalized) of every live input to the hash.

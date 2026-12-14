@@ -329,6 +329,7 @@ test("ON-7: the claude_vs_you tile counts the numbered cards by company, zone an
   env.DB.db.prepare("INSERT INTO grader_reads (universe_id, at, route, key, via, status, chars) VALUES ('u1', '2026-05-12T13:00:01.000Z', 'aux_labels', '', 'grader', 200, 10)").run();
   const auxRead = env.DB.rows("SELECT MAX(id) AS id FROM grader_reads")[0].id;
   env.DB.db.prepare("INSERT INTO lesson_arms (universe_id, hour, pipeline, mode, arm, reads, numbered, first_at, last_at) VALUES ('u1', '2026-05-12T13', 'aux', 'alternate', 'range', 1, 1, 'x', 'x')").run();
+  env.DB.db.exec("DROP TRIGGER IF EXISTS grade_stamps_no_update"); // a hand-made fixture row: the evidence seal (0054) refuses the update
   env.DB.db.prepare("UPDATE grade_stamps SET run_id = 'syn_run_mixed' WHERE grade_id = ?").run(grades.ga);
   env.DB.db.prepare(`INSERT INTO grade_stamps (pipeline, grade_id, universe_id, item_id, ticker, input_id, tie, via, labels_read_id, run_id, at)
     VALUES ('aux', ?, 'u1', 1, NULL, NULL, 'none', 'grader', ?, 'syn_run_mixed', 'x')`).run(grades.gx, auxRead);

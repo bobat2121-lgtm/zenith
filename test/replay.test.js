@@ -105,8 +105,11 @@ function keysDeep(v, out = new Set()) {
 }
 const FORBIDDEN = ["expect", "class", "basis", "code", "ref", "note", "first_seen_rule", "pass"];
 
-test("T3: replay/claim reasons in order, then a claim when every check is clear", async () => {
-  const env = newEnv();
+// The caps these tests count against, set by their secrets (step 3's defaults are 20 a claim, 20 a day, 100 a week until one run is measured).
+const CAPS = { REPLAY_BATCH: "10", REPLAY_DAILY: "20", REPLAY_WEEKLY: "100" };
+
+test("T3 (REPLAY_TAIL=off): replay/claim reasons in order, then a claim when every check is clear", async () => {
+  const env = newEnv({ REPLAY_TAIL: "off", ...CAPS });
   assert.equal((await rclaim(env)).reason, "none_armed");
   addGolden(env);
   assert.equal((await arm(env)).status, 200);
@@ -146,7 +149,7 @@ test("T3: replay/claim reasons in order, then a claim when every check is clear"
 
 test("T3: a claim never submitted still counts toward the caps after its lease ends", async () => {
   const lapse = (env) => env.DB.db.exec(`UPDATE replay_queue SET claimed_until = '${iso(1000)}' WHERE state = 'claimed'`);
-  const env = newEnv({ REPLAY_WEEKLY: "15" });
+  const env = newEnv({ ...CAPS, REPLAY_WEEKLY: "15" });
   idleRun(env);
   for (let i = 0; i < 25; i++) addGolden(env);
   await arm(env);
@@ -160,7 +163,7 @@ test("T3: a claim never submitted still counts toward the caps after its lease e
   // claimed_until, so this part needs the UTC day to be past its first hour.
   const d = new Date();
   if (Date.now() - Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()) > 60 * MIN) {
-    const env2 = newEnv();
+    const env2 = newEnv(CAPS);
     idleRun(env2);
     for (let i = 0; i < 25; i++) addGolden(env2);
     await arm(env2);
@@ -382,8 +385,8 @@ test("T9: an unreturned claim is reclaimable after its lease; after MAX_ATTEMPTS
   assert.deepEqual(s.misses, [g.code]);
 });
 
-test("T10: arm rules: 409 while armed, 400 without a candidate, stale versions abort, retry scope, owner_review on the 4th", async () => {
-  const env = newEnv();
+test("T10 (REPLAY_MANY=off): arm rules: 409 while armed, 400 without a candidate, stale versions abort, retry scope, owner_review on the 4th", async () => {
+  const env = newEnv({ REPLAY_MANY: "off" });
   idleRun(env);
   for (const code of ["AN-A", "AN-B", "AN-C"]) addGolden(env, { code });
   addGolden(env, { code: "GU-1", class: "guard", expect: { RCAT: [0, 39] } });
@@ -419,8 +422,25 @@ test("T10: arm rules: 409 while armed, 400 without a candidate, stale versions a
   assert.match(fourth.body.error, /^owner_review/);
 });
 
-test("T10: the 21st arm deletes the oldest replay's rows only", async () => {
+test("T10 (step 2): a baseline armed under one bundle stays armed and claimable after the live rubric moves; only a version with no sealed copy aborts", async () => {
   const env = newEnv();
+  idleRun(env);
+  addGolden(env, { code: "MV-1" });
+  assert.equal((await arm(env)).status, 200);
+  const movedLive = await loadWorker({ patch: (f, code) => (f === "rubric.generated.js"
+    ? code.replace(`export const RUBRIC_VERSION = ${JSON.stringify(RUBRIC_VERSION)};`, 'export const RUBRIC_VERSION = "r-00000000a1b2";') : code) });
+  const c = await rclaim(env, { local: { live: "r-00000000a1b2" }, pack: true }, movedLive);
+  assert.equal(c.items?.length, 1, `claimable from its sealed copy (${c.reason})`);
+  assert.equal(c.rubric_version, RUBRIC_VERSION);
+  assert.equal(env.DB.rows("SELECT status FROM replays")[0].status, "armed");
+  assert.equal((await arm(env, {}, movedLive)).status, 200, "step 3: a second test may be armed beside it");
+  assert.deepEqual(env.DB.rows("SELECT rubric_version FROM replays WHERE status = 'armed' ORDER BY armed_at, id").map((r) => r.rubric_version),
+    [RUBRIC_VERSION, "r-00000000a1b2"]);
+  assert.equal((await arm({ ...env, REPLAY_MANY: "off" }, {}, movedLive)).status, 409, "REPLAY_MANY=off: one armed test at a time");
+});
+
+test("T10 (REPLAY_MANY=off): the 21st arm deletes the oldest replay's rows only", async () => {
+  const env = newEnv({ REPLAY_MANY: "off" });
   const g = addGolden(env, { code: "R-A" });
   const ins = env.DB.db.prepare(`INSERT INTO replays (id, rubric_version, base_version, kind, scope, status, armed_at, n_items) VALUES (?, 'r-x', 'r-x', 'baseline', 'full', 'done', ?, 1)`);
   for (let i = 0; i < REPLAY_KEEP; i++) {
@@ -442,8 +462,8 @@ const GOOD = (over = {}) => ({ code: "GL-1", class: "anchor", basis: "rule", tic
   first_seen: "2026-01-05T01:00:00Z", published: "2026-01-05T00:00:00Z", first_seen_rule: "published_plus_1h", excerpt: "Synthetic text.", expect: { RCAT: [40, 60] }, ...over });
 const golden = (env, body) => request(worker, env, "POST", "/v1/admin/golden", { body });
 
-test("T11: admin/golden validates, counts on dry_run, refuses while armed, and audits without expectations", async () => {
-  const env = newEnv();
+test("T11 (REPLAY_MANY=off): admin/golden validates, counts on dry_run, refuses while armed, and audits without expectations", async () => {
+  const env = newEnv({ REPLAY_MANY: "off" });
   assert.equal((await request(worker, env, "POST", "/v1/admin/golden", { role: "grader", body: { items: [GOOD()] } })).status, 403);
   const dry = (await golden(env, { items: [GOOD(), GOOD({ code: "GU-1", class: "guard", expect: { RCAT: [0, 39] } })], dry_run: true })).body;
   assert.deepEqual(dry, { dry_run: true, would_insert: 2, would_update: 0, by_class: { anchor: 1, guard: 1 }, active_after: 2 });

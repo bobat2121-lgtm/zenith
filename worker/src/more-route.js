@@ -56,8 +56,16 @@ export const LEASE_SQL = {
   coverage: "SELECT universe_id, claim_id, claimed_until, state, excerpt, excerpt_status FROM items WHERE id = ?1",
   aux: "SELECT universe_id, claim_id, claimed_until, state, excerpt, excerpt_status FROM aux_items WHERE id = ?1",
 };
-// The replay lease: the queue row of the golden item in the claim, with its replay, pass and golden excerpt.
-export const REPLAY_LEASE_SQL = "SELECT q.replay_id, q.pass, q.claimed_until, q.state, g.universe_id, g.excerpt, g.excerpt_status FROM replay_queue q JOIN golden_items g ON g.id = q.golden_id WHERE q.claim_id = ?1 AND q.golden_id = ?2 LIMIT 1";
+// The replay lease: the queue row of the golden item in the claim, with its replay, pass and golden excerpt:
+// the test's own copy of the item (replay_items, evaluation redesign step 3) when it has one, else golden_items
+// (a test armed before 0056). REPLAY_LEASE_SQL_PRE is the read before 0056 (no replay_items table).
+export const REPLAY_LEASE_SQL = `SELECT q.replay_id, q.pass, q.claimed_until, q.state,
+  CASE WHEN c.golden_id IS NULL THEN g.universe_id ELSE c.universe_id END AS universe_id,
+  CASE WHEN c.golden_id IS NULL THEN g.excerpt ELSE c.excerpt END AS excerpt,
+  CASE WHEN c.golden_id IS NULL THEN g.excerpt_status ELSE c.excerpt_status END AS excerpt_status
+  FROM replay_queue q JOIN golden_items g ON g.id = q.golden_id LEFT JOIN replay_items c ON c.replay_id = q.replay_id AND c.golden_id = q.golden_id
+  WHERE q.claim_id = ?1 AND q.golden_id = ?2 LIMIT 1`;
+export const REPLAY_LEASE_SQL_PRE = "SELECT q.replay_id, q.pass, q.claimed_until, q.state, g.universe_id, g.excerpt, g.excerpt_status FROM replay_queue q JOIN golden_items g ON g.id = q.golden_id WHERE q.claim_id = ?1 AND q.golden_id = ?2 LIMIT 1";
 // The run id of the item's claim stamp (unique claim_inputs_claim; its partial condition is kind = 'claim').
 export const STAMP_RUN_SQL = "SELECT run_id FROM claim_inputs WHERE pipeline = ?1 AND claim_id = ?2 AND item_id = ?3 AND kind = 'claim' LIMIT 1";
 // The item's stored document: the one the cut line named (?4), else the newest.
@@ -128,7 +136,12 @@ async function counts(db, q, runId, at, universe) {
 
 // The replay pipeline before its gate: the lease row, then the grounding arm; null = the 404 bytes.
 async function replayGate(env, q) {
-  const row = await env.DB.prepare(REPLAY_LEASE_SQL).bind(q.claim_id, q.item_id).first();
+  let row;
+  try { row = await env.DB.prepare(REPLAY_LEASE_SQL).bind(q.claim_id, q.item_id).first(); }
+  catch (e) {
+    if (!/no such table: replay_items/i.test(String(e?.message ?? ""))) throw e;
+    row = await env.DB.prepare(REPLAY_LEASE_SQL_PRE).bind(q.claim_id, q.item_id).first();
+  }
   if (!row) return null;
   const arm = await variantOf(env.DB, row.replay_id, env);
   if (!arm || !arm.components.includes("more")) return null;

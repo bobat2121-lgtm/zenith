@@ -58,6 +58,7 @@ export const RUBRIC = Object.freeze({
 });
 
 const TS_RE = /\d{4}-\d{2}-\d{2}T\d{2}(?::|%3A)\d{2}(?::|%3A)\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}(?::|%3A)\d{2})/gi;
+const FP_RE = /"(steps|cli)":"[0-9a-f]{16}"/g;
 export const sha256 = (s) => createHash("sha256").update(s).digest("hex");
 
 export async function cliHarness() {
@@ -83,7 +84,7 @@ export async function cliHarness() {
     const root = mkdtempSync(join(tmpdir(), "zenith-cli-"));
     dirs.push(root);
     const put = (rel, text) => { mkdirSync(dirname(join(root, rel)), { recursive: true }); writeFileSync(join(root, rel), text); };
-    for (const rel of ["grader/zenith.mjs", "grader/aux-lines.mjs", "scripts/rubric-hash.mjs", ...extra]) {
+    for (const rel of ["grader/zenith.mjs", "grader/aux-lines.mjs", "scripts/rubric-hash.mjs", "worker/src/rubric-text.js", ...extra]) {
       mkdirSync(dirname(join(root, rel)), { recursive: true });
       copyFileSync(join(REPO, rel), join(root, rel));
     }
@@ -126,7 +127,9 @@ export async function cliHarness() {
       const name = r.rawHeaders[i].toLowerCase();
       headers.push([name, name === "authorization" ? "<TOKEN>" : plain(r.rawHeaders[i + 1], root)]);
     }
-    return { method: r.method, path: stamped(r.path, root), query, headers, body: r.body ? stamped(r.body, root) : null };
+    // The fingerprint parts a replay submit sends (evaluation redesign step 3) are hashes of this checkout's
+    // GRADER.md steps and CLI source: written <HEX16>, so a later CLI edit does not change a recorded body.
+    return { method: r.method, path: stamped(r.path, root), query, headers, body: r.body ? stamped(r.body, root).replace(FP_RE, '"$1":"<HEX16>"') : null };
   }
 
   function zenithFiles(root) {

@@ -270,7 +270,7 @@ test("GB-A0: the four rubric routes equal JSON built from rubric.generated.js (c
 
 // --- GB-A1 to GB-A5: the ledger on, the ledger off and no ctx answer the same -------------------
 const MIGRATIONS = new URL("../worker/migrations/", import.meta.url);
-const LEDGER_FILES = ["0030_grade_ledger.sql", "0033_ledger_evidence_seal.sql"];
+const LEDGER_FILES = ["0030_grade_ledger.sql", readdirSync(MIGRATIONS).find((f) => /^\d{4}_ledger_evidence_seal\.sql$/.test(f))];
 const LEDGER_RE = /\b(ledger_texts|rule_manifests|claim_inputs|grade_stamps|grade_events|grade_submissions|run_facts|grader_reads|ledger_checks)\b/;
 // A database from every migration file except the two ledger files: the ledger tables are missing.
 function dbWithoutLedger() {

@@ -18,10 +18,13 @@
 //   EC-13 distinct event types first within an item's raises
 //   EC-14 the pool's limit: 500 rows set cut
 //   EC-15 the golden and twin reads carry their limit; at the limit every ref and twin is still held, one warning
+//   EC-16 the item copies of an armed test (replay_items, 0056) are held as golden rows, so a golden edit mid-test
+//         unholds nothing that test grades; a finished test's copies hold nothing; before 0056 the golden reads alone
 // Synthetic rows only: tickers TST, TS2, syn_* sources and keys, example.com URLs.
 import test, { mock } from "node:test";
 import assert from "node:assert/strict";
-import { hookJsonImports, zenithDb, newsDb, TOKENS } from "./helpers/worker-env.js";
+import { readdirSync, readFileSync } from "node:fs";
+import { hookJsonImports, zenithDb, newsDb, TOKENS, FakeD1 } from "./helpers/worker-env.js";
 
 hookJsonImports();
 const RX = await import("../worker/src/raise-examples.js");
@@ -772,7 +775,7 @@ test("EC-14: the pool reads at most 500 rows: 501 on record set cut and count ov
 
 // --- EC-15 ---------------------------------------------------------------------------------------
 test("EC-15: the golden and twin reads carry LIMIT 500; with 500 refs and 500 story twins every one is held and one fixed warning is given", async () => {
-  for (const k of ["golden", "storyTwins", "dupTwins", "refDups", "noRef", "firstSeen"]) assert.match(RX.CLAIM_SQL[k], /LIMIT 500\s*$/, k);
+  for (const k of ["golden", "copies", "storyTwins", "dupTwins", "refDups", "noRef", "firstSeen"]) assert.match(RX.CLAIM_SQL[k], /LIMIT 500\s*$/, k);
   const env = newEnv();
   const refs = [], twins = [];
   env.DB.db.exec("BEGIN");
@@ -804,5 +807,67 @@ test("EC-15: the golden and twin reads carry LIMIT 500; with 500 refs and 500 st
     const n = db.seen.length;
     await attach({ ...env, DB: db }, [covItem(1)]);
     assert.ok(db.seen.length > n && !db.seen.slice(n).some((s) => s.includes("golden_items")));
+  } finally { warn.mock.restore(); }
+});
+
+// --- EC-16 ---------------------------------------------------------------------------------------
+const COPY = `INSERT INTO replay_items (replay_id, golden_id, universe_id, code, class, basis, ticker, source_key, title, first_seen, first_seen_rule,
+    expect, ref, copied_at) VALUES (?, ?, 'u1', ?, 'anchor', 'rule', ?, ?, 'Synthetic golden copy', ?, 'real', '{}', ?, ?)`;
+const armTest = (env, id, status = "armed") => env.DB.db.prepare(`INSERT INTO replays (id, rubric_version, base_version, kind, scope, status, armed_at, n_items, copied)
+    VALUES (?, 'r-syn', 'r-syn', 'baseline', 'full', ?, ?, 2, 1)`).run(id, status, ago(DAY));
+test("EC-16: an armed test's item copies are held as golden rows: editing golden_items mid-test unholds nothing it grades; finished tests and pre-0056 hold by golden_items alone", async () => {
+  assert.match(RX.CLAIM_SQL.copies, /FROM replay_items WHERE universe_id = \?1 AND replay_id IN \(SELECT id FROM replays WHERE status = 'armed'\)/);
+  const T = NOW - 10 * DAY;
+  const setup = (env) => {
+    const [refCard] = raised(env, "high", 45);
+    const [twin] = raised(env, "high", 46, { item: { source_key: "syn_src_m", seen: iso(T + DAY) } });
+    const [free] = raised(env, "high", 47);
+    // The golden set after a mid-test edit: the ref corrected to another card, the no-ref item made inactive.
+    const other = item(env);
+    golden(env, { ref: `item:${other}` });
+    golden(env, { ticker: "TST", source: "syn_src_m", first_seen: iso(T), active: 0 });
+    return { refCard, twin, free };
+  };
+  const copy = (env, replayId, { refCard }) => {
+    env.DB.db.prepare(COPY).run(replayId, 1, "SYNEC-C1", "TST", "syn_src_a", ago(2 * DAY), `item:${refCard}`, ago(DAY));
+    env.DB.db.prepare(COPY).run(replayId, 2, "SYNEC-C2", "TST", "syn_src_m", iso(T), null, ago(DAY));
+  };
+  const listedOf = async (env) => {
+    const out = await attach(env, [covItem(1), covItem(2, "TST", "syn_src_m")]);
+    return new Set(out.owner_raises.examples.map((e) => e.item_id));
+  };
+  // Armed with its copies: the copied ref and the copy's no-ref twin stay held.
+  const env = newEnv();
+  const ids = setup(env);
+  armTest(env, "syn-rp-armed");
+  copy(env, "syn-rp-armed", ids);
+  await capture(env);
+  const held = await listedOf(env);
+  assert.ok(!held.has(ids.refCard), "the copied ref is held");
+  assert.ok(!held.has(ids.twin), "the copy's no-ref twin is held");
+  assert.ok(held.has(ids.free), "an unrelated raise is listed");
+  // The same copies under a finished test hold nothing: only golden_items holds.
+  const done = newEnv();
+  const ids2 = setup(done);
+  armTest(done, "syn-rp-done", "passed");
+  copy(done, "syn-rp-done", ids2);
+  await capture(done);
+  const listed = await listedOf(done);
+  for (const i of [ids2.refCard, ids2.twin, ids2.free]) assert.ok(listed.has(i), `item ${i} is listed once its test finished`);
+  // Before migration 0056 (no replay_items): the golden reads alone, no error, no warning.
+  const pre = new FakeD1();
+  const dir = new URL("../worker/migrations/", import.meta.url);
+  for (const f of readdirSync(dir).filter((f) => f.endsWith(".sql") && !/_replay_many\.sql$/.test(f)).sort()) pre.exec(readFileSync(new URL(f, dir), "utf8"));
+  const penv = { ...newEnv(), DB: pre };
+  const ids3 = setup(penv);
+  golden(penv, { ref: `item:${ids3.refCard}` });
+  await capture(penv);
+  const warn = mock.method(console, "warn", () => {});
+  RX.resetRaiseWarnings();
+  try {
+    const plisted = await listedOf(penv);
+    assert.ok(!plisted.has(ids3.refCard), "the golden_items ref is held");
+    assert.ok(plisted.has(ids3.twin) && plisted.has(ids3.free));
+    assert.equal(warn.mock.calls.length, 0, "no warning before 0056");
   } finally { warn.mock.restore(); }
 });

@@ -67,6 +67,15 @@ export const USABLE_SQL = `SELECT id, golden_id, source_kind, chars, full_chars,
 export const REPLAY_DOC_SQL = "SELECT id, source_kind, chars, full_chars, truncated, parts_json, body FROM golden_docs WHERE golden_id = ?1 AND universe_id = ?2 AND rebuilt = 1 AND excerpt_sha = ?3 AND id <= ?4 AND (?5 IS NULL OR id = ?5) ORDER BY id DESC LIMIT 1";
 // A replay is armed (replays_status).
 export const ARMED_SQL = "SELECT id FROM replays WHERE status = 'armed' LIMIT 1";
+// Evaluation redesign step 3 (REPLAY_MANY, on unless "off"; migration 0056): a test reads its own copy of its items,
+// so only a test armed before item copies freezes the capture (ARMED_SQL before 0056 or with the switch off).
+export const ARMED_UNCOPIED_SQL = "SELECT id FROM replays WHERE status = 'armed' AND copied = 0 LIMIT 1";
+async function armedFrozen(env) {
+  const db = env.DB;
+  if (String(env?.REPLAY_MANY ?? "").trim().toLowerCase() === "off") return db.prepare(ARMED_SQL).first();
+  try { return await db.prepare(ARMED_UNCOPIED_SQL).first(); }
+  catch (e) { if (!/no such column: copied/i.test(String(e?.message ?? ""))) throw e; return db.prepare(ARMED_SQL).first(); }
+}
 // The newest non-aborted treated arms (control 0, kind baseline) on the rubric version ?1.
 export const SERIES_SQL = `SELECT r.status, a.summary_json FROM replay_ground_arms a JOIN replays r ON r.id = a.replay_id WHERE a.control = 0 AND r.kind = 'baseline' AND r.rubric_version = ?1 AND r.status != 'aborted' ORDER BY r.armed_at DESC, r.id DESC LIMIT 3`;
 // Capture candidates: active golden items with an excerpt; ?1 JSON array of codes or NULL, ?2 universe.
@@ -247,7 +256,7 @@ export async function goldenDocsRoute(env, body, who, { now = Date.now(), deps =
   const d = { fetchExcerpt, takeReadDoc, cutManifest, takeSecLease, releaseSecLease, ...deps };
   const db = env.DB;
   const universe = ledgerUniverse(who);
-  if (await db.prepare(ARMED_SQL).first()) return json({ error: "a replay is armed: golden documents are captured only with no replay armed" }, 409);
+  if (await armedFrozen(env)) return json({ error: "a replay is armed: golden documents are captured only with no replay armed" }, 409);
   if (await seriesOpen(db)) return json({ error: "a grounding series is open: golden documents are frozen until it closes" }, 409);
 
   const rows = (await db.prepare(CANDIDATES_SQL).bind(q.codes ? JSON.stringify(q.codes) : null, universe).all())?.results || [];
