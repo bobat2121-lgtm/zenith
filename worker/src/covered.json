@@ -1043,6 +1043,14 @@
         "AI"
       ]
     },
+    "jiatf401_dvids": {
+      "role": "program",
+      "affects": [
+        "ONDS",
+        "AXON",
+        "PUSA"
+      ]
+    },
     "fpds_onds": {
       "role": "customer",
       "affects": [

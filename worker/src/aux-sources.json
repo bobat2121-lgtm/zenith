@@ -1345,6 +1345,18 @@
       "sec": true,
       "record": true
     },
+    "jiatf401_dvids": {
+      "entity": "jiatf401_dvids",
+      "name": "JIATF-401 (Joint Interagency Task Force 401)",
+      "status": "program",
+      "lane": "strategic_noncompany",
+      "coverage_subject": true,
+      "affects": [
+        "ONDS",
+        "AXON",
+        "PUSA"
+      ]
+    },
     "joby": {
       "entity": "joby",
       "name": "Joby (JOBY)",

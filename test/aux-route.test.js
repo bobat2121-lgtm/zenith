@@ -145,7 +145,10 @@ test("the committed aux-sources.json agrees with covered.json and the spec's spo
   // Blue UAS: +4 FlightBrief program sources (the Blue UAS and NDAA feed, the covered-name feed, and the Framework and Cleared List diffs), so 152.
   // Orbital compute (Dec 8 2026): +6 filtered PL program feeds (two Google blogs, NVIDIA's releases, SpaceNews, Via Satellite,
   // DatacenterDynamics); spacex_starmind is SpaceX's own channel, a plain auxiliary name. So 158.
-  assert.equal(Object.values(aux.sources).filter((e) => e.coverage_subject).length, 158);
+  // JIATF-401 DVIDS feed (Dec 14 2026): +jiatf401_dvids, a title-filtered counter-UAS program feed
+  // (ONDS, AXON, PUSA); motorola_dfend is Motorola's own channel, a plain auxiliary name. So 159.
+  assert.equal(Object.values(aux.sources).filter((e) => e.coverage_subject).length, 159);
+  assert.deepEqual(cs("jiatf401_dvids"), ["jiatf401_dvids", "JIATF-401 (Joint Interagency Task Force 401)", "program", true, ["ONDS", "AXON", "PUSA"]]);
   assert.deepEqual(cs("odc_spacenews"), ["odc_spacenews", "SpaceNews", "program", true, ["PL"]], "wp_search is a filter adapter");
   assert.deepEqual(cs("nvidia_space_compute"), ["nvidia", "NVIDIA (NVDA)", "public", true, ["PL"]]);
   assert.deepEqual([auxRoute("spacex_starmind").entity_key, auxRoute("spacex_starmind").coverage_subject], ["spacex", undefined]);

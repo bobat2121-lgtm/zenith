@@ -56,3 +56,21 @@ test("a D-Fend press-list item is routed to Auxiliary under Motorola Solutions w
     assert.deepEqual(owner.affects, ["AXON", "ONDS"], `on=${on}`);
   }
 });
+
+// news-monitor jiatf401_dvids (Dec 14 2026): the JIATF-401 DVIDS unit feed, a
+// counter-UAS program channel that affects ONDS, AXON and PUSA. A task-force
+// release naming none of them (an award to D-Fend) is not a Coverage row under
+// ROUTE_NAMED: it is graded in the auxiliary pass as a coverage-subject item,
+// whose entity is the company it is about (auxiliary.md section 1: D-Fend
+// items take Motorola Solutions), with the three reads-through.
+test("a JIATF-401 DVIDS release naming no covered company goes to Auxiliary with the counter-UAS reads-through", () => {
+  assert.deepEqual(COVERED.counterparty.jiatf401_dvids, { role: "program", affects: ["ONDS", "AXON", "PUSA"] });
+  const route = auxRoute("jiatf401_dvids");
+  assert.equal(route?.status, "program");
+  assert.equal(route?.coverage_subject, true, "the grader names the outside company each item is about");
+  assert.deepEqual(route?.affects, ["ONDS", "AXON", "PUSA"]);
+  const r = { source_key: "jiatf401_dvids", title: "JIATF 401 Awards IDIQ Contract to Example Vendor for Counter-UAS Equipment", url: "https://example.com/n" };
+  assert.deepEqual(coverageOwner(r, { on: true }), { owns: false, dropped: "not_named", affects: ["ONDS", "AXON", "PUSA"] });
+  // A release that names a covered company stays on its Coverage page.
+  assert.deepEqual(coverageOwner({ ...r, title: "JIATF 401 Selects Ondas Example System" }, { on: true }), { owns: true });
+});
