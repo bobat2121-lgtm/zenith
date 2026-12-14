@@ -1,4 +1,4 @@
-// Migration 0048: entity_map, the shared company id beside each Zenith key (one row per stint).
+// Migration 0052: entity_map, the shared company id beside each Zenith key (one row per stint).
 // Schema only. Made-up rows only: keys ZZTA, ZZTB, syn_aux; ids are random-looking made-up strings.
 //  EM-0  Additive: CREATE ... IF NOT EXISTS only; nothing that existed changes; applying twice is a no-op.
 //  EM-1  Exactly one table, two indexes and one trigger; the columns, indexes and no universe_id.
@@ -12,7 +12,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { zenithDb } from "./helpers/worker-env.js";
 
-const MIGRATION = "0048_entity_map.sql";
+const MIGRATION = "0052_entity_map.sql";
 const DIR = new URL("../worker/migrations/", import.meta.url);
 const SQL = readFileSync(new URL(MIGRATION, DIR), "utf8");
 const CODE = SQL.replace(/--[^\n]*/g, "");
@@ -35,7 +35,7 @@ const add = (db, row = {}) => {
 };
 const CHECK = /CHECK constraint failed/;
 
-test("EM-0: 0048 is additive: CREATE ... IF NOT EXISTS only, no ALTER, DROP, INSERT or change to an existing object", () => {
+test("EM-0: 0052 is additive: CREATE ... IF NOT EXISTS only, no ALTER, DROP, INSERT or change to an existing object", () => {
   assert.ok(files().includes(MIGRATION));
   assert.doesNotMatch(CODE, /\b(ALTER|DROP|INSERT|REPLACE|RENAME|DELETE)\b/i);
   const creates = CODE.match(/\bCREATE\s+(UNIQUE\s+)?(TABLE|INDEX|TRIGGER)\b[^\n]*/gi);
@@ -121,12 +121,12 @@ test("EM-4: a stored key, id or start is never rewritten; the end day can be set
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM entity_map").get().n, 0);
 });
 
-test("EM-5: the registry and earnings tables are as before 0048, and the whole folder builds in name order", () => {
+test("EM-5: the registry and earnings tables are as before 0052, and the whole folder builds in name order", () => {
   const before = files().filter((f) => f < MIGRATION);
   const a = dbFrom(before), b = zenithDb().db;
   for (const t of ["entities", "entity_ids", "universe_entities", "entity_edges", "registry_overrides", "item_entities", "registry_snapshots", "earnings_watch", "logos"]) {
     const sql = (db) => db.prepare("SELECT sql FROM sqlite_master WHERE name = ?").get(t)?.sql;
-    assert.ok(sql(a), `${t} exists before 0048`);
+    assert.ok(sql(a), `${t} exists before 0052`);
     assert.equal(sql(b), sql(a), `${t} unchanged`);
   }
   assert.equal(files().at(-1) >= MIGRATION, true);

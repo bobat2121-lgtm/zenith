@@ -48,7 +48,7 @@ export const APP = "zenith";
 export const UNDO_FORMAT = "zenith-cards-undo/1";
 const UNIVERSE = "u1";
 const ID_RE = /^ent_[0-9a-hjkmnp-tv-z]{16}$/;
-const KEY_RE = /^[A-Za-z0-9._-]{1,64}$/; // Zenith's key space: the shape entity_map accepts (migration 0048)
+const KEY_RE = /^[A-Za-z0-9._-]{1,64}$/; // Zenith's key space: the shape entity_map accepts (migration 0052)
 const DATE_RE = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
 const TIME_RE = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$/;
 const SHA_RE = /^[0-9a-f]{64}$/;
@@ -642,7 +642,7 @@ export async function main(argv, io = {}) {
 
   const plan = planSync(doc, { mapRows, watchRows, today: at.slice(0, 10), prune: o.prune });
   const { map, watch } = plan;
-  if (mapRows === null) log("entity_map: the table is missing on this database. Apply migration 0048 first; every row below would be new.");
+  if (mapRows === null) log("entity_map: the table is missing on this database. Apply migration 0052 first; every row below would be new.");
   if (plan.older) log(`This export (as of ${doc.as_of}) is older than one already applied (as of ${plan.newest}); --apply refuses it.`);
   log(`entity_map: ${map.insert.length} rows to add, ${map.close.length} to close (${map.leftoverClosed} of them an older row of a company whose stint the card closed), `
     + `${o.prune ? `${map.remove.length} to remove (--prune), ` : ""}${map.unchanged} unchanged.`);
@@ -674,7 +674,7 @@ export async function main(argv, io = {}) {
     + `${tooMany ? "; --apply refuses this run (far more than a real export; --max-rows raises the limit)" : ""}.`);
 
   if (!o.apply) { log("DRY RUN: nothing was written. To write, run the same command with --apply."); return 0; }
-  if (mapRows === null) { err("refused: entity_map is missing. Apply migration 0048 first."); return 2; }
+  if (mapRows === null) { err("refused: entity_map is missing. Apply migration 0052 first."); return 2; }
   if (plan.older) { err("refused: this export is older than one already applied."); return 2; }
   if (tooMany) { err(`refused: ${cost.rows} entity_map rows to write, more than the limit of ${o.maxRows}. Nothing was written.`); return 2; }
   if (!cost.rows && !watch.changes.length) { log("Nothing to change."); return 0; }

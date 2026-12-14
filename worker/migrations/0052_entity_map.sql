@@ -1,4 +1,4 @@
--- 0048: entity_map, the shared company id beside each Zenith key. Additive only: one new table, two
+-- 0052: entity_map, the shared company id beside each Zenith key. Additive only: one new table, two
 -- indexes, one trigger. Nothing existing changes: the ticker text stays every table's key, and the
 -- registry tables (0026) stay as they are.
 -- One row per stint: a Zenith key (a covered ticker, an auxiliary entity key, a peers key or a register

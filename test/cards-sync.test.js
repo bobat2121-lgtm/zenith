@@ -422,13 +422,13 @@ test("CS-7: an export older than one already applied is refused on --apply (the 
   assert.deepEqual(undoFiles(f.dir), []);
 });
 
-test("CS-7b: before migration 0048 the dry run names the missing table and --apply refuses", async () => {
+test("CS-7b: before migration 0052 the dry run names the missing table and --apply refuses", async () => {
   const env = await setup();
   env.DB.db.exec("DROP TABLE entity_map");
   const f = folder(world());
   const h = harness(env);
   assert.equal(await run(h, [f.file], f), 0);
-  assert.match(h.text(), /the table is missing on this database\. Apply migration 0048 first/);
+  assert.match(h.text(), /the table is missing on this database\. Apply migration 0052 first/);
   assert.match(h.text(), /entity_map: 6 rows to add/);
   const h2 = harness(env);
   assert.equal(await run(h2, [f.file, "--apply"], f), 2);
