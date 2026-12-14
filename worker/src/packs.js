@@ -164,8 +164,10 @@ export async function ensureBundlePack(env, { universe = universeFor(), version 
     if (!packsOn(env) || !env?.DB) return null;
     const db = env.DB;
     if (bundleDone.get(db) === `${universe}|${version}`) return loadPack(db, version, universe);
+    if (bundleDone.get(db) === "unmigrated") return null; // before 0053: not tried again in this isolate
     const have = await loadPack(db, version, universe);
     if (have) { if (have.ok) bundleDone.set(db, `${universe}|${version}`); return have; }
+    await db.prepare("SELECT 1 FROM rubric_packs LIMIT 1").first(); // throws before 0053 (loadPack answers null then)
     // Only the bundle's own version can be stored from the bundle.
     const m = await ruleManifest();
     if (m.coverage.version !== version) return null;
@@ -175,6 +177,7 @@ export async function ensureBundlePack(env, { universe = universeFor(), version 
     else if (out) warnOnce("seal", new Error(out.reason));
     return out;
   } catch (e) {
+    if (missingTable(e) && env?.DB) bundleDone.set(env.DB, "unmigrated");
     warnOnce("bundle", e);
     return null;
   }
