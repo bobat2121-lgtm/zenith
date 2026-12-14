@@ -83,7 +83,7 @@ export async function cliHarness() {
     const root = mkdtempSync(join(tmpdir(), "zenith-cli-"));
     dirs.push(root);
     const put = (rel, text) => { mkdirSync(dirname(join(root, rel)), { recursive: true }); writeFileSync(join(root, rel), text); };
-    for (const rel of ["grader/zenith.mjs", "grader/aux-lines.mjs", "scripts/rubric-hash.mjs", ...extra]) {
+    for (const rel of ["grader/zenith.mjs", "grader/aux-lines.mjs", "scripts/rubric-hash.mjs", "worker/src/rubric-text.js", ...extra]) {
       mkdirSync(dirname(join(root, rel)), { recursive: true });
       copyFileSync(join(REPO, rel), join(root, rel));
     }
