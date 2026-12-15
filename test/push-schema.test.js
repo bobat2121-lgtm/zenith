@@ -67,3 +67,45 @@ test("push schema: EXPLAIN of Q14 uses push_tests_actor, of Q15 push_tests_pendi
     /push_events_day/);
   assert.match(plan(db, "SELECT id, actor, revoked_at FROM push_subs WHERE endpoint = ?", "x"), /sqlite_autoindex_push_subs_1/);
 });
+
+// --- 0058: phone alerts (four categories per device) ------------------------------------------------------
+const SQL58 = readFileSync(new URL("../worker/migrations/0058_push_alerts.sql", import.meta.url), "utf8");
+const T58 = ["push_prefs", "push_alerts", "push_alert_sends", "push_watch"];
+
+test("push schema 0058: additive only; four tables and their indexes, empty, re-runnable; no email, user-agent or IP column", () => {
+  assert.doesNotMatch(SQL58.replace(/--[^\n]*/g, ""), /\b(DROP|ALTER|DELETE|UPDATE|REPLACE)\b/i, "additive only");
+  const db = zenithDb();
+  const names = db.db.prepare("SELECT name, type FROM sqlite_master WHERE name LIKE 'push_%' ORDER BY name").all().map((r) => `${r.type}:${r.name}`);
+  for (const t of T58) assert.ok(names.includes(`table:${t}`), t);
+  for (const i of ["push_alerts_due", "push_alerts_day", "push_alert_sends_at", "push_watch_until"]) assert.ok(names.includes(`index:${i}`), i);
+  for (const t of T58) {
+    assert.equal(db.db.prepare(`SELECT COUNT(*) AS n FROM ${t}`).get().n, 0, `${t} starts empty`);
+    for (const c of cols(db, t)) assert.doesNotMatch(c, /email|mail|ua$|user_agent|ip$|^ip_/i, `${t}.${c}`);
+  }
+  // No seal trigger on these tables (UPDATE and the watch's DELETE are allowed).
+  assert.equal(db.db.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'trigger' AND tbl_name LIKE 'push_%'").get().n, 0);
+  db.exec(SQL58);
+});
+
+test("push schema 0058: the category and status CHECK lists; one alert per (universe, category, item); one send per (alert, device); one choice per (device, category)", () => {
+  const db = zenithDb();
+  const p = db.db.prepare("INSERT INTO push_prefs (sub_id, category, enabled, updated_at) VALUES (?, ?, ?, 'x')");
+  for (const c of ["coverage_foryou", "coverage_latest", "aux_foryou", "aux_latest", "show_score"]) p.run(1, c, 1);
+  assert.throws(() => p.run(1, "coverage_foryou", 0), /UNIQUE|PRIMARY/);
+  assert.throws(() => p.run(2, "lead", 1), /CHECK/);
+  assert.throws(() => p.run(2, "aux_latest", 2), /CHECK/);
+  const a = db.db.prepare("INSERT INTO push_alerts (category, item_id, status, created_at) VALUES (?, ?, ?, 'x')");
+  a.run("coverage_latest", 1, "pending");
+  a.run("coverage_foryou", 1, "pending");
+  a.run("aux_latest", 1, "stale");
+  assert.throws(() => a.run("coverage_latest", 1, "pending"), /UNIQUE/);
+  assert.throws(() => a.run("show_score", 2, "pending"), /CHECK/);
+  assert.throws(() => a.run("coverage_latest", 3, "capped"), /CHECK/);
+  const s = db.db.prepare("INSERT INTO push_alert_sends (alert_id, sub_id, status, attempts, at) VALUES (1, 1, NULL, 0, 'x')");
+  s.run();
+  assert.throws(() => s.run(), /UNIQUE|PRIMARY/);
+  const w = db.db.prepare("INSERT INTO push_watch (category, item_id, until_at, added_at) VALUES (?, 1, 'x', 'x')");
+  w.run("aux_foryou");
+  assert.throws(() => w.run("aux_foryou"), /UNIQUE|PRIMARY/);
+  assert.throws(() => w.run("show_score"), /CHECK/);
+});
