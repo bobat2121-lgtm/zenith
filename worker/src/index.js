@@ -123,8 +123,10 @@ import { packRoute, packsList, packsUpload } from "./packs.js"; // Evaluation re
 import { rareRoute } from "./rarity.js";
 // Phase 3 Part E: the stored weekday brief (migration 0022, brief_days).
 import { briefStoreTick } from "./brief-store.js";
-// Phase 3 Part E: web push for graded Leads (migration 0024), shipped off: the stage returns "off" with no D1 call.
+// Phone alerts (web push, migrations 0024 and 0058), shipped off: the stage returns "off" with no D1 call.
 import { pushTick } from "./push.js";
+import { pushReady } from "./push.js";
+import { pushOn } from "./push-routes.js";
 // Phase 3: the portal (portal.js): /p/* behind its own gate, /s/* public install files.
 import { portal } from "./portal.js";
 import { linkText } from "./portal-feed.js"; // the app's link text, for holding_title
@@ -1031,6 +1033,24 @@ const ledgerDeps = (env) => ({
 });
 // The feed handlers as the portal and the phone alerts call them (also read by tests).
 export const feedHandlers = (env) => ledgerDeps(env).feeds;
+// Phone alerts (push.js): what the stage needs from this file.
+const pushDeps = (env) => ({ feeds: feedHandlers(env) });
+// After a grade is stored (or a test is queued), the alert work runs in the same request, after the response, through
+// ctx.waitUntil; never with push off, and never without a ctx (the next cron tick is the fallback). Never throws.
+async function pushStage(env, now, scope) {
+  try {
+    const r = await pushTick(env, pushDeps(env), { now, scope });
+    if (r.status !== "off") console.log("push", scope, JSON.stringify(r));
+  } catch (e) {
+    console.error("push failed", scope, e?.name || "Error");
+  }
+}
+function pushSoon(env, ctx, scope) {
+  if (!pushOn(env) || !ctx || typeof ctx.waitUntil !== "function") return;
+  ctx.waitUntil(pushTick(env, pushDeps(env), { now: Date.now(), scope })
+    .then((r) => { if (r.status !== "off") console.log("push", scope, JSON.stringify(r)); })
+    .catch((e) => console.error("push failed", scope, e?.name || "Error")));
+}
 
 export default {
   async fetch(request, env, ctx) {
@@ -1074,6 +1094,7 @@ export default {
         try { res = await submitGrades(env, body, role); } catch (e) { ledgerSubmitFailed(env, ctx, "coverage", body, e, who); throw e; }
         ledgerSubmit(env, ctx, "coverage", body, res, who); // Grade ledger: reads a clone, never throws
         gradeChecks(env, ctx, "coverage", body, res, who); // GRADE_CHECKS: after the response, reads a clone, never throws
+        if (res.status === 200) pushSoon(env, ctx, "coverage-graded"); // phone alerts: For You right after the grade; off: nothing
         return role === "admin" ? auditGradeOverride(env, who, "coverage_grades", res) : res;
       }
       case "GET /v1/labels": { // OWNER_NUMBER: off = today's route (no arm, no log)
@@ -1121,6 +1142,7 @@ export default {
         try { res = await submitAuxGrades(env, body, role); } catch (e) { ledgerSubmitFailed(env, ctx, "aux", body, e, who); throw e; }
         ledgerSubmit(env, ctx, "aux", body, res, who); // Grade ledger: reads a clone, never throws
         gradeChecks(env, ctx, "aux", body, res, who); // GRADE_CHECKS: after the response, reads a clone, never throws
+        if (res.status === 200) pushSoon(env, ctx, "aux-graded"); // phone alerts: For You right after the grade; off: nothing
         return role === "admin" ? auditGradeOverride(env, who, "aux_grades", res) : res;
       }
       case "GET /v1/aux/recent": return ledgerRead(env, ctx, "aux_recent", url, await auxRecent(env, url), who);
@@ -1208,6 +1230,8 @@ export default {
         return;
       }
       try { console.log("ingest", JSON.stringify(await ingest(env))); } catch (e) { console.error("ingest failed", e?.stack || e); }
+      // Phone alerts, Latest: right after the stage that queued the items (push.js); off: no statement and no log.
+      if (pushOn(env)) await pushStage(env, event.scheduledTime, "coverage");
       // Delivery before enrich: a slow excerpt or PDF read must never cost a tick's Lead pushes.
       try { console.log("delivery", JSON.stringify(await deliveryTick(env, COVERED))); } catch (e) { console.error("delivery failed", e?.stack || e); }
       try { console.log("enrich", JSON.stringify(await enrich(env))); } catch (e) { console.error("enrich failed", e?.stack || e); }
@@ -1215,6 +1239,7 @@ export default {
       try { console.log("bill lines", JSON.stringify(await billLinesPass(env))); } catch (e) { console.error("bill lines failed", e?.stack || e); }
       // Auxiliary names last, on their own: coverage is always served first.
       try { console.log("aux ingest", JSON.stringify(await ingestAux(env))); } catch (e) { console.error("aux ingest failed", e?.stack || e); }
+      if (pushOn(env)) await pushStage(env, event.scheduledTime, "aux");
       // Phase 0 gates: war.gov digests get their text from the bulletin feed (wargov.js).
       try { console.log("wargov excerpts", JSON.stringify(await enrichAuxWargov(env))); } catch (e) { console.error("wargov excerpts failed", e?.stack || e); }
       // Phase 2: orphaned story copies, once a UTC day on the 00:00-00:04 tick (budget.js storyOrphans).
@@ -1230,8 +1255,8 @@ export default {
       try { console.log("expansion backfill", JSON.stringify(await expansionBackfill(env))); } catch (e) { console.error("expansion backfill failed", e?.stack || e); }
       // Phase 3 Part E: the 07:00 ET brief, stored once a weekday (brief-store.js); no D1 call outside Mon-Fri 07:00-09:59 ET.
       try { console.log("brief store", JSON.stringify(await briefStoreTick(env, COVERED, { now: event.scheduledTime }))); } catch (e) { console.error("brief store failed", e?.stack || e); }
-      // Phase 3 Part E: web push for graded Leads (push.js); off until PUSH_ENABLED and the VAPID secrets are set.
-      try { console.log("push", JSON.stringify(await pushTick(env, COVERED, { now: event.scheduledTime }))); } catch (e) { console.error("push failed", e?.stack || e); }
+      // Phone alerts (push.js): everything once more (grades, releases, retries, tests); off until PUSH_ENABLED and the VAPID secrets are set.
+      try { console.log("push", JSON.stringify(await pushTick(env, pushDeps(env), { now: event.scheduledTime, scope: "all" }))); } catch (e) { console.error("push failed", e?.name || "Error"); }
       // SEC party extraction into the expansion queue (Part B), last: it takes the
       // SEC lease after the excerpt pass has finished, and stops on 403/429.
       try { console.log("sec parties", JSON.stringify(await secParties(env))); } catch (e) { console.error("sec parties failed", e?.stack || e); }

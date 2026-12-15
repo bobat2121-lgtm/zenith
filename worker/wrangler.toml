@@ -5,8 +5,10 @@ workers_dev = true
 # No public per-version URLs: every request reaches only the deployed version.
 preview_urls = false
 
-# Ingest covered-lane items from news-monitor every 5 minutes (then Lead push,
-# grader heartbeat and report catch-up). Grading happens in the hourly Claude
+# Ingest covered-lane items from news-monitor every 5 minutes (phone alerts right
+# after each ingest stage and once more at the end, grader heartbeat and report catch-up).
+# Phone alerts (web push, src/push.js) are off until the owner sets the secrets
+# PUSH_ENABLED ("1"), VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY and VAPID_SUBJECT (scripts/vapid-keys.mjs). Grading happens in the hourly Claude
 # routine (rubric served by this Worker).
 # Reports fire at both the EST and the EDT candidate UTC time; src/brief.js keeps
 # the one that is the slot's America/New_York wall time:

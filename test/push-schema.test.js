@@ -3,7 +3,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { zenithDb } from "./helpers/worker-env.js";
+import { zenithDb, hookJsonImports } from "./helpers/worker-env.js";
+
+// push.js reaches portal-feed.js, whose holding label reads covered.json: the hook comes first.
+hookJsonImports();
 
 const MIGRATION = "0024_push.sql";
 const SQL = readFileSync(new URL(`../worker/migrations/${MIGRATION}`, import.meta.url), "utf8");
@@ -71,6 +74,7 @@ test("push schema: EXPLAIN of Q14 uses push_tests_actor, of Q15 push_tests_pendi
 // --- 0058: phone alerts (four categories per device) ------------------------------------------------------
 const SQL58 = readFileSync(new URL("../worker/migrations/0058_push_alerts.sql", import.meta.url), "utf8");
 const T58 = ["push_prefs", "push_alerts", "push_alert_sends", "push_watch"];
+const { SQL: PUSH_SQL } = await import("../worker/src/push.js");
 
 test("push schema 0058: additive only; four tables and their indexes, empty, re-runnable; no email, user-agent or IP column", () => {
   assert.doesNotMatch(SQL58.replace(/--[^\n]*/g, ""), /\b(DROP|ALTER|DELETE|UPDATE|REPLACE)\b/i, "additive only");
@@ -108,4 +112,16 @@ test("push schema 0058: the category and status CHECK lists; one alert per (univ
   w.run("aux_foryou");
   assert.throws(() => w.run("aux_foryou"), /UNIQUE|PRIMARY/);
   assert.throws(() => w.run("show_score"), /CHECK/);
+});
+
+test("push schema 0058: EXPLAIN of the due, day-count, watch, alert-story and cleanup reads uses their indexes", () => {
+  const db = zenithDb();
+  assert.match(plan(db, PUSH_SQL.due, "x"), /push_alerts_due/);
+  assert.match(plan(db, PUSH_SQL.dayCounts, "x"), /push_alert_sends_at/);
+  assert.match(plan(db, PUSH_SQL.watched, "coverage_latest", "x"), /sqlite_autoindex_push_watch_1/);
+  assert.match(plan(db, PUSH_SQL.story, "coverage_latest", "x", "[1]"), /push_alerts_day|sqlite_autoindex_push_alerts_1/);
+  assert.match(plan(db, PUSH_SQL.cleanup, "x"), /push_watch_until/);
+  assert.match(plan(db, PUSH_SQL.released("items"), "x", 0), /idx_items_admit/);
+  assert.match(plan(db, PUSH_SQL.released("aux_items"), "x", 0), /aux_items_admit/);
+  assert.match(plan(db, PUSH_SQL.devices), /push_subs_live|push_subs/);
 });

@@ -78,7 +78,8 @@ function shortDate(day) {
 }
 
 // The aux name without its peer-note tags ("NeutraDC (Telkom Indonesia subsidiary; ...)" -> "NeutraDC").
-function shortName(it) {
+// Also the name a phone alert gives an aux item (push-rules.js).
+export function shortName(it) {
   const name = String(it.entity || it.entity_key || "");
   return name.split(" (", 1)[0].trim() || name;
 }
