@@ -8,7 +8,7 @@ news-monitor (collection, 195 sources)
       │  read-only rowid cursor on news-monitor-db
       ▼
 zenith-core Worker (Cloudflare, D1 zenith-db)
-  ingest every 5 min → excerpt fetch → queue (claims with 45-min leases)
+  ingest every minute (MINUTE_TICK on|lite; else every 5 min) → excerpt fetch → queue (claims with 45-min leases)
   serves the rubric, accepts grades and analyst labels, serves the feed
       ▲                                   │
       │ hourly Claude routine (grader)    │ /v1/feed, /v1/feedback
@@ -105,6 +105,27 @@ Hosted on Streamlit Community Cloud (for labelling from any device):
 - App settings → Secrets: `ZENITH_API` and `ZENITH_APP_TOKEN` in TOML, as in `app/.streamlit/secrets.toml`.
 - The repository is public, and Streamlit makes an app from a public repository public by default. Anyone who can open the app uses its app token, so limit the app to the owner and invited viewers in its sharing settings. The app token reaches only feed, stats and feedback (coverage and auxiliary).
 - The theme comes from `.streamlit/config.toml` at the repository root (a copy of `app/.streamlit/config.toml`, which local runs use).
+
+### Cron cadence and the fast grader (MINUTE_TICK, GRADER_FIRE)
+
+The cron runs the **full tick** at :x0 and :x5 UTC: every stage, in the order and with the windows and per-tick
+budgets in `worker/src/index.js`. Under the every-minute cron (`* * * * *`) the other minutes run the **minute tick**
+(`worker/src/minute-tick.js`), set by the Worker secret `MINUTE_TICK`:
+
+| `MINUTE_TICK` | The other minutes run | Also changes |
+|---|---|---|
+| unset, `off` or any other value | nothing: no statement, no request, no log line | nothing: full ticks and the fast grader are as before |
+| `lite` | coverage ingest, aux ingest, the grader fire check | ingests run under leases; the fast grader's minute timing and caps. A coverage row that arrives without feed text fires only once read (the next full tick) or 4 minutes old, so about 4-5 minutes; rows with feed text fire about a minute after they arrive |
+| `on` | `lite` plus the fresh read, after both ingests: the page or filing of each row that minute just stored (at most 4 pages and 2 sec.gov filings, one PDF; the rest is read by the next full tick) | as `lite`; the full tick's excerpt pass takes the SEC lease around its own sec.gov reads. The setting that fires about a minute after every priority arrival |
+
+- Leases: while `MINUTE_TICK` is `on` or `lite`, every ingest (minute tick, full tick, `POST /v1/admin/ingest`, `POST /v1/admin/aux-ingest`) holds its pipeline's lease (`meta` keys `tick_lease:ingest`, `tick_lease:aux`, renewed each minute while it runs, lapsing 3 minutes after its holder stops). A held lease skips that ingest and returns or logs `{"skipped":"lease"}`.
+- Alert hooks: `index.js` `ARRIVALS` (after each ingest and after the held-row release, before the fresh read) and `GRADED` (last on every minute and full tick, and after each accepted `POST /v1/grades` or `POST /v1/aux/grades`) are null. They are wake-up calls only: an alert sender keeps its own cursor and sent record.
+- `GET /v1/ops` gains `minute_tick` while `MINUTE_TICK` is `on` or `lite`: the mode, the two ingest leases (end time while held, else null) and each pipeline's last ingest time. Off: no key.
+- The fast grader (`worker/src/grader-fire.js`, `GRADER_FIRE` off | dry | on; secrets `GRADER_FIRE_URL`, `GRADER_FIRE_TOKEN`). With `MINUTE_TICK` `on` or `lite`: a slot fires on the first minute tick at least 40 seconds after its first arrival, a grader run in the last 5 minutes holds it, a claim taken in the last 10 minutes and still out holds it (a run is still grading), and only rows the claim can hand out with their text count (a coverage row once read, its read tried, or 4 minutes old; the auxiliary claim's war.gov, attempts, text and stub rules). A row that arrived in the last 2 hours and was read after the newest attempt opens a new slot. Caps: 12 requests an hour and 60 a day. With `MINUTE_TICK` off: the 4-minute debounce, the 10-minute recent-run hold and 3 requests an hour and 30 a day, as before. The secrets `GRADER_FIRE_PER_HOUR` and `GRADER_FIRE_PER_DAY` override either default (whole numbers up to 12 and 100; the routine API allows 30 fires an hour per routine). Fires stay one at a time: no lock is taken while another attempt is under 2 minutes old.
+- Grader health: early runs count as start-to-start intervals and pull the measured cadence down; `GRADER_EVERY_MIN` (for example 60) pins it for the status, `expected_every_min` and `gaps_7d`. Set it before `MINUTE_TICK` goes on.
+- Rollback without a deploy: `MINUTE_TICK=off` (minute ticks do nothing; the fast grader's timing, caps and state read are as before); `GRADER_FIRE=off` (no fires).
+- Landing: the code ships with `*/5 * * * *` in `wrangler.toml`; the switch to `* * * * *` is its own later deploy. A rollback may not change the cron triggers, so while the cron is per-minute never roll back below the minute-tick version without first restoring `*/5 * * * *`: an older version would run the full tick every minute.
+- Cost: an idle minute tick is a few index lookups (meta, the source prefs, the rowid range on news-monitor-db, the named-orphan check, the bounded fire state read) and four lease writes; the work per new row is the work the full tick did before, done sooner. No query of it scans `items`, `aux_items` or `runs`.
 
 Secrets live only in Worker secrets, the routine's environment variables and git-ignored
 local files. Excerpts are fetched only for the grader and shown as short snippets.
