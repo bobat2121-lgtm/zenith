@@ -69,7 +69,7 @@ import { RUBRIC_VERSION, CORE, COMPANIES, PEERS, AUX_RUBRIC, AUX_RUBRIC_VERSION,
 import { ingest } from "./ingest.js";
 import { ingestAux, auxClaim, submitAuxGrades, auxRecent, auxLabels, auxFeed, auxFeedback, auxStats } from "./auxiliary.js";
 import { enrich, refreshSecExcerpts } from "./excerpt.js";
-import { json, roleFor, nowIso, universeSql, normalizeGrade, parseItemRef, chunk, parseFloors, sightingAgeDays, olderEventDate, labelReason, ownerRank, ownerPick, TO_LABEL_DAYS, TO_LABEL_ORDER, LABELS, MAX_CLAIM, LEASE_MINUTES, MAX_ATTEMPTS, HELD_SQL } from "./lib.js";
+import { json, roleFor, nowIso, universeSql, normalizeGrade, parseItemRef, chunk, parseFloors, sightingAgeDays, olderEventDate, labelReason, ownerRank, ownerPick, TO_LABEL_DAYS, TO_LABEL_ORDER, LABELS, MAX_CLAIM, LEASE_MINUTES, MAX_ATTEMPTS, HELD_SQL, onlyIdsJson } from "./lib.js";
 // Phase 1: the audit log (migration 0017): who did what, for every human or token action that changes state.
 import { audit, whoFor, universeOf, routeNamedOn, movedOffSql, bandFor } from "./lib.js";
 import { namedTickers, nameText } from "./own-names.js"; // ROUTE_NAMED: the #T check
@@ -538,6 +538,9 @@ const PIN_LEAD_HOURS = 36;
 // leaves the app with its old items (owner, 2026-11-23).
 const IN_UNIVERSE = universeSql(COVERED.tickers);
 
+// The fail-open pass's options: today's text ({ plain: true }), keeping a phone-alert restriction (onlyIds) when there is one.
+const plainOpts = (opts) => (opts && opts.onlyIds !== undefined ? { plain: true, onlyIds: opts.onlyIds } : { plain: true });
+
 async function feed(env, url, opts = {}) {
   const q = url.searchParams;
   const limit = Math.max(1, Math.min(200, Number(q.get("limit")) || 50));
@@ -598,6 +601,10 @@ async function feed(env, url, opts = {}) {
   where.push(`COALESCE(g.ticker, i.ticker) IN ${shownUniverse}`);
   // A muted source's cards are hidden (source prefs, tuning.js).
   where.push(`i.source_key NOT IN ${MUTED_SQL}`);
+  // Phone alerts (push.js): opts.onlyIds restricts the answer to those items, one more term and its bind (an option, never a
+  // query key). Absent, the statement and its binds are today's, byte for byte.
+  const only = onlyIdsJson(opts.onlyIds);
+  if (only) { where.push("i.id IN (SELECT value FROM json_each(?))"); binds.push(only); }
   // Paging: pass next_before_id back unchanged. A negative cursor means the
   // last page ended inside the pinned Leads: the rest of them (below that id)
   // come next, then the whole newest-first list. A positive one continues the
@@ -648,7 +655,7 @@ async function feed(env, url, opts = {}) {
   // wide=split, first page: one more statement, the low rows of the last WIDE_COUNT_HOURS as wide=low lists them (fail-open).
   const wideOut = async () => {
     if (!wideMode) return {};
-    if (wideMode === "low" || (Number.isInteger(before) && before !== 0)) return { wide: wideMode };
+    if (wideMode === "low" || (Number.isInteger(before) && before !== 0) || only) return { wide: wideMode };
     const sql = wideCountSql({ with: latestCard ? latestWithSql(latestOpts) : "", from: `items i INDEXED BY idx_items_seen ${gradeJoin}`,
       where: baseWhere.map((w) => (w === notWideLow ? wideLow : w)) });
     const count = wideCountOf(await readRows(env.DB, sql, [...joinBinds, ...binds, nowIso(Date.now() - WIDE_COUNT_HOURS * 3_600_000)], "feed wide count"));
@@ -677,7 +684,7 @@ async function feed(env, url, opts = {}) {
   // Fail-open: if the tuned statement throws, answer with today's text (raise_on false); with DUP_FOLD on, first
   // without the fold (raised and lifted cards kept), then today's text.
   let res;
-  try { res = await env.DB.prepare(sql).bind(...pinBinds, ...joinBinds, ...binds, limit).all(); } catch (e) { if (!tuned && !lift && !fold && !ownerOn) throw e; raiseWarnOnce("feed", e); return feed(env, url, latest ? { ...opts, noLatest: true } : fold ? { ...opts, noFold: true } : { plain: true }); }
+  try { res = await env.DB.prepare(sql).bind(...pinBinds, ...joinBinds, ...binds, limit).all(); } catch (e) { if (!tuned && !lift && !fold && !ownerOn) throw e; raiseWarnOnce("feed", e); return feed(env, url, latest ? { ...opts, noLatest: true } : fold ? { ...opts, noFold: true } : plainOpts(opts)); }
   const rows = res.results || [];
   // DUP_FOLD: the duplicates shown on their own, a second fail-open statement outside LIMIT (none for sort=to_label:
   // a duplicate has no score). The base's filters and paging; the grade the base shows, written as a condition.
@@ -1016,11 +1023,14 @@ async function auditGradeOverride(env, who, kind, res) {
 }
 
 // Grade ledger: what the daily checks need from this file (the valve count calls the feeds themselves).
+// Phone alerts: each feed takes an optional second argument, the feed's internal options ({ onlyIds }, push.js).
 const ledgerDeps = (env) => ({
   tickers: COVERED.tickers, muted: MUTED_SQL,
-  feeds: { coverage: (qs) => feed(env, new URL(`https://zenith.internal/v1/feed?${qs}`)),
-           aux: (qs) => auxFeed(env, new URL(`https://zenith.internal/v1/aux/feed?${qs}`)) },
+  feeds: { coverage: (qs, o) => feed(env, new URL(`https://zenith.internal/v1/feed?${qs}`), o),
+           aux: (qs, o) => auxFeed(env, new URL(`https://zenith.internal/v1/aux/feed?${qs}`), o) },
 });
+// The feed handlers as the portal and the phone alerts call them (also read by tests).
+export const feedHandlers = (env) => ledgerDeps(env).feeds;
 
 export default {
   async fetch(request, env, ctx) {
