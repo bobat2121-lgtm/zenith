@@ -186,7 +186,9 @@ test("GF-6 recent run: a grader run that claimed or submitted in the last 10 min
   assert.equal((await tick(env, NOW + 8 * MIN, f)).why, "recent_run");
 });
 
-test("GF-7 caps: 12 requests an hour and 60 a day by default, secrets override, a capped slot fires once room frees", async () => {
+test("GF-7 caps: 12 requests an hour and 60 a day by default with minute ticks (3 and 30 off), secrets override, a capped slot fires once room frees", async () => {
+  // MINUTE_TICK on (the readiness rule passes: every row below is past READ_WAIT_MS).
+  const newEnv = (extra = {}) => ({ DB: zenithDb(), GRADER_FIRE: "on", MINUTE_TICK: "on", ...SECRETS, ...extra });
   // Twelve requests in the trailing hour, 4 minutes apart (one an error), the oldest 58 minutes ago, the newest
   // 14 minutes ago, and grader activity 13 minutes ago (not in flight, not a recent run).
   const twelve = (env, outcome = (i) => (i === 4 ? "error" : "sent")) => {
@@ -226,10 +228,19 @@ test("GF-7 caps: 12 requests an hour and 60 a day by default, secrets override, 
   twelve(env4, (i) => (i % 2 ? "no_secret" : "hour_cap"));
   cov(env4, { at: ago(5 * MIN) });
   assert.equal((await tick(env4, NOW, f)).outcome, "sent");
-  assert.deepEqual(fireCaps({}), { per_hour: 12, per_day: 60 });
+  // The defaults follow MINUTE_TICK: off (unset or unknown) keeps the caps from before minute ticks.
+  for (const v of ["on", "lite"]) assert.deepEqual(fireCaps({ MINUTE_TICK: v }), { per_hour: 12, per_day: 60 });
+  for (const v of [undefined, "off", "yes"]) assert.deepEqual(fireCaps({ MINUTE_TICK: v }), { per_hour: 3, per_day: 30 });
   assert.deepEqual(fireCaps({ GRADER_FIRE_PER_HOUR: "0", GRADER_FIRE_PER_DAY: " 12 " }), { per_hour: 0, per_day: 12 });
   assert.deepEqual(fireCaps({ GRADER_FIRE_PER_HOUR: "99", GRADER_FIRE_PER_DAY: "9999" }), { per_hour: 12, per_day: 100 });
-  assert.deepEqual(fireCaps({ GRADER_FIRE_PER_HOUR: "-1", GRADER_FIRE_PER_DAY: "2.5" }), { per_hour: 12, per_day: 60 });
+  assert.deepEqual(fireCaps({ MINUTE_TICK: "on", GRADER_FIRE_PER_HOUR: "-1", GRADER_FIRE_PER_DAY: "2.5" }), { per_hour: 12, per_day: 60 });
+  assert.deepEqual(fireCaps({ GRADER_FIRE_PER_HOUR: "-1", GRADER_FIRE_PER_DAY: "2.5" }), { per_hour: 3, per_day: 30 });
+  // MINUTE_TICK off: the fourth request in an hour is capped, as before.
+  const off = { DB: zenithDb(), GRADER_FIRE: "on", ...SECRETS };
+  for (const m of [50, 40, 30]) fire(off, ago((m + 5) * MIN), ago(m * MIN), "sent");
+  run(off, ago(29 * MIN));
+  cov(off, { at: ago(5 * MIN) });
+  assert.equal((await tick(off, NOW, f)).why, "hour_cap");
 });
 
 test("GF-8 the lock: two isolates on one tick send one request", async () => {
@@ -323,7 +334,7 @@ test("GF-11 /v1/ops while on: caps, secrets state (never the values) and the rec
   fire(env, ago(30 * MIN), ago(20 * MIN), "recent_run");
   fire(env, ago(3 * HOUR), ago(2 * HOUR), "dry");
   const o = await graderFireOps(env, { now: NOW });
-  assert.deepEqual({ ...o, recent: o.recent.map((r) => r.outcome) }, { mode: "on", per_hour: 12, per_day: 40, cadence: "five_minute", secrets: "set", owner_list: { sources: 0, entities: 0 },
+  assert.deepEqual({ ...o, recent: o.recent.map((r) => r.outcome) }, { mode: "on", per_hour: 3, per_day: 40, cadence: "five_minute", secrets: "set", owner_list: { sources: 0, entities: 0 },
     hour_n: 1, day_n: 2, sent_24h: 1, recent: ["recent_run", "sent", "dry"] });
   const r = await worker.fetch(new Request("https://zenith.test/v1/ops", { headers: { authorization: `Bearer ${TOKENS.APP_TOKEN}` } }), env, { waitUntil() {} });
   const text = await r.text();
@@ -488,4 +499,105 @@ test("GF-17 the state read: no table scan, the runs read bounded to RUN_LOOKBACK
   assert.equal((await tick(old, NOW)).outcome, "sent");
   assert.deepEqual(F.stateOpts({ MINUTE_TICK: "off", AUX_TEXT_SHOW: "1", ROUTE_NAMED: "on" }), { minute: false, show: false, named: false });
   assert.deepEqual(F.stateOpts({ MINUTE_TICK: "lite", AUX_TEXT_SHOW: "1", ROUTE_NAMED: "on" }), { minute: true, show: true, named: true });
+});
+
+test("GF-18 the late-read trigger is bounded: only rows inside the arrival window, aux page reads only while AUX_TEXT_SHOW is on; out-of-attempts aux rows never fire; the aux rules are the claim's", async () => {
+  const { auxClaimableSql, auxTextHoldSql, auxStubHoldSql } = await import("../worker/src/claimable.js");
+  const { MAX_ATTEMPTS } = await import("../worker/src/lib.js");
+  const attempt = (env) => { fire(env, ago(12 * MIN), ago(10 * MIN), "sent"); run(env, ago(9 * MIN)); };
+  // (a) An aux row that arrived before the attempt and was page-read after it, AUX_TEXT_SHOW off: the read does not
+  // change what the claim hands out, so it was the attempt's row: no slot. With AUX_TEXT_SHOW on it opens one.
+  for (const [extra, want] of [[{}, "none"], [{ AUX_TEXT_SHOW: "1" }, "fire"]]) {
+    const env = minuteEnv(extra);
+    attempt(env);
+    aux(env, { at: ago(11 * MIN), page_status: "ok", page_at: ago(2 * MIN) });
+    assert.equal((await tick(env, NOW)).action, want, JSON.stringify(extra));
+  }
+  // (b) A coverage row that arrived 3 hours ago (outside ARRIVAL_WINDOW_MS) and was read now: no slot, whether or
+  // not an attempt came after it; a backlog read belongs to the hourly run.
+  for (const withAttempt of [true, false]) {
+    const env = minuteEnv();
+    if (withAttempt) attempt(env);
+    cov(env, { at: ago(3 * HOUR), excerpt_status: "ok", excerpt_at: ago(2 * MIN) });
+    assert.equal((await tick(env, NOW)).action, "none", `attempt ${withAttempt}`);
+  }
+  // (c) Inside the window the late read still opens a slot (GF-15), at its read time.
+  { const env = minuteEnv(); attempt(env); cov(env, { at: ago(100 * MIN), excerpt_status: "ok", excerpt_at: ago(2 * MIN) });
+    const r = await tick(env, NOW); assert.equal(r.outcome, "sent"); assert.ok(fires(env).some((x) => x.slot === ago(2 * MIN))); }
+  // (d) Out of attempts (the claim gives these up first): no slot; one attempt short still fires.
+  for (const [n, want] of [[MAX_ATTEMPTS, "none"], [MAX_ATTEMPTS - 1, "fire"]]) {
+    const env = minuteEnv();
+    aux(env, { at: ago(3 * MIN), attempts: n });
+    assert.equal((await tick(env, NOW)).action, want, `attempts ${n}`);
+  }
+  // (e) The fire's aux rules are the claim's own strings (claimable.js), so the two cannot drift.
+  for (const o of [{ minute: true }, { minute: true, show: true }, { minute: true, named: true }, { minute: true, show: true, named: true }]) {
+    const sql = stateSql(priorityKeys(), o);
+    const holdP = o.show ? "?9" : null, stubP = o.named ? (o.show ? "?10" : "?9") : null;
+    const claim = auxClaimableSql({ nowP: "?N", wargovP: "?7", attemptsP: "?A", show: o.show, holdP, named: o.named, stubP });
+    const wargov = "NOT (i.source_key = 'wargov_contracts' AND i.excerpt_status IS NULL AND i.nm_first_seen > ?7)";
+    assert.ok(claim.includes(wargov) && sql.includes(wargov));
+    assert.ok(claim.includes("NOT (i.attempts >= ?A") && sql.includes(`i.attempts < ${MAX_ATTEMPTS}`));
+    for (const [on, part] of [[o.show, o.show && `NOT ${auxTextHoldSql("i.", holdP)}`], [o.named, o.named && `NOT ${auxStubHoldSql(stubP)}`]]) {
+      if (on) assert.ok(claim.includes(part) && sql.includes(part), part);
+    }
+  }
+});
+
+test("GF-19 run open (minute ticks): a claim taken in the last 10 minutes and still out holds the fire; off timing is unchanged", async () => {
+  const { LEASE_MINUTES } = await import("../worker/src/lib.js");
+  const claimed = (env, table, claimAgo) => {
+    const id = table === "items" ? cov(env, { at: ago(40 * MIN), ...ready }) : aux(env, { at: ago(40 * MIN) });
+    env.DB.db.prepare(`UPDATE ${table} SET state = 'claimed', claim_id = 'syn-claim', claimed_until = ? WHERE id = ?`).run(iso(NOW - claimAgo + LEASE_MINUTES * MIN), id);
+  };
+  for (const table of ["items", "aux_items"]) {
+    // A run claimed 7 minutes ago and is still grading that batch (no activity since: past RECENT_RUN_MS).
+    const env = minuteEnv();
+    fire(env, ago(9 * MIN), ago(8 * MIN), "sent");
+    run(env, ago(7 * MIN));
+    claimed(env, table, 7 * MIN);
+    cov(env, { at: ago(2 * MIN), ...ready });
+    const f = stub();
+    const r = await tick(env, NOW, f);
+    assert.deepEqual([r.action, r.why], ["skip", "run_open"], table);
+    assert.equal(f.calls.length, 0);
+    // Recorded once per slot and reason; later ticks may still fire it once the claim is 10 minutes old.
+    assert.equal((await tick(env, NOW + MIN, f)).changed, false);
+    assert.equal((await tick(env, NOW + 3 * MIN + 1000, f)).outcome, "sent");
+  }
+  // A claim older than RUN_OPEN_MS (a run that died) does not hold it.
+  { const env = minuteEnv(); run(env, ago(11 * MIN)); claimed(env, "items", 11 * MIN); cov(env, { at: ago(2 * MIN), ...ready });
+    assert.equal((await tick(env, NOW)).outcome, "sent"); }
+  // decide (pure): run_open only with minute timing.
+  const st = { first_at: ago(6 * MIN), n: 1, run_at: null, last_at: null, last_outcome: null, hour_n: 0, day_n: 0, run_open: 1 };
+  assert.equal(decide(st, NOW, fireCaps({}), F.MINUTE_TIMING).why, "run_open");
+  assert.deepEqual(decide(st, NOW, fireCaps({}), F.FIVE_MIN_TIMING), { action: "fire" });
+  assert.ok(F.SKIPS.includes("run_open"));
+  assert.ok(!stateSql(priorityKeys()).includes("run_open"), "off: the state read as before");
+});
+
+test("GF-20 the lock: no lock while another slot's attempt is under PENDING_MS old, so two ticks that read different slots fire once", async () => {
+  const { LOCK_SQL, PENDING_MS } = F;
+  const lock = (env, slot, at = NOW) => Number(env.DB.db.prepare(LOCK_SQL).run(slot, iso(at), 1, iso(at - PENDING_MS)).changes);
+  for (const outcome of ["pending", "sent", "dry"]) {
+    const env = newEnv();
+    fire(env, ago(5 * MIN), ago(30_000), outcome);
+    assert.equal(lock(env, ago(MIN)), 0, outcome);
+    assert.equal(lock(env, ago(MIN), NOW + 2 * MIN), 1, `${outcome}: free again after PENDING_MS`);
+  }
+  // Outcomes without a live request (error, no_secret, a skip) never block, and a skipped slot still turns into the attempt.
+  const env = newEnv();
+  fire(env, ago(5 * MIN), ago(30_000), "error");
+  fire(env, ago(2 * MIN), ago(20_000), "recent_run");
+  assert.equal(lock(env, ago(2 * MIN)), 1);
+  assert.equal(fires(env).find((x) => x.slot === ago(2 * MIN)).outcome, "pending");
+  assert.equal(lock(env, ago(2 * MIN)), 0, "one slot never fires twice");
+  // Two ticks at once whose state reads saw different first arrivals: one request.
+  const two = minuteEnv();
+  cov(two, { at: ago(3 * MIN), ...ready });
+  const f = stub();
+  const other = stateSql(priorityKeys(), { minute: true }).replace("SELECT arr.first_at,", "SELECT CASE WHEN arr.first_at IS NULL THEN NULL ELSE '2026-12-08T14:57:30.000Z' END AS first_at,");
+  const [a, b] = await Promise.all([tick(two, NOW, f), tick(two, NOW, f, { sql: other })]);
+  assert.equal(f.calls.length, 1);
+  assert.deepEqual([a.outcome ?? a.why, b.outcome ?? b.why].sort(), ["locked", "sent"]);
 });

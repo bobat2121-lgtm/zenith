@@ -9,33 +9,40 @@
 //     autonomy-lines hold are not claimable and do not count.
 //   Trigger (slot): the first priority arrival (COALESCE(released_at, ingested_at)) after the newest attempt and
 //     within ARRIVAL_WINDOW_MS. Rows that arrived before an attempt are that attempt's; if its run left them, the
-//     hourly schedule takes them.
+//     hourly schedule takes them (one exception under minute ticks: a late read, below).
 //   Debounce: a slot fires on the first tick at least the debounce after its first arrival, so arrivals close
 //     together share one run. MINUTE_TICK on or lite (minute-tick.js): DEBOUNCE_MS, less TICK_SLACK_MS for the
 //     spread of cron start times (the next minute tick). MINUTE_TICK off: FIVE_MIN_DEBOUNCE_MS (the next 5-minute
 //     tick), the timing before minute ticks existed.
 //   Readiness (MINUTE_TICK on or lite only): a row counts only once the claim could hand it out with its text.
 //     Coverage: read (excerpt_status set), its first read tried, or READ_WAIT_MS since it arrived. Auxiliary: the
-//     aux claim's own holds (claimable.js): a war.gov digest without its text inside WARGOV_HOLD_MINUTES, and the
-//     text hold (AUX_TEXT_SHOW) and stub hold (ROUTE_NAMED) while their switches are on. A row that arrived before
-//     the newest attempt but was read after it (coverage excerpt_at, aux page_at) triggers at its read time, so a
-//     late read still opens a slot. The runs read looks back RUN_LOOKBACK_MS (idx_runs_started, never the whole
-//     table). MINUTE_TICK off: the state read is the statement it was before minute ticks existed.
+//     aux claim's own rules (claimable.js auxClaimableSql): a war.gov digest without its text inside
+//     WARGOV_HOLD_MINUTES, out of attempts (MAX_ATTEMPTS; the claim gives those up), and the text hold
+//     (AUX_TEXT_SHOW) and stub hold (ROUTE_NAMED) while their switches are on. A row that arrived before the newest
+//     attempt but inside ARRIVAL_WINDOW_MS, and was read after the attempt, triggers at its read time (coverage
+//     excerpt_at; aux page_at only while AUX_TEXT_SHOW is on, the only time the page read changes what the claim
+//     hands out), so a late read still opens a slot; an older row never does (a backlog read is the hourly run's).
+//     The runs read looks back RUN_LOOKBACK_MS (idx_runs_started, never the whole table). MINUTE_TICK off: the
+//     state read is the statement it was before minute ticks existed.
 //   Skips (recorded once per slot and reason; a later tick may still fire the slot): in_flight (a lock taken in
 //     the last PENDING_MS, or a fire sent in the last IN_FLIGHT_MS with no grader activity since), recent_run
 //     (a grader run claimed or submitted in the last RECENT_RUN_MS, MINUTE_TICK off FIVE_MIN_RECENT_RUN_MS:
-//     runs.last_seen_at), hour_cap / day_cap (requests in the trailing hour / 24 hours at the cap: PER_HOUR 12 and
-//     PER_DAY 60, or the secrets GRADER_FIRE_PER_HOUR / GRADER_FIRE_PER_DAY, whole numbers up to PER_HOUR_MAX /
-//     PER_DAY_MAX; the routine API allows 30 fires an hour per routine). Fires stay one at a time (the lock below).
+//     runs.last_seen_at), run_open (MINUTE_TICK on or lite only: a coverage or aux claim taken in the last
+//     RUN_OPEN_MS is still out, so a run is still grading it; RECENT_RUN_MS alone would let a second session start
+//     beside a run that grades one batch for longer than that), hour_cap / day_cap (requests in the trailing hour /
+//     24 hours at the cap: with MINUTE_TICK on or lite PER_HOUR 12 and PER_DAY 60, off FIVE_MIN_PER_HOUR 3 and
+//     FIVE_MIN_PER_DAY 30, or the secrets GRADER_FIRE_PER_HOUR / GRADER_FIRE_PER_DAY, whole numbers up to
+//     PER_HOUR_MAX / PER_DAY_MAX; the routine API allows 30 fires an hour per routine). Fires stay one at a time.
 //   Lock: grader_fires.slot (migration 0050); INSERT ... ON CONFLICT turns only a skipped slot into the attempt,
-//     so two isolates never fire twice for one slot.
+//     so two isolates never fire twice for one slot, and the INSERT takes no lock while another slot's attempt
+//     (pending, sent or dry) is newer than PENDING_MS, so two ticks that read different slots never both fire.
 //   Outcomes: sent | auth | rate_limited | error, dry (GRADER_FIRE=dry: recorded and counted, nothing sent),
 //     no_secret | bad_url (no request). The token goes in the Authorization header only: never logged, never stored.
 //   Off: no statement, no request and no log line on any cron stage, and GET /v1/ops gains no key.
 import COVERED from "./covered.json";
 import AUX from "./aux-sources.json";
 import OWNER from "./grader-priority.json";
-import { HELD_SQL, routeNamedOn } from "./lib.js";
+import { HELD_SQL, routeNamedOn, LEASE_MINUTES, MAX_ATTEMPTS } from "./lib.js";
 import { BILL_HOLD_SQL, HOLD_MINUTES } from "./bill-lines.js";
 import { isWideNetSource, recordCounterpartyKeys } from "./records.js";
 import { postFire, FIRE_URL_RE } from "./earnings-fire.js";
@@ -52,20 +59,23 @@ export const TICK_SLACK_MS = 20_000;
 export const RECENT_RUN_MS = 5 * MIN;
 export const READ_WAIT_MS = 4 * MIN;
 export const RUN_LOOKBACK_MS = 6 * HOUR;
+export const RUN_OPEN_MS = 10 * MIN;
+export const PER_HOUR = 12;
+export const PER_DAY = 60;
 // MINUTE_TICK off: the timing before minute ticks existed.
 export const FIVE_MIN_DEBOUNCE_MS = 4 * MIN;
 export const FIVE_MIN_RECENT_RUN_MS = 10 * MIN;
 export const IN_FLIGHT_MS = 15 * MIN;
 export const PENDING_MS = 2 * MIN;
+export const FIVE_MIN_PER_HOUR = 3;
+export const FIVE_MIN_PER_DAY = 30;
 export const ARRIVAL_WINDOW_MS = 2 * HOUR;
-export const PER_HOUR = 12;
-export const PER_DAY = 60;
 export const PER_HOUR_MAX = 12;
 export const PER_DAY_MAX = 100;
 // The text the routine receives: fixed, no item data, nothing the grader has to act on.
 export const FIRE_TEXT = "Early run: priority items are waiting in zenith-core. Follow grader/GRADER.md as usual.";
 
-export const SKIPS = ["in_flight", "recent_run", "hour_cap", "day_cap"];
+export const SKIPS = ["in_flight", "recent_run", "run_open", "hour_cap", "day_cap"];
 // Outcomes that used a request slot (the caps count them).
 export const REQUESTS = ["pending", "sent", "auth", "rate_limited", "error", "dry"];
 // Outcomes of an attempt (the newest one is the trigger's base).
@@ -74,8 +84,8 @@ const list = (xs) => xs.map((x) => `'${String(x).replaceAll("'", "''")}'`).join(
 
 const norm = (v) => String(v ?? "").trim().toLowerCase();
 // The timing decide() uses: minute (MINUTE_TICK on or lite) or five (off).
-export const MINUTE_TIMING = Object.freeze({ cadence: "minute", debounce: DEBOUNCE_MS, slack: TICK_SLACK_MS, recent: RECENT_RUN_MS });
-export const FIVE_MIN_TIMING = Object.freeze({ cadence: "five_minute", debounce: FIVE_MIN_DEBOUNCE_MS, slack: 0, recent: FIVE_MIN_RECENT_RUN_MS });
+export const MINUTE_TIMING = Object.freeze({ cadence: "minute", debounce: DEBOUNCE_MS, slack: TICK_SLACK_MS, recent: RECENT_RUN_MS, open: true });
+export const FIVE_MIN_TIMING = Object.freeze({ cadence: "five_minute", debounce: FIVE_MIN_DEBOUNCE_MS, slack: 0, recent: FIVE_MIN_RECENT_RUN_MS, open: false });
 export const fireTiming = (env) => (minuteMode(env) === "off" ? FIVE_MIN_TIMING : MINUTE_TIMING);
 export function fireMode(env) {
   const v = norm(env?.GRADER_FIRE);
@@ -87,8 +97,11 @@ function capOf(raw, dflt, max) {
   if (!/^\d{1,4}$/.test(s)) return dflt;
   return Math.min(max, Number(s));
 }
+// The defaults follow MINUTE_TICK (12 / 60 with minute ticks, 3 / 30 off), so MINUTE_TICK off is the whole rollback.
 export function fireCaps(env) {
-  return { per_hour: capOf(env?.GRADER_FIRE_PER_HOUR, PER_HOUR, PER_HOUR_MAX), per_day: capOf(env?.GRADER_FIRE_PER_DAY, PER_DAY, PER_DAY_MAX) };
+  const minute = minuteMode(env) !== "off";
+  return { per_hour: capOf(env?.GRADER_FIRE_PER_HOUR, minute ? PER_HOUR : FIVE_MIN_PER_HOUR, PER_HOUR_MAX),
+    per_day: capOf(env?.GRADER_FIRE_PER_DAY, minute ? PER_DAY : FIVE_MIN_PER_DAY, PER_DAY_MAX) };
 }
 
 // null when a fire may be sent, else the outcome recorded without a request.
@@ -118,16 +131,17 @@ export function priorityKeys({ covered = COVERED, aux = AUX, owner = ownerList()
 const ARRIVAL = "COALESCE(released_at, ingested_at)";
 const SEC_SQL = "(substr(source_key, 1, 6) = 'edgar_' OR url LIKE 'https://www.sec.gov/%' OR url LIKE 'https://sec.gov/%')";
 // The state read, one statement. ?1 window start ?2 bill-hold cutoff ?3 an hour ago ?4 a day ago.
-// minute (MINUTE_TICK on or lite) adds the readiness rule and the bounded runs read: ?5 READ_WAIT_MS ago,
-// ?6 RUN_LOOKBACK_MS ago, ?7 the war.gov hold cutoff, then the text hold cutoff (show) and the stub hold cutoff
-// (named), numbered in that order (stateArgs binds the same list). Without minute: the statement as it was before.
+// minute (MINUTE_TICK on or lite) adds the readiness rule, the bounded runs read and the open-claim read: ?5
+// READ_WAIT_MS ago, ?6 RUN_LOOKBACK_MS ago, ?7 the war.gov hold cutoff, ?8 the lease end of a claim taken
+// RUN_OPEN_MS ago, then the text hold cutoff (show) and the stub hold cutoff (named), numbered in that order
+// (stateArgs binds the same list). Without minute: the statement as it was before.
 export function stateSql(keys = priorityKeys(), { minute = false, show = false, named = false } = {}) {
   const cov = [keys.coverage.length ? `source_key IN (${list(keys.coverage)})` : null, SEC_SQL].filter(Boolean).join(" OR ");
   const aux = [keys.aux.length ? `source_key IN (${list(keys.aux)})` : null, keys.entities.length ? `entity_key IN (${list(keys.entities)})` : null, SEC_SQL]
     .filter(Boolean).join(" OR ");
   const base = `WITH b AS (SELECT MAX(?1, COALESCE(MAX(at), '')) AS since FROM grader_fires WHERE outcome IN (${list(ATTEMPTS)})),`;
-  const tail = (runAt) => `SELECT arr.first_at, arr.n,
-  ${runAt} AS run_at,
+  const tail = (runAt, open = "") => `SELECT arr.first_at, arr.n,
+  ${runAt} AS run_at,${open}
   (SELECT at FROM grader_fires WHERE outcome IN (${list(ATTEMPTS)}) ORDER BY at DESC LIMIT 1) AS last_at,
   (SELECT outcome FROM grader_fires WHERE outcome IN (${list(ATTEMPTS)}) ORDER BY at DESC LIMIT 1) AS last_outcome,
   (SELECT COUNT(*) FROM grader_fires WHERE outcome IN (${list(REQUESTS)}) AND at >= ?3) AS hour_n,
@@ -144,29 +158,37 @@ FROM arr`;
       AND (${aux}) AND ${ARRIVAL} > (SELECT since FROM b)))
 ${tail("(SELECT MAX(last_seen_at) FROM runs)")}`;
   }
-  let n = 7;
+  let n = 8;
   const holdP = show ? `?${++n}` : null, stubP = named ? `?${++n}` : null;
   const since = "(SELECT since FROM b)";
-  // A row that arrived after the newest attempt triggers at its arrival; one that arrived before it and was read
-  // after it triggers at its read time.
-  const trigger = (read) => `CASE WHEN ${ARRIVAL} > ${since} THEN ${ARRIVAL} ELSE COALESCE(${read}, '') END`;
+  // A row that arrived after the newest attempt triggers at its arrival; one that arrived before it, inside the
+  // arrival window (?1), and was read after it triggers at its read time. Older rows never trigger. No read
+  // column (aux with AUX_TEXT_SHOW off): the arrival only.
+  const trigger = (read) => (read
+    ? `CASE WHEN ${ARRIVAL} > ${since} THEN ${ARRIVAL} WHEN ${ARRIVAL} > ?1 THEN COALESCE(${read}, '') ELSE '' END`
+    : ARRIVAL);
+  // A claim taken in the last RUN_OPEN_MS still out (its lease ends after ?8): a run is grading it.
+  const open = `
+  (SELECT EXISTS (SELECT 1 FROM items WHERE state = 'claimed' AND claimed_until > ?8)
+       OR EXISTS (SELECT 1 FROM aux_items WHERE state = 'claimed' AND claimed_until > ?8)) AS run_open,`;
   return `${base}
   arr AS (SELECT MIN(t) AS first_at, COUNT(*) AS n FROM (
     SELECT t FROM (SELECT ${trigger("excerpt_at")} AS t FROM items WHERE state = 'pending' AND NOT ${HELD_SQL()} AND ${BILL_HOLD_SQL("?2")}
       AND (${cov}) AND (excerpt_status IS NOT NULL OR excerpt_tries > 0 OR ${ARRIVAL} <= ?5)) WHERE t > ${since}
     UNION ALL
-    SELECT t FROM (SELECT ${trigger("i.page_at")} AS t FROM aux_items i WHERE i.state = 'pending' AND NOT ${HELD_SQL("i.")}
-      AND (${aux}) AND NOT (i.source_key = 'wargov_contracts' AND i.excerpt_status IS NULL AND i.nm_first_seen > ?7)${show ? `
+    SELECT t FROM (SELECT ${trigger(show ? "i.page_at" : null)} AS t FROM aux_items i WHERE i.state = 'pending' AND NOT ${HELD_SQL("i.")}
+      AND (${aux}) AND NOT (i.source_key = 'wargov_contracts' AND i.excerpt_status IS NULL AND i.nm_first_seen > ?7)
+      AND i.attempts < ${Number(MAX_ATTEMPTS)}${show ? `
       AND NOT ${auxTextHoldSql("i.", holdP)}` : ""}${named ? `
       AND NOT ${auxStubHoldSql(stubP)}` : ""}) WHERE t > ${since}))
-${tail("(SELECT MAX(last_seen_at) FROM runs WHERE started_at >= ?6)")}`;
+${tail("(SELECT MAX(last_seen_at) FROM runs WHERE started_at >= ?6)", open)}`;
 }
 // The binds of stateSql for the same options.
 export function stateArgs(now, { minute = false, show = false, named = false } = {}) {
   const iso = (ms) => new Date(ms).toISOString();
   const args = [iso(now - ARRIVAL_WINDOW_MS), iso(now - HOLD_MINUTES * MIN), iso(now - HOUR), iso(now - 24 * HOUR)];
   if (!minute) return args;
-  args.push(iso(now - READ_WAIT_MS), iso(now - RUN_LOOKBACK_MS), iso(now - WARGOV_HOLD_MINUTES * MIN));
+  args.push(iso(now - READ_WAIT_MS), iso(now - RUN_LOOKBACK_MS), iso(now - WARGOV_HOLD_MINUTES * MIN), iso(now - RUN_OPEN_MS + LEASE_MINUTES * MIN));
   if (show) args.push(iso(now - AUX_TEXT_HOLD_MINUTES * MIN));
   if (named) args.push(iso(now - STUB_READ_HOLD_MINUTES * MIN));
   return args;
@@ -183,8 +205,9 @@ const defaultStateSql = (o) => {
   return STATE_SQL.get(k);
 };
 
-// ?1 slot ?2 at ?3 n
-export const LOCK_SQL = `INSERT INTO grader_fires (slot, at, outcome, n) VALUES (?1, ?2, 'pending', ?3)
+// ?1 slot ?2 at ?3 n ?4 PENDING_MS ago (no lock while another attempt is newer: two ticks never both fire)
+export const LOCK_SQL = `INSERT INTO grader_fires (slot, at, outcome, n) SELECT ?1, ?2, 'pending', ?3
+  WHERE NOT EXISTS (SELECT 1 FROM grader_fires WHERE outcome IN ('pending', 'sent', 'dry') AND at > ?4 AND slot != ?1)
   ON CONFLICT (slot) DO UPDATE SET at = excluded.at, outcome = 'pending', n = excluded.n, http_status = NULL, session_id = NULL
   WHERE grader_fires.outcome IN (${list(SKIPS)})`;
 // ?1 slot ?2 at ?3 outcome ?4 n
@@ -207,6 +230,7 @@ export function decide(st, now, caps = { per_hour: PER_HOUR, per_day: PER_DAY },
     return { action: "skip", why: "in_flight" };
   }
   if (run && run >= iso(now - timing.recent)) return { action: "skip", why: "recent_run" };
+  if (timing.open && Number(st.run_open) > 0) return { action: "skip", why: "run_open" };
   if ((Number(st.hour_n) || 0) >= caps.per_hour) return { action: "skip", why: "hour_cap" };
   if ((Number(st.day_n) || 0) >= caps.per_day) return { action: "skip", why: "day_cap" };
   return { action: "fire" };
@@ -231,7 +255,7 @@ export async function graderFireTick(env, { now = Date.now(), fetchImpl = fetch,
     out.changed = Number(r?.meta?.changes) === 1;
     return out;
   }
-  const lock = await db.prepare(LOCK_SQL).bind(slot, iso(now), n).run();
+  const lock = await db.prepare(LOCK_SQL).bind(slot, iso(now), n, iso(now - PENDING_MS)).run();
   if (Number(lock?.meta?.changes) !== 1) { out.action = "skip"; out.why = "locked"; return out; }
   out.changed = true;
   const secrets = mode === "dry" ? { outcome: "dry" } : fireSecrets(env);
