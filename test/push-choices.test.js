@@ -41,7 +41,7 @@ const post = async (env, path, json, cred) => {
 };
 const rows = (env, sql, ...a) => env.DB.db.prepare(sql).all(...a).map((r) => ({ ...r }));
 
-test("push choices: the defaults are Coverage For You, Coverage Latest and Auxiliary For You on, Auxiliary Latest and the score off", () => {
+test("push choices: the defaults are Coverage For You, Coverage Latest and Auxiliary For You on, Auxiliary Latest off, and the score shown", () => {
   assert.deepEqual(DEFAULTS, { coverage_foryou: true, coverage_latest: true, aux_foryou: true, aux_latest: false, show_score: true });
 });
 
