@@ -147,7 +147,12 @@ test("the committed aux-sources.json agrees with covered.json and the spec's spo
   // DatacenterDynamics); spacex_starmind is SpaceX's own channel, a plain auxiliary name. So 158.
   // JIATF-401 DVIDS feed (Dec 14 2026): +jiatf401_dvids, a title-filtered counter-UAS program feed
   // (ONDS, AXON, PUSA); motorola_dfend is Motorola's own channel, a plain auxiliary name. So 159.
-  assert.equal(Object.values(aux.sources).filter((e) => e.coverage_subject).length, 159);
+  // Program news (Dec 15 2026): +5 term-filtered drone program feeds (pn_*, rss_filtered, coverage_program), so 164.
+  assert.equal(Object.values(aux.sources).filter((e) => e.coverage_subject).length, 164);
+  for (const key of ["pn_breakingdefense", "pn_defensescoop", "pn_defensenews_unmanned", "pn_wargov_news", "pn_wargov_releases"]) {
+    assert.equal(aux.sources[key]?.coverage_program, true, `${key}: coverage_program on the auxiliary entry`);
+    assert.equal(covered.counterparty[key]?.coverage_program, true, `${key}: coverage_program on the counterparty entry`);
+  }
   assert.deepEqual(cs("jiatf401_dvids"), ["jiatf401_dvids", "JIATF-401 (Joint Interagency Task Force 401)", "program", true, ["ONDS", "AXON", "PUSA"]]);
   assert.deepEqual(cs("odc_spacenews"), ["odc_spacenews", "SpaceNews", "program", true, ["PL"]], "wp_search is a filter adapter");
   assert.deepEqual(cs("nvidia_space_compute"), ["nvidia", "NVIDIA (NVDA)", "public", true, ["PL"]]);

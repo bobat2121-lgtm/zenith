@@ -357,7 +357,10 @@ export const INDUSTRY_CEILING = { core: 74, other: 69 };
 //   alsoNamed:  (ROUTE_NAMED on, optional) (ticker, flags) => whether the item
 //               names that ticker; a "<id>#T" grade for a ticker it does not
 //               name is rejected. null (off): not checked.
-export function normalizeGrade(raw, item, alsoTicker = null, covered = null, floors = null, { industry = null, alsoNamed = null } = {}) {
+//   programAffects: (optional) the tickers of a coverage_program row's affects
+//               (program-news.js programAffects): a "<id>#T" grade for one of
+//               them is accepted whether or not the item names T. null: none.
+export function normalizeGrade(raw, item, alsoTicker = null, covered = null, floors = null, { industry = null, alsoNamed = null, programAffects = null } = {}) {
   if (!raw || typeof raw !== "object") return { ok: false, error: "grade must be an object" };
   if (!item) return { ok: false, error: "unknown item_id" };
   // "<id>#<the item's own ticker>" is the item's primary grade.
@@ -383,7 +386,7 @@ export function normalizeGrade(raw, item, alsoTicker = null, covered = null, flo
   const given = raw.ticker == null ? "" : String(raw.ticker).toUpperCase();
   if (alsoTicker) {
     if (covered && !covered.includes(alsoTicker)) return { ok: false, error: `${alsoTicker} is not a covered ticker` };
-    if (alsoNamed && !alsoNamed(alsoTicker, flags)) {
+    if (alsoNamed && !(Array.isArray(programAffects) && programAffects.includes(alsoTicker)) && !alsoNamed(alsoTicker, flags)) {
       return { ok: false, error: `#${alsoTicker}: the item does not name ${alsoTicker} in its title or lead; grade <id>#${alsoTicker} only for a ticker the item names (its NAMED line), or flag named_in_body when ${alsoTicker}'s full company or brand name is in the body as a party (not a list)` };
     }
     if (given && given !== alsoTicker) return { ok: false, error: `ticker ${given} does not match item_id suffix #${alsoTicker}` };
@@ -769,6 +772,8 @@ export const RECORD_LOOKBACK_DAYS = 120;
 //             phase 2)
 //   capped    its source already has the day's fast_cap fast-path rows
 //             (budget.js fastPathCounts; phase 1)
+//   program   its source is a coverage_program source (records.js
+//             isCoverageProgram; program-news.js)
 // -> { reason: a skip reason or null, admit: null | 'record_late' |
 //      'seed_window' | 'seed_fresh' | 'vote' | 'register' | 'record_fresh' |
 //      'source_cap' }.
@@ -778,7 +783,10 @@ export const RECORD_LOOKBACK_DAYS = 120;
 // at most STALE_DAYS before its first sighting) is decided in this order:
 //   seed_fresh (integration ruling A1): a fresh row of a new source's first
 //     poll, unless its source is a covered own-lane source or it is an SEC
-//     item; those keep the fast path.
+//     item; those keep the fast path. A coverage_program source's dated
+//     first-poll row at most PROGRAM_SEED_FRESH_DAYS old keeps the fast path
+//     too (a new program feed's current news is not held); its older or
+//     undated first-poll rows are seed_fresh as before.
 //   vote (phase 1): a Legistar decision row ('#vote-<event>' or '#<status>'),
 //     so each council outcome is graded inside the budget.
 //   register (phase 2): a fresh or undated row of a register source after
@@ -790,20 +798,23 @@ export const RECORD_LOOKBACK_DAYS = 120;
 //     rows undated, so they are budgeted like a seed.
 //   source_cap (phase 1): a fresh row past its source's fast_cap fast-path
 //     rows of one first-seen UTC day, unless its source is a covered own-lane
-//     source or it is an SEC item.
+//     source, a coverage_program source (its rows own Coverage and are not
+//     held behind a daily count; program-news.js) or it is an SEC item.
 //   otherwise the fast path (admit null).
 // A vote, register or record_fresh row is decided before the cap, so it never
 // counts toward it (fastPathCounts counts admit IS NULL rows only).
+export const PROGRAM_SEED_FRESH_DAYS = 3;
 export function arrivalGate(row, ctx = {}) {
   const pub = Date.parse(row.published || ""), seen = Date.parse(row.first_seen || "");
   const age = Number.isFinite(pub) && Number.isFinite(seen) ? (seen - pub) / 86_400_000 : null;
+  const programFresh = ctx.program === true && age != null && age <= PROGRAM_SEED_FRESH_DAYS;
   // The decision for a row that is neither skipped nor late.
   const plain = (undated) => {
-    if (ctx.seed && !ctx.ownLane && !ctx.sec) return { reason: null, admit: "seed_fresh" };
+    if (ctx.seed && !ctx.ownLane && !ctx.sec && !programFresh) return { reason: null, admit: "seed_fresh" };
     if (ctx.decision) return { reason: null, admit: "vote" };
     if (ctx.register) return { reason: null, admit: "register" };
     if (undated && ctx.fpds && !ctx.seed) return { reason: null, admit: "record_fresh" };
-    if (ctx.capped && !ctx.ownLane && !ctx.sec) return { reason: null, admit: "source_cap" };
+    if (ctx.capped && !ctx.ownLane && !ctx.sec && ctx.program !== true) return { reason: null, admit: "source_cap" };
     return { reason: null, admit: null };
   };
   if (age == null) {                                              // undated: today's rule

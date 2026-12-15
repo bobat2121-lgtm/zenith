@@ -105,6 +105,14 @@ export const wideNetListSql = (keys = wideNetKeys()) =>
 // record ranks with the company's own lane as a story's card.
 export const recordCounterpartyKeys = (covered = COVERED) =>
   Object.keys(covered?.counterparty || {}).filter((k) => isRecordSource(k) && !isWideNetSource(k, covered)).sort();
+// A named funding-program source (covered.json counterparty coverage_program,
+// from the source-level coverageProgram, scripts/sync-covered.mjs): its rows
+// go to Coverage for every covered name in its affects, even when they name
+// none (program-news.js says where that is applied).
+export const isCoverageProgram = (key, covered = COVERED) => covered?.counterparty?.[key]?.coverage_program === true;
+// The catalog's coverage_program keys, sorted.
+export const coverageProgramKeys = (covered = COVERED) =>
+  Object.keys(covered?.counterparty || {}).filter((k) => isCoverageProgram(k, covered)).sort();
 // " AND <col> NOT IN (<keys>)", or "" with no wide-net key (the statement is
 // then today's text): a read that leaves the wide-net rows out.
 export const notWideNetSql = (col = "source_key", keys = wideNetKeys()) => {

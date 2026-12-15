@@ -3,7 +3,8 @@
 // the request format of earnings-fire.js) instead of waiting for its hourly schedule. The routine's normal
 // procedure (grader/GRADER.md) claims what is waiting; the text sent is a fixed line that asks for nothing else.
 //   Priority: a pending, claimable coverage row of a covered name's own channel (covered.json sources), an SEC
-//     filing (edgar_* or an sec.gov page) or an official record (records.js; wide-net keys never), and a pending
+//     filing (edgar_* or an sec.gov page) or an official record (records.js; wide-net keys never), or a row of a
+//     named funding-program source (covered.json counterparty coverage_program; program-news.js), and a pending
 //     auxiliary row of a record or SEC source, plus any source key or auxiliary entity on the owner's list
 //     (grader-priority.json, empty by default). Held rows (lib.js HELD_SQL) and bill rows inside their
 //     autonomy-lines hold are not claimable and do not count.
@@ -44,7 +45,7 @@ import AUX from "./aux-sources.json";
 import OWNER from "./grader-priority.json";
 import { HELD_SQL, routeNamedOn, LEASE_MINUTES, MAX_ATTEMPTS } from "./lib.js";
 import { BILL_HOLD_SQL, HOLD_MINUTES } from "./bill-lines.js";
-import { isWideNetSource, recordCounterpartyKeys } from "./records.js";
+import { isWideNetSource, recordCounterpartyKeys, coverageProgramKeys } from "./records.js";
 import { postFire, FIRE_URL_RE } from "./earnings-fire.js";
 import { minuteMode } from "./minute-tick.js";
 import { auxTextHoldSql, auxStubHoldSql, STUB_READ_HOLD_MINUTES } from "./claimable.js";
@@ -120,9 +121,11 @@ export function ownerList(cfg = OWNER) {
 }
 
 // The priority source keys of each pipeline, sorted (owner keys included, wide-net keys only when the owner lists them).
+// Coverage also takes the coverage_program keys: their rows own Coverage like a covered name's own channel.
 export function priorityKeys({ covered = COVERED, aux = AUX, owner = ownerList() } = {}) {
   const notWide = (k) => !isWideNetSource(k, covered, aux);
-  const coverage = new Set([...Object.keys(covered?.sources || {}).filter(notWide), ...recordCounterpartyKeys(covered), ...owner.sources]);
+  const coverage = new Set([...Object.keys(covered?.sources || {}).filter(notWide), ...recordCounterpartyKeys(covered),
+    ...coverageProgramKeys(covered).filter(notWide), ...owner.sources]);
   const auxKeys = new Set([...Object.keys(aux?.sources || {}).filter((k) => aux.sources[k]?.record === true || aux.sources[k]?.sec === true).filter(notWide),
     ...owner.sources]);
   return { coverage: [...coverage].sort(), aux: [...auxKeys].sort(), entities: [...owner.entities].sort() };

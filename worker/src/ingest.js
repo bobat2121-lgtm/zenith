@@ -18,7 +18,7 @@ import { nowIso, isHttpUrl, routeCounterparty, phraseRegex, chunk, isArchiveCand
 import { feedText, pdfLinkIn, isDocumentTitle, EXCERPT_CHARS } from "./excerpt.js";
 import { textClass, visibleBudgets } from "./text-class.js";
 import { mutedSources } from "./tuning.js";
-import { isOfficialRecord, isFpdsSource, isRegisterSource, groupAffects } from "./records.js";
+import { isOfficialRecord, isFpdsSource, isRegisterSource, groupAffects, isCoverageProgram } from "./records.js";
 import { budgetSettings, fastPathCounter } from "./budget.js";
 // INTAKE_STALE_LINE, INTAKE_DEFAULTS: the 21-day late line and the no-ceiling budget values (intake-gates.js).
 import { gateEnv, staleLineOn } from "./intake-gates.js";
@@ -185,11 +185,12 @@ export const isDecisionRow = (r) => String(r?.source_key ?? "").startsWith("legi
 // register source (records.js isRegisterSource; phase 2). capped: the row's
 // source is at the day's fast-path cap (budget.js fastPathCounter). lateLine:
 // the rubric's 21-day line (INTAKE_STALE_LINE, intake-gates.js), passed only
-// by each ingest's real gate call.
+// by each ingest's real gate call. program: a coverage_program source (records.js
+// isCoverageProgram; program-news.js), whose fresh first-poll rows are not held.
 export function gateContext(r, pipeline, first, park, { capped = false, lateLine = false } = {}) {
   return { pipeline, record: isOfficialRecord(r), seed: isSeedRow(r, first), burst: park.has(archiveGroupKey(r.source_key, r.first_seen)),
     ownLane: isOwnLane(r.source_key), sec: isSecItem(r), fpds: isFpdsSource(r.source_key), decision: isDecisionRow(r),
-    register: isRegisterSource(r.source_key), capped, lateLine };
+    register: isRegisterSource(r.source_key), program: isCoverageProgram(r.source_key), capped, lateLine };
 }
 
 // The park UPDATE for a group that is a burst in this window: parks what the
@@ -264,14 +265,17 @@ export function routeRow(r, { on = false } = {}) {
 // --- ROUTE_NAMED: the name gate ----------------------------------------------
 // Exempt from the name test: the rows of a covered fund's holding keys, and a
 // holdings ticker's row that names exactly one holding in its title (they show
-// under that fund as "[Holding] ..."), and FPDS award records (per-vendor feeds
-// of the covered company itself). Everything else is tested, whatever its tag
+// under that fund as "[Holding] ..."), FPDS award records (per-vendor feeds
+// of the covered company itself), and the rows of a named funding-program
+// source (cp.coverage_program, program-news.js: news for every covered name in
+// its affects, named or not). Everything else is tested, whatever its tag
 // or topic: wide-net tags come from counterparty aliases too.
 export function nameExempt(r, cp) {
   if (holdingKeyOf(r?.source_key)) return "holding";
   const held = holdingTickers();
   if ((cp?.affects || []).some((t) => held.includes(t) && holdingInTitle(r?.title, t))) return "holding";
   if (isFpdsSource(r?.source_key)) return "fpds";
+  if (cp?.coverage_program === true) return "program";
   return null;
 }
 // Post-processes a route (never changes routeFor): with the switch on, a
@@ -299,7 +303,8 @@ export async function decideOnce(env) {
 // One helper for every counterparty row, keyed on the catalog entry's flags
 // (sync-covered.mjs), never on a source key. A key carries at most one flag;
 // the order is group routing (group_routed, phase 4 Part B), then tag
-// narrowing (tag_affects), then the media gate (role "media"); any other
+// narrowing (tag_affects), then program routing (coverage_program,
+// programRoute), then the media gate (role "media"); any other
 // counterparty row is routeCounterparty, unchanged.
 export const TAG_OUTSIDE = "tag_outside_affects";
 const LEAD_GROUP = /^\s*\[([^\]]*)\]\s*/;
@@ -397,12 +402,29 @@ export function unsheetedTag(r, cp, match = MATCH) {
   if (affects.some((t) => match?.[t] && namesCompany(match, t, rest))) return null;
   return tagged;
 }
+// A coverage_program row (cp.coverage_program, program-news.js): news-monitor
+// tags each passing title with the tickers of every term group it matched
+// ("[RCAT/PUSA/AXON] ..."). Only the first leading [...] group is read, then
+// stripped, so a tag is never a company-term match (the "AXON" in a tag is not
+// Axon named); the row is routed among the tagged tickers in the source's
+// affects, which become its stored affects (the tickers a "#T" grade may
+// name). A row with no such tag is routed among all of the source's affects,
+// never skipped. Not tag_affects: such a source is not wide-net.
+export function programRoute(r, cp, match = MATCH) {
+  const title = String(r?.title || "");
+  const group = LEAD_GROUP.exec(title);
+  const tags = group ? group[1].split("/").map((t) => t.trim().toUpperCase()).filter(Boolean) : [];
+  const tagged = [...new Set(tags)].filter((t) => (cp?.affects || []).includes(t) && match?.[t]);
+  const rest = group ? title.slice(group[0].length) : title;
+  return routeCounterparty(rest, tagged.length ? { ...cp, affects: tagged } : cp, match);
+}
 export function routeFor(r, cp, match = MATCH, media = MEDIA_MATCH, aux) {
   if (cp?.group_routed) {
     const g = groupRoute(r, cp, match, aux);
     if (g) return g;
   }
   if (cp?.tag_affects) return tagRoute(r, cp, match);
+  if (cp?.coverage_program) return programRoute(r, cp, match);
   if (unsheetedTag(r, cp, match)) return null;
   return routeCp(r?.title, cp, match, media);
 }

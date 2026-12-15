@@ -87,6 +87,30 @@ test("RN-4: exemptions: a holding key, a holdings ticker's row naming exactly on
   assert.equal(gate(row("fpds_aglt", "AWARD 123 to A VENDOR")).skip, null);
 });
 
+test("RN-4b: program exemption: a coverage_program row naming no affected company stays on Coverage; without the flag it is not_named", () => {
+  // A made-up program key and entry (pn_test), then a catalog key the sync marks coverage_program.
+  const cp = { role: "program", affects: ["RCAT", "PUSA", "UMAC", "AXON"], coverage_program: true };
+  const r = row("pn_test", "[RCAT/PUSA/AXON] Department announces new drone program pathways");
+  assert.equal(nameExempt(r, cp), "program");
+  const on = nameGate(r, cp, routeFor(r, cp), { on: true });
+  assert.deepEqual([on.ticker, on.skip, on.exempt, on.named], ["RCAT", null, "program", undefined]);
+  // programRoute: the leading tag is stripped (its "AXON" is never a company-term match) and narrows the affects.
+  assert.equal(on.affects, "RCAT,PUSA,AXON");
+  const counter = routeFor(row("pn_test", "[AXON/PUSA] Department funds counter-drone interceptors"), cp);
+  assert.deepEqual([counter.ticker, counter.affects, counter.skip], ["AXON", "AXON,PUSA", null], "tag order decides with no company named");
+  const untagged = routeFor(row("pn_test", "Department announces a drone program"), cp);
+  assert.deepEqual([untagged.ticker, untagged.affects, untagged.skip], ["RCAT", "RCAT,PUSA,UMAC,AXON", null], "no tag: all affects, never skipped");
+  const plain = { role: "program", affects: ["RCAT", "PUSA", "AXON"] };
+  assert.equal(nameExempt(r, plain), null);
+  assert.equal(nameGate(r, plain, routeFor(r, plain), { on: true }).skip, "not_named", "the same row from a program source without the flag");
+  const [key] = Object.keys(CP).filter((k) => CP[k].coverage_program === true);
+  assert.ok(key, "the catalog has a coverage_program key");
+  const cat = row(key, "[RCAT/PUSA/UMAC/DPRO/ONDS] Department opens a drone competition");
+  assert.equal(gate(cat).exempt, "program");
+  assert.deepEqual(coverageOwner(cat, { on: true }), { owns: true });
+  assert.deepEqual(storedOwner(cat, null, { on: true }), { owns: true });
+});
+
 test("RN-5: a tag_affects row tagged through a partner alias is not_named; through its own name it stays; TAG_OUTSIDE is untouched", () => {
   const partner = gate(row("widenet_covered", "[SERV] Delivery partner adds 2,000 couriers", { body: "The delivery app grows its fleet." }));
   assert.deepEqual([partner.ticker, partner.skip, partner.affects], ["SERV", "not_named", "SERV"]);

@@ -83,7 +83,7 @@ import { releaseHeld, rescueSkipped } from "./budget.js";
 // Phase 2: exact-key story dedup (story.js): the key backfill, orphaned copies and the copies' rollback.
 import { storyOrphans, storyRelease, isStoryOrphanTick } from "./budget.js";
 import { storyBackfill } from "./story.js";
-import { isOfficialRecord, isWideNetSource, tagLastSql, tagLastProbe, wideNetListSql, recordCounterpartyKeys } from "./records.js";
+import { isOfficialRecord, isWideNetSource, tagLastSql, tagLastProbe, wideNetListSql, recordCounterpartyKeys, coverageProgramKeys } from "./records.js";
 import { enrichAuxWargov } from "./wargov.js";
 import { enrichAuxText } from "./aux-text.js";
 import { deliveryTick } from "./delivery.js";
@@ -120,6 +120,8 @@ import { dupFoldOn, segmentFilterOn, wideCollapseOn } from "./view-switches.js";
 import { wideAsked, wideLowSql, wideGradeLowSql, wideCountSql, wideCountOf, WIDE_COUNT_HOURS } from "./wide-collapse.js";
 // The segment filter (segments.js): GET /v1/feed?segment=physical_ai|ai_apps narrows the feed to that segment.
 import { parseSegment, segmentTickers, segmentShownGradeSql, ALL as SEGMENT_ALL } from "./segments.js";
+// Program news (program-news.js): "#T" grades for a coverage_program row's affects, and its best grade as its primary.
+import { programAffects, programRepointStatement, programRecentSql, programRecentTickers } from "./program-news.js";
 // Phase 2: the golden-set replay harness (migration 0018).
 import { replayClaim, replaySubmit, replayRoute, adminReplay, goldenLoad } from "./replay.js";
 import { packRoute, packsList, packsUpload } from "./packs.js"; // Evaluation redesign step 2: sealed rubric copies
@@ -438,7 +440,7 @@ async function submitGrades(env, body, role) {
     const ph = part.map(() => "?").join(",");
     for (const r of (await env.DB.prepare(
       `SELECT i.id, i.ticker, i.state, i.claim_id, i.title, i.excerpt, i.source_key, i.url, i.published, i.nm_first_seen AS first_seen, g.run_id AS primary_run,
-              i.role, i.named, i.named_via
+              i.role, i.named, i.named_via, i.affects
          FROM items i LEFT JOIN grades g ON g.id = i.grade_id WHERE i.id IN (${ph})`,
     ).bind(...part).all()).results || []) items.set(r.id, r);
     if (runId) {
@@ -463,6 +465,7 @@ async function submitGrades(env, body, role) {
     }
   }
   const named = routeNamedOn(env);
+  const programItems = new Set(); // Program news: coverage_program rows that got a grade in this request
   for (const raw of body.grades) {
     const ref = parseItemRef(raw?.item_id);
     const item = ref ? items.get(ref.id) : undefined;
@@ -470,9 +473,18 @@ async function submitGrades(env, body, role) {
     // named_in_body flag (the grader read T's full name in the body as a party).
     const alsoNamed = named && item ? (t, flags) => flags.includes("named_in_body") || String(item.named ?? "").split(",").includes(t)
       || namedTickers(nameText({ title: item.title, body: item.excerpt }), [t]).length > 0 : null;
+    // Program news: on a coverage_program row, "<id>#T" for any T in its affects, named or not (program-news.js).
+    const progAffects = programAffects(item, COVERED);
+    // Program news: once a row's primary moved to another ticker (programRepointSql), a resubmitted bare "<id>" grade
+    // for its old ticker is the grade this run already stored for that ticker: skipped, so a retried file stays idempotent.
+    const givenTicker = raw?.ticker == null ? "" : String(raw.ticker).toUpperCase();
+    if (progAffects && !ref?.alsoTicker && givenTicker && givenTicker !== item.ticker && already.has(`${item.id}|${givenTicker}`)) {
+      skipped.push({ item_id: raw.item_id, note: "already accepted in this run" });
+      continue;
+    }
     // Phase 2: the bundled industry_links (INDUSTRY, {} until the ladder is promoted): any
     // industry:<id> flag the ticker's sheet does not declare is rejected (core.md section 9A).
-    const res = normalizeGrade(raw, item, ref?.alsoTicker || null, COVERED.tickers, FLOORS, { industry: INDUSTRY, alsoNamed });
+    const res = normalizeGrade(raw, item, ref?.alsoTicker || null, COVERED.tickers, FLOORS, { industry: INDUSTRY, alsoNamed, programAffects: progAffects });
     if (!res.ok) { rejected.push({ item_id: raw?.item_id ?? null, error: res.error }); continue; }
     const g = res.grade;
     // ROUTE_NAMED: raise-first. A promoted copy's own-ticker grade scored below the aux grade that promoted it keeps
@@ -515,12 +527,16 @@ async function submitGrades(env, body, role) {
       ).bind(g.headline, g.headline_tag, now, item.id));
     }
     accepted.push({ item_id: raw.item_id, ticker: g.ticker, score: g.score, band: g.band });
+    if (progAffects) programItems.add(item.id);
     // Relations (plans/round5-expansion-approve-queue.md, A2-A3): dropped
     // entries are warnings; kept ones become expansion candidates below.
     for (const w of res.warnings || []) warnings.push({ item_id: raw.item_id, warning: w });
     sightings.push(...relationSightings(res.relations, { kind: "coverage", subject: g.ticker, tickers: [g.ticker],
       item: { id: item.id, url: item.url, title: item.title, at: item.first_seen } }));
   }
+  // Program news: each coverage_program row graded here takes its best current grade as its primary, after every
+  // grade and pointer statement above (program-news.js programRepointSql).
+  for (const id of programItems) stmts.push(programRepointStatement(env.DB, id, IN_UNIVERSE));
   if (runId) {
     stmts.push(env.DB.prepare("UPDATE runs SET last_seen_at=?, graded=graded+?, rejected=rejected+? WHERE id=?")
       .bind(now, accepted.length, rejected.length, runId));
@@ -861,6 +877,8 @@ async function labels(env, url, arm = null) {
   return json({ labels: rows, lessons: lessonsBlock(arm) });
 }
 
+const PROGRAM_RECENT = programRecentSql(coverageProgramKeys(COVERED));
+const PROGRAM_RECENT_TICKERS = programRecentTickers(COVERED);
 // Recently graded items for one ticker, so the grader can apply the
 // duplicate / already-covered rules across runs.
 async function recent(env, url) {
@@ -869,7 +887,10 @@ async function recent(env, url) {
   const days = Math.max(1, Math.min(60, Number(url.searchParams.get("days")) || 14));
   const limit = Math.max(1, Math.min(200, Number(url.searchParams.get("limit")) || 80));
   const since = nowIso(Date.now() - days * 86_400_000);
-  const rows = (await env.DB.prepare(
+  // Program news: for a ticker in a coverage_program source's affects, a coverage_program row is also listed under each
+  // ticker it has a current grade for (program-news.js programRecentSql); every other ticker reads today's statement.
+  const prog = PROGRAM_RECENT && PROGRAM_RECENT_TICKERS.has(ticker) ? PROGRAM_RECENT : null;
+  const rows = (await env.DB.prepare(prog ||
     `SELECT i.id AS item_id, i.source_key, i.title, i.published, i.nm_first_seen AS first_seen,
             g.score, g.band, g.event_type, g.dup_of, substr(g.why, 1, 160) AS why
        FROM items i JOIN grades g ON g.id = i.grade_id
