@@ -244,6 +244,45 @@ test("runGaps replay: three outages give exactly three gaps; no gap at the caden
   assert.equal(expectedEvery(runs), 30);
 });
 
+test("runGaps with GRADER_EVERY_MIN: early fast-grader runs between hourly runs report no missed run once the cadence is pinned", () => {
+  // Hourly runs at :00 (5 minutes each) with two early runs at :20 and :40 for 6 hours, then 4 hours of hourly
+  // runs only. The early runs pull the measured cadence to the 30-minute clamp.
+  const runs = [];
+  const t0 = Date.parse("2030-01-01T00:00:00.000Z");
+  const push = (start, dur) => runs.push({ started_at: at(start), last_seen_at: at(start + dur * MIN) });
+  for (let h = 0; h < 10; h++) {
+    push(t0 + h * HOUR, 5);
+    if (h < 6) { push(t0 + h * HOUR + 20 * MIN, 2); push(t0 + h * HOUR + 40 * MIN, 2); }
+  }
+  const since = at(t0);
+  const loose = runGaps(runs, since);
+  assert.ok(loose.length > 0 && loose.every((g) => g.expected_every_min === 30), "unpinned: the hourly stretch reads as missed runs");
+  assert.deepEqual(runGaps(runs, since, { GRADER_EVERY_MIN: "60" }), []);
+  assert.equal(expectedEvery(runs, { GRADER_EVERY_MIN: "60" }), 60);
+  // A real outage still shows with the cadence pinned.
+  push(t0 + 13 * HOUR, 3);
+  const pinned = runGaps(runs, since, { GRADER_EVERY_MIN: "60" });
+  assert.equal(pinned.length, 1);
+  assert.equal(pinned[0].expected_every_min, 60);
+  assert.equal(pinned[0].missed_runs, 3);
+  assert.deepEqual(runGaps(runs, since, { GRADER_EVERY_MIN: "x" }).length > 1, true, "an unusable value is ignored");
+});
+
+test("ops: gaps_7d uses GRADER_EVERY_MIN when it is set", async () => {
+  const env = newEnv({ GRADER_EVERY_MIN: "60" });
+  const runs = [];
+  for (let h = 12; h >= 1; h--) {
+    runs.push({ started_at: ago(h * HOUR), last_seen_at: ago(h * HOUR - 5 * MIN) });
+    if (h > 6) runs.push({ started_at: ago(h * HOUR - 20 * MIN), last_seen_at: ago(h * HOUR - 22 * MIN) }, { started_at: ago(h * HOUR - 40 * MIN), last_seen_at: ago(h * HOUR - 42 * MIN) });
+  }
+  addRuns(env, runs);
+  const g = await opsBody(env);
+  assert.equal(g.expected_every_min, 60);
+  assert.deepEqual(g.gaps_7d, []);
+  const g0 = await opsBody({ ...env, GRADER_EVERY_MIN: undefined });
+  assert.ok(g0.gaps_7d.length > 0, "unpinned, the same runs give false gaps");
+});
+
 // --- 9-14 GET /v1/ops ----------------------------------------------------------------------------
 test("ops: open_gap is set while the grader is down and status is late, and gaps_7d still holds only closed gaps", async () => {
   const env = newEnv();
