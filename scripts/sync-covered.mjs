@@ -42,6 +42,11 @@
 //   media gate (ingest.js routeCp), which reads covered.json media_accounts:
 //   per covered ticker, the terms of its program-kind key accounts
 //   (rubric/key-accounts.json).
+// - coverage_program: a source whose source-level coverageProgram is true (a
+//   named drone or counter-drone funding program feed) carries
+//   coverage_program: true on its counterparty entry and on its auxiliary
+//   entry; zenith-core keeps its rows on Coverage for every covered name in
+//   its affects (worker/src/program-news.js).
 // - holdings (wave 1): covered.json holdings, per covered fund
 //   ticker, maps each source key that declares `holding` to that short name
 //   and lists each holding's names that the fund's sheet already writes
@@ -140,6 +145,7 @@ export function buildCovered(sourceList, { counterpartySources = [], existing = 
     counterparty[key] = { role: d.role, affects };
     if (tagAffects.has(key)) counterparty[key].tag_affects = true;
     if (isGroupRouted(byKey.get(key))) counterparty[key].group_routed = true;
+    if (isCoverageProgram(byKey.get(key))) counterparty[key].coverage_program = true;
   }
   return { tickers, sources, counterparty, records, warnings };
 }
@@ -219,6 +225,12 @@ export const FILTER_ADAPTERS = [
 ];
 // A source routed by its title's leading tag (phase 5): config.tagAffects === true.
 export const isTagAffects = (s) => s?.config?.tagAffects === true;
+// A named funding-program source whose rows go to Coverage for each covered name it affects, even when the row
+// names none of them: the source-level boolean coverageProgram === true. zenith-core reads coverage_program on the
+// counterparty entry (worker/src/program-news.js): exempt from the name gate (ingest.js nameExempt "program"),
+// "#T" grades for any ticker in affects, the best of its grades shown, a fast grader run, and no seed hold for
+// its fresh first-poll rows.
+export const isCoverageProgram = (s) => s?.coverageProgram === true;
 // Phase 5: the wide net's drain adapter. Every source on it (whatever its key,
 // role or tagAffects) carries drain: true on its auxiliary entry: its rows are
 // third-party articles the wide net found, and zenith-core puts them after
@@ -407,6 +419,8 @@ export function buildAux(sourceList, covered, peers = [], { groups = [], warning
     if (isTagAffects(s) && counterparty[key]) sources[key].tag_affects = true;
     // group_routed (phase 4 Part B): a group-routed register, as on its counterparty entry.
     if (isGroupRouted(s) && counterparty[key]) sources[key].group_routed = true;
+    // coverage_program: a counterparty key's source-level coverageProgram, copied as on its counterparty entry.
+    if (isCoverageProgram(s) && counterparty[key]) sources[key].coverage_program = true;
   }
   const sortedExclude = Object.fromEntries(Object.keys(exclude).sort().map((k) => [k, exclude[k]]));
   const registerGroups = buildRegisterGroups(groups, sourceList, covered?.tickers, warnings);

@@ -1564,6 +1564,66 @@
         "PL"
       ]
     },
+    "pn_breakingdefense": {
+      "role": "program",
+      "affects": [
+        "RCAT",
+        "PUSA",
+        "UMAC",
+        "DPRO",
+        "ONDS",
+        "AXON"
+      ],
+      "coverage_program": true
+    },
+    "pn_defensescoop": {
+      "role": "program",
+      "affects": [
+        "RCAT",
+        "PUSA",
+        "UMAC",
+        "DPRO",
+        "ONDS",
+        "AXON"
+      ],
+      "coverage_program": true
+    },
+    "pn_defensenews_unmanned": {
+      "role": "program",
+      "affects": [
+        "RCAT",
+        "PUSA",
+        "UMAC",
+        "DPRO",
+        "ONDS",
+        "AXON"
+      ],
+      "coverage_program": true
+    },
+    "pn_wargov_news": {
+      "role": "program",
+      "affects": [
+        "RCAT",
+        "PUSA",
+        "UMAC",
+        "DPRO",
+        "ONDS",
+        "AXON"
+      ],
+      "coverage_program": true
+    },
+    "pn_wargov_releases": {
+      "role": "program",
+      "affects": [
+        "RCAT",
+        "PUSA",
+        "UMAC",
+        "DPRO",
+        "ONDS",
+        "AXON"
+      ],
+      "coverage_program": true
+    },
     "flightbrief_blue_uas": {
       "role": "program",
       "affects": [

@@ -6,7 +6,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { hookJsonImports } from "./helpers/worker-env.js";
-import { buildCovered, buildAux, buildChannels, shortName, humanize, FILTER_ADAPTERS, OPS_ADAPTERS, FPDS, isRecordSource, RECORD_ADAPTERS, OFFICIAL_HOST_RE, REGISTER_ADAPTERS, REGISTERS, GROUP_ROUTED_ADAPTERS, buildRegisterGroups } from "../scripts/sync-covered.mjs";
+import { buildCovered, buildAux, buildChannels, shortName, humanize, FILTER_ADAPTERS, OPS_ADAPTERS, FPDS, isRecordSource, RECORD_ADAPTERS, OFFICIAL_HOST_RE, REGISTER_ADAPTERS, REGISTERS, GROUP_ROUTED_ADAPTERS, buildRegisterGroups, isCoverageProgram } from "../scripts/sync-covered.mjs";
 
 hookJsonImports();
 const { makeAuxRoute } = await import("../worker/src/aux-route.js");
@@ -555,4 +555,40 @@ test("Z-B1 Part B adapters: oira_review and govinfo_crpt are group-routed regist
   // Registers are filters over a third-party register, never a company channel.
   const channels = buildChannels(PART_B_LIST);
   for (const k of ["reviews_test", "reports_test"]) assert.ok(!(k in channels), k);
+});
+
+// Program news (Z-PN1): the source-level boolean coverageProgram === true is copied as coverage_program to the
+// counterparty entry and to the auxiliary entry. Synthetic keys, hosts and tickers.
+const PROGRAM_LIST = [
+  { key: "testco", lane: "covered", covered: true, coveredTicker: "TST" },
+  { key: "tsuco", lane: "covered", covered: true, coveredTicker: "TSU" },
+  { key: "pn_test", lane: "strategic_noncompany", adapter: "rss_filtered", endpoint: "https://news.example.com/feed/", name: "Program test feed",
+    role: "program", affects: ["TST", "TSU", "ZZZ"], coverageProgram: true, config: { termGroups: [] } },
+  { key: "pn_gov_test", lane: "strategic_noncompany", adapter: "rss_filtered", endpoint: "https://www.example.gov/rss", name: "Program test releases",
+    role: "program", affects: ["TST"], coverageProgram: true },
+  { key: "pn_not_flagged", lane: "strategic_noncompany", adapter: "rss_filtered", endpoint: "https://other.example.com/feed/", name: "Other feed",
+    role: "program", affects: ["TST"], coverageProgram: "yes" },
+  { key: "pn_no_role", lane: "strategic_noncompany", adapter: "rss_filtered", endpoint: "https://third.example.com/feed/", name: "Third feed", coverageProgram: true },
+];
+
+test("Z-PN1 coverage_program: coverageProgram === true is copied to the counterparty and the aux entry; anything else, or no counterparty entry, carries no flag", () => {
+  assert.equal(isCoverageProgram(PROGRAM_LIST[2]), true);
+  assert.equal(isCoverageProgram(PROGRAM_LIST[4]), false, "only the boolean true");
+  const covered = buildCovered(PROGRAM_LIST);
+  assert.deepEqual(covered.counterparty.pn_test, { role: "program", affects: ["TST", "TSU"], coverage_program: true });
+  assert.deepEqual(covered.counterparty.pn_gov_test, { role: "program", affects: ["TST"], coverage_program: true });
+  assert.deepEqual(covered.counterparty.pn_not_flagged, { role: "program", affects: ["TST"] });
+  assert.equal(covered.counterparty.pn_no_role, undefined, "no role or affects: no counterparty entry");
+  const aux = buildAux(PROGRAM_LIST, covered, []);
+  assert.deepEqual(aux.sources.pn_test, { entity: "pn_test", name: "Program test feed", status: "program", lane: "strategic_noncompany",
+    coverage_subject: true, affects: ["TST", "TSU"], coverage_program: true });
+  assert.deepEqual(aux.sources.pn_gov_test, { entity: "pn_gov_test", name: "Program test releases", status: "program", lane: "strategic_noncompany",
+    coverage_subject: true, affects: ["TST"], record: true, coverage_program: true });
+  assert.equal(aux.sources.pn_not_flagged.coverage_program, undefined);
+  assert.equal(aux.sources.pn_no_role.coverage_program, undefined, "the flag rides on a counterparty entry only");
+  // Not wide-net: no tag_affects and no drain from the flag.
+  for (const k of ["pn_test", "pn_gov_test"]) {
+    assert.equal(covered.counterparty[k].tag_affects, undefined, k);
+    assert.equal(aux.sources[k].drain, undefined, k);
+  }
 });

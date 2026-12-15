@@ -2127,6 +2127,88 @@
       "status": "private",
       "lane": "private_adjacent"
     },
+    "pn_breakingdefense": {
+      "entity": "pn_breakingdefense",
+      "name": "Breaking Defense",
+      "status": "program",
+      "lane": "strategic_noncompany",
+      "coverage_subject": true,
+      "affects": [
+        "RCAT",
+        "PUSA",
+        "UMAC",
+        "DPRO",
+        "ONDS",
+        "AXON"
+      ],
+      "coverage_program": true
+    },
+    "pn_defensenews_unmanned": {
+      "entity": "pn_defensenews_unmanned",
+      "name": "Defense News (unmanned)",
+      "status": "program",
+      "lane": "strategic_noncompany",
+      "coverage_subject": true,
+      "affects": [
+        "RCAT",
+        "PUSA",
+        "UMAC",
+        "DPRO",
+        "ONDS",
+        "AXON"
+      ],
+      "coverage_program": true
+    },
+    "pn_defensescoop": {
+      "entity": "pn_defensescoop",
+      "name": "DefenseScoop",
+      "status": "program",
+      "lane": "strategic_noncompany",
+      "coverage_subject": true,
+      "affects": [
+        "RCAT",
+        "PUSA",
+        "UMAC",
+        "DPRO",
+        "ONDS",
+        "AXON"
+      ],
+      "coverage_program": true
+    },
+    "pn_wargov_news": {
+      "entity": "pn_wargov_news",
+      "name": "War.gov news stories",
+      "status": "program",
+      "lane": "strategic_noncompany",
+      "coverage_subject": true,
+      "affects": [
+        "RCAT",
+        "PUSA",
+        "UMAC",
+        "DPRO",
+        "ONDS",
+        "AXON"
+      ],
+      "record": true,
+      "coverage_program": true
+    },
+    "pn_wargov_releases": {
+      "entity": "pn_wargov_releases",
+      "name": "War.gov releases",
+      "status": "program",
+      "lane": "strategic_noncompany",
+      "coverage_subject": true,
+      "affects": [
+        "RCAT",
+        "PUSA",
+        "UMAC",
+        "DPRO",
+        "ONDS",
+        "AXON"
+      ],
+      "record": true,
+      "coverage_program": true
+    },
     "pony": {
       "entity": "pony",
       "name": "Pony.ai (PONY; also HKEX-listed)",
