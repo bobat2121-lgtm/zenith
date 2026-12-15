@@ -798,7 +798,8 @@ export const RECORD_LOOKBACK_DAYS = 120;
 //     rows undated, so they are budgeted like a seed.
 //   source_cap (phase 1): a fresh row past its source's fast_cap fast-path
 //     rows of one first-seen UTC day, unless its source is a covered own-lane
-//     source or it is an SEC item.
+//     source, a coverage_program source (its rows own Coverage and are not
+//     held behind a daily count; program-news.js) or it is an SEC item.
 //   otherwise the fast path (admit null).
 // A vote, register or record_fresh row is decided before the cap, so it never
 // counts toward it (fastPathCounts counts admit IS NULL rows only).
@@ -813,7 +814,7 @@ export function arrivalGate(row, ctx = {}) {
     if (ctx.decision) return { reason: null, admit: "vote" };
     if (ctx.register) return { reason: null, admit: "register" };
     if (undated && ctx.fpds && !ctx.seed) return { reason: null, admit: "record_fresh" };
-    if (ctx.capped && !ctx.ownLane && !ctx.sec) return { reason: null, admit: "source_cap" };
+    if (ctx.capped && !ctx.ownLane && !ctx.sec && ctx.program !== true) return { reason: null, admit: "source_cap" };
     return { reason: null, admit: null };
   };
   if (age == null) {                                              // undated: today's rule

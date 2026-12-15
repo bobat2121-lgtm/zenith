@@ -12,7 +12,7 @@ hookJsonImports();
 const { default: worker, feedHandlers } = await import("../worker/src/index.js");
 const { ingest, gateContext } = await import("../worker/src/ingest.js");
 const { arrivalGate, PROGRAM_SEED_FRESH_DAYS } = await import("../worker/src/lib.js");
-const { programAffects, programRepointSql } = await import("../worker/src/program-news.js");
+const { programAffects, programRepointSql, programRecentSql } = await import("../worker/src/program-news.js");
 const { setOwnNamesForTest } = await import("../worker/src/own-names.js");
 const COVERED = (await import("../worker/src/covered.json", { with: { type: "json" } })).default;
 
@@ -59,6 +59,9 @@ test("PN-2 (gate): a coverage_program first-poll row up to 3 days old takes the 
   assert.deepEqual(arrivalGate({ published: null, first_seen: at(0).first_seen }, ctx), { reason: null, admit: "seed_fresh" }, "undated");
   assert.deepEqual(arrivalGate(at(0.1), { ...ctx, program: false }), { reason: null, admit: "seed_fresh" }, "any other new source");
   assert.deepEqual(arrivalGate(at(0.1), { ...ctx, seed: false }), { reason: null, admit: null }, "after the first poll");
+  // The per-source daily fast-path cap never holds a program row (as a covered own-lane or SEC row); other sources still capped.
+  assert.deepEqual(arrivalGate(at(0.1), { ...ctx, seed: false, capped: true }), { reason: null, admit: null }, "program: never source_cap");
+  assert.deepEqual(arrivalGate(at(0.1), { ...ctx, seed: false, capped: true, program: false }), { reason: null, admit: "source_cap" }, "any other source");
   // gateContext reads the flag from the catalog.
   const first = new Map(), park = new Set();
   assert.equal(gateContext({ source_key: KEY, url: "https://example.com/p", first_seen: at(0).first_seen }, "coverage", first, park).program, true);
@@ -117,11 +120,12 @@ test("PN-4 (shown grade): a high #AXON grade becomes the primary; For You, the t
   assert.equal(one(env, "SELECT COUNT(*) AS n FROM items i WHERE i.grade_id IS NOT (SELECT MAX(g.id) FROM grades g WHERE g.item_id = i.id AND g.ticker = i.ticker)").n, 0);
 });
 
-test("PN-5 (shown grade): a higher primary stays; a tie keeps the primary; a duplicate never outranks a scored grade; other sources are never moved", async () => {
+test("PN-5 (shown grade): a higher primary stays; a tie keeps the primary; a duplicate primary is never moved (the copy stays folded); other sources are never moved", async () => {
   const cases = [
     { grades: (id) => [covGrade(id, { score: 84, band: "digest" }), covGrade(`${id}#AXON`, { score: 70, band: "digest" })], want: ["RCAT", 84] },
     { grades: (id) => [covGrade(id, { score: 75, band: "digest" }), covGrade(`${id}#AXON`, { score: 75, band: "digest" })], want: ["RCAT", 75] },
-    { grades: (id) => [covGrade(id, { score: null, band: "duplicate", flags: ["reason:duplicate", "dup_of:1"] }), covGrade(`${id}#PUSA`, { score: 40 })], want: ["PUSA", 40] },
+    { grades: (id) => [covGrade(id, { score: null, band: "duplicate", flags: ["reason:duplicate", "dup_of:1"] }), covGrade(`${id}#PUSA`, { score: 40 })], want: ["RCAT", null] },
+    { grades: (id) => [covGrade(id, { score: 60, band: "watch" }), covGrade(`${id}#PUSA`, { score: null, band: "duplicate", flags: ["reason:duplicate", "dup_of:1"] })], want: ["RCAT", 60] },
   ];
   for (const c of cases) {
     const env = setup({ ROUTE_NAMED: "on" });
@@ -151,8 +155,53 @@ test("PN-6 (pure): programAffects reads the stored affects of a coverage_program
   assert.equal(programAffects(undefined, covered), null);
   const sql = programRepointSql("('TST', 'TSU')");
   assert.match(sql, /^UPDATE items SET grade_id = /);
+  assert.match(sql, /\(SELECT pd\.band FROM grades pd WHERE pd\.id = items\.grade_id\) IS NOT 'duplicate'/, "a duplicate primary is never moved");
   assert.deepEqual([...new Set(sql.match(/\?\d+/g))], ["?1"]);
   assert.ok(!/REPLACE/i.test(sql));
+  // The recent-list clause: null with no program key (the caller keeps today's statement); keys are filtered to plain ones.
+  assert.equal(programRecentSql([]), null);
+  assert.equal(programRecentSql(["bad'key"]), null);
+  const r = programRecentSql(["pn_test", "x'); DROP"]);
+  assert.match(r.where, /json_each\('\["pn_test"\]'\)/);
+  assert.deepEqual([...new Set((r.grade + r.where).match(/\?\d+/g))], ["?1"]);
+});
+
+test("PN-10 (recent): a moved program row is still listed for its routed ticker, with that ticker's grade, so a later copy can be marked duplicate; other rows are listed as before", async () => {
+  const env = setup({ ROUTE_NAMED: "on" });
+  insertNews(env.NEWS, [{ source_key: KEY, title: `${TAG} Department announces eight drone program pathways`, first_seen: iso(2 * HOUR) }]);
+  await ingest(env);
+  let claim = await claimCov(env);
+  const id = claim.items[0].item_id;
+  const res = await submit(env, claim, [covGrade(id, { ticker: "RCAT", score: 62 }), covGrade(`${id}#AXON`, { score: 86, band: "digest" }), covGrade(`${id}#PUSA`, { score: 80, band: "digest" })]);
+  assert.equal(res.accepted, 3);
+  assert.equal(one(env, "SELECT ticker FROM items WHERE id = ?", id).ticker, "AXON", "moved");
+  const recent = async (t) => (await request(worker, env, "GET", `/v1/recent?ticker=${t}&days=14`, { role: "grader" })).body.items;
+  const at = (list) => list.filter((x) => x.item_id === id).map((x) => x.score);
+  assert.deepEqual(at(await recent("RCAT")), [62], "the routed ticker still finds it, with its own grade");
+  assert.deepEqual(at(await recent("AXON")), [86]);
+  assert.deepEqual(at(await recent("PUSA")), [80]);
+  assert.deepEqual(at(await recent("UMAC")), [], "no grade for UMAC: not listed");
+  // A later copy routed to RCAT, graded duplicate of the original for RCAT with a non-duplicate #AXON: it stays RCAT, folded.
+  insertNews(env.NEWS, [{ source_key: KEY, title: `${TAG} Pentagon details new drone program lines`, url: "https://example.com/copy", first_seen: iso(HOUR) }]);
+  await ingest(env);
+  claim = await claimCov(env, { limit: 10, run_id: "run-q" });
+  const copy = claim.items[0].item_id;
+  assert.equal(claim.items[0].ticker, "RCAT");
+  const res2 = await submit(env, claim, [covGrade(copy, { ticker: "RCAT", score: null, band: "duplicate", flags: ["reason:duplicate", `dup_of:${id}`] }),
+    covGrade(`${copy}#AXON`, { score: 70, band: "digest" })], "run-q");
+  assert.equal(res2.accepted, 2, JSON.stringify(res2));
+  assert.deepEqual({ ...one(env, "SELECT i.ticker, g.band FROM items i JOIN grades g ON g.id = i.grade_id WHERE i.id = ?", copy) }, { ticker: "RCAT", band: "duplicate" });
+  assert.ok(!(await feed(env)).some((c) => c.item_id === copy), "the copy is not its own For You card");
+  // A row of any other source is listed under its own ticker only, as before (switch off, so its #T is accepted).
+  const env2 = setup();
+  insertNews(env2.NEWS, [{ source_key: "ssen_news", title: "SSEN picks Synthondo Systems drones", first_seen: iso(HOUR) }]);
+  await ingest(env2);
+  const c2 = await claimCov(env2);
+  const id2 = c2.items[0].item_id;
+  assert.equal((await submit(env2, c2, [covGrade(id2, { score: 50 }), covGrade(`${id2}#AGLT`, { score: 88, band: "digest" })])).accepted, 2);
+  const recent2 = async (t) => (await request(worker, env2, "GET", `/v1/recent?ticker=${t}`, { role: "grader" })).body.items.map((x) => x.item_id);
+  assert.deepEqual(await recent2("ONDS"), [id2]);
+  assert.deepEqual(await recent2("AGLT"), []);
 });
 
 // The rubric line (owner-marked "Driver lines (owner:2026-12-15)"): one block, "DoW drone program pathways", on the five
@@ -225,6 +274,20 @@ test("PN-8 (rubric): the product-line fit per sheet; AXON has its own shared rul
   assert.match(fit("ONDS"), /counter-unmanned systems[^;]*low-cost ISR[^;]*ground drones[^;]*strike/);
   assert.match(fit("AXON"), /^counter-unmanned systems only, through Dedrone/);
   for (const t of ["RCAT", "UMAC", "DPRO"]) assert.match(section(sheet(t), HEAD), new RegExp(`A line ${t} does not sell \\([^)]*counter-unmanned systems`), t);
+  // The lines each sheet does not sell match its fit: every Drone Dominance line not in the fit.
+  const notSold = (t) => /A line [A-Z]+ does not sell \(([^)]*)\)/.exec(section(sheet(t), HEAD))[1].split(", ");
+  assert.deepEqual(notSold("RCAT"), ["mid-range strike", "long-range strike", "underwater drones", "ground drones", "counter-unmanned systems"]);
+  assert.deepEqual(notSold("PUSA"), ["mid-range strike", "long-range strike", "low-cost ISR", "drone boats", "underwater drones", "ground drones"]);
+  assert.deepEqual(notSold("DPRO"), ["mid-range strike", "long-range strike", "counter-unmanned systems", "drone boats", "underwater drones", "ground drones"]);
+  for (const t of SHEETS) {
+    // The structure band is for items naming no product line; a line the company does not sell stays out of scope.
+    assert.match(section(sheet(t), HEAD), new RegExp(`The 75-79 structure band is for items that name no specific product line \\(a new command or group, a program-wide restructuring\\); a new pathway or line ${t} does not sell stays \`out_of_scope\`, with no \`#${t}\``), t);
+  }
+  for (const t of ["RCAT", "PUSA", "UMAC", "DPRO", "ONDS"]) {
+    // Beside the 2026-11-24 Defense budget block: bills and the budget request stay there; the higher band wins.
+    assert.match(section(sheet(t), HEAD), /Congressional bills and acts and the President's budget request stay under "Defense budget" above[^\n]*When both blocks cover an item, use the higher band\./, t);
+  }
+  assert.doesNotMatch(section(sheet("AXON"), HEAD), /sector budgets" line above/, "no lift of a line the block never covers");
   const axon = section(sheet("AXON"), HEAD);
   assert.match(axon, /^Shared rules for this block:$/m);
   assert.match(axon, /\*\*Published text:\*\* facts only \(core 9\)\. Never write Axon, AXON, Dedrone, Dedrone Defense, DedroneTracker\.AI or DedroneDefender unless the item names them\./);

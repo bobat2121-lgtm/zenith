@@ -6,9 +6,13 @@
 //     (lib.js normalizeGrade programAffects; index.js submitGrades);
 //   - shown grade: after a submit, the row's primary grade is its best current grade across its own and "#T" grades
 //     (programRepointSql below), so a high "#T" grade is never hidden behind a low primary;
+//   - the grader's recent list (GET /v1/recent, index.js): a coverage_program row is listed for every ticker it has a
+//     current grade for (programRecentSql below), so a moved row is still found for its routed ticker and a later copy
+//     can be marked `duplicate` of it;
 //   - fast grader: an arrival starts a run like a covered own-lane row (grader-fire.js priorityKeys);
 //   - arrival gate: a first-poll row at most PROGRAM_SEED_FRESH_DAYS old takes the fast path, not the seed_fresh
-//     hold (lib.js arrivalGate, ctx.program).
+//     hold (lib.js arrivalGate, ctx.program), and no row is held source_cap behind the per-source daily fast-path
+//     count (covered own-lane and SEC rows are exempt the same way).
 // With no coverage_program key in the catalog, nothing here runs.
 import { isCoverageProgram } from "./records.js";
 
@@ -30,6 +34,13 @@ export function programAffects(item, covered) {
 // stays the newest grade of the row's ticker (the ledger's pointer check). Non-duplicates first, then the score, the
 // primary on a tie. The old primary stays a current grade for its ticker (same pass), shown under that ticker's filter
 // and in the card's "also" list. inUniverse: the covered tickers as "IN (...)" text (lib.js universeSql).
+// A row whose primary is a `duplicate` is never moved: the grader folded it under an earlier copy for its routed
+// ticker, and moving it to a "#T" grade's ticker would list it (and alert on it) as its own card.
+// Known effects of the move (by design; ticker-scoped reads follow items.ticker): on Latest (fold=latest) a copy that
+// is a duplicate under its routed ticker, whose original moved to another ticker, shows as its own card with the
+// "duplicate of a card under another name" badge (dup-fold.js target_scope), never on For You; and an owner label is
+// matched on the shown ticker, so a label left on a card before a later regrade moved its primary stays on the old
+// ticker's grade (shown under that ticker's filter) and no longer places the moved card.
 // The batch binds one value, the item id (?1).
 const best = (inUniverse) => `(SELECT pg.id FROM grades pg WHERE pg.item_id = items.id AND pg.ticker IN ${inUniverse}
       AND pg.id = (SELECT MAX(pm.id) FROM grades pm WHERE pm.item_id = pg.item_id AND pm.ticker = pg.ticker)
@@ -37,5 +48,21 @@ const best = (inUniverse) => `(SELECT pg.id FROM grades pg WHERE pg.item_id = it
     ORDER BY (pg.band IS 'duplicate'), pg.score DESC, (pg.id = items.grade_id) DESC, pg.id DESC LIMIT 1)`;
 export const programRepointSql = (inUniverse) => `UPDATE items SET grade_id = ${best(inUniverse)},
     ticker = (SELECT pt.ticker FROM grades pt WHERE pt.id = ${best(inUniverse)})
-  WHERE id = ?1 AND grade_id IS NOT NULL AND ${best(inUniverse)} IS NOT NULL AND ${best(inUniverse)} IS NOT grade_id`;
+  WHERE id = ?1 AND grade_id IS NOT NULL AND (SELECT pd.band FROM grades pd WHERE pd.id = items.grade_id) IS NOT 'duplicate'
+    AND ${best(inUniverse)} IS NOT NULL AND ${best(inUniverse)} IS NOT grade_id`;
 export const programRepointStatement = (db, itemId, inUniverse) => db.prepare(programRepointSql(inUniverse)).bind(itemId);
+
+// GET /v1/recent (index.js recent): the grader reads `recent <T>` before it writes dup_of. A coverage_program row may
+// have moved to another ticker (programRepointSql), so it is also listed under each ticker it has a current grade for
+// (grade-current.js's rule, as index.js SHOWN_GRADE: a grade from the primary's grading pass), with that ticker's grade.
+// Every other row is listed exactly as before: its own ticker, its primary grade. keys: the catalog's coverage_program
+// keys (records.js coverageProgramKeys); with none, null (the caller keeps today's statement). Binds: ?1 the ticker.
+export function programRecentSql(keys) {
+  const ok = (keys || []).filter((k) => typeof k === "string" && /^[a-z0-9_]+$/.test(k));
+  if (!ok.length) return null;
+  return {
+    grade: `CASE WHEN i.ticker = ?1 THEN i.grade_id ELSE (SELECT MAX(gt.id) FROM grades gt WHERE gt.item_id = i.id AND gt.ticker = ?1
+        AND gt.run_id IS (SELECT gp.run_id FROM grades gp WHERE gp.id = i.grade_id)) END`,
+    where: `(i.ticker = ?1 OR i.source_key IN (SELECT value FROM json_each('${JSON.stringify(ok)}')))`,
+  };
+}
