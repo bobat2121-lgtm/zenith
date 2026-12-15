@@ -11,9 +11,10 @@ preview_urls = false
 # other minutes run the minute tick (src/minute-tick.js; secret MINUTE_TICK off |
 # lite | on, off when unset: off does nothing on those minutes). Grading happens
 # in the hourly Claude routine (rubric served by this Worker), started early by
-# the fast grader (src/grader-fire.js). Cron triggers are not part of a Worker
-# version: while this cron is per-minute, never roll back to a version older than
-# the minute tick, which would run the full tick every minute.
+# the fast grader (src/grader-fire.js). A rollback may not change the cron
+# triggers: while this cron is per-minute, never roll back below the minute-tick
+# version without first restoring "*/5 * * * *", or the older version would run
+# the full tick every minute.
 # Reports fire at both the EST and the EDT candidate UTC time; src/brief.js keeps
 # the one that is the slot's America/New_York wall time:
 #   07:00 ET brief = 11:00 / 12:00 UTC, 17:30 ET brief = 21:30 / 22:30 UTC,
