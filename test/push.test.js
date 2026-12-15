@@ -296,7 +296,7 @@ function walk(start) {
 }
 
 test("push (P13): the push modules, brief-sections.js and portal-brief.js reach neither discord.js nor delivery.js; brief-store.js reaches no delivery.js; push files never name the other channel", () => {
-  for (const f of ["webpush.js", "push.js", "push-routes.js", "push-sw.js", "push-rules.js", "brief-sections.js", "portal-brief.js", "portal.js", "portal-static.js", "portal-shell.js"]) {
+  for (const f of ["webpush.js", "push.js", "push-routes.js", "push-sw.js", "push-rules.js", "portal-alerts.js", "brief-sections.js", "portal-brief.js", "portal.js", "portal-static.js", "portal-shell.js"]) {
     const set = walk(f);
     for (const bad of ["discord.js", "delivery.js", "tuning.js", "brief.js"]) assert.ok(!set.has(bad), `${f} reaches ${bad}`);
   }
@@ -308,7 +308,7 @@ test("push (P13): the push modules, brief-sections.js and portal-brief.js reach 
     const code = readFileSync(new URL(f, SRC), "utf8");
     assert.doesNotMatch(code, /from\s+"\.\/(push|webpush)\.js"/, `${f} imports a push sender`);
   }
-  assert.match(readFileSync(new URL("index.js", SRC), "utf8"), /import \{ pushTick \} from "\.\/push\.js";/);
+  assert.match(readFileSync(new URL("index.js", SRC), "utf8"), /import \{ pushTick, pushReady \} from "\.\/push\.js";/);
   for (const f of ["webpush.js", "push.js", "push-routes.js", "push-sw.js", "push-rules.js"]) {
     assert.doesNotMatch(readFileSync(new URL(f, SRC), "utf8"), /discord/i, f);
   }

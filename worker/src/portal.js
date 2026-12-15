@@ -25,7 +25,8 @@ import { searchView } from "./portal-search.js";
 import { companyView } from "./portal-company.js";
 import { competitorsPage, industryPage, rarePage } from "./views-page.js";
 import { briefView } from "./portal-brief.js";
-import { pushRoute } from "./push-routes.js";
+import { pushRoute, pushOn } from "./push-routes.js";
+import { alertsView } from "./portal-alerts.js"; // Phone alerts settings (/p/alerts), only while push is on
 import { itemView } from "./portal-item.js";
 import { archiveView } from "./portal-archive.js";
 import { recsView } from "./portal-recs.js";
@@ -52,6 +53,7 @@ export const VIEWS = {
   archive: archiveView,
   recs: recsView,
   earnings: earningsView,
+  alerts: alertsView,
 };
 
 // Every path the portal serves: { method, path } plus how it is handled. A path
@@ -72,6 +74,7 @@ export const ROUTES = [
   { method: "GET", path: "/p/archive", view: "archive" },
   { method: "GET", path: "/p/recs", view: "recs" },
   { method: "GET", path: "/p/earnings", view: "earnings", earnings: "page" },
+  { method: "GET", path: "/p/alerts", view: "alerts", alerts: true },
   { method: "GET", path: "/p/logo", logo: true },
   { method: "GET", path: "/p/logo/:key", logo: true },
   { method: "POST", path: "/p/api/feedback", api: "coverage" },
@@ -436,13 +439,16 @@ async function renderView(name, request, env, url, auth, deps, now) {
   try {
     const vctx = { env, url, request, auth, who: await whoForPortal(auth, request), tickers: deps.tickers || [], muted: deps.muted, wide: deps.wide, now, nonce,
       recsOn: deps.recsOn === true, grade: deps.ownerOn === true ? ownerScale() : null, feeds: deps.feeds || null, earnings: deps.earnings || null,
+      pushReady: typeof deps.pushReady === "function" ? deps.pushReady : null,
       // LABEL_REMOVE: only the REMOVE_VIEWS get the control (and the page its style and script); absent elsewhere.
       ...(removeHere ? { remove: true } : {}) };
     const out = await view(vctx);
     const status = out?.status || 200;
     // head and rail: the feed tabs' For You / Latest switch and their right rail (counts and Next up).
     const doc = page({ title: out?.title, active: out?.active ?? name, body: out?.body, nonce, mode: auth.mode,
-      recs: deps.recsOn === true, head: out?.head || "", rail: out?.rail || "", now, earnings: earningsOn(env), ...(removeHere ? { remove: true } : {}) });
+      recs: deps.recsOn === true, head: out?.head || "", rail: out?.rail || "", now, earnings: earningsOn(env), ...(removeHere ? { remove: true } : {}),
+      // Phone alerts: the More link while push is on; the settings style and script on /p/alerts only.
+      ...(pushOn(env) ? { alerts: true, ...(name === "alerts" ? { alertsPage: true } : {}) } : {}) });
     res = htmlResponse(request.method === "HEAD" ? null : doc, nonce, status);
   } catch {
     console.error("portal view failed", name);
@@ -460,7 +466,8 @@ async function renderView(name, request, env, url, auth, deps, now) {
 // list, records.js wideNetListSql), ctx, now?, fetchImpl?, recDecide(body, who)?, recsOn?, ownerOn?,
 //         feeds? { coverage(qs), aux(qs) } (the /v1/feed and /v1/aux/feed handlers, for the Coverage and Auxiliary tabs),
 //         earnings? { get(qs), action(body, who) } (the GET /v1/earnings read handler and the owner-action handler),
-//         pushKick()? (phone alerts: sends queued tests now, through ctx.waitUntil) }
+//         pushKick()? (phone alerts: sends queued tests now, through ctx.waitUntil),
+//         pushReady()? (phone alerts: whether the sending keys are complete, push.js pushReady; the settings page says so) }
 export async function portal(request, env, url, deps = {}) {
   if (url.pathname.startsWith("/s/")) return staticResponse(request, url, env);
   const now = typeof deps.now === "function" ? deps.now() : Date.now();
@@ -484,6 +491,8 @@ export async function portal(request, env, url, deps = {}) {
   if (!hits.length) return notFound();
   // EARNINGS off: the earnings paths answer as an unknown path, for every method, with no statement.
   if (hits.some((h) => h.r.earnings) && !earningsOn(env)) return notFound();
+  // Push off: /p/alerts answers as an unknown path, for every method, with no statement.
+  if (hits.some((h) => h.r.alerts) && !pushOn(env)) return notFound();
   const method = request.method === "HEAD" ? "GET" : request.method;
   const hit = hits.find((h) => h.r.method === method);
   if (!hit) {

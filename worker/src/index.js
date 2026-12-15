@@ -124,8 +124,7 @@ import { rareRoute } from "./rarity.js";
 // Phase 3 Part E: the stored weekday brief (migration 0022, brief_days).
 import { briefStoreTick } from "./brief-store.js";
 // Phone alerts (web push, migrations 0024 and 0058), shipped off: the stage returns "off" with no D1 call.
-import { pushTick } from "./push.js";
-import { pushReady } from "./push.js";
+import { pushTick, pushReady } from "./push.js";
 import { pushOn } from "./push-routes.js";
 // Phase 3: the portal (portal.js): /p/* behind its own gate, /s/* public install files.
 import { portal } from "./portal.js";
@@ -1069,7 +1068,7 @@ export default {
         // handler with the portal sign-in (earnings_actions.via records portal).
         earnings: { get: (qs) => earningsRoute(env, new URL(`https://zenith.internal/v1/earnings?${qs}`)), action: (b, w) => earningsAction(env, b, w) },
         // Phone alerts: a queued test goes out in the same request (pushSoon: never with push off or without a ctx).
-        pushKick: () => pushSoon(env, ctx, "tests") });
+        pushKick: () => pushSoon(env, ctx, "tests"), pushReady: () => pushReady(env) });
     }
     if (url.pathname === "/m" || url.pathname.startsWith("/m/")) {
       return mobile(request, env, url, { feedback: (body, w) => feedback(env, body, w), tickers: COVERED.tickers });

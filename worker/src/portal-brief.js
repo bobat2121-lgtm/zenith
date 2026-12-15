@@ -286,18 +286,11 @@ function dayStrip(rows, today, selected) {
   return html`<nav aria-label="Stored days"><ul class="names days">${items}</ul></nav>`;
 }
 
-// The Lead alerts panel (web push, PR-E4): rendered only while push is on and the
-// viewer signed in through Access with an email, so it is invisible while push is
-// off and in session mode. The public key sits in a data- attribute (it is public);
-// the shell's one script drives the buttons and is inert without this element.
+// Phone alerts (web push): while push is on, one line linking the settings page (/p/alerts, portal-alerts.js) for any
+// signed-in viewer; nothing while push is off.
 export function pushPanel(vctx) {
-  const a = vctx?.auth;
-  if (!pushOn(vctx?.env) || a?.via !== "access" || typeof a.email !== "string" || !a.email.trim()) return "";
-  return html`<section class="push" data-push-panel data-key="${vctx.env.VAPID_PUBLIC_KEY}"><h2>Lead alerts</h2>
-<p class="meta">A notification on this device when a covered company gets a new graded Lead (at most 5 a day).</p>
-<p class="meta push-home" hidden>Add Zenith to your Home Screen (Share → Add to Home Screen), open it from there, then turn alerts on. Needs iOS 16.4 or later.</p>
-<div class="btns"><button type="button" data-push="on">Turn on Lead alerts</button><button type="button" data-push="test">Send a test</button><button type="button" data-push="off">Turn off</button></div>
-<p class="status push-status" role="status"></p></section>`;
+  if (vctx?.auth?.ok !== true || !pushOn(vctx?.env)) return "";
+  return html`<p class="meta push-link"><a href="/p/alerts">Phone alerts: choose what this device gets</a></p>`;
 }
 
 // briefView(vctx) -> { title, active, body, status? }

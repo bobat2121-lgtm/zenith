@@ -184,34 +184,41 @@ test("push auth: with push on, /s/sw.js is the only new path that answers 200 wi
   });
 });
 
-test("push auth: the Lead alerts panel is rendered only for an Access person while push is on; the page keeps one script and the CSP allows worker-src 'self'", async () => {
+test("push auth: the Brief's Phone alerts link shows for any signed-in viewer only while push is on; /p/alerts is 404 off and the settings page on; the page keeps one script and the CSP allows worker-src 'self'", async () => {
   clearJwksCache();
   await withCerts({ keys: [KEY.jwk] }, async () => {
     const now = Date.now();
     const jwt = await signJwt(KEY, goodClaims(now));
     const offA = accessEnv({ ...KEYS });
+    const offS = sessionEnv({ ...KEYS });
     const onA = accessEnv({ PUSH_ENABLED: "1", ...KEYS });
     const onS = sessionEnv({ PUSH_ENABLED: "1", ...KEYS });
-    const pages = [
+    const views = [
       ["off, Access", offA, { jwt }, false],
+      ["off, session", offS, { cookie: await sessionCookie(offS, now) }, false],
       ["on, Access", onA, { jwt }, true],
-      ["on, session", onS, { cookie: await sessionCookie(onS, now) }, false],
+      ["on, session", onS, { cookie: await sessionCookie(onS, now) }, true],
     ];
-    for (const [label, env, opts, shown] of pages) {
+    for (const [label, env, opts, on] of views) {
       const r = await pfetch(worker, env, "/p/brief", opts);
       assert.equal(r.status, 200, label);
-      assert.equal(/<section[^>]*\sdata-push-panel\b/.test(r.text), shown, label);
+      assert.equal(r.text.includes('<a href="/p/alerts">Phone alerts: choose what this device gets</a>'), on, `${label}: Brief link`);
+      assert.equal(/<section[^>]*\sdata-push-panel\b/.test(r.text), false, `${label}: no old panel`);
+      assert.equal(r.text.split('<a href="/p/alerts">Phone alerts</a>').length - 1, on ? 2 : 0, `${label}: More link (side nav and phone tabs)`);
       assert.equal((r.text.match(/<script\b/g) || []).length, 1, `${label}: one script`);
-      assert.match(r.headers.get("content-security-policy"), /worker-src 'self'/, label);
-      assert.doesNotMatch(r.text, /<[^>]*\son[a-z]+\s*=/i, `${label}: no inline handler`);
-      if (shown) {
-        assert.ok(r.text.includes(`data-key="${KEYS.VAPID_PUBLIC_KEY}"`), `${label}: the public key in a data- attribute`);
-        assert.ok(!r.text.includes(KEYS.VAPID_PRIVATE_KEY), `${label}: never the private key`);
-        assert.match(r.text, /Turn on Lead alerts/);
-        assert.match(r.text, /Add Zenith to your Home Screen/);
+      assert.doesNotMatch(r.text, /data-push-settings/, `${label}: the settings script's target only on /p/alerts`);
+      const a = await pfetch(worker, env, "/p/alerts", opts);
+      assert.equal(a.status, on ? 200 : 404, `${label}: /p/alerts`);
+      if (on) {
+        assert.match(a.headers.get("content-security-policy"), /worker-src 'self'/, label);
+        assert.doesNotMatch(a.text, /<[^>]*\son[a-z]+\s*=/i, `${label}: no inline handler`);
+        assert.equal((a.text.match(/<script\b/g) || []).length, 1, `${label}: one script`);
+        assert.ok(a.text.includes(`data-key="${KEYS.VAPID_PUBLIC_KEY}"`), `${label}: the public key in a data- attribute`);
+        assert.match(a.text, /Turn on for this device/);
+        assert.match(a.text, /data-push-settings/);
+        assert.equal(a.text.split('<a href="/p/alerts" aria-current="page">Phone alerts</a>').length - 1, 2, `${label}: the More link is current`);
       }
-      assert.ok(!r.text.includes(KEYS.VAPID_PRIVATE_KEY), label);
+      for (const t of [r.text, a.text]) assert.ok(!t.includes(KEYS.VAPID_PRIVATE_KEY), label);
     }
   });
 });
-
