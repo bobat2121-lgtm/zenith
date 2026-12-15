@@ -194,7 +194,7 @@ test("push: subscribe refuses a 64-byte p256dh and a 15-byte auth; another sign-
     // Each new device starts with the default choices.
     assert.deepEqual(rows(env, "SELECT category, enabled FROM push_prefs WHERE sub_id = (SELECT id FROM push_subs WHERE endpoint = ?) ORDER BY category", EP(2)),
       [{ category: "aux_foryou", enabled: 1 }, { category: "aux_latest", enabled: 0 }, { category: "coverage_foryou", enabled: 1 },
-        { category: "coverage_latest", enabled: 1 }, { category: "show_score", enabled: 0 }]);
+        { category: "coverage_latest", enabled: 1 }, { category: "show_score", enabled: 1 }]);
   });
 });
 

@@ -187,11 +187,11 @@ test("alerts: a fresh coverage row gives one Latest POST in the coverage scope (
   assert.equal(f.calls.length, 1, "once per item, category and device");
 });
 
-test("alerts: a grade of 70 gives a For You POST in the coverage-graded scope, '<name> · For You · Digest' with no score; a device with show_score sees '<name> · 70 Digest'", async () => {
+test("alerts: a grade of 70 gives a For You POST in the coverage-graded scope, '<name> · For You · Digest' on a device with show_score off; by default '<name> · 70 Digest'", async () => {
   clearVapidCache();
   const env = onEnv();
-  addSub(env, 1, { prefs: { coverage_latest: 0 } });
-  addSub(env, 2, { prefs: { coverage_latest: 0, show_score: 1 } });
+  addSub(env, 1, { prefs: { coverage_latest: 0, show_score: 0 } });
+  addSub(env, 2, { prefs: { coverage_latest: 0 } });
   prime(env);
   const id = cov(env);
   const f = stubFetch(201);
@@ -294,9 +294,9 @@ test("alerts: choices: Auxiliary Latest is off by default; a device with Coverag
   // Aux For You: a grade of 75.
   auxGrade(env, a, 75);
   await tick(env, "aux-graded", f, NOW + 2 * MIN);
-  const fy = (await payloads(f)).filter((x) => x.p.title.includes("For You"));
+  const fy = (await payloads(f)).filter((x) => !x.p.title.endsWith(" · New"));
   // Device 3 subscribed before this For You alert was made, so it gets it.
-  assert.deepEqual(fy.map((x) => [x.u, x.p.title]).sort(), [[EP(1), "Synent · For You · Digest"], [EP(2), "Synent · For You · Digest"], [EP(3), "Synent · For You · Digest"]]);
+  assert.deepEqual(fy.map((x) => [x.u, x.p.title]).sort(), [[EP(1), "Synent · 75 Digest"], [EP(2), "Synent · 75 Digest"], [EP(3), "Synent · 75 Digest"]]);
 });
 
 // --- Guards, retries, revokes -------------------------------------------------------------------------
@@ -379,7 +379,7 @@ test("alerts: concurrent runs (coverage, all, coverage-graded) give exactly one 
   await Promise.all([tick(env, "coverage", f), tick(env, "all", f), tick(env, "coverage-graded", f), tick(env, "aux", f)]);
   await Promise.all([tick(env, "all", f, NOW + MIN), tick(env, "coverage", f, NOW + MIN), tick(env, "coverage-graded", f, NOW + MIN)]);
   await tick(env, "all", f, NOW + 2 * MIN);
-  const keysOf = (await payloads(f)).map((x) => `${x.u}|${x.p.tag}|${x.p.title.includes("For You") ? "fy" : "la"}`);
+  const keysOf = (await payloads(f)).map((x) => `${x.u}|${x.p.tag}|${x.p.title.endsWith(" · New") ? "la" : "fy"}`);
   assert.equal(new Set(keysOf).size, keysOf.length, "no device got one alert twice");
   // 3 coverage Latest + 1 For You to each device, and 1 aux Latest to device 2.
   assert.equal(keysOf.length, 2 * 4 + 1);
@@ -446,7 +446,7 @@ test("alerts: freshFor, the payload clip (512 bytes) and storyIds", () => {
   assert.equal(R.alertPayload("coverage_foryou", card({ score: 95, band: "lead" }), { score: true }).title, "TST · 95 Lead");
   assert.equal(R.alertPayload("coverage_latest", card({ headline: "Synthetic headline", headline_tag: "order" })).body, "Synthetic headline - order");
   assert.deepEqual(R.storyIds({ item_id: 7, dups: { items: [{ item_id: 8 }, { item_id: 7 }, { item_id: "x" }] }, stored_band: "duplicate", dup_of: "9" }).sort(), [8, 9]);
-  assert.deepEqual(R.PUSH_DEFAULTS, { coverage_foryou: 1, coverage_latest: 1, aux_foryou: 1, aux_latest: 0, show_score: 0 });
+  assert.deepEqual(R.PUSH_DEFAULTS, { coverage_foryou: 1, coverage_latest: 1, aux_foryou: 1, aux_latest: 0, show_score: 1 });
   assert.deepEqual(R.CATEGORIES.map((c) => c.label), ["Coverage For You", "Coverage Latest", "Auxiliary For You", "Auxiliary Latest"]);
 });
 

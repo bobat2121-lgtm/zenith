@@ -34,11 +34,12 @@ export const CATEGORIES = Object.freeze([
   Object.freeze({ key: "aux_latest", label: "Auxiliary Latest", pipeline: "aux", mode: "latest" }),
 ]);
 export const CATEGORY_KEYS = Object.freeze(CATEGORIES.map((c) => c.key));
-// show_score: the score in the For You alert's title (the lock screen is visible to others), off unless turned on.
+// show_score: the score in the For You alert's title, on by default (For You alerts carry the score and band); a device
+// can turn it off to keep the score off its lock screen.
 export const SHOW_SCORE = "show_score";
 export const PREF_KEYS = Object.freeze([...CATEGORY_KEYS, SHOW_SCORE]);
 // A new device's choices (the owner can change them on /p/alerts).
-export const PUSH_DEFAULTS = Object.freeze({ coverage_foryou: 1, coverage_latest: 1, aux_foryou: 1, aux_latest: 0, show_score: 0 });
+export const PUSH_DEFAULTS = Object.freeze({ coverage_foryou: 1, coverage_latest: 1, aux_foryou: 1, aux_latest: 0, show_score: 1 });
 export const categoryOf = (key) => CATEGORIES.find((c) => c.key === key) || null;
 
 // prefsOf(rows) -> { <pref>: 0|1 } from push_prefs rows, the defaults filling what is missing.

@@ -133,7 +133,7 @@ test("push auth: with push on, an Access person's handlers answer key, subscribe
     const sub = await pfetch(worker, env, "/p/api/push/subscribe", { method: "POST", jwt, origin: ORIGIN, json: SUB });
     assert.equal(sub.status, 201);
     assert.deepEqual(JSON.parse(sub.text), { subscribed: true, platform: "google",
-      prefs: { coverage_foryou: true, coverage_latest: true, aux_foryou: true, aux_latest: false, show_score: false } });
+      prefs: { coverage_foryou: true, coverage_latest: true, aux_foryou: true, aux_latest: false, show_score: true } });
     const t = await pfetch(worker, env, "/p/api/push/test", { method: "POST", jwt, origin: ORIGIN, json: {} });
     assert.equal(t.status, 202);
     assert.deepEqual(JSON.parse(t.text), { queued: true });

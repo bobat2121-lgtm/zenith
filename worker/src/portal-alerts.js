@@ -28,9 +28,11 @@ export const MEANING = Object.freeze({
 });
 const GROUPS = Object.freeze([["coverage", "Coverage"], ["aux", "Auxiliary"]]);
 
-// recentCount(items, now) -> { n, capped }: cards first seen in the last ESTIMATE_DAYS days that would pass the alerts'
-// lag rule (first seen within PUSH_MAX_LAG_HOURS of a published date, when there is one). capped: the list was full and
-// its oldest card is still inside the window, so the true number is higher.
+// recentCount(items, now) -> { n, capped, span }: cards first seen in the last ESTIMATE_DAYS days that would pass the
+// alerts' lag rule (first seen within PUSH_MAX_LAG_HOURS of a published date, when there is one). capped: the list was full
+// and its oldest card is still inside the window, so the list covers only span ms (now - its oldest card): the rate is
+// then taken over that span instead of the whole window (a busy list such as Auxiliary Latest fills one read in a day or
+// two).
 export function recentCount(items, now) {
   const list = Array.isArray(items) ? items : [];
   const from = now - ESTIMATE_DAYS * DAY;
@@ -45,14 +47,21 @@ export function recentCount(items, now) {
     if (Number.isFinite(pub) && seen - pub > PUSH_MAX_LAG_HOURS * HOUR) continue;
     n++;
   }
-  return { n, capped: list.length >= MAX_LIMIT && oldest >= from };
+  const capped = list.length >= MAX_LIMIT && oldest >= from;
+  return { n, capped, span: capped ? Math.max(0, now - oldest) : ESTIMATE_DAYS * DAY };
 }
 
 // estimateText({ n, capped } | null) -> the line under a choice.
 export function estimateText(e) {
   if (!e || !Number.isSafeInteger(e.n) || e.n < 0) return "Estimate unavailable";
   const perDay = Math.round(e.n / ESTIMATE_DAYS);
-  if (e.capped) return `Over ${Math.max(1, perDay)} a day (last ${ESTIMATE_DAYS} days)`;
+  if (e.capped) {
+    // The rate over the span the full list covers (at least an hour, so a burst does not read as a day's rate).
+    const span = Math.max(HOUR, Number.isFinite(e.span) ? e.span : ESTIMATE_DAYS * DAY);
+    const rate = Math.max(1, Math.round((e.n * DAY) / span));
+    const [k, unit] = span >= DAY ? [Math.round(span / DAY), "day"] : [Math.round(span / HOUR), "hour"];
+    return `About ${rate} a day (from the last ${k === 1 ? unit : `${k} ${unit}s`})`;
+  }
   if (e.n === 0) return `None in the last ${ESTIMATE_DAYS} days`;
   if (e.n < ESTIMATE_DAYS) return `About ${e.n} a week (last ${ESTIMATE_DAYS} days)`;
   return `About ${perDay} a day (last ${ESTIMATE_DAYS} days)`;
@@ -92,7 +101,7 @@ ${ready ? "" : html`<p class="meta al-warn">Alerts cannot be sent yet: the sendi
 <p class="meta al-home" hidden>On iPhone: add Zenith to your Home Screen (Share, then Add to Home Screen), open it from there, then turn alerts on. Needs iOS 16.4 or later.</p>
 <div class="btns"><button type="button" data-push="on">Turn on for this device</button><button type="button" data-push="test">Send a test</button><button type="button" data-push="off">Turn off</button></div>
 ${groups}
-<h2>Lock screen</h2><ul class="al-list">${toggle(SHOW_SCORE, "Show the score", "For You alerts show the score next to the band word. Off: the band word only, since anyone near the phone can read it.", null)}</ul>
+<h2>Lock screen</h2><ul class="al-list">${toggle(SHOW_SCORE, "Show the score", "For You alerts show the score next to the band word. Turn it off to show the band word only, since anyone near the phone can read the lock screen.", null)}</ul>
 <p class="meta al-note">One alert per story: a copy of a story already alerted never alerts again, and an item that moves from Latest to For You alerts once more only if both are on. Items first seen more than 3 days ago, or found more than 3 days after they were published, never alert.</p>
 </section>`;
   return { title: "Phone alerts", active: "alerts", body };

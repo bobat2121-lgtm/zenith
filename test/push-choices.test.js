@@ -42,7 +42,7 @@ const post = async (env, path, json, cred) => {
 const rows = (env, sql, ...a) => env.DB.db.prepare(sql).all(...a).map((r) => ({ ...r }));
 
 test("push choices: the defaults are Coverage For You, Coverage Latest and Auxiliary For You on, Auxiliary Latest and the score off", () => {
-  assert.deepEqual(DEFAULTS, { coverage_foryou: true, coverage_latest: true, aux_foryou: true, aux_latest: false, show_score: false });
+  assert.deepEqual(DEFAULTS, { coverage_foryou: true, coverage_latest: true, aux_foryou: true, aux_latest: false, show_score: true });
 });
 
 test("push choices: pushActor is user:<principal> for a session or an Access person with an email, else null", () => {
@@ -80,11 +80,11 @@ test("push choices: state and prefs read and set one device's choices; a device 
     assert.equal(again.status, 200);
     assert.deepEqual(again.body.prefs, set.body.prefs);
     assert.deepEqual(rows(session, "SELECT DISTINCT actor FROM push_subs"), [{ actor: "user:owner" }]);
-    // show_score is a choice like the others.
-    assert.equal((await post(access, "/p/api/push/prefs", { endpoint: EP(1), prefs: { show_score: true } }, a)).body.prefs.show_score, true);
+    // show_score is a choice like the others (on by default; this device turns it off).
+    assert.equal((await post(access, "/p/api/push/prefs", { endpoint: EP(1), prefs: { show_score: false } }, a)).body.prefs.show_score, false);
     // The audit rows name the changed choices and nothing else (no endpoint, no key).
     const audits = rows(session, "SELECT action, after_json FROM audit_log WHERE action = 'push_prefs' ORDER BY id");
-    assert.deepEqual(audits.map((r) => JSON.parse(r.after_json)), [{ aux_latest: true, coverage_latest: false }, { show_score: true }]);
+    assert.deepEqual(audits.map((r) => JSON.parse(r.after_json)), [{ aux_latest: true, coverage_latest: false }, { show_score: false }]);
     for (const r of rows(session, "SELECT * FROM audit_log")) assert.ok(!JSON.stringify(r).includes("synthetic-endpoint"));
     // After unsubscribe the device reads as not subscribed and cannot be changed.
     assert.equal((await post(session, "/p/api/push/unsubscribe", { endpoint: EP(1) }, s)).status, 200);

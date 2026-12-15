@@ -29,17 +29,27 @@ const ON = { PUSH_ENABLED: "1", ...KEYS };
 const jsonRes = (items) => new Response(JSON.stringify({ items }), { status: 200, headers: { "content-type": "application/json" } });
 const card = (seenAgoMs, pubAgoMs = null) => ({ item_id: 1, first_seen: iso(NOW - seenAgoMs), published: pubAgoMs === null ? null : iso(NOW - pubAgoMs) });
 
-test("alerts page: recentCount counts the last 7 days, drops late finds and marks a full list as capped; estimateText words it", () => {
-  assert.deepEqual(A.recentCount([card(DAY), card(2 * DAY, 2 * DAY + 3_600_000), card(8 * DAY), card(DAY, 5 * DAY), { first_seen: null }], NOW), { n: 2, capped: false });
+test("alerts page: recentCount counts the last 7 days, drops late finds and marks a full list as capped with its span; estimateText words it", () => {
+  const WEEK = 7 * DAY;
+  assert.deepEqual(A.recentCount([card(DAY), card(2 * DAY, 2 * DAY + 3_600_000), card(8 * DAY), card(DAY, 5 * DAY), { first_seen: null }], NOW), { n: 2, capped: false, span: WEEK });
   const full = Array.from({ length: 200 }, (_, i) => card(i * 60_000));
-  assert.deepEqual(A.recentCount(full, NOW), { n: 200, capped: true });
-  assert.deepEqual(A.recentCount([...full.slice(0, 199), card(9 * DAY)], NOW), { n: 199, capped: false });
+  assert.deepEqual(A.recentCount(full, NOW), { n: 200, capped: true, span: 199 * 60_000 });
+  assert.deepEqual(A.recentCount([...full.slice(0, 199), card(9 * DAY)], NOW), { n: 199, capped: false, span: WEEK });
+  // A busy list: 800 cards in 7 days (about 114 a day) fills one read of 200 in about 1.75 days; the estimate is the rate
+  // over that span, not 200 / 7.
+  const busy = Array.from({ length: 800 }, (_, i) => card(Math.round((i + 0.5) * (WEEK / 800)))).slice(0, 200);
+  const e = A.recentCount(busy, NOW);
+  assert.equal(e.capped, true);
+  assert.equal(A.estimateText(e), "About 115 a day (from the last 2 days)");
   assert.equal(A.estimateText(null), "Estimate unavailable");
   assert.equal(A.estimateText({ n: 0, capped: false }), "None in the last 7 days");
   assert.equal(A.estimateText({ n: 3, capped: false }), "About 3 a week (last 7 days)");
   assert.equal(A.estimateText({ n: 30, capped: false }), "About 4 a day (last 7 days)");
-  assert.equal(A.estimateText({ n: 200, capped: true }), "Over 29 a day (last 7 days)");
-  assert.equal(A.estimateText({ n: 2, capped: true }), "Over 1 a day (last 7 days)");
+  assert.equal(A.estimateText({ n: 200, capped: true, span: 2 * DAY }), "About 100 a day (from the last 2 days)");
+  assert.equal(A.estimateText({ n: 200, capped: true, span: DAY }), "About 200 a day (from the last day)");
+  assert.equal(A.estimateText({ n: 200, capped: true, span: 10 * 3_600_000 }), "About 480 a day (from the last 10 hours)");
+  assert.equal(A.estimateText({ n: 200, capped: true, span: 60_000 }), "About 4800 a day (from the last hour)", "at least an hour");
+  assert.equal(A.estimateText({ n: 200, capped: true }), "About 29 a day (from the last 7 days)");
 });
 
 test("alerts page: the view asks each tab's own list once, shows four choices and the score toggle with the defaults, disabled until the script reads the device; a failed read says unavailable; not ready says so", async () => {
@@ -55,10 +65,10 @@ test("alerts page: the view asks each tab's own list once, shows four choices an
   assert.deepEqual(asked.map(([p, qs]) => `${p} ${qs}`).sort(), ["aux limit=200&min_score=60", "aux order=newest&fold=latest&wide=split&limit=200",
     "coverage min_score=60&limit=200", "coverage order=newest&fold=latest&wide=split&limit=200"].map((s) => s.replace("limit=200&min_score=60", "min_score=60&limit=200")).sort());
   const prefs = [...body.matchAll(/<input type="checkbox" data-pref="([a-z_]+)"( checked)? disabled>/g)].map((m) => [m[1], !!m[2]]);
-  assert.deepEqual(prefs, [["coverage_foryou", true], ["coverage_latest", true], ["aux_foryou", true], ["aux_latest", false], ["show_score", false]]);
+  assert.deepEqual(prefs, [["coverage_foryou", true], ["coverage_latest", true], ["aux_foryou", true], ["aux_latest", false], ["show_score", true]]);
   assert.match(body, /Coverage<\/h2>.*For You.*About 2 a week.*Latest.*About 3 a day.*Auxiliary<\/h2>.*For You.*Estimate unavailable.*Latest.*Estimate unavailable/s);
   assert.ok(body.includes(`data-key="${KEYS.VAPID_PUBLIC_KEY}"`));
-  assert.match(body, /data-defaults="\{&quot;coverage_foryou&quot;:true,&quot;coverage_latest&quot;:true,&quot;aux_foryou&quot;:true,&quot;aux_latest&quot;:false,&quot;show_score&quot;:false\}"/);
+  assert.match(body, /data-defaults="\{&quot;coverage_foryou&quot;:true,&quot;coverage_latest&quot;:true,&quot;aux_foryou&quot;:true,&quot;aux_latest&quot;:false,&quot;show_score&quot;:true\}"/);
   assert.doesNotMatch(body, /sending keys are not complete/);
   const notReady = String((await A.alertsView({ auth: { ok: true, via: "session" }, env: { ...ON }, now: NOW, feeds: {}, pushReady: async () => false })).body);
   assert.match(notReady, /Alerts cannot be sent yet: the sending keys are not complete\./);

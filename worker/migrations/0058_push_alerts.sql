@@ -5,8 +5,8 @@
 -- push_subs.actor (0024) now holds 'user:<principal id>' (portal-auth.js principalFor) for a portal sign-in, through
 -- Cloudflare Access or a session alike, so one person's devices keep their choices whichever way they signed in.
 -- No endpoint, key or item text is ever logged; payload holds the notification text and is never logged either.
---   push_prefs        one row per device (push_subs.id) and choice: the four categories, and show_score (the score on
---                     the lock screen, off unless the device turns it on). A missing row reads as the default.
+--   push_prefs        one row per device (push_subs.id) and choice: the four categories, and show_score (the score in a
+--                     For You title, on unless the device turns it off). A missing row reads as the default.
 --   push_alerts       one decision per item and category (item-level, shared by every device); the row is the claim
 --                     that makes an item alert at most once per category. lease: the run sending it now.
 --   push_alert_sends  one row per (alert, device); the row is the send claim, so a device gets an alert once.
