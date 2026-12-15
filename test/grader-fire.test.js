@@ -601,3 +601,29 @@ test("GF-20 the lock: no lock while another slot's attempt is under PENDING_MS o
   assert.equal(f.calls.length, 1);
   assert.deepEqual([a.outcome ?? a.why, b.outcome ?? b.why].sort(), ["locked", "sent"]);
 });
+
+test("GF-21 program news: a coverage_program key is a coverage priority key and its arrival fires; the same key without the flag does not", async () => {
+  // A made-up catalog: one covered own channel, a coverage_program key (pn_test) and a plain program key.
+  const covered = { sources: { syn_own: "TST" }, counterparty: {
+    pn_test: { role: "program", affects: ["TST"], coverage_program: true },
+    syn_program: { role: "program", affects: ["TST"] } } };
+  const keys = priorityKeys({ covered, aux: { sources: {} }, owner: ownerList({}) });
+  assert.deepEqual(keys.coverage, ["pn_test", "syn_own"]);
+  // A coverage_program key that is also wide-net stays out unless the owner lists it, as every wide-net key does.
+  const wide = priorityKeys({ covered: { ...covered, counterparty: { pn_test: { ...covered.counterparty.pn_test, tag_affects: true } } }, aux: { sources: {} }, owner: ownerList({}) });
+  assert.deepEqual(wide.coverage, ["syn_own"]);
+  // The bundled catalog: every coverage_program key is in the coverage list, and its pending row fires a run.
+  const COVERED = (await import("../worker/src/covered.json", { with: { type: "json" } })).default;
+  const program = Object.keys(COVERED.counterparty).filter((k) => COVERED.counterparty[k].coverage_program === true);
+  assert.ok(program.length > 0, "the catalog has coverage_program keys");
+  for (const k of program) assert.ok(KEYS.coverage.includes(k), k);
+  const env = newEnv();
+  cov(env, { source: program[0], ticker: "RCAT" });
+  assert.equal((await tick(env, NOW, stub())).action, "fire");
+  const plain = Object.keys(COVERED.counterparty).find((k) => COVERED.counterparty[k].role === "program" && !COVERED.counterparty[k].coverage_program
+    && !KEYS.coverage.includes(k));
+  assert.ok(plain, "a plain program key outside the priority list");
+  const other = newEnv();
+  cov(other, { source: plain, ticker: "RCAT" });
+  assert.equal((await tick(other, NOW, stub())).action === "fire", false, "a plain program source's row does not fire");
+});

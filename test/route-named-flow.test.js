@@ -194,6 +194,31 @@ test("NT-2: /v1/grades rejects a #T grade for a ticker the item does not name, s
   }
 });
 
+test("NT-3: a coverage_program row: <id>#T for any T in its stored affects, named or not, switch on; a T outside them and every other row keep the rejection", async () => {
+  // Unit: programAffects lifts the naming check for its tickers only.
+  const item = { id: 9, ticker: "RCAT", title: "[RCAT/AXON] Department funds counter-drone systems", excerpt: null, named: null };
+  const names = (t, flags) => flags.includes("named_in_body") || String(item.named ?? "").split(",").includes(t);
+  const g = covGrade(9, { score: 80 });
+  assert.equal(normalizeGrade(g, item, "AXON", null, null, { alsoNamed: names, programAffects: ["RCAT", "AXON"] }).ok, true);
+  assert.match(normalizeGrade(g, item, "PUSA", null, null, { alsoNamed: names, programAffects: ["RCAT", "AXON"] }).error, /^#PUSA: the item does not name PUSA/);
+  assert.match(normalizeGrade(g, item, "AXON", null, null, { alsoNamed: names }).error, /^#AXON: the item does not name AXON/, "no programAffects: rejected as before");
+  // End to end, on a catalog coverage_program key: the title names no covered company.
+  const COVERED = (await import("../worker/src/covered.json", { with: { type: "json" } })).default;
+  const key = Object.keys(COVERED.counterparty).find((k) => COVERED.counterparty[k].coverage_program === true && COVERED.counterparty[k].affects.includes("AXON"));
+  const env = setup({ ROUTE_NAMED: "on" });
+  insertNews(env.NEWS, [{ source_key: key, title: "[RCAT/PUSA/AXON] Department funds counter-drone interceptors", first_seen: iso(HOUR) },
+    { source_key: "ssen_news", title: "SSEN picks Synthondo Systems drones", first_seen: iso(HOUR) }]);
+  await ingest(env);
+  const claim = await claimCov(env);
+  const prog = claim.items.find((i) => i.source_key === key).item_id, other = claim.items.find((i) => i.source_key === "ssen_news").item_id;
+  const res = await request(worker, env, "POST", "/v1/grades", { role: "grader", body: { claim_id: claim.claim_id, run_id: "run-c",
+    grades: [covGrade(prog, { score: 70 }), covGrade(`${prog}#AXON`, { score: 82 }), covGrade(`${prog}#PUSA`, { score: 78 }), covGrade(`${prog}#UMAC`, { score: 75 }),
+      covGrade(other, { score: 60 }), covGrade(`${other}#AGLT`, { score: 55 })] } });
+  assert.equal(res.body.accepted, 4, JSON.stringify(res.body));
+  assert.deepEqual(res.body.rejected.map((r) => r.item_id).sort(), [`${other}#AGLT`, `${prog}#UMAC`].sort(), "UMAC is outside the row's stored affects; AGLT is not named");
+  assert.match(res.body.rejected.find((r) => r.item_id === `${prog}#UMAC`).error, /does not name UMAC/);
+});
+
 test("PR-3: covered_name promotes too; a promoted copy later skipped shows its covered aux card again", async () => {
   const env = await stubEnv();
   env.DB.db.prepare("UPDATE aux_items SET ingested_at = ?").run(iso(HOUR));
