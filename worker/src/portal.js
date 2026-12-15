@@ -10,7 +10,7 @@
 // async (vctx) -> { title, active, body, status? }, see portal-stub.js.
 // Handlers that live in index.js, tuning.js or auxiliary.js arrive through deps
 // (feedback, auxFeedback, tickers, muted, ctx), so no portal module imports them.
-import { portalAuth, portalMode, whoForPortal, mintSession, sessionSetCookie, sessionClearCookie, createPairing, redeemPairing } from "./portal-auth.js";
+import { portalAuth, portalMode, whoForPortal, principalFor, mintSession, sessionSetCookie, sessionClearCookie, createPairing, redeemPairing } from "./portal-auth.js";
 import { sameOrigin, parseLabelBody } from "./mobile.js";
 import { tokenMatches } from "./lib.js";
 import { labelFor } from "./score-bands.js";
@@ -81,8 +81,10 @@ export const ROUTES = [
   { method: "POST", path: "/p/api/earnings", earnings: "action" },
   { method: "GET", path: "/p/api/push/key", push: "key" },
   { method: "POST", path: "/p/api/push/subscribe", push: "subscribe" },
-  { method: "POST", path: "/p/api/push/unsubscribe", push: "unsubscribe" },
+  { method: "POST", path: "/p/api/push/state", push: "state" },
+  { method: "POST", path: "/p/api/push/prefs", push: "prefs" },
   { method: "POST", path: "/p/api/push/test", push: "test" },
+  { method: "POST", path: "/p/api/push/unsubscribe", push: "unsubscribe" },
   { method: "GET", path: "/p/login", open: "login" },
   { method: "POST", path: "/p/login", open: "login" },
   { method: "POST", path: "/p/logout", open: "logout" },
@@ -457,7 +459,8 @@ async function renderView(name, request, env, url, auth, deps, now) {
 // deps: { feedback(body, who), auxFeedback(body, who), tickers, muted, wide (phase 5: the wide-net keys as an SQL
 // list, records.js wideNetListSql), ctx, now?, fetchImpl?, recDecide(body, who)?, recsOn?, ownerOn?,
 //         feeds? { coverage(qs), aux(qs) } (the /v1/feed and /v1/aux/feed handlers, for the Coverage and Auxiliary tabs),
-//         earnings? { get(qs), action(body, who) } (the GET /v1/earnings read handler and the owner-action handler) }
+//         earnings? { get(qs), action(body, who) } (the GET /v1/earnings read handler and the owner-action handler),
+//         pushKick()? (phone alerts: sends queued tests now, through ctx.waitUntil) }
 export async function portal(request, env, url, deps = {}) {
   if (url.pathname.startsWith("/s/")) return staticResponse(request, url, env);
   const now = typeof deps.now === "function" ? deps.now() : Date.now();
@@ -498,7 +501,11 @@ export async function portal(request, env, url, deps = {}) {
   if (r.remove) return labelRemove(request, url, auth, deps);
   if (r.recs) return recsDecide(request, url, auth, deps);
   if (r.earnings === "action") return earningsPost(request, url, auth, deps);
-  if (r.push) return pushRoute(r.push, request, env, url, auth, { now });
+  // Phone alerts: a queued test is sent in this request through ctx.waitUntil (deps.pushKick, index.js).
+  if (r.push) {
+    return pushRoute(r.push, request, env, url, auth, { now, kick: typeof deps.pushKick === "function" ? deps.pushKick : null,
+      principal: principalFor(auth), who: () => whoForPortal(auth, request) });
+  }
   if (r.logo) {
     const res = await logoRoute(env, url, param, (extra) => portalHeaders(null, extra));
     return request.method === "HEAD" ? new Response(null, { status: res.status, headers: res.headers }) : res;

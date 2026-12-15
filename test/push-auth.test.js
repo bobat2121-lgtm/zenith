@@ -1,8 +1,9 @@
-// Phase 3, Part E, PR-E4: who reaches the push routes and /s/sw.js.
-// Every push route x every credential x push off and on (Part E §5.6): the first
-// seven credentials get 403 in both states, an Access person 404 while off and
-// the handler while on; no refused body holds an endpoint, ticker, score or
-// title, and no refused call writes a push row. /s/sw.js is 404 while off.
+// Phone alerts: who reaches the push routes and /s/sw.js.
+// Every push route x every credential x push off and on: a caller who is not a
+// signed-in person gets 403 in both states; a signed-in person (Access with an
+// email, or the portal's session cookie) 404 while off and the handler while on;
+// no refused body holds an endpoint, ticker, score or title, and no refused call
+// writes a push row. /s/sw.js and /p/alerts are 404 while off.
 // Synthetic fixtures only (example.com, analyst@example.com, example-team).
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -22,7 +23,7 @@ const { ROUTES } = await import("../worker/src/portal.js");
 const KEY = await keyPair("kid-push");
 const OTHER = await keyPair("kid-push-other");
 const PUSH_PATHS = ROUTES.filter((r) => r.push);
-const TABLES = ["push_subs", "push_events", "push_sends", "push_tests"];
+const TABLES = ["push_subs", "push_events", "push_sends", "push_tests", "push_prefs", "push_alerts", "push_alert_sends", "push_watch"];
 const ENDPOINT = "https://fcm.googleapis.com/fcm/send/synthetic-endpoint-auth";
 
 async function vapid() {
@@ -52,16 +53,17 @@ function assertClean(r, label) {
   assert.equal(r.headers.get("set-cookie"), null, `${label}: no cookie`);
 }
 
+const BODY = { subscribe: SUB, state: { endpoint: ENDPOINT }, prefs: { endpoint: ENDPOINT, prefs: { aux_latest: true } }, test: {}, unsubscribe: { endpoint: ENDPOINT } };
 const call = (env, route, opts = {}) => pfetch(worker, env, route.path, {
-  method: route.method, origin: ORIGIN, ...(route.method === "POST" ? { json: route.push === "unsubscribe" ? { endpoint: ENDPOINT } : route.push === "subscribe" ? SUB : {} } : {}), ...opts,
+  method: route.method, origin: ORIGIN, ...(route.method === "POST" ? { json: BODY[route.push] } : {}), ...opts,
 });
 
 test("push auth: every push route is in ROUTES (so the S1 walk covers it)", () => {
   assert.deepEqual(PUSH_PATHS.map((r) => `${r.method} ${r.path}`),
-    ["GET /p/api/push/key", "POST /p/api/push/subscribe", "POST /p/api/push/unsubscribe", "POST /p/api/push/test"]);
+    ["GET /p/api/push/key", "POST /p/api/push/subscribe", "POST /p/api/push/state", "POST /p/api/push/prefs", "POST /p/api/push/test", "POST /p/api/push/unsubscribe"]);
 });
 
-test("push auth: no credentials, bad and wrong-AUD JWTs, both bearers, a session cookie and a JWT without email get 403 with push off and on; an Access person 404 off", async () => {
+test("push auth: no credentials, bad and wrong-AUD JWTs, both bearers, a session cookie in Access mode and a JWT without email get 403 with push off and on; an Access person and a session person 404 off, the handler on", async () => {
   clearJwksCache();
   await withCerts({ keys: [KEY.jwk, OTHER.jwk] }, async () => {
     for (const on of [false, true]) {
@@ -78,7 +80,6 @@ test("push auth: no credentials, bad and wrong-AUD JWTs, both bearers, a session
         ["grader bearer", aenv, { headers: { authorization: `Bearer ${TOKENS.GRADER_TOKEN}` } }],
         ["APP_TOKEN bearer", aenv, { headers: { authorization: `Bearer ${APP}` } }],
         ["session cookie (Access mode)", aenv, { cookie: await sessionCookie(senv, now) }],
-        ["session cookie (session mode)", senv, { cookie: await sessionCookie(senv, now) }],
         ["Access JWT without email", aenv, { jwt: await signJwt(KEY, goodClaims(now, { email: undefined })) }],
         ["APP_TOKEN bearer (session mode)", senv, { headers: { authorization: `Bearer ${APP}` } }],
         ["?token= (session mode)", senv, { query: `?token=${APP}` }],
@@ -91,17 +92,17 @@ test("push auth: no credentials, bad and wrong-AUD JWTs, both bearers, a session
           assert.equal(r.status, 403, label);
           assert.match(r.headers.get("content-type") || "", /json/, label);
           const err = JSON.parse(r.text).error;
-          assert.ok(err === "forbidden" || err === "push needs an Access sign-in", `${label}: ${err}`);
-          if (name === "session cookie (session mode)") assert.equal(err, "push needs an Access sign-in", label);
+          assert.ok(err === "forbidden" || err === "push needs a portal sign-in", `${label}: ${err}`);
           assertClean(r, label);
         }
         assert.equal(pushCount(env), 0, `${name}: no push row written`);
       }
-      // The Access person: 404 "push is off" while off, the handler while on.
+      // A signed-in person (Access, or the session cookie): 404 "push is off" while off, the handler while on.
       const jwt = await signJwt(KEY, goodClaims(now));
-      for (const route of PUSH_PATHS) {
-        const r = await call(aenv, route, { jwt });
-        const label = `${on ? "on" : "off"} Access person ${route.method} ${route.path}`;
+      const people = [["Access person", aenv, { jwt }], ["session person", senv, { cookie: await sessionCookie(senv, now) }]];
+      for (const [who, env, opts] of people) for (const route of PUSH_PATHS) {
+        const r = await call(env, route, opts);
+        const label = `${on ? "on" : "off"} ${who} ${route.method} ${route.path}`;
         if (!on) {
           assert.equal(r.status, 404, label);
           assert.deepEqual(JSON.parse(r.text), { error: "push is off" }, label);
@@ -111,7 +112,12 @@ test("push auth: no credentials, bad and wrong-AUD JWTs, both bearers, a session
         assert.equal(r.headers.get("cache-control"), "no-store", label);
         assertClean(r, label);
       }
-      if (!on) assert.equal(pushCount(aenv), 0, "push off: nothing stored for an Access person either");
+      if (!on) for (const env of [aenv, senv]) assert.equal(pushCount(env), 0, "push off: nothing stored for a signed-in person either");
+      if (on) for (const env of [aenv, senv]) {
+        // Both sign-ins key the device to the one principal; prefs set aux_latest on.
+        assert.equal(env.DB.db.prepare("SELECT actor FROM push_subs").get().actor, "user:owner");
+        assert.equal(env.DB.db.prepare("SELECT enabled FROM push_prefs WHERE category = 'aux_latest'").get().enabled, 1);
+      }
     }
   });
 });
@@ -126,7 +132,8 @@ test("push auth: with push on, an Access person's handlers answer key, subscribe
     assert.deepEqual(JSON.parse(key.text), { public_key: KEYS.VAPID_PUBLIC_KEY });
     const sub = await pfetch(worker, env, "/p/api/push/subscribe", { method: "POST", jwt, origin: ORIGIN, json: SUB });
     assert.equal(sub.status, 201);
-    assert.deepEqual(JSON.parse(sub.text), { subscribed: true, platform: "google" });
+    assert.deepEqual(JSON.parse(sub.text), { subscribed: true, platform: "google",
+      prefs: { coverage_foryou: true, coverage_latest: true, aux_foryou: true, aux_latest: false, show_score: false } });
     const t = await pfetch(worker, env, "/p/api/push/test", { method: "POST", jwt, origin: ORIGIN, json: {} });
     assert.equal(t.status, 202);
     assert.deepEqual(JSON.parse(t.text), { queued: true });

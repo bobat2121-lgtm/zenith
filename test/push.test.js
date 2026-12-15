@@ -146,7 +146,7 @@ test("push: allowedEndpoint refuses http, look-alike hosts, a trailing dot, IP l
   assert.deepEqual(allowedEndpoint("https://wns2-synthetic.notify.windows.com/w/?token=synthetic"), { platform: "microsoft" });
 });
 
-test("push: subscribe refuses a 64-byte p256dh and a 15-byte auth; another person's endpoint is 409; a 6th subscription revokes the oldest as cap; the audit row holds the platform only", async () => {
+test("push: subscribe refuses a 64-byte p256dh and a 15-byte auth; another sign-in's endpoint is 409; a 6th subscription revokes the oldest as cap; the audit row holds the platform only", async () => {
   await withAccess(async () => {
     const env = accessOn();
     const k = await uaKeys();
@@ -165,16 +165,21 @@ test("push: subscribe refuses a 64-byte p256dh and a 15-byte auth; another perso
     const subs = rows(env, "SELECT endpoint, revoked_at IS NULL AS live, revoked_why FROM push_subs ORDER BY id");
     assert.equal(subs.filter((s) => s.live).length, 5);
     assert.deepEqual({ ...subs[0] }, { endpoint: EP(1), live: 0, revoked_why: "cap" });
-    // The same endpoint from another Access person.
-    const other = await routeCall(env, "/p/api/push/subscribe", { email: "other@example.com", json: { endpoint: EP(2), keys: { p256dh: k.p256dh, auth: k.auth } } });
+    // Every device belongs to the signed-in principal (user:owner today), whatever the email: a subscription another
+    // principal holds (a later analyst's, stored here as a synthetic row) answers 409 and is not taken over.
+    const k2 = await uaKeys();
+    env.DB.db.prepare("INSERT INTO push_subs (actor, endpoint, p256dh, auth, platform, created_at) VALUES ('user:other', ?, ?, ?, 'google', ?)").run(EP(7), k2.p256dh, k2.auth, iso(NOW));
+    const other = await routeCall(env, "/p/api/push/subscribe", { json: { endpoint: EP(7), keys: { p256dh: k.p256dh, auth: k.auth } } });
     assert.equal(other.status, 409);
-    assert.equal(one(env, "SELECT COUNT(*) AS n FROM push_subs").n, 6);
+    assert.equal(one(env, "SELECT actor FROM push_subs WHERE endpoint = ?", EP(7)).actor, "user:other");
+    assert.deepEqual([...new Set(rows(env, "SELECT actor FROM push_subs WHERE endpoint != ?", EP(7)).map((r) => r.actor))], ["user:owner"]);
+    assert.equal(one(env, "SELECT COUNT(*) AS n FROM push_subs").n, 7);
     // Re-subscribing a revoked endpoint re-activates it (and caps the oldest other).
     assert.equal((await routeCall(env, "/p/api/push/subscribe", { json: { endpoint: EP(1), keys: { p256dh: k.p256dh, auth: k.auth } } })).status, 200);
     assert.equal(one(env, "SELECT revoked_at IS NULL AS live FROM push_subs WHERE endpoint = ?", EP(1)).live, 1);
-    assert.equal(one(env, "SELECT COUNT(*) AS n FROM push_subs WHERE revoked_at IS NULL").n, 5);
+    assert.equal(one(env, "SELECT COUNT(*) AS n FROM push_subs WHERE revoked_at IS NULL AND actor = 'user:owner'").n, 5);
     // Unsubscribe: only the caller's own row.
-    assert.equal((await routeCall(env, "/p/api/push/unsubscribe", { email: "other@example.com", json: { endpoint: EP(3) } })).status, 404);
+    assert.equal((await routeCall(env, "/p/api/push/unsubscribe", { json: { endpoint: EP(7) } })).status, 404);
     assert.equal((await routeCall(env, "/p/api/push/unsubscribe", { json: { endpoint: EP(3) } })).status, 200);
     assert.equal(one(env, "SELECT revoked_why FROM push_subs WHERE endpoint = ?", EP(3)).revoked_why, "user");
     const audits = rows(env, "SELECT actor, via, action, target_kind, target_id, before_json, after_json FROM audit_log ORDER BY id");
@@ -186,15 +191,19 @@ test("push: subscribe refuses a 64-byte p256dh and a 15-byte auth; another perso
       assert.ok(!text.includes("synthetic-endpoint") && !text.includes(k.p256dh) && !text.includes(k.auth) && !text.includes(EMAIL), "no endpoint, key or email");
     }
     assert.deepEqual(JSON.parse(audits.find((a) => a.action === "push_subscribe").after_json), { platform: "google" });
+    // Each new device starts with the default choices.
+    assert.deepEqual(rows(env, "SELECT category, enabled FROM push_prefs WHERE sub_id = (SELECT id FROM push_subs WHERE endpoint = ?) ORDER BY category", EP(2)),
+      [{ category: "aux_foryou", enabled: 1 }, { category: "aux_latest", enabled: 0 }, { category: "coverage_foryou", enabled: 1 },
+        { category: "coverage_latest", enabled: 1 }, { category: "show_score", enabled: 0 }]);
   });
 });
 
 test("push: four tests in one UTC day give 202, 202, 202, 429; at 00:00Z the next day 202 again; the tick sends pending tests to the person's live subscriptions only", async () => {
   await withAccess(async () => {
     const env = accessOn();
-    const me = "access:" + (await sha16(EMAIL));
+    const me = "user:owner";
     const mine = await addSub(env, 1, { actor: me });
-    await addSub(env, 2, { actor: "access:1111111111111111" });
+    await addSub(env, 2, { actor: "user:other" });
     await addSub(env, 3, { actor: me });
     env.DB.db.prepare("UPDATE push_subs SET revoked_at = ?, revoked_why = 'user' WHERE endpoint = ?").run(iso(NOW), EP(3));
     const day = Date.UTC(2026, 0, 6, 20, 0);

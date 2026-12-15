@@ -1,13 +1,16 @@
-// Phase 3 Part E (PR-E4): the web push service worker, served at /s/sw.js with
-// scope /p/ (portal-static.js), and only while pushOn(env) is true; otherwise
-// /s/sw.js is 404. It is public code and holds no data.
+// Phone alerts: the web push service worker, served at /s/sw.js with scope /p/
+// (portal-static.js), and only while pushOn(env) is true; otherwise /s/sw.js is
+// 404. It is public code and holds no data.
 //   push                    shows the notification (a payload that does not parse
-//                           still shows "Zenith · new Lead": userVisibleOnly)
+//                           still shows "Zenith · new alert": userVisibleOnly); a
+//                           payload's renotify (with its tag) alerts again when a
+//                           For You alert replaces the same item's Latest one
 //   notificationclick       opens or focuses the payload's url only when it is a
 //                           same-origin path under /p/, else /p/today
 //   pushsubscriptionchange  re-subscribes with the key from GET /p/api/push/key and
-//                           POSTs the new subscription (best effort; needs a live
-//                           Access sign-in)
+//                           POSTs the new subscription with the old endpoint, so
+//                           the device keeps its choices (best effort; needs a live
+//                           portal sign-in)
 // It has no fetch handler and never touches Cache Storage, so a /p/ response is
 // never cached by it. Its two requests run in the browser, not in the Worker;
 // they go through the browser's own fetch, named `http` below.
@@ -16,7 +19,7 @@ export const SW_SCOPE = "/p/";
 
 export const SW_SOURCE = `"use strict";
 var http = self.fetch.bind(self);
-var FALLBACK_TITLE = "Zenith \\u00b7 new Lead";
+var FALLBACK_TITLE = "Zenith \\u00b7 new alert";
 function safePath(u) {
   return typeof u === "string" && /^\\/p\\/[A-Za-z0-9._~%\\/?=&#-]*$/.test(u) && u.indexOf("//") === -1 ? u : "/p/today";
 }
@@ -34,6 +37,7 @@ self.addEventListener("push", function (e) {
   var title = typeof d.title === "string" && d.title ? d.title : FALLBACK_TITLE;
   var opts = { body: typeof d.body === "string" ? d.body : "", data: { url: safePath(d.url) } };
   if (typeof d.tag === "string" && d.tag) opts.tag = d.tag;
+  if (d.renotify === true && opts.tag) opts.renotify = true;
   e.waitUntil(self.registration.showNotification(title, opts));
 });
 self.addEventListener("notificationclick", function (e) {
@@ -53,7 +57,9 @@ self.addEventListener("pushsubscriptionchange", function (e) {
   e.waitUntil(http("/p/api/push/key", { credentials: "include" }).then(function (r) { return r.json(); }).then(function (j) {
     return self.registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(j.public_key) });
   }).then(function (sub) {
-    return http("/p/api/push/subscribe", { method: "POST", credentials: "include", headers: { "content-type": "application/json" }, body: JSON.stringify(sub.toJSON()) });
+    var body = sub.toJSON();
+    if (e.oldSubscription && e.oldSubscription.endpoint) body.old_endpoint = e.oldSubscription.endpoint;
+    return http("/p/api/push/subscribe", { method: "POST", credentials: "include", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
   }).catch(function () {}));
 });
 `;

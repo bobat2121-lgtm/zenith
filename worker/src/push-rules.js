@@ -15,19 +15,10 @@
 // (undated allowed within PUSH_FRESH_HOURS).
 import { linkText, shortName, FOR_YOU_MIN } from "./portal-feed.js";
 
-export const CATEGORIES = Object.freeze([
-  Object.freeze({ key: "coverage_foryou", label: "Coverage For You", pipeline: "coverage", mode: "foryou" }),
-  Object.freeze({ key: "coverage_latest", label: "Coverage Latest", pipeline: "coverage", mode: "latest" }),
-  Object.freeze({ key: "aux_foryou", label: "Auxiliary For You", pipeline: "aux", mode: "foryou" }),
-  Object.freeze({ key: "aux_latest", label: "Auxiliary Latest", pipeline: "aux", mode: "latest" }),
-]);
-export const CATEGORY_KEYS = Object.freeze(CATEGORIES.map((c) => c.key));
-// show_score: the score in the For You alert's title (the lock screen is visible to others), off unless turned on.
-export const SHOW_SCORE = "show_score";
-export const PREF_KEYS = Object.freeze([...CATEGORY_KEYS, SHOW_SCORE]);
-// A new device's choices (the owner can change them on /p/alerts).
-export const PUSH_DEFAULTS = Object.freeze({ coverage_foryou: 1, coverage_latest: 1, aux_foryou: 1, aux_latest: 0, show_score: 0 });
-export const categoryOf = (key) => CATEGORIES.find((c) => c.key === key) || null;
+// The categories, their defaults and a device's choices live in push-routes.js (the brief's import closure already holds
+// it, and the routes need them); re-exported here for push.js and the tests.
+import { CATEGORIES, CATEGORY_KEYS, SHOW_SCORE, PREF_KEYS, PUSH_DEFAULTS, categoryOf, prefsOf, prefsBooleans } from "./push-routes.js";
+export { CATEGORIES, CATEGORY_KEYS, SHOW_SCORE, PREF_KEYS, PUSH_DEFAULTS, categoryOf, prefsOf, prefsBooleans };
 
 export const PUSH_FRESH_HOURS = 72;
 export const PUSH_MAX_LAG_HOURS = 72;
@@ -105,10 +96,3 @@ export function storyIds(card) {
   return [...out];
 }
 
-// prefsOf(rows) -> { <pref>: 0|1 } from push_prefs rows, the defaults filling what is missing.
-export function prefsOf(rows) {
-  const out = { ...PUSH_DEFAULTS };
-  for (const r of rows || []) if (r && PREF_KEYS.includes(r.category)) out[r.category] = Number(r.enabled) === 1 ? 1 : 0;
-  return out;
-}
-export const prefsBooleans = (p) => Object.fromEntries(PREF_KEYS.map((k) => [k, Number(p?.[k]) === 1]));

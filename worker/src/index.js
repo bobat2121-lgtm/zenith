@@ -1067,7 +1067,9 @@ export default {
         feeds: ledgerDeps(env).feeds,
         // EARNINGS: /p/earnings reads the GET /v1/earnings handler (never a text body); its owner forms post to the action
         // handler with the portal sign-in (earnings_actions.via records portal).
-        earnings: { get: (qs) => earningsRoute(env, new URL(`https://zenith.internal/v1/earnings?${qs}`)), action: (b, w) => earningsAction(env, b, w) } });
+        earnings: { get: (qs) => earningsRoute(env, new URL(`https://zenith.internal/v1/earnings?${qs}`)), action: (b, w) => earningsAction(env, b, w) },
+        // Phone alerts: a queued test goes out in the same request (pushSoon: never with push off or without a ctx).
+        pushKick: () => pushSoon(env, ctx, "tests") });
     }
     if (url.pathname === "/m" || url.pathname.startsWith("/m/")) {
       return mobile(request, env, url, { feedback: (body, w) => feedback(env, body, w), tickers: COVERED.tickers });
