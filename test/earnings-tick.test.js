@@ -553,7 +553,7 @@ test("house: expected events with no release in 14 days close, releases with no 
 });
 
 // --- scheduled() ----------------------------------------------------------------------------------
-const ORDER = ["ingest", "delivery", "enrich", "bill lines", "aux ingest", "wargov excerpts", "gate budget", "aux text", "expansion backfill", "brief store", "push", "sec parties"];
+const ORDER = ["ingest", "delivery", "enrich", "bill lines", "aux ingest", "wargov excerpts", "gate budget", "aux text", "expansion backfill", "brief store", "sec parties"];
 const SUNDAY_15Z = Date.UTC(2026, 0, 4, 15, 0);
 async function cron(env, { fetchImpl = async () => new Response("offline", { status: 404 }), at = SUNDAY_15Z, drive = false } = {}) {
   const lines = [], sql = [];

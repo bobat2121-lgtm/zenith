@@ -31,7 +31,7 @@ const TOKEN = { admin: TOKENS.ADMIN_TOKEN, grader: TOKENS.GRADER_TOKEN, app: TOK
 const ROWS_A_DAY = C.CHECKS.length + 1; // every check and the 'ran' row
 // The pinned stage order of the 5-minute cron (test/brief-store.test.js, test/auxiliary-ingest.test.js).
 const ORDER = ["ingest", "delivery", "enrich", "bill lines", "aux ingest", "wargov excerpts", "gate budget", "aux text", "expansion backfill",
-  "brief store", "push", "sec parties"];
+  "brief store", "sec parties"];
 const SUNDAY_15Z = Date.UTC(2026, 0, 4, 15, 0);
 const TUE_0705_ET = Date.UTC(2026, 0, 6, 12, 5);
 const TICK = Date.UTC(2026, 0, 6, 0, 52);

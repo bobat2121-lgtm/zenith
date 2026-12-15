@@ -13,8 +13,9 @@
 //               the alert was made; one push_alert_sends row per (alert, device) is the claim, so a device gets an alert
 //               once. 404/410 revoke the device; 429, 5xx and timeouts retry at +1, +5 minutes (3 attempts).
 //   tests       queued test notifications, each to its own person's devices.
-// Callable from the cron (right after each ingest stage, scope coverage or aux, and once more at the end, scope all) and
-// from the grade-submit requests (scope coverage-graded or aux-graded, through ctx.waitUntil), every minute and at once:
+// Callable from the cron's full and minute ticks (index.js ARRIVALS and GRADED hooks: right after each ingest, scope
+// coverage or aux, and once more at the end of the tick, scope all) and from the grade-submit requests (GRADED, scope
+// coverage-graded or aux-graded, through ctx.waitUntil), every minute and at once:
 // cursors only move forward (after the candidates are written), a category's decisions take a short lease in meta, an
 // alert's sending takes a lease on its row (renewed while it sends), and every send needs its own claim. Leases and claims
 // are stamped with the run's clock (wall time; `now` is the run's reference time for freshness and the cursors), so a run
