@@ -30,6 +30,11 @@ export const PUSH_SENDS_PER_RUN = 100;          // send attempts a run; the rest
 // and leaves the rest to the next run (deferred, never dropped).
 export const PUSH_GRADED_BUDGET_MS = 15_000;
 export const PUSH_GRADED_SENDS = 25;
+// An arrival stage (index.js ARRIVALS) runs inside a tick, before the stages after it (the minute tick's aux ingest,
+// fresh read and grader fire; the full tick's Lead delivery): the same kind of limits, shorter, so a slow push service
+// never holds the tick up. The sweep that ends the same tick sends the rest (deferred, never dropped).
+export const PUSH_ARRIVALS_BUDGET_MS = 10_000;
+export const PUSH_ARRIVALS_SENDS = 25;
 // An alert not finished this long after it was decided (push off meanwhile, or no run) is never sent: it ends 'sent' when
 // a device already got it, else 'stale'. Retries take about 21 minutes (RETRY_MINUTES), so this never binds otherwise.
 export const PUSH_SEND_MAX_MINUTES = 120;

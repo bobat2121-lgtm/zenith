@@ -129,7 +129,7 @@ import { rareRoute } from "./rarity.js";
 import { briefStoreTick } from "./brief-store.js";
 // Phone alerts (web push, migrations 0024 and 0058), shipped off: the stage returns "off" with no D1 call.
 import { pushTick, pushReady } from "./push.js";
-import { PUSH_GRADED_BUDGET_MS, PUSH_GRADED_SENDS } from "./push-rules.js";
+import { PUSH_GRADED_BUDGET_MS, PUSH_GRADED_SENDS, PUSH_ARRIVALS_BUDGET_MS, PUSH_ARRIVALS_SENDS } from "./push-rules.js";
 import { pushOn } from "./push-routes.js";
 // Phase 3: the portal (portal.js): /p/* behind its own gate, /s/* public install files.
 import { portal } from "./portal.js";
@@ -1011,9 +1011,11 @@ const leased = (env, key, fn) => (minuteMode(env) === "off" ? fn() : underLease(
 // push.js keeps its own cursors, leases and unique alert and claim rows, so a missed or extra call never loses or
 // repeats an alert. Push off (push-routes.js pushOn, env only): each hook returns at once, with no statement, no
 // fetch and no log line, and a grade submit calls no waitUntil.
-//   ARRIVALS, after each ingest of a full or minute tick: that pipeline's Latest stage (scope coverage or aux), one
-//     push stage per ingest. The held-row release (full ticks) has none of its own: the sweep that ends the same
-//     tick scans releases.
+//   ARRIVALS, after each ingest of a full or minute tick that inserted rows: that pipeline's Latest stage (scope
+//     coverage or aux), one push stage per such ingest. It runs inline, before the tick's later stages, so it starts no
+//     new send after PUSH_ARRIVALS_BUDGET_MS or PUSH_ARRIVALS_SENDS sends; the sweep that ends the same tick sends the
+//     rest. An ingest that inserted nothing (or was skipped for its lease) and the held-row release (full ticks) have
+//     no stage of their own: the same sweep scans arrivals and releases, so nothing waits past the tick.
 //   GRADED with a pipeline, after an accepted grade submit (in waitUntil, after the response): that pipeline's For
 //     You stage (scope coverage-graded or aux-graded), the only alert path of a grade submit. It starts no new send
 //     after PUSH_GRADED_BUDGET_MS or PUSH_GRADED_SENDS sends, so it ends well inside the time a response's waitUntil
@@ -1021,10 +1023,10 @@ const leased = (env, key, fn) => (minuteMode(env) === "off" ? fn() : underLease(
 //   GRADED without a pipeline, last on every full and minute tick: the sweep (scope all): grades a submit run did not
 //     finish or never had (no ctx), releases, retries, tests, alerts too old to send and expired watch rows.
 // With MINUTE_TICK off only full ticks run: coverage after the ingest, aux after the aux ingest, then the sweep.
-const ARRIVALS = async (env, { pipeline } = {}) => {
+const ARRIVALS = async (env, { pipeline, result } = {}) => {
   if (!pushOn(env)) return;
   const scope = pipeline === "coverage" ? "coverage" : pipeline === "aux" ? "aux" : null;
-  if (scope) await pushStage(env, scope);
+  if (scope && Number(result?.inserted) > 0) await pushStage(env, scope, { budgetMs: PUSH_ARRIVALS_BUDGET_MS, sendCap: PUSH_ARRIVALS_SENDS });
 };
 const GRADED = async (env, { pipeline } = {}) => {
   if (!pushOn(env)) return;
@@ -1071,13 +1073,16 @@ const ledgerDeps = (env) => ({
 export const feedHandlers = (env) => ledgerDeps(env).feeds;
 // Phone alerts (push.js): what the stage needs from this file.
 const pushDeps = (env) => ({ feeds: feedHandlers(env) });
-// One push stage (pushTick), never throwing, with a log line (counts only) unless push is off. Every stage runs on the
+// One push stage (pushTick), never throwing, with a log line (counts only) only when it did something: the cursors
+// started, or a count is not zero (an idle stage logs nothing, like the minute tick). Every stage runs on the
 // wall time when it starts (Date.now(), never the cron's scheduledTime: a stage late in a tick must not stamp leases
-// and claims minutes in the past). limits: a grade-submit run's budgetMs and sendCap (GRADED above).
+// and claims minutes in the past). limits: an arrival or grade-submit run's budgetMs and sendCap (ARRIVALS, GRADED).
+const pushBusy = (r) => r.status === "started" || Object.values(r).some((v) =>
+  (typeof v === "number" && v !== 0) || (v && typeof v === "object" && Object.values(v).some((n) => typeof n === "number" && n !== 0)));
 async function pushStage(env, scope, limits = {}) {
   try {
     const r = await pushTick(env, pushDeps(env), { now: Date.now(), scope, ...limits });
-    if (r.status !== "off") console.log("push", scope, JSON.stringify(r));
+    if (r.status !== "off" && pushBusy(r)) console.log("push", scope, JSON.stringify(r));
   } catch (e) {
     console.error("push failed", scope, e?.name || "Error");
   }
@@ -1326,8 +1331,8 @@ export default {
       try { await raiseExamplesTick(env, { now: event.scheduledTime }); } catch (e) { console.warn("raise examples unavailable", e?.name || "Error"); }
       // The owner's answer key, record only: one version a night, 04:20-04:24 UTC; outside it no D1 call and no log (answer-key.js).
       if (isAnswerKeyTick(event.scheduledTime)) {
-        const r = await answerKeyTick(env, { now: event.scheduledTime });
-        if (r.ran) console.log("answer key", JSON.stringify(r));
+        try { const r = await answerKeyTick(env, { now: event.scheduledTime }); if (r.ran) console.log("answer key", JSON.stringify(r)); }
+        catch (e) { console.warn("answer key unavailable", String(e?.message || e).slice(0, 200)); }
       }
       // Evaluation step 4: automatic checks, the daily sentinel and the watches (compare.js); every switch off (the default): no statement and no log.
       try { const r = await compareTick(env, { now: event.scheduledTime }); if (r.ran && r.changed) console.log("compare", JSON.stringify(r)); }

@@ -136,9 +136,10 @@ test("PM-1 a minute tick (MINUTE_TICK on, push on) sends one Latest alert for a 
   const [item] = rows(env, "SELECT id FROM items ORDER BY id DESC LIMIT 1");
   assert.deepEqual(f.pushes(), [EP(1)], lines.join("\n"));
   assert.deepEqual(alerts(env), [{ category: "coverage_latest", item_id: item.id, status: "sent" }]);
-  // One stage after each ingest, then the sweep; the alert went out in the stage right after the coverage ingest.
+  // A stage after the ingest that inserted a row (none after the aux ingest, which inserted nothing); the alert went out
+  // in that stage. The sweep found nothing more, so it logged nothing (an idle stage is silent).
   const push = lines.filter((l) => l.startsWith("push "));
-  assert.deepEqual(push.map((l) => l.split(" ").slice(0, 2).join(" ")), ["push coverage", "push aux", "push all"]);
+  assert.deepEqual(push.map((l) => l.split(" ").slice(0, 2).join(" ")), ["push coverage"], lines.join("\n"));
   assert.equal(JSON.parse(push[0].split(" ").slice(2).join(" ")).sent, 1);
   // Later minute ticks and a full tick send nothing more.
   await harness(f, () => scheduled(env, "* * * * *", minuteAt()));
@@ -168,20 +169,25 @@ test("PM-2 a grade submit sends one For You alert through GRADED only (one push 
   }
 });
 
-test("PM-3 MINUTE_TICK off, push on: the 5-minute tick runs one push stage right after each ingest and the sweep last", async () => {
+test("PM-3 MINUTE_TICK off, push on: the 5-minute tick runs one push stage right after an ingest that inserted rows, none after one that inserted nothing, and the sweep last", async () => {
   clearVapidCache();
   const env = pushOnEnv();
   addSub(env, 1);
   prime(env);
+  nmRow(env, 40 * DAY);
+  nmRow(env);
+  // A queued test, so the sweep has something to do (and a log line).
+  env.DB.db.prepare("INSERT INTO push_tests (actor, created_at, status) VALUES ('user:owner', ?, 'pending')").run(iso(Date.now()));
   const f = stubFetch();
   const lines = (await harness(f, () => scheduled(env, "*/5 * * * *", fullAt()))).filter((l) => !l.startsWith("warn") && !l.startsWith("error"));
   const labels = lines.map((l) => (l.startsWith("push ") ? l.split(" ").slice(0, 2).join(" ") : l.split(" ")[0]));
   const at = (l) => labels.indexOf(l);
-  assert.equal(labels.filter((l) => l.startsWith("push")).length, 3, labels.join(", "));
+  assert.deepEqual(labels.filter((l) => l.startsWith("push")), ["push coverage", "push all"], labels.join(", "));
   assert.equal(at("push coverage"), at("ingest") + 1);
-  assert.ok(at("push aux") > at("aux"), labels.join(", "));
-  assert.equal(labels[at("push aux") - 1], "aux");
-  assert.ok(at("push all") > at("sec"), "the sweep comes last");
+  assert.equal(JSON.parse(lines[at("push coverage")].split(" ").slice(2).join(" ")).sent, 1);
+  assert.equal(labels.at(-1), "push all", "the sweep comes last");
+  assert.equal(JSON.parse(lines.at(-1).split(" ").slice(2).join(" ")).tests, 1);
+  assert.equal(f.pushes().length, 2, "the Latest alert and the test");
   // The every-minute cron at :x0/:x5 with MINUTE_TICK off is the same tick; its other minutes do nothing.
   const other = await harness(f, () => scheduled(env, "* * * * *", minuteAt()));
   assert.deepEqual(other, []);
@@ -209,4 +215,48 @@ test("PM-4 push off (PUSH_ENABLED unset or not 1): the hooks are no-ops: no push
     assert.deepEqual([...lines, ...graded].filter((l) => /^(warn |error )?push/.test(l)), []);
     assert.deepEqual(alerts(env), []);
   }
+});
+
+test("PM-5 a grade submit's For You stage stops at PUSH_GRADED_SENDS sends (the rest deferred, never dropped); the next tick's sweep sends the rest", async () => {
+  clearVapidCache();
+  const { PUSH_GRADED_SENDS } = await import("../worker/src/push-rules.js");
+  const env = pushOnEnv();
+  const n = PUSH_GRADED_SENDS + 5;
+  for (let i = 1; i <= n; i++) addSub(env, i, { coverage_latest: 0 });
+  const id = covItem(env);
+  prime(env);
+  const f = stubFetch();
+  const lines = await harness(f, async () => { assert.equal((await gradeSubmit(env, id, 80)).status, 200); });
+  const push = lines.filter((l) => l.startsWith("push "));
+  assert.deepEqual(push.map((l) => l.split(" ")[1]), ["coverage-graded"], lines.join("\n"));
+  assert.equal(f.pushes().length, PUSH_GRADED_SENDS);
+  assert.equal(JSON.parse(push[0].split(" ").slice(2).join(" ")).deferred, 1);
+  await harness(f, () => scheduled(env, "*/5 * * * *", fullAt()));
+  assert.equal(f.pushes().length, n);
+  assert.equal(new Set(f.pushes()).size, n, "each device once");
+  assert.deepEqual(alerts(env), [{ category: "coverage_foryou", item_id: id, status: "sent" }]);
+});
+
+test("PM-6 an arrival stage stops at PUSH_ARRIVALS_SENDS sends, and the sweep that ends the same minute tick sends the rest; an idle minute tick logs no push line", async () => {
+  clearVapidCache();
+  const { PUSH_ARRIVALS_SENDS } = await import("../worker/src/push-rules.js");
+  const env = pushOnEnv({ MINUTE_TICK: "on" });
+  const n = PUSH_ARRIVALS_SENDS + 5;
+  for (let i = 1; i <= n; i++) addSub(env, i, { coverage_foryou: 0, aux_foryou: 0 });
+  nmRow(env, 40 * DAY);
+  const f = stubFetch();
+  await harness(f, () => scheduled(env, "* * * * *", minuteAt()));
+  nmRow(env);
+  const lines = await harness(f, () => scheduled(env, "* * * * *", minuteAt()));
+  const push = lines.filter((l) => l.startsWith("push "));
+  assert.deepEqual(push.map((l) => l.split(" ")[1]), ["coverage", "all"], lines.join("\n"));
+  const [stage, sweep] = push.map((l) => JSON.parse(l.split(" ").slice(2).join(" ")));
+  assert.equal(stage.deferred, 1);
+  assert.equal(sweep.sent, 1);
+  assert.equal(f.pushes().length, n);
+  assert.equal(new Set(f.pushes()).size, n, "each device once");
+  // Nothing new: no push log line at all.
+  const idle = await harness(f, () => scheduled(env, "* * * * *", minuteAt()));
+  assert.deepEqual(idle.filter((l) => /^(warn |error )?push/.test(l)), []);
+  assert.equal(f.pushes().length, n);
 });
