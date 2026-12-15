@@ -31,7 +31,7 @@
 // found keeps UNANCHORED_CHARS. The shadow aux reader (aux-text.js) uses the
 // same reader at the class budgets. text-class.js reads the source catalogs
 // (JSON), so enrich loads it when it runs and this module imports no JSON.
-import { nowIso, isHttpUrl, routeNamedOn } from "./lib.js";
+import { nowIso, isHttpUrl, routeNamedOn, HELD_SQL } from "./lib.js";
 import { pdfText } from "./pdf-text.js";
 
 // --- Document store (DOC_STORE) ---------------------------------------------------------------
@@ -1164,6 +1164,42 @@ export async function enrich(env) {
   const count = (status) => results.filter((r) => r.status === status).length;
   return { tried: results.length, ok: count("ok"), pdf: count("pdf"), pdf_unreadable: count("pdf_unreadable"), pdf_deferred: count("deferred_pdf"),
     retry: results.filter((r) => RETRYABLE(r.status)).length, blocked: count("blocked"), sec_deferred: secBusy, at: now };
+}
+
+// MINUTE_TICK=on (minute-tick.js): the fresh read. A minute tick reads the rows it just stored (ingested at or
+// after its start, ?3), pending, never tried and not held, at most FRESH_PER_TICK pages and FRESH_SEC_PER_TICK
+// sec.gov filings, newest first, so the fast grader's fire a minute later finds the text. Backlog, retries and
+// overflow stay with the full tick's enrich (its order and budgets are unchanged): the same reads happen, only
+// sooner. One PDF a minute; a second PDF row is left untouched (no write) for the full tick to read. sec.gov is
+// read only under the SEC lease (taken here, given back after), else left for the full tick.
+// ?1 now, ?2 1 with a contact address, ?3 since, ?4 limit.
+export const FRESH_PER_TICK = 4;
+export const FRESH_SEC_PER_TICK = 2;
+export const freshPickSql = (secOnly) => `SELECT id, url, title, excerpt_tries, role, excerpt_source, source_key FROM items
+      WHERE state = 'pending' AND +excerpt_status IS NULL AND excerpt_tries = 0 AND ingested_at >= ?3
+        AND NOT ${HELD_SQL()} AND ${DUE_SQL()} AND ${secOnly ? "" : "NOT "}${SEC_URL_SQL}
+      ORDER BY nm_first_seen DESC LIMIT ?4`;
+export async function enrichFresh(env, { since, now = nowIso() } = {}) {
+  const contact = env.CONTACT_EMAIL ? 1 : 0;
+  const pick = (secOnly, limit) => env.DB.prepare(freshPickSql(secOnly)).bind(now, contact, since, limit).all().then((r) => r.results || []);
+  const pages = await pick(false, FRESH_PER_TICK);
+  const filings = await pick(true, FRESH_SEC_PER_TICK);
+  if (!pages.length && !filings.length) return { tried: 0, ok: 0, pdf: 0, retry: 0, pdf_deferred: 0, sec_deferred: false };
+  const budgetOf = await visibleBudgetOf(env);
+  const results = pages.length ? await fetchAll(env, pages, CONCURRENCY, { pdfBudget: { left: 1 } }, budgetOf) : [];
+  let secDeferred = false;
+  if (filings.length) {
+    if (await takeSecLease(env.DB, now)) {
+      try { results.push(...await fetchAll(env, filings, SEC_CONCURRENCY, undefined, budgetOf)); }
+      finally { await releaseSecLease(env.DB, secLeaseUntil(now)); }
+    } else secDeferred = true;
+  }
+  const done = results.filter((r) => r.status !== "deferred_pdf");
+  if (done.length) await env.DB.batch(done.map((r) => resultStatement(env, r, now)));
+  await keepReads(env, done, { pipeline: "coverage", at: now }); // document store (DOC_STORE): kept inline, never throws
+  const count = (status) => done.filter((r) => r.status === status).length;
+  return { tried: done.length, ok: count("ok"), pdf: count("pdf"), retry: done.filter((r) => RETRYABLE(r.status)).length,
+    pdf_deferred: results.length - done.length, sec_deferred: secDeferred };
 }
 
 // Last reads that ended in a refusal or an outage, worth one more pass.

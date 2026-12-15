@@ -1,8 +1,11 @@
 // zenith-core — graded research feed for the covered universe, plus auxiliary
 // names (every other company or program news-monitor follows; auxiliary.js).
-//   cron  : ingest covered-lane items from news-monitor-db, fetch excerpts, then ingest auxiliary items,
-//           war.gov digest text (wargov.js), the held-row release (budget.js), the one-time
-//           expansion backfill, the stored weekday brief (brief-store.js), and last the SEC party pass (sec-parties.js)
+//   cron  : the full tick (every 5 minutes, at :x0 and :x5 UTC): ingest covered-lane items from news-monitor-db,
+//           fetch excerpts, then ingest auxiliary items, war.gov digest text (wargov.js), the held-row release
+//           (budget.js), the one-time expansion backfill, the stored weekday brief (brief-store.js), the SEC party
+//           pass (sec-parties.js) and the later stages below. With the every-minute cron, the other minutes run the
+//           minute tick (minute-tick.js; switch MINUTE_TICK off | lite | on, off when unset): ingest, the fresh read
+//           (on), aux ingest and the grader fire check; off: nothing
 //   grader: POST /v1/queue/claim, POST /v1/grades, GET /v1/rubric[/TICKER|/peers|/aux], GET /v1/labels, GET /v1/recent,
 //           POST /v1/aux/claim, POST /v1/aux/grades, GET /v1/aux/recent, GET /v1/aux/labels,
 //           POST /v1/headlines/claim, POST /v1/headlines (headline-only pass; headlines.js)
@@ -63,12 +66,13 @@
 //           409 while off) (earnings-actions.js)
 //   grader fast lane: the last cron stage starts the grader routine early when priority rows wait (grader-fire.js;
 //           switch GRADER_FIRE off | dry | on, off when unset; secrets GRADER_FIRE_URL, GRADER_FIRE_TOKEN); while on,
-//           GET /v1/ops carries grader_fire
+//           GET /v1/ops carries grader_fire. With MINUTE_TICK on or lite it also runs on every minute tick, a slot
+//           fires about a minute after its arrival, and only rows the claim can hand out with their text count
 import COVERED from "./covered.json";
 import { RUBRIC_VERSION, CORE, COMPANIES, PEERS, AUX_RUBRIC, AUX_RUBRIC_VERSION, INDUSTRY } from "./rubric.generated.js";
 import { ingest } from "./ingest.js";
 import { ingestAux, auxClaim, submitAuxGrades, auxRecent, auxLabels, auxFeed, auxFeedback, auxStats } from "./auxiliary.js";
-import { enrich, refreshSecExcerpts } from "./excerpt.js";
+import { enrich, enrichFresh, refreshSecExcerpts } from "./excerpt.js";
 import { json, roleFor, nowIso, universeSql, normalizeGrade, parseItemRef, chunk, parseFloors, sightingAgeDays, olderEventDate, labelReason, ownerRank, ownerPick, TO_LABEL_DAYS, TO_LABEL_ORDER, LABELS, MAX_CLAIM, LEASE_MINUTES, MAX_ATTEMPTS, HELD_SQL } from "./lib.js";
 // Phase 1: the audit log (migration 0017): who did what, for every human or token action that changes state.
 import { audit, whoFor, universeOf, routeNamedOn, movedOffSql, bandFor } from "./lib.js";
@@ -169,6 +173,7 @@ import { answerKeyTick, isAnswerKeyTick } from "./answer-key.js"; // the owner's
 import { buildHonestCalibration } from "./owner-monitor.js"; // the honest calibration for the app and admin (GET /v1/calibration)
 import { lessonArm, lessonsBlock, logArm, numberedOf } from "./owner-number.js"; // OWNER_NUMBER: the owner's number on the grader's lessons (off: today's label routes)
 import { graderFireTick } from "./grader-fire.js"; // GRADER_FIRE: the grader fast lane, last cron stage (off unless GRADER_FIRE is on or dry)
+import { minuteMode, tickKind, minuteTick, underLease, callHook, LEASE_KEYS } from "./minute-tick.js"; // MINUTE_TICK: the every-minute pickup
 import { labelRemoveOn, andLive, inForceIds } from "./label-live.js"; // LABEL_REMOVE (on unless "off"): readers skip a removed label
 import { removeLabel } from "./label-remove.js"; // LABEL_REMOVE: POST /v1/feedback/remove, /v1/aux/feedback/remove
 import { ownerGradesOn, hasOwnerScore, parseOwnerScore, storedOwnerLabel, ownerLiftOf, scaleRoute, tuneStateRoute, overOwnerBudget, ownerFloorSql } from "./owner-grades.js"; // Owner grades 1-100, upward only (dark: OWNER_GRADES=on)
@@ -989,6 +994,17 @@ async function requeue(env, body, who) {
   return json({ requeued });
 }
 
+// MINUTE_TICK on or lite: an ingest runs under its pipeline's lease (minute-tick.js), so it never overlaps another
+// ingest of the same cursor; a held lease gives { skipped: "lease" }. Off: fn alone, no lease statement.
+const leased = (env, key, fn) => (minuteMode(env) === "off" ? fn() : underLease(env.DB, key, fn));
+
+// PUSH: the arrival-alert send (push.js) plugs in here. ARRIVALS is called after each ingest (coverage, aux) on
+// minute and full ticks and after the held-row release on full ticks; GRADED after the grader fire on minute ticks.
+// Wake-up calls only (minute-tick.js header): the send keeps its own durable cursor and sent record. Null: nothing.
+const ARRIVALS = null;
+const GRADED = null;
+const MINUTE_DEPS = { ingest, ingestAux, enrichFresh, graderFireTick, arrivals: ARRIVALS, graded: GRADED };
+
 // Phase 1 audit: an admin-started run (ingest, enrich, aux-ingest, bill-lines),
 // with the result's top-level numeric fields. Returns the result unchanged.
 async function auditRun(env, who, job, result) {
@@ -1090,7 +1106,7 @@ export default {
       case "GET /v1/entity": return entityRoute(env, url, who);
       case "GET /v1/registry/copy": return registryCopyRoute(env, url, request);
       case "POST /v1/admin/registry": return registryAdmin(env, await readJson(request), who);
-      case "POST /v1/admin/ingest": return json(await auditRun(env, who, "ingest", await ingest(env)));
+      case "POST /v1/admin/ingest": return json(await auditRun(env, who, "ingest", await leased(env, LEASE_KEYS.coverage, () => ingest(env))));
       case "POST /v1/admin/enrich": return json(await auditRun(env, who, "enrich", await enrich(env)));
       case "POST /v1/admin/requeue": return requeue(env, await readJson(request), who);
       case "POST /v1/admin/bill-lines": return json(await auditRun(env, who, "bill-lines", await billLinesPass(env)));
@@ -1123,7 +1139,7 @@ export default {
       case "GET /v1/aux/feed": return auxFeed(env, url);
       case "POST /v1/aux/feedback": return auxFeedback(env, await readJson(request), who);
       case "POST /v1/aux/feedback/remove": return removeLabel(env, "aux", await readJson(request), who);
-      case "POST /v1/admin/aux-ingest": return json(await auditRun(env, who, "aux-ingest", await ingestAux(env)));
+      case "POST /v1/admin/aux-ingest": return json(await auditRun(env, who, "aux-ingest", await leased(env, LEASE_KEYS.aux, () => ingestAux(env))));
       case "GET /v1/site-changes": return siteChanges(env, url);
       case "GET /v1/source-health": return sourceHealth(env);
       case "POST /v1/headlines/claim": return json(await headlineClaim(env, await readJson(request)));
@@ -1191,20 +1207,31 @@ export default {
   },
   async scheduled(event, env, ctx) {
     bindRegistry(env);
+    // MINUTE_TICK: the every-minute cron's other minutes run the minute tick (minute-tick.js); off: nothing at all.
+    if (!isReportCron(event.cron) && tickKind(event) === "minute") {
+      if (minuteMode(env) === "off") return;
+      ctx.waitUntil(minuteTick(env, { tickStart: Date.now(), deps: MINUTE_DEPS }).catch((e) => console.error("minute failed", e?.stack || e)));
+      return;
+    }
     ctx.waitUntil((async () => {
       // Brief and calibration crons (both EST and EDT candidates; brief.js keeps the right one).
       if (isReportCron(event.cron)) {
         try { console.log("reports", JSON.stringify(await runReportSlots(env, COVERED, event.scheduledTime))); } catch (e) { console.error("reports failed", e?.stack || e); }
         return;
       }
-      try { console.log("ingest", JSON.stringify(await ingest(env))); } catch (e) { console.error("ingest failed", e?.stack || e); }
+      // The full tick. MINUTE_TICK on or lite: both ingests under their leases (a held lease logs { skipped: "lease" }).
+      const tickStart = Date.now();
+      let cov = null, aux = null, released = null;
+      try { cov = await leased(env, LEASE_KEYS.coverage, () => ingest(env)); console.log("ingest", JSON.stringify(cov)); } catch (e) { console.error("ingest failed", e?.stack || e); }
+      await callHook(ARRIVALS, env, { pipeline: "coverage", result: cov, now: tickStart });
       // Delivery before enrich: a slow excerpt or PDF read must never cost a tick's Lead pushes.
       try { console.log("delivery", JSON.stringify(await deliveryTick(env, COVERED))); } catch (e) { console.error("delivery failed", e?.stack || e); }
       try { console.log("enrich", JSON.stringify(await enrich(env))); } catch (e) { console.error("enrich failed", e?.stack || e); }
       // Bill autonomy lines: one bill a tick, read after the excerpts (bill-lines.js).
       try { console.log("bill lines", JSON.stringify(await billLinesPass(env))); } catch (e) { console.error("bill lines failed", e?.stack || e); }
       // Auxiliary names last, on their own: coverage is always served first.
-      try { console.log("aux ingest", JSON.stringify(await ingestAux(env))); } catch (e) { console.error("aux ingest failed", e?.stack || e); }
+      try { aux = await leased(env, LEASE_KEYS.aux, () => ingestAux(env)); console.log("aux ingest", JSON.stringify(aux)); } catch (e) { console.error("aux ingest failed", e?.stack || e); }
+      await callHook(ARRIVALS, env, { pipeline: "aux", result: aux, now: tickStart });
       // Phase 0 gates: war.gov digests get their text from the bulletin feed (wargov.js).
       try { console.log("wargov excerpts", JSON.stringify(await enrichAuxWargov(env))); } catch (e) { console.error("wargov excerpts failed", e?.stack || e); }
       // Phase 2: orphaned story copies, once a UTC day on the 00:00-00:04 tick (budget.js storyOrphans).
@@ -1213,7 +1240,8 @@ export default {
       }
       // Phase 0 gates: release held rows under the daily grading budget (budget.js).
       // INTAKE_DEFAULTS: an unset GATE_* secret reads as the no-ceiling value (intake-gates.js).
-      try { console.log("gate budget", JSON.stringify(await releaseHeld(gateEnv(env)))); } catch (e) { console.error("gate budget failed", e?.stack || e); }
+      try { released = await releaseHeld(gateEnv(env)); console.log("gate budget", JSON.stringify(released)); } catch (e) { console.error("gate budget failed", e?.stack || e); }
+      await callHook(ARRIVALS, env, { pipeline: "release", result: released, now: tickStart });
       // Phase 2 Part A: shadow read of aux record and issuer pages (aux-text.js); AUX_TEXT_PER_TICK=0 stops it.
       try { console.log("aux text", JSON.stringify(await enrichAuxText(env))); } catch (e) { console.error("aux text failed", e?.stack || e); }
       // One-time aux-entity backfill into the expansion queue (D4); a no-op once done.
