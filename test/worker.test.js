@@ -89,11 +89,13 @@ test("scheduled: a report cron sends only its slot; the 5-minute cron ingests th
   }
 });
 
-test("every report cron in wrangler.toml is recognised, and the 5-minute cron is not", () => {
+test("every report cron in wrangler.toml is recognised, and the every-minute cron is not (it replaced the 5-minute cron)", () => {
   const toml = readFileSync(new URL("../worker/wrangler.toml", import.meta.url), "utf8");
   const crons = JSON.parse(/^crons\s*=\s*(\[.*\])/m.exec(toml)[1]);
-  assert.ok(crons.includes("*/5 * * * *"));
+  assert.ok(crons.includes("* * * * *"));
+  assert.ok(!crons.includes("*/5 * * * *"), "one tick cron: the full tick runs from the every-minute cron at :x0 and :x5");
   for (const c of REPORT_CRONS) assert.ok(crons.includes(c), `${c} in wrangler.toml`);
+  assert.equal(isReportCron("* * * * *"), false);
   assert.equal(isReportCron("*/5 * * * *"), false);
   assert.equal(crons.filter(isReportCron).length, REPORT_CRONS.length);
 });
