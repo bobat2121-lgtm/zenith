@@ -91,19 +91,19 @@ test("push schema 0058: additive only; four tables and their indexes, empty, re-
   db.exec(SQL58);
 });
 
-test("push schema 0058: the category and status CHECK lists; one alert per (universe, category, item); one send per (alert, device); one choice per (device, category)", () => {
+test("push schema 0058: no category CHECK list (the code checks it), the status and enabled CHECKs; one alert per (universe, category, item); one send per (alert, device); one choice per (device, category)", () => {
   const db = zenithDb();
   const p = db.db.prepare("INSERT INTO push_prefs (sub_id, category, enabled, updated_at) VALUES (?, ?, ?, 'x')");
   for (const c of ["coverage_foryou", "coverage_latest", "aux_foryou", "aux_latest", "show_score"]) p.run(1, c, 1);
   assert.throws(() => p.run(1, "coverage_foryou", 0), /UNIQUE|PRIMARY/);
-  assert.throws(() => p.run(2, "lead", 1), /CHECK/);
+  p.run(2, "syn_later_choice", 1); // a later choice needs no table rebuild
   assert.throws(() => p.run(2, "aux_latest", 2), /CHECK/);
   const a = db.db.prepare("INSERT INTO push_alerts (category, item_id, status, created_at) VALUES (?, ?, ?, 'x')");
   a.run("coverage_latest", 1, "pending");
   a.run("coverage_foryou", 1, "pending");
   a.run("aux_latest", 1, "stale");
   assert.throws(() => a.run("coverage_latest", 1, "pending"), /UNIQUE/);
-  assert.throws(() => a.run("show_score", 2, "pending"), /CHECK/);
+  a.run("syn_later_category", 2, "pending");
   assert.throws(() => a.run("coverage_latest", 3, "capped"), /CHECK/);
   const s = db.db.prepare("INSERT INTO push_alert_sends (alert_id, sub_id, status, attempts, at) VALUES (1, 1, NULL, 0, 'x')");
   s.run();
@@ -111,7 +111,7 @@ test("push schema 0058: the category and status CHECK lists; one alert per (univ
   const w = db.db.prepare("INSERT INTO push_watch (category, item_id, until_at, added_at) VALUES (?, 1, 'x', 'x')");
   w.run("aux_foryou");
   assert.throws(() => w.run("aux_foryou"), /UNIQUE|PRIMARY/);
-  assert.throws(() => w.run("show_score"), /CHECK/);
+  w.run("syn_later_category");
 });
 
 test("push schema 0058: EXPLAIN of the due, day-count, watch, alert-story and cleanup reads uses their indexes", () => {

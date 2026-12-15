@@ -11,10 +11,12 @@
 --                     that makes an item alert at most once per category. lease: the run sending it now.
 --   push_alert_sends  one row per (alert, device); the row is the send claim, so a device gets an alert once.
 --   push_watch        candidate items to ask the feed about (an arrival, a release or a grade), until until_at.
+-- The category columns carry no CHECK list: the code checks them (push-routes.js PREF_KEYS and CATEGORY_KEYS), so a
+-- later choice needs no table rebuild.
 CREATE TABLE IF NOT EXISTS push_prefs (
   sub_id INTEGER NOT NULL,                        -- push_subs.id
   universe_id TEXT NOT NULL DEFAULT 'u1',
-  category TEXT NOT NULL CHECK (category IN ('coverage_foryou','coverage_latest','aux_foryou','aux_latest','show_score')),
+  category TEXT NOT NULL,                         -- a PREF_KEYS key (push-routes.js)
   enabled INTEGER NOT NULL CHECK (enabled IN (0,1)),
   updated_at TEXT NOT NULL,
   PRIMARY KEY (sub_id, category)
@@ -22,7 +24,7 @@ CREATE TABLE IF NOT EXISTS push_prefs (
 CREATE TABLE IF NOT EXISTS push_alerts (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   universe_id TEXT NOT NULL DEFAULT 'u1',
-  category TEXT NOT NULL CHECK (category IN ('coverage_foryou','coverage_latest','aux_foryou','aux_latest')),
+  category TEXT NOT NULL,                         -- a CATEGORY_KEYS key (push-routes.js)
   item_id INTEGER NOT NULL,                       -- items.id (coverage_*) or aux_items.id (aux_*)
   status TEXT NOT NULL CHECK (status IN ('pending','partial','sent','failed','none','held','folded','stale')),
   grade_id INTEGER, score INTEGER, band TEXT,     -- For You: the card's grade when it was decided
@@ -46,7 +48,7 @@ CREATE TABLE IF NOT EXISTS push_alert_sends (
 CREATE INDEX IF NOT EXISTS push_alert_sends_at ON push_alert_sends(at);
 CREATE TABLE IF NOT EXISTS push_watch (
   universe_id TEXT NOT NULL DEFAULT 'u1',
-  category TEXT NOT NULL CHECK (category IN ('coverage_foryou','coverage_latest','aux_foryou','aux_latest')),
+  category TEXT NOT NULL,                         -- a CATEGORY_KEYS key (push-routes.js)
   item_id INTEGER NOT NULL,
   until_at TEXT NOT NULL, added_at TEXT NOT NULL,
   PRIMARY KEY (universe_id, category, item_id)

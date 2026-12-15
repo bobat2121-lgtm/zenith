@@ -122,7 +122,20 @@ test("push choices: a subscription the browser replaced (old_endpoint) keeps the
   assert.equal(r.status, 201);
   assert.deepEqual(r.body.prefs, { ...DEFAULTS, aux_latest: true, coverage_foryou: false });
   assert.deepEqual(rows(session, "SELECT endpoint, revoked_why FROM push_subs ORDER BY id"), [{ endpoint: EP(4), revoked_why: "replaced" }, { endpoint: EP(5), revoked_why: null }]);
-  // An old endpoint that is not this person's live device is ignored.
+  // An old endpoint the push service already answered 404 or 410 for (revoked as gone) still hands over its choices.
+  await post(session, "/p/api/push/prefs", { endpoint: EP(5), prefs: { aux_foryou: false } }, s);
+  session.DB.db.prepare("UPDATE push_subs SET revoked_at = ?, revoked_why = 'gone_410' WHERE endpoint = ?").run(new Date().toISOString(), EP(5));
+  const kg = await subKeys();
+  const rg = await post(session, "/p/api/push/subscribe", { endpoint: EP(8), keys: kg, old_endpoint: EP(5) }, s);
+  assert.equal(rg.status, 201);
+  assert.deepEqual(rg.body.prefs, { ...DEFAULTS, aux_latest: true, coverage_foryou: false, aux_foryou: false });
+  assert.equal(rows(session, "SELECT revoked_why FROM push_subs WHERE endpoint = ?", EP(5))[0].revoked_why, "gone_410", "stays gone");
+  // A device the person turned off is not a source of choices.
+  session.DB.db.prepare("UPDATE push_subs SET revoked_at = ?, revoked_why = 'user' WHERE endpoint = ?").run(new Date().toISOString(), EP(8));
+  const ku = await subKeys();
+  const ru = await post(session, "/p/api/push/subscribe", { endpoint: EP(9), keys: ku, old_endpoint: EP(8) }, s);
+  assert.deepEqual(ru.body.prefs, DEFAULTS);
+  // An old endpoint that is not this person's device is ignored.
   const k3 = await subKeys();
   const r2 = await post(session, "/p/api/push/subscribe", { endpoint: EP(6), keys: k3, old_endpoint: "https://fcm.googleapis.com/fcm/send/not-known" }, s);
   assert.equal(r2.status, 201);

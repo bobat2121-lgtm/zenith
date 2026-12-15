@@ -99,7 +99,7 @@ export async function alertsView(vctx) {
 ${ready ? "" : html`<p class="meta al-warn">Alerts cannot be sent yet: the sending keys are not complete.</p>`}
 <p class="status al-status" role="status">This page needs JavaScript to turn alerts on.</p>
 <p class="meta al-home" hidden>On iPhone: add Zenith to your Home Screen (Share, then Add to Home Screen), open it from there, then turn alerts on. Needs iOS 16.4 or later.</p>
-<div class="btns"><button type="button" data-push="on">Turn on for this device</button><button type="button" data-push="test">Send a test</button><button type="button" data-push="off">Turn off</button></div>
+<div class="btns"><button type="button" data-push="on">Turn on for this device</button><button type="button" data-push="test">Send a test to my devices</button><button type="button" data-push="off">Turn off</button></div>
 ${groups}
 <h2>Lock screen</h2><ul class="al-list">${toggle(SHOW_SCORE, "Show the score", "For You alerts show the score next to the band word. Turn it off to show the band word only, since anyone near the phone can read the lock screen.", null)}</ul>
 <p class="meta al-note">One alert per story: a copy of a story already alerted never alerts again, and an item that moves from Latest to For You alerts once more only if both are on. Items first seen more than 3 days ago, or found more than 3 days after they were published, never alert.</p>
