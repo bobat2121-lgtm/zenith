@@ -231,7 +231,7 @@ test("R-T9: the cron stage runs after sec parties and logs one line with ENTITY_
   const { lines } = await cron(env);
   const order = lines.filter((l) => !l.startsWith("warn") && !l.startsWith("error"));
   assert.deepEqual(order, ["ingest", "delivery", "enrich", "bill lines", "aux ingest", "wargov excerpts", "gate budget", "aux text", "expansion backfill", "brief store",
-    "push", "sec parties", "entity tags"]);
+    "sec parties", "entity tags"]);
   assert.ok(tagsOf(env, "coverage", id).includes("TST:subject:cik"), tagsOf(env, "coverage", id).join());
   // The next tick has nothing new: silent.
   const again = await cron(env);

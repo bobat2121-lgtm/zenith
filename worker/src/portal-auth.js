@@ -136,7 +136,8 @@ export async function whoForPortal(auth, request) {
 // principalFor(auth) -> { user_id, workspace_id, role } for a portal request, or null when portalAuth's
 // answer is not ok. Portal code that needs to know who is acting calls this instead of assuming the owner.
 // Today there is one analyst: every signed-in request (session or Access) is the owner, in the owner's
-// workspace, as its workspace admin. Nothing reads it yet, so nothing changes: audit rows keep
+// workspace, as its workspace admin. Phone alerts read it (push-routes.js pushActor: a device belongs to
+// 'user:<user_id>', whichever way that user signed in); nothing else does yet: audit rows keep
 // whoForPortal's actor, and rows keep universe_id from lib.js universeOf (workspace_id is never a universe id).
 // Later a sign-in gate in front of this Worker fills it: the signed-in user, the workspace the gate chose
 // from that user's own memberships (checked against this Worker's own workspace), and the user's role there.

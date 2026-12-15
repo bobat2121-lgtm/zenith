@@ -500,7 +500,7 @@ test("DS-F4: DOC_STORE=off prepares no document or keeper statement, stashes not
 });
 
 // One 5-minute cron tick at a weekday 07:05 ET (the brief store runs), the corpus stub for fetch.
-const ORDER = ["ingest", "delivery", "enrich", "bill lines", "aux ingest", "wargov excerpts", "gate budget", "aux text", "expansion backfill", "brief store", "push", "sec parties"];
+const ORDER = ["ingest", "delivery", "enrich", "bill lines", "aux ingest", "wargov excerpts", "gate budget", "aux text", "expansion backfill", "brief store", "sec parties"];
 const TUE_EST = Date.parse("2026-01-06T12:05:00Z");
 async function cron(env, db) {
   const labels = [], errors = [];

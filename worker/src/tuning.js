@@ -22,6 +22,7 @@ import { storyKeys, storyDedupOn, STORY_WINDOW_DAYS } from "./story.js";
 // Phase 2: the golden-set replay line (replay.js replayOps).
 import { replayOps } from "./replay.js";
 import { graderFireOps } from "./grader-fire.js"; // GRADER_FIRE: the fast lane on /v1/ops, only while on or dry
+import { pushOps } from "./push-ops.js"; // Phone alerts: counts on /v1/ops, only while push is on
 import { minuteTickOps } from "./minute-tick.js"; // MINUTE_TICK: the minute pickup on /v1/ops, only while on or lite
 // Phase 3: grader health moved to an import-free module (grader-health.js).
 import { expectedEvery, runGaps, graderStatus, openGap } from "./grader-health.js";
@@ -330,7 +331,7 @@ export async function doubleGraded(db, since) {
   return r?.n || 0;
 }
 
-export async function ops(env, { now = Date.now() } = {}) {
+export async function ops(env, { now = Date.now(), pushReady = null } = {}) {
   const db = env.DB;
   const since = nowIso(now - GAP_DAYS * DAY);
   const COLS = "id, started_at, last_seen_at, claimed, graded, rejected";
@@ -424,7 +425,9 @@ export async function ops(env, { now = Date.now() } = {}) {
   const replay = await replayOps(db);
   // GRADER_FIRE (grader-fire.js): off, no statement and no key.
   const fire = await graderFireOps(env, { now });
+  // Phone alerts (push-ops.js): off, no statement and no key.
+  const push = await pushOps(env, { now, ready: pushReady });
   // MINUTE_TICK (minute-tick.js): off, no statement and no key.
   const minute = await minuteTickOps(env);
-  return json({ grader, replay, ...(fire ? { grader_fire: fire } : {}), ...(minute ? { minute_tick: minute } : {}), as_of: nowIso(now) });
+  return json({ grader, replay, ...(fire ? { grader_fire: fire } : {}), ...(push ? { push } : {}), ...(minute ? { minute_tick: minute } : {}), as_of: nowIso(now) });
 }

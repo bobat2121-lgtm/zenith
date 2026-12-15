@@ -73,7 +73,7 @@ import { RUBRIC_VERSION, CORE, COMPANIES, PEERS, AUX_RUBRIC, AUX_RUBRIC_VERSION,
 import { ingest } from "./ingest.js";
 import { ingestAux, auxClaim, submitAuxGrades, auxRecent, auxLabels, auxFeed, auxFeedback, auxStats } from "./auxiliary.js";
 import { enrich, enrichFresh, refreshSecExcerpts } from "./excerpt.js";
-import { json, roleFor, nowIso, universeSql, normalizeGrade, parseItemRef, chunk, parseFloors, sightingAgeDays, olderEventDate, labelReason, ownerRank, ownerPick, TO_LABEL_DAYS, TO_LABEL_ORDER, LABELS, MAX_CLAIM, LEASE_MINUTES, MAX_ATTEMPTS, HELD_SQL } from "./lib.js";
+import { json, roleFor, nowIso, universeSql, normalizeGrade, parseItemRef, chunk, parseFloors, sightingAgeDays, olderEventDate, labelReason, ownerRank, ownerPick, TO_LABEL_DAYS, TO_LABEL_ORDER, LABELS, MAX_CLAIM, LEASE_MINUTES, MAX_ATTEMPTS, HELD_SQL, onlyIdsJson } from "./lib.js";
 // Phase 1: the audit log (migration 0017): who did what, for every human or token action that changes state.
 import { audit, whoFor, universeOf, routeNamedOn, movedOffSql, bandFor } from "./lib.js";
 import { namedTickers, nameText } from "./own-names.js"; // ROUTE_NAMED: the #T check
@@ -127,8 +127,10 @@ import { packRoute, packsList, packsUpload } from "./packs.js"; // Evaluation re
 import { rareRoute } from "./rarity.js";
 // Phase 3 Part E: the stored weekday brief (migration 0022, brief_days).
 import { briefStoreTick } from "./brief-store.js";
-// Phase 3 Part E: web push for graded Leads (migration 0024), shipped off: the stage returns "off" with no D1 call.
-import { pushTick } from "./push.js";
+// Phone alerts (web push, migrations 0024 and 0058), shipped off: the stage returns "off" with no D1 call.
+import { pushTick, pushReady } from "./push.js";
+import { PUSH_GRADED_BUDGET_MS, PUSH_GRADED_SENDS, PUSH_ARRIVALS_BUDGET_MS, PUSH_ARRIVALS_SENDS } from "./push-rules.js";
+import { pushOn } from "./push-routes.js";
 // Phase 3: the portal (portal.js): /p/* behind its own gate, /s/* public install files.
 import { portal } from "./portal.js";
 import { linkText } from "./portal-feed.js"; // the app's link text, for holding_title
@@ -543,6 +545,9 @@ const PIN_LEAD_HOURS = 36;
 // leaves the app with its old items (owner, 2026-11-23).
 const IN_UNIVERSE = universeSql(COVERED.tickers);
 
+// The fail-open pass's options: today's text ({ plain: true }), keeping a phone-alert restriction (onlyIds) when there is one.
+const plainOpts = (opts) => (opts && opts.onlyIds !== undefined ? { plain: true, onlyIds: opts.onlyIds } : { plain: true });
+
 async function feed(env, url, opts = {}) {
   const q = url.searchParams;
   const limit = Math.max(1, Math.min(200, Number(q.get("limit")) || 50));
@@ -603,6 +608,10 @@ async function feed(env, url, opts = {}) {
   where.push(`COALESCE(g.ticker, i.ticker) IN ${shownUniverse}`);
   // A muted source's cards are hidden (source prefs, tuning.js).
   where.push(`i.source_key NOT IN ${MUTED_SQL}`);
+  // Phone alerts (push.js): opts.onlyIds restricts the answer to those items, one more term and its bind (an option, never a
+  // query key). Absent, the statement and its binds are today's, byte for byte.
+  const only = onlyIdsJson(opts.onlyIds);
+  if (only) { where.push("i.id IN (SELECT value FROM json_each(?))"); binds.push(only); }
   // Paging: pass next_before_id back unchanged. A negative cursor means the
   // last page ended inside the pinned Leads: the rest of them (below that id)
   // come next, then the whole newest-first list. A positive one continues the
@@ -653,7 +662,7 @@ async function feed(env, url, opts = {}) {
   // wide=split, first page: one more statement, the low rows of the last WIDE_COUNT_HOURS as wide=low lists them (fail-open).
   const wideOut = async () => {
     if (!wideMode) return {};
-    if (wideMode === "low" || (Number.isInteger(before) && before !== 0)) return { wide: wideMode };
+    if (wideMode === "low" || (Number.isInteger(before) && before !== 0) || only) return { wide: wideMode };
     const sql = wideCountSql({ with: latestCard ? latestWithSql(latestOpts) : "", from: `items i INDEXED BY idx_items_seen ${gradeJoin}`,
       where: baseWhere.map((w) => (w === notWideLow ? wideLow : w)) });
     const count = wideCountOf(await readRows(env.DB, sql, [...joinBinds, ...binds, nowIso(Date.now() - WIDE_COUNT_HOURS * 3_600_000)], "feed wide count"));
@@ -682,7 +691,7 @@ async function feed(env, url, opts = {}) {
   // Fail-open: if the tuned statement throws, answer with today's text (raise_on false); with DUP_FOLD on, first
   // without the fold (raised and lifted cards kept), then today's text.
   let res;
-  try { res = await env.DB.prepare(sql).bind(...pinBinds, ...joinBinds, ...binds, limit).all(); } catch (e) { if (!tuned && !lift && !fold && !ownerOn) throw e; raiseWarnOnce("feed", e); return feed(env, url, latest ? { ...opts, noLatest: true } : fold ? { ...opts, noFold: true } : { plain: true }); }
+  try { res = await env.DB.prepare(sql).bind(...pinBinds, ...joinBinds, ...binds, limit).all(); } catch (e) { if (!tuned && !lift && !fold && !ownerOn) throw e; raiseWarnOnce("feed", e); return feed(env, url, latest ? { ...opts, noLatest: true } : fold ? { ...opts, noFold: true } : plainOpts(opts)); }
   const rows = res.results || [];
   // DUP_FOLD: the duplicates shown on their own, a second fail-open statement outside LIMIT (none for sort=to_label:
   // a duplicate has no score). The base's filters and paging; the grade the base shows, written as a condition.
@@ -998,15 +1007,34 @@ async function requeue(env, body, who) {
 // ingest of the same cursor; a held lease gives { skipped: "lease" }. Off: fn alone, no lease statement.
 const leased = (env, key, fn) => (minuteMode(env) === "off" ? fn() : underLease(env.DB, key, fn));
 
-// PUSH: the arrival-alert send (push.js) plugs in here. ARRIVALS is called after each ingest (coverage, aux) on
-// minute and full ticks and after the held-row release on full ticks; GRADED last on every minute and full tick,
-// and after each accepted grade submit (POST /v1/grades, /v1/aux/grades, in waitUntil after the response), the
-// moment an item can qualify for For You. Wake-up calls only (minute-tick.js header): the send keeps its own
-// durable cursor and sent record. Null: nothing (no statement, no waitUntil).
-const ARRIVALS = null;
-const GRADED = null;
+// Phone alerts (push.js) plug in here, through the minute tick's hooks: wake-up calls only (minute-tick.js header);
+// push.js keeps its own cursors, leases and unique alert and claim rows, so a missed or extra call never loses or
+// repeats an alert. Push off (push-routes.js pushOn, env only): each hook returns at once, with no statement, no
+// fetch and no log line, and a grade submit calls no waitUntil.
+//   ARRIVALS, after each ingest of a full or minute tick that inserted rows: that pipeline's Latest stage (scope
+//     coverage or aux), one push stage per such ingest. It runs inline, before the tick's later stages, so it starts no
+//     new send after PUSH_ARRIVALS_BUDGET_MS or PUSH_ARRIVALS_SENDS sends; the sweep that ends the same tick sends the
+//     rest. An ingest that inserted nothing (or was skipped for its lease) and the held-row release (full ticks) have
+//     no stage of their own: the same sweep scans arrivals and releases, so nothing waits past the tick.
+//   GRADED with a pipeline, after an accepted grade submit (in waitUntil, after the response): that pipeline's For
+//     You stage (scope coverage-graded or aux-graded), the only alert path of a grade submit. It starts no new send
+//     after PUSH_GRADED_BUDGET_MS or PUSH_GRADED_SENDS sends, so it ends well inside the time a response's waitUntil
+//     is kept; the next tick sends the rest.
+//   GRADED without a pipeline, last on every full and minute tick: the sweep (scope all): grades a submit run did not
+//     finish or never had (no ctx), releases, retries, tests, alerts too old to send and expired watch rows.
+// With MINUTE_TICK off only full ticks run: coverage after the ingest, aux after the aux ingest, then the sweep.
+const ARRIVALS = async (env, { pipeline, result } = {}) => {
+  if (!pushOn(env)) return;
+  const scope = pipeline === "coverage" ? "coverage" : pipeline === "aux" ? "aux" : null;
+  if (scope && Number(result?.inserted) > 0) await pushStage(env, scope, { budgetMs: PUSH_ARRIVALS_BUDGET_MS, sendCap: PUSH_ARRIVALS_SENDS });
+};
+const GRADED = async (env, { pipeline } = {}) => {
+  if (!pushOn(env)) return;
+  if (pipeline === "coverage" || pipeline === "aux") await pushStage(env, `${pipeline}-graded`, { budgetMs: PUSH_GRADED_BUDGET_MS, sendCap: PUSH_GRADED_SENDS });
+  else await pushStage(env, "all");
+};
 const MINUTE_DEPS = { ingest, ingestAux, enrichFresh, graderFireTick, arrivals: ARRIVALS, graded: GRADED };
-const wakeGraded = (env, ctx, pipeline) => { if (GRADED) ctx?.waitUntil?.(callHook(GRADED, env, { pipeline, now: Date.now() })); };
+const wakeGraded = (env, ctx, pipeline) => { if (GRADED && pushOn(env)) ctx?.waitUntil?.(callHook(GRADED, env, { pipeline, now: Date.now() })); };
 
 // Phase 1 audit: an admin-started run (ingest, enrich, aux-ingest, bill-lines),
 // with the result's top-level numeric fields. Returns the result unchanged.
@@ -1035,11 +1063,36 @@ async function auditGradeOverride(env, who, kind, res) {
 }
 
 // Grade ledger: what the daily checks need from this file (the valve count calls the feeds themselves).
+// Phone alerts: each feed takes an optional second argument, the feed's internal options ({ onlyIds }, push.js).
 const ledgerDeps = (env) => ({
   tickers: COVERED.tickers, muted: MUTED_SQL,
-  feeds: { coverage: (qs) => feed(env, new URL(`https://zenith.internal/v1/feed?${qs}`)),
-           aux: (qs) => auxFeed(env, new URL(`https://zenith.internal/v1/aux/feed?${qs}`)) },
+  feeds: { coverage: (qs, o) => feed(env, new URL(`https://zenith.internal/v1/feed?${qs}`), o),
+           aux: (qs, o) => auxFeed(env, new URL(`https://zenith.internal/v1/aux/feed?${qs}`), o) },
 });
+// The feed handlers as the portal and the phone alerts call them (also read by tests).
+export const feedHandlers = (env) => ledgerDeps(env).feeds;
+// Phone alerts (push.js): what the stage needs from this file.
+const pushDeps = (env) => ({ feeds: feedHandlers(env) });
+// One push stage (pushTick), never throwing, with a log line (counts only) only when it did something: the cursors
+// started, or a count is not zero (an idle stage logs nothing, like the minute tick). Every stage runs on the
+// wall time when it starts (Date.now(), never the cron's scheduledTime: a stage late in a tick must not stamp leases
+// and claims minutes in the past). limits: an arrival or grade-submit run's budgetMs and sendCap (ARRIVALS, GRADED).
+const pushBusy = (r) => r.status === "started" || Object.values(r).some((v) =>
+  (typeof v === "number" && v !== 0) || (v && typeof v === "object" && Object.values(v).some((n) => typeof n === "number" && n !== 0)));
+async function pushStage(env, scope, limits = {}) {
+  try {
+    const r = await pushTick(env, pushDeps(env), { now: Date.now(), scope, ...limits });
+    if (r.status !== "off" && pushBusy(r)) console.log("push", scope, JSON.stringify(r));
+  } catch (e) {
+    console.error("push failed", scope, e?.name || "Error");
+  }
+}
+// A queued test goes out in the same request, after the response, through ctx.waitUntil; never with push off, and
+// never without a ctx (the next tick's sweep is the fallback).
+function pushSoon(env, ctx, scope) {
+  if (!pushOn(env) || !ctx || typeof ctx.waitUntil !== "function") return;
+  ctx.waitUntil(pushStage(env, scope));
+}
 
 export default {
   async fetch(request, env, ctx) {
@@ -1056,7 +1109,9 @@ export default {
         feeds: ledgerDeps(env).feeds,
         // EARNINGS: /p/earnings reads the GET /v1/earnings handler (never a text body); its owner forms post to the action
         // handler with the portal sign-in (earnings_actions.via records portal).
-        earnings: { get: (qs) => earningsRoute(env, new URL(`https://zenith.internal/v1/earnings?${qs}`)), action: (b, w) => earningsAction(env, b, w) } });
+        earnings: { get: (qs) => earningsRoute(env, new URL(`https://zenith.internal/v1/earnings?${qs}`)), action: (b, w) => earningsAction(env, b, w) },
+        // Phone alerts: a queued test goes out in the same request (pushSoon: never with push off or without a ctx).
+        pushKick: () => pushSoon(env, ctx, "tests"), pushReady: () => pushReady(env) });
     }
     if (url.pathname === "/m" || url.pathname.startsWith("/m/")) {
       return mobile(request, env, url, { feedback: (body, w) => feedback(env, body, w), tickers: COVERED.tickers });
@@ -1083,7 +1138,7 @@ export default {
         try { res = await submitGrades(env, body, role); } catch (e) { ledgerSubmitFailed(env, ctx, "coverage", body, e, who); throw e; }
         ledgerSubmit(env, ctx, "coverage", body, res, who); // Grade ledger: reads a clone, never throws
         gradeChecks(env, ctx, "coverage", body, res, who); // GRADE_CHECKS: after the response, reads a clone, never throws
-        if (res?.ok !== false) wakeGraded(env, ctx, "coverage"); // PUSH: graded alerts wake here (null today: nothing)
+        if (res?.ok !== false) wakeGraded(env, ctx, "coverage"); // phone alerts: For You right after the grade (GRADED); off: nothing
         return role === "admin" ? auditGradeOverride(env, who, "coverage_grades", res) : res;
       }
       case "GET /v1/labels": { // OWNER_NUMBER: off = today's route (no arm, no log)
@@ -1131,7 +1186,7 @@ export default {
         try { res = await submitAuxGrades(env, body, role); } catch (e) { ledgerSubmitFailed(env, ctx, "aux", body, e, who); throw e; }
         ledgerSubmit(env, ctx, "aux", body, res, who); // Grade ledger: reads a clone, never throws
         gradeChecks(env, ctx, "aux", body, res, who); // GRADE_CHECKS: after the response, reads a clone, never throws
-        if (res?.ok !== false) wakeGraded(env, ctx, "aux"); // PUSH: graded alerts wake here (null today: nothing)
+        if (res?.ok !== false) wakeGraded(env, ctx, "aux"); // phone alerts: For You right after the grade (GRADED); off: nothing
         return role === "admin" ? auditGradeOverride(env, who, "aux_grades", res) : res;
       }
       case "GET /v1/aux/recent": return ledgerRead(env, ctx, "aux_recent", url, await auxRecent(env, url), who);
@@ -1149,7 +1204,7 @@ export default {
       case "GET /v1/source-health": return sourceHealth(env);
       case "POST /v1/headlines/claim": return json(await headlineClaim(env, await readJson(request)));
       case "POST /v1/headlines": return submitHeadlines(env, await readJson(request), role);
-      case "GET /v1/ops": return ops(env);
+      case "GET /v1/ops": return ops(env, { pushReady: () => pushReady(env) }); // phone alerts: the push block only while on
       case "GET /v1/source-prefs": return getSourcePrefs(env);
       case "POST /v1/source-prefs": return postSourcePrefs(env, await readJson(request), who);
       case "GET /v1/source-yield": return sourceYield(env, url);
@@ -1253,8 +1308,6 @@ export default {
       try { console.log("expansion backfill", JSON.stringify(await expansionBackfill(env))); } catch (e) { console.error("expansion backfill failed", e?.stack || e); }
       // Phase 3 Part E: the 07:00 ET brief, stored once a weekday (brief-store.js); no D1 call outside Mon-Fri 07:00-09:59 ET.
       try { console.log("brief store", JSON.stringify(await briefStoreTick(env, COVERED, { now: event.scheduledTime }))); } catch (e) { console.error("brief store failed", e?.stack || e); }
-      // Phase 3 Part E: web push for graded Leads (push.js); off until PUSH_ENABLED and the VAPID secrets are set.
-      try { console.log("push", JSON.stringify(await pushTick(env, COVERED, { now: event.scheduledTime }))); } catch (e) { console.error("push failed", e?.stack || e); }
       // SEC party extraction into the expansion queue (Part B), last: it takes the
       // SEC lease after the excerpt pass has finished, and stops on 403/429.
       try { console.log("sec parties", JSON.stringify(await secParties(env))); } catch (e) { console.error("sec parties failed", e?.stack || e); }
@@ -1278,8 +1331,8 @@ export default {
       try { await raiseExamplesTick(env, { now: event.scheduledTime }); } catch (e) { console.warn("raise examples unavailable", e?.name || "Error"); }
       // The owner's answer key, record only: one version a night, 04:20-04:24 UTC; outside it no D1 call and no log (answer-key.js).
       if (isAnswerKeyTick(event.scheduledTime)) {
-        const r = await answerKeyTick(env, { now: event.scheduledTime });
-        if (r.ran) console.log("answer key", JSON.stringify(r));
+        try { const r = await answerKeyTick(env, { now: event.scheduledTime }); if (r.ran) console.log("answer key", JSON.stringify(r)); }
+        catch (e) { console.warn("answer key unavailable", String(e?.message || e).slice(0, 200)); }
       }
       // Evaluation step 4: automatic checks, the daily sentinel and the watches (compare.js); every switch off (the default): no statement and no log.
       try { const r = await compareTick(env, { now: event.scheduledTime }); if (r.ran && r.changed) console.log("compare", JSON.stringify(r)); }
@@ -1290,7 +1343,7 @@ export default {
       // GRADER_FIRE: start the grader routine early for priority rows (grader-fire.js); off (the default): no statement and no log.
       try { const r = await graderFireTick(env); if (r.ran && r.changed) console.log("grader fire", JSON.stringify(r)); }
       catch (e) { console.warn("grader fire unavailable", String(e?.message || e).slice(0, 200)); }
-      // PUSH: graded alerts wake last on every tick, as on minute ticks (null today: nothing).
+      // Phone alerts: the sweep, last on every tick as on minute ticks (GRADED above; push off: nothing).
       await callHook(GRADED, env, { now: tickStart });
     })());
   },

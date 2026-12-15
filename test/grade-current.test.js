@@ -1,6 +1,6 @@
 // Grade ledger (GL-B1): worker/src/grade-current.js, the one definition of "current grade".
 // GC-1..GC-7: the fragment equals the feed's shown grade (index.js SHOWN_GRADE), the brief's
-// CURRENT_GRADE and push.js CURRENT_GRADE_LITERAL; it is 0 or 1, never NULL; the status
+// CURRENT_GRADE (push.js kept a copy until phone alerts asked the feeds themselves); it is 0 or 1, never NULL; the status
 // classes; the aux pointer rule; alias checks; and the plan inside the item record's grade read.
 // Synthetic rows only. Covered tickers are taken from covered.json at run time and never
 // written down here or printed (messages name them by position).
@@ -13,7 +13,6 @@ hookJsonImports();
 const { default: worker } = await import("../worker/src/index.js");
 const C = await import("../worker/src/grade-current.js");
 const { CURRENT_GRADE } = await import("../worker/src/brief.js");
-const { CURRENT_GRADE_LITERAL } = await import("../worker/src/push.js");
 const { default: COVERED } = await import("../worker/src/covered.json", { with: { type: "json" } });
 
 const SRC = readFileSync(new URL("../worker/src/grade-current.js", import.meta.url), "utf8");
@@ -123,7 +122,7 @@ async function feedShown(env, ticker) {
 }
 
 const gradeRows = (d1) => d1.rows(`SELECT g.id, g.item_id, g.ticker, (g.ticker != i.ticker) AS cross_t,
-    ${C.coverageCurrentSql("g", "i")} AS mine, ${CURRENT_GRADE} AS brief, ${CURRENT_GRADE_LITERAL} AS push,
+    ${C.coverageCurrentSql("g", "i")} AS mine, ${CURRENT_GRADE} AS brief,
     ${C.coverageStatusSql("g", "i")} AS status
   FROM grades g JOIN items i ON i.id = g.item_id LEFT JOIN grades p ON p.id = i.grade_id ORDER BY g.id`);
 
@@ -147,12 +146,11 @@ test("GC-1: feed parity: coverageShownIdSql equals the grade GET /v1/feed shows,
   assert.ok(out > 0, "the outside name has shown grades by the fragment");
 });
 
-test("GC-2: brief and push parity: coverageCurrentSql = brief.js CURRENT_GRADE = push.js CURRENT_GRADE_LITERAL on every grade; all five classes present", () => {
+test("GC-2: brief parity: coverageCurrentSql = brief.js CURRENT_GRADE on every grade; all five classes present", () => {
   const rows = gradeRows(fixture(zenithDb()));
   const tally = {};
   for (const r of rows) {
     assert.equal(Boolean(r.mine), Boolean(r.brief), `grade ${r.id}: brief`);
-    assert.equal(Boolean(r.mine), Boolean(r.push), `grade ${r.id}: push`);
     assert.equal(r.status === "current", Boolean(r.mine), `grade ${r.id}: status`);
     const key = `${r.status}/${r.cross_t ? "cross" : "own"}`;
     tally[key] = (tally[key] || 0) + 1;
@@ -161,13 +159,12 @@ test("GC-2: brief and push parity: coverageCurrentSql = brief.js CURRENT_GRADE =
   assert.equal(tally["retracted/own"] || 0, 0, "an own-ticker grade is never retracted (the pointer is the newest own grade)");
 });
 
-test("GC-3: the predicate is 0 or 1 on every row, items with no pointer included, and equals the brief and push copies there; NOT <predicate> returns exactly the non-current rows", () => {
+test("GC-3: the predicate is 0 or 1 on every row, items with no pointer included, and equals the brief copy there; NOT <predicate> returns exactly the non-current rows", () => {
   const d1 = fixture(zenithDb(), { unpointed: 12 });
   const rows = gradeRows(d1);
   for (const r of rows) {
     assert.ok(r.mine === 0 || r.mine === 1, `grade ${r.id}: ${r.mine}`);
     assert.equal(Boolean(r.mine), Boolean(r.brief), `grade ${r.id}: brief`);
-    assert.equal(Boolean(r.mine), Boolean(r.push), `grade ${r.id}: push`);
   }
   // An item with no pointer whose own-ticker grade has a NULL run: the ticker guard decides it.
   const guard = d1.rows(`SELECT g.id, ${C.coverageStatusSql("g", "i")} AS status FROM grades g JOIN items i ON i.id = g.item_id

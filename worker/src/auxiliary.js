@@ -30,7 +30,7 @@ import { pickText, EXCERPT_CHARS, LEAD_CHARS } from "./excerpt.js";
 import { storyPlanner, storyDedupOn, hasFeedText, storyOfSql, storyOfArgs, swapStatement } from "./story.js";
 import { json, nowIso, bandFor, chunk, isHttpUrl, archiveGroupKey, archiveSeedGroups, arrivalGate, sightingAgeDays, LATE_SIGHTING_DAYS,
   olderEventDate, normalizeHeadline, normalizeRelations, labelReason, ownerRank, ownerPick, rivalDroppedSql, rivalOnCoverageSql, auxBandShownSql, LABELS, LEASE_MINUTES, MAX_ATTEMPTS, TO_LABEL_DAYS, TO_LABEL_ORDER,
-  HELD_SQL, capUndated, audit, universeOf } from "./lib.js";
+  HELD_SQL, capUndated, audit, universeOf, onlyIdsJson } from "./lib.js";
 import { mutedSources, MUTED_SQL, DEMOTED_SQL, DEMOTE_POINTS } from "./tuning.js";
 import { auxEntitySighting, upsertAfterGrades, relationSightings } from "./expansion.js";
 // DUP_FOLD: duplicates under their original in the aux feed (dup-fold.js; on unless "off").
@@ -986,6 +986,9 @@ export async function auxFeed(env, url, opts = {}) {
   if (entity) { const m = entityFilter(entity); where.push(m.sql); binds.push(...m.binds); }
   // A muted source's cards are hidden (source prefs, tuning.js).
   where.push(`i.source_key NOT IN ${MUTED_SQL}`);
+  // Phone alerts (push.js): opts.onlyIds restricts the answer to those items, as /v1/feed. Absent: today's statement.
+  const only = onlyIdsJson(opts.onlyIds);
+  if (only) { where.push("i.id IN (SELECT value FROM json_each(?))"); binds.push(only); }
   // Paging, as /v1/feed: a negative cursor means the last page ended inside the
   // pinned Leads (the rest of them come next, then the newest-first list); a
   // positive one continues the newest-first list after every pinned Lead.
@@ -1047,7 +1050,7 @@ export async function auxFeed(env, url, opts = {}) {
   // the window reads aux_items_seen).
   const wideOut = async () => {
     if (!wideMode) return {};
-    if (wideMode === "low" || (Number.isInteger(before) && before !== 0)) return { wide: wideMode };
+    if (wideMode === "low" || (Number.isInteger(before) && before !== 0) || only) return { wide: wideMode };
     const sql = wideCountSql({ with: latestCard ? latestWithSql(latestOpts) : "", from: "aux_items i INDEXED BY aux_items_seen LEFT JOIN aux_grades g ON g.id = i.grade_id",
       where: baseWhere.map((w) => (w === notWideLow ? wideLow : w)) });
     const count = wideCountOf(await readRows(env.DB, sql, [...binds, nowIso(Date.now() - WIDE_COUNT_HOURS * 3_600_000)], "aux feed wide count"));
@@ -1073,7 +1076,8 @@ export async function auxFeed(env, url, opts = {}) {
   // Fail-open: if the tuned statement throws, answer with today's text (raise_on false); with DUP_FOLD on, first
   // without the fold (raised and lifted cards kept), then today's text.
   let res;
-  try { res = await env.DB.prepare(sql).bind(...pinBinds, ...binds, limit).all(); } catch (e) { if (!tuned && !lift && !fold && !ownerOn) throw e; raiseWarnOnce("aux feed", e); return auxFeed(env, url, latest ? { ...opts, noLatest: true } : fold ? { ...opts, noFold: true } : { plain: true }); }
+  try { res = await env.DB.prepare(sql).bind(...pinBinds, ...binds, limit).all(); } catch (e) { if (!tuned && !lift && !fold && !ownerOn) throw e; raiseWarnOnce("aux feed", e); return auxFeed(env, url, latest ? { ...opts, noLatest: true } : fold ? { ...opts, noFold: true }
+    : opts.onlyIds !== undefined ? { plain: true, onlyIds: opts.onlyIds } : { plain: true }); }
   const rows = res.results || [];
   // DUP_FOLD: the duplicates shown on their own, a second fail-open statement outside LIMIT (none for sort=to_label),
   // with the base's filters and paging; their place in the base order needs each row's nm_rowid (one more read).

@@ -1,20 +1,22 @@
-// Phase 3 Part E (PR-E4): the web push switch and the /p/api/push/* handlers.
-// Shipped OFF: until PUSH_ENABLED is "1" and VAPID_PUBLIC_KEY is set (both
-// secrets, set only by the owner), pushOn(env) is false, so /s/sw.js is 404, the
-// Lead alerts panel is not rendered and every push route below answers 403 or 404.
+// Phone alerts (web push): the switch and the /p/api/push/* handlers.
+// Shipped OFF: until PUSH_ENABLED is "1" and VAPID_PUBLIC_KEY is set (both secrets, set only by the owner), pushOn(env)
+// is false, so /s/sw.js and /p/alerts are 404 and every push route below answers 403 or 404.
 //
-// Order on every push route (the router has already matched the exact path and
-// method and run portalAuth, which makes no database call):
-//   person check (an Access sign-in with an email; a session cookie, a service
-//   token or a bearer never gets further) -> pushOn -> sameOrigin and the JSON
-//   content type (POST) -> handler.
-// So a caller who is not signed in through Access cannot tell whether push is on.
+// Order on every push route (the router has already matched the exact path and method and run portalAuth, which makes
+// no database call):
+//   person check (a portal sign-in: Cloudflare Access with an email, or the portal's session cookie, which only the
+//   owner's sign-in or a pairing code from a signed-in device mints; a service token or a bearer never gets further)
+//   -> pushOn -> sameOrigin and the JSON content type (POST) -> handler.
+// So a caller who is not signed in cannot tell whether push is on.
+// A device (push_subs row) belongs to the signed-in person (pushActor: 'user:<principal id>', from portal-auth.js
+// principalFor, which portal.js hands in), whichever way they signed in, so one person's devices keep their choices across sign-in methods and a
+// later analyst's own Worker keys them to that analyst. Each device holds its four category choices and show_score
+// (push_prefs, migration 0058; push-rules.js PUSH_DEFAULTS for a new device).
 //
-// This module makes no network request. It uses WebCrypto only to check that a
-// subscription's p256dh is a P-256 point. Sending lives in push.js and webpush.js,
-// which only index.js's cron imports, so no portal module reaches a sender.
-// An endpoint is a capability URL: it is never logged, audited or returned.
-import { audit, whoForMobile } from "./lib.js";
+// This module makes no network request. It uses WebCrypto only to check that a subscription's p256dh is a P-256
+// point. Sending lives in push.js and webpush.js, which only index.js imports, so no portal module reaches a sender.
+// An endpoint is a capability URL: it is never logged, audited or returned, and it travels only in POST bodies.
+import { audit } from "./lib.js";
 import { sameOrigin } from "./mobile.js";
 import { portalHeaders } from "./portal-shell.js";
 
@@ -22,6 +24,31 @@ export const PUSH_SUBS_PER_ACTOR = 5;
 export const PUSH_TESTS_PER_DAY = 3;
 export const ENDPOINT_MAX = 1024;
 const BODY_MAX = 4096;
+
+// --- The four alert categories and a device's choices (push_prefs, migration 0058) ----------
+// push-rules.js re-exports these for push.js; they live here so the routes need no other module.
+export const CATEGORIES = Object.freeze([
+  Object.freeze({ key: "coverage_foryou", label: "Coverage For You", pipeline: "coverage", mode: "foryou" }),
+  Object.freeze({ key: "coverage_latest", label: "Coverage Latest", pipeline: "coverage", mode: "latest" }),
+  Object.freeze({ key: "aux_foryou", label: "Auxiliary For You", pipeline: "aux", mode: "foryou" }),
+  Object.freeze({ key: "aux_latest", label: "Auxiliary Latest", pipeline: "aux", mode: "latest" }),
+]);
+export const CATEGORY_KEYS = Object.freeze(CATEGORIES.map((c) => c.key));
+// show_score: the score in the For You alert's title, on by default (For You alerts carry the score and band); a device
+// can turn it off to keep the score off its lock screen.
+export const SHOW_SCORE = "show_score";
+export const PREF_KEYS = Object.freeze([...CATEGORY_KEYS, SHOW_SCORE]);
+// A new device's choices (the owner can change them on /p/alerts).
+export const PUSH_DEFAULTS = Object.freeze({ coverage_foryou: 1, coverage_latest: 1, aux_foryou: 1, aux_latest: 0, show_score: 1 });
+export const categoryOf = (key) => CATEGORIES.find((c) => c.key === key) || null;
+
+// prefsOf(rows) -> { <pref>: 0|1 } from push_prefs rows, the defaults filling what is missing.
+export function prefsOf(rows) {
+  const out = { ...PUSH_DEFAULTS };
+  for (const r of rows || []) if (r && PREF_KEYS.includes(r.category)) out[r.category] = Number(r.enabled) === 1 ? 1 : 0;
+  return out;
+}
+export const prefsBooleans = (p) => Object.fromEntries(PREF_KEYS.map((k) => [k, Number(p?.[k]) === 1]));
 
 // --- base64url (no Buffer: this runs in the Worker) -----------------------------------
 export function b64uDecode(s) {
@@ -114,64 +141,140 @@ async function readJsonBody(request) {
 }
 
 // --- Handlers -----------------------------------------------------------------------
-async function subscribe(env, request, auth, body, now) {
+// The person a device belongs to: 'user:<principal id>' for a portal sign-in (Access with an email, or a session) and
+// its principal (portal-auth.js principalFor), else null.
+export const ACTOR_RE = /^user:[a-z0-9_-]{1,40}$/;
+export function pushActor(auth, p) {
+  const person = auth?.ok === true && (auth.via === "session" || (auth.via === "access" && typeof auth.email === "string" && auth.email.trim() !== ""));
+  if (!person) return null;
+  const actor = p && typeof p.user_id === "string" ? `user:${p.user_id}` : null;
+  return actor && ACTOR_RE.test(actor) ? actor : null;
+}
+
+const prefRows = async (env, subId) =>
+  (await env.DB.prepare("SELECT category, enabled FROM push_prefs WHERE sub_id = ? LIMIT 10").bind(subId).all()).results || [];
+// A new device's rows: the defaults, never over a choice already made (a re-subscribe keeps them).
+async function seedPrefs(env, subId, t) {
+  for (const k of PREF_KEYS) {
+    await env.DB.prepare(`INSERT INTO push_prefs (sub_id, universe_id, category, enabled, updated_at) VALUES (?, 'u1', ?, ?, ?)
+      ON CONFLICT (sub_id, category) DO NOTHING`).bind(subId, k, PUSH_DEFAULTS[k], t).run();
+  }
+}
+const liveOwn = async (env, actor, endpoint) => {
+  if (typeof endpoint !== "string" || !endpoint || endpoint.length > ENDPOINT_MAX) return null;
+  const r = await env.DB.prepare("SELECT id, actor, revoked_at FROM push_subs WHERE endpoint = ?").bind(endpoint).first();
+  return r && r.actor === actor && r.revoked_at === null ? r : null;
+};
+
+const replacedOwn = async (env, actor, endpoint) => {
+  if (typeof endpoint !== "string" || !endpoint || endpoint.length > ENDPOINT_MAX) return null;
+  const r = await env.DB.prepare("SELECT id, actor, revoked_at, revoked_why FROM push_subs WHERE endpoint = ?").bind(endpoint).first();
+  return r && r.actor === actor && (r.revoked_at === null || r.revoked_why === "gone_404" || r.revoked_why === "gone_410") ? r : null;
+};
+
+async function subscribe(env, whoOf, actor, body, now) {
   const allowed = allowedEndpoint(body.endpoint);
   if (!allowed) return jsonR({ error: "endpoint is not on a known push service" }, 400);
   const keys = await subscriptionKeys(body.keys);
   if (keys.error) return jsonR({ error: keys.error }, 400);
-  const who = await whoForMobile(auth, request);
-  if (!/^access:[0-9a-f]{16}$/.test(who.actor)) return jsonR({ error: "push needs an Access sign-in" }, 403);
   const t = iso(now);
   const found = await env.DB.prepare("SELECT id, actor, revoked_at FROM push_subs WHERE endpoint = ?").bind(body.endpoint).first();
   let id;
   if (found) {
-    if (found.actor !== who.actor) return jsonR({ error: "this subscription belongs to another sign-in" }, 409);
+    if (found.actor !== actor) return jsonR({ error: "this subscription belongs to another sign-in" }, 409);
     id = found.id;
     await env.DB.prepare(`UPDATE push_subs SET p256dh = ?, auth = ?, platform = ?, revoked_at = NULL, revoked_why = NULL, fail_count = 0
       WHERE id = ?`).bind(keys.p256dh, keys.auth, allowed.platform, id).run();
   } else {
     const r = await env.DB.prepare(`INSERT INTO push_subs (universe_id, actor, endpoint, p256dh, auth, platform, created_at)
-      VALUES ('u1', ?, ?, ?, ?, ?, ?)`).bind(who.actor, body.endpoint, keys.p256dh, keys.auth, allowed.platform, t).run();
+      VALUES ('u1', ?, ?, ?, ?, ?, ?)`).bind(actor, body.endpoint, keys.p256dh, keys.auth, allowed.platform, t).run();
     id = r.meta.last_row_id;
   }
+  // The browser replaced this device's subscription (the service worker's pushsubscriptionchange): the new one keeps the
+  // old one's choices, and the old one is revoked as replaced. Only the same person's subscription, live or already revoked
+  // because the push service answered 404 or 410 for it (the browser can learn of the change after a send did).
+  const old = body.old_endpoint !== undefined && body.old_endpoint !== body.endpoint ? await replacedOwn(env, actor, body.old_endpoint) : null;
+  if (old) {
+    await env.DB.prepare(`INSERT INTO push_prefs (sub_id, universe_id, category, enabled, updated_at)
+      SELECT ?, universe_id, category, enabled, ? FROM push_prefs WHERE sub_id = ?
+      ON CONFLICT (sub_id, category) DO UPDATE SET enabled = excluded.enabled, updated_at = excluded.updated_at`).bind(id, t, old.id).run();
+    await env.DB.prepare("UPDATE push_subs SET revoked_at = ?, revoked_why = 'replaced' WHERE id = ? AND revoked_at IS NULL").bind(t, old.id).run();
+  }
+  await seedPrefs(env, id, t);
   // At most PUSH_SUBS_PER_ACTOR live subscriptions: the oldest others are revoked as 'cap'.
   const live = (await env.DB.prepare(`SELECT id FROM push_subs WHERE universe_id = 'u1' AND actor = ? AND revoked_at IS NULL
-    ORDER BY id LIMIT 50`).bind(who.actor).all()).results || [];
+    ORDER BY id LIMIT 50`).bind(actor).all()).results || [];
   const over = live.filter((r) => r.id !== id).slice(0, Math.max(0, live.length - PUSH_SUBS_PER_ACTOR));
   for (const r of over) {
     await env.DB.prepare("UPDATE push_subs SET revoked_at = ?, revoked_why = 'cap' WHERE id = ? AND revoked_at IS NULL").bind(t, r.id).run();
   }
-  await audit(env.DB, who, { action: "push_subscribe", target_kind: "push_sub", target_id: String(id), after: { platform: allowed.platform } });
-  return jsonR({ subscribed: true, platform: allowed.platform }, found ? 200 : 201);
+  const who = await whoOf();
+  await audit(env.DB, who, { action: "push_subscribe", target_kind: "push_sub", target_id: String(id),
+    after: { platform: allowed.platform, ...(old ? { replaced: true } : {}) } });
+  return jsonR({ subscribed: true, platform: allowed.platform, prefs: prefsBooleans(prefsOf(await prefRows(env, id))) }, found ? 200 : 201);
 }
 
-async function unsubscribe(env, request, auth, body, now) {
+async function unsubscribe(env, whoOf, actor, body, now) {
   if (typeof body.endpoint !== "string" || !body.endpoint || body.endpoint.length > ENDPOINT_MAX) return jsonR({ error: "endpoint required" }, 400);
-  const who = await whoForMobile(auth, request);
   const found = await env.DB.prepare("SELECT id, actor, revoked_at FROM push_subs WHERE endpoint = ?").bind(body.endpoint).first();
-  if (!found || found.actor !== who.actor) return jsonR({ error: "not found" }, 404);
+  if (!found || found.actor !== actor) return jsonR({ error: "not found" }, 404);
   if (found.revoked_at === null) {
     await env.DB.prepare("UPDATE push_subs SET revoked_at = ?, revoked_why = 'user' WHERE id = ? AND revoked_at IS NULL").bind(iso(now), found.id).run();
+    const who = await whoOf();
     await audit(env.DB, who, { action: "push_unsubscribe", target_kind: "push_sub", target_id: String(found.id) });
   }
   return jsonR({ unsubscribed: true });
 }
 
-// Queues a test notification; the cron's push stage sends it (no network call here).
-async function queueTest(env, request, auth, now) {
-  const who = await whoForMobile(auth, request);
+// POST state { endpoint }: this device's choices when the endpoint is the person's live subscription.
+async function state(env, actor, body) {
+  const own = await liveOwn(env, actor, body.endpoint);
+  if (!own) return jsonR({ subscribed: false, prefs: prefsBooleans(PUSH_DEFAULTS) });
+  return jsonR({ subscribed: true, prefs: prefsBooleans(prefsOf(await prefRows(env, own.id))) });
+}
+
+// POST prefs { endpoint, prefs: { <category or show_score>: boolean, ... } }: sets those choices for this device.
+async function setPrefs(env, whoOf, actor, body, now) {
+  const p = body.prefs;
+  if (!p || typeof p !== "object" || Array.isArray(p)) return jsonR({ error: "prefs must be an object" }, 400);
+  const keys = Object.keys(p);
+  if (!keys.length) return jsonR({ error: "prefs is empty" }, 400);
+  for (const k of keys) {
+    if (!PREF_KEYS.includes(k)) return jsonR({ error: `unknown choice: use ${PREF_KEYS.join(", ")}` }, 400);
+    if (typeof p[k] !== "boolean") return jsonR({ error: "each choice must be true or false" }, 400);
+  }
+  if (typeof body.endpoint !== "string" || !body.endpoint || body.endpoint.length > ENDPOINT_MAX) return jsonR({ error: "endpoint required" }, 400);
+  const own = await liveOwn(env, actor, body.endpoint);
+  if (!own) return jsonR({ error: "not found" }, 404);
+  const t = iso(now);
+  for (const k of keys) {
+    await env.DB.prepare(`INSERT INTO push_prefs (sub_id, universe_id, category, enabled, updated_at) VALUES (?, 'u1', ?, ?, ?)
+      ON CONFLICT (sub_id, category) DO UPDATE SET enabled = excluded.enabled, updated_at = excluded.updated_at`).bind(own.id, k, p[k] ? 1 : 0, t).run();
+  }
+  const who = await whoOf();
+  await audit(env.DB, who, { action: "push_prefs", target_kind: "push_sub", target_id: String(own.id),
+    after: Object.fromEntries(keys.map((k) => [k, p[k]])) });
+  return jsonR({ subscribed: true, prefs: prefsBooleans(prefsOf(await prefRows(env, own.id))) });
+}
+
+// Queues a test notification for the person's devices. kick (index.js, through ctx.waitUntil) sends it in this request,
+// after the response; without one, the next cron tick sends it.
+async function queueTest(env, actor, now, kick) {
   const n = (await env.DB.prepare("SELECT COUNT(*) AS n FROM push_tests WHERE actor = ? AND created_at >= ?")
-    .bind(who.actor, utcDayStart(now)).first())?.n || 0;
+    .bind(actor, utcDayStart(now)).first())?.n || 0;
   if (n >= PUSH_TESTS_PER_DAY) return jsonR({ error: `${PUSH_TESTS_PER_DAY} tests a day` }, 429);
-  await env.DB.prepare("INSERT INTO push_tests (universe_id, actor, created_at, status) VALUES ('u1', ?, ?, 'pending')").bind(who.actor, iso(now)).run();
+  await env.DB.prepare("INSERT INTO push_tests (universe_id, actor, created_at, status) VALUES ('u1', ?, ?, 'pending')").bind(actor, iso(now)).run();
+  if (typeof kick === "function") { try { kick(); } catch { /* the next tick sends it */ } }
   return jsonR({ queued: true }, 202);
 }
 
-// pushRoute(name, request, env, url, auth, { now }) for a ROUTES entry with push: name.
-// auth is portalAuth's result and is already ok.
-export async function pushRoute(name, request, env, url, auth, { now = Date.now() } = {}) {
-  const person = auth?.ok === true && auth.via === "access" && typeof auth.email === "string" && auth.email.trim() !== "";
-  if (!person) return jsonR({ error: "push needs an Access sign-in" }, 403);
+// pushRoute(name, request, env, url, auth, { now, kick, principal, who }) for a ROUTES entry with push: name.
+// auth is portalAuth's result and is already ok; principal is principalFor(auth); who() resolves the audit actor
+// (portal-auth.js whoForPortal).
+export async function pushRoute(name, request, env, url, auth, { now = Date.now(), kick = null, principal = null, who = null } = {}) {
+  const actor = pushActor(auth, principal);
+  const whoOf = async () => (typeof who === "function" ? who() : null);
+  if (!actor) return jsonR({ error: "push needs a portal sign-in" }, 403);
   if (!pushOn(env)) return jsonR({ error: "push is off" }, 404);
   try {
     if (name === "key") return jsonR({ public_key: env.VAPID_PUBLIC_KEY });
@@ -180,9 +283,11 @@ export async function pushRoute(name, request, env, url, auth, { now = Date.now(
     if (read.status === 415) return jsonR({ error: "content-type must be application/json" }, 415);
     if (read.status === 413) return jsonR({ error: "body too large" }, 413);
     if (!read.body) return jsonR({ error: "body must be a JSON object" }, 400);
-    if (name === "subscribe") return await subscribe(env, request, auth, read.body, now);
-    if (name === "unsubscribe") return await unsubscribe(env, request, auth, read.body, now);
-    if (name === "test") return await queueTest(env, request, auth, now);
+    if (name === "subscribe") return await subscribe(env, whoOf, actor, read.body, now);
+    if (name === "unsubscribe") return await unsubscribe(env, whoOf, actor, read.body, now);
+    if (name === "state") return await state(env, actor, read.body);
+    if (name === "prefs") return await setPrefs(env, whoOf, actor, read.body, now);
+    if (name === "test") return await queueTest(env, actor, now, kick);
     return jsonR({ error: "not found" }, 404);
   } catch {
     console.error("push route failed", name);

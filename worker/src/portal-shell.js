@@ -370,6 +370,118 @@ export const EARN_STYLE = `.earn-card{padding:16px 18px 14px;animation:enter 280
 // The More entry for /p/earnings (page({ earnings: true })), appended after Recommendations.
 export const EARN_LINK = Object.freeze(["earnings", "Earnings", "/p/earnings"]);
 
+// Phone alerts (web push, portal-alerts.js): the More link, only while push is on (page({ alerts: true })), and the
+// settings page's style and script, appended only on /p/alerts (page({ alertsPage: true })); every other page is
+// byte-identical with push off or on, apart from the link.
+export const ALERTS_LINK = Object.freeze(["alerts", "Phone alerts", "/p/alerts"]);
+export const ALERTS_STYLE = `.alerts .btns{margin:12px 0 4px}.al-list{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+.al-row{display:flex;gap:14px;align-items:flex-start;min-height:44px;padding:12px 14px;border:1px solid var(--line);border-radius:14px;background:rgba(255,255,255,.03);cursor:pointer}
+.al-row input{flex:none;width:22px;height:22px;margin:2px 0 0;accent-color:var(--red)}.al-row input:disabled+.al-txt{opacity:.6}
+.al-txt{display:grid;gap:2px}.al-txt b{font-size:15px;color:var(--text)}.al-txt .meta{margin:0}.al-est{color:var(--text2)}.al-warn{color:var(--text2)}.al-note{margin-top:18px}`;
+// The settings script: this device's subscription lives in the browser, so the page asks the server for its choices
+// (POST /p/api/push/state) and each toggle posts /p/api/push/prefs, reverting on a refusal. XMLHttpRequest, JSON bodies,
+// same origin only; text is set with textContent only.
+export const ALERTS_SCRIPT = `
+(function () {
+  var root = document.querySelector("[data-push-settings]");
+  if (!root) return;
+  var status = root.querySelector(".al-status");
+  var say = function (t) { status.textContent = t; };
+  var boxes = Array.prototype.slice.call(root.querySelectorAll("input[data-pref]"));
+  var defaults = {};
+  try { defaults = JSON.parse(root.dataset.defaults || "{}"); } catch (_) { defaults = {}; }
+  var ios = /iPhone|iPad|iPod/.test(navigator.userAgent);
+  var standalone = navigator.standalone === true || (window.matchMedia && window.matchMedia("(display-mode: standalone)").matches);
+  if (ios && !standalone) root.querySelector(".al-home").hidden = false;
+  if (!("serviceWorker" in navigator && "PushManager" in window && "Notification" in window)) { say("This browser cannot receive phone alerts."); return; }
+  var endpoint = null;
+  var show = function (prefs, on) {
+    boxes.forEach(function (b) { b.checked = !!(prefs && prefs[b.dataset.pref]); b.disabled = !on; });
+  };
+  var keyBytes = function (s) {
+    var t = String(s || "").replace(/-/g, "+").replace(/_/g, "/");
+    while (t.length % 4) t += "=";
+    return Uint8Array.from(atob(t), function (c) { return c.charCodeAt(0); });
+  };
+  var post = function (path, body) {
+    return new Promise(function (resolve) {
+      var x = new XMLHttpRequest();
+      x.open("POST", path);
+      x.setRequestHeader("content-type", "application/json");
+      x.onload = function () { var j = {}; try { j = JSON.parse(x.responseText); } catch (_) {} resolve({ status: x.status, body: j || {} }); };
+      x.onerror = function () { resolve({ status: 0, body: {} }); };
+      x.send(JSON.stringify(body));
+    });
+  };
+  var why = function (res) { return res.body.error || (res.status ? "HTTP " + res.status : "no connection"); };
+  var current = function () {
+    return navigator.serviceWorker.getRegistration("/p/").then(function (reg) { return reg ? reg.pushManager.getSubscription() : null; });
+  };
+  var subscribed = function (res) {
+    if (res.status === 200 || res.status === 201) { show(res.body.prefs, true); say("Alerts are on for this device."); return true; }
+    say("Not turned on: " + why(res));
+    return false;
+  };
+  var load = function () {
+    return current().then(function (sub) {
+      if (!sub) { endpoint = null; show(defaults, false); say("Alerts are off for this device."); return null; }
+      endpoint = sub.endpoint;
+      return post("/p/api/push/state", { endpoint: endpoint }).then(function (res) {
+        if (res.status !== 200) { show(defaults, false); say("Could not read this device's choices: " + why(res)); return null; }
+        if (res.body.subscribed) { show(res.body.prefs, true); say("Alerts are on for this device."); return null; }
+        return post("/p/api/push/subscribe", sub.toJSON()).then(subscribed);
+      });
+    });
+  };
+  var actions = {
+    on: function () {
+      return Notification.requestPermission().then(function (p) {
+        if (p !== "granted") { say("Notifications are not allowed for Zenith on this device."); return null; }
+        return navigator.serviceWorker.register("/s/sw.js", { scope: "/p/" }).then(function () { return navigator.serviceWorker.ready; })
+          .then(function (reg) { return reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(root.dataset.key) }); })
+          .then(function (sub) { endpoint = sub.endpoint; return post("/p/api/push/subscribe", sub.toJSON()); })
+          .then(subscribed);
+      });
+    },
+    test: function () {
+      return post("/p/api/push/test", {}).then(function (res) { say(res.status === 202 ? "A test is on its way." : "No test sent: " + why(res)); });
+    },
+    off: function () {
+      return current().then(function (sub) {
+        endpoint = null;
+        show(defaults, false);
+        if (!sub) { say("Alerts are off for this device."); return null; }
+        var ep = sub.endpoint;
+        return sub.unsubscribe().then(function () { return post("/p/api/push/unsubscribe", { endpoint: ep }); })
+          .then(function () { say("Alerts are off for this device."); });
+      });
+    },
+  };
+  root.addEventListener("click", function (e) {
+    var b = e.target && e.target.closest ? e.target.closest("button[data-push]") : null;
+    if (!b || !actions[b.dataset.push]) return;
+    b.disabled = true;
+    Promise.resolve().then(actions[b.dataset.push]).catch(function () { say("That did not work on this device."); }).then(function () { b.disabled = false; });
+  });
+  root.addEventListener("change", function (e) {
+    var b = e.target;
+    if (!b || !b.dataset || !b.dataset.pref) return;
+    var want = b.checked;
+    if (!endpoint) { b.checked = !want; return; }
+    var prefs = {};
+    prefs[b.dataset.pref] = want;
+    b.disabled = true;
+    post("/p/api/push/prefs", { endpoint: endpoint, prefs: prefs }).then(function (res) {
+      if (res.status === 200) { show(res.body.prefs, true); say("Saved."); return; }
+      b.checked = !want;
+      b.disabled = false;
+      say("Not saved: " + why(res));
+    });
+  });
+  say("Checking this device...");
+  load().catch(function () { show(defaults, false); say("Could not check this device."); });
+})();`;
+
 // LABEL_REMOVE (label-remove.js): the Remove label control's style and script, appended only on the views portal.js
 // lists in REMOVE_VIEWS while the switch is on (page({ remove: true })). The control itself is a native form inside
 // <details> (portal-html.js removeControl), so it works without the script. The script only adds the same control to
@@ -516,7 +628,9 @@ export const TAB_STATE_JS = `function tabState(store) {
 //   - approved logos fade in over the monograms (GET /p/logo once, then /p/logo/<key>?v=<sha8>);
 //   - Next up: "Show all" in the rail, the phone strip's bottom sheet;
 //   - Coverage and Auxiliary keep their place across tab taps (tabState), and Load more appends in place;
-//   - Lead alerts (web push), inert unless the Brief view drew its panel.
+//   - the old Lead alerts block, now inert on every page (no view draws its [data-push-panel] since the Phone alerts
+//     settings page replaced it); it is kept so every page keeps its pinned bytes, and goes with the next re-pin.
+// The Phone alerts settings script (ALERTS_SCRIPT) is appended only on /p/alerts.
 // XMLHttpRequest, JSON bodies, same origin only. Text is set with textContent only.
 const SCRIPT = `
 (function () {
@@ -999,9 +1113,11 @@ export function eyebrowDate(now = Date.now()) {
 // or anything but true: the page as before, byte for byte. Bare pages never carry either.
 // remove: true only on portal.js REMOVE_VIEWS while LABEL_REMOVE is on: REMOVE_STYLE after the styles, the page's time
 // on the body (data-rm-at, the script's shown_at) and REMOVE_SCRIPT after the script. Absent or anything but true: the page as before, byte for byte.
-export function page({ title, active = "", body, nonce, mode = "", bare = false, recs = false, head = "", rail = "", now = Date.now(), earnings = false, remove = false }) {
+export function page({ title, active = "", body, nonce, mode = "", bare = false, recs = false, head = "", rail = "", now = Date.now(), earnings = false, remove = false,
+  alerts = false, alertsPage = false }) {
   const base = recs === true ? [...NAV, ["recs", "Recommendations", "/p/recs"]] : NAV;
-  const nav = earnings === true ? [...base, EARN_LINK] : base;
+  const withEarn = earnings === true ? [...base, EARN_LINK] : base;
+  const nav = alerts === true ? [...withEarn, ALERTS_LINK] : withEarn;
   const tabs = nav.filter(([k]) => TABS.includes(k));
   const more = nav.filter(([k]) => !TABS.includes(k));
   // A page under More marks "More" as current; the menu stays closed, so it never covers the page on open.
@@ -1018,7 +1134,7 @@ export function page({ title, active = "", body, nonce, mode = "", bare = false,
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Zenith">
 <title>${title ? `${title} · Zenith` : "Zenith"}</title>
-<style nonce="${nonce}">${raw(STYLE)}${earnings === true && !bare ? raw(EARN_STYLE) : ""}${remove === true && !bare ? raw(REMOVE_STYLE) : ""}</style></head>
+<style nonce="${nonce}">${raw(STYLE)}${earnings === true && !bare ? raw(EARN_STYLE) : ""}${remove === true && !bare ? raw(REMOVE_STYLE) : ""}${alertsPage === true && !bare ? raw(ALERTS_STYLE) : ""}</style></head>
 <body${bare ? html` class="bare"` : ""}${remove === true && !bare ? html` data-rm-at="${new Date(now).toISOString()}"` : ""}><div class="corona" aria-hidden="true"><div class="disc"></div></div>
 <div class="app">${bare ? "" : html`<div class="sidecol"><nav class="side" aria-label="Sections">${brand}${tabs.map(navLink(active, true))}<p class="more-h">More</p>${more.map(navLink(active))}</nav></div>
 <div class="mhead">${brand}<a class="sbtn" href="/p/search" aria-label="Search">${ICON.search}</a></div>`}
@@ -1029,7 +1145,7 @@ ${body}
 ${bare ? "" : html`<nav class="tabs" aria-label="Sections">${tabs.map(navLink(active, true))}<details><summary${
     moreOpen ? html` aria-current="page"` : ""}>More</summary><div class="more">${more.map(navLink(active))}</div></details></nav>
 <div class="toast" role="status" aria-live="polite"><span class="ok" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="m5 12 5 5 9-10"/></svg></span><span class="msg"></span></div>`}
-<script nonce="${nonce}">${raw(SCRIPT)}${remove === true && !bare ? raw(REMOVE_SCRIPT) : ""}</script></body></html>`}`;
+<script nonce="${nonce}">${raw(SCRIPT)}${remove === true && !bare ? raw(REMOVE_SCRIPT) : ""}${alertsPage === true && !bare ? raw(ALERTS_SCRIPT) : ""}</script></body></html>`}`;
 }
 
 export function htmlResponse(doc, nonce, status = 200, extra = {}) {

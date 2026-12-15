@@ -96,6 +96,21 @@ export const MAX_CLAIM = 60;
 // pending but never claimable, and never counted as waiting. `a` is the SQL
 // alias prefix ("i.") or "".
 export const HELD_SQL = (a = "") => `(${a}admit IS NOT NULL AND ${a}released_at IS NULL)`;
+
+// Phone alerts (push.js): the feeds' internal onlyIds option, a list of item ids the answer is restricted to (one more
+// WHERE term, i.id IN json_each(?)). -> the JSON array text of the distinct positive safe integers, at most
+// ONLY_IDS_MAX, or null when ids is not an array (no restriction). An array with no usable id restricts to nothing ("[]").
+export const ONLY_IDS_MAX = 100;
+export function onlyIdsJson(ids) {
+  if (!Array.isArray(ids)) return null;
+  const out = [];
+  for (const v of ids) {
+    const n = typeof v === "number" ? v : typeof v === "string" && /^[1-9][0-9]{0,15}$/.test(v) ? Number(v) : NaN;
+    if (Number.isSafeInteger(n) && n > 0 && !out.includes(n)) out.push(n);
+    if (out.length >= ONLY_IDS_MAX) break;
+  }
+  return JSON.stringify(out);
+}
 export const LEASE_MINUTES = 45;
 export const MAX_ATTEMPTS = 4;
 export const STALE_DAYS = 14;
@@ -182,7 +197,7 @@ export function roleFor(request, env) {
 export const AUDIT_ACTIONS = ["label", "source_pref", "left_out_grade", "expansion_approve", "expansion_reject", "expansion_reopen",
   "expansion_compiled", "requeue", "rescue", "recall_load", "admin_run", "grade_override",
   "golden_load", "push_subscribe", "push_unsubscribe", "registry_sync", "registry_edit", "rec_seed", "rec_approve", "rec_apply", "rec_reject", "rec_snooze", "rec_reopen", "rec_website",
-  "logo_upload", "label_remove"];
+  "logo_upload", "label_remove", "push_prefs"];
 export const AUDIT_MAX_LIST = 500;
 export const AUDIT_MAX_BYTES = 8192;
 const rayOf = (request) => {

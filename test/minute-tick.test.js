@@ -438,16 +438,16 @@ test("MT-11 the full tick's excerpt pass takes the SEC lease around its own sec.
   assert.ok(!sqls.some((s) => /WHERE meta\.value <= \?3/.test(s)));
 });
 
-test("MT-12 the graded hook wakes last on the full tick and after each accepted grade submit; null today (no waitUntil)", async () => {
+test("MT-12 the graded hook wakes last on the full tick and after each accepted grade submit; push off: no waitUntil", async () => {
   const { readFileSync } = await import("node:fs");
   const src = readFileSync(new URL("../worker/src/index.js", import.meta.url), "utf8");
   const sched = src.slice(src.indexOf("async scheduled(event, env, ctx)"));
   const fire = sched.indexOf("await graderFireTick(env)"), graded = sched.indexOf("await callHook(GRADED, env, { now: tickStart })");
   assert.ok(fire > 0 && graded > fire, "the full tick calls GRADED after its fire check");
-  assert.match(src, /const GRADED = null;/);
+  assert.match(src, /const GRADED = async \(env, \{ pipeline \} = \{\}\) => \{\n  if \(!pushOn\(env\)\) return;/, "push off: the hook returns at once");
   for (const [route, pipeline] of [["POST /v1/grades", "coverage"], ["POST /v1/aux/grades", "aux"]]) {
     const body = src.slice(src.indexOf(`case "${route}": {`), src.indexOf("return role", src.indexOf(`case "${route}": {`)));
     assert.ok(body.includes(`wakeGraded(env, ctx, "${pipeline}")`), route);
   }
-  assert.match(src, /const wakeGraded = \(env, ctx, pipeline\) => \{ if \(GRADED\) /, "null: no waitUntil");
+  assert.match(src, /const wakeGraded = \(env, ctx, pipeline\) => \{ if \(GRADED && pushOn\(env\)\) /, "push off: no waitUntil");
 });

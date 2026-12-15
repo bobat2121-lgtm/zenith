@@ -16,7 +16,6 @@ import { FakeD1, hookJsonImports, TOKENS, request } from "./helpers/worker-env.j
 
 hookJsonImports();
 const { default: worker } = await import("../worker/src/index.js");
-const { Q7_SQL } = await import("../worker/src/push.js");
 const { b64uEncode } = await import("../worker/src/push-routes.js");
 const { briefStoreTick } = await import("../worker/src/brief-store.js");
 const { loadRelations } = await import("../worker/src/relations.js");
@@ -314,7 +313,6 @@ const ALLOW_0031 = {
   // DUP_FOLD (dup-fold.js): two app-route reads written for 0031's indexes; neither runs on a grader route.
   "dup-fold.js coverage guard rows (INDEXED BY idx_grades_band_graded)": (s) => /FROM grades g INDEXED BY idx_grades_band_graded CROSS JOIN items i ON i\.id = g\.item_id/.test(s),
   "dup-fold.js coverage fold read (idx_grades_dup_of)": (s) => /^SELECT g\.dup_of AS of_id/.test(s) && /FROM grades g JOIN items d ON d\.id = g\.item_id/.test(s),
-  "push.js Q7 (new Leads for web push; off unless PUSH_ENABLED and the VAPID keys are set)": (s) => s === Q7_SQL,
   "delivery.js pushLeads due read (the Lead push; off without DISCORD_LEAD_WEBHOOK)": (s) =>
     /LEFT JOIN deliveries d ON d\.channel = 'lead' AND d\.item_id = g\.item_id AND d\.ticker = g\.ticker/.test(s) && /ORDER BY g\.graded_at, g\.id LIMIT \?6/.test(s),
 };
@@ -362,7 +360,16 @@ function grSeed(d1) {
     const g = Number(insAG.run(id, `syn_arun_${k}`, s, bandOf(s), iso(seen + 600_000)).lastInsertRowid);
     db.prepare("UPDATE aux_items SET state = 'graded', grade_id = ? WHERE id = ?").run(g, id);
   }
-  db.prepare("INSERT INTO meta (key, value) VALUES ('push_cursor', ?)").run(iso(GR_NOW - 6 * HOUR));
+  // Phone alerts (push.js): cursors as a run left them a minute before the first tick (every seeded row is new), and one
+  // device with both For You categories on, so the cron's push statements (and the feeds' restricted For You reads) are
+  // captured. Latest is off on it: the Latest fold's guard-rows read names an index 0031 makes (before 0031 it fails
+  // open to another statement list), so a before/after comparison of it says nothing about 0031.
+  for (const k of ["push_c_item", "push_a_item", "push_c_grade", "push_a_grade"]) db.prepare("INSERT INTO meta (key, value) VALUES (?, '0')").run(k);
+  for (const k of ["push_c_rel", "push_a_rel"]) db.prepare("INSERT INTO meta (key, value) VALUES (?, ?)").run(k, `${iso(GR_NOW - 6 * HOUR)}|${"0".repeat(19)}`);
+  db.prepare("INSERT INTO meta (key, value) VALUES ('push_seen_at', ?)").run(iso(GR_NOW - 60_000));
+  const sub = Number(db.prepare(`INSERT INTO push_subs (actor, endpoint, p256dh, auth, platform, created_at)
+    VALUES ('user:owner', 'https://fcm.googleapis.com/fcm/send/synthetic-endpoint-lx', 'k', 'a', 'google', ?)`).run(iso(GR_NOW - 24 * HOUR)).lastInsertRowid);
+  for (const c of ["coverage_latest", "aux_latest"]) db.prepare("INSERT INTO push_prefs (sub_id, category, enabled, updated_at) VALUES (?, ?, 0, ?)").run(sub, c, iso(GR_NOW - 24 * HOUR));
   return d1;
 }
 function grNews() {
@@ -467,6 +474,9 @@ test("LX-GR: every statement of a cron tick, the grader routes and the app route
   for (const p of Object.keys(a.seen)) assert.deepEqual(b.seen[p], a.seen[p], `${p}: the same statements in the same order with and without 0031`);
   assert.ok(a.fetches.every((u) => !/discord/i.test(u)), "no Discord host is ever fetched");
   const all = new Set([...a.seen.grader, ...a.seen.app, ...a.seen.cron]);
+  // The phone-alert stage ran its whole path in the cron: a restricted feed read and an alert row.
+  assert.ok(a.seen.cron.some((s) => s.includes("i.id IN (SELECT value FROM json_each(?))")), "the push stage asked a feed");
+  assert.ok(a.seen.cron.some((s) => s.startsWith("INSERT INTO push_alerts")), "the push stage decided an alert");
   assert.ok(new Set(a.seen.grader).size >= 30, `grader routes captured (${new Set(a.seen.grader).size})`);
   assert.ok(new Set(a.seen.app).size >= 50, `app routes captured (${new Set(a.seen.app).size})`);
   assert.ok(new Set(a.seen.cron).size >= 45, `the cron ticks captured (${new Set(a.seen.cron).size})`);

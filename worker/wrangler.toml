@@ -15,6 +15,10 @@ preview_urls = false
 # triggers: while this cron is per-minute, never roll back below the minute-tick
 # version without first restoring "*/5 * * * *", or the older version would run
 # the full tick every minute.
+# Phone alerts (web push, src/push.js) go out right after each ingest, full or
+# minute tick, and once more at the end of each tick (grades, releases, retries,
+# tests); they are off until the owner sets the secrets PUSH_ENABLED ("1"),
+# VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY and VAPID_SUBJECT (scripts/vapid-keys.mjs).
 # Reports fire at both the EST and the EDT candidate UTC time; src/brief.js keeps
 # the one that is the slot's America/New_York wall time:
 #   07:00 ET brief = 11:00 / 12:00 UTC, 17:30 ET brief = 21:30 / 22:30 UTC,

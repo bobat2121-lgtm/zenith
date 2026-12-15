@@ -12,14 +12,11 @@ import { accessEnv, newDb, spyDb, keyPair, signJwt, goodClaims, withCerts, ORIGI
 import { clearJwksCache } from "../worker/src/mobile.js";
 
 hookJsonImports();
-const { pushTick, pushReady, leadPayload, freshLead, Q7_SQL, MUTED_LITERAL, CURRENT_GRADE_LITERAL, PUSH_FRESH_HOURS, PUSH_MAX_LAG_HOURS,
-  PUSH_DAILY_CAP, PUSH_TICKER_CAP, PUSH_TEST_MAX_AGE_MINUTES } = await import("../worker/src/push.js");
+const { pushTick, pushReady, PUSH_FRESH_HOURS, PUSH_MAX_LAG_HOURS, PUSH_TEST_MAX_AGE_MINUTES, TEST_PAYLOAD } = await import("../worker/src/push.js");
 const { SW_SOURCE } = await import("../worker/src/push-sw.js");
 const { allowedEndpoint, b64uEncode, b64uDecode, pushOn } = await import("../worker/src/push-routes.js");
 const { clearVapidCache } = await import("../worker/src/webpush.js");
 const { portal } = await import("../worker/src/portal.js");
-const { MUTED_SQL } = await import("../worker/src/tuning.js");
-const { CURRENT_GRADE } = await import("../worker/src/brief.js");
 const { LEAD_FRESH_HOURS, LEAD_MAX_LAG_HOURS } = await import("../worker/src/delivery.js");
 
 const SRC = new URL("../worker/src/", import.meta.url);
@@ -27,7 +24,11 @@ const subtle = crypto.subtle;
 const enc = new TextEncoder();
 const HOUR = 3_600_000;
 const NOW = Date.UTC(2026, 0, 6, 15, 0);   // a Tuesday, 15:00Z
-const COVERED = { tickers: ["TST", "TSTB", "TSTC", "TSTD", "TSTE"] };
+// Feeds that answer every asked id as a fresh synthetic card (the real feeds are exercised in test/push-alerts.test.js).
+const SECRET_TITLE = "PUSH-SECRET-TITLE";
+const DEPS = { feeds: Object.fromEntries(["coverage", "aux"].map((p) => [p, async (qs, o) => new Response(JSON.stringify({ items: (o?.onlyIds || []).map((id) => ({
+  item_id: id, ticker: "TSTQ", entity: "Synthetic Q", title: `${SECRET_TITLE} ${id}`, first_seen: iso(NOW - 60_000), published: iso(NOW - 120_000), band: "lead", score: 95 })) }),
+  { status: 200, headers: { "content-type": "application/json" } })])) };
 const JWT_KEY = await keyPair("kid-push-tick");
 const EP = (n) => `https://fcm.googleapis.com/fcm/send/synthetic-endpoint-${n}`;
 
@@ -71,15 +72,6 @@ async function addSub(env, n, { actor = "access:0000000000000000", ua } = {}) {
     .run(actor, EP(n), k.p256dh, k.auth, iso(NOW - 10 * HOUR));
   return k;
 }
-const setCursor = (env, at = iso(NOW - 24 * HOUR)) => env.DB.db.prepare("INSERT INTO meta (key, value) VALUES ('push_cursor', ?)").run(at);
-
-// A covered Lead: published 2 h ago, first seen 1 h ago, graded 30 min ago.
-async function lead(env, over = {}, gradeOver = {}) {
-  const id = await addItem(env.DB, { ticker: "TST", title: "Synthetic lead title", published: iso(NOW - 2 * HOUR), nm_first_seen: iso(NOW - HOUR),
-    source_key: "src_tst", ...over });
-  const gid = await addGrade(env.DB, id, { score: 95, graded_at: iso(NOW - 30 * 60_000), ...gradeOver });
-  return { id, gid };
-}
 
 function stubFetch(status = 201) {
   const calls = [];
@@ -105,7 +97,7 @@ test("push: off (keys set, PUSH_ENABLED unset, or a bad switch value, or keys th
     let globalCalls = 0;
     globalThis.fetch = async () => { globalCalls++; return new Response(null, { status: 500 }); };
     try {
-      assert.deepEqual(await pushTick({ ...env, DB: spy }, COVERED, { now: NOW, fetchImpl: f }), { status: "off" });
+      assert.deepEqual(await pushTick({ ...env, DB: spy }, DEPS, { now: NOW, fetchImpl: f }), { status: "off" });
     } finally {
       globalThis.fetch = globalFetch;
     }
@@ -154,7 +146,7 @@ test("push: allowedEndpoint refuses http, look-alike hosts, a trailing dot, IP l
   assert.deepEqual(allowedEndpoint("https://wns2-synthetic.notify.windows.com/w/?token=synthetic"), { platform: "microsoft" });
 });
 
-test("push: subscribe refuses a 64-byte p256dh and a 15-byte auth; another person's endpoint is 409; a 6th subscription revokes the oldest as cap; the audit row holds the platform only", async () => {
+test("push: subscribe refuses a 64-byte p256dh and a 15-byte auth; another sign-in's endpoint is 409; a 6th subscription revokes the oldest as cap; the audit row holds the platform only", async () => {
   await withAccess(async () => {
     const env = accessOn();
     const k = await uaKeys();
@@ -173,16 +165,21 @@ test("push: subscribe refuses a 64-byte p256dh and a 15-byte auth; another perso
     const subs = rows(env, "SELECT endpoint, revoked_at IS NULL AS live, revoked_why FROM push_subs ORDER BY id");
     assert.equal(subs.filter((s) => s.live).length, 5);
     assert.deepEqual({ ...subs[0] }, { endpoint: EP(1), live: 0, revoked_why: "cap" });
-    // The same endpoint from another Access person.
-    const other = await routeCall(env, "/p/api/push/subscribe", { email: "other@example.com", json: { endpoint: EP(2), keys: { p256dh: k.p256dh, auth: k.auth } } });
+    // Every device belongs to the signed-in principal (user:owner today), whatever the email: a subscription another
+    // principal holds (a later analyst's, stored here as a synthetic row) answers 409 and is not taken over.
+    const k2 = await uaKeys();
+    env.DB.db.prepare("INSERT INTO push_subs (actor, endpoint, p256dh, auth, platform, created_at) VALUES ('user:other', ?, ?, ?, 'google', ?)").run(EP(7), k2.p256dh, k2.auth, iso(NOW));
+    const other = await routeCall(env, "/p/api/push/subscribe", { json: { endpoint: EP(7), keys: { p256dh: k.p256dh, auth: k.auth } } });
     assert.equal(other.status, 409);
-    assert.equal(one(env, "SELECT COUNT(*) AS n FROM push_subs").n, 6);
+    assert.equal(one(env, "SELECT actor FROM push_subs WHERE endpoint = ?", EP(7)).actor, "user:other");
+    assert.deepEqual([...new Set(rows(env, "SELECT actor FROM push_subs WHERE endpoint != ?", EP(7)).map((r) => r.actor))], ["user:owner"]);
+    assert.equal(one(env, "SELECT COUNT(*) AS n FROM push_subs").n, 7);
     // Re-subscribing a revoked endpoint re-activates it (and caps the oldest other).
     assert.equal((await routeCall(env, "/p/api/push/subscribe", { json: { endpoint: EP(1), keys: { p256dh: k.p256dh, auth: k.auth } } })).status, 200);
     assert.equal(one(env, "SELECT revoked_at IS NULL AS live FROM push_subs WHERE endpoint = ?", EP(1)).live, 1);
-    assert.equal(one(env, "SELECT COUNT(*) AS n FROM push_subs WHERE revoked_at IS NULL").n, 5);
+    assert.equal(one(env, "SELECT COUNT(*) AS n FROM push_subs WHERE revoked_at IS NULL AND actor = 'user:owner'").n, 5);
     // Unsubscribe: only the caller's own row.
-    assert.equal((await routeCall(env, "/p/api/push/unsubscribe", { email: "other@example.com", json: { endpoint: EP(3) } })).status, 404);
+    assert.equal((await routeCall(env, "/p/api/push/unsubscribe", { json: { endpoint: EP(7) } })).status, 404);
     assert.equal((await routeCall(env, "/p/api/push/unsubscribe", { json: { endpoint: EP(3) } })).status, 200);
     assert.equal(one(env, "SELECT revoked_why FROM push_subs WHERE endpoint = ?", EP(3)).revoked_why, "user");
     const audits = rows(env, "SELECT actor, via, action, target_kind, target_id, before_json, after_json FROM audit_log ORDER BY id");
@@ -194,34 +191,38 @@ test("push: subscribe refuses a 64-byte p256dh and a 15-byte auth; another perso
       assert.ok(!text.includes("synthetic-endpoint") && !text.includes(k.p256dh) && !text.includes(k.auth) && !text.includes(EMAIL), "no endpoint, key or email");
     }
     assert.deepEqual(JSON.parse(audits.find((a) => a.action === "push_subscribe").after_json), { platform: "google" });
+    // Each new device starts with the default choices.
+    assert.deepEqual(rows(env, "SELECT category, enabled FROM push_prefs WHERE sub_id = (SELECT id FROM push_subs WHERE endpoint = ?) ORDER BY category", EP(2)),
+      [{ category: "aux_foryou", enabled: 1 }, { category: "aux_latest", enabled: 0 }, { category: "coverage_foryou", enabled: 1 },
+        { category: "coverage_latest", enabled: 1 }, { category: "show_score", enabled: 1 }]);
   });
 });
 
 test("push: four tests in one UTC day give 202, 202, 202, 429; at 00:00Z the next day 202 again; the tick sends pending tests to the person's live subscriptions only", async () => {
   await withAccess(async () => {
     const env = accessOn();
-    const me = "access:" + (await sha16(EMAIL));
+    const me = "user:owner";
     const mine = await addSub(env, 1, { actor: me });
-    await addSub(env, 2, { actor: "access:1111111111111111" });
+    await addSub(env, 2, { actor: "user:other" });
     await addSub(env, 3, { actor: me });
     env.DB.db.prepare("UPDATE push_subs SET revoked_at = ?, revoked_why = 'user' WHERE endpoint = ?").run(iso(NOW), EP(3));
     const day = Date.UTC(2026, 0, 6, 20, 0);
     const got = [];
     for (let i = 0; i < 4; i++) got.push((await routeCall(env, "/p/api/push/test", { json: {}, now: day + i * 60_000 })).status);
     assert.deepEqual(got, [202, 202, 202, 429]);
-    setCursor(env, iso(NOW));
     const f = stubFetch(201);
     clearVapidCache();
-    const out = await pushTick(env, COVERED, { now: day + 5 * 60_000, fetchImpl: f });
+    const out = await pushTick(env, DEPS, { now: day + 5 * 60_000, clock: () => day + 5 * 60_000, scope: "tests", fetchImpl: f });
     assert.equal(out.tests, 3);
     assert.deepEqual(f.calls.map((c) => c.u), [EP(1), EP(1), EP(1)], "only the person's live subscription");
     const p = await decrypt(new Uint8Array(f.calls[0].init.body), mine);
-    assert.deepEqual(p, { v: 1, title: "Zenith test", body: "Lead alerts work on this device", url: "/p/brief" });
+    assert.deepEqual(p, { v: 2, title: "Zenith test", body: "Alerts work on this device", url: "/p/alerts" });
+    assert.deepEqual(p, { ...TEST_PAYLOAD });
     assert.equal(f.calls[0].init.headers.topic, undefined);
     assert.equal((await routeCall(env, "/p/api/push/test", { json: {}, now: Date.UTC(2026, 0, 7, 0, 0) })).status, 202);
     assert.equal(one(env, "SELECT COUNT(*) AS n FROM push_tests").n, 4);
     assert.deepEqual(rows(env, "SELECT status FROM push_tests ORDER BY id").map((r) => r.status), ["sent", "sent", "sent", "pending"]);
-    await pushTick(env, COVERED, { now: Date.UTC(2026, 0, 7, 0, 5), fetchImpl: f });
+    await pushTick(env, DEPS, { now: Date.UTC(2026, 0, 7, 0, 5), scope: "all", fetchImpl: f });
     assert.equal(f.calls.length, 4);
     assert.deepEqual(rows(env, "SELECT status FROM push_tests ORDER BY id").map((r) => r.status), ["sent", "sent", "sent", "sent"]);
   });
@@ -230,20 +231,19 @@ test("push: four tests in one UTC day give 202, 202, 202, 429; at 00:00Z the nex
 test("push: at most 3 tests a tick; a test queued more than an hour before the tick (push was off in between) is failed and never sent", async () => {
   clearVapidCache();
   const env = onEnv();
-  setCursor(env, iso(NOW));
   await addSub(env, 1);
   const q = env.DB.db.prepare("INSERT INTO push_tests (actor, created_at, status) VALUES ('access:0000000000000000', ?, 'pending')");
   q.run(iso(NOW - 7 * 24 * HOUR));
   q.run(iso(NOW - (PUSH_TEST_MAX_AGE_MINUTES + 1) * 60_000));
   for (let i = 0; i < 3; i++) q.run(iso(NOW - 2 * 60_000));
   const f = stubFetch(201);
-  const out = await pushTick(env, COVERED, { now: NOW, fetchImpl: f });
+  const out = await pushTick(env, DEPS, { now: NOW, clock: () => NOW, scope: "tests", fetchImpl: f });
   assert.equal(out.tests, 3, "3 a tick");
   assert.equal(f.calls.length, 1, "only the fresh test is sent");
   assert.deepEqual(rows(env, "SELECT status, sent_at FROM push_tests ORDER BY id"), [
     { status: "failed", sent_at: null }, { status: "failed", sent_at: null }, { status: "sent", sent_at: iso(NOW) },
     { status: "pending", sent_at: null }, { status: "pending", sent_at: null }]);
-  await pushTick(env, COVERED, { now: NOW + 5 * 60_000, fetchImpl: f });
+  await pushTick(env, DEPS, { now: NOW + 5 * 60_000, clock: () => NOW + 5 * 60_000, scope: "tests", fetchImpl: f });
   assert.equal(f.calls.length, 3);
   assert.deepEqual(rows(env, "SELECT status FROM push_tests ORDER BY id").map((r) => r.status), ["failed", "failed", "sent", "sent", "sent"]);
 });
@@ -253,218 +253,34 @@ async function sha16(s) {
   return [...d].map((b) => b.toString(16).padStart(2, "0")).join("").slice(0, 16);
 }
 
-// --- The tick -----------------------------------------------------------------------
-test("push: first enable sets the cursor to now and an earlier Lead is never pushed", async () => {
-  clearVapidCache();
-  const env = onEnv();
-  await addSub(env, 1);
-  await lead(env);
-  const f = stubFetch();
-  const first = await pushTick(env, COVERED, { now: NOW, fetchImpl: f });
-  assert.equal(first.status, "started");
-  assert.equal(one(env, "SELECT value FROM meta WHERE key = 'push_cursor'").value, iso(NOW));
-  const second = await pushTick(env, COVERED, { now: NOW + 5 * 60_000, fetchImpl: f });
-  assert.equal(second.new, 0);
-  assert.equal(f.calls.length, 0);
-  assert.equal(one(env, "SELECT COUNT(*) AS n FROM push_events").n, 0);
-});
-
-test("push: a fresh dated Lead (95) gives one event and one POST (aes128gcm, TTL, Urgency, Topic, vapid, redirect manual); the payload has no score; the next tick sends nothing", async () => {
-  clearVapidCache();
-  const env = onEnv();
-  setCursor(env);
-  const ua = await addSub(env, 1);
-  const { id } = await lead(env);
-  env.DB.db.prepare("UPDATE items SET headline = ? WHERE id = ?").run("Synthetic headline for the lock screen", id);
-  const f = stubFetch(201);
-  const out = await pushTick(env, COVERED, { now: NOW, fetchImpl: f });
-  assert.deepEqual(out, { status: "ok", new: 1, capped: 0, sent: 1, failed: 0, revoked: 0, tests: 0 });
-  assert.equal(f.calls.length, 1);
-  const { init, u } = f.calls[0];
-  assert.equal(u, EP(1));
-  assert.equal(init.method, "POST");
-  assert.equal(init.redirect, "manual");
-  assert.equal(init.headers["content-encoding"], "aes128gcm");
-  assert.equal(init.headers.ttl, "86400");
-  assert.equal(init.headers.urgency, "high");
-  assert.equal(init.headers.topic, `l${id}`);
-  assert.match(init.headers.authorization, /^vapid t=[^,]+, k=/);
-  const p = await decrypt(new Uint8Array(init.body), ua);
-  assert.deepEqual(p, { v: 1, title: "TST · new Lead", body: "Synthetic headline for the lock screen", url: "/p/c/TST", tag: `lead-${id}-TST` });
-  assert.ok(!JSON.stringify(p).includes("95"), "no score");
-  assert.deepEqual(rows(env, "SELECT ticker, status, attempts, sent_at IS NOT NULL AS sent FROM push_events"), [{ ticker: "TST", status: "sent", attempts: 1, sent: 1 }]);
-  assert.deepEqual(rows(env, "SELECT status, attempts FROM push_sends"), [{ status: 201, attempts: 1 }]);
-  assert.equal(one(env, "SELECT last_status FROM push_subs").last_status, 201);
-  const again = await pushTick(env, COVERED, { now: NOW + 5 * 60_000, fetchImpl: f });
-  assert.equal(again.new + again.sent, 0);
-  assert.equal(f.calls.length, 1);
-});
-
-test("push: a 307 answer is a failure and is never followed; an endpoint edited to a non-listed host in D1 gets no fetch", async () => {
-  clearVapidCache();
-  const env = onEnv();
-  setCursor(env);
-  await addSub(env, 1);
-  await lead(env);
-  const f = stubFetch(307);
-  const out = await pushTick(env, COVERED, { now: NOW, fetchImpl: f });
-  assert.equal(out.failed, 1);
-  assert.equal(f.calls.length, 1, "one request, no redirect followed");
-  assert.equal(one(env, "SELECT last_status FROM push_subs").last_status, 307);
-  assert.equal(one(env, "SELECT status FROM push_events").status, "failed");
-  // An endpoint changed in place to a host off the allow-list.
-  const env2 = onEnv();
-  setCursor(env2);
-  await addSub(env2, 1);
-  env2.DB.db.prepare("UPDATE push_subs SET endpoint = 'https://push.example.com/x'").run();
-  await lead(env2);
-  const g = stubFetch(201);
-  await pushTick(env2, COVERED, { now: NOW, fetchImpl: g });
-  assert.equal(g.calls.length, 0);
-  assert.equal(one(env2, "SELECT status FROM push_events").status, "failed");
-});
-
-test("push: not pushed: an own-item Digest 88, published NULL, first seen 80 h ago, first seen 100 h after published, a muted source, a ticker not covered", async () => {
-  clearVapidCache();
-  const env = onEnv();
-  setCursor(env);
-  await addSub(env, 1);
-  await lead(env, { ticker: "TST", title: "digest" }, { score: 88 });
-  await lead(env, { ticker: "TSTB", published: null });
-  await lead(env, { ticker: "TSTC", nm_first_seen: iso(NOW - 80 * HOUR), published: iso(NOW - 81 * HOUR) });
-  await lead(env, { ticker: "TSTD", nm_first_seen: iso(NOW - HOUR), published: iso(NOW - 101 * HOUR) });
-  await lead(env, { ticker: "TSTE", source_key: "src_muted" });
-  env.DB.db.prepare("INSERT INTO source_prefs (source_key, action, updated_at) VALUES ('src_muted', 'mute', ?)").run(iso(NOW));
-  await lead(env, { ticker: "OTHER" });
-  const f = stubFetch(201);
-  const out = await pushTick(env, COVERED, { now: NOW, fetchImpl: f });
-  assert.equal(out.new, 0);
-  assert.equal(f.calls.length, 0);
-  assert.equal(one(env, "SELECT COUNT(*) AS n FROM push_events").n, 0);
-  // The cursor still moved past them.
-  assert.equal(one(env, "SELECT value FROM meta WHERE key = 'push_cursor'").value, iso(NOW - 30 * 60_000));
-  // Aux Leads live in aux_grades and are never read: Q7 reads grades and items only.
-  assert.doesNotMatch(Q7_SQL, /\baux_/);
-  assert.equal(freshLead({ nm_first_seen: iso(NOW - HOUR), published: iso(NOW - 2 * HOUR) }, NOW), true);
-});
-
-test("push: PUSH_FRESH_HOURS and PUSH_MAX_LAG_HOURS equal delivery.js; the inlined CURRENT_GRADE equals brief.js and the mute subquery equals tuning.js", () => {
+// --- The tick (the categories, folding, guards and concurrency are in test/push-alerts.test.js) ---------
+test("push: PUSH_FRESH_HOURS and PUSH_MAX_LAG_HOURS equal delivery.js; the push modules import no send path of the other channel", () => {
   assert.equal(PUSH_FRESH_HOURS, LEAD_FRESH_HOURS);
   assert.equal(PUSH_MAX_LAG_HOURS, LEAD_MAX_LAG_HOURS);
-  assert.equal(CURRENT_GRADE_LITERAL, CURRENT_GRADE);
-  assert.equal(MUTED_LITERAL, MUTED_SQL);
-  assert.ok(Q7_SQL.includes(CURRENT_GRADE) && Q7_SQL.includes(`NOT IN ${MUTED_SQL}`));
-  for (const f of ["push.js", "push-routes.js", "webpush.js", "push-sw.js"]) {
+  for (const f of ["push.js", "push-routes.js", "webpush.js", "push-sw.js", "push-rules.js"]) {
     const code = readFileSync(new URL(f, SRC), "utf8");
     assert.doesNotMatch(code, /from\s+"\.\/(brief|delivery|tuning|discord)\.js"/, f);
   }
 });
 
-test("push: 7 fresh Leads in a day: 5 sent, 2 capped; 3 for one ticker: 2 sent, 1 capped", async () => {
+test("push: a 307 answer is a failure and is never followed; an endpoint edited to a non-listed host in D1 gets no fetch", async () => {
   clearVapidCache();
   const env = onEnv();
-  setCursor(env);
   await addSub(env, 1);
-  for (const t of ["TST", "TST", "TSTB", "TSTB", "TSTC", "TSTC", "TSTD"]) await lead(env, { ticker: t });
-  const f = stubFetch(201);
-  const out = await pushTick(env, COVERED, { now: NOW, fetchImpl: f });
-  assert.equal(out.new, PUSH_DAILY_CAP);
-  assert.equal(out.capped, 2);
-  assert.equal(out.sent, 5);
-  assert.equal(f.calls.length, 5);
-  assert.deepEqual(rows(env, "SELECT status, COUNT(*) AS n FROM push_events GROUP BY status ORDER BY status"), [{ status: "capped", n: 2 }, { status: "sent", n: 5 }]);
+  env.DB.db.prepare("INSERT INTO push_tests (actor, created_at, status) VALUES ('access:0000000000000000', ?, 'pending')").run(iso(NOW - 60_000));
+  const f = stubFetch(307);
+  await pushTick(env, DEPS, { now: NOW, clock: () => NOW, scope: "tests", fetchImpl: f });
+  assert.equal(f.calls.length, 1, "one request, no redirect followed");
+  assert.equal(one(env, "SELECT last_status FROM push_subs").last_status, 307);
+  assert.equal(one(env, "SELECT status FROM push_tests").status, "failed");
   const env2 = onEnv();
-  setCursor(env2);
   await addSub(env2, 1);
-  for (let i = 0; i < 3; i++) await lead(env2, { ticker: "TST" });
-  const out2 = await pushTick(env2, COVERED, { now: NOW, fetchImpl: stubFetch(201) });
-  assert.equal(out2.sent, PUSH_TICKER_CAP);
-  assert.equal(out2.capped, 1);
-});
-
-test("push: 404 and 410 revoke the subscription; 429 retries at +5 and +15 min and fails after 3 attempts; 401 fails with last_status 401", async () => {
-  clearVapidCache();
-  const env = onEnv();
-  setCursor(env);
-  for (const n of [1, 2]) await addSub(env, n);
-  await lead(env);
-  const out = await pushTick(env, COVERED, { now: NOW, fetchImpl: stubFetch((u) => (u === EP(1) ? 404 : 410)) });
-  assert.equal(out.revoked, 2);
-  assert.deepEqual(rows(env, "SELECT revoked_why, last_status FROM push_subs ORDER BY id"), [{ revoked_why: "gone_404", last_status: 404 }, { revoked_why: "gone_410", last_status: 410 }]);
-
-  const env2 = onEnv();
-  setCursor(env2);
-  await addSub(env2, 1);
-  await lead(env2);
-  const busy = stubFetch(429);
-  await pushTick(env2, COVERED, { now: NOW, fetchImpl: busy });
-  assert.deepEqual(one(env2, "SELECT status, attempts, next_at FROM push_events"), { status: "partial", attempts: 1, next_at: iso(NOW + 5 * 60_000) });
-  await pushTick(env2, COVERED, { now: NOW + 60_000, fetchImpl: busy });
-  assert.equal(busy.calls.length, 1, "not due yet");
-  await pushTick(env2, COVERED, { now: NOW + 5 * 60_000, fetchImpl: busy });
-  assert.deepEqual(one(env2, "SELECT status, attempts, next_at FROM push_events"), { status: "partial", attempts: 2, next_at: iso(NOW + 20 * 60_000) });
-  await pushTick(env2, COVERED, { now: NOW + 20 * 60_000, fetchImpl: busy });
-  assert.deepEqual(one(env2, "SELECT status, attempts, next_at FROM push_events"), { status: "failed", attempts: 3, next_at: null });
-  assert.equal(busy.calls.length, 3);
-  assert.deepEqual(one(env2, "SELECT status, attempts FROM push_sends"), { status: 429, attempts: 3 });
-  await pushTick(env2, COVERED, { now: NOW + 80 * 60_000, fetchImpl: busy });
-  assert.equal(busy.calls.length, 3, "a failed event is done");
-  // A timeout counts like a 429.
-  const env4 = onEnv();
-  setCursor(env4);
-  await addSub(env4, 1);
-  await lead(env4);
-  await pushTick(env4, COVERED, { now: NOW, fetchImpl: stubFetch("throw") });
-  assert.equal(one(env4, "SELECT status FROM push_events").status, "partial");
-
-  const env3 = onEnv();
-  setCursor(env3);
-  await addSub(env3, 1);
-  await lead(env3);
-  await pushTick(env3, COVERED, { now: NOW, fetchImpl: stubFetch(401) });
-  assert.equal(one(env3, "SELECT status FROM push_events").status, "failed");
-  assert.deepEqual(one(env3, "SELECT last_status, revoked_at FROM push_subs"), { last_status: 401, revoked_at: null });
-});
-
-test("push: a Lead re-graded to digest before its send is marked stale", async () => {
-  clearVapidCache();
-  const env = onEnv();
-  setCursor(env);
-  await addSub(env, 1);
-  const { id } = await lead(env);
-  const f = stubFetch(429);
-  await pushTick(env, COVERED, { now: NOW, fetchImpl: f });
-  assert.equal(one(env, "SELECT status FROM push_events").status, "partial");
-  await addGrade(env.DB, id, { score: 80, graded_at: iso(NOW + 60_000), run_id: "run-2" });
-  await pushTick(env, COVERED, { now: NOW + 5 * 60_000, fetchImpl: f });
-  assert.equal(one(env, "SELECT status FROM push_events").status, "stale");
-  assert.equal(f.calls.length, 1, "no second send");
-});
-
-test("push: a Lead left partial while push was off is stale once it is no longer fresh, and is never sent", async () => {
-  clearVapidCache();
-  const env = onEnv();
-  setCursor(env);
-  await addSub(env, 1);
-  await lead(env);
-  const f = stubFetch(503);
-  await pushTick(env, COVERED, { now: NOW, fetchImpl: f });
-  assert.equal(one(env, "SELECT status FROM push_events").status, "partial");
-  // Push off for a week, then on again: the event is due, still a current Lead, but first seen 7 days ago.
-  const later = NOW + 7 * 24 * HOUR;
-  const ok = stubFetch(201);
-  const out = await pushTick(env, COVERED, { now: later, fetchImpl: ok });
-  assert.equal(ok.calls.length, 0, "no send");
-  assert.equal(out.sent, 0);
-  assert.deepEqual(one(env, "SELECT status, next_at FROM push_events"), { status: "stale", next_at: null });
-});
-
-test("push: the default payload is the ticker, 'new Lead' and the clipped headline, under 512 bytes, with no score", () => {
-  const p = leadPayload({ item_id: 7, ticker: "TST", headline: "€".repeat(400), title: "t" });
-  assert.ok(new TextEncoder().encode(JSON.stringify(p)).length <= 512);
-  assert.deepEqual(Object.keys(p).sort(), ["body", "tag", "title", "url", "v"]);
-  assert.equal(p.title, "TST · new Lead");
-  assert.equal(leadPayload({ item_id: 7, ticker: "TST", headline: null, title: "Title only" }).body, "Title only");
+  env2.DB.db.prepare("UPDATE push_subs SET endpoint = 'https://push.example.com/x'").run();
+  env2.DB.db.prepare("INSERT INTO push_tests (actor, created_at, status) VALUES ('access:0000000000000000', ?, 'pending')").run(iso(NOW - 60_000));
+  const g = stubFetch(201);
+  await pushTick(env2, DEPS, { now: NOW, clock: () => NOW, scope: "tests", fetchImpl: g });
+  assert.equal(g.calls.length, 0);
+  assert.equal(one(env2, "SELECT status FROM push_tests").status, "failed");
 });
 
 // --- P13, P14 ---------------------------------------------------------------------------
@@ -480,7 +296,7 @@ function walk(start) {
 }
 
 test("push (P13): the push modules, brief-sections.js and portal-brief.js reach neither discord.js nor delivery.js; brief-store.js reaches no delivery.js; push files never name the other channel", () => {
-  for (const f of ["webpush.js", "push.js", "push-routes.js", "push-sw.js", "brief-sections.js", "portal-brief.js", "portal.js", "portal-static.js", "portal-shell.js"]) {
+  for (const f of ["webpush.js", "push.js", "push-routes.js", "push-sw.js", "push-rules.js", "push-ops.js", "portal-alerts.js", "brief-sections.js", "portal-brief.js", "portal.js", "portal-static.js", "portal-shell.js"]) {
     const set = walk(f);
     for (const bad of ["discord.js", "delivery.js", "tuning.js", "brief.js"]) assert.ok(!set.has(bad), `${f} reaches ${bad}`);
   }
@@ -492,8 +308,8 @@ test("push (P13): the push modules, brief-sections.js and portal-brief.js reach 
     const code = readFileSync(new URL(f, SRC), "utf8");
     assert.doesNotMatch(code, /from\s+"\.\/(push|webpush)\.js"/, `${f} imports a push sender`);
   }
-  assert.match(readFileSync(new URL("index.js", SRC), "utf8"), /import \{ pushTick \} from "\.\/push\.js";/);
-  for (const f of ["webpush.js", "push.js", "push-routes.js", "push-sw.js"]) {
+  assert.match(readFileSync(new URL("index.js", SRC), "utf8"), /import \{ pushTick, pushReady \} from "\.\/push\.js";/);
+  for (const f of ["webpush.js", "push.js", "push-routes.js", "push-sw.js", "push-rules.js", "push-ops.js", "portal-alerts.js"]) {
     assert.doesNotMatch(readFileSync(new URL(f, SRC), "utf8"), /discord/i, f);
   }
   // The service worker source has no fetch handler and never uses Cache Storage.
@@ -526,14 +342,16 @@ test("push (P14): console output over subscribe, a 404, a 429, a timeout, a test
       clearVapidCache();
       const env = accessOn();
       const k = await uaKeys();
-      secrets = [EP(9), k.p256dh, k.auth, KEYS.VAPID_PRIVATE_KEY, "synthetic-endpoint"];
+      secrets = [EP(9), k.p256dh, k.auth, KEYS.VAPID_PRIVATE_KEY, "synthetic-endpoint", SECRET_TITLE, "TSTQ", "Synthetic Q"];
       await routeCall(env, "/p/api/push/subscribe", { json: { endpoint: EP(9), keys: { p256dh: k.p256dh, auth: k.auth } } });
       await routeCall(env, "/p/api/push/test", { json: {} });
-      setCursor(env);
-      for (const t of ["TST", "TSTB", "TSTC"]) await lead(env, { ticker: t });
+      for (let i = 0; i < 3; i++) await addSub(env, 20 + i, { actor: "user:owner" });
+      assert.equal((await pushTick(env, DEPS, { now: NOW - 60_000, clock: () => NOW - 60_000, scope: "all", fetchImpl: stubFetch(201) })).status, "started");
+      for (let i = 0; i < 3; i++) await addItem(env.DB, { ticker: "TSTQ", title: `${SECRET_TITLE} ${i}`, nm_first_seen: iso(NOW - 60_000) });
       let n = 0;
       const f = stubFetch(() => [404, 429, "throw", 201][n++ % 4]);
-      const r = await pushTick(env, COVERED, { now: NOW, fetchImpl: f });
+      const r = await pushTick(env, DEPS, { now: NOW, clock: () => NOW, scope: "all", fetchImpl: f });
+      assert.ok(f.calls.length >= 3, "the tick sent alerts");
       console.log("push", JSON.stringify(r));
       // A broken table makes a route fail: its log line names the route only.
       env.DB.db.exec("DROP TABLE push_tests");
