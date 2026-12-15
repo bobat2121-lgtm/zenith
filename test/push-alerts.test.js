@@ -127,7 +127,7 @@ function stubFetch(status = 201) {
   fn.calls = calls;
   return fn;
 }
-const tick = (env, scope, f, now = NOW) => pushTick(env, deps(env), { now, scope, fetchImpl: f });
+const tick = (env, scope, f, now = NOW, o = {}) => pushTick(env, deps(env), { now, scope, fetchImpl: f, clock: () => now, ...o });
 const payloads = async (f) => Promise.all(f.calls.map(async (c) => ({ u: c.u, p: await decrypt(new Uint8Array(c.init.body)), topic: c.init.headers.topic })));
 const alerts = (env) => rows(env, "SELECT category, item_id, status FROM push_alerts ORDER BY id");
 
@@ -448,4 +448,236 @@ test("alerts: freshFor, the payload clip (512 bytes) and storyIds", () => {
   assert.deepEqual(R.storyIds({ item_id: 7, dups: { items: [{ item_id: 8 }, { item_id: 7 }, { item_id: "x" }] }, stored_band: "duplicate", dup_of: "9" }).sort(), [8, 9]);
   assert.deepEqual(R.PUSH_DEFAULTS, { coverage_foryou: 1, coverage_latest: 1, aux_foryou: 1, aux_latest: 0, show_score: 0 });
   assert.deepEqual(R.CATEGORIES.map((c) => c.label), ["Coverage For You", "Coverage Latest", "Auxiliary For You", "Auxiliary Latest"]);
+});
+
+// --- Review round: clocks, final rows, late Latest, backlogs, budgets ------------------------------------
+// A fetch whose answers can wait on the test (a held send) and that can move a shared wall clock.
+function heldFetch(onCall) {
+  const calls = [];
+  const fn = async (u, init) => {
+    calls.push({ u: String(u), init });
+    const s = await onCall(String(u), calls.length);
+    if (s === "throw") throw new Error("timeout");
+    return new Response(null, { status: s });
+  };
+  fn.calls = calls;
+  return fn;
+}
+
+test("alerts (review): a run whose reference time is minutes old, held mid-send, and a run on the wall clock: one POST per device (leases and claims use the clock)", async () => {
+  clearVapidCache();
+  const env = onEnv();
+  addSub(env, 1);
+  addSub(env, 2);
+  prime(env, NOW + 2 * MIN);
+  const wall = NOW + 150_000; // the stage started 2.5 minutes after the tick's scheduled time
+  cov(env, { seen: iso(NOW + MIN) });
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  let started = 0;
+  const f = heldFetch(async () => { if (++started === 1) await gate; return 201; });
+  const a = pushTick(env, deps(env), { now: NOW, scope: "coverage", fetchImpl: f, clock: () => wall });
+  while (started === 0) await new Promise((r) => setTimeout(r, 1));
+  const b = await pushTick(env, deps(env), { now: wall, scope: "all", fetchImpl: f, clock: () => wall });
+  release();
+  await a;
+  await tick(env, "all", f, wall + MIN);
+  assert.equal(b.status, "ok");
+  assert.deepEqual(f.calls.map((c) => c.u).sort(), [EP(1), EP(2)], "each device once");
+  assert.equal(one(env, "SELECT status FROM push_alerts").status, "sent");
+});
+
+test("alerts (review): one run sending for minutes keeps its lease and stamps each claim when it is made: a second run then sends nothing twice", async () => {
+  clearVapidCache();
+  const env = onEnv();
+  for (let n = 1; n <= 4; n++) addSub(env, n);
+  prime(env);
+  cov(env);
+  let wall = NOW;
+  let inner = null;
+  const f = heldFetch(async (u, n) => {
+    wall += 70_000; // each send takes 70 s of wall time
+    if (n === 3) inner = pushTick(env, deps(env), { now: wall, scope: "all", fetchImpl: f, clock: () => wall });
+    return 201;
+  });
+  await pushTick(env, deps(env), { now: NOW, scope: "coverage", fetchImpl: f, clock: () => wall });
+  await inner;
+  await tick(env, "all", f, wall + MIN);
+  const us = f.calls.map((c) => c.u);
+  assert.equal(new Set(us).size, us.length, "no device twice");
+  assert.equal(us.length, 4);
+});
+
+test("alerts (review): a transient failure, then the device revoked or its category turned off: the alert ends (sent or failed), never partial for ever", async () => {
+  for (const after of ["revoked", "off"]) {
+    clearVapidCache();
+    const env = onEnv();
+    const s1 = addSub(env, 1);
+    addSub(env, 2);
+    prime(env);
+    cov(env);
+    await tick(env, "coverage", stubFetch((u) => (u === EP(1) ? "throw" : 201)));
+    assert.equal(one(env, "SELECT status FROM push_alerts").status, "partial");
+    if (after === "revoked") env.DB.db.prepare("UPDATE push_subs SET revoked_at = ?, revoked_why = 'replaced' WHERE id = ?").run(iso(NOW), s1);
+    else env.DB.db.prepare("INSERT INTO push_prefs (sub_id, category, enabled, updated_at) VALUES (?, 'coverage_latest', 0, ?)").run(s1, iso(NOW));
+    const f = stubFetch(201);
+    await tick(env, "all", f, NOW + MIN);
+    assert.equal(f.calls.length, 0, after);
+    assert.deepEqual(one(env, "SELECT status, next_at, lease FROM push_alerts"), { status: "sent", next_at: null, lease: null }, after);
+  }
+  // The only device: failed.
+  clearVapidCache();
+  const env = onEnv();
+  const s1 = addSub(env, 1);
+  prime(env);
+  cov(env);
+  await tick(env, "coverage", stubFetch(503));
+  env.DB.db.prepare("UPDATE push_subs SET revoked_at = ?, revoked_why = 'user' WHERE id = ?").run(iso(NOW), s1);
+  addSub(env, 2, { created: iso(NOW + 30_000) });
+  await tick(env, "all", stubFetch(201), NOW + MIN);
+  assert.equal(one(env, "SELECT status FROM push_alerts").status, "failed");
+});
+
+test("alerts (review): Latest never sends 'New' for an item already on Latest before the category was wanted (turned on later, or the first device)", async () => {
+  clearVapidCache();
+  const env = onEnv();
+  const s1 = addSub(env, 1); // Auxiliary Latest off by default
+  prime(env);
+  const old = aux(env);
+  const f = stubFetch(201);
+  await tick(env, "all", f);
+  assert.equal(f.calls.length, 0);
+  env.DB.db.prepare("INSERT INTO push_prefs (sub_id, category, enabled, updated_at) VALUES (?, 'aux_latest', 1, ?)").run(s1, iso(NOW));
+  await tick(env, "all", f, NOW + MIN);
+  const fresh = aux(env, { seen: iso(NOW + MIN) });
+  auxGrade(env, old, 30);
+  await tick(env, "all", f, NOW + 2 * MIN);
+  const got = await payloads(f);
+  assert.deepEqual(got.map((x) => x.p.tag), [`a${fresh}`], "only the item that arrived after Auxiliary Latest was turned on");
+  // Turned off and on again: the mark starts over.
+  env.DB.db.prepare("UPDATE push_prefs SET enabled = 0 WHERE sub_id = ? AND category = 'aux_latest'").run(s1);
+  await tick(env, "all", f, NOW + 3 * MIN);
+  assert.equal(one(env, "SELECT value FROM meta WHERE key = 'push_want_aux_latest'").value, "");
+
+  // The first device subscribes after an item arrived: its grade gives For You, never a Latest 'New'.
+  clearVapidCache();
+  const env2 = onEnv();
+  prime(env2);
+  const early = cov(env2);
+  const g = stubFetch(201);
+  assert.equal((await tick(env2, "all", g)).status, "no_devices");
+  addSub(env2, 1, { created: iso(NOW + 30_000) });
+  await tick(env2, "all", g, NOW + MIN);
+  grade(env2, early, 70);
+  await tick(env2, "coverage-graded", g, NOW + 2 * MIN);
+  const fy = await payloads(g);
+  assert.equal(fy.length, 1);
+  assert.match(fy[0].p.title, /Digest$/);
+  assert.doesNotMatch(fy[0].p.title, / New$/);
+  assert.ok(!alerts(env2).some((a) => a.category === "coverage_latest"));
+});
+
+test("alerts (review): no backlog after an off/on gap: an alert left pending or partial is never sent later (stale, or sent when a device already had it)", async () => {
+  clearVapidCache();
+  const env = onEnv();
+  addSub(env, 1);
+  prime(env);
+  cov(env);
+  await tick(env, "coverage", stubFetch(429));
+  assert.equal(one(env, "SELECT status FROM push_alerts").status, "partial");
+  // Push off for 4 hours, then on: two runs, nothing sent.
+  const f = stubFetch(201);
+  assert.equal((await tick(env, "all", f, NOW + 4 * HOUR)).status, "started");
+  await tick(env, "all", f, NOW + 4 * HOUR + MIN);
+  assert.equal(f.calls.length, 0);
+  assert.deepEqual(one(env, "SELECT status, next_at FROM push_alerts"), { status: "stale", next_at: null });
+  // Off for 2.5 hours (under the resume gap): an alert decided before is past PUSH_SEND_MAX_MINUTES and never sent;
+  // one with a device already reached ends sent.
+  clearVapidCache();
+  const env2 = onEnv();
+  addSub(env2, 1);
+  addSub(env2, 2);
+  prime(env2);
+  cov(env2);
+  cov(env2);
+  await tick(env2, "coverage", stubFetch((u, n) => (n === 1 ? 201 : 429)));
+  const later = NOW + R.PUSH_SEND_MAX_MINUTES * MIN + 30 * MIN;
+  const g = stubFetch(201);
+  await tick(env2, "all", g, later);
+  assert.equal(g.calls.length, 0);
+  assert.deepEqual(alerts(env2).map((a) => a.status), ["sent", "stale"]);
+});
+
+test("alerts (review): a story whose first alert fails still reaches the phone: a later copy alerts, and a copy already folded under it is sent instead", async () => {
+  if (!PARTNER) return;
+  clearVapidCache();
+  const env = onEnv();
+  addSub(env, 1);
+  prime(env);
+  // A copy folded under a first alert that then fails is revived.
+  cov(env, { source_key: PARTNER, role: CP[PARTNER].role, story_key: "syn:story:fail" });
+  await tick(env, "coverage", stubFetch(503));
+  const better = cov(env, { story_key: "syn:story:fail", seen: iso(NOW - 4 * MIN) });
+  await tick(env, "coverage", stubFetch(503), NOW + 30_000);
+  assert.equal(one(env, "SELECT status FROM push_alerts WHERE item_id = ?", better).status, "folded");
+  await tick(env, "all", stubFetch(503), NOW + MIN);
+  const r = await tick(env, "all", stubFetch(503), NOW + 6 * MIN);
+  assert.equal(r.revived, 1);
+  const f = stubFetch(201);
+  await tick(env, "all", f, NOW + 7 * MIN);
+  assert.deepEqual((await payloads(f)).map((x) => x.p.tag), [`c${better}`]);
+  // A copy decided after the first alert failed is never folded under it.
+  const env2 = onEnv();
+  addSub(env2, 1);
+  prime(env2);
+  cov(env2, { source_key: PARTNER, role: CP[PARTNER].role, story_key: "syn:story:fail2" });
+  await tick(env2, "coverage", stubFetch(503));
+  await tick(env2, "all", stubFetch(503), NOW + MIN);
+  await tick(env2, "all", stubFetch(503), NOW + 6 * MIN);
+  assert.equal(alerts(env2)[0].status, "failed");
+  const copy = cov(env2, { story_key: "syn:story:fail2", seen: iso(NOW + 7 * MIN), published: iso(NOW + 6 * MIN) });
+  const g = stubFetch(201);
+  await tick(env2, "coverage", g, NOW + 8 * MIN);
+  assert.deepEqual((await payloads(g)).map((x) => x.p.tag), [`c${copy}`]);
+});
+
+test("alerts (review): a grade-submit run stops at its time and send budget; the next run sends the rest", async () => {
+  clearVapidCache();
+  const env = onEnv();
+  addSub(env, 1, { prefs: { coverage_latest: 0 } });
+  addSub(env, 2, { prefs: { coverage_latest: 0 } });
+  prime(env);
+  const id = cov(env);
+  grade(env, id, 80);
+  const f = stubFetch(201);
+  const r = await tick(env, "coverage-graded", f, NOW, { budgetMs: 0 });
+  assert.equal(f.calls.length, 0);
+  assert.ok(r.deferred >= 1);
+  const r2 = await tick(env, "coverage-graded", f, NOW + 1000, { sendCap: 1 });
+  assert.equal(f.calls.length, 1);
+  assert.ok(r2.deferred >= 1);
+  await tick(env, "all", f, NOW + MIN);
+  assert.deepEqual(f.calls.map((c) => c.u).sort(), [EP(1), EP(2)]);
+  assert.equal(one(env, "SELECT status FROM push_alerts").status, "sent");
+});
+
+test("alerts (review): an alert whose older story-mate another run is sending right now waits for the next run, then folds", async () => {
+  clearVapidCache();
+  const env = onEnv();
+  addSub(env, 1);
+  prime(env);
+  const a1 = cov(env), a2 = cov(env);
+  const ins = env.DB.db.prepare(`INSERT INTO push_alerts (category, item_id, status, story_ids, payload, attempts, next_at, lease, created_at)
+    VALUES ('coverage_latest', ?, 'pending', ?, ?, 0, ?, ?, ?)`);
+  const pay = (id) => JSON.stringify({ v: 2, title: "TST · New", body: "Testco synthetic", url: `/p/item?kind=coverage&id=${id}`, tag: `c${id}`, renotify: true });
+  ins.run(a1, "[]", pay(a1), iso(NOW + 2 * MIN), "syn-lease", iso(NOW - MIN)); // being sent by another run
+  ins.run(a2, JSON.stringify([a1]), pay(a2), iso(NOW - MIN), null, iso(NOW - MIN));
+  const f = stubFetch(201);
+  const r = await tick(env, "all", f);
+  assert.equal(f.calls.length, 0);
+  assert.equal(r.deferred, 1);
+  env.DB.db.prepare("UPDATE push_alerts SET status = 'sent', lease = NULL, next_at = NULL WHERE item_id = ?").run(a1);
+  await tick(env, "all", f, NOW + MIN);
+  assert.equal(f.calls.length, 0);
+  assert.equal(one(env, "SELECT status FROM push_alerts WHERE item_id = ?", a2).status, "folded");
 });

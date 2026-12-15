@@ -24,8 +24,15 @@ export const PUSH_FRESH_HOURS = 72;
 export const PUSH_MAX_LAG_HOURS = 72;
 export const PUSH_UNDATED_LATEST_MINUTES = 60;
 // Runaway guards only: none binds in normal flow, and anything they hold is counted in GET /v1/ops.
-export const PUSH_DEVICE_DAILY_GUARD = 300;     // sends a device per UTC day; over it, held (never sent) and counted
+export const PUSH_DEVICE_DAILY_GUARD = 2000;    // sends a device per UTC day; over it, held (never sent) and counted
 export const PUSH_SENDS_PER_RUN = 100;          // send attempts a run; the rest wait for the next run (deferred, never dropped)
+// A grade-submit run works after its response (ctx.waitUntil): it starts no new send after this long or this many sends,
+// and leaves the rest to the next run (deferred, never dropped).
+export const PUSH_GRADED_BUDGET_MS = 15_000;
+export const PUSH_GRADED_SENDS = 25;
+// An alert not finished this long after it was decided (push off meanwhile, or no run) is never sent: it ends 'sent' when
+// a device already got it, else 'stale'. Retries take about 21 minutes (RETRY_MINUTES), so this never binds otherwise.
+export const PUSH_SEND_MAX_MINUTES = 120;
 export const PUSH_IDS_PER_CALL = 100;           // candidate ids a feed call per category; the rest wait for the next run
 export const PUSH_WATCH_MINUTES = 30;           // a candidate whose feed read keeps failing is retried this long
 export const PUSH_RESUME_MINUTES = 180;         // a gap longer than this (push off, or no run) starts again from now

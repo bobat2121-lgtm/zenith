@@ -212,7 +212,7 @@ test("push: four tests in one UTC day give 202, 202, 202, 429; at 00:00Z the nex
     assert.deepEqual(got, [202, 202, 202, 429]);
     const f = stubFetch(201);
     clearVapidCache();
-    const out = await pushTick(env, DEPS, { now: day + 5 * 60_000, scope: "tests", fetchImpl: f });
+    const out = await pushTick(env, DEPS, { now: day + 5 * 60_000, clock: () => day + 5 * 60_000, scope: "tests", fetchImpl: f });
     assert.equal(out.tests, 3);
     assert.deepEqual(f.calls.map((c) => c.u), [EP(1), EP(1), EP(1)], "only the person's live subscription");
     const p = await decrypt(new Uint8Array(f.calls[0].init.body), mine);
@@ -237,13 +237,13 @@ test("push: at most 3 tests a tick; a test queued more than an hour before the t
   q.run(iso(NOW - (PUSH_TEST_MAX_AGE_MINUTES + 1) * 60_000));
   for (let i = 0; i < 3; i++) q.run(iso(NOW - 2 * 60_000));
   const f = stubFetch(201);
-  const out = await pushTick(env, DEPS, { now: NOW, scope: "tests", fetchImpl: f });
+  const out = await pushTick(env, DEPS, { now: NOW, clock: () => NOW, scope: "tests", fetchImpl: f });
   assert.equal(out.tests, 3, "3 a tick");
   assert.equal(f.calls.length, 1, "only the fresh test is sent");
   assert.deepEqual(rows(env, "SELECT status, sent_at FROM push_tests ORDER BY id"), [
     { status: "failed", sent_at: null }, { status: "failed", sent_at: null }, { status: "sent", sent_at: iso(NOW) },
     { status: "pending", sent_at: null }, { status: "pending", sent_at: null }]);
-  await pushTick(env, DEPS, { now: NOW + 5 * 60_000, scope: "tests", fetchImpl: f });
+  await pushTick(env, DEPS, { now: NOW + 5 * 60_000, clock: () => NOW + 5 * 60_000, scope: "tests", fetchImpl: f });
   assert.equal(f.calls.length, 3);
   assert.deepEqual(rows(env, "SELECT status FROM push_tests ORDER BY id").map((r) => r.status), ["failed", "failed", "sent", "sent", "sent"]);
 });
@@ -269,7 +269,7 @@ test("push: a 307 answer is a failure and is never followed; an endpoint edited 
   await addSub(env, 1);
   env.DB.db.prepare("INSERT INTO push_tests (actor, created_at, status) VALUES ('access:0000000000000000', ?, 'pending')").run(iso(NOW - 60_000));
   const f = stubFetch(307);
-  await pushTick(env, DEPS, { now: NOW, scope: "tests", fetchImpl: f });
+  await pushTick(env, DEPS, { now: NOW, clock: () => NOW, scope: "tests", fetchImpl: f });
   assert.equal(f.calls.length, 1, "one request, no redirect followed");
   assert.equal(one(env, "SELECT last_status FROM push_subs").last_status, 307);
   assert.equal(one(env, "SELECT status FROM push_tests").status, "failed");
@@ -278,7 +278,7 @@ test("push: a 307 answer is a failure and is never followed; an endpoint edited 
   env2.DB.db.prepare("UPDATE push_subs SET endpoint = 'https://push.example.com/x'").run();
   env2.DB.db.prepare("INSERT INTO push_tests (actor, created_at, status) VALUES ('access:0000000000000000', ?, 'pending')").run(iso(NOW - 60_000));
   const g = stubFetch(201);
-  await pushTick(env2, DEPS, { now: NOW, scope: "tests", fetchImpl: g });
+  await pushTick(env2, DEPS, { now: NOW, clock: () => NOW, scope: "tests", fetchImpl: g });
   assert.equal(g.calls.length, 0);
   assert.equal(one(env2, "SELECT status FROM push_tests").status, "failed");
 });
@@ -346,11 +346,11 @@ test("push (P14): console output over subscribe, a 404, a 429, a timeout, a test
       await routeCall(env, "/p/api/push/subscribe", { json: { endpoint: EP(9), keys: { p256dh: k.p256dh, auth: k.auth } } });
       await routeCall(env, "/p/api/push/test", { json: {} });
       for (let i = 0; i < 3; i++) await addSub(env, 20 + i, { actor: "user:owner" });
-      assert.equal((await pushTick(env, DEPS, { now: NOW - 60_000, scope: "all", fetchImpl: stubFetch(201) })).status, "started");
+      assert.equal((await pushTick(env, DEPS, { now: NOW - 60_000, clock: () => NOW - 60_000, scope: "all", fetchImpl: stubFetch(201) })).status, "started");
       for (let i = 0; i < 3; i++) await addItem(env.DB, { ticker: "TSTQ", title: `${SECRET_TITLE} ${i}`, nm_first_seen: iso(NOW - 60_000) });
       let n = 0;
       const f = stubFetch(() => [404, 429, "throw", 201][n++ % 4]);
-      const r = await pushTick(env, DEPS, { now: NOW, scope: "all", fetchImpl: f });
+      const r = await pushTick(env, DEPS, { now: NOW, clock: () => NOW, scope: "all", fetchImpl: f });
       assert.ok(f.calls.length >= 3, "the tick sent alerts");
       console.log("push", JSON.stringify(r));
       // A broken table makes a route fail: its log line names the route only.

@@ -125,6 +125,7 @@ import { rareRoute } from "./rarity.js";
 import { briefStoreTick } from "./brief-store.js";
 // Phone alerts (web push, migrations 0024 and 0058), shipped off: the stage returns "off" with no D1 call.
 import { pushTick, pushReady } from "./push.js";
+import { PUSH_GRADED_BUDGET_MS, PUSH_GRADED_SENDS } from "./push-rules.js";
 import { pushOn } from "./push-routes.js";
 // Phase 3: the portal (portal.js): /p/* behind its own gate, /s/* public install files.
 import { portal } from "./portal.js";
@@ -1036,9 +1037,13 @@ export const feedHandlers = (env) => ledgerDeps(env).feeds;
 const pushDeps = (env) => ({ feeds: feedHandlers(env) });
 // After a grade is stored (or a test is queued), the alert work runs in the same request, after the response, through
 // ctx.waitUntil; never with push off, and never without a ctx (the next cron tick is the fallback). Never throws.
-async function pushStage(env, now, scope) {
+// Every stage runs on the wall time when it starts (Date.now(), never the cron's scheduledTime: a stage late in a tick
+// must not stamp leases and claims minutes in the past). A grade-submit run starts no new send after
+// PUSH_GRADED_BUDGET_MS or PUSH_GRADED_SENDS sends, so it ends well inside the time a response's waitUntil is kept;
+// the next run sends the rest.
+async function pushStage(env, scope) {
   try {
-    const r = await pushTick(env, pushDeps(env), { now, scope });
+    const r = await pushTick(env, pushDeps(env), { now: Date.now(), scope });
     if (r.status !== "off") console.log("push", scope, JSON.stringify(r));
   } catch (e) {
     console.error("push failed", scope, e?.name || "Error");
@@ -1046,7 +1051,8 @@ async function pushStage(env, now, scope) {
 }
 function pushSoon(env, ctx, scope) {
   if (!pushOn(env) || !ctx || typeof ctx.waitUntil !== "function") return;
-  ctx.waitUntil(pushTick(env, pushDeps(env), { now: Date.now(), scope })
+  const limits = scope === "tests" ? {} : { budgetMs: PUSH_GRADED_BUDGET_MS, sendCap: PUSH_GRADED_SENDS };
+  ctx.waitUntil(pushTick(env, pushDeps(env), { now: Date.now(), scope, ...limits })
     .then((r) => { if (r.status !== "off") console.log("push", scope, JSON.stringify(r)); })
     .catch((e) => console.error("push failed", scope, e?.name || "Error")));
 }
@@ -1232,7 +1238,7 @@ export default {
       }
       try { console.log("ingest", JSON.stringify(await ingest(env))); } catch (e) { console.error("ingest failed", e?.stack || e); }
       // Phone alerts, Latest: right after the stage that queued the items (push.js); off: no statement and no log.
-      if (pushOn(env)) await pushStage(env, event.scheduledTime, "coverage");
+      if (pushOn(env)) await pushStage(env, "coverage");
       // Delivery before enrich: a slow excerpt or PDF read must never cost a tick's Lead pushes.
       try { console.log("delivery", JSON.stringify(await deliveryTick(env, COVERED))); } catch (e) { console.error("delivery failed", e?.stack || e); }
       try { console.log("enrich", JSON.stringify(await enrich(env))); } catch (e) { console.error("enrich failed", e?.stack || e); }
@@ -1240,7 +1246,7 @@ export default {
       try { console.log("bill lines", JSON.stringify(await billLinesPass(env))); } catch (e) { console.error("bill lines failed", e?.stack || e); }
       // Auxiliary names last, on their own: coverage is always served first.
       try { console.log("aux ingest", JSON.stringify(await ingestAux(env))); } catch (e) { console.error("aux ingest failed", e?.stack || e); }
-      if (pushOn(env)) await pushStage(env, event.scheduledTime, "aux");
+      if (pushOn(env)) await pushStage(env, "aux");
       // Phase 0 gates: war.gov digests get their text from the bulletin feed (wargov.js).
       try { console.log("wargov excerpts", JSON.stringify(await enrichAuxWargov(env))); } catch (e) { console.error("wargov excerpts failed", e?.stack || e); }
       // Phase 2: orphaned story copies, once a UTC day on the 00:00-00:04 tick (budget.js storyOrphans).
@@ -1257,7 +1263,7 @@ export default {
       // Phase 3 Part E: the 07:00 ET brief, stored once a weekday (brief-store.js); no D1 call outside Mon-Fri 07:00-09:59 ET.
       try { console.log("brief store", JSON.stringify(await briefStoreTick(env, COVERED, { now: event.scheduledTime }))); } catch (e) { console.error("brief store failed", e?.stack || e); }
       // Phone alerts (push.js): everything once more (grades, releases, retries, tests); off until PUSH_ENABLED and the VAPID secrets are set.
-      try { console.log("push", JSON.stringify(await pushTick(env, pushDeps(env), { now: event.scheduledTime, scope: "all" }))); } catch (e) { console.error("push failed", e?.name || "Error"); }
+      try { console.log("push", JSON.stringify(await pushTick(env, pushDeps(env), { now: Date.now(), scope: "all" }))); } catch (e) { console.error("push failed", e?.name || "Error"); }
       // SEC party extraction into the expansion queue (Part B), last: it takes the
       // SEC lease after the excerpt pass has finished, and stops on 403/429.
       try { console.log("sec parties", JSON.stringify(await secParties(env))); } catch (e) { console.error("sec parties failed", e?.stack || e); }

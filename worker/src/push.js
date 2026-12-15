@@ -15,16 +15,22 @@
 //   tests       queued test notifications, each to its own person's devices.
 // Callable from the cron (right after each ingest stage, scope coverage or aux, and once more at the end, scope all) and
 // from the grade-submit requests (scope coverage-graded or aux-graded, through ctx.waitUntil), every minute and at once:
-// cursors only move forward, a category's decisions take a short lease in meta, an alert's sending takes a lease on its
-// row, and every send needs its own claim. Runaway guards only (push-rules.js): nothing narrows what reaches the owner.
-// No backlog: the first run, or a gap over PUSH_RESUME_MINUTES, starts from now.
+// cursors only move forward (after the candidates are written), a category's decisions take a short lease in meta, an
+// alert's sending takes a lease on its row (renewed while it sends), and every send needs its own claim. Leases and claims
+// are stamped with the run's clock (wall time; `now` is the run's reference time for freshness and the cursors), so a run
+// that started late never mistakes another run's live lease or claim for an abandoned one.
+// Runaway guards only (push-rules.js): nothing narrows what reaches the owner.
+// No backlog: the first run, or a gap over PUSH_RESUME_MINUTES, starts from now, and an alert not finished within
+// PUSH_SEND_MAX_MINUTES of its decision is never sent. A Latest category that no device wanted, then is turned on, only
+// alerts items that arrive from then on (push_want_<category> in meta: the arrival cursor when it was turned on), so a
+// grade never sends "New" for an item that was already on Latest.
 // Logs (written by the caller) carry counts only: never an item, a title, an endpoint, a key or a JWT.
 import { pushOn, allowedEndpoint, PUSH_SUBS_PER_ACTOR } from "./push-routes.js";
 import { sendPush, vapidKeysMatch, validSubject } from "./webpush.js";
 import { feedQuery } from "./portal-feed.js";
 import {
   CATEGORIES, PUSH_DEFAULTS, prefsOf, freshFor, alertPayload, storyIds, topicOf, PUSH_DEVICE_DAILY_GUARD, PUSH_SENDS_PER_RUN,
-  PUSH_IDS_PER_CALL, PUSH_WATCH_MINUTES, PUSH_RESUME_MINUTES, RETRY_MINUTES, MAX_ATTEMPTS, SHOW_SCORE,
+  PUSH_IDS_PER_CALL, PUSH_WATCH_MINUTES, PUSH_RESUME_MINUTES, PUSH_SEND_MAX_MINUTES, RETRY_MINUTES, MAX_ATTEMPTS, SHOW_SCORE,
 } from "./push-rules.js";
 
 export { PUSH_FRESH_HOURS, PUSH_MAX_LAG_HOURS } from "./push-rules.js";
@@ -35,7 +41,8 @@ const SCAN_LIMIT = 500;
 const RELEASE_LIMIT = 200;
 const DUE_LIMIT = 50;
 const DEVICES_MAX = 250;
-const LEASE_MS = 120_000;          // an alert's send lease, and when a claimed send counts as abandoned
+const LEASE_MS = 120_000;          // an alert's send lease (renewed while it sends), and when a claimed send counts as abandoned
+const RENEW_MS = 30_000;           // a sending run renews its alert lease when it is older than this
 const DECIDE_LEASE_MS = 60_000;    // a category's decide lease
 const TEST_CLAIM_MS = 600_000;
 const STORY_DAYS = 7;
@@ -47,6 +54,9 @@ const PIPES = {
   aux: { items: "aux_items", grades: "aux_grades", c: "a" },
 };
 const CURSOR_KEYS = ["push_c_item", "push_a_item", "push_c_grade", "push_a_grade", "push_c_rel", "push_a_rel", "push_seen_at"];
+// A Latest category's mark: the arrival cursor when a device first wanted it ('' while none does).
+const MARK = { coverage: "push_want_coverage_latest", aux: "push_want_aux_latest" };
+const MARK_KEYS = Object.values(MARK);
 
 const iso = (ms) => new Date(ms).toISOString();
 const utcDayStart = (ms) => `${iso(ms).slice(0, 10)}T00:00:00.000Z`;
@@ -60,9 +70,14 @@ const relParts = (v) => { const [at = "", id = "0"] = String(v || "").split("|")
 
 // SQL (named for the plan tests).
 export const SQL = {
-  cursors: `SELECT key, value FROM meta WHERE key IN (${CURSOR_KEYS.map((k) => `'${k}'`).join(", ")})`,
+  cursors: `SELECT key, value FROM meta WHERE key IN (${[...CURSOR_KEYS, ...MARK_KEYS].map((k) => `'${k}'`).join(", ")})`,
   maxIds: "SELECT (SELECT MAX(id) FROM items) AS ci, (SELECT MAX(id) FROM aux_items) AS ai, (SELECT MAX(id) FROM grades) AS cg, (SELECT MAX(id) FROM aux_grades) AS ag",
-  setCursor: "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+  // Writes only when the value changes (a run with no device rewrites nothing that stayed the same).
+  setCursor: "INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET value = excluded.value WHERE meta.value IS NOT excluded.value",
+  // A time-like cursor (the release cursor, push_seen_at): moved only when it is older than ?3 (at most once a minute).
+  setOlder: "INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET value = excluded.value WHERE meta.value < ?3",
+  markSet: "INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET value = excluded.value WHERE meta.value = ''",
+  markRead: "SELECT value FROM meta WHERE key = ?",
   advanceInt: "UPDATE meta SET value = ?1 WHERE key = ?2 AND CAST(value AS INTEGER) < CAST(?1 AS INTEGER)",
   advanceText: "UPDATE meta SET value = ?1 WHERE key = ?2 AND value < ?1",
   seen: "UPDATE meta SET value = ?1 WHERE key = 'push_seen_at' AND value < ?2",
@@ -84,20 +99,35 @@ export const SQL = {
      AND NOT EXISTS (SELECT 1 FROM push_alerts a WHERE a.universe_id = 'u1' AND a.category = ?1 AND a.item_id = w.item_id)
     ORDER BY w.until_at LIMIT ${PUSH_IDS_PER_CALL}`,
   unwatch: "DELETE FROM push_watch WHERE universe_id = 'u1' AND category = ?1 AND item_id IN (SELECT value FROM json_each(?2)) AND added_at <= ?3",
-  story: `SELECT a.id FROM push_alerts a WHERE a.universe_id = 'u1' AND a.category = ?1 AND a.status NOT IN ('stale') AND a.created_at >= ?2
+  // A story is taken only by an alert that is reaching (or reached) a phone: a failed, held, stale or 'none' one never
+  // silences a later copy.
+  story: `SELECT a.id FROM push_alerts a WHERE a.universe_id = 'u1' AND a.category = ?1 AND a.status IN ('pending','partial','sent') AND a.created_at >= ?2
      AND (a.item_id IN (SELECT value FROM json_each(?3))
           OR EXISTS (SELECT 1 FROM json_each(a.story_ids) j WHERE j.value IN (SELECT value FROM json_each(?3))))
     ORDER BY a.id LIMIT 1`,
-  storySent: `SELECT a.id FROM push_alerts a WHERE a.universe_id = 'u1' AND a.category = ?1 AND a.id != ?2 AND a.status IN ('sent','partial') AND a.created_at >= ?3
+  // At send time: a story-mate already sent (this one folds), or an older story-mate being sent right now by another run
+  // (this one waits for the next run; the older one never waits for a newer one, so two never wait for each other).
+  storySent: `SELECT a.id, a.status FROM push_alerts a WHERE a.universe_id = 'u1' AND a.category = ?1 AND a.id != ?2 AND a.created_at >= ?3
+     AND (a.status IN ('sent','partial') OR (a.status = 'pending' AND a.id < ?2 AND a.lease IS NOT NULL AND a.next_at > ?5))
      AND (a.item_id IN (SELECT value FROM json_each(?4))
           OR EXISTS (SELECT 1 FROM json_each(a.story_ids) j WHERE j.value IN (SELECT value FROM json_each(?4))))
-    ORDER BY a.id LIMIT 1`,
+    ORDER BY a.status = 'pending', a.id LIMIT 1`,
   insertAlert: `INSERT INTO push_alerts (universe_id, category, item_id, status, grade_id, score, band, story_ids, story_of, payload, payload_score,
       attempts, next_at, created_at) VALUES ('u1', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
     ON CONFLICT (universe_id, category, item_id) DO NOTHING`,
   due: `SELECT id, category, item_id, story_ids, payload, payload_score, attempts, created_at FROM push_alerts
-    WHERE status IN ('pending','partial') AND next_at <= ? ORDER BY next_at, id LIMIT ${DUE_LIMIT}`,
+    WHERE status IN ('pending','partial') AND next_at <= ?1 AND created_at >= ?2 ORDER BY next_at, id LIMIT ${DUE_LIMIT}`,
   lease: "UPDATE push_alerts SET lease = ?1, next_at = ?2 WHERE id = ?3 AND status IN ('pending','partial') AND next_at <= ?4",
+  renew: "UPDATE push_alerts SET next_at = ?1 WHERE id = ?2 AND lease = ?3",
+  // Alerts decided before ?1 and still not finished are never sent: 'sent' when a device already got them, else 'stale'.
+  // A live lease (another run sending it now) is left alone.
+  expire: `UPDATE push_alerts SET status = CASE WHEN EXISTS (SELECT 1 FROM push_alert_sends s WHERE s.alert_id = push_alerts.id
+      AND s.status BETWEEN 200 AND 299) THEN 'sent' ELSE 'stale' END, next_at = NULL, lease = NULL
+    WHERE status IN ('pending','partial') AND created_at < ?1 AND (lease IS NULL OR next_at <= ?2)`,
+  // An alert that reached no phone (failed, held or none) hands its story to the newest copy folded under it.
+  revive: `UPDATE push_alerts SET status = 'pending', story_of = NULL, next_at = ?1, attempts = 0, lease = NULL
+    WHERE id = (SELECT id FROM push_alerts WHERE story_of = ?2 AND status = 'folded' AND payload IS NOT NULL AND created_at >= ?3
+      ORDER BY id DESC LIMIT 1)`,
   free: "UPDATE push_alerts SET lease = NULL, next_at = ?1 WHERE id = ?2 AND lease = ?3",
   fold: "UPDATE push_alerts SET status = 'folded', story_of = ?1, next_at = NULL, lease = NULL WHERE id = ?2 AND lease = ?3",
   finish: "UPDATE push_alerts SET status = ?1, attempts = ?2, next_at = ?3, sent_at = ?4, lease = NULL WHERE id = ?5 AND lease = ?6",
@@ -109,7 +139,7 @@ export const SQL = {
      AND attempts < ${MAX_ATTEMPTS}`,
   hold: "UPDATE push_alert_sends SET status = -2, held = 'guard', at = ? WHERE alert_id = ? AND sub_id = ?",
   sent: "UPDATE push_alert_sends SET status = ?, attempts = attempts + 1, at = ? WHERE alert_id = ? AND sub_id = ?",
-  sendsOf: "SELECT status, attempts, held FROM push_alert_sends WHERE alert_id = ? LIMIT 1000",
+  sendsOf: "SELECT sub_id, status, attempts, held FROM push_alert_sends WHERE alert_id = ? LIMIT 1000",
   tests: `SELECT id, actor, created_at, sent_at FROM push_tests WHERE status = 'pending' ORDER BY id LIMIT ${PUSH_TESTS_PER_TICK}`,
   testFail: "UPDATE push_tests SET status = 'failed', sent_at = NULL WHERE id = ? AND status = 'pending'",
   testClaim: "UPDATE push_tests SET sent_at = ? WHERE id = ? AND status = 'pending' AND sent_at IS NULL",
@@ -152,13 +182,15 @@ async function sendOne(env, sub, payload, { fetchImpl, now, topic, counts }) {
 const all = async (env, sql, ...b) => (await env.DB.prepare(sql).bind(...b).all()).results || [];
 const run = async (env, sql, ...b) => (await env.DB.prepare(sql).bind(...b).run())?.meta?.changes ?? 0;
 
-// Every cursor to "now": the newest ids and the release time.
-async function startCursors(env, now) {
+// Every cursor to "now": the newest ids and the release time, and no Latest mark (the next run with a device sets it).
+// A value that did not change is not rewritten, and the time-like ones move at most once a minute.
+async function startCursors(env, at) {
   const m = (await env.DB.prepare(SQL.maxIds).first()) || {};
-  const t = iso(now);
-  const set = [["push_c_item", m.ci], ["push_a_item", m.ai], ["push_c_grade", m.cg], ["push_a_grade", m.ag]].map(([k, v]) => [k, String(Number(v) || 0)]);
-  set.push(["push_c_rel", relKey(t, 0)], ["push_a_rel", relKey(t, 0)], ["push_seen_at", t]);
-  for (const [k, v] of set) await run(env, SQL.setCursor, k, v);
+  const t = iso(at), older = iso(at - MIN);
+  for (const [k, v] of [["push_c_item", m.ci], ["push_a_item", m.ai], ["push_c_grade", m.cg], ["push_a_grade", m.ag]]) await run(env, SQL.setCursor, k, String(Number(v) || 0));
+  for (const k of MARK_KEYS) await run(env, SQL.setCursor, k, "");
+  for (const k of ["push_c_rel", "push_a_rel"]) await run(env, SQL.setOlder, k, relKey(t, 0), relKey(older, 0));
+  await run(env, SQL.setOlder, "push_seen_at", t, older);
 }
 
 // The live devices and their choices.
@@ -172,41 +204,68 @@ async function loadDevices(env) {
   return [...by.values()].slice(0, DEVICES_MAX).map((d) => ({ id: d.id, created_at: d.created_at, prefs: prefsOf(d.rows) }));
 }
 
-// Step 3: candidates from arrivals, releases and grades, into push_watch for the categories some device wants.
-async function scan(env, pipeline, kinds, cur, wanted, now, counts) {
+// The Latest marks: set to the arrival cursor this run started from when a device first wants the category, cleared when
+// none does (writes only on a change). -> { coverage, aux }: the mark, or null while not wanted.
+async function latestMarks(env, cur, wanted) {
+  const out = {};
+  for (const [p, key] of Object.entries(MARK)) {
+    const on = wanted.has(`${p}_latest`);
+    const have = cur[key] == null ? "" : String(cur[key]);
+    if (!on) {
+      if (have !== "") await run(env, SQL.setCursor, key, "");
+      out[p] = null;
+      continue;
+    }
+    if (have !== "") { out[p] = Number(have) || 0; continue; }
+    await run(env, SQL.markSet, key, String(Number(cur[`push_${PIPES[p].c}_item`]) || 0));
+    out[p] = Number((await env.DB.prepare(SQL.markRead).bind(key).first())?.value) || 0;
+  }
+  return out;
+}
+
+// Step 3: candidates from arrivals, releases and grades, into push_watch for the categories some device wants. The
+// cursors move only after the candidates are written, so a run that stops in between repeats them (harmless: the watch is
+// an upsert and an item with an alert row is never watched again) instead of losing them.
+async function scan(env, pipeline, kinds, cur, wanted, marks, at, counts) {
   const P = PIPES[pipeline];
   const latest = [], foryou = [];
+  const advance = [];
   if (kinds.arrivals) {
     const key = `push_${P.c}_item`;
     const rows = await all(env, SQL.arrivals(P.items), Number(cur[key]) || 0);
     for (const r of rows) if (r.state !== "skipped" && !(r.admit != null && r.released_at == null)) latest.push(r.id);
-    if (rows.length) await run(env, SQL.advanceInt, String(rows[rows.length - 1].id), key);
+    if (rows.length) advance.push([SQL.advanceInt, String(rows[rows.length - 1].id), key]);
   }
   if (kinds.released) {
     const key = `push_${P.c}_rel`;
     const c = relParts(cur[key]);
     const rows = await all(env, SQL.released(P.items), c.at, c.id);
     for (const r of rows) latest.push(r.id);
-    if (rows.length) { const last = rows[rows.length - 1]; await run(env, SQL.advanceText, relKey(last.released_at, last.id), key); }
+    if (rows.length) { const last = rows[rows.length - 1]; advance.push([SQL.advanceText, relKey(last.released_at, last.id), key]); }
   }
   if (kinds.graded) {
     const key = `push_${P.c}_grade`;
     const rows = await all(env, SQL.graded(P.grades), Number(cur[key]) || 0);
     const items = [...new Set(rows.map((r) => Number(r.item_id)))];
     foryou.push(...items);
-    latest.push(...items);
-    // A grade can bring another card of the story out (a low wide-net card kept by a copy graded 40+), and a duplicate's
-    // original may change its card: those items are asked too.
-    for (const r of rows) { const d = Number(r.dup_of); if (Number.isSafeInteger(d) && d > 0) latest.push(d); }
-    if (items.length && wanted.has(`${pipeline}_latest`)) {
+    // Latest from a grade: a grade can bring a card out from behind the wide-net row (a low wide-net card kept by a copy
+    // graded 40+), and a duplicate's original may change its card, so those items are asked too, but only items that
+    // arrived after the category was wanted (the mark): one that arrived before it was already on Latest, or was asked
+    // then, and is never "New" now.
+    const mark = marks[pipeline];
+    if (mark != null) {
+      const after = (id) => id > mark;
+      const late = [...items];
+      for (const r of rows) { const d = Number(r.dup_of); if (Number.isSafeInteger(d) && d > 0) late.push(d); }
       for (let i = 0; i < items.length; i += 100) {
-        const sib = await all(env, SQL.siblings(P.items), JSON.stringify(items.slice(i, i + 100)), iso(now - STORY_DAYS * DAY));
-        latest.push(...sib.map((r) => r.id));
+        const sib = await all(env, SQL.siblings(P.items), JSON.stringify(items.slice(i, i + 100)), iso(at - STORY_DAYS * DAY));
+        late.push(...sib.map((r) => Number(r.id)));
       }
+      latest.push(...late.filter(after));
     }
-    if (rows.length) await run(env, SQL.advanceInt, String(rows[rows.length - 1].id), key);
+    if (rows.length) advance.push([SQL.advanceInt, String(rows[rows.length - 1].id), key]);
   }
-  const until = iso(now + PUSH_WATCH_MINUTES * MIN);
+  const until = iso(at + PUSH_WATCH_MINUTES * MIN);
   const stamp = new Date().toISOString();
   for (const [cat, ids] of [[`${pipeline}_latest`, latest], [`${pipeline}_foryou`, foryou]]) {
     const uniq = [...new Set(ids)];
@@ -214,6 +273,7 @@ async function scan(env, pipeline, kinds, cur, wanted, now, counts) {
     await run(env, SQL.watch, cat, until, stamp, JSON.stringify(uniq));
     counts.watched += uniq.length;
   }
+  for (const [sql, v, key] of advance) await run(env, sql, v, key);
 }
 
 async function readCards(res) {
@@ -222,13 +282,15 @@ async function readCards(res) {
   return j && Array.isArray(j.items) ? j.items : null;
 }
 
-// Step 4: ask the feed about one category's candidates and decide each card that came back.
-async function decide(env, deps, cat, now, counts) {
+// Step 4: ask the feed about one category's candidates and decide each card that came back. The lease is taken only
+// when there is something to decide.
+async function decide(env, deps, cat, now, clock, counts) {
+  if (!(await all(env, SQL.watched, cat.key, iso(clock()))).length) return;
   const leaseKey = `push_decide_${cat.key}`;
-  const mine = `${iso(now)}|${token()}`;
-  if ((await run(env, SQL.decideLease, leaseKey, mine, iso(now - DECIDE_LEASE_MS))) !== 1) { counts.decide_busy++; return; }
+  const mine = `${iso(clock())}|${token()}`;
+  if ((await run(env, SQL.decideLease, leaseKey, mine, iso(clock() - DECIDE_LEASE_MS))) !== 1) { counts.decide_busy++; return; }
   try {
-    const ids = (await all(env, SQL.watched, cat.key, iso(now))).map((r) => Number(r.item_id));
+    const ids = (await all(env, SQL.watched, cat.key, iso(clock()))).map((r) => Number(r.item_id));
     if (!ids.length) return;
     const feed = deps?.feeds?.[cat.pipeline];
     const readAt = new Date().toISOString();
@@ -237,22 +299,21 @@ async function decide(env, deps, cat, now, counts) {
     catch { cards = null; }
     if (!cards) { counts.feed_failed++; return; }
     const set = new Set(ids);
-    const t = iso(now);
     for (const card of cards) {
       const id = Number(card?.item_id);
       if (!set.has(id)) continue;
       set.delete(id);
+      const t = iso(clock());
       const story = storyIds(card);
       const g = cat.mode === "foryou" ? [card.grade_id ?? null, card.score ?? null, card.band ?? null] : [null, null, null];
       let status = "pending", storyOf = null, payload = null, scored = null;
       if (!freshFor(cat.mode, card, now)) status = "stale";
       else {
-        const hit = await env.DB.prepare(SQL.story).bind(cat.key, iso(now - STORY_DAYS * DAY), JSON.stringify([id, ...story])).first();
+        const hit = await env.DB.prepare(SQL.story).bind(cat.key, iso(clock() - STORY_DAYS * DAY), JSON.stringify([id, ...story])).first();
         if (hit) { status = "folded"; storyOf = hit.id; }
-        else {
-          payload = JSON.stringify(alertPayload(cat.key, card));
-          scored = cat.mode === "foryou" ? JSON.stringify(alertPayload(cat.key, card, { score: true })) : null;
-        }
+        // A folded alert keeps its text too: if the alert it folds under never reaches a phone, it is sent instead.
+        payload = JSON.stringify(alertPayload(cat.key, card));
+        scored = cat.mode === "foryou" ? JSON.stringify(alertPayload(cat.key, card, { score: true })) : null;
       }
       const changed = await run(env, SQL.insertAlert, cat.key, id, status, ...g, JSON.stringify(story), storyOf, payload, scored,
         status === "pending" ? t : null, t);
@@ -268,76 +329,96 @@ async function decide(env, deps, cat, now, counts) {
   }
 }
 
-// Step 5: send the due alerts.
-async function sendDue(env, devices, now, { fetchImpl, counts }) {
-  const due = await all(env, SQL.due, iso(now));
+// Step 5: send the due alerts. Every lease and claim time is the run's clock at that moment, never the run's start.
+// over() is true once the run has used its time budget (a grade-submit run): no new send starts, the rest wait.
+async function sendDue(env, devices, { fetchImpl, counts, clock, sendCap, over }) {
+  const due = await all(env, SQL.due, iso(clock()), iso(clock() - PUSH_SEND_MAX_MINUTES * MIN));
   if (!due.length) return;
-  const t = iso(now);
-  const day = new Map((await all(env, SQL.dayCounts, utcDayStart(now))).map((r) => [Number(r.sub_id), Number(r.n) || 0]));
-  let budget = PUSH_SENDS_PER_RUN;
+  const day = new Map((await all(env, SQL.dayCounts, utcDayStart(clock()))).map((r) => [Number(r.sub_id), Number(r.n) || 0]));
+  let budget = sendCap;
   const subCache = new Map();
   for (const a of due) {
-    if (budget <= 0) { counts.deferred++; continue; }
+    if (budget <= 0 || over()) { counts.deferred++; continue; }
     const lease = token();
-    if ((await run(env, SQL.lease, lease, iso(now + LEASE_MS), a.id, t)) !== 1) continue;
-    // One alert per story: an alert not yet sent whose story another alert of its category already sent is folded.
+    let leasedAt = clock();
+    if ((await run(env, SQL.lease, lease, iso(leasedAt + LEASE_MS), a.id, iso(leasedAt))) !== 1) continue;
+    // One alert per story: an alert not yet sent whose story another alert of its category already sent is folded; one
+    // whose older story-mate another run is sending right now waits for the next run.
     if (Number(a.attempts) === 0) {
       let story = [];
       try { story = JSON.parse(a.story_ids || "[]"); } catch { story = []; }
-      const hit = await env.DB.prepare(SQL.storySent).bind(a.category, a.id, iso(now - STORY_DAYS * DAY), JSON.stringify([Number(a.item_id), ...story])).first();
+      const hit = await env.DB.prepare(SQL.storySent)
+        .bind(a.category, a.id, iso(clock() - STORY_DAYS * DAY), JSON.stringify([Number(a.item_id), ...story]), iso(clock())).first();
+      if (hit && hit.status === "pending") { await run(env, SQL.free, iso(clock()), a.id, lease); counts.deferred++; continue; }
       if (hit) { await run(env, SQL.fold, hit.id, a.id, lease); counts.folded++; continue; }
     }
     const targets = devices.filter((d) => d.prefs[a.category] === 1 && String(d.created_at) <= String(a.created_at));
     const missing = targets.map((d) => d.id).filter((id) => !subCache.has(id));
-    if (missing.length) for (const s of await all(env, SQL.subs(missing), ...missing)) subCache.set(s.id, s);
-    let cut = false;
+    if (missing.length) {
+      for (const id of missing) subCache.set(id, null);
+      for (const s of await all(env, SQL.subs(missing), ...missing)) subCache.set(s.id, s);
+    }
+    // Only the devices still targeted can be retried; a row of a device since revoked or turned off is final.
+    const targetIds = new Set(targets.filter((d) => subCache.get(d.id)).map((d) => Number(d.id)));
+    let cut = false, lost = false;
     for (const d of targets) {
       const sub = subCache.get(d.id);
       if (!sub) continue;
-      if (budget <= 0) { cut = true; break; }
-      let claimed = (await run(env, SQL.claim, a.id, d.id, t)) === 1;
+      if (budget <= 0 || over()) { cut = true; break; }
+      // A long run keeps its lease: renewed before a send once it is older than RENEW_MS; lost means another run has it.
+      if (clock() - leasedAt > RENEW_MS) {
+        const at = clock();
+        if ((await run(env, SQL.renew, iso(at + LEASE_MS), a.id, lease)) !== 1) { lost = true; break; }
+        leasedAt = at;
+      }
+      let claimed = (await run(env, SQL.claim, a.id, d.id, iso(clock()))) === 1;
       if (!claimed) {
         const row = await env.DB.prepare(SQL.sendRow).bind(a.id, d.id).first();
-        const abandoned = row && row.status === null && Date.parse(row.at) < now - LEASE_MS;
+        const abandoned = row && row.status === null && Date.parse(row.at) < clock() - LEASE_MS;
         if (row && row.held == null && Number(row.attempts) < MAX_ATTEMPTS && (abandoned || (row.status !== null && transient(Number(row.status))))) {
-          claimed = (await run(env, SQL.reclaim, t, a.id, d.id, row.status, row.at)) === 1;
+          claimed = (await run(env, SQL.reclaim, iso(clock()), a.id, d.id, row.status, row.at)) === 1;
         }
       }
       if (!claimed) continue;
       if ((day.get(d.id) || 0) >= PUSH_DEVICE_DAILY_GUARD) {
-        await run(env, SQL.hold, t, a.id, d.id);
+        await run(env, SQL.hold, iso(clock()), a.id, d.id);
         counts.guard_held++;
         continue;
       }
       budget--;
       const payload = JSON.parse((d.prefs[SHOW_SCORE] === 1 && a.payload_score) || a.payload);
-      const status = await sendOne(env, sub, payload, { fetchImpl, now, topic: topicOf(a.category, a.item_id), counts });
-      await run(env, SQL.sent, status, t, a.id, d.id);
+      const status = await sendOne(env, sub, payload, { fetchImpl, now: clock(), topic: topicOf(a.category, a.item_id), counts });
+      await run(env, SQL.sent, status, iso(clock()), a.id, d.id);
       day.set(d.id, (day.get(d.id) || 0) + 1);
     }
-    if (cut) { await run(env, SQL.free, t, a.id, lease); counts.deferred++; continue; }
+    if (lost) continue;
+    if (cut) { await run(env, SQL.free, iso(clock()), a.id, lease); counts.deferred++; continue; }
     // The alert's state from its send rows (whatever run wrote them).
     const rows = await all(env, SQL.sendsOf, a.id);
-    const retry = rows.filter((r) => r.held == null && Number(r.attempts) < MAX_ATTEMPTS && (r.status === null || transient(Number(r.status))));
+    const retry = rows.filter((r) => targetIds.has(Number(r.sub_id)) && r.held == null && Number(r.attempts) < MAX_ATTEMPTS
+      && (r.status === null || transient(Number(r.status))));
     const attempts = rows.reduce((m, r) => Math.max(m, Number(r.attempts) || 0), 0);
+    const t = clock();
     let status, next = null;
     if (!rows.length) status = "none";
     else if (retry.length) {
       status = "partial";
       const n = Math.max(1, Math.min(...retry.map((r) => Number(r.attempts) || 0)));
-      next = iso(now + RETRY_MINUTES[Math.min(n, RETRY_MINUTES.length) - 1] * MIN);
+      next = iso(t + RETRY_MINUTES[Math.min(n, RETRY_MINUTES.length) - 1] * MIN);
     } else if (rows.some((r) => ok2xx(Number(r.status)))) status = "sent";
     else if (rows.every((r) => r.held != null)) status = "held";
     else status = "failed";
-    await run(env, SQL.finish, status, attempts, next, status === "sent" ? t : null, a.id, lease);
+    const done = await run(env, SQL.finish, status, attempts, next, status === "sent" ? iso(t) : null, a.id, lease);
     counts[status === "partial" ? "partial" : status]++;
+    // Reached no phone: the newest copy of its story folded under it is sent instead (wide valve).
+    if (done === 1 && (status === "failed" || status === "held" || status === "none")
+      && (await run(env, SQL.revive, iso(t), a.id, iso(t - PUSH_SEND_MAX_MINUTES * MIN))) === 1) counts.revived++;
   }
 }
 
 // Step 6: queued test notifications, each to its own person's live subscriptions. A test is claimed once (its sent_at)
 // before it is sent; a claim older than TEST_CLAIM_MS (a run that died) is failed.
-async function sendTests(env, now, { fetchImpl, counts }) {
-  const t = iso(now);
+async function sendTests(env, now, { fetchImpl, counts, clock }) {
   for (const tq of await all(env, SQL.tests)) {
     const queued = Date.parse(tq.created_at || "");
     if (!Number.isFinite(queued) || queued < now - PUSH_TEST_MAX_AGE_MINUTES * MIN) {
@@ -345,37 +426,46 @@ async function sendTests(env, now, { fetchImpl, counts }) {
       continue;
     }
     if (tq.sent_at) {
-      if (Date.parse(tq.sent_at) < now - TEST_CLAIM_MS && (await run(env, SQL.testFail, tq.id)) === 1) counts.tests++;
+      if (Date.parse(tq.sent_at) < clock() - TEST_CLAIM_MS && (await run(env, SQL.testFail, tq.id)) === 1) counts.tests++;
       continue;
     }
-    if ((await run(env, SQL.testClaim, t, tq.id)) !== 1) continue;
+    if ((await run(env, SQL.testClaim, iso(clock()), tq.id)) !== 1) continue;
     let okN = 0;
-    for (const sub of await all(env, SQL.actorSubs, tq.actor)) if (ok2xx(await sendOne(env, sub, TEST_PAYLOAD, { fetchImpl, now, topic: null, counts }))) okN++;
-    await run(env, SQL.testDone, okN ? "sent" : "failed", okN ? t : null, tq.id);
+    for (const sub of await all(env, SQL.actorSubs, tq.actor)) if (ok2xx(await sendOne(env, sub, TEST_PAYLOAD, { fetchImpl, now: clock(), topic: null, counts }))) okN++;
+    await run(env, SQL.testDone, okN ? "sent" : "failed", okN ? iso(clock()) : null, tq.id);
     counts.tests++;
   }
 }
 
-// pushTick(env, deps, { now, scope, fetchImpl }) -> { status, scope, ...counts }
+// pushTick(env, deps, { now, scope, fetchImpl, clock, budgetMs, sendCap }) -> { status, scope, ...counts }
 // deps: { feeds: { coverage(qs, opts), aux(qs, opts) } } (index.js feedHandlers). scope: SCOPES.
-export async function pushTick(env, deps, { now, scope = "all", fetchImpl = globalThis.fetch } = {}) {
+// now: the run's reference time (freshness, cursors, the resume guard); callers pass the wall time when the stage runs.
+// clock: the time of each lease and claim (default: now plus the time this run has taken). budgetMs, sendCap: a
+// grade-submit run's limits (no new send after budgetMs, at most sendCap sends); the rest wait for the next run.
+export async function pushTick(env, deps, { now, scope = "all", fetchImpl = globalThis.fetch, clock = null, budgetMs = null, sendCap = PUSH_SENDS_PER_RUN } = {}) {
   if (!(await pushReady(env))) return { status: "off" };
   if (!Number.isFinite(now)) throw new Error("pushTick needs a time");
   if (!SCOPES.includes(scope)) throw new Error("pushTick: unknown scope");
+  const wall0 = Date.now();
+  const clk = typeof clock === "function" ? clock : () => now + (Date.now() - wall0);
+  const over = Number.isFinite(budgetMs) ? () => Date.now() - wall0 >= budgetMs : () => false;
   const counts = { watched: 0, decided: { latest: 0, foryou: 0 }, sent: 0, partial: 0, failed: 0, none: 0, held: 0, folded: 0, stale: 0,
-    guard_held: 0, deferred: 0, feed_failed: 0, decide_busy: 0, revoked: 0, tests: 0 };
+    guard_held: 0, deferred: 0, feed_failed: 0, decide_busy: 0, revoked: 0, revived: 0, expired: 0, tests: 0 };
+  const opts = { fetchImpl, counts, clock: clk, sendCap: Number.isSafeInteger(sendCap) && sendCap >= 0 ? sendCap : PUSH_SENDS_PER_RUN, over };
   // A test needs no cursor and no device list: it goes out at once.
   if (scope === "tests") {
-    await sendTests(env, now, { fetchImpl, counts });
+    await sendTests(env, now, opts);
     return { status: "ok", scope, tests: counts.tests, revoked: counts.revoked };
   }
-  // Step 1: the resume guard. Missing cursors, or a gap over PUSH_RESUME_MINUTES, start from now (no backlog).
+  // Step 1: the resume guard. Missing cursors, or a gap over PUSH_RESUME_MINUTES, start from now (no backlog): every
+  // alert decided before the gap and not finished is never sent.
   const cur = Object.fromEntries((await all(env, SQL.cursors)).map((r) => [r.key, r.value]));
   const seenAt = Date.parse(cur.push_seen_at || "");
   if (CURSOR_KEYS.some((k) => cur[k] == null) || !Number.isFinite(seenAt) || seenAt < now - PUSH_RESUME_MINUTES * MIN) {
+    counts.expired += await run(env, SQL.expire, iso(clk()), iso(clk()));
     await startCursors(env, now);
-    if (scope === "all") await sendTests(env, now, { fetchImpl, counts });
-    return { status: "started", scope, tests: counts.tests };
+    if (scope === "all") await sendTests(env, now, opts);
+    return { status: "started", scope, tests: counts.tests, expired: counts.expired };
   }
   // Step 2: the devices and their choices.
   const devices = await loadDevices(env);
@@ -383,20 +473,22 @@ export async function pushTick(env, deps, { now, scope = "all", fetchImpl = glob
   const pipelines = scope === "all" ? ["coverage", "aux"] : [scope.replace(/-graded$/, "")];
   if (!devices.length) {
     await startCursors(env, now);
-    if (scope === "all") await sendTests(env, now, { fetchImpl, counts });
+    if (scope === "all") await sendTests(env, now, opts);
     return { status: "no_devices", scope, tests: counts.tests };
   }
+  const marks = await latestMarks(env, cur, wanted);
   // Step 3: candidates.
   const kinds = scope === "all" ? { arrivals: true, released: true, graded: true }
     : scope.endsWith("-graded") ? { graded: true } : { arrivals: true, released: true };
-  for (const p of pipelines) await scan(env, p, kinds, cur, wanted, now, counts);
+  for (const p of pipelines) await scan(env, p, kinds, cur, wanted, marks, now, counts);
   // Step 4: decisions.
-  for (const cat of CATEGORIES) if (pipelines.includes(cat.pipeline) && wanted.has(cat.key)) await decide(env, deps, cat, now, counts);
+  for (const cat of CATEGORIES) if (pipelines.includes(cat.pipeline) && wanted.has(cat.key)) await decide(env, deps, cat, now, clk, counts);
   // Step 5: sends.
-  await sendDue(env, devices, now, { fetchImpl, counts });
-  // Steps 6 and 7, once a tick: tests and the expired watch rows.
+  await sendDue(env, devices, opts);
+  // Steps 6 and 7, once a tick: tests, alerts too old to send, and the expired watch rows.
   if (scope === "all") {
-    await sendTests(env, now, { fetchImpl, counts });
+    await sendTests(env, now, opts);
+    counts.expired += await run(env, SQL.expire, iso(clk() - PUSH_SEND_MAX_MINUTES * MIN), iso(clk()));
     await run(env, SQL.cleanup, iso(now - 60 * MIN));
   }
   // A run that got here keeps the resume guard fresh (at most one write a minute).
