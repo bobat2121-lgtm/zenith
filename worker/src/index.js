@@ -1161,7 +1161,7 @@ export default {
       case "GET /v1/source-health": return sourceHealth(env);
       case "POST /v1/headlines/claim": return json(await headlineClaim(env, await readJson(request)));
       case "POST /v1/headlines": return submitHeadlines(env, await readJson(request), role);
-      case "GET /v1/ops": return ops(env);
+      case "GET /v1/ops": return ops(env, { pushReady: () => pushReady(env) }); // phone alerts: the push block only while on
       case "GET /v1/source-prefs": return getSourcePrefs(env);
       case "POST /v1/source-prefs": return postSourcePrefs(env, await readJson(request), who);
       case "GET /v1/source-yield": return sourceYield(env, url);
