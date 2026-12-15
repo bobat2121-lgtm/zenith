@@ -47,16 +47,20 @@ export function expectedEvery(runs, env = {}) {
 
 // runs: { started_at, last_seen_at } in any order. Interval k is a gap when the
 // time from run k-1's last activity to run k's start is over exp_k + 20 min,
-// where exp_k is the cadence of the intervals before k. Only gaps ending at or
-// after `since` count.
-export function runGaps(runs, since) {
+// where exp_k is the cadence of the intervals before k, or GRADER_EVERY_MIN when
+// it is set (the same override expectedEvery uses, so early runs started by the
+// fast grader, which pull the measured cadence down, cannot report missed
+// hourly runs once the owner pins the cadence). Only gaps ending at or after
+// `since` count.
+export function runGaps(runs, since, env = {}) {
   const sorted = byStart(runs);
   const intervals = startIntervals(sorted);
+  const pinned = everyOverride(env);
   const gaps = [];
   for (let k = 1; k < sorted.length; k++) {
     const from = sorted[k - 1].last_seen_at, to = sorted[k].started_at;
     const ms = Date.parse(to) - Date.parse(from);
-    const every = cadenceOf(intervals.slice(0, k - 1));
+    const every = pinned ?? cadenceOf(intervals.slice(0, k - 1));
     if (to >= since && Number.isFinite(ms) && ms > (every + LATE_SLACK_MIN) * MIN_MS) {
       gaps.push({ from, to, hours: Math.round((ms / HOUR) * 10) / 10,
         missed_runs: Math.max(1, Math.round(intervals[k - 1] / every) - 1), expected_every_min: every });

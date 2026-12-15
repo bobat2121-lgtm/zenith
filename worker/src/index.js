@@ -999,11 +999,14 @@ async function requeue(env, body, who) {
 const leased = (env, key, fn) => (minuteMode(env) === "off" ? fn() : underLease(env.DB, key, fn));
 
 // PUSH: the arrival-alert send (push.js) plugs in here. ARRIVALS is called after each ingest (coverage, aux) on
-// minute and full ticks and after the held-row release on full ticks; GRADED after the grader fire on minute ticks.
-// Wake-up calls only (minute-tick.js header): the send keeps its own durable cursor and sent record. Null: nothing.
+// minute and full ticks and after the held-row release on full ticks; GRADED last on every minute and full tick,
+// and after each accepted grade submit (POST /v1/grades, /v1/aux/grades, in waitUntil after the response), the
+// moment an item can qualify for For You. Wake-up calls only (minute-tick.js header): the send keeps its own
+// durable cursor and sent record. Null: nothing (no statement, no waitUntil).
 const ARRIVALS = null;
 const GRADED = null;
 const MINUTE_DEPS = { ingest, ingestAux, enrichFresh, graderFireTick, arrivals: ARRIVALS, graded: GRADED };
+const wakeGraded = (env, ctx, pipeline) => { if (GRADED) ctx?.waitUntil?.(callHook(GRADED, env, { pipeline, now: Date.now() })); };
 
 // Phase 1 audit: an admin-started run (ingest, enrich, aux-ingest, bill-lines),
 // with the result's top-level numeric fields. Returns the result unchanged.
@@ -1080,6 +1083,7 @@ export default {
         try { res = await submitGrades(env, body, role); } catch (e) { ledgerSubmitFailed(env, ctx, "coverage", body, e, who); throw e; }
         ledgerSubmit(env, ctx, "coverage", body, res, who); // Grade ledger: reads a clone, never throws
         gradeChecks(env, ctx, "coverage", body, res, who); // GRADE_CHECKS: after the response, reads a clone, never throws
+        if (res?.ok !== false) wakeGraded(env, ctx, "coverage"); // PUSH: graded alerts wake here (null today: nothing)
         return role === "admin" ? auditGradeOverride(env, who, "coverage_grades", res) : res;
       }
       case "GET /v1/labels": { // OWNER_NUMBER: off = today's route (no arm, no log)
@@ -1127,6 +1131,7 @@ export default {
         try { res = await submitAuxGrades(env, body, role); } catch (e) { ledgerSubmitFailed(env, ctx, "aux", body, e, who); throw e; }
         ledgerSubmit(env, ctx, "aux", body, res, who); // Grade ledger: reads a clone, never throws
         gradeChecks(env, ctx, "aux", body, res, who); // GRADE_CHECKS: after the response, reads a clone, never throws
+        if (res?.ok !== false) wakeGraded(env, ctx, "aux"); // PUSH: graded alerts wake here (null today: nothing)
         return role === "admin" ? auditGradeOverride(env, who, "aux_grades", res) : res;
       }
       case "GET /v1/aux/recent": return ledgerRead(env, ctx, "aux_recent", url, await auxRecent(env, url), who);
@@ -1285,6 +1290,8 @@ export default {
       // GRADER_FIRE: start the grader routine early for priority rows (grader-fire.js); off (the default): no statement and no log.
       try { const r = await graderFireTick(env); if (r.ran && r.changed) console.log("grader fire", JSON.stringify(r)); }
       catch (e) { console.warn("grader fire unavailable", String(e?.message || e).slice(0, 200)); }
+      // PUSH: graded alerts wake last on every tick, as on minute ticks (null today: nothing).
+      await callHook(GRADED, env, { now: tickStart });
     })());
   },
 };

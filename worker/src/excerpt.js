@@ -33,6 +33,7 @@
 // (JSON), so enrich loads it when it runs and this module imports no JSON.
 import { nowIso, isHttpUrl, routeNamedOn, HELD_SQL } from "./lib.js";
 import { pdfText } from "./pdf-text.js";
+import { minuteMode } from "./minute-tick.js";
 
 // --- Document store (DOC_STORE) ---------------------------------------------------------------
 // The full text a read fetched, kept privately by doc-store.js. noteDoc records it against the item
@@ -1148,12 +1149,30 @@ export async function enrich(env) {
   const stubSince = nowIso(Date.now() - STUB_READ_DAYS * 86_400_000);
   const pick = (secOnly, limit) => env.DB.prepare(enrichPickSql(secOnly, stubs))
     .bind(now, contact, limit, ...(stubs ? [stubSince] : [])).all().then((r) => r.results || []);
+  // MINUTE_TICK on or lite: a minute tick's fresh read can read sec.gov beside this pass, so the pass takes the SEC
+  // lease around its own sec.gov reads (only when it has filings to read) and gives it back after them; a held
+  // lease defers them, as before. Off: the check below, as before minute ticks existed.
+  if (minuteMode(env) !== "off") {
+    const results = await fetchAll(env, await pick(false, PER_TICK - SEC_PER_TICK), CONCURRENCY, undefined, budgetOf);
+    const filings = await pick(true, SEC_PER_TICK);
+    let secBusy = false;
+    if (filings.length) {
+      if (await takeSecLease(env.DB, now)) {
+        try { results.push(...await fetchAll(env, filings, SEC_CONCURRENCY, undefined, budgetOf)); }
+        finally { await releaseSecLease(env.DB, secLeaseUntil(now)); }
+      } else secBusy = true;
+    }
+    return enrichWrite(env, results, { now, stubs, secBusy });
+  }
   // An admin SEC refresh in progress has sec.gov's budget to itself.
   const secBusy = await secLeaseHeld(env, now);
   const results = [
     ...await fetchAll(env, await pick(false, PER_TICK - SEC_PER_TICK), CONCURRENCY, undefined, budgetOf),
     ...(secBusy ? [] : await fetchAll(env, await pick(true, SEC_PER_TICK), SEC_CONCURRENCY, undefined, budgetOf)),
   ];
+  return enrichWrite(env, results, { now, stubs, secBusy });
+}
+async function enrichWrite(env, results, { now, stubs, secBusy }) {
   const stmts = [];
   for (const r of results) {
     stmts.push(resultStatement(env, r, now));

@@ -121,7 +121,7 @@ test("MT-2 off (unset, off, unknown): a minute event touches nothing: no stateme
   }
 });
 
-test("MT-3 the full tick: '* * * * *' at :x5 is today's '*/5' tick byte for byte; MINUTE_TICK on adds only the 4 lease statements", async () => {
+test("MT-3 the full tick: '* * * * *' at :x5 is today's '*/5' tick byte for byte; MINUTE_TICK on adds only the 4 lease statements (and enrich's SEC lease check becomes a take)", async () => {
   mock.timers.enable({ apis: ["Date"], now: T0 + 5 * MIN + 43_000 });
   try {
     const run = async (cron, extra = {}) => {
@@ -142,7 +142,10 @@ test("MT-3 the full tick: '* * * * *' at :x5 is today's '*/5' tick byte for byte
     const on = await run("* * * * *", { MINUTE_TICK: "on" });
     const lease = on.log.filter(([sql, args]) => /tick_lease/.test(JSON.stringify(args ?? "")) || /tick_lease/.test(sql));
     assert.equal(lease.length, 4);
-    assert.deepEqual(on.log.filter((x) => !lease.includes(x)), five.log);
+    // enrich takes the SEC lease around its own sec.gov reads instead of checking it (no filing here: no statement).
+    const secCheck = five.log.findIndex(([sql, args]) => sql === "SELECT value FROM meta WHERE key = ?" && JSON.stringify(args).includes("sec_refresh_until"));
+    assert.ok(secCheck > 0);
+    assert.deepEqual(on.log.filter((x) => !lease.includes(x)), five.log.filter((_, i) => i !== secCheck));
     assert.deepEqual(on.lines, five.lines);
     const lite = await run("* * * * *", { MINUTE_TICK: "lite" });
     assert.deepEqual(lite.lines, five.lines);
@@ -360,7 +363,8 @@ test("MT-9 hooks: arrivals after each ingest and before the fire, graded last; a
     graded: async () => { order.push("graded"); },
   };
   const { lines } = await captured(() => minuteTick({ DB: newEnv().DB, MINUTE_TICK: "on" }, { deps, tickStart: T0 + 61_000 }));
-  assert.deepEqual(order, ["ingest", "arrivals:coverage:1:number", "read", "aux", "arrivals:aux:0:number", "fire", "graded"]);
+  // Both ingests and their arrival hooks first (arrival alerts never wait on page reads), then the fresh read.
+  assert.deepEqual(order, ["ingest", "arrivals:coverage:1:number", "aux", "arrivals:aux:0:number", "read", "fire", "graded"]);
   assert.ok(lines.includes("warn tick hook failed Error"));
   // callHook: a null hook does nothing.
   await callHook(null, {}, {});
@@ -371,4 +375,79 @@ test("MT-9 hooks: arrivals after each ingest and before the fire, graded last; a
   const r = await captured(() => minuteTick({ DB: newEnv().DB, MINUTE_TICK: "on" }, { deps: bad }));
   assert.deepEqual(order2, ["aux", "fire"]);
   assert.ok(r.lines.some((l) => l.startsWith("error minute ingest failed")));
+});
+
+test("MT-10 GET /v1/ops minute_tick: no key while off; the mode, the ingest leases and the last ingest times while on or lite", async () => {
+  const { minuteTickOps } = M;
+  const get = async (env) => JSON.parse(await (await worker.fetch(new Request("https://zenith.test/v1/ops", { headers: { authorization: `Bearer ${TOKENS.APP_TOKEN}` } }), env, { waitUntil() {} })).text());
+  for (const v of [undefined, "off", "yes"]) {
+    const env = newEnv(v === undefined ? {} : { MINUTE_TICK: v });
+    assert.ok(!("minute_tick" in await get(env)), String(v));
+    assert.equal(await minuteTickOps({ MINUTE_TICK: v, DB: new Proxy({}, { get() { throw new Error("DB touched while off"); } }) }), null);
+  }
+  for (const mode of ["lite", "on"]) {
+    const env = newEnv({ MINUTE_TICK: mode });
+    assert.deepEqual((await get(env)).minute_tick, { mode, leases: { coverage: null, aux: null }, last_ingest_at: { coverage: null, aux: null } });
+    const until = iso(Date.now() + LEASE_MS);
+    env.DB.db.prepare("INSERT INTO meta (key, value) VALUES (?, ?), ('last_ingest_at', '2026-12-08T15:01:43.000Z'), ('aux_last_ingest_at', '2026-12-08T15:01:44.000Z')").run(LEASE_KEYS.coverage, until);
+    assert.deepEqual((await get(env)).minute_tick, { mode, leases: { coverage: until, aux: null },
+      last_ingest_at: { coverage: "2026-12-08T15:01:43.000Z", aux: "2026-12-08T15:01:44.000Z" } });
+  }
+  assert.deepEqual(await minuteTickOps({ MINUTE_TICK: "on", DB: { prepare() { throw new Error("no table"); } } }), { mode: "on", error: "unavailable" });
+});
+
+test("MT-11 the full tick's excerpt pass takes the SEC lease around its own sec.gov reads with minute ticks (one reader beside the fresh read); off: the check as before", async () => {
+  const add = (env, url) => {
+    const r = { nm_rowid: ++seq + 700_000, source_key: OWN, ticker: "TST", url, title: "Synthetic filing",
+      nm_first_seen: iso(Date.now() - 30_000), ingested_at: iso(Date.now()), state: "pending" };
+    const k = Object.keys(r);
+    return Number(env.DB.db.prepare(`INSERT INTO items (${k.join(", ")}) VALUES (${k.map(() => "?").join(", ")})`).run(...k.map((x) => r[x])).lastInsertRowid);
+  };
+  const filing = "https://www.sec.gov/Archives/edgar/data/1/000000011/syn11.htm";
+  for (const mode of ["on", "lite"]) {
+    // Free: taken, read, given back.
+    const env = newEnv({ MINUTE_TICK: mode, CONTACT_EMAIL: "ops@example.com" });
+    add(env, filing);
+    env.DB = recorded(env.DB);
+    const f = pageFetch();
+    const r = await withFetch(f, () => X.enrich(env));
+    assert.equal(r.sec_deferred, false);
+    assert.ok(f.calls.some((u) => u.includes("sec.gov")));
+    const sqls = env.DB.log.map(([sql]) => String(sql));
+    assert.ok(sqls.some((s) => s.startsWith("INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE meta.value <= ?3")));
+    assert.ok(!sqls.includes("SELECT value FROM meta WHERE key = ?"), "no separate check");
+    assert.equal(meta(env, "sec_refresh_until"), null, "given back");
+    // Held by another reader (a minute tick's fresh read): the filings wait, no sec.gov request.
+    const env2 = newEnv({ MINUTE_TICK: mode, CONTACT_EMAIL: "ops@example.com" });
+    const id = add(env2, filing);
+    env2.DB.db.prepare("INSERT INTO meta (key, value) VALUES ('sec_refresh_until', ?)").run(secLeaseUntil(iso(Date.now())));
+    const f2 = pageFetch();
+    const r2 = await withFetch(f2, () => X.enrich(env2));
+    assert.equal(r2.sec_deferred, true);
+    assert.ok(!f2.calls.some((u) => u.includes("sec.gov")));
+    assert.equal(env2.DB.rows("SELECT excerpt_tries FROM items WHERE id = ?", id)[0].excerpt_tries, 0);
+    assert.notEqual(meta(env2, "sec_refresh_until"), null, "another reader's lease is left alone");
+  }
+  // Off: the check, never a take.
+  const off = newEnv({ CONTACT_EMAIL: "ops@example.com" });
+  add(off, filing);
+  off.DB = recorded(off.DB);
+  await withFetch(pageFetch(), () => X.enrich(off));
+  const sqls = off.DB.log.map(([sql]) => String(sql));
+  assert.ok(sqls.includes("SELECT value FROM meta WHERE key = ?"));
+  assert.ok(!sqls.some((s) => /WHERE meta\.value <= \?3/.test(s)));
+});
+
+test("MT-12 the graded hook wakes last on the full tick and after each accepted grade submit; null today (no waitUntil)", async () => {
+  const { readFileSync } = await import("node:fs");
+  const src = readFileSync(new URL("../worker/src/index.js", import.meta.url), "utf8");
+  const sched = src.slice(src.indexOf("async scheduled(event, env, ctx)"));
+  const fire = sched.indexOf("await graderFireTick(env)"), graded = sched.indexOf("await callHook(GRADED, env, { now: tickStart })");
+  assert.ok(fire > 0 && graded > fire, "the full tick calls GRADED after its fire check");
+  assert.match(src, /const GRADED = null;/);
+  for (const [route, pipeline] of [["POST /v1/grades", "coverage"], ["POST /v1/aux/grades", "aux"]]) {
+    const body = src.slice(src.indexOf(`case "${route}": {`), src.indexOf("return role", src.indexOf(`case "${route}": {`)));
+    assert.ok(body.includes(`wakeGraded(env, ctx, "${pipeline}")`), route);
+  }
+  assert.match(src, /const wakeGraded = \(env, ctx, pipeline\) => \{ if \(GRADED\) /, "null: no waitUntil");
 });

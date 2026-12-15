@@ -2,9 +2,12 @@
 // ("* * * * *"); a run on a UTC minute that is a multiple of 5 is the FULL tick (every stage, exactly as the old
 // "*/5 * * * *" tick: same stages, order, windows and per-tick budgets), any other minute is a MINUTE tick:
 //   off : nothing (no statement, no request, no log line), so the extra minutes cost nothing and change nothing.
-//   lite: coverage ingest, aux ingest and the grader fire check.
-//   on  : lite plus the fresh read (excerpt.js enrichFresh): the page or filing of each row this minute tick just
-//         stored, at most FRESH_PER_TICK + FRESH_SEC_PER_TICK, so the fast grader never claims it without its text.
+//   lite: coverage ingest, aux ingest and the grader fire check. A coverage row that arrives without feed text
+//         fires only once read (the next full tick's enrich) or READ_WAIT_MS old (grader-fire.js), so about 4-5
+//         minutes; rows with feed text fire about a minute after they arrive.
+//   on  : lite plus the fresh read (excerpt.js enrichFresh), after both ingests: the page or filing of each row
+//         this minute tick just stored, at most FRESH_PER_TICK + FRESH_SEC_PER_TICK, so the fast grader never
+//         claims it without its text and fires about a minute after the arrival. The setting that meets the target.
 // Any other non-report cron string (the old "*/5 * * * *") is always a full tick.
 // Leases (meta keys LEASE_KEYS, ISO end times like the SEC lease): while MINUTE_TICK is on or lite, every ingest
 // (minute tick, full tick, POST /v1/admin/ingest and /v1/admin/aux-ingest) runs under its pipeline's lease, so two
@@ -14,7 +17,10 @@
 // Hooks (arrivals, graded): wake-up calls only. They get the tick's start time and the pipeline's result (counts,
 // no row ids), and may be missed (an evicted isolate, a skipped lease, an admin ingest, a held row released later),
 // so a hook must keep its own durable cursor per pipeline and its own unique sent record, and send each alert once
-// whichever tick calls it. A hook never throws into the tick. Null hooks: no statement and no log line.
+// whichever tick calls it. arrivals: after each ingest (minute and full ticks) and the held-row release (full
+// ticks), before the fresh read, so arrival alerts never wait on page reads. graded: last on every minute and full
+// tick, and after each accepted grade submit (POST /v1/grades, /v1/aux/grades, in waitUntil), the moment an item
+// can qualify for For You. A hook never throws into the tick. Null hooks: no statement and no log line.
 // Multi-analyst: each tenant Worker has its own switch, leases and hooks; nothing here reads the coverage list.
 import { nowIso } from "./lib.js";
 
@@ -75,6 +81,24 @@ export async function underLease(db, key, fn, { now = Date.now(), renewMs = LEAS
   }
 }
 
+// GET /v1/ops minute_tick, independent of GRADER_FIRE: the switch, the two ingest leases (end time while a run
+// holds one, else null) and each pipeline's last ingest time (any minute once minute ticks run), one primary-key
+// read of meta. Off: null (no statement, and /v1/ops gains no key, as with every other switch). Fail-open.
+export const OPS_META_KEYS = ["last_ingest_at", "aux_last_ingest_at"];
+export async function minuteTickOps(env) {
+  const mode = minuteMode(env);
+  if (mode === "off") return null;
+  try {
+    const keys = [LEASE_KEYS.coverage, LEASE_KEYS.aux, ...OPS_META_KEYS];
+    const rows = (await env.DB.prepare("SELECT key, value FROM meta WHERE key IN (?1, ?2, ?3, ?4)").bind(...keys).all()).results || [];
+    const of = (k) => rows.find((r) => r.key === k)?.value ?? null;
+    return { mode, leases: { coverage: of(LEASE_KEYS.coverage), aux: of(LEASE_KEYS.aux) },
+      last_ingest_at: { coverage: of("last_ingest_at"), aux: of("aux_last_ingest_at") } };
+  } catch {
+    return { mode, error: "unavailable" };
+  }
+}
+
 // A hook call that never throws into the tick; a null hook does nothing.
 export async function callHook(hook, env, payload) {
   if (typeof hook !== "function") return;
@@ -95,13 +119,13 @@ export async function minuteTick(env, { tickStart = Date.now(), deps } = {}) {
   try { cov = await underLease(db, LEASE_KEYS.coverage, () => deps.ingest(env)); }
   catch (e) { console.error("minute ingest failed", e?.stack || e); }
   await callHook(deps.arrivals, env, { pipeline: "coverage", result: cov, now: tickStart });
+  try { aux = await underLease(db, LEASE_KEYS.aux, () => deps.ingestAux(env)); }
+  catch (e) { console.error("minute aux ingest failed", e?.stack || e); }
+  await callHook(deps.arrivals, env, { pipeline: "aux", result: aux, now: tickStart });
   if (mode === "on" && Number(cov?.inserted) > 0) {
     try { read = await deps.enrichFresh(env, { since: nowIso(tickStart) }); }
     catch (e) { console.error("minute fresh read failed", e?.stack || e); }
   }
-  try { aux = await underLease(db, LEASE_KEYS.aux, () => deps.ingestAux(env)); }
-  catch (e) { console.error("minute aux ingest failed", e?.stack || e); }
-  await callHook(deps.arrivals, env, { pipeline: "aux", result: aux, now: tickStart });
   try { fire = await deps.graderFireTick(env); }
   catch (e) { console.error("minute grader fire failed", e?.stack || e); }
   await callHook(deps.graded, env, { now: tickStart });
