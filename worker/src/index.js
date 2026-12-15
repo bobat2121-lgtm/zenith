@@ -121,7 +121,7 @@ import { wideAsked, wideLowSql, wideGradeLowSql, wideCountSql, wideCountOf, WIDE
 // The segment filter (segments.js): GET /v1/feed?segment=physical_ai|ai_apps narrows the feed to that segment.
 import { parseSegment, segmentTickers, segmentShownGradeSql, ALL as SEGMENT_ALL } from "./segments.js";
 // Program news (program-news.js): "#T" grades for a coverage_program row's affects, and its best grade as its primary.
-import { programAffects, programRepointStatement, programRecentSql } from "./program-news.js";
+import { programAffects, programRepointStatement, programRecentSql, programRecentTickers } from "./program-news.js";
 // Phase 2: the golden-set replay harness (migration 0018).
 import { replayClaim, replaySubmit, replayRoute, adminReplay, goldenLoad } from "./replay.js";
 import { packRoute, packsList, packsUpload } from "./packs.js"; // Evaluation redesign step 2: sealed rubric copies
@@ -878,6 +878,7 @@ async function labels(env, url, arm = null) {
 }
 
 const PROGRAM_RECENT = programRecentSql(coverageProgramKeys(COVERED));
+const PROGRAM_RECENT_TICKERS = programRecentTickers(COVERED);
 // Recently graded items for one ticker, so the grader can apply the
 // duplicate / already-covered rules across runs.
 async function recent(env, url) {
@@ -886,14 +887,14 @@ async function recent(env, url) {
   const days = Math.max(1, Math.min(60, Number(url.searchParams.get("days")) || 14));
   const limit = Math.max(1, Math.min(200, Number(url.searchParams.get("limit")) || 80));
   const since = nowIso(Date.now() - days * 86_400_000);
-  // Program news: a coverage_program row is also listed under each ticker it has a current grade for (program-news.js
-  // programRecentSql); with no such key in the catalog the statement is today's.
-  const prog = PROGRAM_RECENT;
-  const rows = (await env.DB.prepare(
+  // Program news: for a ticker in a coverage_program source's affects, a coverage_program row is also listed under each
+  // ticker it has a current grade for (program-news.js programRecentSql); every other ticker reads today's statement.
+  const prog = PROGRAM_RECENT && PROGRAM_RECENT_TICKERS.has(ticker) ? PROGRAM_RECENT : null;
+  const rows = (await env.DB.prepare(prog ||
     `SELECT i.id AS item_id, i.source_key, i.title, i.published, i.nm_first_seen AS first_seen,
             g.score, g.band, g.event_type, g.dup_of, substr(g.why, 1, 160) AS why
-       FROM items i JOIN grades g ON g.id = ${prog ? prog.grade : "i.grade_id"}
-      WHERE ${prog ? `${prog.where} AND i.nm_first_seen >= ?2` : "i.ticker = ? AND i.nm_first_seen >= ?"} AND NOT ${movedOffSql("i")} ORDER BY i.nm_first_seen DESC LIMIT ${prog ? "?3" : "?"}`,
+       FROM items i JOIN grades g ON g.id = i.grade_id
+      WHERE i.ticker = ? AND i.nm_first_seen >= ? AND NOT ${movedOffSql("i")} ORDER BY i.nm_first_seen DESC LIMIT ?`,
   ).bind(ticker, since, limit).all()).results || [];
   return json({ ticker, days, items: rows });
 }

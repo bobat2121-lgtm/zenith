@@ -15,6 +15,7 @@
 //     count (covered own-lane and SEC rows are exempt the same way).
 // With no coverage_program key in the catalog, nothing here runs.
 import { isCoverageProgram } from "./records.js";
+import { movedOffSql } from "./lib.js";
 
 // The covered tickers a "#T" grade may name on a coverage_program row: the row's stored affects (comma text, as
 // ingest stores route.affects), else the catalog's; null for any other row (the usual "#T" check applies).
@@ -55,14 +56,39 @@ export const programRepointStatement = (db, itemId, inUniverse) => db.prepare(pr
 // GET /v1/recent (index.js recent): the grader reads `recent <T>` before it writes dup_of. A coverage_program row may
 // have moved to another ticker (programRepointSql), so it is also listed under each ticker it has a current grade for
 // (grade-current.js's rule, as index.js SHOWN_GRADE: a grade from the primary's grading pass), with that ticker's grade.
-// Every other row is listed exactly as before: its own ticker, its primary grade. keys: the catalog's coverage_program
-// keys (records.js coverageProgramKeys); with none, null (the caller keeps today's statement). Binds: ?1 the ticker.
+// Every other row is listed exactly as before: its own ticker, its primary grade.
+// Read cost: only a ticker in some coverage_program source's affects (programRecentTickers) can have such a row (ingest
+// routes a program row among its source's affects), so every other ticker keeps today's statement, byte for byte, and
+// its early-stopping idx_items_ticker plan. For a ticker in that set the statement is a UNION ALL of two arms, each in
+// nm_first_seen DESC order, merged by SQLite with no sort and stopped at the LIMIT:
+//   - today's ticker arm (idx_items_ticker, the row's primary grade): every row whose ticker is T;
+//   - a program arm for the rows of a coverage_program source whose ticker is not T (so no row is in both arms), read
+//     through idx_items_seen (nm_first_seen DESC, id DESC) as a range on the date window, never through
+//     idx_items_source (source_key, state), which has no date and would read every program row ever stored.
+// Same rows, same order (nm_first_seen DESC) and the same LIMIT as one statement over both. keys: the catalog's
+// coverage_program keys (records.js coverageProgramKeys); with none, null (the caller keeps today's statement).
+// Binds: ?1 the ticker, ?2 the window start, ?3 the limit (today's three values, in today's order).
+const RECENT_COLS = `i.id AS item_id, i.source_key, i.title, i.published, i.nm_first_seen AS first_seen,
+            g.score, g.band, g.event_type, g.dup_of, substr(g.why, 1, 160) AS why`;
 export function programRecentSql(keys) {
   const ok = (keys || []).filter((k) => typeof k === "string" && /^[a-z0-9_]+$/.test(k));
   if (!ok.length) return null;
-  return {
-    grade: `CASE WHEN i.ticker = ?1 THEN i.grade_id ELSE (SELECT MAX(gt.id) FROM grades gt WHERE gt.item_id = i.id AND gt.ticker = ?1
-        AND gt.run_id IS (SELECT gp.run_id FROM grades gp WHERE gp.id = i.grade_id)) END`,
-    where: `(i.ticker = ?1 OR i.source_key IN (SELECT value FROM json_each('${JSON.stringify(ok)}')))`,
-  };
+  return `SELECT ${RECENT_COLS}
+       FROM items i JOIN grades g ON g.id = i.grade_id
+      WHERE i.ticker = ?1 AND i.nm_first_seen >= ?2 AND NOT ${movedOffSql("i")}
+    UNION ALL
+    SELECT ${RECENT_COLS}
+       FROM items i INDEXED BY idx_items_seen JOIN grades g ON g.id = (SELECT MAX(gt.id) FROM grades gt WHERE gt.item_id = i.id AND gt.ticker = ?1
+        AND gt.run_id IS (SELECT gp.run_id FROM grades gp WHERE gp.id = i.grade_id))
+      WHERE i.nm_first_seen >= ?2 AND i.source_key IN (${ok.map((k) => `'${k}'`).join(", ")}) AND i.ticker <> ?1 AND NOT ${movedOffSql("i")}
+    ORDER BY first_seen DESC LIMIT ?3`;
+}
+// The tickers programRecentSql serves: the union of the catalog's coverage_program affects. Any other ticker reads
+// today's statement.
+export function programRecentTickers(covered) {
+  const out = new Set();
+  for (const cp of Object.values(covered?.counterparty || {})) {
+    if (cp?.coverage_program === true) for (const t of cp.affects || []) out.add(t);
+  }
+  return out;
 }

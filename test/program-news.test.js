@@ -12,7 +12,7 @@ hookJsonImports();
 const { default: worker, feedHandlers } = await import("../worker/src/index.js");
 const { ingest, gateContext } = await import("../worker/src/ingest.js");
 const { arrivalGate, PROGRAM_SEED_FRESH_DAYS } = await import("../worker/src/lib.js");
-const { programAffects, programRepointSql, programRecentSql } = await import("../worker/src/program-news.js");
+const { programAffects, programRepointSql, programRecentSql, programRecentTickers } = await import("../worker/src/program-news.js");
 const { setOwnNamesForTest } = await import("../worker/src/own-names.js");
 const COVERED = (await import("../worker/src/covered.json", { with: { type: "json" } })).default;
 
@@ -162,8 +162,11 @@ test("PN-6 (pure): programAffects reads the stored affects of a coverage_program
   assert.equal(programRecentSql([]), null);
   assert.equal(programRecentSql(["bad'key"]), null);
   const r = programRecentSql(["pn_test", "x'); DROP"]);
-  assert.match(r.where, /json_each\('\["pn_test"\]'\)/);
-  assert.deepEqual([...new Set((r.grade + r.where).match(/\?\d+/g))], ["?1"]);
+  assert.match(r, /i\.source_key IN \('pn_test'\) AND i\.ticker <> \?1/);
+  assert.ok(!/DROP/.test(r));
+  assert.deepEqual([...new Set(r.match(/\?\d+/g))].sort(), ["?1", "?2", "?3"], "today's three binds, in today's order");
+  assert.deepEqual([...programRecentTickers(covered)].sort(), ["TST", "TSU"], "only coverage_program affects");
+  assert.deepEqual([...programRecentTickers({})], []);
 });
 
 test("PN-10 (recent): a moved program row is still listed for its routed ticker, with that ticker's grade, so a later copy can be marked duplicate; other rows are listed as before", async () => {
@@ -202,6 +205,122 @@ test("PN-10 (recent): a moved program row is still listed for its routed ticker,
   const recent2 = async (t) => (await request(worker, env2, "GET", `/v1/recent?ticker=${t}`, { role: "grader" })).body.items.map((x) => x.item_id);
   assert.deepEqual(await recent2("ONDS"), [id2]);
   assert.deepEqual(await recent2("AGLT"), []);
+});
+
+// GET /v1/recent read cost. Today's statement on main (index.js recent), pinned: a ticker no coverage_program source
+// affects must read exactly it, so its plan stays the early-stopping idx_items_ticker search.
+const MOVED_OFF = "(i.state = 'skipped' AND i.skip_reason IN ('rival_no_key_account', 'not_named'))";
+const RECENT_COLS = `i.id AS item_id, i.source_key, i.title, i.published, i.nm_first_seen AS first_seen,
+            g.score, g.band, g.event_type, g.dup_of, substr(g.why, 1, 160) AS why`;
+const MAIN_RECENT = `SELECT ${RECENT_COLS}
+       FROM items i JOIN grades g ON g.id = i.grade_id
+      WHERE i.ticker = ? AND i.nm_first_seen >= ? AND NOT ${MOVED_OFF} ORDER BY i.nm_first_seen DESC LIMIT ?`;
+// The one-statement form over both (an OR of the ticker and the program keys, sorted after): the rows the UNION ALL
+// must return, in the same order. Used only as the reference for PN-12.
+const ONE_STATEMENT = (keys) => `SELECT ${RECENT_COLS}
+       FROM items i JOIN grades g ON g.id = CASE WHEN i.ticker = ?1 THEN i.grade_id ELSE (SELECT MAX(gt.id) FROM grades gt WHERE gt.item_id = i.id AND gt.ticker = ?1
+        AND gt.run_id IS (SELECT gp.run_id FROM grades gp WHERE gp.id = i.grade_id)) END
+      WHERE (i.ticker = ?1 OR i.source_key IN (${keys.map((k) => `'${k}'`).join(", ")})) AND i.nm_first_seen >= ?2 AND NOT ${MOVED_OFF} ORDER BY i.nm_first_seen DESC LIMIT ?3`;
+function planTree(db, sql) {
+  const depth = new Map([[0, -1]]);
+  return db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all().map((r) => {
+    const d = (depth.get(r.parent) ?? -1) + 1;
+    depth.set(r.id, d);
+    return `${"  ".repeat(d)}${r.detail}`;
+  });
+}
+async function recentStatements(env, ticker) {
+  const seen = [];
+  const prepare = env.DB.prepare.bind(env.DB);
+  env.DB.prepare = (sql) => { seen.push(sql); return prepare(sql); };
+  try {
+    const res = await request(worker, env, "GET", `/v1/recent?ticker=${ticker}`, { role: "grader" });
+    assert.equal(res.status, 200);
+  } finally { env.DB.prepare = prepare; }
+  return seen.filter((s) => /AS first_seen/.test(s) && /substr\(g\.why, 1, 160\)/.test(s));
+}
+
+test("PN-11 (recent plan): a ticker no program source affects reads main's statement byte for byte (idx_items_ticker, early stop); a program ticker reads a merged UNION ALL whose program arm is a date-range search", async () => {
+  const progTickers = programRecentTickers(COVERED);
+  assert.ok(progTickers.has("AXON") && progTickers.has("RCAT"));
+  const ordinary = COVERED.tickers.find((t) => !progTickers.has(t));
+  assert.ok(ordinary, "a covered ticker outside every coverage_program affects");
+  const env = setup();
+  const plain = await recentStatements(env, ordinary);
+  assert.equal(plain.length, 1);
+  assert.equal(plain[0], MAIN_RECENT, "main's statement, byte for byte");
+  assert.deepEqual(planTree(env.DB.db, plain[0]), [
+    "SEARCH i USING INDEX idx_items_ticker (ticker=? AND nm_first_seen>?)",
+    "SEARCH g USING INTEGER PRIMARY KEY (rowid=?)",
+  ], "main's plan: no sort, stops at the LIMIT");
+  const prog = await recentStatements(env, "AXON");
+  assert.equal(prog.length, 1);
+  assert.equal(prog[0], programRecentSql(PROGRAM));
+  const plan = planTree(env.DB.db, prog[0]);
+  assert.deepEqual(plan, [
+    "MERGE (UNION ALL)",
+    "  LEFT",
+    "    SEARCH i USING INDEX idx_items_ticker (ticker=? AND nm_first_seen>?)",
+    "    SEARCH g USING INTEGER PRIMARY KEY (rowid=?)",
+    "  RIGHT",
+    "    SEARCH i USING INDEX idx_items_seen (nm_first_seen>?)",
+    "    SEARCH g USING INTEGER PRIMARY KEY (rowid=?)",
+    "    CORRELATED SCALAR SUBQUERY 3",
+    "      SEARCH gt USING INDEX idx_grades_ticker (ticker=? AND item_id=?)",
+    "      CORRELATED SCALAR SUBQUERY 2",
+    "        SEARCH gp USING INTEGER PRIMARY KEY (rowid=?)",
+  ], "two ordered arms merged with no sort; the program arm is bounded by the date window");
+  assert.ok(!plan.some((l) => /TEMP B-TREE|idx_items_source|MULTI-INDEX|^\s*SCAN i\b/.test(l)));
+  // The one-statement form this replaces: a multi-index OR read of every program row ever stored, then a sort.
+  const old = planTree(env.DB.db, ONE_STATEMENT(PROGRAM)).join("\n");
+  assert.match(old, /MULTI-INDEX OR/);
+  assert.match(old, /USE TEMP B-TREE FOR ORDER BY/);
+});
+
+test("PN-12 (recent rows): for every ticker, days and limit, the UNION ALL returns the one-statement form's rows in its order (no row twice)", () => {
+  const env = setup();
+  const db = env.DB.db;
+  const now = Date.parse("2026-01-20T12:00:00Z");
+  const at = (ms) => new Date(ms).toISOString();
+  const tickers = ["AXON", "RCAT", "PUSA", COVERED.tickers.find((t) => !programRecentTickers(COVERED).has(t))];
+  const sources = [...PROGRAM.slice(0, 2), "syn_other_a", "syn_other_b"];
+  const insI = db.prepare(`INSERT INTO items (nm_rowid, source_key, ticker, url, title, published, nm_first_seen, nm_notified, ingested_at, state, skip_reason)
+    VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`);
+  const insG = db.prepare(`INSERT INTO grades (item_id, ticker, run_id, rubric_version, model, score, band, why, read_source, confidence, flags, dup_of, graded_at, event_type)
+    VALUES (?, ?, ?, 'r-test', 'm', ?, ?, 'Synthetic why.', 1, 0.8, '["reason:material"]', NULL, ?, 'order')`);
+  const point = db.prepare("UPDATE items SET state = 'graded', grade_id = ? WHERE id = ?");
+  let seed = 7;
+  const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+  for (let k = 1; k <= 240; k++) {
+    const src = sources[k % sources.length];
+    const own = tickers[Math.floor(rnd() * tickers.length)];
+    const seen = now - k * 97 * 60_000;                      // distinct times, about 16 days back
+    const skipped = k % 23 === 0;
+    const id = Number(insI.run(k, src, own, `https://example.com/pn12/${k}`, `Synthetic ${k}`, at(seen), at(seen), at(seen),
+      skipped ? "skipped" : "pending", skipped ? "not_named" : null).lastInsertRowid);
+    if (k % 11 === 0) continue;                               // ungraded
+    const run = `syn_run_${k}`;
+    const g1 = Number(insG.run(id, own, run, Math.floor(rnd() * 100), "digest", at(seen + 60_000)).lastInsertRowid);
+    for (const t of tickers) if (t !== own && rnd() < 0.4) insG.run(id, t, rnd() < 0.8 ? run : `syn_other_${k}`, Math.floor(rnd() * 100), "digest", at(seen + 120_000));
+    if (rnd() < 0.15) insG.run(id, tickers[0], `syn_later_${k}`, 40, "digest", at(seen + 180_000));
+    if (!skipped) point.run(g1, id);
+  }
+  // A moved row: its primary and ticker point at a "#T" grade of the same pass (programRepointSql's effect).
+  db.exec(`UPDATE items SET ticker = (SELECT g.ticker FROM grades g WHERE g.item_id = items.id AND g.ticker <> items.ticker ORDER BY g.id LIMIT 1),
+    grade_id = (SELECT g.id FROM grades g WHERE g.item_id = items.id AND g.ticker <> items.ticker ORDER BY g.id LIMIT 1)
+    WHERE id % 5 = 0 AND grade_id IS NOT NULL AND EXISTS (SELECT 1 FROM grades g WHERE g.item_id = items.id AND g.ticker <> items.ticker)`);
+  const union = db.prepare(programRecentSql(PROGRAM)), ref = db.prepare(ONE_STATEMENT(PROGRAM));
+  const tickerOf = new Map(db.prepare("SELECT id, ticker FROM items").all().map((r) => [r.id, r.ticker]));
+  let compared = 0, programArm = 0;
+  for (const t of tickers) for (const days of [1, 5, 14]) for (const limit of [1, 3, 10, 80, 200]) {
+    const since = at(now - days * DAY);
+    const a = union.all(t, since, limit).map((r) => ({ ...r })), b = ref.all(t, since, limit).map((r) => ({ ...r }));
+    assert.deepEqual(a, b, `${t} days=${days} limit=${limit}`);
+    assert.equal(new Set(a.map((r) => r.item_id)).size, a.length, "no row twice");
+    compared += a.length;
+    programArm += a.filter((r) => PROGRAM.includes(r.source_key) && tickerOf.get(r.item_id) !== t).length;
+  }
+  assert.ok(compared > 500 && programArm > 50, `the cases list rows (${compared}, ${programArm} from the program arm)`);
 });
 
 // The rubric line (owner-marked "Driver lines (owner:2026-12-15)"): one block, "DoW drone program pathways", on the five
