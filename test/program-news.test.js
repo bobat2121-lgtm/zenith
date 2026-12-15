@@ -155,3 +155,94 @@ test("PN-6 (pure): programAffects reads the stored affects of a coverage_program
   assert.ok(!/REPLACE/i.test(sql));
 });
 
+// The rubric line (owner-marked "Driver lines (owner:2026-12-15)"): one block, "DoW drone program pathways", on the five
+// drone sheets beside their 2026-11-24 Driver lines, and on AXON with its own shared rules.
+const { readFileSync } = await import("node:fs");
+const { parseOwnerMarks, checkOwnerMarks } = await import("../scripts/owner-marks.mjs");
+const { readThroughSections } = await import("../grader/aux-lines.mjs");
+const SHEETS = ["RCAT", "PUSA", "UMAC", "DPRO", "ONDS", "AXON"];
+const HEAD = "## Driver lines (owner:2026-12-15)";
+const FIELDS = ["id", "category", "what counts", "actors", "band", "overrides", "sources", "worked example"];
+const sheet = (t) => readFileSync(new URL(`../rubric/companies/${t}.md`, import.meta.url), "utf8");
+const front = (md) => (/^---\n([\s\S]*?)\n---/.exec(md) || /```ya?ml\n([\s\S]*?)\n```/.exec(md))[1];
+const section = (md, head) => {
+  const at = md.indexOf(`\n${head}\n`);
+  if (at < 0) return "";
+  const rest = md.slice(at + head.length + 2);
+  const end = rest.search(/^## /m);
+  return end < 0 ? rest : rest.slice(0, end);
+};
+// GRADER.md's Driver lines command: from the first "## Driver lines" heading to the next other "## " heading.
+const awk = (md) => {
+  const out = [];
+  let p = false;
+  for (const line of md.split("\n")) {
+    if (/^## Driver lines/.test(line)) { p = true; out.push(line); continue; }
+    if (p && /^## /.test(line)) break;
+    if (p) out.push(line);
+  }
+  return out.join("\n");
+};
+
+test("PN-7 (rubric): each sheet has the 2026-12-15 Driver lines block with the 8 fields, its id, its owner mark and the approved bands", () => {
+  for (const t of SHEETS) {
+    const md = sheet(t), fm = front(md), sec = section(md, HEAD);
+    assert.ok(sec, `${t}: ${HEAD}`);
+    const blocks = sec.split(/^### /m).slice(1);
+    assert.deepEqual(blocks.map((b) => b.split("\n")[0].trim()), ["DoW drone program pathways"], t);
+    const b = blocks[0];
+    assert.deepEqual([...b.matchAll(/^- \*\*([a-z ]+):\*\*/gm)].map((m) => m[1]), FIELDS, `${t}: fields in order`);
+    assert.match(b, /^- \*\*id:\*\* `dow_program_pathways` \(thesis driver added with these lines\)\./m);
+    assert.ok(/thesis_drivers:[^\n]*dow_program_pathways|^\s+- dow_program_pathways/m.test(fm), `${t}: id in thesis_drivers`);
+    const { marks, errors } = parseOwnerMarks(fm);
+    assert.deepEqual(errors, []);
+    const mark = marks.find((m) => m.line === "Driver lines" && m.mark === "owner:2026-12-15");
+    assert.ok(mark && /DoW drone program pathways/.test(mark.overrides) && /core 4\.1 reported deduction and prospective cap for the credible-report band only/.test(mark.overrides), t);
+    assert.deepEqual(checkOwnerMarks(md, fm), [], `${t}: owner marks match the headings`);
+    const band = /^- \*\*band:\*\* (.*)$/m.exec(b)[1];
+    assert.match(band, /with a dollar figure: Digest 80-89 \(85\+ when that line's own figure is \$1B or more\)/);
+    assert.match(band, /program-structure change \(a new command, a new pathway\) with no product-line fit stated: 75-79/);
+    assert.match(band, /Credible report of pending action \(named outlet and named agency\): 72\./);
+    assert.match(band, new RegExp(`A line ${t} does not sell, in an item with no line it does sell: \`out_of_scope\`, no \`#${t}\``));
+    assert.doesNotMatch(band, /\b9\d\b/, "never above 89");
+    assert.match(b, /Drone Dominance product lines and pathways \(short-range strike, mid-range strike, long-range strike, low-cost ISR, drone boats, underwater drones, ground drones, counter-unmanned systems\), Project Agincourt, the Autonomous Warfare Command \(AUTOWARCOM\) and Defense Autonomous Warfare Group \(DAWG\), Replicator, and counter-UAS program funding/);
+    assert.match(b, /results, selections, phase lists and orders naming rivals only \(peer wins\), peer financings, and program awards to a named vendor/);
+    assert.match(b, /the war\.gov release is canonical over trade-press copies of the same announcement; later copies are `duplicate`/);
+    assert.match(b, /^- \*\*worked example:\*\* 2026-12-15, Breaking Defense: "Hegseth announces 8 Drone Dominance pathways and product lines" \([^)]*counter-unmanned systems \$4\.9B\)\. [^\n]*about 8[5-9] seen within 3 days/m);
+    for (const k of ["pn_breakingdefense", "pn_defensescoop", "pn_defensenews_unmanned", "pn_wargov_news", "pn_wargov_releases"]) assert.ok(b.includes(`\`${k}\``), `${t}: ${k}`);
+    // The grader reads it: the GRADER.md command (Driver lines) and the aux grader's owner-marked sections.
+    assert.ok(awk(md).includes("### DoW drone program pathways"), `${t}: the Driver lines command prints the block`);
+    assert.ok(readThroughSections(md).includes(HEAD), `${t}: aux-lines prints it`);
+  }
+});
+
+test("PN-8 (rubric): the product-line fit per sheet; AXON has its own shared rules and only the counter-unmanned line; the 2026-11-24 sections are unchanged in shape", () => {
+  const fit = (t) => /Product-line fit for [A-Z]+: ([^.]*)\./.exec(section(sheet(t), HEAD))[1];
+  assert.match(fit("RCAT"), /short-range strike and FPV[^;]*low-cost ISR[^;]*drone boats/);
+  assert.match(fit("PUSA"), /short-range strike and FPV[^;]*counter-unmanned systems/);
+  assert.match(fit("UMAC"), /components/);
+  assert.match(fit("DPRO"), /short-range strike and FPV[^;]*low-cost ISR/);
+  assert.match(fit("ONDS"), /counter-unmanned systems[^;]*low-cost ISR[^;]*ground drones[^;]*strike/);
+  assert.match(fit("AXON"), /^counter-unmanned systems only, through Dedrone/);
+  for (const t of ["RCAT", "UMAC", "DPRO"]) assert.match(section(sheet(t), HEAD), new RegExp(`A line ${t} does not sell \\([^)]*counter-unmanned systems`), t);
+  const axon = section(sheet("AXON"), HEAD);
+  assert.match(axon, /^Shared rules for this block:$/m);
+  assert.match(axon, /\*\*Published text:\*\* facts only \(core 9\)\. Never write Axon, AXON, Dedrone, Dedrone Defense, DedroneTracker\.AI or DedroneDefender unless the item names them\./);
+  assert.match(axon, /never takes an item scored in a Digest band of this line \(70-89\) below 70/);
+  assert.match(axon, /flag no `floor:` id/);
+  for (const t of ["RCAT", "PUSA", "UMAC", "DPRO", "ONDS"]) {
+    const md = sheet(t);
+    // Beside the 2026-11-24 section: the next "## " heading after it is this one.
+    assert.equal(md.indexOf(`\n${HEAD}\n`), md.indexOf("\n## Driver lines (owner:2026-11-24)\n") + "\n## Driver lines (owner:2026-11-24)\n".length + section(md, "## Driver lines (owner:2026-11-24)").length - 1, `${t}: directly after`);
+    assert.match(section(md, HEAD), /The shared rules of "Driver lines \(owner:2026-11-24\)" above apply to this block as written/);
+    assert.equal(section(md, "## Driver lines (owner:2026-11-24)").split(/^### /m).length - 1, 4, `${t}: four 2026-11-24 blocks`);
+  }
+});
+
+test("PN-9 (rubric): the built bundle carries the block for each sheet", async () => {
+  const { COMPANIES } = await import("../worker/src/rubric.generated.js");
+  for (const t of SHEETS) {
+    assert.ok(COMPANIES[t].includes(HEAD), t);
+    assert.ok(COMPANIES[t].includes("### DoW drone program pathways"), t);
+  }
+});
