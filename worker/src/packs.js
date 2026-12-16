@@ -19,17 +19,17 @@ import { ensureManifest, ruleManifest, universeFor, sha256Hex } from "./ledger.j
 import { json, nowIso, chunk, parseFloors, audit } from "./lib.js";
 import { versionOfParts, sortedSheets } from "./rubric-text.js";
 import { industryOf } from "./industry-links.js";
+import { TICKER_RE } from "./ticker.js"; // a sheet scope is "sheet:<T>", as the build names its sheets
 
 // The four triggers that keep a stored copy sealed (0054 rule_manifests, 0055 rubric_packs).
 export const PACK_SEAL_TRIGGERS = ["rule_manifests_no_update", "rule_manifests_no_delete", "rubric_packs_no_update", "rubric_packs_no_delete"];
 const VERSION_RE = /^r-[0-9a-f]{12}$/;
-const TICKER_RE = /^[A-Z]{1,10}$/;
 const MAX_CORE = 400_000;
 const MAX_SHEET = 300_000;
 const MAX_PEERS = 600_000;
 const MAX_MATCH = 600_000;
 const MAX_SHEETS = 200;
-const COVERAGE_SCOPE = (s) => s === "core" || s === "peers" || s === "match" || /^sheet:[A-Z]{1,10}$/.test(s);
+const COVERAGE_SCOPE = (s) => s === "core" || s === "peers" || s === "match" || (s.startsWith("sheet:") && TICKER_RE.test(s.slice(6)));
 
 export function packsOn(env) { return String(env?.REPLAY_PACKS ?? "").trim().toLowerCase() !== "off"; }
 

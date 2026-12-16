@@ -81,6 +81,10 @@ test("covered-to-covered grades use the #TICKER suffix; own ticker is primary", 
   assert.deepEqual(parseItemRef("123#umac"), { id: 123, alsoTicker: "UMAC" });
   assert.deepEqual(parseItemRef(45), { id: 45, alsoTicker: null });
   assert.equal(parseItemRef("abc"), null);
+  // A ticker may hold digits and dots; anything else still makes the reference invalid.
+  assert.deepEqual(parseItemRef("123#T2T"), { id: 123, alsoTicker: "T2T" });
+  assert.deepEqual(parseItemRef("123 # ts.b"), { id: 123, alsoTicker: "TS.B" });
+  for (const bad of ["123#", "123#T-T", "123#T T", "123#TST#T2T", "#T2T"]) assert.equal(parseItemRef(bad), null, bad);
   const r = normalizeGrade({ ...base, ticker: "UMAC", flags: ["reason:material", "also:RCAT"] }, item, "UMAC", COVERED);
   assert.equal(r.ok, true);
   assert.equal(r.grade.ticker, "UMAC");

@@ -53,6 +53,7 @@ function checkout({ candidate = false } = {}) {
   copyFileSync(join(repo, "grader", "aux-lines.mjs"), join(root, "grader", "aux-lines.mjs"));
   copyFileSync(join(repo, "scripts", "rubric-hash.mjs"), join(root, "scripts", "rubric-hash.mjs"));
   copyFileSync(join(repo, "worker", "src", "rubric-text.js"), join(root, "worker", "src", "rubric-text.js"));
+  copyFileSync(join(repo, "worker", "src", "ticker.js"), join(root, "worker", "src", "ticker.js"));
   writeFileSync(join(root, "rubric", "core.md"), "# Synthetic core rubric\n");
   writeFileSync(join(root, "rubric", "peers.md"), "# Peers\n");
   writeFileSync(join(root, "rubric", "companies", "SYN.md"), SHEET);

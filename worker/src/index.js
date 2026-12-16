@@ -124,6 +124,7 @@ import { parseSegment, segmentTickers, segmentShownGradeSql, ALL as SEGMENT_ALL 
 import { programAffects, programRepointStatement, programRecentSql, programRecentTickers } from "./program-news.js";
 // Phase 2: the golden-set replay harness (migration 0018).
 import { replayClaim, replaySubmit, replayRoute, adminReplay, goldenLoad } from "./replay.js";
+import { RUBRIC_ROUTES, noRubric } from "./rubric-ready.js"; // a bundle without a rubric refuses to grade
 import { packRoute, packsList, packsUpload } from "./packs.js"; // Evaluation redesign step 2: sealed rubric copies
 // Phase 2: the read-time rarity class (rarity.js); nothing is stored.
 import { rareRoute } from "./rarity.js";
@@ -1143,6 +1144,8 @@ export default {
     const role = roleFor(request, env);
     if (!role) return json({ error: "unauthorized" }, 401);
     if (!allowed.includes(role)) return json({ error: "forbidden" }, 403);
+    const refused = RUBRIC_ROUTES.has(routeKey) ? noRubric() : null; // 409 no_rubric, before any statement or claim
+    if (refused) return refused;
     // Phase 1: who acts, for the audit log (lib.js audit).
     const who = whoFor(role, request);
     switch (routeKey) {

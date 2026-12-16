@@ -8,7 +8,9 @@
 //         commits only compare. GROUND_REPLAY unset, off, OFF and unknown give every recorded digest.
 //         Evaluation redesign step 2 (sealed copies, the drained tail) changed the statements the replay claim and
 //         grades prepare, never an answer: the statements were re-recorded on that branch, the answer digests kept.
-// The Worker runs from a temp copy of worker/src whose covered.json and aux-sources.json are synthetic (TST, TS2),
+// The second-ticker grade names a ticker of letters only: with a digit it used to be refused, and the digests held the
+// refusal. Its digests were recorded again on the commit before digits were accepted, so they still compare old with new.
+// The Worker runs from a temp copy of worker/src whose covered.json and aux-sources.json are synthetic (TST, TSTX),
 // so a sync of the real bundle never changes these digests. Synthetic rows only (example.com, syn_* sources and run
 // ids). Fixed clock (mock.timers, Date only) and a fixed crypto.randomUUID. Every request passes a ctx whose
 // waitUntil promises are awaited before the next request.
@@ -25,8 +27,8 @@ const SRC = new URL("../worker/src/", import.meta.url);
 const FIXTURE = new URL("./fixtures/ground-replay-bytes.json", import.meta.url);
 const SYN_COVERED = {
   generated_from: "synthetic",
-  tickers: ["TST", "TS2"],
-  sources: { syn_tst_news: "TST", syn_ts2_news: "TS2" },
+  tickers: ["TST", "TSTX"],
+  sources: { syn_tst_news: "TST", syn_ts2_news: "TSTX" },
   counterparty: {},
   records: [],
   channels: { syn_tst_news: "direct" },
@@ -127,7 +129,7 @@ async function scenario(env) {
   out["POST /v1/replay/claim (none armed)"] = await send(env, "POST", "/v1/replay/claim", { limit: 5, run_id: "syn_run_idle" });
   const g1 = goldenRow(env, "SYNG1", "Synthetic golden one", "Synthetic golden excerpt: orders worth $2.2 million.", { TST: [40, 60] }, "2026-03-03T00:00:00Z");
   const g2 = goldenRow(env, "SYNG2", "Synthetic golden two", "Synthetic golden excerpt: a contract that rose 12% on the year.", { TST: [70, 90] }, "2026-03-04T00:00:00Z");
-  const g3 = goldenRow(env, "SYNG3", "Synthetic golden three", "Synthetic golden excerpt with no figure.", { TST: [null, 39], TS2: [null, 39] }, "2026-03-05T00:00:00Z");
+  const g3 = goldenRow(env, "SYNG3", "Synthetic golden three", "Synthetic golden excerpt with no figure.", { TST: [null, 39], TSTX: [null, 39] }, "2026-03-05T00:00:00Z");
   env.DB.db.prepare("INSERT INTO runs (id, started_at, last_seen_at, claimed) VALUES ('syn_run_idle', ?, ?, 0)").run(ago(MIN), ago(MIN));
   const armed = await send(env, "POST", "/v1/admin/replay", { action: "arm", kind: "baseline" }, "admin");
   assert.equal(armed.status, 200, armed.text);
@@ -146,7 +148,7 @@ async function scenario(env) {
   out["POST /v1/replay/grades (400 no claim)"] = await send(env, "POST", "/v1/replay/grades", { run_id: "syn_run_idle", rubric_version: c.rubric_version, grades: [] });
   out["POST /v1/replay/grades (400 no grades)"] = await send(env, "POST", "/v1/replay/grades", { claim_id: c.claim_id });
   out["POST /v1/replay/grades (400 version)"] = await send(env, "POST", "/v1/replay/grades", { ...head, rubric_version: "r-other", grades: [grade(g3, 20)] });
-  const fileB = { ...head, grades: [grade(g2, 93), grade(g3, 20), grade(`${g3}#TS2`, 10, { flags: ["reason:out_of_scope"] })] };
+  const fileB = { ...head, grades: [grade(g2, 93), grade(g3, 20), grade(`${g3}#TSTX`, 10, { flags: ["reason:out_of_scope"] })] };
   out["POST /v1/replay/grades (second)"] = await send(env, "POST", "/v1/replay/grades", fileB);
   const rc2 = await send(env, "POST", "/v1/replay/claim", { limit: 10, run_id: "syn_run_idle", local });
   out["POST /v1/replay/claim (pass 2)"] = rc2;

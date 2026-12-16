@@ -11,6 +11,8 @@
 // covered tickers regenerates the file; commit the regenerated file.
 // Usage: node scripts/build-relations.mjs [--check] [--root=<dir>]
 //   --check   write nothing; exit 1 when the file on disk differs
+//   --root    build from another folder; there a missing peers.json, key-accounts.json or
+//             rivals.json reads as empty, with a warning. Without --root each file is required
 import { readFileSync, writeFileSync, existsSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join, dirname, resolve } from "node:path";
@@ -100,24 +102,31 @@ export function parseGenerated(text) {
   try { return { version: JSON.parse(v[1]), relations: JSON.parse(r[1]) }; } catch { return null; }
 }
 
-export function readInputs(root) {
+export function readInputs(root, { optional = false } = {}) {
+  const missing = [];
   const read = (...p) => readFileSync(join(root, ...p), "utf8");
-  const peersText = read("rubric", "peers.json");
-  const keyAccountsText = read("rubric", "key-accounts.json");
-  const rivalsText = read("registry", "rivals.json");
+  const input = (empty, ...p) => {
+    if (!optional || existsSync(join(root, ...p))) return read(...p);
+    missing.push(p.join("/"));
+    return empty;
+  };
+  const peersText = input("[]", "rubric", "peers.json");
+  const keyAccountsText = input("{}", "rubric", "key-accounts.json");
+  const rivalsText = input("{}", "registry", "rivals.json");
   const tickers = JSON.parse(read("worker", "src", "covered.json")).tickers || [];
   const auxPath = join(root, "worker", "src", "aux-sources.json");
   const auxKeys = existsSync(auxPath) ? Object.keys(JSON.parse(readFileSync(auxPath, "utf8")).sources || {}) : null;
-  return { peersText, keyAccountsText, rivalsText, tickers, auxKeys };
+  return { peersText, keyAccountsText, rivalsText, tickers, auxKeys, missing };
 }
 
 // Inputs on disk -> { version, relations, warnings, text }.
-export function generate(root) {
-  const inp = readInputs(root);
+export function generate(root, opts = {}) {
+  const inp = readInputs(root, opts);
   const { relations, warnings } = buildRelations({
     peers: JSON.parse(inp.peersText), keyAccounts: JSON.parse(inp.keyAccountsText), rivals: JSON.parse(inp.rivalsText),
     tickers: inp.tickers, auxKeys: inp.auxKeys,
   });
+  warnings.unshift(...inp.missing.map((f) => `${f} is missing; read as empty`));
   const version = relationsVersion(inp);
   return { version, relations, warnings, text: renderRelations(version, relations) };
 }
@@ -126,7 +135,7 @@ function main(argv) {
   const rootArg = argv.find((a) => a.startsWith("--root="));
   const root = rootArg ? resolve(rootArg.slice(7)) : join(dirname(fileURLToPath(import.meta.url)), "..");
   const file = join(root, "worker", "src", "relations.generated.js");
-  const { version, relations, warnings, text } = generate(root);
+  const { version, relations, warnings, text } = generate(root, { optional: Boolean(rootArg) });
   for (const w of warnings) console.log(`WARNING ${w}`);
 
   if (argv.includes("--check")) {

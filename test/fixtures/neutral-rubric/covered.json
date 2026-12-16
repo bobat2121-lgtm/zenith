@@ -1,0 +1,20 @@
+{
+ "generated_from": "made-up rows",
+ "tickers": [
+  "T2T",
+  "TS",
+  "TS.B",
+  "TST"
+ ],
+ "sources": {
+  "syn_tst": "TST",
+  "syn_ts": "TS",
+  "syn_tsb": "TS.B",
+  "syn_t2t": "T2T"
+ },
+ "counterparty": {},
+ "records": [],
+ "channels": {},
+ "media_accounts": {},
+ "holdings": {}
+}

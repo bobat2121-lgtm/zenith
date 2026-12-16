@@ -10,9 +10,9 @@
 //                      synthetic rubric/ (core, sheets TST and TS2, peers), worker/src/covered.json,
 //                      plus each repo-relative path in `extra` (copied from this repo). Only these
 //                      files are copied: a module the CLI loads goes in `extra` (or is absent on
-//                      purpose). The rubric loader reads companies/[A-Z]+.md only, so the TS2 sheet
-//                      is not loaded: a replay checkout holds the TST sheet alone. TS2.md stays so
-//                      the recorded rubric version and replay state files keep their bytes.
+//                      purpose). The rubric loader reads companies/<TICKER>.md only, so TS-2.md is
+//                      not loaded ("-" is in no ticker): a replay checkout holds the TST sheet
+//                      alone, and the recorded rubric version and replay state files keep their bytes.
 // runCli(args, opts)   spawns `node grader/zenith.mjs ...args` with cwd the temp checkout and a
 //                      fixed ZENITH_API, ZENITH_GRADER_TOKEN, ZENITH_RUN_ID and ZENITH_MODEL.
 //                      opts.routes  { "METHOD /path": answer | (rec) => answer }, answer
@@ -53,7 +53,7 @@ export const RUBRIC = Object.freeze({
   "rubric/core.md": "# Synthetic core rubric\n\nA synthetic rubric for CLI tests.\n",
   "rubric/peers.md": "# Synthetic peers\n\n- Synthetic Aero: a synthetic peer.\n",
   "rubric/companies/TST.md": "---\nbase_usd: 100000000\ntiny_usd: 100000\nthesis_drivers: [a]\nopen_items: []\nterms: [Synthco]\n---\n# TST\n\nA synthetic sheet.\n",
-  "rubric/companies/TS2.md": "---\nbase_usd: 50000000\ntiny_usd: 50000\nthesis_drivers: [b]\nopen_items: []\nterms: [Synthtwo]\n---\n# TS2\n\nA second synthetic sheet.\n",
+  "rubric/companies/TS-2.md": "---\nbase_usd: 50000000\ntiny_usd: 50000\nthesis_drivers: [b]\nopen_items: []\nterms: [Synthtwo]\n---\n# TS2\n\nA second synthetic sheet.\n",
   "worker/src/covered.json": JSON.stringify({ tickers: ["TST", "TS2"] }),
 });
 
@@ -84,7 +84,7 @@ export async function cliHarness() {
     const root = mkdtempSync(join(tmpdir(), "zenith-cli-"));
     dirs.push(root);
     const put = (rel, text) => { mkdirSync(dirname(join(root, rel)), { recursive: true }); writeFileSync(join(root, rel), text); };
-    for (const rel of ["grader/zenith.mjs", "grader/aux-lines.mjs", "scripts/rubric-hash.mjs", "worker/src/rubric-text.js", ...extra]) {
+    for (const rel of ["grader/zenith.mjs", "grader/aux-lines.mjs", "scripts/rubric-hash.mjs", "worker/src/rubric-text.js", "worker/src/ticker.js", ...extra]) {
       mkdirSync(dirname(join(root, rel)), { recursive: true });
       copyFileSync(join(REPO, rel), join(root, rel));
     }

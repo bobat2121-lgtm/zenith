@@ -20,6 +20,14 @@
 // null and every live export is unchanged.
 //   --root=<dir>          build from <dir>/rubric into <dir>/worker/src (tests)
 //   --strict              exit 1 on any problem below
+//   --strict-sheets       for a copy built from rubric-template/: --strict, plus the strict sheet
+//                         layout (scripts/sheet-layout.mjs), every rubric file present and no other, both band
+//                         tables and the floor table readable, and every covered ticker servable.
+//                         Writes no rubric and exits 1 on any problem. Needs --root=<dir>, never a git checkout
+//   --empty               a bundle with no rubric: both versions "none", every other export empty. Reads
+//                         no file. The Worker then refuses to grade (worker/src/rubric-ready.js). Needs
+//                         --root=<dir>, never a git checkout
+// A misspelt flag stops the build: any unknown one with --root, and without it one that starts like a flag above.
 //   --rebase-candidate    re-apply each overlay sheet's industry_links block
 //                         onto the current live sheet and rewrite BASE.json
 //                         (--declare=T[,U]=body|front_matter declares an
@@ -29,19 +37,28 @@
 //   --promote-candidate   copy the overlay over the live files, delete
 //                         rubric/candidate/, rebuild; exit 1 unless the new
 //                         RUBRIC_VERSION equals the old CANDIDATE_VERSION
-import { readFileSync, existsSync, writeFileSync, statSync, mkdirSync, rmSync } from "node:fs";
+import { readFileSync, existsSync, writeFileSync, statSync, mkdirSync, rmSync, readdirSync, realpathSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { checkOwnerMarks, ownerSectionsEqual } from "./owner-marks.mjs";
 import { industryOf } from "../worker/src/industry-links.js";
-import { loadRubric, readOverlay, versionOf, frontMatter, frontMatterSpan, sheetTerms, sha256, CANDIDATE_DIR } from "./rubric-hash.mjs";
+import { loadRubric, readOverlay, versionOf, frontMatter, frontMatterSpan, sheetTerms, sheetTicker, sha256, CANDIDATE_DIR } from "./rubric-hash.mjs";
+import { checkSheet } from "./sheet-layout.mjs";
+import { TICKER_RE } from "../worker/src/ticker.js";
 import { parseFloors } from "../worker/src/floors.js";
 
 const argv = process.argv.slice(2);
 const rootArg = argv.find((a) => a.startsWith("--root="));
+const FLAGS = new Set(["--strict", "--strict-sheets", "--empty", "--rebase-candidate", "--promote-candidate", "--core-reapplied"]);
+for (const a of argv) {
+  if (FLAGS.has(a) || /^--(root|declare)=/.test(a)) continue;
+  // A misspelt --strict-sheets would build unchecked, and "--root <dir>" would build this checkout.
+  if (rootArg || /^--(strict|empty|root)/.test(a)) fail(`unknown argument ${a} (flags: ${[...FLAGS].join(", ")}, --root=<dir>, --declare=<T>=<kind>)`);
+}
 const root = rootArg ? resolve(rootArg.slice(7)) : join(dirname(fileURLToPath(import.meta.url)), "..");
-const strict = argv.includes("--strict");
+const strictSheets = argv.includes("--strict-sheets");
+const strict = argv.includes("--strict") || strictSheets;
 const rubricDir = join(root, "rubric");
 const candidateDir = join(rubricDir, CANDIDATE_DIR);
 const basePath = join(candidateDir, "BASE.json");
@@ -193,6 +210,93 @@ function readOwnNames(tickers, match) {
   return { value, problems: checkOwnNames(list, tickers, match) };
 }
 
+// --- --strict-sheets and --empty (a copy built from rubric-template/) -------------------
+// Names /v1/rubric/<T> serves as something else, or that the CLI saves beside core.md.
+const RESERVED = { AUX: "/v1/rubric/aux is the auxiliary rubric", PEERS: "/v1/rubric/peers is the peer notes", CORE: "its saved sheet would overwrite core.md where file names ignore case" };
+// Everything a copy's rubric/ folder may hold.
+const COPY_FILES = ["core.md", "auxiliary.md", "peers.md", "peers.json", "key-accounts.json", "own-names.json", "companies"];
+const tryJson = (file) => { try { return { value: JSON.parse(readFileSync(file, "utf8")) }; } catch (e) { return { error: e.message }; } };
+
+// What --strict-sheets adds to --strict, as "<file>: <reason>" lines. Reads the files itself, before
+// the build does, so a file the build would skip or crash on is named.
+async function sheetProblems() {
+  const out = [];
+  // The build takes the first of several auxiliary names and reads an overlay in candidate/, so a
+  // stray file could ship unchecked. Only the files checked below may be there.
+  for (const f of existsSync(rubricDir) ? readdirSync(rubricDir).sort() : []) {
+    if (!COPY_FILES.includes(f)) out.push(`rubric/${f}: not a file of a copy's rubric (${COPY_FILES.join(", ")}); take it out`);
+  }
+  const JSONS = { "peers.json": Array.isArray, "key-accounts.json": (v) => v && typeof v === "object" && !Array.isArray(v),
+    "own-names.json": (v) => v && typeof v === "object" && !Array.isArray(v) };
+  const text = {};
+  for (const f of ["core.md", "auxiliary.md", "peers.md", ...Object.keys(JSONS)]) {
+    const path = join(rubricDir, f);
+    if (!existsSync(path)) { out.push(`rubric/${f}: missing`); continue; }
+    text[f] = readFileSync(path, "utf8");
+    if (JSONS[f]) {
+      const { value, error } = tryJson(path);
+      if (error) out.push(`rubric/${f}: not valid JSON (${error})`);
+      else if (!JSONS[f](value)) out.push(`rubric/${f}: not the expected shape (${f === "peers.json" ? "a list" : "an object"})`);
+    } else if (!text[f].trim()) out.push(`rubric/${f}: empty`);
+    else if (text[f].includes("{{")) out.push(`rubric/${f}: a template place is left unfilled ({{)`);
+  }
+
+  // score-bands.js imports this script's own bundle. A copy built from a clean tree has none yet: start
+  // it with the empty one, so a build that stops here leaves a Worker that refuses to grade. Never from
+  // another tree: that would replace the root's own bundle and still leave this one missing.
+  if (!existsSync(OWN_BUNDLE)) {
+    const tree = join(dirname(fileURLToPath(import.meta.url)), "..");
+    if (realpathSync.native(tree) !== realpathSync.native(root)) fail(`--strict-sheets needs a built rubric beside its own script: run node scripts/build-rubric.mjs in ${resolve(tree)} first, or run the script of the --root tree`);
+    writeFileSync(BUNDLE, bundleText(EMPTY));
+  }
+  // The band tables: score-bands.js reads them fail-soft at run time, so a broken one shows here only.
+  const { parseBands } = await import("../worker/src/score-bands.js");
+  for (const f of ["core.md", "auxiliary.md"]) {
+    if (text[f]) try { parseBands(text[f]); } catch (e) { out.push(`rubric/${f}: ${e.message}`); }
+  }
+  if (text["core.md"]) {
+    const core = lf(text["core.md"]);
+    const floors = parseFloors(core);
+    const at = core.search(/^## 6\./m);
+    const rows = at < 0 ? [] : core.slice(at + 1).split(/^## /m)[0].split("\n").map((l) => /^\|\s*`([^`]+)`\s*\|/.exec(l)?.[1]).filter(Boolean);
+    if (!Object.keys(floors).length) out.push("rubric/core.md: no floor table in section 6");
+    for (const id of rows) if (!Object.hasOwn(floors, id)) out.push(`rubric/core.md: floor row "${id}" in section 6 does not parse`);
+  }
+
+  const coveredPath = join(root, "worker", "src", "covered.json");
+  const tickers = existsSync(coveredPath) ? tryJson(coveredPath).value?.tickers || [] : [];
+  if (!tickers.length) out.push("worker/src/covered.json: no covered tickers");
+  for (const t of tickers) {
+    if (!TICKER_RE.test(t)) out.push(`worker/src/covered.json: ${t} is not a ticker (capital letters, digits and dots, at most 10)`);
+    else if (/^[0-9]/.test(t)) out.push(`worker/src/covered.json: ${t} starts with a digit, and the feed and the pages drop such a ticker without an error, so its news would never show`);
+    if (RESERVED[t]) out.push(`worker/src/covered.json: ${t} cannot be a covered ticker: ${RESERVED[t]}`);
+  }
+  const list = /The covered universe \(core\.md section 1\): (.*)$/m.exec(lf(text["auxiliary.md"] ?? ""));
+  const listed = list ? list[1].split(" · ").map((p) => p.trim().split(" ")[0]) : [];
+  for (const t of tickers) if (text["auxiliary.md"] && !listed.includes(t)) out.push(`rubric/auxiliary.md: ${t} is not in the covered list`);
+
+  const dir = join(rubricDir, "companies");
+  const files = existsSync(dir) ? readdirSync(dir).sort() : [];
+  for (const f of files) {
+    const t = sheetTicker(f);
+    if (!t) { out.push(`rubric/companies/${f}: the name is not <TICKER>.md (capital letters, digits and dots), so the sheet would be skipped`); continue; }
+    if (!tickers.includes(t)) out.push(`rubric/companies/${f}: ${t} is not a covered ticker`);
+    for (const p of checkSheet(readFileSync(join(dir, f), "utf8"), t)) out.push(`rubric/companies/${f}: ${p}`);
+  }
+  for (const t of tickers) if (!files.includes(`${t}.md`)) out.push(`rubric/companies/${t}.md: missing, and ${t} is covered`);
+  return out;
+}
+
+// The generated module, one JSON value per export.
+const bundleText = (b) => `// GENERATED by scripts/build-rubric.mjs — do not edit by hand.
+${["RUBRIC_VERSION", "CORE", "COMPANIES", "PEERS", "MATCH", "COVERED_NAMES", "OWN_NAMES", "AUX_RUBRIC_VERSION", "AUX_RUBRIC", "INDUSTRY",
+    "CANDIDATE_VERSION", "CANDIDATE_FLOORS", "CANDIDATE_INDUSTRY", "CANDIDATE_SCOPE"].map((k) => `export const ${k} = ${JSON.stringify(b[k])};\n`).join("")}`;
+const BUNDLE = join(root, "worker", "src", "rubric.generated.js");
+const OWN_BUNDLE = join(dirname(fileURLToPath(import.meta.url)), "..", "worker", "src", "rubric.generated.js");
+// No rubric: what the build writes when every file is missing, with both versions "none".
+const EMPTY = { RUBRIC_VERSION: "none", CORE: "", COMPANIES: {}, PEERS: "", MATCH: {}, COVERED_NAMES: {}, OWN_NAMES: null, AUX_RUBRIC_VERSION: "none",
+  AUX_RUBRIC: null, INDUSTRY: {}, CANDIDATE_VERSION: null, CANDIDATE_FLOORS: null, CANDIDATE_INDUSTRY: null, CANDIDATE_SCOPE: null };
+
 // --- the build ------------------------------------------------------------------------
 function build() {
   const live = loadRubric(root);
@@ -294,23 +398,15 @@ function build() {
   const cand = candidate(live);
   for (const p of cand?.problems || []) console.log(`WARNING candidate ${p}`);
 
-  const out = `// GENERATED by scripts/build-rubric.mjs — do not edit by hand.
-export const RUBRIC_VERSION = ${JSON.stringify(version)};
-export const CORE = ${JSON.stringify(core)};
-export const COMPANIES = ${JSON.stringify(companies)};
-export const PEERS = ${JSON.stringify(peers)};
-export const MATCH = ${JSON.stringify(MATCH)};
-export const COVERED_NAMES = ${JSON.stringify(COVERED_NAMES)};
-export const OWN_NAMES = ${JSON.stringify(ownNames.value)};
-export const AUX_RUBRIC_VERSION = ${JSON.stringify(auxVersion)};
-export const AUX_RUBRIC = ${JSON.stringify(aux)};
-export const INDUSTRY = ${JSON.stringify(industry.map)};
-export const CANDIDATE_VERSION = ${JSON.stringify(cand ? cand.version : null)};
-export const CANDIDATE_FLOORS = ${JSON.stringify(cand ? cand.floors : null)};
-export const CANDIDATE_INDUSTRY = ${JSON.stringify(cand ? cand.industry : null)};
-export const CANDIDATE_SCOPE = ${JSON.stringify(cand ? cand.scope : null)};
-`;
-  writeFileSync(join(root, "worker", "src", "rubric.generated.js"), out);
+  const failed = !core || missing.length || incomplete.length || badMarks.length || industry.problems.length || uncovered.length || (cand?.problems.length || 0)
+    || ownNames.problems.length;
+  if (strictSheets && failed) console.log("ERROR no rubric written: see the WARNING lines");
+  else writeFileSync(BUNDLE, bundleText({
+    RUBRIC_VERSION: version, CORE: core, COMPANIES: companies, PEERS: peers, MATCH, COVERED_NAMES, OWN_NAMES: ownNames.value,
+    AUX_RUBRIC_VERSION: auxVersion, AUX_RUBRIC: aux, INDUSTRY: industry.map,
+    CANDIDATE_VERSION: cand ? cand.version : null, CANDIDATE_FLOORS: cand ? cand.floors : null,
+    CANDIDATE_INDUSTRY: cand ? cand.industry : null, CANDIDATE_SCOPE: cand ? cand.scope : null,
+  }));
   console.log(`rubric ${version}: core ${core.length} chars, ${Object.keys(companies).length} company sheets, peers ${peers.length} chars`);
   console.log(aux ? `aux rubric ${auxVersion}: rubric/${auxFile} ${aux.length} chars` : `aux rubric: none (no rubric/${AUX_FILES.join(" or rubric/")}); GET /v1/rubric/aux answers 503`);
   if (cand) console.log(`candidate ${cand.version}: scope ${cand.scope.scope}${cand.scope.tickers.length ? ` (${cand.scope.tickers.join(", ")})` : ""}`);
@@ -318,8 +414,6 @@ export const CANDIDATE_SCOPE = ${JSON.stringify(cand ? cand.scope : null)};
   if (missing.length) console.log(`WARNING missing sheets: ${missing.join(", ")}`);
   if (extra.length) console.log(`WARNING sheets for non-covered tickers: ${extra.join(", ")}`);
   console.log(ownNames.value ? `own names: ${Object.keys(ownNames.value.names || {}).length} tickers` : "own names: none (no rubric/own-names.json)");
-  const failed = !core || missing.length || incomplete.length || badMarks.length || industry.problems.length || uncovered.length || (cand?.problems.length || 0)
-    || ownNames.problems.length;
   return { version, candidateVersion: cand?.version ?? null, failed: Boolean(failed), live };
 }
 
@@ -371,6 +465,25 @@ function promote() {
   for (const [t, md] of Object.entries(o.companies)) writeFileSync(join(rubricDir, "companies", `${t}.md`), md);
   rmSync(candidateDir, { recursive: true, force: true });
   return expected;
+}
+
+// A copy's flags never touch the repo's own bundle: they need a --root, and not a git checkout.
+if (strictSheets || argv.includes("--empty")) {
+  const flag = argv.includes("--empty") ? "--empty" : "--strict-sheets";
+  if (!rootArg) fail(`${flag} needs --root=<dir>: it builds a copy, never this checkout`);
+  if (existsSync(join(root, ".git"))) fail(`${flag} refuses a --root that is a git checkout`);
+  if (argv.some((a) => a.startsWith("--rebase-candidate") || a.startsWith("--promote-candidate"))) fail(`${flag} builds a copy; it takes no candidate flag`);
+  if (strictSheets && argv.includes("--empty")) fail("--empty builds no rubric and --strict-sheets checks one: pass one of them");
+}
+if (argv.includes("--empty")) {
+  writeFileSync(BUNDLE, bundleText(EMPTY));
+  console.log("rubric none: an empty bundle; the Worker refuses to grade until a rubric is built");
+  process.exit(0);
+}
+if (strictSheets) {
+  const problems = await sheetProblems();
+  for (const p of problems) console.log(`ERROR ${p}`);
+  if (problems.length) fail(`${problems.length} problem(s); no rubric written`);
 }
 
 let expected = null;
