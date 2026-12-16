@@ -181,7 +181,7 @@ test("rules: an alarm that comes back after each told end waits longer each time
   const day = play("sources_late", (m) => (m % 60 === 0 || m % 60 === 15 ? { n: 1 } : null), 24 * 60).said;
   assert.deepEqual(day.slice(0, 4).map(([m, w]) => [m, w]), [[0, "open"], [10, "cleared"], [15, "open"], [55, "cleared"]]);
   assert.equal(day[4][0], 60); assert.equal(day[4][1], "open");
-  assert.ok(day.length <= 9, JSON.stringify(day));
+  assert.ok(day.length <= 11, JSON.stringify(day));
   // No rhythm of one bad check sends more than 14 in a day after its first 4 hours, and each ends by itself once it is calm.
   for (let every = 10; every <= 720; every += 5) {
     const { said, s } = play("sources_late", (m) => (m < 1440 && m % every === 0 ? { n: 1 } : null), 1440 + 300);
@@ -203,6 +203,23 @@ test("rules: a stalled grader is over when something was graded, not when its li
   assert.deepEqual(at(empty, 60), { n: 0, minutes: 140 }, "given up, not graded: shown as at most its own time and the limit");
   assert.equal(at({ ...empty, aux: list(0, null, 59) }, 60), null, "graded since it opened");
   assert.deepEqual(at({ coverage: list(3, 85, 90), aux: list(0, null, 300), run_at: ago(5 * MIN) }, 5), { n: 3, minutes: 85 }, "a run that began");
+});
+
+test("rules: a fault that returns before its end was told is told within 4 hours of the last word, and counts from its return", () => {
+  // Back twice, then wrong until 430, well for 55 minutes, and wrong for good from 485: 11 hours without a word was the fault here.
+  const bad = (m) => m < 5 || (m >= 30 && m < 35) || (m >= 120 && m < 430) || m >= 485;
+  const { said, s } = play("sources_late", (m) => (bad(m) ? { n: 1 } : null), 1000);
+  const told = said.map(([m]) => m);
+  assert.ok(told.some((m) => m >= 485 && m <= 660), JSON.stringify(said));
+  assert.equal(s.opened_at, NOW + 485 * MIN);
+  // A blip is not news: what is gone for less than half an hour changes no repeat.
+  assert.deepEqual(play("sources_late", (m) => (m >= 15 && m < 25 ? null : m >= 45 && m < 55 ? null : { n: 1 }), 400).said.map(([m, w]) => [m, w]), [[0, "open"], [20, "cleared"], [25, "open"], [85, "still"], [325, "still"]]);
+});
+
+test("rules: an open stall never shows fewer minutes because its old item was given up and a new one waits", () => {
+  const list = (waiting, oldest, graded) => ({ waiting, oldest_at: oldest === null ? null : ago(oldest * MIN), graded_at: ago(graded * MIN) });
+  const a = { ...well(), grading: { coverage: list(1, 130, 680), aux: list(0, null, 900), run_at: ago(30 * MIN) } };
+  assert.deepEqual(judge(a, NOW, (k) => (k === "grading_stalled" ? NOW - 300 * MIN : false)).grading_stalled, { n: 1, minutes: 380 });
 });
 
 test("rules: what could not be sent is told when it can be, if it is still so; an alarm that nobody heard of clears in silence", () => {

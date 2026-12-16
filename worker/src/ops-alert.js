@@ -38,7 +38,7 @@ const WORDS = {
   sources_late: ({ n }) => `${plural(n ?? 1, "covered source", "covered sources")} late`,
   sources_unknown: ({ n }) => `${plural(n ?? 1, "source", "sources")} missing from its build`,
 };
-const CLEARED = { no_answer: "answers again", cron_stopped: "crons run again", grading_stalled: "grading again", list_stalled: "no list is stuck now", feed_stale: "news feed is back",
+const CLEARED = { no_answer: "answers again", cron_stopped: "crons run again", grading_stalled: "news is no longer stuck", list_stalled: "no list is stuck now", feed_stale: "news feed is back",
   no_sources: "follows sources again", sources_late: "sources on time again",
   sources_unknown: "no source missing" };
 const lineText = (l) => `${l.copy ?? "Your Zenith"}: ${l.state === "cleared" ? CLEARED[l.kind] : `${l.state === "still" ? "still " : ""}${WORDS[l.kind](l)}`}`;
@@ -48,7 +48,7 @@ export function alarmPayload(id, lines, { own = false } = {}) {
   const base = { v: 2, url: "/p/alerts", tag: opsTopic(id), renotify: true };
   const over = lines.every((l) => l.state === "cleared");
   if (own) { // an analyst's own copy: one thing, one step
-    return over ? { ...base, title: "Grading is running again", body: "Nothing to do." }
+    return over ? { ...base, title: "Your news is no longer stuck", body: "Nothing to do." }
       : { ...base, title: "Your news is not being graded", body: `Nothing graded for ${span(lines[0].minutes ?? 80)}. Open Claude and run the Zenith grading routine once.` };
   }
   const texts = [...lines].sort((a, b) => (a.state === "cleared") - (b.state === "cleared")).map(lineText);

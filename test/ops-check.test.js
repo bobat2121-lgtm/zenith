@@ -94,7 +94,7 @@ test("check: a whole day. Nothing on a good one; a grader that stops is told at 
     [440, "a00: nothing graded for 80 minutes, 2 waiting"],
     [500, "a00: still nothing graded for 2 hours, 3 waiting"],
     [740, "a00: still nothing graded for 6 hours, 7 waiting"],
-    [815, "a00: grading again"],
+    [815, "a00: news is no longer stuck"],
   ]);
   assert.deepEqual(w.said("a00"), [], "its own push is off: the analyst's notice waits, and is no fault");
   assert.equal(w.env.DB.rows("SELECT COUNT(*) AS n FROM ops_notices WHERE receiver = 'a00' AND result = 'push_off'")[0].n > 50, true);
@@ -122,7 +122,7 @@ test("check: two copies whose grading stops at once: each is told in a call of i
     assert.deepEqual(calls, [[[t, "grading_stalled", "open"]], [[t, "grading_stalled", "cleared"]]], t);
     assert.deepEqual(w.said(t).map(([, b]) => b), ["Nothing graded for 80 minutes. Open Claude and run the Zenith grading routine once.", "Nothing to do."], t);
   }
-  assert.deepEqual(w.said(), [[80, "a00: nothing graded for 80 minutes, 1 waiting\na99: nothing graded for 80 minutes, 1 waiting"], [95, "a00: grading again\na99: grading again"]]);
+  assert.deepEqual(w.said(), [[80, "a00: nothing graded for 80 minutes, 1 waiting\na99: nothing graded for 80 minutes, 1 waiting"], [95, "a00: news is no longer stuck\na99: news is no longer stuck"]]);
 });
 
 test("check: items that are given up without a grade do not end the alarm; the next grade does", async () => {
@@ -132,7 +132,21 @@ test("check: items that are given up without a grade do not end the alarm; the n
     if (m === 100) w.z.a00.env.DB.exec(`UPDATE items SET state = 'skipped', skip_reason = 'grading_failed' WHERE id = ${id}`);
     if (m === 200) await addGrade(w.z.a00.env.DB, await w.waiting("a00"), { graded_at: iso(w.now) });
   });
-  assert.deepEqual(w.said(), [[80, "a00: nothing graded for 80 minutes, 1 waiting"], [140, "a00: still nothing graded for 2 hours"], [205, "a00: grading again"]]);
+  assert.deepEqual(w.said(), [[80, "a00: nothing graded for 80 minutes, 1 waiting"], [140, "a00: still nothing graded for 2 hours"], [205, "a00: news is no longer stuck"]]);
+});
+
+test("check: nothing left to grade: the alarm ends after 4 hours beside a grader that runs each hour, and goes on beside a dead one", async () => {
+  for (const runs of [true, false]) {
+    const w = await world({ copies: ["a00"] }), db = w.z.a00.env.DB, id = await w.waiting("a00");
+    await w.run(12 * 60, (m) => {
+      if (m === 100) db.exec(`UPDATE items SET state = 'skipped', skip_reason = 'grading_failed' WHERE id = ${id}`);
+      if (runs && m % 60 === 10) db.db.prepare("INSERT INTO runs (id, started_at, last_seen_at) VALUES (?1, ?2, ?2)").run(`r${m}`, iso(w.now));
+    });
+    const last = w.said().at(-1);
+    if (runs) assert.deepEqual(last, [335, "a00: news is no longer stuck"], "opened at 90, 20 minutes after a run");
+    else assert.deepEqual([last[0], last[1].startsWith("a00: still nothing graded")], [380, true]);
+    assert.deepEqual(alarms(w), runs ? [] : ["a00 grading_stalled analyst", "a00 grading_stalled owner"]);
+  }
 });
 
 // A healthy grader that runs each hour, two minutes late, through a quiet night.

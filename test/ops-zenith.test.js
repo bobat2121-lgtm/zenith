@@ -317,7 +317,7 @@ test("alert, an analyst's copy: only that its own grading stopped, with the step
   assert.deepEqual(await p.read(sent[0].body), { v: 2, url: "/p/alerts", tag: "ops5", renotify: true, title: "Your news is not being graded",
     body: "Nothing graded for 63 minutes. Open Claude and run the Zenith grading routine once." });
   const over = await ask([line({ copy: "a00", state: "cleared" })], 6);
-  assert.equal((await p.read(over.sent[0].body)).title, "Grading is running again");
+  assert.equal((await p.read(over.sent[0].body)).title, "Your news is no longer stuck");
 });
 
 test("sending: the owner's cron dead for a day and the alarm still goes out; other waiting alerts are left for the cron", async () => {

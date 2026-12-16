@@ -7,7 +7,8 @@
 // rises is told again, at most hourly. Two good checks in a row close it, and that is told once. One that opens again
 // before its end was told goes on as the old one. Once the end was told, it is told again at once as a new one, and its next
 // end only after a calm time without it: half an hour, doubled each time it comes back within 4 hours of a told end, 4 hours
-// at most. So an alarm that flaps is neither lost nor a flood: only the good news is ever put off.
+// at most. One that is back after half an hour or more, its end not told yet, is told again at most 4 hours after the last
+// word. So an alarm that flaps is neither lost nor a flood.
 export const MIN = 60_000;
 export const HOUR = 60 * MIN;
 export const KINDS = Object.freeze(["no_answer", "cron_stopped", "grading_stalled", "list_stalled", "feed_stale", "no_sources", "sources_late", "sources_unknown"]);
@@ -19,6 +20,7 @@ export const STALLED_MS = 80 * MIN;
 export const STALLED_MAX_MS = 95 * MIN;   // a run that is on now puts the alarm off, to this at most
 export const RUN_ON_MS = 20 * MIN;        // a run says nothing while it reads and writes its first grades
 export const LIST_MS = 3 * HOUR;          // one list waits this long while the other one is graded
+export const EMPTY_MS = 4 * HOUR;         // an open "nothing graded" with nothing left to grade ends after this, if runs go on
 export const FEED_MS = 5 * MIN;
 export const FAILS = 2;                   // failed checks in a row that make "no answer"
 export const GOODS = 2;                   // good checks in a row that close an alarm
@@ -74,9 +76,13 @@ export function judge(a, now, isOpen = () => false, seen = {}) {
   const still = Math.min(Math.max(...lists.map((l) => l.waited)), ...lists.map((l) => l.graded));
   const limit = run !== null && run < RUN_ON_MS ? STALLED_MAX_MS : STALLED_MS;
   out.grading_stalled = still >= limit ? { n: lists.reduce((n, l) => n + l.n, 0), minutes: minutes(still) } : null;
-  // Once open, only a grade ends it: a list also empties when its items are given up, and a run that begins has graded nothing.
+  // Once open, a grade ends it: a list also empties when its items are given up, and a run that begins has graded nothing.
+  // With nothing left to grade no grade can come, so then it ends after EMPTY_MS, if the grader still runs.
   const opened = isOpen("grading_stalled"), last = Math.min(...lists.map((l) => l.graded));
-  if (out.grading_stalled === null && opened && last > now - opened) out.grading_stalled = { n: lists.reduce((n, l) => n + l.n, 0), minutes: minutes(Math.min(last, now - opened + STALLED_MS)) };
+  if (opened && last > now - opened) {
+    const n = lists.reduce((sum, l) => sum + l.n, 0), runs = run !== null && run < STALLED_MS;
+    out.grading_stalled = n === 0 && runs && now - opened >= EMPTY_MS ? null : { n, minutes: minutes(Math.max(still, Math.min(last, now - opened + STALLED_MS))) };
+  }
   // One list is stuck while the other is graded.
   if (out.grading_stalled === null && !opened) {
     const stuck = lists.map((l) => ({ n: l.n, ms: Math.min(l.waited, l.graded) })).filter((l) => l.ms >= LIST_MS).sort((x, y) => y.ms - x.ms)[0];
@@ -116,8 +122,10 @@ export function step(row, found, now, need = 1) {
   // Sent, and the last word is not that it is open: its end was told (at sent_at), so this is news.
   const ended = s.sends > 0 && !s.told;
   const again = s.closed_at !== null && (ended ? now - s.sent_at <= CALM_MAX_MS : now - s.closed_at <= Math.max(AGAIN_MS, calmMs(s.opens)));
-  Object.assign(s, { open: 1, bad: 0, opens: !again ? 1 : ended ? s.opens + 1 : Math.max(s.opens, 2) });
-  if (!again || ended) Object.assign(s, { opened_at: now, told: 0, sends: 0, sent_at: null, sent_n: null });
+  // Gone for a while and back: the next word is at most 4 hours after the last one, not 12.
+  if (again && !ended && now - s.closed_at >= AGAIN_MS) s.sends = Math.min(s.sends, 2);
+  Object.assign(s, { open: 1, bad: 0, opened_at: now, opens: !again ? 1 : ended ? s.opens + 1 : Math.max(s.opens, 2) });
+  if (!again || ended) Object.assign(s, { told: 0, sends: 0, sent_at: null, sent_n: null });
   s.closed_at = null;
   return s;
 }
