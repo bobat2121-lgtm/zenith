@@ -4,14 +4,19 @@
 // turned on a pair that is broken on purpose, where it must find something. Made-up data only.
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
+import { cpSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { SQL as FEED_SQL } from "../feed/src/pull.js";
 import { main as liveMain, PAGES, READS, isolationLive, said } from "../scripts/copy/isolation-live.mjs";
-import { dropTemp, editJson, loadBuilt } from "./helpers/copies.js";
+import { openCopy } from "../scripts/copy/common.mjs";
+import { backup } from "../scripts/copy/backup.mjs";
+import { restore } from "../scripts/copy/restore.mjs";
+import { schemaOf, writeLoad } from "../scripts/copy/pair.mjs";
+import { dropTemp, editJson, loadBuilt, tempDir } from "./helpers/copies.js";
+import { pairCloud } from "./helpers/pair.js";
 import { addRow } from "./helpers/feed.js";
 import {
-  COPIES, SHARED_TITLE, addNews, buildPair, changedTables, codeFor, crossed, day, feedRowsOf, freshWorker, gradeAll, issue, keyOf, label, look, makePair, mark, marksIn, missing, notRefused,
+  COPIES, OWN, SHARED_TITLE, act, addNews, buildPair, changedTables, codeFor, crossed, day, feedRowsOf, freshWorker, gradeAll, issue, keyOf, label, look, makePair, mark, marksIn, missing, notRefused,
   otherOf, pushesOf, runCopy, settle, signIn, snapshot, tableNames, tokensOf,
 } from "./helpers/isolation.js";
 import { POOL_SQL, poolDb, realPoolSql } from "./stubs/pool.js";
@@ -170,6 +175,60 @@ test("wrong wiring: with the guard left out, the same look finds each of these",
     assert.ok(found.length >= 2, `${what}: ${found.join("; ")}`);
     if (what.includes("other's core")) assert.ok(found.some((f) => f.startsWith("changed core.")), found.join("; "));
   }
+});
+
+// A pair that backup.mjs saved and restore.mjs put back (test/copy-pair.test.js has the rest of it).
+const restoring = async (p, copy, from = copy) => {
+  const parent = tempDir(), made = {};
+  for (const x of COPIES) {
+    cpSync(built[x].folder, join(parent, x), { recursive: true });
+    const b = { ...built[x], folder: join(parent, x), opened: openCopy({ copy: x, folder: join(parent, x) }) };
+    made[x] = { b, cloud: pairCloud({ ...p[x], built: b }) };
+    p[x].dbs.DB.exec("UPDATE runs SET last_seen_at = '2025-12-31T00:00:00.000Z'"); // no grader is at work
+  }
+  const at = Date.now() - 60_000, name = backup(made[from].b.opened, made[from].cloud.io(), { now: at });
+  if (from !== copy) cpSync(join(parent, from, "backups"), join(parent, copy, "backups"), { recursive: true });
+  return { ...made[copy], name, dir: join(parent, copy, "backups", name) };
+};
+
+test("a restored pair of the other copy: the script refuses it, and a copy that runs on one all the same answers nothing and writes nothing", async () => {
+  for (const copy of COPIES) {
+    const p = await freshPair(), other = otherOf(copy);
+    const { b, cloud, name, dir } = await restoring(p, copy, other);
+    const was = snapshot(p[copy].dbs);
+    await assert.rejects(restore(b.opened, cloud.io(), { pair: name }), new RegExp(`a backup of ${other}, not of ${copy}`));
+    editJson(join(dir, "pair.json"), (j) => { j.copy = copy; });
+    await assert.rejects(restore(b.opened, cloud.io(), { pair: name }), new RegExp(`the core file is ${other}'s, not ${copy}'s`));
+    assert.deepEqual(changedTables(was, snapshot(p[copy].dbs)), []);
+    // Loaded by hand, past every check, into this copy's own databases.
+    for (const [kind, db] of [["core", p[other].dbs.DB], ["mirror", p[other].dbs.NEWS]]) {
+      const mine = kind === "core" ? p[copy].dbs.DB : p[copy].dbs.NEWS, file = join(dir, `${kind}.sql`);
+      writeLoad(file, db.db, { there: schemaOf(mine.db) });
+      mine.exec(readFileSync(file, "utf8"));
+    }
+    addRow(p.feed, keyOf(built[copy], "testco", "edgar"), { title: "Testco Holdings news" });
+    const { c, watched } = await wired(p, copy, { env: (own) => own });
+    assert.deepEqual(await notRefused(c, "core_db", watched), [], copy);
+  }
+});
+
+test("a copy on its own restored pair: nothing of the other is in it, the other is untouched, and the next article comes once", async () => {
+  const p = await freshPair();
+  for (const copy of COPIES) await act(p[copy], p);
+  const { b, cloud, name } = await restoring(p, "a00"), other = snapshot(p.a99.dbs), feed = feedRowsOf(p, "a99");
+  // One article that came after the backup and is gone with the restore, and one that comes after it.
+  const add = (title) => addRow(p.feed, keyOf(built.a00, OWN.a00.entity), { title });
+  add("Samplex Systems ships its second unit");
+  await p.a00.tick();
+  await restore(b.opened, cloud.io(), { pair: name });
+  add("Samplex Systems ships its third unit");
+  await p.a00.tick(); await p.a00.tick();
+  for (const n of ["second", "third"]) assert.equal(p.a00.dbs.DB.rows("SELECT COUNT(*) AS n FROM items WHERE title = ?", `Samplex Systems ships its ${n} unit`)[0].n, 1, n);
+  assert.deepEqual(changedTables(other, snapshot(p.a99.dbs)), []);
+  assert.equal(feedRowsOf(p, "a99"), feed);
+  await look(p.a00);
+  assert.deepEqual(await crossed(p, p.a00), []);
+  assert.deepEqual(await missing(p, p.a00), [], "and its own words are all back");
 });
 
 test("wrong keys: no token, session or one-time code of one copy opens the other, and nothing is written", async () => {
