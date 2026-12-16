@@ -1,7 +1,5 @@
 // Made-up private copies of Zenith for the copy tests: a00 and a99 (test/fixtures/copies/), which share one company.
 // Each test works on a copy of a fixture folder under the system's temporary folder; no test writes into the repo.
-// Until the repo has its own rubric templates and a build-rubric with --empty, the stand-ins in test/stubs/ take
-// their place in the build.
 import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -11,14 +9,12 @@ import { REPO, openCopy, jsonText } from "../../scripts/copy/common.mjs";
 import { buildSources, keyAccountsOf } from "../../scripts/copy/gen-sources.mjs";
 import { buildCopy } from "../../scripts/copy/build.mjs";
 import { hookJsonImports } from "./worker-env.js";
-import { REAL_SCRIPT, SCRIPT } from "../stubs/empty-rubric.mjs";
 
 export { REPO };
 export * from "./copy-dbs.js";
 export const START = "2026-12-15T12:00:00.000Z";
 export const COMMIT = "c".repeat(40);
 const FIXTURES = join(REPO, "test", "fixtures", "copies");
-const STUBS = join(REPO, "test", "stubs");
 
 const made = [];
 export const tempDir = (name = "zenith-copy-") => { const d = mkdtempSync(join(tmpdir(), name)); made.push(d); return d; };
@@ -32,11 +28,6 @@ export function worktreeFiles() {
     cached = {};
     const list = execFileSync("git", ["-C", REPO, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "worker", "scripts", "rubric-template", "package.json"], { maxBuffer: 1 << 26 });
     for (const p of new Set(list.toString("utf8").split("\0").filter(Boolean))) if (existsSync(join(REPO, p))) cached[p] = readFileSync(join(REPO, p));
-    if (!cached["scripts/rubric-template.mjs"]) cached["scripts/rubric-template.mjs"] = readFileSync(join(STUBS, "rubric-template.mjs"));
-    if (!cached["scripts/build-rubric.mjs"].includes("--empty")) {
-      cached[`scripts/${REAL_SCRIPT}`] = cached["scripts/build-rubric.mjs"];
-      cached["scripts/build-rubric.mjs"] = Buffer.from(SCRIPT);
-    }
   }
   return { ...cached };
 }

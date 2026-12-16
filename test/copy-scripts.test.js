@@ -216,6 +216,13 @@ test("deploy: the SEC rate and the tick minute are checked against every copy th
   beside("a99", 1, null, true);
   await assert.rejects(deploy(opened, ioFor(c), { repo }), /tick_offset_min 1 is another copy's minute/);
   assert.equal(c.uploads, uploads + 1);
+  // A file beside this one that cannot be read is named by its folder: this copy's own file is fine.
+  const theirs = join(folder, "..", "a99", "copy.json");
+  for (const [text, re] of [["{", /^the copy beside this one in folder a99: copy\.json is not valid JSON$/], [jsonText({ copy: "a99", tick_offset_min: 9 }), /^the copy beside this one in folder a99: copy\.json: tick_offset_min/]]) {
+    writeFileSync(theirs, text);
+    await assert.rejects(deploy(opened, ioFor(c), { repo }), (e) => re.test(e.message), String(re));
+  }
+  assert.equal(c.uploads, uploads + 1);
   // This copy's own pause, shortened and built.
   beside("a99", 3, null, true);
   editJson(join(folder, "copy.json"), (j) => { j.switches.SEC_GAP_MS = "150"; });

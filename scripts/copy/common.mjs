@@ -118,7 +118,9 @@ function neighbours({ folder, config }, deployed) {
   const above = dirname(folder);
   for (const name of readdirSync(above).filter((n) => COPY_RE.test(n) && n !== basename(folder))) {
     if (!existsSync(join(above, name, "copy.json")) || (deployed && !existsSync(join(above, name, "deploys.jsonl")))) continue;
-    const c = readCopyJson(join(above, name));
+    let c;
+    // This copy's own copy.json was read before: say whose file is wrong.
+    try { c = readCopyJson(join(above, name)); } catch (e) { throw e instanceof Stop ? new Stop(`the copy beside this one in folder ${name}: ${e.message}`) : e; }
     if (c.copy !== config.copy) all.push({ copy: c.copy, gap: gapOf(c), offset: c.tick_offset_min });
   }
   return all;
