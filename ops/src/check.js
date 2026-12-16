@@ -7,7 +7,7 @@
 // A notice that the owner's Zenith could not send (push off, no device, no answer) leaves the state as it was, so the next
 // check says what is still true then, under a new number. Once it is taken, the retries are that Zenith's.
 // Logs hold counts, targets and fixed words only.
-import { FAILS, KINDS, due, goodAnswer, judge, step, told } from "./rules.js";
+import { FAILS, KINDS, LISTS, due, goodAnswer, judge, seenWaiting, step, told } from "./rules.js";
 
 export const CALL_MS = 15_000;
 export const KEEP_NOTICES = 5_000;
@@ -18,6 +18,10 @@ export const SQL = Object.freeze({
   save: `INSERT INTO ops_alarms (target, kind, reader, ${COLUMNS.join(", ")}) VALUES (?1, ?2, ?3, ${COLUMNS.map((_, i) => `?${i + 4}`).join(", ")})
     ON CONFLICT (target, kind, reader) DO UPDATE SET ${COLUMNS.map((c) => `${c} = excluded.${c}`).join(", ")}`,
   forget: "DELETE FROM ops_alarms WHERE target = ?1",
+  waits: "SELECT target, list, since FROM ops_waits",
+  wait: "INSERT INTO ops_waits (target, list, since) VALUES (?1, ?2, ?3) ON CONFLICT (target, list) DO UPDATE SET since = excluded.since",
+  noWait: "DELETE FROM ops_waits WHERE target = ?1 AND list = ?2",
+  forgetWaits: "DELETE FROM ops_waits WHERE target = ?1",
   notice: "INSERT INTO ops_notices (at, receiver, lines, result) VALUES (?1, ?2, ?3, 'trying') RETURNING id",
   result: "UPDATE ops_notices SET result = ?2 WHERE id = ?1",
   prune: `DELETE FROM ops_notices WHERE id <= ?1 - ${KEEP_NOTICES}`,
@@ -59,9 +63,11 @@ async function tell(env, t, lines, now, callMs) {
 
 // -> what it did, as it is logged: { asked, answered, open: { <target>: { <kind>: n } }, notices: { <receiver>: result } }.
 export async function check(env, { now = Date.now(), callMs = CALL_MS } = {}) {
-  const [modes, alarms] = await env.DB.batch([env.DB.prepare(SQL.targets), env.DB.prepare(SQL.alarms)]);
+  const [modes, alarms, waits] = await env.DB.batch([SQL.targets, SQL.alarms, SQL.waits].map((q) => env.DB.prepare(q)));
   const mode = new Map(rowsOf(modes).map((r) => [r.target, r.mode]));
   const was = new Map(rowsOf(alarms).map(({ target, kind, reader, ...s }) => [keyOf(target, kind, reader), s]));
+  const waited = {};
+  for (const r of rowsOf(waits)) (waited[r.target] ??= {})[r.list] = r.since;
   const targets = targetsOf(env).map((t) => ({ ...t, mode: mode.get(t.target) ?? "dry" }));
   // Every one is asked, a switched-off one too: the owner's Zenith takes the question as the sign that this Worker runs.
   const answers = await Promise.all(targets.map((t) => inTime(() => t.z.health({ token: t.token }), callMs)));
@@ -71,7 +77,12 @@ export async function check(env, { now = Date.now(), callMs = CALL_MS } = {}) {
   targets.forEach((t, i) => {
     const a = answers[i] !== LATE && goodAnswer(answers[i], t.copy) ? answers[i] : null;
     if (a) out.answered++;
-    if (t.mode === "off") { writes.push(env.DB.prepare(SQL.forget).bind(t.target)); return; }
+    if (t.mode === "off") { writes.push(env.DB.prepare(SQL.forget).bind(t.target), env.DB.prepare(SQL.forgetWaits).bind(t.target)); return; }
+    const seen = a ? seenWaiting(waited[t.target], a, now) : {};
+    if (a) for (const l of LISTS) {
+      const was = waited[t.target]?.[l] ?? null;
+      if (seen[l] !== was) writes.push(seen[l] === null ? env.DB.prepare(SQL.noWait).bind(t.target, l) : env.DB.prepare(SQL.wait).bind(t.target, l, seen[l]));
+    }
     const next = (kind, found, need) => {
       for (const reader of kind === "grading_stalled" && t.copy ? ["owner", "analyst"] : ["owner"]) {
         const k = keyOf(t.target, kind, reader);
@@ -82,7 +93,7 @@ export async function check(env, { now = Date.now(), callMs = CALL_MS } = {}) {
     next("no_answer", a ? null : { n: null, minutes: null }, FAILS);
     const down = state.get(keyOf(t.target, "no_answer", "owner"));
     if (down.open) down.minutes = Math.floor((now - down.opened_at) / 60_000) || null;
-    const found = a && !down.open ? judge(a, now, open) : {};
+    const found = a && !down.open ? judge(a, now, open, seen) : {};
     for (const kind of KINDS) if (kind !== "no_answer") next(kind, found[kind], 1);
     for (const kind of KINDS) {
       const s = state.get(keyOf(t.target, kind, "owner"));

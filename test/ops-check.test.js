@@ -36,6 +36,8 @@ async function world({ copies = ["a00", "a99"], modes = { main: "on", a00: "on",
     const dbs = copy ? copyDbs(copy) : { DB: zenithDb(), NEWS: newsDb() };
     if (!copy) dbs.NEWS.exec("CREATE TABLE source_state (key TEXT PRIMARY KEY, last_polled TEXT, last_ok TEXT, last_attempt TEXT, next_poll_at TEXT, fail_count INTEGER NOT NULL DEFAULT 0, last_error TEXT)");
     const env = { ...dbs, OPS_TOKEN: token, ...(copy ? { COPY_ID: copy } : {}), ...KEYS, ...(push[target] ? { PUSH_ENABLED: "1" } : {}) };
+    // Each copy follows one source, which is polled well as long as the feed answers.
+    if (copy) dbs.NEWS.exec(`INSERT INTO mirror_sources (source_key, lane, status, start_at, subscribed_at) VALUES ('src_followed', 'covered_wire', 'active', '2026-01-01', '${iso(START)}')`);
     const p = await phone(target);
     env.DB.db.prepare("INSERT INTO push_subs (actor, endpoint, p256dh, auth, platform, created_at) VALUES ('owner', ?, ?, ?, 'google', '2026-01-01T00:00:00.000Z')").run(p.endpoint, p.keys.p256dh, p.keys.auth);
     const z = w.z[target] = { env, phone: p, beats: true, feeds: true, grades: true, answers: true };
@@ -60,12 +62,16 @@ async function world({ copies = ["a00", "a99"], modes = { main: "on", a00: "on",
         const ctx = ctxOf();
         if (z.beats) for (const cron of ["* * * * *", "0 11,12 * * *", "30 21,22 * * *", "0 12,13 * * mon"]) opsBeat(z.env, { cron }, ctx, w.now);
         await ctx.settled();
-        if (z.env.COPY_ID && z.feeds && z.beats) z.env.NEWS.db.prepare("INSERT INTO mirror_meta (key, value) VALUES ('feed_last_ok_at', ?1) ON CONFLICT (key) DO UPDATE SET value = ?1").run(iso(w.now));
+        if (z.env.COPY_ID && z.feeds && z.beats) {
+          z.env.NEWS.db.prepare("INSERT INTO mirror_meta (key, value) VALUES ('feed_last_ok_at', ?1) ON CONFLICT (key) DO UPDATE SET value = ?1").run(iso(w.now));
+          z.env.NEWS.db.prepare("INSERT INTO source_state (key, last_ok) VALUES ('src_followed', ?1) ON CONFLICT (key) DO UPDATE SET last_ok = ?1").run(iso(w.now));
+        }
       }
       w.last = await caught(() => check(w.env, { now: w.now, callMs: w.callMs ?? 1000 }));
       if (w.last.out === undefined) throw new Error("no round");
     }
   };
+  w.health = (target, now) => opsHealth(w.z[target].env, { client: "zenith-ops", copy: target }, { token: w.z[target].env.OPS_TOKEN }, { now, guard: makeGuard(target).copyGuard });
   w.waiting = (target, at = w.now) => addItem(w.z[target].env.DB, { ticker: T, nm_first_seen: iso(at), ingested_at: iso(at) });
   w.said = (target = "main") => w.pushes.filter(([, t]) => t === target).map(([at, , p]) => [Math.round((at - START) / MIN), p.body]);
   return w;
@@ -85,9 +91,9 @@ test("check: a whole day. Nothing on a good one; a grader that stops is told at 
     }
   });
   assert.deepEqual(w.said(), [
-    [420, "a00: nothing graded for 60 minutes, 2 waiting"],
-    [480, "a00: still nothing graded for 2 hours, 3 waiting"],
-    [720, "a00: still nothing graded for 6 hours, 7 waiting"],
+    [440, "a00: nothing graded for 80 minutes, 2 waiting"],
+    [500, "a00: still nothing graded for 2 hours, 3 waiting"],
+    [740, "a00: still nothing graded for 6 hours, 7 waiting"],
     [815, "a00: grading again"],
   ]);
   assert.deepEqual(w.said("a00"), [], "its own push is off: the analyst's notice waits, and is no fault");
@@ -100,11 +106,78 @@ test("check: the analyst hears of their own grading and nothing else, on their o
   const w = await world({ push: { main: true, a00: true, a99: true } });
   for (const t of ["a00", "a99"]) await w.waiting(t);
   w.z.a99.feeds = false;
-  await w.run(90, async (m) => { if (m === 30) await addGrade(w.z.a99.env.DB, 1, { graded_at: iso(w.now) }); });
-  assert.deepEqual(w.said("a00"), [[60, "Nothing graded for 60 minutes. Open Claude and run the Zenith grading routine once."]]);
+  await w.run(110, async (m) => { if (m === 30) await addGrade(w.z.a99.env.DB, 1, { graded_at: iso(w.now) }); });
+  assert.deepEqual(w.said("a00"), [[80, "Nothing graded for 80 minutes. Open Claude and run the Zenith grading routine once."]]);
   assert.deepEqual(w.said("a99"), []);
   assert.ok(w.said().some(([, b]) => b === "a99: the news feed has never answered"));
   for (const [t, name, args] of w.calls) if (name === "alert" && t !== "main") assert.deepEqual(args.lines.map((l) => [l.copy, l.kind]), [[t, "grading_stalled"]]);
+});
+
+test("check: two copies whose grading stops at once: each is told in a call of its own, with one line, about itself", async () => {
+  const w = await world({ push: { main: true, a00: true, a99: true } });
+  for (const t of ["a00", "a99"]) await w.waiting(t);
+  await w.run(100, async (m) => { if (m === 90) for (const t of ["a00", "a99"]) await addGrade(w.z[t].env.DB, 1, { graded_at: iso(w.now) }); });
+  for (const t of ["a00", "a99"]) {
+    const calls = w.calls.filter(([to, name]) => to === t && name === "alert").map(([, , a]) => a.lines.map((l) => [l.copy, l.kind, l.state]));
+    assert.deepEqual(calls, [[[t, "grading_stalled", "open"]], [[t, "grading_stalled", "cleared"]]], t);
+    assert.deepEqual(w.said(t).map(([, b]) => b), ["Nothing graded for 80 minutes. Open Claude and run the Zenith grading routine once.", "Nothing to do."], t);
+  }
+  assert.deepEqual(w.said(), [[80, "a00: nothing graded for 80 minutes, 1 waiting\na99: nothing graded for 80 minutes, 1 waiting"], [95, "a00: grading again\na99: grading again"]]);
+});
+
+// A healthy grader that runs each hour, two minutes late, through a quiet night.
+test("check: an hourly grader raises nothing: not for an item it just missed, one that comes out of a hold, or an old one asked for again", async () => {
+  const w = await world({ copies: ["a00"] });
+  const db = w.z.a00.env.DB;
+  const add = (over) => addItem(db, { ticker: T, nm_first_seen: iso(w.now), ingested_at: iso(w.now), ...over });
+  const old = await add({});
+  await addGrade(db, old, { graded_at: iso(w.now) });
+  const aux = () => db.db.prepare("INSERT INTO aux_items (nm_rowid, source_key, entity_key, entity_name, status, url, title, nm_first_seen, ingested_at, state) VALUES (1, 'wargov_contracts', 'syn', 'Synthetic', 'public', 'https://example.com/a', 'T', ?1, ?1, 'pending')").run(iso(w.now));
+  const most = { coverage: 0, aux: 0 };
+  await w.run(16 * 60, async (m) => {
+    if (m === 185) await add({});                                        // just missed
+    if (m === 320) await add({ source_key: "drv_govinfo_defense_bills" }); // held for 90 minutes
+    if (m === 485) aux();                                                // held for 3 hours
+    if (m === 845) db.exec(`UPDATE items SET state = 'pending' WHERE id = ${old}`); // a new grade is asked for
+    // The run of each hour starts 2 minutes late, takes what the claim gives it then, and has its grades in 8 minutes later.
+    if (m % 60 !== 10) return;
+    const run = w.now - 8 * MIN;
+    db.db.prepare("INSERT INTO runs (id, started_at, last_seen_at) VALUES (?, ?, ?)").run(`r${m}`, iso(run), iso(w.now));
+    const g = (await w.health("a00", run)).grading;
+    for (const l of ["coverage", "aux"]) most[l] = Math.max(most[l], g[l].waiting);
+    if (g.coverage.waiting) for (const { id } of db.rows("SELECT id FROM items WHERE state = 'pending'")) await addGrade(db, id, { run_id: `r${m}`, graded_at: iso(w.now) });
+    if (g.aux.waiting) db.exec("UPDATE aux_items SET state = 'graded'");
+  });
+  assert.deepEqual(most, { coverage: 1, aux: 1 }, "each of them did wait for a run");
+  assert.deepEqual([w.said(), db.rows("SELECT id FROM items WHERE state = 'pending'"), w.env.DB.rows("SELECT * FROM ops_waits")], [[], [], []]);
+});
+
+test("check: an item that comes out of its hold and is not graded then is an alarm 80 minutes later", async () => {
+  const w = await world({ copies: ["a00"] });
+  await addItem(w.z.a00.env.DB, { ticker: T, source_key: "drv_govinfo_defense_bills", nm_first_seen: iso(w.now), ingested_at: iso(w.now) });
+  await w.run(200);
+  assert.deepEqual(w.said(), [[170, "a00: nothing graded for 80 minutes, 1 waiting"]]);
+});
+
+test("check: a feed that dies, comes back and dies again is told each time, the second time at once", async () => {
+  const w = await world({ copies: ["a00"] });
+  await w.run(600, (m) => { w.z.a00.feeds = !(m >= 5 && m < 310) && !(m >= 320 && m < 520); });
+  assert.deepEqual(w.said().map(([m, b]) => [m, b.replace(/ for .*/, "")]), [[10, "a00: no news feed"], [70, "a00: still no news feed"], [310, "a00: still no news feed"], [315, "a00: news feed is back"],
+    [325, "a00: no news feed"], [385, "a00: still no news feed"], [555, "a00: news feed is back"]]);
+});
+
+test("check: a copy whose sources are all taken out is told to the owner, and its end", async () => {
+  const w = await world({ push: { main: true, a00: true } });
+  const all = (status) => w.z.a00.env.NEWS.exec(`UPDATE mirror_sources SET status = '${status}'`);
+  await w.run(60, (m) => { if (m === 10) all("removed"); if (m === 30) all("active"); });
+  assert.deepEqual([w.said(), w.said("a00")], [[[10, "a00: follows no covered source"], [35, "a00: follows sources again"]], []]);
+});
+
+test("check: one list that is never graded beside one that is graded each hour is told to the owner", async () => {
+  const w = await world({ copies: ["a00"], push: { main: true, a00: true } }), db = w.z.a00.env.DB;
+  db.db.prepare("INSERT INTO aux_items (nm_rowid, source_key, entity_key, entity_name, status, url, title, nm_first_seen, ingested_at, state) VALUES (1, 'src', 'syn', 'Synthetic', 'public', 'https://example.com/a', 'T', ?1, ?1, 'pending')").run(iso(w.now));
+  await w.run(210, async (m) => { if (m % 60 === 30) await addGrade(db, await w.waiting("a00"), { graded_at: iso(w.now) }); });
+  assert.deepEqual([w.said(), w.said("a00")], [[[180, "a00: one of its two lists not graded for 3 hours, 1 waiting"]], []]);
 });
 
 test("check: a copy that stops dead is one alarm, whatever else that makes old; it clears once, and what is really wrong then shows", async () => {
@@ -174,7 +247,10 @@ test("check: an answer that gets lost is asked for again under the same number, 
 test("check: each Zenith has its switch. No row is dry: the state is kept and logged, nothing is sent; off forgets; on tells what is open", async () => {
   const w = await world({ modes: { a99: "off" } });
   w.z.a00.feeds = w.z.a99.feeds = false;
+  for (const t of ["a00", "a99"]) await w.waiting(t);
   await w.run(30);
+  const seen = () => w.env.DB.rows("SELECT target, list, since FROM ops_waits").map((r) => ({ ...r }));
+  assert.deepEqual(seen(), [{ target: "a00", list: "coverage", since: START }]);
   assert.deepEqual([alarms(w), w.calls.filter(([, n]) => n === "alert").length], [["a00 feed_stale owner"], 0]);
   assert.deepEqual(w.last.out, { asked: 3, answered: 3, open: { a00: { feed_stale: null } }, notices: {} });
   w.env.DB.exec("INSERT INTO ops_targets VALUES ('a00', 'on')");
@@ -182,6 +258,7 @@ test("check: each Zenith has its switch. No row is dry: the state is kept and lo
   assert.deepEqual(w.said().map(([, b]) => b), ["a00: the news feed has never answered"]);
   w.env.DB.exec("UPDATE ops_targets SET mode = 'off'");
   await w.run(20);
+  assert.deepEqual(seen(), []);
   assert.deepEqual([alarms(w), w.said().length, w.env.DB.rows("SELECT * FROM ops_alarms WHERE target <> 'main'").length], [[], 1, 0]);
   assert.ok(w.calls.filter(([t, n]) => t === "main" && n === "health").length === 12, "the owner's Zenith is asked every time");
 });
@@ -202,7 +279,7 @@ test("zenith-ops: it keeps and logs counts and fixed words only, answers 404 to 
   const w = await world({ push: { main: true, a00: true } });
   await addItem(w.z.a00.env.DB, { ticker: T, title: "mkword", nm_first_seen: iso(w.now), ingested_at: iso(w.now) });
   await w.run(90);
-  const tables = ["ops_targets", "ops_alarms", "ops_notices"].map((t) => JSON.stringify(w.env.DB.rows(`SELECT * FROM ${t}`))).join();
+  const tables = ["ops_targets", "ops_alarms", "ops_waits", "ops_notices"].map((t) => JSON.stringify(w.env.DB.rows(`SELECT * FROM ${t}`))).join();
   assert.ok(w.pushes.length >= 2);
   assert.ok(!`${tables}${w.last.lines.join()}${JSON.stringify(w.pushes)}`.includes("mkword"));
   assert.match(w.last.lines[0], /^ops check \{"asked":3,"answered":3,"open":\{"a00":\{"grading_stalled":1\}\},"notices":\{\}\}$/);

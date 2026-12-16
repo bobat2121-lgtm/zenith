@@ -223,10 +223,13 @@ Zenith's phones when one needs a look. It has no public address (`fetch` answers
   (`ops-health.js`) and `alert` (`ops-alert.js`) for a caller with the right binding props and token, after the copy guard;
   each cron writes a heartbeat in `meta` (`ops_beat:tick`, `am`, `pm`, `week`, `since`); `/p/alerts` has the choice
   "Operations", on by default. Unset, nothing changes and every call gets null.
-- **Alarms** (`ops/src/rules.js`, limits included): items wait and nothing was graded for an hour, a covered source is
-  late, a copy's feed is over 5 minutes old or has sources its build lacks, a cron stopped, no answer twice. One cause gives
-  one alarm. It is told at once, after 1 hour, after 4 more, then every 12; two good checks close it, told once. An
-  analyst's own copy is told only that its own grading stopped.
+- **Alarms** (`ops/src/rules.js`, limits included): items wait and nothing was graded for 80 minutes (an hourly grader that
+  starts late stays under it), one of the two lists waits ungraded for 3 hours, a covered source is late, a copy's feed is
+  over 5 minutes old or has sources its build lacks, a copy follows no covered source, a cron stopped, no answer twice.
+  Waiting is what a claim could hand out now or has out: never a row that is held back on purpose. One cause gives one
+  alarm. It is told at once, after 1 hour, after 4 more, then every 12; two good checks close it, told once. One that comes
+  back within half an hour of that is told again at once, and its next end after half an hour without it. An analyst's own
+  copy is told only that its own grading stopped.
 - **Nothing arrives while push is off** (`PUSH_ENABLED`, the keys, a phone with alerts on): the notice is kept and tried at
   each check. If `zenith-ops` itself stops asking for 20 minutes, the main Worker's full tick says so.
 - **Each Zenith has a switch**, a row in `ops_targets` (`main` or a copy's id): `off`, `dry` (judged and logged, nothing sent;

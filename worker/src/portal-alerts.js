@@ -84,7 +84,7 @@ async function estimate(feeds, cat, now) {
 // alarm is that its own grading stopped (ops-alert.js).
 export const OPS_MEANING = Object.freeze({
   main: "Zenith itself needs a look: grading has stopped, a source is late, or a part does not answer.",
-  copy: "News is waiting and nothing has been graded for an hour.",
+  copy: "News is waiting and nothing has been graded for over an hour.",
 });
 const toggle = (defaults, key, title, meaning, est) => html`<li><label class="al-row"><input type="checkbox" data-pref="${key}"${
   defaults[key] === 1 ? html` checked` : ""} disabled><span class="al-txt"><b>${title}</b><span class="meta">${meaning}</span>${

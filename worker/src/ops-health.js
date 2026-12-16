@@ -9,7 +9,12 @@
 //   OPS_SEEN    on the main Zenith each answer is stamped in meta (its only write), so that the watchdog (ops-alert.js)
 //               notices when zenith-ops itself stops asking.
 import COVERED from "./covered.json";
-import { HELD_SQL, nowIso, tokenMatches, universeSql } from "./lib.js";
+import { MAX_ATTEMPTS, nowIso, routeNamedOn, tokenMatches, universeSql } from "./lib.js";
+import { auxClaimableSql, coverageClaimableSql, STUB_READ_HOLD_MINUTES } from "./claimable.js";
+import { HOLD_MINUTES } from "./bill-lines.js";
+import { WARGOV_HOLD_MINUTES } from "./wargov.js";
+import { AUX_TEXT_HOLD_MINUTES } from "./aux-text.js";
+import { auxTextShown } from "./text-class.js";
 import { opsOn } from "./push-routes.js";
 import { copyGuard, copyId } from "./copy-guard.js";
 
@@ -57,13 +62,22 @@ export async function opsCaller(env, props, token, guard = copyGuard) {
 }
 
 // --- Health --------------------------------------------------------------------------------------------------------
-const WAITING = `state IN ('pending','claimed') AND NOT ${HELD_SQL()}`;
+// Waiting: what the claim could hand out now (claimable.js, the claims' own rules), or has handed out and not got back. A
+// row that is held back on purpose (a bill's lines, a digest's or a page's text still being read, the arrival gate) is not.
+// ?1 now, ?2 the hold of a bill or a war.gov digest, ?3 the attempts at which a claim gives up, ?4 and ?5 (auxiliary) the
+// text and the stub hold; a hold whose switch is off is bound to NEVER, which no row is newer than.
+const COVERAGE_WAITING = `state IN ('pending','claimed') AND ((${coverageClaimableSql("?1", "?2")}) OR (state = 'claimed' AND claimed_until >= ?1))
+  AND NOT (attempts >= ?3 AND (claimed_until IS NULL OR claimed_until < ?1))`;
+const AUX_WAITING = `i.state IN ('pending','claimed') AND ((${auxClaimableSql({ nowP: "?1", wargovP: "?2", attemptsP: "?3", show: true, holdP: "?4", named: true, stubP: "?5" })})
+  OR (i.state = 'claimed' AND i.claimed_until >= ?1))`;
+const NEVER = "9999-12-31T23:59:59.999Z";
 // The waiting clock runs from when an item entered the queue (GET /v1/ops oldest_coverage_waiting_at), never from when it
-// was first seen: a new copy takes in two weeks of history at once.
+// was first seen: a new copy takes in two weeks of history at once. An item that came out of a hold, or back for a new
+// grade, is older than its wait: the checker also keeps since when it has seen that list wait (ops/src/rules.js seenWaiting).
 const QUEUED = "MIN(COALESCE(released_at, ingested_at)) AS t, COUNT(*) AS n";
 export const HEALTH_SQL = Object.freeze({
-  coverage: `SELECT ${QUEUED} FROM items WHERE ${WAITING} AND ticker IN ${universeSql(COVERED.tickers)}`,
-  aux: `SELECT ${QUEUED} FROM aux_items WHERE ${WAITING}`,
+  coverage: `SELECT ${QUEUED} FROM items WHERE ${COVERAGE_WAITING} AND ticker IN ${universeSql(COVERED.tickers)}`,
+  aux: `SELECT ${QUEUED} FROM aux_items i WHERE ${AUX_WAITING}`,
   graded: "SELECT graded_at AS t FROM grades ORDER BY id DESC LIMIT 1",
   auxGraded: "SELECT graded_at AS t FROM aux_grades ORDER BY id DESC LIMIT 1",
   run: "SELECT MAX(last_seen_at) AS t FROM (SELECT last_seen_at FROM runs ORDER BY started_at DESC LIMIT 20)",
@@ -84,19 +98,20 @@ const first = (r) => rowsOf(r)[0] ?? {};
 // A time leaves as an ISO time or not at all, so no other text of a column can.
 const TIME_RE = /^\d{4}-\d\d-\d\d[T ]\d\d:\d\d/;
 const timeOf = (v) => { const ms = TIME_RE.test(v ?? "") ? Date.parse(v) : NaN; return Number.isFinite(ms) ? nowIso(ms) : null; };
-const latest = (...t) => t.filter(Boolean).sort().at(-1) ?? null;
-const oldest = (...t) => t.filter(Boolean).sort()[0] ?? null;
+const listOf = (waiting, graded) => ({ waiting: Number(first(waiting).n) || 0, oldest_at: timeOf(first(waiting).t), graded_at: timeOf(first(graded).t) });
 
-// health({ token }) -> { v, copy, grading: { waiting, oldest_at, graded_at, run_at }, sources: { followed, late },
+// health({ token }) -> { v, copy, grading: { coverage, aux: { waiting, oldest_at, graded_at }, run_at }, sources: { followed, late },
 //   feed: { ok_at, unknown } (null on the main Zenith), crons: { since, tick, am, pm, week } }, or null.
 export async function opsHealth(env, props, args, { now = Date.now(), guard = copyGuard } = {}) {
   try {
     const who = await opsCaller(env, props, args?.token, guard);
     if (!who) return null;
     const db = env.DB, nm = env.NEWS, S = HEALTH_SQL, copy = who.copy;
-    const reads = [S.coverage, S.aux, S.graded, S.auxGraded, S.run, S.beats].map((q) => db.prepare(q));
-    const [cov, aux, graded, auxGraded, run, beats] = await db.batch(copy ? reads : [...reads, db.prepare(S.stamp).bind(nowIso(now))]);
     const at = (min) => nowIso(now - min * MIN);
+    const reads = [db.prepare(S.coverage).bind(nowIso(now), at(HOLD_MINUTES), MAX_ATTEMPTS),
+      db.prepare(S.aux).bind(nowIso(now), at(WARGOV_HOLD_MINUTES), MAX_ATTEMPTS, auxTextShown(env) ? at(AUX_TEXT_HOLD_MINUTES) : NEVER, routeNamedOn(env) ? at(STUB_READ_HOLD_MINUTES) : NEVER),
+      ...[S.graded, S.auxGraded, S.run, S.beats].map((q) => db.prepare(q))];
+    const [cov, aux, graded, auxGraded, run, beats] = await db.batch(copy ? reads : [...reads, db.prepare(S.stamp).bind(nowIso(now))]);
     let sources, feed = null;
     if (copy) {
       const [s, f] = await nm.batch([nm.prepare(S.copySources).bind(at(LATE_MIN.covered_sec), at(LATE_MIN.covered_release)), nm.prepare(S.feed)]);
@@ -110,8 +125,7 @@ export async function opsHealth(env, props, args, { now = Date.now(), guard = co
     const beat = new Map(rowsOf(beats).map((r) => [r.key.slice("ops_beat:".length), r.value]));
     return {
       v: 1, copy,
-      grading: { waiting: (Number(first(cov).n) || 0) + (Number(first(aux).n) || 0), oldest_at: timeOf(oldest(first(cov).t, first(aux).t)),
-        graded_at: timeOf(latest(first(graded).t, first(auxGraded).t)), run_at: timeOf(first(run).t) },
+      grading: { coverage: listOf(cov, graded), aux: listOf(aux, auxGraded), run_at: timeOf(first(run).t) },
       sources, feed,
       crons: Object.fromEntries(["since", ...BEAT_NAMES].map((k) => [k, timeOf(beat.get(k))])),
     };

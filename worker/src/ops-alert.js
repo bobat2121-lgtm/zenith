@@ -17,7 +17,7 @@ import { OPS_ALARM, opsOn } from "./push-routes.js";
 import { copyGuard, copyId, COPY_ID_RE } from "./copy-guard.js";
 import { OPS_SEEN, opsCaller } from "./ops-health.js";
 
-export const ALARM_KINDS = Object.freeze(["no_answer", "cron_stopped", "grading_stalled", "feed_stale", "sources_late", "sources_unknown"]);
+export const ALARM_KINDS = Object.freeze(["no_answer", "cron_stopped", "grading_stalled", "list_stalled", "feed_stale", "no_sources", "sources_late", "sources_unknown"]);
 // open: new. still: open for longer. more: the count rose. cleared: over.
 export const ALARM_STATES = Object.freeze(["open", "still", "more", "cleared"]);
 export const LINES_MAX = 200;
@@ -32,11 +32,14 @@ const WORDS = {
   no_answer: ({ minutes }) => `no answer${minutes ? ` for ${span(minutes)}` : ""}`,
   cron_stopped: ({ n, minutes }) => `${n > 1 ? `${n} crons` : "a cron"} stopped${minutes ? `, last run ${span(minutes)} ago` : ""}`,
   grading_stalled: ({ n, minutes }) => `nothing graded${minutes ? ` for ${span(minutes)}` : ""}${n ? `, ${n} waiting` : ""}`,
+  list_stalled: ({ n, minutes }) => `one of its two lists not graded${minutes ? ` for ${span(minutes)}` : ""}${n ? `, ${n} waiting` : ""}`,
   feed_stale: ({ minutes }) => (minutes ? `no news feed for ${span(minutes)}` : "the news feed has never answered"),
+  no_sources: () => "follows no covered source",
   sources_late: ({ n }) => `${plural(n ?? 1, "covered source", "covered sources")} late`,
   sources_unknown: ({ n }) => `${plural(n ?? 1, "source", "sources")} missing from its build`,
 };
-const CLEARED = { no_answer: "answers again", cron_stopped: "crons run again", grading_stalled: "grading again", feed_stale: "news feed is back", sources_late: "sources on time again",
+const CLEARED = { no_answer: "answers again", cron_stopped: "crons run again", grading_stalled: "grading again", list_stalled: "both lists graded again", feed_stale: "news feed is back",
+  no_sources: "follows sources again", sources_late: "sources on time again",
   sources_unknown: "no source missing" };
 const lineText = (l) => `${l.copy ?? "Your Zenith"}: ${l.state === "cleared" ? CLEARED[l.kind] : `${l.state === "still" ? "still " : ""}${WORDS[l.kind](l)}`}`;
 
@@ -46,7 +49,7 @@ export function alarmPayload(id, lines, { own = false } = {}) {
   const over = lines.every((l) => l.state === "cleared");
   if (own) { // an analyst's own copy: one thing, one step
     return over ? { ...base, title: "Grading is running again", body: "Nothing to do." }
-      : { ...base, title: "Your news is not being graded", body: `Nothing graded for ${span(lines[0].minutes ?? 60)}. Open Claude and run the Zenith grading routine once.` };
+      : { ...base, title: "Your news is not being graded", body: `Nothing graded for ${span(lines[0].minutes ?? 80)}. Open Claude and run the Zenith grading routine once.` };
   }
   const texts = [...lines].sort((a, b) => (a.state === "cleared") - (b.state === "cleared")).map(lineText);
   for (let k = texts.length; ; k--) {

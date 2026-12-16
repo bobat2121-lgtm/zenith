@@ -293,7 +293,7 @@ test("wrong keys: the alarm checker's door answers one copy's token and name onl
     const line = { copy: other.copy, kind: "grading_stalled", state: "open", n: 1, minutes: 60 };
     const right = await door(c.env, copy).health({ token: c.env.OPS_TOKEN });
     assert.equal(right.copy, copy);
-    assert.ok(right.sources.followed > 0 && right.grading.graded_at);
+    assert.ok(right.sources.followed > 0 && right.grading.coverage.graded_at);
     for (const x of COPIES) assert.deepEqual(marksIn(x, JSON.stringify(right)), []);
     for (const [env, name, token] of [[c.env, copy, other.env.OPS_TOKEN], [c.env, other.copy, c.env.OPS_TOKEN], [c.env, other.copy, other.env.OPS_TOKEN]]) {
       assert.equal(await door(env, name).health({ token }), null);

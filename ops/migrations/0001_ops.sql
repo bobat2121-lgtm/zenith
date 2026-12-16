@@ -27,6 +27,14 @@ CREATE TABLE ops_alarms (
   PRIMARY KEY (target, kind, reader)
 );
 
+-- Since when a list of a Zenith has been seen waiting to be graded (ops/src/rules.js seenWaiting). No row: nothing waits.
+CREATE TABLE ops_waits (
+  target TEXT NOT NULL,
+  list TEXT NOT NULL CHECK (list IN ('coverage','aux')),
+  since INTEGER NOT NULL,
+  PRIMARY KEY (target, list)
+);
+
 -- One row for each try to send. Its number is the notice's id on the receiving Zenith, where one number is sent once, so
 -- it must never be used twice, not even by a database made anew: the numbers start at the minute this file was applied.
 CREATE TABLE ops_notices (

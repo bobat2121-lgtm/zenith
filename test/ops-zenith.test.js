@@ -72,7 +72,8 @@ test("health: only the named caller with the token and its own copy gets an answ
 test("health: waiting counts from the queue, both lists, never held or another copy's ticker; the newest grade and run of either list", async () => {
   const env = ownerEnv();
   const at = (min) => iso(NOW - min * MIN);
-  assert.deepEqual((await owner(env)).grading, { waiting: 0, oldest_at: null, graded_at: null, run_at: null });
+  const none = { waiting: 0, oldest_at: null, graded_at: null };
+  assert.deepEqual((await owner(env)).grading, { coverage: none, aux: none, run_at: null });
   // First seen two weeks ago, queued 20 minutes ago: the clock says 20 minutes.
   await addItem(env.DB, { ticker: T, nm_first_seen: at(14 * 24 * 60), ingested_at: at(20) });
   const released = await addItem(env.DB, { ticker: T, ingested_at: at(500) });
@@ -80,14 +81,76 @@ test("health: waiting counts from the queue, both lists, never held or another c
   const held = await addItem(env.DB, { ticker: T, ingested_at: at(900) });
   env.DB.db.prepare("UPDATE items SET state = 'skipped', skip_reason = 'syn_held' WHERE id = ?").run(held);
   await addItem(env.DB, { ticker: "TST", ingested_at: at(900) });
-  const g = (await owner(env)).grading;
-  assert.deepEqual([g.waiting, g.oldest_at], [2, at(30)]);
+  const coverage = { waiting: 2, oldest_at: at(30), graded_at: null };
+  assert.deepEqual((await owner(env)).grading, { coverage, aux: none, run_at: null });
   env.DB.db.prepare("INSERT INTO aux_items (nm_rowid, source_key, entity_key, entity_name, status, url, title, nm_first_seen, ingested_at, state) VALUES (1, 'src', 'syn', 'Synthetic', 'public', 'https://example.com/a', 'T', ?, ?, 'pending')").run(at(40), at(40));
-  assert.deepEqual((await owner(env)).grading, { waiting: 3, oldest_at: at(40), graded_at: null, run_at: null });
+  const aux = { waiting: 1, oldest_at: at(40), graded_at: null };
+  assert.deepEqual((await owner(env)).grading, { coverage, aux, run_at: null });
   const done = await addItem(env.DB, { ticker: T, ingested_at: at(600) });
   await addGrade(env.DB, done, { graded_at: at(90) });
   for (const [id, min] of [["r1", 300], ["r2", 8]]) env.DB.db.prepare("INSERT INTO runs (id, started_at, last_seen_at) VALUES (?, ?, ?)").run(id, at(min + 5), at(min));
-  assert.deepEqual((await owner(env)).grading, { waiting: 3, oldest_at: at(40), graded_at: at(90), run_at: at(8) });
+  assert.deepEqual((await owner(env)).grading, { coverage: { ...coverage, graded_at: at(90) }, aux, run_at: at(8) });
+});
+
+// What the claims hold back on purpose is not waiting, and neither is what they give up; what they handed out still is.
+const addAux = (env, over = {}) => {
+  const r = { nm_rowid: 9000 + env.DB.rows("SELECT COUNT(*) AS n FROM aux_items")[0].n, source_key: "src", entity_key: "syn", entity_name: "Synthetic", status: "public", title: "T", state: "pending", ...over };
+  r.url ??= `https://example.com/aux/${r.nm_rowid}`;
+  const cols = Object.keys(r);
+  return Number(env.DB.db.prepare(`INSERT INTO aux_items (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`).run(...Object.values(r)).lastInsertRowid);
+};
+const set = (env, table, id, over) => env.DB.db.prepare(`UPDATE ${table} SET ${Object.keys(over).map((c) => `${c} = ?`).join(", ")} WHERE id = ?`).run(...Object.values(over), id);
+
+test("health: a row the gate holds is not waiting, in either list, and its age is not the oldest", async () => {
+  const env = ownerEnv(), at = (min) => iso(NOW - min * MIN);
+  for (const [min, over] of [[900, { admit: "held" }], [20, {}]]) {
+    set(env, "items", await addItem(env.DB, { ticker: T, nm_first_seen: at(min), ingested_at: at(min) }), { attempts: 0, ...over });
+    addAux(env, { nm_first_seen: at(min), ingested_at: at(min), ...over });
+  }
+  const one = { waiting: 1, oldest_at: at(20), graded_at: null };
+  assert.deepEqual((await owner(env)).grading, { coverage: one, aux: one, run_at: null });
+  for (const t of ["items", "aux_items"]) env.DB.exec(`UPDATE ${t} SET released_at = '${at(10)}' WHERE admit = 'held'`);
+  const two = { ...one, waiting: 2 };
+  assert.deepEqual((await owner(env)).grading, { coverage: two, aux: two, run_at: null }, "released: it waits from then");
+});
+
+test("health: waiting is what a real claim hands out, before and after each hold, and what a run has out; a row out of attempts is not", async () => {
+  // Every hold in its own database, asked just inside it and just after it, at the real time, as the claim route reads its own clock.
+  const now = Date.now(), at = (min) => iso(now - min * MIN), H_AUX = { AUX_TEXT_SHOW: "1", AUX_TEXT_PER_TICK: "2" };
+  const waits = async (env, list) => (await owner(env, { token: TOKEN }, Date.now())).grading[list].waiting;
+  const claim = async (env, list) => (await (await worker.fetch(new Request(`https://zenith.example.com/v1/${list === "aux" ? "aux" : "queue"}/claim`, { method: "POST",
+    headers: { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" }, body: "{}" }), env, ctxOf())).json()).items.length;
+  const bill = (env, min, over = {}) => addItem(env.DB, { ticker: T, source_key: "drv_govinfo_defense_bills", nm_first_seen: at(min), ingested_at: at(min) }).then((id) => (Object.keys(over).length && set(env, "items", id, over), id));
+  const auxRow = (over) => async (env, min) => addAux(env, { nm_first_seen: at(min), ingested_at: at(min), ...over });
+  const cases = [
+    ["coverage", {}, bill, 90],
+    ["aux", {}, auxRow({ source_key: "wargov_contracts" }), 180],
+    ["aux", H_AUX, auxRow({}), 45],
+    ["aux", { ROUTE_NAMED: "on" }, async (env, min) => { // its Coverage copy is not read yet
+      const id = await addItem(env.DB, { ticker: T, nm_first_seen: at(min), ingested_at: at(min), state: "skipped", skip_reason: "not_named" });
+      const { nm_rowid } = env.DB.rows(`SELECT nm_rowid FROM items WHERE id = ${id}`)[0];
+      return addAux(env, { nm_rowid, coverage_subject: 1, affects: T, nm_first_seen: at(min), ingested_at: at(min) });
+    }, 45],
+  ];
+  for (const [list, over, add, hold] of cases) for (const [min, n] of [[hold - 1, 0], [hold + 1, 1]]) {
+    const env = ownerEnv({ GRADER_TOKEN: TOKEN, ...over }), name = `${list} ${JSON.stringify(over)} ${min}`;
+    await add(env, min);
+    assert.equal(await waits(env, list), n, name);
+    assert.equal(await claim(env, list), n, `${name}: the claim`);
+    assert.equal(await waits(env, list), n, `${name}: handed out and not graded is still waiting`);
+    if (!n) continue;
+    const t = list === "aux" ? "aux_items" : "items";
+    env.DB.exec(`UPDATE ${t} SET claimed_until = '${at(1)}' WHERE state = 'claimed'`);
+    assert.equal(await waits(env, list), 1, `${name}: its lease ran out`);
+    env.DB.exec(`UPDATE ${t} SET attempts = 4 WHERE state = 'claimed'`);
+    assert.equal(await waits(env, list), 0, `${name}: the next claim gives it up`);
+    assert.equal(await claim(env, list), 0, name);
+  }
+  // A hold is off while its switch is: the row waits at once.
+  for (const [, , add] of cases.slice(2)) { const env = ownerEnv(); await add(env, 1); assert.equal(await waits(env, "aux"), 1); }
+  // The bill's lines are read, so its hold ends early.
+  const env = ownerEnv(); await bill(env, 5, { bill_lines: '{"status":"ok"}' });
+  assert.equal(await waits(env, "coverage"), 1);
 });
 
 test("health, a copy: a covered source is late after 30 minutes, SEC after 135; a paused one and other lanes never; one never polled counts from when it was followed", async () => {
@@ -147,11 +210,11 @@ test("health: a word in every text column of both databases shows in no answer a
     // The states are real ones, so that the rows are counted.
     for (const t of ["items", "aux_items"]) env.DB.exec(`UPDATE ${t} SET state = 'pending', skip_reason = NULL${t === "items" ? `, ticker = '${T}'` : ""}`);
     const { out, lines } = await caught(() => ask(env));
-    assert.equal(out.grading.waiting, 2);
+    const one = { waiting: 1, oldest_at: null, graded_at: null };
     assert.ok(!lines.join("\n").includes("mkword"));
     // The time columns hold the word too, and what is no time never leaves.
     assert.ok(!JSON.stringify(out).includes("mkword"), JSON.stringify(out));
-    assert.deepEqual(out.grading, { waiting: 2, oldest_at: null, graded_at: null, run_at: null });
+    assert.deepEqual(out.grading, { coverage: one, aux: one, run_at: null });
     assert.ok(goodAnswer(out, id));
   }
   // Fixed columns only: no statement names one that holds words.
@@ -359,5 +422,5 @@ test("OPS_TOKEN unset: /p/alerts and the choices know no Operations; set: one mo
   const same = (t) => t.replace(/\n<h2>Operations<\/h2>.*?<\/ul>/, "").replace(/,&quot;ops_alarm&quot;:true/, "").replace(/nonce[-=]["']?[\w+/=-]+/g, "").replace(/\d\d:\d\d/g, "");
   assert.equal(same(on.page), same(off.page));
   const copyPage = await at({ OPS_TOKEN: TOKEN, COPY_ID: "a00" });
-  assert.ok(copyPage.page.includes("News is waiting and nothing has been graded for an hour."));
+  assert.ok(copyPage.page.includes("News is waiting and nothing has been graded for over an hour."));
 });
