@@ -87,6 +87,12 @@ test("front-matter lists: a shape a reader would drop is refused", () => {
     [line(TST, "aliases", '\n  - {term: "Testco \\"Golf\\""}'), /aliases entry .* holds a backslash/],
     [line(TST, "match_traps", '\n  - "Testco \\"Golf\\""'), /match_traps entry .* holds a backslash/],
     [line(TST, "name", '"Testco \\"Marine\\" Co"'), /name holds a backslash/],
+    [line(TST, "terms", "['Testco''s Marine', Other Name]"), /terms has a quote mark inside a quoted name/],
+    [line(TST, "terms", "['Testco's Marine', Other Name]"), /terms has a quote mark inside a quoted name/],
+    [line(TST, "terms", "\n  - 'Testco''s Marine'"), /terms entry .* has a quote mark inside a quoted name/],
+    [line(TST, "terms", "\n  - 'Testco's Marine'"), /terms entry .* has a quote mark inside a quoted name/],
+    [line(TST, "aliases", "\n  - {term: 'Testco's Golf', case: sensitive}"), /aliases entry .* has a quote mark/],
+    [line(TST, "name", "'Testco''s Marine'"), /name has a quote mark/],
     [line(TST, "aliases", '[{term: "Testco Golf"}]'), /\{\.\.\.\} entry inside brackets/],
     [line(TST, "aliases", '\n  - {case: sensitive}'), /has no term/],
     [line(TST, "match_traps", '\n  - {term: "Testco Golf | TG", verdict: off_entity}'), /shorter than 3/],
@@ -101,6 +107,12 @@ test("front-matter lists: a shape a reader would drop is refused", () => {
     [swap(TST, "{date: 2027-02-01, ", "{date: soon, "), /no date it can be filed under/],
   ];
   for (const [md, want] of cases) refused(md, want);
+  // The natural spellings of a name with an apostrophe load, and read whole.
+  for (const terms of [`["Testco's Marine", 'Other Name', Third Co's Unit]`, `\n  - "Testco's Marine"\n  - 'Other Name'\n  - Third Co's Unit`]) {
+    const md = line(TST, "terms", terms);
+    assert.deepEqual(checkSheet(md, "TST"), [], terms);
+    assert.deepEqual(sheetTerms(md), ["Testco's Marine", "Other Name", "Third Co's Unit"]);
+  }
   assert.ok(realDate("2028-02-29") && !realDate("2027-02-29") && !realDate("2027-2-01") && !realDate(null));
 });
 

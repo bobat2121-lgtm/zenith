@@ -80,12 +80,28 @@ function readFront(fm, problems) {
 // The entries of a bracketed one-line list, as the title match splits them.
 const bracketed = (value) => (value.slice(1, -1).match(/\s*(?:"[^"]*"|'[^']*'|[^,]+)/g) || []).map(unquote).filter(Boolean);
 
+// The readers end a quoted entry at its next quote, so each must run to a comma or the end. A name with
+// a quote mark inside single quotes ('Testco''s Marine') would be read as two names, or kept as typed.
+function wholeEntries(value) {
+  for (let s = value.slice(1, -1).trim(); s;) {
+    if (s[0] === ",") { s = s.slice(1).trim(); continue; }
+    const m = /^(?:"[^"]*"|'[^']*'|[^,"'][^,]*)/.exec(s);
+    if (!m) return false;
+    s = s.slice(m[0].length).trim();
+    if (s && s[0] !== ",") return false;
+  }
+  return true;
+}
+const singleQuoteInside = (entry) => entry.includes("''") || (entry.startsWith("{") ? /term:\s*'[^']*'(?!\s*[,}])/.test(entry) : entry.startsWith("'") && !/^'[^']*'$/.test(entry));
+const IN_DOUBLE_QUOTES = "has a quote mark inside a quoted name; write the name in double quotes, with nothing after the closing one";
+
 function checkList(key, { value, items }, problems) {
   const say = (p) => problems.push(`front matter: ${key} ${p}`);
   if (value.startsWith("[")) {
     if (!/^\[[^\[\]]*\]$/.test(value)) { say(`must open and close its brackets on one line, with nothing after them and no list or comment inside (got "${clip(value)}")`); return []; }
     if (value.includes("{")) { say("holds a {...} entry inside brackets, which is dropped; write each as its own \"  - {...}\" line"); return []; }
     if ((value.match(/"/g) || []).length % 2) say("has an unclosed quote");
+    else if (!wholeEntries(value)) say(IN_DOUBLE_QUOTES);
     if (items.length) say("has both a bracketed list and \"- \" lines");
     const list = bracketed(value);
     if (DATED_LISTS[key] && list.length) say(`must be [] or one "  - ${DATED_LISTS[key]}" line per entry`);
@@ -111,6 +127,7 @@ function checkNames(key, list, problems) {
     if (!entry.startsWith("{") && /\s#/.test(entry)) say("has a comment after it, which would become part of the name");
     if ((entry.match(/"/g) || []).length % 2) say("has an unclosed quote");
     if (entry.includes("\\")) say("holds a backslash; the title match does not read an escaped quote, so write the name without quotes inside it");
+    else if (singleQuoteInside(noComment(entry))) say(IN_DOUBLE_QUOTES);
     const term = termOf(entry);
     if (!term) { say("has no term"); continue; }
     // A trap may hold alternatives ("a | b", "a / b"), each matched on its own.
@@ -164,6 +181,7 @@ function checkFront(fm, ticker, problems) {
   if (keys.has("layout") && value("layout") !== LAYOUT) say(`layout must be ${LAYOUT}`);
   if (keys.has("ticker") && value("ticker") !== ticker) say(`ticker "${clip(value("ticker"))}" is not the file's ticker ${ticker}`);
   if (value("name").includes("\\")) say("name holds a backslash, which stays in the name; write it without an escaped quote");
+  else if (singleQuoteInside(noComment(keys.get("name")?.value ?? ""))) say(`name ${IN_DOUBLE_QUOTES}`);
   if (keys.has("as_of") && !realDate(value("as_of"))) say(`as_of "${clip(value("as_of"))}" is not a real YYYY-MM-DD date`);
   if (keys.has("asset_class") && !ASSET_CLASSES.includes(value("asset_class"))) say(`asset_class must be one of ${ASSET_CLASSES.join(", ")}`);
   if (keys.has("currency") && !/^[A-Z]{3}$/.test(value("currency"))) say("currency must be a three-letter code");

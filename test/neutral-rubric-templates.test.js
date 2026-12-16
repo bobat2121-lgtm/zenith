@@ -44,20 +44,23 @@ function privateNames() {
 // Ordinary words and symbols the templates use that are also tickers or names somewhere. Covering one
 // of them later must not fail this test, so a hit on one is only a note: a single letter, a
 // capitalised word whose lower-case form the templates also use ("Target"), or one of these.
-const ORDINARY = new Set(`AG API ARR ASCII ATM ATMs B4 B5 CATALYSTS CEO CFO COO CSR CTO DEF DOJ EDGAR EFFECT ET EX GATE HR IDENTITY LOI MOU NASDAQ NAV
+const ORDINARY = new Set(`AG API ASCII ATM ATMs B4 B5 BODY CATALYSTS CEO CFO COO CSR CTO DEF DOJ EDGAR EFFECT ET EX GATE HR IDENTITY IPO LOI MOU NASDAQ NAV
   NSE NT NYSE PIPE PIPEs Q3 RPO SC SEC SPAC URL USD VP WARN Aggregates Amendments Announces Anonymous Attribute Audit Blog Ceilings Certifications
-  Closing Collapsed Collection Compute Confirm Contamination County Credible Denominators Effect Everything Ex Executed Expired Filers Fortune Gate
+  Closing Collapsed Collection Compute Confirm Contamination Credible Denominators Effect Everything Ex Executed Expired Filers Fortune Gate
   Identity Inc Internal Investees Look Meaning Mirror Modifiers Monthly Neutral Offerings Paid Pick Portfolio Precedence Priced Probes Put Quantified
-  Recording Remark Required Resolving Statement Subscription Takedowns Third Transaction Treat Typical United Universal Unsourced Video Watch
+  Recording Remark Required Resolving Statement Takedowns Third Transaction Treat Typical United Universal Unsourced Video Watch
   Webcasts Worker`.split(/\s+/));
-const templateWords = new Set(TEMPLATES.flatMap((f) => readTemplate(f).match(/[\p{L}\p{N}]+/gu)));
+// A template's words. The name of a place to fill ({{BASE_USD}}) is not one: a build replaces it.
+const wordsOf = (f) => readTemplate(f).replace(/\{\{\w+\}\}/g, " ");
+const templateWords = new Set(TEMPLATES.flatMap((f) => wordsOf(f).match(/[\p{L}\p{N}]+/gu)));
 const ordinary = (n) => /^\p{Lu}$/u.test(n) || ORDINARY.has(n) || (/^\p{Lu}\p{Ll}+$/u.test(n) && templateWords.has(n.toLowerCase()));
 const found = (text, names) => names.filter((n) => whole(n).test(text));
 const hits = (text, names) => [...found(text, names).filter((n) => !ordinary(n)), ...(OWNER.test(text) ? ["owner"] : [])];
 
 test("the name search: an ordinary word or symbol is a note, every real name is a hit", () => {
-  const text = TEMPLATES.map(readTemplate).join("\n");
-  const words = ["A", "B", "T", "V", "ET", "HR", "API", "SEC", "ATM", "NAV", "PIPE", "Target", "Lead", "Digest", "Core", "Agency", "Fortune"];
+  const text = TEMPLATES.map(wordsOf).join("\n");
+  assert.deepEqual(found(text, ["KEYS", "OPEN", "AS", "BASE", "{{"]), [], "a place to fill is no name");
+  const words = ["A", "B", "T", "V", "ET", "HR", "API", "SEC", "ATM", "NAV", "PIPE", "IPO", "BODY", "Target", "Lead", "Digest", "Core", "Agency", "Fortune"];
   assert.deepEqual(found(text, words), words, "each is in the templates");
   assert.deepEqual(hits(text, words), []);
   assert.deepEqual(hits("Target Lead and XQZV and Zorblax", ["Target Lead", "XQZV", "Zorblax", "zorblax"]), ["Target Lead", "XQZV", "Zorblax"]);
@@ -77,8 +80,8 @@ test("no template and no bundle built from them names a company, unit, peer or t
   }
   assert.ok(OWNER.test("flag needs_owner") && OWNER.test("The Owner's list") && !OWNER.test("routine ownership filings"));
   for (const f of TEMPLATES) {
-    assert.deepEqual(hits(readTemplate(f), names), [], `rubric-template/${f}`);
-    const words = found(readTemplate(f), names);
+    assert.deepEqual(hits(wordsOf(f), names), [], `rubric-template/${f}`);
+    const words = found(wordsOf(f), names);
     if (words.length) t.diagnostic(`rubric-template/${f} uses ordinary words that are also covered names; check they are meant as words: ${words.join(", ")}`);
   }
 
