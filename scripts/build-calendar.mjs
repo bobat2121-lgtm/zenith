@@ -8,6 +8,7 @@ import { createHash } from "node:crypto";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { extractSheetCalendar } from "../worker/src/calendar.js";
+import { TICKER_RE } from "../worker/src/ticker.js";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const companiesDir = join(root, "rubric", "companies");
@@ -16,7 +17,7 @@ const covered = JSON.parse(readFileSync(join(root, "worker", "src", "covered.jso
 const entries = [];
 const perTicker = {};
 if (existsSync(companiesDir)) {
-  for (const f of readdirSync(companiesDir).filter((f) => /^[A-Z]+\.md$/.test(f)).sort()) {
+  for (const f of readdirSync(companiesDir).filter((f) => f.endsWith(".md") && TICKER_RE.test(f.slice(0, -3))).sort()) {
     const ticker = f.replace(/\.md$/, "");
     if (!covered.tickers.includes(ticker)) continue;
     const found = extractSheetCalendar(ticker, readFileSync(join(companiesDir, f), "utf8"));

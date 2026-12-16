@@ -1,0 +1,22 @@
+[
+ {
+  "key": "example_gliders",
+  "name": "Example Gliders (private)",
+  "status": "private",
+  "status_note": "",
+  "reads_through": [
+   {
+    "ticker": "TS.B",
+    "direction": "+",
+    "why": "buys its controllers"
+   },
+   {
+    "ticker": "T2T",
+    "direction": "-",
+    "why": "sells a rival sensor"
+   }
+  ],
+  "matters": "production orders, plant openings.",
+  "noise": "air-show appearances."
+ }
+]

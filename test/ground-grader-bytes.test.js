@@ -6,6 +6,8 @@
 //         before the banner existed (WB_RECORD=1 rewrites it, on that commit only); later commits only compare. The
 //         four rubric routes carry the bundled rubric text, so they are compared with JSON built from
 //         rubric.generated.js, never stored.
+// The second-ticker grade names a ticker of letters only: with a digit it used to be refused, and the digests held the
+// refusal. Its digests were recorded again on the commit before digits were accepted, so they still compare old with new.
 // The Worker runs from a temp copy of worker/src whose bundle is synthetic: covered.json names TST, TS2 and TSTX only,
 // aux-sources.json one synthetic source, and the relations and calendar bundles are empty, so a sync of the real
 // bundle never changes these digests. Synthetic rows only (example.com, syn_* sources and run ids). Fixed clock
@@ -194,7 +196,7 @@ async function writeRoutes(env) {
   const cid = JSON.parse(claim.text).claim_id;
   const file = { claim_id: cid, run_id: "syn_run_wb", model: "syn-model", grades: [
     covFileGrade(ids[0], { headline: "Synthetic headline for the first card", tag: "News" }),
-    covFileGrade(`${ids[0]}#TS2`, { score: 71, flags: ["reason:material", "also:TS2"] }),
+    covFileGrade(`${ids[0]}#TSTX`, { score: 71, flags: ["reason:material", "also:TSTX"] }),
     covFileGrade(ids[1], { score: 46 }), covFileGrade(ids[2], { score: 140 })] };
   out["POST /v1/grades"] = await send(env, "POST", "/v1/grades", file);
   out["POST /v1/grades (resubmitted)"] = await send(env, "POST", "/v1/grades", file);

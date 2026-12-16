@@ -11,7 +11,7 @@
   "POST /v1/replay/grades (400 no claim)": "400 e4fc2e837c47afb82391f1b645d43c65a6972da5f1ee91cfa6455f43de871f3a",
   "POST /v1/replay/grades (400 no grades)": "400 27886c3381810576fdf8031366f80bda01e51827629f8d3b8056440093e19468",
   "POST /v1/replay/grades (400 version)": "400 150fc71715ed2b298bc4e864cadfb8f6fed99c73c4d4364c22f3db053863d082",
-  "POST /v1/replay/grades (second)": "200 828ecd7d354c70f6e2baa4b6cd72fd0b65f3950d4691be56cebb798f76964da4",
+  "POST /v1/replay/grades (second)": "200 6cfb15b4dbb978d28e35a910da237c661a003c429d4ceaeb734fe635d934d414",
   "POST /v1/replay/claim (pass 2)": "200 d7fc7557cffc7e33e7264a1eb1b3d97006ccacde41b1e04c3d90856f750f9ef9",
   "POST /v1/replay/grades (pass 2, admin)": "200 faab9340d05b685eac7bfe2982159245a944eac9ab8fdd2a917fde24a2d10cb9",
   "POST /v1/replay/claim (after the verdict)": "200 23837a524723814032f66ce345bcff53a5b3624ccf1984ed4f917f701d07babb",
@@ -28,9 +28,9 @@
   "POST /v1/replay/grades (400 no claim)": "c1d65ca54e057f4aaecdc25d0bc853349f49c7ce37dad582debbea605d0d0e2f",
   "POST /v1/replay/grades (400 no grades)": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
   "POST /v1/replay/grades (400 version)": "01d7fe5a04c42254ce04888027902f5069a64c19cf6b69563726dd3474d3927d",
-  "POST /v1/replay/grades (second)": "7550e4f3ef7fff06ea1b2ee34b0e17430cfc3715811cca1f318909c0969bdc14",
+  "POST /v1/replay/grades (second)": "7ef23b5e615277aab16a547b530b96b15dc289954e9771c27289bf4274a2d60d",
   "POST /v1/replay/claim (pass 2)": "59653d12bd1a6143a70edf013f7b509a6eb4d8776ad501e9a0e06ad4dc4daa17",
-  "POST /v1/replay/grades (pass 2, admin)": "6125ce55e7ce6f1ba1d11486a8db192a96268d95d514531b7c9bc6724f8bb944",
+  "POST /v1/replay/grades (pass 2, admin)": "38311a52edbac4fc69f0ffadadf4b4225593bbf62c01ee2b741f717d251cdd1b",
   "POST /v1/replay/claim (after the verdict)": "c1d65ca54e057f4aaecdc25d0bc853349f49c7ce37dad582debbea605d0d0e2f",
   "POST /v1/replay/grades (409 none armed)": "6b2f27e4122cb331de84946818783a2d1159b078a2ec9e613684cfcaf180a6e1"
  }

@@ -1,0 +1,46 @@
+{
+ "near_default": 60,
+ "context_sets": {
+  "sensors": [
+   "sensor",
+   "patch",
+   "clinic"
+  ]
+ },
+ "names": {
+  "TST": [
+   {
+    "phrase": "Testco",
+    "case": "i"
+   }
+  ],
+  "TS": [
+   {
+    "phrase": "Samplex Systems",
+    "case": "i"
+   }
+  ],
+  "TS.B": [
+   {
+    "phrase": "Samplex Class B",
+    "case": "i"
+   }
+  ],
+  "T2T": [
+   {
+    "phrase": "Twotwo Labs",
+    "case": "i"
+   },
+   {
+    "phrase": "Twotwo",
+    "case": "exact",
+    "context": "sensors"
+   }
+  ]
+ },
+ "traps": {},
+ "never": {
+  "programs": [],
+  "generic": []
+ }
+}

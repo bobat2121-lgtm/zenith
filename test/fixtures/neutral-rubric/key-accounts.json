@@ -1,0 +1,43 @@
+{
+ "company_names": {
+  "TST": [
+   "Testco"
+  ],
+  "TS": [
+   "Samplex"
+  ],
+  "TS.B": [
+   "Samplex"
+  ],
+  "T2T": [
+   "Twotwo"
+  ]
+ },
+ "TST": [
+  {
+   "name": "Example Port Authority",
+   "kind": "customer",
+   "terms": [
+    "Example Port Authority"
+   ]
+  }
+ ],
+ "TS.B": [
+  {
+   "name": "Example Gliders",
+   "kind": "customer",
+   "terms": [
+    "Example Gliders"
+   ]
+  }
+ ],
+ "T2T": [
+  {
+   "name": "Example Clinic Group",
+   "kind": "customer",
+   "terms": [
+    "Example Clinic Group"
+   ]
+  }
+ ]
+}

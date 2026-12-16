@@ -1,7 +1,8 @@
 // The coverage rubric's inputs and its content hash, in one place (phase 2,
 // golden-set replay). scripts/build-rubric.mjs, grader/zenith.mjs (replay-claim)
 // and the tests all import it, so the Worker bundle, the build and the
-// routine's checkout compute one RUBRIC_VERSION. Node, plus the pure worker/src/rubric-text.js.
+// routine's checkout compute one RUBRIC_VERSION. Node, plus the pure worker/src/rubric-text.js
+// and worker/src/ticker.js.
 //
 //   loadRubric(root)                    the live files under <root>/rubric
 //   loadRubric(root, { overlay: true }) the live files with each file found in
@@ -21,9 +22,12 @@ import { readFileSync, readdirSync, existsSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { lf, frontMatter, frontMatterSpan, versionText } from "../worker/src/rubric-text.js";
+import { TICKER_RE } from "../worker/src/ticker.js";
 
 export { frontMatter, frontMatterSpan };
 export const CANDIDATE_DIR = "candidate";
+// The ticker of a sheet's file name ("TS.B.md" -> "TS.B"), or null when it is not a sheet's name.
+export const sheetTicker = (file) => (file.endsWith(".md") && TICKER_RE.test(file.slice(0, -3)) ? file.slice(0, -3) : null);
 const read = (p) => (existsSync(p) ? readFileSync(p, "utf8") : "");
 
 // Title-match lists for counterparty ingest: each sheet's unconditional,
@@ -71,8 +75,10 @@ function readLive(root) {
   const companiesDir = join(rubricDir, "companies");
   const companies = {};
   if (existsSync(companiesDir)) {
-    for (const f of readdirSync(companiesDir).filter((f) => /^[A-Z]+\.md$/.test(f)).sort()) {
-      companies[f.replace(/\.md$/, "")] = readFileSync(join(companiesDir, f), "utf8");
+    // Sorted by ticker, as the Worker sorts a stored copy, never by file name: "TS.B.md" sorts
+    // before "TS.md", but the ticker "TS" before "TS.B", and the order is part of the hash.
+    for (const t of readdirSync(companiesDir).map(sheetTicker).filter(Boolean).sort()) {
+      companies[t] = readFileSync(join(companiesDir, `${t}.md`), "utf8");
     }
   }
   const keyAccountsText = read(join(rubricDir, "key-accounts.json"));
@@ -87,7 +93,7 @@ function readLive(root) {
 
 // The overlay files in <root>/rubric/candidate/: { core, companies, other }.
 // `other` lists every file there that is not BASE.json, core.md or
-// companies/[A-Z]+.md (build-rubric.mjs --strict refuses them).
+// companies/<TICKER>.md (build-rubric.mjs --strict refuses them).
 export function readOverlay(root) {
   const dir = join(root, "rubric", CANDIDATE_DIR);
   if (!existsSync(dir)) return null;
@@ -98,7 +104,7 @@ export function readOverlay(root) {
       if (e.isDirectory()) walk(p);
       else if (p === "BASE.json") continue;
       else if (p === "core.md") out.core = readFileSync(join(dir, p), "utf8");
-      else if (/^companies\/[A-Z]+\.md$/.test(p)) out.companies[p.slice(10, -3)] = readFileSync(join(dir, p), "utf8");
+      else if (p.startsWith("companies/") && sheetTicker(p.slice(10))) out.companies[sheetTicker(p.slice(10))] = readFileSync(join(dir, p), "utf8");
       else out.other.push(p);
     }
   };

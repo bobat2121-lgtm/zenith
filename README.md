@@ -112,6 +112,18 @@ Hosted on Streamlit Community Cloud (for labelling from any device):
 
 Phone alerts: the owner alone makes the VAPID keys (`scripts/vapid-keys.mjs`, which writes Worker secrets; sessions never run it), then sets `PUSH_ENABLED=1`, each as its own live step. Back up and apply migration 0058 before the deploy that carries it. Then open `/p/alerts` on the phone (on iPhone from the Home Screen app), turn alerts on, pick the categories and send a test. Rollback: delete `PUSH_ENABLED` (or set any other value); nothing is sent and no push statement runs, with no deploy. A gap of more than 3 hours (push off, or no run) restarts from the newest rows and drops every alert still waiting, so turning it back on after that sends no backlog. Turned back on sooner, it picks up where it stopped: items that arrived or were graded meanwhile still alert while fresh (first seen within 72 h), and an alert decided before it was turned off is sent only within 2 hours of its decision. A cron outage of more than 3 hours likewise skips what arrived during it.
 
+### A rubric for another analyst's copy (rubric-template/)
+
+`rubric-template/` holds the general grading method with no company names: `core.md`, `auxiliary.md` and one `company.md` per covered company. `scripts/rubric-template.mjs` fills them: `renderTemplate(name, values)`, and `coveredList(companies, tickers)` for the one line that lists the covered companies in both rubrics. The analyst's own rules go in section 13 (plain Markdown, no headings); it may stay empty. The filled files and that copy's `covered.json` live in a folder outside this repo, with the same layout (`rubric/`, `worker/src/covered.json`):
+
+```bash
+node scripts/build-rubric.mjs --root=<dir> --strict-sheets  # checks every sheet and file, then builds; exits 1 and writes no rubric on any problem
+node scripts/build-rubric.mjs --root=<dir> --empty          # no rubric yet: the Worker runs, and its rubric, claim, grade and headline routes answer 409 no_rubric
+node scripts/build-relations.mjs --root=<dir>               # a missing list reads as empty, with a warning
+```
+
+Both flags refuse a git checkout, so they cannot touch this repo's own bundle. `--strict-sheets` takes only `core.md`, `auxiliary.md`, `peers.md`, `peers.json`, `key-accounts.json`, `own-names.json` and `companies/` in `rubric/`: any other file there stops the build. So does an unknown flag. The sheet layout (`layout: 1`, its keys and its headings) is `scripts/sheet-layout.mjs`; this repo's own sheets keep their older layout and are never checked against it. A ticker is up to 10 capital letters, digits and dots (`worker/src/ticker.js`); `--strict-sheets` refuses one that starts with a digit, because the feed and the pages drop it without an error.
+
 ### Cron cadence and the fast grader (MINUTE_TICK, GRADER_FIRE)
 
 The cron runs the **full tick** at :x0 and :x5 UTC: every stage, in the order and with the windows and per-tick

@@ -293,9 +293,9 @@ const strArray = (v, n = 12, len = 80) =>
   Array.isArray(v) ? v.filter((x) => typeof x === "string" && x.trim()).slice(0, n).map((x) => clip(x, len)) : [];
 
 // Parses an output-contract item_id: "123" (the item itself) or "123#UMAC"
-// (a covered-to-covered grade of item 123 for another covered ticker).
+// (a covered-to-covered grade of item 123 for another covered ticker; digits and dots load).
 export function parseItemRef(ref) {
-  const m = /^\s*(\d+)\s*(?:#\s*([A-Za-z.]+))?\s*$/.exec(String(ref ?? ""));
+  const m = /^\s*(\d+)\s*(?:#\s*([A-Za-z0-9.]+))?\s*$/.exec(String(ref ?? ""));
   return m ? { id: Number(m[1]), alsoTicker: m[2] ? m[2].toUpperCase() : null } : null;
 }
 
