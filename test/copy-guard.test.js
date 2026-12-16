@@ -191,7 +191,7 @@ test("copy guard: the main Zenith goes ahead when the guard itself throws; a cop
 test("copy guard: the Worker's entry is the main one behind the guard, and the repo's bundle is no copy's", async () => {
   const { BUILD_COPY_ID } = await import("../worker/src/copy-id.generated.js");
   assert.equal(BUILD_COPY_ID, null);
-  assert.deepEqual(Object.keys(main).sort(), ["PortalEntry", "default"]);
+  assert.deepEqual(Object.keys(main).sort(), ["OpsEntry", "PortalEntry", "default"]);
   assert.deepEqual(Object.keys(main.default).sort(), [...new Set([...Object.keys(worker), "fetch", "scheduled"])].sort());
   assert.equal((await main.default.fetch(new Request(`${BASE}/health`), { ...TOKENS, DB: zenithDb() }, CTX)).status, 200);
   const refused = await main.default.fetch(new Request(`${BASE}/health`), copyEnv(a00()), CTX);

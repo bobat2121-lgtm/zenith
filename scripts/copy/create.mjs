@@ -5,13 +5,13 @@
 //      token file that is already there is this copy's own;
 //   2. two databases, their ids into copy.json;
 //   3. the build (build.mjs: the config needs the ids);
-//   4. four tokens into secrets.local.json, made here and never printed;
+//   4. five tokens into secrets.local.json, made here and never printed (a file from before the fifth gains it);
 //   5. both databases migrated, then sealed as this copy's;
 //   6. the first deploy, which carries the tokens, and the copy's address into copy.json.
 // After a failure, run it again: it goes on from what copy.json, the token file and the sealed rows already show. It
 // never makes a second set of tokens, and never seals twice.
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { COPY_RE, REPO, Stop, checkBuild, checkNeighbours, dbNames, identityOf, jsonOf, jsonText, liveVersion, openCopy, parseArgs, requireSealed, runScript,
   sha256, wranglerFor } from "./common.mjs";
@@ -20,7 +20,9 @@ import { migrate } from "./migrate.mjs";
 import { seal } from "./seal.mjs";
 import { deploy } from "./deploy.mjs";
 
-export const TOKENS = ["ADMIN_TOKEN", "GRADER_TOKEN", "APP_TOKEN", "FEED_TOKEN"];
+// OPS_TOKEN lets the alarm checker (ops/) ask this copy how it is doing. It came later than the other four.
+export const TOKENS = ["ADMIN_TOKEN", "GRADER_TOKEN", "APP_TOKEN", "FEED_TOKEN", "OPS_TOKEN"];
+const FIRST_FOUR = TOKENS.slice(0, 4);
 
 // Both databases, found by name or made, with their ids in copy.json.
 function databases(opened, wrangler, log) {
@@ -63,21 +65,29 @@ export function checkOwnTokens(opened, wrangler) {
   const above = dirname(folder);
   for (const name of readdirSync(above).filter((n) => COPY_RE.test(n) && n !== basename(folder))) {
     const theirs = new Set(tokenHashes(join(above, name), `${name}/${SECRETS}`));
-    if (mine.some((h) => theirs.has(h))) throw new Stop(`${SECRETS} holds a token of ${name}: every copy has its own four. If this folder was copied from ${name}'s, delete the file here`);
+    if (mine.some((h) => theirs.has(h))) throw new Stop(`${SECRETS} holds a token of ${name}: every copy has its own five. If this folder was copied from ${name}'s, delete the file here`);
   }
   if (!(config.core_db_id && config.mirror_db_id) && liveVersion(wrangler, copy) === null) throw new Stop(`${SECRETS} is there, but copy.json has no database ids and ${copy} was never deployed: the file is not this copy's, so delete it`);
 }
 
-// The copy's tokens, made once. 43 characters each (256 random bits). Never printed.
+// The copy's tokens, made once. 43 characters each (256 random bits). Never printed. A file that holds exactly the first
+// four gains the fifth and keeps the four.
+const newToken = () => randomBytes(32).toString("base64url");
 export function makeTokens(folder) {
   const file = join(folder, SECRETS);
   if (existsSync(file)) {
     let have;
     try { have = JSON.parse(readFileSync(file, "utf8")); } catch { throw new Stop(`${SECRETS} is not valid JSON`); }
-    if (Object.keys(have).sort().join() !== [...TOKENS].sort().join() || TOKENS.some((t) => String(have[t]).length < 32)) throw new Stop(`${SECRETS} does not hold the copy's four tokens`);
+    const holds = (names) => Object.keys(have ?? {}).sort().join() === [...names].sort().join() && names.every((t) => String(have[t]).length >= 32);
+    if (holds(FIRST_FOUR)) {
+      writeFileSync(`${file}.new`, jsonText({ ...have, OPS_TOKEN: newToken() }), { mode: 0o600 });
+      renameSync(`${file}.new`, file); // whole or not at all: the four are nowhere else on this PC
+      return { file, made: false, added: true };
+    }
+    if (!holds(TOKENS)) throw new Stop(`${SECRETS} does not hold the copy's five tokens`);
     return { file, made: false };
   }
-  writeFileSync(file, jsonText(Object.fromEntries(TOKENS.map((t) => [t, randomBytes(32).toString("base64url")]))), { mode: 0o600, flag: "wx" });
+  writeFileSync(file, jsonText(Object.fromEntries(TOKENS.map((t) => [t, newToken()]))), { mode: 0o600, flag: "wx" });
   return { file, made: true };
 }
 
@@ -97,8 +107,8 @@ export async function create(opened, io, { ref = "HEAD", empty = false, repo = R
   const { manifest, notes } = await build();
   for (const n of notes) io.log(`note: ${n}`);
   io.log(`built ${Object.keys(manifest.files).length} files, rubric ${manifest.rubric_version}`);
-  const { file, made } = makeTokens(folder);
-  io.log(made ? "four tokens made" : "the tokens were already made");
+  const { file, made, added } = makeTokens(folder);
+  io.log(made ? "five tokens made" : added ? "the fifth token made, the four kept" : "the tokens were already made");
 
   const { dir } = checkBuild(opened);
   for (const kind of ["core", "mirror"]) identityOf(wrangler, copy, kind); // stops on another copy's database
@@ -112,7 +122,7 @@ export async function create(opened, io, { ref = "HEAD", empty = false, repo = R
 // The commands that follow the databases, for a copy that may have no build yet.
 function plan(opened, wrangler, io) {
   const { copy, folder } = opened;
-  io.log("  (build, then make four tokens in secrets.local.json)");
+  io.log("  (build, then make five tokens in secrets.local.json)");
   for (const kind of ["core", "mirror"]) { identityOf(wrangler, copy, kind); wrangler(["d1", "migrations", "apply", dbNames(copy)[kind], "--remote", "--force"]); }
   seal(wrangler, copy, io.log);
   requireSealed(wrangler, copy);

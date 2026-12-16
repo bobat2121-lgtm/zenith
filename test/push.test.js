@@ -303,12 +303,13 @@ test("push (P13): the push modules, brief-sections.js and portal-brief.js reach 
   // brief-store.js builds the brief through brief.js (which formats with discord.js
   // helpers on main); it still never reaches the Lead sender.
   assert.ok(!walk("brief-store.js").has("delivery.js"));
-  // Only index.js imports the senders.
-  for (const f of readdirSync(SRC).filter((f) => f.endsWith(".js") && f !== "index.js" && f !== "push.js")) {
+  // Only index.js imports the senders, and ops-alert.js, which sends alarms about Zenith itself and no page imports.
+  for (const f of readdirSync(SRC).filter((f) => f.endsWith(".js") && !["index.js", "push.js", "ops-alert.js"].includes(f))) {
     const code = readFileSync(new URL(f, SRC), "utf8");
     assert.doesNotMatch(code, /from\s+"\.\/(push|webpush)\.js"/, `${f} imports a push sender`);
   }
   assert.match(readFileSync(new URL("index.js", SRC), "utf8"), /import \{ pushTick, pushReady \} from "\.\/push\.js";/);
+  for (const f of readdirSync(SRC).filter((f) => /^(portal|views|brief)/.test(f))) assert.ok(!walk(f).has("ops-alert.js"), `${f} reaches the alarm sender`);
   for (const f of ["webpush.js", "push.js", "push-routes.js", "push-sw.js", "push-rules.js", "push-ops.js", "portal-alerts.js"]) {
     assert.doesNotMatch(readFileSync(new URL(f, SRC), "utf8"), /discord/i, f);
   }

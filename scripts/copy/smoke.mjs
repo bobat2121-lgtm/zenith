@@ -63,7 +63,7 @@ export async function smoke({ copy, origin, secrets, manifest, tickers, fetch, n
   const done = () => { const failed = results.filter((r) => !r.ok).length; return { passed: results.length - failed, failed, results }; };
   const status = async (path, token, want) => { const r = await get(path, token); await r.arrayBuffer(); return r.status === want ? null : `${path} gave ${r.status}, not ${want}`; };
   const all = async (...checks) => (await Promise.all(checks)).filter(Boolean).join("; ");
-  const { ADMIN_TOKEN, GRADER_TOKEN, APP_TOKEN } = secrets;
+  const { ADMIN_TOKEN, GRADER_TOKEN, APP_TOKEN, OPS_TOKEN } = secrets;
 
   let itself = false;
   await check("health", async () => {
@@ -76,7 +76,8 @@ export async function smoke({ copy, origin, secrets, manifest, tickers, fetch, n
     return b?.rubric_version === manifest.rubric_version ? null : `rubric ${b?.rubric_version}, not ${manifest.rubric_version}`;
   });
   if (!itself) return done();
-  await check("wrong tokens", () => all(status("/v1/stats", null, 401), status("/v1/stats", "not-a-token-of-this-copy", 401), status("/v1/stats", `${APP_TOKEN}x`, 401)));
+  await check("wrong tokens", () => all(status("/v1/stats", null, 401), status("/v1/stats", "not-a-token-of-this-copy", 401), status("/v1/stats", `${APP_TOKEN}x`, 401),
+    status("/v1/stats", OPS_TOKEN, 401))); // the alarm checker's token opens no address
   await check("roles", () => all(
     status("/v1/stats", GRADER_TOKEN, 200), status("/v1/stats", APP_TOKEN, 200), status("/v1/admin/packs", ADMIN_TOKEN, 200),
     status("/v1/feed", GRADER_TOKEN, 403), status("/v1/recent", APP_TOKEN, 403), status("/v1/admin/packs", APP_TOKEN, 403), status("/v1/admin/packs", GRADER_TOKEN, 403)));
@@ -132,7 +133,7 @@ export async function main(argv, io) {
   if (!isOwnAddress(origin, copy)) throw new Stop(`${args.url ? "--url" : "copy.json's origin"} is not ${copy}'s address: it must be https://${workerName(copy)}.<...>, or http://localhost`);
   const read = (f) => { try { return JSON.parse(readFileSync(join(folder, f), "utf8")); } catch { throw new Stop(`${f} is missing or not valid JSON`); } };
   const secrets = read("secrets.local.json");
-  if (TOKENS.some((t) => typeof secrets[t] !== "string")) throw new Stop("secrets.local.json does not hold the copy's four tokens");
+  if (TOKENS.some((t) => typeof secrets[t] !== "string")) throw new Stop("secrets.local.json does not hold the copy's five tokens (create.mjs adds a missing fifth)");
   const manifest = read(join("out", "manifest.json"));
   const tickers = manifest.rubric_version === "none" ? [] : [...new Set((sources ?? []).filter((r) => r.list === "covered").map((r) => r.ticker))].sort();
   const { passed, failed, results } = await smoke({ copy, origin, secrets, manifest, tickers, fetch: io.fetch });

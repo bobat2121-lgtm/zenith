@@ -132,6 +132,8 @@ import { rareRoute } from "./rarity.js";
 import { briefStoreTick } from "./brief-store.js";
 // Phone alerts (web push, migrations 0024 and 0058), shipped off: the stage returns "off" with no D1 call.
 import { pushTick, pushReady } from "./push.js";
+import { opsBeat } from "./ops-health.js";
+import { opsWatchdog } from "./ops-alert.js";
 import { PUSH_GRADED_BUDGET_MS, PUSH_GRADED_SENDS, PUSH_ARRIVALS_BUDGET_MS, PUSH_ARRIVALS_SENDS } from "./push-rules.js";
 import { pushOn } from "./push-routes.js";
 // Phase 3: the portal (portal.js): /p/* behind its own gate, /s/* public install files.
@@ -1315,6 +1317,7 @@ export default {
   },
   async scheduled(event, env, ctx) {
     bindRegistry(env);
+    opsBeat(env, event, ctx); // OPS_TOKEN unset: nothing (ops-health.js)
     // MINUTE_TICK: the every-minute cron's other minutes run the minute tick (minute-tick.js); off: nothing at all.
     if (!isReportCron(event.cron) && tickKind(event, env) === "minute") {
       if (minuteMode(env) === "off") return;
@@ -1392,6 +1395,7 @@ export default {
       // GRADER_FIRE: start the grader routine early for priority rows (grader-fire.js); off (the default): no statement and no log.
       try { const r = await graderFireTick(env); if (r.ran && r.changed) console.log("grader fire", JSON.stringify(r)); }
       catch (e) { console.warn("grader fire unavailable", String(e?.message || e).slice(0, 200)); }
+      await opsWatchdog(env); // the alarm checker has gone silent (ops-alert.js); OPS_TOKEN unset, or a private copy: nothing
       // Phone alerts: the sweep, last on every tick as on minute ticks (GRADED above; push off: nothing).
       await callHook(GRADED, env, { now: tickStart });
     })());

@@ -12,7 +12,7 @@
 // Imports no sender: push.js and webpush.js are imported only by index.js.
 import { html } from "./portal-html.js";
 import { feedQuery, MAX_LIMIT } from "./portal-feed.js";
-import { CATEGORIES, PUSH_DEFAULTS, PREF_KEYS, SHOW_SCORE } from "./push-routes.js";
+import { CATEGORIES, SHOW_SCORE, OPS_ALARM, opsOn, prefKeysOf, pushDefaultsOf } from "./push-routes.js";
 import { PUSH_MAX_LAG_HOURS } from "./push-rules.js";
 
 export const ALERTS_PATH = "/p/alerts";
@@ -80,8 +80,14 @@ async function estimate(feeds, cat, now) {
   }
 }
 
-const toggle = (key, title, meaning, est) => html`<li><label class="al-row"><input type="checkbox" data-pref="${key}"${
-  PUSH_DEFAULTS[key] === 1 ? html` checked` : ""} disabled><span class="al-txt"><b>${title}</b><span class="meta">${meaning}</span>${
+// Operations: the choice exists only while OPS_TOKEN is set (push-routes.js opsOn). On a private copy of Zenith the only
+// alarm is that its own grading stopped (ops-alert.js).
+export const OPS_MEANING = Object.freeze({
+  main: "Zenith itself needs a look: grading has stopped, a source is late, or a part does not answer.",
+  copy: "News is waiting and nothing has been graded for over an hour.",
+});
+const toggle = (defaults, key, title, meaning, est) => html`<li><label class="al-row"><input type="checkbox" data-pref="${key}"${
+  defaults[key] === 1 ? html` checked` : ""} disabled><span class="al-txt"><b>${title}</b><span class="meta">${meaning}</span>${
   est === null ? "" : html`<span class="meta al-est">${est}</span>`}</span></label></li>`;
 
 // alertsView(vctx) -> { title, active, body }. vctx.pushReady (index.js) says whether the sending keys are complete.
@@ -91,17 +97,19 @@ export async function alertsView(vctx) {
   const est = await Promise.all(CATEGORIES.map((c) => estimate(feeds, c, now)));
   let ready = true;
   try { ready = typeof vctx.pushReady === "function" ? (await vctx.pushReady()) !== false : true; } catch { ready = false; }
-  const defaults = JSON.stringify(Object.fromEntries(PREF_KEYS.map((k) => [k, PUSH_DEFAULTS[k] === 1])));
+  const on = pushDefaultsOf(env);
+  const defaults = JSON.stringify(Object.fromEntries(prefKeysOf(env).map((k) => [k, on[k] === 1])));
   const groups = GROUPS.map(([p, name]) => html`<h2>${name}</h2><ul class="al-list">${CATEGORIES.map((c, i) => (c.pipeline !== p ? ""
-    : toggle(c.key, c.mode === "foryou" ? "For You" : "Latest", MEANING[c.key], estimateText(est[i]))))}</ul>`);
+    : toggle(on, c.key, c.mode === "foryou" ? "For You" : "Latest", MEANING[c.key], estimateText(est[i]))))}</ul>`);
   const body = html`<section class="alerts" data-push-settings data-key="${env.VAPID_PUBLIC_KEY}" data-defaults="${defaults}">
 <p class="meta">Choose what this device gets. Each phone or browser keeps its own choices.</p>
 ${ready ? "" : html`<p class="meta al-warn">Alerts cannot be sent yet: the sending keys are not complete.</p>`}
 <p class="status al-status" role="status">This page needs JavaScript to turn alerts on.</p>
 <p class="meta al-home" hidden>On iPhone: add Zenith to your Home Screen (Share, then Add to Home Screen), open it from there, then turn alerts on. Needs iOS 16.4 or later.</p>
 <div class="btns"><button type="button" data-push="on">Turn on for this device</button><button type="button" data-push="test">Send a test to my devices</button><button type="button" data-push="off">Turn off</button></div>
-${groups}
-<h2>Lock screen</h2><ul class="al-list">${toggle(SHOW_SCORE, "Show the score", "For You alerts show the score next to the band word. Turn it off to show the band word only, since anyone near the phone can read the lock screen.", null)}</ul>
+${groups}${opsOn(env) ? html`
+<h2>Operations</h2><ul class="al-list">${toggle(on, OPS_ALARM, "Operations", OPS_MEANING[env.COPY_ID ? "copy" : "main"], null)}</ul>` : ""}
+<h2>Lock screen</h2><ul class="al-list">${toggle(on, SHOW_SCORE, "Show the score", "For You alerts show the score next to the band word. Turn it off to show the band word only, since anyone near the phone can read the lock screen.", null)}</ul>
 <p class="meta al-note">One alert per story: a copy of a story already alerted never alerts again, and an item that moves from Latest to For You alerts once more only if both are on. Items first seen more than 3 days ago, or found more than 3 days after they were published, never alert.</p>
 </section>`;
   return { title: "Phone alerts", active: "alerts", body };

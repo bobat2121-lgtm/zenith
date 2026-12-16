@@ -141,7 +141,7 @@ test("create: from nothing to a running copy, in order, each command inside the 
 
   const secrets = JSON.parse(readFileSync(join(folder, "secrets.local.json"), "utf8"));
   assert.deepEqual(Object.keys(secrets), TOKENS);
-  assert.equal(new Set(Object.values(secrets)).size, 4);
+  assert.equal(new Set(Object.values(secrets)).size, 5);
   for (const s of Object.values(secrets)) assert.match(s, /^[A-Za-z0-9_-]{43}$/);
   assert.deepEqual(c.secrets, secrets);
   noToken(folder, io.lines);
@@ -241,7 +241,7 @@ test("create: a token file that came with a copied folder stops, before anything
   const c = cloud();
   const go = (io = ioFor(c)) => { const opened = openCopy({ copy: "a00", folder }); return create(opened, io, { repo, build: buildStep(opened) }); };
   const stop = async (re, io) => { await assert.rejects(go(io), (e) => re.test(e.message) && !e.message.includes("fake-"), String(re)); assert.ok(!c.names().some((n) => ["d1 create", "deploy"].includes(n)) && c.dbs.size === 0); };
-  put("a00", tokens("a99")); await stop(/holds a token of a99: every copy has its own four/);
+  put("a00", tokens("a99")); await stop(/holds a token of a99: every copy has its own five/);
   await stop(/holds a token of a99/, ioFor(c, { apply: false }));
   put("a00", { ...tokens("a00"), FEED_TOKEN: tokens("a99").FEED_TOKEN }); await stop(/holds a token of a99/);
   // Its source is gone from the folder above, but a copy that never ran has made no tokens either.
@@ -256,15 +256,21 @@ test("create: a token file that came with a copied folder stops, before anything
   assert.equal(c.dbs.size, 2);
 });
 
-test("tokens: made once, and a file that does not hold the four stops", () => {
+test("tokens: made once, a file with the first four gains the fifth, and any other shape stops", () => {
   const dir = tempDir();
   assert.equal(makeTokens(dir).made, true);
   const was = readFileSync(join(dir, "secrets.local.json"), "utf8");
   assert.equal(makeTokens(dir).made, false);
   assert.equal(readFileSync(join(dir, "secrets.local.json"), "utf8"), was);
-  for (const bad of [{ ...FAKE_TOKENS, EXTRA: "x" }, { ADMIN_TOKEN: FAKE_TOKENS.ADMIN_TOKEN }, { ...FAKE_TOKENS, APP_TOKEN: "short" }]) {
+  const { OPS_TOKEN, ...four } = FAKE_TOKENS;
+  writeFileSync(join(dir, "secrets.local.json"), JSON.stringify(four));
+  assert.deepEqual([makeTokens(dir).added, makeTokens(dir).added], [true, undefined]);
+  const now = JSON.parse(readFileSync(join(dir, "secrets.local.json"), "utf8"));
+  assert.ok(now.OPS_TOKEN.length === 43 && now.OPS_TOKEN !== OPS_TOKEN);
+  assert.deepEqual({ ...now, OPS_TOKEN: null }, { ...four, OPS_TOKEN: null });
+  for (const bad of [{ ...four, OTHER_TOKEN: OPS_TOKEN }, { ...four, APP_TOKEN: "short" }, { ...FAKE_TOKENS, OPS_TOKEN: "short" }, { ...FAKE_TOKENS, EXTRA: "x" }, { ADMIN_TOKEN: FAKE_TOKENS.ADMIN_TOKEN }, { ...FAKE_TOKENS, APP_TOKEN: "short" }]) {
     writeFileSync(join(dir, "secrets.local.json"), JSON.stringify(bad));
-    assert.throws(() => makeTokens(dir), (e) => /four tokens/.test(e.message) && !e.message.includes("fake-"));
+    assert.throws(() => makeTokens(dir), (e) => /five tokens/.test(e.message) && !e.message.includes("fake-"));
   }
 });
 

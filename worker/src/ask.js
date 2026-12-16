@@ -47,10 +47,13 @@ const REVIEW_KINDS = new Set(["source", "list", "question"]);
 
 const squash = (v) => String(v ?? "").replace(/\s+/g, " ").trim();
 
-// The number the analyst sees: z-R3 on the main Zenith, a00-R3 on copy a00. A private copy has its id in COPY_ID.
+// A request's number, as GET /v1/ask gives it: z-R3 on the main Zenith, a00-R3 on copy a00. A private copy has its id in
+// COPY_ID.
 export function requestNumber(env, id) {
   return `${String(env?.COPY_ID ?? "").trim() || "z"}-R${Number(id)}`;
 }
+// The number its own reader sees, on the pages and in the form's answer: a copy's analyst has one Zenith, so R3 is enough.
+export const shownNumber = (env, id) => (String(env?.COPY_ID ?? "").trim() ? `R${Number(id)}` : requestNumber(env, id));
 
 // --- The pasted text --------------------------------------------------------------------------------
 const LINK_RE = /https?:\/\/[^\s<>"“”]+/i;
@@ -447,7 +450,7 @@ export async function askSubmit(env, body, who, deps = {}) {
       after: { kind: r.kind, state: r.state, outcome: r.outcome, pipeline: r.pipeline, item_id: r.item_id } });
   }
   const item = r.item_id && r.pipeline ? await byId(env.DB, r.pipeline, r.item_id) : null;
-  return json({ request: { id: r.id, number: requestNumber(env, r.id), kind: r.kind, state: r.state, outcome: r.outcome, created_at: r.created_at,
+  return json({ request: { id: r.id, number: shownNumber(env, r.id), kind: r.kind, state: r.state, outcome: r.outcome, created_at: r.created_at,
     updated_at: r.updated_at }, outcome: r.outcome, ...(item ? { item: publicItem(item) } : {}) });
 }
 
@@ -721,7 +724,7 @@ function cardSql(p, live, owner) {
 // What the Ask page draws: { recent: [request...], current: { request, asked, card, stuck, canAdd } | null }.
 export async function askPage(env, { id = null, who = null } = {}) {
   const universe = universeOf(who);
-  const numbered = async (list) => (await asNow(env, list)).map((r) => ({ ...r, number: requestNumber(env, r.id) }));
+  const numbered = async (list) => (await asNow(env, list)).map((r) => ({ ...r, number: shownNumber(env, r.id) }));
   const recent = await numbered((await env.DB.prepare(`${REQUEST_SQL} ORDER BY r.id DESC LIMIT ${RECENT}`).bind(universe).all()).results || []);
   const stored = Number.isSafeInteger(id) && id > 0 ? await getRequest(env.DB, id, universe) : null;
   if (!stored) return { recent, current: null };

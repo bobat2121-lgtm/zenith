@@ -41,15 +41,24 @@ export const SHOW_SCORE = "show_score";
 export const PREF_KEYS = Object.freeze([...CATEGORY_KEYS, SHOW_SCORE]);
 // A new device's choices (the owner can change them on /p/alerts).
 export const PUSH_DEFAULTS = Object.freeze({ coverage_foryou: 1, coverage_latest: 1, aux_foryou: 1, aux_latest: 0, show_score: 1 });
+// ops_alarm: alarms about Zenith itself (ops-alert.js), on by default. A choice of each device like show_score, never one
+// of CATEGORIES: no feed, estimate or cursor belongs to it. It exists only while the secret OPS_TOKEN is set (opsOn);
+// without it every answer below is what it was before.
+export const OPS_ALARM = "ops_alarm";
+export const opsOn = (env) => typeof env?.OPS_TOKEN === "string" && env.OPS_TOKEN !== "";
+const OPS_PREF_KEYS = Object.freeze([...PREF_KEYS, OPS_ALARM]);
+const OPS_PUSH_DEFAULTS = Object.freeze({ ...PUSH_DEFAULTS, [OPS_ALARM]: 1 });
+export const prefKeysOf = (env) => (opsOn(env) ? OPS_PREF_KEYS : PREF_KEYS);
+export const pushDefaultsOf = (env) => (opsOn(env) ? OPS_PUSH_DEFAULTS : PUSH_DEFAULTS);
 export const categoryOf = (key) => CATEGORIES.find((c) => c.key === key) || null;
 
-// prefsOf(rows) -> { <pref>: 0|1 } from push_prefs rows, the defaults filling what is missing.
-export function prefsOf(rows) {
-  const out = { ...PUSH_DEFAULTS };
-  for (const r of rows || []) if (r && PREF_KEYS.includes(r.category)) out[r.category] = Number(r.enabled) === 1 ? 1 : 0;
+// prefsOf(rows, env) -> { <pref>: 0|1 } from push_prefs rows, the defaults filling what is missing.
+export function prefsOf(rows, env = null) {
+  const out = { ...pushDefaultsOf(env) }, known = prefKeysOf(env);
+  for (const r of rows || []) if (r && known.includes(r.category)) out[r.category] = Number(r.enabled) === 1 ? 1 : 0;
   return out;
 }
-export const prefsBooleans = (p) => Object.fromEntries(PREF_KEYS.map((k) => [k, Number(p?.[k]) === 1]));
+export const prefsBooleans = (p, env = null) => Object.fromEntries(prefKeysOf(env).map((k) => [k, Number(p?.[k]) === 1]));
 
 // --- base64url (no Buffer: this runs in the Worker) -----------------------------------
 export function b64uDecode(s) {
@@ -157,9 +166,10 @@ const prefRows = async (env, subId) =>
   (await env.DB.prepare("SELECT category, enabled FROM push_prefs WHERE sub_id = ? LIMIT 10").bind(subId).all()).results || [];
 // A new device's rows: the defaults, never over a choice already made (a re-subscribe keeps them).
 async function seedPrefs(env, subId, t) {
-  for (const k of PREF_KEYS) {
+  const defaults = pushDefaultsOf(env);
+  for (const k of prefKeysOf(env)) {
     await env.DB.prepare(`INSERT INTO push_prefs (sub_id, universe_id, category, enabled, updated_at) VALUES (?, 'u1', ?, ?, ?)
-      ON CONFLICT (sub_id, category) DO NOTHING`).bind(subId, k, PUSH_DEFAULTS[k], t).run();
+      ON CONFLICT (sub_id, category) DO NOTHING`).bind(subId, k, defaults[k], t).run();
   }
 }
 const liveOwn = async (env, actor, endpoint) => {
@@ -213,7 +223,7 @@ async function subscribe(env, whoOf, actor, body, now) {
   const who = await whoOf();
   await audit(env.DB, who, { action: "push_subscribe", target_kind: "push_sub", target_id: String(id),
     after: { platform: allowed.platform, ...(old ? { replaced: true } : {}) } });
-  return jsonR({ subscribed: true, platform: allowed.platform, prefs: prefsBooleans(prefsOf(await prefRows(env, id))) }, found ? 200 : 201);
+  return jsonR({ subscribed: true, platform: allowed.platform, prefs: prefsBooleans(prefsOf(await prefRows(env, id), env), env) }, found ? 200 : 201);
 }
 
 async function unsubscribe(env, whoOf, actor, body, now) {
@@ -231,8 +241,8 @@ async function unsubscribe(env, whoOf, actor, body, now) {
 // POST state { endpoint }: this device's choices when the endpoint is the person's live subscription.
 async function state(env, actor, body) {
   const own = await liveOwn(env, actor, body.endpoint);
-  if (!own) return jsonR({ subscribed: false, prefs: prefsBooleans(PUSH_DEFAULTS) });
-  return jsonR({ subscribed: true, prefs: prefsBooleans(prefsOf(await prefRows(env, own.id))) });
+  if (!own) return jsonR({ subscribed: false, prefs: prefsBooleans(pushDefaultsOf(env), env) });
+  return jsonR({ subscribed: true, prefs: prefsBooleans(prefsOf(await prefRows(env, own.id), env), env) });
 }
 
 // POST prefs { endpoint, prefs: { <category or show_score>: boolean, ... } }: sets those choices for this device.
@@ -242,7 +252,7 @@ async function setPrefs(env, whoOf, actor, body, now) {
   const keys = Object.keys(p);
   if (!keys.length) return jsonR({ error: "prefs is empty" }, 400);
   for (const k of keys) {
-    if (!PREF_KEYS.includes(k)) return jsonR({ error: `unknown choice: use ${PREF_KEYS.join(", ")}` }, 400);
+    if (!prefKeysOf(env).includes(k)) return jsonR({ error: `unknown choice: use ${prefKeysOf(env).join(", ")}` }, 400);
     if (typeof p[k] !== "boolean") return jsonR({ error: "each choice must be true or false" }, 400);
   }
   if (typeof body.endpoint !== "string" || !body.endpoint || body.endpoint.length > ENDPOINT_MAX) return jsonR({ error: "endpoint required" }, 400);
@@ -256,7 +266,7 @@ async function setPrefs(env, whoOf, actor, body, now) {
   const who = await whoOf();
   await audit(env.DB, who, { action: "push_prefs", target_kind: "push_sub", target_id: String(own.id),
     after: Object.fromEntries(keys.map((k) => [k, p[k]])) });
-  return jsonR({ subscribed: true, prefs: prefsBooleans(prefsOf(await prefRows(env, own.id))) });
+  return jsonR({ subscribed: true, prefs: prefsBooleans(prefsOf(await prefRows(env, own.id), env), env) });
 }
 
 // Queues a test notification for the person's devices. kick (index.js, through ctx.waitUntil) sends it in this request,
