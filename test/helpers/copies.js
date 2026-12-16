@@ -9,6 +9,7 @@ import { REPO, openCopy, jsonText } from "../../scripts/copy/common.mjs";
 import { buildSources, keyAccountsOf } from "../../scripts/copy/gen-sources.mjs";
 import { buildCopy } from "../../scripts/copy/build.mjs";
 import { hookJsonImports } from "./worker-env.js";
+import { hookCloudflareWorkers } from "./cloudflare-workers.js";
 
 export { REPO };
 export * from "./copy-dbs.js";
@@ -62,6 +63,7 @@ export async function builtCopy(copy, { files = {}, empty = false, edit, parent,
 // The Worker of a build, loaded from its own folder: { worker, imp }.
 export async function loadBuilt(dir) {
   hookJsonImports();
+  hookCloudflareWorkers();
   const imp = (name) => import(pathToFileURL(join(dir, "worker", "src", name)).href);
   return { worker: (await imp("main.js")).default, imp };
 }

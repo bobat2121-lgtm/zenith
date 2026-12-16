@@ -50,7 +50,7 @@ database_id = "d9217220-a23b-4715-b4ab-c7ddd057415c"
 # Secrets (wrangler secret put): ADMIN_TOKEN, GRADER_TOKEN, APP_TOKEN; optional PORTAL_MODE (off closes /p, also through the sign-in gate)
 # and PORTAL_SESSION_EPOCH (a new value ends every portal session).
 # Sign-in gate (all optional; nothing changes until they are set). The gate is a separate Worker that reaches /p
-# through PortalEntry (src/gate-entry.js), a private entrypoint; no binding can reach it until the main module exports it.
+# through PortalEntry (src/gate-entry.js), a private entrypoint that only a service binding can call.
 #   TENANT_ID     (secret) this Worker's workspace id in the sign-in store. Unset: PortalEntry.handlePortal answers
 #                 404 to everything (dark). Set: the gate's checked sign-ins reach /p through that entrypoint only.
 #   PORTAL_PUBLIC (var or secret) on (default) | redirect | off for /p on this Worker's own address. redirect sends a

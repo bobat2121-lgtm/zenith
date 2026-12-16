@@ -441,6 +441,13 @@ test("not a copy, LOGIN_LIMIT on: the limit counts tokens and pairing codes, and
   assert.ok(spy.seen.every((s) => !/portal_codes/.test(s)));
 });
 
+test("index.js takes the copy id from the Worker's own identity (copy-guard.js): pairing is closed and codes can be made", async () => {
+  const env = copyEnv({ COPY_ID: "a00" });
+  assert.equal((await pfetch(worker, env, "/p/pair")).status, 404);
+  const r = await pfetch(worker, env, "/v1/admin/portal-code", { method: "POST", json: { action: "revoke_all" }, headers: { authorization: `Bearer ${TOKENS.ADMIN_TOKEN}` } });
+  assert.deepEqual([r.status, JSON.parse(r.text).copy], [200, "a00"]);
+});
+
 test("an empty code is refused with no statement", async () => {
   const spy = spyDb(new D1());
   assert.equal(await redeemCode({ DB: spy }, "  ", T0), false);

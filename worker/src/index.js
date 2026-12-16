@@ -136,6 +136,7 @@ import { PUSH_GRADED_BUDGET_MS, PUSH_GRADED_SENDS, PUSH_ARRIVALS_BUDGET_MS, PUSH
 import { pushOn } from "./push-routes.js";
 // Phase 3: the portal (portal.js): /p/* behind its own gate, /s/* public install files.
 import { portal } from "./portal.js";
+import { copyId } from "./copy-guard.js"; // which private copy this Worker is; null: the main Zenith
 import { publicPortalAnswer } from "./portal-gate.js"; // PORTAL_PUBLIC: the portal on this Worker's own address (on | redirect | off)
 import { linkText } from "./portal-feed.js"; // the app's link text, for holding_title
 import { holdingTitle } from "./holdings.js"; // the display-time holding label
@@ -1121,10 +1122,6 @@ function pushSoon(env, ctx, scope) {
   ctx.waitUntil(pushStage(env, scope));
 }
 
-// The id of the analyst's copy this Worker is, for the portal's sign-in and the one-time code route; null: not a copy,
-// so both run as they always have. No Worker is a copy yet: once the Worker can tell which copy it is, that answer goes here.
-const copyOf = (env) => null; // eslint-disable-line no-unused-vars
-
 // Phase 3: the portal. Handlers that live here or in auxiliary.js and tuning.js arrive through deps.
 // gate: null for a request on this Worker's own address; the checked principal when the request came through the
 // sign-in gate (gate-entry.js PortalEntry.handlePortal, checks in portal-gate.js).
@@ -1142,7 +1139,7 @@ export function portalRequest(request, env, ctx, gate = null) {
     earnings: { get: (qs) => earningsRoute(env, new URL(`https://zenith.internal/v1/earnings?${qs}`)), action: (b, w) => earningsAction(env, b, w) },
     // Phone alerts: a queued test goes out in the same request (pushSoon: never with push off or without a ctx).
     pushKick: () => pushSoon(env, ctx, "tests"), pushReady: () => pushReady(env),
-    copy: copyOf(env),
+    copy: copyId(env), // an analyst's copy: one-time codes and no pairing; null on the main Zenith, where nothing changes
     ...(gate ? { gate } : {}) });
 }
 
@@ -1305,7 +1302,7 @@ export default {
       case "GET /v1/earnings": return earningsRoute(env, url); // EARNINGS: 409 while off; never a text body
       case "POST /v1/earnings/action": return earningsActionRoute(env, request, who); // EARNINGS: 409 while off (no statement); reads its own capped body
       case "POST /v1/admin/push-moved": return pushMoved(env, await readJson(request), who); // PORTAL_PUBLIC: push_subs revoke columns only (push-moved.js)
-      case "POST /v1/admin/portal-code": return portalCodeRoute(request, env, who, { copy: copyOf(env) }); // One-time sign-in codes: portal_codes only (portal-codes.js)
+      case "POST /v1/admin/portal-code": return portalCodeRoute(request, env, who, { copy: copyId(env) }); // One-time sign-in codes: portal_codes only (portal-codes.js)
       case "POST /v1/admin/logo": return logoAdmin(env, await readJson(request), who); // Eclipse: writes the logos table only (logo-admin.js)
     }
     return json({ error: "not found" }, 404);
