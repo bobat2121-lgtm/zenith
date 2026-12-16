@@ -13,6 +13,8 @@ import { deploy } from "../scripts/copy/deploy.mjs";
 import { main as migrateMain } from "../scripts/copy/migrate.mjs";
 import { main as sealMain, sealSql } from "../scripts/copy/seal.mjs";
 import { main as rollbackMain, rollback } from "../scripts/copy/rollback.mjs";
+import { main as feedAdmit } from "../scripts/copy/feed-admit.mjs";
+import { addRow, binding, feedDb, feedEnv, iso, sha } from "./helpers/feed.js";
 import { FakeD1 } from "./helpers/worker-env.js";
 import { FAKE_TOKENS, builtCopy, copyFolder, dropTemp, editJson, identitySql, sealRow, tempDir, varsOf, worktreeFiles } from "./helpers/copies.js";
 
@@ -28,8 +30,6 @@ git("update-ref", "refs/remotes/origin/main", COMMIT);
 git("commit", "-q", "--allow-empty", "-m", "two");
 const LATER = git("rev-parse", "HEAD");
 
-// The mirror's migration comes with the feed client; until then the build gets this one.
-const MIRROR = worktreeFiles()["worker/mirror-migrations/0001_mirror.sql"] ? {} : { "worker/mirror-migrations/0001_mirror.sql": Buffer.from(`CREATE TABLE items (id INTEGER PRIMARY KEY);\n${identitySql()}`) };
 const uuid = (n) => `11111111-2222-4333-8444-${String(n).padStart(12, "0")}`;
 
 // Cloudflare and Wrangler in memory. faults: { name of a command: result or function } to break one.
@@ -101,7 +101,7 @@ function cloud({ faults = {} } = {}) {
   return c;
 }
 const ioFor = (c, over = {}) => { const lines = []; return { lines, log: (l) => lines.push(l), run: c.run, fetch: c.fetch, sleep: async () => {}, apply: true, ...over }; };
-const buildStep = (opened, over = {}) => () => buildCopy(opened, { files: { ...worktreeFiles(), ...MIRROR }, commit: COMMIT, ...over });
+const buildStep = (opened, over = {}) => () => buildCopy(opened, { files: worktreeFiles(), commit: COMMIT, ...over });
 const bare = (copy = "a00", opts = {}) => copyFolder(copy, { ...opts, edit: (d) => { editJson(join(d, "copy.json"), (j) => { j.core_db_id = null; j.mirror_db_id = null; }); opts.edit?.(d); } });
 const deploysOf = (folder) => readFileSync(join(folder, "deploys.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
 
@@ -279,7 +279,7 @@ test("without --apply nothing runs: every script prints its commands and changes
   assert.equal(files(folder), was);
   for (const s of ["d1 create zenith-a00-db", "d1 create zenith-a00-news", "d1 migrations apply zenith-a00-news --remote", "--secrets-file"]) assert.ok(i.lines.some((l) => l.includes(s)), s);
 
-  const b = await builtCopy("a00", { files: MIRROR, commit: COMMIT });
+  const b = await builtCopy("a00", { commit: COMMIT });
   const args = ["--copy=a00", `--folder=${b.folder}`];
   for (const m of [sealMain, migrateMain]) { const x = io(); delete x.apply; m(args, x); assert.ok(x.lines.length > 2); }
   const d = io();
@@ -305,7 +305,7 @@ test("seal and migrate: each needs the right rows first", async () => {
   assert.ok(!c.names().includes("d1 migrations"));
   // A later build with one file more: applied, and looked at again.
   const last = "9999_example.sql";
-  await buildStep(opened, { files: { ...worktreeFiles(), ...MIRROR, [`worker/migrations/${last}`]: Buffer.from("CREATE TABLE syn_example (id INTEGER PRIMARY KEY);\n") } })();
+  await buildStep(opened, { files: { ...worktreeFiles(), [`worker/migrations/${last}`]: Buffer.from("CREATE TABLE syn_example (id INTEGER PRIMARY KEY);\n") } })();
   const m2 = io();
   migrateMain(args, m2);
   assert.deepEqual(m2.lines, [`zenith-a00-db: applied 1 (${last} to ${last})`, "zenith-a00-news: no migration to apply"]);
@@ -403,7 +403,7 @@ test("deploy: a live Worker that does not name this copy on /health runs without
   }
   // The same entry is refused before that: in a build whose commit has another one.
   const index = { "worker/wrangler.copy.template.toml": Buffer.from(String(worktreeFiles()["worker/wrangler.copy.template.toml"]).replace('main = "src/main.js"', 'main = "src/index.js"')) };
-  await assert.rejects(buildCopy(opened, { files: { ...worktreeFiles(), ...MIRROR, ...index }, commit: COMMIT }), /entry is "src\/index\.js", not "src\/main\.js": the copy would run without its guard/);
+  await assert.rejects(buildCopy(opened, { files: { ...worktreeFiles(), ...index }, commit: COMMIT }), /entry is "src\/index\.js", not "src\/main\.js": the copy would run without its guard/);
 });
 
 test("rollback: the version before the last deploy, with the same checks after it", async () => {
@@ -481,4 +481,40 @@ test("the fence: no command names the main Zenith, and none runs outside the cop
   for (const id of main.ids) assert.throws(() => w(["d1", "execute", "x", "--command", `SELECT '${id}'`]), /main Zenith/);
   for (const n of main.names) assert.throws(() => w(["d1", "execute", n]), /main Zenith's/);
   for (const cwd of [folder, join(folder, "..", "x"), process.cwd(), join(folder, "outer")]) assert.throws(() => w(["d1", "list"], { cwd }), /only inside the copy's out/);
+});
+
+test("feed-admit: takes a copy made by the real create, build and deploy, and only while its running build is the one in out/", async () => {
+  const { c, folder, opened } = await created();
+  const config = join(tempDir(), "feed.toml");
+  writeFileSync(config, 'name = "zenith-feed"\ndatabase_id = "11111111-2222-3333-4444-555555555555"\n');
+  const db = feedDb();
+  const run = (a) => { const at = (k) => a[a.indexOf(k) + 1];
+    if (a.includes("--file")) { db.exec(readFileSync(at("--file"), "utf8")); return { ok: true, stdout: "" }; }
+    return { ok: true, stdout: JSON.stringify([{ results: db.rows(at("--command")), success: true }]) }; };
+  const admit = () => { const lines = []; const code = feedAdmit(["--copy=a00", `--folder=${folder}`, "--apply"], { run, config, log: (l) => lines.push(l), error: (l) => lines.push(l) }); return { code, text: lines.join("\n") }; };
+  const listed = JSON.parse(readFileSync(join(folder, "out", "subscriptions.json"), "utf8"));
+  const first = admit();
+  assert.equal(first.code, 0, first.text);
+  assert.ok(listed.length > 5);
+  assert.deepEqual(db.rows("SELECT source_key FROM subscriptions WHERE status = 'active' ORDER BY source_key").map((r) => r.source_key), listed.map((r) => r.source_key).sort());
+
+  // The feed then answers the copy's own token, with the row its source published.
+  const { FEED_TOKEN } = JSON.parse(readFileSync(join(folder, "secrets.local.json"), "utf8"));
+  const feed = { ...feedEnv({ copies: [] }), DB: db };
+  addRow(feed, listed[0].source_key, { title: "TST news", first_seen: iso(Date.parse(listed[0].start_at) + 60_000) });
+  const answer = await binding(feed, "a00").pull({ token: FEED_TOKEN, positions: {}, limit: 200 });
+  assert.deepEqual([answer.copy, answer.sources.length, answer.rows.map((r) => r.title)], ["a00", listed.length, ["TST news"]]);
+  assert.equal(db.rows("SELECT token_sha256 FROM feed_copies")[0].token_sha256, sha(FEED_TOKEN));
+
+  // A newer build that was not deployed is refused, a deploy of it is enough, and a rollback to the older one is refused again.
+  editJson(join(folder, "copy.json"), (j) => { j.switches.OWNER_GRADES = "on"; });
+  const later = openCopy({ copy: "a00", folder });
+  await buildStep(later)();
+  assert.match(admit().text, /the build in out\/ is not the one deployed last: deploy it first/);
+  await deploy(later, ioFor(c), { repo });
+  assert.equal(admit().code, 0);
+  await assert.rejects(rollback(later, ioFor(c)), /the rollback is done/); // and it says that out/ is another build
+  assert.match(admit().text, /not the one deployed last/);
+  await deploy(later, ioFor(c), { repo });
+  assert.equal(admit().code, 0);
 });

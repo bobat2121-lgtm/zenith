@@ -23,9 +23,7 @@ test("settings: every setting the Worker's code reads is in the list, and every 
   const known = new Set(LIST.map((s) => s.name));
   assert.deepEqual(names.filter((n) => !known.has(n)), [], "add each new setting to worker/copy-switches.json, with what a copy gets");
   checkSwitches(files, LIST);
-  // The last two are read by the copy's feed client, which may land after this list.
-  const early = LIST.map((s) => s.name).filter((n) => !names.includes(n));
-  assert.deepEqual(early.filter((n) => !["FEED_PULL", "FEED_TOKEN"].includes(n)), [], "the list names a setting that nothing reads");
+  assert.deepEqual(LIST.map((s) => s.name).filter((n) => !names.includes(n)), [], "the list names a setting that nothing reads");
 });
 
 test("settings: the scan sees an unlisted setting in each form, and a read it cannot follow", () => {

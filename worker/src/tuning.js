@@ -23,6 +23,7 @@ import { storyKeys, storyDedupOn, STORY_WINDOW_DAYS } from "./story.js";
 import { replayOps } from "./replay.js";
 import { graderFireOps } from "./grader-fire.js"; // GRADER_FIRE: the fast lane on /v1/ops, only while on or dry
 import { pushOps } from "./push-ops.js"; // Phone alerts: counts on /v1/ops, only while push is on
+import { feedOps } from "./feed-pull.js"; // A private copy: its feed's last answer on /v1/ops; nothing on the main Worker
 import { minuteTickOps } from "./minute-tick.js"; // MINUTE_TICK: the minute pickup on /v1/ops, only while on or lite
 // Phase 3: grader health moved to an import-free module (grader-health.js).
 import { expectedEvery, runGaps, graderStatus, openGap } from "./grader-health.js";
@@ -429,5 +430,7 @@ export async function ops(env, { now = Date.now(), pushReady = null } = {}) {
   const push = await pushOps(env, { now, ready: pushReady });
   // MINUTE_TICK (minute-tick.js): off, no statement and no key.
   const minute = await minuteTickOps(env);
-  return json({ grader, replay, ...(fire ? { grader_fire: fire } : {}), ...(push ? { push } : {}), ...(minute ? { minute_tick: minute } : {}), as_of: nowIso(now) });
+  // A private copy's feed (feed-pull.js): on the main Worker no statement and no key.
+  const feed = await feedOps(env);
+  return json({ grader, replay, ...(fire ? { grader_fire: fire } : {}), ...(push ? { push } : {}), ...(minute ? { minute_tick: minute } : {}), ...(feed ? { feed } : {}), as_of: nowIso(now) });
 }

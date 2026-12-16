@@ -29,6 +29,9 @@ export class Stop extends Error {}
 
 export const jsonText = (v) => `${JSON.stringify(v, null, 2)}\n`;
 export const sha256 = (data) => createHash("sha256").update(data).digest("hex");
+// How a deploy's tag starts: the commit and the exact build. deploy.mjs adds a random end; feed-admit.mjs checks by it
+// that the build in out/ is the one deployed last.
+export const tagStart = (manifest) => `${manifest.commit.slice(0, 12)}-${sha256(jsonText(manifest)).slice(0, 8)}-`;
 export const dbNames = (copy) => ({ core: `zenith-${copy}-db`, mirror: `zenith-${copy}-news` });
 export const workerName = (copy) => `zenith-${copy}`;
 

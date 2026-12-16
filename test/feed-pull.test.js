@@ -5,12 +5,14 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { hookJsonImports, zenithDb, newsDb } from "./helpers/worker-env.js";
 import { feedEnv, subscribe, setStatus, addRow, seedAt, health, binding, mirrorDb, tap, changes, quiet, iso, DAY, TOKENS } from "./helpers/feed.js";
-import { guard } from "./stubs/copy-guard.js";
 
 hookJsonImports();
 const { feedPull, goodAnswer, PAGES_MAX, POSITIONS_MS } = await import("../worker/src/feed-pull.js");
 const { ingest, sourceFirstSeen } = await import("../worker/src/ingest.js");
 const { ingestAux } = await import("../worker/src/auxiliary.js");
+const { copyId } = await import("../worker/src/copy-guard.js");
+// The copy's id as the Worker reads it, and a guard that says ok: feed-tick.test.js runs the pull behind the real one.
+const guard = { copyId, copyGuard: async () => ({ ok: true }) };
 const COVERED = (await import("../worker/src/covered.json", { with: { type: "json" } })).default;
 
 const OWN = Object.keys(COVERED.sources).filter((k) => !k.startsWith("edgar_")).slice(0, 2); // two sources this build's ingest follows
@@ -39,11 +41,13 @@ const trap = (name) => new Proxy({}, { get: (_, k) => { throw new Error(`${name}
 test("the main Worker: with the switch unset, with no copy id or with no guard, nothing is read, sent or logged", async () => {
   const none = { DB: trap("DB"), NEWS: trap("NEWS"), FEED: trap("FEED") };
   const cases = [[{ ...none }, guard], [{ ...none, FEED_PULL: "off", COPY_ID: "a00" }, guard], [{ ...none, FEED_PULL: "yes", COPY_ID: "a00" }, guard],
-    [{ ...none, FEED_PULL: "on" }, guard], [{ ...none, FEED_PULL: "on", COPY_ID: "a00" }, undefined], [{ ...none, FEED_PULL: "on", COPY_ID: "a00" }, null]];
+    [{ ...none, FEED_PULL: "on" }, guard], [{ ...none }, undefined], [{ ...none, FEED_PULL: "on" }, undefined], [{ ...none, FEED_PULL: "on", COPY_ID: "a00" }, null]];
   for (const [env, g] of cases) {
     const { out, lines } = await quiet(() => feedPull(env, g));
     assert.deepEqual([out, lines], [{ ran: false, pages: 0, rows: 0 }, []]);
   }
+  // Given no guard it asks copy-guard.js: a bundle that was not built for the copy it is told to be reads nothing.
+  assert.deepEqual((await quiet(() => feedPull({ ...none, FEED_PULL: "on", COPY_ID: "a00" }))).out, { ran: false, pages: 0, rows: 0, reason: "guard" });
 });
 
 test("the main Worker: a binding that is not a mirror gets the same first-poll statement as ever", async () => {

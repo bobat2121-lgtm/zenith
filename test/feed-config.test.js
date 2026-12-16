@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { readFileSync, readdirSync } from "node:fs";
-import { LANES, isLane } from "../feed/src/lanes.js";
+import { LANES, isLane } from "../scripts/copy/lanes.mjs";
 import { mainValues } from "../scripts/copy/feed-admit.mjs";
 import { feedEnv, subscribe, addRow, seedAt, quiet, TOKENS } from "./helpers/feed.js";
 

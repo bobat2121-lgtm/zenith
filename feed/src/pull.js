@@ -16,7 +16,7 @@
 // never holds other sources' fresh rows behind it. The subscription's words (terms) are tested in code afterwards,
 // because D1 limits a LIKE pattern to 50 bytes. Rows that rules or terms drop still move the position.
 import { whoAsks, guarded } from "./auth.js";
-import { LANES } from "./lanes.js";
+import { LANES } from "../../scripts/copy/lanes.mjs";
 
 export const PAGE_ROWS = 200;
 export const PAGE_CHARS = 2_000_000; // text in one answer, about; one row holds at most 20,000, so a page always advances

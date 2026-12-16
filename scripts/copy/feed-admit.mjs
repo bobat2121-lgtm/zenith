@@ -18,13 +18,15 @@
 // given; that never touches a source the copy asked for itself. A stale file can therefore switch nothing off unseen.
 // --restore-removed is the way back: it makes the removed onboarding sources the file lists active again, with their
 // old dates, and the copy still holds its position in each, so what the pool collected meanwhile arrives too. Without
-// --apply, each of the two flags reads the feed and prints how many rows it would change.
+// --apply, each of the two flags reads the live feed and prints how many rows it would change, so only the
+// integrating session runs it with either.
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { LANES, isLane } from "../../feed/src/lanes.js";
+import { tagStart } from "./common.mjs";
+import { LANES, isLane } from "./lanes.mjs";
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const CONFIG = join(REPO, "feed", "wrangler.toml");
@@ -102,8 +104,7 @@ export function checkDeployed(folder, rows, copy) {
   if (!lines.length) stop(`deploys.jsonl records no deploy: ${first}`);
   let last;
   try { last = JSON.parse(lines.at(-1)); } catch { stop("the last line of deploys.jsonl is not valid JSON"); }
-  const tag = `${manifest.commit.slice(0, 12)}-${sha256(`${JSON.stringify(manifest, null, 2)}\n`).slice(0, 8)}-`;
-  if (!String(last?.tag ?? "").startsWith(tag)) stop("the build in out/ is not the one deployed last: deploy it first");
+  if (!String(last?.tag ?? "").startsWith(tagStart(manifest))) stop("the build in out/ is not the one deployed last: deploy it first");
 }
 
 export function admitSql({ copy, tokenSha, rows, removeMissing, restoreRemoved, at }) {

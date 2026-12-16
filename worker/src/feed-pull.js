@@ -5,7 +5,8 @@
 //   2. the copy guard (guard.copyGuard) answers ok;
 //   3. the first read through NEWS finds a copy_identity row that says mirror and this copy's id. A database without
 //      that table, or sealed for another copy, is never written.
-// guard is passed in ({ copyId, copyGuard }). With none, the pull is off.
+// guard ({ copyId, copyGuard }) is copy-guard.js's unless a test gives its own; null turns the pull off.
+// Both ticks run it first (index.js scheduled), so ingest reads what it just stored.
 //
 // One run: at most PAGES_MAX pages, CALL_MS a call and RUN_MS in all, then ingest goes ahead whatever happened; the
 // next minute continues. Each page is one batch (its rows, the changed source and health rows, the positions), so a
@@ -26,6 +27,7 @@
 import { nowIso } from "./lib.js";
 import { inCatalog, useMirror } from "./ingest.js";
 import { underLease } from "./minute-tick.js";
+import { copyId, copyGuard } from "./copy-guard.js";
 
 export const FEED_LEASE = "tick_lease:feed";
 export const PAGES_MAX = 10;
@@ -207,7 +209,7 @@ async function run(env, copy, { callMs, runMs }) {
 }
 
 // -> { ran, pages, rows, reason? }. limits: { callMs, runMs } (tests).
-export async function feedPull(env, guard = null, { callMs = CALL_MS, runMs = RUN_MS } = {}) {
+export async function feedPull(env, guard = { copyId, copyGuard }, { callMs = CALL_MS, runMs = RUN_MS } = {}) {
   if (!guard || !on(env?.FEED_PULL)) return { ...OFF };
   let out;
   try {
@@ -226,4 +228,17 @@ export async function feedPull(env, guard = null, { callMs = CALL_MS, runMs = RU
   }
   if (out.rows || out.reason) console.log("feed pull", JSON.stringify(out));
   return out;
+}
+
+// GET /v1/ops feed: when the feed last answered, its last error ("<time> <word>") and how many followed sources this
+// build does not list. A copy whose last answer is more than a few minutes old, or that follows an unlisted source, is
+// losing or missing news (scripts/copy/smoke.mjs fails on either). On the main Worker null: no statement, no key.
+// Fail-open.
+const OPS_SQL = "SELECT key, value FROM mirror_meta WHERE key IN ('feed_last_ok_at', 'feed_last_error', 'sources_unknown')";
+export async function feedOps(env) {
+  if (!copyId(env)) return null;
+  try {
+    const at = new Map(rowsOf(await env.NEWS.prepare(OPS_SQL).all()).map((r) => [r.key, r.value]));
+    return { feed_last_ok_at: at.get("feed_last_ok_at") ?? null, feed_last_error: at.get("feed_last_error") ?? null, sources_unknown: Number(at.get("sources_unknown") ?? 0) };
+  } catch { return { error: "unavailable" }; }
 }

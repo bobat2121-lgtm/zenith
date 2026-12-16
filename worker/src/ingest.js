@@ -15,6 +15,7 @@
 import COVERED from "./covered.json";
 import AUX from "./aux-sources.json";
 import { MATCH, COVERED_NAMES } from "./rubric.generated.js";
+import { copyId } from "./copy-guard.js";
 import { nowIso, isHttpUrl, routeCounterparty, phraseRegex, chunk, isArchiveCandidate, archiveGroupKey, archiveSeedGroups, arrivalGate, isSecItem } from "./lib.js";
 import { feedText, pdfLinkIn, isDocumentTitle, EXCERPT_CHARS } from "./excerpt.js";
 import { textClass, visibleBudgets } from "./text-class.js";
@@ -157,13 +158,16 @@ export async function storedArchiveCounts(db, rows, cursor, table = "items") {
 const firstPoll = new WeakMap();   // news binding -> Map(source_key -> MIN(first_seen))
 // A copy's own news database (a mirror, feed-pull.js) starts at the copy's start date, so the oldest row it holds of a
 // source is not that source's first poll. A binding marked here reads the true first poll the feed gave
-// (mirror_sources.first_poll_at; null until known, and a null is never cached). No binding is marked by default.
+// (mirror_sources.first_poll_at; null until known, and a null is never cached). The main Worker's is never marked.
 const mirrors = new WeakSet();
 export function useMirror(news) {
   if (!news || mirrors.has(news)) return;
   mirrors.add(news);
   firstPoll.delete(news);
 }
+// Every ingest marks its copy's mirror itself, so one that runs without a pull before it (an admin ingest, a held feed
+// lease, the pull switched off) reads the true first poll too. On the main Worker there is no copy id and no mark.
+export const markMirror = (env) => { if (copyId(env)) useMirror(env.NEWS); };
 export async function sourceFirstSeen(news, keys) {
   let known = firstPoll.get(news);
   if (!known) firstPoll.set(news, (known = new Map()));
@@ -446,6 +450,7 @@ export function routeFor(r, cp, match = MATCH, media = MEDIA_MATCH, aux) {
 // cursors and under a timer, so a throw in a later window still counts the windows already committed.
 // traceUnrouted never throws (intake-trace.js), so the loop's own error propagates unchanged.
 export async function ingest(env) {
+  markMirror(env);
   const trace = traceOn(env) ? newTally(env) : null;
   let out, unrouted = 0;
   try {

@@ -6,7 +6,7 @@ import { FakeD1 } from "./worker-env.js";
 import { poolDb } from "../stubs/pool.js";
 import { pull } from "../../feed/src/pull.js";
 import { propose } from "../../feed/src/propose.js";
-import { LANES } from "../../feed/src/lanes.js";
+import { LANES } from "../../scripts/copy/lanes.mjs";
 
 const read = (rel) => readFileSync(new URL(`../../${rel}`, import.meta.url), "utf8");
 export const DAY = 86_400_000;

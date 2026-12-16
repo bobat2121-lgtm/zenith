@@ -1,5 +1,5 @@
-// A built copy, running: a made-up row of each kind goes through the real ingest to the right page, a signed-in
-// reader sees no segment name and no company of the main Zenith, and smoke.mjs passes on it and fails on a broken
+// A built copy, running: a made-up row of each kind goes from the pool through the real feed, pull and ingest to the
+// right page, a signed-in reader sees no segment name and no company of the main Zenith, and smoke.mjs passes on it and fails on a broken
 // one. The Worker is the build's own; its databases are in memory. example.com, TST.
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
@@ -7,6 +7,8 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { isOwnAddress, mainLabels, main as smokeMain, pageProblems, smoke } from "../scripts/copy/smoke.mjs";
 import { FAKE_TOKENS, builtCopy, copyDbs, dropTemp, editJson, loadBuilt, varsOf } from "./helpers/copies.js";
+
+import { addRow, binding, feedEnv, seedAt, subscribe, TOKENS as FEED_TOKENS } from "./helpers/feed.js";
 
 after(dropTemp);
 const ORIGIN = "https://zenith-a00.example.workers.dev";
@@ -23,18 +25,18 @@ const quietly = async (fn) => {
 };
 const ctxOf = () => { const list = []; return { waitUntil: (p) => list.push(Promise.resolve(p).catch((e) => console.error(e))), passThroughOnException() {}, settled: async () => { while (list.length) await list.shift(); } }; };
 
-// A running copy: its Worker, its environment, and fetch(url, init) that reaches it as the network would.
+// A running copy: its Worker, its environment with a feed that knows it, and fetch(url, init) that reaches it as the
+// network would.
 async function running(b, over = {}, dbs = copyDbs(b.copy)) {
   const { worker, imp } = await loadBuilt(b.dir);
-  const env = { ...varsOf(b.dir), ...FAKE_TOKENS, ...dbs, ...over };
+  const feed = feedEnv();
+  const env = { ...varsOf(b.dir), ...FAKE_TOKENS, ...dbs, FEED: binding(feed, b.copy), FEED_TOKEN: FEED_TOKENS[b.copy], ...over };
   const fetchIt = async (url, init) => { const ctx = ctxOf(); const { out } = await quietly(async () => { const r = await worker.fetch(new Request(url, init), env, ctx); await ctx.settled(); return r; }); return out; };
   const tick = async (offset = Number(env.TICK_OFFSET_MIN)) => { const ctx = ctxOf(); return quietly(async () => { await worker.scheduled({ cron: "* * * * *", scheduledTime: fullTick(offset) }, env, ctx); await ctx.settled(); }); };
-  return { worker, imp, env, fetch: fetchIt, tick, dbs, b };
+  return { worker, imp, env, feed, fetch: fetchIt, tick, dbs, b };
 }
 const rowsOf = (b) => JSON.parse(readFileSync(join(b.folder, "out", "pool-rows.json"), "utf8"));
 const keyOf = (b, entity, adapter) => rowsOf(b).find((r) => r.entity === entity && (!adapter || r.adapter === adapter)).key;
-const news = (dbs, key, title, i) => dbs.NEWS.db.prepare("INSERT INTO items (source_key, url, title, published, category, first_seen, notified) VALUES (?, ?, ?, ?, NULL, ?, 1)")
-  .run(key, `https://example.com/${key}/${i}`, title, ago(20 * MIN), ago(20 * MIN));
 
 let a00;
 const TITLES = {
@@ -50,8 +52,11 @@ const TITLES = {
 };
 before(async () => {
   a00 = await running(await builtCopy("a00"));
-  let i = 0;
-  for (const [entity, adapter, title] of Object.values(TITLES)) news(a00.dbs, keyOf(a00.b, entity, adapter), title, ++i);
+  for (const { source_key: key, lane, terms } of JSON.parse(readFileSync(join(a00.b.folder, "out", "subscriptions.json"), "utf8"))) {
+    subscribe(a00.feed, "a00", key, { lane, terms });
+    seedAt(a00.feed, key, ago(60 * 24 * 60 * MIN));
+  }
+  for (const [entity, adapter, title] of Object.values(TITLES)) addRow(a00.feed, keyOf(a00.b, entity, adapter), { title, first_seen: ago(20 * MIN) });
   const { lines } = await a00.tick();
   assert.deepEqual(lines.filter((l) => /failed|refused/.test(l) && !/brief section failed/.test(l)), []);
   // Grades for every Coverage row, as a grader would leave them.
@@ -143,7 +148,8 @@ test("smoke: names what is broken", async () => {
   assert.deepEqual(failed(await smokeOf(withEnv(a00, { ...ok, MINUTE_TICK: "off" }))), ["minute tick"]);
   const chips = failed(await smokeOf(withEnv(a00, { ...ok, SEGMENT_FILTER: "on" })));
   assert.ok(chips.length && chips.every((n) => n.startsWith("page ")), chips.join());
-  assert.deepEqual(failed(await smokeOf(withEnv(a00, ok), { now: () => Date.now() + 25 * 3_600_000 })), ["minute tick"]);
+  assert.deepEqual(failed(await smokeOf(withEnv(a00, ok), { now: () => Date.now() + 6 * MIN })), ["feed"], "a cron, feed or token that stopped shows within minutes");
+  assert.deepEqual(failed(await smokeOf(withEnv(a00, ok), { now: () => Date.now() + 25 * 3_600_000 })), ["minute tick", "feed"]);
   assert.deepEqual(failed(await smokeOf(withEnv(a00, ok), { manifest: { ...a00.b.manifest, rubric_version: "r-000000000000" } })), ["health", "rubric and names"]);
   assert.deepEqual(failed(await smokeOf(withEnv(a00, ok), { tickers: ["TST"] })).includes("rubric and names"), true);
   const portalOff = failed(await smokeOf(withEnv(a00, { ...ok, PORTAL_MODE: "off" })));
@@ -157,6 +163,22 @@ test("smoke: names what is broken", async () => {
   const r = await smokeOf({ ...wrong, fetch: async (url, init) => guardWorker(index).fetch(new Request(url, init), wrong.env, ctxOf()) });
   assert.deepEqual([r.passed, r.failed], [0, 1]);
   assert.match(r.results[0].why, /503 core_db: no token was sent/);
+});
+
+test("smoke: a feed that refuses the copy, one that stopped, and a source the running build does not list", async () => {
+  const c = await running(a00.b, { CONTACT_EMAIL: "ops@example.com", FEED_TOKEN: "not-the-copys-own-token-for-the-feed-00000" });
+  const why = async () => (await smokeOf(c)).results.find((x) => x.name === "feed").why;
+  await c.tick(2);
+  assert.match(await why(), /^has never answered \(last error: 20[^)]+ refused\): run feed-admit\.mjs/, "before feed-admit has loaded the copy");
+  c.env.FEED_TOKEN = FEED_TOKENS.a00;
+  subscribe(c.feed, "a00", "src_00000000dead"); // followed, and in no catalog of this build
+  await c.tick(2);
+  assert.equal(await why(), "1 followed sources are not in the running build, so their news is lost: build and deploy it");
+  const ops = async (env) => (await (await withEnv(c, env).fetch(`${ORIGIN}/v1/ops`, { headers: { authorization: `Bearer ${FAKE_TOKENS.APP_TOKEN}` } })).json()).feed;
+  const f = await ops({});
+  assert.deepEqual([f.sources_unknown, Date.now() - Date.parse(f.feed_last_ok_at) < MIN], [1, true]);
+  c.dbs.NEWS.exec("UPDATE mirror_meta SET value = '2026-01-01T00:00:00.000Z' WHERE key = 'feed_last_ok_at'");
+  assert.match(await why(), /^last answered \d+ hours ago \(last error: .* refused\); 1 followed sources/);
 });
 
 test("smoke: an address that does not answer as this copy gets no token, in any form", async () => {
@@ -198,6 +220,8 @@ test("smoke.mjs: prints checks and counts, never a token, and sends tokens over 
 
 test("an empty copy starts: its ticks run, its pages open, and smoke knows it has no news", async () => {
   const c = await running(await builtCopy("a00", { empty: true }), { CONTACT_EMAIL: "ops@example.com" });
+  const before = await smokeOf(c, { tickers: [] });
+  assert.deepEqual(before.results.filter((x) => !x.ok).map((x) => [x.name, x.why]), [["feed", "has never answered: run feed-admit.mjs, wait two minutes and run this again"]]);
   for (const offset of [1, 2]) {
     const { lines } = await c.tick(offset);
     assert.deepEqual(lines.filter((l) => /failed|refused/.test(l) && !/brief section failed/.test(l)), []);

@@ -13,7 +13,7 @@
 // inside the insert, stays in the pool: another copy may be taking it up at that very moment, and a stop would cost
 // that copy news.
 import { whoAsks, guarded } from "./auth.js";
-import { LANES, isLane } from "./lanes.js";
+import { LANES, isLane } from "../../scripts/copy/lanes.mjs";
 import { sourceKeyOf, endpointOf } from "./source-key.js";
 
 export const BUDGET = 150;

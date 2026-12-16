@@ -168,7 +168,7 @@ Every script needs `--copy=<id>` and `--folder=<dir>` and has no default for eit
 | `deploy.mjs [--apply]` | Deploys the build and compares the live Worker with it. The commit must be on `origin/main` |
 | `rollback.mjs [--to=<version>] [--apply]` | The version before the last deploy. Works without a valid build |
 | `code.mjs --label=computer\|phone` | A one-time sign-in code (below). The owner runs it, never a Claude session |
-| `smoke.mjs [--url=<address>]` | Reads the running copy over HTTP: sign-in, roles, rubric, ticks, pages. It sends no token before `/health` answers as this copy. A cron that stopped fails its check only after a day, so read the age it prints |
+| `smoke.mjs [--url=<address>]` | Reads the running copy over HTTP: sign-in, roles, rubric, ticks, pages. It sends no token before `/health` answers as this copy. It fails when the feed has not answered for 5 minutes (a stopped cron, feed or token) or a followed source is not in the running build. A new copy fails that until `feed-admit.mjs` has run and a tick has passed, so run it after that |
 
 - The guard (`worker/src/copy-guard.js`, entry `worker/src/main.js`): a copy whose variable `COPY_ID`, bundle and two sealed `copy_identity` rows do not all name the same copy answers every request with 503 `copy_mismatch` and runs no tick. The main Zenith has no `COPY_ID` and an empty `copy_identity` table: one read per isolate, and a missing table, an error or a slow read never stops it.
 - `TICK_OFFSET_MIN` (0 to 4) is the minute of each five that runs the full tick; `SEC_GAP_MS` (150 or more) is the pause between requests to sec.gov. Unset: 0 and 150. SEC allows 10 requests a second for all copies together; `create.mjs` and `deploy.mjs` check the sum.
@@ -200,11 +200,13 @@ any of it: with `FEED_PULL` unset there is no statement, request or log line.
   run, and ingest goes ahead whatever happened. `mirror_meta` holds `feed_last_ok_at` and `feed_last_error` (a time and
   one word: `refused`, `timeout`, `feed_error`, `bad_answer`, `write_failed`, `no_feed`, `no_token`, `pair_gap`),
   and `sources_unknown`, how many followed sources this build's catalog does not list: anything above 0 means a build
-  is missing, and Coverage passes those sources' rows for good. It is not called by a tick yet.
+  is missing, and Coverage passes those sources' rows for good. Both ticks run it first, before ingest. A copy's
+  `GET /v1/ops` carries the three under `feed`, which `smoke.mjs` checks; the main Worker's answer has no such key.
 - **The mirror** only grows: triggers refuse an update or a delete and skip a replacing insert. Back up and restore it
   together with the copy's main database, the main one copied first. Never delete one or reset its numbering.
 - **Subscriptions**: `node scripts/copy/feed-admit.mjs --copy=<id> --folder=<private folder>` writes the SQL into that
   folder and prints counts and the command; `--apply` runs it. It stops while a source in the file is missing from the
   build in that folder, or that build is not the one deployed last, so deploy a copy's build first. `--remove-missing`
   removes onboarding sources the file no longer lists, and `--restore-removed` brings back those it lists again, with
-  what they published meanwhile.
+  what they published meanwhile. A run with either flag reads the live feed database even without `--apply`, so only the
+  integrating session runs it.
