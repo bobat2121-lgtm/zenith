@@ -65,3 +65,5 @@ database_id = "d9217220-a23b-4715-b4ab-c7ddd057415c"
 # LOGIN_LIMIT (var or secret, optional): on limits wrong portal sign-ins to 10 in 15 minutes per visitor, then 429
 # (portal-codes.js, migration 0060). Unset or anything else: no limit and no statement. An analyst's copy needs on: it
 # refuses every one-time code without it.
+# Optional setting ASK (on | off; unset = off): the portal's Ask tab and GET /v1/ask (worker/src/ask.js). Needs migration
+# 0061. Turn it off only once no 'grade' request in ask_requests is still 'queued'.

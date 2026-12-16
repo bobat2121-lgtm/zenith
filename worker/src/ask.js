@@ -1,0 +1,755 @@
+// The Ask tab (switch ASK, ask-mode.js; tables ask_requests and ask_events, migration 0061). The analyst pastes a link or
+// a headline; one paste is one request row with one number, and kind is the furthest step it reached:
+//   find   "Did you find this?": an answer at once, with no Claude run: graded, waiting, filtered (Zenith read it and left
+//          it out) or not_collected. See lookUp.
+//   miss   "Add it": the article becomes an ordinary pending row, graded like any other. See addArticle.
+//   grade  "Ask Zenith to grade it again": the graded row goes back to pending and keeps its grade meanwhile. See gradeAgain.
+//   source, list, question   any other request, kept as queued for review.
+// settleAsk (called by each auxiliary ingest) closes the requests whose grade has landed or failed.
+//
+// An added article:
+//   - its nm_rowid is minus the request's id. Every negative nm_rowid belongs to this module; a collected row's is positive.
+//   - its source_key is ask_added, it skips the age and name gates, and it carries no story key, URL key or story_of, so the
+//     same story collected later is graded as it would have been and never held as a copy of it.
+//   - excerpt_status is set at once ('ok' or 'skipped_ask'), so the page readers, which follow redirects without the checks
+//     of safe-fetch.js, never fetch a typed link.
+//   - on Auxiliary it borrows a place in the list (order_rowid; dup-fold.js auxPlaceSql).
+// news-monitor-db is read only (NEWS: SELECT). why and want_score never reach the grader, so its grade stays independent.
+// The pasted text is in ask_requests alone: no log line, audit row or ask_events row holds it.
+import AUX from "./aux-sources.json";
+import { json, nowIso, audit, universeOf, isSecItem, isHttpUrl, MAX_ATTEMPTS } from "./lib.js";
+import { canonUrl, normTitle, titleKeyable } from "./story.js";
+import { normalizeName } from "./entity-names.js";
+import { sha256Hex } from "./ledger.js";
+import { htmlToText, excerptInfo, firstHeading, isBlockPage, MIN_BODY_CHARS } from "./excerpt.js";
+import { pagePublished } from "./lane-metrics.js";
+import { keepFetched } from "./doc-store.js";
+import { pasteHopProblem } from "./earnings-net.js";
+import { safeFetch } from "./safe-fetch.js";
+import { isOfficialRecord, isRegisterSource, OFFICIAL_HOST_RE } from "./records.js";
+import { andLive, labelRemoveOn } from "./label-live.js";
+import { ownerGradesOn } from "./owner-grades.js";
+import { askOn, ASK_KINDS, ASK_MAX } from "./ask-mode.js";
+
+export { askOn };
+export const ASK_SOURCE = "ask_added";
+export const HEADLINE_DAYS = 30; // how far back a headline is looked up
+export const NEWS_FORM_ROWS = 50; // rows read per form of an address
+const HEADLINE_ROWS = 200;
+const LIKE_BYTES = 50; // D1 refuses a longer LIKE pattern
+const HEAD_CHARS = 300_000; // where a page states its title, address and date
+const REPEAT_MS = 20_000; // the same text sent again this soon is a double tap
+const RECENT = 20;
+const LIST_MAX = 500;
+const SETTLE_MAX = 200;
+const DAY_MS = 86_400_000;
+const REVIEW_KINDS = new Set(["source", "list", "question"]);
+
+const squash = (v) => String(v ?? "").replace(/\s+/g, " ").trim();
+
+// The number the analyst sees: z-R3 on the main Zenith, a00-R3 on copy a00. A private copy has its id in COPY_ID.
+export function requestNumber(env, id) {
+  return `${String(env?.COPY_ID ?? "").trim() || "z"}-R${Number(id)}`;
+}
+
+// --- The pasted text --------------------------------------------------------------------------------
+const LINK_RE = /https?:\/\/[^\s<>"“”]+/i;
+const BARE_RE = /(?:^|\s)((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,24}\/[^\s<>"“”]+)/i;
+
+// { link, headline }: the first web address in the text (or null) and what is left of it, the headline.
+export function readPaste(text) {
+  const s = String(text ?? "");
+  const m = LINK_RE.exec(s);
+  const b = m ? null : BARE_RE.exec(s);
+  let link = m ? m[0] : b ? b[1] : null;
+  if (!link) return { link: null, headline: squash(s) };
+  const headline = squash(s.replace(link, " ")).replace(/^[\s"'“”‘’:|-]+|[\s"'“”‘’:|-]+$/g, "");
+  link = link.replace(/[.,;:!?'’»\]]+$/, "");
+  while (link.endsWith(")") && link.split(")").length > link.split("(").length) link = link.slice(0, -1);
+  return { link: m ? link : `https://${link}`, headline };
+}
+
+// Share and campaign codes canonUrl (utm_*, fbclid, gclid, mc_*) does not drop. Only names that never pick an article.
+const TRACKING = new Set(["igshid", "msclkid", "dclid", "yclid", "twclid", "ttclid", "gbraid", "wbraid", "srsltid", "gad_source", "li_fat_id",
+  "cmpid", "ncid", "icid", "smid", "s_cid", "sr_share", "xtor", "wt_mc", "mkt_tok", "_hsenc", "_hsmi", "hsctatracking", "vero_id", "oly_enc_id",
+  "oly_anon_id", "guccounter", "guce_referrer", "guce_referrer_sig", "ref_src", "ref_url", "trk", "trkinfo", "fb_action_ids", "fb_action_types"]);
+
+// An address in the form two copies of one article share: story.js canonUrl, less the codes above and a text-highlight fragment.
+export function cleanUrl(u) {
+  try {
+    const x = new URL(u);
+    for (const k of [...x.searchParams.keys()]) if (TRACKING.has(k.toLowerCase())) x.searchParams.delete(k);
+    x.hash = x.hash.replace(/:~:.*$/, "").replace(/^#$/, "");
+    return canonUrl(x.href);
+  } catch {
+    return canonUrl(u);
+  }
+}
+// The cleaned address without its fragment (a place on the page). One that starts with / or ! picks the page, so it stays.
+const noFragment = (clean) => (/^[^#]*#[/!]/.test(clean) ? clean : clean.split("#")[0]);
+// On a government site the fragment can be the record itself (one vote of a matter), so there it is part of the key.
+const keyOf = async (clean) => `u:${(await sha256Hex(OFFICIAL_HOST_RE.test(clean.split(/[/?#]/)[0]) ? clean : noFragment(clean))).slice(0, 16)}`;
+
+// A headline story.js would key: 12 characters, 3 words, not the name of a kind of notice.
+const headlineOk = (t) => titleKeyable({ source_key: ASK_SOURCE, title: t });
+
+// The forms of a headline two sites may share: as written, and without a " - Publisher" or " | Publisher" ending.
+export function headlineForms(title) {
+  const t = squash(title);
+  const forms = new Set();
+  if (headlineOk(t)) forms.add(normTitle(t));
+  const m = /^(.+)\s[-–—|]\s([^|]{2,40})$/.exec(t);
+  if (m && m[2].split(" ").length <= 5 && headlineOk(m[1])) forms.add(normTitle(m[1]));
+  return forms;
+}
+const shares = (a, b) => [...a].some((x) => b.has(x));
+
+// Two wordings of one headline: at least two words, and six in ten of the shorter one's, are in both.
+export function alike(a, b) {
+  const words = (t) => new Set(normTitle(t).split(" ").filter((w) => w.length > 2));
+  const x = words(a), y = words(b);
+  const both = [...x].filter((w) => y.has(w)).length;
+  return both >= 2 && both >= 0.6 * Math.min(x.size, y.size);
+}
+
+// A LIKE pattern of a headline's first words (its shortest form: a publisher ending is not looked for), inside D1's limit. normTitle leaves letters, digits, $, % and "." only.
+export function headlinePattern(title) {
+  const t = [...headlineForms(title)].pop() ?? normTitle(title);
+  let p = "%";
+  for (const w of t.split(" ")) {
+    if (p.length + w.length + 1 > LIKE_BYTES) break;
+    p += `${w}%`;
+  }
+  return p.length > 1 ? p : `%${t.slice(0, LIKE_BYTES - 2)}%`;
+}
+
+// --- Stored rows ------------------------------------------------------------------------------------
+const TABLE = Object.freeze({ coverage: "items", aux: "aux_items" });
+const ROWS = {
+  coverage: `SELECT 'coverage' AS pipeline, i.id AS item_id, i.nm_rowid, i.state, i.skip_reason, i.story_of, i.source_key, i.url, i.title, i.grade_id,
+      g.score, g.band, CAST(g.dup_of AS INTEGER) AS dup_of FROM items i LEFT JOIN grades g ON g.id = i.grade_id`,
+  aux: `SELECT 'aux' AS pipeline, i.id AS item_id, i.nm_rowid, i.state, i.skip_reason, i.story_of, i.source_key, i.url, i.title, i.grade_id,
+      g.score, g.band, g.dup_of FROM aux_items i LEFT JOIN aux_grades g ON g.id = i.grade_id`,
+};
+const fromBoth = async (db, where, binds) => (await db.batch(["coverage", "aux"].map((p) => db.prepare(`${ROWS[p]} WHERE ${where}`).bind(...binds))))
+  .flatMap((r) => r.results || []);
+const byId = (db, pipeline, id) => db.prepare(`${ROWS[pipeline]} WHERE i.id = ?1`).bind(id).first();
+
+// An article added under another company that the grader says is about a covered one. Auxiliary hides it and it has no
+// Coverage copy, so no list shows it: it answers as left out, and can be added again under that company.
+const hiddenAdd = (row) => row.pipeline === "aux" && row.source_key === ASK_SOURCE && row.state === "graded" && row.band === "covered";
+const outcomeOf = (row) => (hiddenAdd(row) ? "filtered" : row.state === "graded" ? "graded" : row.state === "skipped" ? "filtered" : "waiting");
+const reasonOf = (row) => (hiddenAdd(row) ? "covered" : row.state === "skipped" ? row.skip_reason ?? null : null);
+
+// A row held or graded as a copy answers with its original: up to three steps, stopping at a missing row or a loop.
+async function original(db, row) {
+  const seen = new Set([row.item_id]);
+  let cur = row;
+  for (let hop = 0; hop < 3; hop++) {
+    const of = cur.state === "skipped" && cur.skip_reason === "story_dup" ? cur.story_of
+      : cur.state === "graded" && cur.band === "duplicate" && cur.score == null ? cur.dup_of : null;
+    if (!Number.isInteger(of) || of <= 0 || seen.has(of)) break;
+    seen.add(of);
+    const next = await byId(db, cur.pipeline, of);
+    if (!next) break;
+    cur = next;
+  }
+  return cur;
+}
+
+const RANK = { graded: 3, waiting: 2, filtered: 1 };
+// The best of the rows a step matched: graded, then waiting, then left out; then Coverage, the higher grade, the newer row.
+async function best(db, rows) {
+  const list = [];
+  for (const r of rows.slice(0, 40)) list.push(await original(db, r));
+  const key = (r) => [RANK[outcomeOf(r)], r.pipeline === "coverage" ? 1 : 0, r.score ?? -1, r.item_id];
+  const before = (a, b) => {
+    const x = key(a), y = key(b);
+    const i = x.findIndex((v, k) => v !== y[k]);
+    return i < 0 ? 0 : y[i] - x[i];
+  };
+  return list.sort(before)[0] || null;
+}
+
+// --- Find -------------------------------------------------------------------------------------------
+const FORMS = ["https://", "https://www.", "http://", "http://www."];
+// The rows whose url starts with ?1 (a range on the url index); ?2 sorts after every such url.
+const startsWith = (news, sql, start) => news.prepare(sql).bind(start, `${start}\u{10FFFF}`);
+
+const urlOf = (clean) => { try { return new URL(`https://${clean}`); } catch { return null; } };
+// A last path part that names one article ("story-one", "7002"), unlike "news" or "index".
+const picksArticle = (u) => /[-_\d]/.test(u.pathname.replace(/\/+$/, "").split("/").pop());
+// Nearly the same address: the pasted one is the stored one with another fragment or more in its query (?page=2).
+function nearly(pasted, stored) {
+  const a = urlOf(noFragment(pasted)), b = urlOf(noFragment(stored));
+  if (!a || !b || a.hostname !== b.hostname || a.pathname !== b.pathname || a.hash !== b.hash) return false;
+  if (a.search === b.search) return true;
+  return (b.search ? [...b.searchParams].every(([k, v]) => a.searchParams.getAll(k).includes(v)) : picksArticle(b));
+}
+
+// The rows of news-monitor-db at this address, looked for under each form of it: https or http, with or without www, with
+// the cleaned query and without any. The fragment on a pasted link is a place on the page and is ignored; the one on a
+// record source's stored address is the record itself, so it has to be equal. near: those at nearly the same address.
+async function newsAt(news, clean, near = false) {
+  const u = urlOf(clean);
+  if (!u) return [];
+  const path = `${u.hostname}${u.pathname.replace(/\/+$/, "")}`;
+  const starts = [...new Set([`${path}${u.search}`, path])];
+  const sql = `SELECT rowid AS nm, url, title, source_key FROM items WHERE url >= ?1 AND url < ?2 ORDER BY url LIMIT ${NEWS_FORM_ROWS}`;
+  const res = await news.batch(FORMS.flatMap((f) => starts.map((s) => startsWith(news, sql, f + s))));
+  const bare = noFragment(clean);
+  const same = (r) => {
+    const stored = cleanUrl(r.url);
+    if (stored === clean) return true;
+    return !isOfficialRecord(r) && !isRegisterSource(r.source_key) && (near ? nearly(clean, stored) : stored === bare);
+  };
+  return [...new Map(res.flatMap((x) => x.results || []).filter(same).map((r) => [Number(r.nm), r])).values()];
+}
+
+// Whether news-monitor has ever collected from the site.
+async function siteRead(news, clean) {
+  const host = clean.split(/[/?#]/)[0];
+  const res = await news.batch(FORMS.map((f) => startsWith(news, "SELECT 1 AS x FROM items WHERE url >= ?1 AND url < ?2 LIMIT 1", `${f}${host}/`)));
+  return res.some((x) => (x.results || []).length > 0);
+}
+
+// The newest nm_rowid both ingests have passed: a collected row up to it that neither table holds was left out by both.
+async function passedBoth(db) {
+  const meta = new Map(((await db.prepare("SELECT key, value FROM meta WHERE key IN ('nm_cursor', 'aux_nm_cursor')").all()).results || [])
+    .map((r) => [r.key, Number(r.value) || 0]));
+  return Math.min(meta.get("nm_cursor") ?? 0, meta.get("aux_nm_cursor") ?? 0);
+}
+
+// The same address (near: nearly the same): what news-monitor collected, read in Zenith's tables by nm_rowid, and the
+// articles added by hand.
+async function atAddress(env, cleans, near = false) {
+  const rows = [], collected = [];
+  for (const clean of cleans) collected.push(...await newsAt(env.NEWS, clean, near));
+  const noQuery = (clean) => { const u = urlOf(clean); return u && u.search && picksArticle(u) ? [clean.slice(0, clean.indexOf("?"))] : []; };
+  const keys = await Promise.all((near ? cleans.flatMap(noQuery) : cleans).map(keyOf));
+  const added = (await env.DB.prepare(`SELECT DISTINCT pipeline, item_id FROM ask_requests WHERE url_key IN (SELECT value FROM json_each(?1))
+      AND item_id IS NOT NULL AND kind IN ('miss','grade')`).bind(JSON.stringify(keys)).all()).results || [];
+  for (const a of added) {
+    const r = a.pipeline ? await byId(env.DB, a.pipeline, a.item_id) : null;
+    if (r?.source_key === ASK_SOURCE) rows.push(r);
+  }
+  if (collected.length) rows.push(...await fromBoth(env.DB, "i.nm_rowid IN (SELECT value FROM json_each(?1))", [JSON.stringify(collected.map((c) => c.nm))]));
+  if (rows.length) return { by: near ? "near" : "url", row: await best(env.DB, rows) };
+  if (!collected.length) return null;
+  // Collected, and in neither table: still ahead of an ingest, or passed over by both.
+  const newest = collected.reduce((a, b) => (b.nm > a.nm ? b : a));
+  return { by: near ? "near" : "news", nm: Number(newest.nm), title: newest.title, outcome: newest.nm > await passedBoth(env.DB) ? "waiting" : "filtered" };
+}
+
+// The same headline, over the last HEADLINE_DAYS days of both tables.
+async function atHeadline(env, titles, now) {
+  const since = nowIso(now - HEADLINE_DAYS * DAY_MS);
+  const wanted = titles.map(headlineForms).filter((f) => f.size);
+  const patterns = new Set(titles.filter((t) => headlineForms(t).size).map(headlinePattern));
+  for (const pattern of patterns) {
+    const near = await fromBoth(env.DB, `i.nm_first_seen >= ?1 AND i.title LIKE ?2 ORDER BY i.nm_first_seen DESC LIMIT ${HEADLINE_ROWS}`, [since, pattern]);
+    const hits = near.filter((r) => { const f = headlineForms(r.title); return wanted.some((w) => shares(w, f)); });
+    if (hits.length) return { by: "title", row: await best(env.DB, hits) };
+  }
+  return null;
+}
+
+// What a page says about itself: { title, canonical }.
+export function pageFacts(html) {
+  const head = String(html || "").slice(0, HEAD_CHARS);
+  const meta = new Map();
+  let canonical = null;
+  for (const [tag] of head.matchAll(/<(?:meta|link)\b[^>]{0,3000}>/gi)) {
+    const attr = (n) => {
+      const m = new RegExp(`\\b${n}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'>]+))`, "i").exec(tag);
+      return m ? m[1] ?? m[2] ?? m[3] : "";
+    };
+    if (/^<link/i.test(tag)) {
+      if (!canonical && /^canonical$/i.test(attr("rel"))) canonical = attr("href");
+      continue;
+    }
+    const name = (attr("property") || attr("name")).toLowerCase();
+    if (name && !meta.has(name)) meta.set(name, attr("content"));
+  }
+  const title = meta.get("og:title") || meta.get("twitter:title") || /<title\b[^>]*>([\s\S]{0,2000}?)<\/title>/i.exec(head)?.[1] || "";
+  return { title: squash(htmlToText(title)).slice(0, ASK_MAX.title), canonical: htmlToText(canonical || meta.get("og:url") || "").trim() || null };
+}
+
+// The typed link as it is fetched: https, whatever was typed.
+const httpsOf = (u) => String(u).replace(/^http:/i, "https:");
+
+// A page that stands in front of the article and answers 200: sign-in, sign-up, consent. Told by its title, or, where the
+// link was redirected, by the address it landed on: a part that names such a page, a parameter that holds the way back, or
+// the site's front page.
+const WALL_TITLE = /^(?:(?:please )?(?:sign|log)[ -]?(?:in|on|up)\b|(?:\S+ )?login\s*(?:$|[,|:–—-])|(?:create|verify) (?:an|your) account\b|before you continue\b|(?:cookie|privacy|consent) (?:consent|preferences|settings|choices)\b|we value your privacy\b|(?:subscribe|register) to (?:read|continue)\b|access denied\b)|[|:–—-]\s*(?:sign|log)[ -]?in$/i;
+const WALL_PART = /^(?:log-?[io]n|sign-?(?:in|up)|auth|auth-?wall|sso|saml2?|oauth2?|consent|checkpoint|captcha|paywall|cookie-?wall|registration|subscribe)$/i;
+const WALL_HOST = /^(?:log-?in|sign-?in|auth|accounts?|sso|idp|identity|consent)\./i;
+const WAY_BACK = /^(?:return|redirect|redir|next|continue|goto|dest|destination|back|target|origin(?:al)?|session_?redirect|service)(?:_?(?:to|url|uri|path))?$/i;
+const parts = (u) => u.pathname.split("/").filter(Boolean).map((p) => p.replace(/\.[a-z]{2,5}$/i, ""));
+export function isWall(link, landed, title) {
+  if (WALL_TITLE.test(squash(title))) return true;
+  let a, b;
+  try { a = new URL(link); b = new URL(landed); } catch { return false; }
+  if (cleanUrl(a.href) === cleanUrl(b.href)) return false;
+  const known = new Set(parts(a));
+  return (WALL_HOST.test(b.hostname) && !WALL_HOST.test(a.hostname)) || parts(b).some((p) => WALL_PART.test(p) && !known.has(p))
+    || [...b.searchParams].some(([k, v]) => WAY_BACK.test(k) && !a.searchParams.has(k) && /^(?:https?:|\/)/i.test(v))
+    || (!parts(b).length && !b.search && !b.hash && parts(a).length > 0);
+}
+
+// The page behind a typed link: { url (the last address), read, html, title, canonical }. read: its own page came back, not a
+// refusal, a bot check or a wall; a page titled as the headline (said) is never a wall. A refusal still gives the address a
+// short link led to; a wall's own address is worth nothing, so url is then the link.
+async function openPage(link, said, deps) {
+  const r = await safeFetch(httpsOf(link), deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {});
+  const facts = r.ok && !isBlockPage(r.text) ? pageFacts(r.text) : null;
+  const wall = facts && !alike(said, facts.title) && isWall(httpsOf(link), r.url, facts.title);
+  return facts && !wall ? { url: r.url, read: true, html: r.text, ...facts } : { url: wall ? link : r.url || link, read: false, html: "", title: "", canonical: null };
+}
+
+const siteOf = (u) => new URL(u).hostname.replace(/^(?:www|m|mobile|amp)\./, "");
+const absolute = (u, base) => { try { const x = new URL(u, base); return isHttpUrl(x.href) && x.pathname.length > 1 ? x.href : null; } catch { return null; } };
+// The cleaned address on the site's plain host: m., www. and amp. are the same page.
+const placeOf = (u) => cleanUrl(u).replace(/^[^/?#]*/, siteOf(u));
+// Whether a page that was read is the article the analyst added. One at the link's own address is. One the link led to
+// elsewhere, on the same site too (a removed story's section page), has to carry the headline, or name the link as its own
+// address. With no headline to compare, a page on another site has to be dated, as an article is and a sign-in page is not.
+function isArticle(link, said, page, now) {
+  const from = httpsOf(link), a = placeOf(from), b = placeOf(page.url);
+  if (a === b || nearly(a, b)) return true;
+  if (!said) return siteOf(from) === siteOf(page.url) || dateOf(page.html, now) !== null;
+  if (alike(said, page.title) || alike(said, firstHeading(page.html))) return true;
+  const own = page.canonical && absolute(page.canonical, page.url);
+  return Boolean(own) && cleanUrl(own) === cleanUrl(link);
+}
+
+// The answer to a paste: { outcome, by, row?, nm?, reason?, site?, read?, title }. The first step that matches wins:
+//   1 the same address (or collected there and kept by neither table)   2 the same headline
+//   3 the page itself, read once for its last address, its own canonical link and its title, then 1 and 2 again with those
+//   4 nearly the same address.
+async function lookUp(env, { link, headline }, deps, now) {
+  const answer = (hit, title) => ({ outcome: hit.outcome ?? outcomeOf(hit.row), by: hit.by, row: hit.row ?? null, nm: hit.nm ?? null,
+    reason: hit.row ? reasonOf(hit.row) : null, title: title || hit.row?.title || hit.title || "" });
+  const first = link ? cleanUrl(link) : null;
+  const titles = headline ? [headline] : [];
+  let hit = (first && await atAddress(env, [first])) || await atHeadline(env, titles, now);
+  if (hit) return answer(hit, headline);
+  if (!link) return { outcome: "not_collected", by: null, title: headline };
+  const page = await openPage(link, headline, deps);
+  const more = new Set([cleanUrl(page.url)]);
+  const own = page.canonical && absolute(page.canonical, page.url);
+  if (own) more.add(cleanUrl(own));
+  more.delete(first);
+  if (more.size) hit = await atAddress(env, [...more]);
+  if (!hit && page.title) hit = await atHeadline(env, [...titles, page.title], now);
+  hit ||= await atAddress(env, [first, ...more], true);
+  if (hit) return answer(hit, headline || page.title);
+  let site = false;
+  for (const clean of [first, ...more]) site = site || await siteRead(env.NEWS, clean);
+  // A page that is not the article offers no headline: the form asks for it.
+  const its = page.read && isArticle(link, headline, page, now);
+  return { outcome: "not_collected", by: null, site, read: its, title: headline || (its ? page.title : "") };
+}
+
+// --- Requests ---------------------------------------------------------------------------------------
+const REQUEST_COLS = ["id", "kind", "input", "url", "title", "ticker", "entity", "why", "want_score", "state", "outcome", "pipeline", "item_id", "created_at", "updated_at"];
+const getRequest = (db, id, universe) => db.prepare(`${REQUEST_SQL} AND r.id = ?2`).bind(universe, id).first();
+const parse = (s) => { try { return JSON.parse(s || "{}") || {}; } catch { return {}; } };
+// The answer "Did you find this?" gave, as its event kept it: { outcome, by, nm?, reason?, site?, read? }.
+const askedOf = async (db, id) => parse((await db.prepare("SELECT detail_json FROM ask_events WHERE request_id = ?1 AND event = 'asked' ORDER BY id DESC LIMIT 1")
+  .bind(id).first())?.detail_json);
+// Requests as they stand now: each gets answer, what "Did you find this?" answers today. The article may have been stored,
+// graded or left out since it was asked about; one that was collected and is in neither table past both ingests was left out.
+async function asNow(env, list) {
+  const away = list.filter((r) => r.kind === "find" && r.outcome === "waiting" && !r.item_id);
+  const stored = new Map();
+  let nmOf = new Map(), passed = 0;
+  if (away.length) {
+    const ev = (await env.DB.prepare(`SELECT request_id, json_extract(detail_json, '$.nm') AS nm FROM ask_events WHERE event = 'asked'
+        AND request_id IN (SELECT value FROM json_each(?1))`).bind(JSON.stringify(away.map((r) => r.id))).all()).results || [];
+    nmOf = new Map(ev.filter((e) => e.nm != null).map((e) => [e.request_id, Number(e.nm)]));
+    passed = await passedBoth(env.DB);
+    for (const row of await fromBoth(env.DB, "i.nm_rowid IN (SELECT value FROM json_each(?1))", [JSON.stringify([...nmOf.values()])])) {
+      stored.set(row.nm_rowid, [...(stored.get(row.nm_rowid) || []), row]);
+    }
+  }
+  const out = [];
+  for (let r of list) {
+    const nm = away.includes(r) ? nmOf.get(r.id) : undefined;
+    const row = stored.has(nm) ? await best(env.DB, stored.get(nm)) : null;
+    if (row) r = { ...r, pipeline: row.pipeline, item_id: row.item_id, item_state: row.state, item_reason: row.skip_reason, item_url: row.url, item_source: row.source_key, score: row.score, band: row.band };
+    const item = r.item_state ? { pipeline: r.pipeline, source_key: r.item_source, state: r.item_state, band: r.band, skip_reason: r.item_reason } : null;
+    out.push({ ...r, ...(item ? { item_reason: reasonOf(item) } : {}), answer: item ? outcomeOf(item) : nm !== undefined && nm <= passed ? "filtered" : r.outcome });
+  }
+  return out;
+}
+// Whether "Add it" applies (r from asNow): the paste holds a link, and nothing was found, or it was left out, or the match
+// was only by a headline or a nearly equal address.
+export const canAdd = (r, asked) => r.kind === "find" && r.state === "answered" && Boolean(r.url)
+  && (r.answer === "not_collected" || r.answer === "filtered" || asked.by === "title" || asked.by === "near");
+
+// A new request row and its first event. Returns its id.
+async function newRequest(ctx, f, event, detail) {
+  const at = nowIso(ctx.now);
+  const r = await ctx.env.DB.prepare(`INSERT INTO ask_requests (universe_id, kind, input, url, url_key, title, ticker, entity, why, want_score, state, outcome,
+      pipeline, item_id, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?15) RETURNING id`)
+    .bind(ctx.universe, f.kind, f.input, f.url ?? null, f.url_key ?? null, f.title || null, f.ticker ?? null, f.entity ?? null, f.why ?? null, f.want_score ?? null,
+      f.state, f.outcome ?? null, f.pipeline ?? null, f.item_id ?? null, at).first();
+  await ctx.env.DB.prepare("INSERT INTO ask_events (request_id, at, actor, event, detail_json) VALUES (?1, ?2, ?3, ?4, ?5)")
+    .bind(r.id, at, ctx.actor, event, JSON.stringify(detail)).run();
+  return r.id;
+}
+
+// The body's fields, checked: { fields } or { error }.
+function readBody(body, tickers) {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return { error: "body must be an object" };
+  const f = { kind: body.kind, want_score: null, ticker: null, request_id: null };
+  if (!ASK_KINDS.includes(f.kind)) return { error: `kind must be one of ${ASK_KINDS.join(", ")}` };
+  const empty = (v) => v === undefined || v === null || v === "";
+  for (const [k, label] of [["input", "the pasted text"], ["title", "the headline"], ["why", "the reason"], ["entity", "the company name"]]) {
+    const v = body[k];
+    if (!empty(v) && typeof v !== "string") return { error: `${label} must be text` };
+    f[k] = empty(v) ? null : (k === "input" || k === "why" ? v.replace(/\r\n?/g, "\n").trim() : squash(v)) || null;
+    if (f[k] && f[k].length > ASK_MAX[k]) return { error: `${label} is over ${ASK_MAX[k]} characters` };
+  }
+  if (!empty(body.want_score)) {
+    const n = /^\s*\d{1,3}\s*$/.test(String(body.want_score)) ? Number(body.want_score) : NaN;
+    if (!(n >= 1 && n <= 100)) return { error: "the grade must be a whole number from 1 to 100" };
+    f.want_score = n;
+  }
+  if (!empty(body.ticker) && body.ticker !== "other") {
+    f.ticker = String(body.ticker).trim().toUpperCase();
+    if (!tickers.includes(f.ticker)) return { error: "that company is not on the covered list" };
+  }
+  if (!empty(body.request_id)) {
+    f.request_id = Number(body.request_id);
+    if (!Number.isSafeInteger(f.request_id) || f.request_id < 1) return { error: "request_id must be a request's id" };
+  }
+  return { fields: f };
+}
+
+const refuse = (error, status = 400) => ({ error, status });
+const publicItem = (i) => ({ pipeline: i.pipeline, item_id: i.item_id, title: i.title, url: i.url, state: i.state, score: i.score ?? null, band: i.band ?? null });
+
+// POST /p/api/ask. deps: { tickers (the covered list), fetchImpl?, now? }. who: the caller, for the audit row.
+// 200 { request, outcome, item? }; 400, 404, 409 or 503 { error }.
+export async function askSubmit(env, body, who, deps = {}) {
+  if (!askOn(env)) return json({ error: "not found" }, 404);
+  const { fields: f, error } = readBody(body, deps.tickers || []);
+  if (error) return json({ error }, 400);
+  const ctx = { env, deps, universe: universeOf(who), actor: typeof who?.actor === "string" && who.actor ? who.actor : "unknown",
+    now: typeof deps.now === "function" ? deps.now() : Date.now() };
+  const out = await step(ctx, f);
+  if (out.error) return json({ error: out.error }, out.status);
+  const r = await getRequest(env.DB, out.id, ctx.universe);
+  if (out.changed !== false) {
+    await audit(env.DB, who, { action: "ask", target_kind: "ask_requests", target_id: r.id,
+      after: { kind: r.kind, state: r.state, outcome: r.outcome, pipeline: r.pipeline, item_id: r.item_id } });
+  }
+  const item = r.item_id && r.pipeline ? await byId(env.DB, r.pipeline, r.item_id) : null;
+  return json({ request: { id: r.id, number: requestNumber(env, r.id), kind: r.kind, state: r.state, outcome: r.outcome, created_at: r.created_at,
+    updated_at: r.updated_at }, outcome: r.outcome, ...(item ? { item: publicItem(item) } : {}) });
+}
+
+// One request's step: { id, changed? } or { error, status }.
+async function step(ctx, f) {
+  if (REVIEW_KINDS.has(f.kind) || f.kind === "find") {
+    if (f.request_id !== null) return refuse("a new request has no request_id");
+    return f.kind === "find" ? ask(ctx, f) : storeForReview(ctx, f);
+  }
+  // Add or grade again with no request yet: the paste is looked up first, in the same call.
+  const first = f.request_id === null ? await ask(ctx, f) : null;
+  if (first?.error) return first;
+  const id = first?.id ?? f.request_id;
+  const stored = await getRequest(ctx.env.DB, id, ctx.universe);
+  if (!stored) return refuse("no such request", 404);
+  if (f.kind === "grade") return gradeAgain(ctx, stored, f);
+  const [r] = await asNow(ctx.env, [stored]);
+  const asked = await askedOf(ctx.env.DB, id);
+  // An article Zenith has is the answer, not a second copy.
+  return first && !canAdd(r, asked) ? first : addArticle(ctx, r, asked, f);
+}
+
+// The same text of the same kind sent twice within seconds is one request.
+async function repeated(ctx, kind, input) {
+  const r = await ctx.env.DB.prepare(`SELECT id FROM (SELECT id, kind, input, created_at FROM ask_requests WHERE universe_id = ?1 ORDER BY id DESC LIMIT 5)
+    WHERE kind = ?2 AND input = ?3 AND created_at >= ?4 ORDER BY id DESC LIMIT 1`).bind(ctx.universe, kind, input, nowIso(ctx.now - REPEAT_MS)).first();
+  return r ? { id: r.id, changed: false } : null;
+}
+
+async function storeForReview(ctx, f) {
+  if (!f.input) return refuse("say what you need");
+  return await repeated(ctx, f.kind, f.input)
+    || { id: await newRequest(ctx, { ...f, title: null, state: "queued" }, "stored", { kind: f.kind }) };
+}
+
+async function ask(ctx, f) {
+  if (!f.input) return refuse("paste a link or a headline");
+  const paste = readPaste(f.input);
+  if (paste.link) {
+    let u = null;
+    try { u = new URL(httpsOf(paste.link)); } catch { /* refused below */ }
+    if (!u || pasteHopProblem(u)) return refuse("that link is not a public web address");
+    if (!headlineOk(paste.headline)) paste.headline = f.title && headlineOk(f.title) ? f.title : "";
+  } else if (!headlineOk(paste.headline)) return refuse("paste the article's link, or its whole headline (three words or more)");
+  const again = await repeated(ctx, "find", f.input);
+  if (again) return again;
+  let a;
+  try {
+    a = await lookUp(ctx.env, paste, ctx.deps, ctx.now);
+  } catch (e) {
+    // "Not collected" must be a fact: with a read failed there is no answer, and nothing is stored.
+    console.error("ask: look-up failed", e?.name || "Error");
+    return refuse("Zenith could not look this up just now; try again", 503);
+  }
+  const detail = { outcome: a.outcome, by: a.by, ...(a.row ? { pipeline: a.row.pipeline, item_id: a.row.item_id } : {}), ...(a.nm ? { nm: a.nm } : {}),
+    ...(a.reason ? { reason: a.reason } : {}), ...(a.site ? { site: true } : {}), ...(a.read === false ? { read: false } : {}) };
+  return { id: await newRequest(ctx, { kind: "find", input: f.input, url: paste.link, url_key: paste.link ? await keyOf(cleanUrl(paste.link)) : null,
+    title: squash(a.title).slice(0, ASK_MAX.title), state: "answered", outcome: a.outcome, pipeline: a.row?.pipeline, item_id: a.row?.item_id }, "asked", detail) };
+}
+
+// --- Add --------------------------------------------------------------------------------------------
+const OTHER = Object.freeze({ entity_key: ASK_SOURCE, entity_name: "Other company", status: "unknown" });
+let names = null;
+function catalogNames() {
+  const out = new Map();
+  for (const key of Object.keys(AUX.sources).sort()) {
+    const s = AUX.sources[key];
+    // A filter built for a covered company is named after what it searches, not after a company.
+    if (s.coverage_subject) continue;
+    const e = { entity_key: s.entity, entity_name: s.name, status: s.status };
+    for (const n of [normalizeName(s.name), s.entity.replace(/_/g, " ")]) if (n && (!out.has(n) || key === s.entity)) out.set(n, e);
+  }
+  return out;
+}
+// A typed company name as an Auxiliary entity: the catalog's own when it knows the name, else one made from it.
+export function entityFor(typed) {
+  const name = squash(typed).slice(0, ASK_MAX.entity);
+  const norm = normalizeName(name);
+  if (!norm) return OTHER;
+  names ||= catalogNames();
+  const slug = norm.replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 60);
+  return names.get(norm) || { entity_key: slug || ASK_SOURCE, entity_name: name, status: "unknown" };
+}
+
+// The page's own date, when it is one: not later than tomorrow.
+function dateOf(html, now) {
+  const d = pagePublished(String(html || "").slice(0, HEAD_CHARS));
+  return d && Date.parse(d) <= now + DAY_MS ? d : null;
+}
+
+// hiddenAdd in SQL, for an added aux_items row x.
+const HIDDEN = (x) => `(${x}.state = 'graded' AND EXISTS (SELECT 1 FROM aux_grades hg WHERE hg.id = ${x}.grade_id AND hg.band = 'covered'))`;
+const addedAt = (t) => `(SELECT x.id FROM ${t} x WHERE x.source_key = '${ASK_SOURCE}' AND x.url = ?3${t === "aux_items" ? ` AND NOT ${HIDDEN("x")}` : ""} LIMIT 1)`;
+// One article once: nothing is inserted when an added row with this address is known (?4) or either table holds one that can
+// be seen (not a hiddenAdd).
+const FREE = `r.id = ?1 AND r.kind = 'find' AND r.state = 'answered' AND ?4 IS NULL AND ${addedAt("items")} IS NULL AND ${addedAt("aux_items")} IS NULL`;
+const ADD_SQL = Object.freeze({
+  // ?1 request, ?2 now, ?3 url, ?4 the added row already known, ?5 title, ?6 published, ?7 excerpt, ?8 excerpt_status
+  coverage: `INSERT OR IGNORE INTO items (nm_rowid, source_key, ticker, affects, role, url, title, published, nm_first_seen, ingested_at, state, attempts,
+      excerpt, excerpt_status, excerpt_at)
+    SELECT -r.id, '${ASK_SOURCE}', ?9, ?9, ?10, ?3, ?5, ?6, ?2, ?2, 'pending', 0, ?7, ?8, ?2 FROM ask_requests r WHERE ${FREE}`,
+  aux: `INSERT OR IGNORE INTO aux_items (nm_rowid, source_key, entity_key, entity_name, status, url, title, published, nm_first_seen, ingested_at, state, attempts,
+      excerpt, excerpt_status, order_rowid)
+    SELECT -r.id, '${ASK_SOURCE}', ?9, ?10, ?11, ?3, ?5, ?6, ?2, ?2, 'pending', 0, ?7, ?8,
+      (SELECT COALESCE(MAX(nm_rowid), 0) FROM aux_items WHERE nm_rowid > 0) FROM ask_requests r WHERE ${FREE}`,
+  // ?4, ?5 the added row already known (its pipeline and id); else the row at this address, inserted just now or earlier
+  request: `UPDATE ask_requests SET kind = 'miss', state = 'queued', outcome = 'added',
+      pipeline = COALESCE(?4, CASE WHEN ${addedAt("items")} IS NOT NULL THEN 'coverage' ELSE 'aux' END),
+      item_id = COALESCE(?5, ${addedAt("items")}, ${addedAt("aux_items")}),
+      url_key = ?6, title = ?7, ticker = ?8, entity = ?9, why = ?10, want_score = ?11, updated_at = ?2
+    WHERE id = ?1 AND kind = 'find' AND state = 'answered' AND COALESCE(?5, ${addedAt("items")}, ${addedAt("aux_items")}) IS NOT NULL`,
+  // The added row had been given up on (grading failed, or it was left out): it goes back in the queue, as a requeue does. ?1 request
+  requeue: (p) => `UPDATE ${TABLE[p]} SET state = 'pending', skip_reason = NULL, attempts = 0, claim_id = NULL, claimed_until = NULL
+    WHERE source_key = '${ASK_SOURCE}' AND state = 'skipped'
+      AND id = (SELECT r.item_id FROM ask_requests r WHERE r.id = ?1 AND r.kind = 'miss' AND r.state = 'queued' AND r.pipeline = '${p}')`,
+  // ?3 actor, ?4 whether the page was read. Written once, with the step it records.
+  event: `INSERT INTO ask_events (request_id, at, actor, event, detail_json)
+    SELECT r.id, ?2, ?3, 'added', json_object('pipeline', r.pipeline, 'item_id', r.item_id, 'read', ?4) FROM ask_requests r
+     WHERE r.id = ?1 AND r.kind = 'miss' AND NOT EXISTS (SELECT 1 FROM ask_events e WHERE e.request_id = r.id AND e.event = 'added')`,
+  // The added row another request holds for the same cleaned address (?1 its key, ?2 this request), one that can be seen first.
+  known: `SELECT r.pipeline, r.item_id, i.ticker, a.entity_name, COALESCE(i.state, a.state) AS state, COALESCE(r.pipeline = 'aux' AND ${HIDDEN("a")}, 0) AS hidden FROM ask_requests r LEFT JOIN items i ON r.pipeline = 'coverage' AND i.id = r.item_id
+      LEFT JOIN aux_items a ON r.pipeline = 'aux' AND a.id = r.item_id
+    WHERE r.url_key = ?1 AND r.item_id IS NOT NULL AND r.kind IN ('miss','grade') AND r.id != ?2 AND COALESCE(i.source_key, a.source_key) = '${ASK_SOURCE}'
+    ORDER BY hidden, r.id LIMIT 1`,
+});
+
+async function addArticle(ctx, r, asked, f) {
+  const { env, now } = ctx;
+  if (r.kind === "miss") return { id: r.id, changed: false };
+  if (!r.url) return refuse("paste the article's link to add it", 409);
+  if (!canAdd(r, asked)) return refuse("Zenith already has this article", 409);
+  // What the analyst says the headline is: the form's, else the one pasted with the link.
+  const pasted = readPaste(r.input).headline;
+  const said = f.title || (headlineOk(pasted) ? pasted : "");
+  let page = await openPage(r.url, said, ctx.deps);
+  if (page.read && !isArticle(r.url, said, page, now)) page = { read: false, html: "", title: "" };
+  const url = page.read ? page.url : r.url;
+  const titles = [page.title, r.title].map(squash);
+  const title = (f.title || titles.find(headlineOk) || titles.find(Boolean) || "").slice(0, ASK_MAX.title);
+  if (!title) return refuse("type the headline to add it");
+  const at = nowIso(now);
+  const key = await keyOf(cleanUrl(url));
+  const text = htmlToText(page.html), heading = firstHeading(page.html);
+  const cut = excerptInfo(text, page.title || title, heading);
+  const excerpt = cut.excerpt.length >= MIN_BODY_CHARS ? cut.excerpt : null;
+  const status = excerpt ? "ok" : "skipped_ask";
+  let known = await env.DB.prepare(ADD_SQL.known).bind(key, r.id).first();
+  if (known?.hidden) {
+    if (!f.ticker) return refuse("the grader says this is about a company you cover; choose that company", 409);
+    known = null;
+  }
+  // The stored row keeps its company, and the request names that one. One that was given up on would go back in the queue
+  // under it, so an add under another company is refused, in words.
+  if (known?.state === "skipped" && (known.ticker ?? null) !== f.ticker) {
+    return refuse(known.ticker ? `you added this under ${known.ticker}; choose that company to have it graded`
+      : 'you added this under another company; choose "Another company" to have it graded', 409);
+  }
+  const ticker = known ? known.ticker ?? null : f.ticker;
+  const to = ticker ? null : known ? { ...OTHER, entity_name: known.entity_name } : entityFor(f.entity);
+  const row = [r.id, at, url, known?.item_id ?? null, title, dateOf(page.html, now), excerpt, status];
+  await env.DB.batch([
+    to ? env.DB.prepare(ADD_SQL.aux).bind(...row, to.entity_key, to.entity_name, to.status)
+      : env.DB.prepare(ADD_SQL.coverage).bind(...row, ticker, isSecItem({ url }) ? null : "media"),
+    env.DB.prepare(ADD_SQL.request).bind(r.id, at, url, known?.pipeline ?? null, known?.item_id ?? null, key, title, ticker, to ? to.entity_name : null, f.why, f.want_score),
+    env.DB.prepare(ADD_SQL.event).bind(r.id, at, ctx.actor, page.read ? 1 : 0),
+    ...["coverage", "aux"].map((p) => env.DB.prepare(ADD_SQL.requeue(p)).bind(r.id)),
+  ]);
+  const after = await getRequest(env.DB, r.id, ctx.universe);
+  if (after.kind !== "miss") throw new Error("the article was not stored");
+  // The full text is kept beside the excerpt, as for any page read (DOC_STORE). Tied to this row's own excerpt; never throws.
+  if (excerpt && after.pipeline === "coverage") {
+    await keepFetched(env, [{ pipeline: "coverage", item_id: after.item_id, at, status, excerpt, title, cap: cut.cap,
+      doc: { kind: "page", text, heading, anchored: cut.anchored } }], now);
+  }
+  return { id: r.id };
+}
+
+// --- Grade again ------------------------------------------------------------------------------------
+async function gradeAgain(ctx, r, f) {
+  const { env } = ctx;
+  const row = r.item_id && r.pipeline ? await byId(env.DB, r.pipeline, r.item_id) : null;
+  // Already waiting for its new grade: a second tap changes nothing.
+  if (row && row.state !== "graded" && row.state !== "skipped" && row.grade_id) return { id: r.id, changed: false };
+  if (row?.state !== "graded") return refuse("Zenith has no grade for this yet", 409);
+  const at = nowIso(ctx.now), T = TABLE[r.pipeline];
+  const graded = `EXISTS (SELECT 1 FROM ${T} i WHERE i.id = ?5 AND i.state = 'graded')`;
+  // The old grade's id is recorded while the row still says graded; then the row goes back to pending, as a requeue does.
+  await env.DB.batch([
+    env.DB.prepare(`INSERT INTO ask_events (request_id, at, actor, event, detail_json)
+      SELECT ?1, ?2, ?3, 'grade_again', json_object('pipeline', ?4, 'item_id', i.id, 'grade_id', i.grade_id) FROM ${T} i WHERE i.id = ?5 AND i.state = 'graded'`)
+      .bind(r.id, at, ctx.actor, r.pipeline, r.item_id),
+    env.DB.prepare(`UPDATE ask_requests SET kind = 'grade', state = 'queued', outcome = 'adjusted', why = COALESCE(?3, why), want_score = COALESCE(?4, want_score),
+        updated_at = ?2 WHERE id = ?1 AND ${graded}`).bind(r.id, at, f.why, f.want_score, r.item_id),
+    env.DB.prepare(`UPDATE ${T} SET state = 'pending', claim_id = NULL, claimed_until = NULL, attempts = 0 WHERE id = ?1 AND state = 'graded'`).bind(r.item_id),
+  ]);
+  return { id: r.id };
+}
+
+// --- Settling ---------------------------------------------------------------------------------------
+// Grading gave up, or will at the next claim (the claims' own test). ?1 MAX_ATTEMPTS, ?2 now.
+const SPENT = `((i.state = 'skipped' AND i.skip_reason = 'grading_failed')
+  OR (i.state IN ('pending','claimed') AND i.attempts >= ?1 AND (i.claimed_until IS NULL OR i.claimed_until < ?2)))`;
+const openSql = (p) => `SELECT r.id, r.kind, r.item_id, i.state AS item_state, i.grade_id, ${p === "aux" ? "g.band" : "NULL"} AS band, ${SPENT} AS spent,
+    (SELECT json_extract(e.detail_json, '$.grade_id') FROM ask_events e WHERE e.request_id = r.id AND e.event = 'grade_again' ORDER BY e.id DESC LIMIT 1) AS old_grade
+  FROM ask_requests r LEFT JOIN ${TABLE[p]} i ON i.id = r.item_id${p === "aux" ? " LEFT JOIN aux_grades g ON g.id = i.grade_id" : ""}
+ WHERE r.state = 'queued' AND r.item_id IS NOT NULL AND r.pipeline = '${p}' ORDER BY r.id LIMIT ${SETTLE_MAX}`;
+const SETTLE_SQL = Object.freeze({ open: "SELECT DISTINCT pipeline FROM ask_requests WHERE state = 'queued' AND item_id IS NOT NULL",
+  coverage: openSql("coverage"), aux: openSql("aux") });
+
+// What became of one open request: null (still waiting), done, or stuck with a reason.
+function verdict(r) {
+  const stuck = (reason) => ({ state: "stuck", reason });
+  if (r.item_state == null) return stuck("gone");
+  if (r.item_state !== "graded") return r.spent ? stuck("grading_failed") : r.item_state === "skipped" ? stuck("left_out") : null;
+  if (r.kind === "grade") return r.grade_id !== r.old_grade ? { state: "done" } : stuck("not_graded");
+  // An Auxiliary grade "about a covered company" hides the card there, and an added article has no Coverage copy.
+  return r.band === "covered" ? stuck("covered") : { state: "done" };
+}
+
+// Closes the requests whose grade has landed, or will not. A re-grade that ran out of tries puts its row back to graded with
+// the grade it had, so its card never disappears. One indexed read when nothing is open, none with ASK off. Never throws.
+export async function settleAsk(env, now = Date.now()) {
+  if (!askOn(env)) return null;
+  const out = { open: 0, done: 0, stuck: 0 };
+  try {
+    const at = nowIso(now);
+    const pipes = ((await env.DB.prepare(SETTLE_SQL.open).all()).results || []).map((r) => r.pipeline).filter((p) => p === "coverage" || p === "aux");
+    for (const p of pipes) {
+      for (const r of (await env.DB.prepare(SETTLE_SQL[p]).bind(MAX_ATTEMPTS, at).all()).results || []) {
+        out.open++;
+        const v = verdict(r);
+        if (!v) continue;
+        const detail = { pipeline: p, item_id: r.item_id, ...(v.state === "done" ? { grade_id: r.grade_id } : { reason: v.reason }) };
+        await env.DB.batch([
+          env.DB.prepare("INSERT INTO ask_events (request_id, at, actor, event, detail_json) SELECT r.id, ?2, 'zenith', ?3, ?4 FROM ask_requests r WHERE r.id = ?1 AND r.state = 'queued'")
+            .bind(r.id, at, v.state, JSON.stringify(detail)),
+          ...(r.kind === "grade" && v.reason === "grading_failed"
+            ? [env.DB.prepare(`UPDATE ${TABLE[p]} AS i SET state = 'graded', skip_reason = NULL, claim_id = NULL, claimed_until = NULL
+                WHERE i.id = ?3 AND i.grade_id IS NOT NULL AND ${SPENT}`).bind(MAX_ATTEMPTS, at, r.item_id)] : []),
+          env.DB.prepare("UPDATE ask_requests SET state = ?2, outcome = CASE WHEN ?2 = 'stuck' THEN 'failed' ELSE outcome END, updated_at = ?3 WHERE id = ?1 AND state = 'queued'")
+            .bind(r.id, v.state, at),
+        ]);
+        out[v.state]++;
+      }
+    }
+  } catch (e) {
+    console.error("ask: settle failed", e?.name || "Error");
+  }
+  return out;
+}
+
+// --- Reads ------------------------------------------------------------------------------------------
+// A request with what its article says now.
+const REQUEST_SQL = `SELECT ${REQUEST_COLS.map((c) => `r.${c}`).join(", ")}, COALESCE(i.state, a.state) AS item_state, COALESCE(i.skip_reason, a.skip_reason) AS item_reason,
+    COALESCE(i.url, a.url) AS item_url, COALESCE(i.source_key, a.source_key) AS item_source, COALESCE(i.published, a.published) AS item_published,
+    COALESCE(i.nm_first_seen, a.nm_first_seen) AS item_seen, COALESCE(g.score, ag.score) AS score, COALESCE(g.band, ag.band) AS band, ag.covered_ticker
+  FROM ask_requests r LEFT JOIN items i ON r.pipeline = 'coverage' AND i.id = r.item_id LEFT JOIN grades g ON g.id = i.grade_id
+  LEFT JOIN aux_items a ON r.pipeline = 'aux' AND a.id = r.item_id LEFT JOIN aux_grades ag ON ag.id = a.grade_id WHERE r.universe_id = ?1`;
+
+// The article's card, with the label in force on it.
+function cardSql(p, live, owner) {
+  const cols = `i.id AS item_id, COALESCE(i.headline, i.title) AS title, i.title AS orig_title, i.headline_tag, i.url, i.source_key, i.nm_first_seen,
+      g.score, g.band, g.event_type, g.why, g.read_source, f.label${owner ? ", f.owner_score" : ""}`;
+  return p === "aux"
+    ? `SELECT ${cols}, COALESCE(g.entity, i.entity_name) AS entity_name, i.entity_key, i.status FROM aux_items i LEFT JOIN aux_grades g ON g.id = i.grade_id
+      LEFT JOIN aux_feedback f ON f.id = (SELECT MAX(x.id) FROM aux_feedback x WHERE x.item_id = i.id${andLive(live, "x", "aux")}) WHERE i.id = ?1`
+    : `SELECT ${cols}, i.ticker, g.ticker AS grade_ticker, i.role FROM items i LEFT JOIN grades g ON g.id = i.grade_id
+      LEFT JOIN feedback f ON f.id = (SELECT MAX(x.id) FROM feedback x WHERE x.item_id = i.id AND x.ticker = COALESCE(g.ticker, i.ticker)${andLive(live, "x", "coverage")}) WHERE i.id = ?1`;
+}
+
+// What the Ask page draws: { recent: [request...], current: { request, asked, card, stuck, canAdd } | null }.
+export async function askPage(env, { id = null, who = null } = {}) {
+  const universe = universeOf(who);
+  const numbered = async (list) => (await asNow(env, list)).map((r) => ({ ...r, number: requestNumber(env, r.id) }));
+  const recent = await numbered((await env.DB.prepare(`${REQUEST_SQL} ORDER BY r.id DESC LIMIT ${RECENT}`).bind(universe).all()).results || []);
+  const stored = Number.isSafeInteger(id) && id > 0 ? await getRequest(env.DB, id, universe) : null;
+  if (!stored) return { recent, current: null };
+  const [r] = await numbered([stored]);
+  const events = (await env.DB.prepare("SELECT event, detail_json FROM ask_events WHERE request_id = ?1 ORDER BY id DESC LIMIT 50").bind(id).all()).results || [];
+  const detail = (name) => parse(events.find((e) => e.event === name)?.detail_json);
+  const asked = detail("asked");
+  const card = r.item_id && r.pipeline && r.item_state && r.item_state !== "skipped"
+    ? await env.DB.prepare(cardSql(r.pipeline, labelRemoveOn(env), ownerGradesOn(env))).bind(r.item_id).first() : null;
+  return { recent, current: { request: r, asked, card, stuck: r.state === "stuck" ? detail("stuck").reason || null : null, canAdd: canAdd(r, asked) } };
+}
+
+// GET /v1/ask?since=<ISO>: the requests changed since then (without it, the last 200), oldest first, each with its events.
+// more: the list stopped at its limit; ask again from the last row's updated_at.
+export async function askRoute(env, url, who) {
+  if (!askOn(env)) return json({ error: "not found" }, 404);
+  const raw = url.searchParams.get("since");
+  const since = raw ? Date.parse(raw) : NaN;
+  if (raw && !Number.isFinite(since)) return json({ error: "since must be a date" }, 400);
+  const universe = universeOf(who);
+  const rows = (raw ? await env.DB.prepare(`${REQUEST_SQL} AND r.updated_at >= ?2 ORDER BY r.updated_at, r.id LIMIT ${LIST_MAX + 1}`).bind(universe, nowIso(since)).all()
+    : await env.DB.prepare(`SELECT * FROM (${REQUEST_SQL} ORDER BY r.id DESC LIMIT 200) ORDER BY id`).bind(universe).all()).results || [];
+  const list = rows.slice(0, LIST_MAX);
+  const events = new Map(list.map((r) => [r.id, []]));
+  if (list.length) {
+    const all = (await env.DB.prepare("SELECT request_id, at, actor, event, detail_json FROM ask_events WHERE request_id IN (SELECT value FROM json_each(?1)) ORDER BY id")
+      .bind(JSON.stringify(list.map((r) => r.id))).all()).results || [];
+    for (const e of all) events.get(e.request_id).push({ at: e.at, actor: e.actor, event: e.event, detail: parse(e.detail_json) });
+  }
+  return json({ now: nowIso(), more: rows.length > LIST_MAX, requests: list.map((r) => ({ number: requestNumber(env, r.id), ...r, events: events.get(r.id) })) });
+}

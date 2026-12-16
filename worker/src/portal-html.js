@@ -201,6 +201,7 @@ export function sourceLabel(key, { status = null, role = null } = {}) {
   const raw = String(key ?? "");
   const k = raw.toLowerCase();
   if (!k) return "";
+  if (k === "ask_added") return "Added by you"; // an article added on the Ask tab (ask.js)
   if (k.startsWith("edgar_") || /(^|_)sec(_|$)/.test(k)) return "SEC filing";
   if (k.startsWith("fpds_")) return "Federal contracts";
   if (k.startsWith("fedreg_") || k.startsWith("drv_fedreg")) return "Federal Register";

@@ -11,6 +11,7 @@
 import test, { mock } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { withOldAuxOrder } from "./helpers/aux-order.js";
 import { readFileSync } from "node:fs";
 import { loadWorkerModule, sessionEnv, sessionCookie, spyDb, TOKENS, ORIGIN, UA } from "./helpers/portal.js";
 
@@ -168,7 +169,7 @@ async function digests(value, paths) {
       if (value !== undefined) env.RAISE_LIFT = value;
       const r = isToday ? await openToday(env, p0) : await getV1(env, p0.replace("TICKER", CT));
       assert.equal(r.status, 200, `${p0}: ${r.text.slice(0, 200)}`);
-      out[p0] = isToday ? { sql: sha(spy.seen.join("\n;\n")), body: sha(mainOf(r.text)) } : { sql: sha(norm(spy.seen.join("\n;\n"))), body: sha(norm(r.text)) };
+      out[p0] = isToday ? { sql: sha(spy.seen.join("\n;\n")), body: sha(mainOf(r.text)) } : { sql: sha(norm(withOldAuxOrder(spy.seen.join("\n;\n")))), body: sha(norm(r.text)) };
     }
     return out;
   });

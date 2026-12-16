@@ -84,6 +84,7 @@ A new behaviour behind a switch (a Worker secret or var, for example `ROUTE_NAME
 - `npm test` rewrites `worker/src/rubric.generated.js`, `calendar.generated.js` and `relations.generated.js`. Commit them with the rubric change that caused them.
 - Plain Node cannot load Worker modules that import JSON: call `hookJsonImports()` from `test/helpers/worker-env.js` (or `scripts/json-import-hook.mjs`) first.
 - Never roll back the Worker while a golden-set replay is armed, because a replay whose rubric version is no longer bundled is aborted (`worker/src/replay.js`).
+- A negative `nm_rowid` is an article added on the Ask tab (`worker/src/ask.js`, source key `ask_added`), never a collected row: code that counts or orders by `nm_rowid` must allow for it, and Auxiliary lists order by `auxOrderSql` in `worker/src/dup-fold.js`, not by `nm_rowid`.
 - The local app talks to whichever Worker `app/.streamlit/secrets.toml` names. A label saved there is a permanent row in a sealed label table: do not save labels when checking a change.
 
 ## If you are changing a private copy of Zenith

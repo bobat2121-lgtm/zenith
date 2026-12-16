@@ -8,6 +8,7 @@
 import test, { mock } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { withOldAuxOrder } from "./helpers/aux-order.js";
 import { hookJsonImports, zenithDb, newsDb, TOKENS } from "./helpers/worker-env.js";
 
 hookJsonImports();
@@ -137,7 +138,7 @@ async function offDigests() {
         const db = spy(env.DB);
         const r = await get({ ...env, DB: db }, p);
         assert.equal(r.status, 200, `${p}: ${r.text}`);
-        out[p0] = { sql: sha(norm(db.seen.join("\n;\n"))), body: sha(norm(offBody(r.text))), n: JSON.parse(r.text).items.length };
+        out[p0] = { sql: sha(norm(withOldAuxOrder(db.seen.join("\n;\n")))), body: sha(norm(offBody(r.text))), n: JSON.parse(r.text).items.length };
       }
     }
     return out;

@@ -5,6 +5,7 @@
   {"name": "ADMIN_TOKEN", "kind": "secret", "owner_default": null, "copy_value": "made"},
   {"name": "ANSWER_KEY", "kind": "var", "owner_default": "on", "copy_value": null},
   {"name": "APP_TOKEN", "kind": "secret", "owner_default": null, "copy_value": "made"},
+  {"name": "ASK", "kind": "var", "owner_default": "off", "copy_value": "on"},
   {"name": "AUX_TEXT_PER_TICK", "kind": "var", "owner_default": "4", "copy_value": null},
   {"name": "AUX_TEXT_PRESS", "kind": "var", "owner_default": "0", "copy_value": null},
   {"name": "AUX_TEXT_SHOW", "kind": "var", "owner_default": "0", "copy_value": null},

@@ -37,6 +37,9 @@ import { logoRoute } from "./portal-logo.js"; // Eclipse: approved logos (GET /p
 // Earnings summaries (switch EARNINGS): the list and event pages; the read and action handlers arrive as deps.earnings.
 import { earningsView } from "./portal-earnings.js";
 import { earningsOn } from "./earnings-mode.js";
+// The Ask tab (switch ASK): its reads and its POST handler (ask.js) arrive as deps.ask.
+import { askView } from "./portal-ask.js";
+import { askOn } from "./ask-mode.js";
 
 // One line per view; each later part replaces its own line (and adds one import).
 export const VIEWS = {
@@ -55,6 +58,7 @@ export const VIEWS = {
   recs: recsView,
   earnings: earningsView,
   alerts: alertsView,
+  ask: askView,
 };
 
 // Every path the portal serves: { method, path } plus how it is handled. A path
@@ -76,6 +80,7 @@ export const ROUTES = [
   { method: "GET", path: "/p/recs", view: "recs" },
   { method: "GET", path: "/p/earnings", view: "earnings", earnings: "page" },
   { method: "GET", path: "/p/alerts", view: "alerts", alerts: true },
+  { method: "GET", path: "/p/ask", view: "ask", ask: "page" },
   { method: "GET", path: "/p/logo", logo: true },
   { method: "GET", path: "/p/logo/:key", logo: true },
   { method: "POST", path: "/p/api/feedback", api: "coverage" },
@@ -83,6 +88,7 @@ export const ROUTES = [
   { method: "POST", path: "/p/api/label-remove", remove: true }, // LABEL_REMOVE: the Remove label control (label-remove.js)
   { method: "POST", path: "/p/api/recs/decide", recs: "decide" },
   { method: "POST", path: "/p/api/earnings", earnings: "action" },
+  { method: "POST", path: "/p/api/ask", ask: "submit" },
   { method: "GET", path: "/p/api/push/key", push: "key" },
   { method: "POST", path: "/p/api/push/subscribe", push: "subscribe" },
   { method: "POST", path: "/p/api/push/state", push: "state" },
@@ -247,7 +253,7 @@ async function pair(request, env, url, auth, deps, now) {
   if (auth.mode !== "session") return notFound();
   const nonce = newNonce();
   const done = (body) => htmlResponse(page({ title: "Pair a device", active: "", body, nonce, mode: auth.mode, recs: deps.recsOn === true,
-    earnings: earningsOn(env) }), nonce);
+    earnings: earningsOn(env), ...(askOn(env) ? { ask: true } : {}) }), nonce);
   if (request.method !== "POST") {
     const res = done(html`<p>A pairing code signs in one more device (for example this phone's home-screen app). It works once, for 10 minutes.</p>
 <form class="pair" method="post" action="${ROUTES.find((x) => x.pair).path}"><button type="submit">Make a pairing code</button></form>`);
@@ -463,6 +469,35 @@ async function earningsPost(request, url, auth, deps) {
   return messagePage("Not saved", `Not saved: ${err}`, res.status, { link: [back, "Back"] });
 }
 
+// --- Ask (switch ASK; the router answers an unknown path while it is off) ---------------------------------------
+// A native form or JSON, the same 8 KiB cap. Only the keys below are passed on; the handler (ask.js askSubmit, as
+// deps.ask.submit) checks each. A form goes back to its request's page, which draws the stored answer.
+const ASK_KEYS = ["kind", "input", "request_id", "ticker", "entity", "title", "why", "want_score"];
+async function askPost(request, url, auth, deps) {
+  if (!sameOrigin(request, url)) return forbiddenJson();
+  const type = contentType(request);
+  if (!type) return unsupported();
+  const { raw: read, tooLarge } = await readEarningsBody(request, type);
+  if (tooLarge || !read) {
+    const [why, status] = tooLarge ? ["body over 8 KB", 413] : [type === "form" ? "unreadable form" : "body must be JSON", 400];
+    return type === "form" ? messagePage("Not sent", `Not sent: ${why}.`, status, { link: [pathOf("ask"), "Back"] }) : jsonP({ error: why }, status);
+  }
+  if (typeof deps.ask?.submit !== "function") return jsonP({ error: "ask unavailable" }, 500);
+  const body = Object.fromEntries(ASK_KEYS.filter((k) => read[k] !== undefined).map((k) => [k, read[k]]));
+  const back = /^\d{1,15}$/.test(String(body.request_id ?? "")) ? `${pathOf("ask")}?r=${body.request_id}` : pathOf("ask");
+  let res, out;
+  try {
+    res = await deps.ask.submit(body, await whoForPortal(auth, request));
+    if (type === "json") return withPortalHeaders(res);
+    out = await res.json();
+  } catch {
+    console.error("portal view failed", "ask-submit");
+    return type === "form" ? errorPage() : jsonP({ error: "not sent" }, 500);
+  }
+  if (res.status >= 200 && res.status < 300) return redirect(`${pathOf("ask")}?r=${out.request.id}`, 303);
+  return messagePage("Not sent", `Not sent: ${out.error || `HTTP ${res.status}`}.`, res.status, { link: [back, "Back"] });
+}
+
 // --- Views --------------------------------------------------------------------------
 async function renderView(name, request, env, url, auth, deps, now) {
   const view = VIEWS[name];
@@ -471,7 +506,7 @@ async function renderView(name, request, env, url, auth, deps, now) {
   let res;
   try {
     const vctx = { env, url, request, auth, who: await whoForPortal(auth, request), tickers: deps.tickers || [], muted: deps.muted, wide: deps.wide, now, nonce,
-      recsOn: deps.recsOn === true, grade: deps.ownerOn === true ? ownerScale() : null, feeds: deps.feeds || null, earnings: deps.earnings || null,
+      recsOn: deps.recsOn === true, grade: deps.ownerOn === true ? ownerScale() : null, feeds: deps.feeds || null, earnings: deps.earnings || null, ask: deps.ask || null,
       pushReady: typeof deps.pushReady === "function" ? deps.pushReady : null,
       // LABEL_REMOVE: only the REMOVE_VIEWS get the control (and the page its style and script); absent elsewhere.
       ...(removeHere ? { remove: true } : {}) };
@@ -480,6 +515,8 @@ async function renderView(name, request, env, url, auth, deps, now) {
     // head and rail: the feed tabs' For You / Latest switch and their right rail (counts and Next up).
     const doc = page({ title: out?.title, active: out?.active ?? name, body: out?.body, nonce, mode: auth.mode,
       recs: deps.recsOn === true, head: out?.head || "", rail: out?.rail || "", now, earnings: earningsOn(env), copy: deps.copy || null, ...(removeHere ? { remove: true } : {}),
+      // ASK on: the Ask tab, and its style on the Ask page.
+      ...(askOn(env) ? { ask: true } : {}),
       // Phone alerts: the More link while push is on; the settings style and script on /p/alerts only.
       ...(pushOn(env) ? { alerts: true, ...(name === "alerts" ? { alertsPage: true } : {}) } : {}) });
     res = htmlResponse(request.method === "HEAD" ? null : doc, nonce, status);
@@ -499,6 +536,7 @@ async function renderView(name, request, env, url, auth, deps, now) {
 // list, records.js wideNetListSql), ctx, now?, fetchImpl?, recDecide(body, who)?, recsOn?, ownerOn?,
 //         feeds? { coverage(qs), aux(qs) } (the /v1/feed and /v1/aux/feed handlers, for the Coverage and Auxiliary tabs),
 //         earnings? { get(qs), action(body, who) } (the GET /v1/earnings read handler and the owner-action handler),
+//         ask? { page({ id, who }), submit(body, who) } (the Ask tab's reads and its POST handler, ask.js),
 //         pushKick()? (phone alerts: sends queued tests now, through ctx.waitUntil),
 //         pushReady()? (phone alerts: whether the sending keys are complete, push.js pushReady; the settings page says so),
 //         copy? (the id of the analyst's copy this Worker is; null or absent: not a copy),
@@ -534,6 +572,8 @@ export async function portal(request, env, url, deps = {}) {
   if (!hits.length) return notFound();
   // EARNINGS off: the earnings paths answer as an unknown path, for every method, with no statement.
   if (hits.some((h) => h.r.earnings) && !earningsOn(env)) return notFound();
+  // ASK not on: the Ask paths answer as an unknown path, for every method, with no statement.
+  if (hits.some((h) => h.r.ask) && !askOn(env)) return notFound();
   // Push off: /p/alerts answers as an unknown path, for every method, with no statement.
   if (hits.some((h) => h.r.alerts) && !pushOn(env)) return notFound();
   const method = request.method === "HEAD" ? "GET" : request.method;
@@ -553,6 +593,7 @@ export async function portal(request, env, url, deps = {}) {
   if (r.remove) return labelRemove(request, url, auth, deps);
   if (r.recs) return recsDecide(request, url, auth, deps);
   if (r.earnings === "action") return earningsPost(request, url, auth, deps);
+  if (r.ask === "submit") return askPost(request, url, auth, deps);
   // Phone alerts: a queued test is sent in this request through ctx.waitUntil (deps.pushKick, index.js).
   if (r.push) {
     return pushRoute(r.push, request, env, url, auth, { now, kick: typeof deps.pushKick === "function" ? deps.pushKick : null,

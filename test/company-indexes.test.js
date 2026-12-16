@@ -186,6 +186,8 @@ test("T23 plan record: existing queries keep their indexes; none becomes a SCAN 
   before.exec("ALTER TABLE items ADD COLUMN named_via TEXT");
   // LABEL_REMOVE (migration 0053, on by default): the feeds' label reads name label_removals; the before-0023 schema gets it.
   before.exec(readFileSync(new URL("../worker/migrations/0053_label_removals.sql", import.meta.url), "utf8"));
+  // The aux feed's order (migration 0061) names aux_items.order_rowid; the before-0023 schema gets the column (no index).
+  before.exec("ALTER TABLE aux_items ADD COLUMN order_rowid INTEGER");
   // The real statements of existing code, captured from a run on the migrated fixture.
   const rec = recorder(after);
   await auxFeed({ DB: rec }, new URL("https://example.com/v1/aux/feed?entity=Test%20Co"));

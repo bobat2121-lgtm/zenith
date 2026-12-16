@@ -16,6 +16,7 @@
 import test, { mock } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { withOldAuxOrder } from "./helpers/aux-order.js";
 import { readFileSync } from "node:fs";
 import { loadWorkerModule, sessionEnv, sessionCookie, TOKENS, ORIGIN, UA } from "./helpers/portal.js";
 
@@ -178,7 +179,7 @@ async function viewDigests(extra) {
       const r = isToday ? await openToday(env, p) : await call(env, "GET", p.replace("TICKER", CT));
       assert.equal(r.status, 200, `${p}: ${r.text.slice(0, 200)}`);
       const sql = env.DB.log.map(([s]) => (Array.isArray(s) ? "batch" : s)).join("\n;\n");
-      out[p] = { sql: sha(norm(sql)), body: sha(norm(isToday ? mainOf(r.text) : r.text)) };
+      out[p] = { sql: sha(norm(withOldAuxOrder(sql))), body: sha(norm(isToday ? mainOf(r.text) : r.text)) };
     }
     return out;
   });

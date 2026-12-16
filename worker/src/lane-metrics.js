@@ -1,7 +1,7 @@
 // Lane metrics for the side-by-side report (scripts/lane-report.mjs). Pure:
 // no fetch, no D1 handle, nothing from delivery.js or discord.js, and every
-// statement in LANE_SQL is a read with a LIMIT. Nothing the Worker bundles
-// imports this file; it runs on the integrator's machine only.
+// statement in LANE_SQL is a read with a LIMIT. It runs on the integrator's
+// machine; the Worker uses only pagePublished (ask.js).
 //
 // It names no source key, ticker or title. Every private value (the Bing key
 // list, the pattern check, the rows themselves) arrives as input and every
