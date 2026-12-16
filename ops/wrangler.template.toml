@@ -1,0 +1,24 @@
+# The config of zenith-ops, the alarm checker (ops/src/). scripts/ops/build.mjs fills the {{places}} and writes the result
+# into a private folder outside every repo; nothing is ever deployed from this file. It has no public address: no
+# workers.dev host, no preview hosts and no route, and fetch answers 404.
+# Never put the main Worker's name or database ids here. The built config names the main Worker once, as a binding, and
+# never a database of any Zenith (test/ops-build.test.js).
+name = "zenith-ops"
+main = "src/main.js"
+compatibility_date = "2026-07-09"
+workers_dev = false
+preview_urls = false
+
+[triggers]
+crons = ["*/5 * * * *"]
+
+# Its own database and no other: which Zenith is watched, what is wrong, the notices sent.
+[[d1_databases]]
+binding = "DB"
+database_name = "zenith-ops-db"
+database_id = "{{OPS_DB_ID}}"
+migrations_dir = "migrations"
+
+# Each Zenith, by a private service binding that says who is asking (worker/src/ops-entry.js). Its token is a secret,
+# TOKEN_MAIN or TOKEN_A00.
+{{TARGETS}}

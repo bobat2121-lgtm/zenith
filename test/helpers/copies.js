@@ -74,4 +74,4 @@ export function varsOf(dir) {
 }
 
 // Plainly fake tokens: 43 characters, as the real ones are.
-export const FAKE_TOKENS = Object.fromEntries(["ADMIN", "GRADER", "APP", "FEED"].map((n) => [`${n}_TOKEN`, `fake-${n.toLowerCase()}-token-for-tests-only`.padEnd(43, "0")]));
+export const FAKE_TOKENS = Object.fromEntries(["ADMIN", "GRADER", "APP", "FEED", "OPS"].map((n) => [`${n}_TOKEN`, `fake-${n.toLowerCase()}-token-for-tests-only`.padEnd(43, "0")]));

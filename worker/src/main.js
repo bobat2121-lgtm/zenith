@@ -5,3 +5,4 @@ import { guardWorker } from "./copy-guard.js";
 
 export default guardWorker(index);
 export { PortalEntry } from "./gate-entry.js";
+export { OpsEntry } from "./ops-entry.js"; // zenith-ops, the alarm checker; dark until OPS_TOKEN is set

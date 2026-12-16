@@ -65,6 +65,7 @@
   {"name": "MORE_VIEW", "kind": "var", "owner_default": "off", "copy_value": null},
   {"name": "NEAR_MISS", "kind": "var", "owner_default": "on", "copy_value": null},
   {"name": "NOT_SHOWN", "kind": "var", "owner_default": "on", "copy_value": null},
+  {"name": "OPS_TOKEN", "kind": "secret", "owner_default": null, "copy_value": "made"},
   {"name": "OWNER_GRADES", "kind": "var", "owner_default": "off", "copy_value": null},
   {"name": "OWNER_NUMBER", "kind": "var", "owner_default": "off", "copy_value": "off"},
   {"name": "PORTAL_MODE", "kind": "var", "owner_default": null, "copy_value": null},

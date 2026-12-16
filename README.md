@@ -210,3 +210,27 @@ any of it: with `FEED_PULL` unset there is no statement, request or log line.
   removes onboarding sources the file no longer lists, and `--restore-removed` brings back those it lists again, with
   what they published meanwhile. A run with either flag reads the live feed database even without `--apply`, so only the
   integrating session runs it.
+
+### Alarms about Zenith itself (`ops/`)
+
+A small private Worker, `zenith-ops`, asks every Zenith each five minutes how it is doing and sends an alarm to the main
+Zenith's phones when one needs a look. It has no public address (`fetch` answers 404), its own database
+`zenith-ops-db`, and no binding to any Zenith's database: it sees counts and times, never an article, a grade or a note.
+
+- **In every Zenith**, only while the secret `OPS_TOKEN` is set: `OpsEntry` (`worker/src/ops-entry.js`) answers `health`
+  (`ops-health.js`) and `alert` (`ops-alert.js`) for a caller with the right binding props and token, after the copy guard;
+  each cron writes a heartbeat in `meta` (`ops_beat:tick`, `am`, `pm`, `week`, `since`); `/p/alerts` has the choice
+  "Operations", on by default. Unset, nothing changes and every call gets null.
+- **Alarms** (`ops/src/rules.js`, limits included): items wait and nothing was graded for an hour, a covered source is
+  late, a copy's feed is over 5 minutes old or has sources its build lacks, a cron stopped, no answer twice. One cause gives
+  one alarm. It is told at once, after 1 hour, after 4 more, then every 12; two good checks close it, told once. An
+  analyst's own copy is told only that its own grading stopped.
+- **Nothing arrives while push is off** (`PUSH_ENABLED`, the keys, a phone with alerts on): the notice is kept and tried at
+  each check. If `zenith-ops` itself stops asking for 20 minutes, the main Worker's full tick says so.
+- **Each Zenith has a switch**, a row in `ops_targets` (`main` or a copy's id): `off`, `dry` (judged and logged, nothing sent;
+  also when there is no row) or `on`.
+- **Build and deploy**: `node scripts/ops/build.mjs --folder=<dir> [--apply]`, from a private folder beside the copies'
+  folders. Every Zenith it names must already run a version with `OpsEntry`. `--main-token` is a step of its own: it sets
+  `OPS_TOKEN` on the main Worker. Before rolling a Zenith back to a version without `OpsEntry`, take its binding out.
+- `node scripts/copy/isolation-live.mjs --copy=a00 --folder=<dir> --with=a99 --with-folder=<dir>` checks on the two made-up
+  copies, over HTTP, that nothing of one reaches the other. It leaves a label behind, so it takes no other copy.

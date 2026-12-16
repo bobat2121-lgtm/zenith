@@ -67,3 +67,6 @@ database_id = "d9217220-a23b-4715-b4ab-c7ddd057415c"
 # refuses every one-time code without it.
 # Optional setting ASK (on | off; unset = off): the portal's Ask tab and GET /v1/ask (worker/src/ask.js). Needs migration
 # 0061. Turn it off only once no 'grade' request in ask_requests is still 'queued'.
+# Optional secret OPS_TOKEN (unset = off): the alarm checker zenith-ops (ops/) may ask this Worker for counts and times and
+# send alarms about Zenith itself to its phones, over a private service binding (src/ops-entry.js OpsEntry). Set by
+# scripts/ops/build.mjs --main-token. Unset: no heartbeat, no statement, no choice on /p/alerts, and every call gets null.

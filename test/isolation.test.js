@@ -224,6 +224,31 @@ test("wrong keys: the feed answers nothing to a copy with the other's token or n
   assert.equal(p.a00.dbs.NEWS.rows("SELECT COUNT(*) AS n FROM items WHERE pool_id = ?", item)[0].n, 1, "its own token and connection do");
 });
 
+test("wrong keys: the alarm checker's door answers one copy's token and name only, says nothing anyone wrote, and opens for no mix of the two", async () => {
+  for (const copy of COPIES) {
+    const c = pair[copy], other = pair[otherOf(copy)];
+    const was = COPIES.map((x) => snapshot(pair[x].dbs));
+    const { OpsEntry } = await c.imp("main.js"), { opsHealth } = await c.imp("ops-health.js");
+    const { makeGuard } = await c.imp("copy-guard.js"), { BUILD_COPY_ID } = await c.imp("copy-id.generated.js");
+    const door = (env, name) => new OpsEntry({ props: { client: "zenith-ops", copy: name } }, env);
+    const line = { copy: other.copy, kind: "grading_stalled", state: "open", n: 1, minutes: 60 };
+    const right = await door(c.env, copy).health({ token: c.env.OPS_TOKEN });
+    assert.equal(right.copy, copy);
+    assert.ok(right.sources.followed > 0 && right.grading.graded_at);
+    for (const x of COPIES) assert.deepEqual(marksIn(x, JSON.stringify(right)), []);
+    for (const [env, name, token] of [[c.env, copy, other.env.OPS_TOKEN], [c.env, other.copy, c.env.OPS_TOKEN], [c.env, other.copy, other.env.OPS_TOKEN]]) {
+      assert.equal(await door(env, name).health({ token }), null);
+      assert.equal(await door(env, name).alert({ token, id: 1, lines: [{ ...line, copy }] }), null);
+    }
+    assert.equal(await door(c.env, copy).alert({ token: c.env.OPS_TOKEN, id: 1, lines: [line] }), null, "an alarm about the other");
+    // A guard that has not answered yet, on a database or a mirror of the other.
+    for (const over of [{ DB: other.env.DB }, { NEWS: other.env.NEWS }]) {
+      assert.equal(await opsHealth({ ...c.env, ...over }, { client: "zenith-ops", copy }, { token: c.env.OPS_TOKEN }, { guard: makeGuard(BUILD_COPY_ID).copyGuard }), null);
+    }
+    assert.deepEqual(COPIES.map((x, i) => changedTables(was[i], snapshot(pair[x].dbs))), [[], []]);
+  }
+});
+
 // --- The looks above can fail --------------------------------------------------------------------------------------------------
 test("a feed that does not ask who is calling is found", async () => {
   const right = FEED_SQL.subs;

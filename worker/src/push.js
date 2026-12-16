@@ -13,6 +13,8 @@
 //               the alert was made; one push_alert_sends row per (alert, device) is the claim, so a device gets an alert
 //               once. 404/410 revoke the device; 429, 5xx and timeouts retry at +1, +5 minutes (3 attempts).
 //   tests       queued test notifications, each to its own person's devices.
+// A sixth choice, ops_alarm, has no feed and no candidates: ops-alert.js writes its rows and sends them (scope ops), and a
+// tick's own sweep sends one it meets first. It exists only while OPS_TOKEN is set.
 // Callable from the cron's full and minute ticks (index.js ARRIVALS and GRADED hooks: right after each ingest, scope
 // coverage or aux, and once more at the end of the tick, scope all) and from the grade-submit requests (GRADED, scope
 // coverage-graded or aux-graded, through ctx.waitUntil), every minute and at once:
@@ -26,7 +28,7 @@
 // alerts items that arrive from then on (push_want_<category> in meta: the arrival cursor when it was turned on), so a
 // grade never sends "New" for an item that was already on Latest.
 // Logs (written by the caller) carry counts only: never an item, a title, an endpoint, a key or a JWT.
-import { pushOn, allowedEndpoint, PUSH_SUBS_PER_ACTOR } from "./push-routes.js";
+import { pushOn, allowedEndpoint, PUSH_SUBS_PER_ACTOR, OPS_ALARM } from "./push-routes.js";
 import { sendPush, vapidKeysMatch, validSubject } from "./webpush.js";
 import { feedQuery } from "./portal-feed.js";
 import {
@@ -37,7 +39,7 @@ import {
 export { PUSH_FRESH_HOURS, PUSH_MAX_LAG_HOURS } from "./push-rules.js";
 export const PUSH_TESTS_PER_TICK = 3;
 export const PUSH_TEST_MAX_AGE_MINUTES = 60;
-export const SCOPES = Object.freeze(["coverage", "aux", "coverage-graded", "aux-graded", "tests", "all"]);
+export const SCOPES = Object.freeze(["coverage", "aux", "coverage-graded", "aux-graded", "tests", "ops", "all"]);
 const SCAN_LIMIT = 500;
 const RELEASE_LIMIT = 200;
 const DUE_LIMIT = 50;
@@ -118,6 +120,9 @@ export const SQL = {
     ON CONFLICT (universe_id, category, item_id) DO NOTHING`,
   due: `SELECT id, category, item_id, story_ids, payload, payload_score, attempts, created_at FROM push_alerts
     WHERE status IN ('pending','partial') AND next_at <= ?1 AND created_at >= ?2 ORDER BY next_at, id LIMIT ${DUE_LIMIT}`,
+  // Scope ops: the alarms about Zenith itself and nothing else.
+  dueOps: `SELECT id, category, item_id, story_ids, payload, payload_score, attempts, created_at FROM push_alerts
+    WHERE status IN ('pending','partial') AND next_at <= ?1 AND created_at >= ?2 AND category = '${OPS_ALARM}' ORDER BY next_at, id LIMIT ${DUE_LIMIT}`,
   lease: "UPDATE push_alerts SET lease = ?1, next_at = ?2 WHERE id = ?3 AND status IN ('pending','partial') AND next_at <= ?4",
   renew: "UPDATE push_alerts SET next_at = ?1 WHERE id = ?2 AND lease = ?3",
   // Alerts decided before ?1 and still not finished are never sent: 'sent' when a device already got them, else 'stale'.
@@ -149,6 +154,9 @@ export const SQL = {
     ORDER BY id LIMIT ${PUSH_SUBS_PER_ACTOR}`,
   cleanup: "DELETE FROM push_watch WHERE until_at < ?",
 };
+
+// The topic and the notification tag of an alarm about Zenith itself: never an item's ("c12", "a12").
+export const opsTopic = (id) => `ops${Number(id)}`;
 
 // The tick-side switch: pushOn, a matching private key and a subject. No statement, no network.
 export async function pushReady(env) {
@@ -202,7 +210,7 @@ async function loadDevices(env) {
     if (!by.has(r.id)) by.set(r.id, { id: r.id, created_at: r.created_at, rows: [] });
     if (r.category) by.get(r.id).rows.push(r);
   }
-  return [...by.values()].slice(0, DEVICES_MAX).map((d) => ({ id: d.id, created_at: d.created_at, prefs: prefsOf(d.rows) }));
+  return [...by.values()].slice(0, DEVICES_MAX).map((d) => ({ id: d.id, created_at: d.created_at, prefs: prefsOf(d.rows, env) }));
 }
 
 // The Latest marks: set to the arrival cursor this run started from when a device first wants the category, cleared when
@@ -332,8 +340,8 @@ async function decide(env, deps, cat, now, clock, counts) {
 
 // Step 5: send the due alerts. Every lease and claim time is the run's clock at that moment, never the run's start.
 // over() is true once the run has used its time budget (a grade-submit run): no new send starts, the rest wait.
-async function sendDue(env, devices, { fetchImpl, counts, clock, sendCap, over }) {
-  const due = await all(env, SQL.due, iso(clock()), iso(clock() - PUSH_SEND_MAX_MINUTES * MIN));
+async function sendDue(env, devices, { fetchImpl, counts, clock, sendCap, over, due: dueSql = SQL.due }) {
+  const due = await all(env, dueSql, iso(clock()), iso(clock() - PUSH_SEND_MAX_MINUTES * MIN));
   if (!due.length) return;
   const day = new Map((await all(env, SQL.dayCounts, utcDayStart(clock()))).map((r) => [Number(r.sub_id), Number(r.n) || 0]));
   let budget = sendCap;
@@ -388,7 +396,7 @@ async function sendDue(env, devices, { fetchImpl, counts, clock, sendCap, over }
       }
       budget--;
       const payload = JSON.parse((d.prefs[SHOW_SCORE] === 1 && a.payload_score) || a.payload);
-      const status = await sendOne(env, sub, payload, { fetchImpl, now: clock(), topic: topicOf(a.category, a.item_id), counts });
+      const status = await sendOne(env, sub, payload, { fetchImpl, now: clock(), topic: a.category === OPS_ALARM ? opsTopic(a.item_id) : topicOf(a.category, a.item_id), counts });
       await run(env, SQL.sent, status, iso(clock()), a.id, d.id);
       day.set(d.id, (day.get(d.id) || 0) + 1);
     }
@@ -457,6 +465,12 @@ export async function pushTick(env, deps, { now, scope = "all", fetchImpl = glob
   if (scope === "tests") {
     await sendTests(env, now, opts);
     return { status: "ok", scope, tests: counts.tests, revoked: counts.revoked };
+  }
+  // An alarm about Zenith itself (ops-alert.js) is sent without the steps below: the resume guard would expire it when the
+  // cron has been dead for hours, which is when it is needed.
+  if (scope === "ops") {
+    await sendDue(env, await loadDevices(env), { ...opts, due: SQL.dueOps });
+    return { status: "ok", scope, ...counts };
   }
   // Step 1: the resume guard. Missing cursors, or a gap over PUSH_RESUME_MINUTES, start from now (no backlog): every
   // alert decided before the gap and not finished is never sent.
