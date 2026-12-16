@@ -1079,10 +1079,14 @@ const ICON = {
 const navLink = (active, icons = false) => ([key, label, href]) => html`<a href="${href}"${key === active ? html` aria-current="page"` : ""}>${
   icons && ICON[key] ? ICON[key] : ""}${label}</a>`;
 
-function footer(mode) {
+function footer(mode, copy) {
   if (mode === "access") return html`<footer>Signed in through Access</footer>`;
+  // Behind the sign-in gate: the gate's own account page and sign-out (same origin, the gate's paths).
+  if (mode === "gate") {
+    return html`<footer>Signed in · <a href="/account">Account</a> · <form method="post" action="/logout"><button type="submit">Sign out</button></form></footer>`;
+  }
   if (mode === "session") {
-    return html`<footer>Signed in on this device · <form method="post" action="/p/logout"><button type="submit">Sign out</button></form> · <a href="/p/pair">Pair a device</a></footer>`;
+    return html`<footer>Signed in on this device · <form method="post" action="/p/logout"><button type="submit">Sign out</button></form>${copy ? "" : html` · <a href="/p/pair">Pair a device</a>`}</footer>`;
   }
   return "";
 }
@@ -1113,8 +1117,9 @@ export function eyebrowDate(now = Date.now()) {
 // or anything but true: the page as before, byte for byte. Bare pages never carry either.
 // remove: true only on portal.js REMOVE_VIEWS while LABEL_REMOVE is on: REMOVE_STYLE after the styles, the page's time
 // on the body (data-rm-at, the script's shown_at) and REMOVE_SCRIPT after the script. Absent or anything but true: the page as before, byte for byte.
+// copy: the id of an analyst's copy, where nobody pairs a device: the footer leaves that link out. null: as before.
 export function page({ title, active = "", body, nonce, mode = "", bare = false, recs = false, head = "", rail = "", now = Date.now(), earnings = false, remove = false,
-  alerts = false, alertsPage = false }) {
+  alerts = false, alertsPage = false, copy = null }) {
   const base = recs === true ? [...NAV, ["recs", "Recommendations", "/p/recs"]] : NAV;
   const withEarn = earnings === true ? [...base, EARN_LINK] : base;
   const nav = alerts === true ? [...withEarn, ALERTS_LINK] : withEarn;
@@ -1141,7 +1146,7 @@ export function page({ title, active = "", body, nonce, mode = "", bare = false,
 <main${rail ? html` class="has-rail"` : ""}><div class="col">
 <header class="phead"><div>${bare ? "" : html`<div class="eyebrow">${eyebrowDate(now)}</div>`}<h1>${title || ""}</h1></div>${head || ""}</header>
 ${body}
-</div>${rail ? html`<aside class="rail" aria-label="Summary">${rail}</aside>` : ""}</main>${bare ? "" : footer(mode)}</div>
+</div>${rail ? html`<aside class="rail" aria-label="Summary">${rail}</aside>` : ""}</main>${bare ? "" : footer(mode, copy)}</div>
 ${bare ? "" : html`<nav class="tabs" aria-label="Sections">${tabs.map(navLink(active, true))}<details><summary${
     moreOpen ? html` aria-current="page"` : ""}>More</summary><div class="more">${more.map(navLink(active))}</div></details></nav>
 <div class="toast" role="status" aria-live="polite"><span class="ok" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="m5 12 5 5 9-10"/></svg></span><span class="msg"></span></div>`}

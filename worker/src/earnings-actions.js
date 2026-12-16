@@ -41,7 +41,7 @@ const iso = (ms) => new Date(ms).toISOString();
 // Who acted, as an action row records it. via: portal | app | admin.
 export function viaOf(who) {
   const v = String(who?.via ?? "");
-  if (v === "portal" || v === "session" || v === "access") return "portal";
+  if (v === "portal" || v === "session" || v === "access" || v === "gate") return "portal";
   if (v === "token" && who?.actor === "app") return "app";
   return "admin";
 }

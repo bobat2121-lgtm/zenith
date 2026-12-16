@@ -292,7 +292,7 @@ test("without --apply nothing runs: every script prints its commands and changes
 });
 
 test("seal and migrate: each needs the right rows first", async () => {
-  const { c, folder } = await created();
+  const { c, folder, opened } = await created();
   const args = ["--copy=a00", `--folder=${folder}`, "--apply"];
   const io = () => { const x = ioFor(c); delete x.apply; return x; };
   c.calls.length = 0;
@@ -303,10 +303,9 @@ test("seal and migrate: each needs the right rows first", async () => {
   migrateMain(args, m);
   assert.deepEqual(m.lines, ["zenith-a00-db: no migration to apply", "zenith-a00-news: no migration to apply"]);
   assert.ok(!c.names().includes("d1 migrations"));
-  // One file not applied yet: applied, and looked at again.
-  const core = c.dbs.get("zenith-a00-db").db;
-  const last = core.rows("SELECT name FROM d1_migrations ORDER BY name DESC LIMIT 1")[0].name;
-  core.exec(`DELETE FROM d1_migrations WHERE name = '${last}'`);
+  // A later build with one file more: applied, and looked at again.
+  const last = "9999_example.sql";
+  await buildStep(opened, { files: { ...worktreeFiles(), ...MIRROR, [`worker/migrations/${last}`]: Buffer.from("CREATE TABLE syn_example (id INTEGER PRIMARY KEY);\n") } })();
   const m2 = io();
   migrateMain(args, m2);
   assert.deepEqual(m2.lines, [`zenith-a00-db: applied 1 (${last} to ${last})`, "zenith-a00-news: no migration to apply"]);
