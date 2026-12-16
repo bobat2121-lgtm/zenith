@@ -125,6 +125,16 @@ test("check: two copies whose grading stops at once: each is told in a call of i
   assert.deepEqual(w.said(), [[80, "a00: nothing graded for 80 minutes, 1 waiting\na99: nothing graded for 80 minutes, 1 waiting"], [95, "a00: grading again\na99: grading again"]]);
 });
 
+test("check: items that are given up without a grade do not end the alarm; the next grade does", async () => {
+  const w = await world();
+  const id = await w.waiting("a00");
+  await w.run(240, async (m) => {
+    if (m === 100) w.z.a00.env.DB.exec(`UPDATE items SET state = 'skipped', skip_reason = 'grading_failed' WHERE id = ${id}`);
+    if (m === 200) await addGrade(w.z.a00.env.DB, await w.waiting("a00"), { graded_at: iso(w.now) });
+  });
+  assert.deepEqual(w.said(), [[80, "a00: nothing graded for 80 minutes, 1 waiting"], [140, "a00: still nothing graded for 2 hours"], [205, "a00: grading again"]]);
+});
+
 // A healthy grader that runs each hour, two minutes late, through a quiet night.
 test("check: an hourly grader raises nothing: not for an item it just missed, one that comes out of a hold, or an old one asked for again", async () => {
   const w = await world({ copies: ["a00"] });

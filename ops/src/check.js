@@ -89,7 +89,7 @@ export async function check(env, { now = Date.now(), callMs = CALL_MS } = {}) {
         state.set(k, step(was.get(k) ?? null, found, now, need));
       }
     };
-    const open = (kind) => Boolean(was.get(keyOf(t.target, kind, "owner"))?.open);
+    const open = (kind) => { const s = was.get(keyOf(t.target, kind, "owner")); return s?.open ? s.opened_at : false; };
     next("no_answer", a ? null : { n: null, minutes: null }, FAILS);
     const down = state.get(keyOf(t.target, "no_answer", "owner"));
     if (down.open) down.minutes = Math.floor((now - down.opened_at) / 60_000) || null;

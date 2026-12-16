@@ -114,7 +114,7 @@ test("health: a row the gate holds is not waiting, in either list, and its age i
   assert.deepEqual((await owner(env)).grading, { coverage: two, aux: two, run_at: null }, "released: it waits from then");
 });
 
-test("health: waiting is what a real claim hands out, before and after each hold, and what a run has out; a row out of attempts is not", async () => {
+test("health: waiting is what a real claim hands out, before and after each hold, and what a run has out; a row out of attempts waits until a claim gives it up", async () => {
   // Every hold in its own database, asked just inside it and just after it, at the real time, as the claim route reads its own clock.
   const now = Date.now(), at = (min) => iso(now - min * MIN), H_AUX = { AUX_TEXT_SHOW: "1", AUX_TEXT_PER_TICK: "2" };
   const waits = async (env, list) => (await owner(env, { token: TOKEN }, Date.now())).grading[list].waiting;
@@ -143,8 +143,9 @@ test("health: waiting is what a real claim hands out, before and after each hold
     env.DB.exec(`UPDATE ${t} SET claimed_until = '${at(1)}' WHERE state = 'claimed'`);
     assert.equal(await waits(env, list), 1, `${name}: its lease ran out`);
     env.DB.exec(`UPDATE ${t} SET attempts = 4 WHERE state = 'claimed'`);
-    assert.equal(await waits(env, list), 0, `${name}: the next claim gives it up`);
+    assert.equal(await waits(env, list), 1, `${name}: out of attempts and not given up yet`);
     assert.equal(await claim(env, list), 0, name);
+    assert.equal(await waits(env, list), 0, `${name}: that claim gave it up`);
   }
   // A hold is off while its switch is: the row waits at once.
   for (const [, , add] of cases.slice(2)) { const env = ownerEnv(); await add(env, 1); assert.equal(await waits(env, "aux"), 1); }

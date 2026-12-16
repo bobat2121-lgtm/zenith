@@ -14,6 +14,7 @@ after(dropTemp);
 const ORIGIN = "https://zenith-a00.example.workers.dev";
 const MIN = 60_000;
 const ago = (ms) => new Date(Date.now() - ms).toISOString();
+const etDate = (ms) => new Date(ms).toLocaleDateString("en-CA", { timeZone: "America/New_York" });
 const fullTick = (offset) => Math.floor(Date.now() / (5 * MIN)) * 5 * MIN + offset * MIN;
 
 const quietly = async (fn) => {
@@ -115,7 +116,8 @@ test("a running copy: no page shows a segment name or a company of the main Zeni
       const html = await r.text(), text = words(html);
       for (const n of [...labels, ...names, ...tickers.filter((t) => t.length > 2)]) if (new RegExp(`(?<![\\w-])${n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`).test(text)) out.push(`${path}: ${n}`);
       out.push(...pageProblems(html, ["TST", "TSX"]).map((p) => `${path}: ${p}`));
-      if (path === "/p/today" || path === "/p/c/TST") assert.ok(html.includes(TITLES.testco_wire[2]), `${path} shows the copy's own news`);
+      // Until 00:20 in New York the made-up story, 20 minutes old, is yesterday's and Today rightly leaves it out.
+      if ((path === "/p/today" && etDate(Date.now()) === etDate(Date.now() - 21 * MIN)) || path === "/p/c/TST") assert.ok(html.includes(TITLES.testco_wire[2]), `${path} shows the copy's own news`);
     }
     return out;
   };

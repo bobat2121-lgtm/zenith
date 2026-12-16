@@ -5,8 +5,9 @@
 // are as old as the last pull. While nothing at all is graded, one list of the two is not judged by itself.
 // Telling (step, due, told): an alarm is told when it opens, after 1 hour, after 4 more, then every 12; a count that
 // rises is told again, at most hourly. Two good checks in a row close it, and that is told once. One that opens again
-// within half an hour goes on as the old one while nobody was told that it was over. Once that was told, it is told again
-// at once as a new one, and its next end only after half an hour without it: an alarm that flaps is neither lost nor a flood.
+// before its end was told goes on as the old one. Once the end was told, it is told again at once as a new one, and its next
+// end only after a calm time without it: half an hour, doubled each time it comes back within 4 hours of a told end, 4 hours
+// at most. So an alarm that flaps is neither lost nor a flood: only the good news is ever put off.
 export const MIN = 60_000;
 export const HOUR = 60 * MIN;
 export const KINDS = Object.freeze(["no_answer", "cron_stopped", "grading_stalled", "list_stalled", "feed_stale", "no_sources", "sources_late", "sources_unknown"]);
@@ -24,6 +25,9 @@ export const GOODS = 2;                   // good checks in a row that close an 
 export const REPEATS = Object.freeze([HOUR, 4 * HOUR, 12 * HOUR]);
 export const RISE_MS = HOUR;
 export const AGAIN_MS = 30 * MIN;
+export const CALM_MAX_MS = 4 * HOUR;
+// How long it must be gone before its end is told, by how often it came back.
+export const calmMs = (opens) => (opens < 2 ? 0 : Math.min(AGAIN_MS * 2 ** (opens - 2), CALM_MAX_MS));
 // Alarms whose count is of things that are wrong. The number waiting on a stalled grader rises by itself, so it is shown
 // and never told again for that alone.
 const RISES = new Set(["cron_stopped", "sources_late", "sources_unknown"]);
@@ -52,7 +56,7 @@ const minutes = (ms) => Math.max(0, Math.floor(ms / MIN));
 export const seenWaiting = (was, a, now) => Object.fromEntries(LISTS.map((l) => [l, a.grading[l].waiting ? was?.[l] ?? now : null]));
 
 // What is wrong now: { <kind>: { n, minutes } | null (fine) }; a kind that cannot be judged now is left out. isOpen(kind):
-// whether that alarm is open from before. seen: seenWaiting's answer for this check; a list without one counts by age alone.
+// when that alarm opened, in ms, if it is open from before, else false. seen: seenWaiting's answer for this check; a list without one counts by age alone.
 export function judge(a, now, isOpen = () => false, seen = {}) {
   const out = {};
   // A cron never seen counts from the first heartbeat of all, so a new copy does not alarm for a Monday it has not had.
@@ -70,8 +74,11 @@ export function judge(a, now, isOpen = () => false, seen = {}) {
   const still = Math.min(Math.max(...lists.map((l) => l.waited)), ...lists.map((l) => l.graded));
   const limit = run !== null && run < RUN_ON_MS ? STALLED_MAX_MS : STALLED_MS;
   out.grading_stalled = still >= limit ? { n: lists.reduce((n, l) => n + l.n, 0), minutes: minutes(still) } : null;
+  // Once open, only a grade ends it: a list also empties when its items are given up, and a run that begins has graded nothing.
+  const opened = isOpen("grading_stalled"), last = Math.min(...lists.map((l) => l.graded));
+  if (out.grading_stalled === null && opened && last > now - opened) out.grading_stalled = { n: lists.reduce((n, l) => n + l.n, 0), minutes: minutes(Math.min(last, now - opened + STALLED_MS)) };
   // One list is stuck while the other is graded.
-  if (out.grading_stalled === null && !isOpen("grading_stalled")) {
+  if (out.grading_stalled === null && !opened) {
     const stuck = lists.map((l) => ({ n: l.n, ms: Math.min(l.waited, l.graded) })).filter((l) => l.ms >= LIST_MS).sort((x, y) => y.ms - x.ms)[0];
     out.list_stalled = stuck ? { n: stuck.n, minutes: minutes(stuck.ms) } : null;
   }
@@ -91,8 +98,7 @@ export function judge(a, now, isOpen = () => false, seen = {}) {
 }
 
 // --- One alarm's state --------------------------------------------------------------------------------------------
-// { open (0|1), opened_at, closed_at, n, minutes, good, bad, opens (how often it opened, each time within AGAIN_MS of its
-//   end), told (0|1: the last thing said was that it is open), sends, sent_at, sent_n }, times in ms. row null: never seen.
+// { open (0|1), opened_at, closed_at, n, minutes, good, bad, opens (1, or how often it came back: calmMs), told (0|1: the last thing said was that it is open), sends, sent_at, sent_n }, times in ms. row null: never seen.
 export const FRESH = Object.freeze({ open: 0, opened_at: null, closed_at: null, n: null, minutes: null, good: 0, bad: 0, opens: 0, told: 0, sends: 0, sent_at: null, sent_n: null });
 
 // The state after one check. found: { n, minutes } when it is wrong now, null when it is fine, undefined when it was not
@@ -107,17 +113,18 @@ export function step(row, found, now, need = 1) {
   }
   Object.assign(s, { good: 0, n: found.n, minutes: found.minutes });
   if (s.open || ++s.bad < need) return s;
-  const again = s.closed_at !== null && now - s.closed_at <= AGAIN_MS;
-  Object.assign(s, { open: 1, bad: 0, opens: again ? s.opens + 1 : 1 });
-  // Sent, and the last word is not that it is open: its end was told, so this is news.
-  if (!again || (s.sends && !s.told)) Object.assign(s, { opened_at: now, told: 0, sends: 0, sent_at: null, sent_n: null });
+  // Sent, and the last word is not that it is open: its end was told (at sent_at), so this is news.
+  const ended = s.sends > 0 && !s.told;
+  const again = s.closed_at !== null && (ended ? now - s.sent_at <= CALM_MAX_MS : now - s.closed_at <= Math.max(AGAIN_MS, calmMs(s.opens)));
+  Object.assign(s, { open: 1, bad: 0, opens: !again ? 1 : ended ? s.opens + 1 : Math.max(s.opens, 2) });
+  if (!again || ended) Object.assign(s, { opened_at: now, told: 0, sends: 0, sent_at: null, sent_n: null });
   s.closed_at = null;
   return s;
 }
 
 // What to say about it now: "open" | "still" | "more" | "cleared", or null.
 export function due(s, kind, now) {
-  if (!s.open) return s.told && (s.opens < 2 || now - s.closed_at >= AGAIN_MS) ? "cleared" : null;
+  if (!s.open) return s.told && now - s.closed_at >= calmMs(s.opens) ? "cleared" : null;
   if (!s.sends) return "open";
   const quiet = now - s.sent_at;
   if (quiet >= REPEATS[Math.min(s.sends, REPEATS.length) - 1]) return "still";
@@ -125,6 +132,6 @@ export function due(s, kind, now) {
 }
 // The state once that was taken by the phone's Zenith.
 export function told(s, state, now) {
-  if (state === "cleared") return { ...s, told: 0 };
+  if (state === "cleared") return { ...s, told: 0, sent_at: now };
   return { ...s, told: 1, sends: s.sends + (state === "more" ? 0 : 1), sent_at: now, sent_n: s.n };
 }

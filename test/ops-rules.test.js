@@ -2,7 +2,7 @@
 // when an alarm is told. Pure functions, made-up times.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { AGAIN_MS, HOUR, KINDS, MIN, due, goodAnswer, judge, seenWaiting, step, told } from "../ops/src/rules.js";
+import { AGAIN_MS, HOUR, KINDS, MIN, calmMs, due, goodAnswer, judge, seenWaiting, step, told } from "../ops/src/rules.js";
 
 const NOW = Date.parse("2026-12-15T15:00:00.000Z"); // a Tuesday
 const ago = (ms) => (ms === null ? null : new Date(NOW - ms).toISOString());
@@ -155,7 +155,7 @@ test("rules: an alarm that flaps goes on as the old one; one that opens later is
   // Bad for 10 minutes, good for 15, again and again: told, told that it is over, told again, and from then on one alarm.
   const flap = play("sources_late", (m) => (m % 25 < 10 ? { n: 1 } : null), 24 * 60);
   assert.deepEqual(flap.said.filter(([, w]) => w !== "still").map(([m, w]) => [m, w]), [[0, "open"], [15, "cleared"], [25, "open"]]);
-  assert.ok(flap.s.opens > 40);
+  assert.equal(flap.s.opens, 2, "while its end was not told it did not come back");
   assert.ok(flap.said.filter(([, w]) => w === "still").length <= 4, JSON.stringify(flap.said));
   const twice = play("sources_late", (m) => (m < 10 || m >= 10 + 5 + AGAIN_MS / MIN + 5 ? { n: 1 } : null), 60).said;
   assert.deepEqual(twice.map(([m, w]) => [m, w]), [[0, "open"], [15, "cleared"], [50, "open"]]);
@@ -174,6 +174,35 @@ test("rules: one that opens again after its end was told is told again at once, 
   let s = null;
   for (let m = 0; m <= 20; m += 5) { const now = NOW + m * MIN; s = step(s, m < 5 || m >= 20 ? { n: null, minutes: null } : null, now); const w = due(s, "no_answer", now); if (w) s = told(s, w, now); }
   assert.equal(s.opened_at, NOW + 20 * MIN);
+});
+
+test("rules: an alarm that comes back after each told end waits longer each time to say it is over; every opening is told at once", () => {
+  // One bad check at 0 and 15 minutes past each hour: 4 pushes an hour, for ever, was the fault here.
+  const day = play("sources_late", (m) => (m % 60 === 0 || m % 60 === 15 ? { n: 1 } : null), 24 * 60).said;
+  assert.deepEqual(day.slice(0, 4).map(([m, w]) => [m, w]), [[0, "open"], [10, "cleared"], [15, "open"], [55, "cleared"]]);
+  assert.equal(day[4][0], 60); assert.equal(day[4][1], "open");
+  assert.ok(day.length <= 9, JSON.stringify(day));
+  // No rhythm of one bad check sends more than 14 in a day after its first 4 hours, and each ends by itself once it is calm.
+  for (let every = 10; every <= 720; every += 5) {
+    const { said, s } = play("sources_late", (m) => (m < 1440 && m % every === 0 ? { n: 1 } : null), 1440 + 300);
+    assert.ok(said.filter(([m]) => m >= 240 && m < 1440).length <= 14, `every ${every}: ${JSON.stringify(said)}`);
+    assert.equal(said.at(-1)[1], "cleared", `every ${every}`);
+    assert.equal(s.told, 0);
+  }
+  // The 4 hours count from the told end, not from the last word before it.
+  const long = play("sources_late", (m) => (m < 600 || m === 620 ? { n: 1 } : null), 800).said;
+  assert.deepEqual(long.map(([m, w]) => [m, w]), [[0, "open"], [60, "still"], [300, "still"], [605, "cleared"], [620, "open"], [660, "cleared"]]);
+  assert.deepEqual([1, 2, 3, 4, 5, 6, 400].map((n) => calmMs(n) / MIN), [0, 30, 60, 120, 240, 240, 240]);
+});
+
+test("rules: a stalled grader is over when something was graded, not when its list emptied or a run began", () => {
+  const list = (waiting, oldest, graded) => ({ waiting, oldest_at: oldest === null ? null : ago(oldest * MIN), graded_at: ago(graded * MIN) });
+  const at = (grading, openedMin) => judge({ ...well(), grading }, NOW, (k) => (k === "grading_stalled" && openedMin !== null ? NOW - openedMin * MIN : false), { coverage: 0, aux: 0 }).grading_stalled;
+  const empty = { coverage: list(0, null, 200), aux: list(0, null, 300), run_at: ago(5 * MIN) };
+  assert.equal(at(empty, null), null, "nothing waits and it was not open: fine");
+  assert.deepEqual(at(empty, 60), { n: 0, minutes: 140 }, "given up, not graded: shown as at most its own time and the limit");
+  assert.equal(at({ ...empty, aux: list(0, null, 59) }, 60), null, "graded since it opened");
+  assert.deepEqual(at({ coverage: list(3, 85, 90), aux: list(0, null, 300), run_at: ago(5 * MIN) }, 5), { n: 3, minutes: 85 }, "a run that began");
 });
 
 test("rules: what could not be sent is told when it can be, if it is still so; an alarm that nobody heard of clears in silence", () => {

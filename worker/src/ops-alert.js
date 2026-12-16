@@ -38,7 +38,7 @@ const WORDS = {
   sources_late: ({ n }) => `${plural(n ?? 1, "covered source", "covered sources")} late`,
   sources_unknown: ({ n }) => `${plural(n ?? 1, "source", "sources")} missing from its build`,
 };
-const CLEARED = { no_answer: "answers again", cron_stopped: "crons run again", grading_stalled: "grading again", list_stalled: "both lists graded again", feed_stale: "news feed is back",
+const CLEARED = { no_answer: "answers again", cron_stopped: "crons run again", grading_stalled: "grading again", list_stalled: "no list is stuck now", feed_stale: "news feed is back",
   no_sources: "follows sources again", sources_late: "sources on time again",
   sources_unknown: "no source missing" };
 const lineText = (l) => `${l.copy ?? "Your Zenith"}: ${l.state === "cleared" ? CLEARED[l.kind] : `${l.state === "still" ? "still " : ""}${WORDS[l.kind](l)}`}`;

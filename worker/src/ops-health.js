@@ -62,14 +62,13 @@ export async function opsCaller(env, props, token, guard = copyGuard) {
 }
 
 // --- Health --------------------------------------------------------------------------------------------------------
-// Waiting: what the claim could hand out now (claimable.js, the claims' own rules), or has handed out and not got back. A
-// row that is held back on purpose (a bill's lines, a digest's or a page's text still being read, the arrival gate) is not.
-// ?1 now, ?2 the hold of a bill or a war.gov digest, ?3 the attempts at which a claim gives up, ?4 and ?5 (auxiliary) the
+// Waiting: what the claim could hand out now (claimable.js, the claims' own rules), or has handed out and not got back, or
+// will give up: a row out of attempts is ungraded, and waits until a claim has really taken it off the list. A row that is held back on purpose (a bill's lines, a digest's or a page's text still being read, the arrival gate) is not.
+// ?1 now, ?2 the hold of a bill or a war.gov digest, (auxiliary) ?3 the attempts at which a claim gives up, ?4 and ?5 the
 // text and the stub hold; a hold whose switch is off is bound to NEVER, which no row is newer than.
-const COVERAGE_WAITING = `state IN ('pending','claimed') AND ((${coverageClaimableSql("?1", "?2")}) OR (state = 'claimed' AND claimed_until >= ?1))
-  AND NOT (attempts >= ?3 AND (claimed_until IS NULL OR claimed_until < ?1))`;
+const COVERAGE_WAITING = `state IN ('pending','claimed') AND ((${coverageClaimableSql("?1", "?2")}) OR (state = 'claimed' AND claimed_until >= ?1))`;
 const AUX_WAITING = `i.state IN ('pending','claimed') AND ((${auxClaimableSql({ nowP: "?1", wargovP: "?2", attemptsP: "?3", show: true, holdP: "?4", named: true, stubP: "?5" })})
-  OR (i.state = 'claimed' AND i.claimed_until >= ?1))`;
+  OR (i.state = 'claimed' AND i.claimed_until >= ?1) OR i.attempts >= ?3)`;
 const NEVER = "9999-12-31T23:59:59.999Z";
 // The waiting clock runs from when an item entered the queue (GET /v1/ops oldest_coverage_waiting_at), never from when it
 // was first seen: a new copy takes in two weeks of history at once. An item that came out of a hold, or back for a new
@@ -108,7 +107,7 @@ export async function opsHealth(env, props, args, { now = Date.now(), guard = co
     if (!who) return null;
     const db = env.DB, nm = env.NEWS, S = HEALTH_SQL, copy = who.copy;
     const at = (min) => nowIso(now - min * MIN);
-    const reads = [db.prepare(S.coverage).bind(nowIso(now), at(HOLD_MINUTES), MAX_ATTEMPTS),
+    const reads = [db.prepare(S.coverage).bind(nowIso(now), at(HOLD_MINUTES)),
       db.prepare(S.aux).bind(nowIso(now), at(WARGOV_HOLD_MINUTES), MAX_ATTEMPTS, auxTextShown(env) ? at(AUX_TEXT_HOLD_MINUTES) : NEVER, routeNamedOn(env) ? at(STUB_READ_HOLD_MINUTES) : NEVER),
       ...[S.graded, S.auxGraded, S.run, S.beats].map((q) => db.prepare(q))];
     const [cov, aux, graded, auxGraded, run, beats] = await db.batch(copy ? reads : [...reads, db.prepare(S.stamp).bind(nowIso(now))]);
