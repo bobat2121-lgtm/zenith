@@ -1,4 +1,7 @@
-// A stand-in for the source pool: the tables the feed reads, and a registry that answers "added". Exports only.
+// The source pool for tests: its own schema when the news-monitor checkout (NEWS_MONITOR_REPO) holds one, else a
+// stand-in with the tables the feed reads; and a registry that answers "added". Exports only.
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { FakeD1 } from "../helpers/worker-env.js";
 
 export const POOL_SQL = `
@@ -11,9 +14,14 @@ CREATE TABLE source_seeds (key TEXT PRIMARY KEY, seeded_at TEXT NOT NULL,
 CREATE TABLE source_state (key TEXT PRIMARY KEY, last_polled TEXT, last_ok TEXT, last_attempt TEXT, next_poll_at TEXT,
   fail_count INTEGER NOT NULL DEFAULT 0, last_error TEXT);`;
 
-export function poolDb() {
+// The checkout's schema file, or null. Looked for at each call, never when this file is loaded.
+export function realPoolSql(repo = process.env.NEWS_MONITOR_REPO) {
+  const file = repo ? join(repo, "pool", "migrations", "0001_pool.sql") : null;
+  return file && existsSync(file) ? readFileSync(file, "utf8") : null;
+}
+export function poolDb(sql = realPoolSql() ?? POOL_SQL) {
   const d1 = new FakeD1();
-  d1.exec(POOL_SQL);
+  d1.exec(sql);
   return d1;
 }
 
