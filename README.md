@@ -183,3 +183,28 @@ Every script needs `--copy=<id>` and `--folder=<dir>` and has no default for eit
 - In a copy `/p/pair` is 404 and the app token still signs in. A copy refuses every code while `LOGIN_LIMIT` is not `on`.
 - `LOGIN_LIMIT` (`on`; unset or anything else is off): 10 wrong tries in 15 minutes per visitor, wrong codes and wrong tokens together, then 429 with `Retry-After`. A visitor is an HMAC of the address (an IPv6 address by its /64); no address is stored. Off: no statement, sign-in as before.
 - To shut people out of a copy: `--revoke-all`, then a new `PORTAL_SESSION_EPOCH`. Never roll a copy back to a version without this route, because the pairing page would open again.
+
+### Feed and mirror (FEED_PULL)
+
+A copy of Zenith for another analyst reads no shared news database. A small private Worker, `zenith-feed` (`feed/`),
+hands it its own rows from a source pool, and the copy keeps them in its own database (`worker/mirror-migrations/`),
+bound as `NEWS`, so ingest and every page read it as they read news-monitor-db. This Worker's own path does not use
+any of it: with `FEED_PULL` unset there is no statement, request or log line.
+
+- **The feed** has no public address and no cron. A copy calls it over a service binding (`FeedEntry`) with its token;
+  `feed/src/pull.js` returns the copy's source list, one page of rows from its start date, its positions and its
+  sources' health, and `feed/src/propose.js` asks the pool for one more source within a budget. The pool is read with
+  SELECTs only. Positions live in the copy, so the feed can be rolled back at any time.
+- **The pull** (`worker/src/feed-pull.js`) is the only code that writes through `NEWS`. It needs `FEED_PULL=on`, a copy
+  id, the copy guard's ok and a sealed `copy_identity` row in the mirror. It stops after 10 seconds a call and 20 a
+  run, and ingest goes ahead whatever happened. `mirror_meta` holds `feed_last_ok_at` and `feed_last_error` (a time and
+  one word: `refused`, `timeout`, `feed_error`, `bad_answer`, `write_failed`, `no_feed`, `no_token`, `pair_gap`),
+  and `sources_unknown`, how many followed sources this build's catalog does not list: anything above 0 means a build
+  is missing, and Coverage passes those sources' rows for good. It is not called by a tick yet.
+- **The mirror** only grows: triggers refuse an update or a delete and skip a replacing insert. Back up and restore it
+  together with the copy's main database, the main one copied first. Never delete one or reset its numbering.
+- **Subscriptions**: `node scripts/copy/feed-admit.mjs --copy=<id> --folder=<private folder>` writes the SQL into that
+  folder and prints counts and the command; `--apply` runs it. It stops while a source in the file is missing from the
+  build in that folder, or that build is not the one deployed last, so deploy a copy's build first. `--remove-missing`
+  removes onboarding sources the file no longer lists, and `--restore-removed` brings back those it lists again, with
+  what they published meanwhile.
