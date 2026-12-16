@@ -35,6 +35,7 @@
     "brief-sections.js": { "uses": 2 },
     "brief.js": { "uses": 2 },
     "company.js": { "uses": 19 },
+    "copy-guard.js": { "uses": 1 },
     "doc-store.js": { "uses": 1 },
     "ingest.js": { "uses": 28 },
     "intake-trace.js": { "uses": 3 },

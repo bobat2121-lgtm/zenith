@@ -1,0 +1,6 @@
+{ "rows": [
+  {"name": "Testco Holdings, Inc.", "entity": "testco", "ticker": "TST", "list": "covered", "status": "public", "lane": "covered_sec", "adapter": "edgar", "endpoint": "", "config": {"cik": "1234"}, "affects": [], "role": null, "terms": null},
+  {"name": "Testco Holdings, Inc.", "entity": "testco", "ticker": "TST", "list": "covered", "status": "public", "lane": "covered_release", "adapter": "rss", "endpoint": "https://ir.example.com/feed.xml", "config": {}, "affects": [], "role": null, "terms": null},
+  {"name": "Orchard Robotics Corp.", "entity": "orchard_robotics", "ticker": "TSO", "list": "covered", "status": "public", "lane": "covered_release", "adapter": "rss", "endpoint": "https://orchard.example.com/feed.xml", "config": {}, "affects": [], "role": null, "terms": null},
+  {"name": "Example Kites", "entity": "example_kites", "ticker": null, "list": "aux", "status": "private", "lane": "aux_fast", "adapter": "rss", "endpoint": "https://kites.example.com/feed", "config": {}, "affects": ["TST"], "role": "rival", "terms": null}
+] }

@@ -2,15 +2,16 @@
 // worker/src/calendar.generated.js (bundled into the Worker, like the rubric).
 // Sources per sheet: open_items (target / expires_at), status_events, dated
 // thesis_drivers and the "## Catalyst calendar" section.
-// Usage: node scripts/build-calendar.mjs [--print]
+// Usage: node scripts/build-calendar.mjs [--print] [--root=<dir>]
 import { readFileSync, readdirSync, existsSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { join, dirname } from "node:path";
+import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { extractSheetCalendar } from "../worker/src/calendar.js";
 import { TICKER_RE } from "../worker/src/ticker.js";
 
-const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+const rootArg = process.argv.find((a) => a.startsWith("--root="));
+const root = rootArg ? resolve(rootArg.slice(7)) : join(dirname(fileURLToPath(import.meta.url)), "..");
 const companiesDir = join(root, "rubric", "companies");
 const covered = JSON.parse(readFileSync(join(root, "worker", "src", "covered.json"), "utf8"));
 

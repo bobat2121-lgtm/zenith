@@ -1,0 +1,207 @@
+// A built copy, running: a made-up row of each kind goes through the real ingest to the right page, a signed-in
+// reader sees no segment name and no company of the main Zenith, and smoke.mjs passes on it and fails on a broken
+// one. The Worker is the build's own; its databases are in memory. example.com, TST.
+import test, { after, before } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { isOwnAddress, mainLabels, main as smokeMain, pageProblems, smoke } from "../scripts/copy/smoke.mjs";
+import { FAKE_TOKENS, builtCopy, copyDbs, dropTemp, editJson, loadBuilt, varsOf } from "./helpers/copies.js";
+
+after(dropTemp);
+const ORIGIN = "https://zenith-a00.example.workers.dev";
+const MIN = 60_000;
+const ago = (ms) => new Date(Date.now() - ms).toISOString();
+const fullTick = (offset) => Math.floor(Date.now() / (5 * MIN)) * 5 * MIN + offset * MIN;
+
+const quietly = async (fn) => {
+  const keep = { error: console.error, log: console.log, warn: console.warn }, real = globalThis.fetch;
+  const lines = [], fetched = [];
+  console.error = console.log = console.warn = (...a) => lines.push(a.join(" "));
+  globalThis.fetch = async (u) => { fetched.push(String(u?.url ?? u)); return new Response("", { status: 404 }); };
+  try { return { out: await fn(), lines, fetched }; } finally { Object.assign(console, keep); globalThis.fetch = real; }
+};
+const ctxOf = () => { const list = []; return { waitUntil: (p) => list.push(Promise.resolve(p).catch((e) => console.error(e))), passThroughOnException() {}, settled: async () => { while (list.length) await list.shift(); } }; };
+
+// A running copy: its Worker, its environment, and fetch(url, init) that reaches it as the network would.
+async function running(b, over = {}, dbs = copyDbs(b.copy)) {
+  const { worker, imp } = await loadBuilt(b.dir);
+  const env = { ...varsOf(b.dir), ...FAKE_TOKENS, ...dbs, ...over };
+  const fetchIt = async (url, init) => { const ctx = ctxOf(); const { out } = await quietly(async () => { const r = await worker.fetch(new Request(url, init), env, ctx); await ctx.settled(); return r; }); return out; };
+  const tick = async (offset = Number(env.TICK_OFFSET_MIN)) => { const ctx = ctxOf(); return quietly(async () => { await worker.scheduled({ cron: "* * * * *", scheduledTime: fullTick(offset) }, env, ctx); await ctx.settled(); }); };
+  return { worker, imp, env, fetch: fetchIt, tick, dbs, b };
+}
+const rowsOf = (b) => JSON.parse(readFileSync(join(b.folder, "out", "pool-rows.json"), "utf8"));
+const keyOf = (b, entity, adapter) => rowsOf(b).find((r) => r.entity === entity && (!adapter || r.adapter === adapter)).key;
+const news = (dbs, key, title, i) => dbs.NEWS.db.prepare("INSERT INTO items (source_key, url, title, published, category, first_seen, notified) VALUES (?, ?, ?, ?, NULL, ?, 1)")
+  .run(key, `https://example.com/${key}/${i}`, title, ago(20 * MIN), ago(20 * MIN));
+
+let a00;
+const TITLES = {
+  testco_filing: ["testco", "edgar", "Testco Holdings 8-K: entry into a material agreement"],
+  testco_wire: ["testco", "html", "Testco opens its second plant"],
+  samplex: ["samplex", "wp_json", "Samplex Systems ships its first unit"],
+  port: ["example_port", "html", "Example Port Authority orders from Testco Holdings"],
+  toboggans: ["example_toboggans", "rss", "Example Toboggans opens a school"],
+  press: ["example_press", "rss", "Testco Holdings plant opening in pictures"],
+  program: ["harbor_program", "rss", "Harbor robots: second round opens"],
+  kites: ["example_kites", "rss", "Example Kites hires a pilot"],
+  board: ["standards_board", "html", "Standards board meets in spring"],
+};
+before(async () => {
+  a00 = await running(await builtCopy("a00"));
+  let i = 0;
+  for (const [entity, adapter, title] of Object.values(TITLES)) news(a00.dbs, keyOf(a00.b, entity, adapter), title, ++i);
+  const { lines } = await a00.tick();
+  assert.deepEqual(lines.filter((l) => /failed|refused/.test(l) && !/brief section failed/.test(l)), []);
+  // Grades for every Coverage row, as a grader would leave them.
+  const db = a00.dbs.DB.db;
+  for (const it of a00.dbs.DB.rows("SELECT id, ticker FROM items")) {
+    const g = db.prepare(`INSERT INTO grades (item_id, ticker, run_id, rubric_version, model, score, band, why, read_source, confidence, flags, graded_at)
+      VALUES (?, ?, 'run-1', 'r-test', 'm', 85, 'digest', 'a made-up reason', 1, 0.8, '[]', ?)`).run(it.id, it.ticker, ago(10 * MIN));
+    db.prepare("UPDATE items SET state = 'graded', grade_id = ? WHERE id = ?").run(Number(g.lastInsertRowid), it.id);
+  }
+});
+
+test("a running copy: each kind of row reaches the right page through the real ingest", () => {
+  const cov = Object.fromEntries(a00.dbs.DB.rows("SELECT title, ticker, role, affects, skip_reason FROM items").map((r) => [r.title, { ...r }]));
+  const aux = Object.fromEntries(a00.dbs.DB.rows("SELECT * FROM aux_items").map((r) => [r.title, { ...r }]));
+  const of = (set, k) => set[TITLES[k][2]];
+  for (const [k, ticker] of [["testco_filing", "TST"], ["testco_wire", "TST"], ["samplex", "TSX"]]) { assert.equal(of(cov, k)?.ticker, ticker, k); assert.equal(of(cov, k).role, null, k); assert.ok(!of(aux, k), k); }
+  assert.deepEqual([of(cov, "port").role, of(cov, "port").ticker, of(cov, "port").skip_reason], ["customer", "TST", null]);
+  // A program's news reaches Coverage although it names no company.
+  assert.deepEqual([of(cov, "program")?.role, of(cov, "program")?.affects, of(cov, "program")?.skip_reason], ["program", "TST,TSX", null]);
+  assert.equal(of(cov, "press")?.skip_reason, null, "an outlet's article that names the company");
+  // A rival's own news that names nobody covered is graded on Auxiliary; Coverage keeps at most a skipped stub.
+  for (const k of ["toboggans", "kites", "board"]) { assert.ok(of(aux, k), `${k} is auxiliary`); if (of(cov, k)) assert.ok(of(cov, k).skip_reason, k); }
+  assert.ok(!of(cov, "kites") && !of(cov, "board"));
+});
+
+test("a running copy: its companies' own filings are read for the parties they name", async () => {
+  const { qualify } = await a00.imp("sec-parties.js");
+  const filing = { source_key: "edgar_1234", role: null, url: "https://www.sec.gov/Archives/edgar/data/1234/000000123426000001/tst-8k.htm", title: "Testco Holdings, Inc.: 8-K [Items 1.01] filed 2026-12-01" };
+  assert.deepEqual(qualify(filing), { ticker: "TST", cik: "1234", form: "8-K", items: ["1.01"], filed: "2026-12-01" });
+  assert.equal(qualify({ ...filing, source_key: "edgar_5678" }), null, "an auxiliary company's filing is not one of them");
+});
+
+const signIn = async (c) => {
+  const r = await c.fetch(`${ORIGIN}/p/login`, { method: "POST", headers: { origin: ORIGIN, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ token: c.env.APP_TOKEN }).toString() });
+  assert.equal(r.status, 303);
+  return r.headers.get("set-cookie").split(";")[0];
+};
+const PAGES = ["/p/today", "/p/c", "/p/c/TST", "/p/aux", "/p/coverage"];
+// The names the main Zenith covers, read from its own bundle when the test runs, as whole words.
+const ownerNames = async () => {
+  const { COVERED_NAMES } = await import("../worker/src/rubric.generated.js");
+  return Object.values(COVERED_NAMES).flat();
+};
+const words = (html) => html.replace(/<(script|style)[\s\S]*?<\/\1>/g, " ").replace(/<[^>]+>/g, "\n");
+
+test("a running copy: no page shows a segment name or a company of the main Zenith; with SEGMENT_FILTER on the test fails", async () => {
+  const cookie = await signIn(a00);
+  const names = await ownerNames();
+  const { labels, tickers } = mainLabels();
+  assert.ok(names.length > 20 && labels.length === 2);
+  const look = async (c) => {
+    const out = [];
+    for (const path of PAGES) {
+      const r = await c.fetch(`${ORIGIN}${path}`, { headers: { cookie } });
+      assert.equal(r.status, 200, path);
+      const html = await r.text(), text = words(html);
+      for (const n of [...labels, ...names, ...tickers.filter((t) => t.length > 2)]) if (new RegExp(`(?<![\\w-])${n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`).test(text)) out.push(`${path}: ${n}`);
+      out.push(...pageProblems(html, ["TST", "TSX"]).map((p) => `${path}: ${p}`));
+      if (path === "/p/today" || path === "/p/c/TST") assert.ok(html.includes(TITLES.testco_wire[2]), `${path} shows the copy's own news`);
+    }
+    return out;
+  };
+  assert.deepEqual(await look(a00), []);
+  const on = { ...a00, env: { ...a00.env, SEGMENT_FILTER: "on" } };
+  on.fetch = async (url, init) => { const ctx = ctxOf(); return (await quietly(async () => { const r = await a00.worker.fetch(new Request(url, init), on.env, ctx); await ctx.settled(); return r; })).out; };
+  const shown = await look(on);
+  assert.ok(shown.some((l) => /shows the label/.test(l)), "the same look finds the labels");
+});
+
+const smokeOf = (c, over = {}) => smoke({ copy: "a00", origin: ORIGIN, secrets: FAKE_TOKENS, manifest: c.b.manifest, tickers: ["TST", "TSX"], fetch: c.fetch, ...over });
+const failed = (r) => r.results.filter((x) => !x.ok).map((x) => x.name);
+const withEnv = (c, over) => ({ ...c, fetch: async (url, init) => { const ctx = ctxOf(); return (await quietly(async () => { const r = await c.worker.fetch(new Request(url, init), { ...c.env, ...over }, ctx); await ctx.settled(); return r; })).out; } });
+
+test("smoke: passes on a right copy that has its contact address, and writes nothing but its own page views", async () => {
+  const good = withEnv(a00, { CONTACT_EMAIL: "ops@example.com" });
+  const count = () => Object.fromEntries(a00.dbs.DB.rows("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").map(({ name }) => [name, JSON.stringify(a00.dbs.DB.rows(`SELECT * FROM "${name}"`))]));
+  const was = count();
+  const r = await smokeOf(good);
+  assert.deepEqual(failed(r), [], JSON.stringify(r.results.filter((x) => !x.ok)));
+  assert.equal(r.passed, r.results.length);
+  assert.ok(r.results.length >= 12);
+  const now = count();
+  assert.deepEqual(Object.keys(now).filter((t) => now[t] !== was[t] && !["portal_views", "grader_reads"].includes(t)), []);
+});
+
+test("smoke: names what is broken", async () => {
+  assert.deepEqual(failed(await smokeOf(a00)), ["SEC text"], "the owner has not set the contact address");
+  const ok = { CONTACT_EMAIL: "ops@example.com" };
+  assert.deepEqual(failed(await smokeOf(withEnv(a00, { ...ok, MINUTE_TICK: "off" }))), ["minute tick"]);
+  const chips = failed(await smokeOf(withEnv(a00, { ...ok, SEGMENT_FILTER: "on" })));
+  assert.ok(chips.length && chips.every((n) => n.startsWith("page ")), chips.join());
+  assert.deepEqual(failed(await smokeOf(withEnv(a00, ok), { now: () => Date.now() + 25 * 3_600_000 })), ["minute tick"]);
+  assert.deepEqual(failed(await smokeOf(withEnv(a00, ok), { manifest: { ...a00.b.manifest, rubric_version: "r-000000000000" } })), ["health", "rubric and names"]);
+  assert.deepEqual(failed(await smokeOf(withEnv(a00, ok), { tickers: ["TST"] })).includes("rubric and names"), true);
+  const portalOff = failed(await smokeOf(withEnv(a00, { ...ok, PORTAL_MODE: "off" })));
+  assert.ok(portalOff.includes("sign-in") && portalOff.includes("page /p/today"));
+  const open = { ...a00, fetch: (url, init) => withEnv(a00, ok).fetch(url, { ...init, headers: { ...init?.headers, ...(String(url).includes("/v1/") ? { authorization: `Bearer ${FAKE_TOKENS.ADMIN_TOKEN}` } : {}) } }) };
+  assert.ok(failed(await smokeOf(open)).includes("wrong tokens") && failed(await smokeOf(open)).includes("roles"));
+  // Wired to another copy's database: the first check says why, and no other is made.
+  const wrong = await running(a00.b, ok, copyDbs("a99"));
+  const { guardWorker } = (await wrong.imp("copy-guard.js")).makeGuard("a00");
+  const index = (await wrong.imp("index.js")).default;
+  const r = await smokeOf({ ...wrong, fetch: async (url, init) => guardWorker(index).fetch(new Request(url, init), wrong.env, ctxOf()) });
+  assert.deepEqual([r.passed, r.failed], [0, 1]);
+  assert.match(r.results[0].why, /503 core_db: no token was sent/);
+});
+
+test("smoke: an address that does not answer as this copy gets no token, in any form", async () => {
+  const body = JSON.stringify({ ok: true, rubric_version: a00.b.manifest.rubric_version });
+  for (const [what, answer] of [
+    ["another copy", () => new Response(body, { headers: { "x-zenith-copy": "a99" } })], ["no copy at all", () => new Response(body)], ["a page", () => new Response("<html>")],
+    ["a refusal", () => new Response("{}", { status: 503 })], ["nothing", () => { throw new TypeError("fetch failed"); }],
+  ]) {
+    const asked = [];
+    const r = await smokeOf({ ...a00, fetch: async (url, init) => { asked.push([String(url), JSON.stringify(init.headers), init.body ?? null]); return answer(); } });
+    assert.deepEqual(asked, [[`${ORIGIN}/health`, "{}", null]], what);
+    assert.deepEqual([r.passed, r.failed], [0, 1], what);
+  }
+});
+
+test("smoke: an address is the copy's own by its host, or this computer", () => {
+  for (const o of [ORIGIN, "https://zenith-a00.example.com", "http://localhost:8787", "http://127.0.0.1:8787", "http://localhost"]) assert.ok(isOwnAddress(o, "a00"), o);
+  for (const o of ["https://zenith-a99.example.workers.dev", "https://example.com", "https://zenith-a00", "https://zenith-a001.example.com", "http://zenith-a00.example.com", "https://x.example.com/zenith-a00.example.com",
+    "https://zenith-a00.example.com@example.org", "https://zenith-a00.example.com/p", "https://zenith-a00.example.com:8443", "http://localhost.example.com", "https://my-zenith-a00.example.com", ""]) assert.ok(!isOwnAddress(o, "a00"), o);
+});
+
+test("smoke.mjs: prints checks and counts, never a token, and sends tokens over https only", async () => {
+  writeFileSync(join(a00.b.folder, "secrets.local.json"), JSON.stringify(FAKE_TOKENS));
+  const lines = [];
+  const io = { log: (l) => lines.push(l), fetch: a00.fetch };
+  const args = ["--copy=a00", `--folder=${a00.b.folder}`];
+  await assert.rejects(smokeMain(args, io), /no address/);
+  const unasked = { ...io, fetch: () => assert.fail("asked") };
+  for (const url of ["http://zenith-a00.example.com", "https://example.com", "https://zenith-a99.example.workers.dev"]) await assert.rejects(smokeMain([...args, `--url=${url}`], unasked), /--url is not a00's address/);
+  editJson(join(a00.b.folder, "copy.json"), (c) => { c.origin = "https://zenith-a99.example.workers.dev"; });
+  await assert.rejects(smokeMain(args, unasked), /copy\.json's origin is not a00's address/);
+  editJson(join(a00.b.folder, "copy.json"), (c) => { c.origin = ORIGIN; });
+  assert.equal(await smokeMain(args, io), 1);
+  assert.ok(lines.includes("FAIL  SEC text: off: the CONTACT_EMAIL secret is not set"));
+  assert.match(lines.at(-1), /^a00: \d+ passed, 1 failed$/);
+  assert.ok(lines.some((l) => /^pass  minute tick: last news taken in \d+ minutes ago\. /.test(l)), "a stopped cron passes for a day, so the age is said");
+  for (const t of Object.values(FAKE_TOKENS)) assert.ok(!lines.join("\n").includes(t));
+});
+
+test("an empty copy starts: its ticks run, its pages open, and smoke knows it has no news", async () => {
+  const c = await running(await builtCopy("a00", { empty: true }), { CONTACT_EMAIL: "ops@example.com" });
+  for (const offset of [1, 2]) {
+    const { lines } = await c.tick(offset);
+    assert.deepEqual(lines.filter((l) => /failed|refused/.test(l) && !/brief section failed/.test(l)), []);
+  }
+  const r = await smokeOf(c, { tickers: [] });
+  assert.deepEqual(r.results.filter((x) => !x.ok), []);
+});

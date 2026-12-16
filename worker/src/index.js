@@ -1292,7 +1292,7 @@ export default {
   async scheduled(event, env, ctx) {
     bindRegistry(env);
     // MINUTE_TICK: the every-minute cron's other minutes run the minute tick (minute-tick.js); off: nothing at all.
-    if (!isReportCron(event.cron) && tickKind(event) === "minute") {
+    if (!isReportCron(event.cron) && tickKind(event, env) === "minute") {
       if (minuteMode(env) === "off") return;
       ctx.waitUntil(minuteTick(env, { tickStart: Date.now(), deps: MINUTE_DEPS }).catch((e) => console.error("minute failed", e?.stack || e)));
       return;

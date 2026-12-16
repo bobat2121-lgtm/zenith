@@ -5,7 +5,7 @@
 // sec_filing) through the shared upsert in expansion.js. No model, no
 // news-monitor change, no new source, no JSON from sec.gov.
 //
-//   B1  which items: role NULL, source unusual or edgar_<ticker> (covered.json),
+//   B1  which items: role NULL, source unusual or edgar_<ticker or CIK> (covered.json),
 //       URL under /Archives/edgar/data/<cik>/<accession>/, title
 //       "<Company>: <form>[ [Items ...]] filed <date>", form 8-K or 8-K/A with
 //       Item 1.01 or 2.01 (no item list: the document's own headings decide),
@@ -66,7 +66,7 @@ const FINANCING_HEAD = 600;
 
 // --- B1: which items ------------------------------------------------------------
 const SEC_SOURCES = Object.entries(COVERED.sources || {})
-  .filter(([k]) => k === "unusual" || /^edgar_[a-z]+$/.test(k)).map(([k]) => k).sort();
+  .filter(([k]) => k === "unusual" || /^edgar_[a-z0-9]+$/.test(k)).map(([k]) => k).sort();
 const SEC_SOURCE_SET = new Set(SEC_SOURCES);
 const FOLDER_RE = /^https:\/\/www\.sec\.gov\/Archives\/edgar\/data\/(\d+)\/(\d{18})\//;
 const TITLE_RE = /^(.+): (\S+)(?: \[Items? ([^\]]*)\])? filed (\d{4}-\d{2}-\d{2})$/;

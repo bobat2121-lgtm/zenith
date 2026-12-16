@@ -1,0 +1,181 @@
+// One list of sources in, everything a private copy of Zenith needs out. The list is the copy folder's sources.json:
+// { "rows": [{ name, entity, ticker, list, status, lane, adapter, endpoint, config, affects, role, terms }] }.
+//   buildSources  ->  the rows for the source pool, the copy's subscriptions, the five catalog files its Worker
+//                     imports, and the rivals map. Company, status, role and covered names come straight from each
+//                     row and never from words in a key, and a row that cannot be used stops the build: no row is
+//                     ever dropped in silence.
+// Run alone it writes the copy's out/pool-rows.json and out/subscriptions.json, and prints counts only:
+//   node scripts/copy/gen-sources.mjs --copy=<id> --folder=<dir> --start=<ISO time>
+// --start is the moment of onboarding. Each new source starts 14 days before it; a source already in
+// out/subscriptions.json keeps its own dates, so adding one never moves the others'.
+// build.mjs calls the same function for the catalog, and refuses to build when out/pool-rows.json differs from what
+// the list gives now.
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { buildChannels, buildMediaAccounts, isRecordSource, ROLES } from "../sync-covered.mjs";
+import { sourceKey, canonicalConfig, canonicalEndpoint } from "./source-key.mjs";
+import { LANES, isLane } from "./lanes.mjs";
+import { openCopy, parseArgs, runScript, Stop, jsonText } from "./common.mjs";
+
+export const LISTS = ["covered", "aux", "program"];
+export const STATUSES = ["public", "private", "program", "media"];
+export const ADAPTERS = ["edgar", "rss", "wp_json", "html"];
+const FIELDS = ["name", "entity", "ticker", "list", "status", "lane", "adapter", "endpoint", "config", "affects", "role", "terms"];
+const ENTITY = /^[a-z][a-z0-9_]{1,63}$/;
+const TICKER = /^[A-Z0-9][A-Z0-9.]{0,9}$/;
+export const HISTORY_DAYS = 14;
+
+const isText = (v) => typeof v === "string" && v.trim() !== "";
+const isMap = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
+const byKey = (o) => Object.fromEntries(Object.keys(o).sort().map((k) => [k, o[k]]));
+
+// One row's own problems.
+function rowProblems(row) {
+  if (!isMap(row)) return ["is not an object"];
+  const out = [];
+  for (const f of Object.keys(row)) if (!FIELDS.includes(f)) out.push(`has a field nobody reads: ${f}`);
+  if (!isText(row.name)) out.push("has no name");
+  if (!ENTITY.test(row.entity ?? "")) out.push("entity must be a key of lower-case letters, digits and _");
+  if (!LISTS.includes(row.list)) out.push(`list must be one of ${LISTS.join(", ")}`);
+  if (!STATUSES.includes(row.status)) out.push(`status must be one of ${STATUSES.join(", ")}`);
+  if (!isLane(row.lane)) out.push(`lane must be one of ${Object.keys(LANES).join(", ")}`);
+  if (!ADAPTERS.includes(row.adapter)) out.push(`adapter must be one of ${ADAPTERS.join(", ")}`);
+  if (!isMap(row.config)) out.push("config must be an object");
+  if (row.ticker != null && !TICKER.test(row.ticker)) out.push("ticker must be upper-case letters, digits and dots");
+  if (!Array.isArray(row.affects) || !row.affects.every(isText)) out.push("affects must be a list of tickers");
+  else if (new Set(row.affects).size !== row.affects.length) out.push("affects names a ticker twice");
+  if (row.role != null && !ROLES.includes(row.role)) out.push(`role must be one of ${ROLES.join(", ")}, or null`);
+  if (row.terms != null && !(Array.isArray(row.terms) && row.terms.length && row.terms.every(isText))) out.push("terms must be a list of words, or null");
+  if (out.length) return out;
+
+  if (row.lane === "covered_sec" && row.adapter !== "edgar") out.push("lane covered_sec is for SEC rows only");
+  if (row.list === "covered") {
+    if (!row.ticker) out.push("is on the covered list with no ticker");
+    else if (!/^[A-Z]/.test(row.ticker)) out.push(`covered ticker ${row.ticker} starts with a digit: Zenith's views leave such a company out, so it cannot be covered yet`);
+    if (row.affects.length || row.role) out.push("is a covered company's own source, so affects and role must be empty");
+  } else {
+    if (row.lane.startsWith("covered_")) out.push(`lane ${row.lane} is for the covered list only`);
+    if (row.list === "program" && row.role && row.role !== "program") out.push(`is on the program list, so its role is program, not ${row.role}`);
+    if (row.affects.length && !row.role && row.list !== "program") out.push("has affects but no role");
+    if (row.role && !row.affects.length) out.push("has a role but affects no one");
+  }
+  return out;
+}
+
+// rows: the list. keyAccounts: rubric/key-accounts.json. start: the moment of onboarding (ISO), needed only for
+// subscriptions (null without it). before: subscriptions already made, whose dates are kept.
+// -> { poolRows, subscriptions, catalog: { file name: object }, rivals, tickers }
+export function buildSources({ copy, rows, keyAccounts = {}, start = null, before = [] }) {
+  if (!Array.isArray(rows)) throw new Stop('sources.json must be {"rows": [...]}');
+  const problems = [];
+  const say = (i, p) => problems.push(`row ${i + 1} (${isText(rows[i]?.name) ? rows[i].name : "no name"}) ${p}`);
+  const tickers = [...new Set(rows.filter((r) => r?.list === "covered" && typeof r.ticker === "string").map((r) => r.ticker))].sort();
+
+  // The companies of the covered list, by their key, for the rows beside them.
+  const coveredEntities = new Set(rows.filter((r) => r?.list === "covered" && isText(r.entity)).map((r) => r.entity));
+  const list = [];
+  const keys = new Map(), names = new Map();
+  rows.forEach((row, i) => {
+    const own = rowProblems(row);
+    own.forEach((p) => say(i, p));
+    if (own.length) return;
+    let key, endpoint, config;
+    try { key = sourceKey(row); endpoint = canonicalEndpoint(row); config = canonicalConfig(row); }
+    catch (e) { say(i, `cannot be fetched: ${e.message}`); return; }
+    if (keys.has(key)) say(i, `is the same source as row ${keys.get(key) + 1}`); else keys.set(key, i);
+    // A covered company's own source on another list would be graded on Auxiliary and never reach Coverage.
+    if (row.list !== "covered") {
+      const own = "a covered company's own source goes on the covered list, and anyone else's has its own entity and ticker";
+      if (row.ticker && tickers.includes(row.ticker)) say(i, `is on the ${row.list} list with ticker ${row.ticker}, which is covered: ${own}`);
+      else if (coveredEntities.has(row.entity)) say(i, `is on the ${row.list} list as ${row.entity}, which is a covered company: ${own}`);
+    }
+    for (const t of row.affects) if (!tickers.includes(t)) say(i, `affects ${t}, which is not covered`);
+    // The name is what the copy's pages show for that company or program, so one entity has one name.
+    const known = names.get(row.entity);
+    if (known && known.name !== row.name) say(i, `calls ${row.entity} "${row.name}", and row ${known.i + 1} calls it "${known.name}"`);
+    else if (!known) names.set(row.entity, { name: row.name, i });
+    list.push({ ...row, key, endpoint, config, role: row.role ?? (row.list === "program" && row.affects.length ? "program" : null) });
+  });
+  if (problems.length) throw new Stop(`sources.json has ${problems.length} problem${problems.length === 1 ? "" : "s"}:\n  ${problems.join("\n  ")}`);
+  list.sort((a, b) => (a.key < b.key ? -1 : 1));
+
+  const covered = {}, counterparty = {}, aux = {}, rivals = {};
+  for (const r of list) {
+    if (r.list === "covered") { covered[r.key] = r.ticker; continue; }
+    const program = r.list === "program" && r.affects.length > 0;
+    if (r.affects.length) {
+      counterparty[r.key] = { role: r.role, affects: [...r.affects], ...(program ? { coverage_program: true } : {}) };
+      if (r.role === "rival") for (const t of r.affects) (rivals[t] ||= []).push(r.key);
+    }
+    // coverage_subject: a feed filtered for a covered name, or a program's, never a company's own feed.
+    const subject = r.affects.length > 0 && (r.terms || r.list === "program");
+    aux[r.key] = {
+      entity: r.entity, name: r.name, status: r.status, lane: r.lane,
+      ...(subject ? { coverage_subject: true, affects: [...r.affects] } : {}),
+      ...(r.adapter === "edgar" ? { sec: true } : {}),
+      // An SEC filing, or a program's page on a government host.
+      ...(isRecordSource({ ...r, lane: r.list === "program" ? "strategic_noncompany" : null }) ? { record: true } : {}),
+      ...(program ? { coverage_program: true } : {}),
+    };
+  }
+
+  const from = "the copy's own list of sources (scripts/copy/gen-sources.mjs)";
+  const catalog = {
+    "covered.json": {
+      generated_from: from, tickers, sources: covered, counterparty, records: [],
+      // A company's own channel only: a feed filtered by words, or a program's, is someone else's page.
+      channels: buildChannels(list.filter((r) => !r.terms && r.list !== "program")),
+      media_accounts: buildMediaAccounts(keyAccounts, tickers),
+      holdings: {},
+    },
+    "aux-sources.json": { generated_from: from, sources: aux, exclude: {} },
+    "site-sources.json": { generated_from: from, sites: {}, probes: {} },
+    "segments.json": { ai_apps: [] },
+    "grader-priority.json": {
+      about: "Source keys and entity keys outside coverage whose new rows start the grader early: the sources on the fast auxiliary lane.",
+      sources: list.filter((r) => r.lane === "aux_fast").map((r) => r.key),
+      entities: [],
+    },
+  };
+
+  const poolRows = list.map(({ key, adapter, endpoint, config, name, entity, ticker, lane }) =>
+    ({ key, adapter, endpoint, config, name, entity, ticker: ticker ?? null, lane, origin: "onboarding" }));
+  let subscriptions = null;
+  if (start !== null) {
+    const at = Date.parse(start);
+    if (!/^\d{4}-\d\d-\d\dT.*Z$/.test(start) || !Number.isFinite(at)) throw new Stop("--start must be an ISO time in UTC, such as 2026-01-31T12:00:00.000Z");
+    const kept = new Map((before || []).filter((s) => s?.source_key).map((s) => [s.source_key, s]));
+    subscriptions = list.map((r) => ({
+      copy_id: copy, source_key: r.key, lane: r.lane,
+      start_at: kept.get(r.key)?.start_at ?? new Date(at - HISTORY_DAYS * 86_400_000).toISOString(),
+      subscribed_at: kept.get(r.key)?.subscribed_at ?? new Date(at).toISOString(),
+      terms: r.terms ?? null, polls_per_hour: LANES[r.lane].charge, origin: "onboarding", status: "active",
+    }));
+  }
+  return { poolRows, subscriptions, catalog, rivals: byKey(rivals), tickers };
+}
+
+const readJson = (file) => JSON.parse(readFileSync(file, "utf8"));
+export const keyAccountsOf = (folder) => {
+  const file = join(folder, "rubric", "key-accounts.json");
+  return existsSync(file) ? readJson(file) : {};
+};
+
+export function main(argv, io) {
+  const args = parseArgs(argv, { values: ["start"] });
+  const { copy, folder, sources } = openCopy(args);
+  if (!args.start) throw new Stop("--start=<ISO time> is required: the moment of onboarding");
+  const out = join(folder, "out");
+  const subsFile = join(out, "subscriptions.json");
+  const before = existsSync(subsFile) ? readJson(subsFile) : [];
+  if (before.some((s) => s?.copy_id !== copy)) throw new Stop("out/subscriptions.json belongs to another copy");
+  const built = buildSources({ copy, rows: sources, keyAccounts: keyAccountsOf(folder), start: args.start, before });
+  mkdirSync(out, { recursive: true });
+  writeFileSync(subsFile, jsonText(built.subscriptions));
+  writeFileSync(join(out, "pool-rows.json"), jsonText(built.poolRows));
+  const kept = before.filter((s) => built.poolRows.some((r) => r.key === s.source_key)).length;
+  io.log(`${copy}: ${built.poolRows.length} sources for ${built.tickers.length} covered names (${built.poolRows.length - kept} new, ${before.length - kept} no longer listed)`);
+  return 0;
+}
+
+await runScript(import.meta.url, main);

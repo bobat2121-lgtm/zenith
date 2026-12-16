@@ -1,0 +1,38 @@
+# The config of a private copy of Zenith. scripts/copy/build.mjs fills the {{places}} and writes the result into the
+# copy's own build folder; nothing is ever deployed from this file. Every address, id and setting of a copy is its own:
+# never put the main Worker's name or database ids here.
+name = "zenith-{{COPY}}"
+main = "src/main.js"
+compatibility_date = "2026-07-09"
+workers_dev = true
+preview_urls = false
+
+# The same crons as wrangler.toml. TICK_OFFSET_MIN says which minute of each five runs the full tick.
+[triggers]
+crons = ["* * * * *", "0 11,12 * * *", "30 21,22 * * *", "0 12,13 * * mon"]
+
+# The copy's own database.
+[[d1_databases]]
+binding = "DB"
+database_name = "zenith-{{COPY}}-db"
+database_id = "{{CORE_DB_ID}}"
+migrations_dir = "migrations"
+
+# The copy's own news mirror: the rows the feed gave this copy, and no one else's.
+[[d1_databases]]
+binding = "NEWS"
+database_name = "zenith-{{COPY}}-news"
+database_id = "{{MIRROR_DB_ID}}"
+migrations_dir = "mirror-migrations"
+
+# The only way to the source pool: a private service binding that says which copy is asking.
+[[services]]
+binding = "FEED"
+service = "zenith-feed"
+entrypoint = "FeedEntry"
+props = { copy = "{{COPY}}" }
+
+# Every switch of the copy, from copy-switches.json and the copy's own settings. A setting that is not here keeps the
+# code's default. Secrets are never here.
+[vars]
+{{VARS}}

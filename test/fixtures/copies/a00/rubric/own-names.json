@@ -1,0 +1,23 @@
+{
+  "near_default": 60,
+  "context_sets": {},
+  "names": {
+    "TST": [
+      {
+        "phrase": "Testco",
+        "case": "i"
+      }
+    ],
+    "TSX": [
+      {
+        "phrase": "Samplex",
+        "case": "i"
+      }
+    ]
+  },
+  "traps": {},
+  "never": {
+    "programs": [],
+    "generic": []
+  }
+}

@@ -1,5 +1,5 @@
 name = "zenith-core"
-main = "src/index.js"
+main = "src/main.js"
 compatibility_date = "2026-07-09"
 workers_dev = true
 # No public per-version URLs: every request reaches only the deployed version.

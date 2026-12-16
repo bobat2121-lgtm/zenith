@@ -54,6 +54,11 @@ test("W-RE2-4b: the copied meta keys equal sec-parties.js's", () => {
   assert.equal(S.SEC_SEED_META, SP.SEED_META);
 });
 
+test("the SEC sources of a catalog: edgar_ with a name's letters, or with a CIK as a private copy's keys have it", () => {
+  const sources = { edgar_tst: "TST", edgar_1234: "TST", unusual: "TST", edgar_: "TST", edgar_tst_x: "TST", tst_news: "TST", src_edgar_1: "TST" };
+  assert.deepEqual(S.secSourcesOf({ sources }).map(([k]) => k), ["edgar_1234", "edgar_tst", "unusual"]);
+});
+
 test("W-RE2-4: the copied CIK pick equals recall-standing.js coveredCiks on a synthetic database", async () => {
   const env = env0();
   const covered = { tickers: ["TST", "TS2", "TSTX"], sources: { edgar_tst: "TST", edgar_tsb: "TS2", edgar_tsx: "TSTX", edgar_none: "TSTX", tst_news: "TST" } };

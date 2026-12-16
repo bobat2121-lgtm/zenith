@@ -86,6 +86,13 @@ A new behaviour behind a switch (a Worker secret or var, for example `ROUTE_NAME
 - Never roll back the Worker while a golden-set replay is armed, because a replay whose rubric version is no longer bundled is aborted (`worker/src/replay.js`).
 - The local app talks to whichever Worker `app/.streamlit/secrets.toml` names. A label saved there is a permanent row in a sealed label table: do not save labels when checking a change.
 
+## If you are changing a private copy of Zenith
+The same code also runs private copies, one per analyst, each with its own Worker, database, news mirror and folder outside every repo. `README.md`, "Private copies", has the steps.
+- A setting the Worker's code reads is listed in `worker/copy-switches.json` with what a copy gets; `test/copy-settings.test.js` fails without it.
+- Never write a row into `copy_identity` of the main database, and never drop its triggers, because a row there makes the main Worker refuse every request (`worker/src/copy-guard.js`).
+- Run a `scripts/copy/` script with `--apply` only with the owner's approval for that live step. Without it, nothing runs. Never run Wrangler for a copy in this repo's `worker/` folder, because that config names the main database.
+- Never commit a copy's folder, id, address or source list. Test copies are the made-up `a00` and `a99`.
+
 ## Where current state lives
 - Code and branches: `git status`, `git log`, `git branch -a`, `git worktree list`.
 - What the Worker offers: `README.md` ("API", "Operate"). The live rubric version: `GET /health` on the deployed Worker. Plans, deploy records and decisions are kept outside this repo.

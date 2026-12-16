@@ -57,9 +57,10 @@ export function squashFiler(name) {
   return (m ? m[1] : String(name ?? "")).toUpperCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 }
 
-// The SEC sources of a catalog (sec-parties.js's rule): unusual, and edgar_<letters>.
+// The SEC sources of a catalog (sec-parties.js's rule): unusual, and edgar_<letters or digits>
+// (a private copy's keys hold the company's CIK).
 export const secSourcesOf = (covered = COVERED) => Object.entries(covered?.sources || {})
-  .filter(([k]) => k === "unusual" || /^edgar_[a-z]+$/.test(k)).map(([k, t]) => [k, t]).sort(([a], [b]) => (a < b ? -1 : 1));
+  .filter(([k]) => k === "unusual" || /^edgar_[a-z0-9]+$/.test(k)).map(([k, t]) => [k, t]).sort(([a], [b]) => (a < b ? -1 : 1));
 
 // --- Covered CIKs ----------------------------------------------------------------------------------------
 // A copy of recall-standing.js coveredCiks (test/rec-sec-seed.test.js checks they agree): each covered
