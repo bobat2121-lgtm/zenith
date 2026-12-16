@@ -210,7 +210,7 @@ test("AL-6: one request and one event a paste; a double tap is one; the number; 
   const c = await send(w.env, { kind: "find", input }, { now: NOW + HOUR });
   assert.equal(c.request.id, a.request.id + 1);
   assert.deepEqual([a.request.number, c.request.number], ["z-R1", "z-R2"]);
-  assert.equal((await send({ ...w.env, COPY_ID: "a99" }, { kind: "question", input: "A made-up question" })).request.number, "a99-R3");
+  assert.equal((await send({ ...w.env, COPY_ID: "a99" }, { kind: "question", input: "A made-up question" })).request.number, "R3");
   const rows = w.rows("SELECT kind, input, url, state, outcome, universe_id FROM ask_requests ORDER BY id");
   assert.deepEqual(rows[0], { kind: "find", input, url: "https://private.example.net/token-abc", state: "answered", outcome: "not_collected", universe_id: "u1" });
   assert.deepEqual([rows[2].kind, rows[2].state, rows[2].outcome], ["question", "queued", null]);
@@ -280,15 +280,19 @@ test("AL-8: an answer of waiting turns into left out once both ingests have pass
   }
 });
 
-test("AL-9: through the Worker, a copy's numbers start with its id and the main Zenith's with z", async () => {
+test("AL-9: through the Worker, GET /v1/ask numbers a copy's requests with its id; its form and pages show R1 and never the id; the main Zenith's start with z everywhere", async () => {
   const { ORIGIN, TOKENS, pfetch, sessionCookie } = await import("./helpers/portal.js");
-  for (const [COPY_ID, want] of [["a00", "a00-R1"], [undefined, "z-R1"], ["", "z-R1"]]) {
+  for (const [COPY_ID, want, shown] of [["a00", "a00-R1", "R1"], [undefined, "z-R1", "z-R1"], ["", "z-R1", "z-R1"]]) {
     const { env } = world({ ...TOKENS, COPY_ID });
     const cookie = await sessionCookie(env);
     const sent = await pfetch(worker, env, "/p/api/ask", { method: "POST", cookie, origin: ORIGIN, json: { kind: "question", input: "A made-up question" } });
     assert.equal(sent.status, 200, sent.text);
-    assert.equal(JSON.parse(sent.text).request.number, want);
-    assert.match((await pfetch(worker, env, "/p/ask?r=1", { cookie })).text, new RegExp(`Stored as ${want}\\.`));
+    assert.equal(JSON.parse(sent.text).request.number, shown);
+    const pages = [];
+    for (const path of ["/p/ask", "/p/ask?r=1"]) pages.push((await pfetch(worker, env, path, { cookie })).text);
+    assert.ok(pages[0].includes(`<span class="no">${shown}</span>`));
+    assert.match(pages[1], new RegExp(`Stored as ${shown}\\.`));
+    if (COPY_ID) for (const text of [sent.text, ...pages]) assert.ok(!text.includes(COPY_ID), "no page or answer of a copy names it");
     const list = await (await worker.fetch(new Request("https://zenith.test/v1/ask", { headers: { authorization: `Bearer ${TOKENS.APP_TOKEN}` } }), env)).json();
     assert.deepEqual(list.requests.map((r) => r.number), [want]);
   }
