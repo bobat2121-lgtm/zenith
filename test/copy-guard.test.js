@@ -109,7 +109,7 @@ test("copy guard: a right copy answers, names itself on /health only, and reads 
   assert.equal((await call(guarded, env, "GET", "/v1/stats", "no-such-token")).status, 401, "the Worker's own sign-in still stands");
   assert.deepEqual(await copyGuard(env), { ok: true, copy_id: "a00", reason: null });
   for (const db of [env.DB, env.NEWS]) assert.equal(db.seen.filter((s) => s === IDENTITY_SQL).length, 1);
-  d.NEWS.exec("INSERT INTO items VALUES ('syn_none', 'https://example.com/1', 'TST news', NULL, NULL, '2026-12-15T12:00:00.000Z', 0)");
+  d.NEWS.exec("INSERT INTO items (pool_id, source_key, url, title, first_seen) VALUES (1, 'syn_none', 'https://example.com/1', 'TST news', '2026-12-15T12:00:00.000Z')");
   const tick = await quiet(() => guarded.scheduled({ cron: "* * * * *", scheduledTime: AT }, env, CTX));
   assert.ok(tick.lines.some((l) => l.startsWith("ingest ")) && tick.lines.some((l) => l.startsWith("enrich ")), "minute 6 is the full tick of a copy with offset 1");
 });

@@ -11,8 +11,11 @@ import { join } from "node:path";
 import { REPO, Stop, openCopy, parseArgs, runScript, workerName } from "./common.mjs";
 import { TOKENS } from "./create.mjs";
 
-// Ingest stamps its time only when rows arrive, so a quiet hour is no fault, and a copy whose cron never ran has none.
-// So a cron that stopped shows only after this long: the check says how old the last intake is, for a person to judge.
+// A copy pulls its feed every minute and stamps each answer, quiet ones included, so an older answer means that the
+// cron, the feed or the copy's token failed.
+export const FEED_FRESH_MS = 5 * 60_000;
+// Ingest stamps its time only when rows arrive, so a quiet hour is no fault, and a copy whose cron never ran has none:
+// the check says how old the last intake is, for a person to judge.
 export const FRESH_MS = 24 * 3_600_000;
 const TIMEOUT_MS = 20_000;
 
@@ -90,6 +93,17 @@ export async function smoke({ copy, origin, secrets, manifest, tickers, fetch, n
     const last = Math.max(...["coverage", "aux"].map((k) => Date.parse(t.last_ingest_at?.[k] ?? "") || 0));
     if (now() - last < FRESH_MS) return { note: `last news taken in ${agoText(now() - last)}. Older than usual can mean that the cron stopped` };
     return last ? `no news taken in since ${new Date(last).toISOString()}` : "has never taken news in: its cron may not be set (wrangler triggers deploy)";
+  });
+
+  await check("feed", async () => {
+    const f = (await (await get("/v1/ops", APP_TOKEN)).json()).feed;
+    if (!f || f.error) return "its state cannot be read";
+    const error = f.feed_last_error ? ` (last error: ${f.feed_last_error})` : "";
+    const last = Date.parse(f.feed_last_ok_at ?? "");
+    const age = Number.isFinite(last) ? (now() - last < FEED_FRESH_MS ? "" : `last answered ${agoText(now() - last)}${error}`)
+      : `has never answered${error}: run feed-admit.mjs, wait two minutes and run this again`;
+    const unknown = Number(f.sources_unknown) > 0 ? `${f.sources_unknown} followed sources are not in the running build, so their news is lost: build and deploy it` : "";
+    return [age, unknown].filter(Boolean).join("; ");
   });
 
   let cookie = null;

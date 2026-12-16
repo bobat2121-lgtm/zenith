@@ -137,6 +137,7 @@ import { pushOn } from "./push-routes.js";
 // Phase 3: the portal (portal.js): /p/* behind its own gate, /s/* public install files.
 import { portal } from "./portal.js";
 import { copyId } from "./copy-guard.js"; // which private copy this Worker is; null: the main Zenith
+import { feedPull } from "./feed-pull.js"; // FEED_PULL, a private copy only: its news arrives just before ingest reads it; on the main Worker nothing
 import { publicPortalAnswer } from "./portal-gate.js"; // PORTAL_PUBLIC: the portal on this Worker's own address (on | redirect | off)
 import { linkText } from "./portal-feed.js"; // the app's link text, for holding_title
 import { holdingTitle } from "./holdings.js"; // the display-time holding label
@@ -1317,7 +1318,7 @@ export default {
     // MINUTE_TICK: the every-minute cron's other minutes run the minute tick (minute-tick.js); off: nothing at all.
     if (!isReportCron(event.cron) && tickKind(event, env) === "minute") {
       if (minuteMode(env) === "off") return;
-      ctx.waitUntil(minuteTick(env, { tickStart: Date.now(), deps: MINUTE_DEPS }).catch((e) => console.error("minute failed", e?.stack || e)));
+      ctx.waitUntil(feedPull(env).then(() => minuteTick(env, { tickStart: Date.now(), deps: MINUTE_DEPS })).catch((e) => console.error("minute failed", e?.stack || e)));
       return;
     }
     ctx.waitUntil((async () => {
@@ -1327,6 +1328,7 @@ export default {
         return;
       }
       // The full tick. MINUTE_TICK on or lite: both ingests under their leases (a held lease logs { skipped: "lease" }).
+      await feedPull(env); // a private copy's news, first (feed-pull.js; it never throws)
       const tickStart = Date.now();
       let cov = null, aux = null, released = null;
       try { cov = await leased(env, LEASE_KEYS.coverage, () => ingest(env)); console.log("ingest", JSON.stringify(cov)); } catch (e) { console.error("ingest failed", e?.stack || e); }

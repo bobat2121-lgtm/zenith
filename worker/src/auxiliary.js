@@ -16,7 +16,7 @@ import COVERED from "./covered.json";
 import { AUX_RUBRIC_VERSION, MATCH } from "./rubric.generated.js";
 import { auxRoute } from "./aux-route.js";
 import { BATCH, MAX_BATCHES, newsRows, newsRowsByIds, feedFields, getMeta, setMeta, initialCursor, storedArchiveCounts, seedMap, isSeedRow, gateContext, parkGroupStatement,
-  coverageOwner, storedOwner, decideOnce, NOT_NAMED } from "./ingest.js";
+  coverageOwner, storedOwner, decideOnce, NOT_NAMED, markMirror } from "./ingest.js";
 import { routeNamedOn, namedTickers, nameText } from "./own-names.js";
 import { isOfficialRecord, tagLastSql, tagLastProbe, wideNetListSql } from "./records.js";
 import { budgetSettings, fastPathCounter } from "./budget.js";
@@ -106,6 +106,7 @@ export async function ingestAux(env) {
 }
 
 async function ingestNews(env) {
+  markMirror(env);
   const db = env.DB;
   const news = env.NEWS;
   const stored = await getMeta(db, "aux_nm_cursor");

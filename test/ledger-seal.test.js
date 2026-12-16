@@ -5,7 +5,7 @@
 // Synthetic rows only: tickers TST / TS2, syn_* keys and run ids, example.com URLs.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { readFileSync, readdirSync, statSync } from "node:fs";
 import { FakeD1, zenithDb } from "./helpers/worker-env.js";
 
 const ROOT = new URL("../", import.meta.url);
@@ -356,11 +356,10 @@ test("LS-6: lint: a private copy's two databases are sealed by the same three tr
   const sealOf = (sql) => [...stripComments(sql).matchAll(/\bCREATE\s+TRIGGER\s+(?:IF\s+NOT\s+EXISTS\s+)?(copy_identity_\w+)/gi)].map((m) => m[1]).sort();
   const want = ["copy_identity_no_delete", "copy_identity_no_reinsert", "copy_identity_no_update"];
   assert.deepEqual(sealOf(text("0059_copy_identity.sql")), want);
-  // The news mirror's migrations come with the feed client. An applied trigger cannot be renamed in a sealed database,
-  // so the names must agree before either file reaches a live copy.
-  const dir = new URL("worker/mirror-migrations/", ROOT);
-  const mirror = existsSync(dir) ? walk(dir, (n) => n.endsWith(".sql")).map((u) => readFileSync(u, "utf8")) : [];
-  if (mirror.length) assert.deepEqual(mirror.flatMap(sealOf).sort(), want, "worker/mirror-migrations names its seal triggers as 0059 does");
+  // An applied trigger cannot be renamed in a sealed database, so the names must agree before either file reaches a
+  // live copy.
+  const mirror = walk(new URL("worker/mirror-migrations/", ROOT), (n) => n.endsWith(".sql")).map((u) => readFileSync(u, "utf8"));
+  assert.deepEqual(mirror.flatMap(sealOf).sort(), want, "worker/mirror-migrations names its seal triggers as 0059 does");
   for (const sql of mirror) assert.deepEqual(lintMigration(sql).filter((f) => f.startsWith("DROP TRIGGER")), []);
 });
 

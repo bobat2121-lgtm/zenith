@@ -13,7 +13,9 @@
 // PDF. A news-monitor-db without the column is detected and read as before:
 // ingest never fails over it.
 import COVERED from "./covered.json";
+import AUX from "./aux-sources.json";
 import { MATCH, COVERED_NAMES } from "./rubric.generated.js";
+import { copyId } from "./copy-guard.js";
 import { nowIso, isHttpUrl, routeCounterparty, phraseRegex, chunk, isArchiveCandidate, archiveGroupKey, archiveSeedGroups, arrivalGate, isSecItem } from "./lib.js";
 import { feedText, pdfLinkIn, isDocumentTitle, EXCERPT_CHARS } from "./excerpt.js";
 import { textClass, visibleBudgets } from "./text-class.js";
@@ -40,6 +42,8 @@ const COUNTERPARTY = COVERED.counterparty || {};
 // Filtered in code, not with SQL IN (...): D1 allows at most 100 bound
 // parameters per query and there are ~150 source keys.
 const SOURCE_KEYS = new Set([...Object.keys(COVERED.sources), ...Object.keys(COUNTERPARTY)]);
+// Whether this build's catalog lists a source for either pipeline (feed-pull.js counts those it does not).
+export const inCatalog = (key) => SOURCE_KEYS.has(key) || Object.prototype.hasOwnProperty.call(AUX.sources, key);
 
 // Whether news-monitor-db has items.body, per NEWS binding in this isolate: a
 // yes is kept, a no is checked again after BODY_RECHECK_MS (the column arrives
@@ -152,13 +156,26 @@ export async function storedArchiveCounts(db, rows, cursor, table = "items") {
 // MIN(first_seen) in news-monitor-db. Cached per NEWS binding, per isolate: a
 // source's MIN(first_seen) never changes once it has rows. SELECT only.
 const firstPoll = new WeakMap();   // news binding -> Map(source_key -> MIN(first_seen))
+// A copy's own news database (a mirror, feed-pull.js) starts at the copy's start date, so the oldest row it holds of a
+// source is not that source's first poll. A binding marked here reads the true first poll the feed gave
+// (mirror_sources.first_poll_at; null until known, and a null is never cached). The main Worker's is never marked.
+const mirrors = new WeakSet();
+export function useMirror(news) {
+  if (!news || mirrors.has(news)) return;
+  mirrors.add(news);
+  firstPoll.delete(news);
+}
+// Every ingest marks its copy's mirror itself, so one that runs without a pull before it (an admin ingest, a held feed
+// lease, the pull switched off) reads the true first poll too. On the main Worker there is no copy id and no mark.
+export const markMirror = (env) => { if (copyId(env)) useMirror(env.NEWS); };
 export async function sourceFirstSeen(news, keys) {
   let known = firstPoll.get(news);
   if (!known) firstPoll.set(news, (known = new Map()));
   const need = [...new Set(keys)].filter((k) => k != null && !known.has(k));
   for (const part of chunk(need)) {
-    const res = await news.prepare(
-      `SELECT source_key, MIN(first_seen) AS f FROM items WHERE source_key IN (${part.map(() => "?").join(",")}) GROUP BY source_key`,
+    const res = await news.prepare(mirrors.has(news)
+      ? `SELECT source_key, first_poll_at AS f FROM mirror_sources WHERE source_key IN (${part.map(() => "?").join(",")})`
+      : `SELECT source_key, MIN(first_seen) AS f FROM items WHERE source_key IN (${part.map(() => "?").join(",")}) GROUP BY source_key`,
     ).bind(...part).all();
     for (const x of res.results || []) if (x.f != null) known.set(x.source_key, x.f);
   }
@@ -433,6 +450,7 @@ export function routeFor(r, cp, match = MATCH, media = MEDIA_MATCH, aux) {
 // cursors and under a timer, so a throw in a later window still counts the windows already committed.
 // traceUnrouted never throws (intake-trace.js), so the loop's own error propagates unchanged.
 export async function ingest(env) {
+  markMirror(env);
   const trace = traceOn(env) ? newTally(env) : null;
   let out, unrouted = 0;
   try {

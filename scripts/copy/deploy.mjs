@@ -16,7 +16,7 @@ import { randomBytes } from "node:crypto";
 import { appendFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { REPO, Stop, checkBuild, checkNeighbours, compareLive, jsonOf, jsonText, liveVersion, openCopy, parseArgs, pendingMigrations, requireSealed, runScript,
-  scrub, sha256, workerName, wranglerFor } from "./common.mjs";
+  scrub, tagStart, workerName, wranglerFor } from "./common.mjs";
 
 export const HEALTH_TRIES = 6;
 const HEALTH_WAIT_MS = 5_000;
@@ -86,7 +86,7 @@ export async function deploy(opened, io, { secretsFile = null, repo = REPO } = {
   }
 
   // The tag names the commit, the exact build and this one upload: Wrangler starts no version by a tag that two have.
-  const tag = `${manifest.commit.slice(0, 12)}-${sha256(jsonText(manifest)).slice(0, 8)}-${randomBytes(2).toString("hex")}`;
+  const tag = `${tagStart(manifest)}${randomBytes(2).toString("hex")}`;
   const r = wrangler(["deploy", "--tag", tag, "--message", `commit ${manifest.commit}`, ...(secretsFile ? ["--secrets-file", secretsFile] : [])], { mayFail: true });
   let said = r ? `${r.stdout}\n${r.stderr}` : "";
   if (r && r.status !== 0) {
