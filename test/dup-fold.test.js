@@ -410,7 +410,7 @@ test("DF-6: fail-open: the fold read, the guard-rows read and the aux order read
   const w = seed();
   const FOLD = (s) => s.startsWith("SELECT g.dup_of AS of_id");
   const GUARD = (s) => s.includes("AS dup_check") && s.includes("FROM grades g INDEXED BY") || s.includes("AS dup_check") && s.includes("FROM aux_grades g CROSS JOIN aux_items i");
-  const ORDER = (s) => s.startsWith("SELECT id, nm_rowid FROM aux_items");
+  const ORDER = (s) => s.startsWith("SELECT a.id, COALESCE(a.order_rowid, a.nm_rowid) AS place FROM aux_items");
   for (const [f, q] of [["/v1/feed", "order=newest"], ["/v1/feed", "min_score=60"], ["/v1/aux/feed", "order=newest"]]) {
     const path = url(f, q, "limit=40");
     const on = await getJson(w.env, path), off = await getJson({ ...w.env, ...OFF }, path);
@@ -586,7 +586,7 @@ test("DF-9: plans: the coverage fold on idx_grades_dup_of, guard rows on idx_gra
   const auxGuard = plan(db, aspy.seen.find((s) => s.includes("FROM aux_grades g CROSS JOIN aux_items i")));
   assert.match(auxGuard, /SCAN g\b/);
   assert.match(auxGuard, /SEARCH i USING INTEGER PRIMARY KEY/);
-  assert.match(plan(db, aspy.seen.find((s) => s.startsWith("SELECT id, nm_rowid FROM aux_items")), "[1]"), /SEARCH aux_items USING INTEGER PRIMARY KEY/);
+  assert.match(plan(db, aspy.seen.find((s) => s.startsWith("SELECT a.id, COALESCE(a.order_rowid")), "[1]"), /SEARCH a USING INTEGER PRIMARY KEY/);
   const indexed = zenithDb();
   indexed.exec("CREATE INDEX IF NOT EXISTS aux_grades_dup_of ON aux_grades(dup_of) WHERE dup_of IS NOT NULL");
   assert.match(plan(indexed.db, auxFold, "[1,2]"), /SEARCH g USING INDEX aux_grades_dup_of \(dup_of=\?\)/);
@@ -612,7 +612,7 @@ test("DF-10: every new statement runs under D1's limits at its largest input (th
     [todayMod.dupsSql(many, MUTED_SQL), [ago(14 * DAY), ago(0), big]],
     [itemMod.dupCheckSql("coverage", { tickers: many, muted: MUTED_SQL }), [w.c.dR, "u1", JSON.stringify(ids.slice(0, 21))]],
     [itemMod.dupCheckSql("aux", { tickers: many, muted: MUTED_SQL }), [w.a.dR, "u1", JSON.stringify(ids.slice(0, 21))]],
-    ["SELECT id, nm_rowid FROM aux_items WHERE id IN (SELECT value FROM json_each(?1))", [JSON.stringify(ids)]],
+    ["SELECT a.id, COALESCE(a.order_rowid, a.nm_rowid) AS place FROM aux_items a WHERE a.id IN (SELECT value FROM json_each(?1))", [JSON.stringify(ids)]],
   ];
   // The feeds' own new statements: every one prepared on the widest requests.
   const spy = wrap(w.env.DB);
@@ -620,7 +620,7 @@ test("DF-10: every new statement runs under D1's limits at its largest input (th
     "/v1/aux/feed?entity=synthwing&min_score=10&unlabeled=1&before_id=-60&limit=200", "/v1/aux/feed?include_duplicates=1&order=newest&limit=200"]) {
     await getJson({ ...w.env, DB: spy }, p);
   }
-  const fed = spy.seen.filter((s) => s.includes("dup_check") || s.includes("of_id") || s.includes("nm_rowid FROM aux_items"));
+  const fed = spy.seen.filter((s) => s.includes("dup_check") || s.includes("of_id") || s.includes("AS place FROM aux_items"));
   assert.ok(fed.length >= 6, `${fed.length} statements`);
   for (const [sql, binds] of statements) {
     assert.ok(Buffer.byteLength(sql) < D1_LIMITS.sqlLength / 4, `${Buffer.byteLength(sql)} bytes`);

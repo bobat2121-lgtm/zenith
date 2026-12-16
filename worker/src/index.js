@@ -184,6 +184,7 @@ import { lessonArm, lessonsBlock, logArm, numberedOf } from "./owner-number.js";
 import { graderFireTick } from "./grader-fire.js"; // GRADER_FIRE: the grader fast lane, last cron stage (off unless GRADER_FIRE is on or dry)
 import { minuteMode, tickKind, minuteTick, underLease, callHook, LEASE_KEYS } from "./minute-tick.js"; // MINUTE_TICK: the every-minute pickup
 import { labelRemoveOn, andLive, inForceIds } from "./label-live.js"; // LABEL_REMOVE (on unless "off"): readers skip a removed label
+import { askSubmit, askPage, askRoute } from "./ask.js"; // ASK: the Ask tab (POST /p/api/ask, /p/ask) and GET /v1/ask
 import { removeLabel } from "./label-remove.js"; // LABEL_REMOVE: POST /v1/feedback/remove, /v1/aux/feedback/remove
 import { ownerGradesOn, hasOwnerScore, parseOwnerScore, storedOwnerLabel, ownerLiftOf, scaleRoute, tuneStateRoute, overOwnerBudget, ownerFloorSql } from "./owner-grades.js"; // Owner grades 1-100, upward only (dark: OWNER_GRADES=on)
 
@@ -289,6 +290,7 @@ export const ALLOW = {
   "POST /v1/admin/push-moved": ["admin"],          // PORTAL_PUBLIC: revoke old-address push subscriptions (push-moved.js; 409 while PORTAL_PUBLIC is on)
   "POST /v1/admin/portal-code": ["admin"],         // One-time sign-in codes of an analyst's copy; 404 on any other Worker (portal-codes.js)
   "POST /v1/admin/logo": ["admin"],                 // Eclipse: approve one portal logo (logo-admin.js; table logos, migration 0047)
+  "GET /v1/ask": ["app", "admin"],                  // ASK: the Ask tab's requests changed since a time, with their events; 404 while off (ask.js)
 };
 
 async function readJson(request) {
@@ -1137,6 +1139,8 @@ export function portalRequest(request, env, ctx, gate = null) {
     // EARNINGS: /p/earnings reads the GET /v1/earnings handler (never a text body); its owner forms post to the action
     // handler with the portal sign-in (earnings_actions.via records portal).
     earnings: { get: (qs) => earningsRoute(env, new URL(`https://zenith.internal/v1/earnings?${qs}`)), action: (b, w) => earningsAction(env, b, w) },
+    // ASK: the Ask page's reads and its POST /p/api/ask (ask.js; the portal may not reach NEWS or fetch a page itself).
+    ask: { page: (o) => askPage(env, o), submit: (b, w) => askSubmit(env, b, w, { tickers: COVERED.tickers }) },
     // Phone alerts: a queued test goes out in the same request (pushSoon: never with push off or without a ctx).
     pushKick: () => pushSoon(env, ctx, "tests"), pushReady: () => pushReady(env),
     copy: copyId(env), // an analyst's copy: one-time codes and no pairing; null on the main Zenith, where nothing changes
@@ -1304,6 +1308,7 @@ export default {
       case "POST /v1/admin/push-moved": return pushMoved(env, await readJson(request), who); // PORTAL_PUBLIC: push_subs revoke columns only (push-moved.js)
       case "POST /v1/admin/portal-code": return portalCodeRoute(request, env, who, { copy: copyId(env) }); // One-time sign-in codes: portal_codes only (portal-codes.js)
       case "POST /v1/admin/logo": return logoAdmin(env, await readJson(request), who); // Eclipse: writes the logos table only (logo-admin.js)
+      case "GET /v1/ask": return askRoute(env, url, who); // ASK (read-only)
     }
     return json({ error: "not found" }, 404);
   },

@@ -17,6 +17,7 @@
 import test, { mock } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { withOldAuxOrder } from "./helpers/aux-order.js";
 import { readFileSync, writeFileSync } from "node:fs";
 import { hookJsonImports, zenithDb, newsDb } from "./helpers/worker-env.js";
 import { TOKENS, sessionCookie } from "./helpers/portal.js";
@@ -339,7 +340,7 @@ async function viewDigests(extra = {}) {
       const r = portal ? await send(e, "GET", path, undefined, null, { cookie }) : await send(e, "GET", path, undefined, "app");
       assert.equal(r.status, 200, `${key}: ${r.text.slice(0, 200)}`);
       out[key] = { body: `${r.status} ${sha(normalize(portal ? mainOf(r.text) : `${r.ct}\n${r.cc}\n${asRecorded(path, r.text)}`))}`,
-        sql: sha(normalize(spy.seen.filter((sql) => !LATER_READS.some((re) => re.test(sql))).join("\n;\n"))) };
+        sql: sha(normalize(withOldAuxOrder(spy.seen.filter((sql) => !LATER_READS.some((re) => re.test(sql))).join("\n;\n")))) };
     }
     return out;
   });

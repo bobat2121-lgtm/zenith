@@ -1068,8 +1068,23 @@ const SCRIPT = `
   });
 })();`;
 
+// The Ask tab (page({ ask: true }), ASK on): it takes Search's place in the phone tab bar, and Search leads the More list.
+export const ASK_LINK = Object.freeze(["ask", "Ask", "/p/ask"]);
+export const ASK_TABS = Object.freeze(["coverage", "aux", "ask"]);
+// Emitted after the other styles, on the Ask page only.
+export const ASK_STYLE = `.ask{max-width:760px}.ask form{display:grid;gap:10px;margin:0 0 18px}.ask label{display:grid;gap:5px;font-size:13.5px;font-weight:600;color:var(--text2)}
+.ask input[type=text],.ask textarea,.ask select,.ask form:not(.gp) input[type=number]{width:100%;min-height:44px;font:inherit;font-size:16px;font-weight:400;padding:9px 12px;border-radius:10px;border:1px solid var(--line2);background:rgba(0,0,0,.25);color:var(--text)}
+.ask select option{color:#111;background:#fff}.ask form:not(.gp) .go{margin-left:0;justify-self:start;flex:none}.ask form>.lnk{justify-self:start;min-height:44px}.ask form>p{margin:0;font-size:12.5px;color:var(--text3)}.ask .card{margin-bottom:10px}
+.ask .ans{padding:14px 16px;border-radius:14px;border:1px solid var(--line2);background:rgba(255,255,255,.03);margin:0 0 14px}.ask .ans b{display:block;font-size:16px;color:var(--text);margin:0 0 3px;overflow-wrap:anywhere}.ask .ans p{margin:0;color:var(--text2);font-size:14px;overflow-wrap:anywhere}
+.ask details>summary{min-height:44px;display:flex;align-items:center;cursor:pointer;font-size:13px;font-weight:600;color:var(--text2)}.ask h2{font-size:15px;margin:22px 0 8px}
+.ask ul{list-style:none;margin:0 0 22px;padding:0;display:grid;gap:8px}.ask li{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:2px 12px;align-items:baseline;padding:11px 14px;border-radius:12px;border:1px solid var(--line);background:var(--card)}
+.ask li .no{font-weight:700;color:var(--text3);font-size:12.5px}.ask li .t{overflow-wrap:anywhere;font-size:14.5px;color:var(--text);text-decoration:none}.ask li .s{font-size:12.5px;font-weight:700;color:var(--text2);white-space:nowrap}.ask li .d{grid-column:2/-1;font-size:12.5px;color:var(--text3);overflow-wrap:anywhere}
+@media (max-width:899px){.ask form:not(.gp) .go{width:100%}.ask li{grid-template-columns:auto minmax(0,1fr)}.ask li .s{grid-column:2}}
+`;
+
 // Nav icons (inline SVG, shell-owned markup).
 const ICON = {
+  ask: html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="M5 5h14a1.5 1.5 0 0 1 1.5 1.5v8A1.5 1.5 0 0 1 19 16h-7l-4.5 3.5V16H5a1.5 1.5 0 0 1-1.5-1.5v-8A1.5 1.5 0 0 1 5 5z"/><path d="M12 8v5M9.5 10.5h5"/></svg>`,
   coverage: html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="3.5"/></svg>`,
   aux: html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M4 12a8 8 0 0 1 16 0M6.5 17.5a8 8 0 0 0 11 0"/></svg>`,
   search: html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>`,
@@ -1118,13 +1133,17 @@ export function eyebrowDate(now = Date.now()) {
 // remove: true only on portal.js REMOVE_VIEWS while LABEL_REMOVE is on: REMOVE_STYLE after the styles, the page's time
 // on the body (data-rm-at, the script's shown_at) and REMOVE_SCRIPT after the script. Absent or anything but true: the page as before, byte for byte.
 // copy: the id of an analyst's copy, where nobody pairs a device: the footer leaves that link out. null: as before.
+// ask: true only while ASK is on (portal.js passes askOn(env)): the Ask tab (ASK_LINK, ASK_TABS), and ASK_STYLE on the Ask
+// page itself. Absent or anything but true: the page as before, byte for byte.
 export function page({ title, active = "", body, nonce, mode = "", bare = false, recs = false, head = "", rail = "", now = Date.now(), earnings = false, remove = false,
-  alerts = false, alertsPage = false, copy = null }) {
+  alerts = false, alertsPage = false, ask = false, copy = null }) {
   const base = recs === true ? [...NAV, ["recs", "Recommendations", "/p/recs"]] : NAV;
   const withEarn = earnings === true ? [...base, EARN_LINK] : base;
-  const nav = alerts === true ? [...withEarn, ALERTS_LINK] : withEarn;
-  const tabs = nav.filter(([k]) => TABS.includes(k));
-  const more = nav.filter(([k]) => !TABS.includes(k));
+  const withAlerts = alerts === true ? [...withEarn, ALERTS_LINK] : withEarn;
+  const nav = ask === true ? withAlerts.flatMap((x) => (x[0] === "search" ? [ASK_LINK, x] : [x])) : withAlerts;
+  const inBar = ask === true ? ASK_TABS : TABS;
+  const tabs = nav.filter(([k]) => inBar.includes(k));
+  const more = nav.filter(([k]) => !inBar.includes(k));
   // A page under More marks "More" as current; the menu stays closed, so it never covers the page on open.
   const moreOpen = more.some(([k]) => k === active);
   const brand = html`<a class="brand" href="${HOME}"><span class="mark" aria-hidden="true"></span><b>Zenith</b></a>`;
@@ -1139,7 +1158,7 @@ export function page({ title, active = "", body, nonce, mode = "", bare = false,
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Zenith">
 <title>${title ? `${title} · Zenith` : "Zenith"}</title>
-<style nonce="${nonce}">${raw(STYLE)}${earnings === true && !bare ? raw(EARN_STYLE) : ""}${remove === true && !bare ? raw(REMOVE_STYLE) : ""}${alertsPage === true && !bare ? raw(ALERTS_STYLE) : ""}</style></head>
+<style nonce="${nonce}">${raw(STYLE)}${earnings === true && !bare ? raw(EARN_STYLE) : ""}${remove === true && !bare ? raw(REMOVE_STYLE) : ""}${alertsPage === true && !bare ? raw(ALERTS_STYLE) : ""}${ask === true && active === "ask" && !bare ? raw(ASK_STYLE) : ""}</style></head>
 <body${bare ? html` class="bare"` : ""}${remove === true && !bare ? html` data-rm-at="${new Date(now).toISOString()}"` : ""}><div class="corona" aria-hidden="true"><div class="disc"></div></div>
 <div class="app">${bare ? "" : html`<div class="sidecol"><nav class="side" aria-label="Sections">${brand}${tabs.map(navLink(active, true))}<p class="more-h">More</p>${more.map(navLink(active))}</nav></div>
 <div class="mhead">${brand}<a class="sbtn" href="/p/search" aria-label="Search">${ICON.search}</a></div>`}

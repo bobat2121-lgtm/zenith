@@ -34,7 +34,7 @@ import { json, nowIso, bandFor, chunk, isHttpUrl, archiveGroupKey, archiveSeedGr
 import { mutedSources, MUTED_SQL, DEMOTED_SQL, DEMOTE_POINTS } from "./tuning.js";
 import { auxEntitySighting, upsertAfterGrades, relationSightings } from "./expansion.js";
 // DUP_FOLD: duplicates under their original in the aux feed (dup-fold.js; on unless "off").
-import { dupGuardSql, guardRowsSql, readRows, mergeGuardRows, auxOrderKeys, loadFolds, foldOf, DUP_HIDE_SQL, latestAsked, latestCardSql, latestRowsSql, latestWithSql, loadLatestFolds, latestKeepSql } from "./dup-fold.js";
+import { dupGuardSql, guardRowsSql, readRows, mergeGuardRows, auxOrderKeys, auxOrderSql, auxAfterSql, loadFolds, foldOf, DUP_HIDE_SQL, latestAsked, latestCardSql, latestRowsSql, latestWithSql, loadLatestFolds, latestKeepSql } from "./dup-fold.js";
 import { dupFoldOn, wideCollapseOn } from "./view-switches.js";
 // Latest's wide-net collapse (wide-collapse.js): the portal's Latest asks wide=split or wide=low.
 import { wideAsked, wideLowSql, wideGradeLowSql, wideCountSql, wideCountOf, WIDE_COUNT_HOURS } from "./wide-collapse.js";
@@ -46,6 +46,7 @@ import { attachCut, cutOn } from "./cut-line.js"; // CLAIM_CUT: the cut object o
 // Owner grades 1-100, upward only (owner-grades.js): OWNER_GRADES=on only.
 // Label removal (LABEL_REMOVE, on unless "off"; label-live.js): the readers skip a removed label.
 import { andLive, inForceIds, labelRemoveOn } from "./label-live.js";
+import { settleAsk } from "./ask.js"; // ASK
 import { ownerGradesOn, hasOwnerScore, parseOwnerScore, storedOwnerLabel, ownerLiftOf, overOwnerBudget, ownerFloorSql } from "./owner-grades.js";
 import { lessonsBlock, numberGap, isNumberLesson } from "./owner-number.js"; // OWNER_NUMBER: the owner's number on the auxiliary lessons
 
@@ -98,7 +99,13 @@ const STATS_ENTITY_DAYS = 30;
 export const AUX_CS_DONE = "done";
 const COUNTERPARTY = COVERED.counterparty || {};
 
+// ASK: the requests whose grade has landed are closed at the end of every ingest, a failed news read included (settleAsk
+// never throws, and reads nothing with the switch off).
 export async function ingestAux(env) {
+  try { return await ingestNews(env); } finally { await settleAsk(env); }
+}
+
+async function ingestNews(env) {
   const db = env.DB;
   const news = env.NEWS;
   const stored = await getMeta(db, "aux_nm_cursor");
@@ -929,7 +936,7 @@ const parseList = (s) => { try { const v = JSON.parse(s || "[]"); return Array.i
 // bands are hidden unless asked for (include_skipped, include_duplicates,
 // include_covered, or a state). A coverage-subject item (migration 0009) is
 // hidden until it is graded, with the covered band: it is often only about a
-// covered company. Newest first is news-monitor's arrival order (nm_rowid), so
+// covered company. Newest first is news-monitor's arrival order (dup-fold.js auxOrderSql), so
 // rows the one-time coverage-subject catch-up stores late sit by their age;
 // before_id stays an item id.
 //
@@ -993,11 +1000,11 @@ export async function auxFeed(env, url, opts = {}) {
   // pinned Leads (the rest of them come next, then the newest-first list); a
   // positive one continues the newest-first list after every pinned Lead.
   const before = Number(q.get("before_id"));
-  const BEFORE = "i.nm_rowid < (SELECT b.nm_rowid FROM aux_items b WHERE b.id = ?)";
+  const BEFORE = auxAfterSql("i");
   if (Number.isInteger(before) && before !== 0 && !toLabel) {
-    if (pinHours > 0 && before < 0) { where.push(`(${PINNED} = 0 OR ${BEFORE})`); binds.push(pinSince, -before); }
-    else if (pinHours > 0) { where.push(BEFORE, `${PINNED} = 0`); binds.push(before, pinSince); }
-    else { where.push(BEFORE); binds.push(Math.abs(before)); }
+    if (pinHours > 0 && before < 0) { where.push(`(${PINNED} = 0 OR ${BEFORE})`); binds.push(pinSince, -before, -before, -before); }
+    else if (pinHours > 0) { where.push(BEFORE, `${PINNED} = 0`); binds.push(before, before, before, pinSince); }
+    else { const b = Math.abs(before); where.push(BEFORE); binds.push(b, b, b); }
   }
   const withDups = q.get("include_duplicates") === "1";
   if (!withDups) where.push(DUP_HIDE_SQL);
@@ -1069,7 +1076,7 @@ export async function auxFeed(env, url, opts = {}) {
     FROM aux_items i LEFT JOIN aux_grades g ON g.id = i.grade_id
     ${labelJoin}
     ${baseWhere.length ? "WHERE " + baseWhere.join(" AND ") : ""}
-    ORDER BY ${toLabel ? `${TO_LABEL_ORDER}, i.nm_rowid DESC` : "pinned DESC, i.nm_rowid DESC"} LIMIT ?`;
+    ORDER BY ${toLabel ? TO_LABEL_ORDER : "pinned DESC"}, ${auxOrderSql("i")} LIMIT ?`;
   // Owner grades: a statement (or its guard-rows twin) that could pass D1's size limit is built again without keep
   // (owner-grades.js OWNER_SQL_BUDGET), not left to the plain pass.
   if (keep && overOwnerBudget(sql, guard, guard)) { raiseWarnOnce("aux feed size", new Error("owner keep left out: statement over budget")); return auxFeed(env, url, { ...opts, noKeep: true }); }
@@ -1080,7 +1087,7 @@ export async function auxFeed(env, url, opts = {}) {
     : opts.onlyIds !== undefined ? { plain: true, onlyIds: opts.onlyIds } : { plain: true }); }
   const rows = res.results || [];
   // DUP_FOLD: the duplicates shown on their own, a second fail-open statement outside LIMIT (none for sort=to_label),
-  // with the base's filters and paging; their place in the base order needs each row's nm_rowid (one more read).
+  // with the base's filters and paging; their place in the base order needs each row's place (auxOrderKeys, one more read).
   // fold=latest: the duplicates that do not fold under their story's card (dup-fold.js latestRowsSql), same binds.
   // wide=low: no read (a duplicate is never a low wide-net row; its cards stay on Latest). wide=split: the test leaves the
   // read (true of every duplicate; its keep term reads CTEs this statement names after its own).

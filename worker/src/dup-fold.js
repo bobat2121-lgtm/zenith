@@ -153,7 +153,7 @@ export function guardRowsSql({ pipeline = "coverage", select, shown, joins = "",
     FROM ${aux ? "aux_grades g CROSS JOIN aux_items i" : "grades g INDEXED BY idx_grades_band_graded CROSS JOIN items i"} ON i.id = g.item_id
     ${joins}
     WHERE ${["g.band = 'duplicate'", shown, ...where, `NULLIF(${guard}, '') IS NOT NULL`].join(" AND ")}
-    ORDER BY pinned DESC, ${aux ? "i.nm_rowid" : "i.id"} DESC LIMIT ${GUARD_ROWS_CAP + 1}`;
+    ORDER BY pinned DESC, ${aux ? auxOrderSql("i") : "i.id DESC"} LIMIT ${GUARD_ROWS_CAP + 1}`;
 }
 
 // Runs one statement; its rows, or null on any error.
@@ -167,21 +167,32 @@ export async function readRows(db, sql, binds, tag) {
   }
 }
 
-// The aux feed's order key (nm_rowid) of the given items: a Map, or null on any error.
+// Where an aux row sits in the list, newest first: its nm_rowid (news-monitor's arrival order), or for an article added
+// by hand, whose nm_rowid is negative, the highest one stored when it was added (order_rowid). Two rows can share a
+// place, so every order on it breaks the tie by id, the later stored first. The text matches the aux_items_order index.
+export const auxPlaceSql = (t) => `COALESCE(${t}.order_rowid, ${t}.nm_rowid)`;
+export const auxOrderSql = (t) => `${auxPlaceSql(t)} DESC, ${t}.id DESC`;
+// The rows after row b (three binds, each b's id). Not a row value: that form reads the whole index.
+export const auxAfterSql = (t) => {
+  const at = `(SELECT ${auxPlaceSql("b")} FROM aux_items b WHERE b.id = ?)`;
+  return `(${auxPlaceSql(t)} <= ${at} AND (${auxPlaceSql(t)} < ${at} OR ${t}.id < ?))`;
+};
+
+// The aux feed's order key (auxPlaceSql) of the given items: a Map, or null on any error.
 export async function auxOrderKeys(db, ids) {
-  const rows = await readRows(db, "SELECT id, nm_rowid FROM aux_items WHERE id IN (SELECT value FROM json_each(?1))",
+  const rows = await readRows(db, `SELECT a.id, ${auxPlaceSql("a")} AS place FROM aux_items a WHERE a.id IN (SELECT value FROM json_each(?1))`,
     [JSON.stringify([...new Set(ids)])], "aux order");
-  return rows ? new Map(rows.map((r) => [Number(r.id), Number(r.nm_rowid)])) : null;
+  return rows ? new Map(rows.map((r) => [Number(r.id), Number(r.place)])) : null;
 }
 
-// Guard rows into a feed page in the feed's order (pinned first, then key, newest first): { items, cut }.
+// Guard rows into a feed page in the feed's order (pinned first, then key, then item id, newest first): { items, cut }.
 // A full page keeps only the guard rows that sort above its last row (the next page holds the rest); a
 // short page keeps them all. A guard row whose item is already a base row (graded between the two
 // reads) is dropped: the base row stays. extra: the guard read in its order, up to GUARD_ROWS_CAP + 1
 // rows; the first GUARD_ROWS_CAP are used, and cut says the row past them would have been kept (more
 // duplicates shown on their own belong on this page than it carries). The base rows keep their order and count.
 export function mergeGuardRows(base, extra, { full, key }) {
-  const above = (a, b) => (a.pinned !== b.pinned ? a.pinned > b.pinned : key(a) > key(b));
+  const above = (a, b) => (a.pinned !== b.pinned ? a.pinned > b.pinned : key(a) !== key(b) ? key(a) > key(b) : Number(a.item_id) > Number(b.item_id));
   const last = base[base.length - 1];
   const fits = (r) => !full || !last || above(r, last);
   const cut = extra.length > GUARD_ROWS_CAP && fits(extra[GUARD_ROWS_CAP]);
@@ -251,8 +262,10 @@ export const allOf = (terms) => (terms.length === 1 ? terms[0]
 export function latestParts({ pipeline = "coverage", universe, muted, wide, records } = {}) {
   const aux = pipeline === "aux";
   const T = aux ? "aux_items" : "items", G = aux ? "aux_grades" : "grades";
-  // Latest's order key after pinned (the feeds' ORDER BY).
-  const K = aux ? "nm_rowid" : "id";
+  // Latest's order after pinned (the feeds' ORDER BY): orderOf the list, placeOf its terms for a row value (aux breaks a
+  // shared place by id).
+  const orderOf = (t) => (aux ? auxOrderSql(t) : `${t}.id DESC`);
+  const placeOf = (t) => (aux ? `${auxPlaceSql(t)}, ${t}.id` : `${t}.id`);
   const W = typeof wide === "string" && wide ? wide : null;
   const R = !aux && Array.isArray(records) ? records.filter((k) => typeof k === "string" && k) : [];
   // Statement-level CTEs. adup (aux): every current duplicate grade (band duplicate, score NULL) as its original's id and
@@ -279,7 +292,7 @@ export function latestParts({ pipeline = "coverage", universe, muted, wide, reco
   const asRef = (expr) => (aux ? expr : `CAST(${expr} AS TEXT)`);
   // S2: a before b: tier, then the one higher on Latest (a row value; any NULL reads as not before). Among rows of one
   // tier the kept card is never below its copy, so no page edge can hold the copy while its card is past it.
-  const better = (a, b) => `((${tier(a)}, ${b}.${K}) < (${tier(b)}, ${a}.${K}))`;
+  const better = (a, b) => `((${tier(a)}, ${placeOf(b)}) < (${tier(b)}, ${placeOf(a)}))`;
   // IK: the best direct duplicate of root r from a better tier, first seen at most LATEST_WINDOW_DAYS before r, or NULL
   // (only a root below tier 0 can have one). Aux reads the duplicates from adup.
   const ik = (r, rg, s = "") => {
@@ -306,7 +319,7 @@ export function latestParts({ pipeline = "coverage", universe, muted, wide, reco
         `NOT EXISTS (SELECT 1 FROM ${T} z LEFT JOIN ${G} zg ON zg.id = z.grade_id WHERE ${allOf([...cand("y", "yg", "z", "zg"), better("z", "y")])})`,
         `${ik("y", "yg", "2")} IS NULL`])} THEN y.id END
       FROM ${T} y LEFT JOIN ${G} yg ON yg.id = y.grade_id WHERE ${allOf(cand(x, xg, "y", "yg"))}
-      ORDER BY ${tier("y")}, y.${K} DESC LIMIT 1) END)`;
+      ORDER BY ${tier("y")}, ${orderOf("y")} LIMIT 1) END)`;
   // The rows one to three current duplicate links (band duplicate, score NULL, the item's current grade) below root r:
   // the root walk read downwards, so a row listed here has r as its root. Coverage on idx_grades_dup_of, aux on adup.
   const below = (r) => {
@@ -334,7 +347,7 @@ export function latestParts({ pipeline = "coverage", universe, muted, wide, reco
   const rep = (r, rg, h) => `(SELECT m.id FROM (${below(r)}) mc CROSS JOIN ${T} m ON m.id = mc.mid LEFT JOIN ${G} mg ON mg.id = m.grade_id
       WHERE ${allOf([shown("m", "mg"), `${scope("m", "mg")} = ${scope(r, rg)}`,
         `NOT COALESCE(julianday(${h}.nm_first_seen) >= julianday(m.nm_first_seen) - ${LATEST_WINDOW_DAYS}, 0)`])}
-      ORDER BY julianday(m.nm_first_seen) >= julianday(MAX(m.nm_first_seen) OVER ()) - ${LATEST_WINDOW_DAYS} DESC, ${tier("m")}, m.${K} DESC LIMIT 1)`;
+      ORDER BY julianday(m.nm_first_seen) >= julianday(MAX(m.nm_first_seen) OVER ()) - ${LATEST_WINDOW_DAYS} DESC, ${tier("m")}, ${orderOf("m")} LIMIT 1)`;
   // The root of duplicate x: its dup_of followed through duplicate grades, at most three hops; NULL when the walk stops.
   const root = (x, xg) => {
     const lvl = (k, gg, seen) => {
@@ -371,7 +384,7 @@ d2e AS MATERIALIZED (SELECT d2.iid, d2.rid, d2.hid, CASE WHEN d2.rid IS NULL OR 
 d3 AS MATERIALIZED (SELECT d2e.iid, CASE WHEN d2e.k IS NOT 'target_earlier' THEN d2e.k
       ELSE COALESCE(NULLIF(${rep("r", "rg", "h")}, d2e.iid), 'target_earlier') END AS k
     FROM d2e LEFT JOIN ${T} r ON r.id = d2e.rid LEFT JOIN ${G} rg ON rg.id = r.grade_id LEFT JOIN ${T} h ON h.id = d2e.hid)`;
-  return { aux, T, G, K, W, ctes, shown, scope, tier, owned, validRef, ref, asRef, ik, s2k, cand, below, root, decisions };
+  return { aux, T, G, W, ctes, shown, scope, tier, owned, validRef, ref, asRef, ik, s2k, cand, below, root, decisions };
 }
 
 // Latest's wide-net collapse (wide-collapse.js): whether card x has a row that would fold under it and must stay on
@@ -421,7 +434,7 @@ SELECT ${select}, (CASE WHEN typeof(d3.k) != 'integer' THEN d3.k WHEN ${L.owned(
   FROM d3 CROSS JOIN ${T} i ON i.id = d3.iid LEFT JOIN ${G} g ON g.id = i.grade_id
   ${joins}
  WHERE typeof(d3.k) != 'integer' OR ${L.owned("i")}
- ORDER BY pinned DESC, ${aux ? "i.nm_rowid" : "i.id"} DESC LIMIT ${GUARD_ROWS_CAP + 1}`;
+ ORDER BY pinned DESC, ${aux ? auxOrderSql("i") : "i.id DESC"} LIMIT ${GUARD_ROWS_CAP + 1}`;
 }
 
 // The Latest fold read: every row of Latest whose head is one of the page's cards, ?1 = JSON array of the cards' item

@@ -173,7 +173,7 @@ export async function traceUnrouted(env, tally, now = nowIso(), { timeoutMs = TR
 // --- The tile ------------------------------------------------------------------------------------------
 // Day D (c.day), bound B: the lower of meta nm_cursor and aux_nm_cursor (0 when unset).
 //   collected: news-monitor rows first seen on D (one covering scan; n_bound those up to B)
-//   stored   : distinct news-monitor rows on items or aux_items first seen on D, up to B
+//   stored   : distinct news-monitor rows on items or aux_items first seen on D, up to B; an article added by hand (nm_rowid below 0) is not one
 //   unrouted : this table's counts for D, by reason
 // ok when collected (up to B) = stored + unrouted, or nothing was collected; warn lag when a row of D is
 // past B, else red (unexplained) when more was collected, unless the trace began after D did (meta
@@ -183,8 +183,8 @@ export async function traceUnrouted(env, tally, now = nowIso(), { timeoutMs = TR
 export const INTAKE_SQL = {
   meta: "SELECT key, value FROM meta WHERE key IN ('nm_cursor', 'aux_nm_cursor', 'intake_trace_since')",
   collected: "SELECT COUNT(*) AS n, MAX(rowid) AS hi, SUM(rowid <= ?3) AS n_bound FROM items WHERE first_seen >= ?1 AND first_seen < ?2",
-  stored: `SELECT COUNT(*) AS n FROM (SELECT nm_rowid FROM items WHERE nm_first_seen >= ?1 AND nm_first_seen < ?2 AND nm_rowid <= ?3
-  UNION SELECT nm_rowid FROM aux_items WHERE nm_first_seen >= ?1 AND nm_first_seen < ?2 AND nm_rowid <= ?3)`,
+  stored: `SELECT COUNT(*) AS n FROM (SELECT nm_rowid FROM items WHERE nm_first_seen >= ?1 AND nm_first_seen < ?2 AND nm_rowid <= ?3 AND +nm_rowid > 0
+  UNION SELECT nm_rowid FROM aux_items WHERE nm_first_seen >= ?1 AND nm_first_seen < ?2 AND nm_rowid <= ?3 AND +nm_rowid > 0)`,
   unrouted: "SELECT reason, SUM(n) AS n FROM intake_unrouted WHERE day = ?1 GROUP BY reason",
 };
 
