@@ -170,7 +170,16 @@ export async function readRows(db, sql, binds, tag) {
 // Where an aux row sits in the list, newest first: its nm_rowid (news-monitor's arrival order), or for an article added
 // by hand, whose nm_rowid is negative, the highest one stored when it was added (order_rowid). Two rows can share a
 // place, so every order on it breaks the tie by id, the later stored first. The text matches the aux_items_order index.
-export const auxPlaceSql = (t) => `COALESCE(${t}.order_rowid, ${t}.nm_rowid)`;
+// While the database has no such column yet (migration 0061 not applied), nm_rowid alone, which is the same order.
+let noColumnUntil = 0;
+const NO_COLUMN_MS = 60_000; // then the column is tried again
+export const auxPlaceSql = (t) => (Date.now() < noColumnUntil ? `${t}.nm_rowid` : `COALESCE(${t}.order_rowid, ${t}.nm_rowid)`);
+// Whether statement sql failed only because that column is missing. True: statements built from now on do without it.
+export function auxPlaceMissing(sql, e) {
+  if (!sql.includes("order_rowid") || !/no such column: (?:\w+\.)?order_rowid\b/i.test(String(e?.message ?? e))) return false;
+  noColumnUntil = Date.now() + NO_COLUMN_MS;
+  return true;
+}
 export const auxOrderSql = (t) => `${auxPlaceSql(t)} DESC, ${t}.id DESC`;
 // The rows after row b (three binds, each b's id). Not a row value: that form reads the whole index.
 export const auxAfterSql = (t) => {

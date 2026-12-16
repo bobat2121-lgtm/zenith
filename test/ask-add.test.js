@@ -10,6 +10,7 @@
 //   AD-9  added under another company but about a covered one: it can be added again under that company, and only there
 //   AD-10 a sign-in, consent or front page in the article's place is never stored as it: the link and the headline are kept
 //   AD-11 the headline in the form is the one stored
+//   AD-13 two records at one government address are two articles
 //   AD-12 an added article whose grading failed goes back in the queue when it is added again
 import test, { mock } from "node:test";
 import assert from "node:assert/strict";
@@ -158,6 +159,7 @@ test("AD-5: one article once", async () => {
   const r1 = await add(w2, { request_id: one.request.id, ticker: "other" }), r2 = await add(w2, { request_id: two.request.id, ticker: "RCAT" }, { net: web({ [`${URL1}?utm_source=x`]: HTML }) });
   assert.deepEqual([r1.item.pipeline, r2.item], ["aux", r1.item]);
   assert.deepEqual([addedRows(w2).coverage.length, addedRows(w2).aux.length], [0, 1]);
+  assert.deepEqual(w2.rows("SELECT DISTINCT ticker, entity FROM ask_requests"), [{ ticker: null, entity: "Other company" }], "both requests name the company the row has");
   assert.deepEqual(w2.rows("SELECT kind, state, item_id FROM ask_requests"), [{ kind: "miss", state: "queued", item_id: r1.item.item_id }, { kind: "miss", state: "queued", item_id: r1.item.item_id }]);
   // Both taps at once.
   const w3 = world();
@@ -284,6 +286,49 @@ test("AD-10: a sign-in page that answers 200 is not stored as the article", asyn
   assert.deepEqual([addedRows(w).coverage[0].title, addedRows(w).coverage[0].excerpt], [HEAD, null]);
 });
 
+test("AD-10: a link sent on to another page of the same site is the article only when that page carries the headline or names the link", async () => {
+  const LINK = "https://news.example.com/a/story-1", HEAD = "Synthetic maker wins a large made-up order";
+  const section = page({ title: "Latest made-up news from the wire", body: BODY });
+  for (const [name, to, html, read] of [
+    ["a section page", "https://news.example.com/latest", section, false],
+    ["the story's new address", "https://news.example.com/2026/story-1-maker-wins", page({ title: `${HEAD} - Example Wire`, body: BODY }), true],
+    ["a page that names the link", "https://news.example.com/amp/9", page({ title: "Reader view number nine", canonical: LINK, body: BODY }), true],
+    ["the plain site's page at the same path", "https://www.news.example.com/a/story-1/", section, true],
+  ]) {
+    const w = world(), n = web({ [LINK]: { to }, [to]: html });
+    const f = await find(w, `${HEAD} ${LINK}`, { net: n });
+    assert.equal((await add(w, { request_id: f.request.id, ticker: "RCAT", title: HEAD }, { net: n })).status, 200, name);
+    const [row] = addedRows(w).coverage;
+    assert.deepEqual([row.url, row.title, row.excerpt_status], [read ? to : LINK, HEAD, read ? "ok" : "skipped_ask"], name);
+  }
+});
+
+test("AD-10: with no headline pasted, an undated page on another site is not offered as the headline", async () => {
+  const SHORT = "https://s.example.net/ab", to = "https://id.example.com/x";
+  const w = world(), n = web({ [SHORT]: { to }, [to]: page({ title: "Example Account Services Portal", body: BODY }) });
+  const f = await find(w, SHORT, { net: n });
+  assert.deepEqual(w.rows("SELECT title FROM ask_requests"), [{ title: null }]);
+  assert.equal((await add(w, { request_id: f.request.id, ticker: "RCAT" }, { net: n })).error, "type the headline to add it");
+  assert.deepEqual(addedRows(w), { coverage: [], aux: [] });
+});
+
+test("AD-13: two records at one government address are two articles", async () => {
+  const at = "https://records.example.gov/matter-5";
+  const w = world(), n = web({ [at]: 404 });
+  const one = await add(w, { input: `${at}#vote-1`, ticker: "RCAT", title: "A made-up council matter, vote one" }, { net: n });
+  assert.equal(one.status, 200, one.error);
+  const f = await find(w, `${at}#vote-2`, { net: n, now: NOW + HOUR });
+  assert.equal(f.outcome, "not_collected");
+  const two = await add(w, { request_id: f.request.id, ticker: "RCAT", title: "A made-up council matter, vote two" }, { net: n });
+  assert.notEqual(two.item.item_id, one.item.item_id);
+  assert.equal((await find(w, `${at}#vote-1`, { net: n, now: NOW + 2 * HOUR })).item.item_id, one.item.item_id);
+  assert.equal(addedRows(w).coverage.length, 2);
+  // Anywhere else the fragment is a place on the page.
+  const v = world();
+  const a = await add(v, { input: `${URL1}#comments`, ticker: "RCAT", title: TITLE });
+  assert.equal((await find(v, `${URL1}#top`, { now: NOW + HOUR })).item.item_id, a.item.item_id);
+});
+
 test("AD-10: a short link's article is still read, and stored at its own address", async () => {
   const SHORT = "https://s.example.net/ab", story = web({ [SHORT]: { to: URL1 }, [URL1]: HTML });
   for (const input of [SHORT, `Made-up agency orders 400 synthetic widgets ${SHORT}`]) {
@@ -335,6 +380,22 @@ test("AD-12: added again after its grading failed, it goes back in the queue", a
       const claim = await request(worker, w.env, "POST", path, { role: "grader", body: { limit: 5 } });
       assert.deepEqual(claim.body.items.map((i) => i.item_id), [a.item.item_id]);
     }
+  }
+  // Added again under another company than the row has: refused in words, and nothing moves.
+  for (const [first, then, say] of [["other", "RCAT", /another company; choose "Another company"/], ["RCAT", "ONDS", /under RCAT; choose that company/], ["RCAT", "other", /under RCAT/]]) {
+    const w = world();
+    await add(w, { input: URL1, ticker: first, entity: first === "other" ? "Synent" : "" });
+    const T = first === "other" ? "aux_items" : "items";
+    w.env.DB.db.prepare(`UPDATE ${T} SET state = 'skipped', skip_reason = 'grading_failed'`).run();
+    const f = await find(w, URL1, { now: NOW + HOUR });
+    const b = await add(w, { request_id: f.request.id, ticker: then });
+    assert.equal(b.status, 409);
+    assert.match(b.error, say);
+    assert.deepEqual(w.rows("SELECT kind, ticker, entity FROM ask_requests WHERE id = ?", f.request.id), [{ kind: "find", ticker: null, entity: null }]);
+    assert.deepEqual(w.rows(`SELECT state FROM ${T}`), [{ state: "skipped" }]);
+    // Under its own company it goes back, and the request names the company the row has.
+    assert.equal((await add(w, { request_id: f.request.id, ticker: first })).item.state, "pending");
+    if (first === "other") assert.equal(w.rows("SELECT entity FROM ask_requests WHERE id = ?", f.request.id)[0].entity, "Synent");
   }
   // A row that is being graded, or is graded, is never put back by an add.
   const w = world();

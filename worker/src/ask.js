@@ -26,7 +26,7 @@ import { pagePublished } from "./lane-metrics.js";
 import { keepFetched } from "./doc-store.js";
 import { pasteHopProblem } from "./earnings-net.js";
 import { safeFetch } from "./safe-fetch.js";
-import { isOfficialRecord, isRegisterSource } from "./records.js";
+import { isOfficialRecord, isRegisterSource, OFFICIAL_HOST_RE } from "./records.js";
 import { andLive, labelRemoveOn } from "./label-live.js";
 import { ownerGradesOn } from "./owner-grades.js";
 import { askOn, ASK_KINDS, ASK_MAX } from "./ask-mode.js";
@@ -87,7 +87,8 @@ export function cleanUrl(u) {
 }
 // The cleaned address without its fragment (a place on the page). One that starts with / or ! picks the page, so it stays.
 const noFragment = (clean) => (/^[^#]*#[/!]/.test(clean) ? clean : clean.split("#")[0]);
-const keyOf = async (clean) => `u:${(await sha256Hex(noFragment(clean))).slice(0, 16)}`;
+// On a government site the fragment can be the record itself (one vote of a matter), so there it is part of the key.
+const keyOf = async (clean) => `u:${(await sha256Hex(OFFICIAL_HOST_RE.test(clean.split(/[/?#]/)[0]) ? clean : noFragment(clean))).slice(0, 16)}`;
 
 // A headline story.js would key: 12 characters, 3 words, not the name of a kind of notice.
 const headlineOk = (t) => titleKeyable({ source_key: ASK_SOURCE, title: t });
@@ -308,10 +309,15 @@ async function openPage(link, said, deps) {
 
 const siteOf = (u) => new URL(u).hostname.replace(/^(?:www|m|mobile|amp)\./, "");
 const absolute = (u, base) => { try { const x = new URL(u, base); return isHttpUrl(x.href) && x.pathname.length > 1 ? x.href : null; } catch { return null; } };
-// Whether a page that was read is the article the analyst added. One on the link's own site is; one the link led to on
-// another site has to carry the headline, or name the link as its own address. With no headline there is nothing to compare.
-function isArticle(link, said, page) {
-  if (!said || siteOf(httpsOf(link)) === siteOf(page.url)) return true;
+// The cleaned address on the site's plain host: m., www. and amp. are the same page.
+const placeOf = (u) => cleanUrl(u).replace(/^[^/?#]*/, siteOf(u));
+// Whether a page that was read is the article the analyst added. One at the link's own address is. One the link led to
+// elsewhere, on the same site too (a removed story's section page), has to carry the headline, or name the link as its own
+// address. With no headline to compare, a page on another site has to be dated, as an article is and a sign-in page is not.
+function isArticle(link, said, page, now) {
+  const from = httpsOf(link), a = placeOf(from), b = placeOf(page.url);
+  if (a === b || nearly(a, b)) return true;
+  if (!said) return siteOf(from) === siteOf(page.url) || dateOf(page.html, now) !== null;
   if (alike(said, page.title) || alike(said, firstHeading(page.html))) return true;
   const own = page.canonical && absolute(page.canonical, page.url);
   return Boolean(own) && cleanUrl(own) === cleanUrl(link);
@@ -340,7 +346,9 @@ async function lookUp(env, { link, headline }, deps, now) {
   if (hit) return answer(hit, headline || page.title);
   let site = false;
   for (const clean of [first, ...more]) site = site || await siteRead(env.NEWS, clean);
-  return { outcome: "not_collected", by: null, site, read: page.read, title: headline || page.title };
+  // A page that is not the article offers no headline: the form asks for it.
+  const its = page.read && isArticle(link, headline, page, now);
+  return { outcome: "not_collected", by: null, site, read: its, title: headline || (its ? page.title : "") };
 }
 
 // --- Requests ---------------------------------------------------------------------------------------
@@ -560,7 +568,7 @@ const ADD_SQL = Object.freeze({
     SELECT r.id, ?2, ?3, 'added', json_object('pipeline', r.pipeline, 'item_id', r.item_id, 'read', ?4) FROM ask_requests r
      WHERE r.id = ?1 AND r.kind = 'miss' AND NOT EXISTS (SELECT 1 FROM ask_events e WHERE e.request_id = r.id AND e.event = 'added')`,
   // The added row another request holds for the same cleaned address (?1 its key, ?2 this request), one that can be seen first.
-  known: `SELECT r.pipeline, r.item_id, COALESCE(r.pipeline = 'aux' AND ${HIDDEN("a")}, 0) AS hidden FROM ask_requests r LEFT JOIN items i ON r.pipeline = 'coverage' AND i.id = r.item_id
+  known: `SELECT r.pipeline, r.item_id, i.ticker, a.entity_name, COALESCE(i.state, a.state) AS state, COALESCE(r.pipeline = 'aux' AND ${HIDDEN("a")}, 0) AS hidden FROM ask_requests r LEFT JOIN items i ON r.pipeline = 'coverage' AND i.id = r.item_id
       LEFT JOIN aux_items a ON r.pipeline = 'aux' AND a.id = r.item_id
     WHERE r.url_key = ?1 AND r.item_id IS NOT NULL AND r.kind IN ('miss','grade') AND r.id != ?2 AND COALESCE(i.source_key, a.source_key) = '${ASK_SOURCE}'
     ORDER BY hidden, r.id LIMIT 1`,
@@ -575,7 +583,7 @@ async function addArticle(ctx, r, asked, f) {
   const pasted = readPaste(r.input).headline;
   const said = f.title || (headlineOk(pasted) ? pasted : "");
   let page = await openPage(r.url, said, ctx.deps);
-  if (page.read && !isArticle(r.url, said, page)) page = { read: false, html: "", title: "" };
+  if (page.read && !isArticle(r.url, said, page, now)) page = { read: false, html: "", title: "" };
   const url = page.read ? page.url : r.url;
   const titles = [page.title, r.title].map(squash);
   const title = (f.title || titles.find(headlineOk) || titles.find(Boolean) || "").slice(0, ASK_MAX.title);
@@ -591,12 +599,19 @@ async function addArticle(ctx, r, asked, f) {
     if (!f.ticker) return refuse("the grader says this is about a company you cover; choose that company", 409);
     known = null;
   }
-  const to = f.ticker ? null : entityFor(f.entity);
+  // The stored row keeps its company, and the request names that one. One that was given up on would go back in the queue
+  // under it, so an add under another company is refused, in words.
+  if (known?.state === "skipped" && (known.ticker ?? null) !== f.ticker) {
+    return refuse(known.ticker ? `you added this under ${known.ticker}; choose that company to have it graded`
+      : 'you added this under another company; choose "Another company" to have it graded', 409);
+  }
+  const ticker = known ? known.ticker ?? null : f.ticker;
+  const to = ticker ? null : known ? { ...OTHER, entity_name: known.entity_name } : entityFor(f.entity);
   const row = [r.id, at, url, known?.item_id ?? null, title, dateOf(page.html, now), excerpt, status];
   await env.DB.batch([
     to ? env.DB.prepare(ADD_SQL.aux).bind(...row, to.entity_key, to.entity_name, to.status)
-      : env.DB.prepare(ADD_SQL.coverage).bind(...row, f.ticker, isSecItem({ url }) ? null : "media"),
-    env.DB.prepare(ADD_SQL.request).bind(r.id, at, url, known?.pipeline ?? null, known?.item_id ?? null, key, title, f.ticker, to ? to.entity_name : null, f.why, f.want_score),
+      : env.DB.prepare(ADD_SQL.coverage).bind(...row, ticker, isSecItem({ url }) ? null : "media"),
+    env.DB.prepare(ADD_SQL.request).bind(r.id, at, url, known?.pipeline ?? null, known?.item_id ?? null, key, title, ticker, to ? to.entity_name : null, f.why, f.want_score),
     env.DB.prepare(ADD_SQL.event).bind(r.id, at, ctx.actor, page.read ? 1 : 0),
     ...["coverage", "aux"].map((p) => env.DB.prepare(ADD_SQL.requeue(p)).bind(r.id)),
   ]);

@@ -5,6 +5,7 @@
 //   AO-3  two added at the same moment: the later first, on one page and across a page edge
 //   AO-4  pinned Leads, duplicates shown on their own and Latest keep that order
 //   AO-5  with no added row, order and paging are the ones nm_rowid alone gives
+//   AO-7  on a database without the column (its migration not applied yet) every list is as it was
 //   AO-6  the statements run inside D1's limits (the test database enforces them) and the cursor seeks the index
 // Synthetic rows only. Fixed clock.
 import test, { mock } from "node:test";
@@ -13,7 +14,7 @@ import { hookJsonImports, zenithDb } from "./helpers/worker-env.js";
 
 hookJsonImports();
 const { auxFeed } = await import("../worker/src/auxiliary.js");
-const { auxAfterSql, auxOrderSql, mergeGuardRows } = await import("../worker/src/dup-fold.js");
+const { auxAfterSql, auxOrderSql, auxPlaceMissing, mergeGuardRows } = await import("../worker/src/dup-fold.js");
 
 const NOW = Date.parse("2026-03-18T16:00:00.000Z"), MIN = 60_000;
 const ago = (min) => new Date(NOW - min * MIN).toISOString();
@@ -150,6 +151,53 @@ test("AO-5: mergeGuardRows breaks a tie by item id, and nothing else changes", (
   const base = [row(5), row(3), row(1)];
   assert.deepEqual(mergeGuardRows(base, [row(4), row(2)], { full: false, key }).items.map((r) => r.item_id), [5, 4, 3, 2, 1]);
   assert.deepEqual(mergeGuardRows([row(5), row(3)], [row(4), row(2)], { full: true, key }).items.map((r) => r.item_id), [5, 4, 3], "under the last card: the next page's");
+});
+
+test("AO-7: before its migration: the same cards, order and paging, the fold and raised cards included, then the column once it is there", () => frozen(async () => {
+  const fill = (env) => {
+    const ids = [];
+    for (let i = 0; i < 12; i++) {
+      const id = Number(env.DB.db.prepare(`INSERT INTO aux_items (nm_rowid, source_key, entity_key, entity_name, status, url, title, published, nm_first_seen,
+          ingested_at, state, attempts, coverage_subject) VALUES (?, 'syn_src_aux', 'synent', 'Synent (private)', 'private', ?, ?, ?, ?, ?, 'pending', 0, 0)`)
+        .run(900 + ((i * 5) % 12), `https://example.com/m/${i}`, `Synthetic aux story m${i}`, ago(60 + i), ago(60 + i), ago(60 + i)).lastInsertRowid);
+      if (i % 4 !== 3) grade(env, id, i % 4 === 2 ? null : 60 + i * 3, i % 4 === 2 ? { dup_of: ids[i - 1] } : {});
+      ids.push(id);
+    }
+    env.DB.db.prepare("INSERT INTO aux_feedback (item_id, grade_id, label, reason, created_at) VALUES (?, 1, 'high', '', ?)").run(ids[0], ago(1));
+  };
+  const on = { DUP_FOLD: "on" };
+  const env = { DB: zenithDb(), ...on }, old = { DB: zenithDb(), ...on };
+  fill(env); fill(old);
+  old.DB.exec("DROP INDEX aux_items_order; ALTER TABLE aux_items DROP COLUMN order_rowid");
+  for (const q of ["", "min_score=60", "order=newest", "order=newest&fold=latest", "order=newest&wide=split&fold=latest", "sort=to_label", "order=newest&include_duplicates=1"]) {
+    for (const limit of [3, 50]) {
+      mock.timers.tick(61_000); // each query meets the missing column afresh
+      const want = [], got = [];
+      for (const [e, out] of [[env, want], [old, got]]) {
+        let before = "";
+        for (let p = 0; p < 8; p++) {
+          const r = await feed(e, `${q}&limit=${limit}${before}`);
+          out.push(r);
+          if (r.next_before_id === null) break;
+          before = `&before_id=${r.next_before_id}`;
+        }
+      }
+      assert.deepEqual(got, want, `${q} limit ${limit}`);
+      assert.ok(want[0].items.length > 0, q);
+    }
+  }
+  // The migration lands under the running code: within a minute an added article has its place.
+  old.DB.exec("ALTER TABLE aux_items ADD COLUMN order_rowid INTEGER");
+  const x = add(old, { nm: -77, order: 905 });
+  mock.timers.tick(61_000);
+  const list = await ids(old, "order=newest");
+  assert.equal(list.indexOf(x) + 1, list.indexOf(old.DB.rows("SELECT id FROM aux_items WHERE nm_rowid = 905")[0].id), "just above the row it was added after");
+}));
+
+test("AO-7: any other error is not taken for the missing column", () => {
+  assert.equal(auxPlaceMissing(`SELECT ${auxOrderSql("i")}`, new Error("D1_ERROR: no such column: i.other: SQLITE_ERROR")), false);
+  assert.equal(auxPlaceMissing("SELECT i.nm_rowid", new Error("no such column: i.order_rowid")), false, "a statement that does not name it");
+  assert.match(auxOrderSql("i"), /COALESCE/);
 });
 
 test("AO-6: the cursor's page read seeks the place index and stops at its LIMIT", () => {

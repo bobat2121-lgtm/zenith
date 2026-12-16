@@ -34,7 +34,7 @@ import { json, nowIso, bandFor, chunk, isHttpUrl, archiveGroupKey, archiveSeedGr
 import { mutedSources, MUTED_SQL, DEMOTED_SQL, DEMOTE_POINTS } from "./tuning.js";
 import { auxEntitySighting, upsertAfterGrades, relationSightings } from "./expansion.js";
 // DUP_FOLD: duplicates under their original in the aux feed (dup-fold.js; on unless "off").
-import { dupGuardSql, guardRowsSql, readRows, mergeGuardRows, auxOrderKeys, auxOrderSql, auxAfterSql, loadFolds, foldOf, DUP_HIDE_SQL, latestAsked, latestCardSql, latestRowsSql, latestWithSql, loadLatestFolds, latestKeepSql } from "./dup-fold.js";
+import { dupGuardSql, guardRowsSql, readRows, mergeGuardRows, auxOrderKeys, auxOrderSql, auxAfterSql, auxPlaceMissing, loadFolds, foldOf, DUP_HIDE_SQL, latestAsked, latestCardSql, latestRowsSql, latestWithSql, loadLatestFolds, latestKeepSql } from "./dup-fold.js";
 import { dupFoldOn, wideCollapseOn } from "./view-switches.js";
 // Latest's wide-net collapse (wide-collapse.js): the portal's Latest asks wide=split or wide=low.
 import { wideAsked, wideLowSql, wideGradeLowSql, wideCountSql, wideCountOf, WIDE_COUNT_HOURS } from "./wide-collapse.js";
@@ -1081,9 +1081,10 @@ export async function auxFeed(env, url, opts = {}) {
   // (owner-grades.js OWNER_SQL_BUDGET), not left to the plain pass.
   if (keep && overOwnerBudget(sql, guard, guard)) { raiseWarnOnce("aux feed size", new Error("owner keep left out: statement over budget")); return auxFeed(env, url, { ...opts, noKeep: true }); }
   // Fail-open: if the tuned statement throws, answer with today's text (raise_on false); with DUP_FOLD on, first
-  // without the fold (raised and lifted cards kept), then today's text.
+  // without the fold (raised and lifted cards kept), then today's text. A database without order_rowid yet (dup-fold.js
+  // auxPlaceMissing): the same request again without that column.
   let res;
-  try { res = await env.DB.prepare(sql).bind(...pinBinds, ...binds, limit).all(); } catch (e) { if (!tuned && !lift && !fold && !ownerOn) throw e; raiseWarnOnce("aux feed", e); return auxFeed(env, url, latest ? { ...opts, noLatest: true } : fold ? { ...opts, noFold: true }
+  try { res = await env.DB.prepare(sql).bind(...pinBinds, ...binds, limit).all(); } catch (e) { if (auxPlaceMissing(sql, e)) return auxFeed(env, url, opts); if (!tuned && !lift && !fold && !ownerOn) throw e; raiseWarnOnce("aux feed", e); return auxFeed(env, url, latest ? { ...opts, noLatest: true } : fold ? { ...opts, noFold: true }
     : opts.onlyIds !== undefined ? { plain: true, onlyIds: opts.onlyIds } : { plain: true }); }
   const rows = res.results || [];
   // DUP_FOLD: the duplicates shown on their own, a second fail-open statement outside LIMIT (none for sort=to_label),
