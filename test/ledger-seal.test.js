@@ -5,7 +5,7 @@
 // Synthetic rows only: tickers TST / TS2, syn_* keys and run ids, example.com URLs.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { FakeD1, zenithDb } from "./helpers/worker-env.js";
 
 const ROOT = new URL("../", import.meta.url);
@@ -258,7 +258,7 @@ function lintMigration(sql) {
   const ddl = alt([...GRADE_TABLES, ...ITEM_TABLES]);
   const rows = alt(GRADE_TABLES);
   find(new RegExp(`\\bDROP\\s+TABLE\\s+(?:IF\\s+EXISTS\\s+)?${S}${Q}(?:${ddl})(?!\\w)`, "gi"), "DROP TABLE");
-  find(new RegExp(`\\bDROP\\s+TRIGGER\\s+(?:IF\\s+EXISTS\\s+)?${S}${Q}\\w*_no_(?:update|delete)(?!\\w)`, "gi"), "DROP TRIGGER of a seal");
+  find(new RegExp(`\\bDROP\\s+TRIGGER\\s+(?:IF\\s+EXISTS\\s+)?${S}${Q}(?:\\w*_no_(?:update|delete|reinsert)|copy_identity_\\w+)(?!\\w)`, "gi"), "DROP TRIGGER of a seal");
   find(new RegExp(`\\bALTER\\s+TABLE\\s+${S}${Q}(?:${ddl})${Q}\\s+(?:RENAME|DROP)\\b`, "gi"), "RENAME / DROP COLUMN");
   find(new RegExp(`\\bRENAME\\s+TO\\s+${S}${Q}(?:${ddl})(?!\\w)`, "gi"), "RENAME TO a sealed name");
   find(new RegExp(`\\bUPDATE\\s+(?:OR\\s+\\w+\\s+)?${S}${Q}(?:${rows})(?!\\w)`, "gi"), "UPDATE");
@@ -339,6 +339,7 @@ test("LS-6: lint: no migration after the frozen 24 drops, rebuilds or rewrites a
     "INSERT OR REPLACE INTO main.feedback (id) VALUES (1);", "REPLACE INTO main.grades (id) VALUES (1);",
     "DELETE FROM main.items WHERE id = 1;", "DELETE FROM main.aux_items WHERE id > 0;", "DROP TABLE main.feedback;",
     "DROP TABLE IF EXISTS [main].[aux_grades];", "ALTER TABLE main.feedback RENAME TO syn_old;", "DROP TRIGGER IF EXISTS main.grades_no_update;",
+    "DROP TRIGGER IF EXISTS copy_identity_no_update;", "DROP TRIGGER copy_identity_no_reinsert;", "DROP TRIGGER copy_identity_no_replace;",
   ];
   for (const s of bad) assert.ok(lintMigration(s).length > 0, `the lint flags: ${s}`);
   const good = [
@@ -349,6 +350,18 @@ test("LS-6: lint: no migration after the frozen 24 drops, rebuilds or rewrites a
     "CREATE TRIGGER IF NOT EXISTS syn_no_update BEFORE UPDATE ON grades BEGIN SELECT RAISE(ABORT, 'x'); END;",
   ];
   for (const s of good) assert.deepEqual(lintMigration(s), [], `the lint passes: ${s.slice(0, 60)}`);
+});
+
+test("LS-6: lint: a private copy's two databases are sealed by the same three triggers, and no mirror migration drops one", () => {
+  const sealOf = (sql) => [...stripComments(sql).matchAll(/\bCREATE\s+TRIGGER\s+(?:IF\s+NOT\s+EXISTS\s+)?(copy_identity_\w+)/gi)].map((m) => m[1]).sort();
+  const want = ["copy_identity_no_delete", "copy_identity_no_reinsert", "copy_identity_no_update"];
+  assert.deepEqual(sealOf(text("0059_copy_identity.sql")), want);
+  // The news mirror's migrations come with the feed client. An applied trigger cannot be renamed in a sealed database,
+  // so the names must agree before either file reaches a live copy.
+  const dir = new URL("worker/mirror-migrations/", ROOT);
+  const mirror = existsSync(dir) ? walk(dir, (n) => n.endsWith(".sql")).map((u) => readFileSync(u, "utf8")) : [];
+  if (mirror.length) assert.deepEqual(mirror.flatMap(sealOf).sort(), want, "worker/mirror-migrations names its seal triggers as 0059 does");
+  for (const sql of mirror) assert.deepEqual(lintMigration(sql).filter((f) => f.startsWith("DROP TRIGGER")), []);
 });
 
 test("LS-7: why the lint exists: INSERT OR REPLACE on a sealed row is not stopped by the triggers", () => {

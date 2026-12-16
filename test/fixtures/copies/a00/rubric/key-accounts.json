@@ -1,0 +1,27 @@
+{
+  "company_names": {
+    "TST": [
+      "Testco"
+    ],
+    "TSX": [
+      "Samplex"
+    ]
+  },
+  "TST": [
+    {
+      "name": "Example Port Authority",
+      "kind": "customer",
+      "terms": [
+        "Example Port Authority"
+      ]
+    },
+    {
+      "name": "Harbor Robot Program",
+      "kind": "program",
+      "terms": [
+        "Harbor Robot Program"
+      ]
+    }
+  ],
+  "TSX": []
+}

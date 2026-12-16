@@ -1,0 +1,17 @@
+[
+  {
+    "key": "example_kites",
+    "name": "Example Kites (private)",
+    "status": "private",
+    "status_note": "",
+    "reads_through": [
+      {
+        "ticker": "TST",
+        "direction": "-",
+        "why": "made up"
+      }
+    ],
+    "matters": "new factories.",
+    "noise": "trade shows."
+  }
+]

@@ -36,12 +36,20 @@ export function minuteMode(env) {
   return v === "on" || v === "lite" ? v : "off";
 }
 
+// TICK_OFFSET_MIN: which minute of each five runs the full tick, 0 (unset, or any other value) to 4. Private copies of
+// Zenith use 1 to 4, so their full ticks fall on other minutes than the main one's. Every timed stage tests a
+// five-minute window, so each window still holds exactly one full tick.
+export function tickOffset(env) {
+  const v = String(env?.TICK_OFFSET_MIN ?? "").trim();
+  return /^[0-4]$/.test(v) ? Number(v) : 0;
+}
+
 // "full" | "minute" for a non-report cron event (the caller handles report crons first).
-export function tickKind({ cron, scheduledTime } = {}) {
+export function tickKind({ cron, scheduledTime } = {}, env = null) {
   if (normCron(cron) !== MINUTE_CRON) return "full";
   const t = Number(scheduledTime);
   if (!Number.isFinite(t)) return "minute"; // cannot tell: the light path, never the full work every minute
-  return Math.floor(t / 60_000) % 5 === 0 ? "full" : "minute";
+  return Math.floor(t / 60_000) % 5 === tickOffset(env) ? "full" : "minute";
 }
 
 // ?1 key ?2 until ?3 now: taken only when free or lapsed.

@@ -1,0 +1,1 @@
+- A dated plant opening at any covered company scores 80 or more. (made-up rule of a00)

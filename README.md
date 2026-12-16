@@ -147,3 +147,23 @@ budgets in `worker/src/index.js`. Under the every-minute cron (`* * * * *`) the 
 
 Secrets live only in Worker secrets, the routine's environment variables and git-ignored
 local files. Excerpts are fetched only for the grader and shown as short snippets.
+
+### Private copies (`scripts/copy/`)
+
+A private copy is this code with another analyst's coverage: its own Worker, database and news mirror, built from a commit and a folder outside every repo. The folder holds `copy.json` (`copy`, `origin`, the two database ids, `tick_offset_min` 1 to 4, `switches`), `sources.json` (the one list of sources), `rubric/` (`analyst-rules.md`, `companies/<TICKER>.md`, peers, key accounts, own names) and, made by the scripts, `secrets.local.json`, `deploys.jsonl` and `out/`. `test/fixtures/copies/a00/` is a made-up one.
+
+Every script needs `--copy=<id>` and `--folder=<dir>` and has no default for either. Those that reach Cloudflare print their commands; `--apply` runs them.
+
+| Script | What |
+|---|---|
+| `gen-sources.mjs --start=<ISO>` | `sources.json` to `out/pool-rows.json` and `out/subscriptions.json`. A row that cannot be used stops it |
+| `build.mjs [--commit=<ref>] [--empty]` | The commit's code, the copy's catalog and rubric, to `out/build/` and `out/manifest.json` (a SHA-256 a file). The same commit and folder give the same manifest. `--empty`: a copy with no rubric yet |
+| `create.mjs [--apply]` | Databases, build, tokens, migrations, seal, first deploy. After a failure, run it again |
+| `migrate.mjs`, `seal.mjs` `[--apply]` | The build's migrations on both databases; the one row that says whose they are |
+| `deploy.mjs [--apply]` | Deploys the build and compares the live Worker with it. The commit must be on `origin/main` |
+| `rollback.mjs [--to=<version>] [--apply]` | The version before the last deploy. Works without a valid build |
+| `smoke.mjs [--url=<address>]` | Reads the running copy over HTTP: sign-in, roles, rubric, ticks, pages. It sends no token before `/health` answers as this copy. A cron that stopped fails its check only after a day, so read the age it prints |
+
+- The guard (`worker/src/copy-guard.js`, entry `worker/src/main.js`): a copy whose variable `COPY_ID`, bundle and two sealed `copy_identity` rows do not all name the same copy answers every request with 503 `copy_mismatch` and runs no tick. The main Zenith has no `COPY_ID` and an empty `copy_identity` table: one read per isolate, and a missing table, an error or a slow read never stops it.
+- `TICK_OFFSET_MIN` (0 to 4) is the minute of each five that runs the full tick; `SEC_GAP_MS` (150 or more) is the pause between requests to sec.gov. Unset: 0 and 150. SEC allows 10 requests a second for all copies together; `create.mjs` and `deploy.mjs` check the sum.
+- `worker/copy-switches.json` lists every setting the Worker reads and what a copy gets. `worker/wrangler.copy.template.toml` is the copy's config.
