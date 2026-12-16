@@ -4,14 +4,17 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { hookJsonImports, zenithDb, newsDb, FakeD1, TOKENS } from "./helpers/worker-env.js";
+import { hookCloudflareWorkers } from "./helpers/cloudflare-workers.js";
 import { copyDbs, identitySql, sealRow } from "./helpers/copy-dbs.js";
+import { measuredGap } from "./helpers/sec-pace.js";
 
 hookJsonImports();
+hookCloudflareWorkers(); // main.js exports the sign-in gate's entrypoint
 const { makeGuard, IDENTITY_SQL, COPY_HEADER, RECHECK_MS, OWNER_READ_MS } = await import("../worker/src/copy-guard.js");
 const index = await import("../worker/src/index.js");
 const main = await import("../worker/src/main.js");
 const { tickKind, tickOffset } = await import("../worker/src/minute-tick.js");
-const { bindSecGap, secPace } = await import("../worker/src/excerpt.js");
+const { bindSecGap } = await import("../worker/src/excerpt.js");
 
 const worker = index.default;
 const BASE = "https://zenith.example.com";
@@ -188,7 +191,7 @@ test("copy guard: the main Zenith goes ahead when the guard itself throws; a cop
 test("copy guard: the Worker's entry is the main one behind the guard, and the repo's bundle is no copy's", async () => {
   const { BUILD_COPY_ID } = await import("../worker/src/copy-id.generated.js");
   assert.equal(BUILD_COPY_ID, null);
-  assert.deepEqual(Object.keys(main), ["default"]);
+  assert.deepEqual(Object.keys(main).sort(), ["PortalEntry", "default"]);
   assert.deepEqual(Object.keys(main.default).sort(), [...new Set([...Object.keys(worker), "fetch", "scheduled"])].sort());
   assert.equal((await main.default.fetch(new Request(`${BASE}/health`), { ...TOKENS, DB: zenithDb() }, CTX)).status, 200);
   const refused = await main.default.fetch(new Request(`${BASE}/health`), copyEnv(a00()), CTX);
@@ -233,26 +236,6 @@ test("SEC pace: 150 ms for the main Zenith, 1000 ms in a copy without a usable v
   assert.equal(bindSecGap({ SEC_GAP_MS: "150" }), 150);
   assert.equal(bindSecGap({}), 150);
 });
-
-// The milliseconds between two requests to sec.gov that are both ready to go, on a clock the test moves.
-async function measuredGap(t) {
-  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
-  try {
-    const wait = async () => {
-      let done = false, ms = 0;
-      secPace().then(() => { done = true; });
-      for (;;) {
-        for (let i = 0; i < 5; i++) await Promise.resolve();
-        if (done) return ms;
-        assert.ok(ms < 120_000, "the pace never lets the request go");
-        t.mock.timers.tick(10);
-        ms += 10;
-      }
-    };
-    await wait(); // the one before may still hold this one back
-    return await wait();
-  } finally { t.mock.timers.reset(); }
-}
 
 test("SEC pace: a guarded request and a guarded tick each set the pause that requests to sec.gov really keep", async (t) => {
   const inner = { fetch: async () => new Response("ok"), scheduled: async () => {} };

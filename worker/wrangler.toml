@@ -47,8 +47,21 @@ database_id = "d9217220-a23b-4715-b4ab-c7ddd057415c"
 #   ZENITH_PUBLIC_URL     (var, optional) https origin of this Worker, for label links in posts
 #   ACCESS_TEAM_DOMAIN, ACCESS_AUD (secrets, optional) Cloudflare Access team domain and AUD tag for /m and /p;
 #     until both are set /p uses its session cookie and GET /m accepts only the APP_TOKEN bearer.
-# Secrets (wrangler secret put): ADMIN_TOKEN, GRADER_TOKEN, APP_TOKEN; optional PORTAL_MODE (off closes /p)
+# Secrets (wrangler secret put): ADMIN_TOKEN, GRADER_TOKEN, APP_TOKEN; optional PORTAL_MODE (off closes /p, also through the sign-in gate)
 # and PORTAL_SESSION_EPOCH (a new value ends every portal session).
+# Sign-in gate (all optional; nothing changes until they are set). The gate is a separate Worker that reaches /p
+# through PortalEntry (src/gate-entry.js), a private entrypoint that only a service binding can call.
+#   TENANT_ID     (secret) this Worker's workspace id in the sign-in store. Unset: PortalEntry.handlePortal answers
+#                 404 to everything (dark). Set: the gate's checked sign-ins reach /p through that entrypoint only.
+#   PORTAL_PUBLIC (var or secret) on (default) | redirect | off for /p on this Worker's own address. redirect sends a
+#                 GET to the same path on ZENITH_PUBLIC_URL (the gate's address); off answers 404. /s, /m, /v1, /health
+#                 are never affected.
+#                 Then POST /v1/admin/push-moved (dry_run first) revokes the old address's push subscriptions
+#                 on each platform with at least as many made through the gate, from one person; an ambiguous
+#                 platform needs a confirm with its count (push-moved.js).
 # Optional secret CONTACT_EMAIL: SEC's fair-access policy requires a contact
 # email in the User-Agent. Until it is set, sec.gov items get no excerpt (they
 # are retried with backoff, so setting it later fills them in).
+# LOGIN_LIMIT (var or secret, optional): on limits wrong portal sign-ins to 10 in 15 minutes per visitor, then 429
+# (portal-codes.js, migration 0060). Unset or anything else: no limit and no statement. An analyst's copy needs on: it
+# refuses every one-time code without it.

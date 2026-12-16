@@ -10,7 +10,8 @@
 // async (vctx) -> { title, active, body, status? }, see portal-stub.js.
 // Handlers that live in index.js, tuning.js or auxiliary.js arrive through deps
 // (feedback, auxFeedback, tickers, muted, ctx), so no portal module imports them.
-import { portalAuth, portalMode, whoForPortal, principalFor, mintSession, sessionSetCookie, sessionClearCookie, createPairing, redeemPairing } from "./portal-auth.js";
+import { portalAuth, portalMode, whoForPortal, principalFor, mintSession, sessionSetCookie, sessionClearCookie, createPairing, redeemPairing, cleanCode } from "./portal-auth.js";
+import { loginLimitOn, reserveTry, giveBackTry, redeemCode } from "./portal-codes.js";
 import { sameOrigin, parseLabelBody } from "./mobile.js";
 import { tokenMatches } from "./lib.js";
 import { labelFor } from "./score-bands.js";
@@ -179,27 +180,59 @@ function scheduleCount(env, deps, entry) {
 }
 
 // --- Sign-in, sign-out and pairing ----------------------------------------------------
-function loginPage(status = 200, note = "") {
+// In an analyst's copy (copy is its id) the page takes a one-time code only, and the code field is checked against
+// portal-codes.js; everywhere else it takes the app token or a pairing code.
+function loginPage(status = 200, note = "", { copy = null, extra = {} } = {}) {
   const nonce = newNonce();
-  const body = html`${note ? html`<p role="alert">${note}</p>` : ""}
+  const body = copy ? html`${note ? html`<p role="alert">${note}</p>` : ""}
+<form class="signin" method="post" action="${LOGIN()}"><label>Enter the one-time code you were given <input type="text" name="code" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" maxlength="20" required></label><button type="submit">Sign in</button></form>`
+    : html`${note ? html`<p role="alert">${note}</p>` : ""}
 <form class="signin" method="post" action="${LOGIN()}"><label>App token <input type="password" name="token" autocomplete="current-password" required></label><button type="submit">Sign in</button></form>
 <h2>Or a pairing code</h2>
 <form class="signin" method="post" action="${LOGIN()}"><label>Pairing code <input type="text" name="code" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" maxlength="20" required></label><button type="submit">Sign in</button></form>
 <p class="empty">Make a pairing code on a device that is already signed in (Pair a device).</p>`;
-  return htmlResponse(page({ title: "Sign in", body, nonce, bare: true }), nonce, status);
+  return htmlResponse(page({ title: "Sign in", body, nonce, bare: true }), nonce, status, extra);
 }
 
-async function login(request, env, url, mode, now) {
+// LOGIN_LIMIT=on: the visitor is over the limit. The page is the same for a right and a wrong answer.
+function tooManyTries(seconds, copy) {
+  const min = Math.ceil(seconds / 60);
+  return loginPage(429, `Too many tries. Wait ${min} ${min === 1 ? "minute" : "minutes"}, then try again.`, { copy, extra: { "retry-after": String(seconds) } });
+}
+
+async function login(request, env, url, mode, now, copy) {
   if (mode !== "session") return notFound();
-  if (request.method === "GET" || request.method === "HEAD") return loginPage();
+  if (request.method === "GET" || request.method === "HEAD") return loginPage(200, "", { copy });
   if (request.method !== "POST") return notAllowed("GET, HEAD, POST");
-  if (!sameOrigin(request, url)) return loginPage(403, "Not signed in.");
+  if (!sameOrigin(request, url)) return loginPage(403, "Not signed in.", { copy });
   if (contentType(request) !== "form") return messagePage("Sign in", "Not signed in: send the sign-in form.", 415);
   const form = await readBody(request, "form");
   const token = typeof form?.token === "string" ? form.token : "";
   const code = typeof form?.code === "string" ? form.code : "";
-  const ok = (token && tokenMatches(token, env.APP_TOKEN)) || (!token && code && (await redeemPairing(env, code, now)));
-  if (!ok) return loginPage(403, "Not signed in.");
+  // LOGIN_LIMIT=on: a try is reserved before anything is compared; an empty form is not a try. If the limit's tables
+  // cannot be reached, a copy refuses and any other Worker signs in as it does without the limit.
+  const limited = loginLimitOn(env);
+  const unavailable = () => messagePage("Sign in", "Sign-in is not available right now. Try again in a few minutes.", 503);
+  let held = null;
+  if (limited && (token || cleanCode(code))) {
+    try {
+      held = await reserveTry(env, request, now);
+    } catch {
+      console.warn("portal sign-in limit unavailable");
+      if (copy) return unavailable();
+    }
+    if (held && !held.ok) return tooManyTries(held.retry_after, copy);
+  }
+  let ok;
+  if (token) ok = tokenMatches(token, env.APP_TOKEN);
+  else if (!code) ok = false;
+  else if (!copy) ok = await redeemPairing(env, code, now);
+  else {
+    // A copy takes a code only while its tries are limited.
+    try { ok = limited && (await redeemCode(env, code, now)); } catch { console.warn("portal codes unavailable"); return unavailable(); }
+  }
+  if (!ok) return loginPage(403, "Not signed in.", { copy });
+  if (held) await giveBackTry(env, held);
   return redirect(LANDING(), 303, { "set-cookie": sessionSetCookie(await mintSession(env, now)) });
 }
 
@@ -446,7 +479,7 @@ async function renderView(name, request, env, url, auth, deps, now) {
     const status = out?.status || 200;
     // head and rail: the feed tabs' For You / Latest switch and their right rail (counts and Next up).
     const doc = page({ title: out?.title, active: out?.active ?? name, body: out?.body, nonce, mode: auth.mode,
-      recs: deps.recsOn === true, head: out?.head || "", rail: out?.rail || "", now, earnings: earningsOn(env), ...(removeHere ? { remove: true } : {}),
+      recs: deps.recsOn === true, head: out?.head || "", rail: out?.rail || "", now, earnings: earningsOn(env), copy: deps.copy || null, ...(removeHere ? { remove: true } : {}),
       // Phone alerts: the More link while push is on; the settings style and script on /p/alerts only.
       ...(pushOn(env) ? { alerts: true, ...(name === "alerts" ? { alertsPage: true } : {}) } : {}) });
     res = htmlResponse(request.method === "HEAD" ? null : doc, nonce, status);
@@ -467,21 +500,31 @@ async function renderView(name, request, env, url, auth, deps, now) {
 //         feeds? { coverage(qs), aux(qs) } (the /v1/feed and /v1/aux/feed handlers, for the Coverage and Auxiliary tabs),
 //         earnings? { get(qs), action(body, who) } (the GET /v1/earnings read handler and the owner-action handler),
 //         pushKick()? (phone alerts: sends queued tests now, through ctx.waitUntil),
-//         pushReady()? (phone alerts: whether the sending keys are complete, push.js pushReady; the settings page says so) }
+//         pushReady()? (phone alerts: whether the sending keys are complete, push.js pushReady; the settings page says so),
+//         copy? (the id of the analyst's copy this Worker is; null or absent: not a copy),
+//         gate? (the checked principal, when the request came through the sign-in gate: portal-gate.js) }
 export async function portal(request, env, url, deps = {}) {
   if (url.pathname.startsWith("/s/")) return staticResponse(request, url, env);
   const now = typeof deps.now === "function" ? deps.now() : Date.now();
   let path = url.pathname.replace(/\/{2,}/g, "/");
   if (path.length > 2) path = path.replace(/\/+$/, "");
-  const mode = portalMode(env);
+  // deps.gate: the principal portal-gate.js checked (a request that came through the sign-in gate). The gate owns
+  // sign-in, sign-out and devices, so /p/login, /p/logout and /p/pair answer as unknown paths here.
+  const gate = deps.gate && typeof deps.gate === "object" ? deps.gate : null;
+  const mode = gate ? "gate" : portalMode(env);
   const hits = matchRoutes(path);
 
   const open = hits.find((h) => h.r.open)?.r.open;
-  if (open === "login") return login(request, env, url, mode, now);
+  if (gate && (open || hits.some((h) => h.r.pair))) return notFound();
+  // Only an administrator makes codes for a copy, so nobody pairs a device there, signed in or not.
+  const copy = deps.copy || null;
+  if (copy && hits.some((h) => h.r.pair)) return notFound();
+  if (open === "login") return login(request, env, url, mode, now, copy);
   if (open === "logout") return logout(request, url, mode);
 
   const isGet = request.method === "GET" || request.method === "HEAD";
-  const auth = await portalAuth(request, env, url, { now, ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}) });
+  const auth = gate ? { ok: true, mode: "gate", via: "gate", principal: gate }
+    : await portalAuth(request, env, url, { now, ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}) });
   if (!auth.ok) {
     if (!isGet || hits.some((h) => h.r.push)) return forbiddenJson();
     if (auth.mode === "session") return redirect(LOGIN(), 303);

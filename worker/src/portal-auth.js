@@ -33,7 +33,7 @@ const enc = new TextEncoder();
 const b64url = (bytes) => btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 const hex = (bytes) => [...new Uint8Array(bytes)].map((b) => b.toString(16).padStart(2, "0")).join("");
 
-async function hmac(keyBytes, msg) {
+export async function hmacSha256(keyBytes, msg) {
   const key = await crypto.subtle.importKey("raw", keyBytes, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   return new Uint8Array(await crypto.subtle.sign("HMAC", key, enc.encode(msg)));
 }
@@ -41,13 +41,13 @@ export const sha256hex = async (s) => hex(await crypto.subtle.digest("SHA-256", 
 
 // K = HMAC-SHA256(APP_TOKEN, "zenith-portal-session-v1." + epoch), derived per request.
 async function sessionKey(env) {
-  return hmac(enc.encode(String(env.APP_TOKEN)), `zenith-portal-session-v1.${env.PORTAL_SESSION_EPOCH || "0"}`);
+  return hmacSha256(enc.encode(String(env.APP_TOKEN)), `zenith-portal-session-v1.${env.PORTAL_SESSION_EPOCH || "0"}`);
 }
 
 // The cookie value "v1.<exp>.<sig>" for a session that ends SESSION_DAYS from now.
 export async function mintSession(env, now = Date.now()) {
   const exp = Math.floor(now / 1000) + SESSION_DAYS * 86_400;
-  const sig = b64url(await hmac(await sessionKey(env), `v1.${exp}`));
+  const sig = b64url(await hmacSha256(await sessionKey(env), `v1.${exp}`));
   return `v1.${exp}.${sig}`;
 }
 
@@ -70,7 +70,7 @@ export async function verifySession(value, env, now = Date.now()) {
   const exp = Number(m[1]);
   const t = Math.floor(now / 1000);
   if (!(exp > t) || exp > t + SESSION_MAX_SEC) return false;
-  const want = b64url(await hmac(await sessionKey(env), `v1.${exp}`));
+  const want = b64url(await hmacSha256(await sessionKey(env), `v1.${exp}`));
   return tokenMatches(m[2], want);
 }
 
@@ -123,12 +123,16 @@ export async function portalAuth(request, env, url, { now = Date.now(), fetchImp
   return { ok: false, mode: "off" };
 }
 
-// The audit actor for a portal action: access:<16 hex> through Access, else
-// { actor: "app", via: "session" } with the request's cf-ray.
+// The audit actor for a portal action: access:<16 hex> through Access; the store's user id (usr_...) with via "gate"
+// behind the sign-in gate (portal-gate.js); else { actor: "app", via: "session" }. Each with the request's cf-ray.
 export async function whoForPortal(auth, request) {
   if (auth?.via === "access") return whoForMobile({ via: "access", email: auth.email }, request);
   let request_id = null;
   try { request_id = request?.headers?.get?.("cf-ray") || null; } catch { request_id = null; }
+  if (auth?.via === "gate") {
+    const id = auth.principal?.user_id;
+    return { actor: typeof id === "string" && USER_ID_RE.test(id) ? id : "gate:unknown", via: "gate", request_id };
+  }
   return { actor: "app", via: "session", request_id };
 }
 
@@ -144,9 +148,18 @@ export async function whoForPortal(auth, request) {
 // role is a role in THIS workspace only (WORKSPACE_ROLES). Nothing in this Worker may grant power over
 // another workspace on the basis of it: a view across workspaces (the platform owner's health view) goes
 // through its own narrow method, never through the portal with this role.
+// Behind the sign-in gate (portal-gate.js, auth.via "gate") it is the gate's principal, already checked against this
+// Worker's TENANT_ID: the store's user id and workspace id (the shapes below) and the role there.
 export const WORKSPACE_ROLES = Object.freeze(["workspace_admin", "analyst"]);
 export const OWNER_PRINCIPAL = Object.freeze({ user_id: "owner", workspace_id: "owner", role: "workspace_admin" });
+export const USER_ID_RE = /^usr_[0-9a-hjkmnp-tv-z]{16}$/;
+export const WORKSPACE_ID_RE = /^wsp_[0-9a-hjkmnp-tv-z]{16}$/;
 export function principalFor(auth) {
+  if (auth?.ok === true && auth.via === "gate") {
+    const p = auth.principal;
+    if (!p || !USER_ID_RE.test(String(p.user_id)) || !WORKSPACE_ID_RE.test(String(p.workspace_id)) || !WORKSPACE_ROLES.includes(p.role)) return null;
+    return Object.freeze({ user_id: p.user_id, workspace_id: p.workspace_id, role: p.role });
+  }
   if (auth?.ok !== true || (auth.via !== "session" && auth.via !== "access")) return null;
   return Object.freeze({ ...OWNER_PRINCIPAL });
 }
@@ -156,6 +169,8 @@ export function principalFor(auth) {
 // PAIR_MAX_FAILS wrong guesses. Only the SHA-256 is stored, and at most one row exists.
 const B32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 const iso = (ms) => new Date(ms).toISOString();
+// A typed code as it is hashed: no spaces, upper case, at most 64 characters (also portal-codes.js).
+export const cleanCode = (code) => String(code || "").replace(/\s+/g, "").toUpperCase().slice(0, 64);
 
 export async function createPairing(env, now = Date.now()) {
   const r = new Uint8Array(10);
@@ -171,7 +186,7 @@ export async function createPairing(env, now = Date.now()) {
 }
 
 export async function redeemPairing(env, code, now = Date.now()) {
-  const c = String(code || "").replace(/\s+/g, "").toUpperCase().slice(0, 64);
+  const c = cleanCode(code);
   if (!c) return false;
   try {
     const row = await env.DB.prepare("SELECT id, code_sha256 FROM portal_pairings WHERE used_at IS NULL AND expires_at > ? AND fails < ? LIMIT 1")

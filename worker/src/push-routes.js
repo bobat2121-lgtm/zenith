@@ -4,8 +4,9 @@
 //
 // Order on every push route (the router has already matched the exact path and method and run portalAuth, which makes
 // no database call):
-//   person check (a portal sign-in: Cloudflare Access with an email, or the portal's session cookie, which only the
-//   owner's sign-in or a pairing code from a signed-in device mints; a service token or a bearer never gets further)
+//   person check (a portal sign-in: Cloudflare Access with an email, the portal's session cookie, which only the
+//   owner's sign-in or a pairing code from a signed-in device mints, or a sign-in through the gate (portal-gate.js);
+//   a service token or a bearer never gets further)
 //   -> pushOn -> sameOrigin and the JSON content type (POST) -> handler.
 // So a caller who is not signed in cannot tell whether push is on.
 // A device (push_subs row) belongs to the signed-in person (pushActor: 'user:<principal id>', from portal-auth.js
@@ -141,11 +142,12 @@ async function readJsonBody(request) {
 }
 
 // --- Handlers -----------------------------------------------------------------------
-// The person a device belongs to: 'user:<principal id>' for a portal sign-in (Access with an email, or a session) and
-// its principal (portal-auth.js principalFor), else null.
+// The person a device belongs to: 'user:<principal id>' for a portal sign-in (Access with an email, a session, or the
+// sign-in gate) and its principal (portal-auth.js principalFor), else null. Behind the gate the principal id is the
+// store's user id, so a gate device is 'user:usr_...'; on this Worker's own address it is 'user:owner'.
 export const ACTOR_RE = /^user:[a-z0-9_-]{1,40}$/;
 export function pushActor(auth, p) {
-  const person = auth?.ok === true && (auth.via === "session" || (auth.via === "access" && typeof auth.email === "string" && auth.email.trim() !== ""));
+  const person = auth?.ok === true && (auth.via === "session" || auth.via === "gate" || (auth.via === "access" && typeof auth.email === "string" && auth.email.trim() !== ""));
   if (!person) return null;
   const actor = p && typeof p.user_id === "string" ? `user:${p.user_id}` : null;
   return actor && ACTOR_RE.test(actor) ? actor : null;

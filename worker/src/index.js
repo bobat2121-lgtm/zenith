@@ -136,6 +136,8 @@ import { PUSH_GRADED_BUDGET_MS, PUSH_GRADED_SENDS, PUSH_ARRIVALS_BUDGET_MS, PUSH
 import { pushOn } from "./push-routes.js";
 // Phase 3: the portal (portal.js): /p/* behind its own gate, /s/* public install files.
 import { portal } from "./portal.js";
+import { copyId } from "./copy-guard.js"; // which private copy this Worker is; null: the main Zenith
+import { publicPortalAnswer } from "./portal-gate.js"; // PORTAL_PUBLIC: the portal on this Worker's own address (on | redirect | off)
 import { linkText } from "./portal-feed.js"; // the app's link text, for holding_title
 import { holdingTitle } from "./holdings.js"; // the display-time holding label
 import { searchRoute } from "./search.js";
@@ -172,6 +174,8 @@ import { earningsCalendar } from "./earnings-calendar.js"; // EARNINGS: expected
 import { earningsOn } from "./earnings-mode.js";
 import { earningsClaim, earningsSummary, earningsRoute } from "./earnings-api.js"; // EARNINGS: the routine's claim and summary routes, the read route
 import { earningsActionRoute, earningsAction } from "./earnings-actions.js"; // EARNINGS: the owner's actions on an event (also the portal's)
+import { pushMoved } from "./push-moved.js"; // PORTAL_PUBLIC: end the old address's Lead alert subscriptions after the move (admin)
+import { portalCodeRoute } from "./portal-codes.js"; // One-time sign-in codes of an analyst's copy (admin)
 import { logoAdmin } from "./logo-admin.js"; // Eclipse: approve a portal logo (admin); the portal reads them (portal-logo.js)
 import { compareTick, compareRoute, compareAdmin } from "./compare.js"; // Evaluation step 4: automatic checks, noise, sentinel, watches (off unless COMPARE_CHECKS / COMPARE_SENTINEL / COMPARE_WATCH)
 import { answerKeyTick, isAnswerKeyTick } from "./answer-key.js"; // the owner's answer key, record only (never read by a grader route)
@@ -282,6 +286,8 @@ export const ALLOW = {
   "POST /v1/earnings/summary": ["earnings", "admin"], // EARNINGS: a summary, re-verified; one append-only version (earnings-api.js)
   "GET /v1/earnings": ["app", "admin"],             // EARNINGS: events and their cards, text metadata only, and the tile (earnings-api.js)
   "POST /v1/earnings/action": ["app", "admin"],     // EARNINGS: paste_url, mark_wrong, regenerate, set_call_time (earnings-actions.js)
+  "POST /v1/admin/push-moved": ["admin"],          // PORTAL_PUBLIC: revoke old-address push subscriptions (push-moved.js; 409 while PORTAL_PUBLIC is on)
+  "POST /v1/admin/portal-code": ["admin"],         // One-time sign-in codes of an analyst's copy; 404 on any other Worker (portal-codes.js)
   "POST /v1/admin/logo": ["admin"],                 // Eclipse: approve one portal logo (logo-admin.js; table logos, migration 0047)
 };
 
@@ -1116,24 +1122,34 @@ function pushSoon(env, ctx, scope) {
   ctx.waitUntil(pushStage(env, scope));
 }
 
+// Phase 3: the portal. Handlers that live here or in auxiliary.js and tuning.js arrive through deps.
+// gate: null for a request on this Worker's own address; the checked principal when the request came through the
+// sign-in gate (gate-entry.js PortalEntry.handlePortal, checks in portal-gate.js).
+export function portalRequest(request, env, ctx, gate = null) {
+  bindRegistry(env);
+  const url = new URL(request.url);
+  return portal(request, env, url, { feedback: (b, w) => feedback(env, b, w), auxFeedback: (b, w) => auxFeedback(env, b, w),
+    tickers: COVERED.tickers, muted: MUTED_SQL, wide: WIDE_LIST, ctx, recDecide: (b, w) => recDecide(env, b, w), recsOn: recsOn(env), ownerOn: ownerGradesOn(env),
+    // LABEL_REMOVE: the portal's Remove label control and its POST /p/api/label-remove (label-remove.js).
+    removeLabel: (k, b, w) => removeLabel(env, k, b, w), removeOn: labelRemoveOn(env),
+    // The Coverage and Auxiliary tabs read the very handlers GET /v1/feed and /v1/aux/feed answer with (the app's data).
+    feeds: ledgerDeps(env).feeds,
+    // EARNINGS: /p/earnings reads the GET /v1/earnings handler (never a text body); its owner forms post to the action
+    // handler with the portal sign-in (earnings_actions.via records portal).
+    earnings: { get: (qs) => earningsRoute(env, new URL(`https://zenith.internal/v1/earnings?${qs}`)), action: (b, w) => earningsAction(env, b, w) },
+    // Phone alerts: a queued test goes out in the same request (pushSoon: never with push off or without a ctx).
+    pushKick: () => pushSoon(env, ctx, "tests"), pushReady: () => pushReady(env),
+    copy: copyId(env), // an analyst's copy: one-time codes and no pairing; null on the main Zenith, where nothing changes
+    ...(gate ? { gate } : {}) });
+}
+
 export default {
   async fetch(request, env, ctx) {
     bindRegistry(env);
     const url = new URL(request.url);
     if (url.pathname === "/health") return json({ ok: true, service: "zenith-core", rubric_version: RUBRIC_VERSION });
-    // Phase 3: the portal. Handlers that live here or in auxiliary.js and tuning.js arrive through deps.
     if (url.pathname === "/p" || url.pathname.startsWith("/p/") || url.pathname.startsWith("/s/")) {
-      return portal(request, env, url, { feedback: (b, w) => feedback(env, b, w), auxFeedback: (b, w) => auxFeedback(env, b, w),
-        tickers: COVERED.tickers, muted: MUTED_SQL, wide: WIDE_LIST, ctx, recDecide: (b, w) => recDecide(env, b, w), recsOn: recsOn(env), ownerOn: ownerGradesOn(env),
-        // LABEL_REMOVE: the portal's Remove label control and its POST /p/api/label-remove (label-remove.js).
-        removeLabel: (k, b, w) => removeLabel(env, k, b, w), removeOn: labelRemoveOn(env),
-        // The Coverage and Auxiliary tabs read the very handlers GET /v1/feed and /v1/aux/feed answer with (the app's data).
-        feeds: ledgerDeps(env).feeds,
-        // EARNINGS: /p/earnings reads the GET /v1/earnings handler (never a text body); its owner forms post to the action
-        // handler with the portal sign-in (earnings_actions.via records portal).
-        earnings: { get: (qs) => earningsRoute(env, new URL(`https://zenith.internal/v1/earnings?${qs}`)), action: (b, w) => earningsAction(env, b, w) },
-        // Phone alerts: a queued test goes out in the same request (pushSoon: never with push off or without a ctx).
-        pushKick: () => pushSoon(env, ctx, "tests"), pushReady: () => pushReady(env) });
+      return publicPortalAnswer(request, url, env) || portalRequest(request, env, ctx);
     }
     if (url.pathname === "/m" || url.pathname.startsWith("/m/")) {
       return mobile(request, env, url, { feedback: (body, w) => feedback(env, body, w), tickers: COVERED.tickers });
@@ -1285,6 +1301,8 @@ export default {
       case "POST /v1/earnings/summary": return earningsSummary(env, request); // EARNINGS: 409 unless summarize; body over 256 KB is 413
       case "GET /v1/earnings": return earningsRoute(env, url); // EARNINGS: 409 while off; never a text body
       case "POST /v1/earnings/action": return earningsActionRoute(env, request, who); // EARNINGS: 409 while off (no statement); reads its own capped body
+      case "POST /v1/admin/push-moved": return pushMoved(env, await readJson(request), who); // PORTAL_PUBLIC: push_subs revoke columns only (push-moved.js)
+      case "POST /v1/admin/portal-code": return portalCodeRoute(request, env, who, { copy: copyId(env) }); // One-time sign-in codes: portal_codes only (portal-codes.js)
       case "POST /v1/admin/logo": return logoAdmin(env, await readJson(request), who); // Eclipse: writes the logos table only (logo-admin.js)
     }
     return json({ error: "not found" }, 404);
