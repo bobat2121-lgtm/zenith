@@ -54,6 +54,8 @@ test("CDL-2: one block with the 8 fixed fields, the anchor and the rungs", () =>
   assert.match(sec, /never above 89/);
   assert.match(sec, /flag no `floor:` id/);
   assert.match(sec, /\*\*Published text:\*\* facts only \(core 9\)\.[^\n]*Never write Draganfly, DPRO or Astiia unless the item names them/);
+  assert.match(sec, /start `why` with "Rival award:"/);
+  assert.match(sec, /never list any other losing bidder/);
 });
 
 test("CDL-3: the earlier exclusions now point to the new section", () => {
