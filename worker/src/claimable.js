@@ -29,8 +29,11 @@ export const auxStubHoldSql = (p) => `(i.coverage_subject = 1 AND i.excerpt IS N
                       AND EXISTS (SELECT 1 FROM items c WHERE c.nm_rowid = i.nm_rowid AND c.state = 'skipped' AND c.skip_reason = 'not_named'
                                   AND c.excerpt_status IS NULL))`;
 // AUX_TEXT_SHOW=1: a row with no feed text and no page read yet waits AUX_TEXT_HOLD_MINUTES (aux-text.js).
+// Never a war.gov digest or contract paragraph row: aux-text.js never reads their pages (the paragraph row's page is
+// the war.gov article the Worker is refused), so the hold would only delay them.
 // a: the table alias with its dot; p: the bound parameter holding the cutoff.
 export const auxTextHoldSql = (a, p) => `(${a}excerpt_status IS NULL AND ${a}page_status IS NULL AND ${a}source_key != 'wargov_contracts'
+  AND ${a}source_key != '${WARGOV_PARAGRAPH_KEY}'
   AND COALESCE(${a}released_at, ${a}ingested_at) > ${p})`;
 // The rows (alias i) the aux claim could take: pending or with a lapsed lease, not held, not a war.gov digest
 // inside its hold, not out of attempts (the claim skips those first), and the text and stub holds when their
