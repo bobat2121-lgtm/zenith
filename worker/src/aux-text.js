@@ -7,7 +7,9 @@
 //
 //   pick      one SELECT on aux_items_state: pending rows, or claimed with an
 //             expired lease, no feed text, no page read yet, not held, not a
-//             war.gov digest (wargov.js gives those their text), due
+//             war.gov digest (wargov.js gives those their text) or contract
+//             paragraph row (its page is a war.gov article the Worker is
+//             refused; the paragraph is already in the title), due
 //   press     rows of class press are marked page_status 'skipped_class'
 //             with no fetch, unless AUX_TEXT_PRESS=1
 //   bounds    at most AUX_TEXT_PER_TICK (4) fetches a tick, at most one
@@ -27,6 +29,7 @@ import { nowIso, HELD_SQL } from "./lib.js";
 import { fetchExcerpt, secLeaseHeld, RETRYABLE, REFUSED, MAX_TRIES, FORBIDDEN_TRIES, RETRY_MINUTES, NO_CONTACT_WAIT_MINUTES, stashReads } from "./excerpt.js";
 import { textClass, auxTextPerTick, auxTextPress, TEXT_BUDGET, NO_FETCH_HOSTS, noFetch } from "./text-class.js";
 import { regDomain, hostOf } from "./domain.js";
+import { WARGOV_PARAGRAPH_KEY } from "./claimable.js";
 
 export const AUX_TEXT_HOLD_MINUTES = 45;
 const PICK_LIMIT = 20;
@@ -36,6 +39,7 @@ const SEC_PER_TICK = 1;
 export const AUX_TEXT_PICK_SQL = `SELECT id, url, title, source_key, page_tries FROM aux_items
   WHERE state IN ('pending','claimed') AND (state = 'pending' OR claimed_until < ?1)
     AND excerpt_status IS NULL AND page_status IS NULL AND source_key != 'wargov_contracts'
+    AND source_key != '${WARGOV_PARAGRAPH_KEY}'
     AND NOT ${HELD_SQL()} AND (page_next_at IS NULL OR page_next_at <= ?1)
   ORDER BY nm_first_seen DESC LIMIT ${PICK_LIMIT}`;
 
