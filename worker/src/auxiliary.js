@@ -13,7 +13,8 @@
 // rubric), not to a covered ticker. Read-through to covered tickers is a side
 // note (reads_through) and never a score.
 import COVERED from "./covered.json";
-import { AUX_RUBRIC_VERSION, MATCH } from "./rubric.generated.js";
+import { AUX_RUBRIC_VERSION, MATCH, CORE } from "./rubric.generated.js";
+import { parseFloors } from "./floors.js";
 import { auxRoute } from "./aux-route.js";
 import { BATCH, MAX_BATCHES, newsRows, newsRowsByIds, feedFields, getMeta, setMeta, initialCursor, storedArchiveCounts, seedMap, isSeedRow, gateContext, parkGroupStatement,
   coverageOwner, storedOwner, decideOnce, NOT_NAMED, markMirror } from "./ingest.js";
@@ -55,6 +56,14 @@ export const AUX_MAX_CLAIM = 40;
 const AUX_DEFAULT_CLAIM = 30;
 export const AUX_REASONS = ["material", "minor", "noise", "stale", "duplicate", "covered_name", "off_topic", "promotional", "insufficient_evidence"];
 export const DIRECTIONS = ["+", "-", "±"];
+// The core floors an auxiliary grade may flag (auxiliary.md section 3, "Unmanned-system awards"), with their minimum
+// read from core.md section 6, so both pages enforce one number. { id: minimum }; an id missing from core is left out.
+export const AUX_FLOOR_IDS = ["unmanned_award"];
+const CORE_FLOORS = parseFloors(CORE);
+export const AUX_FLOORS = Object.freeze(Object.fromEntries(AUX_FLOOR_IDS.filter((id) => CORE_FLOORS[id]).map((id) => [id, CORE_FLOORS[id].floor])));
+// Reasons and flags a floor never rescues (auxiliary.md section 3): the floor is not checked on them.
+const AUX_NO_FLOOR_REASONS = ["stale", "off_topic"];
+const AUX_NO_FLOOR_FLAGS = ["late_first_sighting"];
 const PIN_LEAD_HOURS = 36;
 const STATS_ENTITY_DAYS = 30;
 
@@ -599,8 +608,10 @@ const given = (v) => v !== null && v !== undefined && v !== "";
 //   named:     ROUTE_NAMED on: names:<T> flags (at most 3, covered tickers, never on a duplicate) are checked, and
 //              late_first_sighting needs item (published, nm_first_seen) more than 21 days apart (as core.md 4.5).
 //   item:      the aux item (published, nm_first_seen), for that check.
+//   floors:    { id: minimum } of the floor:<id> flags checked (AUX_FLOORS): a scored grade flagging one scores at
+//              least its minimum, unless its reason or a flag says the floor does not apply. Unknown ids are ignored.
 export const MAX_NAMES_FLAGS = 3;
-export function normalizeAuxGrade(raw, { covered = COVERED.tickers, dupExists = () => true, named = false, item = null } = {}) {
+export function normalizeAuxGrade(raw, { covered = COVERED.tickers, dupExists = () => true, named = false, item = null, floors = AUX_FLOORS } = {}) {
   const bad = (error) => ({ ok: false, error });
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return bad("grade must be an object");
   const itemId = auxItemId(raw.item_id);
@@ -652,6 +663,13 @@ export function normalizeAuxGrade(raw, { covered = COVERED.tickers, dupExists = 
     const age = sightingAgeDays(item?.published, item?.nm_first_seen);
     if (flags.includes("late_first_sighting") && age != null && age <= LATE_SIGHTING_DAYS && !flags.includes("event_predates_publication")) {
       return bad(`late_first_sighting does not apply: item ${itemId} was first seen ${age} day(s) after its published date; timeliness runs from first sighting (auxiliary.md section 5). Only if the event itself predates this record by more than 21 days, keep the flag, add event_predates_publication and give the event date in why.`);
+    }
+  }
+  if (score != null && !AUX_NO_FLOOR_REASONS.includes(reason) && !flags.some((f) => AUX_NO_FLOOR_FLAGS.includes(f))) {
+    for (const f of flags) {
+      if (!f.startsWith("floor:") || !Object.hasOwn(floors, f.slice(6))) continue;
+      const min = floors[f.slice(6)];
+      if (score < min) return bad(`score ${score} is below ${f} (${min}, auxiliary.md section 3, "Unmanned-system awards"; core.md section 6). Score at least the floor, or drop the flag if the award is not for an unmanned, uncrewed or autonomous system or its counter.`);
     }
   }
   if (reason !== "duplicate" && given(raw.dup_of)) return bad("dup_of is only for reason:duplicate; set it to null");

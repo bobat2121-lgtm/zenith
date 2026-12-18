@@ -1,6 +1,6 @@
 # Core rubric: covered-company news grader
 
-Version 3.5, 2026-12-02 (adds the ten AI Applications names: their scope and collisions in section 1, software results and authorization lines in section 3, the large-cap and unit lines in 4.2.1, the AI Applications lines in section 7, and a limit on the `covered_pair` floor in section 6). Version 3.4, 2026-11-24, added the optional relations (section 10) and their optional `about`. Read on every run. Replaces Zenith `firm-core.md` v2 and the legacy `ranking_policy.md`/`ranking_brief.md`. Company sheets (`companies/<TICKER>.md`, section 12) add detail. The more specific rule wins, within the hard rules in section 12. Where old grader behaviour and the owner's grades conflict, follow the owner.
+Version 3.6, 2026-12-18 (adds the unmanned-system award floor, owner:2026-12-18: a 4.2.1 bullet with its ladder on p and its amount rules, the section 6 row `unmanned_award`, a section 8 line for later copies of such an award, the `multi_award` flag and synthetic anchors in section 11; raise-only, no item scores lower than under version 3.5). Version 3.5, 2026-12-02 (adds the ten AI Applications names: their scope and collisions in section 1, software results and authorization lines in section 3, the large-cap and unit lines in 4.2.1, the AI Applications lines in section 7, and a limit on the `covered_pair` floor in section 6). Version 3.4, 2026-11-24, added the optional relations (section 10) and their optional `about`. Read on every run. Replaces Zenith `firm-core.md` v2 and the legacy `ranking_policy.md`/`ranking_brief.md`. Company sheets (`companies/<TICKER>.md`, section 12) add detail. The more specific rule wins, within the hard rules in section 12. Where old grader behaviour and the owner's grades conflict, follow the owner.
 
 **The test:** within 24 hours, would the covering analyst change a model line (revenue, backlog, share count, runway, guidance) or a thesis bullet, or write a sentence in a note? Score how strongly the answer is yes for this event in this window, not for the company. **Bad news ranks like good news of the same size**: a lost contract, guidance cut, slip, recall, failed test or miss on a core program ranks like the matching win.
 
@@ -122,7 +122,7 @@ Official records (filings, votes, award notices, regulator orders) outrank compa
 
 **tiny** = 0.5% of B if B > $100M, else 1%. **lead** = 10% of B. Both are in USD at the sheet's `fx_as_of` rate, and so are the $100M and $25M tests (DPRO and XTRAF report in C$).
 
-**V** = total contract value, or obligated value when stated. For a ceiling alone, flag `ceiling_only` and cap at 85 unless the obligated value reaches lead. Convert at the event-date rate. Note the annual run rate in `why`, but always test the total. **p = V ÷ B × 100** (one decimal), reported as `magnitude_pct_of_base`.
+**V** = total contract value, or obligated value when stated. For a ceiling alone, flag `ceiling_only` and cap at 85 unless the obligated value reaches lead (unmanned-system awards: the amount rules below). Convert at the event-date rate. Note the annual run rate in `why`, but always test the total. **p = V ÷ B × 100** (one decimal), reported as `magnitude_pct_of_base`.
 
 | p | Binding | `selected` / `pre_award` | Quantified `mou` / `pilot` |
 |---|---|---|---|
@@ -141,6 +141,28 @@ Official records (filings, votes, award notices, regulator orders) outrank compa
 - **Small-base rule (B < $25M in USD: SPAI, MBAI, AGLT, DPRO, XTRAF):** a new, repeat or expanded named paying customer, contract or deployment scores ≥70 without a value. Old graders put MBody at 42-50 and Safe Pro at 52-55; the owner wanted them at the top.
 - **Large-cap grouping (B > $1B, e.g. AXON, SYM, PLTR):** named public-agency awards below tiny score 60-68 with `group:<ticker>_awards`. NICE, TWLO and FIVN are also above $1B, but their wins below tiny take the section 7 grouped tiers (55-68) with their sheets' keys (`nice_seats`, `twlo_voice_ai`, `fivn_seats`); the merged card shows at 70+ (owner: "Multiple Axon wins can be grouped into one headline"). *Feed note: merged group cards are not built yet; members show individually at their own scores. Keep emitting `group:` keys — the feed will merge on them.*
 - Other orders below tiny: 55-65 for a first customer, a new country or a first production-scale buy.
+- **Unmanned-system awards (owner:2026-12-18, raise-only), `floor:unmanned_award`:** a confirmed award, order, option exercise, modification or winner-naming selection from a government or military customer for an unmanned, uncrewed or autonomous system or its counter scores at least the rung of the ladder below. Any source counts: a war.gov contract paragraph, an FPDS record, a DVIDS story, the company's own release. The score is the higher of the floor and every other reading in this rubric. The systems:
+  - UAS, UAV and drones, loitering munitions and target drones included;
+  - UGVs and robotic or autonomous ground vehicles;
+  - UUVs, USVs and unmanned maritime systems;
+  - collaborative or autonomous combat aircraft;
+  - counter-UAS sensors, effectors and interceptors, and high-power microwave or laser systems when the award states a counter-drone use;
+  - their autonomy software, payloads, ground control, production, sustainment and spares, when the award names the system.
+- **Who gets the unmanned floor:** the winner, or the covered parent of a winning subsidiary (Teal Drones → RCAT). Never a read-through grade (section 9), and never a commercial customer's order, which stays on the table above.
+
+| p | ≥50 | 25-50 | 10-25 | 3-10 | 1-3 | 0.5-1 | <0.5, or V undisclosed |
+|---|---|---|---|---|---|---|---|
+| Unmanned-system award floor | 94 | 92 | 90 | 82 | 76 | 72 | 65 |
+
+- **Amounts for the unmanned ladder.** p is `magnitude_pct_of_base` as above.
+  - Obligated or stated action amounts count in full.
+  - A modification or option exercise counts its own amount. "Cumulative value if all options are exercised" is a ceiling.
+  - A single-award ceiling (its own contract number and ceiling) places the rung at its full value, flagged `ceiling_only`; the 85 ceiling cap above still binds, so a ceiling-only rung above 85 scores 85 until the obligated value reaches lead.
+  - A ceiling shared by N awardees counts as ceiling ÷ N when N is stated, else one rung lower; flag `multi_award`. Never below 65.
+- **Limits for the unmanned ladder.**
+  - The floor never rescues `duplicate`, `stale`, `off_entity`, `already_covered` or `late_repost` (section 6). A `late_first_sighting` keeps its section 8 cap of 79.
+  - Within 21 days of first sighting, the 4.5 age deduction cannot take the score below the rung.
+  - The floor overrides, upward only, the below-tiny band, the large-cap grouping line and the section 7 grouped tiers. A grouped award keeps its `group:` key.
 
 #### 4.2.2 Capital: dilution, not cash
 
@@ -288,6 +310,7 @@ The API reads this table and **rejects** a grade that flags a floor and scores b
 | `neo` | Other named executive officer in or out | 70 |
 | `deficiency` | 3.01 deficiency; NT 10-Q/10-K; auditor resignation | 70 |
 | `key_loss` | Loss, cancellation, 1.02 or sustained protest at a sheet key customer or program | 70 |
+| `unmanned_award` | Government or military award, order, option, modification or winner-naming selection for an unmanned, uncrewed or autonomous system or its counter, to the company or its subsidiary; the 4.2.1 unmanned ladder sets the rung, from this minimum up | 65 |
 
 ## 7. Universal noise rules
 
@@ -328,6 +351,7 @@ Noise applies only when the ceremony or promotion is the whole item. An item tha
 - **Already covered** must cite the prior item id and the same event (counterparty, amount, stage). Generic word overlap (ai, drone, defense, platform) is never prior coverage.
 - **Never multiply money:** overlapping headlines are one commitment; an order total includes earlier orders; ceiling ≠ obligated; booked ≠ pipeline. A wire copy is still the issuer's claim.
 - **Corrections:** a changed figure, party or stage is an update on the change; a typo fix is a duplicate.
+- **Unmanned-system awards (4.2.1):** a later copy of the same award (a company release after a war.gov paragraph, a DVIDS story, an FPDS record) is a duplicate only when the canonical item is graded at or above the award's unmanned-ladder rung. Otherwise grade the copy at that rung with `floor:unmanned_award`, as its own item.
 - **Groups:** score members individually and consistently; the feed merges them. Core keys: `earnings_calendar`, `<ticker>_awards`, `wd_roundup`, `treasury_<TICKER>`, `nav_<TICKER>`, `deployment_wave_<TICKER>`. The only other keys allowed are `<ticker>_<slug>` keys declared in a sheet. Keys match case-insensitively and are emitted lowercase. A date notice is a card member, never a cross-company duplicate.
 - **Freshness:** first seen more than 21 days after the event: <30, `reason:stale`. Exception: a material official record that never surfaced before, seen as the first public record, scores the event score -15, cap 79, `late_first_sighting`, with the original date in `why`. Both are measured at first sighting (4.5), never at grading time. The API rejects `late_first_sighting` when the item was first seen within 21 days of its published date; when the record itself was published long after the event it reports (an award posted a month late), keep the flag, add `event_predates_publication` and give the event date in `why`. Legal echoes are stale (EVLV derivative settlement, "originally from April").
 - **Archive bursts (R-0050):** ≥5 items from one source sharing one `first_seen`, with event dates spanning more than 30 days. Examples: `strategy`, 101 MicroStrategy releases first seen 2026-11-03; `edgar_bot`, `bot_press`, `edgar_aglt`, `aglt_press` on 2026-11-18. Gate each item on its own date. Items more than 21 days old: 0-9, `reason:stale`, `archive_burst`, `source_repair`. Undated backfill never ranks. zenith-core parks such rows at ingest (five or more from one source sharing one `first_seen`, undated or published more than 14 days earlier: skip reason `archive_seed`); any that still reach you follow this rule.
@@ -374,7 +398,7 @@ One JSON object per item, nothing else:
 - **confidence:** joint certainty of entity, stage and figures. ≤0.5 if `read_source` is false (≤0.4 for an unread EDGAR filing); ≤0.6 if the entity or date is uncertain or figures are estimated.
 - **read_source:** true only if you read the source text: the URL or document you opened, or the Worker-captured excerpt of it (`EXCERPT (ok)`) when the facts you graded on are in that excerpt. Required for EDGAR items above 39, cryptic titles, and items scoring 70+ whose captured text lacks figures. The API caps confidence at 0.5 when it is false.
 - **thesis_drivers_hit / resolves:** only ids present in the sheet's front matter. If the block is missing, emit `[]` and no `resolves:`, and flag `sheet_incomplete`.
-- **flags:** exactly one `reason:` from `material`, `primary_source`, `new_information`, `calendar_card`, `below_materiality`, `stale`, `late_repost`, `already_covered`, `duplicate`, `insufficient_evidence`, `source_quality`, `off_entity`, `out_of_scope`, `promotional`. Plus any of: `group:<key>`, `dup_of:<id>`, `also:<TICKER>`, `floor:<id>`, `resolves:<id>`, `ceiling_only`, `estimate`, `company_reported`, `no_figures`, `pct_is_dilution`, `pct_is_holdings`, `pct_is_units`, `alt_base`, `archive_burst`, `source_repair`, `late_first_sighting`, `event_predates_publication`, `sheet_stale`, `sheet_incomplete`, `no_sheet`, `needs_owner`.
+- **flags:** exactly one `reason:` from `material`, `primary_source`, `new_information`, `calendar_card`, `below_materiality`, `stale`, `late_repost`, `already_covered`, `duplicate`, `insufficient_evidence`, `source_quality`, `off_entity`, `out_of_scope`, `promotional`. Plus any of: `group:<key>`, `dup_of:<id>`, `also:<TICKER>`, `floor:<id>`, `resolves:<id>`, `ceiling_only`, `multi_award`, `estimate`, `company_reported`, `no_figures`, `pct_is_dilution`, `pct_is_holdings`, `pct_is_units`, `alt_base`, `archive_burst`, `source_repair`, `late_first_sighting`, `event_predates_publication`, `sheet_stale`, `sheet_incomplete`, `no_sheet`, `needs_owner`.
 - **headline, tag:** below. Both or neither; a bad headline or tag rejects that grade only.
 - **relations:** optional, below. `[]` or left out when none. A bad entry is dropped with a warning; it never rejects the grade.
 
@@ -431,6 +455,10 @@ The owner's score wins over old system scores. These anchors are frozen calibrat
 | EVLV derivative settlement, April echo | 25 | `stale` legal echo |
 | SPAI "to Ring the Nasdaq Opening Bell" | 10 | Ceremony only |
 | "Axon Vision receives NIS 6M order"; `strategy` "MicroStrategy Q3 2020 Results" | 3 / 2 | `off_entity`; `stale` + `archive_burst` |
+| Synthetic: Army orders $18M of loitering munitions from a covered maker's subsidiary, obligated, base $150M (p = 12.0) | 90 | `floor:unmanned_award`, 10-25 rung; the covered parent takes it |
+| Synthetic: Navy exercises a $0.4M option for USV spares, base $400M (p = 0.1) | 65 | `floor:unmanned_award` over the below-tiny band |
+| Synthetic: single-award UAS IDIQ, $300M ceiling, nothing obligated, base $600M (p = 50.0) | 85 | `floor:unmanned_award`, `ceiling_only`: the 94 rung, held at the 85 ceiling cap |
+| Synthetic: counter-UAS IDIQ, $200M ceiling shared by 4 named awardees, base $1B ($50M each, p = 5.0) | 82 | `floor:unmanned_award`, `multi_award`, `ceiling_only`: ceiling ÷ N on the 3-10 rung |
 
 ## 12. How to use company sheets
 
