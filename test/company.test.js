@@ -65,7 +65,10 @@ const SHAPE = pick("with own, SEC, key-account and rival channels", (t) => {
 const regAuxOf = (t) => chPre(t).registers.find((k) => AUX.sources[k]?.coverage_subject && !chPre(SHAPE).registers.includes(k));
 const REG = pick("with register channels", (t) => t !== SHAPE && chPre(t).registers.some((k) => COV.counterparty[k]) && regAuxOf(t));
 const LEG = pick("with legistar channels", (t) => chPre(t).legistar.length);
-const NOREG = pick("with no register channel", (t) => !chPre(t).registers.length);
+// NOREG: a ticker with own and SEC channels whose register channels get no rows here, preferably one with none (a
+// register source that affects every covered name, as a contracts register can, leaves no ticker without one).
+const NOREG = COV.tickers.find((t) => !chPre(t).registers.length && chPre(t).own.length && chPre(t).sec.length)
+  ?? pick("with own and SEC channels", (t) => chPre(t).own.length && chPre(t).sec.length);
 
 const today = pre.et.etParts(NOW).date;
 const plus = (n) => pre.et.addDays(today, n);
@@ -593,7 +596,7 @@ test("T12: NEWS missing or failing leaves the page whole, with one fixed log lin
 test("T13: filled counts under the three rules; reference lists never count (B-F10)", async () => {
   const db = new D1();
   const ch = channelsFor(NOREG);
-  assert.ok(ch.own.length && ch.sec.length, "the no-register ticker has own and SEC channels");
+  assert.ok(ch.own.length && ch.sec.length, "the no-register-rows ticker has own and SEC channels");
   await graded(db, NOREG, { source_key: ch.own[0], title: `Webinar on ${(() => { const [y, m, dd] = plus(6).split("-").map(Number); return `${["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"][m - 1]} ${dd}, ${y}`; })()}` },
     { score: 70, flags: JSON.stringify(["floor:calendar"]) });
   await graded(db, NOREG, { source_key: ch.sec[0], title: "10-K annual report" });
