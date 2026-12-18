@@ -299,7 +299,8 @@
       "affects": [
         "DPRO"
       ],
-      "record": true
+      "record": true,
+      "coverage_program": true
     },
     "capeair": {
       "entity": "capeair",
