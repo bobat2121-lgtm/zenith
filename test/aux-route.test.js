@@ -148,7 +148,10 @@ test("the committed aux-sources.json agrees with covered.json and the spec's spo
   // JIATF-401 DVIDS feed (Dec 14 2026): +jiatf401_dvids, a title-filtered counter-UAS program feed
   // (ONDS, AXON, PUSA); motorola_dfend is Motorola's own channel, a plain auxiliary name. So 159.
   // Program news (Dec 15 2026): +5 term-filtered drone program feeds (pn_*, rss_filtered, coverage_program), so 164.
-  assert.equal(Object.values(aux.sources).filter((e) => e.coverage_subject).length, 164);
+  // Canadian drone watch for DPRO (Dec 18 2026): +3 filtered News Centre department feeds (rss_filtered) and +4 filtered
+  // Government of Canada notice files and indexes (CanadaBuys awards and tenders, Maple Leaf, IDEaS), so 171. The six
+  // Canadian rival firms' own channels are plain auxiliary names.
+  assert.equal(Object.values(aux.sources).filter((e) => e.coverage_subject).length, 171);
   for (const key of ["pn_breakingdefense", "pn_defensescoop", "pn_defensenews_unmanned", "pn_wargov_news", "pn_wargov_releases"]) {
     assert.equal(aux.sources[key]?.coverage_program, true, `${key}: coverage_program on the auxiliary entry`);
     assert.equal(covered.counterparty[key]?.coverage_program, true, `${key}: coverage_program on the counterparty entry`);

@@ -170,7 +170,7 @@
   },
   "GET /p/competitors": {
    "status": 200,
-   "sha": "0e2f1395e4af4576991188bb4ab5285bcc7f9a73ac4994c2697f26f1c2c65171"
+   "sha": "5a0b71397b12f9d778ff61317bc1bcf2d8c2b6be7f6026d2e3d88fcd154b0d46"
   },
   "GET /p/industry": {
    "status": 200,
@@ -360,7 +360,7 @@
   },
   "GET /p/competitors": {
    "status": 200,
-   "sha": "0e2f1395e4af4576991188bb4ab5285bcc7f9a73ac4994c2697f26f1c2c65171"
+   "sha": "5a0b71397b12f9d778ff61317bc1bcf2d8c2b6be7f6026d2e3d88fcd154b0d46"
   },
   "GET /p/industry": {
    "status": 200,
