@@ -122,7 +122,7 @@ Official records (filings, votes, award notices, regulator orders) outrank compa
 
 **tiny** = 0.5% of B if B > $100M, else 1%. **lead** = 10% of B. Both are in USD at the sheet's `fx_as_of` rate, and so are the $100M and $25M tests (DPRO and XTRAF report in C$).
 
-**V** = total contract value, or obligated value when stated. For a ceiling alone, flag `ceiling_only` and cap at 85 unless the obligated value reaches lead (unmanned-system awards: the amount rules below). Convert at the event-date rate. Note the annual run rate in `why`, but always test the total. **p = V ÷ B × 100** (one decimal), reported as `magnitude_pct_of_base`.
+**V** = total contract value, or obligated value when stated. For a ceiling alone, flag `ceiling_only` and cap at 85 unless the obligated value reaches lead (the unmanned-system ladder below has its own amount rules; they only raise). Convert at the event-date rate. Note the annual run rate in `why`, but always test the total. **p = V ÷ B × 100** (one decimal), reported as `magnitude_pct_of_base`.
 
 | p | Binding | `selected` / `pre_award` | Quantified `mou` / `pilot` |
 |---|---|---|---|
@@ -163,6 +163,7 @@ Official records (filings, votes, award notices, regulator orders) outrank compa
   - The floor never rescues `duplicate`, `stale`, `off_entity`, `already_covered` or `late_repost` (section 6). A `late_first_sighting` keeps its section 8 cap of 79.
   - Within 21 days of first sighting, the 4.5 age deduction cannot take the score below the rung.
   - The floor overrides, upward only, the below-tiny band, the large-cap grouping line and the section 7 grouped tiers. A grouped award keeps its `group:` key.
+  - A company sheet's cap or band without an `owner:<date>` mark does not lower the rung (section 12, precedence 2).
 
 #### 4.2.2 Capital: dilution, not cash
 
@@ -458,7 +459,7 @@ The owner's score wins over old system scores. These anchors are frozen calibrat
 | Synthetic: Army orders $18M of loitering munitions from a covered maker's subsidiary, obligated, base $150M (p = 12.0) | 90 | `floor:unmanned_award`, 10-25 rung; the covered parent takes it |
 | Synthetic: Navy exercises a $0.4M option for USV spares, base $400M (p = 0.1) | 65 | `floor:unmanned_award` over the below-tiny band |
 | Synthetic: single-award UAS IDIQ, $300M ceiling, nothing obligated, base $600M (p = 50.0) | 85 | `floor:unmanned_award`, `ceiling_only`: the 94 rung, held at the 85 ceiling cap |
-| Synthetic: counter-UAS IDIQ, $200M ceiling shared by 4 named awardees, base $1B ($50M each, p = 5.0) | 82 | `floor:unmanned_award`, `multi_award`, `ceiling_only`: ceiling ÷ N on the 3-10 rung |
+| Synthetic: counter-UAS IDIQ, $4M ceiling shared by 4 named awardees, base $1B ($1M each, p = 0.1) | 65 | `floor:unmanned_award`, `multi_award`, `ceiling_only`: ceiling ÷ N, over the below-tiny band |
 
 ## 12. How to use company sheets
 
