@@ -196,7 +196,12 @@ export const GROUP_ROUTED_ADAPTERS = ["oira_review", "govinfo_crpt"];
 export const isGroupRouted = (s) => GROUP_ROUTED_ADAPTERS.includes(s?.adapter);
 // Phase 4 (Part C): legistar_fanout (one source over many council clients) is
 // a record adapter and a filter, as legistar_matters is.
-export const RECORD_ADAPTERS = ["fpds_atom", "legistar_matters", "legistar_fanout", "wargov_contract_paragraphs", "safetyact_awards", "regulations_gov", "federal_register", ...REGISTER_ADAPTERS];
+// Government of Canada adapters (Dec 2026): the CanadaBuys award and tender
+// notice files and National Defence's Maple Leaf and IDEaS JSON indexes, each
+// filtered down to drone items. Official records whatever their lane (the
+// IDEaS index polls on the secondary lane), and filters (FILTER_ADAPTERS below).
+export const CANADA_ADAPTERS = ["canadabuys_awards", "canadabuys_tenders", "dnd_maple_leaf", "dnd_ideas"];
+export const RECORD_ADAPTERS = ["fpds_atom", "legistar_matters", "legistar_fanout", "wargov_contract_paragraphs", "safetyact_awards", "regulations_gov", "federal_register", ...REGISTER_ADAPTERS, ...CANADA_ADAPTERS];
 export const OFFICIAL_HOST_RE = /(^|\.)(gov|mil)$|\.gov\.[a-z]{2}$|(^|\.)legistar\.com$|(^|\.)canada\.ca$|(^|\.)fmv\.se$/i;
 const STRATEGIC_LANES = ["strategic_noncompany", "strategic_fast_noncompany"];
 export function isRecordSource(s) {
@@ -222,6 +227,8 @@ export const FILTER_ADAPTERS = [
   "edgar_formd_names",
   // A title-filtered WordPress REST site search on an outlet (odc_spacenews, Dec 2026).
   "wp_search",
+  // Government of Canada notice files and indexes filtered to drone items (Dec 2026).
+  ...CANADA_ADAPTERS,
 ];
 // A source routed by its title's leading tag (phase 5): config.tagAffects === true.
 export const isTagAffects = (s) => s?.config?.tagAffects === true;

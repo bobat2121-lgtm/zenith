@@ -1642,6 +1642,91 @@
       ],
       "coverage_program": true
     },
+    "avss": {
+      "role": "rival",
+      "affects": [
+        "DPRO"
+      ]
+    },
+    "beonyx": {
+      "role": "rival",
+      "affects": [
+        "DPRO"
+      ]
+    },
+    "dominion_dynamics": {
+      "role": "rival",
+      "affects": [
+        "DPRO"
+      ]
+    },
+    "northvector": {
+      "role": "rival",
+      "affects": [
+        "DPRO"
+      ]
+    },
+    "objexis": {
+      "role": "rival",
+      "affects": [
+        "DPRO"
+      ]
+    },
+    "fpdynamics": {
+      "role": "rival",
+      "affects": [
+        "DPRO"
+      ]
+    },
+    "canadabuys_awards": {
+      "role": "program",
+      "affects": [
+        "DPRO"
+      ],
+      "coverage_program": true
+    },
+    "canadabuys_tenders": {
+      "role": "program",
+      "affects": [
+        "DPRO"
+      ],
+      "coverage_program": true
+    },
+    "canada_ised_drones": {
+      "role": "program",
+      "affects": [
+        "DPRO"
+      ],
+      "coverage_program": true
+    },
+    "canada_pspc_drones": {
+      "role": "program",
+      "affects": [
+        "DPRO"
+      ],
+      "coverage_program": true
+    },
+    "canada_dia_drones": {
+      "role": "program",
+      "affects": [
+        "DPRO"
+      ],
+      "coverage_program": true
+    },
+    "canada_maple_drones": {
+      "role": "program",
+      "affects": [
+        "DPRO"
+      ],
+      "coverage_program": true
+    },
+    "canada_ideas_drones": {
+      "role": "program",
+      "affects": [
+        "DPRO"
+      ],
+      "coverage_program": true
+    },
     "flightbrief_blue_uas": {
       "role": "program",
       "affects": [
@@ -2042,11 +2127,13 @@
     "autostore": "autostoresystem.com",
     "avav": "avinc.com",
     "avride": "medium.com",
+    "avss": "avss.co",
     "axon": "axon.com",
     "axon_ir_docs": "axon.com",
     "axon_nasdaq": "nasdaq.com",
     "bbai_decks": "bigbear.ai",
     "bbai_releases": "bigbear.ai",
+    "beonyx": "beonyx.ca",
     "beta": "beta.team",
     "bitmine": "bitminetech.io",
     "blacksky": "blacksky.com",
@@ -2065,6 +2152,7 @@
     "detmar_av": "detmarlogistics.com",
     "dexterity_sc": "dexterity-sc.ai",
     "diu": "diu.mil",
+    "dominion_dynamics": "defendthedominion.com",
     "doordash": "doordash.com",
     "dpro_gnw": "globenewswire.com",
     "draganfly": "nasdaq.com",
@@ -2097,6 +2185,7 @@
     "flock": "flocksafety.com",
     "fort": "fortrobotics.com",
     "forterra": "forterra.com",
+    "fpdynamics": "fpdynamics.ca",
     "gatik": "gatik.ai",
     "gecko": "geckorobotics.com",
     "geekplus": "geekplus.com",
@@ -2167,9 +2256,11 @@
     "nga": "nga.mil",
     "nice_events": "nice.com",
     "nice_press": "nice.com",
+    "northvector": "northvectordynamics.com",
     "noxmetals": "noxmetals.com",
     "nslr": "nasdaq.com",
     "nuro": "nuro.ai",
+    "objexis": "objexis.ai",
     "ocado": "ocadogroup.com",
     "ondas": "ondas.com",
     "ondas_decks": "ondas.com",

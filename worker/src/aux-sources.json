@@ -194,6 +194,12 @@
       "status": "private",
       "lane": "private_adjacent"
     },
+    "avss": {
+      "entity": "avss",
+      "name": "AVSS (Aerial Vehicle Safety Solutions; Fredericton)",
+      "status": "private",
+      "lane": "private_adjacent"
+    },
     "awg": {
       "entity": "awg",
       "name": "Associated Wholesale Grocers (AWG)",
@@ -213,6 +219,12 @@
       "affects": [
         "SERV"
       ]
+    },
+    "beonyx": {
+      "entity": "beonyx",
+      "name": "Beonyx (Saguenay)",
+      "status": "private",
+      "lane": "private_adjacent"
     },
     "beta": {
       "entity": "beta",
@@ -290,9 +302,93 @@
         "MBAI"
       ]
     },
+    "canada_dia_drones": {
+      "entity": "canada_dia_drones",
+      "name": "Canada Defence Investment Agency news",
+      "status": "program",
+      "lane": "strategic_noncompany",
+      "coverage_subject": true,
+      "affects": [
+        "DPRO"
+      ],
+      "record": true,
+      "coverage_program": true
+    },
     "canada_dnd_drones": {
       "entity": "canada_dnd_drones",
       "name": "Canada National Defence",
+      "status": "program",
+      "lane": "strategic_noncompany",
+      "coverage_subject": true,
+      "affects": [
+        "DPRO"
+      ],
+      "record": true,
+      "coverage_program": true
+    },
+    "canada_ideas_drones": {
+      "entity": "canada_ideas_drones",
+      "name": "Canada National Defence IDEaS",
+      "status": "program",
+      "lane": "secondary_noncompany",
+      "coverage_subject": true,
+      "affects": [
+        "DPRO"
+      ],
+      "record": true,
+      "coverage_program": true
+    },
+    "canada_ised_drones": {
+      "entity": "canada_ised_drones",
+      "name": "Canada ISED news",
+      "status": "program",
+      "lane": "strategic_noncompany",
+      "coverage_subject": true,
+      "affects": [
+        "DPRO"
+      ],
+      "record": true,
+      "coverage_program": true
+    },
+    "canada_maple_drones": {
+      "entity": "canada_maple_drones",
+      "name": "Canada National Defence Maple Leaf",
+      "status": "program",
+      "lane": "strategic_noncompany",
+      "coverage_subject": true,
+      "affects": [
+        "DPRO"
+      ],
+      "record": true,
+      "coverage_program": true
+    },
+    "canada_pspc_drones": {
+      "entity": "canada_pspc_drones",
+      "name": "Canada PSPC news",
+      "status": "program",
+      "lane": "strategic_noncompany",
+      "coverage_subject": true,
+      "affects": [
+        "DPRO"
+      ],
+      "record": true,
+      "coverage_program": true
+    },
+    "canadabuys_awards": {
+      "entity": "canadabuys_awards",
+      "name": "CanadaBuys award notices",
+      "status": "program",
+      "lane": "strategic_noncompany",
+      "coverage_subject": true,
+      "affects": [
+        "DPRO"
+      ],
+      "record": true,
+      "coverage_program": true
+    },
+    "canadabuys_tenders": {
+      "entity": "canadabuys_tenders",
+      "name": "CanadaBuys tender notices",
       "status": "program",
       "lane": "strategic_noncompany",
       "coverage_subject": true,
@@ -419,6 +515,12 @@
       "status": "program",
       "lane": "strategic_noncompany",
       "record": true
+    },
+    "dominion_dynamics": {
+      "entity": "dominion_dynamics",
+      "name": "Dominion Dynamics",
+      "status": "private",
+      "lane": "private_adjacent"
     },
     "doordash": {
       "entity": "doordash",
@@ -1091,6 +1193,12 @@
         "SPAI"
       ],
       "record": true
+    },
+    "fpdynamics": {
+      "entity": "fpdynamics",
+      "name": "FPDynamics Advanced Robotics (Toronto)",
+      "status": "private",
+      "lane": "private_adjacent"
     },
     "fpl_drones": {
       "entity": "fpl_drones",
@@ -1890,6 +1998,12 @@
       ],
       "record": true
     },
+    "northvector": {
+      "entity": "northvector",
+      "name": "North Vector Dynamics (Calgary)",
+      "status": "private",
+      "lane": "private_adjacent"
+    },
     "noxmetals": {
       "entity": "noxmetals",
       "name": "Nox Metals",
@@ -1917,6 +2031,12 @@
       "affects": [
         "PL"
       ]
+    },
+    "objexis": {
+      "entity": "objexis",
+      "name": "OBJEXIS AI (Oakville)",
+      "status": "private",
+      "lane": "private_adjacent"
     },
     "ocado": {
       "entity": "ocado",
