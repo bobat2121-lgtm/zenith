@@ -74,7 +74,7 @@
   },
   "GET /v1/stats": {
    "status": 200,
-   "sha": "acfb5f77bc6fff6d630d0c6f71fb90102fa2ef055d3a68d28ef976f6c2ffd501"
+   "sha": "2bb4a73c533f1f5077afbe455591cac0d23f94a615109a98e351e3a3a4ab96d3"
   },
   "GET /v1/calibration grader": {
    "status": 200,
@@ -264,7 +264,7 @@
   },
   "GET /v1/stats": {
    "status": 200,
-   "sha": "acfb5f77bc6fff6d630d0c6f71fb90102fa2ef055d3a68d28ef976f6c2ffd501"
+   "sha": "2bb4a73c533f1f5077afbe455591cac0d23f94a615109a98e351e3a3a4ab96d3"
   },
   "GET /v1/calibration grader": {
    "status": 200,
