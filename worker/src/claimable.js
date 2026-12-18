@@ -19,9 +19,13 @@ export function coverageClaimableSql(nowP, cutoffP) {
 // the aux claim could hand out. Strings identical to the ones auxClaim used inline.
 // ROUTE_NAMED (switch on): a coverage-subject row without text whose Coverage stub is not_named and not read yet
 // waits up to STUB_READ_HOLD_MINUTES after it was stored, for enrich to read the stub's page (excerpt.js).
-// p: the bound parameter holding the cutoff.
+// Never a war.gov contract paragraph row (WARGOV_PARAGRAPH_KEY): its stub's page is a war.gov article the Worker is
+// refused, so the read adds nothing and the row would only wait. Its paragraph is already in the title.
+// p: the bound parameter holding the cutoff. One string: the aux claim, the replay's live_aux check (replay.js), the
+// queue counts (ops-health.js) and the grader fire's readiness (grader-fire.js) all call this function.
 export const STUB_READ_HOLD_MINUTES = 45;
-export const auxStubHoldSql = (p) => `(i.coverage_subject = 1 AND i.excerpt IS NULL AND i.ingested_at > ${p}
+export const WARGOV_PARAGRAPH_KEY = "wargov_contracts_matched";
+export const auxStubHoldSql = (p) => `(i.coverage_subject = 1 AND i.excerpt IS NULL AND i.ingested_at > ${p} AND i.source_key != '${WARGOV_PARAGRAPH_KEY}'
                       AND EXISTS (SELECT 1 FROM items c WHERE c.nm_rowid = i.nm_rowid AND c.state = 'skipped' AND c.skip_reason = 'not_named'
                                   AND c.excerpt_status IS NULL))`;
 // AUX_TEXT_SHOW=1: a row with no feed text and no page read yet waits AUX_TEXT_HOLD_MINUTES (aux-text.js).
