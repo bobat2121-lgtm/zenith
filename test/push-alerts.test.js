@@ -12,7 +12,7 @@ const { pushTick, SCOPES, TEST_PAYLOAD } = await import("../worker/src/push.js")
 const R = await import("../worker/src/push-rules.js");
 const { feedHandlers } = await import("../worker/src/index.js");
 const { b64uEncode, b64uDecode } = await import("../worker/src/push-routes.js");
-const { clearVapidCache } = await import("../worker/src/webpush.js");
+const { clearVapidCache, pushTopic } = await import("../worker/src/webpush.js");
 const { isWideNetSource, isRecordSource } = await import("../worker/src/records.js");
 const { default: COVERED } = await import("../worker/src/covered.json", { with: { type: "json" } });
 const { default: AUX } = await import("../worker/src/aux-sources.json", { with: { type: "json" } });
@@ -167,7 +167,7 @@ test("alerts: the first run starts from now and alerts nothing older; a gap over
 });
 
 // --- Latest and For You -------------------------------------------------------------------------------
-test("alerts: a fresh coverage row gives one Latest POST in the coverage scope (name · New, its text, its item page, tag and topic c<id>); the next run sends nothing", async () => {
+test("alerts: a fresh coverage row gives one Latest POST in the coverage scope (name · New, its text, its item page, tag c<id>, Topic header the encoded c<id>); the next run sends nothing", async () => {
   clearVapidCache();
   const env = onEnv();
   addSub(env, 1);
@@ -181,7 +181,8 @@ test("alerts: a fresh coverage row gives one Latest POST in the coverage scope (
   const [c] = await payloads(f);
   assert.equal(c.u, EP(1));
   assert.deepEqual(c.p, { v: 2, title: `${T} · New`, body: "Testco synthetic contract award", url: `/p/item?kind=coverage&id=${id}`, tag: `c${id}`, renotify: true });
-  assert.equal(c.topic, `c${id}`);
+  assert.equal(c.topic, pushTopic(`c${id}`));
+  assert.equal(r.reasons && Object.keys(r.reasons).length, 0);
   assert.deepEqual(alerts(env), [{ category: "coverage_latest", item_id: id, status: "sent" }]);
   await tick(env, "all", f, NOW + MIN);
   assert.equal(f.calls.length, 1, "once per item, category and device");
@@ -329,6 +330,25 @@ test("alerts: the daily guard holds the 301st send of a device and counts it (ne
   assert.equal(g.calls.length, 120);
   assert.equal(one(env2, "SELECT COUNT(*) AS n FROM push_alerts WHERE status = 'sent'").n, 40);
   assert.equal(one(env2, "SELECT COUNT(*) AS n FROM push_alert_sends").n, 120, "each device once per alert");
+});
+
+test("alerts: a refusal's reason code (Apple's BadWebPushTopic) is counted per run in reasons, by code; the alert fails as before", async () => {
+  clearVapidCache();
+  const env = onEnv();
+  addSub(env, 1);
+  addSub(env, 2);
+  prime(env);
+  cov(env);
+  const calls = [];
+  const f = async (u, init) => {
+    calls.push({ u: String(u), init });
+    return String(u) === EP(1) ? new Response('{"reason":"BadWebPushTopic"}', { status: 400 }) : new Response("not json", { status: 400 });
+  };
+  const r = await tick(env, "coverage", f);
+  assert.equal(calls.length, 2);
+  assert.deepEqual(r.reasons, { BadWebPushTopic: 1 });
+  assert.equal(r.failed, 1);
+  assert.deepEqual(rows(env, "SELECT last_status, fail_count FROM push_subs ORDER BY id"), [{ last_status: 400, fail_count: 1 }, { last_status: 400, fail_count: 1 }]);
 });
 
 test("alerts: 404 and 410 revoke the device; 429 retries at +1 and +5 minutes and fails after 3 attempts; a guard-held device is never re-claimed meanwhile", async () => {
