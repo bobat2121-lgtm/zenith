@@ -48,7 +48,9 @@ test("both rubrics state the two levels, the no-company rule, what the floor ove
     assert.doesNotMatch(s, /`late_first_sighting` keeps/, "the old cap line is gone");
     assert.match(s, /\*\*No floor\*\* \(the item keeps the score the rest of this rubric gives it\)/);
     for (const none of ["teaser", "reminder", "deadline extension", "industry day", "recap", "already closed or cancelled when first seen"]) assert.ok(s.includes(none), none);
-    assert.match(s, /winners, finalists, selections and prize results never take this floor/);
+    const winners = between(s, "- **Winners are awards:**", "\n- **");
+    assert.match(winners, /winners, finalists, selections and prize results never take this floor/);
+    assert.match(winners, /names the winners of one round and also opens a new round, phase or challenge to entrants, the opening part takes this floor \(60, or 70 on topic\), and the score is the higher of the two readings/);
   }
   assert.match(CORE_SEC, /the out-of-scope rule \(section 1\) and the read-through boundary \(section 9\)/);
   assert.match(CORE_SEC, /a missing or small prize never holds it below the floor/);
@@ -102,6 +104,15 @@ test("Coverage: a late_first_sighting keeps this floor and no other; a challenge
   assert.equal(cov({ score: 50, flags: ["reason:material", "floor:unmanned_award", L] }, late).ok, true, "the award floor is still unchecked");
   assert.match(cov({ score: 55, flags: ["reason:material", "floor:unmanned_award", "floor:new_challenge", L] }, late).error, /below floor:new_challenge \(60/);
   assert.equal(cov({ score: 5, flags: ["reason:material", "floor:new_challenge", L, "archive_burst"] }, late).ok, true, "an archive burst keeps its own rule");
+});
+
+test("an item that names one round's winners and opens the next is held to the higher floor on both pages", () => {
+  const both = ["reason:material", "floor:new_challenge", "floor:unmanned_award"];
+  assert.equal(cov({ score: 70, flags: both }).ok, true);
+  assert.match(cov({ score: 62, flags: both }).error, /below floor:unmanned_award \(65/);
+  assert.equal(aux({ score: 70, flags: both }).ok, true);
+  assert.match(aux({ score: 62, band: "borderline", flags: both }).error, /below floor:unmanned_award \(65/);
+  for (const md of [CORE, AUX_RUBRIC]) assert.match(md, /^\| .*winners of a drone challenge's first round.*opens its second round for entries \| 70 /m);
 });
 
 test("a grade may cite core 4.2.5 and the floor as rules", () => {

@@ -47,6 +47,7 @@ test("both rubrics count a prize-challenge winner as an award; finalists and adv
     assert.match(s, /with no amount the (rung|floor) is 65/);
     assert.match(s, /Finalists, and teams that only advance to a next phase or round, get nothing from this line and are graded as before\./);
   }
+  assert.match(line(CORE), /on this page only a covered winner takes the floor/);
   assert.match(line(CORE), /The section 7 noise line for awards and "named to" lists never applies to such a win/);
   assert.match(line(AUX_RUBRIC), /No awards and recognition line .* holds such a win below it/);
   assert.match(CORE, /awards and "named to" lists \(a prize-challenge win under 4\.2\.1 is not one\)/);
