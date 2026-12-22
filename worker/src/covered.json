@@ -1860,8 +1860,10 @@
         "RCAT",
         "DPRO",
         "PUSA",
-        "UMAC"
-      ]
+        "UMAC",
+        "ONDS"
+      ],
+      "coverage_program": true
     },
     "atlas": {
       "role": "customer",

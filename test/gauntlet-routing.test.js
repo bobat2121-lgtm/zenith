@@ -1,5 +1,7 @@
-// Gauntlets for unmanned systems on the two pages: the NSTXL sources in the catalog (both coverage_program, so an
-// opening that names no covered company is Coverage's own item), what their first poll and their later rows become,
+// Gauntlets for unmanned systems on their pages: the NSTXL sources and the Drone Dominance announcements in the catalog
+// (all coverage_program, so an opening or a start that names no covered company is Coverage's own item; the Drone
+// Dominance vendor lists are not), what their first poll and their later rows become, what happens to the announcements
+// Auxiliary already holds,
 // and floor:new_challenge given once at a gauntlet's opening and once at its start (core.md 4.2.5, auxiliary.md
 // section 3), also for a product line no covered company sells. Titles, dates and URLs are made up.
 import test from "node:test";
@@ -15,6 +17,8 @@ const { ingest } = await import("../worker/src/ingest.js");
 const { ingestAux } = await import("../worker/src/auxiliary.js");
 
 const LIST = "nstxl_opportunities", PHASES = "nstxl_drone_dominance";
+const NEWS_PAGE = "dronedominance", VENDORS = "dronedominance_lists";
+const DD_AFFECTS = ["RCAT", "DPRO", "PUSA", "UMAC", "ONDS"];
 const AFFECTS = COVERED.counterparty.diu_solicitations_unmanned.affects;
 const PAGE = "https://example.com/opportunity/synthetic-gauntlets/";
 const HOUR = 3_600_000, DAY = 24 * HOUR;
@@ -46,6 +50,69 @@ test("the catalog carries both NSTXL sources as DIU's unmanned list is: program 
     assert.equal(AUX.sources[k].coverage_subject, undefined, `${k}: the consortium's own page, not a filtered feed`);
   }
   assert.deepEqual(AFFECTS, ["RCAT", "PUSA", "UMAC", "DPRO", "ONDS", "AXON", "PDYN"]);
+});
+
+test("the catalog: Drone Dominance announcements are a program channel for the five drone names, unnamed items on Coverage; its vendor lists are not", () => {
+  assert.deepEqual(COVERED.counterparty[NEWS_PAGE], { role: "program", affects: DD_AFFECTS, coverage_program: true });
+  assert.equal(AUX.sources[NEWS_PAGE].coverage_program, true);
+  assert.deepEqual(COVERED.counterparty[VENDORS], { role: "program", affects: DD_AFFECTS });
+  assert.equal(AUX.sources[VENDORS].coverage_program, undefined);
+  assert.equal(AUX.sources[NEWS_PAGE].entity, AUX.sources[VENDORS].entity, "one name on Auxiliary for the rows it already holds and the list rows to come");
+});
+
+test("ingest: a Drone Dominance announcement that names no company is Coverage's only, and takes the floor and a grade per ticker; a list row that names none is Auxiliary's only", async () => {
+  const env = newEnv();
+  insertNews(env.NEWS, [
+    { source_key: NEWS_PAGE, title: "Synthetic Gauntlet is ready to begin", url: "https://example.com/n/1", published: at(2 * HOUR), first_seen: at(HOUR), body: "The first day of trials is today." },
+    { source_key: VENDORS, title: "Synthetic vendor list updated", url: "https://example.com/n/2", published: at(2 * HOUR), first_seen: at(HOUR) },
+  ]);
+  await run(env);
+  assert.deepEqual(rows(env, "SELECT source_key, ticker, role, affects, state, skip_reason, admit FROM items ORDER BY id"), [
+    { source_key: NEWS_PAGE, ticker: "RCAT", role: "program", affects: DD_AFFECTS.join(","), state: "pending", skip_reason: null, admit: null },
+    { source_key: VENDORS, ticker: "RCAT", role: "program", affects: DD_AFFECTS.join(","), state: "skipped", skip_reason: "not_named", admit: null },
+  ]);
+  assert.deepEqual(rows(env, "SELECT source_key, state, coverage_subject, affects FROM aux_items"), [{ source_key: VENDORS, state: "pending", coverage_subject: 1, affects: DD_AFFECTS.join(",") }]);
+  const id = rows(env, "SELECT id FROM items WHERE state = 'pending'")[0].id;
+  await submit(env, [grade(id, { why: "The synthetic gauntlet's trials began." }), ...DD_AFFECTS.slice(1).map((t) => grade(`${id}#${t}`, { score: 62, band: "borderline", flags: ["reason:material"] }))]);
+  const card = (await get(env, "/v1/feed?min_score=70", "app")).items[0];
+  assert.deepEqual([card.item_id, card.score, card.grade_ticker], [id, 70, "RCAT"]);
+});
+
+test("announcements stored before the page became program news stay on Auxiliary, graded or waiting, and are never stored again on Coverage", async () => {
+  const env = newEnv();
+  const cp = COVERED.counterparty[NEWS_PAGE], now = { ...cp };
+  const row = (n, ms) => ({ source_key: NEWS_PAGE, title: `Synthetic announcement ${n}`, url: `https://example.com/s/${n}`, published: at(ms + HOUR), first_seen: at(ms), body: "The first day of trials is today." });
+  try {
+    // The catalog as it was: four tickers, the name gate.
+    delete cp.coverage_program;
+    cp.affects = DD_AFFECTS.slice(0, 4);
+    insertNews(env.NEWS, [row(1, 2 * DAY), row(2, DAY)]);
+    await run(env);
+    insertNews(env.NEWS, [row(3, 2 * HOUR)]);
+    await ingest(env); // the catalog changes between Coverage's ingest and Auxiliary's
+  } finally {
+    Object.assign(cp, now);
+  }
+  const [first] = rows(env, "SELECT id FROM aux_items ORDER BY id").map((x) => x.id);
+  const g = { item_id: first, entity: "Drone Dominance", score: 70, band: "digest", event_type: "program", why: "The synthetic gauntlet's trials began.", reads_through: [], flags: FLOOR, confidence: 0.8, read_source: true };
+  assert.equal((await request(worker, env, "POST", "/v1/aux/grades", { role: "admin", body: { run_id: "syn-run", grades: [g] } })).body.accepted, 1);
+
+  insertNews(env.NEWS, [row(4, HOUR)]);
+  await run(env);
+  await run(env);
+  const cov = rows(env, "SELECT title, state, skip_reason, affects FROM items ORDER BY id");
+  assert.deepEqual(cov.map((x) => [x.title.slice(-1), x.state, x.skip_reason]), [["1", "skipped", "not_named"], ["2", "skipped", "not_named"], ["3", "skipped", "not_named"], ["4", "pending", null]],
+    "only the new announcement waits on Coverage: no look back");
+  assert.equal(cov[3].affects, DD_AFFECTS.join(","));
+  const aux = rows(env, "SELECT title, state, affects FROM aux_items ORDER BY id");
+  assert.deepEqual(aux.map((x) => [x.title.slice(-1), x.state]), [["1", "graded"], ["2", "pending"], ["3", "pending"]], "the row between the two ingests is not lost, and the new one has no copy here");
+  // Still readable: the graded card and the grader's look-back; the waiting ones are claimed as before.
+  assert.deepEqual((await get(env, "/v1/aux/feed?min_score=70", "app")).items.map((i) => [i.item_id, i.score, i.entity]), [[first, 70, "Drone Dominance"]]);
+  assert.deepEqual((await get(env, "/v1/aux/recent?floor=new_challenge&days=60")).items.map((i) => i.item_id), [first]);
+  env.DB.exec(`UPDATE aux_items SET ingested_at = '${at(HOUR)}'`); // past the short wait for the page's text
+  const claim = (await request(worker, env, "POST", "/v1/aux/claim", { role: "grader", body: { limit: 10 } })).body;
+  assert.deepEqual(claim.items.map((i) => [i.title.slice(-1), i.coverage_subject]).sort(), [["2", true], ["3", true]]);
+  assert.equal((await get(env, "/v1/feed", "app")).items.some((i) => /announcement [123]$/.test(i.title)), false);
 });
 
 test("ingest: what the pages hold on the first poll is history on both; a later opening, a card that opens and a second phase of one page are each Coverage's own fresh item", async () => {
@@ -108,7 +175,7 @@ test("Coverage: company grades sit beside the item's own 70 and never lower what
 
 test("Auxiliary: a start seen only on a program page that is not coverage_program takes the same floor there", async () => {
   const env = newEnv();
-  insertNews(env.NEWS, [{ source_key: "dronedominance", title: "Synthetic Gauntlet is ready to begin", url: "https://example.com/i/1", published: at(2 * HOUR), first_seen: at(HOUR), body: "The first day of trials is today." }]);
+  insertNews(env.NEWS, [{ source_key: VENDORS, title: "Synthetic Gauntlet is ready to begin", url: "https://example.com/i/1", published: at(2 * HOUR), first_seen: at(HOUR), body: "The first day of trials is today." }]);
   await run(env);
   assert.equal(rows(env, "SELECT id FROM items WHERE state = 'pending'").length, 0, "it names no covered company");
   const item_id = rows(env, "SELECT id FROM aux_items WHERE state = 'pending'")[0].id;

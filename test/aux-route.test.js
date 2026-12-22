@@ -128,7 +128,7 @@ test("the committed aux-sources.json agrees with covered.json and the spec's spo
   assert.equal(aux.exclude.site_kodiak, "ops");
   assert.equal(auxRoute("site_kodiak"), null);
   const cs = (key) => { const r = auxRoute(key); return [r.entity_key, r.entity_name, r.status, r.coverage_subject, r.affects]; };
-  assert.deepEqual(cs("dronedominance"), ["dronedominance", "Drone Dominance", "program", true, ["RCAT", "DPRO", "PUSA", "UMAC"]]);
+  assert.deepEqual(cs("dronedominance"), ["dronedominance", "Drone Dominance", "program", true, ["RCAT", "DPRO", "PUSA", "UMAC", "ONDS"]]);
   assert.deepEqual(cs("dronedominance_lists"), ["dronedominance", "Drone Dominance", "program", true, ["RCAT", "DPRO", "PUSA", "UMAC", "ONDS"]]);
   assert.deepEqual(cs("fpds_pl"), ["fpds", "FPDS contracts", "program", true, ["PL"]]);
   assert.deepEqual(cs("aglt_rel"), ["aglt_rel", "Agility Robotics partner mentions", "public", true, ["AGLT"]]);

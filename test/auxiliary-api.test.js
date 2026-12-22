@@ -164,12 +164,12 @@ test("claim: newest first under a 45-minute lease; concurrent claims never share
 
 test("claim: a coverage-subject item carries coverage_subject true and the covered tickers its feed affects", async () => {
   const env = newEnv();
-  const dd = addAux(env, { source_key: "dronedominance", entity_key: "dronedominance", entity_name: "Drone Dominance", status: "program",
-    coverage_subject: 1, affects: "RCAT,DPRO,PUSA,UMAC", nm_first_seen: iso(2 * HOUR) });
+  const dd = addAux(env, { source_key: "dronedominance_lists", entity_key: "dronedominance", entity_name: "Drone Dominance", status: "program",
+    coverage_subject: 1, affects: "RCAT,DPRO,PUSA,UMAC,ONDS", nm_first_seen: iso(2 * HOUR) });
   const plain = addAux(env, { nm_first_seen: iso(HOUR) });
   const c = await claimAux(env, { limit: 5 });
   const by = Object.fromEntries(c.items.map((i) => [i.item_id, i]));
-  assert.deepEqual([by[dd].coverage_subject, by[dd].affects, by[dd].entity_name], [true, ["RCAT", "DPRO", "PUSA", "UMAC"], "Drone Dominance"]);
+  assert.deepEqual([by[dd].coverage_subject, by[dd].affects, by[dd].entity_name], [true, ["RCAT", "DPRO", "PUSA", "UMAC", "ONDS"], "Drone Dominance"]);
   assert.deepEqual([by[plain].coverage_subject, by[plain].affects], [false, []]);
 });
 

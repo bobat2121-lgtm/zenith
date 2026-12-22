@@ -563,8 +563,10 @@
         "RCAT",
         "DPRO",
         "PUSA",
-        "UMAC"
-      ]
+        "UMAC",
+        "ONDS"
+      ],
+      "coverage_program": true
     },
     "dronedominance_lists": {
       "entity": "dronedominance",

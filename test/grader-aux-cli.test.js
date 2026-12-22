@@ -113,14 +113,14 @@ test("aux-claim posts limit, the shared run id and model with the grader token, 
 
 test("aux-claim prints COVERAGE_SUBJECT affects=... under a coverage-subject item and nothing under the others", async () => {
   const cwd = workdir();
-  const subject = { item_id: 103, source_key: "dronedominance", entity_key: "dronedominance", entity_name: "Drone Dominance", status: "program",
+  const subject = { item_id: 103, source_key: "dronedominance_lists", entity_key: "dronedominance", entity_name: "Drone Dominance", status: "program",
     title: "Phase 2 vendors include Anduril", url: "https://example.com/d", published: null, first_seen: "2026-11-21T20:00:00Z", seen_after_days: null,
-    excerpt: null, excerpt_status: null, coverage_subject: true, affects: ["RCAT", "DPRO", "PUSA", "UMAC"] };
+    excerpt: null, excerpt_status: null, coverage_subject: true, affects: ["RCAT", "DPRO", "PUSA", "UMAC", "ONDS"] };
   const plain = { ...CLAIM.items[0], coverage_subject: false, affects: [] };
   routes.set("POST /v1/aux/claim", () => ({ json: { ...CLAIM, items: [plain, subject] } }));
   const r = await run(cwd, ["aux-claim"]);
   assert.equal(r.code, 0, r.stderr);
-  assert.match(r.stdout, /### item_id=103 entity=Drone Dominance \[dronedominance, program\] source=dronedominance [^\n]*\nCOVERAGE_SUBJECT affects=RCAT,DPRO,PUSA,UMAC \([^\n]*OUTSIDE company[^\n]*reason:covered_name with covered_ticker\)\nTITLE: Phase 2 vendors include Anduril\n/);
+  assert.match(r.stdout, /### item_id=103 entity=Drone Dominance \[dronedominance, program\] source=dronedominance_lists [^\n]*\nCOVERAGE_SUBJECT affects=RCAT,DPRO,PUSA,UMAC,ONDS \([^\n]*OUTSIDE company[^\n]*reason:covered_name with covered_ticker\)\nTITLE: Phase 2 vendors include Anduril\n/);
   assert.equal(r.stdout.match(/COVERAGE_SUBJECT/g).length, 1, "only the coverage-subject item");
   assert.match(r.stdout, /### item_id=101 [^\n]*\nTITLE: Anduril raises/);
 });

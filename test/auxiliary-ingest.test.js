@@ -191,8 +191,8 @@ test("catch-up: coverage-subject rows the cursor passed before they were routed 
   const news = newsDb();
   const db = zenithDb();
   // Round 1 already ran: its cursor passed every row, and stored only plain auxiliary names.
-  ins(news, { source_key: "dronedominance", title: "Too old for the backfill", first_seen: iso(20 * DAY), published: iso(20 * DAY) });
-  ins(news, { source_key: "dronedominance", title: "Drone Dominance Phase 2 vendors include Anduril", first_seen: iso(10 * DAY), published: iso(10 * DAY) });
+  ins(news, { source_key: "dronedominance_lists", title: "Too old for the backfill", first_seen: iso(20 * DAY), published: iso(20 * DAY) });
+  ins(news, { source_key: "dronedominance_lists", title: "Drone Dominance Phase 2 vendors include Anduril", first_seen: iso(10 * DAY), published: iso(10 * DAY) });
   ins(news, { source_key: "anduril", title: "Anduril news", first_seen: iso(9 * DAY), published: iso(9 * DAY) });
   ins(news, { source_key: "fpds_pl", title: "FPDS: Planet Labs Federal award", first_seen: iso(8 * DAY), published: iso(8 * DAY) });
   ins(news, { source_key: "fpds_pl", title: "Old award first seen late", first_seen: iso(7 * DAY), published: iso(40 * DAY) });
@@ -259,7 +259,7 @@ test("catch-up: a first auxiliary run routes coverage subjects itself and never 
   // Round 1 ran on a news-monitor-db with nothing in the last 14 days.
   const news2 = newsDb();
   const db2 = zenithDb();
-  ins(news2, { source_key: "dronedominance", first_seen: iso(30 * DAY) });
+  ins(news2, { source_key: "dronedominance_lists", first_seen: iso(30 * DAY) });
   db2.db.prepare("INSERT INTO meta (key, value) VALUES ('aux_nm_cursor', '1')").run();
   const r2 = await ingestAux({ DB: db2, NEWS: news2 });
   assert.deepEqual([r2.coverage_subject_catch_up.scanned, r2.coverage_subject_catch_up.done], [0, true]);
