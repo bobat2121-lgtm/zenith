@@ -29,7 +29,7 @@ import { AUX_TEXT_HOLD_MINUTES } from "./aux-text.js";
 import { auxTextHoldSql as textHoldSql, auxStubHoldSql as stubHoldSql, STUB_READ_HOLD_MINUTES } from "./claimable.js";
 import { pickText, EXCERPT_CHARS, LEAD_CHARS } from "./excerpt.js";
 import { storyPlanner, storyDedupOn, hasFeedText, storyOfSql, storyOfArgs, swapStatement } from "./story.js";
-import { json, nowIso, bandFor, chunk, isHttpUrl, archiveGroupKey, archiveSeedGroups, arrivalGate, sightingAgeDays, LATE_SIGHTING_DAYS,
+import { json, nowIso, bandFor, chunk, isHttpUrl, archiveGroupKey, archiveSeedGroups, arrivalGate, sightingAgeDays, LATE_SIGHTING_DAYS, lateKeepsFloor,
   olderEventDate, normalizeHeadline, normalizeRelations, labelReason, ownerRank, ownerPick, rivalDroppedSql, rivalOnCoverageSql, auxBandShownSql, LABELS, LEASE_MINUTES, MAX_ATTEMPTS, TO_LABEL_DAYS, TO_LABEL_ORDER,
   HELD_SQL, capUndated, audit, universeOf, onlyIdsJson } from "./lib.js";
 import { mutedSources, MUTED_SQL, DEMOTED_SQL, DEMOTE_POINTS } from "./tuning.js";
@@ -61,12 +61,13 @@ export const DIRECTIONS = ["+", "-", "±"];
 // AUX_FLOORS is { id: minimum }; an id missing from core is left out.
 const AUX_FLOOR_TEXT = {
   unmanned_award: ["Unmanned-system awards", "the award is not for an unmanned, uncrewed or autonomous system or its counter"],
-  new_challenge: ["New defense challenges", "the item is not the opening of a challenge, prize competition or solicitation by a defense innovation or prize office"],
+  new_challenge: ["New defense challenges", "the item is not the opening of a challenge, prize competition or solicitation by a defense innovation or prize office, or had already closed when first seen"],
 };
 export const AUX_FLOOR_IDS = Object.keys(AUX_FLOOR_TEXT);
 const CORE_FLOORS = parseFloors(CORE);
 export const AUX_FLOORS = Object.freeze(Object.fromEntries(AUX_FLOOR_IDS.filter((id) => CORE_FLOORS[id]).map((id) => [id, CORE_FLOORS[id].floor])));
-// Reasons and flags a floor never rescues (auxiliary.md section 3): the floor is not checked on them.
+// Reasons and flags a floor never rescues (auxiliary.md section 3): the floor is not checked on them, except a floor
+// that a late_first_sighting keeps (lib.js lateKeepsFloor).
 const AUX_NO_FLOOR_REASONS = ["stale", "off_topic"];
 const AUX_NO_FLOOR_FLAGS = ["late_first_sighting"];
 const PIN_LEAD_HOURS = 36;
@@ -670,9 +671,10 @@ export function normalizeAuxGrade(raw, { covered = COVERED.tickers, dupExists = 
       return bad(`late_first_sighting does not apply: item ${itemId} was first seen ${age} day(s) after its published date; timeliness runs from first sighting (auxiliary.md section 5). Only if the event itself predates this record by more than 21 days, keep the flag, add event_predates_publication and give the event date in why.`);
     }
   }
-  if (score != null && !AUX_NO_FLOOR_REASONS.includes(reason) && !flags.some((f) => AUX_NO_FLOOR_FLAGS.includes(f))) {
+  if (score != null && !AUX_NO_FLOOR_REASONS.includes(reason)) {
+    const exempt = flags.some((f) => AUX_NO_FLOOR_FLAGS.includes(f));
     for (const f of flags) {
-      if (!f.startsWith("floor:") || !Object.hasOwn(floors, f.slice(6))) continue;
+      if (!f.startsWith("floor:") || !Object.hasOwn(floors, f.slice(6)) || (exempt && !lateKeepsFloor(f.slice(6), flags))) continue;
       const min = floors[f.slice(6)];
       const [heading, dropIf] = AUX_FLOOR_TEXT[f.slice(6)] || [];
       if (score < min) return bad(`score ${score} is below ${f} (${min}, auxiliary.md section 3${heading ? `, "${heading}"` : ""}; core.md section 6). Score at least the floor, or drop the flag if ${dropIf || "the floor does not apply"}.`);
@@ -881,6 +883,8 @@ function entityFilter(entity) {
 // --- Grader reads -----------------------------------------------------------
 // Recent auxiliary items (graded or waiting) with their current grades, for
 // the duplicate rule across runs. Without entity (or "-"), every entity.
+// floor=<id>: only the items whose current grade carries that floor (never a duplicate), under any entity, so one event
+// that several sources bring is found whatever entity each copy was graded under.
 export async function auxRecent(env, url) {
   const q = url.searchParams;
   const raw = squash(q.get("entity") || "");
@@ -889,6 +893,12 @@ export async function auxRecent(env, url) {
   const limit = Math.max(1, Math.min(200, Number(q.get("limit")) || 80));
   const since = nowIso(Date.now() - days * 86_400_000);
   const match = entity ? entityFilter(entity) : { sql: "1", binds: [] };
+  const floor = q.get("floor");
+  if (floor != null) {
+    if (!Object.hasOwn(AUX_FLOORS, floor)) return json({ error: `floor must be one of ${Object.keys(AUX_FLOORS).join(", ")}` }, 400);
+    match.sql += " AND g.band != 'duplicate' AND instr(g.flags, ?) > 0";
+    match.binds.push(`"floor:${floor}"`);
+  }
   const rows = (await env.DB.prepare(
     `SELECT i.id AS item_id, COALESCE(g.entity, i.entity_name) AS entity, i.entity_key, i.status, i.source_key, i.title, i.url, i.published,
             i.nm_first_seen AS first_seen, i.state, g.score, g.band, g.event_type, g.dup_of, substr(g.why, 1, 160) AS why

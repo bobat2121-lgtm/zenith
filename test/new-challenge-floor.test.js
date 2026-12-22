@@ -38,7 +38,14 @@ test("both rubrics state the two levels, the no-company rule, what the floor ove
     assert.match(s, /the software or AI that runs them/);
     assert.match(s, /\*\*No company needs to be named/);
     assert.match(s, /never the default score and never a cap/);
-    assert.match(s, /within 21 days of first sighting, the (4\.5|section 5) age deduction/);
+    assert.match(s, /the (4\.5|section 5) age deduction;? and the section (8|5) late rules, as "Still open, seen late" says/);
+    const late = between(s, "**Still open, seen late.**", "\n- **");
+    assert.match(late, /takes the floor however long before that it opened/);
+    assert.match(late, /never `stale` for its age alone/);
+    assert.match(late, /never score below the floor \(60, or 70 on topic\)/);
+    assert.match(late, /If nothing shows that, section (8|5) grades an old opening as before/);
+    assert.match(s, /already closed when first seen gets no floor, `late_first_sighting` or not/);
+    assert.doesNotMatch(s, /`late_first_sighting` keeps/, "the old cap line is gone");
     assert.match(s, /\*\*No floor\*\* \(the item keeps the score the rest of this rubric gives it\)/);
     for (const none of ["teaser", "reminder", "deadline extension", "industry day", "recap", "already closed or cancelled when first seen"]) assert.ok(s.includes(none), none);
     assert.match(s, /winners, finalists, selections and prize results never take this floor/);
@@ -46,18 +53,23 @@ test("both rubrics state the two levels, the no-company rule, what the floor ove
   assert.match(CORE_SEC, /the out-of-scope rule \(section 1\) and the read-through boundary \(section 9\)/);
   assert.match(CORE_SEC, /a missing or small prize never holds it below the floor/);
   assert.match(CORE_SEC, /gets no second floor/);
+  assert.match(CORE_SEC, /\*\*Once per opening, whatever the source\.\*\*.*`recent floor:new_challenge 60`.*under any ticker/);
+  assert.match(between(CORE, "## 6. ", "## 7. "), /`new_challenge` alone still holds under that cap/);
+  assert.match(between(CORE, "- **Freshness:**", "- **Archive bursts"), /still open when first seen is never `stale` for its age, and the -15 never takes it below its floor \(4\.2\.5\)/);
+  assert.match(between(AUX_RUBRIC, "- **The clock is first sighting**", "- **One event"), /never for age alone when.*still open when first seen.*never below the floor of a new defense challenge still open/s);
   assert.match(AUX_SEC, /the Programs line's small-solicitation rung.*the big-company rule, a peers\.md Usually noise line/);
   assert.match(between(CORE, "## 1. Scope", "## 2. "), /a newly opened defense challenge \(4\.2\.5\) is in scope with no company named/);
   assert.match(between(CORE, "## 8. ", "## 9. "), /\*\*New defense challenges \(4\.2\.5\):\*\*.*duplicate only when the canonical item is graded at or above/);
   assert.match(between(CORE, "## 9. ", "## 10. "), /the bare item_id grade takes the floor/);
-  assert.match(between(AUX_RUBRIC, "## 5. ", "## 6. "), /one floor per opening.*gets no second floor/);
+  assert.match(between(AUX_RUBRIC, "## 5. ", "## 6. "), /one floor per opening, whatever the source.*`node grader\/zenith\.mjs aux-recent floor:new_challenge 60`.*gets no second floor/);
   assert.match(AUX_RUBRIC, /`floor:new_challenge` \(section 3, "New defense challenges"\)/);
   assert.doesNotMatch(AUX_RUBRIC, /\| 48 `minor` \|/, "the old small-solicitation example is gone");
 });
 
 test("the grader's steps name the exception to the out-of-scope fallback and the longer look-back", () => {
   assert.match(GRADER, /\(core\.md 4\.2\.5\), that bare grade takes `floor:new_challenge` instead, with or without a company named/);
-  assert.match(GRADER, /`recent <TICKER> 60`/);
+  assert.match(GRADER, /`recent floor:new_challenge 60`, then `recent <TICKER> 60`/);
+  assert.match(GRADER, /`aux-recent floor:new_challenge 60`, then/);
   assert.match(GRADER, /`aux-recent "<office>" 60`/);
 });
 
@@ -76,9 +88,20 @@ test("Coverage: a flagged grade under 60 is rejected, 60 and above is accepted, 
   for (const reason of ["stale", "already_covered", "late_repost", "off_entity"]) assert.equal(cov({ score: 15, flags: [`reason:${reason}`, "floor:new_challenge"] }).ok, true, reason);
   assert.equal(cov({ score: null, band: "duplicate", flags: ["reason:duplicate", "floor:new_challenge", "dup_of:50"] }).ok, true, "a repost has no score");
   assert.equal(cov({ score: 10, flags: ["reason:out_of_scope", "floor:new_challenge"] }).ok, false, "out_of_scope never holds a flagged opening under the floor");
+});
+
+test("Coverage: a late_first_sighting keeps this floor and no other; a challenge closed when first seen carries no flag and no floor", () => {
   const late = { ...item, published: iso(40 * 24 * HOUR) };
-  const r = cov({ score: 55, flags: ["reason:material", "floor:new_challenge", "late_first_sighting"] }, late);
-  assert.equal(r.ok, true, r.error);
+  const L = "late_first_sighting";
+  const low = cov({ score: 55, flags: ["reason:material", "floor:new_challenge", L] }, late);
+  assert.equal(low.ok, false);
+  assert.match(low.error, /score 55 is below floor:new_challenge \(60/);
+  for (const score of [60, 70, 79]) assert.equal(cov({ score, flags: ["reason:material", "floor:new_challenge", L] }, late).ok, true, `score ${score}`);
+  assert.equal(cov({ score: 20, flags: ["reason:stale"] }, late).ok, true, "closed when first seen");
+  assert.equal(cov({ score: 45, flags: ["reason:material", L] }, late).ok, true, "closed when first seen, a late record");
+  assert.equal(cov({ score: 50, flags: ["reason:material", "floor:unmanned_award", L] }, late).ok, true, "the award floor is still unchecked");
+  assert.match(cov({ score: 55, flags: ["reason:material", "floor:unmanned_award", "floor:new_challenge", L] }, late).error, /below floor:new_challenge \(60/);
+  assert.equal(cov({ score: 5, flags: ["reason:material", "floor:new_challenge", L, "archive_burst"] }, late).ok, true, "an archive burst keeps its own rule");
 });
 
 test("a grade may cite core 4.2.5 and the floor as rules", () => {
@@ -104,11 +127,14 @@ test("Auxiliary: a flagged grade under 60 is rejected with this floor's own word
   assert.equal(aux({ score: 48, band: "borderline", flags: ["reason:minor"] }).ok, true, "no flag, no floor");
 });
 
-test("Auxiliary: stale, off_topic, duplicate and late_first_sighting keep their own rules; an unnamed floors option entry still rejects", () => {
+test("Auxiliary: stale, off_topic and duplicate keep their own rules; a late_first_sighting keeps this floor; an unnamed floors option entry still rejects", () => {
   assert.equal(aux({ score: 20, band: "reject", flags: ["reason:stale", "floor:new_challenge"] }).ok, true);
   assert.equal(aux({ score: 8, band: "reject", flags: ["reason:off_topic", "floor:new_challenge"] }).ok, true);
   assert.equal(aux({ score: null, band: "duplicate", flags: ["reason:duplicate", "floor:new_challenge"], dup_of: 7 }).ok, true);
-  assert.equal(aux({ score: 55, band: "borderline", flags: ["reason:material", "floor:new_challenge", "late_first_sighting"] }).ok, true);
+  const late = aux({ score: 55, band: "borderline", flags: ["reason:minor", "floor:new_challenge", "late_first_sighting"] });
+  assert.match(late.error, /score 55 is below floor:new_challenge \(60.*or had already closed when first seen/);
+  assert.equal(aux({ score: 60, band: "borderline", flags: ["reason:minor", "floor:new_challenge", "late_first_sighting"] }).ok, true);
+  assert.equal(aux({ score: 55, band: "borderline", flags: ["reason:minor", "late_first_sighting"] }).ok, true, "closed when first seen: no flag, no floor");
   assert.match(aux({ score: 60, band: "borderline", flags: ["reason:minor", "floor:syn_other"] }, { floors: { syn_other: 65 } }).error,
     /below floor:syn_other \(65, auxiliary\.md section 3; core\.md section 6\)\. Score at least the floor, or drop the flag if the floor does not apply\./);
 });

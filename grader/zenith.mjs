@@ -8,6 +8,7 @@
 //   node grader/zenith.mjs rubric                  -> .zenith/rubric/{core.md,<TICKER>.md,peers.md,VERSION}
 //   node grader/zenith.mjs labels [days=30]        -> analyst labels (incl. too_high / too_low, with reason=<code>) that disagree with the current grade
 //   node grader/zenith.mjs recent <TICKER> [days]  -> recently graded items (duplicate / already-covered checks)
+//   node grader/zenith.mjs recent floor:<id> [days] -> the items graded with that floor, under any ticker (floor:new_challenge)
 //   node grader/zenith.mjs claim [limit=20]        -> .zenith/claim.json, prints the batch ("NOTHING WAITING" when empty)
 //   node grader/zenith.mjs submit <grades.json>    -> posts grades for the current claim (safe to resubmit)
 // Auxiliary names (outside companies and programs; graded after coverage, rubric/auxiliary.md):
@@ -16,6 +17,7 @@
 //   node grader/zenith.mjs aux-lines <TICKER>           -> the ticker's sheet lines aux.md section 6a applies (ladder, customers,
 //                                                          competitors, owner sections); fetches .zenith/rubric/<TICKER>.md when missing
 //   node grader/zenith.mjs aux-recent <entity|-> [days] -> recent auxiliary items and grades ("-" = every entity)
+//   node grader/zenith.mjs aux-recent floor:<id> [days] -> the auxiliary items graded with that floor, under any entity
 //   node grader/zenith.mjs aux-labels [limit=30]        -> analyst labels the current auxiliary grade falls outside of
 //   node grader/zenith.mjs aux-submit <grades.json>     -> posts grades for the current auxiliary claim (safe to resubmit)
 // Headline pass (graded items that have no headline yet; never changes a grade):
@@ -281,6 +283,14 @@ if (cmd === "stats") {
     const saw = l.label in LABEL_TEXT ? ` of ${l.graded_score}` : "";
     console.log(`- [${l.ticker}] item_id=${l.item_id} analyst=${name}${saw} (${l.range})${l.reason ? ` reason=${l.reason}` : ""} grade now=${l.current_score} (${l.current_band}) :: ${l.title}${l.note ? `  || analyst note: ${l.note}` : ""}`);
   }
+} else if ((cmd === "recent" || cmd === "aux-recent") && /^floor:/i.test(args[0] || "")) {
+  // One event graded under any ticker or entity: the check for a second copy of an opening (core.md 4.2.5, aux.md section 5).
+  const floor = args[0].slice(6).toLowerCase();
+  const r = await call("GET", `/v1/${cmd === "recent" ? "recent" : "aux/recent"}?floor=${encodeURIComponent(floor)}&days=${Number(args[1]) || 14}&limit=${AUX_RECENT_MAX}`);
+  const items = r.items || [];
+  console.log(`${items.length} ${cmd === "recent" ? "item(s), any ticker" : "auxiliary item(s), any entity"}, graded with floor:${floor} in the last ${r.days} days:`);
+  if (items.length >= AUX_RECENT_MAX) console.log(`(only the ${AUX_RECENT_MAX} newest are listed)`);
+  for (const i of items) console.log(`- item_id=${i.item_id} ${i.first_seen.slice(0, 10)} ${i.band} ${i.score} [${i.ticker ?? i.entity} ${i.source_key}] ${i.title}`);
 } else if (cmd === "recent") {
   const t = (args[0] || "").toUpperCase();
   if (!t) die("usage: recent <TICKER> [days]");

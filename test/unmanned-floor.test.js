@@ -38,6 +38,22 @@ test("both rubrics write the ladders and the flag", () => {
   assert.match(AUX_RUBRIC, /\(unmanned systems: <term>\)`\).*`reason:off_topic`/);
 });
 
+test("both rubrics count a prize-challenge winner as an award; finalists and advancing teams are left as they were", () => {
+  const line = (md) => { const m = /^- \*\*Prize-challenge wins \(owner:2026-12-22, raise-only\):\*\*.*$/m.exec(md); assert.ok(m); return m[0]; };
+  for (const s of [line(CORE), line(AUX_RUBRIC)]) {
+    assert.match(s, /a named winner of a government prize challenge or prize competition/);
+    assert.match(s, /the software, autonomy or AI that runs them/);
+    assert.match(s, /Each of several equal winners counts, with `multi_award`/);
+    assert.match(s, /with no amount the (rung|floor) is 65/);
+    assert.match(s, /Finalists, and teams that only advance to a next phase or round, get nothing from this line and are graded as before\./);
+  }
+  assert.match(line(CORE), /The section 7 noise line for awards and "named to" lists never applies to such a win/);
+  assert.match(line(AUX_RUBRIC), /No awards and recognition line .* holds such a win below it/);
+  assert.match(CORE, /awards and "named to" lists \(a prize-challenge win under 4\.2\.1 is not one\)/);
+  assert.match(AUX_RUBRIC, /\| `promotional` \| Awards and recognition \(not a prize-challenge win, section 3\)/);
+  assert.ok(CORE.indexOf("**Prize-challenge wins") < CORE.indexOf("**Who gets the unmanned floor:**"), "inside the unmanned award block");
+});
+
 // --- Coverage: normalizeGrade with the bundled floors ------------------------------------------------------------
 const item = { id: 41, ticker: T, source_key: "syn_contracts", title: "Synthetic Army UAS order", url: "https://example.com/a/41",
   published: iso(2 * HOUR), first_seen: iso(HOUR) };

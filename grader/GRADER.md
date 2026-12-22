@@ -73,7 +73,8 @@ above ends the whole run.
    - **Earlier items:** before marking anything a duplicate or `already_covered`,
      run `node grader/zenith.mjs recent <TICKER> 14` and use only item_ids it shows
      (or ids in the current claim) for `dup_of:`. For a newly opened defense challenge
-     (core.md 4.2.5) look back 60 days: `recent <TICKER> 60`.
+     (core.md 4.2.5) look back 60 days, across sources and tickers: `recent floor:new_challenge 60`,
+     then `recent <TICKER> 60`.
    - **Other companies:** when an item names a customer, partner, competitor or
      acquirer, look it up with `grep -i -A5 "<name>" .zenith/rubric/peers.md` (do not
      read the whole file). A peer's own news counts for a covered company only
@@ -205,7 +206,8 @@ above ends the whole run.
    - **Earlier items:** before marking anything a duplicate, run
      `node grader/zenith.mjs aux-recent "<entity>" 14` and use only item_ids it shows
      (or ids in the current auxiliary claim) for `dup_of`. For a newly opened defense
-     challenge (aux.md section 3) look back 60 days: `aux-recent "<office>" 60`.
+     challenge (aux.md section 3) look back 60 days, across sources and entities:
+     `aux-recent floor:new_challenge 60`, then `aux-recent "<office>" 60`.
    - **Sources:** grade from the title and the excerpt. Open a URL only for a would-be
      Lead that lacks its deciding fact (aux.md section 7); do not search the web for
      auxiliary items.
