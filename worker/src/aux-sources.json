@@ -516,6 +516,13 @@
       "lane": "strategic_noncompany",
       "record": true
     },
+    "diu_solicitations": {
+      "entity": "diu",
+      "name": "DIU",
+      "status": "program",
+      "lane": "strategic_noncompany",
+      "record": true
+    },
     "dominion_dynamics": {
       "entity": "dominion_dynamics",
       "name": "Dominion Dynamics",
@@ -570,6 +577,22 @@
       "name": "DroneShield (ASX: DRO)",
       "status": "public",
       "lane": "public_adjacent"
+    },
+    "drpm_ras_dvids": {
+      "entity": "drpm_ras_dvids",
+      "name": "DRPM RAS (Navy portfolio manager for Robotic and Autonomous Systems)",
+      "status": "program",
+      "lane": "strategic_noncompany",
+      "coverage_subject": true,
+      "affects": [
+        "RCAT",
+        "PUSA",
+        "UMAC",
+        "DPRO",
+        "ONDS",
+        "AXON",
+        "PDYN"
+      ]
     },
     "drv_defense_budget_news": {
       "entity": "drv_defense_budget_news",
@@ -2260,7 +2283,8 @@
         "UMAC",
         "DPRO",
         "ONDS",
-        "AXON"
+        "AXON",
+        "PDYN"
       ],
       "coverage_program": true
     },
@@ -2276,7 +2300,8 @@
         "UMAC",
         "DPRO",
         "ONDS",
-        "AXON"
+        "AXON",
+        "PDYN"
       ],
       "coverage_program": true
     },
@@ -2292,7 +2317,8 @@
         "UMAC",
         "DPRO",
         "ONDS",
-        "AXON"
+        "AXON",
+        "PDYN"
       ],
       "coverage_program": true
     },
@@ -2308,7 +2334,8 @@
         "UMAC",
         "DPRO",
         "ONDS",
-        "AXON"
+        "AXON",
+        "PDYN"
       ],
       "record": true,
       "coverage_program": true
@@ -2325,7 +2352,8 @@
         "UMAC",
         "DPRO",
         "ONDS",
-        "AXON"
+        "AXON",
+        "PDYN"
       ],
       "record": true,
       "coverage_program": true
