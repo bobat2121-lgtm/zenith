@@ -20,17 +20,17 @@ const T = COVERED.tickers[0];
 
 test("the floor table carries unmanned_award at 65, a plain minimum; the aux check reads the same number", () => {
   assert.deepEqual(FLOORS.unmanned_award, { floor: 65, fixed: false, undisclosed: null });
-  assert.deepEqual(AUX_FLOOR_IDS, ["unmanned_award"]);
-  assert.deepEqual({ ...AUX_FLOORS }, { unmanned_award: 65 });
+  assert.ok(AUX_FLOOR_IDS.includes("unmanned_award"));
+  assert.equal(AUX_FLOORS.unmanned_award, 65);
   assert.ok(Object.isFrozen(AUX_FLOORS));
 });
 
 test("both rubrics write the ladders and the flag", () => {
-  assert.match(CORE, /^Version 3\.6, 2026-12-18 /m);
+  assert.match(CORE, /\bVersion 3\.6, 2026-12-18 /);
   assert.match(CORE, /\| Unmanned-system award floor \| 94 \| 92 \| 90 \| 82 \| 76 \| 72 \| 65 \|/);
   assert.match(CORE, /a later copy of the same award .* is a duplicate only when the canonical item is graded at or above/);
   assert.match(CORE, /`ceiling_only`, `multi_award`, `estimate`/);
-  assert.match(AUX_RUBRIC, /^Version 1\.10, 2026-12-18 /m);
+  assert.match(AUX_RUBRIC, /\bVersion 1\.10, 2026-12-18 /);
   assert.match(AUX_RUBRIC, /\| Floor \| 89 \| 86 \| 82 \| 76 \| 72 \| 65 \|/);
   assert.match(AUX_RUBRIC, /\| Floor \| 92 \| 90 \| 82 \| 76 \| 72 \| 65 \|/);
   assert.match(AUX_RUBRIC, /`floor:unmanned_award` \(section 3, "Unmanned-system awards"\)/);

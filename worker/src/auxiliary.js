@@ -56,9 +56,14 @@ export const AUX_MAX_CLAIM = 40;
 const AUX_DEFAULT_CLAIM = 30;
 export const AUX_REASONS = ["material", "minor", "noise", "stale", "duplicate", "covered_name", "off_topic", "promotional", "insufficient_evidence"];
 export const DIRECTIONS = ["+", "-", "±"];
-// The core floors an auxiliary grade may flag (auxiliary.md section 3, "Unmanned-system awards"), with their minimum
-// read from core.md section 6, so both pages enforce one number. { id: minimum }; an id missing from core is left out.
-export const AUX_FLOOR_IDS = ["unmanned_award"];
+// The core floors an auxiliary grade may flag, each with its auxiliary.md section 3 heading and when to drop the flag
+// (for the rejection text). The minimum is read from core.md section 6, so both pages enforce one number.
+// AUX_FLOORS is { id: minimum }; an id missing from core is left out.
+const AUX_FLOOR_TEXT = {
+  unmanned_award: ["Unmanned-system awards", "the award is not for an unmanned, uncrewed or autonomous system or its counter"],
+  new_challenge: ["New defense challenges", "the item is not the opening of a challenge, prize competition or solicitation by a defense innovation or prize office"],
+};
+export const AUX_FLOOR_IDS = Object.keys(AUX_FLOOR_TEXT);
 const CORE_FLOORS = parseFloors(CORE);
 export const AUX_FLOORS = Object.freeze(Object.fromEntries(AUX_FLOOR_IDS.filter((id) => CORE_FLOORS[id]).map((id) => [id, CORE_FLOORS[id].floor])));
 // Reasons and flags a floor never rescues (auxiliary.md section 3): the floor is not checked on them.
@@ -669,7 +674,8 @@ export function normalizeAuxGrade(raw, { covered = COVERED.tickers, dupExists = 
     for (const f of flags) {
       if (!f.startsWith("floor:") || !Object.hasOwn(floors, f.slice(6))) continue;
       const min = floors[f.slice(6)];
-      if (score < min) return bad(`score ${score} is below ${f} (${min}, auxiliary.md section 3, "Unmanned-system awards"; core.md section 6). Score at least the floor, or drop the flag if the award is not for an unmanned, uncrewed or autonomous system or its counter.`);
+      const [heading, dropIf] = AUX_FLOOR_TEXT[f.slice(6)] || [];
+      if (score < min) return bad(`score ${score} is below ${f} (${min}, auxiliary.md section 3${heading ? `, "${heading}"` : ""}; core.md section 6). Score at least the floor, or drop the flag if ${dropIf || "the floor does not apply"}.`);
     }
   }
   if (reason !== "duplicate" && given(raw.dup_of)) return bad("dup_of is only for reason:duplicate; set it to null");

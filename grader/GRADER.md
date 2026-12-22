@@ -72,7 +72,8 @@ above ends the whole run.
      "Driver lines" section in the Counterparty items step below.
    - **Earlier items:** before marking anything a duplicate or `already_covered`,
      run `node grader/zenith.mjs recent <TICKER> 14` and use only item_ids it shows
-     (or ids in the current claim) for `dup_of:`.
+     (or ids in the current claim) for `dup_of:`. For a newly opened defense challenge
+     (core.md 4.2.5) look back 60 days: `recent <TICKER> 60`.
    - **Other companies:** when an item names a customer, partner, competitor or
      acquirer, look it up with `grep -i -A5 "<name>" .zenith/rubric/peers.md` (do not
      read the whole file). A peer's own news counts for a covered company only
@@ -99,7 +100,9 @@ above ends the whole run.
      ticker the item names, as above); a line that says "does not apply to
      <TICKER>" means no grade for it. The bare `item_id` grade for the item's own
      ticker is still required: if that sheet's Driver lines do not cover the item,
-     grade it by core.md section 9 as usual (`reason:out_of_scope`, 0-15).
+     grade it by core.md section 9 as usual (`reason:out_of_scope`, 0-15). When the
+     item is a newly opened defense challenge or solicitation (core.md 4.2.5), that bare
+     grade takes `floor:new_challenge` instead, with or without a company named.
    - **Sources:** each claimed item may carry the text of its release or filing
      (`EXCERPT (ok)`, or `EXCERPT (feed)` when it came from the company's own feed,
      `EXCERPT (pdf)` when it was read from the deck, letter or stats sheet): the lead
@@ -201,7 +204,8 @@ above ends the whole run.
      name differently). Never read the whole file.
    - **Earlier items:** before marking anything a duplicate, run
      `node grader/zenith.mjs aux-recent "<entity>" 14` and use only item_ids it shows
-     (or ids in the current auxiliary claim) for `dup_of`.
+     (or ids in the current auxiliary claim) for `dup_of`. For a newly opened defense
+     challenge (aux.md section 3) look back 60 days: `aux-recent "<office>" 60`.
    - **Sources:** grade from the title and the excerpt. Open a URL only for a would-be
      Lead that lacks its deciding fact (aux.md section 7); do not search the web for
      auxiliary items.
