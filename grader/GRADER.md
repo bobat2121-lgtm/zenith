@@ -103,7 +103,10 @@ above ends the whole run.
      ticker is still required: if that sheet's Driver lines do not cover the item,
      grade it by core.md section 9 as usual (`reason:out_of_scope`, 0-15). When the
      item is a newly opened defense challenge or solicitation (core.md 4.2.5), that bare
-     grade takes `floor:new_challenge` instead, with or without a company named.
+     grade takes `floor:new_challenge` instead, with or without a company named. When it
+     reports a prize-challenge win by outside companies only (core.md 4.2.1, "Outside
+     winners"), that bare grade takes `floor:unmanned_award` at 65; first check
+     `recent floor:unmanned_award 60` for a copy under another ticker.
    - **Sources:** each claimed item may carry the text of its release or filing
      (`EXCERPT (ok)`, or `EXCERPT (feed)` when it came from the company's own feed,
      `EXCERPT (pdf)` when it was read from the deck, letter or stats sheet): the lead

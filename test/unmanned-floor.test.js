@@ -4,6 +4,7 @@
 // Synthetic rows only (TST-style tickers picked from covered.json, example.com URLs, Example Corp).
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { hookJsonImports, zenithDb, TOKENS, request } from "./helpers/worker-env.js";
 
 hookJsonImports();
@@ -53,6 +54,21 @@ test("both rubrics count a prize-challenge winner as an award; finalists and adv
   assert.match(CORE, /awards and "named to" lists \(a prize-challenge win under 4\.2\.1 is not one\)/);
   assert.match(AUX_RUBRIC, /\| `promotional` \| Awards and recognition \(not a prize-challenge win, section 3\)/);
   assert.ok(CORE.indexOf("**Prize-challenge wins") < CORE.indexOf("**Who gets the unmanned floor:**"), "inside the unmanned award block");
+});
+
+test("Coverage: a prize-challenge win by outside companies on a program row takes 65 on the item's own grade; other peer wins stay out of scope", () => {
+  const from = CORE.indexOf("- **Outside winners (raise-only):**");
+  assert.ok(from > CORE.indexOf("**Who gets the unmanned floor:**"));
+  const rule = CORE.slice(from, CORE.indexOf("| p | ≥50", from));
+  assert.match(rule, /`COUNTERPARTY: role=program`/);
+  assert.match(rule, /own grade \(the bare item_id\) then takes `floor:unmanned_award` at 65, whatever ticker the row carries/);
+  assert.match(rule, /The score is the higher of 65 and every other reading/);
+  assert.match(rule, /Not for finalists or advancing teams, a contract or order outside a prize challenge, .*Drone Dominance Program .*Army SRR/);
+  const section = (n) => CORE.slice(CORE.indexOf(`\n## ${n}. `), CORE.indexOf(`\n## ${n + 1}. `));
+  assert.match(section(1), /a prize-challenge win by outside companies on a program row \(4\.2\.1, "Outside winners"\)/);
+  assert.match(section(8), /`recent floor:unmanned_award 60`.*under any ticker/);
+  assert.match(section(9), /\*\*Outside prize-challenge winners:\*\*.*the bare item_id grade takes `floor:unmanned_award` at 65/);
+  assert.match(readFileSync(new URL("../grader/GRADER.md", import.meta.url), "utf8").replace(/\s+/g, " "), /\(core\.md 4\.2\.1, "Outside winners"\), that bare grade takes `floor:unmanned_award` at 65/);
 });
 
 // --- Coverage: normalizeGrade with the bundled floors ------------------------------------------------------------

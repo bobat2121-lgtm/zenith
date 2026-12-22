@@ -98,6 +98,26 @@ test("Coverage: one opening through DIU's page and a program feed under another 
   assert.deepEqual(feed.body.items.map((i) => i.item_id), [first]);
 });
 
+test("Coverage: a prize-challenge result naming only outside winners has no Auxiliary copy; its own grade takes 65 and the look-back finds it for the copy under another ticker", async () => {
+  const env = newEnv();
+  insertNews(env.NEWS, [
+    { source_key: "pn_wargov_releases", title: "Synthetic office names Example Aero, Sample Robotics and Test Autonomy winners of its orchestrator prize challenge", url: "https://example.com/w/1", first_seen: at(3), published: at(4), body: "The three firms won the synthetic prize challenge for drone-orchestration software." },
+    { source_key: "pn_defensescoop", title: "[PDYN] Three firms win the synthetic orchestrator prize challenge", url: "https://example.com/w/2", first_seen: at(1), published: at(2), body: "Example Aero, Sample Robotics and Test Autonomy won." },
+  ]);
+  await ingest(env);
+  await ingestAux(env);
+  const rows = Object.fromEntries(env.DB.rows("SELECT id, ticker, source_key FROM items WHERE state = 'pending'").map((x) => [x.source_key, x]));
+  const [first, copy] = [rows.pn_wargov_releases, rows.pn_defensescoop];
+  assert.notEqual(first.ticker, copy.ticker);
+  assert.equal(env.DB.rows("SELECT id FROM aux_items WHERE url LIKE 'https://example.com/w/%' AND state = 'pending'").length, 0, "Coverage holds the only copy");
+  const win = { score: 65, why: "Synthetic office named Example Aero, Sample Robotics and Test Autonomy winners; no amount stated.", rung: "money", event_type: "award", status: "awarded",
+    flags: ["reason:material", "floor:unmanned_award", "multi_award"] };
+  const low = await request(worker, env, "POST", "/v1/grades", { role: "admin", body: { grades: [covGrade(first.id, { ...win, score: 12, flags: ["reason:out_of_scope", "floor:unmanned_award"] })] } });
+  assert.match(JSON.stringify(low.body.rejected), /below floor:unmanned_award \(65/);
+  await submitCov(env, [covGrade(first.id, win)]);
+  assert.deepEqual((await get(env, "/v1/recent?floor=unmanned_award&days=60")).items.map((i) => [i.item_id, i.ticker, i.score]), [[first.id, first.ticker, 65]]);
+});
+
 test("Coverage look-back: a regrade that drops the floor leaves the list, a #T grade of the same pass counts, days and unknown floors are checked", async () => {
   const env = newEnv();
   insertNews(env.NEWS, [

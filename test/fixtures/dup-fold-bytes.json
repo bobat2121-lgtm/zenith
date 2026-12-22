@@ -24,7 +24,7 @@
   "POST /v1/headlines": "200 9f94f00072fcf04cb34f446b162d3215f50095bde8be3c96da4b181fb2d46191",
   "POST /v1/replay/claim": "200 1b31b31ea4b74c871636f21414bf6749188d009c28f969a3b30ca4ed02a39a3e",
   "POST /v1/replay/grades": "200 cbba6a89b011da7c35aad8970c0673e15b7fd419fbbb02ce429a24c76dabea2f",
-  "GET /v1/rubric": "200 d81abf6992ec6dd43b2cee899c8f1328422c35d9128b440bca108c2f4aa7feae",
+  "GET /v1/rubric": "200 f35c834882bb14e651393866e7dfaa85aa9fbe8830b3e0d3f4aa767c0f90f0bb",
   "GET /v1/rubric/TST": "200 2b3bfc3db17cc1199eb29c724ee298cd92e87a9087ad1ff1f6416faea20baba9",
   "GET /v1/rubric/peers": "200 276fd530dcb05c90fa2422e0eb41551b25fd17a00055a55f3bad45fbd343031b",
   "GET /v1/rubric/aux": "200 be39c5463be773faa5ce6433ae7b527fe9c6f581a4101aa2c0af634376d0f163"

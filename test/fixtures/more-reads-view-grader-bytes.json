@@ -9,7 +9,7 @@
   "GET /v1/aux/recent?entity=Synthwing&days=1": "200 7eca513c2042231b38de74c8fcd2882a7f328a088bee895a264c189559a529c7",
   "GET /v1/aux/labels": "200 29db0fe098cfb0b5e69aca4cfd3816166ea48837efc7a5ea0f4d6a43cf61bf3a",
   "GET /v1/stats": "200 2b490b6a3fb5d52dcf618dd1cd67b8404d8de131abb08664d4f501a40e9a2c72",
-  "GET /v1/rubric": "200 d81abf6992ec6dd43b2cee899c8f1328422c35d9128b440bca108c2f4aa7feae",
+  "GET /v1/rubric": "200 f35c834882bb14e651393866e7dfaa85aa9fbe8830b3e0d3f4aa767c0f90f0bb",
   "GET /v1/rubric/TST": "200 2b3bfc3db17cc1199eb29c724ee298cd92e87a9087ad1ff1f6416faea20baba9",
   "GET /v1/rubric/peers": "200 276fd530dcb05c90fa2422e0eb41551b25fd17a00055a55f3bad45fbd343031b",
   "GET /v1/rubric/aux": "200 be39c5463be773faa5ce6433ae7b527fe9c6f581a4101aa2c0af634376d0f163",
