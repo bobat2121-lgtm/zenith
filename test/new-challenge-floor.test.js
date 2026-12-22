@@ -77,11 +77,15 @@ test("both rubrics and the grader's steps give a U.S. unmanned-systems gauntlet 
     assert.match(g, /held in the United States or run by a U\.S\. body: a defense office, another agency, a state, a company or an industry group/);
     assert.match(g, /Air, ground, sea, underwater, counter-drone and swarm-software gauntlets all count/);
     assert.match(g, /This only adds to the lines above and below/);
-    assert.match(g, /\*\*The start:\*\*.*any credible outlet's\. The first sighting takes the floor, whoever reports it, with or without a company named\. Entries closed long before do not matter/);
+    assert.match(g, /\*\*The start:\*\*.*any credible outlet's\. The first sighting takes the floor, whoever reports it, with or without a company named, also when it comes on a later day of the event\. Entries closed long before do not matter/);
     assert.match(g, /within 21 days of its first day; seen later than that, only while the event still runs/);
     const none = /- \*\*Not a start:\*\*.*/.exec(g)[0];
-    for (const w of ["save-the-date", "invitees or entrants on its own", "qualifier or practice", "a later day, heat or stage", "the event is over, its results, its winners or a look back"]) assert.ok(none.includes(w), w);
-    assert.match(none, /keep the score the rest of this rubric gives them/);
+    for (const w of ["save-the-date", "invitees or entrants on its own", "qualifier or practice", "a later day, heat or stage of it once"]) assert.ok(none.includes(w), w);
+    // A later day is excluded only once the start is graded; a report that the event is over never is a start.
+    assert.match(none, /a later day, heat or stage of it once a report of the start is graded at or above the floor\. Until one is, the first report that the event is under way is the start and takes the floor\./);
+    assert.match(none, /A report that the event is over, its final results, its winners or a look back is not a start either, also when that is the first sighting\./);
+    assert.equal(none.split("also when that is the first sighting").length, 2, "said of the finished event only");
+    assert.match(none, /What is not a start keeps the score the rest of this rubric gives it\.$/);
     assert.match(g, /\*\*Once per milestone:\*\* the opening and the start are two events\. A graded opening or teaser never makes the start a `?duplicate/);
   }
   // The two pages state one rule: the milestone lines are the same but for the page's own duplicate wording.
@@ -97,12 +101,23 @@ test("both rubrics and the grader's steps give a U.S. unmanned-systems gauntlet 
   assert.match(GRADER, /or a U\.S\. gauntlet that opens for entries or starts \(core\.md 4\.2\.5\), look back 60 days/);
   assert.match(GRADER, /or a U\.S\. gauntlet that opens for entries or starts \(aux\.md section 3\), look back 60 days/);
   assert.match(GRADER, /also when no covered company sells that product line/);
+  assert.equal(GRADER.split("With no start graded yet, the first report that the event is under way is the start.").length, 3, "both passes");
   // Every other place that names the floor names the gauntlet too.
   assert.match(between(CORE, "## 1. Scope", "## 2. "), /a U\.S\. gauntlet for unmanned or autonomous systems that opens for entries or starts \(4\.2\.5\)/);
   assert.match(/^\| `new_challenge` \|.*$/m.exec(CORE)[0], /opens for entries \(70\) or whose event starts \(70\) \| 60 \|$/);
   assert.match(between(CORE, "## 9. ", "## 10. "), /when it opens for entries and again when its event starts/);
   assert.match(between(CORE, "## 11. ", "## 12. "), /underwater drones opened for entries; no covered company sells the line.* \| 70 \|/);
   assert.match(AUX_RUBRIC, /^\| A U\.S\. gauntlet for underwater drones opens for entries.*its trials began today \| 70 `material`, `floor:new_challenge`, each \|/m);
+  // First seen on day three with no start graded: 70. A day-four story after that: no floor.
+  const [c11, a9] = [between(CORE, "## 11. ", "## 12. "), AUX_RUBRIC];
+  for (const [md, day3, day4] of [[c11, "70", "as before"], [a9, "70 `material`, `floor:new_challenge`", "the ladder's score, no floor"]]) {
+    const at3 = md.split("\n").findIndex((l) => /no report of its start was graded; on Wednesday .* on day three \|/.test(l));
+    assert.ok(at3 > 0, "the day-three example");
+    const [three, four] = md.split("\n").slice(at3, at3 + 2).map((l) => l.split(" | "));
+    assert.equal(three[1], day3);
+    assert.match(four[0], /[Aa]fter that grade, a story on day four of the same event/);
+    assert.equal(four[1], day4);
+  }
 });
 
 test("the grader's steps name the exception to the out-of-scope fallback and the longer look-back", () => {

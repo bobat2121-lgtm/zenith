@@ -75,7 +75,8 @@ above ends the whole run.
      (or ids in the current claim) for `dup_of:`. For a newly opened defense challenge,
      or a U.S. gauntlet that opens for entries or starts (core.md 4.2.5), look back 60 days, across
      sources and tickers: `recent floor:new_challenge 60`, then `recent <TICKER> 60`. A gauntlet's
-     opening and its start are two milestones: a copy is a copy only of the same one.
+     opening and its start are two milestones: a copy is a copy only of the same one. With no
+     start graded yet, the first report that the event is under way is the start.
    - **Other companies:** when an item names a customer, partner, competitor or
      acquirer, look it up with `grep -i -A5 "<name>" .zenith/rubric/peers.md` (do not
      read the whole file). A peer's own news counts for a covered company only
@@ -215,7 +216,8 @@ above ends the whole run.
      challenge, or a U.S. gauntlet that opens for entries or starts (aux.md section 3), look back
      60 days, across sources and entities: `aux-recent floor:new_challenge 60`, then
      `aux-recent "<office>" 60`. A copy is a copy only of the same gauntlet milestone, its
-     opening or its start.
+     opening or its start. With no start graded yet, the first report that the event is
+     under way is the start.
    - **Sources:** grade from the title and the excerpt. Open a URL only for a would-be
      Lead that lacks its deciding fact (aux.md section 7); do not search the web for
      auxiliary items.
