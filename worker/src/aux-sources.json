@@ -2047,6 +2047,20 @@
       "status": "public",
       "lane": "public_adjacent"
     },
+    "nstxl_drone_dominance": {
+      "entity": "nstxl_drone_dominance",
+      "name": "NSTXL Drone Dominance",
+      "status": "program",
+      "lane": "strategic_noncompany",
+      "coverage_program": true
+    },
+    "nstxl_opportunities": {
+      "entity": "nstxl_opportunities",
+      "name": "NSTXL opportunities",
+      "status": "program",
+      "lane": "strategic_noncompany",
+      "coverage_program": true
+    },
     "nuro": {
       "entity": "nuro",
       "name": "Nuro (private)",

@@ -1122,6 +1122,32 @@
         "PDYN"
       ]
     },
+    "nstxl_opportunities": {
+      "role": "program",
+      "affects": [
+        "RCAT",
+        "PUSA",
+        "UMAC",
+        "DPRO",
+        "ONDS",
+        "AXON",
+        "PDYN"
+      ],
+      "coverage_program": true
+    },
+    "nstxl_drone_dominance": {
+      "role": "program",
+      "affects": [
+        "RCAT",
+        "PUSA",
+        "UMAC",
+        "DPRO",
+        "ONDS",
+        "AXON",
+        "PDYN"
+      ],
+      "coverage_program": true
+    },
     "fpds_onds": {
       "role": "customer",
       "affects": [
@@ -2303,6 +2329,8 @@
     "northvector": "northvectordynamics.com",
     "noxmetals": "noxmetals.com",
     "nslr": "nasdaq.com",
+    "nstxl_drone_dominance": "nstxl.org",
+    "nstxl_opportunities": "nstxl.org",
     "nuro": "nuro.ai",
     "objexis": "objexis.ai",
     "ocado": "ocadogroup.com",
