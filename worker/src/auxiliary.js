@@ -61,7 +61,7 @@ export const DIRECTIONS = ["+", "-", "±"];
 // AUX_FLOORS is { id: minimum }; an id missing from core is left out.
 const AUX_FLOOR_TEXT = {
   unmanned_award: ["Unmanned-system awards", "the award is not for an unmanned, uncrewed or autonomous system or its counter"],
-  new_challenge: ["New defense challenges", "the item is not the opening of a challenge, prize competition or solicitation by a defense innovation or prize office, or had already closed when first seen"],
+  new_challenge: ["New defense challenges", "the item is not the opening of a challenge, prize competition or solicitation by a defense innovation or prize office, or had already closed when first seen, and is not a U.S. gauntlet for unmanned or autonomous systems opening for entries or starting"],
 };
 export const AUX_FLOOR_IDS = Object.keys(AUX_FLOOR_TEXT);
 const CORE_FLOORS = parseFloors(CORE);

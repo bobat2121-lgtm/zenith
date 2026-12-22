@@ -31,8 +31,8 @@ test("the floor table carries new_challenge at 60, a plain minimum; the aux chec
 });
 
 test("both rubrics state the two levels, the no-company rule, what the floor overrides and what gets none", () => {
-  assert.match(CORE, /^Version 3\.7, 2026-12-22 /m);
-  assert.match(AUX_RUBRIC, /^Version 1\.11, 2026-12-22 /m);
+  assert.match(CORE, /\bVersion 3\.7, 2026-12-22 /);
+  assert.match(AUX_RUBRIC, /\bVersion 1\.11, 2026-12-22 /);
   for (const s of [CORE_SEC, AUX_SEC]) {
     assert.match(s, /60; \*\*70\*\* when the challenge concerns unmanned, uncrewed or autonomous systems or their counters/);
     assert.match(s, /the software or AI that runs them/);
@@ -66,6 +66,43 @@ test("both rubrics state the two levels, the no-company rule, what the floor ove
   assert.match(between(AUX_RUBRIC, "## 5. ", "## 6. "), /one floor per opening, whatever the source.*`node grader\/zenith\.mjs aux-recent floor:new_challenge 60`.*gets no second floor/);
   assert.match(AUX_RUBRIC, /`floor:new_challenge` \(section 3, "New defense challenges"\)/);
   assert.doesNotMatch(AUX_RUBRIC, /\| 48 `minor` \|/, "the old small-solicitation example is gone");
+});
+
+test("both rubrics and the grader's steps give a U.S. unmanned-systems gauntlet 70 at its opening and again at its start, once per milestone, whoever runs it", () => {
+  assert.match(CORE, /^Version 3\.8, 2026-12-22 /m);
+  assert.match(AUX_RUBRIC, /^Version 1\.12, 2026-12-22 /m);
+  const parts = [CORE_SEC, AUX_SEC].map((s) => between(s, "- **Gauntlets: 70 at each of two milestones, whoever runs it.**", "\n- **What it overrides"));
+  for (const g of parts) {
+    assert.match(g, /at 70 when it \*\*opens for entries\*\*, and at 70 again when \*\*the event itself starts\*\*/);
+    assert.match(g, /held in the United States or run by a U\.S\. body: a defense office, another agency, a state, a company or an industry group/);
+    assert.match(g, /Air, ground, sea, underwater, counter-drone and swarm-software gauntlets all count/);
+    assert.match(g, /This only adds to the lines above and below/);
+    assert.match(g, /\*\*The start:\*\*.*any credible outlet's\. The first sighting takes the floor, whoever reports it, with or without a company named\. Entries closed long before do not matter/);
+    assert.match(g, /within 21 days of its first day; seen later than that, only while the event still runs/);
+    const none = /- \*\*Not a start:\*\*.*/.exec(g)[0];
+    for (const w of ["save-the-date", "invitees or entrants on its own", "qualifier or practice", "a later day, heat or stage", "the event is over, its results, its winners or a look back"]) assert.ok(none.includes(w), w);
+    assert.match(none, /keep the score the rest of this rubric gives them/);
+    assert.match(g, /\*\*Once per milestone:\*\* the opening and the start are two events\. A graded opening or teaser never makes the start a `?duplicate/);
+  }
+  // The two pages state one rule: the milestone lines are the same but for the page's own duplicate wording.
+  const lines = (g, id) => new RegExp(`- \\*\\*${id}.*`).exec(g)[0];
+  for (const id of ["The start:", "Not a start:"]) assert.equal(lines(parts[0], id), lines(parts[1], id), id);
+  // A line no covered company sells: the item's own grade, and the sheets' product-line fit stays as it is.
+  assert.match(parts[0], /\*\*A line no covered company sells\*\* \(underwater drones, for example\) still scores 70 as the item's own grade/);
+  assert.match(CORE_SEC, /Driver lines call the product line or a gauntlet round out of scope\. A `<item_id>#<TICKER>` grade follows that ticker's own lines, their product-line fit included/);
+  assert.match(parts[1], /The `entity` is the gauntlet's program or the body that runs it, never `off_topic`/);
+  // The look-back compares milestones on both pages and in the grader's steps.
+  for (const s of [CORE_SEC, between(AUX_RUBRIC, "## 5. ", "## 6. ")]) assert.match(s, /for a gauntlet also the same milestone, its opening or its start/);
+  assert.match(between(CORE, "## 8. ", "## 9. "), /A gauntlet has two milestones.*a copy is a copy only of the same milestone/);
+  assert.match(GRADER, /or a U\.S\. gauntlet that opens for entries or starts \(core\.md 4\.2\.5\), look back 60 days/);
+  assert.match(GRADER, /or a U\.S\. gauntlet that opens for entries or starts \(aux\.md section 3\), look back 60 days/);
+  assert.match(GRADER, /also when no covered company sells that product line/);
+  // Every other place that names the floor names the gauntlet too.
+  assert.match(between(CORE, "## 1. Scope", "## 2. "), /a U\.S\. gauntlet for unmanned or autonomous systems that opens for entries or starts \(4\.2\.5\)/);
+  assert.match(/^\| `new_challenge` \|.*$/m.exec(CORE)[0], /opens for entries \(70\) or whose event starts \(70\) \| 60 \|$/);
+  assert.match(between(CORE, "## 9. ", "## 10. "), /when it opens for entries and again when its event starts/);
+  assert.match(between(CORE, "## 11. ", "## 12. "), /underwater drones opened for entries; no covered company sells the line.* \| 70 \|/);
+  assert.match(AUX_RUBRIC, /^\| A U\.S\. gauntlet for underwater drones opens for entries.*its trials began today \| 70 `material`, `floor:new_challenge`, each \|/m);
 });
 
 test("the grader's steps name the exception to the out-of-scope fallback and the longer look-back", () => {
@@ -131,6 +168,7 @@ test("Auxiliary: a flagged grade under 60 is rejected with this floor's own word
   assert.equal(low.ok, false);
   assert.match(low.error, /score 48 is below floor:new_challenge \(60, auxiliary\.md section 3, "New defense challenges"; core\.md section 6\)/);
   assert.match(low.error, /drop the flag if the item is not the opening of a challenge, prize competition or solicitation/);
+  assert.match(low.error, /and is not a U\.S\. gauntlet for unmanned or autonomous systems opening for entries or starting/);
   const ok = aux({ score: 60, band: "borderline", flags: ["reason:minor", "floor:new_challenge"] });
   assert.equal(ok.ok, true, ok.error);
   assert.deepEqual(JSON.parse(ok.grade.flags), ["reason:minor", "floor:new_challenge"]);
