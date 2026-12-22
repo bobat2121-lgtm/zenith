@@ -1085,6 +1085,19 @@
         "PUSA"
       ]
     },
+    "diu_solicitations_unmanned": {
+      "role": "program",
+      "affects": [
+        "RCAT",
+        "PUSA",
+        "UMAC",
+        "DPRO",
+        "ONDS",
+        "AXON",
+        "PDYN"
+      ],
+      "coverage_program": true
+    },
     "diu_solicitations": {
       "role": "program",
       "affects": [
@@ -2182,6 +2195,7 @@
     "dexterity_sc": "dexterity-sc.ai",
     "diu": "diu.mil",
     "diu_solicitations": "diu.mil",
+    "diu_solicitations_unmanned": "diu.mil",
     "dominion_dynamics": "defendthedominion.com",
     "doordash": "doordash.com",
     "dpro_gnw": "globenewswire.com",

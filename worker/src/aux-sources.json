@@ -523,6 +523,14 @@
       "lane": "strategic_noncompany",
       "record": true
     },
+    "diu_solicitations_unmanned": {
+      "entity": "diu",
+      "name": "DIU",
+      "status": "program",
+      "lane": "strategic_noncompany",
+      "record": true,
+      "coverage_program": true
+    },
     "dominion_dynamics": {
       "entity": "dominion_dynamics",
       "name": "Dominion Dynamics",
