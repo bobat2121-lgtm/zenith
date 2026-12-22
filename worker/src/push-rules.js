@@ -91,6 +91,7 @@ export function alertPayload(categoryKey, card, { score = false } = {}) {
   while (new TextEncoder().encode(JSON.stringify(make())).length > PAYLOAD_MAX_BYTES && body) body = clip(body, Math.floor(body.length * 0.8));
   return make();
 }
+// The raw topic of an item's alert ("c12", "a12"); the Topic header carries it encoded (webpush.js pushTopic).
 export const topicOf = (categoryKey, itemId) => `${categoryOf(categoryKey)?.pipeline === "aux" ? "a" : "c"}${Number(itemId)}`;
 
 // The other items of a card's story: the copies folded under it (dups) and, for a duplicate shown alone, its original.

@@ -8,7 +8,7 @@ import { hookJsonImports } from "./helpers/worker-env.js";
 
 // push-routes.js reaches portal-html.js, whose holding label reads covered.json: the hook comes first.
 hookJsonImports();
-const { encryptPayload, vapidHeaders, vapidKey, vapidKeysMatch, clearVapidCache, sendPush, RECORD_SIZE } = await import("../worker/src/webpush.js");
+const { encryptPayload, vapidHeaders, vapidKey, vapidKeysMatch, clearVapidCache, sendPush, pushTopic, RECORD_SIZE } = await import("../worker/src/webpush.js");
 const { b64uDecode, b64uEncode } = await import("../worker/src/push-routes.js");
 
 const SRC = new URL("../worker/src/", import.meta.url);
@@ -145,7 +145,8 @@ test("webpush: sendPush posts aes128gcm with TTL, Urgency, Topic and VAPID, redi
   assert.equal(init.headers["content-type"], "application/octet-stream");
   assert.equal(init.headers.ttl, "86400");
   assert.equal(init.headers.urgency, "high");
-  assert.equal(init.headers.topic, "l7");
+  assert.equal(init.headers.topic, pushTopic("l7"));
+  assert.equal(init.headers.topic, "bDc", "the base64url of the raw topic, never the raw topic");
   assert.match(init.headers.authorization, /^vapid t=/);
   assert.deepEqual(JSON.parse((await decryptBody(init.body, ua, ua.auth)).plain), { v: 1 });
   for (const endpoint of ["https://fcm.googleapis.com.evil.example.com/x", "http://fcm.googleapis.com/x"]) {
@@ -155,6 +156,73 @@ test("webpush: sendPush posts aes128gcm with TTL, Urgency, Topic and VAPID, redi
   const boom = async () => { throw new Error("network down"); };
   assert.deepEqual(await sendPush(sub, { v: 1 }, env, { fetchImpl: boom }), { status: 0 });
   assert.deepEqual(await sendPush({ ...sub, p256dh: "bad" }, { v: 1 }, env, { fetchImpl }), { status: 0 });
+});
+
+test("webpush: pushTopic is unpadded base64url of at most 32 characters, never of a length Apple refuses (4n+1), and the same for the same raw topic", () => {
+  const raws = [];
+  for (let n = 1; n <= 99_999; n++) raws.push(`c${n}`);
+  for (const n of [1, 12, 1234, 98_765, 4_294_967_295, Number.MAX_SAFE_INTEGER]) raws.push(`a${n}`, `ops${n}`, `ops-${n}`);
+  raws.push("ops12345", "a1234", "x".repeat(200), "TST é ünïcode");
+  const seen = new Map();
+  for (const raw of raws) {
+    const t = pushTopic(raw);
+    assert.ok(t.length >= 1 && t.length <= 32, `${raw}: length ${t.length}`);
+    assert.notEqual(t.length % 4, 1, `${raw}: length ${t.length}`);
+    assert.match(t, /^[A-Za-z0-9_-]+$/, raw);
+    assert.equal(pushTopic(raw), t, "deterministic");
+    if (raw.length <= 24) {
+      assert.equal(new TextDecoder().decode(b64uDecode(t)), raw, "decodes back to the raw topic");
+      assert.ok(!seen.has(t) || seen.get(t) === raw, `${raw} and ${seen.get(t)} share a topic`);
+      seen.set(t, raw);
+    }
+  }
+  assert.equal(pushTopic("c12345"), "YzEyMzQ1");
+  assert.equal(pushTopic(12), pushTopic("12"));
+  for (const none of [null, undefined, ""]) assert.equal(pushTopic(none), null);
+});
+
+test("webpush: sendPush sends the encoded topic, and no Topic header for a null or empty one", async () => {
+  clearVapidCache();
+  const { env } = await vapidEnv();
+  const ua = await uaKeyPair();
+  const calls = [];
+  const fetchImpl = async (u, init) => { calls.push(init.headers); return new Response(null, { status: 201 }); };
+  const sub = { endpoint: "https://web.push.apple.com/synthetic-endpoint", p256dh: ua.p256dh, auth: ua.auth };
+  for (const topic of ["c12345", "ops12345", null, "", undefined]) assert.deepEqual(await sendPush(sub, { v: 1 }, env, { fetchImpl, topic }), { status: 201 });
+  assert.equal(calls[0].topic, "YzEyMzQ1");
+  assert.equal(calls[1].topic, pushTopic("ops12345"));
+  for (const h of calls.slice(2)) assert.equal(Object.hasOwn(h, "topic"), false);
+});
+
+test("webpush: sendPush keeps the push service's reason code on a refusal, nothing else of the body, and never reads a 2xx body", async () => {
+  clearVapidCache();
+  const { env } = await vapidEnv();
+  const ua = await uaKeyPair();
+  const sub = { endpoint: "https://web.push.apple.com/synthetic-endpoint", p256dh: ua.p256dh, auth: ua.auth };
+  const answer = (status, body) => async () => new Response(body, { status });
+  assert.deepEqual(await sendPush(sub, { v: 1 }, env, { fetchImpl: answer(400, '{"reason":"BadWebPushTopic"}'), topic: "c1" }), { status: 400, reason: "BadWebPushTopic" });
+  assert.deepEqual(await sendPush(sub, { v: 1 }, env, { fetchImpl: answer(403, JSON.stringify({ reason: "BadJwtToken", detail: "x".repeat(50) })) }), { status: 403, reason: "BadJwtToken" });
+  for (const body of ["Bad Request", '{"reason":"has spaces"}', '{"reason":"https://example.com/x"}', '{"reason":42}', '{"error":"BadWebPushTopic"}',
+    `{"reason":"${"A".repeat(41)}"}`, `{"reason":"BadWebPushTopic","pad":"${"x".repeat(300)}"}`, "", null]) {
+    const out = await sendPush(sub, { v: 1 }, env, { fetchImpl: answer(400, body) });
+    assert.deepEqual(out, { status: 400 }, String(body).slice(0, 40));
+  }
+  // A 2xx: the body is cancelled, never read.
+  let read = 0, cancelled = 0;
+  const fake = { status: 201, body: { getReader() { read++; throw new Error("read"); }, cancel() { cancelled++; return Promise.resolve(); } },
+    text() { read++; }, json() { read++; } };
+  assert.deepEqual(await sendPush(sub, { v: 1 }, env, { fetchImpl: async () => fake }), { status: 201 });
+  assert.equal(read, 0);
+  assert.equal(cancelled, 1);
+  // A cancel that throws or rejects is harmless.
+  for (const cancel of [() => { throw new Error("x"); }, () => Promise.reject(new Error("x"))]) {
+    assert.deepEqual(await sendPush(sub, { v: 1 }, env, { fetchImpl: async () => ({ status: 204, body: { cancel } }) }), { status: 204 });
+  }
+  // A refusal whose body never ends stops at the send's timeout.
+  const stalled = async () => new Response(new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode('{"reason":')); } }), { status: 400 });
+  const t0 = Date.now();
+  assert.deepEqual(await sendPush(sub, { v: 1 }, env, { fetchImpl: stalled, timeoutMs: 200 }), { status: 400 });
+  assert.ok(Date.now() - t0 < 3000, "bounded by the timeout");
 });
 
 test("webpush (W4): the push modules have no node: import, no require( and no Buffer (comments aside)", () => {

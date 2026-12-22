@@ -105,24 +105,75 @@ export async function vapidHeaders(endpoint, env, { now = Date.now() } = {}) {
   return { authorization: `vapid t=${jwt}, k=${env.VAPID_PUBLIC_KEY}` };
 }
 
-// sendPush(sub, payloadObj, env, { fetchImpl, now, topic }) -> { status }
+// The Topic header for a raw topic ("c12", "a12", "ops12"): the unpadded base64url of its UTF-8 bytes, cut to 32
+// characters (RFC 8030 section 5.4: at most 32 characters of the URL-safe base64 alphabet). Apple's push service
+// decodes it and refuses one whose length leaves 1 when divided by 4 (BadWebPushTopic), which a raw topic often does;
+// an encoded one never does. The same raw topic gives the same header, so repeats per item still collapse. null for
+// none (no Topic header).
+export const TOPIC_MAX = 32;
+export function pushTopic(raw) {
+  if (raw == null || raw === "") return null;
+  return b64uEncode(enc.encode(String(raw))).slice(0, TOPIC_MAX) || null;
+}
+
+// The push service's reason code for a refusal (Apple: {"reason":"BadWebPushTopic"}), or undefined. Reads at most
+// REASON_READ_CHARS of the body and stops when the send's signal aborts (the 5 s timeout covers this read too). Only a
+// short word is kept: never any other part of the body. Never throws.
+const REASON_READ_CHARS = 200;
+async function reasonOf(r, signal) {
+  let reader = null;
+  try {
+    reader = r?.body?.getReader?.();
+    if (!reader) return undefined;
+    const stop = new Promise((_, no) => {
+      if (signal.aborted) no(signal.reason);
+      else signal.addEventListener("abort", () => no(signal.reason), { once: true });
+    });
+    stop.catch(() => {});
+    const dec = new TextDecoder();
+    let text = "";
+    while (text.length < REASON_READ_CHARS) {
+      const { done, value } = await Promise.race([reader.read(), stop]);
+      if (done) break;
+      text += dec.decode(value, { stream: true });
+    }
+    const reason = JSON.parse(text.slice(0, REASON_READ_CHARS))?.reason;
+    return typeof reason === "string" && /^[A-Za-z]{1,40}$/.test(reason) ? reason : undefined;
+  } catch {
+    return undefined;
+  } finally {
+    try { reader?.cancel?.()?.catch?.(() => {}); } catch { /* nothing to release */ }
+  }
+}
+
+// sendPush(sub, payloadObj, env, { fetchImpl, now, topic, timeoutMs }) -> { status, reason? }
 // status is the push service's HTTP status, or 0 for a refused endpoint, a network
 // error or the 5 s timeout. Redirects are never followed (a 3xx is a failure).
+// topic is raw (push-rules.js topicOf, push.js opsTopic); the header carries pushTopic(topic).
+// reason: the push service's reason code on a non-2xx, when its body names one (reasonOf); a 2xx body is never read.
 // Never throws.
-export async function sendPush(sub, payloadObj, env, { fetchImpl = globalThis.fetch, now = Date.now(), topic = null } = {}) {
+export async function sendPush(sub, payloadObj, env, { fetchImpl = globalThis.fetch, now = Date.now(), topic = null, timeoutMs = SEND_TIMEOUT_MS } = {}) {
   if (!allowedEndpoint(sub?.endpoint)) return { status: 0, refused: true };
   try {
     const body = await encryptPayload(JSON.stringify(payloadObj), sub.p256dh, sub.auth);
+    const header = pushTopic(topic);
     const headers = {
       "content-encoding": "aes128gcm",
       "content-type": "application/octet-stream",
       ttl: String(TTL_SECONDS),
       urgency: "high",
-      ...(topic ? { topic } : {}),
+      ...(header ? { topic: header } : {}),
       ...(await vapidHeaders(sub.endpoint, env, { now })),
     };
-    const r = await fetchImpl(sub.endpoint, { method: "POST", headers, body, redirect: "manual", signal: AbortSignal.timeout(SEND_TIMEOUT_MS) });
-    return { status: Number(r?.status) || 0 };
+    const signal = AbortSignal.timeout(timeoutMs);
+    const r = await fetchImpl(sub.endpoint, { method: "POST", headers, body, redirect: "manual", signal });
+    const status = Number(r?.status) || 0;
+    if (status >= 200 && status <= 299) {
+      try { r?.body?.cancel?.()?.catch?.(() => {}); } catch { /* nothing to release */ }
+      return { status };
+    }
+    const reason = await reasonOf(r, signal);
+    return reason ? { status, reason } : { status };
   } catch {
     return { status: 0 };
   }

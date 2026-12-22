@@ -27,7 +27,8 @@
 // PUSH_SEND_MAX_MINUTES of its decision is never sent. A Latest category that no device wanted, then is turned on, only
 // alerts items that arrive from then on (push_want_<category> in meta: the arrival cursor when it was turned on), so a
 // grade never sends "New" for an item that was already on Latest.
-// Logs (written by the caller) carry counts only: never an item, a title, an endpoint, a key or a JWT.
+// Logs (written by the caller) carry counts only (and the push service's reason codes, counts.reasons): never an item,
+// a title, an endpoint, a key or a JWT.
 import { pushOn, allowedEndpoint, PUSH_SUBS_PER_ACTOR, OPS_ALARM } from "./push-routes.js";
 import { sendPush, vapidKeysMatch, validSubject } from "./webpush.js";
 import { feedQuery } from "./portal-feed.js";
@@ -155,7 +156,8 @@ export const SQL = {
   cleanup: "DELETE FROM push_watch WHERE until_at < ?",
 };
 
-// The topic and the notification tag of an alarm about Zenith itself: never an item's ("c12", "a12").
+// The raw topic and the notification tag of an alarm about Zenith itself: never an item's ("c12", "a12"). The Topic
+// header carries it encoded (webpush.js pushTopic).
 export const opsTopic = (id) => `ops${Number(id)}`;
 
 // The tick-side switch: pushOn, a matching private key and a subject. No statement, no network.
@@ -168,13 +170,15 @@ export async function pushReady(env) {
 export const TEST_PAYLOAD = Object.freeze({ v: 2, title: "Zenith test", body: "Alerts work on this device", url: "/p/alerts" });
 
 // One send to one subscription, with its bookkeeping. -> the HTTP status (0 = none, -1 = refused endpoint).
+// The push service's reason code for a refusal (webpush.js sendPush) is counted in counts.reasons, by code.
 async function sendOne(env, sub, payload, { fetchImpl, now, topic, counts }) {
   // An endpoint that no longer passes the allow-list (edited in place) is never sent to.
   if (!allowedEndpoint(sub.endpoint)) {
     await env.DB.prepare("UPDATE push_subs SET last_status = 0, fail_count = fail_count + 1 WHERE id = ?").bind(sub.id).run();
     return -1;
   }
-  const { status } = await sendPush(sub, payload, env, { fetchImpl, now, topic });
+  const { status, reason } = await sendPush(sub, payload, env, { fetchImpl, now, topic });
+  if (reason) counts.reasons[reason] = (Object.hasOwn(counts.reasons, reason) ? counts.reasons[reason] : 0) + 1;
   const t = iso(now);
   if (ok2xx(status)) {
     await env.DB.prepare("UPDATE push_subs SET last_ok_at = ?, last_status = ?, fail_count = 0 WHERE id = ?").bind(t, status, sub.id).run();
@@ -459,12 +463,12 @@ export async function pushTick(env, deps, { now, scope = "all", fetchImpl = glob
   const clk = typeof clock === "function" ? clock : () => now + (Date.now() - wall0);
   const over = Number.isFinite(budgetMs) ? () => Date.now() - wall0 >= budgetMs : () => false;
   const counts = { watched: 0, decided: { latest: 0, foryou: 0 }, sent: 0, partial: 0, failed: 0, none: 0, held: 0, folded: 0, stale: 0,
-    guard_held: 0, deferred: 0, feed_failed: 0, decide_busy: 0, revoked: 0, revived: 0, expired: 0, tests: 0 };
+    guard_held: 0, deferred: 0, feed_failed: 0, decide_busy: 0, revoked: 0, revived: 0, expired: 0, tests: 0, reasons: {} };
   const opts = { fetchImpl, counts, clock: clk, sendCap: Number.isSafeInteger(sendCap) && sendCap >= 0 ? sendCap : PUSH_SENDS_PER_RUN, over };
   // A test needs no cursor and no device list: it goes out at once.
   if (scope === "tests") {
     await sendTests(env, now, opts);
-    return { status: "ok", scope, tests: counts.tests, revoked: counts.revoked };
+    return { status: "ok", scope, tests: counts.tests, revoked: counts.revoked, reasons: counts.reasons };
   }
   // An alarm about Zenith itself (ops-alert.js) is sent without the steps below: the resume guard would expire it when the
   // cron has been dead for hours, which is when it is needed.
@@ -480,7 +484,7 @@ export async function pushTick(env, deps, { now, scope = "all", fetchImpl = glob
     counts.expired += await run(env, SQL.expire, iso(clk()), iso(clk()));
     await startCursors(env, now);
     if (scope === "all") await sendTests(env, now, opts);
-    return { status: "started", scope, tests: counts.tests, expired: counts.expired };
+    return { status: "started", scope, tests: counts.tests, expired: counts.expired, reasons: counts.reasons };
   }
   // Step 2: the devices and their choices.
   const devices = await loadDevices(env);
@@ -489,7 +493,7 @@ export async function pushTick(env, deps, { now, scope = "all", fetchImpl = glob
   if (!devices.length) {
     await startCursors(env, now);
     if (scope === "all") await sendTests(env, now, opts);
-    return { status: "no_devices", scope, tests: counts.tests };
+    return { status: "no_devices", scope, tests: counts.tests, reasons: counts.reasons };
   }
   const marks = await latestMarks(env, cur, wanted);
   // Step 3: candidates.

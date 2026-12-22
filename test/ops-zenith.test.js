@@ -18,6 +18,7 @@ const A = await import("../worker/src/ops-alert.js");
 const { OpsEntry } = await import("../worker/src/ops-entry.js");
 const { pushTick, SQL: PUSH_SQL } = await import("../worker/src/push.js");
 const { PAYLOAD_MAX_BYTES } = await import("../worker/src/push-rules.js");
+const { pushTopic } = await import("../worker/src/webpush.js");
 const { makeGuard } = await import("../worker/src/copy-guard.js");
 const worker = (await import("../worker/src/index.js")).default;
 const { goodAnswer, CRONS, KINDS } = await import("../ops/src/rules.js");
@@ -341,7 +342,7 @@ test("sending: a tick's sweep that meets the row first sends it, to every phone 
     const fetchImpl = async (url, init) => { calls.push({ url, body: init.body, topic: new Headers(init.headers).get("topic") }); return new Response(null, { status }); };
     const go = (now) => caught(() => pushTick(env, { feeds }, { now, scope, fetchImpl }));
     await go(NOW);
-    assert.deepEqual([calls.length, calls[0].topic, rowsOf(env, "SELECT status FROM push_alerts")[0].status], [1, "ops3", "partial"], scope);
+    assert.deepEqual([calls.length, calls[0].topic, rowsOf(env, "SELECT status FROM push_alerts")[0].status], [1, pushTopic("ops3"), "partial"], scope);
     status = 201;
     await go(NOW + 2 * MIN);
     assert.deepEqual([calls.length, rowsOf(env, "SELECT status FROM push_alerts")[0].status], [2, "sent"], scope);
