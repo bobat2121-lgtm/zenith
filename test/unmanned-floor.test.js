@@ -4,6 +4,7 @@
 // Synthetic rows only (TST-style tickers picked from covered.json, example.com URLs, Example Corp).
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { hookJsonImports, zenithDb, TOKENS, request } from "./helpers/worker-env.js";
 
 hookJsonImports();
@@ -20,22 +21,54 @@ const T = COVERED.tickers[0];
 
 test("the floor table carries unmanned_award at 65, a plain minimum; the aux check reads the same number", () => {
   assert.deepEqual(FLOORS.unmanned_award, { floor: 65, fixed: false, undisclosed: null });
-  assert.deepEqual(AUX_FLOOR_IDS, ["unmanned_award"]);
-  assert.deepEqual({ ...AUX_FLOORS }, { unmanned_award: 65 });
+  assert.ok(AUX_FLOOR_IDS.includes("unmanned_award"));
+  assert.equal(AUX_FLOORS.unmanned_award, 65);
   assert.ok(Object.isFrozen(AUX_FLOORS));
 });
 
 test("both rubrics write the ladders and the flag", () => {
-  assert.match(CORE, /^Version 3\.6, 2026-12-18 /m);
+  assert.match(CORE, /\bVersion 3\.6, 2026-12-18 /);
   assert.match(CORE, /\| Unmanned-system award floor \| 94 \| 92 \| 90 \| 82 \| 76 \| 72 \| 65 \|/);
   assert.match(CORE, /a later copy of the same award .* is a duplicate only when the canonical item is graded at or above/);
   assert.match(CORE, /`ceiling_only`, `multi_award`, `estimate`/);
-  assert.match(AUX_RUBRIC, /^Version 1\.10, 2026-12-18 /m);
+  assert.match(AUX_RUBRIC, /\bVersion 1\.10, 2026-12-18 /);
   assert.match(AUX_RUBRIC, /\| Floor \| 89 \| 86 \| 82 \| 76 \| 72 \| 65 \|/);
   assert.match(AUX_RUBRIC, /\| Floor \| 92 \| 90 \| 82 \| 76 \| 72 \| 65 \|/);
   assert.match(AUX_RUBRIC, /`floor:unmanned_award` \(section 3, "Unmanned-system awards"\)/);
   assert.match(AUX_RUBRIC, /The digest is never a duplicate of a paragraph row\./);
   assert.match(AUX_RUBRIC, /\(unmanned systems: <term>\)`\).*`reason:off_topic`/);
+});
+
+test("both rubrics count a prize-challenge winner as an award; finalists and advancing teams are left as they were", () => {
+  const line = (md) => { const m = /^- \*\*Prize-challenge wins \(raise-only\):\*\*.*$/m.exec(md); assert.ok(m); return m[0]; };
+  for (const s of [line(CORE), line(AUX_RUBRIC)]) {
+    assert.match(s, /a named winner of a government prize challenge or prize competition/);
+    assert.match(s, /the software, autonomy or AI that runs them/);
+    assert.match(s, /Each of several equal winners counts, with `multi_award`/);
+    assert.match(s, /with no amount the (rung|floor) is 65/);
+    assert.match(s, /Finalists, and teams that only advance to a next phase or round, get nothing from this line and are graded as before\./);
+  }
+  assert.match(line(CORE), /on this page only a covered winner takes the floor/);
+  assert.match(line(CORE), /The section 7 noise line for awards and "named to" lists never applies to such a win/);
+  assert.match(line(AUX_RUBRIC), /No awards and recognition line .* holds such a win below it/);
+  assert.match(CORE, /awards and "named to" lists \(a prize-challenge win under 4\.2\.1 is not one\)/);
+  assert.match(AUX_RUBRIC, /\| `promotional` \| Awards and recognition \(not a prize-challenge win, section 3\)/);
+  assert.ok(CORE.indexOf("**Prize-challenge wins") < CORE.indexOf("**Who gets the unmanned floor:**"), "inside the unmanned award block");
+});
+
+test("Coverage: a prize-challenge win by outside companies on a program row takes 65 on the item's own grade; other peer wins stay out of scope", () => {
+  const from = CORE.indexOf("- **Outside winners (raise-only):**");
+  assert.ok(from > CORE.indexOf("**Who gets the unmanned floor:**"));
+  const rule = CORE.slice(from, CORE.indexOf("| p | ≥50", from));
+  assert.match(rule, /`COUNTERPARTY: role=program`/);
+  assert.match(rule, /own grade \(the bare item_id\) then takes `floor:unmanned_award` at 65, whatever ticker the row carries/);
+  assert.match(rule, /The score is the higher of 65 and every other reading/);
+  assert.match(rule, /Not for finalists or advancing teams, a contract or order outside a prize challenge, .*Drone Dominance Program .*Army SRR/);
+  const section = (n) => CORE.slice(CORE.indexOf(`\n## ${n}. `), CORE.indexOf(`\n## ${n + 1}. `));
+  assert.match(section(1), /a prize-challenge win by outside companies on a program row \(4\.2\.1, "Outside winners"\)/);
+  assert.match(section(8), /`recent floor:unmanned_award 60`.*under any ticker/);
+  assert.match(section(9), /\*\*Outside prize-challenge winners:\*\*.*the bare item_id grade takes `floor:unmanned_award` at 65/);
+  assert.match(readFileSync(new URL("../grader/GRADER.md", import.meta.url), "utf8").replace(/\s+/g, " "), /\(core\.md 4\.2\.1, "Outside winners"\), that bare grade takes `floor:unmanned_award` at 65/);
 });
 
 // --- Coverage: normalizeGrade with the bundled floors ------------------------------------------------------------

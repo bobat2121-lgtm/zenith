@@ -893,7 +893,29 @@ const PROGRAM_RECENT = programRecentSql(coverageProgramKeys(COVERED));
 const PROGRAM_RECENT_TICKERS = programRecentTickers(COVERED);
 // Recently graded items for one ticker, so the grader can apply the
 // duplicate / already-covered rules across runs.
+// floor=<id> (a core.md section 6 floor): every item whose current grade carries that floor, under any ticker, newest
+// first, so one event that several sources bring under different tickers is found before a second copy is graded as new.
+// Read through grades.graded_at (an item is graded after it is first seen), so only the window's grades are read.
+// Current is grade-current.js's rule: the primary, or another ticker's grade from the primary's grading pass, and the
+// newest for its ticker. A duplicate is never listed.
+const FLOOR_RECENT_SQL = `SELECT i.id AS item_id, g.ticker, i.source_key, i.title, i.published, i.nm_first_seen AS first_seen,
+            g.score, g.band, g.event_type, g.dup_of, substr(g.why, 1, 160) AS why
+       FROM grades g INDEXED BY idx_grades_graded_at JOIN items i ON i.id = g.item_id
+      WHERE g.graded_at >= ?1 AND instr(g.flags, ?2) > 0 AND g.band != 'duplicate' AND i.nm_first_seen >= ?1
+        AND g.id = (SELECT MAX(m.id) FROM grades m WHERE m.item_id = g.item_id AND m.ticker = g.ticker)
+        AND (g.id = i.grade_id OR g.run_id IS (SELECT p.run_id FROM grades p WHERE p.id = i.grade_id))
+        AND NOT ${movedOffSql("i")}
+      ORDER BY i.nm_first_seen DESC, g.id DESC LIMIT ?3`;
+
 async function recent(env, url) {
+  const floor = url.searchParams.get("floor");
+  if (floor != null) {
+    if (!Object.hasOwn(FLOORS, floor)) return json({ error: "floor must be a floor id of core.md section 6" }, 400);
+    const span = Math.max(1, Math.min(60, Number(url.searchParams.get("days")) || 14));
+    const max = Math.max(1, Math.min(200, Number(url.searchParams.get("limit")) || 200));
+    const found = (await env.DB.prepare(FLOOR_RECENT_SQL).bind(nowIso(Date.now() - span * 86_400_000), `"floor:${floor}"`, max).all()).results || [];
+    return json({ floor, days: span, items: found });
+  }
   const ticker = (url.searchParams.get("ticker") || "").toUpperCase();
   if (!COVERED.tickers.includes(ticker)) return json({ error: "ticker must be a covered ticker" }, 400);
   const days = Math.max(1, Math.min(60, Number(url.searchParams.get("days")) || 14));

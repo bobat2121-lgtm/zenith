@@ -315,6 +315,10 @@ export { parseFloors } from "./floors.js";
 // capped at 79 instead (section 8), so no floor is enforced for them.
 const NO_FLOOR_REASONS = ["stale", "off_entity", "duplicate", "already_covered", "late_repost"];
 const NO_FLOOR_FLAGS = ["late_first_sighting", "archive_burst"];
+// The floors a late_first_sighting keeps (core.md 4.2.5: a challenge still open when first seen). Every other floor
+// is unchecked with that flag. auxiliary.js reads the same list.
+export const LATE_KEEPS_FLOOR = ["new_challenge"];
+export const lateKeepsFloor = (id, flags) => LATE_KEEPS_FLOOR.includes(id) && !flags.includes("archive_burst");
 // floor:investor_day needs the company's own words (core.md section 6).
 export const INVESTOR_DAY_RE = /\b(?:investor|analyst)s?['’]?[\s-]+days?\b/i;
 // core.md section 5: unread SEC grades cap at 55 unless a floor applies by identifier.
@@ -432,9 +436,10 @@ export function normalizeGrade(raw, item, alsoTicker = null, covered = null, flo
 
   // Flagged floors are minimums (core.md section 6); unknown ids are ignored.
   let floor = null, fixedFloor = false, floorId = null;
-  if (floors && !isDuplicate && !NO_FLOOR_REASONS.includes(reason) && !flags.some((f) => NO_FLOOR_FLAGS.includes(f))) {
+  if (floors && !isDuplicate && !NO_FLOOR_REASONS.includes(reason)) {
+    const exempt = flags.some((f) => NO_FLOOR_FLAGS.includes(f));
     for (const f of flags) {
-      if (!f.startsWith("floor:")) continue;
+      if (!f.startsWith("floor:") || (exempt && !lateKeepsFloor(f.slice(6), flags))) continue;
       const def = floors[f.slice(6)];
       if (!def) continue;
       const value = def.undisclosed != null && num(raw.magnitude_usd) == null ? def.undisclosed : def.floor;

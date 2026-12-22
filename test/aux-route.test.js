@@ -151,7 +151,9 @@ test("the committed aux-sources.json agrees with covered.json and the spec's spo
   // Canadian drone watch for DPRO (Dec 18 2026): +3 filtered News Centre department feeds (rss_filtered) and +4 filtered
   // Government of Canada notice files and indexes (CanadaBuys awards and tenders, Maple Leaf, IDEaS), so 171. The six
   // Canadian rival firms' own channels are plain auxiliary names.
-  assert.equal(Object.values(aux.sources).filter((e) => e.coverage_subject).length, 171);
+  // DIU and DRPM RAS (Dec 22 2026): +drpm_ras_dvids, a DVIDS unit feed (rss_filtered), so 172; diu_solicitations is DIU's
+  // own channel, a plain auxiliary name.
+  assert.equal(Object.values(aux.sources).filter((e) => e.coverage_subject).length, 172);
   for (const key of ["pn_breakingdefense", "pn_defensescoop", "pn_defensenews_unmanned", "pn_wargov_news", "pn_wargov_releases"]) {
     assert.equal(aux.sources[key]?.coverage_program, true, `${key}: coverage_program on the auxiliary entry`);
     assert.equal(covered.counterparty[key]?.coverage_program, true, `${key}: coverage_program on the counterparty entry`);
