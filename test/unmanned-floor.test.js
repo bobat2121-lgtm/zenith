@@ -40,7 +40,7 @@ test("both rubrics write the ladders and the flag", () => {
 });
 
 test("both rubrics count a prize-challenge winner as an award; finalists and advancing teams are left as they were", () => {
-  const line = (md) => { const m = /^- \*\*Prize-challenge wins \(owner:2026-12-22, raise-only\):\*\*.*$/m.exec(md); assert.ok(m); return m[0]; };
+  const line = (md) => { const m = /^- \*\*Prize-challenge wins \(raise-only\):\*\*.*$/m.exec(md); assert.ok(m); return m[0]; };
   for (const s of [line(CORE), line(AUX_RUBRIC)]) {
     assert.match(s, /a named winner of a government prize challenge or prize competition/);
     assert.match(s, /the software, autonomy or AI that runs them/);
