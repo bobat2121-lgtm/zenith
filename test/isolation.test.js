@@ -61,6 +61,7 @@ const NOT_WRITTEN = {
     "replay_run_versions", "replay_runs", "replays", "rubric_packs", "universe_entities"].map((t) => `core.${t}`),
   "other crons, longer texts or odd news": ["brief_days", "doc_cuts", "doc_texts", "grade_events", "grade_full_whys", "grade_submissions", "grader_texts", "incidents", "intake_unrouted", "ledger_checks",
     "push_events", "push_sends", "push_watch", "recall_filings", "recall_samples", "sec_seed_done", "sec_subsidiaries", "skip_triage"].map((t) => `core.${t}`),
+  "sources a copy adds by itself": ["added_sources", "ask_tested", "ask_words", "source_holders"].map((t) => `core.${t}`),
   "the main Zenith's collector": ["edgar_latest_matches", "item_matches", "ops_alerts", "register_state", "series_points", "site_structure_changes", "source_diagnostics", "universe_managed_config",
     "universe_managed_health"].map((t) => `mirror.${t}`),
 };
