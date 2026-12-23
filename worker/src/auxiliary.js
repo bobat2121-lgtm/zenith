@@ -20,7 +20,7 @@ import { BATCH, MAX_BATCHES, newsRows, newsRowsByIds, feedFields, getMeta, setMe
   coverageOwner, storedOwner, decideOnce, NOT_NAMED, markMirror } from "./ingest.js";
 import { routeNamedOn, namedTickers, nameText } from "./own-names.js";
 import { isOfficialRecord, tagLastSql, tagLastProbe, wideNetListSql } from "./records.js";
-import { LEFT_AT, claimLastKeys, isAdded, loadAdded, missesWords, onList } from "./source-lists.js"; // the sources a private copy added by itself
+import { LEFT_AT, claimLastKeys, isAdded, loadForIngest, missesWords, onList } from "./source-lists.js"; // the sources a private copy added by itself
 import { budgetSettings, fastPathCounter } from "./budget.js";
 // INTAKE_STALE_LINE, INTAKE_DEFAULTS: the 21-day late line and the no-ceiling budget values (intake-gates.js).
 import { gateEnv, staleLineOn } from "./intake-gates.js";
@@ -124,7 +124,7 @@ export async function ingestAux(env) {
 
 async function ingestNews(env) {
   markMirror(env);
-  const lists = await loadAdded(env); // a copy's added sources, read fresh; a failure leaves this ingest out and its cursor where it is
+  const lists = await loadForIngest(env); // a copy's added sources, read fresh; a failure leaves this ingest out and its cursor where it is
   const db = env.DB;
   const news = env.NEWS;
   const stored = await getMeta(db, "aux_nm_cursor");
@@ -148,7 +148,8 @@ async function ingestNews(env) {
   const on = routeNamedOn(env);
   const decide = await decideOnce(env);
   const stop = decide ? Number(await getMeta(db, "nm_cursor")) : null;
-  const named = { decide, on, stop: decide && Number.isFinite(stop) ? stop : null };
+  const stops = [decide && Number.isFinite(stop) ? stop : null, lists?.top ?? null].filter((n) => n !== null);
+  const named = { decide, on, stop: stops.length ? Math.min(...stops) : null };
   const main = await scanAux(db, news, { cursorKey: "aux_nm_cursor", cursor, muted, fastCap, dedupOn, budgets, lateLine, ...named });
   const subjects = await catchUp(db, news, main.cursor, "aux_cs_cursor", { muted, fastCap, dedupOn, budgets, lateLine, only: (route) => route.coverage_subject === true,
     decide, on });
@@ -380,8 +381,8 @@ async function storeAuxRows(db, news, routed, { cursor, hi, now, muted, fastCap,
   // Only http(s) links are ever shown in the feed. Precedence: bad_url, the
   // arrival gate, a muted source, then (phase 2) story_dup. The gate's skip
   // reason never depends on the fast-path cap.
-  // OWN_WORDS: an added source whose every holder asked for words, and the row holds none of them (source-lists.js). Only here:
-  // a row that names a covered company is on Coverage, whatever its words.
+  // OWN_WORDS: a source whose every holder asked for words, and the row holds none of them and names no covered company
+  // (source-lists.js missesWords).
   const skipOf = (r, gate) => (!isHttpUrl(r.url) ? "bad_url" : gate.reason || (muted.has(r.source_key) ? "muted_source" : missesWords(r) ? OWN_WORDS : null));
   const pipeOf = (route) => route.gate_pipeline || "aux";
   // Phase 2: exact-key story dedup (story.js), scoped by entity, with the

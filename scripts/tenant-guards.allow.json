@@ -48,6 +48,7 @@
     "ops-health.js": { "uses": 1 },
     "recall-standing.js": { "uses": 6 },
     "recommend.js": { "uses": 8 },
+    "source-lists.js": { "uses": 1 },
     "source-signals.js": { "uses": 20 },
     "views-page.js": { "uses": 1 }
   }

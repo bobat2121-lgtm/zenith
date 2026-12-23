@@ -17,6 +17,7 @@
 import COVERED from "./covered.json";
 import AUX from "./aux-sources.json";
 import { BUILD_COPY_ID } from "./copy-id.generated.js";
+import { namedTickers, nameText } from "./own-names.js";
 import { isWideNetSource, wideNetKeys } from "./records.js";
 import { termsOf } from "./terms.js";
 
@@ -62,11 +63,12 @@ const isAddedOutlet = (key) => added.has(key) && AUX.sources[key]?.status === "m
 export const claimLastKeys = () => [...wideNetKeys(), ...[...added.keys()].filter(isAddedOutlet).sort()];
 export const isClaimLast = (key) => isWideNetSource(key) || isAddedOutlet(key);
 
-// Whether a row is left out by the words asked for: every live holder of its source has live words, and none of them is
-// in the row's title or text. row: { source_key, title, body }.
+// Whether a row is left out by the words asked for: every live holder of its source has live words, none of them is in the
+// row's title or text, and the row names no covered company. The names are tested here too, because a source that only the
+// build's Auxiliary list knows never passes the Coverage test. row: { source_key, title, body }.
 export const missesWords = (row) => {
   const test = wordTests.get(row?.source_key);
-  return test ? !test(row) : false;
+  return test ? !test(row) && !namedTickers(nameText(row), COVERED.tickers).length : false;
 };
 
 export const auxEntry = (r) => ({ entity: r.entity, name: r.name, status: r.status_label, lane: r.lane,
@@ -132,6 +134,14 @@ export async function loadAdded(env, { maxAgeMs = 0, now = Date.now() } = {}) {
     left = { coverage: of(LEFT_AT.coverage), aux: of(LEFT_AT.aux) };
   }
   return { left };
+}
+// For an ingest: the list, and the last article the copy held before the list was read. The ingest stops there, on both
+// lists: a source is stored in added_sources before its first article can arrive, so every source up to that article is
+// known. One that came in later waits for the next ingest. -> null on the main Zenith; else { left, top }.
+export async function loadForIngest(env) {
+  if (!isCopy(env)) return null;
+  const top = Number((await env.NEWS.prepare("SELECT MAX(rowid) AS top FROM items").first())?.top) || 0;
+  return { ...await loadAdded(env), top };
 }
 // For a request: an older list is good enough, and a read that fails leaves the lists as they are.
 export async function loadAddedForPage(env) {

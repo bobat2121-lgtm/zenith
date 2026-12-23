@@ -254,6 +254,47 @@ test("words: an article without them goes to Coverage when it names a covered co
   assert.deepEqual(left.items.map((i) => [i.title, i.skip_reason, i.gradeable]), [["Nobody Corp hires a cook", "own_words", true]]);
 });
 
+test("words on a source that only the Auxiliary list knows: an article that names a covered company is taken without them", async () => {
+  const c = await start(), { requeueWords } = await c.imp("added-upkeep.js"), { auxRoute } = await c.imp("aux-route.js");
+  const kite = c.feed.DB.rows("SELECT source_key FROM subscriptions WHERE origin = 'onboarding'").map((r) => r.source_key).find((k) => auxRoute(k)?.entity_key === "example_kites");
+  assert.equal(c.lists.isMediaSource(kite), false);
+  hold(c, kite, { 0: ["radar order"] });
+  post(c, kite, "Testco opens a pier");
+  post(c, kite, "Example Kites in brief", { body: "In the text only: a pier for Testco." });
+  post(c, kite, "Example Kites hires a cook");
+  await c.tick();
+  const reasons = () => ["Testco opens a pier", "Example Kites in brief", "Example Kites hires a cook"].map((t) => { const p = placeOf(c, t); return [p.coverage, p.aux.state, p.aux.reason]; });
+  assert.deepEqual(reasons(), [[null, "pending", null], [null, "pending", null], [null, "skipped", "own_words"]]);
+  // One that was left out before goes back at the next change of words.
+  c.dbs.DB.exec("UPDATE aux_items SET state = 'skipped', skip_reason = 'own_words' WHERE title = 'Testco opens a pier'");
+  assert.equal(await requeueWords(c.env, kite), 1);
+  assert.equal(reasons()[0][1], "pending");
+});
+
+test("a source added while an ingest is under way: its articles wait for the next one, on both lists", async () => {
+  for (const [file, run, title] of [["ingest.js", "ingest", "Testco wins the race"], ["auxiliary.js", "ingestAux", "Nobody Corp wins the race"]]) {
+    const c = await start(), module = await c.imp(file), real = c.env.DB;
+    await c.tick();
+    const cursors = () => [Number(metaOf(c, "nm_cursor")), Number(metaOf(c, "aux_nm_cursor"))], was = cursors();
+    // Right after the list was read, another Worker adds the source and stores its first article.
+    let done = false;
+    const DB = { prepare: (s) => real.prepare(s), batch: async (l) => {
+      const r = await real.batch(l);
+      if (!done) {
+        done = true;
+        addSource(c);
+        c.dbs.NEWS.db.prepare("INSERT INTO items (pool_id, source_key, url, title, published, first_seen) VALUES (900001, ?, 'https://weekly.example.net/race', ?, ?, ?)").run(PRESS.source_key, title, ago(MIN), ago(MIN));
+      }
+      return r;
+    } };
+    await module[run]({ ...c.env, DB });
+    assert.ok(done);
+    assert.deepEqual([placeOf(c, title), cursors()], [{ coverage: null, aux: null }, was], run);
+    await c.tick();
+    assert.equal(placeOf(c, title)[run === "ingest" ? "coverage" : "aux"].state, "pending", run);
+  }
+});
+
 test("words only ever add: one holder without words takes everything, for a source of the first list too", async () => {
   const c = await start();
   const press = c.feed.DB.rows("SELECT source_key FROM subscriptions WHERE terms_json IS NULL AND lane = 'aux_private'")[0].source_key;

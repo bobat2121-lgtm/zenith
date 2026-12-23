@@ -16,7 +16,7 @@ import COVERED from "./covered.json";
 import AUX from "./aux-sources.json";
 import { MATCH, COVERED_NAMES } from "./rubric.generated.js";
 import { copyId } from "./copy-guard.js";
-import { LEFT_AT, isAdded, loadAdded, onList } from "./source-lists.js"; // the sources a private copy added by itself
+import { LEFT_AT, isAdded, loadForIngest, onList } from "./source-lists.js"; // the sources a private copy added by itself
 import { nowIso, isHttpUrl, routeCounterparty, phraseRegex, chunk, isArchiveCandidate, archiveGroupKey, archiveSeedGroups, arrivalGate, isSecItem } from "./lib.js";
 import { feedText, pdfLinkIn, isDocumentTitle, EXCERPT_CHARS } from "./excerpt.js";
 import { textClass, visibleBudgets } from "./text-class.js";
@@ -452,11 +452,11 @@ export function routeFor(r, cp, match = MATCH, media = MEDIA_MATCH, aux) {
 // traceUnrouted never throws (intake-trace.js), so the loop's own error propagates unchanged.
 export async function ingest(env) {
   markMirror(env);
-  const lists = await loadAdded(env); // a copy's added sources, read fresh; a failure leaves this ingest out and its cursor where it is
+  const lists = await loadForIngest(env); // a copy's added sources, read fresh; a failure leaves this ingest out and its cursor where it is
   const trace = traceOn(env) ? newTally(env) : null;
   let out, unrouted = 0;
   try {
-    out = await ingestWindows(env, trace);
+    out = await ingestWindows(env, trace, { end: lists?.top });
     if (lists && lists.left.coverage !== null) out = { ...out, added_again: await addedAgain(env, lists.left.coverage, out.cursor) };
   } finally {
     if (trace) unrouted = await traceUnrouted(env, trace, nowIso());
@@ -468,7 +468,7 @@ export async function ingest(env) {
 // the added sources for good. They are read once more from where it began (meta LEFT_AT.coverage) to the cursor, and the
 // ones that are not stored are stored as any other. The Auxiliary half follows when this one is done (auxiliary.js).
 async function addedAgain(env, from, end) {
-  const r = await ingestWindows(env, null, { from, end });
+  const r = await ingestWindows(env, null, { again: { from }, end });
   if (r.cursor < end && !r.empty) return { inserted: r.inserted, done: false };
   await env.DB.prepare("DELETE FROM meta WHERE key = ?1").bind(LEFT_AT.coverage).run();
   return { inserted: r.inserted, done: true };
@@ -485,8 +485,9 @@ async function notStoredYet(db, rows, from, to, now) {
   return again.filter((r) => { const a = aux.get(r.nm_rowid); return a?.state !== "graded" || a.band === "covered"; });
 }
 
-// again: { from, end } for the pass above; it has a position of its own and leaves the ingest's alone.
-async function ingestWindows(env, trace, again = null) {
+// end: the last article it may take in; none on the main Zenith.
+// again: { from } for the pass above; it has a position of its own and leaves the ingest's alone.
+async function ingestWindows(env, trace, { again = null, end = null } = {}) {
   const db = env.DB;
   const news = env.NEWS;
   let cursor = again ? again.from : Number(await getMeta(db, "nm_cursor"));
@@ -508,8 +509,8 @@ async function ingestWindows(env, trace, again = null) {
   const auxStores = (r) => auxRoute(r.source_key) != null && !coverageOwner(r, { on }).owns;
   for (let b = 0; b < MAX_BATCHES; b++) {
     // Find the window end first so the cursor can advance past unmatched rows.
-    const win = await news.prepare(`SELECT MAX(rowid) AS hi, COUNT(*) AS n FROM (SELECT rowid FROM items WHERE rowid > ?${again ? " AND rowid <= ?" : ""} ORDER BY rowid LIMIT ?)`)
-      .bind(...(again ? [cursor, again.end, BATCH] : [cursor, BATCH])).first();
+    const win = await news.prepare(`SELECT MAX(rowid) AS hi, COUNT(*) AS n FROM (SELECT rowid FROM items WHERE rowid > ?${end !== null ? " AND rowid <= ?" : ""} ORDER BY rowid LIMIT ?)`)
+      .bind(...(end !== null ? [cursor, end, BATCH] : [cursor, BATCH])).first();
     if (!win || win.hi == null) { empty = true; break; }
     const scannedRows = await newsRows(news, cursor, win.hi); // INTAKE_TRACE: the whole window, before the source filter
     const now = nowIso();
