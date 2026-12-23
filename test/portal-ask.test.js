@@ -430,7 +430,7 @@ test("PA-15: what was learned, in words", async () => {
   assert.equal(await say({}), "You gave no grade and no reason, so there is nothing to learn from yet.");
   assert.equal(await say({}, { why: "Ports" }), "Your reasons are kept as an example.");
   assert.equal(await say({ ASK_EXAMPLES: "off" }, G), "Saved. Zenith's grader does not use it yet.");
-  assert.equal(await say({ ASK_EXAMPLES: "off", OWNER_NUMBER: "alternate" }, G, { score: 60 }), "Saved. Your grader starts using it when your grade-number trial is over.");
+  assert.equal(await say({ ASK_EXAMPLES: "off", OWNER_NUMBER: "alternate" }, G, { score: 75 }), "Saved. Your grader starts using it when your grade-number trial is over.");
   assert.equal(await say({ OWNER_GRADES: "off" }, G), "Not used yet.");
   assert.equal(await say({}, G), "Normally by 1:10 PM.");
   assert.equal(await say({}, G, { score: 60 }), "Normally by 12:10 PM.");
