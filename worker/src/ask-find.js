@@ -90,7 +90,8 @@ const attr = (tag, name) => { const m = new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]
 const tagsOf = (html, name) => String(html ?? "").match(new RegExp(`<${name}\\b[^>]{0,2000}>`, "gi")) ?? [];
 const metaOf = (html, prop) => { const t = tagsOf(html, "meta").find((x) => [attr(x, "property"), attr(x, "name")].some((v) => v.toLowerCase() === prop)); return t ? attr(t, "content") : ""; };
 const canonicalOf = (html) => { const t = tagsOf(html, "link").find((x) => attr(x, "rel").toLowerCase() === "canonical"); return t ? attr(t, "href") : ""; };
-const titleOf = (html) => metaOf(html, "og:title") || decodeEntities(/<title[^>]*>([^<]{1,400})/i.exec(String(html ?? ""))?.[1] ?? "").trim();
+// Its headline, without the site's name that often ends it ("Headline | Site").
+const titleOf = (html) => (metaOf(html, "og:title") || decodeEntities(/<title[^>]*>([^<]{1,400})/i.exec(String(html ?? ""))?.[1] ?? "").trim()).replace(/(\S)\s+[|\u2013\u2014-]\s+[^|\u2013\u2014]{1,60}$/u, "$1");
 const isComments = (text) => /\bcomments?\b/i.test(text);
 const site = (host) => registrableDomain(host);
 const known = (list, host) => list.includes(site(host)) || list.includes(String(host).toLowerCase());
@@ -282,7 +283,7 @@ export async function findPlaces(article, { fetchImpl = fetch, sec = false, file
   // The agency goes into an address, so it is one that the public page names.
   const agency = page ? AGENCIES.find(([, , domain]) => onHost(new URL(page.url).hostname, domain)) ?? AGENCIES.find(([, name]) => holds(decodeEntities(page.html), name)) : null;
   if (agency) {
-    const [slug, name] = agency, word = asked ? `&conditions%5Bterm%5D=${encodeURIComponent(`"${asked}"`)}` : "";
+    const [slug, name] = agency, word = companies.length ? `&conditions%5Bterm%5D=${encodeURIComponent(`"${companies[0].name}"`)}` : "";
     await put("federal", { endpoint: `${FEDERAL}?conditions%5Bagencies%5D%5B%5D=${slug}${word}&order=newest`, name: `${name} notices`, entity: entityFor(name).entity_key, status_label: "program", official: 1, lane: "aux_public" });
   }
   if (start) await website(page ?? { url: start.href, html: "" });

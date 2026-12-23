@@ -112,7 +112,9 @@ test("a government story gives a search of federal notices, and the agency's own
   const federal = story.places.find((p) => p.step === "federal");
   assert.equal(federal.source.endpoint, "https://www.federalregister.gov/api/v1/documents.rss?conditions%5Bagencies%5D%5B%5D=federal-aviation-administration&conditions%5Bterm%5D=%22Quorvane%20Robotics%22&order=newest");
   assert.deepEqual([federal.source.lane, federal.status_label, federal.official], ["aux_public", "program", 1]);
-  const url = "https://www.faa.gov/newsroom/radar-rule", own = await find({ [url]: pageOf({ head: link("/rss.xml") }) }, { ...ARTICLE, url });
+  const url = "https://www.faa.gov/newsroom/radar-rule", nameless = await find({ [url]: pageOf({ title: "Radar rule | Federal Aviation Administration" }) }, { url, title: "x", text: "y" });
+  assert.equal(nameless.places[0].source.endpoint, "https://www.federalregister.gov/api/v1/documents.rss?conditions%5Bagencies%5D%5B%5D=federal-aviation-administration&order=newest", "no company on file: the agency alone");
+  const own = await find({ [url]: pageOf({ head: link("/rss.xml") }) }, { ...ARTICLE, url });
   assert.deepEqual(own.places.map((p) => [p.step, p.source.lane]), [["federal", "aux_public"], ["site", "program"], ["list", "program"]]);
 });
 
@@ -149,7 +151,7 @@ test("only names on file and words of the public page go into an address", async
   const secret = { title: "Memorandum Zanzibar", text: "Zanzibar memorandum about Quorvane Robotics and the Federal Aviation Administration", reasons: "Because of Project Halcyon" };
   const none = await find({}, { ...secret, url: null });
   assert.deepEqual([none.places, none.asked], [[], []], "a pasted text without an address asks nobody");
-  const plain = pageOf({ title: "Harbor buys lighthouse equipment", head: WP + link("/feed/") }).replace("Quorvane Robotics said a harbor bought its radar.", "The harbor paid.");
+  const plain = pageOf({ title: "Harbor buys lighthouse equipment - Extraordinarily Daily", head: WP + link("/feed/") }).replace("Quorvane Robotics said a harbor bought its radar.", "The harbor paid.");
   const pasted = await find({ [ARTICLE.url]: plain }, { ...secret, url: ARTICLE.url });
   const all = JSON.stringify([pasted.asked, pasted.places.map((p) => p.source)]);
   assert.doesNotMatch(all, /zanzibar|memorandum|halcyon|aviation/i);
