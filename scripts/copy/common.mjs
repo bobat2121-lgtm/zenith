@@ -10,6 +10,7 @@
 //   push-keys.local.json the keys of its phone alerts, likewise (secrets.mjs)
 //   out/                 what the scripts make: pool-rows.json, subscriptions.json, build/, manifest.json
 //   deploys.jsonl        one line a deploy or rollback, which rollback.mjs reads
+//   steps.jsonl          the finished steps of add-analyst.mjs
 //   packs/<time>/        each good set of lists that went live, the last one being what publish.mjs compares with
 //   publishes.jsonl      one line a publish
 // Every script needs --copy=<id> and --folder=<dir> and has no default for either. Those that reach Cloudflare only
@@ -158,6 +159,13 @@ function neighbours({ folder, config }, deployed) {
 }
 // Stops when the SEC rate of everyone together would pass the limit, or the tick minute is another copy's.
 export const checkNeighbours = (opened, { deployed = false } = {}) => checkRoom(neighbours(opened, deployed));
+// A tick minute for a new copy in this folder, which has no copy.json yet: the first that no other copy has, or, from the
+// fifth copy on, the one that the fewest have.
+export function freeMinute(folder) {
+  const used = neighbours({ folder, config: { copy: null, worker: null, switches: {}, tick_offset_min: null } }, false).map((c) => c.offset);
+  const count = (o) => used.filter((u) => u === o).length;
+  return [1, 2, 3, 4].reduce((a, b) => (count(b) < count(a) ? b : a));
+}
 // The same for a list as neighbours() gives it, the copy that asks first: { rate, copies }, or a Stop.
 export function checkRoom(all) {
   const rate = 1000 / MAIN_SEC_GAP_MS + 1000 / POOL_SEC_GAP_MS + all.reduce((n, c) => n + 1000 / c.gap, 0);

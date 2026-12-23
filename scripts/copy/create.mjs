@@ -26,7 +26,7 @@ import { seal } from "./seal.mjs";
 import { SECRETS_FILE, deploy } from "./deploy.mjs";
 import { PUSH_KEYS, SECRETS, allSecrets, makePushKeys, makeTokens, sharedValue } from "./secrets.mjs";
 
-const saveConfig = ({ folder, config }) => writeFileSync(join(folder, "copy.json"), jsonText(config));
+export const saveConfig = ({ folder, config }) => writeFileSync(join(folder, "copy.json"), jsonText(config));
 
 // What a new copy's analyst has from the first day: phone alerts, a grade of their own on an article, and their raises
 // taken as examples. They go into copy.json, once, with the Worker's name; a value that is already there stays.
