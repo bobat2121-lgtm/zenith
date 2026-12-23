@@ -1,7 +1,7 @@
 # The config of a private copy of Zenith. scripts/copy/build.mjs fills the {{places}} and writes the result into the
 # copy's own build folder; nothing is ever deployed from this file. Every address, id and setting of a copy is its own:
 # never put the main Worker's name or database ids here.
-name = "zenith-{{COPY}}"
+name = "{{WORKER}}"
 main = "src/main.js"
 compatibility_date = "2026-07-09"
 workers_dev = true

@@ -16,6 +16,8 @@ export * from "./copy-dbs.js";
 export const START = "2026-12-15T12:00:00.000Z";
 export const COMMIT = "c".repeat(40);
 const FIXTURES = join(REPO, "test", "fixtures", "copies");
+// The names of their Workers, as their copy.json has them.
+export const WORKERS = Object.freeze({ a00: "zn-0a0b0c0d0e0f", a99: "zn-1a1b1c1d1e1f" });
 
 const made = [];
 export const tempDir = (name = "zenith-copy-") => { const d = mkdtempSync(join(tmpdir(), name)); made.push(d); return d; };

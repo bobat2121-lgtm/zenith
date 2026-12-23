@@ -43,7 +43,7 @@ async function quiet(fn) {
 }
 const call = (w, env, method, path, token = TOKENS.ADMIN_TOKEN) => w.fetch(new Request(`${BASE}${path}`, { method, headers: { authorization: `Bearer ${token}` },
   ...(method === "POST" ? { body: "{}" } : {}) }), env, CTX);
-const copyEnv = (dbs, over = {}) => ({ ...TOKENS, ...dbs, COPY_ID: "a00", TICK_OFFSET_MIN: "1", MINUTE_TICK: "on", ...over });
+const copyEnv = (dbs, over = {}) => ({ ...TOKENS, ...dbs, COPY_ID: "a00", TICK_OFFSET_MIN: "1", MINUTE_TICK: "on", WORKER_NAME: "zn-0a0b0c0d0e0f", ...over });
 
 // --- The copy refuses ----------------------------------------------------------------------------------------------
 const a00 = () => copyDbs("a00"), a99 = () => copyDbs("a99");
@@ -101,8 +101,11 @@ test("copy guard: a right copy answers, names itself on /health only, and reads 
   const env = copyEnv({ DB: watched(d.DB), NEWS: watched(d.NEWS) });
   const health = await call(guarded, env, "GET", "/health");
   assert.equal(health.status, 200);
-  assert.equal(health.headers.get(COPY_HEADER), "a00");
-  assert.equal((await health.json()).ok, true);
+  assert.equal(health.headers.get(COPY_HEADER), "zn-0a0b0c0d0e0f");
+  const body = await health.json();
+  assert.equal(body.ok, true);
+  assert.doesNotMatch(JSON.stringify([[...health.headers], body]), /\ba00\b/, "a public answer never says which copy it is");
+  assert.equal((await call(guarded, { ...env, WORKER_NAME: undefined }, "GET", "/health")).headers.get(COPY_HEADER), null);
   const stats = await call(guarded, env, "GET", "/v1/stats");
   assert.equal(stats.status, 200);
   assert.equal(stats.headers.get(COPY_HEADER), null);

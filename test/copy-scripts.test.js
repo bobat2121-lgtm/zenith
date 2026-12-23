@@ -8,7 +8,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSyn
 import { join } from "node:path";
 import { checkNeighbours, checkRoom, dbNames, jsonText, mainValues, openCopy, wranglerFor } from "../scripts/copy/common.mjs";
 import { buildCopy } from "../scripts/copy/build.mjs";
-import { TOKENS, create, makeTokens } from "../scripts/copy/create.mjs";
+import { TOKENS, create, makeTokens, makeWorkerName } from "../scripts/copy/create.mjs";
 import { deploy } from "../scripts/copy/deploy.mjs";
 import { main as migrateMain } from "../scripts/copy/migrate.mjs";
 import { main as sealMain, sealSql } from "../scripts/copy/seal.mjs";
@@ -16,7 +16,7 @@ import { main as rollbackMain, rollback } from "../scripts/copy/rollback.mjs";
 import { main as feedAdmit } from "../scripts/copy/feed-admit.mjs";
 import { addRow, binding, feedDb, feedEnv, iso, sha } from "./helpers/feed.js";
 import { FakeD1 } from "./helpers/worker-env.js";
-import { FAKE_TOKENS, builtCopy, copyFolder, dropTemp, editJson, identitySql, sealRow, tempDir, varsOf, worktreeFiles } from "./helpers/copies.js";
+import { FAKE_TOKENS, builtCopy, copyFolder, dropTemp, editJson, identitySql, sealRow, tempDir, WORKERS, varsOf, worktreeFiles } from "./helpers/copies.js";
 
 after(dropTemp);
 
@@ -69,18 +69,18 @@ function cloud({ faults = {} } = {}) {
       if (args.includes("--secrets-file")) c.secrets = { ...c.secrets, ...JSON.parse(readFileSync(opt(args, "--secrets-file"), "utf8")) };
       const toml = readFileSync(join(cwd, "wrangler.toml"), "utf8");
       const v = { id: uuid(++c.uploads), tag: opt(args, "--tag"), vars: varsOf(join(cwd, "..")), secrets: { ...c.secrets }, dbIds: [...toml.matchAll(/^database_id = "(.*)"$/gm)].map((m) => m[1]),
-        rubric: /RUBRIC_VERSION = "([^"]+)"/.exec(readFileSync(join(cwd, "src", "rubric.generated.js"), "utf8"))[1], copy: /^COPY_ID = "(.*)"$/m.exec(toml)[1] };
+        rubric: /RUBRIC_VERSION = "([^"]+)"/.exec(readFileSync(join(cwd, "src", "rubric.generated.js"), "utf8"))[1], worker: /^name = "(.*)"$/m.exec(toml)[1] };
       c.versions.push(v);
       return v;
     },
-    "deploy": (args, cwd) => { c.live = c.handlers.upload(args, cwd).id; c.triggers++; return ok(`Uploaded\n  https://zenith-a00.example.workers.dev\n`); },
+    "deploy": (args, cwd) => { c.live = c.handlers.upload(args, cwd).id; c.triggers++; return ok(`Uploaded\n  https://${c.versions.at(-1).worker}.example.workers.dev\n`); },
     "versions deploy": (args) => {
       const tagged = c.versions.filter((v) => v.tag === opt(args, "--version-tag"));
       if (tagged.length !== 1) return bad(`Tag matches ${tagged.length} versions`); // as Wrangler does
       c.live = tagged[0].id;
       return ok("started");
     },
-    "triggers deploy": () => { c.triggers++; return ok("  https://zenith-a00.example.workers.dev\n  schedule: * * * * *"); },
+    "triggers deploy": () => { c.triggers++; return ok(`  https://${c.versions.at(-1).worker}.example.workers.dev\n  schedule: * * * * *`); },
     "rollback": (args) => { c.live = args[1]; return ok("rolled back"); },
   };
   const nameOf = (args) => Object.keys(c.handlers).filter((h) => h === args.slice(0, h.split(" ").length).join(" ")).sort((a, b) => b.length - a.length)[0];
@@ -95,14 +95,14 @@ function cloud({ faults = {} } = {}) {
   c.fetch = async (url) => {
     if (!String(url).endsWith("/health")) throw new Error("only /health");
     const v = c.versions.find((x) => x.id === c.live);
-    return new Response(JSON.stringify({ ok: true, rubric_version: v.rubric }), { headers: { "x-zenith-copy": v.copy, "content-type": "application/json" } });
+    return new Response(JSON.stringify({ ok: true, rubric_version: v.rubric }), { headers: { "x-zenith-copy": v.vars.WORKER_NAME, "content-type": "application/json" } });
   };
   c.names = () => c.calls.map(({ cmd }) => nameOf(cmd));
   return c;
 }
 const ioFor = (c, over = {}) => { const lines = []; return { lines, log: (l) => lines.push(l), run: c.run, fetch: c.fetch, sleep: async () => {}, apply: true, ...over }; };
 const buildStep = (opened, over = {}) => () => buildCopy(opened, { files: worktreeFiles(), commit: COMMIT, ...over });
-const bare = (copy = "a00", opts = {}) => copyFolder(copy, { ...opts, edit: (d) => { editJson(join(d, "copy.json"), (j) => { j.core_db_id = null; j.mirror_db_id = null; }); opts.edit?.(d); } });
+const bare = (copy = "a00", opts = {}) => copyFolder(copy, { ...opts, edit: (d) => { editJson(join(d, "copy.json"), (j) => { delete j.worker; j.core_db_id = null; j.mirror_db_id = null; }); opts.edit?.(d); } });
 const deploysOf = (folder) => readFileSync(join(folder, "deploys.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
 
 // A copy made by create.mjs, once, and reused: { c, folder, opened }.
@@ -134,7 +134,9 @@ test("create: from nothing to a running copy, in order, each command inside the 
     if (cmd[0] === "d1" && cmd[1] === "execute") assert.ok(Object.values(dbNames("a00")).includes(cmd[2]), "a database is named in full");
   }
   assert.deepEqual([opened.config.core_db_id, opened.config.mirror_db_id], [c.dbs.get("zenith-a00-db").id, c.dbs.get("zenith-a00-news").id]);
-  assert.equal(opened.config.origin, "https://zenith-a00.example.workers.dev");
+  assert.match(opened.config.worker, /^zn-[0-9a-f]{12}$/);
+  assert.equal(opened.config.origin, `https://${opened.config.worker}.example.workers.dev`);
+  assert.ok(io.lines.includes(`the Worker's name: ${opened.config.worker}`));
   for (const [kind, name] of Object.entries(dbNames("a00"))) assert.deepEqual({ ...c.dbs.get(name).db.rows("SELECT copy_id, kind FROM copy_identity")[0] }, { copy_id: "a00", kind });
   const meta = Object.fromEntries(c.dbs.get("zenith-a00-db").db.rows("SELECT key, value FROM meta").map((r) => [r.key, r.value]));
   assert.deepEqual([meta.nm_cursor, meta.aux_nm_cursor, meta.aux_cs_cursor, meta.aux_rv_cursor], ["0", "0", "done", "done"]);
@@ -182,6 +184,20 @@ test("create: a database that is another copy's, or not the one in copy.json, st
   const other = copyFolder("a00"); // its copy.json has ids that Cloudflare does not
   const o = openCopy({ copy: "a00", folder: other });
   await assert.rejects(create(o, ioFor(c), { repo, build: buildStep(o) }), /another id than Cloudflare/);
+});
+
+test("create: the Worker's name is made once, differs from copy to copy, and one taken over from another copy's folder stops", async () => {
+  const { folder, opened } = await created();
+  const other = openCopy({ copy: "a99", folder: bare("a99") });
+  assert.deepEqual([makeWorkerName(opened), makeWorkerName(other), makeWorkerName(other)], [false, true, false]);
+  assert.notEqual(other.config.worker, opened.config.worker);
+  assert.equal(openCopy({ copy: "a99", folder: other.folder }).config.worker, other.config.worker, "kept in copy.json");
+  const beside = join(folder, "..", "a99");
+  mkdirSync(beside);
+  writeFileSync(join(beside, "copy.json"), jsonText({ copy: "a99", worker: opened.config.worker, tick_offset_min: 2, switches: {} }));
+  const c = cloud(), copied = { copy: "a99", folder: beside, config: openCopy({ copy: "a99", folder: beside }, { needSources: false }).config };
+  await assert.rejects(create(copied, ioFor(c), { repo }), /names the Worker of a00: every copy has its own/);
+  assert.deepEqual(c.calls, []);
 });
 
 test("create: the SEC rate and the tick minute must fit beside the main Zenith, the pool and the other copies", () => {
@@ -294,7 +310,7 @@ test("without --apply nothing runs: every script prints its commands and changes
   appendFileSync(join(b.folder, "deploys.jsonl"), `${JSON.stringify({ before: uuid(1), after: uuid(2) })}\n`);
   const r = io();
   await rollback(b.opened, r);
-  assert.ok(r.lines.some((l) => l.includes(`wrangler rollback ${uuid(1)} --name zenith-a00`)));
+  assert.ok(r.lines.some((l) => l.includes(`wrangler rollback ${uuid(1)} --name ${WORKERS.a00}`)));
 });
 
 test("seal and migrate: each needs the right rows first", async () => {
@@ -355,7 +371,7 @@ test("deploy: error 10013: the uploaded version is started by its tag, then the 
   const at = names.indexOf("deploy");
   assert.deepEqual(names.slice(at, at + 3), ["deploy", "versions deploy", "triggers deploy"]);
   const tag = c.versions.at(-1).tag;
-  assert.deepEqual(c.calls[at + 1].cmd, ["versions", "deploy", "--version-tag", tag, "--name", "zenith-a00", "--yes"]);
+  assert.deepEqual(c.calls[at + 1].cmd, ["versions", "deploy", "--version-tag", tag, "--name", opened.config.worker, "--yes"]);
   assert.equal(c.triggers, triggers + 1);
   assert.equal(c.live, c.versions.at(-1).id);
 });
@@ -403,9 +419,9 @@ test("deploy: a live Worker that is not the build is named, value for value", as
 
 test("deploy: a live Worker that does not name this copy on /health runs without its guard, and deploy stops", async () => {
   const { c, opened } = await created();
-  for (const [name, said] of [[null, "none"], ["a99", "a99"]]) {
+  for (const [name, said] of [[null, "none"], [WORKERS.a99, WORKERS.a99], ["a00", "a00"]]) {
     const io = ioFor({ ...c, fetch: async (url) => { const r = await c.fetch(url); const headers = new Headers(r.headers); headers.delete("x-zenith-copy"); if (name) headers.set("x-zenith-copy", name); return new Response(r.body, { status: 200, headers }); } });
-    await assert.rejects(deploy(opened, io, { repo }), new RegExp(`/health is not right after 6 tries: status 200, copy ${said}, rubric r-`));
+    await assert.rejects(deploy(opened, io, { repo }), new RegExp(`/health is not right after 6 tries: status 200, Worker ${said}, rubric r-`));
   }
   // The same entry is refused before that: in a build whose commit has another one.
   const index = { "worker/wrangler.copy.template.toml": Buffer.from(String(worktreeFiles()["worker/wrangler.copy.template.toml"]).replace('main = "src/main.js"', 'main = "src/index.js"')) };

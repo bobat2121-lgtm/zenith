@@ -3,7 +3,7 @@
 // Without --apply it prints what it would do and changes nothing, in the folder or anywhere else. With it:
 //   1. the copy's SEC rate and tick minute fit beside the main Zenith and every other copy in the folder above, and a
 //      token file that is already there is this copy's own;
-//   2. two databases, their ids into copy.json;
+//   2. the random name of its Worker and two databases, the name and their ids into copy.json;
 //   3. the build (build.mjs: the config needs the ids);
 //   4. five tokens into secrets.local.json, made here and never printed (a file from before the fifth gains it);
 //   5. both databases migrated, then sealed as this copy's;
@@ -14,7 +14,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { COPY_RE, REPO, Stop, checkBuild, checkNeighbours, dbNames, identityOf, jsonOf, jsonText, liveVersion, openCopy, parseArgs, requireSealed, runScript,
-  sha256, wranglerFor } from "./common.mjs";
+  sha256, workerName, wranglerFor } from "./common.mjs";
 import { buildFromCommit } from "./build.mjs";
 import { migrate } from "./migrate.mjs";
 import { seal } from "./seal.mjs";
@@ -23,6 +23,14 @@ import { deploy } from "./deploy.mjs";
 // OPS_TOKEN lets the alarm checker (ops/) ask this copy how it is doing. It came later than the other four.
 export const TOKENS = ["ADMIN_TOKEN", "GRADER_TOKEN", "APP_TOKEN", "FEED_TOKEN", "OPS_TOKEN"];
 const FIRST_FOUR = TOKENS.slice(0, 4);
+
+// The copy's Worker name, made once and kept in copy.json.
+export function makeWorkerName({ folder, config }) {
+  if (config.worker) return false;
+  config.worker = `zn-${randomBytes(6).toString("hex")}`;
+  writeFileSync(join(folder, "copy.json"), jsonText(config));
+  return true;
+}
 
 // Both databases, found by name or made, with their ids in copy.json.
 function databases(opened, wrangler, log) {
@@ -67,7 +75,7 @@ export function checkOwnTokens(opened, wrangler) {
     const theirs = new Set(tokenHashes(join(above, name), `${name}/${SECRETS}`));
     if (mine.some((h) => theirs.has(h))) throw new Stop(`${SECRETS} holds a token of ${name}: every copy has its own five. If this folder was copied from ${name}'s, delete the file here`);
   }
-  if (!(config.core_db_id && config.mirror_db_id) && liveVersion(wrangler, copy) === null) throw new Stop(`${SECRETS} is there, but copy.json has no database ids and ${copy} was never deployed: the file is not this copy's, so delete it`);
+  if (!(config.core_db_id && config.mirror_db_id) && (!config.worker || liveVersion(wrangler, config) === null)) throw new Stop(`${SECRETS} is there, but copy.json has no database ids and ${copy} was never deployed: the file is not this copy's, so delete it`);
 }
 
 // The copy's tokens, made once. 43 characters each (256 random bits). Never printed. A file that holds exactly the first
@@ -101,6 +109,8 @@ export async function create(opened, io, { ref = "HEAD", empty = false, repo = R
   const wrangler = wranglerFor(opened, io);
 
   checkOwnTokens(opened, early);
+  if (!io.apply) { if (!config.worker) io.log("  (make the Worker's name)"); }
+  else if (makeWorkerName(opened)) io.log(`the Worker's name: ${workerName(config)}`);
   databases(opened, early, io.log);
   if (!io.apply) return plan(opened, wrangler, io);
 

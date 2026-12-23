@@ -36,7 +36,7 @@ export function said(record) {
     grades, labels, audit: history?.audit ?? null });
 }
 
-// first, second: { copy, origin, secrets, tickers }. -> { passed, failed, results: [{ name, ok, why }] }.
+// first, second: { copy, worker, origin, secrets, tickers }. -> { passed, failed, results: [{ name, ok, why }] }.
 export async function isolationLive({ first, second, fetch, sleep, waitMs = WAIT_S * 1000, word = `isolation${randomBytes(6).toString("hex")}` }) {
   const results = [];
   const check = async (name, fn) => {
@@ -56,7 +56,7 @@ export async function isolationLive({ first, second, fetch, sleep, waitMs = WAIT
     both = (await check(`${side.copy} answers as itself`, async () => {
       const r = await get(side, "/health");
       await r.arrayBuffer();
-      return r.status === 200 && r.headers.get("x-zenith-copy") === side.copy ? null : `${r.status}: no token was sent to either copy and no other check was made`;
+      return r.status === 200 && r.headers.get("x-zenith-copy") === side.worker ? null : `${r.status}: no token was sent to either copy and no other check was made`;
     })) && both;
   }
   if (!both) return done();
@@ -133,13 +133,13 @@ export async function main(argv, io) {
   const wait = args.wait === undefined ? WAIT_S : Number(args.wait);
   if (!Number.isInteger(wait) || wait < 60 || wait > 3600) throw new Stop("--wait must be 60 to 3600 seconds");
   const side = (copy, folder) => {
-    const c = openCopy({ copy, folder }), origin = String(c.config.origin ?? "").replace(/\/+$/, "");
+    const c = openCopy({ copy, folder }), worker = workerName(c.config), origin = String(c.config.origin ?? "").replace(/\/+$/, "");
     if (!origin) throw new Stop(`${copy}: no address: copy.json has no origin yet`);
-    if (!isOwnAddress(origin, copy)) throw new Stop(`${copy}: copy.json's origin is not its own address: it must be https://${workerName(copy)}.<...>`);
+    if (!isOwnAddress(origin, worker)) throw new Stop(`${copy}: copy.json's origin is not its own address: it must be https://${worker}.<...>`);
     let secrets;
     try { secrets = JSON.parse(readFileSync(join(c.folder, "secrets.local.json"), "utf8")); } catch { throw new Stop(`${copy}: secrets.local.json is missing or not valid JSON`); }
     if (TOKENS.some((t) => typeof secrets[t] !== "string")) throw new Stop(`${copy}: secrets.local.json does not hold the copy's tokens`);
-    return { copy, origin, secrets, tickers: [...new Set((c.sources ?? []).filter((r) => r.list === "covered").map((r) => r.ticker))].sort() };
+    return { copy, worker, origin, secrets, tickers: [...new Set((c.sources ?? []).filter((r) => r.list === "covered").map((r) => r.ticker))].sort() };
   };
   const first = side(args.copy, args.folder), second = side(args.with, args["with-folder"]);
   const { passed, failed, results } = await isolationLive({ first, second, fetch: io.fetch, sleep: io.sleep, waitMs: wait * 1000 });

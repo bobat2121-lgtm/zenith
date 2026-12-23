@@ -6,12 +6,12 @@ import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { isOwnAddress, mainLabels, main as smokeMain, pageProblems, smoke } from "../scripts/copy/smoke.mjs";
-import { FAKE_TOKENS, builtCopy, copyDbs, dropTemp, editJson, loadBuilt, varsOf } from "./helpers/copies.js";
+import { FAKE_TOKENS, WORKERS, builtCopy, copyDbs, dropTemp, editJson, loadBuilt, varsOf } from "./helpers/copies.js";
 
 import { addRow, binding, feedEnv, seedAt, subscribe, TOKENS as FEED_TOKENS } from "./helpers/feed.js";
 
 after(dropTemp);
-const ORIGIN = "https://zenith-a00.example.workers.dev";
+const ORIGIN = "https://zn-0a0b0c0d0e0f.example.workers.dev";
 const MIN = 60_000;
 const ago = (ms) => new Date(Date.now() - ms).toISOString();
 const etDate = (ms) => new Date(ms).toLocaleDateString("en-CA", { timeZone: "America/New_York" });
@@ -128,7 +128,7 @@ test("a running copy: no page shows a segment name or a company of the main Zeni
   assert.ok(shown.some((l) => /shows the label/.test(l)), "the same look finds the labels");
 });
 
-const smokeOf = (c, over = {}) => smoke({ copy: "a00", origin: ORIGIN, secrets: FAKE_TOKENS, manifest: c.b.manifest, tickers: ["TST", "TSX"], fetch: c.fetch, ...over });
+const smokeOf = (c, over = {}) => smoke({ worker: WORKERS.a00, origin: ORIGIN, secrets: FAKE_TOKENS, manifest: c.b.manifest, tickers: ["TST", "TSX"], fetch: c.fetch, ...over });
 const failed = (r) => r.results.filter((x) => !x.ok).map((x) => x.name);
 const withEnv = (c, over) => ({ ...c, fetch: async (url, init) => { const ctx = ctxOf(); return (await quietly(async () => { const r = await c.worker.fetch(new Request(url, init), { ...c.env, ...over }, ctx); await ctx.settled(); return r; })).out; } });
 
@@ -186,7 +186,7 @@ test("smoke: a feed that refuses the copy, one that stopped, and a source the ru
 test("smoke: an address that does not answer as this copy gets no token, in any form", async () => {
   const body = JSON.stringify({ ok: true, rubric_version: a00.b.manifest.rubric_version });
   for (const [what, answer] of [
-    ["another copy", () => new Response(body, { headers: { "x-zenith-copy": "a99" } })], ["no copy at all", () => new Response(body)], ["a page", () => new Response("<html>")],
+    ["another copy", () => new Response(body, { headers: { "x-zenith-copy": WORKERS.a99 } })], ["a copy id", () => new Response(body, { headers: { "x-zenith-copy": "a00" } })], ["no copy at all", () => new Response(body)], ["a page", () => new Response("<html>")],
     ["a refusal", () => new Response("{}", { status: 503 })], ["nothing", () => { throw new TypeError("fetch failed"); }],
   ]) {
     const asked = [];
@@ -197,9 +197,9 @@ test("smoke: an address that does not answer as this copy gets no token, in any 
 });
 
 test("smoke: an address is the copy's own by its host, or this computer", () => {
-  for (const o of [ORIGIN, "https://zenith-a00.example.com", "http://localhost:8787", "http://127.0.0.1:8787", "http://localhost"]) assert.ok(isOwnAddress(o, "a00"), o);
-  for (const o of ["https://zenith-a99.example.workers.dev", "https://example.com", "https://zenith-a00", "https://zenith-a001.example.com", "http://zenith-a00.example.com", "https://x.example.com/zenith-a00.example.com",
-    "https://zenith-a00.example.com@example.org", "https://zenith-a00.example.com/p", "https://zenith-a00.example.com:8443", "http://localhost.example.com", "https://my-zenith-a00.example.com", ""]) assert.ok(!isOwnAddress(o, "a00"), o);
+  for (const o of [ORIGIN, "https://zn-0a0b0c0d0e0f.example.com", "http://localhost:8787", "http://127.0.0.1:8787", "http://localhost"]) assert.ok(isOwnAddress(o, WORKERS.a00), o);
+  for (const o of ["https://zn-1a1b1c1d1e1f.example.workers.dev", "https://example.com", "https://zn-0a0b0c0d0e0f", "https://zenith-a00.example.workers.dev", "https://zn-0a0b0c0d0e0f1.example.com", "http://zn-0a0b0c0d0e0f.example.com", "https://x.example.com/zn-0a0b0c0d0e0f.example.com",
+    "https://zn-0a0b0c0d0e0f.example.com@example.org", "https://zn-0a0b0c0d0e0f.example.com/p", "https://zn-0a0b0c0d0e0f.example.com:8443", "http://localhost.example.com", "https://my-zn-0a0b0c0d0e0f.example.com", ""]) assert.ok(!isOwnAddress(o, WORKERS.a00), o);
 });
 
 test("smoke.mjs: prints checks and counts, never a token, and sends tokens over https only", async () => {
@@ -209,8 +209,8 @@ test("smoke.mjs: prints checks and counts, never a token, and sends tokens over 
   const args = ["--copy=a00", `--folder=${a00.b.folder}`];
   await assert.rejects(smokeMain(args, io), /no address/);
   const unasked = { ...io, fetch: () => assert.fail("asked") };
-  for (const url of ["http://zenith-a00.example.com", "https://example.com", "https://zenith-a99.example.workers.dev"]) await assert.rejects(smokeMain([...args, `--url=${url}`], unasked), /--url is not a00's address/);
-  editJson(join(a00.b.folder, "copy.json"), (c) => { c.origin = "https://zenith-a99.example.workers.dev"; });
+  for (const url of ["http://zn-0a0b0c0d0e0f.example.com", "https://example.com", "https://zn-1a1b1c1d1e1f.example.workers.dev"]) await assert.rejects(smokeMain([...args, `--url=${url}`], unasked), /--url is not a00's address/);
+  editJson(join(a00.b.folder, "copy.json"), (c) => { c.origin = "https://zn-1a1b1c1d1e1f.example.workers.dev"; });
   await assert.rejects(smokeMain(args, unasked), /copy\.json's origin is not a00's address/);
   editJson(join(a00.b.folder, "copy.json"), (c) => { c.origin = ORIGIN; });
   assert.equal(await smokeMain(args, io), 1);

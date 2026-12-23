@@ -15,7 +15,7 @@ import { randomBytes } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { COPY_RE, REPO, Stop, UUID_RE, WRANGLER, fence, gitTreeOf, jsonOf, jsonText, listFiles, mainValues, parseArgs, readCopyJson, runCommand, runScript, scrub,
+import { COPY_RE, REPO, Stop, UUID_RE, WORKER_RE, WRANGLER, fence, gitTreeOf, jsonOf, jsonText, listFiles, mainValues, parseArgs, readCopyJson, runCommand, runScript, scrub,
   sha256, workerName } from "../copy/common.mjs";
 import { requireOnMain } from "../copy/deploy.mjs";
 
@@ -37,7 +37,7 @@ export function openOps(folder) {
   return { folder: dir, config, copies: copiesBeside(dir) };
 }
 
-// The copies beside the folder that were ever deployed: [{ copy, folder, ids }].
+// The copies beside the folder that were ever deployed: [{ copy, worker, folder, ids }].
 function copiesBeside(dir) {
   const above = dirname(dir), out = [];
   for (const name of readdirSync(above).filter((n) => COPY_RE.test(n)).sort()) {
@@ -45,7 +45,7 @@ function copiesBeside(dir) {
     if (!existsSync(join(folder, "copy.json")) || !existsSync(join(folder, "deploys.jsonl"))) continue;
     const c = readCopyJson(folder);
     if (c.copy !== name) throw new Stop(`folder ${name} holds copy ${c.copy}: each copy's folder has its own name`);
-    out.push({ copy: name, folder, ids: [c.core_db_id, c.mirror_db_id].filter(Boolean) });
+    out.push({ copy: name, worker: workerName(c), folder, ids: [c.core_db_id, c.mirror_db_id].filter(Boolean) });
   }
   return out;
 }
@@ -57,7 +57,7 @@ export function build({ folder, config, copies }, { repo = REPO } = {}) {
   const main = mainValues();
   if (config.db_id && copies.some((c) => c.ids.includes(config.db_id))) throw new Stop("ops.json holds a copy's database id");
   const targets = [binding("MAIN", main.names[0], 'client = "zenith-ops"'),
-    ...copies.map((c) => binding(c.copy.toUpperCase(), workerName(c.copy), `client = "zenith-ops", copy = "${c.copy}"`))].join("\n\n");
+    ...copies.map((c) => binding(c.copy.toUpperCase(), c.worker, `client = "zenith-ops", copy = "${c.copy}"`))].join("\n\n");
   const from = join(repo, "ops");
   const toml = readFileSync(join(from, "wrangler.template.toml"), "utf8").replace("{{OPS_DB_ID}}", config.db_id ?? NO_ID).replace("{{TARGETS}}", targets);
   const files = { "wrangler.toml": toml };
@@ -93,7 +93,7 @@ function wranglerOf(folder, io) {
   return (args, { build: inBuild = true, mayFail = false } = {}) => {
     for (const a of args) {
       fence(a, "a command", main);
-      if (main.names.includes(a) || /^zenith-a\d\d(-|$)/.test(a)) throw new Stop(`a command names ${a}, which is not zenith-ops's`);
+      if (main.names.includes(a) || /^zenith-a\d\d(-|$)/.test(a) || WORKER_RE.test(a)) throw new Stop(`a command names ${a}, which is not zenith-ops's`);
     }
     if (!io.apply) { io.log(`  [${inBuild ? "out/build" : "out"}] wrangler ${args.join(" ")}`); return null; }
     const r = (io.run ?? runCommand)(args, { cwd: join(folder, "out", ...(inBuild ? ["build"] : [])) });

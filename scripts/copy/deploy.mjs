@@ -26,23 +26,24 @@ export function requireOnMain(commit, repo = REPO) {
   catch { throw new Stop(`commit ${String(commit).slice(0, 12)} is not on origin/main (git fetch, or build a commit that is)`); }
 }
 
-// { status, copy, body } of GET /health, or { failed }.
+// { status, worker, body } of GET /health, or { failed }. worker: the Worker's name, as it gives it itself.
 export async function health(io, origin) {
   try {
     const r = await io.fetch(`${origin}/health`, { headers: { "cache-control": "no-cache" } });
-    return { status: r.status, copy: r.headers.get("x-zenith-copy"), body: await r.json().catch(() => null) };
+    return { status: r.status, worker: r.headers.get("x-zenith-copy"), body: await r.json().catch(() => null) };
   } catch (e) { return { failed: e?.name || "Error" }; }
 }
 
-// Waits for /health to answer as this copy with the build's rubric: a new version takes a moment to reach everyone.
-export async function waitHealthy(io, origin, copy, rubric) {
+// Waits for /health to answer as this copy's Worker with the build's rubric: a new version takes a moment to reach
+// everyone.
+export async function waitHealthy(io, { copy, worker, origin }, rubric) {
   let last = null;
   for (let i = 0; i < HEALTH_TRIES; i++) {
     if (i) await io.sleep(HEALTH_WAIT_MS);
     last = await health(io, origin);
-    if (last.status === 200 && last.copy === copy && (rubric === null || last.body?.rubric_version === rubric)) return last;
+    if (last.status === 200 && last.worker === worker && (rubric === null || last.body?.rubric_version === rubric)) return last;
   }
-  const what = last.failed ? `no answer (${last.failed})` : last.status === 503 ? `503 ${last.body?.reason ?? ""}` : `status ${last.status}, copy ${last.copy ?? "none"}, rubric ${last.body?.rubric_version ?? "none"}`;
+  const what = last.failed ? `no answer (${last.failed})` : last.status === 503 ? `503 ${last.body?.reason ?? ""}` : `status ${last.status}, Worker ${last.worker ?? "none"}, rubric ${last.body?.rubric_version ?? "none"}`;
   throw new Stop(`/health is not right after ${HEALTH_TRIES} tries: ${what.trim()}. The way back: rollback.mjs --copy=${copy}`);
 }
 
@@ -58,11 +59,11 @@ export const saveOrigin = (opened, origin) => {
   writeFileSync(join(opened.folder, "copy.json"), jsonText(opened.config));
 };
 // The address Cloudflare printed for this Worker, if it did.
-const addressIn = (text, copy) => new RegExp(`https://${workerName(copy)}\\.[a-z0-9-]+\\.workers\\.dev`).exec(text)?.[0] ?? null;
+const addressIn = (text, worker) => new RegExp(`https://${worker}\\.[a-z0-9-]+\\.workers\\.dev`).exec(text)?.[0] ?? null;
 
 // first: create.mjs's first deploy, with the new tokens ({ secretsFile }).
 export async function deploy(opened, io, { secretsFile = null, repo = REPO } = {}) {
-  const { copy, folder } = opened;
+  const { copy, folder, config } = opened, name = workerName(config);
   const { manifest, vars, list, dir } = checkBuild(opened);
   requireOnMain(manifest.commit, repo);
   checkNeighbours(opened, { deployed: true });
@@ -73,10 +74,10 @@ export async function deploy(opened, io, { secretsFile = null, repo = REPO } = {
     if (waiting?.length) throw new Stop(`the ${kind} database has ${waiting.length} migrations waiting, first ${waiting[0]} (migrate.mjs)`);
   }
 
-  const before = liveVersion(wrangler, copy);
+  const before = liveVersion(wrangler, config);
   if (before === null && !secretsFile) throw new Stop(`${copy} has never been deployed: create.mjs makes a copy`);
   if (before !== null) {
-    const r = wrangler(["secret", "list", "--name", workerName(copy), "--format", "json"]);
+    const r = wrangler(["secret", "list", "--name", name, "--format", "json"]);
     const both = r === null ? [] : jsonOf(r).map((s) => s.name).filter((n) => Object.hasOwn(vars, n));
     if (both.length) throw new Stop(`${both.join(", ")} is a live secret and a variable of the build: delete the secret first`);
   }
@@ -92,19 +93,19 @@ export async function deploy(opened, io, { secretsFile = null, repo = REPO } = {
   if (r && r.status !== 0) {
     if (!/\b10013\b/.test(said)) throw new Stop(`wrangler deploy failed: ${scrub(said).split("\n").map((l) => l.trim()).filter(Boolean).slice(-6).join(" | ")}`);
     io.log("Cloudflare answered 10013: starting the uploaded version by its tag, then its cron and address");
-    wrangler(["versions", "deploy", "--version-tag", tag, "--name", workerName(copy), "--yes"]);
+    wrangler(["versions", "deploy", "--version-tag", tag, "--name", name, "--yes"]);
     const t = wrangler(["triggers", "deploy"]);
     said += `\n${t.stdout}\n${t.stderr}`;
   } else if (!r) io.log("  (on error 10013 only: wrangler versions deploy --version-tag, then wrangler triggers deploy)");
 
-  const after = liveVersion(wrangler, copy);
+  const after = liveVersion(wrangler, config);
   if (r) {
     if (!after || after === before) throw new Stop("the live version did not change");
     appendFileSync(join(folder, "deploys.jsonl"), `${JSON.stringify({ at: new Date().toISOString(), commit: manifest.commit, tag, before, after })}\n`);
-    saveOrigin(opened, addressIn(said, copy));
+    saveOrigin(opened, addressIn(said, name));
     if (!opened.config.origin) throw new Stop("the copy's address is not known: put it into copy.json as origin");
-    await waitHealthy(io, opened.config.origin, copy, manifest.rubric_version);
-  } else io.log(`  (GET /health, until it answers as ${copy} with rubric ${manifest.rubric_version})`);
+    await waitHealthy(io, config, manifest.rubric_version);
+  } else io.log(`  (GET /health, until it answers as ${name} with rubric ${manifest.rubric_version})`);
   const compared = compareLive(wrangler, after, { copy, config: opened.config, vars, list });
   if (compared) {
     reportCompare(compared, io.log);

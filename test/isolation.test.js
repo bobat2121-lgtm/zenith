@@ -12,7 +12,7 @@ import { openCopy } from "../scripts/copy/common.mjs";
 import { backup } from "../scripts/copy/backup.mjs";
 import { restore } from "../scripts/copy/restore.mjs";
 import { schemaOf, writeLoad } from "../scripts/copy/pair.mjs";
-import { dropTemp, editJson, loadBuilt, tempDir } from "./helpers/copies.js";
+import { WORKERS, dropTemp, editJson, loadBuilt, tempDir } from "./helpers/copies.js";
 import { pairCloud } from "./helpers/pair.js";
 import { addRow } from "./helpers/feed.js";
 import {
@@ -342,7 +342,7 @@ test("the pool's own schema has the stand-in's columns", { skip: realPoolSql() ?
 });
 
 // --- The live check, run here against the two running copies -----------------------------------------------------------------------
-const sideOf = (p, copy) => ({ copy, origin: p[copy].origin, secrets: tokensOf(copy), tickers: copy === "a00" ? ["TST", "TSX"] : ["TSO", "TST"] });
+const sideOf = (p, copy) => ({ copy, worker: WORKERS[copy], origin: p[copy].origin, secrets: tokensOf(copy), tickers: copy === "a00" ? ["TST", "TSX"] : ["TSO", "TST"] });
 // The network between the check and the two copies. seen: what it was sent; change(url, init): an answer instead of theirs.
 function network(p, change = () => null) {
   const seen = [];
@@ -391,7 +391,7 @@ test("the live check: fails on a word that crossed, a changed grade and a token 
   assert.ok(failedOf(await live(p, {}, open)).includes("a99 refuses every token of a00"));
   // Either address answering as something else: nothing but /health is asked, of either.
   for (const copy of COPIES) {
-    const net = network(p, (u, init, c) => (c.copy === copy ? new Response("{}", { headers: { "x-zenith-copy": "a77" } }) : null));
+    const net = network(p, (u, init, c) => (c.copy === copy ? new Response("{}", { headers: { "x-zenith-copy": copy } }) : null));
     const r = await live(p, {}, net);
     assert.deepEqual(failedOf(r), [`${copy} answers as itself`]);
     assert.deepEqual(net.seen.map((s) => [new URL(s.url).pathname, s.auth]), [["/health", null], ["/health", null]]);

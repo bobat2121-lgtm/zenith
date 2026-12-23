@@ -63,7 +63,7 @@ function load(wrangler, db, file) {
 const readState = (file) => { if (!existsSync(file)) return null; try { return JSON.parse(readFileSync(file, "utf8")); } catch { throw new Stop("backups/restoring.json is not valid JSON"); } };
 
 export async function restore(opened, io, { pair: name, now = Date.now } = {}) {
-  const { copy, folder } = opened, backups = backupsOf(folder), dbs = dbNames(copy);
+  const { copy, folder, config } = opened, backups = backupsOf(folder), dbs = dbNames(copy);
   const known = existsSync(backups) ? readdirSync(backups) : [];
   if (!/^\d{8}T\d{6}Z$/.test(name ?? "") || !known.includes(name)) throw new Stop("--pair=<a folder in backups/> is required, such as --pair=20260101T020304Z");
   const dir = join(backups, name), stateFile = join(backups, "restoring.json");
@@ -93,9 +93,9 @@ export async function restore(opened, io, { pair: name, now = Date.now } = {}) {
     if (io.apply) writeFileSync(stateFile, jsonText(state));
   } else {
     requireSealed(wrangler, copy);
-    const version = liveVersion(wrangler, copy);
+    const version = liveVersion(wrangler, config);
     if (version === null) throw new Stop(`${copy} has never been deployed`);
-    const r = wrangler(["versions", "view", version ?? "<live version>", "--name", workerName(copy), "--json"]);
+    const r = wrangler(["versions", "view", version ?? "<live version>", "--name", workerName(config), "--json"]);
     const mode = r && jsonOf(r)?.resources?.bindings?.find((b) => b.name === "MINUTE_TICK")?.text;
     if (r && !["on", "lite"].includes(String(mode).trim().toLowerCase())) throw new Stop("the copy's MINUTE_TICK is off, so its ingest takes no lease and could run in the middle of this: turn it on first");
     const seen = d1(wrangler, dbs.core, "SELECT MAX(last_seen_at) AS t FROM runs")?.[0]?.t;

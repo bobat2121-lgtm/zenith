@@ -2,7 +2,7 @@
 // the switch list, and the one way they reach Wrangler.
 //
 // A copy's folder (--folder) lives outside every repo:
-//   copy.json            { copy, origin, core_db_id, mirror_db_id, tick_offset_min, switches: { NAME: value } }
+//   copy.json            { copy, worker, origin, core_db_id, mirror_db_id, tick_offset_min, switches: { NAME: value } }
 //   sources.json         { rows: [...] }            the single list of sources (gen-sources.mjs)
 //   rubric/              the analyst's rules, sheets and lists
 //   secrets.local.json   the copy's tokens, made by create.mjs; no script prints one and none enters out/
@@ -33,7 +33,13 @@ export const sha256 = (data) => createHash("sha256").update(data).digest("hex");
 // that the build in out/ is the one deployed last.
 export const tagStart = (manifest) => `${manifest.commit.slice(0, 12)}-${sha256(jsonText(manifest)).slice(0, 8)}-`;
 export const dbNames = (copy) => ({ core: `zenith-${copy}-db`, mirror: `zenith-${copy}-news` });
-export const workerName = (copy) => `zenith-${copy}`;
+// The name of the copy's Worker is random, made once and kept in copy.json, because it is the first word of a public
+// address: that address must not lead from one copy to the next.
+export const WORKER_RE = /^zn-[0-9a-f]{12}$/;
+export function workerName(config) {
+  if (!config.worker) throw new Stop("copy.json has no Worker name yet (create.mjs makes it)");
+  return config.worker;
+}
 
 // --name=value arguments and bare --flags. Anything not named is a mistake, not a default.
 export function parseArgs(argv, { values = [], flags = [] } = {}) {
@@ -71,7 +77,7 @@ export function fence(text, what, main = mainValues()) {
 }
 
 // --- The copy's folder --------------------------------------------------------------------------------------------
-const COPY_KEYS = ["copy", "origin", "core_db_id", "mirror_db_id", "tick_offset_min", "switches"];
+const COPY_KEYS = ["copy", "worker", "origin", "core_db_id", "mirror_db_id", "tick_offset_min", "switches"];
 const readJson = (file, name) => {
   let text;
   try { text = readFileSync(file, "utf8"); } catch { throw new Stop(`${name} is missing`); }
@@ -83,12 +89,13 @@ export function readCopyJson(folder) {
   const bad = (p) => { throw new Stop(`copy.json: ${p}`); };
   for (const k of Object.keys(c)) if (!COPY_KEYS.includes(k)) bad(`unknown field ${k}`);
   if (!COPY_RE.test(c.copy ?? "")) bad("copy must be an id such as a00");
+  if (c.worker != null && !WORKER_RE.test(c.worker)) bad("worker must be zn- and 12 of the characters 0-9 and a-f");
   if (!Number.isInteger(c.tick_offset_min) || c.tick_offset_min < 1 || c.tick_offset_min > 4) bad("tick_offset_min must be 1 to 4");
   for (const k of ["core_db_id", "mirror_db_id"]) if (c[k] && !UUID_RE.test(c[k])) bad(`${k} is not a database id`);
   if (c.core_db_id && c.core_db_id === c.mirror_db_id) bad("core_db_id and mirror_db_id are the same");
   if (c.origin && !/^https?:\/\/[^/\s]+$/.test(c.origin)) bad("origin must be an address without a path");
   if (c.switches != null && (typeof c.switches !== "object" || Array.isArray(c.switches))) bad("switches must be an object");
-  return { ...c, origin: c.origin || null, core_db_id: c.core_db_id || null, mirror_db_id: c.mirror_db_id || null, switches: c.switches ?? {} };
+  return { ...c, worker: c.worker ?? null, origin: c.origin || null, core_db_id: c.core_db_id || null, mirror_db_id: c.mirror_db_id || null, switches: c.switches ?? {} };
 }
 
 // The folder of --copy, checked: { copy, folder, config, sources }. needSources false: a sources.json that is missing or
@@ -126,6 +133,8 @@ function neighbours({ folder, config }, deployed) {
     let c;
     // This copy's own copy.json was read before: say whose file is wrong.
     try { c = readCopyJson(join(above, name)); } catch (e) { throw e instanceof Stop ? new Stop(`the copy beside this one in folder ${name}: ${e.message}`) : e; }
+    // A folder made from another copy's: a deploy would replace that copy's Worker.
+    if (c.worker && c.worker === config.worker) throw new Stop(`copy.json names the Worker of ${name}: every copy has its own. If this folder was copied from ${name}'s, take worker out here`);
     if (c.copy !== config.copy) all.push({ copy: c.copy, gap: gapOf(c), offset: c.tick_offset_min });
   }
   return all;
@@ -145,10 +154,10 @@ export function checkRoom(all) {
 
 // --- Switches -----------------------------------------------------------------------------------------------------
 // copy-switches.json lists every setting the Worker reads: { name, kind, owner_default, copy_value }.
-//   kind "var": copy_value is the value every copy gets; "{copy}" and "{tick_offset_min}" come from copy.json; null
-//     leaves it unset, so the code's default (owner_default) applies. copy.json's switches may set another value.
+//   kind "var": copy_value is the value every copy gets; "{copy}", "{worker}" and "{tick_offset_min}" come from
+//     copy.json; null leaves it unset, so the code's default (owner_default) applies. copy.json's switches may set another value.
 //   kind "secret": "made" by create.mjs, "owner" for one the owner sets by hand, null for none.
-const FROM_COPY_JSON = ["COPY_ID", "TICK_OFFSET_MIN"];
+const FROM_COPY_JSON = ["COPY_ID", "TICK_OFFSET_MIN", "WORKER_NAME"];
 export function checkSwitchList(list) {
   if (!Array.isArray(list) || !list.length) throw new Stop("copy-switches.json is not a list");
   return new Map(list.map((s) => [s.name, s]));
@@ -169,7 +178,7 @@ export function copyVars(config, list) {
     const v = config.switches[s.name] ?? s.copy_value;
     if (v == null) continue;
     if (s.name.startsWith("DISCORD_")) throw new Stop(`${s.name} can never be set in a copy`);
-    out[s.name] = v === "{copy}" ? config.copy : v === "{tick_offset_min}" ? String(config.tick_offset_min) : v;
+    out[s.name] = v === "{copy}" ? config.copy : v === "{worker}" ? workerName(config) : v === "{tick_offset_min}" ? String(config.tick_offset_min) : v;
   }
   const gap = Number(out.SEC_GAP_MS);
   if (!/^\d+$/.test(out.SEC_GAP_MS ?? "") || gap < 150 || gap > 60_000) throw new Stop("SEC_GAP_MS must be a whole number from 150 to 60000");
@@ -225,7 +234,7 @@ export function checkSwitches(files, list) {
 export const ENTRY = "src/main.js";
 export function fillConfig(template, config, vars) {
   if (!config.core_db_id || !config.mirror_db_id) throw new Stop("copy.json has no database ids yet (create.mjs makes the two databases)");
-  const values = { COPY: config.copy, CORE_DB_ID: config.core_db_id, MIRROR_DB_ID: config.mirror_db_id,
+  const values = { COPY: config.copy, WORKER: workerName(config), CORE_DB_ID: config.core_db_id, MIRROR_DB_ID: config.mirror_db_id,
     VARS: Object.entries(vars).map(([k, v]) => `${k} = ${JSON.stringify(v)}`).join("\n") };
   const toml = template.replace(/\{\{([A-Z_]+)\}\}/g, (m, k) => {
     if (!Object.hasOwn(values, k)) throw new Stop(`the config template has an unknown place ${m}`);
@@ -360,8 +369,8 @@ export function pendingMigrations(wrangler, copy, kind, buildDir) {
 }
 
 // The version that serves all of the copy's requests, or null before its first deploy. undefined without apply.
-export function liveVersion(wrangler, copy) {
-  const r = wrangler(["deployments", "status", "--name", workerName(copy), "--json"], { mayFail: true });
+export function liveVersion(wrangler, config) {
+  const r = wrangler(["deployments", "status", "--name", workerName(config), "--json"], { mayFail: true });
   if (r === null) return undefined;
   if (r.status !== 0) {
     if (/10007|10090|does not exist|no deployments/i.test(`${r.stderr}${r.stdout}`)) return null;
@@ -375,7 +384,7 @@ export function liveVersion(wrangler, copy) {
 // What differs between the live version and the build: variables by name and value, secrets by name, and the
 // bindings, which must be exactly DB, NEWS and FEED. notes: what is missing but waits for the owner.
 export function compareLive(wrangler, version, { copy, config, vars, list }) {
-  const r = wrangler(["versions", "view", version ?? "<live version>", "--name", workerName(copy), "--json"]);
+  const r = wrangler(["versions", "view", version ?? "<live version>", "--name", workerName(config), "--json"]);
   if (r === null) return null;
   const known = checkSwitchList(list);
   const problems = [], notes = [], seen = new Map();

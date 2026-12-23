@@ -101,5 +101,6 @@
   {"name": "VAPID_PUBLIC_KEY", "kind": "secret", "owner_default": null, "copy_value": null},
   {"name": "VAPID_SUBJECT", "kind": "secret", "owner_default": null, "copy_value": null},
   {"name": "WIDE_COLLAPSE", "kind": "var", "owner_default": "on", "copy_value": null},
+  {"name": "WORKER_NAME", "kind": "var", "owner_default": null, "copy_value": "{worker}"},
   {"name": "ZENITH_PUBLIC_URL", "kind": "var", "owner_default": null, "copy_value": null}
 ]

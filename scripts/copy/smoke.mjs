@@ -40,16 +40,16 @@ export function pageProblems(html, own, main = mainLabels()) {
 }
 
 // A token goes to this computer, or over https to a host whose first label is the copy's own Worker name.
-export function isOwnAddress(origin, copy) {
+export function isOwnAddress(origin, worker) {
   if (/^http:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?$/.test(origin)) return true;
-  return new RegExp(`^https://${workerName(copy)}(?:\\.[a-z0-9-]+)+$`).test(origin);
+  return new RegExp(`^https://${worker}(?:\\.[a-z0-9-]+)+$`).test(origin);
 }
 
 // How long ago, in words: "12 minutes ago".
 const agoText = (ms) => (ms < 2 * 3_600_000 ? `${Math.max(0, Math.round(ms / 60_000))} minutes ago` : `${Math.round(ms / 3_600_000)} hours ago`);
 
 // -> { passed, failed, results: [{ name, ok, why, note }] }. note: what a passed check leaves for a person to judge.
-export async function smoke({ copy, origin, secrets, manifest, tickers, fetch, now = Date.now }) {
+export async function smoke({ worker, origin, secrets, manifest, tickers, fetch, now = Date.now }) {
   const results = [];
   const get = (path, token, init = {}) => fetch(`${origin}${path}`, { redirect: "manual", signal: AbortSignal.timeout(TIMEOUT_MS), ...init,
     headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), ...init.headers } });
@@ -71,7 +71,7 @@ export async function smoke({ copy, origin, secrets, manifest, tickers, fetch, n
     const b = await r.json().catch(() => null);
     const stopped = "no token was sent and no other check was made";
     if (r.status !== 200) return `${r.status} ${b?.reason ?? ""}`.trim() + `: ${stopped}`;
-    if (r.headers.get("x-zenith-copy") !== copy) return `answered as another copy, or as none: ${stopped}`;
+    if (r.headers.get("x-zenith-copy") !== worker) return `answered as another copy, or as none: ${stopped}`;
     itself = true;
     return b?.rubric_version === manifest.rubric_version ? null : `rubric ${b?.rubric_version}, not ${manifest.rubric_version}`;
   });
@@ -128,15 +128,15 @@ export async function smoke({ copy, origin, secrets, manifest, tickers, fetch, n
 export async function main(argv, io) {
   const args = parseArgs(argv, { values: ["url"] });
   const { copy, folder, config, sources } = openCopy(args);
-  const origin = String(args.url ?? config.origin ?? "").replace(/\/+$/, "");
+  const worker = workerName(config), origin = String(args.url ?? config.origin ?? "").replace(/\/+$/, "");
   if (!origin) throw new Stop("no address: copy.json has no origin yet");
-  if (!isOwnAddress(origin, copy)) throw new Stop(`${args.url ? "--url" : "copy.json's origin"} is not ${copy}'s address: it must be https://${workerName(copy)}.<...>, or http://localhost`);
+  if (!isOwnAddress(origin, worker)) throw new Stop(`${args.url ? "--url" : "copy.json's origin"} is not ${copy}'s address: it must be https://${worker}.<...>, or http://localhost`);
   const read = (f) => { try { return JSON.parse(readFileSync(join(folder, f), "utf8")); } catch { throw new Stop(`${f} is missing or not valid JSON`); } };
   const secrets = read("secrets.local.json");
   if (TOKENS.some((t) => typeof secrets[t] !== "string")) throw new Stop("secrets.local.json does not hold the copy's five tokens (create.mjs adds a missing fifth)");
   const manifest = read(join("out", "manifest.json"));
   const tickers = manifest.rubric_version === "none" ? [] : [...new Set((sources ?? []).filter((r) => r.list === "covered").map((r) => r.ticker))].sort();
-  const { passed, failed, results } = await smoke({ copy, origin, secrets, manifest, tickers, fetch: io.fetch });
+  const { passed, failed, results } = await smoke({ worker, origin, secrets, manifest, tickers, fetch: io.fetch });
   for (const r of results) io.log(`${r.ok ? "pass" : "FAIL"}  ${r.name}${r.why || r.note ? `: ${r.why || r.note}` : ""}`);
   io.log(`${copy}: ${passed} passed, ${failed} failed`);
   return failed ? 1 : 0;
