@@ -88,7 +88,7 @@
   {"name": "REPLAY_RUN_CLAIMS", "kind": "var", "owner_default": "3", "copy_value": null},
   {"name": "REPLAY_TAIL", "kind": "var", "owner_default": "on", "copy_value": null},
   {"name": "REPLAY_WEEKLY", "kind": "var", "owner_default": "100", "copy_value": null},
-  {"name": "ROUTE_NAMED", "kind": "var", "owner_default": "off", "copy_value": null},
+  {"name": "ROUTE_NAMED", "kind": "var", "owner_default": "off", "copy_value": "on"},
   {"name": "RULES_ASK", "kind": "var", "owner_default": "off", "copy_value": null},
   {"name": "SEC_GAP_MS", "kind": "var", "owner_default": "150", "copy_value": "5000"},
   {"name": "SEGMENT_FILTER", "kind": "var", "owner_default": "on", "copy_value": "off"},

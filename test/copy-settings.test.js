@@ -52,7 +52,7 @@ test("settings: the list is sorted, complete and gives no copy a Discord address
 
 test("settings: the values of a copy, and copy.json's own choices over them", () => {
   assert.deepEqual(copyVars(config(), LIST), { ASK: "on", COPY_ID: "a00", EARNINGS: "off", ENTITY_TAGS: "off", FEED_PULL: "on", GRADER_FIRE: "off", LOGIN_LIMIT: "on", MINUTE_TICK: "on",
-    OWNER_NUMBER: "off", RECS: "off", SEC_GAP_MS: "5000", SEGMENT_FILTER: "off", TICK_OFFSET_MIN: "3", WORKER_NAME: "zn-0a0b0c0d0e0f" });
+    OWNER_NUMBER: "off", RECS: "off", ROUTE_NAMED: "on", SEC_GAP_MS: "5000", SEGMENT_FILTER: "off", TICK_OFFSET_MIN: "3", WORKER_NAME: "zn-0a0b0c0d0e0f" });
   const own = copyVars(config({ OWNER_GRADES: "on", SEC_GAP_MS: "2000" }), LIST);
   assert.equal(own.OWNER_GRADES, "on");
   assert.equal(own.SEC_GAP_MS, "2000");

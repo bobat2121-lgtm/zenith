@@ -42,7 +42,7 @@ async function freshPair() {
   const p = await makePair(built);
   for (const copy of COPIES) await settle(p[copy], p);
   addNews(p);
-  for (const copy of COPIES) { await p[copy].tick(); assert.deepEqual((await gradeAll(p[copy])).rejected, []); }
+  for (const copy of COPIES) { await p[copy].tick(); await p[copy].tick(); assert.deepEqual((await gradeAll(p[copy])).rejected, []); }
   return p;
 }
 
