@@ -18,6 +18,7 @@ import { Stop, TEST_COPIES, openCopy, parseArgs, runScript, workerName } from ".
 import { TOKENS } from "./secrets.mjs";
 import { isOwnAddress } from "./smoke.mjs";
 
+export { TEST_COPIES };
 export const WAIT_S = 150; // both copies' every-minute ticks run at least twice
 const TIMEOUT_MS = 20_000;
 
