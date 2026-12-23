@@ -213,9 +213,16 @@ any of it: with `FEED_PULL` unset there is no statement, request or log line.
 
 - **The feed** has no public address and no cron. A copy calls it over a service binding (`FeedEntry`) with its token;
   `feed/src/pull.js` returns the copy's source list, one page of rows from its start date, its positions and its
-  sources' health, and `feed/src/propose.js` asks the pool for one more source, with no limit of its own. The pool is read with
-  SELECTs only. Positions live in the copy, so the feed can be rolled back at any time.
-- **A source's words** (`terms` in `sources.json`, `feed/src/terms.js`) let a row through when one of them is in its title
+  sources' health. The pool is read with SELECTs only. Positions live in the copy, so the feed can be rolled back at any
+  time.
+- **A copy adds a source itself** with three more calls, and hears nothing about any other copy. `test`
+  (`feed/src/read-once.js`) has the pool read a place once and gives what stands there; nothing is stored. `propose` asks
+  for it, with no limit of its own, by address or by SEC company number, `paused` if asked and from `start_at`; it answers
+  with the key its rows will carry. `change` resumes, pauses or removes it, or drops a source's words
+  (`take_everything`), and answers with the value before. The answer `wait` means that nothing was decided and nothing
+  stored: ask again. A `request_id` stands for one place: asked again it gets the stored answer, and with another place it
+  is refused. A copy cannot pause or remove a source of its own list.
+- **A source's words** (`terms` in `sources.json`, `worker/src/terms.js`) let a row through when one of them is in its title
   or text as whole words, with an optional plural or possessive. Capitals, accents, hyphens, dots and commas make no
   difference, and `&` is "and". `robot*` is a stem; a word like `C++` is looked for as it is written; Chinese, Japanese
   and Korean words are found anywhere. No words: every row.
@@ -223,8 +230,8 @@ any of it: with `FEED_PULL` unset there is no statement, request or log line.
   id, the copy guard's ok and a sealed `copy_identity` row in the mirror. It stops after 10 seconds a call and 20 a
   run, and ingest goes ahead whatever happened. `mirror_meta` holds `feed_last_ok_at` and `feed_last_error` (a time and
   one word: `refused`, `timeout`, `feed_error`, `bad_answer`, `write_failed`, `no_feed`, `no_token`, `pair_gap`, `hold`),
-  and `sources_unknown`, how many followed sources this build's catalog does not list: anything above 0 means a build
-  is missing, and Coverage passes those sources' rows for good. Both ticks run it first, before ingest. A copy's
+  and `sources_unknown`, how many followed sources this build's catalog does not list, paused ones aside: anything above
+  0 means a build is missing, and Coverage passes those sources' rows for good. Both ticks run it first, before ingest. A copy's
   `GET /v1/ops` carries them under `feed`, which `smoke.mjs` checks; the main Worker's answer has no such key.
 - **Deploying the feed**: `node scripts/feed/deploy.mjs [--test-copies-only] [--apply]` applies `feed/migrations`, deploys
   `feed/` from a commit on `origin/main`, prints the version before and after and compares the live bindings and setting
@@ -244,8 +251,9 @@ any of it: with `FEED_PULL` unset there is no statement, request or log line.
   folder and prints counts and the command; `--apply` runs it. It stops while a source in the file is missing from the
   build in that folder, or that build is not the one deployed last, so deploy a copy's build first. `--remove-missing`
   removes onboarding sources the file no longer lists, and `--restore-removed` brings back those it lists again, with
-  what they published meanwhile. A run with either flag reads the live feed database even without `--apply`, so only the
-  integrating session runs it.
+  what they published meanwhile. A listed source that the copy had asked for itself becomes the list's own and is on, and
+  one the copy takes whole gets no words from the list. A run with either flag reads the live feed database even without
+  `--apply`, so only the integrating session runs it.
 
 ### Alarms about Zenith itself (`ops/`)
 

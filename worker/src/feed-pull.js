@@ -10,10 +10,10 @@
 //
 // One run: at most PAGES_MAX pages, CALL_MS a call and RUN_MS in all, then ingest goes ahead whatever happened; the
 // next minute continues. Each page is one batch (its rows, the changed source and health rows, the positions), so a
-// crash leaves either all of a page or none of it. A position never goes back, and pool_id is unique in the mirror, so
-// asking again for rows already stored adds nothing. An answer that comes after its time is dropped, never written.
-// A failure leaves feed_last_ok_at alone and writes feed_last_error ("<time> <word>", one fixed word), so silence
-// shows. feedPull never throws.
+// crash leaves either all of a page or none of it. A position goes back by a rewind only (below), and pool_id is
+// unique in the mirror, so asking again for rows already stored adds nothing. An answer that comes after its time is
+// dropped, never written. A failure leaves feed_last_ok_at alone and writes feed_last_error ("<time> <word>", one
+// fixed word), so silence shows. feedPull never throws.
 //
 // Hold: while a changed feed is being checked it answers { copy, hold: true }. Nothing of the news moves, and only
 // feed_hold_since is kept, the time of the first such answer, until the next whole page clears it. For HOLD_MS from then
@@ -24,6 +24,13 @@
 //
 // A source the feed lists and this build's catalog does not is a mistake in the order of steps: Coverage passes its rows
 // for good. The pull goes on as usual and keeps the count of such sources in mirror_meta (sources_unknown), as a flag.
+// A paused one is not counted: it delivers nothing, so nothing is lost, and a source the copy asked for itself waits
+// paused until its entry is written.
+//
+// Rewind: once the feed gives a source without its words (feed/src/change.js, take_everything), what those words left
+// out lies behind the source's position. A row in meta (askRewind) sends the position back to 0, here under the lease,
+// and the next pages bring the source again from the day it was followed; what is stored already is skipped. The row is
+// deleted after the position is written, so a run that stops in between does it again.
 //
 // Once the identity row is read, the binding is marked as a mirror (ingest.js useMirror), so the ingest after it takes
 // each source's true first poll from mirror_sources.
@@ -43,6 +50,7 @@ export const CALL_MS = 10_000;
 export const RUN_MS = 20_000;
 export const HOLD_MS = 60 * 60_000;
 export const POSITIONS_MS = 15 * 60_000; // positions are written at least this often on quiet runs
+const REWIND = "feed_rewind:"; // and the source's key: a row of the copy's own meta
 
 const META_SET = "INSERT INTO mirror_meta (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value";
 const ROW_COLS = "pool_id, source_key, url, title, published, category, first_seen, body";
@@ -52,7 +60,11 @@ export const FEED_SQL = Object.freeze({
   health: "SELECT key, last_polled, last_ok, last_attempt, next_poll_at, fail_count, last_error FROM source_state",
   highest: "SELECT COALESCE(MAX(id), 0) AS id FROM items",
   kept: "SELECT key, value FROM mirror_meta WHERE key IN ('positions_at', 'sources_unknown', 'feed_hold_since')",
-  cursors: "SELECT value FROM meta WHERE key IN ('nm_cursor', 'aux_nm_cursor')",
+  // The ingest cursors and the asked rewinds (";" is the character after ":").
+  own: `SELECT key, value FROM meta WHERE key IN ('nm_cursor', 'aux_nm_cursor') OR (key >= '${REWIND}' AND key < 'feed_rewind;')`,
+  rewind: "UPDATE mirror_sources SET position = 0 WHERE source_key IN (SELECT value FROM json_each(?1))",
+  rewindDone: "DELETE FROM meta WHERE key IN (SELECT value FROM json_each(?1))",
+  askRewind: "INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
   row: `INSERT OR IGNORE INTO items (${ROW_COLS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)`,
   // ?9 the higher ingest cursor (pair_gap).
   rowAbove: `INSERT OR IGNORE INTO items (id, ${ROW_COLS}) VALUES (MAX(?9, (SELECT COALESCE(MAX(id), 0) FROM items)) + 1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)`,
@@ -141,7 +153,7 @@ function pageWrites(db, a, known, { now, floor, saveAt }) {
   // Positions left unwritten on a quiet page cost one more look at rows already passed.
   const save = a.rows.length > 0 || a.more || saveAt;
   if (save) stmts.push(db.prepare(FEED_SQL.positions).bind(JSON.stringify(a.positions)), db.prepare(FEED_SQL.meta).bind("positions_at", nowIso(now)));
-  const unknown = String(a.sources.filter((s) => !inCatalog(s.source_key)).length), flag = unknown !== known.unknown;
+  const unknown = String(a.sources.filter((s) => s.status !== "paused" && !inCatalog(s.source_key)).length), flag = unknown !== known.unknown;
   if (flag) stmts.push(db.prepare(FEED_SQL.meta).bind("sources_unknown", unknown));
   if (floor !== null) stmts.push(db.prepare(FEED_SQL.meta).bind("feed_last_error", `${nowIso(now)} pair_gap`));
   if (known.holdSince) stmts.push(db.prepare(FEED_SQL.holdOver));
@@ -166,13 +178,18 @@ function pageWrites(db, a, known, { now, floor, saveAt }) {
   return { stmts, apply };
 }
 
-// The higher ingest cursor when it is above the mirror's highest id, else null. A read that fails is no answer.
-async function gapFloor(db, highest) {
+// Asks for one source again from the day it was followed. A statement, for the batch that writes the copy's own words
+// for it: the rows it brings are then tested with them. db: the copy's main database.
+export const askRewind = (db, sourceKey) => db.prepare(FEED_SQL.askRewind).bind(REWIND + sourceKey, nowIso());
+
+// From the copy's main database: floor, the higher ingest cursor when it is above the mirror's highest id, else null;
+// rewinds, the meta keys of the asked rewinds. A read that fails is no answer.
+async function ownState(db, highest) {
   try {
-    const cursors = rowsOf(await db.prepare(FEED_SQL.cursors).all()).map((r) => Number(r.value)).filter(Number.isFinite);
-    const top = Math.max(0, ...cursors);
-    return top > highest ? top : null;
-  } catch { return null; }
+    const rows = rowsOf(await db.prepare(FEED_SQL.own).all()), asked = (r) => r.key.startsWith(REWIND);
+    const top = Math.max(0, ...rows.filter((r) => !asked(r)).map((r) => Number(r.value)).filter(Number.isFinite));
+    return { floor: top > highest ? top : null, rewinds: rows.filter(asked).map((r) => r.key) };
+  } catch { return { floor: null, rewinds: [] }; }
 }
 
 async function run(env, copy, { callMs, runMs }) {
@@ -205,8 +222,16 @@ async function run(env, copy, { callMs, runMs }) {
   };
   if (!env.FEED) return failed("no_feed");
   if (!str(env.FEED_TOKEN)) return failed("no_token");
-  const floor = await gapFloor(env.DB, highest);
+  const { floor, rewinds } = await ownState(env.DB, highest);
   if (floor !== null) { out.reason = "pair_gap"; console.error("feed pull", JSON.stringify({ pair_gap: true })); }
+  if (rewinds.length) {
+    const keys = rewinds.map((k) => k.slice(REWIND.length));
+    try {
+      await db.prepare(FEED_SQL.rewind).bind(JSON.stringify(keys)).run();
+      for (const k of keys) if (known.sources.has(k)) known.sources.get(k).position = 0;
+      await env.DB.prepare(FEED_SQL.rewindDone).bind(JSON.stringify(rewinds)).run();
+    } catch { return failed("write_failed"); }
+  }
 
   while (out.pages < PAGES_MAX) {
     const left = runMs - (Date.now() - start);

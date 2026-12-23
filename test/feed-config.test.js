@@ -41,7 +41,7 @@ test("the Worker answers 404 to everyone, and FeedEntry passes its own binding's
   const main = await import("../feed/src/main.js");
   hook.deregister();
   for (const path of ["/", "/health", "/pull"]) assert.equal((await main.default.fetch(new Request(`https://feed.example.com${path}`))).status, 404);
-  assert.deepEqual(Object.getOwnPropertyNames(main.FeedEntry.prototype).sort(), ["constructor", "propose", "pull"]);
+  assert.deepEqual(Object.getOwnPropertyNames(main.FeedEntry.prototype).sort(), ["change", "constructor", "propose", "pull", "test"]);
   const env = feedEnv();
   subscribe(env, "a00", "src_one000000001");
   seedAt(env, "src_one000000001", "2026-01-01T00:00:00.000Z");
@@ -54,7 +54,7 @@ test("the Worker answers 404 to everyone, and FeedEntry passes its own binding's
 
 test("the feed's tables refuse a status or an origin that is not known", () => {
   const { DB } = feedEnv({ copies: ["a00"] });
-  const put = (origin, status) => DB.db.prepare("INSERT INTO subscriptions VALUES ('a00', 'src_x', 'program', 't', 't', NULL, 4, ?, ?)").run(origin, status);
+  const put = (origin, status) => DB.db.prepare("INSERT INTO subscriptions (copy_id, source_key, lane, start_at, subscribed_at, terms_json, polls_per_hour, origin, status) VALUES ('a00', 'src_x', 'program', 't', 't', NULL, 4, ?, ?)").run(origin, status);
   assert.throws(() => put("owner", "active"), /CHECK/);
   assert.throws(() => put("ask", "on"), /CHECK/);
   put("ask", "trial");

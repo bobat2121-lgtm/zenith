@@ -11,7 +11,9 @@
 // poll is never half read. After SEED_WAIT_MS its oldest first_seen stands in for the missing record.
 //
 // A row is delivered when any of these holds:
-//   1. it is dated on or after the subscription's start date;
+//   1. it is dated on or after the subscription's start date. Where the copy asked for no history (it subscribed no later
+//      than the start), a date without a time counts from the day it was then anywhere on Earth: a site that names only
+//      the day still writes yesterday's in the American evening. The pool stores such a date as midnight UTC;
 //   2. it was collected after the source's first poll, and since the copy subscribed (an old page published late);
 //   3. it has no date that can be read, and was collected since the start date.
 // These rules run inside the statement that picks the page, so history nobody asked for never takes up a page and
@@ -23,6 +25,7 @@ import { LANES } from "../../scripts/copy/lanes.mjs";
 
 export const PAGE_ROWS = 200;
 export const PAGE_CHARS = 2_000_000; // text in one answer, about; one row holds at most 20,000, so a page always advances
+const LAST_ZONE_MS = 12 * 3_600_000; // the time zone furthest behind UTC
 const TEXT_ROWS = 100;               // rows whose text is read at once
 export const SEED_WAIT_MS = 10 * 60_000;
 
@@ -35,12 +38,13 @@ export const SQL = {
   WHERE source_key IN (SELECT value FROM json_each(?1)) AND id <= ?2 GROUP BY source_key`,
   health: `SELECT key, last_polled, last_ok, last_attempt, fail_count, last_error FROM source_state
   WHERE key IN (SELECT value FROM json_each(?1))`,
-  // ?1 [{ k: source key, p: position, d: start date, a: start time, s: subscribed, f: first poll }] ?2 highest id ?3 rows
+  // ?1 [{ k: source key, p: position, d: start date, n: the same for a date without a time, a: start time,
+  // s: subscribed, f: first poll }] ?2 highest id ?3 rows
   // One JSON value, because D1 allows 100 bound values a statement. CROSS JOIN keeps the sources on the outside, so
   // each is one range of the (source_key, id) index.
   page: `SELECT i.id FROM json_each(?1) s CROSS JOIN items i
   WHERE i.source_key = json_extract(s.value, '$.k') AND i.id > json_extract(s.value, '$.p') AND i.id <= ?2
-    AND (date(i.published) >= json_extract(s.value, '$.d')
+    AND (date(i.published) >= json_extract(s.value, CASE time(i.published) WHEN '00:00:00' THEN '$.n' ELSE '$.d' END)
       OR (i.first_seen > json_extract(s.value, '$.f') AND i.first_seen >= json_extract(s.value, '$.s'))
       OR (date(i.published) IS NULL AND i.first_seen >= json_extract(s.value, '$.a')))
   ORDER BY i.id LIMIT ?3`,
@@ -98,8 +102,9 @@ export function pull(env, props, args, { now = Date.now() } = {}) {
     const reading = subs.filter((s) => s.status !== "paused" && !unread.has(s.source_key));
     const limit = pageRows(args?.limit);
     const picked = !reading.length ? [] : rowsOf(await env.POOL.prepare(SQL.page).bind(JSON.stringify(reading.map((s) => {
-      const start = stamp(s.start_at);
-      return { k: s.source_key, p: own.get(s.source_key), d: start.slice(0, 10), a: start, s: stamp(s.subscribed_at), f: firstPoll.get(s.source_key) ?? null };
+      const start = stamp(s.start_at), since = stamp(s.subscribed_at), d = start.slice(0, 10);
+      return { k: s.source_key, p: own.get(s.source_key), d, n: start && since <= start ? new Date(Date.parse(start) - LAST_ZONE_MS).toISOString().slice(0, 10) : d,
+        a: start, s: since, f: firstPoll.get(s.source_key) ?? null };
     })), highest, limit + 1).all()).map((r) => r.id);
     const page = picked.slice(0, limit);
     let more = picked.length > limit;

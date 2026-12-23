@@ -8,6 +8,8 @@ import { WORKERS, builtCopy, copyDbs, loadBuilt, varsOf } from "./copies.js";
 import { addRow, feedEnv, seedAt, sha, subscribe } from "./feed.js";
 import { pull } from "../../feed/src/pull.js";
 import { propose } from "../../feed/src/propose.js";
+import { test as readOnce } from "../../feed/src/read-once.js";
+import { change } from "../../feed/src/change.js";
 import { registry } from "../stubs/pool.js";
 
 export const COPIES = ["a00", "a99"];
@@ -143,7 +145,7 @@ export async function buildPair() {
 // The feed as a copy's binding reaches it. answers: every answer it gave.
 function feedBinding(feed, copy, answers) {
   const through = (fn) => async (args) => { const out = structuredClone(await fn(feed, { copy }, structuredClone(args))); answers.push({ copy, text: JSON.stringify(out) ?? "null", out }); return out; };
-  return { pull: through(pull), propose: through(propose) };
+  return { pull: through(pull), propose: through(propose), test: through(readOnce), change: through(change) };
 }
 
 // Two running copies on one feed: { a00, a99, feed, built, sources, feedAnswers }. Both follow their own sources and one

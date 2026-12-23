@@ -1,7 +1,7 @@
 // Deploys zenith-feed (feed/), the Worker that hands every copy its own rows.
 //   node scripts/feed/deploy.mjs [--test-copies-only] [--apply]
 // Without --apply it prints the commands and runs nothing. With it, in this order:
-//   1. feed/ holds no uncommitted change, and the commit is on origin/main (git fetch first);
+//   1. feed/ and what its bundle takes from elsewhere hold no uncommitted change, and the commit is on origin/main (git fetch first);
 //   2. the live version is noted;
 //   3. feed/migrations are applied to zenith-feed-db;
 //   4. wrangler deploy, with a tag that names the commit and TEST_COPIES_ONLY given on the command line, "on" with the flag
@@ -27,7 +27,7 @@ import { requireOnMain } from "../copy/deploy.mjs";
 
 export const FEED_DB = "zenith-feed-db";
 const SWITCH = "TEST_COPIES_ONLY";
-const PARTS = ["feed", "scripts/copy/lanes.mjs"]; // everything the bundle is made of
+const PARTS = ["feed", "scripts/copy/lanes.mjs", "worker/src/terms.js"]; // everything the bundle is made of
 const lastLines = (r) => scrub(`${r.stderr}\n${r.stdout}`).split("\n").map((l) => l.trim()).filter(Boolean).slice(-6).join(" | ");
 
 // The commit that is deployed, and whether the feed's code is another one than at an earlier commit.
@@ -35,7 +35,7 @@ export const gitSource = (repo = REPO) => {
   const git = (...a) => execFileSync("git", ["-C", repo, ...a], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
   return {
     commit() {
-      if (git("status", "--porcelain", "--", ...PARTS)) throw new Stop("feed/ has changes that are not committed");
+      if (git("status", "--porcelain", "--", ...PARTS)) throw new Stop("feed/ or a file it uses has changes that are not committed");
       const commit = git("rev-parse", "HEAD");
       requireOnMain(commit, repo);
       return commit;
