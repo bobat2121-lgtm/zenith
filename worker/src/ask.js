@@ -36,6 +36,7 @@ import { ownerGradesOn } from "./owner-grades.js";
 import { askOn, ASK_KINDS, ASK_MAX } from "./ask-mode.js";
 import { gradeInForce, isNoise, rulesFollow, searchOf, unfileOn } from "./ask-article.js";
 import { learnedOf, speaker } from "./ask-learned.js";
+import { followPage } from "./ask-follow.js";
 
 export { askOn };
 export const ASK_SOURCE = "ask_added";
@@ -856,7 +857,7 @@ export async function askPage(env, { id = null, who = null, now = Date.now() } =
   const queued = await queuedAt(db, [...needsYou, ...recent, ...(stored ? [stored] : [])].map((r) => r.id));
   const numbered = async (list) => (await asNow(env, list)).map((r) => ({ ...r, number: shownNumber(env, r.id), queued_at: queued.get(r.id) ?? r.created_at }));
   const out = { needs_you: await numbered(needsYou), recent: await numbered(recent), current: null };
-  if (!stored) return out;
+  if (!stored) return { ...out, ...await followPage(env, { universe, now }) };
   const [r] = await numbered([stored]);
   const events = (await db.prepare("SELECT event, detail_json FROM ask_events WHERE request_id = ?1 ORDER BY id DESC LIMIT 50").bind(id).all()).results || [];
   const detail = (name) => parse(events.find((e) => e.event === name)?.detail_json);
@@ -868,7 +869,8 @@ export async function askPage(env, { id = null, who = null, now = Date.now() } =
   out.current = { request: r, asked: detail("asked"), card, stuck: r.state === "stuck" ? detail("stuck").reason || null : null,
     needs: r.read_state === "needs_text" ? detail("read_text").why || null : null, pdf: noPdf?.event === "read_text" ? parse(noPdf.detail_json).why : null, sent: Boolean(await db.prepare("SELECT 1 AS x FROM ask_texts WHERE request_id = ?1").bind(id).first()),
     search: r.item_id ? await searchOf(db, r) : null, noise: isNoise((speaker(about.filter((x) => x.item_id === r.item_id)) ?? r).want_score), on: on ? { score: on.score ?? null, copy: on.item_id !== r.item_id } : null,
-    learned: learned.by ? { ...learned, by: shownNumber(env, learned.by) } : learned };
+    learned: learned.by ? { ...learned, by: shownNumber(env, learned.by) } : learned, undone: events.some((e) => e.event === "undone") };
+  Object.assign(out, await followPage(env, { r, search: out.current.search, universe, now }));
   return out;
 }
 

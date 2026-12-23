@@ -232,14 +232,14 @@ test("CH-8: not the same article", async () => {
   const n = events(w, id).length;
   assert.equal((await change(w.env, id, "not_same", {}, { net })).status, 200);
   assert.equal(events(w, id).length, n);
-  // Matched by its own address there is nothing to correct; a live search is undone first.
+  // Matched by its own address there is nothing to correct; a live search of its own goes with it (test/ask-sources.test.js).
   const v = world(); v.cov(LINK, TITLE);
   const c = await miss(v, { input: LINK });
   assert.equal((await change(v.env, c.request.id, "not_same")).status, 409);
   const m = await matched();
   await tick(m.w.env);
   setSearch(m.w, m.a.request.id, "live");
-  assert.equal((await change(m.w.env, m.a.request.id, "not_same")).status, 409);
+  assert.deepEqual([(await change(m.w.env, m.a.request.id, "not_same")).status, search(m.w, m.a.request.id)], [200, "finding"]);
 });
 
 test("CH-9: find more", async () => {

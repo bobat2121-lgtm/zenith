@@ -2,7 +2,8 @@
 // article: a link, a pasted text, a PDF or a headline, with the reasons and the grade.
 //   /p/ask          what needs the analyst, the form, and the analyst's requests
 //   /p/ask?r=<id>   that request as it stands now: what was read, its card, and one line each for its grade, the search for more
-//                   like it (ASK_EXTEND on) and what was learned, with a button for everything that can be changed
+//                   like it (ASK_EXTEND on) and what was learned, with a button for everything that can be changed. A source
+//                   that is on has its lines, its words and its buttons whatever ASK_EXTEND says (data: ask-follow.js)
 // Every open line says by what time it is normally done (New York time). Plain forms that post to /p/api/ask and
 // /p/api/ask/change and come back to ?r=<id>. The page never reloads itself, so a half-typed box is never emptied: Check now
 // opens it again. Its one script (portal-shell.js ASK_SCRIPT) checks a chosen PDF's size. A refused form is drawn again with
@@ -141,7 +142,8 @@ ${find ? html`<p class="hint">To get more of something, send one article like it
 
 // One change of a request: a form with its hidden fields. id: the request it is for.
 const changeForm = (id, what, inner) => html`<form method="post" action="${CHANGE_PATH}" enctype="multipart/form-data"><input type="hidden" name="request_id" value="${id}"><input type="hidden" name="do" value="${what}">${inner}</form>`;
-const tap = (id, what, words) => changeForm(id, what, html`<button type="submit" class="pill">${words}</button>`);
+const at = (place) => (place ? html`<input type="hidden" name="place" value="${place}">` : "");
+const tap = (id, what, words, place = null) => changeForm(id, what, html`${at(place)}<button type="submit" class="pill">${words}</button>`);
 // A button that opens its boxes in place. open: its form was refused, so its boxes are drawn again with what was typed.
 const opens = (id, what, words, boxes, open = false) => html`<details${open ? html` open` : ""}><summary class="pill">${words}</summary>${changeForm(id, what, html`${boxes}<button type="submit" class="go">Save</button>`)}</details>`;
 const box = (name, v = {}, words = {}) => ({
@@ -172,6 +174,9 @@ function buttonsOf(cur, vctx) {
     company: opens(r.id, "add_to", "Change company", companyBox(r, vctx.tickers), which === "ticker"),
     forget: tap(r.id, "remove_grade", "Forget my grade"),
     cancel: tap(r.id, "cancel", "Cancel this request"),
+    undo: tap(r.id, "undo", "Undo this request"),
+    on: (what, words, place = null) => tap(r.id, what, words, place),
+    narrow: (s) => opens(r.id, "narrow", s.words.length ? "Change the words" : "Narrow", wordBoxes(s, on("narrow") && Number(v.place) === s.n ? [v.word ?? []].flat() : null), on("narrow") && Number(v.place) === s.n),
     not_same: tap(r.id, "not_same", "Not the same article? Add it"),
     find: (id, words) => tap(id, "find_more", words),
     another: html`<a class="pill" href="${PATH}">Add another article</a>`,
@@ -217,6 +222,50 @@ function articleLine(cur, vctx, b) {
   return line("Article", words, [b.grade, headlineOnly(r) && vctx.readsTexts ? b.text : "", noLink ? b.link : ""]);
 }
 
+// --- The sources it found ----------------------------------------------------------------------------
+// The tested words to tick, and one box for a word of the analyst's own. typed: what a refused form held.
+function wordBoxes(s, typed = null) {
+  const lower = typed?.map((w) => String(w).trim().toLowerCase()), known = new Set(s.choices.map((c) => c.word.toLowerCase())), own = typed?.find((w) => String(w).trim() && !known.has(String(w).trim().toLowerCase())) ?? "";
+  return html`${at(s.n)}<p class="hint">One of these words in an article is enough. An article that names a company you cover comes in without them.</p>${s.choices.map((c) => html`<label class="keep"><input type="checkbox" name="word" value="${c.word}"${(lower ? lower.includes(c.word.toLowerCase()) : c.on) ? html` checked` : ""}><span>${c.word}</span>${c.posts === null || !s.of ? "" : html`<small>${foundIn(c.posts, s.of)}</small>`}</label>`)}
+<label>Another word or phrase<input type="text" name="word" maxlength="60" value="${own}"></label>`;
+}
+const foundIn = (posts, of) => (posts ? `In at least ${posts} of the last ${of} articles there` : `In none of the last ${of} articles there`);
+const many = (n, one, more = `${one}s`) => `${Number(n).toLocaleString("en-US")} ${n === 1 ? one : more}`;
+const everyWords = (m) => (!m ? "" : m >= 60 ? "It is read every hour." : `It is read every ${m} minutes.`);
+const aDay = (n) => (n === null ? "" : n < 1 ? "It posts less than once a day." : `It posts about ${many(Math.round(n), "article")} a day.`);
+const sinceWords = (iso, now) => { const d = etParts(Date.parse(iso)).date; return d === etParts(now).date ? "today" : fmtDay(d); };
+const WHY = { published_this: "It published this article.", company_page: "It is the company’s own page.", official_notices: "It has the official notices.", covers_topic: "It covers this topic." };
+const NOTHING = {
+  nothing_similar: "No place with similar news was found. We try again every week.",
+  needs_reader: "The places with similar news cannot be read yet. We try again every week.",
+  cannot_follow: "The places with similar news cannot be followed yet. We try again every week.",
+};
+const OTHER_WAY = { none: "We found no other way in.", found: "Zenith found another way in and is changing to it.", looking: "Zenith is looking for another way in.", testing: "Zenith is looking for another way in." };
+
+function sourceWords(s, now) {
+  if (!s.on) return html`Not following <b>${s.name}</b> any more. What it brought stays.`;
+  const w = [html`Following <b>${s.name}</b> since ${sinceWords(s.since, now)}.`, WHY[s.reason] ?? "", s.about.length ? `Chosen for ${s.about.join(", ")}.` : "",
+    s.auto ? "Started automatically. Words may be added at the next grading run." : ""];
+  if (s.last_read !== null) w.push(html`<b>It has not answered since ${clock(s.last_read, now)}.</b> ${OTHER_WAY[s.search] ?? "We keep trying."}`);
+  else w.push(everyWords(s.every), s.got ? `It brought ${many(s.got, "article")} so far.` : "Nothing new yet. What it published since you pressed Send is included.");
+  return html`${w.filter(Boolean).map((x, i) => html`${i ? " " : ""}${x}`)}`;
+}
+function followed(s, now, b, one) {
+  const head = one ? "" : html`<b>${s.name}:</b> `;
+  const source = line("Source", sourceWords(s, now), [s.stoppable ? b.on(s.on ? "stop_source" : "resume_source", s.on ? "Stop following" : "Follow again", s.n) : "", s.ask ? b.on("keep_source", "Keep", s.n) : ""]);
+  if (!s.on) return source;
+  const left = s.left_out ? html` <details class="small"><summary><u>${many(s.left_out, "article")} left out by the words</u></summary><p class="hint">${s.titles.map((t, i) => html`${i ? html`<br>` : ""}${t.title}`)}</p></details>` : "";
+  const undated = s.undated ? ` ${many(s.undated, "article")} without a date ${s.undated === 1 ? "is" : "are"} not shown.` : "";
+  const words = !s.takes_words ? "Everything from this page." : !s.words.length ? `Everything from this site. ${aDay(s.a_day)}` : s.whole ? `You already get everything from this site, also without: ${s.words.join(", ")}.` : `Now looking for: ${s.words.join(", ")}. ${aDay(s.a_day)}`;
+  return html`${source}${line("Words", html`${head}${words}${undated}${left}`, s.takes_words ? [b.narrow(s), s.words.length ? b.on("take_everything", "Take everything from this site", s.n) : ""] : [])}`;
+}
+// After 14 days, or thirty articles of which none was graded 40 or more: keep, narrow or stop? No answer keeps it.
+function question(s, now) {
+  const poor = s.none_good ? " Zenith graded none of them 40 or more." : "";
+  return html`<div class="ans me"><b>Is ${s.name} useful?</b><p>${s.got ? `It brought ${many(s.got, "article")} since ${sinceWords(s.since, now)}.${poor}` : `It brought nothing since ${sinceWords(s.since, now)}.`} Without an answer it stays.</p><div class="btns">${tap(s.request_id, "keep_source", "Keep", s.n)}<a class="pill" href="${here(s.request_id)}">Narrow</a>${tap(s.request_id, "stop_source", "Stop following", s.n)}</div></div>`;
+}
+const mySources = (list, now) => (!list?.length ? "" : html`<h2>My sources</h2><ul class="reqs">${list.map((s) => html`<li><a href="${here(s.request_id)}"><span class="no"></span><span class="t">${s.name}</span><span class="s${s.last_read !== null ? " me" : ""}">${!s.on ? "Stopped" : s.last_read !== null ? "Not answering" : "On"}</span><span class="d">${s.words.length && !s.whole ? `Looking for: ${s.words.join(", ")}. ` : ""}${many(s.got, "article")} since ${sinceWords(s.since, now)}.</span></a></li>`)}</ul>`);
+
 // The search for more like it: ASK_EXTEND on only. One article has one search, whichever request started it.
 function searchLines(cur, vctx, b) {
   const r = cur.request, now = vctx.now, s = cur.search, state = s?.state ?? (r.keep_finding ? "finding" : null);
@@ -224,8 +273,10 @@ function searchLines(cur, vctx, b) {
   if (state === null) return line("Source", "Not looking for more news like this.", [b.find(r.id, "Keep finding news like this")]);
   if (state === "low") return line("Source", `${isNum(r.want_score) && r.want_score < 40 ? `You graded this ${r.want_score}, so` : "Your grade is under 40, so"} Zenith is not looking for more like it.`, [b.find(its, "Look anyway")]);
   if (state === "undone") return line("Source", "The search for more like this was ended.");
-  if (state === "nothing") return line("Source", "No place with similar news was found. We try again every week.");
-  if (state === "live") return line("Source", "Following a place with similar news.");
+  if (state === "nothing") return line("Source", NOTHING[cur.nothing] ?? NOTHING.nothing_similar);
+  // It is said ten minutes after the search began, always: until then it reads as any other search.
+  const on = state === "live" ? (cur.sources ?? []).filter((x) => x.said) : [];
+  if (on.length) return html`${on.map((x) => followed(x, now, b, on.length === 1))}`;
   if (state === "waiting") return line("Source", "The places with similar news cannot be read just now. The search goes on by itself.");
   const from = Date.parse(s?.made_at ?? r.created_at), due = byFive(Math.max(from, standing(r) === "waiting" ? queued(r) : 0) + GRADE + AFTER), last = byFive(from + 6 * HOUR);
   const when = now < due ? `Looking now, normally by ${clock(due, now)}.` : now < last ? `Still looking. It starts by ${clock(last, now)} either way.` : "Still looking. Nothing is lost.";
@@ -233,6 +284,12 @@ function searchLines(cur, vctx, b) {
 }
 
 // What became of the grade and the reasons (ask-learned.js): the sentence for each code.
+// A lasting rule: suggested, on, or gone because the two grades moved.
+function ruleWords(k) {
+  if (k?.state === "draft") return html` Suggested rule: “${k.text}” It starts only when you tap Keep.`;
+  if (k?.state === "on") return html` Your rule: “${k.text}”`;
+  return k && !k.tap ? html` The rule “${k.text}” is ${k.state === "off" ? "switched off" : "withdrawn"}, because your grade and Zenith’s no longer differ that way.` : "";
+}
 function learnedWords(cur, now) {
   const r = cur.request, l = cur.learned, you = r.want_score, had = l.copy ? `Zenith already had this news, graded ${l.score}. ` : "";
   switch (l.code) {
@@ -266,7 +323,7 @@ function current(cur, vctx) {
   const card = cur.card ? itemCard(cur.card, { kind: r.pipeline === "aux" ? "aux" : "coverage", now, returnTo: here(r.id), grade: vctx.grade ?? null }) : "";
   const buttons = (...list) => html`<div class="btns">${list.filter(Boolean)}</div>`;
   if (at === "review") return html`${r.state === "done" ? answer(`${r.number} is done.`, firstLine(r.input)) : answer(`Saved as ${r.number}.`, `${companyWhen(vctx.env)} You asked for: ${firstLine(r.input)}`)}${buttons(b.another)}`;
-  if (at === "cancelled") return html`${answer(`${r.number} is cancelled.`, r.item_id ? "The article stays an ordinary card." : "")}${card}${buttons(b.another)}`;
+  if (at === "cancelled") return html`${cur.undone ? answer(`${r.number} is undone.`, "Its source, words, grade and rule are taken back. Cards already graded stay.") : answer(`${r.number} is cancelled.`, r.item_id ? "The article stays an ordinary card." : "")}${card}${buttons(b.another)}`;
   if (at === "reading") {
     return html`${answer(`Saved as ${r.number}. Still reading it.`, CLOSE)}<div class="panel"><ul class="lines">${line("Article", `Being read now, normally done by ${clock(byFive(Math.max(Date.parse(r.updated_at) + 5 * MIN, now)), now)}.`, [b.grade])}</ul></div>${asOf(r, now)}${buttons(b.another, b.cancel)}`;
   }
@@ -293,20 +350,22 @@ ${changeForm(r.id, "add_to", html`${first.map((k) => box(k, v, words))}<details$
     : `Saved as ${r.number}. Zenith already had this${from ? `, from ${from}` : ""}.`;
   const text = [match, other, !mine ? read : "", cur.pdf ? `${needOf(cur.pdf)[0]} Zenith went on without it.` : "", open ? CLOSE : ""].filter(Boolean).join(" ");
   const soon = mode === "soon" && r.keep_finding ? html`<p class="hint">${cur.noise ? "Saved. With a grade under 40, Zenith will not look for more like it." : "Saved. Finding similar news starts in a few days, and this request is included."}</p>` : "";
-  const learned = line("Learned", learnedWords({ ...cur, readsTexts: vctx.readsTexts }, now), [isNum(r.want_score) ? b.forget : ""]);
+  const rule = cur.rule?.state, live = cur.search?.state === "live";
+  const learned = line("Learned", html`${learnedWords({ ...cur, readsTexts: vctx.readsTexts }, now)}${ruleWords(cur.rule)}`, [rule === "draft" ? b.on("keep_rule", "Keep") : "", rule === "draft" ? b.on("rule_off", "No thanks") : rule === "on" ? b.on("rule_off", "Forget this rule") : "", isNum(r.want_score) ? b.forget : ""]);
   return html`${answer(head, text, match ? html`<div class="btns">${b.not_same}</div>` : "")}${card}
-<div class="panel"><ul class="lines">${articleLine(cur, vctx, b)}${mode === "on" || cur.search?.state === "live" ? searchLines(cur, vctx, b) : ""}${learned}</ul></div>${soon}${asOf(r, now)}
-${buttons(b.another, added(r) ? b.company : "", added(r) ? b.all : headlineOnly(r) || !vctx.readsTexts ? "" : b.text, cur.search?.state === "live" ? "" : b.cancel)}`;
+<div class="panel"><ul class="lines">${articleLine(cur, vctx, b)}${mode === "on" || live ? searchLines(cur, vctx, b) : ""}${learned}</ul></div>${soon}${asOf(r, now)}
+${buttons(b.another, added(r) ? b.company : "", added(r) ? b.all : headlineOnly(r) || !vctx.readsTexts ? "" : b.text, live ? b.undo : b.cancel)}`;
 }
 
 export async function askView(vctx) {
   if (vctx?.auth?.ok !== true) return denied("ask");
   const form = vctx.form ?? null, param = form ? form.request : vctx.url.searchParams.get("r");
   const id = /^\d{1,15}$/.test(param || "") ? Number(param) : null;
-  const { needs_you: needsYou, recent, current: cur } = await vctx.ask.page({ id, who: vctx.who, now: vctx.now });
+  const { needs_you: needsYou, recent, current: found, mine, ...followed } = await vctx.ask.page({ id, who: vctx.who, now: vctx.now });
+  const cur = found && { ...found, ...followed };
   const find = extendMode(vctx.env) !== "off";
   const done = (body, status = 200) => ({ title: "Add news", active: "ask", body: html`<div class="ask">${form ? answer("Not saved.", form.error) : ""}${body}</div>`, status: form?.status ?? status });
-  const lists = html`${listForm(find, vctx.env)}${requestList("Your requests", recent, vctx.now)}`, waiting = requestList("Needs you", needsYou, vctx.now);
+  const lists = html`${listForm(find, vctx.env)}${mySources(mine, vctx.now)}${requestList("Your requests", recent, vctx.now)}`, waiting = html`${(mine ?? []).filter((s) => s.ask).map((s) => question(s, vctx.now))}${requestList("Needs you", needsYou, vctx.now)}`;
   if (param && !cur) return done(html`${answer("No such request.", "Send the article again.")}${sendForm(vctx)}${waiting}${lists}`, 404);
   if (cur) return done(current(cur, { ...vctx, readsTexts: textsOn(vctx.env) }));
   // After a refusal the form stands first, with what was typed.
