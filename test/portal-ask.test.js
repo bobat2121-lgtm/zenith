@@ -14,6 +14,7 @@
 //   PA-13 a change by a form: a list of words stays a list, a refused change is drawn again, no page reloads itself
 //   PA-14 clock times: New York, five-minute steps, the day when it is not today; after two hours, that grading is running late
 //   PA-15 the Learned line, one sentence for each thing that can become of a grade
+//   PA-17 a second request about an added article, what a request needs after an edit, and what is not said when it is not true
 //   PA-16 the Source and Words lines, only with the search on; what stands first; the PDF check on this page only
 import test, { mock } from "node:test";
 import assert from "node:assert/strict";
@@ -484,4 +485,42 @@ test("PA-16: the search's lines, what stands first, and the PDF check", async ()
   change({ target: { ...box, value: "b.pdf", files: [{ size: 10 * 1024 * 1024 }] } });
   assert.deepEqual(kids, []);
   change({ target: { type: "text", dataset: {}, parentNode: parent } });
+});
+
+test("PA-17: a second request, a request that needs the analyst, and true words", async () => {
+  // Another request about an added Coverage article: its own company is chosen, and saved untouched it changes nothing.
+  const w = make();
+  await withWeb({ [U]: htmlPage({ og: STORY }) }, async () => {
+    await go(w, { kind: "miss", send_id: "a", input: U, ticker: "RCAT" });
+    const two = await go(w, { kind: "miss", send_id: "b", input: U });
+    assert.match(two.text, /<option value="RCAT" selected>/);
+    assert.doesNotMatch(two.text, /<option value="other" selected>/);
+    const save = await pfetch(worker, w.env, "/p/api/ask/change", { method: "POST", cookie: await sessionCookie(w.env), origin: ORIGIN, form: { request_id: String(two.id), do: "add_to", ticker: "RCAT" } });
+    assert.equal(save.status, 303);
+  });
+  assert.deepEqual([w.rows("SELECT ticker, state FROM items"), w.rows("SELECT id FROM aux_items")], [[{ ticker: "RCAT", state: "pending" }], []]);
+  // Why it needs the analyst stays, whatever was changed since.
+  const { change } = await import("./helpers/ask.js"), LOCKED = "https://locked.example.net/z", TEXT = `A made-up story sent as a text\n${"Its synthetic words go on for a while. ".repeat(12)}`;
+  for (const [env, body, head] of [[{}, { input: LOCKED }, "We could not open this page."], [{}, { input: "https://x.com/someone/status/1" }, "This is a post."],
+    [{}, { pdf: new File(["no such file"], "a.pdf") }, "This file is not a PDF."], [{ ASK_TEXT: "off" }, { input: TEXT }, "Your text is saved, but it has no headline."]]) {
+    const v = world(env), a = await send(v.env, { kind: "miss", ...body }, { net: web({ [LOCKED]: 403 }) }), was = (await view(v, a.request.id)).ans;
+    assert.equal(was[0], head);
+    await change(v.env, a.request.id, "edit", { want_score: "80", why: "Ports" });
+    assert.deepEqual((await view(v, a.request.id)).ans, was);
+  }
+  // Under 40 nothing is looked for, so nothing is promised; the newest grade on the article decides.
+  const s = world({ ASK_EXTEND: "soon" }), low = await send(s.env, { kind: "miss", input: U, want_score: "10", keep_finding: "1" }, { net: story() });
+  const said = async () => /<p class="hint">(Saved\. [^<]*)<\/p>/.exec((await view(s, low.request.id)).text)[1];
+  assert.equal(await said(), "Saved. With a grade under 40, Zenith will not look for more like it.");
+  await send(s.env, { kind: "miss", input: U, want_score: "85" }, { net: story(), now: NOW + MIN });
+  assert.equal(await said(), "Saved. Finding similar news starts in a few days, and this request is included.");
+  // The box asks for an address, because an address is what it takes.
+  const t = world({ ASK_EXTEND: "soon" }), alone = await view(t, (await send(t.env, { kind: "miss", input: TEXT })).request.id);
+  assert.match(alone.lines.Article, /Add the link, or the website's address, for example example\.com, and Zenith can follow that site\.$/);
+  assert.doesNotMatch(alone.text, /website’s name/);
+  // A sent text that the grader does not read: the page says that, and no number of words, also for an article Zenith collected.
+  const o = world({ ASK_TEXT: "off" }); o.grade("coverage", o.cov(U, STORY), 72);
+  const mine = await view(o, (await send(o.env, { kind: "miss", input: `${TEXT}\n${U}` })).request.id);
+  assert.match(mine.lines.Article, /Your text is saved, but Zenith's grader does not read sent texts yet\./);
+  assert.doesNotMatch(mine.text, /Read \d+ word/);
 });

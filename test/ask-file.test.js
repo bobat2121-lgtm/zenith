@@ -10,6 +10,9 @@
 //   FI-9  the article's card: the newer of the two counts
 //   FI-10 graded a second time that failed, and an answered request
 //   FI-11 the ticks call it
+//   FI-12 a tick with nothing to file makes the same few reads however many copies and overtaken grades there are; one tick files 20
+//   FI-13 a grade taken back after a tick that ended between the label and its number
+//   FI-14 a text sent with the first form for an article read by its headline only: graded again, and then the grade is filed
 import test, { mock } from "node:test";
 import assert from "node:assert/strict";
 import { world, web, page, send, change, fileTick, route, NOW, HOUR, DAY, ago } from "./helpers/ask.js";
@@ -258,4 +261,81 @@ test("FI-11: the every-minute tick and the full tick file it", async () => {
     assert.equal(req(w, a.id).label_id, 1, cron);
     assert.deepEqual(w.rows("SELECT actor, via, action FROM audit_log WHERE action = 'label'"), [{ actor: "zenith", via: "ask", action: "label" }]);
   }
+});
+
+// w.env with a count of what D1 counts: each statement run, a batch as one.
+function counted(w) {
+  const { DB } = w.env, c = { n: 0 };
+  const wrap = (s) => new Proxy(s, { get: (t, k) => (k === "bind" ? (...a) => wrap(t.bind(...a)) : ["run", "all", "first"].includes(k) ? (...a) => { c.n++; return t[k](...a); } : typeof t[k] === "function" ? t[k].bind(t) : t[k]) });
+  return { c, env: { ...w.env, DB: { ...DB, db: DB.db, exec: (s) => DB.exec(s), prepare: (s) => wrap(DB.prepare(s)), batch: (l) => { c.n++; return DB.batch(l); } } } };
+}
+test("FI-12: the reads of a tick", async () => {
+  const idle = [], pages = [], routes = [];
+  for (const k of [3, 40]) {
+    const w = on(), first = await sent(w, { mine: 50, zenith: 50 }), card = w.env.DB.db.prepare("INSERT INTO feedback (item_id, ticker, label, owner_score, grade_id, created_at) VALUES (?1, 'TST', 'low', 30, (SELECT grade_id FROM items WHERE id = ?1), ?2)");
+    let id;
+    for (let i = 0; i < k; i++) { // copies of one article, each with a grade, and articles whose card was graded since
+      const c = await sent(w, { zenith: null }); id = c.id;
+      w.grade("coverage", c.item.item_id, null, { dup_of: first.item.item_id });
+      card.run((await sent(w)).item.item_id, new Date(NOW + MIN).toISOString());
+    }
+    await settleAsk(w.env, NOW);
+    assert.deepEqual(await fileTick(w.env, { now: LATER }), { filed: 1 }, "the newest of all of them");
+    const { c, env } = counted(w);
+    assert.deepEqual(await fileTick(env, { now: LATER + HOUR }), { filed: 0 });
+    idle.push(c.n); c.n = 0;
+    await askPage(env, { id, now: LATER });
+    pages.push(c.n); c.n = 0;
+    await route(env, "/v1/labels", { now: LATER });
+    routes.push(c.n);
+  }
+  assert.ok(idle[0] <= 8, String(idle));
+  for (const x of [idle, pages]) assert.equal(x[0], x[1], String(x));
+  assert.ok(Math.max(...routes) <= 8, String(routes));
+  // Many at once: 20 a tick, well inside what one run may ask of the database.
+  const w = on();
+  for (let i = 0; i < 25; i++) await sent(w);
+  const { c, env } = counted(w);
+  assert.deepEqual(await fileTick(env, { now: LATER }), { filed: 20 });
+  assert.ok(c.n < 400, String(c.n));
+  assert.deepEqual([await fileTick(env, { now: LATER + MIN }), await fileTick(env, { now: LATER + 2 * MIN })], [{ filed: 5 }, { filed: 0 }]);
+  // Begun, no label was stored, and the card was graded meanwhile: it is let go, not looked at for ever.
+  const v = on(), a = await sent(v), quiet = mock.method(console, "error", () => {});
+  await fileTick(v.env, { now: LATER, feedback: async () => { throw new Error("cut"); } });
+  quiet.mock.restore();
+  v.env.DB.db.prepare("INSERT INTO feedback (item_id, ticker, label, owner_score, created_at) VALUES (?, 'TST', 'low', 30, ?)").run(a.item.item_id, new Date(LATER + MIN).toISOString());
+  assert.deepEqual([await fileTick(v.env, { now: LATER + HOUR }), req(v, a.id).filed_at, await learned(v, a.id)], [{ filed: 0 }, null, "card"]);
+});
+
+test("FI-13: taken back after a tick that ended before the label's number was stored", async () => {
+  for (const ticker of ["TST", null]) for (const reasons of [{}, { why: "", grade_why: "" }]) for (const [what, body] of [["remove_grade", {}], ["cancel", {}], ["edit", { want_score: 40 }]]) {
+    const w = on(), a = await sent(w, { ticker, mine: 95, zenith: 60, form: reasons }), other = await sent(w, { ticker, mine: 95, zenith: 60, form: reasons });
+    await fileTick(w.env, { now: LATER });
+    w.env.DB.db.prepare("UPDATE ask_requests SET label_id = NULL WHERE id = ?").run(a.id);
+    assert.equal((await change(w.env, a.id, what, body, { now: LATER + MIN })).status, 200);
+    const p = a.item.pipeline;
+    assert.deepEqual(gone(w), [`${p} 1`], `${what} ${p}`);
+    assert.equal(req(w, other.id).label_id, 2, "another request's label stays");
+    assert.deepEqual(await fileTick(w.env, { now: LATER + HOUR }), { filed: what === "edit" ? 1 : 0 });
+    assert.deepEqual((await listed(w, p === "aux" ? "/v1/aux/labels" : "/v1/labels")).map((l) => l.item_id).includes(a.item.item_id), what === "edit");
+  }
+  // On a copy the label is on the first article. A grade given on a card, with another number, is never taken.
+  const w = on(), first = await sent(w, { mine: null, form: { why: "", grade_why: "" }, zenith: 50 }), copy = await sent(w, { zenith: null });
+  w.grade("coverage", copy.item.item_id, null, { dup_of: first.item.item_id });
+  await settleAsk(w.env, NOW);
+  await fileTick(w.env, { now: LATER });
+  w.env.DB.exec("UPDATE ask_requests SET label_id = NULL");
+  w.env.DB.db.prepare("INSERT INTO feedback (item_id, ticker, label, owner_score, created_at) VALUES (?, 'TST', 'low', 30, ?)").run(first.item.item_id, new Date(LATER + MIN).toISOString());
+  await change(w.env, copy.id, "remove_grade", {}, { now: LATER + 2 * MIN });
+  assert.deepEqual(gone(w), ["coverage 1"]);
+});
+
+test("FI-14: the text sent with the form counts", async () => {
+  const w = on(), link = "https://wire.example.com/headline-only", title = "A made-up port orders sixty synthetic cranes", id = w.cov(link, title);
+  w.grade("coverage", id, 60);
+  const a = await send(w.env, { kind: "miss", send_id: "with-text", input: `${title}\n${words}\n${link}`, want_score: 90 }, { net: web({}) });
+  assert.deepEqual([a.item.item_id, a.item.state, await fileTick(w.env, { now: LATER })], [id, "pending", { filed: 0 }]);
+  w.grade("coverage", id, 70);
+  await settleAsk(w.env, LATER);
+  assert.deepEqual([await fileTick(w.env, { now: LATER }), labels(w).map((l) => [l.item_id, l.owner_score]), await learned(w, a.request.id)], [{ filed: 1 }, [[id, 90]], "used"]);
 });

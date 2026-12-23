@@ -7,6 +7,8 @@
 //   CH-6  the analyst's grade and the search: 20 then 80, and what a live search keeps
 //   CH-7  cancel: the filed grade, the rules, the search, and the same article sent again
 //   CH-8  not the same article
+//   CH-14 not the same article, matched by nearly its address: the other article's headline does not come along
+//   CH-15 the same text again counts while the article stands on its headline alone
 //   CH-9  find more
 //   CH-10 the grade taken back
 //   CH-11 rules follow the two grades
@@ -311,4 +313,38 @@ test("CH-13: graded again as about a covered company", async () => {
   v.grade("aux", id, 44, { as: "covered", covered: "TST" });
   const out = await settleAsk(v.env, NOW);
   assert.deepEqual([out.moved, out.done, v.rows("SELECT id FROM items")], [0, 1, []]);
+});
+
+test("CH-14: not the same article, and its page cannot be read", async () => {
+  const U = "https://paper.example.com/story?id=7", MINE = `${U}&part=9`, net = web({ [MINE]: 403 });
+  for (const waiting of [false, true]) {
+    const w = world(), nm = w.news(U, OTHER_TITLE); w.cursors(waiting ? nm - 1 : nm);
+    const store = () => { const id = w.cov(U, OTHER_TITLE, { nm }); w.grade("coverage", id, 60); return id; };
+    let id = waiting ? null : store();
+    const a = await miss(w, { input: MINE, want_score: 90 }, { net });
+    if (waiting) { id = store(); assert.equal((await tick(w.env, { net })).found, 1); }
+    assert.deepEqual([req(w, a.request.id).item_id, req(w, a.request.id).title], [id, null], "it keeps no headline of the other one");
+    const b = await change(w.env, a.request.id, "not_same", {}, { net });
+    assert.deepEqual([b.request.read_state, b.item, w.rows("SELECT id FROM aux_items"), w.rows("SELECT id FROM items")], ["needs_text", undefined, [], [{ id }]]);
+    const c = await change(w.env, a.request.id, "add_to", { title: TITLE }, { net });
+    assert.deepEqual([c.outcome, row(w, c.item).title, row(w, c.item).url], ["added", TITLE, MINE]);
+  }
+  // A headline that was typed stays.
+  const w = world(), id = w.cov(U, OTHER_TITLE); w.grade("coverage", id, 60);
+  const a = await miss(w, { input: `${TITLE} ${MINE}` }, { net }), b = await change(w.env, a.request.id, "not_same", {}, { net });
+  assert.deepEqual([a.item.item_id, b.outcome, row(w, b.item).title], [id, "added", TITLE]);
+});
+
+test("CH-15: the same text again", async () => {
+  // Kept while sent texts were not read, and sent again once they are.
+  const w = world({ ASK_TEXT: "off" }), id = w.cov(LINK, TITLE); w.grade("coverage", id, 60);
+  const a = await miss(w, { input: `${TEXT}\n${LINK}` }), n = () => events(w, a.request.id).length, before = n();
+  await change(w.env, a.request.id, "add_to", { text: TEXT });
+  assert.deepEqual([n(), row(w, a.item).excerpt], [before, null], "off: nothing to do with it");
+  const on = { ...w.env, ASK_TEXT: "on" };
+  const b = await change(on, a.request.id, "add_to", { text: TEXT });
+  assert.deepEqual([b.item.state, /Pasted words/.test(row(w, a.item).excerpt), req(w, a.request.id).text_origin], ["pending", true, "pasted"]);
+  const after = n();
+  await change(on, a.request.id, "add_to", { text: TEXT });
+  assert.equal(n(), after, "and once");
 });

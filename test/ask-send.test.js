@@ -12,6 +12,8 @@
 //   SN-11 the grader's "about a covered company": the article moves to its Coverage page by itself, once
 //   SN-12 ASK_TEXT off: no sent text reaches the grader
 //   SN-13 ASK off: 404, and the tick makes no statement
+//   SN-15 ASK_TEXT off: a sent text's first line, or a PDF's name, is never the headline, whatever step comes later
+//   SN-16 a text for an article read by its headline only is brought to it, once, also when the article is found later
 //   SN-14 ASK_EXTEND: the wish is kept with soon, and a search is opened with on, one an article
 import test, { mock } from "node:test";
 import assert from "node:assert/strict";
@@ -28,6 +30,7 @@ const { setOwnNamesForTest } = await import("../worker/src/own-names.js");
 const MIN = 60_000;
 const LINK = "https://paper.example.com/made-up-port", TITLE = "A made-up port orders forty synthetic cranes";
 const WORDS = "The made-up port said it ordered forty synthetic cranes for delivery next year. ";
+const OTHER = "A synthetic harbour buys made-up tugboats";
 const HTML = page({ og: TITLE, published: "2026-03-18T09:30:00Z", body: `<p>${WORDS.repeat(8)}</p>` });
 const TEXT = `${TITLE}\n${WORDS.repeat(6)}\n${"A spokesman gave made-up figures for the order. ".repeat(4)}`.trim();
 const PDF_LINES = [TITLE, ...Array.from({ length: 14 }, (_, i) => `The made-up port gave synthetic figure number ${i + 1} for its order of cranes.`)];
@@ -362,4 +365,77 @@ test("SN-14: the wish for more like it", async () => {
   assert.equal((await tick(on)).searches, 2);
   assert.equal((await tick(on)).searches, 0);
   assert.deepEqual(states(v), [{ request_id: b.request.id, state: "finding" }, { request_id: c.request.id, state: "low" }]);
+});
+
+test("SN-15: with ASK_TEXT off a sent text is never the headline", async () => {
+  const SECRET = `SECRETLINE first private sentence of the paid text\n${"SECRETBODY goes on for a while in made-up words. ".repeat(10).trim()}`, clean = (w) => {
+    assert.doesNotMatch(JSON.stringify([w.rows("SELECT * FROM items"), w.rows("SELECT * FROM aux_items")]), /SECRET/);
+    assert.doesNotMatch(JSON.stringify(w.rows("SELECT title FROM ask_requests")), /SECRET/);
+  };
+  const off = { ASK_TEXT: "off", ASK_EXAMPLES: "off" }, U = "https://wire.example.com/just-in", net = web({ [U]: 403 });
+  // Collected, in neither list, and then passed over by both: added under the headline it was collected with.
+  const w = world(off), nm = w.news(U, TITLE); w.cursors(nm - 1);
+  const a = await miss(w, { input: `${SECRET}\n${U}`, want_score: 70 }, { net });
+  assert.deepEqual([a.outcome, req(w, a.request.id).title], ["waiting", TITLE]);
+  w.cursors(nm);
+  await tick(w.env, { net });
+  assert.deepEqual([added(w).map((x) => [x.title, x.excerpt, x.state]), text(w, a.request.id).text], [[[TITLE, null, "pending"]], SECRET]);
+  clean(w);
+  // Added by its headline; a second Send with a text, and then another text on that request.
+  const v = world(off), one = await miss(v, { input: `${TITLE} ${LINK}` }, { net: web({ [LINK]: 403 }) });
+  v.grade("aux", one.item.item_id, 50);
+  await settleAsk(v.env, NOW);
+  const two = await miss(v, { input: `${SECRET}\n${LINK}` }, { net: web({ [LINK]: 403 }), now: NOW + HOUR });
+  assert.equal(two.item.item_id, one.item.item_id);
+  assert.equal((await change(v.env, two.request.id, "add_to", { text: `${SECRET} More.` })).status, 200);
+  assert.deepEqual(added(v).map((x) => [x.title, x.excerpt, x.state]), [[TITLE, null, "graded"]]);
+  clean(v);
+  // A PDF that could not be read, and then its link: the file's name is not the headline either.
+  const u = world(off), p = await miss(u, { pdf: file(new TextEncoder().encode("no such file"), "SECRETFILE about a paid story.pdf") });
+  const q = await change(u.env, p.request.id, "add_to", { link: LINK }, { net: web({ [LINK]: 403 }) });
+  assert.deepEqual([q.request.read_state, added(u)], ["needs_text", []]);
+  await change(u.env, p.request.id, "add_to", { title: TITLE }, { net: web({ [LINK]: 403 }) });
+  assert.deepEqual(added(u).map((x) => x.title), [TITLE]);
+  clean(u);
+});
+
+test("SN-16: a text for an article that was read by its headline only", async () => {
+  // Collected and graded; with its text it is graded again, once.
+  for (const body of [{ input: `${TEXT}\n${LINK}` }, { input: LINK, pdf: file(PDF()) }]) {
+    const w = world(), id = w.cov(LINK, TITLE); w.grade("coverage", id, 60);
+    const a = await miss(w, { ...body, want_score: 90 }), r = () => req(w, a.request.id);
+    assert.deepEqual([a.item.item_id, a.item.state, a.item.score, a.request.read_state, r().state], [id, "pending", 60, "ok", "queued"]);
+    assert.match(w.rows("SELECT excerpt FROM items")[0].excerpt, /made-up port/);
+    assert.deepEqual(events(w, a.request.id), ["asked", "grade_again"]);
+    w.grade("coverage", id, 75);
+    await settleAsk(w.env, NOW);
+    const b = await miss(w, { ...body, want_score: 91 }, { now: NOW + HOUR });
+    assert.deepEqual([b.item.state, r().state, added(w)], ["graded", "done", []], "it has its text now");
+  }
+  // Added by its headline by an earlier request.
+  const v = world(), one = await miss(v, { input: `${TITLE} ${LINK}` }, { net: web({ [LINK]: 403 }) });
+  v.grade("aux", one.item.item_id, 50);
+  await settleAsk(v.env, NOW);
+  const two = await miss(v, { input: `${TEXT}\n${LINK}` }, { net: web({ [LINK]: 403 }), now: NOW + HOUR });
+  assert.deepEqual([two.item.item_id, added(v).length, added(v)[0].state, added(v)[0].excerpt_status, added(v)[0].title], [one.item.item_id, 1, "pending", "ok", TITLE]);
+  // In neither list when it was sent: its text follows when the tick finds it.
+  const U = "https://wire.example.com/just-in", net = web({ [U]: 403 }), u = world(), nm = u.news(U, TITLE); u.cursors(nm - 1);
+  const c = await miss(u, { input: `${TEXT}\n${U}`, want_score: 70 }, { net });
+  assert.equal(c.outcome, "waiting");
+  const id = u.cov(U, TITLE, { nm });
+  assert.equal((await tick(u.env, { net })).found, 1);
+  assert.deepEqual([req(u, c.request.id).item_id, req(u, c.request.id).read_state, /made-up port/.test(u.rows("SELECT excerpt FROM items")[0].excerpt)], [id, "ok", true]);
+  assert.deepEqual(await tick(u.env, { net }), { read: 0, found: 0 });
+  // While Claude grades it the text waits, and the tick brings it afterwards.
+  const t = world(), tid = t.cov(LINK, TITLE);
+  t.env.DB.db.prepare("UPDATE items SET state = 'claimed', claim_id = 'syn', claimed_until = ?").run(new Date(NOW + 20 * MIN).toISOString());
+  const d = await miss(t, { input: `${TEXT}\n${LINK}` });
+  assert.deepEqual([d.request.read_state, t.rows("SELECT excerpt FROM items")[0].excerpt], ["reading", null]);
+  t.grade("coverage", tid, 50);
+  assert.equal((await tick(t.env, { now: NOW + 5 * MIN })).read, 1);
+  assert.deepEqual([t.rows("SELECT state, excerpt IS NOT NULL AS has FROM items"), req(t, d.request.id).read_state], [[{ state: "pending", has: 1 }], "ok"]);
+  // Nearly the same address and another headline: that text is not put on it.
+  const n = world(), nid = n.cov("https://paper.example.com/story?id=7", OTHER); n.grade("coverage", nid, 60);
+  const e = await miss(n, { input: `${TEXT}\nhttps://paper.example.com/story?id=7&part=9` }, { net: web({}) });
+  assert.deepEqual([e.item.item_id, e.item.state, last(n, e.request.id, "asked").by, n.rows("SELECT excerpt FROM items")[0].excerpt], [nid, "graded", "near", null]);
 });
