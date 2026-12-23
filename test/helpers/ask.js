@@ -10,7 +10,7 @@ export const WHO = { actor: "app", via: "access", request_id: null };
 export const TICKERS = ["TST", "TSU"];
 
 export function world(extra = {}) {
-  const env = { DB: zenithDb(), NEWS: newsDb(), ASK: "on", ...extra };
+  const env = { DB: zenithDb(), NEWS: newsDb(), ASK: "on", ASK_EXAMPLES: "on", ...extra };
   env.NEWS.exec("CREATE INDEX idx_items_url ON items(url)");
   const run = (db, sql, ...a) => Number(db.db.prepare(sql).run(...a).lastInsertRowid);
   // A row news-monitor collected. Returns its rowid.
@@ -60,9 +60,22 @@ export function web(map = {}) {
   return { calls, fetchImpl };
 }
 
-// Sends one form body through askSubmit: { status, ...answer }.
+// A chosen file, as a form gives it.
+export const file = (bytes, name = "synthetic.pdf") => new File([bytes], name, { type: "application/pdf" });
+// Sends one change of a request: { status, ...answer }.
+export async function change(env, id, what, body = {}, { net = web(), now = NOW, tickers = TICKERS, who = WHO } = {}) {
+  const { askChange } = await import("../../worker/src/ask-change.js");
+  const res = await askChange(env, { request_id: id, do: what, ...body }, who, { tickers, fetchImpl: net.fetchImpl, now: () => now });
+  return { status: res.status, ...(await res.json()) };
+}
+// One run of the tab's tick.
+export async function tick(env, { net = web(), now = NOW, tickers = TICKERS } = {}) {
+  const { askTick } = await import("../../worker/src/ask-send.js");
+  return askTick(env, { tickers, fetchImpl: net.fetchImpl, now: () => now });
+}
+// Sends one form body through askForm: { status, ...answer }.
 export async function send(env, body, { net = web(), now = NOW, tickers = TICKERS, who = WHO } = {}) {
-  const { askSubmit } = await import("../../worker/src/ask.js");
-  const res = await askSubmit(env, body, who, { tickers, fetchImpl: net.fetchImpl, now: () => now });
+  const { askForm } = await import("../../worker/src/ask-send.js");
+  const res = await askForm(env, body, who, { tickers, fetchImpl: net.fetchImpl, now: () => now });
   return { status: res.status, ...(await res.json()) };
 }

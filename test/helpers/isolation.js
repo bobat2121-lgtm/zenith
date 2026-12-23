@@ -225,7 +225,7 @@ export const MUTED = "example_kites"; // an auxiliary name that both follow
 export async function act(c, pair) {
   await label(c);
   await c.call("/v1/source-prefs", "APP", { source_key: keyOf(c.built, MUTED), action: "mute", note: mark(c.copy, "mute") });
-  const ask = await c.fetch("/p/api/ask", { cookie: c.cookie, body: { kind: "question", input: `A made-up question: ${mark(c.copy, "request")}`, why: mark(c.copy, "request") } });
+  const ask = await c.fetch("/p/api/ask", { cookie: c.cookie, body: { kind: "miss", input: [`A made-up article about ${mark(c.copy, "request")}`, "Its made-up second line.", "Its made-up third line."].join("\n"), why: mark(c.copy, "request") } });
   if (ask.status !== 200) throw new Error(`${c.copy} ask: ${ask.status} ${ask.text}`);
   await c.env.FEED.propose({ token: c.env.FEED_TOKEN, request_id: 1, source: { adapter: "rss", endpoint: `https://${mark(c.copy, "source")}.example.com/feed`, config: {}, name: mark(c.copy, "source"),
     entity: mark(c.copy, "source"), ticker: null, lane: "aux_public", terms: [mark(c.copy, "source")] } });

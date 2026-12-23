@@ -187,7 +187,9 @@ import { lessonArm, lessonsBlock, logArm, numberedOf } from "./owner-number.js";
 import { graderFireTick } from "./grader-fire.js"; // GRADER_FIRE: the grader fast lane, last cron stage (off unless GRADER_FIRE is on or dry)
 import { minuteMode, tickKind, minuteTick, underLease, callHook, LEASE_KEYS } from "./minute-tick.js"; // MINUTE_TICK: the every-minute pickup
 import { labelRemoveOn, andLive, inForceIds } from "./label-live.js"; // LABEL_REMOVE (on unless "off"): readers skip a removed label
-import { askSubmit, askPage, askRoute } from "./ask.js"; // ASK: the Ask tab (POST /p/api/ask, /p/ask) and GET /v1/ask
+import { askPage, askRoute } from "./ask.js"; // ASK: the Ask tab's page (/p/ask) and GET /v1/ask
+import { askForm, askTick } from "./ask-send.js"; // ASK: POST /p/api/ask, and the tick that finishes a read
+import { askChange } from "./ask-change.js"; // ASK: POST /p/api/ask/change
 import { removeLabel } from "./label-remove.js"; // LABEL_REMOVE: POST /v1/feedback/remove, /v1/aux/feedback/remove
 import { ownerGradesOn, hasOwnerScore, parseOwnerScore, storedOwnerLabel, ownerLiftOf, scaleRoute, tuneStateRoute, overOwnerBudget, ownerFloorSql } from "./owner-grades.js"; // Owner grades 1-100, upward only (dark: OWNER_GRADES=on)
 
@@ -1164,8 +1166,8 @@ export function portalRequest(request, env, ctx, gate = null) {
     // EARNINGS: /p/earnings reads the GET /v1/earnings handler (never a text body); its owner forms post to the action
     // handler with the portal sign-in (earnings_actions.via records portal).
     earnings: { get: (qs) => earningsRoute(env, new URL(`https://zenith.internal/v1/earnings?${qs}`)), action: (b, w) => earningsAction(env, b, w) },
-    // ASK: the Ask page's reads and its POST /p/api/ask (ask.js; the portal may not reach NEWS or fetch a page itself).
-    ask: { page: (o) => askPage(env, o), submit: (b, w) => askSubmit(env, b, w, { tickers: COVERED.tickers }) },
+    // ASK: the Ask page's reads, POST /p/api/ask and /p/api/ask/change (the portal may not reach NEWS or fetch a page itself).
+    ask: { page: (o) => askPage(env, o), submit: (b, w) => askForm(env, b, w, { tickers: COVERED.tickers }), change: (b, w) => askChange(env, b, w, { tickers: COVERED.tickers }) },
     // Phone alerts: a queued test goes out in the same request (pushSoon: never with push off or without a ctx).
     pushKick: () => pushSoon(env, ctx, "tests"), pushReady: () => pushReady(env),
     copy: copyId(env), // an analyst's copy: one-time codes and no pairing; null on the main Zenith, where nothing changes
@@ -1343,7 +1345,8 @@ export default {
     // MINUTE_TICK: the every-minute cron's other minutes run the minute tick (minute-tick.js); off: nothing at all.
     if (!isReportCron(event.cron) && tickKind(event, env) === "minute") {
       if (minuteMode(env) === "off") return;
-      ctx.waitUntil(feedPull(env).then(() => minuteTick(env, { tickStart: Date.now(), deps: MINUTE_DEPS })).catch((e) => console.error("minute failed", e?.stack || e)));
+      ctx.waitUntil(feedPull(env).then(() => minuteTick(env, { tickStart: Date.now(), deps: MINUTE_DEPS })).catch((e) => console.error("minute failed", e?.stack || e))
+        .then(() => askTick(env, { tickers: COVERED.tickers })));
       return;
     }
     ctx.waitUntil((async () => {
@@ -1366,6 +1369,7 @@ export default {
       // Auxiliary names last, on their own: coverage is always served first.
       try { aux = await leased(env, LEASE_KEYS.aux, () => ingestAux(env)); console.log("aux ingest", JSON.stringify(aux)); } catch (e) { console.error("aux ingest failed", e?.stack || e); }
       await callHook(ARRIVALS, env, { pipeline: "aux", result: aux, now: tickStart });
+      await askTick(env, { tickers: COVERED.tickers }); // ASK: reads that stopped, and sent articles that no list held yet (ask-send.js; off: no statement)
       // Phase 0 gates: war.gov digests get their text from the bulletin feed (wargov.js).
       try { console.log("wargov excerpts", JSON.stringify(await enrichAuxWargov(env))); } catch (e) { console.error("wargov excerpts failed", e?.stack || e); }
       // Phase 2: orphaned story copies, once a UTC day on the 00:00-00:04 tick (budget.js storyOrphans).

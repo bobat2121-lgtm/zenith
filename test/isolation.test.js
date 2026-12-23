@@ -253,7 +253,7 @@ test("wrong keys: no token, session or one-time code of one copy opens the other
       const r = await c.fetch(path, { cookie: other.cookie });
       assert.ok([302, 303].includes(r.status) && /\/p\/login/.test(r.headers.get("location")), `${path} gave ${r.status}`);
     }
-    for (const path of ["/p/api/ask", "/p/api/feedback", "/p/api/push/test"]) assert.ok([401, 403].includes((await c.fetch(path, { cookie: other.cookie, body: { kind: "question", input: "x" } })).status), path);
+    for (const path of ["/p/api/ask", "/p/api/feedback", "/p/api/push/test"]) assert.ok([401, 403].includes((await c.fetch(path, { cookie: other.cookie, body: { kind: "list", input: "x" } })).status), path);
     assert.deepEqual(changed(), [], "a token or a session of the other");
     assert.equal(await signIn(c, { code }), null, "a one-time code of the other");
     assert.equal(await signIn(c, { token: other.env.APP_TOKEN }), null, "an app token of the other");

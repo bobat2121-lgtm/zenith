@@ -21,7 +21,8 @@ CREATE INDEX ask_requests_loose ON ask_requests(id) WHERE read_state = 'ok' AND 
 CREATE INDEX ask_requests_item ON ask_requests(pipeline, item_id) WHERE item_id IS NOT NULL;
 
 -- The article's text, sent or read: at most 60,000 characters, cut says whether there was more. sha256 is of the whole text.
--- An empty sha256 marks a PDF that is being read: the file is not stored, so a read that dies there asks for the text.
+-- A sha256 that starts with ~ marks a PDF that is being read (what follows is the text there was before): the file itself is
+-- not stored, so a read that dies there asks for the text.
 CREATE TABLE ask_texts (
   request_id INTEGER PRIMARY KEY,
   text TEXT NOT NULL,

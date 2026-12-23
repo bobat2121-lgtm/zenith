@@ -1069,7 +1069,7 @@ const SCRIPT = `
 })();`;
 
 // The Ask tab (page({ ask: true }), ASK on): it takes Search's place in the phone tab bar, and Search leads the More list.
-export const ASK_LINK = Object.freeze(["ask", "Ask", "/p/ask"]);
+export const ASK_LINK = Object.freeze(["ask", "Add news", "/p/ask"]);
 export const ASK_TABS = Object.freeze(["coverage", "aux", "ask"]);
 // Emitted after the other styles, on the Ask page only.
 export const ASK_STYLE = `.ask{max-width:760px}.ask form{display:grid;gap:10px;margin:0 0 18px}.ask label{display:grid;gap:5px;font-size:13.5px;font-weight:600;color:var(--text2)}

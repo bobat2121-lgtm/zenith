@@ -17,6 +17,8 @@ import { world, web, page, send, ago, NOW, DAY, HOUR } from "./helpers/ask.js";
 const A = await import("../worker/src/ask.js");
 const { default: worker } = await import("../worker/src/index.js");
 
+const addable = ({ current: c }) => A.canAdd(c.request, c.asked);
+
 test("AL-1: twenty links, twenty right answers", async () => {
   const w = world();
   // Stored stories. c*: Coverage, x*: Auxiliary.
@@ -158,10 +160,10 @@ test("AL-4: the pasted text", async () => {
     assert.deepEqual([r.status, r.error], [400, "that link is not a public web address"], input);
   }
   assert.equal(net.calls.length, 0);
-  for (const [body, error] of [[{ kind: "find" }, "paste a link or a headline"], [{ kind: "find", input: "x".repeat(2001) }, "the pasted text is over 2000 characters"],
-    [{ kind: "nope", input: "x" }, "kind must be one of find, miss, grade, source, list, question"], [{ kind: "find", input: { a: 1 } }, "the pasted text must be text"],
-    [{ kind: "question", input: "x", why: "y".repeat(1001) }, "the reason is over 1000 characters"], [{ kind: "question", input: "x", want_score: 0 }, "the grade must be a whole number from 1 to 100"],
-    [{ kind: "question", input: "x", want_score: "7.5" }, "the grade must be a whole number from 1 to 100"], [{ kind: "question", input: "x", ticker: "NOPE" }, "that company is not on the covered list"],
+  for (const [body, error] of [[{ kind: "find" }, "paste a link or a headline"], [{ kind: "find", input: "x".repeat(2001) }, "the pasted text is over 2,000 characters"],
+    [{ kind: "nope", input: "x" }, "kind must be one of find, miss, grade, list"], [{ kind: "find", input: { a: 1 } }, "the pasted text must be text"],
+    [{ kind: "list", input: "x", why: "y".repeat(481) }, "the reason is over 480 characters"], [{ kind: "list", input: "x", want_score: 0 }, "the grade must be a whole number from 1 to 100"],
+    [{ kind: "list", input: "x", want_score: "7.5" }, "the grade must be a whole number from 1 to 100"], [{ kind: "list", input: "x", ticker: "NOPE" }, "that company is not on the covered list"],
     [null, "body must be an object"], [{ kind: "find", input: "https://example.com/a", request_id: 3 }, "a new request has no request_id"]]) {
     const r = await send(w.env, body);
     assert.deepEqual([r.status, r.error], [400, error]);
@@ -210,10 +212,10 @@ test("AL-6: one request and one event a paste; a double tap is one; the number; 
   const c = await send(w.env, { kind: "find", input }, { now: NOW + HOUR });
   assert.equal(c.request.id, a.request.id + 1);
   assert.deepEqual([a.request.number, c.request.number], ["z-R1", "z-R2"]);
-  assert.equal((await send({ ...w.env, COPY_ID: "a99" }, { kind: "question", input: "A made-up question" })).request.number, "R3");
+  assert.equal((await send({ ...w.env, COPY_ID: "a99" }, { kind: "list", input: "A made-up question" })).request.number, "R3");
   const rows = w.rows("SELECT kind, input, url, state, outcome, universe_id FROM ask_requests ORDER BY id");
   assert.deepEqual(rows[0], { kind: "find", input, url: "https://private.example.net/token-abc", state: "answered", outcome: "not_collected", universe_id: "u1" });
-  assert.deepEqual([rows[2].kind, rows[2].state, rows[2].outcome], ["question", "queued", null]);
+  assert.deepEqual([rows[2].kind, rows[2].state, rows[2].outcome], ["list", "queued", null]);
   const events = w.rows("SELECT request_id, actor, event, detail_json FROM ask_events ORDER BY id");
   assert.deepEqual(events.map((e) => [e.request_id, e.actor, e.event]), [[1, "app", "asked"], [2, "app", "asked"], [3, "app", "stored"]]);
   const audits = w.rows("SELECT action, target_kind, target_id, after_json FROM audit_log ORDER BY id");
@@ -232,7 +234,7 @@ test("AL-7: fragments, and one more key in the query", async () => {
     const r = await ask(U + tail, web({ [U + tail.replace("#comments", "")]: other, [U + tail]: other }));
     assert.deepEqual([r.outcome, r.item?.item_id, by()], ["graded", id, how], tail);
     // The same address is the answer; a nearly equal one can still be added.
-    assert.equal((await A.askPage(w.env, { id: r.request.id })).current.canAdd, how === "near", tail);
+    assert.equal(addable(await A.askPage(w.env, { id: r.request.id })), how === "near", tail);
   }
   // A query key that picks the article, a page with no name of its own, and a fragment that picks the page.
   w.cov("https://wire.example.com/story?id=1", "Testco story number one here"); w.cov("https://wire.example.com/news", "Testco has a made-up news page"); w.cov("https://app.example.com/v-1#/story/1", "Testco story in a made-up app");
@@ -259,7 +261,7 @@ test("AL-8: an answer of waiting turns into left out once both ingests have pass
   w.cursors(nm - 1);
   const f = await send(w.env, { kind: "find", input: U });
   assert.equal(f.outcome, "waiting");
-  const open = async () => { const p = await A.askPage(w.env, { id: f.request.id }); return [p.current.request.answer, p.current.canAdd, p.recent[0].answer]; };
+  const open = async () => { const p = await A.askPage(w.env, { id: f.request.id }); return [p.current.request.answer, addable(p), p.recent[0].answer]; };
   assert.deepEqual(await open(), ["waiting", false, "waiting"]);
   const net = web({ [U]: page({ og: "A made-up story collected a minute ago" }) });
   const add = () => send(w.env, { kind: "miss", request_id: f.request.id, ticker: "TST" }, { net });
@@ -276,7 +278,7 @@ test("AL-8: an answer of waiting turns into left out once both ingests have pass
     w2.cov(U, "A made-up story collected a minute ago", { nm: n2, state, reason: state === "skipped" ? "not_named" : null });
     w2.cursors(n2);
     const p = await A.askPage(w2.env, { id: g.request.id });
-    assert.deepEqual([p.current.request.answer, p.current.canAdd, p.recent[0].answer], want, state);
+    assert.deepEqual([p.current.request.answer, addable(p), p.recent[0].answer], want, state);
   }
 });
 
@@ -285,7 +287,7 @@ test("AL-9: through the Worker, GET /v1/ask numbers a copy's requests with its i
   for (const [COPY_ID, want, shown] of [["a00", "a00-R1", "R1"], [undefined, "z-R1", "z-R1"], ["", "z-R1", "z-R1"]]) {
     const { env } = world({ ...TOKENS, COPY_ID });
     const cookie = await sessionCookie(env);
-    const sent = await pfetch(worker, env, "/p/api/ask", { method: "POST", cookie, origin: ORIGIN, json: { kind: "question", input: "A made-up question" } });
+    const sent = await pfetch(worker, env, "/p/api/ask", { method: "POST", cookie, origin: ORIGIN, json: { kind: "list", input: "A made-up company" } });
     assert.equal(sent.status, 200, sent.text);
     assert.equal(JSON.parse(sent.text).request.number, shown);
     const pages = [];
