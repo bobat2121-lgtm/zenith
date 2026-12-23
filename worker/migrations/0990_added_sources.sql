@@ -48,6 +48,9 @@ CREATE TABLE ask_tested (
   n INTEGER NOT NULL,
   source_json TEXT NOT NULL,
   result TEXT NOT NULL CHECK (result IN ('ok','failed','wait')),
+  reason TEXT,            -- one fixed word: why it failed, or what it waits for
+  tries INTEGER NOT NULL DEFAULT 0,
+  has_article INTEGER CHECK (has_article IN (0,1)), -- whether the article that was sent stands there
   posts_a_day REAL,
   title_only INTEGER CHECK (title_only IN (0,1)),
   words_json TEXT,        -- each word with how many of the posts hold it

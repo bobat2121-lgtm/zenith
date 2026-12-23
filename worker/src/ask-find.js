@@ -1,0 +1,424 @@
+// Finds the places where a sent article could be followed from, and has each one read once. A module: nothing calls it
+// from a tick or a page yet. It asks nothing of Claude and switches no source on.
+//
+//   findPlaces   from the article's own page to at most PLACES_MAX places, at most PER_WEBSITE on one website, in this order:
+//                  original   where a syndicated copy came from
+//                  sec        a listed company's SEC filings (only with sec: true, and only filers the caller names)
+//                  federal    the Federal Register's documents of the agency the story is about
+//                  search     the site's own search as a feed
+//                  section    the feed of the article's tag or section
+//                  site       the site's feed; never a comment feed, never one on another website
+//                  list       the list pages above the article's address
+//                  company    the news page of a company in the article
+//   testPlaces   has the feed read each place once (FEED.test) and keeps what it found in ask_tested, one row per place. A
+//                place that could not be read yet is asked again later; one that cannot be read, once a week.
+//   findStep     both, a little at a time: one call per tick until its answer is no longer "finding".
+//   readAgain    for a place without dates, shortly before it is switched on: whether its addresses hold still.
+//
+// What goes into an address: names of companies on file, and words that stand on the article's own public page. A text
+// that was pasted or came as a file gives names only, because an address stands in a website's log. The words kept beside a place
+// (words_json) stay in the copy and may come from the whole text and the reasons.
+//
+// robots.txt is asked about every address, redirects included, and read once per call, as is each page. The feed's own
+// reader does not ask, so a place that robots.txt closes is never handed to it.
+import AUX from "./aux-sources.json";
+import { COVERED_NAMES } from "./rubric.generated.js";
+import { dedupeKey, nowIso } from "./lib.js";
+import { entityFor } from "./ask.js";
+import { decodeEntities } from "./earnings-sources.js";
+import { registrableDomain, safeHttpsUrl } from "./rec-meta.js";
+import { WIRE_HOSTS, feedUrl, probeFetch, robotsAllows } from "./rec-probes.js";
+import { canonUrl } from "./story.js";
+import { formOf, termsOf } from "./terms.js";
+
+export const PLACES_MAX = 8;
+export const PER_WEBSITE = 3;
+export const PAGES_MAX = 12;         // requests for pages in one findPlaces, robots.txt files aside
+export const POSTS_MAX = 100;
+export const POST_TEXT_CHARS = 2000;
+export const WORDS_MAX = 40;
+export const BUSY_A_DAY = 20;        // more posts a day than this is a busy place
+const ADDRESSES_MAX = 5000, ADDRESSES_BYTES = 500_000;
+const TITLE_CHARS = 300, NAME_CHARS = 80;
+const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
+export const WEEK_MS = 7 * DAY;
+const TEST_MS = 50_000;              // the feed gives up after 45 seconds
+export const STEP_MS = 60_000;       // no new test starts later than this in one call
+
+// --- Reading, with robots.txt -----------------------------------------------------------------------------------------
+// -> { page(url) -> { url, html } or null, allows(url) }. Every answer is kept for as long as the reader is.
+export function politeReader({ fetchImpl = fetch } = {}) {
+  const robots = new Map(), pages = new Map();
+  let left = PAGES_MAX;
+  // robots.txt of a host: its text, "" when it has none, null when it closes the host or cannot be read now.
+  const robotsOf = (host) => {
+    if (!robots.has(host)) {
+      robots.set(host, (async () => {
+        const own = (u) => (registrableDomain(u.hostname) === registrableDomain(host) ? null : "off_domain");
+        const r = await probeFetch(`https://${host}/robots.txt`, { accept: "text/plain,*/*", hop: own, fetchImpl });
+        if (r.status === "ok") return r.body;
+        return r.status === "http" && r.http >= 400 && r.http < 500 && ![401, 403, 429].includes(r.http) ? "" : null;
+      })());
+    }
+    return robots.get(host);
+  };
+  const allows = async (url) => {
+    const u = safeHttpsUrl(url);
+    if (!u) return false;
+    const text = await robotsOf(u.hostname);
+    return text !== null && robotsAllows(text, u.pathname + u.search);
+  };
+  async function read(url) {
+    let at = url;
+    for (let turn = 0; turn < 4; turn++) {
+      if (!await allows(at) || left <= 0) return null;
+      left--;
+      const from = at, first = new URL(at).href;
+      let next = null;
+      // Each redirect stops here first, so its own robots.txt is asked before it is followed.
+      const r = await probeFetch(from, { fetchImpl, hop: (u) => (u.href === first ? null : ((next = u.href), "redirect")) });
+      if (next) { at = next; continue; }
+      return r.status === "ok" ? { url: r.finalUrl, html: r.body } : null;
+    }
+    return null;
+  }
+  return { allows, page: (url) => { if (!pages.has(url)) pages.set(url, read(url).catch(() => null)); return pages.get(url); } };
+}
+
+// --- What a page says about itself --------------------------------------------------------------------------------------
+const attr = (tag, name) => { const m = new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'>]+))`, "i").exec(tag); return m ? decodeEntities(m[1] ?? m[2] ?? m[3]).trim() : ""; };
+const tagsOf = (html, name) => String(html ?? "").match(new RegExp(`<${name}\\b[^>]{0,2000}>`, "gi")) ?? [];
+const metaOf = (html, prop) => { const t = tagsOf(html, "meta").find((x) => [attr(x, "property"), attr(x, "name")].some((v) => v.toLowerCase() === prop)); return t ? attr(t, "content") : ""; };
+const canonicalOf = (html) => { const t = tagsOf(html, "link").find((x) => attr(x, "rel").toLowerCase() === "canonical"); return t ? attr(t, "href") : ""; };
+const titleOf = (html) => metaOf(html, "og:title") || decodeEntities(/<title[^>]*>([^<]{1,400})/i.exec(String(html ?? ""))?.[1] ?? "").trim();
+const isComments = (text) => /\bcomments?\b/i.test(text);
+const site = (host) => registrableDomain(host);
+const known = (list, host) => list.includes(site(host)) || list.includes(String(host).toLowerCase());
+// A company's own website: its whole name in the domain, or the domain is its first word.
+const isOwnSite = (host, name) => {
+  const label = site(host).split(".")[0].replace(/[^a-z0-9]/g, ""), key = dedupeKey(name), first = key.split(" ")[0];
+  return key.length >= 3 && (label.includes(key.replace(/\s+/g, "")) || (first.length >= 4 && label === first));
+};
+const isGov = (host) => /\.(?:gov|mil)$/i.test(host);
+
+// The feeds a page names: { url, title }, without comment feeds and without any on another website.
+export function feedsOf({ url, html }) {
+  const out = [];
+  for (const t of tagsOf(html, "link")) {
+    if (!/\balternate\b/i.test(attr(t, "rel")) || !/^application\/(?:rss|atom)\+xml/i.test(attr(t, "type"))) continue;
+    const title = attr(t, "title"), at = feedUrl(attr(t, "href"), url);
+    if (!at.url || isComments(at.url) || isComments(title) || out.some((f) => f.url === at.url)) continue;
+    out.push({ url: at.url, title });
+  }
+  return out;
+}
+// The links of a page: { url, text, tag }, absolute and https.
+function linksOf({ url, html }) {
+  const out = [];
+  for (const m of String(html ?? "").matchAll(/(<a\b[^>]{0,2000}>)([^<]{0,200})/gi)) {
+    const u = safeHttpsUrl(attr(m[1], "href"), url);
+    if (u) out.push({ url: u, text: decodeEntities(m[2]).trim(), tag: /\btag\b/i.test(attr(m[1], "rel")) });
+    if (out.length >= 2000) break;
+  }
+  return out;
+}
+
+// Where a syndicated copy came from: its canonical address on another website, or the link after "originally published".
+export function originalOf({ url, html }) {
+  const here = site(new URL(url).hostname), elsewhere = (href) => { const u = safeHttpsUrl(href, url); return u && site(u.hostname) !== here && u.pathname.length > 1 ? u.href : null; };
+  const named = elsewhere(canonicalOf(html));
+  if (named) return named;
+  const at = /(?:originally (?:published|appeared|posted)|first (?:published|appeared)|this (?:article|story) (?:first )?appeared)[^<]{0,80}((?:<(?!a\b)[^>]{0,200}>[^<]{0,80}){0,4}<a\b[^>]{0,2000}>)/i.exec(String(html ?? ""));
+  return at ? elsewhere(attr(tagsOf(at[1], "a")[0] ?? "", "href")) : null;
+}
+
+// --- Names and words ----------------------------------------------------------------------------------------------------
+const SUFFIX = /[,\s]+(?:inc|incorporated|corp|corporation|co|company|ltd|limited|llc|plc|holdings|group|ag|sa|nv)\.?$/i;
+export function shortName(name) {
+  let s = String(name ?? "").replace(/\s*\([^()]*\)$/, "").trim();
+  for (let prev = null; prev !== s;) { prev = s; s = s.replace(SUFFIX, "").trim(); }
+  return s || String(name ?? "").trim();
+}
+const holds = (text, name) => new RegExp(`(?<![\\p{L}\\p{N}])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\p{N}])`, "u").test(text);
+// The companies on file that a text names, as they are written there, the most mentioned first: { name, ticker or null, entity, status }.
+export function companiesIn(text) {
+  const out = new Map(), t = String(text ?? "");
+  const put = (name, more) => { const short = shortName(name); if (short.length >= 3 && !out.has(short.toLowerCase()) && holds(t, short)) out.set(short.toLowerCase(), { name: short, ...more }); };
+  for (const [ticker, names] of Object.entries(COVERED_NAMES ?? {})) for (const n of names ?? []) put(n, { ticker, entity: ticker.toLowerCase(), status: "public" });
+  for (const s of Object.values(AUX.sources)) if (!s.coverage_subject && (s.status === "public" || s.status === "private")) put(s.name, { ticker: null, entity: s.entity, status: s.status });
+  const times = (c) => t.split(c.name).length;
+  return [...out.values()].sort((a, b) => times(b) - times(a));
+}
+
+const COMMON = new Set(("about above after again against ahead also amid among another around away back because been before behind being below between both build builds built business came come comes company could "
+  + "deal does down during each early even every first five four from gets give goes going good have help here high hits home hour into just know large last late later launch launches less like long look made make makes "
+  + "many more most much must named near need never news next only open opens other over part past plan plans report reports right said same says second seen sets show shows since six some still such take takes than that "
+  + "their them then there these they this those three through time today told took under until update very want week well were what when where which while will with within without work would year years your").split(" "));
+const wordsIn = (text) => String(text ?? "").match(/[\p{L}\p{N}][\p{L}\p{N}'\u2019-]*/gu) ?? [];
+const useful = (w) => (/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(w) ? w.length >= 2 : (w.length >= 4 || /^[A-Z0-9-]{3,}$/.test(w)) && !/^\d+$/.test(w) && !COMMON.has(w.toLowerCase()));
+// The words of a headline that say most about the article: the ones its text comes back to, longest first among equals.
+export function titleWords(title, text) {
+  const form = formOf(text), times = (w) => form.split(formOf(w)).length - 1;
+  return [...new Set(wordsIn(title).filter(useful))].map((w) => ({ w, n: times(w) })).sort((a, b) => b.n - a.n || b.w.length - a.w.length).map((x) => x.w);
+}
+// Words that catch the article itself, tested on its whole text: names on file, the headline's words and pairs of them,
+// and what the reasons name. How many posts of a place hold each one is counted by countWords.
+export function wordsFor({ title, text, reasons = "" }) {
+  const all = `${title ?? ""}\n${text ?? ""}`, out = new Map();
+  const pairs = (t) => { const w = wordsIn(t); return w.slice(1).flatMap((b, i) => (useful(w[i]) && useful(b) ? [`${w[i]} ${b}`] : [])); };
+  const list = [...companiesIn(`${all}\n${reasons}`).map((c) => c.name), ...pairs(title), ...titleWords(title, all), ...pairs(reasons), ...wordsIn(reasons).filter(useful)];
+  for (const w of list) {
+    const key = formOf(w);
+    if (out.has(key) || w.length > 80 || !termsOf(JSON.stringify([w]))?.({ title, body: text })) continue;
+    out.set(key, w);
+    if (out.size >= WORDS_MAX) break;
+  }
+  return [...out.values()];
+}
+// [{ word, posts }], the word that hits the fewest posts first.
+export function countWords(words, posts) {
+  return words.map((word) => { const test = termsOf(JSON.stringify([word])); return { word, posts: posts.filter((p) => test({ title: p.title, body: p.text })).length }; })
+    .sort((a, b) => a.posts - b.posts);
+}
+
+// --- The places ---------------------------------------------------------------------------------------------------------
+// Agencies as the Federal Register names them: [slug, its name in a text, its website].
+const AGENCIES = [
+  ["federal-aviation-administration", "Federal Aviation Administration", "faa.gov"], ["federal-communications-commission", "Federal Communications Commission", "fcc.gov"],
+  ["national-highway-traffic-safety-administration", "National Highway Traffic Safety Administration", "nhtsa.gov"], ["federal-motor-carrier-safety-administration", "Federal Motor Carrier Safety Administration", "fmcsa.dot.gov"],
+  ["federal-railroad-administration", "Federal Railroad Administration", "railroads.dot.gov"], ["federal-transit-administration", "Federal Transit Administration", "transit.dot.gov"],
+  ["industry-and-security-bureau", "Bureau of Industry and Security", "bis.gov"], ["international-trade-commission", "International Trade Commission", "usitc.gov"],
+  ["international-trade-administration", "International Trade Administration", "trade.gov"], ["trade-representative-office-of-united-states", "Trade Representative", "ustr.gov"],
+  ["u-s-customs-and-border-protection", "Customs and Border Protection", "cbp.gov"], ["transportation-security-administration", "Transportation Security Administration", "tsa.gov"],
+  ["national-aeronautics-and-space-administration", "National Aeronautics and Space Administration", "nasa.gov"], ["nuclear-regulatory-commission", "Nuclear Regulatory Commission", "nrc.gov"],
+  ["federal-trade-commission", "Federal Trade Commission", "ftc.gov"], ["securities-and-exchange-commission", "Securities and Exchange Commission", "sec.gov"],
+  ["food-and-drug-administration", "Food and Drug Administration", "fda.gov"], ["environmental-protection-agency", "Environmental Protection Agency", "epa.gov"],
+  ["patent-and-trademark-office", "Patent and Trademark Office", "uspto.gov"], ["coast-guard", "Coast Guard", "uscg.mil"], ["postal-service", "Postal Service", "usps.com"],
+  ["transportation-department", "Department of Transportation", "transportation.gov"], ["commerce-department", "Department of Commerce", "commerce.gov"], ["energy-department", "Department of Energy", "energy.gov"],
+  ["homeland-security-department", "Department of Homeland Security", "dhs.gov"], ["defense-department", "Department of Defense", "defense.gov"], ["army-department", "Department of the Army", "army.mil"],
+  ["navy-department", "Department of the Navy", "navy.mil"], ["air-force-department", "Department of the Air Force", "af.mil"], ["labor-department", "Department of Labor", "dol.gov"],
+  ["state-department", "Department of State", "state.gov"], ["treasury-department", "Department of the Treasury", "treasury.gov"],
+];
+const onHost = (host, domain) => host === domain || host.endsWith(`.${domain}`);
+const FEDERAL = "https://www.federalregister.gov/api/v1/documents.rss";
+const isWordpress = (html) => /\/wp-(?:content|includes|json)\//.test(String(html ?? ""));
+const DATED = /^(?:\d{1,4}|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*$/i;
+const NEWS_PATH = /\/(?:news|newsroom|press|press-releases?|news-releases?|media(?:-center|-room)?|announcements?|investors?\/news)(?:\/|$)/i;
+
+// article: { url or null, title, text }.
+// options: fetchImpl; sec with filers [{ name, cik }], companies the text names whose SEC number is known.
+// -> { places: [{ step, source, host, status_label, official }], refused: [{ endpoint, why }] }
+export async function findPlaces(article, { fetchImpl = fetch, sec = false, filers = [] } = {}) {
+  const reader = politeReader({ fetchImpl }), places = [], refused = [], perSite = new Map();
+  const start = article.url ? safeHttpsUrl(article.url) : null;
+  const page = start ? await reader.page(start.href) : null;
+  const text = `${article.title ?? ""}\n${article.text ?? ""}`, companies = companiesIn(text);
+  // What may stand in an address besides names: only words that the public page holds itself.
+  const publicWords = page ? titleWords(titleOf(page.html), text) : [];
+  const asked = companies[0]?.name ?? publicWords[0] ?? null;
+
+  const put = async (step, { adapter = "rss", endpoint, config = {}, name, entity, lane, status_label, official = 0 }) => {
+    if (places.length >= PLACES_MAX || places.some((p) => p.source.endpoint === endpoint && p.source.adapter === adapter && adapter !== "edgar")) return;
+    const host = adapter === "edgar" ? null : new URL(endpoint).hostname, website = host ? site(host) : `sec ${config.cik}`;
+    if ((perSite.get(website) ?? 0) >= PER_WEBSITE) return;
+    if (host && !(await reader.allows(endpoint))) { refused.push({ endpoint, why: "robots" }); return; }
+    perSite.set(website, (perSite.get(website) ?? 0) + 1);
+    places.push({ step, host, status_label, official, source: { adapter, endpoint, config, name: String(name).slice(0, NAME_CHARS), entity, ticker: null, lane } });
+  };
+
+  // Whose website a page is: a company on file, an agency, or a publisher.
+  const ownerOf = (at) => {
+    const host = new URL(at.url).hostname, said = metaOf(at.html, "og:site_name") || host.replace(/^www\./, "");
+    const company = companies.find((c) => isOwnSite(host, c.name));
+    if (company) return { name: company.name, entity: company.entity, status_label: company.status, lane: company.ticker ? "aux_fast" : "aux_public" };
+    if (isGov(host)) { const agency = AGENCIES.find(([, , domain]) => onHost(host, domain))?.[1] ?? said; return { name: agency, entity: entityFor(agency).entity_key, status_label: "program", lane: "program", official: 1 }; }
+    return { name: said, entity: entityFor(said).entity_key, status_label: "media", lane: "aux_public" };
+  };
+
+  // Search, section, site and list of one website. step: what they are called instead (original).
+  const website = async (at, step = null) => {
+    const owner = ownerOf(at), u = new URL(at.url), front = `${u.origin}/`;
+    const wordpress = isWordpress(at.html || (await reader.page(front))?.html);
+    // A feed under the article's own address holds what readers wrote about it.
+    const feeds = feedsOf(at).filter((f) => u.pathname === "/" || !new URL(f.url).pathname.startsWith(u.pathname.replace(/\/?$/, "/")));
+    if (wordpress && asked) await put(step ?? "search", { ...owner, lane: "aux_public", endpoint: `${u.origin}/?s=${encodeURIComponent(asked)}&feed=rss2` });
+    // A section's feed has the section's name in its address, as the article has; or the page links its own tags.
+    const segments = u.pathname.split("/").filter((s) => s && !DATED.test(s)).slice(0, -1);
+    const bySection = feeds.filter((f) => segments.some((s) => new URL(f.url).pathname.split("/").includes(s)));
+    if (bySection.length) await put(step ?? "section", { ...owner, endpoint: bySection[0].url });
+    else if (wordpress) {
+      const topics = linksOf(at).filter((l) => site(l.url.hostname) === site(u.hostname) && /\/(?:tag|category|topics?)\/[^/]+\/?$/.test(l.url.pathname));
+      const fits = (l) => (companies.some((c) => formOf(l.text) === formOf(c.name)) ? 2 : 0) + (l.text && formOf(text).includes(formOf(l.text)) ? 1 : 0) + (l.tag ? 0.5 : 0);
+      const best = topics.map((l) => ({ l, n: fits(l) })).filter((x) => x.n >= 1).sort((a, b) => b.n - a.n)[0]?.l;
+      if (best) await put(step ?? "section", { ...owner, endpoint: `${best.url.origin}${best.url.pathname.replace(/\/?$/, "/")}feed/` });
+    }
+    let general = feeds.filter((f) => !bySection.includes(f));
+    if (!general.length && !bySection.length) {
+      const home = u.pathname === "/" ? null : await reader.page(front);
+      general = home ? feedsOf(home) : [];
+      if (!general.length && wordpress) general = [{ url: `${u.origin}/feed/` }];
+    }
+    if (general.length) await put(step ?? "site", { ...owner, endpoint: general[0].url });
+    await lists(at.url, owner, step);
+  };
+  const lists = async (url, owner, step = null) => {
+    const u = new URL(url), segments = u.pathname.split("/").filter(Boolean).slice(0, -1);
+    for (let n = 0; n < 2; n++) {
+      while (segments.length && DATED.test(segments.at(-1))) segments.pop();
+      if (!segments.length) return;
+      const above = `${u.origin}/${segments.join("/")}/`;
+      await put(step ?? "list", { ...owner, adapter: "html", endpoint: above, config: { linkPrefix: above } });
+      segments.pop();
+    }
+  };
+
+  if (page) {
+    const from = originalOf(page), original = from ? await reader.page(from) : null;
+    if (original) await website(original, "original");
+  }
+  if (sec) for (const f of filers) if (companies.some((c) => formOf(c.name) === formOf(shortName(f.name)))) {
+    await put("sec", { adapter: "edgar", endpoint: "", config: { cik: String(f.cik) }, name: f.name, entity: entityFor(f.name).entity_key, lane: "aux_public", status_label: "public" });
+  }
+  // The agency goes into an address, so it is one that the public page names.
+  const agency = page ? AGENCIES.find(([, , domain]) => onHost(new URL(page.url).hostname, domain)) ?? AGENCIES.find(([, name]) => holds(decodeEntities(page.html), name)) : null;
+  if (agency) {
+    const [slug, name] = agency, word = asked ? `&conditions%5Bterm%5D=${encodeURIComponent(`"${asked}"`)}` : "";
+    await put("federal", { endpoint: `${FEDERAL}?conditions%5Bagencies%5D%5B%5D=${slug}${word}&order=newest`, name: `${name} notices`, entity: entityFor(name).entity_key, status_label: "program", official: 1, lane: "aux_public" });
+  }
+  if (start) await website(page ?? { url: start.href, html: "" });
+
+  const linked = page ? linksOf(page).map((l) => l.url.hostname) : [];
+  for (const c of companies) {
+    if (places.length >= PLACES_MAX) break;
+    const host = linked.find((h) => !known(WIRE_HOSTS, h) && site(h) !== site(new URL(page.url).hostname) && isOwnSite(h, c.name));
+    const home = host ? await reader.page(`https://${host}/`) : null;
+    if (!home) continue;
+    const owner = { name: c.name, entity: c.entity, status_label: c.status, lane: c.ticker ? "aux_fast" : "aux_public" }, feeds = feedsOf(home);
+    const news = linksOf(home).find((l) => site(l.url.hostname) === site(host) && NEWS_PATH.test(l.url.pathname))?.url;
+    if (feeds.length) await put("company", { ...owner, endpoint: feeds[0].url });
+    else if (news) { const list = `${news.origin}${news.pathname.replace(/\/?$/, "/")}`; await put("company", { ...owner, adapter: "html", endpoint: news.href, config: { linkPrefix: list } }); }
+  }
+  return { places, refused };
+}
+
+// --- The test-read ------------------------------------------------------------------------------------------------------
+export const TESTED_SQL = Object.freeze({
+  rows: "SELECT n, source_json, result, reason, tries, posts_a_day, title_only, has_article, tested_at, next_at FROM ask_tested WHERE request_id = ?1 ORDER BY n",
+  add: "INSERT INTO ask_tested (request_id, n, source_json, result, next_at) VALUES (?1, ?2, ?3, 'wait', ?4)",
+  // The addresses are those of the first good read, also after a later one. A place given up on starts anew.
+  good: `UPDATE ask_tested SET result = 'ok', reason = NULL, tries = tries + 1, source_json = ?3, posts_a_day = ?4, title_only = ?5, has_article = ?6, words_json = ?7, headlines_json = ?8, items_json = ?9,
+    addresses_json = CASE WHEN result = 'failed' THEN ?10 ELSE COALESCE(addresses_json, ?10) END, tested_at = ?11, next_at = NULL WHERE request_id = ?1 AND n = ?2`,
+  notYet: "UPDATE ask_tested SET result = ?3, reason = ?4, tries = tries + 1, tested_at = ?5, next_at = ?6 WHERE request_id = ?1 AND n = ?2",
+});
+
+// What the feed says of a place: { ok, items, reader, addresses } | { wait: "wait" | "hold" } | { failed: reason }.
+async function askTest(env, source) {
+  let timer, a;
+  try {
+    const late = new Promise((resolve) => { timer = setTimeout(() => resolve(null), TEST_MS); });
+    a = await Promise.race([env.FEED.test({ token: env.FEED_TOKEN, source }), late]);
+  } catch { a = null; } finally { clearTimeout(timer); }
+  if (a?.result === "ok" && Array.isArray(a.items)) return { ok: true, items: a.items, reader: a.reader, addresses: a.addresses };
+  if (a?.result === "refused") return { failed: String(a.reason || "needs_review") };
+  return { wait: a?.result === "wait" ? "wait" : "hold" };
+}
+// When a place that was not read is asked again, by how often it has been: "wait" is over in a minute as a rule; a feed
+// that holds or cannot be reached is asked every ten minutes for an hour, then hourly.
+const WAITS_MAX = 10;
+const againAfter = (why, tries) => (why === "wait" && tries < WAITS_MAX ? MIN : tries < (why === "wait" ? 16 : 6) ? 10 * MIN : HOUR);
+
+const timeOf = (v) => { const t = Date.parse(v ?? ""); return Number.isFinite(t) ? t : null; };
+// Posts a day from their dates: those of the last 30 days, or since the oldest when the list is shorter. null without dates.
+export function postsADay(items, now) {
+  const at = items.map((i) => timeOf(i.date)).filter((t) => t !== null && t <= now + DAY);
+  if (!at.length) return null;
+  const from = Math.max(Math.min(...at), now - 30 * DAY), days = Math.max((now - from) / DAY, 1 / 24);
+  return Math.round((at.filter((t) => t >= from).length / days) * 100) / 100;
+}
+const addressesOf = (read) => (Array.isArray(read.addresses) && read.addresses.length ? read.addresses : read.items.map((i) => i.url)).map(String);
+const bytesOf = (s) => new TextEncoder().encode(s).length;
+function kept(addresses) {
+  const out = [];
+  let bytes = 0;
+  for (const a of new Set(addresses)) { bytes += bytesOf(a) + 3; if (out.length >= ADDRESSES_MAX || bytes > ADDRESSES_BYTES) break; out.push(a); }
+  return out;
+}
+const isSent = (article) => {
+  const url = article.url ? canonUrl(article.url) : null, title = formOf(article.title ?? "");
+  return (p) => (url && canonUrl(String(p.url ?? "")) === url) || (title.length > 14 && formOf(p.title ?? "") === title);
+};
+
+// One place, read and stored. -> its result
+async function testPlace(env, requestId, row, article, now) {
+  const place = JSON.parse(row.source_json), read = await askTest(env, place.source), at = nowIso(now), db = env.DB;
+  if (!read.ok) {
+    const result = read.failed ? "failed" : "wait", why = read.failed ?? read.wait;
+    const next = read.failed ? nowIso(now + WEEK_MS) : nowIso(now + againAfter(why, Number(row.tries) || 0));
+    await db.prepare(TESTED_SQL.notYet).bind(requestId, row.n, result, why.slice(0, 40), at, next).run();
+    return result;
+  }
+  const posts = read.items.slice(0, POSTS_MAX).map((i) => ({ title: String(i.title ?? "").slice(0, TITLE_CHARS), url: String(i.url ?? "").slice(0, 2000), date: i.date ?? null, text: String(i.text ?? "").slice(0, POST_TEXT_CHARS) }));
+  const { adapter, endpoint, config } = read.reader ?? {};
+  const source = adapter ? { ...place.source, adapter, endpoint, config } : place.source; // the settings that worked
+  await db.prepare(TESTED_SQL.good).bind(requestId, row.n, JSON.stringify({ ...place, source }), postsADay(posts, now), posts.some((p) => p.text) ? 0 : 1, posts.some(isSent(article)) ? 1 : 0,
+    JSON.stringify(countWords(wordsFor(article), posts)), JSON.stringify(posts.map(({ title, date }) => ({ title, date }))), JSON.stringify(posts), JSON.stringify(kept(addressesOf(read))), at).run();
+  return "ok";
+}
+
+const placesOf = async (env, requestId) => (await env.DB.prepare(TESTED_SQL.rows).bind(requestId).all()).results ?? [];
+// Reads the places of a request that are due, in their order and one per website, because the feed's reader waits a minute
+// between two reads of one website.
+export async function testPlaces(env, requestId, article, { now = Date.now(), clock = Date.now, stepMs = STEP_MS } = {}) {
+  const started = clock(), seen = new Set();
+  for (const row of await placesOf(env, requestId)) {
+    if (row.next_at === null || row.next_at > nowIso(now)) continue;
+    const { host } = JSON.parse(row.source_json), website = host ? site(host) : "sec";
+    if (seen.has(website)) continue;
+    if (clock() - started > stepMs) break;
+    seen.add(website);
+    await testPlace(env, requestId, row, article, now);
+  }
+}
+
+// What the rows of a request add up to: "finding" while one is still to be read, "waiting" when that is only because the
+// feed holds or cannot be reached, "ready" when one was read, else "nothing". A place that keeps saying "wait" does not
+// hold up the ones that were read. next_at: the next read, if any.
+export function stateOf(rows) {
+  const ok = rows.filter((r) => r.result === "ok").length, waits = rows.filter((r) => r.result === "wait" && !(ok && r.tries >= WAITS_MAX));
+  const state = waits.length ? (waits.every((r) => r.reason === "hold") ? "waiting" : "finding") : ok ? "ready" : "nothing";
+  return { state, ok, next_at: rows.map((r) => r.next_at).filter(Boolean).sort()[0] ?? null };
+}
+
+// One step for one request. article: { url, title, text, reasons }. -> stateOf's answer. The places are written down
+// before the first is read, so a step that is cut off goes on where it was. A request without any place, and one asked for
+// with again: true, is looked at afresh; the places it has stay.
+export async function findStep(env, requestId, article, { now = Date.now(), again = false, ...options } = {}) {
+  const before = await placesOf(env, requestId);
+  if (!before.length || again) {
+    const { places } = await findPlaces(article, options), has = new Set(before.map((r) => { const { source } = JSON.parse(r.source_json); return `${source.adapter} ${source.endpoint} ${source.config?.cik ?? ""}`; }));
+    const fresh = places.filter(({ source }) => !has.has(`${source.adapter} ${source.endpoint} ${source.config?.cik ?? ""}`)), from = before.at(-1)?.n ?? 0;
+    if (fresh.length) await env.DB.batch(fresh.map((p, i) => env.DB.prepare(TESTED_SQL.add).bind(requestId, from + i + 1, JSON.stringify(p), nowIso(now))));
+  }
+  await testPlaces(env, requestId, article, { now, ...options });
+  const rows = await placesOf(env, requestId);
+  return rows.length ? stateOf(rows) : { ...stateOf(rows), next_at: nowIso(now + WEEK_MS) };
+}
+
+// The second read of a place without dates. More than half of its addresses new: they change on every read, so it cannot
+// be followed. Two or more new: it counts as busy. The first read's list stays.
+// -> { ok: true, busy } | { ok: false, reason } | { ok: false, wait }
+export async function readAgain(env, requestId, n, { now = Date.now() } = {}) {
+  const row = await env.DB.prepare("SELECT source_json, addresses_json, posts_a_day FROM ask_tested WHERE request_id = ?1 AND n = ?2 AND result = 'ok'").bind(requestId, n).first();
+  if (!row) return { ok: false, reason: "not_tested" };
+  if (row.posts_a_day !== null) return { ok: true, busy: row.posts_a_day > BUSY_A_DAY }; // it has dates
+  const read = await askTest(env, JSON.parse(row.source_json).source);
+  if (!read.ok) return read.failed ? { ok: false, reason: read.failed } : { ok: false, wait: read.wait };
+  const had = new Set(JSON.parse(row.addresses_json ?? "[]")), here = kept(addressesOf(read)), fresh = here.filter((a) => !had.has(a)).length;
+  if (fresh * 2 > here.length) {
+    await env.DB.prepare(TESTED_SQL.notYet).bind(requestId, n, "failed", "changes", nowIso(now), nowIso(now + WEEK_MS)).run();
+    return { ok: false, reason: "changes" };
+  }
+  const busy = fresh >= 2;
+  if (busy) await env.DB.prepare("UPDATE ask_tested SET posts_a_day = ?3 WHERE request_id = ?1 AND n = ?2").bind(requestId, n, BUSY_A_DAY + 1).run();
+  return { ok: true, busy };
+}
