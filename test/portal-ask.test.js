@@ -430,7 +430,7 @@ test("PA-15: what was learned, in words", async () => {
   assert.equal(await say({}), "You gave no grade and no reason, so there is nothing to learn from yet.");
   assert.equal(await say({}, { why: "Ports" }), "Your reasons are kept as an example.");
   assert.equal(await say({ ASK_EXAMPLES: "off" }, G), "Saved. Zenith's grader does not use it yet.");
-  assert.equal(await say({ ASK_EXAMPLES: "off", OWNER_NUMBER: "alternate" }, G), "Saved. Your grader starts using it when your grade-number trial is over.");
+  assert.equal(await say({ ASK_EXAMPLES: "off", OWNER_NUMBER: "alternate" }, G, { score: 60 }), "Saved. Your grader starts using it when your grade-number trial is over.");
   assert.equal(await say({ OWNER_GRADES: "off" }, G), "Not used yet.");
   assert.equal(await say({}, G), "Normally by 1:10 PM.");
   assert.equal(await say({}, G, { score: 60 }), "Normally by 12:10 PM.");
@@ -559,7 +559,7 @@ test("PA-19: the switches of the main Zenith", async () => {
   const NEVER = /Keep finding|similar news|follow that site|have all of it read|send one article like it|working day|Paste its text/;
   const w = world(MAIN), G = { want_score: "85", why: "Ports" }, home = (await view(w)).text;
   assert.doesNotMatch(home, NEVER);
-  assert.match(home, /A pasted text or a PDF is saved, but Zenith’s grader does not read it yet\./);
+  assert.match(home, /A pasted text, or a PDF’s text, is saved, but Zenith’s grader does not read it yet\./);
   assert.match(home, /added by hand\. Nothing adds it by itself yet\./);
   const TRIAL = "Saved. Your grader starts using it when your grade-number trial is over.", NOT = "Saved. Zenith's grader does not use it yet.";
   const say = async (body, { net = story(), score, then } = {}) => {
@@ -569,10 +569,40 @@ test("PA-19: the switches of the main Zenith", async () => {
     assert.doesNotMatch(p.text, NEVER);
     return p.lines.Learned;
   };
-  assert.equal(await say(G), TRIAL);
+  assert.equal(await say(G), NOT, "nothing is promised before Zenith's grade is in");
   assert.equal(await say(G, { score: 60 }), TRIAL);
+  // What is never filed, or never listed, is not promised. With the examples on, the same request says why.
+  const both = async (v, id) => [(await view(v, id)).lines.Learned, (await view({ env: { ...v.env, ASK_EXAMPLES: "on" } }, id)).lines.Learned];
+  const CARD = "You changed or removed this grade on its card, and the card is what counts.", NEWER = "z-R2 is about the same article and newer, so the grade there counts.";
+  const card = world(MAIN), a = await send(card.env, { kind: "miss", input: U, ticker: "TST", ...G }, { net: story() });
+  card.grade("coverage", a.item.item_id, 62);
+  assert.equal((await view(card, 1)).lines.Learned, TRIAL);
+  card.env.DB.db.prepare("INSERT INTO feedback (item_id, ticker, label, owner_score, grade_id, created_at) VALUES (?1, 'TST', 'low', 55, (SELECT grade_id FROM items WHERE id = ?1), ?2)").run(a.item.item_id, new Date(NOW + MIN).toISOString());
+  assert.deepEqual(await both(card, 1), [CARD, CARD]);
+  const twice = world(MAIN), b = await send(twice.env, { kind: "miss", send_id: "a", input: U, ticker: "TST", ...G }, { net: story() });
+  twice.grade("coverage", b.item.item_id, 50);
+  await send(twice.env, { kind: "miss", send_id: "b", input: U, want_score: "70" }, { net: story(), now: NOW + MIN });
+  assert.deepEqual([await both(twice, 1), (await view(twice, 2)).lines.Learned], [[NEWER, NEWER], TRIAL]);
+  for (const [mine, score] of [["70", 62], ["62", 60], ["25", 20]]) assert.equal(await say({ want_score: mine }, { score }), NOT, `${mine} and ${score}: close, so no lesson`);
+  assert.equal(await say({ ...G, input: `${STORY} ${U}` }, { net: web({ [U]: 402 }) }), NOT, "a paid page, before its grade");
   assert.equal(await say({ why: "Ports" }, { score: 60 }), NOT, "only a grade is filed");
   assert.equal(await say({ ...G, input: `${STORY} ${U}` }, { net: web({}), score: 60 }), NOT, "and not one on a headline");
+  // A text beside a page that Zenith read: the page's words are the ones that were read.
+  const t = world(MAIN); await send(t.env, { kind: "miss", input: `${STORY}\n${"Its synthetic words go on for a while. ".repeat(12)}\n${U}` }, { net: story() });
+  assert.match((await view(t, 1)).ans[0], /^Saved as z-R1\. Read 1\d\d words of its page\.$/);
+  assert.doesNotMatch((await view(t, 1)).text, /only its headline/);
+  // A PDF is not stored, so the page does not say that it is; a post asks for the link behind it.
+  const bad = () => new File(["no such file"], "a.pdf"), KEPT = /The PDF itself is not kept; your reasons and grade are\./, LOST = /Nothing you sent is lost/;
+  for (const [body, net, ans, kept] of [[{ pdf: bad() }, web({}), ["This file is not a PDF.", "Add its link, or type its headline. A pasted text is saved, but Zenith's grader does not read it yet."], KEPT],
+    [{ input: U, pdf: bad() }, web({ [U]: 403 }), ["This file is not a PDF. We could not open this page.", "Type its headline. A pasted text is saved, but Zenith's grader does not read it yet."], KEPT],
+    [{ input: "https://x.com/someone/status/1" }, web({}), ["This is a post.", "Add the link behind it, or type its headline. A pasted text is saved, but Zenith's grader does not read it yet."], LOST]]) {
+    const v = world(MAIN); await send(v.env, { kind: "miss", ...G, ...body }, { net });
+    const p = await view(v, 1);
+    assert.deepEqual(p.ans, ans);
+    for (const words of [KEPT, LOST]) assert.equal(words.test(p.text), words === kept);
+  }
+  const link = world(MAIN); await send(link.env, { kind: "miss", ...G, input: U, pdf: bad() }, { net: story() });
+  assert.match((await view(link, 1)).ans[1], /^This file is not a PDF\. Zenith went on without it\./);
   const list = await send(w.env, { kind: "list", input: "A made-up company" });
   assert.equal((await view(w, list.request.id)).ans[1], "It is saved, and added by hand. Nothing adds it by itself yet. You asked for: A made-up company");
   // A collected article: no button for a text that the grader would not read.

@@ -22,6 +22,8 @@ CREATE INDEX ask_requests_loose ON ask_requests(id) WHERE read_state = 'ok' AND 
 CREATE INDEX ask_requests_unfiled ON ask_requests(pipeline, item_id) WHERE want_score IS NOT NULL AND label_id IS NULL AND cancelled_at IS NULL;
 -- Every request about one article.
 CREATE INDEX ask_requests_item ON ask_requests(pipeline, item_id) WHERE item_id IS NOT NULL;
+-- The articles that a request turned out not to be about: nearly always none.
+CREATE INDEX ask_events_not_same ON ask_events(event) WHERE event = 'not_same';
 
 -- The article's text, sent or read: at most 60,000 characters, cut says whether there was more. sha256 is of the whole text.
 -- A sha256 that starts with ~ marks a PDF that is being read (what follows is the text there was before): the file itself is

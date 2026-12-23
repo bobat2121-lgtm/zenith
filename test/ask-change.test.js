@@ -9,6 +9,8 @@
 //   CH-8  not the same article
 //   CH-14 not the same article, matched by nearly its address: the other article's headline does not come along
 //   CH-16 not the same article: the text, the PDF and the link that were sent go along, and the first article is as it was
+//   CH-17 a headline, a text and a link that came while it stood on the other list go along when the company changes back
+//   CH-18 not the same article, and the grading after it fails for good: the article has its grade back
 //   CH-15 the same text again counts while the article stands on its headline alone
 //   CH-9  find more
 //   CH-10 the grade taken back
@@ -400,4 +402,45 @@ test("CH-16: not the same article, and what was sent goes along", async () => {
   assert.deepEqual([two.item.item_id, row(v, two.item).url], [one.item.item_id, LINK]);
   const b = await change(v.env, two.request.id, "not_same", {}, { net });
   assert.deepEqual([b.outcome, row(v, one.item), row(v, b.item).url, /Pasted words/.test(row(v, b.item).excerpt)], ["added", old, LINK, true]);
+});
+
+test("CH-17: corrected on the other list, and the company changed back", async () => {
+  const NEW = "A made-up port orders fifty synthetic cranes instead", LINK2 = "https://paper.example.com/made-up-port-two", net = web({ [LINK]: 403, [LINK2]: 403 });
+  const w = world(), a = await miss(w, { input: TITLE, ticker: "TST" }, { net }), id = a.request.id, set = (t) => w.env.DB.db.prepare(`UPDATE ${t} SET headline = 'Port orders cranes', headline_tag = 'ORDER'`).run();
+  set("items");
+  const aux = await change(w.env, id, "add_to", { ticker: "other" }, { net });
+  await change(w.env, id, "add_to", { title: NEW, text: TEXT, link: LINK }, { net });
+  const now = row(w, aux.item), back = await change(w.env, id, "add_to", { ticker: "TST" }, { net }), cov = row(w, back.item);
+  assert.deepEqual([back.item.item_id, cov.state, cov.title, cov.url, cov.excerpt, cov.excerpt_status, cov.headline, cov.headline_tag], [a.item.item_id, "pending", NEW, LINK, now.excerpt, "ok", null, null]);
+  assert.match(cov.excerpt, /Pasted words/);
+  assert.equal(cov.excerpt_at, new Date(NOW).toISOString());
+  // Nothing corrected: the shown headline stays. And the other way round.
+  set("items"); set("aux_items");
+  await change(w.env, id, "add_to", { ticker: "other" }, { net });
+  await change(w.env, id, "add_to", { ticker: "TST" }, { net });
+  assert.deepEqual([row(w, back.item).headline, row(w, back.item).state], ["Port orders cranes", "pending"]);
+  const v = world(), b = await miss(v, { input: TITLE, ticker: "TST" }, { net }), to = (ticker) => change(v.env, b.request.id, "add_to", { ticker }, { net });
+  await to("other"); await to("TST");
+  v.env.DB.db.prepare("UPDATE aux_items SET headline = 'Port orders cranes', headline_tag = 'ORDER'").run();
+  await change(v.env, b.request.id, "add_to", { title: NEW, link: LINK2 }, { net });
+  const x = row(v, (await to("other")).item);
+  assert.deepEqual([x.title, x.url, x.headline, x.headline_tag, x.state], [NEW, LINK2, null, null, "pending"]);
+});
+
+test("CH-18: not the same article, and its new grading fails", async () => {
+  for (const [state, reason] of [["pending", null], ["skipped", "grading_failed"]]) for (const pipeline of ["coverage", "aux"]) {
+    const w = world(), id = w[pipeline === "aux" ? "aux" : "cov"]("https://wire.example.com/a", TITLE), T = pipeline === "aux" ? "aux_items" : "items", net = web({ [LINK]: 403 });
+    w.grade(pipeline, id, 72);
+    const a = await miss(w, { input: `${TEXT}\n${LINK}` }, { net }), wrong = w.grade(pipeline, id, 30), at = () => row(w, { pipeline, item_id: id });
+    assert.equal(a.item.item_id, id);
+    await settleAsk(w.env, NOW);
+    assert.equal((await change(w.env, a.request.id, "not_same", {}, { net })).status, 200);
+    await settleAsk(w.env, NOW + HOUR);
+    assert.equal(at().state, "pending", "it still has its tries");
+    w.env.DB.db.prepare(`UPDATE ${T} SET state = ?, skip_reason = ?, attempts = 4 WHERE id = ?`).run(state, reason, id);
+    // The new article's own request is closed, so nothing is open.
+    w.env.DB.db.prepare("UPDATE ask_requests SET state = 'done'").run();
+    await settleAsk(w.env, NOW + 2 * HOUR);
+    assert.deepEqual([at().state, at().skip_reason, at().grade_id], ["graded", null, wrong]);
+  }
 });

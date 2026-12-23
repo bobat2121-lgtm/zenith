@@ -48,7 +48,9 @@ async function addTo(ctx, r, body) {
   const stored = await textOf(db, r.id), sha = f.input ? await sha256Hex(f.input) : null;
   // The same text again is new while the article still stands on its headline alone.
   const lacks = Boolean(sha) && row && r.read_state !== "reading" && textFits(ctx.env, row, f.input);
-  const fresh = { title: Boolean(f.title) && f.title !== r.title, text: Boolean(sha) && (sha !== stored?.sha256 || lacks), link: Boolean(url) && url !== r.url, pdf: Boolean(file) };
+  // The same link again is tried again while nothing could be read.
+  const fresh = { title: Boolean(f.title) && f.title !== r.title, text: Boolean(sha) && (sha !== stored?.sha256 || lacks), pdf: Boolean(file),
+    link: Boolean(url) && (url !== r.url || Boolean(link.link && r.read_state === "needs_text")) };
   const set = to && !row ? (to === "OTHER" ? r.ticker !== null : r.ticker !== to) : false;
   if (!set && !Object.values(fresh).some(Boolean)) return { changed: moved };
   // The new link is the key a later request finds this article by; a site alone names the publisher and is no key.
@@ -64,6 +66,8 @@ async function addTo(ctx, r, body) {
   return done;
 }
 
+// A shown headline was made from the title: it goes when the title changes.
+const newHeadline = (row, from) => ["headline", "headline_tag"].map((c) => `${c} = CASE WHEN ${row}.title IS ${from}.title THEN ${row}.${c} END`).join(", ");
 // Puts an added article under another covered company (ticker), or under no covered one (null).
 async function changeCompany(ctx, r, row, ticker) {
   const db = ctx.env.DB, at = nowIso(ctx.now), id = row.item_id;
@@ -74,9 +78,11 @@ async function changeCompany(ctx, r, row, ticker) {
   // A grade that was filed belongs to the card it leaves: taken back, and filed again after the new grading.
   if (row.pipeline === "aux") {
     await db.batch([
-      // It stood on Coverage before: the same row comes back under the company chosen now.
-      db.prepare(`UPDATE items SET ticker = ?2, affects = ?2, state = 'pending', skip_reason = NULL, named_via = NULL, attempts = 0
-        WHERE nm_rowid = (SELECT nm_rowid FROM aux_items WHERE id = ?1) AND state = 'skipped' AND named_via = 'owner:moved'`).bind(id, ticker),
+      // It stood on Coverage before: the same row comes back under the company chosen now, as the article reads now.
+      db.prepare(`UPDATE OR IGNORE items AS i SET url = a.url FROM aux_items a WHERE a.id = ?1 AND i.nm_rowid = a.nm_rowid AND i.state = 'skipped' AND i.named_via = 'owner:moved'`).bind(id),
+      db.prepare(`UPDATE items AS i SET ticker = ?2, affects = ?2, state = 'pending', skip_reason = NULL, named_via = NULL, attempts = 0, title = a.title, ${newHeadline("i", "a")},
+          excerpt = a.excerpt, excerpt_status = a.excerpt_status, excerpt_at = CASE WHEN i.excerpt IS a.excerpt THEN i.excerpt_at ELSE ?3 END
+        FROM aux_items a WHERE a.id = ?1 AND i.nm_rowid = a.nm_rowid AND i.state = 'skipped' AND i.named_via = 'owner:moved'`).bind(id, ticker, at),
       ...moveToCoverage(db, id, ticker, at, ctx.actor),
       db.prepare(`UPDATE aux_items SET state = 'skipped', skip_reason = 'on_coverage', claim_id = NULL, claimed_until = NULL WHERE id = ?1 AND ${free}`).bind(id, at),
     ]);
@@ -99,7 +105,7 @@ async function changeCompany(ctx, r, row, ticker) {
     db.prepare(`INSERT INTO aux_items (nm_rowid, source_key, entity_key, entity_name, status, url, title, published, nm_first_seen, ingested_at, state, attempts, excerpt, excerpt_status, order_rowid)
       SELECT i.nm_rowid, i.source_key, ?2, ?3, ?4, i.url, i.title, i.published, i.nm_first_seen, ?5, 'pending', 0, i.excerpt, i.excerpt_status,
         (SELECT COALESCE(MAX(nm_rowid), 0) FROM aux_items WHERE nm_rowid > 0) FROM items i WHERE i.id = ?1
-      ON CONFLICT DO UPDATE SET state = 'pending', skip_reason = NULL, attempts = 0, claim_id = NULL, claimed_until = NULL, title = excluded.title, excerpt = excluded.excerpt, excerpt_status = excluded.excerpt_status`)
+      ON CONFLICT DO UPDATE SET state = 'pending', skip_reason = NULL, attempts = 0, claim_id = NULL, claimed_until = NULL, url = excluded.url, title = excluded.title, ${newHeadline("aux_items", "excluded")}, excerpt = excluded.excerpt, excerpt_status = excluded.excerpt_status`)
       .bind(id, e.entity_key, e.entity_name, e.status, at),
     db.prepare(`INSERT INTO ask_events (request_id, at, actor, event, detail_json) SELECT ?1, ?3, ?4, 'moved', json_object('pipeline', 'aux', 'item_id', a.id)
       FROM aux_items a JOIN items i ON i.nm_rowid = a.nm_rowid WHERE i.id = ?2`).bind(r.id, id, at, ctx.actor),

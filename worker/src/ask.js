@@ -616,8 +616,11 @@ const ADD_SQL = Object.freeze({
   request: `UPDATE ask_requests SET kind = 'miss', state = 'queued', outcome = 'added',
       pipeline = COALESCE(?4, CASE WHEN ${addedAt("items")} IS NOT NULL THEN 'coverage' ELSE 'aux' END),
       item_id = COALESCE(?5, ${addedAt("items")}, ${addedAt("aux_items")}),
-      url_key = ?6, title = ?7, ticker = ?8, entity = ?9, why = ?10, want_score = ?11, updated_at = ?2
+      url_key = ?6, title = ?7, ticker = ?8, entity = ?9, updated_at = ?2
     WHERE id = ?1 AND kind = 'find' AND state = 'answered' AND cancelled_at IS NULL AND COALESCE(?5, ${addedAt("items")}, ${addedAt("aux_items")}) IS NOT NULL`,
+  // The reason and the grade of an "Add it" form (?2, ?3). A Send has them on its row since it was saved, and they may have been
+  // changed while its page was read: insertArticle never writes them for it.
+  given: "UPDATE ask_requests SET why = ?2, want_score = ?3 WHERE id = ?1 AND kind = 'miss'",
   // The added row had been given up on (grading failed, or it was left out): it goes back in the queue, as a requeue does. ?1 request
   requeue: (p) => `UPDATE ${TABLE[p]} SET state = 'pending', skip_reason = NULL, attempts = 0, claim_id = NULL, claimed_until = NULL
     WHERE source_key = '${ASK_SOURCE}' AND state = 'skipped'
@@ -666,7 +669,8 @@ async function addArticle(ctx, r, asked, f) {
   }
   const ticker = known ? known.ticker ?? null : f.ticker;
   const to = ticker ? null : known ? { ...OTHER, entity_name: known.entity_name } : entityFor(f.entity);
-  const after = await insertArticle(ctx, r, { url, key, title, published: dateOf(page.html, now), excerpt, status, ticker, to, known, read: page.read, why: f.why, want_score: f.want_score });
+  const after = await insertArticle(ctx, r, { url, key, title, published: dateOf(page.html, now), excerpt, status, ticker, to, known, read: page.read },
+    { after: [env.DB.prepare(ADD_SQL.given).bind(r.id, f.why, f.want_score)] });
   if (!after) throw new Error("the article was not stored");
   // The full text is kept beside the excerpt, as for any page read (DOC_STORE). Tied to this row's own excerpt; never throws.
   if (excerpt && after.pipeline === "coverage") {
@@ -679,7 +683,7 @@ async function addArticle(ctx, r, asked, f) {
 // The added row another request holds under this key, or null.
 export const knownAdd = (db, key, id) => db.prepare(ADD_SQL.known).bind(key, id).first();
 // Stores the article of request r and makes the request a miss, in one batch. a: { url, key, title, published, excerpt, status,
-// ticker or to (its Auxiliary entity), known (the added row there is), read, why, want_score }. before and after: more statements
+// ticker or to (its Auxiliary entity), known (the added row there is), read }. before and after: more statements
 // of the same step. The request as it is then, or null when it was not made a miss.
 export async function insertArticle(ctx, r, a, { before = [], after: then = [] } = {}) {
   const { env } = ctx, at = nowIso(ctx.now), { url, known, title, ticker, to } = a;
@@ -688,7 +692,7 @@ export async function insertArticle(ctx, r, a, { before = [], after: then = [] }
     ...before,
     to ? env.DB.prepare(ADD_SQL.aux).bind(...row, to.entity_key, to.entity_name, to.status)
       : env.DB.prepare(ADD_SQL.coverage).bind(...row, ticker, isSecItem({ url }) ? null : "media"),
-    env.DB.prepare(ADD_SQL.request).bind(r.id, at, url, known?.pipeline ?? null, known?.item_id ?? null, a.key, title, ticker, to ? to.entity_name : null, a.why ?? null, a.want_score ?? null),
+    env.DB.prepare(ADD_SQL.request).bind(r.id, at, url, known?.pipeline ?? null, known?.item_id ?? null, a.key, title, ticker, to ? to.entity_name : null),
     env.DB.prepare(ADD_SQL.event).bind(r.id, at, ctx.actor, a.read ? 1 : 0),
     ...["coverage", "aux"].map((p) => env.DB.prepare(ADD_SQL.requeue(p)).bind(r.id)),
     ...then,
@@ -728,8 +732,14 @@ const openSql = (p) => `SELECT r.id, r.item_id, i.state AS item_state, i.source_
     EXISTS (SELECT 1 FROM ask_events e WHERE e.request_id = r.id AND e.event = 'moved') AS moved
   FROM ask_requests r LEFT JOIN ${TABLE[p]} i ON i.id = r.item_id${p === "aux" ? " LEFT JOIN aux_grades g ON g.id = i.grade_id" : ""}
  WHERE r.state = 'queued' AND r.item_id IS NOT NULL AND r.pipeline = '${p}' ORDER BY r.id LIMIT ${SETTLE_MAX}`;
-const SETTLE_SQL = Object.freeze({ open: "SELECT DISTINCT pipeline FROM ask_requests WHERE state = 'queued' AND item_id IS NOT NULL",
-  coverage: openSql("coverage"), aux: openSql("aux") });
+// An article that "Not the same article" put back in the queue has no request behind it any more, only that event: when its grading
+// gives up it gets the grade it had. ?1 MAX_ATTEMPTS, ?2 now.
+const LEFT = "json_extract(e.detail_json, '$.pipeline')";
+const backSql = (p) => `UPDATE ${TABLE[p]} AS i SET state = 'graded', skip_reason = NULL, claim_id = NULL, claimed_until = NULL
+  WHERE i.id IN (SELECT json_extract(e.detail_json, '$.item_id') FROM ask_events e WHERE e.event = 'not_same' AND ${LEFT} = '${p}') AND i.grade_id IS NOT NULL AND ${SPENT}`;
+const SETTLE_SQL = Object.freeze({ open: `SELECT DISTINCT pipeline, 0 AS back FROM ask_requests WHERE state = 'queued' AND item_id IS NOT NULL
+  UNION ALL SELECT DISTINCT ${LEFT}, 1 FROM ask_events e WHERE e.event = 'not_same'`,
+  coverage: openSql("coverage"), aux: openSql("aux"), back: { coverage: backSql("coverage"), aux: backSql("aux") } });
 
 // What became of one open request: null (still waiting), done, moved (to Coverage), or stuck with a reason. A request whose
 // article went back for a new grade (its grade_again event keeps the old one's id) is done only with another grade.
@@ -761,14 +771,14 @@ export const moveToCoverage = (db, itemId, ticker, at, actor) => [
 ];
 
 // Closes the requests whose grade has landed, or will not. A re-grade that ran out of tries puts its row back to graded with
-// the grade it had, so its card never disappears. One indexed read when nothing is open, none with ASK off. Never throws.
+// the grade it had, so its card never disappears (also one whose request turned out to be about another article). One indexed read when nothing is open, none with ASK off. Never throws.
 export async function settleAsk(env, now = Date.now()) {
   if (!askOn(env)) return null;
   const out = { open: 0, done: 0, stuck: 0, moved: 0 };
   try {
     const at = nowIso(now);
-    const pipes = ((await env.DB.prepare(SETTLE_SQL.open).all()).results || []).map((r) => r.pipeline).filter((p) => p === "coverage" || p === "aux");
-    for (const p of pipes) {
+    const due = ((await env.DB.prepare(SETTLE_SQL.open).all()).results || []).filter((r) => r.pipeline === "coverage" || r.pipeline === "aux");
+    for (const { pipeline: p } of due.filter((r) => !r.back)) {
       for (const r of (await env.DB.prepare(SETTLE_SQL[p]).bind(MAX_ATTEMPTS, at).all()).results || []) {
         out.open++;
         const v = verdict(r);
@@ -795,6 +805,7 @@ export async function settleAsk(env, now = Date.now()) {
         out[v.state]++;
       }
     }
+    for (const { pipeline: p } of due.filter((r) => r.back)) await env.DB.prepare(SETTLE_SQL.back[p]).bind(MAX_ATTEMPTS, at).run();
   } catch (e) {
     console.error("ask: settle failed", e?.name || "Error");
   }
@@ -835,7 +846,7 @@ async function queuedAt(db, ids) {
 
 // What the Add news page draws: { needs_you: [request...], recent: [request...] (the newest others), current | null }. Each request
 // has number, answer and queued_at. current: { request, asked, card, stuck, needs (why it could not be read, while it waits for the
-// analyst), sent (whether a text was sent), search (its article's: { state, request_id, made_at }), noise (the grade in force says
+// analyst), pdf (why the last PDF could not be read, when the read went on with the link), sent (whether a text was sent), search (its article's: { state, request_id, made_at }), noise (the grade in force says
 // that nothing like it is looked for), on (the article its grade is compared with: { score, copy }), learned (ask-learned.js) }.
 export async function askPage(env, { id = null, who = null, now = Date.now() } = {}) {
   const universe = universeOf(who), db = env.DB;
@@ -849,12 +860,13 @@ export async function askPage(env, { id = null, who = null, now = Date.now() } =
   const [r] = await numbered([stored]);
   const events = (await db.prepare("SELECT event, detail_json FROM ask_events WHERE request_id = ?1 ORDER BY id DESC LIMIT 50").bind(id).all()).results || [];
   const detail = (name) => parse(events.find((e) => e.event === name)?.detail_json);
+  const noPdf = events.find((e) => e.event === "added_to" || (e.event === "read_text" && parse(e.detail_json).state === "link"));
   const card = r.item_id && r.pipeline && r.item_state && r.item_state !== "skipped"
     ? await db.prepare(cardSql(r.pipeline, labelRemoveOn(env), ownerGradesOn(env))).bind(r.item_id).first() : null;
   const row = r.item_id && r.item_state ? await byId(db, r.pipeline, r.item_id) : null, on = row && await original(db, row);
   const about = on ? await requestsAbout(db, on) : [], learned = await learnedOf(env, r, on, now, about);
   out.current = { request: r, asked: detail("asked"), card, stuck: r.state === "stuck" ? detail("stuck").reason || null : null,
-    needs: r.read_state === "needs_text" ? detail("read_text").why || null : null, sent: Boolean(await db.prepare("SELECT 1 AS x FROM ask_texts WHERE request_id = ?1").bind(id).first()),
+    needs: r.read_state === "needs_text" ? detail("read_text").why || null : null, pdf: noPdf?.event === "read_text" ? parse(noPdf.detail_json).why : null, sent: Boolean(await db.prepare("SELECT 1 AS x FROM ask_texts WHERE request_id = ?1").bind(id).first()),
     search: r.item_id ? await searchOf(db, r) : null, noise: isNoise((speaker(about.filter((x) => x.item_id === r.item_id)) ?? r).want_score), on: on ? { score: on.score ?? null, copy: on.item_id !== r.item_id } : null,
     learned: learned.by ? { ...learned, by: shownNumber(env, learned.by) } : learned };
   return out;

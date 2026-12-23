@@ -114,7 +114,7 @@ function requestList(title, rows, now) {
 }
 
 // --- Forms ------------------------------------------------------------------------------------------
-const NOT_READ = "A pasted text or a PDF is saved, but Zenith’s grader does not read it yet."; // ASK_TEXT off
+const NOT_READ = "A pasted text, or a PDF’s text, is saved, but Zenith’s grader does not read it yet."; // ASK_TEXT off
 const PDF_BOX = html`<input type="file" name="pdf" accept="application/pdf,.pdf" data-mb="10">`;
 // The reasons and the grade. v: what the boxes hold.
 const gradeBoxes = (v) => html`<label>Why do you want news like this?<textarea name="why" rows="2" maxlength="${ASK_MAX.why}" placeholder="For example: first robot orders at ports">${v.why || ""}</textarea></label>
@@ -252,8 +252,10 @@ function learnedWords(cur, now) {
   }
 }
 
-// Not said of a sent text that the grader does not read.
-const readWords = (r, unread) => (isNum(r.words_read) && !unread ? `Read ${Number(r.words_read).toLocaleString("en-US")} word${Number(r.words_read) === 1 ? "" : "s"}${{ pasted: " of your text", pdf: " of your PDF" }[r.text_origin] || ""}.` : "");
+// Not said of a sent text that the grader does not read (unread); of the page beside it, it is.
+const readWords = (r, unread) => (isNum(r.words_read) && (!unread || r.text_origin === "page") ? `Read ${Number(r.words_read).toLocaleString("en-US")} word${Number(r.words_read) === 1 ? "" : "s"}${unread ? " of its page" : { pasted: " of your text", pdf: " of your PDF" }[r.text_origin] || ""}.` : "");
+// Of a PDF only its text is ever stored.
+const keptWords = (cur) => (cur.pdf || String(cur.needs).startsWith("pdf_") ? "The PDF itself is not kept; your reasons and grade are." : cur.request.text_origin === "pdf" ? "The PDF’s text is kept, the PDF itself is not." : "Nothing you sent is lost.");
 const asOf = (r, now) => html`<p class="hint">As of ${clock(now, now)} ET. <a href="${here(r.id)}">Check now</a></p>`;
 const CLOSE = "Nothing more to do. You can close this.";
 
@@ -270,14 +272,14 @@ function current(cur, vctx) {
   if (at === "needs_text") {
     // Where the grader does not read sent texts, a text alone is not enough.
     const [head, todo, need] = needOf(cur.needs), more = !vctx.readsTexts && need.includes("text"), link = need.includes("link");
-    const what = more ? `${link ? "Add its link, or type its headline." : "Type its headline."} A pasted text is saved, but Zenith’s grader does not read it yet.` : todo;
+    const what = more ? `${link ? `Add ${cur.needs === "x_post" ? "the link behind it" : "its link"}, or type its headline.` : "Type its headline."} A pasted text is saved, but Zenith’s grader does not read it yet.` : todo;
     const first = more ? [...(link ? ["link"] : []), "title", "text"] : need;
     const v = vctx.form?.request && vctx.form.body.do === "add_to" ? vctx.form.body : {};
     const words = Object.fromEntries(first.slice(1).map((k) => [k, more && k === "text" ? "Its text" : { title: "Or its headline", text: "Or the text", link: "Or its link" }[k]]));
     const rest = ["title", "text", "link", "pdf"].filter((k) => !first.includes(k));
-    return html`<div class="ans me" role="status"><b>${head}</b><p>${what}</p>
+    return html`<div class="ans me" role="status"><b>${cur.pdf ? `${needOf(cur.pdf)[0]} ` : ""}${head}</b><p>${what}</p>
 ${changeForm(r.id, "add_to", html`${first.map((k) => box(k, v, words))}<details${rest.some((k) => v[k]) ? html` open` : ""}><summary><u>Other ways to add it</u></summary>${rest.map((k) => box(k, v, { pdf: "PDF, up to 10 MB" }))}</details><button type="submit" class="go">Save</button>`)}</div>
-<p class="hint">Saved as ${r.number}${r.title || r.url ? html`: ${r.title || firstLine(r.url)}` : ""}. Nothing you sent is lost.</p>${buttons(b.grade, b.another, b.cancel)}`;
+<p class="hint">Saved as ${r.number}${r.title || r.url ? html`: ${r.title || firstLine(r.url)}` : ""}. ${keptWords(cur)}</p>${buttons(b.grade, b.another, b.cancel)}`;
   }
   // An answer from before one Send did it all, or an article on its way to a list.
   if (at === "left") return html`${answer("Zenith read this and left it out.", `${reasonOf(r.item_reason)[1]} Send it again to add it.`)}${buttons(b.another, b.cancel)}`;
@@ -288,7 +290,7 @@ ${changeForm(r.id, "add_to", html`${first.map((k) => box(k, v, words))}<details$
   const other = !mine && !match && r.url && from && hostOf(r.url) !== from ? "You sent another site’s copy of the same story." : "";
   const head = mine ? `${at === "graded" ? `${r.number} is graded.` : at === "stuck" ? `${r.number} was not graded.` : `Saved as ${r.number}.`} ${read}`.trim()
     : `Saved as ${r.number}. Zenith already had this${from ? `, from ${from}` : ""}.`;
-  const text = [match, other, !mine ? read : "", open ? CLOSE : ""].filter(Boolean).join(" ");
+  const text = [match, other, !mine ? read : "", cur.pdf ? `${needOf(cur.pdf)[0]} Zenith went on without it.` : "", open ? CLOSE : ""].filter(Boolean).join(" ");
   const soon = mode === "soon" && r.keep_finding ? html`<p class="hint">${cur.noise ? "Saved. With a grade under 40, Zenith will not look for more like it." : "Saved. Finding similar news starts in a few days, and this request is included."}</p>` : "";
   const learned = line("Learned", learnedWords({ ...cur, readsTexts: vctx.readsTexts }, now), [isNum(r.want_score) ? b.forget : ""]);
   return html`${answer(head, text, match ? html`<div class="btns">${b.not_same}</div>` : "")}${card}

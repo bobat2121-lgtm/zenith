@@ -10,7 +10,8 @@ export const extendMode = (env) => (["soon", "on"].includes(word(env?.ASK_EXTEND
 // reasons are saved and go nowhere, and the first tick after it goes on files them.
 export const examplesOn = (env) => word(env?.ASK_EXAMPLES) === "on";
 // ASK_TEXT: on | off; anything else = off. Off: no text the analyst sent, pasted or as a PDF, reaches the grader. It is kept on its
-// request, and the article is graded on its headline. A page Zenith can read itself is read as always.
+// request, and the article is graded on its page, or on its headline when Zenith cannot read that. On: a sent text comes before the
+// page, unless it is too short to be the article.
 export const textsOn = (env) => word(env?.ASK_TEXT) === "on";
 
 // The kinds a form may send, and the text limits (characters) of its fields. miss without a request is "Send": one article,

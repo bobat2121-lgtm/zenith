@@ -3,7 +3,7 @@
 //
 // The request is saved first and read afterwards, so a read that fails or is cut off never loses it. read_state says where it is:
 //   reading     saved. askTick takes one that has stood for two minutes: a link or a text goes through the same steps again,
-//               three tries in all; of a PDF nothing is stored, so it asks for the text.
+//               three tries in all; of a PDF nothing is stored, so it goes on with the link beside it, or asks for the text.
 //   needs_text  no headline and no text could be read. The read_text event holds a fixed code for why (NEEDS).
 //   ok          read. Its article is in a list (item_id), or was collected and is in neither list yet (outcome waiting): then
 //               askTick finds it there, or adds it when both ingests have passed it over.
@@ -119,7 +119,8 @@ function readSend(ctx, body) {
   const { link = null, site = null } = at;
   const headline = headlineOk(sent.headline) ? sent.headline : "";
   if (!link && !sent.text && !file && !headline && !headlineOk(f.title ?? "")) return refuse(f.input ? "paste the article's link or its text, or its whole headline (three words or more)" : "paste a link or the article's text, or attach its PDF");
-  return { ...f, link, url: link ?? site, text: sent.text, file, keep_finding: extendMode(ctx.env) !== "off" && truthy(body.keep_finding) ? 1 : 0,
+  // A headline sent beside a PDF is the request's: input then holds the file's name.
+  return { ...f, title: f.title ?? (file && headline ? headline : null), link, url: link ?? site, text: sent.text, file, keep_finding: extendMode(ctx.env) !== "off" && truthy(body.keep_finding) ? 1 : 0,
     send_id: typeof body.send_id === "string" && body.send_id ? body.send_id.slice(0, 80) : crypto.randomUUID(),
     label: file ? file.name || "PDF" : sent.text ? firstLine(sent.text) : f.input ?? f.title };
 }
@@ -176,6 +177,19 @@ const needs = (ctx, r, why) => {
   ]);
 };
 
+// A PDF gave no text. With a link the read goes on without the file, and the page says so (state "link"); without one the request
+// asks. True: go on.
+async function withoutPdf(ctx, r, why) {
+  if (!articleUrl(r)) { await needs(ctx, r, why); return false; }
+  const db = ctx.env.DB;
+  await db.batch([
+    db.prepare(`INSERT INTO ask_events (request_id, at, actor, event, detail_json) SELECT id, ?2, ?3, 'read_text', ?4 FROM ask_requests WHERE id = ?1 AND ${OPEN}`)
+      .bind(r.id, nowIso(ctx.now), ctx.actor, JSON.stringify({ state: "link", why })),
+    ...unmark(db, r.id),
+  ]);
+  return true;
+}
+
 // One pass over a saved request: true when it is settled (also when there is nothing left to do), false when another request
 // about the same article was stored at the same moment, so that the next pass finds that one.
 async function step(ctx, id, file = null) {
@@ -189,19 +203,24 @@ async function step(ctx, id, file = null) {
     const reading = readPdf(bytes);
     bytes = null;
     doc = await reading;
-    if (doc.why) { await needs(ctx, r, doc.why); return true; }
-    await db.batch([textStmt(db, id, doc.text, sha), db.prepare(`UPDATE ask_requests SET text_origin = 'pdf' WHERE id = ?1 AND ${OPEN}`).bind(id)]);
+    if (doc.why) {
+      if (!await withoutPdf(ctx, r, doc.why)) return true;
+      doc = null;
+    } else await db.batch([textStmt(db, id, doc.text, sha), db.prepare(`UPDATE ask_requests SET text_origin = 'pdf' WHERE id = ?1 AND ${OPEN}`).bind(id)]);
     r = await getRequest(db, id, ctx.universe);
   }
-  const stored = await textOf(db, id);
-  if (stored?.sha256.startsWith(PDF_MARK)) { await needs(ctx, r, "pdf_stopped"); return true; }
+  let stored = await textOf(db, id);
+  if (stored?.sha256.startsWith(PDF_MARK)) {
+    if (!await withoutPdf(ctx, r, "pdf_stopped")) return true;
+    stored = await textOf(db, id);
+  }
   const sent = stored ? { text: stored.text, origin: r.text_origin === "pdf" ? "pdf" : "pasted", pages: doc?.pages ?? null, title: doc?.title || firstLine(stored.text) } : null;
   if (r.item_id) return bringTo(ctx, r, sent);
   const link = articleUrl(r);
 
   // Typed in the form, or beside the link. A text brings its own first line, a PDF without one its file's name. That name is all
-  // there is of a PDF that could not be read, and it is sent text too.
-  const typed = sent || (r.text_origin === "pdf" && !textsOn(env)) ? "" : r.input;
+  // there is of a PDF that could not be read: it is sent text too, and beside a link it names a file, not the page.
+  const typed = sent || (r.text_origin === "pdf" && (link || !textsOn(env))) ? "" : r.input;
   const beside = link ? readPaste(typed).headline : "", alone = link ? "" : typed;
   const said = [r.title, sent?.title, beside, alone].map(squash).find(headlineOk) || "";
   if (link && isX(link) && !said) { await needs(ctx, r, "x_post"); return true; }
@@ -219,7 +238,6 @@ async function step(ctx, id, file = null) {
   let page = a.page ?? (link ? await openPage(link, said, deps) : null);
   const why = page?.why;
   if (page && (!page.read || (!page.pages && !isArticle(link, said, page, now)))) page = null;
-  const body = bodyOf(env, sent, page);
   const mine = !sent || !textsOn(env) ? [] : [sent.title, sent.origin === "pdf" ? r.input : ""]; // the first line and the file's name are sent text too
   const collected = a.by === "url" || a.by === "news" ? a.found : ""; // left out, and at this very address
   const title = ([r.title, mine[0], page?.title, beside, alone, collected].map(squash).find(headlineOk) || [r.title, mine[0], page?.title, mine[1], collected].map(squash).find(Boolean) || "").slice(0, ASK_MAX.title);
@@ -227,13 +245,13 @@ async function step(ctx, id, file = null) {
   const url = page?.url ?? link ?? originUrl(id), key = link ? await keyOf(cleanUrl(url)) : r.url_key;
   const known = key ? await knownAdd(db, key, id) : null;
   if (known?.hidden) { const row = await byId(db, known.pipeline, known.item_id); return attach(ctx, r, { ...a, outcome: outcomeOf(row), row, reason: reasonOf(row) }, sent); }
-  const cut = excerptOf(body, title);
+  const body = bodyOf(env, sent, page, title), cut = excerptOf(body, title);
   const ticker = known ? known.ticker ?? null : r.ticker ?? firstNamed(nameText({ title, body: body.text }), deps.tickers || []);
   const to = ticker ? null : known ? { ...OTHER, entity_name: known.entity_name } : publisherOf(r, page);
   const at = nowIso(now), status = cut.excerpt ? "ok" : "skipped_ask";
   const stmt = (p) => db.prepare(`UPDATE ${TABLE[p]} SET excerpt = ?2, excerpt_status = ?3${p === "coverage" ? ", excerpt_at = ?4" : ""} WHERE state = 'pending' AND source_key = '${ASK_SOURCE}' AND ?2 IS NOT NULL
       AND id = (SELECT item_id FROM ask_requests WHERE id = ?1 AND pipeline = '${p}' AND kind = 'miss')`).bind(id, cut.excerpt, status, ...(p === "coverage" ? [at] : []));
-  const after = await insertArticle(ctx, r, { url, key, title, published: page?.html ? dateOf(page.html, now) : null, excerpt: cut.excerpt, status, ticker, to, known, read: Boolean(page), why: r.why, want_score: r.want_score },
+  const after = await insertArticle(ctx, r, { url, key, title, published: page?.html ? dateOf(page.html, now) : null, excerpt: cut.excerpt, status, ticker, to, known, read: Boolean(page) },
     { before: [askedStmt(ctx, r, a)], after: [...(known ? [stmt(known.pipeline)] : []),
       db.prepare(`UPDATE ask_requests SET read_state = 'ok', text_origin = ?2, words_read = ?3 WHERE id = ?1 AND ${OPEN} AND kind = 'miss'`).bind(id, cut.excerpt ? body.origin : "headline", cut.excerpt ? wordCount(body.text) : null)] });
   if (!after) return Boolean((await getRequest(db, id, ctx.universe))?.cancelled_at);
@@ -248,14 +266,17 @@ export const publisherOf = (r, page) => {
   return url ? entityFor(page?.site || siteOf(url)) : OTHER;
 };
 
-// The article's text: what was sent, else what the page gave. origin: whose it is. An unread or paid page gives none, and a sent
-// text only where the grader may have it.
-function bodyOf(env, sent, page) {
-  if (sent) return textsOn(env) ? { ...sent, heading: "" } : { text: "", origin: "headline" };
+// The article's text: what was sent, where the grader may have it and it is long enough to be the article, else what the page gave.
+// origin: whose it is. An unread or paid page gives none.
+function bodyOf(env, sent, page, title) {
+  if (isEnough(env, sent, title)) return { ...sent, heading: "" };
   if (page?.pages) return { text: page.text, pages: page.pages, origin: "pdf", heading: "" };
   const text = page ? htmlToText(page.html) : "";
-  return text && !isTeaser(page.html, text) ? { text, origin: "page", heading: firstHeading(page.html), named: page.title } : { text: "", origin: "headline" };
+  if (text && !isTeaser(page.html, text)) return { text, origin: "page", heading: firstHeading(page.html), named: page.title };
+  return sent && textsOn(env) ? { ...sent, heading: "" } : { text: "", origin: "headline" };
 }
+// Whether a sent text ({ text, title }) can stand as the article's own, so that its page is not needed.
+const isEnough = (env, sent, title) => Boolean(sent) && textsOn(env) && excerptOf(sent, title).excerpt !== null;
 // The part of a text the grader reads: { excerpt (null: too short to be the article), cap, anchored }.
 function excerptOf(body, title) {
   const cut = body.pages ? { excerpt: pdfExcerpt(body.pages), cap: EXCERPT_CHARS, anchored: false } : excerptInfo(body.text, body.named || title, usableHeading(body.heading) ? body.heading : "");
@@ -278,20 +299,21 @@ function settle(ctx, r, a, sent, { more = [], goesOn = false } = {}) {
     db.prepare(`UPDATE ask_requests SET read_state = ?9, outcome = ?2, pipeline = ?3, item_id = ?4, title = COALESCE(title, ?5), state = ?6, words_read = ?7, updated_at = ?8 WHERE id = ?1 AND ${OPEN}`)
       .bind(r.id, row && hiddenAdd(row) ? "waiting" : a.outcome, row?.pipeline ?? null, row?.item_id ?? null, (!row && a.by === "news" && squash(a.found).slice(0, ASK_MAX.title)) || null,
         // A row on its way to Coverage is settled like one that waits for its grade.
-        row && hiddenAdd(row) ? "queued" : "answered", sent ? wordCount(sent.text) : null, nowIso(ctx.now), goesOn ? "reading" : "ok")]);
+        row && hiddenAdd(row) ? "queued" : "answered", sent && textsOn(ctx.env) ? wordCount(sent.text) : null, nowIso(ctx.now), goesOn ? "reading" : "ok")]);
 }
 // Zenith has the article: the reasons and the grade are kept on it, and the newest grade is the one that counts. A text goes on to
 // an article that was read by its headline only.
 async function attach(ctx, r, a, sent) {
   const db = ctx.env.DB, row = a.row, on = { pipeline: row.pipeline, item_id: row.item_id }, goesOn = lacksText(ctx.env, row, sent, a.by);
-  await settle(ctx, r, a, sent, { goesOn, more: r.want_score == null ? [] : await gradeChanges(db, on, r.id, r.want_score, (await original(db, row)).score, nowIso(ctx.now), ctx.actor) });
+  const { want_score: mine } = await getRequest(db, r.id, ctx.universe); // as it is now: it may have been changed while the page was read
+  await settle(ctx, r, a, sent, { goesOn, more: mine == null ? [] : await gradeChanges(db, on, r.id, mine, (await original(db, row)).score, nowIso(ctx.now), ctx.actor) });
   if (!goesOn) return true;
   const now = await getRequest(db, r.id, ctx.universe);
   return now.cancelled_at || now.read_state !== "reading" ? true : bringTo(ctx, now, sent);
 }
 // Whether a sent text ({ text, title }) is what this article (a row of ask.js) lacks. One matched by nearly its address may be
 // another article, so there the text has to carry its headline.
-const lacksText = (env, row, sent, by) => Boolean(sent) && textsOn(env) && !row.body && excerptOf(sent, row.title).excerpt !== null && (by !== "near" || alike(sent.title, row.title));
+const lacksText = (env, row, sent, by) => !row.body && isEnough(env, sent, row.title) && (by !== "near" || alike(sent.title, row.title));
 // The same for a text pasted on the article's own request.
 export const textFits = (env, row, text) => lacksText(env, row, { text }, null);
 
@@ -304,12 +326,13 @@ async function bringTo(ctx, r, sent) {
   const row = await heldRow(db, r);
   if (row?.state === "claimed" && row.claimed_until > at) return true;
   const added = row?.source_key === ASK_SOURCE, link = articleUrl(r);
+  const title = (added && r.title) || row?.title || "";
   let page = null;
-  if (row && !sent && link && !row.excerpt && added) {
-    page = await openPage(link, r.title || row.title, { ...ctx.deps, pdf: true });
-    if (page.why || !page.read || (!page.pages && !isArticle(link, r.title || row.title, page, now))) page = null;
+  if (row && link && !row.excerpt && added && !isEnough(env, sent, title)) {
+    page = await openPage(link, title, { ...ctx.deps, pdf: true });
+    if (page.why || !page.read || (!page.pages && !isArticle(link, title, page, now))) page = null;
   }
-  const body = bodyOf(env, sent, page), title = (added && r.title) || row?.title || "", cut = excerptOf(body, title);
+  const body = bodyOf(env, sent, page, title), cut = excerptOf(body, title);
   const newText = cut.excerpt && cut.excerpt !== row?.excerpt, newTitle = row && title !== row.title;
   const url = row && added && link && row.url?.startsWith("zenith://") ? link : null, entity = row && added && r.url && row.entity_key === OTHER.entity_key ? publisherOf(r, page) : null;
   const set = { ...(newText ? { excerpt: cut.excerpt } : {}), ...(newTitle ? { title } : {}), ...(url ? { url } : {}), ...(entity ? { entity_key: entity.entity_key } : {}) };
@@ -327,7 +350,7 @@ async function bringTo(ctx, r, sent) {
   ...(url ? [db.prepare(`UPDATE OR IGNORE ${T} SET url = ?2 WHERE id = ?1 AND url LIKE 'zenith://%'`).bind(r.item_id, url)] : []),
   ...(entity ? [db.prepare("UPDATE aux_items SET entity_key = ?2, entity_name = ?3, status = ?4 WHERE id = ?1 AND entity_key = ?5").bind(r.item_id, entity.entity_key, entity.entity_name, entity.status, OTHER.entity_key)] : []),
   db.prepare(`UPDATE ask_requests SET read_state = 'ok', updated_at = ?3, text_origin = COALESCE(?4, text_origin), words_read = COALESCE(?5, words_read) WHERE id = ?1 AND ${OPEN} AND EXISTS ${back}`)
-    .bind(r.id, r.item_id, at, cut.excerpt ? body.origin : sent && !textsOn(env) ? (row?.excerpt ? "page" : "headline") : null, sent ? wordCount(sent.text) : cut.excerpt ? wordCount(body.text) : null)];
+    .bind(r.id, r.item_id, at, cut.excerpt ? body.origin : sent && !textsOn(env) ? (row?.excerpt ? "page" : "headline") : null, cut.excerpt ? wordCount(body.text) : sent && textsOn(env) ? wordCount(sent.text) : null)];
   await db.batch(done);
   if (newText) await keepText(env, { pipeline: r.pipeline, item_id: r.item_id, at, title, status: "ok" }, body, cut, now);
   return true;

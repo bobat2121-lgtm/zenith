@@ -71,7 +71,7 @@ database_id = "d9217220-a23b-4715-b4ab-c7ddd057415c"
 # correction (ask-file.js; it needs OWNER_GRADES on), and both label routes carry examples and kept rules (ask-examples.js).
 # Off: grades and reasons are saved, and are filed by the first tick after it goes on.
 # Optional setting ASK_TEXT (on | off; unset = off): the grader may read the text of an article sent on that tab. Off:
-# the text is kept with the request and never reaches the grader, which gets a typed headline or the page's own.
+# the text is kept with the request and never reaches the grader, which gets the page behind the link, or a headline alone.
 # Optional setting ASK_EXTEND (off | soon | on; unset = off): looking for more articles like a sent one. soon: the form
 # offers it and the wish is kept. on: a search is opened for each kept wish.
 # Optional secret OPS_TOKEN (unset = off): the alarm checker zenith-ops (ops/) may ask this Worker for counts and times and

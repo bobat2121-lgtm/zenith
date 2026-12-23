@@ -1,7 +1,7 @@
 // What became of the analyst's grade and reasons on one request, for the Learned line of the Add news page. Read from what is
 // stored and never from what is meant to happen: learnedOf gives one code, and portal-ask.js has the words for each.
 //   none       no grade and no reason was given          reasons    reasons without a grade: an example
-//   later      ASK_EXAMPLES is off: saved, not used yet  off        OWNER_GRADES is off: not used, and not tried again
+//   later      ASK_EXAMPLES is off: saved, not used      off        OWNER_GRADES is off: not used, and not tried again
 //   newer      a newer request about this article has the grade that counts (by: its id)
 //   wait       Zenith has not graded the article yet     no_score   there is no Zenith grade to compare with
 //   old        the article was over three weeks old when Zenith first saw it
@@ -9,12 +9,13 @@
 //   filing     to be filed by the next tick              card       changed or removed on the article's card since
 //   used       filed, and the label route lists it       range      filed, and the route does not list it: the two agree
 //   over       filed more than 30 days ago, so the route lists it no more
+// With ASK_EXAMPLES off only newer, card and what became of a filed grade are said, because they stay true; the rest is later.
 // copy: the grade counts on the earlier article this one is a copy of. trial: the grade-number trial (OWNER_NUMBER alternate) is
-// running, and this grade is filed when it is over. near: the grader sees the number itself, so to agree is to be close.
+// running, and as things stand this grade would be filed and listed. near: the grader sees the number itself, so to agree is to be close.
 import { DIRECTION_POINTS } from "./lib.js";
 import { LEGACY_RANGE } from "./tune-math.js";
 import { ownerNumberMode } from "./owner-number.js";
-import { ownerGradesOn } from "./owner-grades.js";
+import { labelFor, ownerGradesOn, storedOwnerLabel } from "./owner-grades.js";
 import { andLive, inForceIds, labelRemoveOn } from "./label-live.js";
 import { examplesOn } from "./ask-mode.js";
 
@@ -33,6 +34,9 @@ export function lessonGap(l, numbers) {
 // Whether a label route lists this label as a lesson. With the number trial on (alternate) either way will do: they take turns by
 // the hour.
 export const isListed = (l, mode) => (mode === "on" || mode === "alternate" ? lessonGap(l, true) !== 0 : false) || (mode !== "on" && lessonGap(l, false) !== 0);
+
+// The same for a grade that is not filed yet, as the label route would store it now.
+const wouldList = (mine, score, mode) => isListed({ label: storedOwnerLabel({ owner_score: mine, label: labelFor(mine) }, score), owner_score: mine, graded_score: score, current_score: score }, mode);
 
 // Why a grade on this article (a row of ask.js, the original of a copy) is not filed: no_score, old or headline keep it as an
 // example, wait means that Zenith's grade is not in yet. null: it is filed.
@@ -75,12 +79,10 @@ export const speaker = (about) => about.find((x) => !x.cancelled_at && x.want_sc
 export async function learnedOf(env, r, on, now, about) {
   const db = env.DB, mine = r.want_score ?? null, copy = Boolean(on) && on.item_id !== r.item_id;
   if (mine === null && !r.why && !r.grade_why) return { code: "none" };
-  const mode = ownerNumberMode(env);
-  // Only a grade that will be filed is used once the trial is over.
-  if (!examplesOn(env)) return { code: "later", trial: mode === "alternate" && mine !== null && (!on || [null, "wait"].includes(keptAs(on))) };
-  if (mine === null) return { code: "reasons" };
-  if (!ownerGradesOn(env)) return { code: "off" };
-  if (!on) return { code: "wait" };
+  const mode = ownerNumberMode(env), files = examplesOn(env), saved = (code) => ({ code: files ? code : "later" });
+  if (mine === null) return saved("reasons");
+  if (!ownerGradesOn(env)) return saved("off");
+  if (!on) return saved("wait");
   const last = speaker(about);
   if (last && last.id > r.id) return { code: "newer", by: last.id };
   if (r.label_id) {
@@ -92,9 +94,10 @@ export async function learnedOf(env, r, on, now, about) {
       return { code: l.current_score == null ? "no_score" : isListed(l, mode) ? "used" : "range", ...at, near: mode === "on" };
     }
   }
-  if (on.band === "covered" && r.state === "queued") return { code: "wait" }; // on its way to that company's page, and graded there
+  if (on.band === "covered" && r.state === "queued") return saved("wait"); // on its way to that company's page, and graded there
   const kept = keptAs(on);
-  if (kept) return { code: kept };
+  if (kept) return saved(kept);
   if (!r.filed_at && await cardSince(db, on, r.id, labelRemoveOn(env))) return { code: "card", score: on.score, copy };
+  if (!files) return { code: "later", trial: mode === "alternate" && wouldList(mine, on.score, mode) };
   return { code: "filing", score: on.score, copy };
 }

@@ -14,6 +14,9 @@
 //   SN-13 ASK off: 404, and the tick makes no statement
 //   SN-15 ASK_TEXT off: a sent text's first line, or a PDF's name, is never the headline, whatever step comes later
 //   SN-16 a text for an article read by its headline only is brought to it, once, also when the article is found later
+//   SN-17 a page Zenith can read is read, whatever text was sent beside its link: with ASK_TEXT off, and a text too short to be the article
+//   SN-18 a grade or a reason changed while the page is being read stays, also when the tick reads it
+//   SN-19 a PDF that cannot be read beside a link: the link is read, and only when that fails too the request asks
 //   SN-14 ASK_EXTEND: the wish is kept with soon, and a search is opened with on, one an article
 import test, { mock } from "node:test";
 import assert from "node:assert/strict";
@@ -438,4 +441,88 @@ test("SN-16: a text for an article that was read by its headline only", async ()
   const n = world(), nid = n.cov("https://paper.example.com/story?id=7", OTHER); n.grade("coverage", nid, 60);
   const e = await miss(n, { input: `${TEXT}\nhttps://paper.example.com/story?id=7&part=9` }, { net: web({}) });
   assert.deepEqual([e.item.item_id, e.item.state, last(n, e.request.id, "asked").by, n.rows("SELECT excerpt FROM items")[0].excerpt], [nid, "graded", "near", null]);
+});
+
+test("SN-17: a page Zenith can read is read, whatever was sent beside its link", async () => {
+  const off = { ASK_TEXT: "off", ASK_EXAMPLES: "off" }, PAGE = `${WORDS.repeat(5)}${"Only its own page says this. ".repeat(4)}`, net = () => web({ [LINK]: page({ og: TITLE, body: `<p>${PAGE}</p>` }) });
+  const clean = (w) => assert.doesNotMatch(JSON.stringify([w.rows("SELECT * FROM items"), w.rows("SELECT * FROM aux_items")]), /spokesman/, "no word of the sent text");
+  // Texts off: with the text, or a PDF, beside the link the grader gets what the link alone gives.
+  const w0 = world(off); await miss(w0, { input: LINK }, { net: net() });
+  const alone = added(w0)[0].excerpt;
+  assert.match(alone, /Only its own page says this/);
+  for (const [body, o] of [[{ input: `${TEXT}\n${LINK}` }, off], [{ input: LINK, pdf: file(PDF()) }, off], [{ input: `${TITLE}\nA short made-up deck line about it\n18 March 2026\n${LINK}` }, { ASK_TEXT: "on" }]]) {
+    const w = world(o), a = await miss(w, body, { net: net() }), r = req(w, a.request.id);
+    assert.deepEqual([added(w).map((x) => [x.title, x.excerpt, x.excerpt_status]), r.text_origin, r.words_read], [[[TITLE, alone, "ok"]], "page", req(w0, 1).words_read]);
+    clean(w);
+  }
+  // A text that is the article comes before its page.
+  const own = world(); await miss(own, { input: `${TEXT}\n${LINK}` }, { net: net() });
+  assert.match(added(own)[0].excerpt, /spokesman/);
+  // The link comes later, for an article that stands on a typed headline.
+  const w = world(off), a = await miss(w, { input: TEXT }), id = a.request.id;
+  await change(w.env, id, "add_to", { title: TITLE });
+  assert.equal(added(w)[0].excerpt, null);
+  const later = net();
+  await change(w.env, id, "add_to", { link: LINK }, { net: later });
+  assert.deepEqual([later.calls, added(w)[0].url, added(w)[0].excerpt, req(w, id).text_origin, req(w, id).words_read], [[LINK], LINK, alone, "page", req(w0, 1).words_read]);
+  clean(w);
+  // One more text afterwards takes nothing away, and is not counted as read.
+  await change(w.env, id, "add_to", { text: `${TEXT} More of it.` }, { net: later });
+  assert.deepEqual([later.calls.length, added(w)[0].excerpt, req(w, id).text_origin, req(w, id).words_read], [1, alone, "page", req(w0, 1).words_read]);
+  // Texts on: a short text on an article without its page does not keep the page from being read either.
+  const v = world(), s = await miss(v, { input: TITLE });
+  await change(v.env, s.request.id, "add_to", { text: "A short made-up line.", link: LINK }, { net: net() });
+  assert.deepEqual([added(v)[0].excerpt, req(v, s.request.id).text_origin], [alone, "page"]);
+});
+
+test("SN-18: changed while the page is being read", async () => {
+  const mine = (w, id) => { const r = req(w, id); return [r.read_state, r.kind, r.want_score, r.why, r.grade_why]; }, EDIT = { want_score: "85", why: "Ports matter", grade_why: "A new buyer" };
+  // The page answers only after the analyst's edit is stored.
+  const during = (w, fn) => ({ fetchImpl: async () => { await fn(w.rows("SELECT MAX(id) AS id FROM ask_requests")[0].id); return new Response(HTML, { headers: { "content-type": "text/html" } }); } });
+  const w = world(), a = await miss(w, { input: LINK }, { net: during(w, async (id) => assert.equal((await change(w.env, id, "edit", EDIT)).status, 200)) });
+  assert.deepEqual(mine(w, a.request.id), ["ok", "miss", 85, "Ports matter", "A new buyer"]);
+  // The same when the tick reads it, and a grade that was there is not brought back.
+  const v = world(), down = { ...v.env, NEWS: { prepare() { throw new Error("down"); }, batch() { throw new Error("down"); } } };
+  const b = await quiet(() => send(down, { kind: "miss", input: LINK, want_score: "20", why: "First" }));
+  assert.equal(b.request.read_state, "reading");
+  await tick(v.env, { net: during(v, (id) => change(v.env, id, "edit", { ...EDIT, want_score: "" })), now: NOW + 3 * MIN });
+  assert.deepEqual(mine(v, b.request.id), ["ok", "miss", null, "Ports matter", "A new buyer"]);
+  // The page shows that Zenith has the article: the grade as it is now decides about its search.
+  const u = world({ ASK_EXTEND: "on" }), id = u.cov("https://wire.example.com/a", TITLE); u.grade("coverage", id, 60);
+  const one = await miss(u, { input: "https://wire.example.com/a", keep_finding: "1" });
+  await tick(u.env);
+  assert.equal(u.rows("SELECT state FROM ask_extend")[0].state, "finding");
+  const two = await miss(u, { input: LINK }, { net: during(u, (x) => change(u.env, x, "edit", { want_score: "10" })), now: NOW + HOUR });
+  assert.deepEqual([one.item.item_id, two.item.item_id, req(u, two.request.id).want_score, u.rows("SELECT state FROM ask_extend")[0].state], [id, id, 10, "low"]);
+});
+
+test("SN-19: a PDF that cannot be read, beside a link", async () => {
+  const bad = (name) => file(new TextEncoder().encode("no such file"), name), { askPage } = await import("../worker/src/ask.js"), pdf = async (w, id) => (await askPage(w.env, { id, now: NOW })).current.pdf;
+  for (const o of [{}, { ASK_TEXT: "off" }]) {
+    // The link is read, and the file's name is no headline.
+    const w = world(o), net = web({ [LINK]: HTML }), a = await miss(w, { input: LINK, pdf: bad("SECRETFILE about a paid story.pdf"), want_score: 70 }, { net }), id = a.request.id;
+    assert.deepEqual([a.request.read_state, a.outcome, added(w).map((x) => [x.title, x.url, x.excerpt_status]), req(w, id).text_origin, req(w, id).want_score, text(w, id), net.calls.length], ["ok", "added", [[TITLE, LINK, "ok"]], "page", 70, null, 1]);
+    assert.equal(await pdf(w, id), "pdf_not");
+    // Neither can be read: it asks, and the same link is tried again.
+    const v = world(o), b = await miss(v, { input: LINK, pdf: bad("SECRETFILE about a paid story.pdf") }, { net: web({ [LINK]: 403 }) });
+    assert.deepEqual([b.request.read_state, last(v, b.request.id, "read_text").why, added(v), await pdf(v, b.request.id)], ["needs_text", "no_access", [], "pdf_not"]);
+    const again = web({ [LINK]: HTML }), c = await change(v.env, b.request.id, "add_to", { link: LINK }, { net: again });
+    assert.deepEqual([c.request.read_state, c.outcome, again.calls, added(v)[0].title, await pdf(v, b.request.id)], ["ok", "added", [LINK], TITLE, null]);
+    const n = events(v, b.request.id).length;
+    await change(v.env, b.request.id, "add_to", { link: LINK }, { net: again });
+    assert.deepEqual([events(v, b.request.id).length, again.calls.length], [n, 1], "once it was read, the same link changes nothing");
+    // A headline typed beside the link counts when the page cannot be read.
+    const h = world(o); await miss(h, { input: `${TITLE} ${LINK}`, pdf: bad("b.pdf") }, { net: web({ [LINK]: 403 }) });
+    assert.deepEqual(added(h).map((x) => [x.title, x.url, x.excerpt]), [[TITLE, LINK, null]]);
+    // The Worker ended while it read the PDF: the tick goes on with the link.
+    const t = world(o), d = await miss(t, { input: LINK, pdf: bad("c.pdf") }, { net: web({ [LINK]: 403 }) });
+    await S.markPdf(t.env.DB, d.request.id).run();
+    t.env.DB.db.prepare("UPDATE ask_requests SET read_state = 'reading'").run();
+    await tick(t.env, { net: web({ [LINK]: HTML }), now: NOW + 5 * MIN });
+    assert.deepEqual([req(t, d.request.id).read_state, added(t).map((x) => [x.title, x.excerpt_status]), await pdf(t, d.request.id)], ["ok", [[TITLE, "ok"]], "pdf_stopped"]);
+    // An article in a list gets its link, although the PDF sent with it cannot be read.
+    const l = world(o), e = await miss(l, { input: TITLE });
+    await change(l.env, e.request.id, "add_to", { link: LINK, pdf: bad("d.pdf") }, { net: web({ [LINK]: HTML }) });
+    assert.deepEqual([added(l).map((x) => [x.url, x.excerpt_status]), req(l, e.request.id).read_state], [[[LINK, "ok"]], "ok"]);
+  }
 });
