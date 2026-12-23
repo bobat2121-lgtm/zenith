@@ -48,7 +48,7 @@ async function freshPair() {
 
 // Every table of a copy. A new table belongs in one of these lists: written, when the day above puts a row in it, or not
 // written, with what does. All of them are compared and searched, whichever list they are in.
-const WRITTEN = ["core.ask_events", "core.ask_requests", "core.audit_log", "core.aux_feedback", "core.aux_grades", "core.aux_items", "core.claim_inputs", "core.copy_identity", "core.feedback",
+const WRITTEN = ["core.ask_events", "core.ask_requests", "core.ask_texts", "core.audit_log", "core.aux_feedback", "core.aux_grades", "core.aux_items", "core.claim_inputs", "core.copy_identity", "core.feedback",
   "core.grade_stamps", "core.grader_reads", "core.grades", "core.items", "core.label_removals", "core.ledger_texts", "core.meta", "core.portal_codes", "core.portal_tries", "core.portal_views",
   "core.push_alert_sends", "core.push_alerts", "core.push_prefs", "core.push_subs", "core.push_tests", "core.rule_manifests", "core.run_facts", "core.runs", "core.source_prefs", "core.universes",
   "mirror.copy_identity", "mirror.items", "mirror.mirror_meta", "mirror.mirror_sources", "mirror.source_state"];
@@ -56,6 +56,7 @@ const NOT_WRITTEN = {
   "off in a copy": ["compare_alerts", "compare_arms", "compare_checks", "compare_live", "compare_seen", "compare_watches", "earnings_actions", "earnings_candidates", "earnings_claims",
     "earnings_event_items", "earnings_events", "earnings_fires", "earnings_hosts", "earnings_state", "earnings_summaries", "earnings_texts", "earnings_watch", "entity_map", "expansion_candidates",
     "grade_checks", "grader_fires", "ground_submits", "item_entities", "more_reads", "portal_pairings", "recommendations", "deliveries", "reports", "feed_probes"].map((t) => `core.${t}`),
+  "the search for more news, and its rules": ["ask_extend", "kept_rules", "rule_reads"].map((t) => `core.${t}`),
   "an administrator's routes": ["answer_key", "entities", "entity_edges", "entity_ids", "golden_docs", "golden_items", "item_noise", "lesson_arms", "logos", "raise_examples", "recall_events",
     "registry_overrides", "registry_snapshots", "replay_checks", "replay_grade_prints", "replay_grades", "replay_ground_arms", "replay_ground_items", "replay_items", "replay_prints", "replay_queue",
     "replay_run_versions", "replay_runs", "replays", "rubric_packs", "universe_entities"].map((t) => `core.${t}`),
