@@ -170,7 +170,7 @@ Every script needs `--copy=<id>` and `--folder=<dir>` and has no default for eit
 | `deploy.mjs [--apply]` | Deploys the build and compares the live Worker with it. The commit must be on `origin/main` |
 | `rollback.mjs [--to=<version>] [--apply]` | The version before the last deploy. Works without a valid build |
 | `backup.mjs [--apply]` | Both databases as one checked pair, in the folder's `backups/<time>/`. A database answers nobody while it is exported: at night, one copy at a time |
-| `restore.mjs --pair=<time> [--apply]` | Puts one pair back, both databases or neither, and first saves what is there now. It refuses a mixed, changed or other copy's pair, holds the copy's news while it loads, and goes on when run again after a failure |
+| `restore.mjs --pair=<time> [--apply]` | Puts one pair back, both databases or neither, and first saves what is there now. It refuses a mixed, changed or other copy's pair, holds the copy's news while it loads, deploys the build in `out/` at the end so that no running Worker keeps what it knew of the old databases, and goes on when run again after a failure |
 | `code.mjs --label=computer\|phone` | A one-time sign-in code (below). The owner runs it, never a Claude session |
 | `smoke.mjs [--url=<address>]` | Reads the running copy over HTTP: sign-in, roles, rubric, ticks, phone alerts, pages. It sends no token before `/health` answers as this copy's Worker. It fails when the feed has not answered for 5 minutes (a stopped cron, feed or token) or a followed source is not in the running build. A new copy fails that until `feed-admit.mjs` has run and a tick has passed, so run it after that |
 

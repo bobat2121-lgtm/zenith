@@ -13,7 +13,7 @@ import { backup } from "../scripts/copy/backup.mjs";
 import { restore } from "../scripts/copy/restore.mjs";
 import { schemaOf, writeLoad } from "../scripts/copy/pair.mjs";
 import { WORKERS, dropTemp, editJson, loadBuilt, tempDir } from "./helpers/copies.js";
-import { pairCloud } from "./helpers/pair.js";
+import { pairCloud, redeployOn } from "./helpers/pair.js";
 import { addRow } from "./helpers/feed.js";
 import {
   COPIES, OWN, SHARED_TITLE, act, addNews, buildPair, changedTables, codeFor, crossed, day, feedRowsOf, freshWorker, gradeAll, issue, keyOf, label, look, makePair, mark, marksIn, missing, notRefused,
@@ -196,9 +196,9 @@ test("a restored pair of the other copy: the script refuses it, and a copy that 
     const p = await freshPair(), other = otherOf(copy);
     const { b, cloud, name, dir } = await restoring(p, copy, other);
     const was = snapshot(p[copy].dbs);
-    await assert.rejects(restore(b.opened, cloud.io(), { pair: name }), new RegExp(`a backup of ${other}, not of ${copy}`));
+    await assert.rejects(restore(b.opened, cloud.io(), { pair: name, ...redeployOn(cloud) }), new RegExp(`a backup of ${other}, not of ${copy}`));
     editJson(join(dir, "pair.json"), (j) => { j.copy = copy; });
-    await assert.rejects(restore(b.opened, cloud.io(), { pair: name }), new RegExp(`the core file is ${other}'s, not ${copy}'s`));
+    await assert.rejects(restore(b.opened, cloud.io(), { pair: name, ...redeployOn(cloud) }), new RegExp(`the core file is ${other}'s, not ${copy}'s`));
     assert.deepEqual(changedTables(was, snapshot(p[copy].dbs)), []);
     // Loaded by hand, past every check, into this copy's own databases.
     for (const [kind, db] of [["core", p[other].dbs.DB], ["mirror", p[other].dbs.NEWS]]) {
@@ -220,7 +220,7 @@ test("a copy on its own restored pair: nothing of the other is in it, the other 
   const add = (title) => addRow(p.feed, keyOf(built.a00, OWN.a00.entity), { title });
   add("Samplex Systems ships its second unit");
   await p.a00.tick();
-  await restore(b.opened, cloud.io(), { pair: name });
+  await restore(b.opened, cloud.io(), { pair: name, ...redeployOn(cloud) });
   add("Samplex Systems ships its third unit");
   await p.a00.tick(); await p.a00.tick();
   for (const n of ["second", "third"]) assert.equal(p.a00.dbs.DB.rows("SELECT COUNT(*) AS n FROM items WHERE title = ?", `Samplex Systems ships its ${n} unit`)[0].n, 1, n);
