@@ -198,6 +198,10 @@ any of it: with `FEED_PULL` unset there is no statement, request or log line.
   `feed/src/pull.js` returns the copy's source list, one page of rows from its start date, its positions and its
   sources' health, and `feed/src/propose.js` asks the pool for one more source within a budget. The pool is read with
   SELECTs only. Positions live in the copy, so the feed can be rolled back at any time.
+- **A source's words** (`terms` in `sources.json`, `feed/src/terms.js`) let a row through when one of them is in its title
+  or text as whole words, with an optional plural or possessive. Capitals, accents, hyphens, dots and commas make no
+  difference, and `&` is "and". `robot*` is a stem; a word like `C++` is looked for as it is written; Chinese, Japanese
+  and Korean words are found anywhere. No words: every row.
 - **The pull** (`worker/src/feed-pull.js`) is the only code that writes through `NEWS`. It needs `FEED_PULL=on`, a copy
   id, the copy guard's ok and a sealed `copy_identity` row in the mirror. It stops after 10 seconds a call and 20 a
   run, and ingest goes ahead whatever happened. `mirror_meta` holds `feed_last_ok_at` and `feed_last_error` (a time and
