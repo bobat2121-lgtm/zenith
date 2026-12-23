@@ -153,7 +153,8 @@ export const undatedBack = (env, { now = Date.now() } = {}) => step("undated row
       .bind(s.tested_request, s.tested_n).first())?.addresses_json)) : list);
     if (s.first_n === null) {
       const rows = Number((await env.NEWS.prepare("SELECT COUNT(*) AS n FROM items WHERE source_key = ?1 AND first_seen = ?2").bind(s.source_key, first).first())?.n) || 0;
-      s.first_n = rows || (await addresses())?.length || null;
+      // The feed leaves out what is dated before the request, so the test-read can hold more of the page than the copy does.
+      s.first_n = Math.max(rows, (await addresses())?.length ?? 0) || null;
       if (s.first_n !== null) await env.DB.prepare("UPDATE added_sources SET first_n = ?2 WHERE source_key = ?1 AND first_n IS NULL").bind(s.source_key, s.first_n).run();
     }
     if (isNew) {

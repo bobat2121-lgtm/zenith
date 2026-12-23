@@ -144,6 +144,20 @@ test("the first poll of a page without dates: an address that was not there at S
   assert.equal(placeOf(c, "Nobody Corp buys a new ferry").aux.state, "pending");
 });
 
+test("a page where only some items have dates: the first poll counts every address the test-read held", async () => {
+  const c = await start(), at = ago(3 * HOUR);
+  listPage(c, { known: Array.from({ length: 40 }, (_, i) => i + 1), firstPoll: at });
+  c.feed.DB.exec(`UPDATE subscriptions SET start_at = '${ago(DAY)}' WHERE source_key = '${PRESS.source_key}'`);
+  for (let i = 1; i <= 34; i++) post(c, PRESS.source_key, `Nobody Corp dated story number ${i}`, { url: `${PAGE}${i}`, published: ago(30 * DAY), first_seen: at });
+  for (let i = 35; i <= 40; i++) undated(c, i, `Nobody Corp undated story number ${i}`, at);
+  await c.tick();
+  assert.equal(c.dbs.NEWS.rows("SELECT COUNT(*) AS n FROM items WHERE source_key = ?", PRESS.source_key)[0].n, 6, "the feed leaves out what is older than the request");
+  assert.equal(c.dbs.DB.rows("SELECT first_n FROM added_sources")[0].first_n, 40);
+  for (let i = 51; i <= 58; i++) undated(c, i, `Nobody Corp fresh story number ${i}`, ago(20 * MIN));
+  await c.tick();
+  assert.deepEqual(c.dbs.DB.rows("SELECT state, COUNT(*) AS n FROM aux_items WHERE title LIKE '%fresh%' GROUP BY state").map((r) => [r.state, r.n]), [["pending", 8]]);
+});
+
 test("a later poll without dates: up to as many new headlines as the first poll held are queued; the same headlines, or more, stay parked", async () => {
   const c = await start();
   listPage(c, { known: [1, 2, 3, 4, 5, 6, 7, 8] });
