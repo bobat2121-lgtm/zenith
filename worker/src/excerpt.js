@@ -1121,6 +1121,36 @@ export async function secLeaseHeld(env, now) {
   return Boolean(row && row.value > now);
 }
 
+// One filing at a time, for the cron's readers with MINUTE_TICK on or lite: take the lease, read the filing, write its
+// result, give that same lease back. A long pause between requests makes five filings a minute's work, and the reader of
+// a filing that just arrived must not wait for all of them. A lease held at the first filing defers the rest after
+// firstWaitMs; one taken by another reader between two filings is waited for. The short stop between filings is where a
+// waiting reader (it asks every SEC_LEASE_POLL_MS) gets its turn; it falls inside the pause between requests.
+export const SEC_LEASE_WAIT_MS = 20_000;
+const SEC_LEASE_POLL_MS = 1_000;
+const SEC_LEASE_TURN_MS = 1_200;
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+// The end of the lease taken, or null when it was held for all of waitMs. Each try is made with a fresh time.
+async function secLeaseWithin(db, waitMs) {
+  const start = Date.now();
+  for (;;) {
+    const at = nowIso();
+    if (await takeSecLease(db, at)) return secLeaseUntil(at);
+    if (Date.now() - start >= waitMs) return null;
+    await sleep(SEC_LEASE_POLL_MS);
+  }
+}
+// read(item) -> its results, write(results). -> true when a held lease left filings unread.
+async function eachFiling(db, filings, { firstWaitMs, read, write }) {
+  for (const [i, item] of filings.entries()) {
+    if (i) await sleep(Math.min(secGap, SEC_LEASE_TURN_MS));
+    const until = await secLeaseWithin(db, i ? SEC_LEASE_WAIT_MS : firstWaitMs);
+    if (!until) return true;
+    try { await write(await read(item)); } finally { await releaseSecLease(db, until); }
+  }
+  return false;
+}
+
 // Each item's budget is its text class's visible budget (text-class.js): 2,500
 // for every class unless TEXT_BUDGETS=class. The row needs source_key and url.
 async function visibleBudgetOf(env) {
@@ -1161,19 +1191,16 @@ export async function enrich(env) {
   const pick = (secOnly, limit) => env.DB.prepare(enrichPickSql(secOnly, stubs))
     .bind(now, contact, limit, ...(stubs ? [stubSince] : [])).all().then((r) => r.results || []);
   // MINUTE_TICK on or lite: a minute tick's fresh read can read sec.gov beside this pass, so the pass takes the SEC
-  // lease around its own sec.gov reads (only when it has filings to read) and gives it back after them; a held
-  // lease defers them, as before. Off: the check below, as before minute ticks existed.
+  // lease for each filing it reads and stores each result at once (eachFiling); a lease held at the start defers them,
+  // as before. Off: the check below, as before minute ticks existed.
   if (minuteMode(env) !== "off") {
-    const results = await fetchAll(env, await pick(false, PER_TICK - SEC_PER_TICK), CONCURRENCY, undefined, budgetOf);
+    const results = [];
+    const write = async (part) => { await enrichWrite(env, part, { now, stubs }); results.push(...part); };
+    const pages = await fetchAll(env, await pick(false, PER_TICK - SEC_PER_TICK), CONCURRENCY, undefined, budgetOf);
     const filings = await pick(true, SEC_PER_TICK);
-    let secBusy = false;
-    if (filings.length) {
-      if (await takeSecLease(env.DB, now)) {
-        try { results.push(...await fetchAll(env, filings, SEC_CONCURRENCY, undefined, budgetOf)); }
-        finally { await releaseSecLease(env.DB, secLeaseUntil(now)); }
-      } else secBusy = true;
-    }
-    return enrichWrite(env, results, { now, stubs, secBusy });
+    await write(pages);
+    const secBusy = await eachFiling(env.DB, filings, { firstWaitMs: 0, read: (item) => fetchAll(env, [item], 1, undefined, budgetOf), write });
+    return enrichCounts(results, { now, secBusy });
   }
   // An admin SEC refresh in progress has sec.gov's budget to itself.
   const secBusy = await secLeaseHeld(env, now);
@@ -1181,9 +1208,10 @@ export async function enrich(env) {
     ...await fetchAll(env, await pick(false, PER_TICK - SEC_PER_TICK), CONCURRENCY, undefined, budgetOf),
     ...(secBusy ? [] : await fetchAll(env, await pick(true, SEC_PER_TICK), SEC_CONCURRENCY, undefined, budgetOf)),
   ];
-  return enrichWrite(env, results, { now, stubs, secBusy });
+  await enrichWrite(env, results, { now, stubs });
+  return enrichCounts(results, { now, secBusy });
 }
-async function enrichWrite(env, results, { now, stubs, secBusy }) {
+async function enrichWrite(env, results, { now, stubs }) {
   const stmts = [];
   for (const r of results) {
     stmts.push(resultStatement(env, r, now));
@@ -1191,6 +1219,8 @@ async function enrichWrite(env, results, { now, stubs, secBusy }) {
   }
   if (stmts.length) await env.DB.batch(stmts);
   stashReads(results, { pipeline: "coverage", at: now, env }); // document store (DOC_STORE): written at the end of the tick
+}
+function enrichCounts(results, { now, secBusy }) {
   const count = (status) => results.filter((r) => r.status === status).length;
   return { tried: results.length, ok: count("ok"), pdf: count("pdf"), pdf_unreadable: count("pdf_unreadable"), pdf_deferred: count("deferred_pdf"),
     retry: results.filter((r) => RETRYABLE(r.status)).length, blocked: count("blocked"), sec_deferred: secBusy, at: now };
@@ -1201,7 +1231,8 @@ async function enrichWrite(env, results, { now, stubs, secBusy }) {
 // sec.gov filings, newest first, so the fast grader's fire a minute later finds the text. Backlog, retries and
 // overflow stay with the full tick's enrich (its order and budgets are unchanged): the same reads happen, only
 // sooner. One PDF a minute; a second PDF row is left untouched (no write) for the full tick to read. sec.gov is
-// read only under the SEC lease (taken here, given back after), else left for the full tick.
+// read only under the SEC lease, one filing at a time (eachFiling), after the pages are stored. A lease that another
+// reader holds is asked for again for secWaitMs before the filing is left for the full tick.
 // ?1 now, ?2 1 with a contact address, ?3 since, ?4 limit.
 export const FRESH_PER_TICK = 4;
 export const FRESH_SEC_PER_TICK = 2;
@@ -1209,27 +1240,28 @@ export const freshPickSql = (secOnly) => `SELECT id, url, title, excerpt_tries, 
       WHERE state = 'pending' AND +excerpt_status IS NULL AND excerpt_tries = 0 AND ingested_at >= ?3
         AND NOT ${HELD_SQL()} AND ${DUE_SQL()} AND ${secOnly ? "" : "NOT "}${SEC_URL_SQL}
       ORDER BY nm_first_seen DESC LIMIT ?4`;
-export async function enrichFresh(env, { since, now = nowIso() } = {}) {
+export async function enrichFresh(env, { since, now = nowIso(), secWaitMs = SEC_LEASE_WAIT_MS } = {}) {
   const contact = env.CONTACT_EMAIL ? 1 : 0;
   const pick = (secOnly, limit) => env.DB.prepare(freshPickSql(secOnly)).bind(now, contact, since, limit).all().then((r) => r.results || []);
   const pages = await pick(false, FRESH_PER_TICK);
   const filings = await pick(true, FRESH_SEC_PER_TICK);
   if (!pages.length && !filings.length) return { tried: 0, ok: 0, pdf: 0, retry: 0, pdf_deferred: 0, sec_deferred: false };
   const budgetOf = await visibleBudgetOf(env);
-  const results = pages.length ? await fetchAll(env, pages, CONCURRENCY, { pdfBudget: { left: 1 } }, budgetOf) : [];
-  let secDeferred = false;
-  if (filings.length) {
-    if (await takeSecLease(env.DB, now)) {
-      try { results.push(...await fetchAll(env, filings, SEC_CONCURRENCY, undefined, budgetOf)); }
-      finally { await releaseSecLease(env.DB, secLeaseUntil(now)); }
-    } else secDeferred = true;
-  }
-  const done = results.filter((r) => r.status !== "deferred_pdf");
-  if (done.length) await env.DB.batch(done.map((r) => resultStatement(env, r, now)));
+  const done = [];
+  let pdfDeferred = 0;
+  const write = async (results) => {
+    const read = results.filter((r) => r.status !== "deferred_pdf");
+    if (read.length) await env.DB.batch(read.map((r) => resultStatement(env, r, now)));
+    done.push(...read);
+    pdfDeferred += results.length - read.length;
+  };
+  if (pages.length) await write(await fetchAll(env, pages, CONCURRENCY, { pdfBudget: { left: 1 } }, budgetOf));
+  const secDeferred = await eachFiling(env.DB, filings,
+    { firstWaitMs: secWaitMs, read: (item) => fetchAll(env, [item], 1, undefined, budgetOf), write });
   await keepReads(env, done, { pipeline: "coverage", at: now }); // document store (DOC_STORE): kept inline, never throws
   const count = (status) => done.filter((r) => r.status === status).length;
   return { tried: done.length, ok: count("ok"), pdf: count("pdf"), retry: done.filter((r) => RETRYABLE(r.status)).length,
-    pdf_deferred: results.length - done.length, sec_deferred: secDeferred };
+    pdf_deferred: pdfDeferred, sec_deferred: secDeferred };
 }
 
 // Last reads that ended in a refusal or an outage, worth one more pass.

@@ -299,7 +299,7 @@ test("MT-7 the fresh read: only rows this tick stored, not held, never tried; bo
   const sec = add(env3, { url: "https://www.sec.gov/Archives/edgar/data/1/000000009/syn9.htm" });
   env3.DB.db.prepare("INSERT INTO meta (key, value) VALUES ('sec_refresh_until', ?)").run(secLeaseUntil(iso(Date.now())));
   const f3 = pageFetch();
-  const r3 = await withFetch(f3, () => enrichFresh(env3, { since }));
+  const r3 = await withFetch(f3, () => enrichFresh(env3, { since, secWaitMs: 0 }));
   assert.equal(r3.sec_deferred, true);
   assert.deepEqual(st(env3, sec), { excerpt_status: null, excerpt_tries: 0, excerpt_next_at: null });
   assert.ok(!f3.calls.some((u) => u.includes("sec.gov")));
@@ -450,4 +450,89 @@ test("MT-12 the graded hook wakes last on the full tick and after each accepted 
     assert.ok(body.includes(`wakeGraded(env, ctx, "${pipeline}")`), route);
   }
   assert.match(src, /const wakeGraded = \(env, ctx, pipeline\) => \{ if \(GRADED && pushOn\(env\)\) /, "push off: no waitUntil");
+});
+
+// A clock the test moves: runs fn with setTimeout and Date in hand, a tenth of a second at a time, until it is done.
+// Each run starts an hour after the one before: the SEC pause remembers its last request.
+let clock = Date.now();
+async function onClock(t, fn) {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: (clock += HOUR) });
+  try {
+    let done = false;
+    const work = Promise.resolve(fn()).finally(() => { done = true; });
+    for (let i = 0; !done && i < 12_000; i++) {
+      for (let k = 0; k < 4; k++) await new Promise((r) => setImmediate(r));
+      if (!done) t.mock.timers.tick(100);
+    }
+    assert.ok(done, "still running after 20 minutes");
+    return await work;
+  } finally { t.mock.timers.reset(); }
+}
+const secFiling = (env, n, over = {}) => {
+  const r = { nm_rowid: ++seq + 900_000, source_key: OWN, ticker: "TST", url: `https://www.sec.gov/Archives/edgar/data/1/00000000012600000${n}/syn${n}.htm`, title: "Synthetic filing",
+    nm_first_seen: iso(Date.now() - 30_000), ingested_at: iso(Date.now()), state: "pending", ...over };
+  const k = Object.keys(r);
+  return Number(env.DB.db.prepare(`INSERT INTO items (${k.join(", ")}) VALUES (${k.map(() => "?").join(", ")})`).run(...k.map((x) => r[x])).lastInsertRowid);
+};
+// sec.gov as three requests a filing: the document, its index and its exhibit. wait: how long each answer takes.
+function secFetch(starts, wait) {
+  const body = (inner) => new Response(`<html><body>${inner}</body></html>`, { headers: { "content-type": "text/html" } });
+  return async (url, init) => {
+    const u = String(url);
+    starts.push({ u, at: Date.now() });
+    await new Promise((ok, no) => { setTimeout(ok, wait); init?.signal?.addEventListener("abort", () => no(new Error("timeout"))); });
+    if (/ex99/.test(u)) return body("<p>Testco announced a synthetic order for robots worth $5 million, its largest this year.</p>".repeat(5));
+    if (/-index/.test(u)) return body(`<table><tr><td>1</td><td>Press release</td><td><a href="${u.replace(/[^/]*$/, "ex99.htm")}">ex99.htm</a></td><td>EX-99.1</td></tr></table>`);
+    return body("<p>Item 7.01 Regulation FD Disclosure. A press release is furnished as Exhibit 99.1.</p>".repeat(4));
+  };
+}
+
+test("MT-12 five filings in a full tick at a private copy's pace, and one that arrives in the next minute: the new one is read in that minute, and all six are stored", async (t) => {
+  const env = newEnv({ MINUTE_TICK: "on", CONTACT_EMAIL: "ops@example.com" });
+  X.bindSecGap({ COPY_ID: "a00", SEC_GAP_MS: "5000" });
+  const starts = [], stored = () => env.DB.rows("SELECT COUNT(*) AS n FROM items WHERE excerpt_status = 'ok'")[0].n;
+  try {
+    const out = await withFetch(secFetch(starts, 400), () => onClock(t, async () => {
+      const t0 = Date.now();
+      for (let n = 1; n <= 5; n++) secFiling(env, n);
+      const full = X.enrich(env).then((r) => ({ ...r, took: Date.now() - t0 }));
+      await new Promise((r) => setTimeout(r, 20_000));
+      const early = stored();
+      const since = iso(Date.now()), late = secFiling(env, 9), from = Date.now();
+      const r = await enrichFresh(env, { since }), took = Date.now() - from;
+      return { full: await full, early, fresh: r, took, late: env.DB.rows("SELECT excerpt_status FROM items WHERE id = ?", late)[0].excerpt_status };
+    }));
+    assert.ok(out.early >= 1, "a filing's text is stored when it is read, not after the last one");
+    assert.deepEqual([out.fresh.tried, out.fresh.sec_deferred, out.late], [1, false, "ok"]);
+    assert.ok(out.took < 60_000, `the new filing took ${out.took} ms`);
+    assert.deepEqual([out.full.tried, out.full.ok, out.full.sec_deferred], [5, 5, false], "the full tick waits for the other reader and goes on");
+    assert.equal(stored(), 6);
+    assert.equal(starts.length, 18);
+    for (let i = 1; i < starts.length; i++) assert.ok(starts[i].at - starts[i - 1].at >= 5000, "the pause holds across both readers");
+    assert.equal(meta(env, "sec_refresh_until"), null, "every lease is given back");
+  } finally { X.bindSecGap({}); }
+});
+
+test("MT-13 one filing at the slowest answers ends well inside its lease; a lease held for good is asked for 20 seconds", async (t) => {
+  const env = newEnv({ MINUTE_TICK: "on", CONTACT_EMAIL: "ops@example.com" });
+  X.bindSecGap({ COPY_ID: "a00", SEC_GAP_MS: "5000" });
+  try {
+    const slow = await withFetch(secFetch([], 8_900), () => onClock(t, async () => {
+      secFiling(env, 1);
+      const from = Date.now();
+      return { ...await X.enrich(env), took: Date.now() - from };
+    }));
+    assert.equal(slow.ok, 1);
+    assert.ok(slow.took < 60_000, `${slow.took} ms`);
+    const held = newEnv({ MINUTE_TICK: "on", CONTACT_EMAIL: "ops@example.com" }), starts = [];
+    const out = await withFetch(secFetch(starts, 400), () => onClock(t, async () => {
+      held.DB.db.prepare("INSERT INTO meta (key, value) VALUES ('sec_refresh_until', ?)").run(secLeaseUntil(iso(Date.now())));
+      const from = Date.now();
+      secFiling(held, 2);
+      return { ...await enrichFresh(held, { since: iso(from) }), took: Date.now() - from };
+    }));
+    assert.deepEqual([out.tried, out.sec_deferred, starts.length], [0, true, 0]);
+    assert.ok(out.took >= X.SEC_LEASE_WAIT_MS && out.took < X.SEC_LEASE_WAIT_MS + 2_000, `${out.took} ms`);
+    assert.notEqual(meta(held, "sec_refresh_until"), null, "the other reader's lease is left alone");
+  } finally { X.bindSecGap({}); }
 });
