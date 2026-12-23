@@ -8,6 +8,7 @@
 //   CH-7  cancel: the filed grade, the rules, the search, and the same article sent again
 //   CH-8  not the same article
 //   CH-14 not the same article, matched by nearly its address: the other article's headline does not come along
+//   CH-16 not the same article: the text, the PDF and the link that were sent go along, and the first article is as it was
 //   CH-15 the same text again counts while the article stands on its headline alone
 //   CH-9  find more
 //   CH-10 the grade taken back
@@ -347,4 +348,56 @@ test("CH-15: the same text again", async () => {
   const after = n();
   await change(on, a.request.id, "add_to", { text: TEXT });
   assert.equal(n(), after, "and once");
+});
+
+test("CH-16: not the same article, and what was sent goes along", async () => {
+  const WIRE = "https://wire.example.com/a", net = web({ [LINK]: 403, [WIRE]: 403 }), claim = (w, until) => w.env.DB.db.prepare("UPDATE items SET state = 'claimed', claim_id = 'syn', claimed_until = ?").run(new Date(until).toISOString());
+  const first = (w, id) => { const { state, grade_id, excerpt, excerpt_status, excerpt_at, headline, headline_tag, url, title } = row(w, { pipeline: "coverage", item_id: id }); return { state, grade_id, excerpt, excerpt_status, excerpt_at, headline, headline_tag, url, title }; };
+  // Another article with the same headline, of which Zenith has the headline or a teaser. The text or the PDF went on to it.
+  const start = async (body = { input: `${TEXT}\n${LINK}` }, { grade = 60, teaser = null } = {}) => {
+    const w = world(), id = w.cov(WIRE, TITLE);
+    w.env.DB.db.prepare("UPDATE items SET headline = 'Port orders cranes', headline_tag = 'ORDER', excerpt = ?1, excerpt_status = ?2").run(teaser, teaser && "feed_summary");
+    if (grade !== null) w.grade("coverage", id, grade);
+    const was = first(w, id), a = await miss(w, { ...body, want_score: 90 }, { net });
+    assert.deepEqual([a.item.item_id, a.item.state, /made-up/.test(first(w, id).excerpt) && first(w, id).excerpt !== teaser], [id, "pending", true]);
+    return { w, id, was, r: a.request.id, no: () => change(w.env, a.request.id, "not_same", {}, { net }) };
+  };
+  for (const [body, o] of [[undefined, {}], [undefined, { teaser: "A short made-up teaser." }], [undefined, { grade: null }], [{ input: LINK, title: TITLE, pdf: file(simplePdf([LINES])) }, {}]]) {
+    const { w, id, was, r, no } = await start(body, o), b = await no();
+    assert.deepEqual([b.status, b.outcome, first(w, id)], [200, "added", was], "the first article is as it was, with its grade and no new grading");
+    assert.notEqual(b.item.item_id, b.item.pipeline === "coverage" ? id : null);
+    assert.match(row(w, b.item).excerpt, body ? /synthetic figure number/ : /Pasted words/);
+    assert.deepEqual([row(w, b.item).url, row(w, b.item).state, req(w, r).brought_json], [LINK, "pending", null]);
+    assert.equal((await no()).status, 200);
+    assert.deepEqual(first(w, id), was);
+  }
+  // Graded with the wrong text meanwhile: without it, it is graded again. The newest grade stays its grade until then.
+  const g = await start(), wrong = g.w.grade("coverage", g.id, 88);
+  await settleAsk(g.w.env, NOW);
+  assert.equal((await g.no()).status, 200);
+  assert.deepEqual(first(g.w, g.id), { ...g.was, state: "pending", grade_id: wrong });
+  // While Claude grades it nothing changes; afterwards it works.
+  const c = await start(); claim(c.w, NOW + 20 * 60_000);
+  const held = first(c.w, c.id), no = await c.no();
+  assert.deepEqual([no.status, first(c.w, c.id), req(c.w, c.r).item_id], [409, held, c.id]);
+  claim(c.w, NOW - 60_000);
+  assert.deepEqual([(await c.no()).status, first(c.w, c.id)], [200, c.was]);
+  // Someone else's newer text stands there: it stays.
+  const n = await start(), other = await miss(n.w, { input: `${TITLE} ${WIRE}` }, { net });
+  await change(n.w.env, other.request.id, "add_to", { text: TEXT.replaceAll("Pasted", "Newer") });
+  assert.equal((await n.no()).status, 200);
+  assert.match(first(n.w, n.id).excerpt, /Newer words/);
+  // Another request waits for a new grade of the first article: that still comes.
+  const q = await start(); q.w.env.DB.db.prepare("INSERT INTO ask_requests (kind, input, state, pipeline, item_id, created_at, updated_at) VALUES ('grade', 'x', 'queued', 'coverage', ?, 'a', 'a')").run(q.id);
+  await q.no();
+  assert.deepEqual(first(q.w, q.id), { ...q.was, state: "pending" });
+  // Two texts sent one after the other: what stood there before the first is what comes back.
+  const t = await start(); await change(t.w.env, t.r, "add_to", { text: TEXT.replaceAll("Pasted", "Better") });
+  await t.no();
+  assert.deepEqual(first(t.w, t.id), t.was);
+  // The first article was sent by its headline alone, so the link went there too. Both go to the new one.
+  const v = world(), one = await miss(v, { input: TITLE }), old = row(v, one.item), two = await miss(v, { input: `${TEXT}\n${LINK}` }, { net });
+  assert.deepEqual([two.item.item_id, row(v, two.item).url], [one.item.item_id, LINK]);
+  const b = await change(v.env, two.request.id, "not_same", {}, { net });
+  assert.deepEqual([b.outcome, row(v, one.item), row(v, b.item).url, /Pasted words/.test(row(v, b.item).excerpt)], ["added", old, LINK, true]);
 });

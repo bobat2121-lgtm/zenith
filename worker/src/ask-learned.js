@@ -10,7 +10,7 @@
 //   used       filed, and the label route lists it       range      filed, and the route does not list it: the two agree
 //   over       filed more than 30 days ago, so the route lists it no more
 // copy: the grade counts on the earlier article this one is a copy of. trial: the grade-number trial (OWNER_NUMBER alternate) is
-// running. near: the grader sees the number itself, so to agree is to be close.
+// running, and this grade is filed when it is over. near: the grader sees the number itself, so to agree is to be close.
 import { DIRECTION_POINTS } from "./lib.js";
 import { LEGACY_RANGE } from "./tune-math.js";
 import { ownerNumberMode } from "./owner-number.js";
@@ -76,7 +76,8 @@ export async function learnedOf(env, r, on, now, about) {
   const db = env.DB, mine = r.want_score ?? null, copy = Boolean(on) && on.item_id !== r.item_id;
   if (mine === null && !r.why && !r.grade_why) return { code: "none" };
   const mode = ownerNumberMode(env);
-  if (!examplesOn(env)) return { code: "later", trial: mode === "alternate" };
+  // Only a grade that will be filed is used once the trial is over.
+  if (!examplesOn(env)) return { code: "later", trial: mode === "alternate" && mine !== null && (!on || [null, "wait"].includes(keptAs(on))) };
   if (mine === null) return { code: "reasons" };
   if (!ownerGradesOn(env)) return { code: "off" };
   if (!on) return { code: "wait" };

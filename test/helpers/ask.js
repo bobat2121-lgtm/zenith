@@ -29,12 +29,12 @@ export function world(extra = {}) {
       VALUES (?, ?, 'synent', 'Synent (private)', 'private', ?, ?, ?, ?, ?, ?, ?)`, r.nm, r.key, url, title, r.seen, r.seen, r.state, r.reason, r.story_of);
   };
   const band = (score) => (score == null ? "duplicate" : score >= 90 ? "lead" : score >= 70 ? "digest" : score >= 40 ? "borderline" : "reject");
-  const grade = (pipeline, id, score, { dup_of = null, as, covered = null } = {}) => {
+  const grade = (pipeline, id, score, { dup_of = null, as, covered = null, opened = 0 } = {}) => {
     const g = pipeline === "aux"
       ? run(env.DB, `INSERT INTO aux_grades (item_id, run_id, entity, score, band, why, reads_through, flags, dup_of, graded_at, covered_ticker)
           VALUES (?, ?, 'Synent', ?, ?, 'Synthetic why', '[]', '[]', ?, ?, ?)`, id, `syn-${Math.random()}`, score, as ?? band(score), dup_of, ago(HOUR), covered)
-      : run(env.DB, `INSERT INTO grades (item_id, ticker, run_id, rubric_version, model, score, band, why, flags, dup_of, graded_at)
-          VALUES (?1, (SELECT ticker FROM items WHERE id = ?1), ?2, 'r-syn', 'syn', ?3, ?4, 'Synthetic why', '[]', ?5, ?6)`, id, `syn-${Math.random()}`, score, as ?? band(score), dup_of == null ? null : String(dup_of), ago(HOUR));
+      : run(env.DB, `INSERT INTO grades (item_id, ticker, run_id, rubric_version, model, score, band, why, flags, dup_of, graded_at, read_source)
+          VALUES (?1, (SELECT ticker FROM items WHERE id = ?1), ?2, 'r-syn', 'syn', ?3, ?4, 'Synthetic why', '[]', ?5, ?6, ?7)`, id, `syn-${Math.random()}`, score, as ?? band(score), dup_of == null ? null : String(dup_of), ago(HOUR), opened);
     env.DB.db.prepare(`UPDATE ${pipeline === "aux" ? "aux_items" : "items"} SET state = 'graded', grade_id = ? WHERE id = ?`).run(g, id);
     return g;
   };

@@ -15,6 +15,8 @@
 //   PA-14 clock times: New York, five-minute steps, the day when it is not today; after two hours, that grading is running late
 //   PA-15 the Learned line, one sentence for each thing that can become of a grade
 //   PA-17 a second request about an added article, what a request needs after an edit, and what is not said when it is not true
+//   PA-18 on the headline only: asked of the article, not of the request
+//   PA-19 with the switches of the main Zenith no page promises what nothing does
 //   PA-16 the Source and Words lines, only with the search on; what stands first; the PDF check on this page only
 import test, { mock } from "node:test";
 import assert from "node:assert/strict";
@@ -118,7 +120,7 @@ test("PA-3: send, change, grade", async () => {
   const id = w.cov("https://wire.example.com/fleet", "Testco signs a synthetic fleet deal for 400 widgets"); w.grade("coverage", id, 82);
   const found = await go(w, { kind: "miss", send_id: "s1", input: "Testco signs a synthetic fleet deal for 400 widgets https://other.example.com/fleet?utm_source=mail", why: "Fleet deals", want_score: "90" });
   assert.deepEqual(found.ans, ["Saved as z-R1. Zenith already had this, from wire.example.com.", "Matched by its headline."]);
-  assert.equal(found.lines.Article, "Zenith 82, you 90");
+  assert.equal(found.lines.Article, "Zenith 82, you 90. Graded on the headline only. Paste the text to have all of it read.");
   assert.match(found.text, new RegExp(`<article class="card" id="i${id}"`));
   assert.match(found.text, /name="return" value="\/p\/ask\?r=1"/, "the slider comes back here");
   assert.match(found.text, /Not the same article\? Add it/);
@@ -147,7 +149,7 @@ test("PA-3: send, change, grade", async () => {
   assert.match((await get(w, "/p/ask")).text, /<span class="s">Graded<\/span><span class="d">Sent [^<]*\. Zenith 78, you 85\./);
   assert.match((await get(w, "/p/ask?r=2")).text, /z-R2 is graded\. Read \d+ words\./);
   const other = await go(w, { kind: "list", input: "A made-up company" });
-  assert.deepEqual(other.ans, ["Saved as z-R3.", "Normally within one working day: A made-up company"]);
+  assert.deepEqual(other.ans, ["Saved as z-R3.", "It is saved, and added by hand. Nothing adds it by itself yet. You asked for: A made-up company"]);
   assert.match((await get(w, "/p/ask")).text, /<span class="s">Queued<\/span>/);
 });
 
@@ -159,7 +161,7 @@ test("PA-4: the words of every other answer", async () => {
   assert.deepEqual(locked.ans, ["We could not open this page.", "Type its headline, or paste the text."]);
   for (const name of ["title", "text", "link", "pdf"]) assert.match(locked.text, new RegExp(`name="${name}"`), name);
   assert.deepEqual((await say("https://x.com/someone/status/1")).ans, ["This is a post.", "Add the link behind it, or paste the text."]);
-  assert.match((await say("Synthetic story for another company https://locked.example.net/y")).lines.Article, /It is graded on the headline only\. Paste the text to have all of it read\.$/);
+  assert.match((await say("Synthetic story for another company https://locked.example.net/y")).lines.Article, /Zenith has only its headline\. Paste the text to have all of it read\.$/);
   w.cov("https://wire.example.com/w", "Testco waits for a synthetic grade today");
   const wait = await say("Testco waits for a synthetic grade today");
   assert.deepEqual(wait.ans, ["Saved as z-R4. Zenith already had this, from wire.example.com.", "Matched by its headline. Nothing more to do. You can close this."]);
@@ -523,4 +525,59 @@ test("PA-17: a second request, a request that needs the analyst, and true words"
   const mine = await view(o, (await send(o.env, { kind: "miss", input: `${TEXT}\n${U}` })).request.id);
   assert.match(mine.lines.Article, /Your text is saved, but Zenith's grader does not read sent texts yet\./);
   assert.doesNotMatch(mine.text, /Read \d+ word/);
+});
+
+test("PA-18: on the headline only", async () => {
+  const { change } = await import("./helpers/ask.js"), { settleAsk } = await import("../worker/src/ask.js"), TEXT = `${STORY}\n${"Its synthetic words go on for a while. ".repeat(12)}`;
+  const ONLY = /Graded on the headline only\./, PASTE = /Paste the text to have all of it read\./;
+  // Request 1 adds the article by its headline. Request 2 brings the text, and Zenith grades it again.
+  const w = world(), net = web({ [U]: 403 }), one = await send(w.env, { kind: "miss", send_id: "a", input: `${STORY} ${U}`, ticker: "TST", want_score: "90" }, { net }), at = async (id = 1) => (await view(w, id)).lines.Article;
+  assert.match(await at(), /Zenith has only its headline\. Paste the text/);
+  w.grade("coverage", one.item.item_id, 50); await settleAsk(w.env, NOW);
+  assert.match(await at(), ONLY); assert.match(await at(), PASTE);
+  await send(w.env, { kind: "miss", send_id: "b", input: `${TEXT}\n${U}` }, { net, now: NOW + MIN });
+  for (const id of [1, 2]) assert.doesNotMatch(await at(id), /headline/);
+  w.grade("coverage", one.item.item_id, 70); await settleAsk(w.env, NOW);
+  assert.equal(await at(), "Zenith 70, you 90");
+  assert.doesNotMatch((await view(w, 1)).text, PASTE);
+  // An article Zenith collected: by what was read of it, and by whether the grader opened the page itself.
+  for (const [excerpt, status, opened, words] of [[null, null, 0, ". Graded on the headline only. Paste the text to have all of it read."], ["A made-up teaser.", "feed_summary", 0, ". Graded on the headline and a short summary only. Paste the text to have all of it read."],
+    ["A made-up text.", "ok", 0, ""], [null, null, 1, ""]]) {
+    const v = world(), id = v.cov(U, STORY); v.grade("coverage", id, 61, { opened });
+    v.env.DB.db.prepare("UPDATE items SET excerpt = ?, excerpt_status = ?").run(excerpt, status);
+    const a = await send(v.env, { kind: "miss", input: U, want_score: "80" }, { net: story() }), p = await view(v, a.request.id);
+    assert.equal(p.lines.Article, `Zenith 61, you 80${words}`);
+    assert.equal(p.text.match(/>Paste the text</g).length, 1, "one button for it, wherever it stands");
+  }
+  // One that waits may still have its page read, so nothing is said of it yet.
+  const u = world(); u.cov(U, STORY);
+  assert.doesNotMatch((await view(u, (await send(u.env, { kind: "miss", input: U }, { net: story() })).request.id)).lines.Article, /headline/);
+});
+
+test("PA-19: the switches of the main Zenith", async () => {
+  const MAIN = { ASK_TEXT: "off", ASK_EXAMPLES: "off", ASK_EXTEND: "off", OWNER_GRADES: "on", OWNER_NUMBER: "alternate" };
+  const NEVER = /Keep finding|similar news|follow that site|have all of it read|send one article like it|working day|Paste its text/;
+  const w = world(MAIN), G = { want_score: "85", why: "Ports" }, home = (await view(w)).text;
+  assert.doesNotMatch(home, NEVER);
+  assert.match(home, /A pasted text or a PDF is saved, but Zenith’s grader does not read it yet\./);
+  assert.match(home, /added by hand\. Nothing adds it by itself yet\./);
+  const TRIAL = "Saved. Your grader starts using it when your grade-number trial is over.", NOT = "Saved. Zenith's grader does not use it yet.";
+  const say = async (body, { net = story(), score, then } = {}) => {
+    const v = world(MAIN), a = await send(v.env, { kind: "miss", input: U, ticker: "TST", ...body }, { net });
+    if (score !== undefined) v.grade("coverage", a.item.item_id, score);
+    const p = await view(v, a.request.id);
+    assert.doesNotMatch(p.text, NEVER);
+    return p.lines.Learned;
+  };
+  assert.equal(await say(G), TRIAL);
+  assert.equal(await say(G, { score: 60 }), TRIAL);
+  assert.equal(await say({ why: "Ports" }, { score: 60 }), NOT, "only a grade is filed");
+  assert.equal(await say({ ...G, input: `${STORY} ${U}` }, { net: web({}), score: 60 }), NOT, "and not one on a headline");
+  const list = await send(w.env, { kind: "list", input: "A made-up company" });
+  assert.equal((await view(w, list.request.id)).ans[1], "It is saved, and added by hand. Nothing adds it by itself yet. You asked for: A made-up company");
+  // A collected article: no button for a text that the grader would not read.
+  const c = world(MAIN); c.grade("coverage", c.cov(U, STORY), 61);
+  assert.doesNotMatch((await view(c, (await send(c.env, { kind: "miss", input: U })).request.id)).text, />Paste the text</);
+  // In an analyst's copy the texts are read and the company requests are looked after.
+  assert.match((await view(world({ COPY_ID: "a00" }))).text, /Paste its text and add the link[^]*Normally within one working day\./);
 });

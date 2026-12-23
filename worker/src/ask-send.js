@@ -301,7 +301,7 @@ export const CLAIMED = "(state = 'claimed' AND claimed_until > ?)";
 // with its grade meanwhile. While Claude is grading it, it waits for askTick. Always true: there is nothing to look up.
 async function bringTo(ctx, r, sent) {
   const { env, now } = ctx, db = env.DB, T = TABLE[r.pipeline], at = nowIso(now);
-  const row = await db.prepare(`SELECT id, state, claimed_until, excerpt, title, url, source_key, grade_id FROM ${T} WHERE id = ?1`).bind(r.item_id).first();
+  const row = await heldRow(db, r);
   if (row?.state === "claimed" && row.claimed_until > at) return true;
   const added = row?.source_key === ASK_SOURCE, link = articleUrl(r);
   let page = null;
@@ -311,22 +311,56 @@ async function bringTo(ctx, r, sent) {
   }
   const body = bodyOf(env, sent, page), title = (added && r.title) || row?.title || "", cut = excerptOf(body, title);
   const newText = cut.excerpt && cut.excerpt !== row?.excerpt, newTitle = row && title !== row.title;
+  const url = row && added && link && row.url?.startsWith("zenith://") ? link : null, entity = row && added && r.url && row.entity_key === OTHER.entity_key ? publisherOf(r, page) : null;
+  const set = { ...(newText ? { excerpt: cut.excerpt } : {}), ...(newTitle ? { title } : {}), ...(url ? { url } : {}), ...(entity ? { entity_key: entity.entity_key } : {}) };
   const back = `(SELECT 1 FROM ${T} i WHERE i.id = ?2 AND NOT ${CLAIMED.replace("?", "?3").replace(/\b(state|claimed_until)\b/g, "i.$1")})`;
-  const done = [...(row && newText || newTitle ? [
+  const done = [
+    // The article is not this request's own: what stood there is kept, for "Not the same article".
+    ...(row && row.nm_rowid !== -r.id && Object.keys(set).length ? [db.prepare(`UPDATE ask_requests SET brought_json = ?4 WHERE id = ?1 AND ${OPEN} AND EXISTS ${back}`).bind(r.id, r.item_id, at, JSON.stringify(broughtTo(row, r.pipeline, set)))] : []),
+    ...(row && newText || newTitle ? [
     db.prepare(`INSERT INTO ask_events (request_id, at, actor, event, detail_json) SELECT ?1, ?3, ?4, 'grade_again', json_object('pipeline', '${r.pipeline}', 'item_id', i.id, 'grade_id', i.grade_id)
       FROM ${T} i WHERE i.id = ?2 AND i.state = 'graded'`).bind(r.id, r.item_id, at, ctx.actor),
     db.prepare(`UPDATE ${T} SET state = 'pending', skip_reason = NULL, claim_id = NULL, claimed_until = NULL, attempts = 0, title = ?2${newTitle ? ", headline = NULL, headline_tag = NULL" : ""}
       ${newText ? `, excerpt = ?4, excerpt_status = 'ok'${r.pipeline === "coverage" ? ", excerpt_at = ?3" : ""}` : ""} WHERE id = ?1 AND NOT ${CLAIMED.replace("?", "?3")}`).bind(r.item_id, title, at, ...(newText ? [cut.excerpt] : [])),
     db.prepare(`UPDATE ask_requests SET state = 'queued', kind = CASE kind WHEN 'miss' THEN 'miss' ELSE 'grade' END, outcome = CASE kind WHEN 'miss' THEN 'added' ELSE 'adjusted' END
       WHERE id = ?1 AND ${OPEN} AND EXISTS ${back}`).bind(r.id, r.item_id, at)] : []),
-  ...(row && added && r.url ? [
-    ...(link ? [db.prepare(`UPDATE OR IGNORE ${T} SET url = ?2 WHERE id = ?1 AND url LIKE 'zenith://%'`).bind(r.item_id, link)] : []),
-    ...(r.pipeline === "aux" ? [((e) => db.prepare("UPDATE aux_items SET entity_key = ?2, entity_name = ?3, status = ?4 WHERE id = ?1 AND entity_key = ?5").bind(r.item_id, e.entity_key, e.entity_name, e.status, OTHER.entity_key))(publisherOf(r, page))] : [])] : []),
+  ...(url ? [db.prepare(`UPDATE OR IGNORE ${T} SET url = ?2 WHERE id = ?1 AND url LIKE 'zenith://%'`).bind(r.item_id, url)] : []),
+  ...(entity ? [db.prepare("UPDATE aux_items SET entity_key = ?2, entity_name = ?3, status = ?4 WHERE id = ?1 AND entity_key = ?5").bind(r.item_id, entity.entity_key, entity.entity_name, entity.status, OTHER.entity_key)] : []),
   db.prepare(`UPDATE ask_requests SET read_state = 'ok', updated_at = ?3, text_origin = COALESCE(?4, text_origin), words_read = COALESCE(?5, words_read) WHERE id = ?1 AND ${OPEN} AND EXISTS ${back}`)
     .bind(r.id, r.item_id, at, cut.excerpt ? body.origin : sent && !textsOn(env) ? (row?.excerpt ? "page" : "headline") : null, sent ? wordCount(sent.text) : cut.excerpt ? wordCount(body.text) : null)];
   await db.batch(done);
   if (newText) await keepText(env, { pipeline: r.pipeline, item_id: r.item_id, at, title, status: "ok" }, body, cut, now);
   return true;
+}
+
+// What a request may change on an article, each with the columns that go with it; and what follows from the text and the headline.
+const HELD = Object.freeze({ excerpt: ["excerpt", "excerpt_status", "excerpt_at"], title: ["title"], url: ["url"], entity_key: ["entity_key", "entity_name", "status"] });
+const READ = Object.freeze(["headline", "headline_tag", "headline_at", "grade_id", "state"]);
+const isRead = (keys) => keys.includes("excerpt") || keys.includes("title");
+const heldRow = (db, r) => db.prepare(`SELECT i.id, i.nm_rowid, i.source_key, i.claimed_until, i.excerpt, i.excerpt_status, i.title, i.url, ${READ.map((c) => `i.${c}`).join(", ")},
+    ${r.pipeline === "aux" ? "i.entity_key, i.entity_name, i.status" : "i.excerpt_at"}, q.brought_json FROM ${TABLE[r.pipeline]} i JOIN ask_requests q ON q.id = ?2 WHERE i.id = ?1`).bind(r.item_id, r.id).first();
+// The parts of an article that are still as a request left them.
+const stillIts = (row, brought) => Object.keys(brought?.set ?? {}).filter((k) => row[k] === brought.set[k]);
+// brought_json: { pipeline, set (what this request puts there), was (what stood there before it first did) }.
+function broughtTo(row, pipeline, set) {
+  const before = row.brought_json ? JSON.parse(row.brought_json) : null, its = stillIts(row, before), was = {};
+  for (const c of [...Object.values(HELD).flat(), ...READ]) if (c in row) was[c] = row[c];
+  for (const c of [...its.flatMap((k) => HELD[k]), ...(isRead(its) ? READ : [])]) if (c in before.was) was[c] = before.was[c];
+  return { pipeline, set: { ...Object.fromEntries(its.map((k) => [k, before.set[k]])), ...set }, was };
+}
+// Takes what this request brought off an article that turns out to be another one (ask-change.js notSame): what stood there before
+// is back, unless something newer stands there now. An article that was not graded with it gets its grade back at once, any other is
+// graded again. False while Claude is grading it: nothing changed.
+export async function takeOff(ctx, r) {
+  const db = ctx.env.DB, at = nowIso(ctx.now), row = await heldRow(db, r), brought = row?.brought_json ? JSON.parse(row.brought_json) : null;
+  const its = row ? stillIts(row, brought) : [];
+  if (!its.length) return true;
+  const again = isRead(its), { was } = brought, cols = [...its.flatMap((k) => HELD[k]), ...(again ? READ.slice(0, 3) : [])].filter((c) => c in was && c in row);
+  const same = was.state === "graded" && was.grade_id != null && was.grade_id === row.grade_id && brought.pipeline === r.pipeline;
+  const done = await db.prepare(`UPDATE ${TABLE[r.pipeline]} SET ${cols.map((c, i) => `${c} = ?${i + 3}`).join(", ")}${again ? `, skip_reason = NULL, claim_id = NULL, claimed_until = NULL, attempts = 0,
+      state = CASE WHEN ${same ? 1 : 0} = 1 AND NOT EXISTS (SELECT 1 FROM ask_requests o WHERE o.pipeline = '${r.pipeline}' AND o.item_id = ?1 AND o.id != ${Number(r.id)} AND o.state = 'queued' AND o.cancelled_at IS NULL) THEN 'graded' ELSE 'pending' END` : ""}
+    WHERE id = ?1 AND NOT ${CLAIMED.replace("?", "?2")}`).bind(r.item_id, at, ...cols.map((c) => was[c])).run();
+  return done.meta.changes > 0;
 }
 
 // --- The tick ---------------------------------------------------------------------------------------

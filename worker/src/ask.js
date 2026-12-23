@@ -805,7 +805,9 @@ export async function settleAsk(env, now = Date.now()) {
 // A request with what its article says now.
 const REQUEST_SQL = `SELECT ${REQUEST_COLS.map((c) => `r.${c}`).join(", ")}, COALESCE(i.state, a.state) AS item_state, COALESCE(i.skip_reason, a.skip_reason) AS item_reason,
     COALESCE(i.url, a.url) AS item_url, COALESCE(i.title, a.title) AS item_title, i.ticker AS item_ticker, COALESCE(i.source_key, a.source_key) AS item_source, COALESCE(i.published, a.published) AS item_published,
-    COALESCE(i.nm_first_seen, a.nm_first_seen) AS item_seen, COALESCE(g.score, ag.score) AS score, COALESCE(g.band, ag.band) AS band, ag.covered_ticker
+    COALESCE(i.nm_first_seen, a.nm_first_seen) AS item_seen, COALESCE(g.score, ag.score) AS score, COALESCE(g.band, ag.band) AS band, ag.covered_ticker,
+    COALESCE(g.read_source, ag.read_source) AS read_source, CASE WHEN COALESCE(i.id, a.id) IS NULL THEN NULL WHEN COALESCE(i.excerpt, a.excerpt) IS NULL THEN 'none'
+      WHEN COALESCE(i.excerpt_status, a.excerpt_status) IS 'feed_summary' THEN 'summary' ELSE 'text' END AS item_text
   FROM ask_requests r LEFT JOIN items i ON r.pipeline = 'coverage' AND i.id = r.item_id LEFT JOIN grades g ON g.id = i.grade_id
   LEFT JOIN aux_items a ON r.pipeline = 'aux' AND a.id = r.item_id LEFT JOIN aux_grades ag ON ag.id = a.grade_id WHERE r.universe_id = ?1`;
 

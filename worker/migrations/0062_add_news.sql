@@ -13,6 +13,7 @@ ALTER TABLE ask_requests ADD COLUMN read_tries INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE ask_requests ADD COLUMN filed_at TEXT;                  -- when the analyst's grade was filed, and the label row it became
 ALTER TABLE ask_requests ADD COLUMN label_id INTEGER;
 ALTER TABLE ask_requests ADD COLUMN cancelled_at TEXT;
+ALTER TABLE ask_requests ADD COLUMN brought_json TEXT;              -- what it changed on an article that was there before, and what stood there: "Not the same article" puts it back
 CREATE UNIQUE INDEX ask_requests_send ON ask_requests(send_key) WHERE send_key IS NOT NULL;
 -- What a tick looks at: reads that stopped, and sent articles that no list holds yet. Both are empty most of the time.
 CREATE INDEX ask_requests_reading ON ask_requests(updated_at) WHERE read_state = 'reading';

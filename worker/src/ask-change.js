@@ -12,7 +12,7 @@ import { sha256Hex } from "./ledger.js";
 import { askOn, extendMode, ASK_MAX } from "./ask-mode.js";
 import { draftsEnd, gradeChanges, rulesEnd, searchEnds, searchOf, unfile, unfileOn } from "./ask-article.js";
 import { ASK_SOURCE, askedOf, byId, cleanUrl, contextOf, getRequest, headlineOk, keyOf, moveToCoverage, original, readBody, refuse, requestAnswer, requestsAbout } from "./ask.js";
-import { CLAIMED, markPdf, publisherOf, read, readFile, readLink, textFits, textOf, textStmt } from "./ask-send.js";
+import { CLAIMED, markPdf, publisherOf, read, readFile, readLink, takeOff, textFits, textOf, textStmt } from "./ask-send.js";
 
 const same = { changed: false }, done = { changed: true };
 const event = (ctx, id, name, detail = {}) => ctx.env.DB.prepare("INSERT INTO ask_events (request_id, at, actor, event, detail_json) VALUES (?1, ?2, ?3, ?4, ?5)")
@@ -143,11 +143,13 @@ async function notSame(ctx, r) {
   const { by } = await askedOf(db, r.id);
   if (!a || (by !== "title" && by !== "near")) return (await db.prepare("SELECT 1 AS x FROM ask_events WHERE request_id = ?1 AND event = 'not_same'").bind(r.id).first()) ? same : refuse("this is the article you sent", 409);
   if ((await searchOf(db, a))?.state === "live") return refuse("this request already brings stories; undo it first", 409);
+  // The text, headline or link this request brought goes with it. First, so that the grades are compared as they are then.
+  if (!await takeOff(ctx, r)) return refuse("Claude is grading that article now. Try again in a few minutes", 409);
   await db.batch([
     ...unfile(db, [r.id], at), ...rulesEnd(db, r.id, at, ctx.actor),
     ...(r.want_score == null ? [] : await gradeChanges(db, a, r.id, null, await zenithsGrade(db, a), at, ctx.actor)),
     event(ctx, r.id, "not_same", a),
-    db.prepare(`UPDATE ask_requests SET kind = 'find', state = 'answered', outcome = NULL, pipeline = NULL, item_id = NULL, ticker = NULL, read_state = 'reading', read_tries = 1, updated_at = ?2 WHERE id = ?1`).bind(r.id, at),
+    db.prepare(`UPDATE ask_requests SET kind = 'find', state = 'answered', outcome = NULL, pipeline = NULL, item_id = NULL, ticker = NULL, brought_json = NULL, read_state = 'reading', read_tries = 1, updated_at = ?2 WHERE id = ?1`).bind(r.id, at),
     // Its search starts again, for the other article.
     db.prepare("UPDATE ask_extend SET state = 'finding', answer_json = NULL, lease_run = NULL, lease_until = NULL, tries = 0, next_at = NULL, say_after = NULL, made_at = ?2 WHERE request_id = ?1 AND state != 'undone'").bind(r.id, at),
   ]);

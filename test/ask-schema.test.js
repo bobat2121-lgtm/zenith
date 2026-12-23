@@ -54,7 +54,7 @@ test("SC-2: the CHECKs refuse unknown words, ask_events rows are permanent, the 
   assert.match(plan, /INDEX ask_requests_open/);
 });
 
-test("SC-3: 0062 only adds: ten columns, seven indexes and four tables; a stored request keeps its values", () => {
+test("SC-3: 0062 only adds: eleven columns, seven indexes and four tables; a stored request keeps its values", () => {
   const file = "0062_add_news.sql", sql = readFileSync(new URL(file, DIR), "utf8"), d = before(file);
   d.db.prepare("INSERT INTO ask_requests (kind, input, want_score, state, outcome, created_at, updated_at) VALUES ('miss', 'x', 80, 'done', 'added', 'a', 'a')").run();
   const was = objects(d), cols = columns(d, "ask_requests"), row = { ...d.rows("SELECT * FROM ask_requests")[0] };
@@ -66,7 +66,7 @@ test("SC-3: 0062 only adds: ten columns, seven indexes and four tables; a stored
   for (const x of was.filter((y) => y.name !== "ask_requests")) assert.deepEqual(now.find((y) => y.name === x.name), x, x.name);
   const added = columns(d, "ask_requests").slice(cols.length);
   assert.deepEqual(columns(d, "ask_requests").slice(0, cols.length), cols);
-  assert.deepEqual(added.map((c) => c.name), ["grade_why", "keep_finding", "words_read", "text_origin", "send_key", "read_state", "read_tries", "filed_at", "label_id", "cancelled_at"]);
+  assert.deepEqual(added.map((c) => c.name), ["grade_why", "keep_finding", "words_read", "text_origin", "send_key", "read_state", "read_tries", "filed_at", "label_id", "cancelled_at", "brought_json"]);
   assert.deepEqual({ ...d.rows("SELECT * FROM ask_requests")[0] }, { ...row, ...Object.fromEntries(added.map((c) => [c.name, null])), keep_finding: 0, read_tries: 0 });
   assert.doesNotMatch(sql.replace(/--[^\n]*/g, ""), /\b(DROP|REPLACE|DELETE FROM|UPDATE|RENAME)\b/i);
   // One form once, however often a request without a form was asked.
