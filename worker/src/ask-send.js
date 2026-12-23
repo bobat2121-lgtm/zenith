@@ -239,8 +239,9 @@ async function step(ctx, id, file = null) {
   return true;
 }
 
-const publisherOf = (r, page) => {
-  if (r.entity) return entityFor(r.entity);
+// Whose article it is when no covered company is named: what was typed, else the publisher, else nobody's yet.
+export const publisherOf = (r, page) => {
+  if (r.entity && r.entity !== OTHER.entity_name) return entityFor(r.entity);
   const url = page?.url || r.url;
   return url ? entityFor(page?.site || siteOf(url)) : OTHER;
 };

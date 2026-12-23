@@ -11,8 +11,8 @@ import { json, nowIso } from "./lib.js";
 import { sha256Hex } from "./ledger.js";
 import { askOn, extendMode, ASK_MAX } from "./ask-mode.js";
 import { draftsEnd, gradeChanges, rulesEnd, searchEnds, searchOf, unfile } from "./ask-article.js";
-import { ASK_SOURCE, OTHER, askedOf, byId, cleanUrl, contextOf, entityFor, getRequest, headlineOk, keyOf, moveToCoverage, original, readBody, refuse, requestAnswer, siteOf } from "./ask.js";
-import { CLAIMED, markPdf, read, readFile, readLink, textOf, textStmt } from "./ask-send.js";
+import { ASK_SOURCE, askedOf, byId, cleanUrl, contextOf, getRequest, headlineOk, keyOf, moveToCoverage, original, readBody, refuse, requestAnswer } from "./ask.js";
+import { CLAIMED, markPdf, publisherOf, read, readFile, readLink, textOf, textStmt } from "./ask-send.js";
 
 const same = { changed: false }, done = { changed: true };
 const event = (ctx, id, name, detail = {}) => ctx.env.DB.prepare("INSERT INTO ask_events (request_id, at, actor, event, detail_json) VALUES (?1, ?2, ?3, ?4, ?5)")
@@ -89,7 +89,7 @@ async function changeCompany(ctx, r, row, ticker) {
     ]);
     return done;
   }
-  const e = r.entity ? entityFor(r.entity) : r.url ? entityFor(siteOf(r.url)) : OTHER;
+  const e = publisherOf(r);
   await db.batch([
     db.prepare(`INSERT INTO aux_items (nm_rowid, source_key, entity_key, entity_name, status, url, title, published, nm_first_seen, ingested_at, state, attempts, excerpt, excerpt_status, order_rowid)
       SELECT i.nm_rowid, i.source_key, ?2, ?3, ?4, i.url, i.title, i.published, i.nm_first_seen, ?5, 'pending', 0, i.excerpt, i.excerpt_status,
