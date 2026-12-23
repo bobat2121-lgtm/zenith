@@ -53,16 +53,17 @@ test("RG-2: refusals", async () => {
   const none = await again(w, f.request.id);
   assert.deepEqual([none.status, none.error], [409, "Zenith has no grade for this yet"]);
   w.cov("https://news.example.com/wait", "A synthetic story still waiting");
-  const wait = await send(w.env, { kind: "grade", input: "https://news.example.com/wait" });
+  const ask = async (input) => again(w, (await send(w.env, { kind: "find", input })).request.id);
+  const wait = await ask("https://news.example.com/wait");
   assert.deepEqual([wait.status, wait.error], [409, "Zenith has no grade for this yet"]);
   const sk = w.cov("https://news.example.com/skip", "A synthetic story left out", { state: "skipped", reason: "not_named" });
   assert.ok(sk);
-  assert.equal((await send(w.env, { kind: "grade", input: "https://news.example.com/skip" })).status, 409);
+  assert.equal((await ask("https://news.example.com/skip")).status, 409);
   assert.equal(w.rows("SELECT COUNT(*) AS n FROM ask_requests WHERE state = 'queued'")[0].n, 0);
-  // One call: find and grade again.
   const id = w.cov("https://news.example.com/one", "A synthetic story graded once"); w.grade("coverage", id, 50);
-  const r = await send(w.env, { kind: "grade", input: "https://news.example.com/one" });
+  const r = await ask("https://news.example.com/one");
   assert.deepEqual([r.status, r.outcome, r.item.state], [200, "adjusted", "pending"]);
+  assert.equal((await send(w.env, { kind: "grade", input: "https://news.example.com/one" })).status, 400, "a grade needs its request");
 });
 
 test("ST-1: done when the grade lands, and for a re-grade only when it is a new one", async () => {
@@ -70,17 +71,17 @@ test("ST-1: done when the grade lands, and for a re-grade only when it is a new 
     const w = world();
     const { id, req, T } = await graded(w, pipeline);
     await again(w, req);
-    assert.deepEqual(await settleAsk(w.env, NOW), { open: 1, done: 0, stuck: 0 });
+    assert.deepEqual(await settleAsk(w.env, NOW), { open: 1, done: 0, stuck: 0, moved: 0 });
     const g2 = w.grade(pipeline, id, 88);
-    assert.deepEqual(await settleAsk(w.env, NOW), { open: 1, done: 1, stuck: 0 });
+    assert.deepEqual(await settleAsk(w.env, NOW), { open: 1, done: 1, stuck: 0, moved: 0 });
     assert.deepEqual(reqs(w), [{ id: req, kind: "grade", state: "done", outcome: "adjusted" }]);
     assert.deepEqual(events(w).at(-1), ["done", "zenith", { pipeline, item_id: id, grade_id: g2 }]);
-    assert.deepEqual(await settleAsk(w.env, NOW), { open: 0, done: 0, stuck: 0 });
+    assert.deepEqual(await settleAsk(w.env, NOW), { open: 0, done: 0, stuck: 0, moved: 0 });
     assert.equal(w.rows(`SELECT state FROM ${T}`)[0].state, "graded");
     // Asked once more after that: a new old grade, and open until the next one.
     await again(w, req);
     assert.deepEqual(events(w).at(-1), ["grade_again", "app", { pipeline, item_id: id, grade_id: g2 }]);
-    assert.deepEqual(await settleAsk(w.env, NOW), { open: 1, done: 0, stuck: 0 });
+    assert.deepEqual(await settleAsk(w.env, NOW), { open: 1, done: 0, stuck: 0, moved: 0 });
   }
 });
 
@@ -92,10 +93,10 @@ test("ST-2: a re-grade out of tries keeps its old grade, and the request says so
       await again(w, req);
       // The last claim's lease is still running: not yet.
       w.env.DB.db.prepare(`UPDATE ${T} SET state = 'claimed', claim_id = 'c', claimed_until = ?, attempts = 4`).run(new Date(NOW + HOUR).toISOString());
-      assert.deepEqual(await settleAsk(w.env, NOW), { open: 1, done: 0, stuck: 0 });
+      assert.deepEqual(await settleAsk(w.env, NOW), { open: 1, done: 0, stuck: 0, moved: 0 });
       if (how === "tries") w.env.DB.db.prepare(`UPDATE ${T} SET claimed_until = ?`).run(ago(HOUR));
       else w.env.DB.db.prepare(`UPDATE ${T} SET state = 'skipped', skip_reason = 'grading_failed', claimed_until = NULL`).run();
-      assert.deepEqual(await settleAsk(w.env, NOW), { open: 1, done: 0, stuck: 1 });
+      assert.deepEqual(await settleAsk(w.env, NOW), { open: 1, done: 0, stuck: 1, moved: 0 });
       assert.deepEqual(w.rows(`SELECT id, state, skip_reason, grade_id, claim_id FROM ${T}`), [{ id, state: "graded", skip_reason: null, grade_id: g, claim_id: null }], `${pipeline} ${how}`);
       assert.deepEqual(reqs(w), [{ id: req, kind: "grade", state: "stuck", outcome: "failed" }]);
       assert.deepEqual(events(w).at(-1), ["stuck", "zenith", { pipeline, item_id: id, reason: "grading_failed" }]);
@@ -118,9 +119,9 @@ test("ST-3: an added article that will not be graded is stuck, with its reason",
     const w = world();
     const r = await send(w.env, { kind: "miss", input: "A synthetic story added by hand https://locked.example.net/a", ticker }, { tickers: TICKERS });
     assert.equal(r.request.state, "queued", r.error);
-    assert.deepEqual(await settleAsk(w.env, NOW), { open: 1, done: 0, stuck: 0 });
+    assert.deepEqual(await settleAsk(w.env, NOW), { open: 1, done: 0, stuck: 0, moved: 0 });
     act(w, ticker === "other" ? "aux_items" : "items", r.item.item_id);
-    assert.deepEqual(await settleAsk(w.env, NOW), { open: 1, done: 0, stuck: 1 }, reason);
+    assert.deepEqual(await settleAsk(w.env, NOW), { open: 1, done: 0, stuck: 1, moved: 0 }, reason);
     assert.deepEqual(events(w).at(-1)[2].reason, reason);
     assert.deepEqual([reqs(w)[0].state, reqs(w)[0].outcome], ["stuck", "failed"]);
   }

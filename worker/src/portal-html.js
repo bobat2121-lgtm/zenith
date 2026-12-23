@@ -325,7 +325,7 @@ export function itemCard(row, { kind = "coverage", now = Date.now(), extra = {},
   };
   if (row.headline_tag) tag(String(row.headline_tag));
   tag(eventWord(row.event_type));
-  if (!aux && role) tag(ROLE_TAG[role] || "Counterparty");
+  if (!aux && role && row.source_key !== "ask_added") tag(ROLE_TAG[role] || "Counterparty");
   for (const b of Array.isArray(extra.badges) ? extra.badges : []) tag(b, "badge");
   for (const m of Array.isArray(extra.meta) ? extra.meta : []) tag(m, /^event /.test(String(m)) ? "when" : "m");
   if (row.read_source === 0) tag("Source not read", "q");

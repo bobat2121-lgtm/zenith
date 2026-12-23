@@ -92,8 +92,8 @@ async function runAlone(db, stmt, stage) {
 }
 
 // --- Pure helpers -----------------------------------------------------------------------------
-export async function sha256Hex(text) {
-  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(String(text)));
+export async function sha256Hex(text) { // a text, or bytes
+  const buf = await crypto.subtle.digest("SHA-256", text instanceof Uint8Array ? text : new TextEncoder().encode(String(text)));
   return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 

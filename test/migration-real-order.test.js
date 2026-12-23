@@ -4,7 +4,7 @@
 // name, and the text-regrade file numbered just below them applies last (a synthetic stand-in while it is not in
 // the directory). Tests build in name order, so this file builds the live order on tables that already hold rows
 // and checks it gives name order's schema. MR-2 applies the grounding files in reverse name order, as live would
-// if a later file landed before an earlier one. When a file is applied live in another place, this list is moved
+// if a later file landed before an earlier one; a file that changes a table an earlier one makes stays after it (NEEDS). When a file is applied live in another place, this list is moved
 // to match the live migrations list.
 // Synthetic rows only: ticker TST, syn_* keys and run ids, example.com URLs.
 import test from "node:test";
@@ -25,6 +25,7 @@ const FROZEN = [
 const APPLIED = ["0030_grade_ledger.sql", "0031_ledger_view_indexes.sql", "0034_doc_store.sql", "0035_intake_unrouted.sql",
   "0036_skip_triage.sql", "0038_recall_standing.sql", "0037_full_why.sql"];
 const GROUNDING_FROM = 40; // the replay arm record's number; every file from it on is a grounding file
+const NEEDS = { "0062_add_news.sql": "0061_ask.sql" }; // adds columns to a table the other makes: never applied before it
 const LAST_NUM = 39; // the text-regrade file: applied last
 const LAST_STAND_IN = {
   "0039_syn_last.sql": `CREATE TABLE IF NOT EXISTS syn_last_work (id INTEGER PRIMARY KEY AUTOINCREMENT, item_id INTEGER NOT NULL, at TEXT NOT NULL);
@@ -43,6 +44,13 @@ const master = (d1) => d1.rows("SELECT type, name, tbl_name, sql FROM sqlite_mas
   .map((r) => ({ type: r.type, name: r.name, tbl_name: r.tbl_name, sql: norm(r.sql) }));
 const names = (d1) => new Set(d1.rows("SELECT name FROM sqlite_master").map((r) => r.name));
 
+// The grounding files with the later first, but a file that changes another's table right after that one.
+const reversed = (grounding) => {
+  const out = [...grounding].reverse().filter((f) => !NEEDS[f]);
+  for (const f of grounding.filter((x) => NEEDS[x])) out.splice(out.indexOf(NEEDS[f]) + 1, 0, f);
+  return out;
+};
+
 // The live list and the name-order list of the directory: frozen, applied, grounding (by name, or reversed),
 // then the file numbered just below them (or its stand-in), then any other file.
 function orders(all, { reverse = false } = {}) {
@@ -51,7 +59,7 @@ function orders(all, { reverse = false } = {}) {
   const lastReal = rest.filter((f) => num(f) === LAST_NUM);
   const last = lastReal.length ? lastReal : Object.keys(LAST_STAND_IN);
   const other = rest.filter((f) => !grounding.includes(f) && !last.includes(f));
-  const live = [...FROZEN, ...APPLIED, ...(reverse ? [...grounding].reverse() : grounding), ...last, ...other];
+  const live = [...FROZEN, ...APPLIED, ...(reverse ? reversed(grounding) : grounding), ...last, ...other];
   return { grounding, last, other, live, byName: [...live].sort() };
 }
 
@@ -107,7 +115,7 @@ test("MR-1: the frozen files, the applied files with the full note after the rec
 
 test("MR-2: the same with the grounding files in reverse name order", () => {
   const o = compare({ reverse: true });
-  assert.deepEqual(o.live.slice(FROZEN.length + APPLIED.length, FROZEN.length + APPLIED.length + o.grounding.length), [...o.grounding].reverse());
+  assert.deepEqual(o.live.slice(FROZEN.length + APPLIED.length, FROZEN.length + APPLIED.length + o.grounding.length), reversed(o.grounding));
 });
 
 test("MR: the replay arm record adds exactly seven objects (two tables, one index, four triggers) and nothing else", () => {

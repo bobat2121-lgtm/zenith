@@ -1,0 +1,208 @@
+// What an analyst may change on a request they sent (POST /p/api/ask/change, switch ASK): { request_id, do, ...fields }.
+//   add_to        a text, a PDF, a link, a headline or another company, in any state (ask-send.js reads them)
+//   edit          the grade and both reasons, whichever of the three the form holds
+//   cancel        until its search is live: nothing more happens for it, and the article stays an ordinary card
+//   not_same      the article Zenith matched by its headline or by nearly its address is another one: add this one
+//   find_more     look for more news like it after all
+//   remove_grade  the analyst's grade on this article is taken back
+// Each compares what it would write with what is stored, so a second tap changes nothing. DO is the whole list: a step that needs
+// another module puts its own handler in. A handler gets (ctx, r, body) and gives { changed } or { error, status }.
+import { json, nowIso } from "./lib.js";
+import { sha256Hex } from "./ledger.js";
+import { askOn, extendMode, ASK_MAX } from "./ask-mode.js";
+import { draftsEnd, gradeChanges, rulesEnd, searchEnds, searchOf, unfile, unfileOn } from "./ask-article.js";
+import { ASK_SOURCE, askedOf, byId, cleanUrl, contextOf, getRequest, headlineOk, keyOf, moveToCoverage, original, readBody, refuse, requestAnswer, requestsAbout } from "./ask.js";
+import { CLAIMED, markPdf, publisherOf, read, readFile, readLink, takeOff, textFits, textOf, textStmt } from "./ask-send.js";
+
+const same = { changed: false }, done = { changed: true };
+const event = (ctx, id, name, detail = {}) => ctx.env.DB.prepare("INSERT INTO ask_events (request_id, at, actor, event, detail_json) VALUES (?1, ?2, ?3, ?4, ?5)")
+  .bind(id, nowIso(ctx.now), ctx.actor, name, JSON.stringify(detail));
+const articleOf = (r) => (r.item_id && r.pipeline ? { pipeline: r.pipeline, item_id: r.item_id } : null);
+const zenithsGrade = async (db, a) => { const row = await byId(db, a.pipeline, a.item_id); return row ? (await original(db, row)).score : null; };
+const empty = (v) => v === undefined || v === null || v === "";
+
+async function addTo(ctx, r, body) {
+  const db = ctx.env.DB, tickers = ctx.deps.tickers || [], at = nowIso(ctx.now);
+  const { fields: f, error } = readBody({ kind: "miss", title: body.title, input: body.text }, tickers, { input: ASK_MAX.sent });
+  if (error) return refuse(error);
+  const { file, error: tooLarge } = readFile(body.pdf);
+  delete body.pdf;
+  if (tooLarge) return refuse(tooLarge, 413);
+  if (f.input && file) return refuse("send the text or the PDF, not both");
+  const link = readLink(body.link);
+  if (link.error) return refuse(link.error);
+  if (f.title && !headlineOk(f.title)) return refuse("type the whole headline (three words or more)");
+  const to = empty(body.ticker) ? null : String(body.ticker).trim().toUpperCase();
+  if (to && to !== "OTHER" && !tickers.includes(to)) return refuse("that company is not on the covered list");
+  const url = link.link ?? link.site ?? null;
+  if (!f.title && !f.input && !file && !url && !to) return refuse("add the text, the link, the PDF or the headline");
+
+  const a = articleOf(r), row = a && await byId(db, a.pipeline, a.item_id), added = row?.source_key === ASK_SOURCE;
+  if (a && !added && (f.title || url || to)) return refuse("Zenith collected this article itself, so its headline, link and company stay. You can paste its text", 409);
+  let moved = false;
+  if (to && row) {
+    const m = await changeCompany(ctx, r, row, to === "OTHER" ? null : to);
+    if (m.error) return m;
+    moved = m.changed;
+  }
+  const stored = await textOf(db, r.id), sha = f.input ? await sha256Hex(f.input) : null;
+  // The same text again is new while the article still stands on its headline alone.
+  const lacks = Boolean(sha) && row && r.read_state !== "reading" && textFits(ctx.env, row, f.input);
+  // The same link again is tried again while nothing could be read.
+  const fresh = { title: Boolean(f.title) && f.title !== r.title, text: Boolean(sha) && (sha !== stored?.sha256 || lacks), pdf: Boolean(file),
+    link: Boolean(url) && (url !== r.url || Boolean(link.link && r.read_state === "needs_text")) };
+  const set = to && !row ? (to === "OTHER" ? r.ticker !== null : r.ticker !== to) : false;
+  if (!set && !Object.values(fresh).some(Boolean)) return { changed: moved };
+  // The new link is the key a later request finds this article by; a site alone names the publisher and is no key.
+  const key = fresh.link && link.link ? await keyOf(cleanUrl(link.link)) : null;
+  await db.batch([
+    db.prepare(`UPDATE ask_requests SET title = COALESCE(?2, title), url = COALESCE(?3, url), url_key = COALESCE(?4, url_key), ticker = CASE WHEN ?5 = 1 THEN ?6 ELSE ticker END,
+        text_origin = CASE WHEN ?7 = 1 THEN 'pasted' ELSE text_origin END, read_state = 'reading', read_tries = 1, updated_at = ?8 WHERE id = ?1 AND cancelled_at IS NULL`)
+      .bind(r.id, fresh.title ? f.title : null, fresh.link ? url : null, key, set ? 1 : 0, to === "OTHER" ? null : to, fresh.text ? 1 : 0, at),
+    ...(fresh.text ? [textStmt(db, r.id, f.input, sha)] : file ? [markPdf(db, r.id)] : []),
+    event(ctx, r.id, "added_to", Object.fromEntries(Object.entries(fresh).filter(([, v]) => v).map(([k]) => [k, true]))),
+  ]);
+  await read(ctx, r.id, file);
+  return done;
+}
+
+// A shown headline was made from the title: it goes when the title changes.
+const newHeadline = (row, from) => ["headline", "headline_tag"].map((c) => `${c} = CASE WHEN ${row}.title IS ${from}.title THEN ${row}.${c} END`).join(", ");
+// Puts an added article under another covered company (ticker), or under no covered one (null).
+async function changeCompany(ctx, r, row, ticker) {
+  const db = ctx.env.DB, at = nowIso(ctx.now), id = row.item_id;
+  const now = row.pipeline === "coverage" ? (await db.prepare("SELECT ticker, claimed_until, state FROM items WHERE id = ?1").bind(id).first()) : await db.prepare("SELECT NULL AS ticker, claimed_until, state FROM aux_items WHERE id = ?1").bind(id).first();
+  if ((now.ticker ?? null) === ticker) return same;
+  if (now.state === "claimed" && now.claimed_until > at) return refuse("Claude is grading this article now. Try again in a few minutes", 409);
+  const free = `NOT ${CLAIMED.replace("?", "?2")}`;
+  // A grade that was filed belongs to the card it leaves: taken back, and filed again after the new grading.
+  if (row.pipeline === "aux") {
+    await db.batch([
+      // It stood on Coverage before: the same row comes back under the company chosen now, as the article reads now.
+      db.prepare(`UPDATE OR IGNORE items AS i SET url = a.url FROM aux_items a WHERE a.id = ?1 AND i.nm_rowid = a.nm_rowid AND i.state = 'skipped' AND i.named_via = 'owner:moved'`).bind(id),
+      db.prepare(`UPDATE items AS i SET ticker = ?2, affects = ?2, state = 'pending', skip_reason = NULL, named_via = NULL, attempts = 0, title = a.title, ${newHeadline("i", "a")},
+          excerpt = a.excerpt, excerpt_status = a.excerpt_status, excerpt_at = CASE WHEN i.excerpt IS a.excerpt THEN i.excerpt_at ELSE ?3 END
+        FROM aux_items a WHERE a.id = ?1 AND i.nm_rowid = a.nm_rowid AND i.state = 'skipped' AND i.named_via = 'owner:moved'`).bind(id, ticker, at),
+      ...moveToCoverage(db, id, ticker, at, ctx.actor),
+      db.prepare(`UPDATE aux_items SET state = 'skipped', skip_reason = 'on_coverage', claim_id = NULL, claimed_until = NULL WHERE id = ?1 AND ${free}`).bind(id, at),
+    ]);
+    return done;
+  }
+  if (ticker) {
+    await db.batch([
+      ...unfileOn(db, { pipeline: "coverage", item_id: id }, at),
+      db.prepare(`INSERT INTO ask_events (request_id, at, actor, event, detail_json) SELECT ?1, ?3, ?4, 'grade_again', json_object('pipeline', 'coverage', 'item_id', id, 'grade_id', grade_id)
+        FROM items WHERE id = ?2 AND state = 'graded'`).bind(r.id, id, at, ctx.actor),
+      event(ctx, r.id, "moved", { pipeline: "coverage", item_id: id }),
+      db.prepare(`UPDATE items SET ticker = ?3, affects = ?3, state = 'pending', skip_reason = NULL, claim_id = NULL, claimed_until = NULL, attempts = 0 WHERE id = ?1 AND ${free}`).bind(id, at, ticker),
+      db.prepare("UPDATE ask_requests SET ticker = ?3, entity = NULL, state = CASE WHEN id = ?4 THEN 'queued' ELSE state END, updated_at = ?2 WHERE pipeline = 'coverage' AND item_id = ?1").bind(id, at, ticker, r.id),
+    ]);
+    return done;
+  }
+  const e = publisherOf(r);
+  await db.batch([
+    ...unfileOn(db, { pipeline: "coverage", item_id: id }, at),
+    db.prepare(`INSERT INTO aux_items (nm_rowid, source_key, entity_key, entity_name, status, url, title, published, nm_first_seen, ingested_at, state, attempts, excerpt, excerpt_status, order_rowid)
+      SELECT i.nm_rowid, i.source_key, ?2, ?3, ?4, i.url, i.title, i.published, i.nm_first_seen, ?5, 'pending', 0, i.excerpt, i.excerpt_status,
+        (SELECT COALESCE(MAX(nm_rowid), 0) FROM aux_items WHERE nm_rowid > 0) FROM items i WHERE i.id = ?1
+      ON CONFLICT DO UPDATE SET state = 'pending', skip_reason = NULL, attempts = 0, claim_id = NULL, claimed_until = NULL, url = excluded.url, title = excluded.title, ${newHeadline("aux_items", "excluded")}, excerpt = excluded.excerpt, excerpt_status = excluded.excerpt_status`)
+      .bind(id, e.entity_key, e.entity_name, e.status, at),
+    db.prepare(`INSERT INTO ask_events (request_id, at, actor, event, detail_json) SELECT ?1, ?3, ?4, 'moved', json_object('pipeline', 'aux', 'item_id', a.id)
+      FROM aux_items a JOIN items i ON i.nm_rowid = a.nm_rowid WHERE i.id = ?2`).bind(r.id, id, at, ctx.actor),
+    db.prepare(`UPDATE ask_requests AS r SET pipeline = 'aux', item_id = a.id, ticker = NULL, entity = a.entity_name, updated_at = ?2, state = CASE WHEN r.state = 'answered' OR r.cancelled_at IS NOT NULL THEN r.state ELSE 'queued' END
+      FROM aux_items a JOIN items i ON i.nm_rowid = a.nm_rowid WHERE i.id = ?1 AND r.pipeline = 'coverage' AND r.item_id = i.id`).bind(id, at),
+    db.prepare(`UPDATE items SET state = 'skipped', skip_reason = 'not_named', named_via = 'owner:moved', claim_id = NULL, claimed_until = NULL WHERE id = ?1 AND ${free}`).bind(id, at),
+  ]);
+  return done;
+}
+
+async function edit(ctx, r, body) {
+  const db = ctx.env.DB, at = nowIso(ctx.now);
+  const { fields: f, error } = readBody({ kind: "miss", why: body.why, grade_why: body.grade_why, want_score: body.want_score }, []);
+  if (error) return refuse(error);
+  const next = Object.fromEntries(["why", "grade_why", "want_score"].map((k) => [k, body[k] === undefined ? r[k] ?? null : f[k]]));
+  if (Object.keys(next).every((k) => next[k] === (r[k] ?? null))) return same;
+  const a = articleOf(r), graded = next.want_score !== (r.want_score ?? null);
+  await db.batch([
+    ...unfile(db, [r.id], at), // the correction it filed; the next tick files the new one
+    ...(a && graded ? await gradeChanges(db, a, r.id, next.want_score, await zenithsGrade(db, a), at, ctx.actor) : []),
+    db.prepare("UPDATE ask_requests SET why = ?2, grade_why = ?3, want_score = ?4, updated_at = ?5 WHERE id = ?1").bind(r.id, next.why, next.grade_why, next.want_score, at),
+    event(ctx, r.id, "edited", { grade: graded }),
+  ]);
+  return done;
+}
+
+async function cancel(ctx, r) {
+  const db = ctx.env.DB, at = nowIso(ctx.now), a = articleOf(r);
+  if (r.cancelled_at) return same;
+  if (a && (await searchOf(db, a))?.state === "live") return refuse("this request already brings stories, so it can be undone but not cancelled", 409);
+  await db.batch([
+    db.prepare("UPDATE ask_requests SET cancelled_at = ?2, updated_at = ?2 WHERE id = ?1 AND cancelled_at IS NULL").bind(r.id, at),
+    ...unfile(db, [r.id], at), ...rulesEnd(db, r.id, at, ctx.actor), ...(a ? searchEnds(db, a) : []),
+    event(ctx, r.id, "cancelled"),
+  ]);
+  return done;
+}
+
+async function notSame(ctx, r) {
+  const db = ctx.env.DB, at = nowIso(ctx.now), a = articleOf(r);
+  const { by } = await askedOf(db, r.id);
+  if (!a || (by !== "title" && by !== "near")) return (await db.prepare("SELECT 1 AS x FROM ask_events WHERE request_id = ?1 AND event = 'not_same'").bind(r.id).first()) ? same : refuse("this is the article you sent", 409);
+  if ((await searchOf(db, a))?.state === "live") return refuse("this request already brings stories; undo it first", 409);
+  // The text, headline or link this request brought goes with it. First, so that the grades are compared as they are then.
+  if (!await takeOff(ctx, r)) return refuse("Claude is grading that article now. Try again in a few minutes", 409);
+  await db.batch([
+    ...unfile(db, [r.id], at), ...rulesEnd(db, r.id, at, ctx.actor),
+    ...(r.want_score == null ? [] : await gradeChanges(db, a, r.id, null, await zenithsGrade(db, a), at, ctx.actor)),
+    event(ctx, r.id, "not_same", a),
+    db.prepare(`UPDATE ask_requests SET kind = 'find', state = 'answered', outcome = NULL, pipeline = NULL, item_id = NULL, ticker = NULL, brought_json = NULL, read_state = 'reading', read_tries = 1, updated_at = ?2 WHERE id = ?1`).bind(r.id, at),
+    // Its search starts again, for the other article.
+    db.prepare("UPDATE ask_extend SET state = 'finding', answer_json = NULL, lease_run = NULL, lease_until = NULL, tries = 0, next_at = NULL, say_after = NULL, made_at = ?2 WHERE request_id = ?1 AND state != 'undone'").bind(r.id, at),
+  ]);
+  await read(ctx, r.id);
+  return done;
+}
+
+async function findMore(ctx, r) {
+  const db = ctx.env.DB, at = nowIso(ctx.now), a = articleOf(r), mode = extendMode(ctx.env);
+  if (mode === "off") return refuse("Zenith does not look for more like it yet", 409);
+  const open = a ? await searchOf(db, a) : null;
+  if (r.keep_finding && (mode === "soon" || !a || (open && open.state !== "low" && open.state !== "undone"))) return same;
+  await db.batch([
+    db.prepare("UPDATE ask_requests SET keep_finding = 1, updated_at = ?2 WHERE id = ?1").bind(r.id, at),
+    ...(a && mode === "on" ? [open?.state === "low" ? db.prepare("UPDATE ask_extend SET state = 'finding', made_at = ?2, tries = 0, next_at = NULL, say_after = NULL WHERE request_id = ?1 AND state = 'low'").bind(open.request_id, at)
+      : db.prepare("INSERT INTO ask_extend (request_id, state, made_at) VALUES (?1, 'finding', ?2) ON CONFLICT DO NOTHING").bind(r.id, at)] : []),
+  ]);
+  return done;
+}
+
+// The search goes on, and so does a rule that is on. The grade goes from every request about the article, copies of it included:
+// one that is not filed yet, or an older one, would be filed in its place.
+async function removeGrade(ctx, r) {
+  const db = ctx.env.DB, at = nowIso(ctx.now), a = articleOf(r);
+  const row = a && await byId(db, a.pipeline, a.item_id), all = row ? await requestsAbout(db, await original(db, row)) : [r];
+  if (all.every((x) => x.want_score == null && x.label_id == null)) return same;
+  const ids = all.map((x) => x.id);
+  await db.batch([
+    ...unfile(db, ids, at), ...draftsEnd(db, ids, at, ctx.actor),
+    db.prepare("UPDATE ask_requests SET want_score = NULL, grade_why = NULL, updated_at = ?2 WHERE id IN (SELECT value FROM json_each(?1))").bind(JSON.stringify(ids), at),
+    event(ctx, r.id, "edited", { grade: true }),
+  ]);
+  return done;
+}
+
+export const DO = { add_to: addTo, edit, cancel, not_same: notSame, find_more: findMore, remove_grade: removeGrade };
+
+// POST /p/api/ask/change. body, who and deps: as ask-send.js askForm. A cancelled request changes no more.
+export async function askChange(env, body, who, deps = {}) {
+  if (!askOn(env)) return json({ error: "not found" }, 404);
+  const run = Object.hasOwn(DO, String(body?.do ?? "")) ? DO[body.do] : null;
+  if (!run) return json({ error: `do must be one of ${Object.keys(DO).join(", ")}` }, 400);
+  const id = Number(body.request_id), ctx = contextOf(env, who, deps);
+  const r = Number.isSafeInteger(id) && id > 0 ? await getRequest(env.DB, id, ctx.universe) : null;
+  if (!r) return json({ error: "no such request" }, 404);
+  if (r.kind === "list") return json({ error: "this request is for a company, not an article" }, 409);
+  if (r.cancelled_at && body.do !== "cancel") return json({ error: "this request is cancelled; send the article again" }, 409);
+  const out = await run(ctx, r, body);
+  return out.error ? json({ error: out.error }, out.status) : requestAnswer(ctx, who, r.id, out.changed ? { do: body.do } : null);
+}

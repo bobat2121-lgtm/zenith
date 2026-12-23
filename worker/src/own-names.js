@@ -88,9 +88,9 @@ const wordBefore = (text, start) => {
   return m ? m[1].toLowerCase() : "";
 };
 
-// Whether covered ticker t is named in text (its compiled entry, or false).
-function names(entry, text) {
-  if (!entry) return false;
+// Where covered ticker t is named in text (its compiled entry): the start of each hit that counts.
+function* hits(entry, text) {
+  if (!entry) return;
   const lower = text.toLowerCase();
   let trapSpans = null;
   for (const n of entry.names) {
@@ -104,15 +104,25 @@ function names(entry, text) {
         trapSpans ??= entry.traps.flatMap((re) => spans(re, text));
         if (trapSpans.some(([ts, te]) => ts < e && te > s && te - ts > e - s)) continue;
       }
-      return true;
+      yield s;
     }
   }
-  return false;
 }
 
 // The tickers (in the given order) the text names.
 export function namedTickers(text, tickers) {
   const t = String(text ?? "");
   if (!t) return [];
-  return [...new Set(tickers || [])].filter((x) => names(compiled[x], t));
+  return [...new Set(tickers || [])].filter((x) => !hits(compiled[x], t).next().done);
+}
+
+// The ticker the text names first, or null.
+export function firstNamed(text, tickers) {
+  const t = String(text ?? "");
+  let best = null, at = Infinity;
+  for (const x of new Set(tickers || [])) {
+    const s = Math.min(...hits(compiled[x], t));
+    if (s < at) { best = x; at = s; }
+  }
+  return best;
 }

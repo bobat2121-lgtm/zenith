@@ -48,6 +48,7 @@ import { attachCut, cutOn } from "./cut-line.js"; // CLAIM_CUT: the cut object o
 // Label removal (LABEL_REMOVE, on unless "off"; label-live.js): the readers skip a removed label.
 import { andLive, inForceIds, labelRemoveOn } from "./label-live.js";
 import { settleAsk } from "./ask.js"; // ASK
+import { withExamples } from "./ask-examples.js"; // ASK_EXAMPLES
 import { ownerGradesOn, hasOwnerScore, parseOwnerScore, storedOwnerLabel, ownerLiftOf, overOwnerBudget, ownerFloorSql } from "./owner-grades.js";
 import { lessonsBlock, numberGap, isNumberLesson } from "./owner-number.js"; // OWNER_NUMBER: the owner's number on the auxiliary lessons
 
@@ -926,7 +927,8 @@ export function labelRange(label, shownScore) {
 // OWNER_NUMBER (owner-number.js): arm null (switch off) is today's statement and answer, byte for byte. In the
 // "number" arm a row with the owner's number is placed by that number (gap = number minus the current score, range
 // null; a lesson only at 10 points or more) and carries owner_score; every arm not off adds `lessons` to the answer.
-export async function auxLabels(env, url, arm = null) {
+// ASK_EXAMPLES (ask-examples.js): on, and with something to show, the answer adds `examples` and `rules`.
+export async function auxLabels(env, url, arm = null, who = null) {
   const q = url.searchParams;
   const limit = Math.max(1, Math.min(200, Number(q.get("limit")) || 30));
   const days = Math.max(1, Math.min(365, Number(q.get("days")) || 30));
@@ -957,8 +959,8 @@ export async function auxLabels(env, url, arm = null) {
     if (gap) out.push({ ...l, range: `${range[0]}-${range[1]}`, gap });
   }
   out.sort((a, b) => Math.abs(b.gap) - Math.abs(a.gap) || b.feedback_id - a.feedback_id);
-  if (!arm) return json({ days, total: out.length, labels: out.slice(0, limit) });
-  return json({ days, total: out.length, labels: out.slice(0, limit), lessons: lessonsBlock(arm) });
+  const shown = out.slice(0, limit), body = { days, total: out.length, labels: shown };
+  return json(await withExamples(env, "aux", arm ? { ...body, lessons: lessonsBlock(arm) } : body, { arm, rows: shown, runId: q.get("run_id"), who }));
 }
 
 // --- App --------------------------------------------------------------------

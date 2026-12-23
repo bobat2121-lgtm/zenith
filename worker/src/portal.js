@@ -37,7 +37,7 @@ import { logoRoute } from "./portal-logo.js"; // Eclipse: approved logos (GET /p
 // Earnings summaries (switch EARNINGS): the list and event pages; the read and action handlers arrive as deps.earnings.
 import { earningsView } from "./portal-earnings.js";
 import { earningsOn } from "./earnings-mode.js";
-// The Ask tab (switch ASK): its reads and its POST handler (ask.js) arrive as deps.ask.
+// The Ask tab (switch ASK): its reads and its two POST handlers (ask-send.js, ask-change.js) arrive as deps.ask.
 import { askView } from "./portal-ask.js";
 import { askOn } from "./ask-mode.js";
 
@@ -89,6 +89,7 @@ export const ROUTES = [
   { method: "POST", path: "/p/api/recs/decide", recs: "decide" },
   { method: "POST", path: "/p/api/earnings", earnings: "action" },
   { method: "POST", path: "/p/api/ask", ask: "submit" },
+  { method: "POST", path: "/p/api/ask/change", ask: "change" },
   { method: "GET", path: "/p/api/push/key", push: "key" },
   { method: "POST", path: "/p/api/push/subscribe", push: "subscribe" },
   { method: "POST", path: "/p/api/push/state", push: "state" },
@@ -410,9 +411,9 @@ function earningsBody(raw, type) {
 // equal, as this file does not import that module). A declared Content-Length over it is refused before any read; an
 // undeclared body is read in chunks and dropped once past it. -> { raw } | { tooLarge: true } | {} (unreadable).
 export const EARN_BODY_MAX = 8 * 1024;
-async function readEarningsBody(request, kind) {
+async function readEarningsBody(request, kind, max = EARN_BODY_MAX) {
   const declared = request.headers.get("content-length");
-  if (declared != null && /^\d+$/.test(declared.trim()) && Number(declared) > EARN_BODY_MAX) return { tooLarge: true };
+  if (declared != null && /^\d+$/.test(declared.trim()) && Number(declared) > max) return { tooLarge: true };
   try {
     const chunks = [];
     let n = 0;
@@ -422,7 +423,7 @@ async function readEarningsBody(request, kind) {
         const { done, value } = await reader.read();
         if (done) break;
         n += value.byteLength;
-        if (n > EARN_BODY_MAX) {
+        if (n > max) {
           try { await reader.cancel(); } catch { /* closed */ }
           return { tooLarge: true };
         }
@@ -433,8 +434,9 @@ async function readEarningsBody(request, kind) {
     let o = 0;
     for (const c of chunks) { buf.set(c, o); o += c.byteLength; }
     const text = new TextDecoder().decode(buf);
-    const raw = kind === "form" ? Object.fromEntries(new URLSearchParams(text)) : JSON.parse(text);
-    return raw && typeof raw === "object" && !Array.isArray(raw) ? { raw } : {};
+    const pairs = kind === "form" ? new URLSearchParams(text) : null;
+    const raw = pairs ? Object.fromEntries(pairs) : JSON.parse(text);
+    return raw && typeof raw === "object" && !Array.isArray(raw) ? { raw, pairs } : {};
   } catch {
     return {};
   }
@@ -470,36 +472,57 @@ async function earningsPost(request, url, auth, deps) {
 }
 
 // --- Ask (switch ASK; the router answers an unknown path while it is off) ---------------------------------------
-// A native form or JSON, the same 8 KiB cap. Only the keys below are passed on; the handler (ask.js askSubmit, as
-// deps.ask.submit) checks each. A form goes back to its request's page, which draws the stored answer.
-const ASK_KEYS = ["kind", "input", "request_id", "ticker", "entity", "title", "why", "want_score"];
-async function askPost(request, url, auth, deps) {
+// Two routes: a form sent (ask-send.js askForm, as deps.ask.submit) and a change of a request (ask-change.js askChange, as
+// deps.ask.change). They alone take multipart/form-data, for a PDF, and a body of ASK_BODY_MAX. A multipart body is read whole at
+// once, so one that is larger, or does not state its size, is refused before anything is read; the file's own limit is checked
+// after, so that refusal can draw the form again with everything typed in it. Only the keys below are passed on.
+export const ASK_BODY_MAX = 25 * 1024 * 1024;
+const ASK_KEYS = {
+  submit: ["kind", "send_id", "input", "link", "pdf", "request_id", "ticker", "entity", "title", "why", "want_score", "grade_why", "keep_finding"],
+  change: ["request_id", "do", "title", "text", "pdf", "link", "ticker", "why", "want_score", "grade_why", "word"],
+};
+const ASK_LISTS = new Set(["word"]); // a name that may stand more than once: always a list
+const isMultipart = (request) => /^multipart\/form-data\b/i.test(request.headers.get("content-type") || "");
+async function readAsk(request, type) {
+  if (type !== "multipart") return readEarningsBody(request, type, ASK_BODY_MAX);
+  const declared = (request.headers.get("content-length") || "").trim();
+  if (!/^\d+$/.test(declared) || Number(declared) > ASK_BODY_MAX) return { tooLarge: true };
+  try { const pairs = await request.formData(); return { raw: Object.fromEntries(pairs), pairs }; } catch { return {}; }
+}
+async function askPost(what, request, env, url, auth, deps, now) {
   if (!sameOrigin(request, url)) return forbiddenJson();
-  const type = contentType(request);
+  const type = isMultipart(request) ? "multipart" : contentType(request);
   if (!type) return unsupported();
-  const { raw: read, tooLarge } = await readEarningsBody(request, type);
-  if (tooLarge || !read) {
-    const [why, status] = tooLarge ? ["body over 8 KB", 413] : [type === "form" ? "unreadable form" : "body must be JSON", 400];
-    return type === "form" ? messagePage("Not sent", `Not sent: ${why}.`, status, { link: [pathOf("ask"), "Back"] }) : jsonP({ error: why }, status);
+  let { raw, pairs, tooLarge } = await readAsk(request, type);
+  if (tooLarge || !raw) {
+    const [why, status] = tooLarge ? ["body over 25 MB", 413] : [type === "json" ? "body must be JSON" : "unreadable form", 400];
+    return type === "json" ? jsonP({ error: why }, status) : messagePage("Not sent", tooLarge ? "Not sent: this is over 25 MB. A PDF can be up to 10 MB. Paste the text or the link instead." : `Not sent: ${why}.`, status, { link: [pathOf("ask"), "Back"] });
   }
-  if (typeof deps.ask?.submit !== "function") return jsonP({ error: "ask unavailable" }, 500);
-  const body = Object.fromEntries(ASK_KEYS.filter((k) => read[k] !== undefined).map((k) => [k, read[k]]));
-  const back = /^\d{1,15}$/.test(String(body.request_id ?? "")) ? `${pathOf("ask")}?r=${body.request_id}` : pathOf("ask");
+  if (typeof deps.ask?.[what] !== "function") return jsonP({ error: "ask unavailable" }, 500);
+  const body = Object.fromEntries(ASK_KEYS[what].filter((k) => raw[k] !== undefined).map((k) => [k, ASK_LISTS.has(k) ? (pairs ? pairs.getAll(k) : [raw[k]].flat()) : raw[k]]));
+  // An empty file box is no file. The handler takes the file out of body, so nothing here keeps the form in memory.
+  if (!(typeof body.pdf === "object" && body.pdf?.size > 0 && type === "multipart")) delete body.pdf;
+  const file = Boolean(body.pdf);
+  raw = pairs = null;
   let res, out;
   try {
-    res = await deps.ask.submit(body, await whoForPortal(auth, request));
+    res = await deps.ask[what](body, await whoForPortal(auth, request));
     if (type === "json") return withPortalHeaders(res);
     out = await res.json();
   } catch {
-    console.error("portal view failed", "ask-submit");
-    return type === "form" ? errorPage() : jsonP({ error: "not sent" }, 500);
+    console.error("portal view failed", `ask-${what}`);
+    return type === "json" ? jsonP({ error: "not sent" }, 500) : errorPage();
   }
   if (res.status >= 200 && res.status < 300) return redirect(`${pathOf("ask")}?r=${out.request.id}`, 303);
-  return messagePage("Not sent", `Not sent: ${out.error || `HTTP ${res.status}`}.`, res.status, { link: [back, "Back"] });
+  // Refused: the same form again, with everything typed. A page cannot put a chosen file back.
+  const said = String(out.error || `HTTP ${res.status}`).replace(/^./, (c) => c.toUpperCase()).replace(/([^.?!])$/, "$1.");
+  const id = what === "change" && /^\d{1,15}$/.test(String(body.request_id ?? "")) ? String(body.request_id) : null;
+  return renderView("ask", request, env, url, auth, deps, now, { body, request: id, status: res.status, error: file && res.status !== 413 ? `${said} Attach the PDF again.` : said });
 }
 
 // --- Views --------------------------------------------------------------------------
-async function renderView(name, request, env, url, auth, deps, now) {
+// form: a refused Ask form, drawn again (askPost).
+async function renderView(name, request, env, url, auth, deps, now, form = null) {
   const view = VIEWS[name];
   const nonce = newNonce();
   const removeHere = deps.removeOn === true && REMOVE_VIEWS.has(name);
@@ -507,7 +530,7 @@ async function renderView(name, request, env, url, auth, deps, now) {
   try {
     const vctx = { env, url, request, auth, who: await whoForPortal(auth, request), tickers: deps.tickers || [], muted: deps.muted, wide: deps.wide, now, nonce,
       recsOn: deps.recsOn === true, grade: deps.ownerOn === true ? ownerScale() : null, feeds: deps.feeds || null, earnings: deps.earnings || null, ask: deps.ask || null,
-      pushReady: typeof deps.pushReady === "function" ? deps.pushReady : null,
+      pushReady: typeof deps.pushReady === "function" ? deps.pushReady : null, ...(form ? { form } : {}),
       // LABEL_REMOVE: only the REMOVE_VIEWS get the control (and the page its style and script); absent elsewhere.
       ...(removeHere ? { remove: true } : {}) };
     const out = await view(vctx);
@@ -536,7 +559,8 @@ async function renderView(name, request, env, url, auth, deps, now) {
 // list, records.js wideNetListSql), ctx, now?, fetchImpl?, recDecide(body, who)?, recsOn?, ownerOn?,
 //         feeds? { coverage(qs), aux(qs) } (the /v1/feed and /v1/aux/feed handlers, for the Coverage and Auxiliary tabs),
 //         earnings? { get(qs), action(body, who) } (the GET /v1/earnings read handler and the owner-action handler),
-//         ask? { page({ id, who }), submit(body, who) } (the Ask tab's reads and its POST handler, ask.js),
+//         ask? { page({ id, who }), submit(body, who), change(body, who) } (the Ask tab's reads, ask.js, and its two POST
+//         handlers, ask-send.js and ask-change.js),
 //         pushKick()? (phone alerts: sends queued tests now, through ctx.waitUntil),
 //         pushReady()? (phone alerts: whether the sending keys are complete, push.js pushReady; the settings page says so),
 //         copy? (the id of the analyst's copy this Worker is; null or absent: not a copy),
@@ -593,7 +617,7 @@ export async function portal(request, env, url, deps = {}) {
   if (r.remove) return labelRemove(request, url, auth, deps);
   if (r.recs) return recsDecide(request, url, auth, deps);
   if (r.earnings === "action") return earningsPost(request, url, auth, deps);
-  if (r.ask === "submit") return askPost(request, url, auth, deps);
+  if (r.ask === "submit" || r.ask === "change") return askPost(r.ask, request, env, url, auth, deps, now);
   // Phone alerts: a queued test is sent in this request through ctx.waitUntil (deps.pushKick, index.js).
   if (r.push) {
     return pushRoute(r.push, request, env, url, auth, { now, kick: typeof deps.pushKick === "function" ? deps.pushKick : null,

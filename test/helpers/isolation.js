@@ -204,6 +204,8 @@ export async function gradeAll(c, score = c.copy === "a00" ? 92 : 71) {
   const cov = await c.call("/v1/queue/claim", "GRADER", { run_id, model, limit: 50 });
   const g = await c.call("/v1/grades", "GRADER", { claim_id: cov.claim_id, run_id, model, grades: cov.items.map((i) => ({ item_id: i.item_id, ticker: i.ticker, score, read_source: true,
     confidence: 0.8, flags: ["reason:material"], why: `A made-up reason: ${mark(c.copy, "reason")}.`, headline: `Testco opens a second plant, ${mark(c.copy, "headline")}`, tag: "News" })) });
+  // A rival's article that names no covered company waits for its page to be read (ROUTE_NAMED): here it was, with nothing in it.
+  c.dbs.DB.exec("UPDATE items SET excerpt_status = 'empty' WHERE state = 'skipped' AND skip_reason = 'not_named' AND excerpt_status IS NULL");
   const aux = await c.call("/v1/aux/claim", "GRADER", { run_id, model, limit: 50 });
   const ga = aux.items.length ? await c.call("/v1/aux/grades", "GRADER", { claim_id: aux.claim_id, run_id, model, grades: aux.items.map((i) => ({ item_id: i.item_id, entity: "Example Kites", score: 75,
     band: "digest", read_source: true, confidence: 0.8, flags: ["reason:material"], reads_through: [], why: `A made-up reason: ${mark(c.copy, "auxreason")}.`,
@@ -225,7 +227,7 @@ export const MUTED = "example_kites"; // an auxiliary name that both follow
 export async function act(c, pair) {
   await label(c);
   await c.call("/v1/source-prefs", "APP", { source_key: keyOf(c.built, MUTED), action: "mute", note: mark(c.copy, "mute") });
-  const ask = await c.fetch("/p/api/ask", { cookie: c.cookie, body: { kind: "question", input: `A made-up question: ${mark(c.copy, "request")}`, why: mark(c.copy, "request") } });
+  const ask = await c.fetch("/p/api/ask", { cookie: c.cookie, body: { kind: "miss", input: [`A made-up article about ${mark(c.copy, "request")}`, "Its made-up second line.", "Its made-up third line."].join("\n"), why: mark(c.copy, "request") } });
   if (ask.status !== 200) throw new Error(`${c.copy} ask: ${ask.status} ${ask.text}`);
   await c.env.FEED.propose({ token: c.env.FEED_TOKEN, request_id: 1, source: { adapter: "rss", endpoint: `https://${mark(c.copy, "source")}.example.com/feed`, config: {}, name: mark(c.copy, "source"),
     entity: mark(c.copy, "source"), ticker: null, lane: "aux_public", terms: [mark(c.copy, "source")] } });

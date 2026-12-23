@@ -870,7 +870,7 @@ export async function fetchPage(url, ua, opts = {}) {
 // PDFs are parsed one at a time in this isolate (memory), whatever the fetch
 // concurrency.
 let pdfQueue = Promise.resolve();
-function parsePdf(segments) {
+export function parsePdf(segments) {
   const run = pdfQueue.then(() => pdfText(segments));
   pdfQueue = run.catch(() => {});
   return run;

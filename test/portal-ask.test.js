@@ -1,23 +1,32 @@
 // The Ask tab in the portal (portal-ask.js, portal.js, portal-shell.js), through the Worker's own fetch handler.
 //   PA-1  ASK off: every page byte for byte the same whatever its off value, the routes unknown, no ask statement
-//   PA-2  ASK on: the tabs are Coverage, Auxiliary, Ask, More, and Search leads More; the style is on the Ask page only
-//   PA-3  paste, answer, add, grade again: forms that come back to the request's page
-//   PA-4  every answer's words: left out with its reason, not collected, a headline alone, a title match, stuck
+//   PA-2  ASK on: the tabs are Coverage, Auxiliary, Add news, More, and Search leads More; the style is on the Ask page only
+//   PA-3  send, answer, change, grade: forms that come back to the request's page
+//   PA-4  every answer's words: what is needed, what was read, a match, stuck, cancelled, an old request
 //   PA-10 a stuck article is recovered by following the page's own words
 //   PA-11 an article more than three weeks old: the page says what that does to its grade
-//   PA-5  posts: same origin, body size, types, errors with the way back; JSON callers get JSON
+//   PA-5  posts: same origin, types, errors that draw the form again; JSON callers get JSON
 //   PA-6  pasted text is escaped everywhere and reaches no log line
 //   PA-7  GET /v1/ask: roles, since, numbers and events; 404 while off
 //   PA-8  the module reaches no database binding, page or ingest code, and shows no reason code
+//   PA-12 the form's limits: a PDF over 10 MB, a text over 200,000 characters, a body over 25 MB or without its size; every
+//         other route keeps its own
+//   PA-13 a change by a form: a list of words stays a list, a refused change is drawn again, no page reloads itself
+//   PA-14 clock times: New York, five-minute steps, the day when it is not today; after two hours, that grading is running late
+//   PA-15 the Learned line, one sentence for each thing that can become of a grade
+//   PA-17 a second request about an added article, what a request needs after an edit, and what is not said when it is not true
+//   PA-18 on the headline only: asked of the article, not of the request
+//   PA-19 with the switches of the main Zenith no page promises what nothing does
+//   PA-16 the Source and Words lines, only with the search on; what stands first; the PDF check on this page only
 import test, { mock } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
-import { world, web, page as htmlPage, HOUR } from "./helpers/ask.js";
+import { world, web, page as htmlPage, send, HOUR, NOW } from "./helpers/ask.js";
 import { TOKENS, ORIGIN, pfetch, sessionCookie, spyDb, stripNonce } from "./helpers/portal.js";
 
 const { default: worker, ALLOW } = await import("../worker/src/index.js");
 const SHELL = await import("../worker/src/portal-shell.js");
-const { askView, namedIn } = await import("../worker/src/portal-ask.js");
+const { askView } = await import("../worker/src/portal-ask.js");
 
 const SRC = new URL("../worker/src/", import.meta.url);
 const seen = (h = 5) => new Date(Date.now() - h * HOUR).toISOString();
@@ -30,6 +39,10 @@ async function withWeb(map, fn) {
 }
 const get = async (w, path) => pfetch(worker, w.env, path, { cookie: await sessionCookie(w.env) });
 const post = async (w, form, o = {}) => pfetch(worker, w.env, "/p/api/ask", { method: "POST", cookie: await sessionCookie(w.env), origin: ORIGIN, form, ...o });
+const plain = (s) => (s ?? "").replace(/<[^>]*>/g, "").replace(/&#39;|’/g, "'").replace(/\s+/g, " ").trim();
+// The page's answer: [its headline, its sentence]; and its lines: { Article: words, Learned: words... }.
+const ansOf = (t) => /<div class="ans(?: me)?" role="status"><b>([^]*?)<\/b>(?:<p>([^]*?)<\/p>)?/.exec(t)?.slice(1).map(plain);
+const linesOf = (t) => Object.fromEntries([...t.matchAll(/<li><span class="k">(\w+)<\/span><div class="w">([^]*?)(?:<div class="btns">|<\/div><\/li>)/g)].map((m) => [m[1], plain(m[2])]));
 // Sends a form and opens the page it goes back to.
 async function go(w, form) {
   const r = await post(w, form);
@@ -38,7 +51,15 @@ async function go(w, form) {
   assert.match(to, /^\/p\/ask\?r=\d+$/);
   const p = await get(w, to);
   assert.equal(p.status, 200);
-  return { id: Number(to.split("=")[1]), text: p.text, ans: /<div class="ans" role="status"><b>([^]*?)<\/b><p>([^]*?)<\/p>/.exec(p.text)?.slice(1).map((s) => s.replace(/&#39;/g, "'")) };
+  return { id: Number(to.split("=")[1]), text: p.text, ans: ansOf(p.text), lines: linesOf(p.text) };
+}
+// A form with a file box, as a browser sends it: its size stated, unless length is given (null: none).
+async function multi(w, path, fields, { length, ...o } = {}) {
+  const f = new FormData();
+  for (const [k, v] of Object.entries(fields)) for (const x of [v].flat()) f.append(k, x);
+  const made = new Request("https://zenith.test/", { method: "POST", body: f }), body = new Uint8Array(await made.arrayBuffer());
+  const n = length === undefined ? body.byteLength : length;
+  return pfetch(worker, w.env, path, { method: "POST", cookie: await sessionCookie(w.env), origin: ORIGIN, body, contentType: made.headers.get("content-type"), headers: n === null ? {} : { "content-length": String(n) }, ...o });
 }
 const nav = (t, cls) => [...new RegExp(`<nav class="${cls}"[^>]*>([^]*?)</nav>`).exec(t)[1].matchAll(/>([^<>]+)<\/a>/g)].map((m) => m[1]);
 
@@ -59,7 +80,8 @@ test("PA-1: off means the portal as before", async (t) => {
     }
     const unknown = await pfetch(worker, env, "/p/nothing-here", { cookie });
     for (const [path, o] of [["/p/ask", {}], ["/p/ask?r=1", {}], ["/p/ask", { method: "POST", origin: ORIGIN, form: { a: "1" } }],
-      ["/p/api/ask", { method: "POST", origin: ORIGIN, form: { kind: "find", input: "https://example.com/a" } }], ["/p/api/ask", {}]]) {
+      ["/p/api/ask", { method: "POST", origin: ORIGIN, form: { kind: "find", input: "https://example.com/a" } }], ["/p/api/ask", {}],
+      ["/p/api/ask/change", { method: "POST", origin: ORIGIN, form: { do: "cancel", request_id: "1" } }]]) {
       const r = await pfetch(worker, env, path, { cookie, ...o });
       assert.deepEqual([r.status, stripNonce(r.text, r.headers)], [404, stripNonce(unknown.text, unknown.headers)], path);
     }
@@ -75,83 +97,97 @@ test("PA-2: the tab bar, More and the style", async () => {
   const w = make();
   for (const path of ["/p/coverage", "/p/pair", "/p/ask"]) {
     const r = await get(w, path);
-    assert.deepEqual(nav(r.text, "tabs").slice(0, 4), ["Coverage", "Auxiliary", "Ask", "Search"], path);
-    assert.deepEqual(nav(r.text, "side").slice(0, 5), ["Coverage", "Auxiliary", "Ask", "Search", "Today"], path);
-    assert.deepEqual(nav(r.text.split("<details><summary")[0] + "</nav>", "tabs").length, 3, "Search is inside More");
+    assert.deepEqual(nav(r.text, "tabs").slice(0, 4), ["Coverage", "Auxiliary", "Add news", "Search"], path);
+    assert.deepEqual(nav(r.text, "side").slice(0, 5), ["Coverage", "Auxiliary", "Add news", "Search", "Today"], path);
+    assert.deepEqual(nav(r.text.slice(r.text.indexOf('<nav class="tabs"')).split("<details><summary")[0] + "</nav>", "tabs").length, 3, "Search is inside More");
     assert.equal(r.text.includes(SHELL.ASK_STYLE), path === "/p/ask", path);
+    assert.equal(r.text.includes(SHELL.ASK_SCRIPT), path === "/p/ask", path);
   }
   const off = await get({ env: { ...w.env, ASK: "off" } }, "/p/coverage");
   assert.deepEqual(nav(off.text, "tabs").slice(0, 3), ["Coverage", "Auxiliary", "Search"]);
   const home = await get(w, "/p/ask");
-  assert.match(home.text, /Paste a link or a headline/);
-  assert.match(home.text, /Something else\?/);
+  assert.match(home.text, /Paste a link, or the article&#39;s text/);
+  assert.match(home.text, /Published news only, paid sites included\. Nothing private from a company, a client or your firm\.<\/p>/);
+  // Not said where it would not be true: with no search nothing more is found, and the owner's own Zenith has no other reader.
+  assert.doesNotMatch(home.text, /send one article like it|The owner can read/);
+  assert.doesNotMatch(home.text, /Friday|Something else/);
   assert.match(home.text, /<a href="\/p\/ask" aria-current="page">/);
   assert.ok(!home.text.includes("Your requests"), "no empty list");
 });
 
-test("PA-3: paste, add, grade again", async () => {
+test("PA-3: send, change, grade", async () => {
   const w = make();
   const id = w.cov("https://wire.example.com/fleet", "Testco signs a synthetic fleet deal for 400 widgets"); w.grade("coverage", id, 82);
-  const found = await go(w, { kind: "find", input: "Testco signs a synthetic fleet deal for 400 widgets https://other.example.com/fleet?utm_source=mail" });
-  assert.deepEqual(found.ans, ["We have this from wire.example.com, graded 82.", "You sent another site's copy of the same story. Number z-R1."]);
+  const found = await go(w, { kind: "miss", send_id: "s1", input: "Testco signs a synthetic fleet deal for 400 widgets https://other.example.com/fleet?utm_source=mail", why: "Fleet deals", want_score: "90" });
+  assert.deepEqual(found.ans, ["Saved as z-R1. Zenith already had this, from wire.example.com.", "Matched by its headline."]);
+  assert.equal(found.lines.Article, "Zenith 82, you 90. Graded on the headline only. Paste the text to have all of it read.");
   assert.match(found.text, new RegExp(`<article class="card" id="i${id}"`));
   assert.match(found.text, /name="return" value="\/p\/ask\?r=1"/, "the slider comes back here");
   assert.match(found.text, /Not the same article\? Add it/);
   const again = await go(w, { kind: "grade", request_id: "1" });
-  assert.equal(again.ans[0], "Waiting for a new grade.");
+  assert.match(again.lines.Article, /^Zenith 82, you 90 until the new grade is in\. New grade: normally by \d+:\d\d [AP]M/);
   assert.match(again.text, /<span class="n">82<\/span>/, "the card keeps its grade");
   w.grade("coverage", id, 88);
 
   const URL1 = "https://paper.example.com/port", TITLE = "Testco wins a made-up port contract";
-  await withWeb({ [URL1]: htmlPage({ og: TITLE }) }, async () => {
-    const no = await go(w, { kind: "find", input: URL1 });
-    assert.deepEqual(no.ans, ["Not collected.", "Zenith does not have this story. Add it and it is graded like any other article, normally within the hour. Number z-R2."]);
-    assert.match(no.text, new RegExp(`name="title" maxlength="300" value="${TITLE}"`));
-    assert.match(no.text, /<option value="RCAT">[^<]*\(RCAT\)<\/option>/);
-    assert.match(no.text, /<option value="other">Another company \(goes to Auxiliary\)<\/option>/);
-    const added = await go(w, { kind: "miss", request_id: "2", title: TITLE, ticker: "RCAT", entity: "", why: "First port customer", want_score: "85" });
-    assert.deepEqual(added.ans, ["Added as z-R2. Waiting for a grade.", "Normally graded within the hour. Your grade of 85 is kept beside Zenith's, and is not shown to the grader."]);
-    assert.ok(added.text.includes(TITLE) && added.text.includes("WAITING") || /Waiting/.test(added.text));
+  await withWeb({ [URL1]: htmlPage({ og: TITLE, body: `<p>${"Testco said it won a made-up contract to run a port. ".repeat(10)}</p>` }) }, async () => {
+    const added = await go(w, { kind: "miss", send_id: "s2", input: URL1, ticker: "RCAT", why: "First port customer", want_score: "85", grade_why: "New market" });
+    assert.match(added.ans[0], /^Saved as z-R2\. Read \d+ words\.$/);
+    assert.equal(added.ans[1], "Nothing more to do. You can close this.");
+    assert.match(added.lines.Article, /^You said 85\. Zenith's grade: normally by \d+:\d\d [AP]M/);
+    assert.deepEqual(Object.keys(added.lines), ["Article", "Learned"]);
+    assert.match(added.text, /As of \d+:\d\d [AP]M ET\. <a href="\/p\/ask\?r=2">Check now<\/a>/);
+    for (const words of ["Change my grade", "Forget my grade", "Correct the article", "Change company", "Cancel this request", "Add another article"]) assert.ok(added.text.includes(`>${words}</`), words);
+    assert.match(added.text, /<option value="RCAT" selected>[^<]*\(RCAT\)<\/option>/);
+    assert.match(added.text, /<option value="other">Another company \(goes to Auxiliary\)<\/option>/);
+    assert.match(added.text, /name="want_score"[^>]*value="85"/);
   });
   const home = await get(w, "/p/ask");
-  assert.match(home.text, /z-R2<\/span><a class="t" href="\/p\/ask\?r=2">Testco wins a made-up port contract<\/a><span class="s">Waiting<\/span><span class="d">You added it just now\. Normally graded within the hour\./);
+  assert.match(home.text, /<a href="\/p\/ask\?r=2"><span class="no">z-R2<\/span><span class="t">Testco wins a made-up port contract<\/span><span class="s">Waiting<\/span><span class="d">Sent \d+:\d\d [AP]M\. Grade: normally by /);
   const row = w.rows("SELECT id FROM items WHERE source_key = 'ask_added'")[0].id;
   w.grade("coverage", row, 78);
-  assert.match((await get(w, "/p/ask")).text, /<span class="s">Graded 78<\/span><span class="d">You added it just now\. You said 85, Zenith said 78\./);
-  const done = await get(w, "/p/ask?r=2");
-  assert.match(done.text, /Added as z-R2, graded 78\./);
-
-  const other = await go(w, { kind: "source", input: "more on port automation orders" });
-  assert.equal(other.ans[0], "Stored as z-R3.");
-  assert.match(other.text, /<span class="s">Queued<\/span>/);
+  assert.match((await get(w, "/p/ask")).text, /<span class="s">Graded<\/span><span class="d">Sent [^<]*\. Zenith 78, you 85\./);
+  assert.match((await get(w, "/p/ask?r=2")).text, /z-R2 is graded\. Read \d+ words\./);
+  const other = await go(w, { kind: "list", input: "A made-up company" });
+  assert.deepEqual(other.ans, ["Saved as z-R3.", "It is saved, and added by hand. Nothing adds it by itself yet. You asked for: A made-up company"]);
+  assert.match((await get(w, "/p/ask")).text, /<span class="s">Queued<\/span>/);
 });
 
 test("PA-4: the words of every other answer", async () => {
   const w = make();
-  const say = async (input, map = {}) => withWeb(map, () => go(w, { kind: "find", input }));
-  for (const [reason, words] of [["stale_on_arrival", "It was already old when Zenith first saw it."], ["not_named", "It does not name a company you cover."],
-    ["muted_source", "Its source is muted."], ["some_new_code", "Its filter took it out."], ["constructor", "Its filter took it out."]]) {
-    w.aux(`https://news.example.com/${reason}`, `A synthetic story of ${reason.length} letters`, { state: "skipped", reason });
-    const r = await say(`https://news.example.com/${reason}`);
-    assert.equal(r.ans[0], "Zenith read this and left it out.");
-    assert.ok(r.ans[1].startsWith(`${words} If it matters to you, add it`), r.ans[1]);
-    assert.match(r.text, /value="miss"/);
-    assert.ok(!r.text.replace(/https:\/\/news\.example\.com\/\w+/g, "").includes(reason), "never the raw code");
-  }
-  const site = await say("https://news.example.com/never-seen");
-  assert.equal(site.ans[1], "Zenith reads this site, so its filter may have left this out. It could not read the page: type the headline to add it. Number z-R6.");
-  const head = await say("Testco wins a made-up port contract");
-  assert.deepEqual(head.ans, ["Not collected.", "Zenith has no story with this headline in the last 30 days. Paste the article's link to add it. Number z-R7."]);
-  assert.ok(!head.text.includes('value="miss"'));
+  let n = 0;
+  const say = async (input, map = {}, form = {}) => withWeb(map, () => go(w, { kind: "miss", send_id: `s${n++}`, input, ...form }));
+  const locked = await say("https://locked.example.net/z", { "https://locked.example.net/z": 403 });
+  assert.deepEqual(locked.ans, ["We could not open this page.", "Type its headline, or paste the text."]);
+  for (const name of ["title", "text", "link", "pdf"]) assert.match(locked.text, new RegExp(`name="${name}"`), name);
+  assert.deepEqual((await say("https://x.com/someone/status/1")).ans, ["This is a post.", "Add the link behind it, or paste the text."]);
+  assert.match((await say("Synthetic story for another company https://locked.example.net/y")).lines.Article, /Zenith has only its headline\. Paste the text to have all of it read\.$/);
   w.cov("https://wire.example.com/w", "Testco waits for a synthetic grade today");
   const wait = await say("Testco waits for a synthetic grade today");
-  assert.deepEqual(wait.ans, ["We have this, waiting for a grade.", "Matched by its headline. Normally graded within the hour. Number z-R8."]);
-  // Stuck, with the reason and the way on.
-  const add = await withWeb({}, () => go(w, { kind: "miss", input: "Synthetic story for another company https://locked.example.net/z", ticker: "other" }));
-  w.env.DB.db.prepare("INSERT INTO ask_events (request_id, at, actor, event, detail_json) VALUES (?, ?, 'zenith', 'stuck', '{\"reason\":\"covered\"}')").run(add.id, seen(0));
-  w.env.DB.db.prepare("UPDATE ask_requests SET state = 'stuck', outcome = 'failed' WHERE id = ?").run(add.id);
-  const stuck = await get(w, `/p/ask?r=${add.id}`);
-  assert.match(stuck.text, /but not graded\.<\/b><p>The grader says it is about a company you cover\. Paste the link again and add it under that company\./);
+  assert.deepEqual(wait.ans, ["Saved as z-R4. Zenith already had this, from wire.example.com.", "Matched by its headline. Nothing more to do. You can close this."]);
+  const text = await say(`A made-up story sent as a text\n${"Its synthetic words go on for a while. ".repeat(12)}`);
+  assert.match(text.ans[0], /^Saved as z-R5\. Read \d+ words of your text\.$/);
+  assert.match(text.lines.Article, /It has no link yet\.$/);
+  assert.match(text.text, /<summary class="pill">Add the link<\/summary>/);
+  const gone = await pfetch(worker, w.env, "/p/api/ask/change", { method: "POST", cookie: await sessionCookie(w.env), origin: ORIGIN, form: { request_id: String(text.id), do: "cancel" } });
+  assert.equal(gone.status, 303);
+  assert.match((await get(w, `/p/ask?r=${text.id}`)).text, /<b>z-R5 is cancelled\.<\/b>/);
+  assert.match((await get(w, "/p/ask")).text, /<span class="s">Cancelled<\/span>/);
+  assert.match((await get(w, "/p/ask")).text, /<h2>Needs you<\/h2>[^]*<span class="s me">Needs you<\/span>[^]*<form method="post" action="\/p\/api\/ask" [^]*<h2>Your requests<\/h2>/);
+  // The tick box and the one sentence, by ASK_EXTEND.
+  for (const [ASK_EXTEND, box, words] of [["off", false, false], ["soon", true, true], ["on", true, false]]) {
+    const v = make({ ASK_EXTEND });
+    assert.equal(/name="keep_finding"/.test((await get(v, "/p/ask")).text), box, ASK_EXTEND);
+    const p = await withWeb({}, () => go(v, { kind: "miss", input: "Synthetic story for another company", keep_finding: "1" }));
+    assert.equal(/Finding similar news starts in a few days, and this request is included\./.test(p.text), words, ASK_EXTEND);
+  }
+  // Requests from before the one form: asked about, and closed kinds.
+  const old = await go(w, { kind: "find", input: "A synthetic headline nobody collected" });
+  assert.deepEqual(old.ans, ["Not collected.", "Send it again to add it."]);
+  w.aux("https://news.example.com/x", "A synthetic story of nine letters", { state: "skipped", reason: "constructor" });
+  assert.match((await go(w, { kind: "find", input: "https://news.example.com/x" })).ans[1], /^Its filter took it out\. Send it again/);
+  w.env.DB.db.prepare("INSERT INTO ask_requests (kind, input, state, created_at, updated_at) VALUES ('question', 'An older made-up question', 'queued', ?1, ?1)").run(seen(1));
+  assert.match((await get(w, "/p/ask")).text, /An older made-up question/);
   for (const r of ["999", "abc", "-1", "1e3"]) {
     const p = await get(w, `/p/ask?r=${r}`);
     assert.equal(p.status, 404, r);
@@ -170,13 +206,14 @@ test("PA-5: posts", async () => {
     assert.equal((await post(w, form, o)).status, 403, JSON.stringify(o));
   }
   assert.equal((await post(w, undefined, { body: "x", contentType: "text/plain" })).status, 415);
-  const big = await post(w, { kind: "find", input: "x".repeat(9000) });
-  assert.equal(big.status, 413);
   const bad = await post(w, { kind: "miss", request_id: "7", ticker: "RCAT", input: "" });
   assert.equal(bad.status, 404);
-  assert.match(bad.text, /Not sent: no such request\./);
-  assert.match(bad.text, /href="\/p\/ask\?r=7"/);
-  assert.match((await post(w, { kind: "find", input: "" })).text, /Not sent: paste a link or a headline\./);
+  assert.match(bad.text, /<b>Not saved\.<\/b><p>No such request\./);
+  const empty = await post(w, { kind: "miss", input: "", why: "A reason that was typed", want_score: "77", grade_why: "Another one" });
+  assert.equal(empty.status, 400);
+  assert.match(empty.text, /Paste a link or the article&#39;s text, or attach its PDF\./);
+  assert.match(empty.text, /A reason that was typed[^]*value="77"[^]*Another one/, "nothing typed is lost");
+  assert.match((await post(w, { kind: "miss", input: "", want_score: "777" })).text, /The grade must be a whole number from 1 to 100\.[^]*value="777"/);
   assert.equal((await get(w, "/p/api/ask")).status, 405);
   assert.equal(w.rows("SELECT COUNT(*) AS n FROM ask_requests")[0].n, 0);
   const j = await post(w, undefined, { json: { ...form, universe_id: "u2", state: "done" } });
@@ -194,8 +231,8 @@ test("PA-6: pasted text is escaped, and no log line carries it", async () => {
   const mocks = ["log", "error", "warn", "info"].map((m) => mock.method(console, m, (...a) => lines.push(a.join(" "))));
   try {
     const X = '"><script>alert(1)</script> PRIVATEWORDS here now';
-    const r = await withWeb({}, () => go(w, { kind: "find", input: `${X} https://evil.example.com/a?b=%22%3E<i>` }));
-    const q = await go(w, { kind: "question", input: X });
+    const r = await withWeb({}, () => go(w, { kind: "miss", input: `${X} https://evil.example.com/a?b=%22%3E<i>` }));
+    const q = await go(w, { kind: "list", input: X });
     for (const t of [r.text, q.text, (await get(w, "/p/ask")).text]) {
       assert.ok(!t.includes("<script>alert"), "escaped");
       assert.ok(t.includes("&lt;script&gt;alert"));
@@ -204,6 +241,8 @@ test("PA-6: pasted text is escaped, and no log line carries it", async () => {
       () => go(w, { kind: "miss", input: "https://evil.example.com/b", ticker: "other", entity: "<img src=x>", why: X }));
     assert.ok(!/<img src=x|<b>bold/.test(add.text));
     const broken = { ...w.env, NEWS: { prepare() { throw new Error("PRIVATEWORDS"); } } };
+    const saved = await pfetch(worker, broken, "/p/api/ask", { method: "POST", cookie: await sessionCookie(broken), origin: ORIGIN, form: { kind: "miss", input: "https://evil.example.com/PRIVATEWORDS" } });
+    assert.equal(saved.status, 303, "a look-up that fails loses nothing");
     const down = await pfetch(worker, broken, "/p/api/ask", { method: "POST", cookie: await sessionCookie(broken), origin: ORIGIN, form: { kind: "find", input: "https://evil.example.com/PRIVATEWORDS" } });
     assert.equal(down.status, 503);
     assert.match(down.text, /Zenith could not look this up just now; try again\./);
@@ -219,12 +258,12 @@ test("PA-7: GET /v1/ask", async () => {
     return { status: r.status, body: await r.json() };
   };
   assert.deepEqual(ALLOW["GET /v1/ask"], ["app", "admin"]);
-  await post(w, { kind: "question", input: "A first made-up question" });
+  await post(w, { kind: "list", input: "A first made-up company" });
   await post(w, { kind: "list", input: "Add a made-up company" });
   const all = await call("/v1/ask");
   assert.equal(all.status, 200);
   assert.deepEqual(all.body.requests.map((r) => [r.number, r.kind, r.state, r.input, r.events.map((e) => e.event)]),
-    [["z-R1", "question", "queued", "A first made-up question", ["stored"]], ["z-R2", "list", "queued", "Add a made-up company", ["stored"]]]);
+    [["z-R1", "list", "queued", "A first made-up company", ["stored"]], ["z-R2", "list", "queued", "Add a made-up company", ["stored"]]]);
   w.env.DB.db.prepare("UPDATE ask_requests SET updated_at = ? WHERE id = 1").run(seen(48));
   assert.deepEqual((await call(`/v1/ask?since=${encodeURIComponent(seen(24))}`, TOKENS.ADMIN_TOKEN)).body.requests.map((r) => r.id), [2]);
   assert.equal((await call("/v1/ask?since=yesterday")).status, 400);
@@ -235,36 +274,31 @@ test("PA-7: GET /v1/ask", async () => {
 
 test("PA-8: what the view reaches", async () => {
   const importsOf = (f) => [...readFileSync(new URL(f, SRC), "utf8").matchAll(/from\s+"\.\/([^"]+\.js)"/g)].map((m) => m[1]);
-  assert.deepEqual(importsOf("portal-ask.js").sort(), ["ask-mode.js", "portal-html.js", "portal-stub.js"]);
+  assert.deepEqual(importsOf("portal-ask.js").sort(), ["ask-mode.js", "et.js", "portal-html.js", "portal-stub.js"]);
   assert.deepEqual(importsOf("ask-mode.js"), []);
   for (const f of readdirSync(SRC).filter((x) => /^portal.*\.js$/.test(x))) assert.ok(!importsOf(f).includes("ask.js"), f);
   assert.equal((await askView({ auth: { ok: false } })).status, 403);
-  const list = [["TST", "Testco"], ["TSU", "Testco Two"], ["SYN", "Synent"]];
-  assert.deepEqual(["Synent wins a deal", "Testco Two wins", "Nobody wins", "SYNENTIA wins"].map((t) => namedIn(t, list)), ["SYN", null, null, null]);
 });
 
 test("PA-9: an added article's card says who added it, on both lists", async () => {
   const { sourceLabel } = await import("../worker/src/portal-html.js");
   for (const o of [{}, { role: "media" }, { role: null }, { status: "unknown" }, { status: "private" }]) assert.equal(sourceLabel("ask_added", o), "Added by you");
   assert.notEqual(sourceLabel("ask_added_other"), "Added by you");
+  // Its row has a role of its own, which says nothing about the company: no tag.
+  const w = world(), a = await send(w.env, { kind: "miss", input: U, ticker: "TST" }, { net: story() });
+  assert.doesNotMatch((await view(w, a.request.id)).text, /Counterparty/);
 });
 
 test("PA-10: about a covered company, and not graded: what the page says to do works", async () => {
   const LINK = "https://other.example.com/a/cov", TITLE = "A made-up maker wins a synthetic order";
   const { settleAsk } = await import("../worker/src/ask.js");
   await withWeb({ [LINK]: htmlPage({ og: TITLE }) }, async () => {
+    // The grader names the company: it moves there with no tap.
     const w = make();
-    const first = await go(w, { kind: "miss", input: LINK, ticker: "other" });
-    const row = w.rows("SELECT id FROM aux_items")[0].id;
-    w.grade("aux", row, 20, { as: "covered", covered: "ONDS" });
+    const first = await go(w, { kind: "miss", input: LINK });
+    w.grade("aux", w.rows("SELECT id FROM aux_items")[0].id, 20, { as: "covered", covered: "ONDS" });
     await settleAsk(w.env);
-    assert.match((await get(w, `/p/ask?r=${first.id}`)).text, /Paste the link again and add it under that company\./);
-    const again = await go(w, { kind: "find", input: LINK });
-    assert.equal(again.ans[0], "You added this, but it is in neither list.");
-    assert.match(again.text, /<option value="ONDS" selected>/, "the form opens on the company the grader named");
-    assert.match((await get(w, "/p/ask")).text, /<span class="s">Add it again<\/span>/);
-    const added = await go(w, { kind: "miss", request_id: String(again.id), title: TITLE, ticker: "ONDS", entity: "" });
-    assert.match(added.ans[0], /^Added as z-R2\. Waiting for a grade\./);
+    assert.match((await get(w, `/p/ask?r=${first.id}`)).text, /<b>Saved as z-R1\.[^]*Zenith’s grade: normally by /);
     const cov = w.rows("SELECT id, ticker, state FROM items");
     assert.deepEqual(cov.map((r) => [r.ticker, r.state]), [["ONDS", "pending"]]);
     w.grade("coverage", cov[0].id, 84);
@@ -277,12 +311,60 @@ test("PA-10: about a covered company, and not graded: what the page says to do w
     const first = await go(w, { kind: "miss", input: LINK, ticker: "RCAT" });
     w.env.DB.db.prepare("UPDATE items SET state = 'skipped', skip_reason = 'grading_failed'").run();
     await settleAsk(w.env);
-    assert.match((await get(w, `/p/ask?r=${first.id}`)).text, /Paste the link again and add it to have it tried once more\./);
-    const again = await go(w, { kind: "find", input: LINK });
-    assert.match(again.ans[1], /^Zenith tried to grade it and could not\./);
-    await go(w, { kind: "miss", request_id: String(again.id), title: TITLE, ticker: "RCAT" });
+    assert.match((await get(w, `/p/ask?r=${first.id}`)).text, /<b>z-R1 was not graded\.[^]*<b>Not graded\.<\/b> Zenith tried several times and could not grade it\. Send it again to have it tried once more\./);
+    await go(w, { kind: "miss", input: LINK });
     assert.deepEqual(w.rows("SELECT state FROM items"), [{ state: "pending" }]);
   });
+});
+
+test("PA-12: the form's limits", async () => {
+  const w = make(), MB = 1024 * 1024, typed = { kind: "miss", send_id: "s1", input: "", why: "The first reason typed", grade_why: "The second reason typed", want_score: "66" };
+  const pdf = (n) => new File([new Uint8Array(n)], "big.pdf", { type: "application/pdf" });
+  const big = await multi(w, "/p/api/ask", { ...typed, pdf: pdf(14 * MB) });
+  assert.equal(big.status, 413);
+  assert.match(big.text, /<p>This PDF is 14 MB\. The limit is 10 MB\. Paste the text or the link instead\.<\/p>/);
+  assert.match(big.text, /The first reason typed[^]*value="66"[^]*The second reason typed/);
+  const wrong = await multi(w, "/p/api/ask", { ...typed, want_score: "0", pdf: pdf(100) });
+  assert.match(wrong.text, /from 1 to 100\. Attach the PDF again\./);
+  const long = await multi(w, "/p/api/ask", { ...typed, input: "word ".repeat(40_000) + "x" });
+  assert.equal(long.status, 400);
+  assert.match(long.text, /over 200,000 characters/);
+  assert.ok(long.text.includes("word ".repeat(39_999)), "the text is still there");
+  for (const length of [25 * MB + 1, null]) {
+    const no = await multi(w, "/p/api/ask", typed, { length });
+    assert.equal(no.status, 413, String(length));
+    assert.match(no.text, /Not sent: this is over 25 MB\./);
+  }
+  assert.equal(w.rows("SELECT COUNT(*) AS n FROM ask_requests")[0].n, 0);
+  // A form without a file box, with a long text, passes as well.
+  assert.equal((await post(w, { kind: "miss", input: `A made-up long story\n${"Its words go on and on here. ".repeat(3000)}` })).status, 303);
+  // Every other route keeps its types and its limits.
+  assert.equal((await multi(w, "/p/api/feedback", { item_id: "1", label: "high" })).status, 415);
+  const env = { ...w.env, EARNINGS: "summarize" };
+  assert.equal((await pfetch(worker, env, "/p/api/earnings", { method: "POST", cookie: await sessionCookie(env), origin: ORIGIN, form: { action: "x", note: "x".repeat(9000) } })).status, 413);
+});
+
+test("PA-13: a change by a form", async () => {
+  const w = make();
+  const sent = await withWeb({}, () => go(w, { kind: "miss", input: "Synthetic story for another company" }));
+  const change = (fields, o) => multi(w, "/p/api/ask/change", { request_id: String(sent.id), ...fields }, o);
+  const ok = await change({ do: "edit", why: "A better reason", grade_why: "", want_score: "61" });
+  assert.deepEqual([ok.status, ok.headers.get("location")], [303, `/p/ask?r=${sent.id}`]);
+  assert.deepEqual(w.rows("SELECT why, want_score FROM ask_requests"), [{ why: "A better reason", want_score: 61 }]);
+  const no = await change({ do: "edit", why: "Typed again", grade_why: "", want_score: "x" });
+  assert.equal(no.status, 400);
+  assert.match(no.text, /from 1 to 100[^]*<details open><summary class="pill">Change my grade[^]*Typed again/);
+  assert.equal((await change({ do: "nope" })).status, 400);
+  assert.equal((await change({ do: "cancel" }, { origin: "https://evil.example.com" })).status, 403);
+  const { portal } = await import("../worker/src/portal.js");
+  const got = [];
+  const f = new FormData();
+  for (const [k, v] of [["request_id", "1"], ["do", "narrow"], ["word", "radar order"], ["word", "ground radar"], ["other", "x"]]) f.append(k, v);
+  const made = new Request("https://zenith.example.com/p/api/ask/change", { method: "POST", body: f }), body = await made.arrayBuffer();
+  const req = new Request(made.url, { method: "POST", body, headers: { "content-type": made.headers.get("content-type"), "content-length": String(body.byteLength), origin: ORIGIN, cookie: await sessionCookie(w.env) } });
+  await portal(req, w.env, new URL(req.url), { ask: { change: async (b) => { got.push(b); return Response.json({ request: { id: 1 } }); } } });
+  assert.deepEqual(got, [{ request_id: "1", do: "narrow", word: ["radar order", "ground radar"] }]);
+  for (const path of ["/p/ask", `/p/ask?r=${sent.id}`]) assert.doesNotMatch((await get(w, path)).text, /http-equiv="?refresh/i);
 });
 
 test("PA-11: an old article's page date, and what it does to the grade", async () => {
@@ -290,14 +372,252 @@ test("PA-11: an old article's page date, and what it does to the grade", async (
   for (const [days, late] of [[67, true], [5, false]]) {
     const w = make(), U = "https://paper.example.com/old", published = day(days);
     await withWeb({ [U]: htmlPage({ og: "A made-up agency orders synthetic widgets", published }) }, async () => {
-      const f = await go(w, { kind: "find", input: U });
-      assert.match(f.text, /An article more than three weeks old usually gets a low grade, because it is late\./);
-      const a = await go(w, { kind: "miss", request_id: String(f.id), title: "A made-up agency orders synthetic widgets", ticker: "RCAT" });
+      const a = await go(w, { kind: "miss", input: U, ticker: "RCAT" }), f = a;
       const words = `Its page is dated ${published.slice(0, 10)}, and news more than three weeks old usually gets a low grade.`;
-      assert.equal(a.ans[1].includes(words), late);
+      assert.equal(a.lines.Article.includes(words), late);
       w.grade("coverage", w.rows("SELECT id FROM items")[0].id, 20);
       assert.equal((await get(w, `/p/ask?r=${f.id}`)).text.includes(words), late);
       assert.equal(w.rows("SELECT published FROM items")[0].published, published, "the stored date is the page's own");
     });
   }
+});
+
+// The page at a stated time, for the made-up covered companies TST and TSU: { text, ans, lines }.
+const MIN = 60_000, U = "https://paper.example.com/a", STORY = "Testco wins a made-up port contract";
+const story = (o = {}) => web({ [U]: htmlPage({ og: STORY, body: `<p>${"Testco said it won a made-up contract to run a port. ".repeat(10)}</p>`, ...o }) });
+async function view(w, r, now = NOW) {
+  const { askPage } = await import("../worker/src/ask.js");
+  const v = await askView({ env: w.env, auth: { ok: true }, now, url: new URL(`https://zenith.example.com/p/ask${r ? `?r=${r}` : ""}`), tickers: ["TST", "TSU"], grade: null, ask: { page: (o) => askPage(w.env, { ...o, now }) } });
+  const text = String(v.body);
+  return { text, ans: ansOf(text), lines: linesOf(text) };
+}
+
+test("PA-14: clock times", async () => {
+  const { clock } = await import("../worker/src/portal-ask.js"), at = (s) => Date.parse(s);
+  assert.equal(clock(at("2026-03-18T19:40:00Z"), NOW), "3:40 PM");
+  assert.equal(clock(at("2026-03-18T04:05:00Z"), NOW), "12:05 AM");
+  assert.equal(clock(at("2026-01-15T17:00:00Z"), at("2026-01-15T17:00:00Z")), "12:00 PM", "winter time");
+  assert.equal(clock(at("2026-03-19T04:10:00Z"), NOW), "12:10 AM tomorrow");
+  assert.equal(clock(at("2026-03-18T03:59:00Z"), NOW), "11:59 PM yesterday");
+  assert.match(clock(at("2026-03-10T16:00:00Z"), NOW), /^12:00 PM on .*10/);
+
+  const w = world({ OWNER_GRADES: "on" }), a = await send(w.env, { kind: "miss", input: U, ticker: "TST", want_score: "85", why: "Ports" }, { net: story(), now: NOW + 2 * MIN });
+  const id = a.request.id, line = async (m) => (await view(w, id, NOW + m * MIN)).lines;
+  assert.deepEqual(await line(3), { Article: "You said 85. Zenith's grade: normally by 1:05 PM.", Learned: "Normally by 1:15 PM." });
+  assert.equal((await line(70)).Article, "You said 85. Zenith's grade: it was due by 1:05 PM, so it is a little late.");
+  assert.deepEqual(await line(123), { Article: "You said 85. Grading is running late. Nothing is lost.", Learned: "After Zenith's grade." });
+  assert.match((await view(w, null, NOW + 123 * MIN)).text, /Sent 12:02 PM\. Grading is running late\. Nothing is lost\./);
+  assert.match((await view(w, null, NOW + 24 * HOUR)).text, /Sent yesterday\./);
+  assert.match((await view(w, null, NOW + 9 * 24 * HOUR)).text, /Sent 9 days ago\./);
+  // A grade asked for again is due from that moment.
+  const row = w.rows("SELECT id FROM items")[0].id;
+  w.grade("coverage", row, 72);
+  await send(w.env, { kind: "grade", request_id: id }, { now: NOW + 300 * MIN });
+  assert.equal((await line(301)).Article, "Zenith 72, you 85 until the new grade is in. New grade: normally by 6:00 PM.");
+});
+
+test("PA-15: what was learned, in words", async () => {
+  const say = async (env, form = {}, { net = story(), score, then, now = NOW + 5 * MIN } = {}) => {
+    const w = world({ OWNER_GRADES: "on", ...env }), a = await send(w.env, { kind: "miss", input: U, ticker: "TST", ...form }, { net });
+    const item = w.rows("SELECT id FROM items")[0].id;
+    if (score !== undefined) w.grade("coverage", item, score);
+    if (then) await then(w, a.request.id, item);
+    const v = await view(w, a.request.id, now);
+    assert.equal(/>Forget my grade</.test(v.text), Boolean(form.want_score), "the button stands with a grade");
+    return v.lines.Learned;
+  };
+  const G = { want_score: "85" };
+  assert.equal(await say({}), "You gave no grade and no reason, so there is nothing to learn from yet.");
+  assert.equal(await say({}, { why: "Ports" }), "Your reasons are kept as an example.");
+  assert.equal(await say({ ASK_EXAMPLES: "off" }, G), "Saved. Zenith's grader does not use it yet.");
+  assert.equal(await say({ ASK_EXAMPLES: "off", OWNER_NUMBER: "alternate" }, G, { score: 75 }), "Saved. Your grader starts using it when your grade-number trial is over.");
+  assert.equal(await say({ OWNER_GRADES: "off" }, G), "Not used yet.");
+  assert.equal(await say({}, G), "Normally by 1:10 PM.");
+  assert.equal(await say({}, G, { score: 60 }), "Normally by 12:10 PM.");
+  assert.equal(await say({}, { ...G, input: `${STORY} ${U}` }, { net: web({}), score: 60 }), "Kept as an example. Paste the text and it counts as a correction.");
+  assert.equal(await say({ ASK_TEXT: "off" }, { ...G, input: `${STORY} ${U}` }, { net: web({}), score: 60 }), "Kept as an example, because Zenith's grader read only the headline.");
+  assert.equal(await say({}, G, { net: story({ published: new Date(NOW - 30 * 24 * HOUR).toISOString() }), score: 60 }), "Kept as an example only, because the article was over three weeks old.");
+  // Its grade on the article's card.
+  const filed = (label = "too_low", more = async () => {}) => async (w, id, item) => {
+    w.env.DB.db.prepare(`INSERT INTO feedback (item_id, ticker, label, owner_score, grade_id, note, created_at) VALUES (?1, 'TST', ?2, 85, (SELECT grade_id FROM items WHERE id = ?1), 'x', ?3)`).run(item, label, new Date(NOW).toISOString());
+    w.env.DB.exec("UPDATE ask_requests SET label_id = (SELECT MAX(id) FROM feedback)");
+    await more(w, id, item);
+  };
+  assert.equal(await say({ OWNER_NUMBER: "on" }, G, { score: 60, then: filed() }), "Your 85 is used from the next grading run.");
+  assert.equal(await say({ OWNER_NUMBER: "on" }, G, { score: 83, then: filed() }), "Kept as an example. Zenith's 83 is close to your 85.");
+  assert.equal(await say({ OWNER_NUMBER: "on" }, G, { score: 60, then: filed(), now: NOW + 31 * 24 * HOUR }), "Your 85 was used for 30 days, and that time is over.");
+  assert.equal(await say({ OWNER_NUMBER: "on" }, G, { score: 60, then: filed("too_low", async (w, id, item) => {
+    w.env.DB.db.prepare("INSERT INTO feedback (item_id, ticker, label, owner_score, grade_id, note, created_at) VALUES (?1, 'TST', 'too_low', 95, (SELECT grade_id FROM items WHERE id = ?1), 'x', ?2)").run(item, new Date(NOW + MIN).toISOString());
+  }) }), "You changed or removed this grade on its card, and the card is what counts.");
+  assert.equal(await say({}, G, { score: 60, then: async (w) => { await send(w.env, { kind: "miss", input: U, want_score: "70" }, { net: story(), now: NOW + MIN }); } }), "z-R2 is about the same article and newer, so the grade there counts.");
+});
+
+test("PA-16: the search's lines, what stands first, and the PDF check", async () => {
+  for (const [ASK_EXTEND, lines] of [["off", ["Article", "Learned"]], ["soon", ["Article", "Learned"]], ["on", ["Article", "Source", "Words", "Learned"]]]) {
+    const w = world({ OWNER_GRADES: "on", ASK_EXTEND, COPY_ID: "a00" }), a = await send(w.env, { kind: "miss", input: U, ticker: "TST", want_score: "85", keep_finding: "1" }, { net: story() });
+    const v = await view(w, a.request.id, NOW + MIN);
+    assert.deepEqual(Object.keys(v.lines), lines, ASK_EXTEND);
+    assert.equal(v.ans[0].startsWith("Saved as R1."), true, "a copy shows its short number");
+    if (ASK_EXTEND === "on") assert.deepEqual([v.lines.Source, v.lines.Words], ["Looking now, normally by 1:10 PM. It counts from 12:00 PM, when you pressed Send.", "Chosen with the source, normally by 1:10 PM."]);
+    const home = (await view(w)).text;
+    assert.match(home, /The owner can read what you send\./);
+    assert.equal(/Keep finding news like this/.test(home), ASK_EXTEND !== "off");
+    assert.equal(/send one article like it\./.test(home), ASK_EXTEND !== "off");
+  }
+  const { openSearches } = await import("../worker/src/ask-article.js");
+  const low = world({ OWNER_GRADES: "on", ASK_EXTEND: "on" });
+  await send(low.env, { kind: "miss", input: U, ticker: "TST", want_score: "10", keep_finding: "1" }, { net: story() });
+  await openSearches(low.env, NOW);
+  const v = await view(low, 1, NOW + MIN);
+  assert.equal(v.lines.Source, "You graded this 10, so Zenith is not looking for more like it.");
+  assert.match(v.text, /value="find_more">[^]*>Look anyway</);
+  // Where the grader does not read sent texts, the page asks for a headline and says so.
+  const off = world({ ASK_TEXT: "off" });
+  await send(off.env, { kind: "miss", input: "https://locked.example.net/z" }, { net: web({ "https://locked.example.net/z": 403 }) });
+  assert.deepEqual((await view(off, 1)).ans, ["We could not open this page.", "Type its headline. A pasted text is saved, but Zenith's grader does not read it yet."]);
+
+  // The script: over the limit, the box is emptied and the reason stands beside it; a second file takes the reason away.
+  let change;
+  const kids = [], parent = { appendChild: (x) => kids.push(x), querySelector: () => kids[0] ?? null };
+  const document = { addEventListener: (_, f) => { change = f; }, createElement: () => ({ setAttribute() {}, remove() { kids.splice(kids.indexOf(this), 1); } }) };
+  new Function("document", SHELL.ASK_SCRIPT)(document);
+  const box = { type: "file", dataset: { mb: "10" }, value: "port.pdf", files: [{ size: 14 * 1024 * 1024 }], parentNode: parent };
+  change({ target: box });
+  assert.deepEqual([box.value, kids.map((k) => k.textContent)], ["", ["This PDF is 14 MB. The limit is 10 MB. Paste the text or the link instead."]]);
+  change({ target: { ...box, value: "b.pdf", files: [{ size: 10 * 1024 * 1024 }] } });
+  assert.deepEqual(kids, []);
+  change({ target: { type: "text", dataset: {}, parentNode: parent } });
+});
+
+test("PA-17: a second request, a request that needs the analyst, and true words", async () => {
+  // Another request about an added Coverage article: its own company is chosen, and saved untouched it changes nothing.
+  const w = make();
+  await withWeb({ [U]: htmlPage({ og: STORY }) }, async () => {
+    await go(w, { kind: "miss", send_id: "a", input: U, ticker: "RCAT" });
+    const two = await go(w, { kind: "miss", send_id: "b", input: U });
+    assert.match(two.text, /<option value="RCAT" selected>/);
+    assert.doesNotMatch(two.text, /<option value="other" selected>/);
+    const save = await pfetch(worker, w.env, "/p/api/ask/change", { method: "POST", cookie: await sessionCookie(w.env), origin: ORIGIN, form: { request_id: String(two.id), do: "add_to", ticker: "RCAT" } });
+    assert.equal(save.status, 303);
+  });
+  assert.deepEqual([w.rows("SELECT ticker, state FROM items"), w.rows("SELECT id FROM aux_items")], [[{ ticker: "RCAT", state: "pending" }], []]);
+  // Why it needs the analyst stays, whatever was changed since.
+  const { change } = await import("./helpers/ask.js"), LOCKED = "https://locked.example.net/z", TEXT = `A made-up story sent as a text\n${"Its synthetic words go on for a while. ".repeat(12)}`;
+  for (const [env, body, head] of [[{}, { input: LOCKED }, "We could not open this page."], [{}, { input: "https://x.com/someone/status/1" }, "This is a post."],
+    [{}, { pdf: new File(["no such file"], "a.pdf") }, "This file is not a PDF."], [{ ASK_TEXT: "off" }, { input: TEXT }, "Your text is saved, but it has no headline."]]) {
+    const v = world(env), a = await send(v.env, { kind: "miss", ...body }, { net: web({ [LOCKED]: 403 }) }), was = (await view(v, a.request.id)).ans;
+    assert.equal(was[0], head);
+    await change(v.env, a.request.id, "edit", { want_score: "80", why: "Ports" });
+    assert.deepEqual((await view(v, a.request.id)).ans, was);
+  }
+  // Under 40 nothing is looked for, so nothing is promised; the newest grade on the article decides.
+  const s = world({ ASK_EXTEND: "soon" }), low = await send(s.env, { kind: "miss", input: U, want_score: "10", keep_finding: "1" }, { net: story() });
+  const said = async () => /<p class="hint">(Saved\. [^<]*)<\/p>/.exec((await view(s, low.request.id)).text)[1];
+  assert.equal(await said(), "Saved. With a grade under 40, Zenith will not look for more like it.");
+  await send(s.env, { kind: "miss", input: U, want_score: "85" }, { net: story(), now: NOW + MIN });
+  assert.equal(await said(), "Saved. Finding similar news starts in a few days, and this request is included.");
+  // The box asks for an address, because an address is what it takes.
+  const t = world({ ASK_EXTEND: "soon" }), alone = await view(t, (await send(t.env, { kind: "miss", input: TEXT })).request.id);
+  assert.match(alone.lines.Article, /Add the link, or the website's address, for example example\.com, and Zenith can follow that site\.$/);
+  assert.doesNotMatch(alone.text, /website’s name/);
+  // A sent text that the grader does not read: the page says that, and no number of words, also for an article Zenith collected.
+  const o = world({ ASK_TEXT: "off" }); o.grade("coverage", o.cov(U, STORY), 72);
+  const mine = await view(o, (await send(o.env, { kind: "miss", input: `${TEXT}\n${U}` })).request.id);
+  assert.match(mine.lines.Article, /Your text is saved, but Zenith's grader does not read sent texts yet\./);
+  assert.doesNotMatch(mine.text, /Read \d+ word/);
+});
+
+test("PA-18: on the headline only", async () => {
+  const { change } = await import("./helpers/ask.js"), { settleAsk } = await import("../worker/src/ask.js"), TEXT = `${STORY}\n${"Its synthetic words go on for a while. ".repeat(12)}`;
+  const ONLY = /Graded on the headline only\./, PASTE = /Paste the text to have all of it read\./;
+  // Request 1 adds the article by its headline. Request 2 brings the text, and Zenith grades it again.
+  const w = world(), net = web({ [U]: 403 }), one = await send(w.env, { kind: "miss", send_id: "a", input: `${STORY} ${U}`, ticker: "TST", want_score: "90" }, { net }), at = async (id = 1) => (await view(w, id)).lines.Article;
+  assert.match(await at(), /Zenith has only its headline\. Paste the text/);
+  w.grade("coverage", one.item.item_id, 50); await settleAsk(w.env, NOW);
+  assert.match(await at(), ONLY); assert.match(await at(), PASTE);
+  await send(w.env, { kind: "miss", send_id: "b", input: `${TEXT}\n${U}` }, { net, now: NOW + MIN });
+  for (const id of [1, 2]) assert.doesNotMatch(await at(id), /headline/);
+  w.grade("coverage", one.item.item_id, 70); await settleAsk(w.env, NOW);
+  assert.equal(await at(), "Zenith 70, you 90");
+  assert.doesNotMatch((await view(w, 1)).text, PASTE);
+  // An article Zenith collected: by what was read of it, and by whether the grader opened the page itself.
+  for (const [excerpt, status, opened, words] of [[null, null, 0, ". Graded on the headline only. Paste the text to have all of it read."], ["A made-up teaser.", "feed_summary", 0, ". Graded on the headline and a short summary only. Paste the text to have all of it read."],
+    ["A made-up text.", "ok", 0, ""], [null, null, 1, ""]]) {
+    const v = world(), id = v.cov(U, STORY); v.grade("coverage", id, 61, { opened });
+    v.env.DB.db.prepare("UPDATE items SET excerpt = ?, excerpt_status = ?").run(excerpt, status);
+    const a = await send(v.env, { kind: "miss", input: U, want_score: "80" }, { net: story() }), p = await view(v, a.request.id);
+    assert.equal(p.lines.Article, `Zenith 61, you 80${words}`);
+    assert.equal(p.text.match(/>Paste the text</g).length, 1, "one button for it, wherever it stands");
+  }
+  // One that waits may still have its page read, so nothing is said of it yet.
+  const u = world(); u.cov(U, STORY);
+  assert.doesNotMatch((await view(u, (await send(u.env, { kind: "miss", input: U }, { net: story() })).request.id)).lines.Article, /headline/);
+});
+
+test("PA-19: the switches of the main Zenith", async () => {
+  const MAIN = { ASK_TEXT: "off", ASK_EXAMPLES: "off", ASK_EXTEND: "off", OWNER_GRADES: "on", OWNER_NUMBER: "alternate" };
+  const NEVER = /Keep finding|similar news|follow that site|have all of it read|send one article like it|working day|Paste its text/;
+  const w = world(MAIN), G = { want_score: "85", why: "Ports" }, home = (await view(w)).text;
+  assert.doesNotMatch(home, NEVER);
+  assert.match(home, /A pasted text, or a PDF’s text, is saved, but Zenith’s grader does not read it yet\./);
+  assert.match(home, /added by hand\. Nothing adds it by itself yet\./);
+  const TRIAL = "Saved. Your grader starts using it when your grade-number trial is over.", NOT = "Saved. Zenith's grader does not use it yet.";
+  const say = async (body, { net = story(), score, then } = {}) => {
+    const v = world(MAIN), a = await send(v.env, { kind: "miss", input: U, ticker: "TST", ...body }, { net });
+    if (score !== undefined) v.grade("coverage", a.item.item_id, score);
+    const p = await view(v, a.request.id);
+    assert.doesNotMatch(p.text, NEVER);
+    return p.lines.Learned;
+  };
+  assert.equal(await say(G), NOT, "nothing is promised before Zenith's grade is in");
+  assert.equal(await say(G, { score: 75 }), TRIAL);
+  for (const [mine, score] of [["85", 60], ["72", 60], ["25", 10]]) assert.equal(await say({ want_score: mine }, { score }), NOT, `${mine} and ${score}: a lesson only if the trial ends with the number on`);
+  // What is never filed, or never listed, is not promised. With the examples on, the same request says why.
+  const both = async (v, id) => [(await view(v, id)).lines.Learned, (await view({ env: { ...v.env, ASK_EXAMPLES: "on" } }, id)).lines.Learned];
+  const CARD = "You changed or removed this grade on its card, and the card is what counts.", NEWER = "z-R2 is about the same article and newer, so the grade there counts.";
+  const card = world(MAIN), a = await send(card.env, { kind: "miss", input: U, ticker: "TST", ...G }, { net: story() });
+  card.grade("coverage", a.item.item_id, 75);
+  assert.equal((await view(card, 1)).lines.Learned, TRIAL);
+  card.env.DB.db.prepare("INSERT INTO feedback (item_id, ticker, label, owner_score, grade_id, created_at) VALUES (?1, 'TST', 'low', 55, (SELECT grade_id FROM items WHERE id = ?1), ?2)").run(a.item.item_id, new Date(NOW + MIN).toISOString());
+  assert.deepEqual(await both(card, 1), [CARD, CARD]);
+  const twice = world(MAIN), b = await send(twice.env, { kind: "miss", send_id: "a", input: U, ticker: "TST", ...G }, { net: story() });
+  twice.grade("coverage", b.item.item_id, 75);
+  await send(twice.env, { kind: "miss", send_id: "b", input: U, want_score: "62" }, { net: story(), now: NOW + MIN });
+  assert.deepEqual([await both(twice, 1), (await view(twice, 2)).lines.Learned], [[NEWER, NEWER], TRIAL]);
+  for (const [mine, score] of [["70", 62], ["62", 60], ["25", 20]]) assert.equal(await say({ want_score: mine }, { score }), NOT, `${mine} and ${score}: close, so no lesson`);
+  assert.equal(await say({ ...G, input: `${STORY} ${U}` }, { net: web({ [U]: 402 }) }), NOT, "a paid page, before its grade");
+  assert.equal(await say({ why: "Ports" }, { score: 60 }), NOT, "only a grade is filed");
+  assert.equal(await say({ ...G, input: `${STORY} ${U}` }, { net: web({}), score: 60 }), NOT, "and not one on a headline");
+  // A text beside a page that Zenith read: the page's words are the ones that were read.
+  const t = world(MAIN); await send(t.env, { kind: "miss", input: `${STORY}\n${"Its synthetic words go on for a while. ".repeat(12)}\n${U}` }, { net: story() });
+  assert.match((await view(t, 1)).ans[0], /^Saved as z-R1\. Read 1\d\d words of its page\.$/);
+  assert.doesNotMatch((await view(t, 1)).text, /only its headline/);
+  // A PDF is not stored, so the page does not say that it is; a post asks for the link behind it.
+  const bad = () => new File(["no such file"], "a.pdf"), KEPT = /The PDF itself is not kept; your reasons and grade are\./, LOST = /Nothing you sent is lost/;
+  for (const [body, net, ans, kept] of [[{ pdf: bad() }, web({}), ["This file is not a PDF.", "Add its link, or type its headline. A pasted text is saved, but Zenith's grader does not read it yet."], KEPT],
+    [{ input: U, pdf: bad() }, web({ [U]: 403 }), ["This file is not a PDF. We could not open this page.", "Type its headline. A pasted text is saved, but Zenith's grader does not read it yet."], KEPT],
+    [{ input: "https://x.com/someone/status/1" }, web({}), ["This is a post.", "Add the link behind it, or type its headline. A pasted text is saved, but Zenith's grader does not read it yet."], LOST]]) {
+    const v = world(MAIN); await send(v.env, { kind: "miss", ...G, ...body }, { net });
+    const p = await view(v, 1);
+    assert.deepEqual(p.ans, ans);
+    for (const words of [KEPT, LOST]) assert.equal(words.test(p.text), words === kept);
+  }
+  // Nothing of an unreadable PDF is kept, also after a link that fails too: the page never says that its text is.
+  const { change } = await import("./helpers/ask.js");
+  for (const first of [{ pdf: bad() }, { input: U, pdf: bad() }]) {
+    const v = world(MAIN), locked = web({ [U]: 403 }); await send(v.env, { kind: "miss", ...G, ...first }, { net: locked });
+    await change(v.env, 1, "add_to", { link: U }, { net: locked });
+    const text = (await view(v, 1)).text;
+    assert.equal(v.rows("SELECT * FROM ask_texts").length, 0);
+    assert.match(text, KEPT); assert.doesNotMatch(text, /PDF’s text is kept/);
+  }
+  const link = world(MAIN); await send(link.env, { kind: "miss", ...G, input: U, pdf: bad() }, { net: story() });
+  assert.match((await view(link, 1)).ans[1], /^This file is not a PDF\. Zenith went on without it\./);
+  const list = await send(w.env, { kind: "list", input: "A made-up company" });
+  assert.equal((await view(w, list.request.id)).ans[1], "It is saved, and added by hand. Nothing adds it by itself yet. You asked for: A made-up company");
+  // A collected article: no button for a text that the grader would not read.
+  const c = world(MAIN); c.grade("coverage", c.cov(U, STORY), 61);
+  assert.doesNotMatch((await view(c, (await send(c.env, { kind: "miss", input: U })).request.id)).text, />Paste the text</);
+  // In an analyst's copy the texts are read and the company requests are looked after.
+  assert.match((await view(world({ COPY_ID: "a00" }))).text, /Paste its text and add the link[^]*Normally within one working day\./);
 });

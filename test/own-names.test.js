@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { hookJsonImports } from "./helpers/worker-env.js";
 
 hookJsonImports();
-const { nameText, namedTickers, setOwnNamesForTest, routeNamedOn, NAME_LEAD_CHARS, NOT_NAMED } = await import("../worker/src/own-names.js");
+const { firstNamed, nameText, namedTickers, setOwnNamesForTest, routeNamedOn, NAME_LEAD_CHARS, NOT_NAMED } = await import("../worker/src/own-names.js");
 const { OWN_NAMES, MATCH } = await import("../worker/src/rubric.generated.js");
 const COVERED = (await import("../worker/src/covered.json", { with: { type: "json" } })).default;
 
@@ -166,4 +166,17 @@ test("ON-10: Title Case headlines about another company's bitcoin treasury do no
   } finally {
     setOwnNamesForTest(LIST);
   }
+});
+
+test("ON-10: firstNamed is the company the text names first, whatever the order of the tickers; a vetoed hit does not count", () => {
+  setOwnNamesForTest({ context_sets: {}, names: { TST: [{ phrase: "Testco", case: "exact" }], TSU: [{ phrase: "Synent", case: "exact", not_after: ["former"] }] }, traps: {} });
+  try {
+    for (const list of [["TST", "TSU"], ["TSU", "TST"]]) {
+      assert.equal(firstNamed("Synent and Testco sign a made-up deal", list), "TSU");
+      assert.equal(firstNamed("A former Synent plant goes to Testco, says Synent", list), "TST");
+      assert.equal(firstNamed("Nobody signs a made-up deal", list), null);
+    }
+    assert.equal(firstNamed("Synent and Testco", ["TST"]), "TST");
+    assert.equal(firstNamed(null, ["TST"]), null);
+  } finally { setOwnNamesForTest(LIST); }
 });

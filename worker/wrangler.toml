@@ -65,8 +65,15 @@ database_id = "d9217220-a23b-4715-b4ab-c7ddd057415c"
 # LOGIN_LIMIT (var or secret, optional): on limits wrong portal sign-ins to 10 in 15 minutes per visitor, then 429
 # (portal-codes.js, migration 0060). Unset or anything else: no limit and no statement. An analyst's copy needs on: it
 # refuses every one-time code without it.
-# Optional setting ASK (on | off; unset = off): the portal's Ask tab and GET /v1/ask (worker/src/ask.js). Needs migration
-# 0061. Turn it off only once no 'grade' request in ask_requests is still 'queued'.
+# Optional setting ASK (on | off; unset = off): the portal's "Add news" tab and GET /v1/ask (worker/src/ask.js, ask-send.js,
+# ask-change.js). Needs migrations 0061 and 0062. Turn it off only once no request in ask_requests is still 'queued'.
+# Optional setting ASK_EXAMPLES (on | off; unset = off): the analyst's grade on an article sent on that tab is filed as a
+# correction (ask-file.js; it needs OWNER_GRADES on), and both label routes carry examples and kept rules (ask-examples.js).
+# Off: grades and reasons are saved, and are filed by the first tick after it goes on.
+# Optional setting ASK_TEXT (on | off; unset = off): the grader may read the text of an article sent on that tab. Off:
+# the text is kept with the request and never reaches the grader, which gets the page behind the link, or a headline alone.
+# Optional setting ASK_EXTEND (off | soon | on; unset = off): looking for more articles like a sent one. soon: the form
+# offers it and the wish is kept. on: a search is opened for each kept wish.
 # Optional secret OPS_TOKEN (unset = off): the alarm checker zenith-ops (ops/) may ask this Worker for counts and times and
 # send alarms about Zenith itself to its phones, over a private service binding (src/ops-entry.js OpsEntry). Set by
 # scripts/ops/build.mjs --main-token. Unset: no heartbeat, no statement, no choice on /p/alerts, and every call gets null.

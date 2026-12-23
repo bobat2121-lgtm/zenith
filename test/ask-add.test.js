@@ -82,10 +82,10 @@ test("AD-2: an Auxiliary add, its place in the list, and a page that cannot be r
   const list = (await (await feedHandlers(w.env).aux("order=newest&min_score=70&days=30")).json()).items.map((i) => i.item_id);
   assert.deepEqual(list, [next, row.id, ids[2], ids[1], ids[0]]);
 
-  // No company typed, and one the catalog knows.
+  // No company typed: the publisher is the name.
   const w2 = world();
   assert.equal((await add(w2, { input: URL1 })).status, 200, "one call finds and adds");
-  assert.deepEqual([addedRows(w2).aux[0].entity_key, addedRows(w2).aux[0].entity_name], ["ask_added", "Other company"]);
+  assert.deepEqual([addedRows(w2).aux[0].entity_key, addedRows(w2).aux[0].entity_name], ["paperexamplecom", "paper.example.com"]);
   assert.deepEqual([addedRows(w2).aux[0].title, addedRows(w2).aux[0].order_rowid], [TITLE, 0]);
 });
 
@@ -199,7 +199,7 @@ test("AD-7: the grader is given neither why nor the analyst's grade", async () =
   const w = world(TOKENS);
   for (const ticker of ["RCAT", "other"]) {
     const url = `${URL1}-${ticker}`;
-    const r = await add(w, { input: `${TITLE} ${ticker} ${url}`, ticker, why: "PRIVATEREASON", want_score: 97 }, { net: web({ [url]: HTML }) });
+    const r = await add(w, { input: url, ticker, why: "PRIVATEREASON", want_score: 97 }, { net: web({ [url]: page({ og: `${TITLE} for ${ticker === "other" ? "a harbour" : "an airport"}`, body: BODY }) }) });
     assert.equal(r.status, 200, r.error);
   }
   const cov = await request(worker, w.env, "POST", "/v1/queue/claim", { role: "grader", body: { limit: 5 } });
@@ -233,7 +233,7 @@ test("AD-9: an article the grader says is about a covered company can be added a
   const LINK = "https://other.example.com/a/cov", n = web({ [LINK]: HTML });
   const a = await add(w, { input: LINK, ticker: "other", entity: "Synent" }, { net: n });
   w.grade("aux", a.item.item_id, 20, { as: "covered" });
-  assert.deepEqual(await settleAsk(w.env, NOW), { open: 1, done: 0, stuck: 1 });
+  assert.deepEqual(await settleAsk(w.env, NOW), { open: 1, done: 0, stuck: 1, moved: 0 });
   // The page's advice: paste the link again (also another form of it, or its headline with a link) and add it.
   for (const input of [LINK, `${LINK}?utm_source=x#top`]) {
     const f = await find(w, input, { net: n, now: NOW + HOUR });
@@ -253,7 +253,7 @@ test("AD-9: an article the grader says is about a covered company can be added a
   assert.deepEqual([g.outcome, g.item.pipeline, g.item.item_id], ["waiting", "coverage", coverage[0].id]);
   assert.equal((await add(w, { request_id: g.request.id, ticker: "ONDS" }, { net: n })).status, 409);
   w.grade("coverage", coverage[0].id, 84);
-  assert.deepEqual(await settleAsk(w.env, NOW), { open: 1, done: 1, stuck: 0 });
+  assert.deepEqual(await settleAsk(w.env, NOW), { open: 1, done: 1, stuck: 0, moved: 0 });
   assert.equal((await find(w, LINK, { net: n, now: NOW + 4 * HOUR })).item.score, 84);
 });
 
@@ -376,7 +376,7 @@ test("AD-12: added again after its grading failed, it goes back in the queue", a
       const b = await add(w, { request_id: f.request.id, ticker });
       assert.deepEqual([b.outcome, b.item.item_id, b.item.state], ["added", a.item.item_id, "pending"]);
       assert.deepEqual(w.rows(`SELECT state, skip_reason, attempts, claim_id FROM ${T} WHERE source_key = 'ask_added'`), [{ state: "pending", skip_reason: null, attempts: 0, claim_id: null }]);
-      assert.deepEqual(await settleAsk(w.env, NOW), { open: 1, done: 0, stuck: 0 }, "open again, not stuck at once");
+      assert.deepEqual(await settleAsk(w.env, NOW), { open: 1, done: 0, stuck: 0, moved: 0 }, "open again, not stuck at once");
       const claim = await request(worker, w.env, "POST", path, { role: "grader", body: { limit: 5 } });
       assert.deepEqual(claim.body.items.map((i) => i.item_id), [a.item.item_id]);
     }

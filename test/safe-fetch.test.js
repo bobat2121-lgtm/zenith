@@ -4,12 +4,13 @@
 //   SF-3  a refusal keeps the last address (401, 402, 403, 404, 500), and the body is not read
 //   SF-4  limits: redirects, loops, size, time (a body that stalls included), a file that is not text
 //   SF-5  never throws
+//   SF-6  { pdf: true }: a PDF's bytes, whole or cut at the limit, and a page as before; without it a PDF is refused as before
 import test from "node:test";
 import assert from "node:assert/strict";
 import { hookJsonImports } from "./helpers/worker-env.js";
 
 hookJsonImports();
-const { safeFetch } = await import("../worker/src/safe-fetch.js");
+const { safeFetch, PDF_MAX_BYTES } = await import("../worker/src/safe-fetch.js");
 const { PAGE_UA } = await import("../worker/src/excerpt.js");
 
 const page = (body, { status = 200, type = "text/html; charset=utf-8", ...headers } = {}) => new Response(body, { status, headers: { "content-type": type, ...headers } });
@@ -100,4 +101,23 @@ test("SF-4: redirects, loops, size, time and files are bounded", async () => {
 
 test("SF-5: a request that throws is an answer, not an error", async () => {
   assert.deepEqual(await safeFetch("https://gone.example.com/", net({})), { ok: false, status: 0, url: "https://gone.example.com/", text: "", reason: "no answer" });
+});
+
+test("SF-6: with { pdf: true } a PDF comes back as bytes, and nothing else changes", async () => {
+  const U = "https://files.example.com/deck.pdf", bytes = (n) => { const b = new Uint8Array(n).fill(32); b.set(new TextEncoder().encode("%PDF-1.7\n")); return b; };
+  const pdf = (n, type = "application/pdf") => net({ [U]: () => page(bytes(n), { type }) });
+  const small = await safeFetch(U, { pdf: true, ...pdf(5000) });
+  assert.deepEqual([small.ok, small.url, small.text, small.pdf.length, small.cut], [true, U, "", 5000, false]);
+  assert.equal((await safeFetch(U, { pdf: true, ...pdf(5000, "application/octet-stream") })).pdf.length, 5000, "named by its bytes");
+  for (const [n, cut] of [[PDF_MAX_BYTES, false], [PDF_MAX_BYTES + 1, true]]) {
+    const r = await safeFetch(U, { pdf: true, ...pdf(n) });
+    assert.deepEqual([r.pdf.length, r.cut], [PDF_MAX_BYTES, cut], String(n));
+  }
+  assert.equal((await safeFetch(U, { pdf: true, ...net({ [U]: page("no such thing", { type: "application/pdf" }) }) })).reason, "not a text page");
+  assert.deepEqual(await safeFetch(U, pdf(5000)), { ok: false, status: 200, url: U, text: "", reason: "not a text page" });
+  // A page: the same answer with and without it, 2 MB at most.
+  const P = "https://news.example.com/a", long = "x".repeat(2_100_000);
+  const [a, b] = [await safeFetch(P, { pdf: true, ...net({ [P]: page(long) }) }), await safeFetch(P, net({ [P]: page(long) }))];
+  assert.deepEqual(a, b);
+  assert.equal(a.text.length, 2_000_000);
 });

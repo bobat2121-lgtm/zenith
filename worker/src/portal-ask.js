@@ -1,16 +1,21 @@
-// Portal: the Ask tab, /p/ask (switch ASK, ask-mode.js; off = the path is unknown and no page shows the tab). One box
-// for a link or a headline; its answer, the card and the next step (grade it again, add it); the analyst's requests.
-//   /p/ask          the box, the recent requests, and the form for anything else
-//   /p/ask?r=<id>   the same with that request's answer, as it stands now
-// Plain forms that post to /p/api/ask and come back to ?r=<id>; no script of its own. Every read is vctx.ask.page (ask.js
-// askPage, handed in by index.js), so this module reaches no database, no page and no ingest code. Every string goes
-// through `html`, and a skip reason is shown in words from REASON, never as its code.
+// Portal: the Add news tab, /p/ask (switch ASK, ask-mode.js; off = the path is unknown and no page shows the tab). One form for an
+// article: a link, a pasted text, a PDF or a headline, with the reasons and the grade.
+//   /p/ask          what needs the analyst, the form, and the analyst's requests
+//   /p/ask?r=<id>   that request as it stands now: what was read, its card, and one line each for its grade, the search for more
+//                   like it (ASK_EXTEND on) and what was learned, with a button for everything that can be changed
+// Every open line says by what time it is normally done (New York time). Plain forms that post to /p/api/ask and
+// /p/api/ask/change and come back to ?r=<id>. The page never reloads itself, so a half-typed box is never emptied: Check now
+// opens it again. Its one script (portal-shell.js ASK_SCRIPT) checks a chosen PDF's size. A refused form is drawn again with
+// everything typed in it (vctx.form, portal.js). Every read is vctx.ask.page (ask.js askPage, handed in by index.js), so this
+// module reaches no database, no page and no ingest code. Every string goes through `html`, and a code is shown in words, never
+// as itself.
 import { html, itemCard, coName, TICKER_RE } from "./portal-html.js";
 import { denied } from "./portal-stub.js";
-import { ASK_MAX } from "./ask-mode.js";
+import { ASK_MAX, textsOn, extendMode } from "./ask-mode.js";
+import { etParts, addDays, fmtDay } from "./et.js";
 
 const PATH = "/p/ask";
-export const ASK_PATH = "/p/api/ask";
+export const ASK_PATH = "/p/api/ask", CHANGE_PATH = "/p/api/ask/change";
 const here = (id) => `${PATH}?r=${id}`;
 
 // Why a collected row was left out (items.skip_reason, aux_items.skip_reason): [in a list, a sentence].
@@ -23,147 +28,286 @@ const REASON = {
   not_named: ["no covered company named", "It does not name a company you cover."],
   rival_no_key_account: ["no covered company named", "It is a rival's story that does not name a company you cover."],
   grading_failed: ["could not be graded", "Zenith tried to grade it and could not."],
-  covered: ["about a company you cover", "You added it under another company, and the grader says it is about a company you cover, so neither list shows it. Add it under that company."],
+  covered: ["about a company you cover", "The grader says it is about a company you cover. It moves to that company's page by itself."],
 };
 const reasonOf = (code) => (Object.hasOwn(REASON, code || "") ? REASON[code] : ["filtered", "Its filter took it out."]);
 const STUCK = {
-  grading_failed: "Zenith tried several times and could not grade it. Paste the link again and add it to have it tried once more.",
-  covered: "The grader says it is about a company you cover. Paste the link again and add it under that company.",
-  left_out: "It was taken out before it was graded. Paste the link again and add it to put it back.",
-  gone: "The article is no longer stored.",
+  grading_failed: "Zenith tried several times and could not grade it. Send it again to have it tried once more.",
+  covered: "The grader says it is about a company you cover. Choose that company under Change company.",
+  left_out: "It was taken out before it was graded. Send it again to put it back.",
+  gone: "The article is no longer stored. Send it again.",
 };
-const stuckWords = (code) => (Object.hasOwn(STUCK, code || "") ? STUCK[code] : "Zenith did not grade it.");
+const stuckWords = (code) => (Object.hasOwn(STUCK, code || "") ? STUCK[code] : "Zenith did not grade it. Send it again to have it tried once more.");
+// What a request still needs (ask-send.js NEEDS): [what happened, what to do, the boxes that answer it].
+const NEEDS = {
+  no_access: ["We could not open this page.", "Type its headline, or paste the text.", ["title", "text"]],
+  x_post: ["This is a post.", "Add the link behind it, or paste the text.", ["link", "text"]],
+  pdf_no_text: ["Zenith could not read the text in this PDF.", "Paste the text or the link.", ["text", "link"]],
+  pdf_locked: ["This PDF is locked.", "Paste the text or the link.", ["text", "link"]],
+  pdf_not: ["This file is not a PDF.", "Paste the text or the link.", ["text", "link"]],
+  pdf_large: ["This PDF is over 10 MB.", "Paste the text instead.", ["text"]],
+  pdf_stopped: ["We could not finish reading this PDF.", "Paste the text or the link.", ["text", "link"]],
+  text_kept: ["Your text is saved, but it has no headline.", "Zenith’s grader does not read sent texts yet. Type the headline to have it graded on that.", ["title"]],
+  could_not_read: ["We tried three times and could not finish.", "Type its headline, or paste the text.", ["title", "text"]],
+};
+const needOf = (code) => (Object.hasOwn(NEEDS, code || "") ? NEEDS[code] : NEEDS.could_not_read);
 
+// --- Times ------------------------------------------------------------------------------------------
+// The clock an analyst reads, New York: "3:40 PM", with the day when it is not today's.
+const MIN = 60_000, HOUR = 60 * MIN;
+export function clock(ms, now) {
+  const p = etParts(ms), today = etParts(now).date, time = `${p.hour % 12 || 12}:${String(p.minute).padStart(2, "0")} ${p.hour < 12 ? "AM" : "PM"}`;
+  return p.date === today ? time : p.date === addDays(today, 1) ? `${time} tomorrow` : p.date === addDays(today, -1) ? `${time} yesterday` : `${time} on ${fmtDay(p.date)}`;
+}
+const byFive = (ms) => Math.ceil(ms / (5 * MIN)) * 5 * MIN;
+// An article is graded by the next hourly run; what follows the grade takes a few minutes more.
+const GRADE = 60 * MIN, AFTER = 10 * MIN, LATE = 2 * HOUR;
+const queued = (r) => Date.parse(r.queued_at || r.created_at);
+const gradeBy = (r) => byFive(queued(r) + GRADE);
+const isLate = (r, now) => now - queued(r) > LATE;
+const byWords = (due, now) => (now < due ? `normally by ${clock(due, now)}` : `it was due by ${clock(due, now)}, so it is a little late`);
+const RUNNING_LATE = "Grading is running late. Nothing is lost.";
+function sentWhen(r, now) {
+  const at = Date.parse(r.created_at), days = Math.round((Date.parse(etParts(now).date) - Date.parse(etParts(at).date)) / (24 * HOUR));
+  return days < 1 ? `Sent ${clock(at, now)}.` : days === 1 ? "Sent yesterday." : `Sent ${days} days ago.`;
+}
+
+// --- Where a request stands -------------------------------------------------------------------------
 const hostOf = (u) => { try { return new URL(u).hostname.toLowerCase().replace(/^www\./, ""); } catch { return ""; } };
 const firstLine = (s) => { const t = String(s ?? "").replace(/\s+/g, " ").trim(); return t.length > 140 ? `${t.slice(0, 139)}…` : t; };
-export function ago(iso, now) {
-  const m = Math.floor((now - Date.parse(iso)) / 60_000);
-  if (!Number.isFinite(m)) return "";
-  if (m < 1) return "just now";
-  const [n, w] = m < 60 ? [m, "minute"] : m < 2880 ? [Math.floor(m / 60), "hour"] : [Math.floor(m / 1440), "day"];
-  return `${n} ${w}${n === 1 ? "" : "s"} ago`;
-}
-
-const REVIEW = new Set(["source", "list", "question"]);
+const REVIEW = new Set(["source", "list", "question"]); // source and question: closed, older requests only
 const isNum = (n) => n !== null && n !== undefined && Number.isFinite(Number(n));
-const fromWords = (r) => { const h = hostOf(r.item_url); return r.item_source === "ask_added" ? "We have this, added by you" : `We have this${h ? ` from ${h}` : ""}`; };
-const gradedWords = (r) => (isNum(r.score) ? `graded ${r.score}` : "graded");
-// The grader scores an article first seen more than 21 days after its date low. One added by hand is first seen that moment.
-const lateWords = (r) => (Date.parse(r.item_seen) - Date.parse(r.item_published) > 21 * 86_400_000
-  ? `Its page is dated ${r.item_published.slice(0, 10)}, and news more than three weeks old usually gets a low grade.` : "");
-const saidWords = (r) => (isNum(r.want_score) && isNum(r.score) ? `You said ${r.want_score}, Zenith said ${r.score}.` : "");
-
-// One request as a list row: [status, detail].
-function rowWords(r, now) {
-  const when = ago(r.created_at, now);
-  if (REVIEW.has(r.kind)) {
-    return r.state === "done" ? ["Done", `Stored ${when}.`] : r.state === "working" ? ["In review", `Stored ${when}.`] : ["Queued", `Stored ${when}. It goes on the Friday review.`];
-  }
-  const grade = isNum(r.score) ? `Graded ${r.score}` : "Graded";
-  if (r.kind === "miss") {
-    if (r.state === "stuck") return ["Not graded", `You added it ${when}. Open it to see why.`];
-    return r.item_state === "graded" ? [grade, `You added it ${when}. ${saidWords(r)}`.trim()] : ["Waiting", `You added it ${when}. Normally graded within the hour.`];
-  }
-  if (r.kind === "grade") {
-    if (r.state === "stuck") return [grade, "Zenith could not grade it again, so the earlier grade stays."];
-    return r.state === "done" ? [grade, `Graded again. ${saidWords(r)}`.trim()] : ["Waiting", "Waiting for a new grade, normally within the hour."];
-  }
-  const a = r.answer;
-  if (a === "graded") return ["Found", `${fromWords(r)}, ${gradedWords(r)}.`];
-  if (a === "waiting") return ["Waiting", "We have this, waiting for a grade."];
-  if (a === "filtered" && r.item_reason === "covered") return ["Add it again", "The grader says it is about a company you cover. Open it to add it there."];
-  if (a === "filtered") return ["Left out", `Zenith read it and left it out: ${reasonOf(r.item_reason)[0]}.`];
-  return ["Not collected", `You asked ${when}.`];
+const added = (r) => r.item_source === "ask_added";
+function standing(r) {
+  if (REVIEW.has(r.kind)) return "review";
+  if (r.cancelled_at) return "cancelled";
+  if (r.read_state === "needs_text" || r.read_state === "reading") return r.read_state;
+  if (r.item_state === "pending" || r.item_state === "claimed") return "waiting";
+  if (r.item_state && r.answer === "graded") return "graded";
+  if (r.state === "stuck") return "stuck";
+  return r.answer === "waiting" ? "waiting" : r.answer === "filtered" ? (r.item_reason === "covered" ? "moving" : "left") : "none";
 }
+const youWords = (r) => (isNum(r.want_score) ? `, you ${r.want_score}` : "");
 
-function requestList(rows, now) {
-  if (!rows.length) return "";
-  return html`<h2>Your requests</h2><ul>${rows.map((r) => {
-    const [status, detail] = rowWords(r, now);
-    return html`<li><span class="no">${r.number}</span><a class="t" href="${here(r.id)}">${r.title || hostOf(r.url) || firstLine(r.input)}</a><span class="s">${status}</span><span class="d">${detail}</span></li>`;
+// One request as a list row: [status, detail, needs the analyst].
+function rowWords(r, now) {
+  const sent = sentWhen(r, now);
+  switch (standing(r)) {
+    case "review": return [r.state === "done" ? "Done" : r.state === "working" ? "In review" : "Queued", sent];
+    case "cancelled": return ["Cancelled", sent];
+    case "needs_text": return ["Needs you", `${sent} Open it to add what is missing.`, true];
+    case "reading": return ["Reading", `${sent} Saved. Still reading it.`];
+    case "stuck": return ["Not graded", `${sent} Open it to see why.`, true];
+    case "graded": return ["Graded", `${sent} ${isNum(r.score) ? `Zenith ${r.score}${youWords(r)}.` : "Zenith already had this news."}`];
+    case "waiting": return ["Waiting", `${sent} ${isLate(r, now) ? RUNNING_LATE : `${isNum(r.score) ? "New grade" : "Grade"}: ${byWords(gradeBy(r), now)}.`}`];
+    case "moving": return ["Moving", `${sent} It is about a company you cover.`];
+    case "left": return ["Left out", `${sent} Zenith left it out: ${reasonOf(r.item_reason)[0]}.`];
+    default: return ["Not collected", sent];
+  }
+}
+function requestList(title, rows, now) {
+  if (!rows?.length) return "";
+  return html`<h2>${title}</h2><ul class="reqs">${rows.map((r) => {
+    const [status, detail, me] = rowWords(r, now);
+    return html`<li><a href="${here(r.id)}"><span class="no">${r.number}</span><span class="t">${r.title || r.item_title || (hostOf(r.url) ? `A page on ${hostOf(r.url)}` : firstLine(r.input))}</span><span class="s${me ? " me" : ""}">${status}</span><span class="d">${detail}</span></a></li>`;
   })}</ul>`;
 }
 
-const hidden = (kind, id) => html`<input type="hidden" name="kind" value="${kind}">${id ? html`<input type="hidden" name="request_id" value="${id}">` : ""}`;
+// --- Forms ------------------------------------------------------------------------------------------
+const NOT_READ = "A pasted text, or a PDF’s text, is saved, but Zenith’s grader does not read it yet."; // ASK_TEXT off
+const PDF_BOX = html`<input type="file" name="pdf" accept="application/pdf,.pdf" data-mb="10">`;
+// The reasons and the grade. v: what the boxes hold.
+const gradeBoxes = (v) => html`<label>Why do you want news like this?<textarea name="why" rows="2" maxlength="${ASK_MAX.why}" placeholder="For example: first robot orders at ports">${v.why || ""}</textarea></label>
+<label class="num">Your grade, 1 to 100<input type="number" name="want_score" min="1" max="100" step="1" inputmode="numeric" value="${v.want_score ?? ""}"></label>
+<label>Why that grade?<textarea name="grade_why" rows="2" maxlength="${ASK_MAX.grade_why}" placeholder="For example: a new kind of customer, size stated">${v.grade_why || ""}</textarea></label>`;
 
-const askBox = (value = "") => html`<form method="post" action="${ASK_PATH}">${hidden("find")}<label>Paste a link or a headline<textarea name="input" rows="2" maxlength="${ASK_MAX.input}" placeholder="https://example.com/story" required>${value}</textarea></label><button type="submit" class="go">Did you find this?</button></form>`;
+// v: what was typed, when the form is drawn again after a refusal. The article's box has no maxlength: a browser would cut a long
+// paste without a word, and the server refuses it with everything still there.
+function sendForm(vctx, v = {}) {
+  const find = extendMode(vctx.env) !== "off", copy = String(vctx.env?.COPY_ID ?? "").trim(), reads = textsOn(vctx.env);
+  return html`<form method="post" action="${ASK_PATH}" enctype="multipart/form-data"><input type="hidden" name="kind" value="miss"><input type="hidden" name="send_id" value="${v.send_id || crypto.randomUUID()}">
+<label>The article<textarea name="input" rows="4" placeholder="${reads ? html`Paste a link, or the article&#39;s text` : "Paste a link, a headline, or both"}">${v.input || ""}</textarea><small>${reads ? "Paid story? Paste its text and add the link on the last line." : `Paid story? Paste its link and its headline. ${NOT_READ}`}</small></label>
+<label>Or attach a PDF, up to 10 MB${PDF_BOX}</label>
+${gradeBoxes(v)}
+${find ? html`<label class="keep"><input type="checkbox" name="keep_finding" value="1"${v.send_id && !v.keep_finding ? "" : html` checked`}><span>Keep finding news like this</span><small>Zenith looks for places with similar news and follows the best one.</small></label>` : ""}
+<p class="hint">Only the article is needed. Published news only, paid sites included. Nothing private from a company, a client or your firm.${copy ? " The owner can read what you send." : ""}</p>
+<button type="submit" class="go">Send</button></form>`;
+}
+// Who adds a company: a private copy's requests are looked after; on the main Zenith nothing takes them up by itself.
+const companyWhen = (env) => (String(env?.COPY_ID ?? "").trim() ? "Normally within one working day." : "It is saved, and added by hand. Nothing adds it by itself yet.");
+const listForm = (find, env) => html`<details class="small"><summary>Want a whole company followed? <u>Add a company to my list</u></summary><form method="post" action="${ASK_PATH}"><input type="hidden" name="kind" value="list"><label>Which company?<textarea name="input" rows="2" maxlength="${ASK_MAX.input}" required></textarea></label><p class="hint">${companyWhen(env)}</p><button type="submit" class="go">Send</button></form></details>
+${find ? html`<p class="hint">To get more of something, send one article like it.</p>` : ""}`;
 
-const answer = (head, text) => html`<div class="ans" role="status"><b>${head}</b><p>${text}</p></div>`;
+// One change of a request: a form with its hidden fields. id: the request it is for.
+const changeForm = (id, what, inner) => html`<form method="post" action="${CHANGE_PATH}" enctype="multipart/form-data"><input type="hidden" name="request_id" value="${id}"><input type="hidden" name="do" value="${what}">${inner}</form>`;
+const tap = (id, what, words) => changeForm(id, what, html`<button type="submit" class="pill">${words}</button>`);
+// A button that opens its boxes in place. open: its form was refused, so its boxes are drawn again with what was typed.
+const opens = (id, what, words, boxes, open = false) => html`<details${open ? html` open` : ""}><summary class="pill">${words}</summary>${changeForm(id, what, html`${boxes}<button type="submit" class="go">Save</button>`)}</details>`;
+const box = (name, v = {}, words = {}) => ({
+  title: () => html`<label>${words.title || "Headline"}<input type="text" name="title" maxlength="${ASK_MAX.title}" value="${v.title || ""}" placeholder="The headline"></label>`,
+  text: () => html`<label>${words.text || "Text"}<textarea name="text" rows="4" placeholder="Paste the article&#39;s text">${v.text || ""}</textarea></label>`,
+  link: () => html`<label>${words.link || "Link, or the website’s address"}<input type="text" name="link" maxlength="${ASK_MAX.input}" value="${v.link || ""}" placeholder="example.com/article"></label>`,
+  pdf: () => html`<label>${words.pdf || "Or its PDF, up to 10 MB"}${PDF_BOX}</label>`,
+})[name]();
 
 // The covered companies by name: [[ticker, name]...].
 const companies = (tickers) => (tickers || []).filter((t) => TICKER_RE.test(t)).map((t) => [t, coName(t)]).sort((a, b) => a[1].localeCompare(b[1]));
-// The one covered company a headline names, so the form opens on it; none or several: the analyst picks.
-export function namedIn(title, list) {
-  const t = ` ${String(title || "").toLowerCase().replace(/[^a-z0-9]+/g, " ")} `;
-  const hits = list.filter(([, name]) => { const n = name.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim(); return n.length > 2 && t.includes(` ${n} `); });
-  return hits.length === 1 ? hits[0][0] : null;
+const companyBox = (r, tickers) => {
+  const now = r.pipeline === "coverage" ? r.item_ticker : null; // the article's own: a later request about it names none
+  return html`<label>Company<select name="ticker">${companies(tickers).map(([t, name]) => html`<option value="${t}"${t === now ? html` selected` : ""}>${name === t ? t : `${name} (${t})`}</option>`)}<option value="other"${now ? "" : html` selected`}>Another company (goes to Auxiliary)</option></select></label>`;
+};
+
+// Every button of a request. v: a refused change's fields.
+function buttonsOf(cur, vctx) {
+  const r = cur.request, v = vctx.form?.request ? vctx.form.body : {}, on = (what) => v.do === what;
+  // The boxes that were refused: a company, all of them, the text's or the link's.
+  const which = !on("add_to") ? null : v.ticker !== undefined ? "ticker" : v.title !== undefined ? "all" : v.text !== undefined ? "text" : "link";
+  const of = (k) => (which === k ? v : {});
+  return {
+    grade: opens(r.id, "edit", isNum(r.want_score) ? "Change my grade" : "Add my grade", gradeBoxes(on("edit") ? v : r), on("edit")),
+    text: opens(r.id, "add_to", "Paste the text", html`${box("text", of("text"))}${box("pdf")}`, which === "text"),
+    link: opens(r.id, "add_to", "Add the link", box("link", of("link")), which === "link"),
+    all: opens(r.id, "add_to", "Correct the article", html`<p class="hint">Fill in only what should change.${vctx.readsTexts ? "" : ` ${NOT_READ}`}</p>${["title", "link", "text", "pdf"].map((k) => box(k, of("all")))}`, which === "all"),
+    company: opens(r.id, "add_to", "Change company", companyBox(r, vctx.tickers), which === "ticker"),
+    forget: tap(r.id, "remove_grade", "Forget my grade"),
+    cancel: tap(r.id, "cancel", "Cancel this request"),
+    not_same: tap(r.id, "not_same", "Not the same article? Add it"),
+    find: (id, words) => tap(id, "find_more", words),
+    another: html`<a class="pill" href="${PATH}">Add another article</a>`,
+  };
 }
 
-function addForm(r, tickers) {
-  // It opens on the company the grader named (an article added under another one), else on the one the headline names.
-  const list = companies(tickers), named = r.covered_ticker || namedIn(r.title, list);
-  return html`<form method="post" action="${ASK_PATH}">${hidden("miss", r.id)}
-<label>Headline<input type="text" name="title" maxlength="${ASK_MAX.title}" value="${r.title || ""}" required></label>
-<label>Company<select name="ticker" required><option value="">Choose a company</option>${list.map(([t, name]) => html`<option value="${t}"${t === named ? html` selected` : ""}>${
-  name === t ? t : `${name} (${t})`}</option>`)}<option value="other">Another company (goes to Auxiliary)</option></select></label>
-<label>Its name, if another company<input type="text" name="entity" maxlength="${ASK_MAX.entity}" placeholder="Leave empty for a covered company"></label>
-<label>Why it matters to you<textarea name="why" rows="2" maxlength="${ASK_MAX.why}"></textarea></label>
-<label>The grade you would give (1 to 100, optional)<input type="number" name="want_score" min="1" max="100" step="1" inputmode="numeric"></label>
-<p>An article more than three weeks old usually gets a low grade, because it is late.</p>
-<button type="submit" class="go">Add it</button></form>`;
+// --- The lines of a request -------------------------------------------------------------------------
+const answer = (head, text, more = "") => html`<div class="ans" role="status"><b>${head}</b>${text ? html`<p>${text}</p>` : ""}${more}</div>`;
+const line = (key, words, buttons = []) => {
+  const list = buttons.filter(Boolean);
+  return html`<li><span class="k">${key}</span><div class="w">${words}${list.length ? html`<div class="btns">${list}</div>` : ""}</div></li>`;
+};
+// The grader scores an article first seen more than 21 days after its date low. One added by hand is first seen that moment.
+const oldWords = (r) => (Date.parse(r.item_seen) - Date.parse(r.item_published) > 21 * 24 * HOUR
+  ? ` Its page is dated ${r.item_published.slice(0, 10)}, and news more than three weeks old usually gets a low grade.` : "");
+// Whether Zenith's grade stands on the headline: asked of the article as it is now, whichever request brought its text. A grader that
+// opened the page itself has read more. Before the grade it is said of an added article only: the page of a collected one may still be read.
+const headlineOnly = (r) => (r.item_text === "none" || r.item_text === "summary") && (r.item_state === "graded" ? r.read_source !== 1 : added(r));
+
+function articleLine(cur, vctx, b) {
+  const r = cur.request, now = vctx.now, at = standing(r), mine = isNum(r.want_score), regrade = isNum(r.score);
+  const words = [];
+  let bare = false; // the two grades alone, without a full stop
+  if (at === "graded") {
+    const its = isNum(r.score) ? r.score : cur.on?.score;
+    if (cur.on?.copy || !isNum(r.score)) words.push(html`Zenith already had this news${isNum(its) ? html`, graded <b class="z">${its}</b>` : ""}.${mine ? html` <b class="y">You said ${r.want_score}.</b>` : ""}`);
+    else { words.push(html`<b class="z">Zenith ${its}</b>${mine ? html`, <b class="y">you ${r.want_score}</b>` : ". You gave no grade."}`); bare = mine; }
+    if (r.state === "stuck") words.push(" Zenith could not grade it again, so the earlier grade stays.");
+    if (headlineOnly(r)) words.push(r.item_text === "summary" ? " Graded on the headline and a short summary only." : " Graded on the headline only.");
+  } else if (at === "waiting") {
+    if (regrade) words.push(html`<b class="z">Zenith ${r.score}</b>${mine ? html`, <b class="y">you ${r.want_score}</b>` : ""} until the new grade is in. `);
+    else if (mine) words.push(html`<b class="y">You said ${r.want_score}.</b> `);
+    words.push(isLate(r, now) ? RUNNING_LATE : html`${regrade ? "New grade" : "Zenith’s grade"}: ${byWords(gradeBy(r), now)}.`);
+    if (headlineOnly(r)) words.push(" Zenith has only its headline.");
+  } else if (at === "stuck") words.push(html`<b>Not graded.</b> ${stuckWords(cur.stuck)}`);
+  else if (at === "moving") words.push(reasonOf("covered")[1]);
+  if (cur.sent && !vctx.readsTexts) words.push(" Your text is saved, but Zenith’s grader does not read sent texts yet.");
+  else if (headlineOnly(r) && vctx.readsTexts) words.push(" Paste the text to have all of it read.");
+  words.push(oldWords(r));
+  const noLink = added(r) && !r.url;
+  if (noLink) words.push(extendMode(vctx.env) === "off" ? " It has no link yet." : " Add the link, or the website’s address, for example example.com, and Zenith can follow that site.");
+  if (bare && words.slice(1).some(Boolean)) words.splice(1, 0, ".");
+  return line("Article", words, [b.grade, headlineOnly(r) && vctx.readsTexts ? b.text : "", noLink ? b.link : ""]);
 }
 
-const otherForm = () => html`<h2>Something else?</h2><form method="post" action="${ASK_PATH}"><label>What you need<select name="kind"><option value="source">More news like this</option><option value="list">Change my list</option><option value="question">A question</option></select></label><label>In your words<textarea name="input" rows="2" maxlength="${ASK_MAX.input}" placeholder="For example: more on port automation orders" required></textarea></label><button type="submit" class="go">Send</button></form>`;
+// The search for more like it: ASK_EXTEND on only. One article has one search, whichever request started it.
+function searchLines(cur, vctx, b) {
+  const r = cur.request, now = vctx.now, s = cur.search, state = s?.state ?? (r.keep_finding ? "finding" : null);
+  const its = s && s.request_id !== r.id ? s.request_id : r.id;
+  if (state === null) return line("Source", "Not looking for more news like this.", [b.find(r.id, "Keep finding news like this")]);
+  if (state === "low") return line("Source", `${isNum(r.want_score) && r.want_score < 40 ? `You graded this ${r.want_score}, so` : "Your grade is under 40, so"} Zenith is not looking for more like it.`, [b.find(its, "Look anyway")]);
+  if (state === "undone") return line("Source", "The search for more like this was ended.");
+  if (state === "nothing") return line("Source", "No place with similar news was found.");
+  if (state === "live") return line("Source", "Following a place with similar news.");
+  if (state === "waiting") return line("Source", "The places with similar news cannot be read yet. We try again every week.");
+  const from = Date.parse(s?.made_at ?? r.created_at), due = byFive(Math.max(from, standing(r) === "waiting" ? queued(r) : 0) + GRADE + AFTER), last = byFive(from + 6 * HOUR);
+  const when = now < due ? `Looking now, normally by ${clock(due, now)}.` : now < last ? `Still looking. It starts by ${clock(last, now)} either way.` : "Still looking. Nothing is lost.";
+  return html`${line("Source", `${when} It counts from ${clock(Date.parse(r.created_at), now)}, when you pressed Send.`)}${line("Words", now < due ? `Chosen with the source, normally by ${clock(due, now)}.` : "Chosen with the source.")}`;
+}
 
-const againForm = (r) => html`<form method="post" action="${ASK_PATH}">${hidden("grade", r.id)}<button type="submit" class="lnk">Ask Zenith to grade it again</button></form>`;
+// What became of the grade and the reasons (ask-learned.js): the sentence for each code.
+function learnedWords(cur, now) {
+  const r = cur.request, l = cur.learned, you = r.want_score, had = l.copy ? `Zenith already had this news, graded ${l.score}. ` : "";
+  switch (l.code) {
+    case "none": return "You gave no grade and no reason, so there is nothing to learn from yet.";
+    case "reasons": return "Your reasons are kept as an example.";
+    case "later": return l.trial ? "Saved. Your grader starts using it when your grade-number trial is over." : "Saved. Zenith’s grader does not use it yet.";
+    case "off": return "Not used yet.";
+    case "newer": return `${l.by} is about the same article and newer, so the grade there counts.`;
+    case "wait": return standing(r) === "waiting" && now < gradeBy(r) + AFTER ? `Normally by ${clock(gradeBy(r) + AFTER, now)}.` : "After Zenith’s grade.";
+    case "no_score": return "Kept as an example. Zenith has no grade to compare it with.";
+    case "old": return "Kept as an example only, because the article was over three weeks old.";
+    case "headline": return cur.readsTexts ? "Kept as an example. Paste the text and it counts as a correction." : "Kept as an example, because Zenith’s grader read only the headline.";
+    case "filing": return `Normally by ${clock(byFive(now + 5 * MIN), now)}.`;
+    case "card": return "You changed or removed this grade on its card, and the card is what counts.";
+    case "used": return had ? `${had}Your ${you} is used on that article from the next grading run.` : `Your ${you} is used from the next grading run.`;
+    case "over": return `Your ${you} was used for 30 days, and that time is over.`;
+    default: return `Kept as an example. Zenith’s ${l.score} is ${l.near ? "close to" : "in the same range as"} your ${you}.`;
+  }
+}
 
-// The open request: its answer, its card and the step it offers.
+// Not said of a sent text that the grader does not read (unread); of the page beside it, it is.
+const readWords = (r, unread) => (isNum(r.words_read) && (!unread || r.text_origin === "page") ? `Read ${Number(r.words_read).toLocaleString("en-US")} word${Number(r.words_read) === 1 ? "" : "s"}${unread ? " of its page" : { pasted: " of your text", pdf: " of your PDF" }[r.text_origin] || ""}.` : "");
+// Of a PDF only its text is ever stored.
+const keptWords = (cur) => (cur.pdf || String(cur.needs).startsWith("pdf_") ? "The PDF itself is not kept; your reasons and grade are." : cur.request.text_origin === "pdf" ? (cur.sent ? "The PDF’s text is kept, the PDF itself is not." : "The PDF itself is not kept; your reasons and grade are.") : "Nothing you sent is lost.");
+const asOf = (r, now) => html`<p class="hint">As of ${clock(now, now)} ET. <a href="${here(r.id)}">Check now</a></p>`;
+const CLOSE = "Nothing more to do. You can close this.";
+
+// The open request: what was read, its card, its lines and its buttons.
 function current(cur, vctx) {
-  const r = cur.request, n = `Number ${r.number}.`;
-  const card = cur.card ? itemCard(cur.card, { kind: r.pipeline === "aux" ? "aux" : "coverage", now: vctx.now, returnTo: here(r.id), grade: vctx.grade ?? null }) : "";
-  if (REVIEW.has(r.kind)) {
-    return r.state === "done" ? answer(`${r.number} is done.`, firstLine(r.input))
-      : answer(`Stored as ${r.number}.`, "This is not automatic yet. It goes on the Friday review, and you will see the result here.");
+  const r = cur.request, now = vctx.now, b = buttonsOf(cur, vctx), at = standing(r), mode = extendMode(vctx.env);
+  const card = cur.card ? itemCard(cur.card, { kind: r.pipeline === "aux" ? "aux" : "coverage", now, returnTo: here(r.id), grade: vctx.grade ?? null }) : "";
+  const buttons = (...list) => html`<div class="btns">${list.filter(Boolean)}</div>`;
+  if (at === "review") return html`${r.state === "done" ? answer(`${r.number} is done.`, firstLine(r.input)) : answer(`Saved as ${r.number}.`, `${companyWhen(vctx.env)} You asked for: ${firstLine(r.input)}`)}${buttons(b.another)}`;
+  if (at === "cancelled") return html`${answer(`${r.number} is cancelled.`, r.item_id ? "The article stays an ordinary card." : "")}${card}${buttons(b.another)}`;
+  if (at === "reading") {
+    return html`${answer(`Saved as ${r.number}. Still reading it.`, CLOSE)}<div class="panel"><ul class="lines">${line("Article", `Being read now, normally done by ${clock(byFive(Math.max(Date.parse(r.updated_at) + 5 * MIN, now)), now)}.`, [b.grade])}</ul></div>${asOf(r, now)}${buttons(b.another, b.cancel)}`;
   }
-  const said = isNum(r.want_score) ? `Your grade of ${r.want_score} is kept beside Zenith's, and is not shown to the grader.` : "";
-  if (r.kind === "miss") {
-    if (r.state === "stuck") return html`${answer(`Added as ${r.number}, but not graded.`, stuckWords(cur.stuck))}${card}`;
-    return r.item_state === "graded" ? html`${answer(`Added as ${r.number}, ${gradedWords(r)}.`, `${saidWords(r)} ${lateWords(r)}`.trim() || "It is in your list like any other article.")}${card}${againForm(r)}`
-      : html`${answer(`Added as ${r.number}. Waiting for a grade.`, ["Normally graded within the hour.", lateWords(r), said].filter(Boolean).join(" "))}${card}`;
+  if (at === "needs_text") {
+    // Where the grader does not read sent texts, a text alone is not enough.
+    const [head, todo, need] = needOf(cur.needs), more = !vctx.readsTexts && need.includes("text"), link = need.includes("link");
+    const what = more ? `${link ? `Add ${cur.needs === "x_post" ? "the link behind it" : "its link"}, or type its headline.` : "Type its headline."} A pasted text is saved, but Zenith’s grader does not read it yet.` : todo;
+    const first = more ? [...(link ? ["link"] : []), "title", "text"] : need;
+    const v = vctx.form?.request && vctx.form.body.do === "add_to" ? vctx.form.body : {};
+    const words = Object.fromEntries(first.slice(1).map((k) => [k, more && k === "text" ? "Its text" : { title: "Or its headline", text: "Or the text", link: "Or its link" }[k]]));
+    const rest = ["title", "text", "link", "pdf"].filter((k) => !first.includes(k));
+    return html`<div class="ans me" role="status"><b>${cur.pdf ? `${needOf(cur.pdf)[0]} ` : ""}${head}</b><p>${what}</p>
+${changeForm(r.id, "add_to", html`${first.map((k) => box(k, v, words))}<details${rest.some((k) => v[k]) ? html` open` : ""}><summary><u>Other ways to add it</u></summary>${rest.map((k) => box(k, v, { pdf: "PDF, up to 10 MB" }))}</details><button type="submit" class="go">Save</button>`)}</div>
+<p class="hint">Saved as ${r.number}${r.title || r.url ? html`: ${r.title || firstLine(r.url)}` : ""}. ${keptWords(cur)}</p>${buttons(b.grade, b.another, b.cancel)}`;
   }
-  if (r.kind === "grade") {
-    if (r.state === "stuck") return html`${answer("The earlier grade stays.", `Zenith could not grade it again. ${n}`)}${card}${againForm(r)}`;
-    return r.state === "done" ? html`${answer(`Graded again: ${isNum(r.score) ? r.score : "no number"}.`, `${saidWords(r)} ${n}`.trim())}${card}${againForm(r)}`
-      : html`${answer("Waiting for a new grade.", `Normally within the hour. The card keeps its grade until then. ${said} ${n}`.replace(/ {2}/, " "))}${card}`;
-  }
-  const a = r.answer;
-  if (a === "graded" || a === "waiting") {
-    const copy = r.url && r.item_url && hostOf(r.url) !== hostOf(r.item_url) ? "You sent another site's copy of the same story. " : cur.asked.by === "title" ? "Matched by its headline. "
-      : cur.asked.by === "near" ? "Matched by its address, which is nearly the one you sent. " : "";
-    return html`${answer(a === "graded" ? `${fromWords(r)}, ${gradedWords(r)}.` : "We have this, waiting for a grade.", `${copy}${a === "waiting" ? "Normally graded within the hour. " : ""}${n}`)}
-${card}${a === "graded" ? againForm(r) : ""}${cur.canAdd ? html`<details><summary>Not the same article? Add it</summary>${addForm(r, vctx.tickers)}</details>` : ""}`;
-  }
-  if (a === "filtered") {
-    const why = reasonOf(r.item_reason)[1];
-    if (cur.canAdd && r.item_reason === "covered") return html`${answer("You added this, but it is in neither list.", `${why} ${n}`)}${addForm(r, vctx.tickers)}`;
-    return cur.canAdd ? html`${answer("Zenith read this and left it out.", `${why} If it matters to you, add it and it is graded like any other article. ${n}`)}${addForm(r, vctx.tickers)}`
-      : answer("Zenith read this and left it out.", `${why} Paste the article's link to add it. ${n}`);
-  }
-  if (!r.url) return answer("Not collected.", `Zenith has no story with this headline in the last 30 days. Paste the article's link to add it. ${n}`);
-  const say = cur.asked.site ? "Zenith reads this site, so its filter may have left this out." : "Zenith does not have this story.";
-  const next = cur.asked.read === false && !r.title ? "It could not read the page: type the headline to add it." : "Add it and it is graded like any other article, normally within the hour.";
-  return html`${answer("Not collected.", `${say} ${next} ${n}`)}${cur.canAdd ? addForm(r, vctx.tickers) : ""}`;
+  // An answer from before one Send did it all, or an article on its way to a list.
+  if (at === "left") return html`${answer("Zenith read this and left it out.", `${reasonOf(r.item_reason)[1]} Send it again to add it.`)}${buttons(b.another, b.cancel)}`;
+  if (at === "none") return html`${answer("Not collected.", "Send it again to add it.")}${buttons(b.another, b.cancel)}`;
+
+  const read = readWords(r, cur.sent && !vctx.readsTexts), mine = r.kind === "miss" || added(r), from = hostOf(r.item_url), open = at === "waiting" || at === "moving";
+  const match = r.kind !== "miss" && (cur.asked.by === "title" || cur.asked.by === "near") ? (cur.asked.by === "title" ? "Matched by its headline." : "Matched by its address, which is nearly the one you sent.") : "";
+  const other = !mine && !match && r.url && from && hostOf(r.url) !== from ? "You sent another site’s copy of the same story." : "";
+  const head = mine ? `${at === "graded" ? `${r.number} is graded.` : at === "stuck" ? `${r.number} was not graded.` : `Saved as ${r.number}.`} ${read}`.trim()
+    : `Saved as ${r.number}. Zenith already had this${from ? `, from ${from}` : ""}.`;
+  const text = [match, other, !mine ? read : "", cur.pdf ? `${needOf(cur.pdf)[0]} Zenith went on without it.` : "", open ? CLOSE : ""].filter(Boolean).join(" ");
+  const soon = mode === "soon" && r.keep_finding ? html`<p class="hint">${cur.noise ? "Saved. With a grade under 40, Zenith will not look for more like it." : "Saved. Finding similar news starts in a few days, and this request is included."}</p>` : "";
+  const learned = line("Learned", learnedWords({ ...cur, readsTexts: vctx.readsTexts }, now), [isNum(r.want_score) ? b.forget : ""]);
+  return html`${answer(head, text, match ? html`<div class="btns">${b.not_same}</div>` : "")}${card}
+<div class="panel"><ul class="lines">${articleLine(cur, vctx, b)}${mode === "on" || cur.search?.state === "live" ? searchLines(cur, vctx, b) : ""}${learned}</ul></div>${soon}${asOf(r, now)}
+${buttons(b.another, added(r) ? b.company : "", added(r) ? b.all : headlineOnly(r) || !vctx.readsTexts ? "" : b.text, cur.search?.state === "live" ? "" : b.cancel)}`;
 }
 
 export async function askView(vctx) {
   if (vctx?.auth?.ok !== true) return denied("ask");
-  const param = vctx.url.searchParams.get("r");
+  const form = vctx.form ?? null, param = form ? form.request : vctx.url.searchParams.get("r");
   const id = /^\d{1,15}$/.test(param || "") ? Number(param) : null;
-  const { recent, current: cur } = await vctx.ask.page({ id, who: vctx.who });
-  const done = (body, status = 200) => ({ title: "Ask", active: "ask", body: html`<div class="ask">${body}</div>`, status });
-  if (param !== null && !cur) return done(html`${askBox()}${answer("No such request.", "Paste the link or the headline again.")}${requestList(recent, vctx.now)}`, 404);
-  if (!cur) return done(html`${askBox()}${requestList(recent, vctx.now)}${otherForm()}`);
-  // The box shows what was asked while its answer is open; after a step was taken it is empty, ready for the next one.
-  return done(html`${askBox(cur.request.kind === "find" ? cur.request.input : "")}${current(cur, vctx)}${
-    REVIEW.has(cur.request.kind) ? html`${otherForm()}${requestList(recent, vctx.now)}` : ""}`);
+  const { needs_you: needsYou, recent, current: cur } = await vctx.ask.page({ id, who: vctx.who, now: vctx.now });
+  const find = extendMode(vctx.env) !== "off";
+  const done = (body, status = 200) => ({ title: "Add news", active: "ask", body: html`<div class="ask">${form ? answer("Not saved.", form.error) : ""}${body}</div>`, status: form?.status ?? status });
+  const lists = html`${listForm(find, vctx.env)}${requestList("Your requests", recent, vctx.now)}`, waiting = requestList("Needs you", needsYou, vctx.now);
+  if (param && !cur) return done(html`${answer("No such request.", "Send the article again.")}${sendForm(vctx)}${waiting}${lists}`, 404);
+  if (cur) return done(current(cur, { ...vctx, readsTexts: textsOn(vctx.env) }));
+  // After a refusal the form stands first, with what was typed.
+  return done(form ? html`${sendForm(vctx, form.body.kind === "list" ? {} : form.body)}${waiting}${lists}` : html`${waiting}${sendForm(vctx)}${lists}`);
 }
