@@ -432,6 +432,7 @@ test("PA-15: what was learned, in words", async () => {
   assert.equal(await say({}, G), "Normally by 1:10 PM.");
   assert.equal(await say({}, G, { score: 60 }), "Normally by 12:10 PM.");
   assert.equal(await say({}, { ...G, input: `${STORY} ${U}` }, { net: web({}), score: 60 }), "Kept as an example. Paste the text and it counts as a correction.");
+  assert.equal(await say({ ASK_TEXT: "off" }, { ...G, input: `${STORY} ${U}` }, { net: web({}), score: 60 }), "Kept as an example, because Zenith's grader read only the headline.");
   assert.equal(await say({}, G, { net: story({ published: new Date(NOW - 30 * 24 * HOUR).toISOString() }), score: 60 }), "Kept as an example only, because the article was over three weeks old.");
   // Its grade on the article's card.
   const filed = (label = "too_low", more = async () => {}) => async (w, id, item) => {

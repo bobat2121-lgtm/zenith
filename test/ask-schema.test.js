@@ -78,4 +78,5 @@ test("SC-3: 0062 only adds: ten columns, six indexes and four tables; a stored r
   assert.match(plan("SELECT id FROM ask_requests WHERE read_state = 'reading' AND updated_at <= 'a'"), /INDEX ask_requests_reading/);
   assert.match(plan("SELECT id FROM ask_requests WHERE read_state = 'ok' AND item_id IS NULL AND cancelled_at IS NULL"), /INDEX ask_requests_loose/);
   assert.match(plan("SELECT id FROM ask_requests WHERE pipeline = 'aux' AND item_id = 3"), /INDEX ask_requests_item/);
+  assert.match(plan("SELECT id FROM ask_requests WHERE want_score IS NOT NULL AND label_id IS NULL AND cancelled_at IS NULL AND pipeline IN ('coverage', 'aux') AND item_id IS NOT NULL"), /INDEX ask_requests_unfiled/);
 });
