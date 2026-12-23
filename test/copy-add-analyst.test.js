@@ -5,30 +5,31 @@ import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { REPO, freeMinute, jsonText, openCopy } from "../scripts/copy/common.mjs";
+import { REPO, TEST_COPIES, freeMinute, jsonText, openCopy } from "../scripts/copy/common.mjs";
 import { addAnalyst, main } from "../scripts/copy/add-analyst.mjs";
 import { publish } from "../scripts/copy/publish.mjs";
 import { deployFeed } from "../scripts/feed/deploy.mjs";
 import { OPS_DB, deployOps } from "../scripts/ops/build.mjs";
 import { COMMIT, besideCopies, buildStep, cloud, ioFor, repo } from "./helpers/copy-cloud.js";
-import { SHARED, dropTemp, editJson, tempDir } from "./helpers/copies.js";
+import { dropTemp, editJson, opsIn, tempDir } from "./helpers/copies.js";
 
 after(dropTemp);
 const T0 = Date.parse("2026-12-20T00:00:00Z");
 const FIXTURE = join(REPO, "test", "fixtures", "copies", "a00");
 
-// An empty folder for a copy beside everything else. seen: how the checks were asked for. o.time moves with every sleep.
+// An empty folder for a copy beside everything else, an analyst's under a name, which nothing may say. seen: how the checks were asked for. o.time moves with every sleep.
 function place(copy = "a07", { faults, hold, lists = true } = {}) {
-  const parent = tempDir(), folder = join(parent, copy), c = cloud({ faults }), beside = besideCopies(c, { hold });
+  const parent = tempDir(), ops = opsIn(parent), folder = TEST_COPIES.includes(copy) ? join(ops, copy) : join(parent, "TExample"), c = cloud({ faults }), beside = besideCopies(c, { hold });
   mkdirSync(folder);
-  writeFileSync(join(parent, "shared.local.json"), jsonText(SHARED));
   const o = { ...beside, c, parent, folder, copy, time: T0, seen: [], ask: async () => ({ passed: 1, failed: 0, results: [] }) };
   o.putLists = () => { for (const f of ["sources.json", "rubric"]) cpSync(join(FIXTURE, f), join(folder, f), { recursive: true }); };
   if (lists) o.putLists();
   o.options = { newsMonitor: o.newsMonitor, feedConfig: o.feedConfig, repo, now: () => o.time, build: (opened) => buildStep(opened)(),
     ask: async (opened) => { o.seen.push([opened.config.paused === true, opened.config.switches.GRADER_FIRE === "on"]); return o.ask(opened); }, watch: (ops, io) => deployOps(ops, io, { committed: () => COMMIT }) };
   o.io = (over = {}) => { const io = ioFor(c, { sleep: async (ms) => { o.time += ms; o.onSleep?.(); }, ...over }); o.lines = io.lines; return io; };
-  o.go = async (stage = "create", over) => { c.calls.length = 0; await addAnalyst({ copy, folder, stage }, o.io(over), o.options); return o.lines; };
+  o.go = async (stage = "create", over) => { c.calls.length = 0; const io = o.io(over);
+    try { await addAnalyst({ copy, folder, stage }, io, o.options); } catch (e) { io.log(e.message); throw e; } finally { assert.doesNotMatch(io.lines.join("\n"), /TExample/i); }
+    return o.lines; };
   o.config = () => openCopy({ copy, folder }, { needSources: false }).config;
   o.ops = () => c.dbs.get(OPS_DB).db;
   o.mode = () => o.ops().rows("SELECT mode FROM ops_targets WHERE target = ?", copy)[0]?.mode ?? null;
@@ -53,7 +54,7 @@ test("a new analyst: one command, in the one order, ends with a watched copy and
   assert.equal(o.mode(), null, "no row: dry");
   assert.ok(existsSync(join(o.folder, "packs", "20261220T000000Z", "from", "sources.json")));
   for (const l of [`      npx wrangler@4.169.1 secret put GRADER_FIRE_URL --name ${worker}`, `      npx wrangler@4.169.1 secret put GRADER_FIRE_TOKEN --name ${worker}`]) assert.ok(said.some((s) => s.trim() === l.trim()), l);
-  assert.ok(said.some((l) => l.includes(`ZENITH_COPY=${worker}, ZENITH_API=${origin};`)) && said.some((l) => l.includes("--from=grading --apply")) && said.some((l) => l.includes("code.mjs --copy=a07")));
+  assert.ok(said.some((l) => l.includes(`ZENITH_COPY=${worker}, ZENITH_API=${origin};`)) && said.some((l) => l.includes("--from=grading --apply")) && said.some((l) => l.includes(`code.mjs --copy=a07 --folder="a07's folder"`)));
   const secrets = JSON.parse(readFileSync(join(o.folder, "secrets.local.json"), "utf8"));
   for (const v of Object.values(secrets)) assert.ok(!said.join("\n").includes(v) && !readFileSync(join(o.folder, "steps.jsonl"), "utf8").includes(v));
   assert.deepEqual([(await o.go())[0], o.done()], ["a07: every step was done before", []], "again: nothing but the owner's list");
@@ -88,7 +89,7 @@ test("a run that stopped goes on after its last finished step, and from the pool
 
 test("once its checks have passed, a changed list goes through publish only: an edit during them or before the last step is not taken", async () => {
   let broken = true;
-  const o = place("a07", { faults: { deploy: (args, cwd) => (broken && /[\\/]ops[\\/]/.test(cwd) ? { status: 1, stdout: "", stderr: "upload failed" } : null) } });
+  const o = place("a07", { faults: { deploy: (args, cwd) => (broken && /[\\/]zenith-ops[\\/]out/.test(cwd) ? { status: 1, stdout: "", stderr: "upload failed" } : null) } });
   o.ask = async () => { o.cut(); return { passed: 1, failed: 0, results: [] }; };
   o.cut = () => editJson(join(o.folder, "sources.json"), (l) => { l.rows = l.rows.filter((r) => r.entity !== "example_kites"); });
   await assert.rejects(o.go(), /upload failed/);
@@ -267,13 +268,14 @@ test("an analyst's copy waits while the feed serves the test copies only; a new 
   const beside = (copy, tick) => { mkdirSync(join(o.parent, copy)); writeFileSync(join(o.parent, copy, "copy.json"), jsonText({ copy, tick_offset_min: tick })); };
   const next = join(o.parent, "a50");
   mkdirSync(next);
-  assert.equal(freeMinute(next), 2);
+  assert.equal(freeMinute({ copy: "a50", folder: next }), 2);
+  assert.throws(() => freeMinute({ copy: "a07", folder: next }), /two folders are a07's/, "before anything is written there");
   beside("a10", 2); beside("a11", 4);
-  assert.equal(freeMinute(next), 3);
+  assert.equal(freeMinute({ copy: "a50", folder: next }), 3);
   beside("a12", 3);
-  assert.equal(freeMinute(next), 1, "all taken: the fewest");
+  assert.equal(freeMinute({ copy: "a50", folder: next }), 1, "all taken: the fewest");
   beside("a13", 1);
-  assert.equal(freeMinute(next), 2);
+  assert.equal(freeMinute({ copy: "a50", folder: next }), 2);
 });
 
 test("a changed feed: what the feed's own deploy sets is what both commands ask; a test copy runs meanwhile, an analyst's waits for the second deploy", async () => {

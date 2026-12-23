@@ -5,7 +5,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, write
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { REPO, openCopy, jsonText } from "../../scripts/copy/common.mjs";
+import { OPS_FOLDER, REPO, openCopy, jsonText } from "../../scripts/copy/common.mjs";
 import { buildSources, keyAccountsOf } from "../../scripts/copy/gen-sources.mjs";
 import { buildCopy } from "../../scripts/copy/build.mjs";
 import { hookJsonImports } from "./worker-env.js";
@@ -35,12 +35,18 @@ export function worktreeFiles() {
   return { ...cached };
 }
 
-// A fixture's folder in a temporary place, with its out/pool-rows.json. edit(dir) changes it first.
-export function copyFolder(copy, { edit, sources = true, parent } = {}) {
-  const dir = join(parent ?? tempDir(), copy);
-  cpSync(join(FIXTURES, copy), dir, { recursive: true });
-  const shared = join(dir, "..", "shared.local.json");
+// zenith-ops in a temporary place, with the owner's shared.local.json. -> its path
+export function opsIn(parent) {
+  const ops = join(parent, OPS_FOLDER), shared = join(ops, "shared.local.json");
+  mkdirSync(ops, { recursive: true });
   if (!existsSync(shared)) writeFileSync(shared, jsonText(SHARED));
+  return ops;
+}
+// A fixture's folder in a temporary place, with its out/pool-rows.json: in zenith-ops, as a made-up copy's is, or beside
+// it under a name, as an analyst's. edit(dir) changes it first. from: another copy's fixture, which edit makes this one's.
+export function copyFolder(copy, { edit, sources = true, parent = tempDir(), name, from = copy } = {}) {
+  const ops = opsIn(parent), dir = name ? join(parent, name) : join(ops, copy);
+  cpSync(join(FIXTURES, from), dir, { recursive: true });
   edit?.(dir);
   if (sources) writePool(copy, dir);
   return dir;
@@ -56,8 +62,8 @@ export function writePool(copy, dir) {
 export const editJson = (file, fn) => { const v = JSON.parse(readFileSync(file, "utf8")); const r = fn(v) ?? v; writeFileSync(file, jsonText(r)); };
 
 // A folder with a finished build. -> { copy, folder, opened, manifest, dir }
-export async function builtCopy(copy, { files = {}, empty = false, edit, parent, commit = COMMIT } = {}) {
-  const folder = copyFolder(copy, { edit, parent, sources: !empty });
+export async function builtCopy(copy, { files = {}, empty = false, edit, parent, name, from, commit = COMMIT } = {}) {
+  const folder = copyFolder(copy, { edit, parent, name, from, sources: !empty });
   if (empty) rmSync(join(folder, "rubric"), { recursive: true, force: true });
   const opened = openCopy({ copy, folder });
   const { manifest, notes } = await buildCopy(opened, { files: { ...worktreeFiles(), ...files }, commit, empty });

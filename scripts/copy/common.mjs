@@ -1,7 +1,7 @@
 // What the copy scripts share: their arguments, the copy's folder and its checks, the fence around the main Zenith,
 // the switch list, and the one way they reach Wrangler.
 //
-// A copy's folder (--folder) lives outside every repo:
+// A copy's folder (--folder) lives outside every repo, under any name, and zenith-ops lies beside it (topOf, below):
 //   copy.json            { copy, worker, origin, core_db_id, mirror_db_id, tick_offset_min, switches: { NAME: value }, paused }
 //                        paused (true, or left out): made and running, and nobody's yet (add-analyst.mjs --paused)
 //   sources.json         { rows: [...] }            the single list of sources (gen-sources.mjs)
@@ -61,7 +61,7 @@ export function parseArgs(argv, { values = [], flags = [] } = {}) {
     const name = m?.[1];
     if (name && m[2] !== undefined && ["copy", "folder", ...values].includes(name)) out[name] = m[2];
     else if (name && m[2] === undefined && flags.includes(name)) out[name] = true;
-    else throw new Stop(`unknown argument ${a}`);
+    else throw new Stop(`unknown argument ${name ? `--${name}` : "without --<name>="}`); // its value may be a folder
   }
   return out;
 }
@@ -116,9 +116,8 @@ export function openFolder({ copy, folder } = {}) {
   if (!COPY_RE.test(copy ?? "")) throw new Stop("--copy=<id> is required, such as --copy=a00");
   if (!folder) throw new Stop("--folder=<dir> is required");
   const dir = resolve(folder);
-  if (!existsSync(dir)) throw new Stop(`no folder ${dir}`);
-  const tree = gitTreeOf(dir);
-  if (tree) throw new Stop(`--folder is inside the git work tree ${tree}; a copy's folder stays outside every repo`);
+  if (!existsSync(dir)) throw new Stop("--folder names no folder that is there");
+  if (gitTreeOf(dir)) throw new Stop("--folder is inside a git work tree; a copy's folder stays outside every repo");
   return dir;
 }
 
@@ -133,6 +132,54 @@ export function openCopy({ copy, folder } = {}, { needSources = true } = {}) {
   return { copy, folder: dir, config, sources: needSources ? readJson(join(dir, "sources.json"), "sources.json")?.rows : undefined };
 }
 
+// --- Where the copies are -----------------------------------------------------------------------------------------
+// One private folder, the top, holds every copy's folder. An analyst's may have any name; the id is the one in its
+// copy.json. Beside them lies zenith-ops: the alarm checker's folder (scripts/ops/build.mjs), which also holds
+// shared.local.json (secrets.mjs) and the folders of the made-up copies. A folder one level deeper, such as
+// zenith-ops/closed/<id>/, is not counted.
+export const OPS_FOLDER = "zenith-ops";
+
+// The top, from a copy's folder or from zenith-ops itself.
+export function topOf(folder) {
+  const own = realpathSync.native(folder), above = dirname(own);
+  const top = basename(above) === OPS_FOLDER ? dirname(above) : above;
+  if (!existsSync(join(top, OPS_FOLDER))) throw new Stop(`there is no ${OPS_FOLDER} folder beside the copies' folders`);
+  return top;
+}
+export const opsFolderOf = (folder) => join(topOf(folder), OPS_FOLDER);
+
+const twice = (copy) => new Stop(`two folders are ${copy}'s by their copy.json: every copy has one. If one was copied from the other, put its copy.json right`);
+// Every copy there is, by id: [{ copy, folder, config, deployed }]. deployed: it was at least once (deploys.jsonl).
+export function copiesUnder(top) {
+  const found = new Map();
+  for (const at of [top, join(top, OPS_FOLDER)]) for (const name of readdirSync(at)) {
+    const folder = join(at, name);
+    if (!existsSync(join(folder, "copy.json"))) continue;
+    let config;
+    // Say whose file is wrong, but never the name of a folder that is not an id.
+    try { config = readCopyJson(folder); } catch (e) { throw e instanceof Stop ? new Stop(`${COPY_RE.test(name) ? folderOf(name) : "a folder beside the copies' that is not named after an id"}: ${e.message}`) : e; }
+    if (found.has(config.copy)) throw twice(config.copy);
+    found.set(config.copy, { copy: config.copy, folder, config, deployed: existsSync(join(folder, "deploys.jsonl")) });
+  }
+  return [...found.values()].sort((a, b) => (a.copy < b.copy ? -1 : 1));
+}
+// The others, from one copy's folder, which may hold no copy.json yet.
+export function copiesBeside({ copy, folder }) {
+  const own = realpathSync.native(folder), others = copiesUnder(topOf(folder)).filter((c) => c.folder !== own);
+  if (others.some((c) => c.copy === copy)) throw twice(copy);
+  return others;
+}
+
+// An analyst's folder can bear their name, so nothing that is printed or logged holds its path or the last part of it:
+// "a01's folder" stands there. runScript puts all that a script says through this.
+export const folderOf = (copy) => `${copy}'s folder`;
+export function hideFolder(text, { copy, folder }) {
+  const parts = resolve(folder).split(/[\\/]+/).map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  const all = (re) => new RegExp(`${re}(?![\\p{L}\\p{N}])`, "giu");
+  const out = String(text ?? "").replace(all(parts.join("[\\\\/]+")), folderOf(copy));
+  return COPY_RE.test(basename(resolve(folder))) ? out : out.replace(all(`(?<![\\p{L}\\p{N}])${parts.at(-1)}`), folderOf(copy));
+}
+
 // --- The copies beside this one -----------------------------------------------------------------------------------
 // sec.gov takes 10 requests a second from everyone together; the main Zenith sends one every 150 ms, and the source
 // pool one every 2 seconds.
@@ -141,29 +188,23 @@ export const MAIN_SEC_GAP_MS = 150;
 export const POOL_SEC_GAP_MS = 2000;
 export const COPY_SEC_GAP_MS = 5000;
 
-// The copies in the folder above, this one included, as { copy, gap, offset }. deployed: of the others, only those that
-// were ever deployed (deploys.jsonl).
-function neighbours({ folder, config }, deployed) {
+// Every copy, this one first, as { copy, gap, offset }. deployed: of the others, only those that were ever deployed.
+function neighbours({ copy, folder, config }, deployed) {
   const gapOf = (c) => Number(c.switches.SEC_GAP_MS ?? COPY_SEC_GAP_MS);
-  const all = [{ copy: config.copy, gap: gapOf(config), offset: config.tick_offset_min }];
-  const above = dirname(folder);
-  for (const name of readdirSync(above).filter((n) => COPY_RE.test(n) && n !== basename(folder))) {
-    if (!existsSync(join(above, name, "copy.json")) || (deployed && !existsSync(join(above, name, "deploys.jsonl")))) continue;
-    let c;
-    // This copy's own copy.json was read before: say whose file is wrong.
-    try { c = readCopyJson(join(above, name)); } catch (e) { throw e instanceof Stop ? new Stop(`the copy beside this one in folder ${name}: ${e.message}`) : e; }
+  const all = [{ copy, gap: gapOf(config), offset: config.tick_offset_min }];
+  for (const { config: c } of copiesBeside({ copy, folder }).filter((o) => o.deployed || !deployed)) {
     // A folder made from another copy's: a deploy would replace that copy's Worker.
-    if (c.worker && c.worker === config.worker) throw new Stop(`copy.json names the Worker of ${name}: every copy has its own. If this folder was copied from ${name}'s, take worker out here`);
-    if (c.copy !== config.copy) all.push({ copy: c.copy, gap: gapOf(c), offset: c.tick_offset_min });
+    if (c.worker && c.worker === config.worker) throw new Stop(`copy.json names the Worker of ${c.copy}: every copy has its own. If this folder was copied from ${c.copy}'s, take worker out here`);
+    all.push({ copy: c.copy, gap: gapOf(c), offset: c.tick_offset_min });
   }
   return all;
 }
 // Stops when the SEC rate of everyone together would pass the limit, or the tick minute is another copy's.
 export const checkNeighbours = (opened, { deployed = false } = {}) => checkRoom(neighbours(opened, deployed));
-// A tick minute for a new copy in this folder, which has no copy.json yet: the first that no other copy has, or, from the
+// A tick minute for a new copy, whose folder has no copy.json yet: the first that no other copy has, or, from the
 // fifth copy on, the one that the fewest have.
-export function freeMinute(folder) {
-  const used = neighbours({ folder, config: { copy: null, worker: null, switches: {}, tick_offset_min: null } }, false).map((c) => c.offset);
+export function freeMinute({ copy, folder }) {
+  const used = neighbours({ copy, folder, config: { worker: null, switches: {}, tick_offset_min: null } }, false).map((c) => c.offset);
   const count = (o) => used.filter((u) => u === o).length;
   return [1, 2, 3, 4].reduce((a, b) => (count(b) < count(a) ? b : a));
 }
@@ -322,9 +363,9 @@ export const scrub = (text) => String(text ?? "").replace(/[A-Za-z0-9_-]{40,}/g,
 const lastLines = (r) => scrub(`${r.stderr}\n${r.stdout}`).split("\n").map((l) => l.trim()).filter(Boolean).slice(-6).join(" | ");
 const shown = (a) => (/^[\w@%+=:,./\\{}-]+$/.test(a) ? a : `"${a.replace(/"/g, '\\"')}"`);
 
-// One copy's Wrangler. Without apply it prints each command and answers null, and nothing runs. It only ever runs
-// inside the copy's out/ folder: in the build's worker/ folder, whose config names this copy alone, or, with noBuild, in
-// out/ itself, where there is no config. Every command there names its database or Worker in full.
+// One copy's Wrangler; ctx holds the copy's id and folder. Without apply it prints each command and answers null, and nothing
+// runs. It only ever runs inside the copy's out/ folder: in the build's worker/ folder, whose config names this copy alone,
+// or, with noBuild, in out/ itself, where there is no config. Every command there names its database or Worker in full.
 export function wranglerFor(ctx, io, { noBuild = false } = {}) {
   const main = mainValues();
   const out = join(ctx.folder, "out");
@@ -335,9 +376,9 @@ export function wranglerFor(ctx, io, { noBuild = false } = {}) {
     }
     const inside = relative(out, cwd);
     if (inside.startsWith("..") || resolve(out, inside) !== resolve(cwd)) throw new Stop("wrangler runs only inside the copy's out/ folder");
-    if (!io.apply) { io.log(`  [${join("out", inside).split(sep).join("/")}] wrangler ${args.map(shown).join(" ")}`); return null; }
+    if (!io.apply) { io.log(`  [${join("out", inside).split(sep).join("/")}] wrangler ${hideFolder(args.map(shown).join(" "), ctx)}`); return null; }
     const r = (io.run ?? runCommand)(args, { cwd });
-    if (r.status !== 0 && !mayFail) throw new Stop(`wrangler ${args.slice(0, 3).join(" ")} failed: ${lastLines(r)}`);
+    if (r.status !== 0 && !mayFail) throw new Stop(`wrangler ${args.slice(0, 3).join(" ")} failed: ${hideFolder(lastLines(r), ctx)}`);
     return r;
   };
 }
@@ -448,13 +489,17 @@ export function compareLive(wrangler, version, { copy, config, vars, list }) {
 
 // --- Running a script ---------------------------------------------------------------------------------------------
 const real = (p) => { try { return realpathSync(p); } catch { return resolve(p); } };
-// Runs main(argv, io) when the module is the command itself. -> exit code 1 and one line on a refusal.
+// Runs main(argv, io) when the module is the command itself. -> exit code 1 and one line on a refusal. Nothing it says
+// names a copy's folder, whoever wrote the words: an error of Node or of a program it started holds full paths.
 export async function runScript(url, main) {
   if (!process.argv[1] || real(process.argv[1]) !== real(fileURLToPath(url))) return;
-  const io = { log: (l) => console.log(l), fetch: globalThis.fetch, sleep: (ms) => new Promise((ok) => setTimeout(ok, ms)) };
+  const given = (name) => process.argv.findLast((a) => a.startsWith(`--${name}=`))?.slice(name.length + 3);
+  const folders = [["copy", "folder"], ["with", "with-folder"]].map(([c, f]) => ({ copy: given(c), folder: given(f) })).filter((x) => x.copy && x.folder);
+  const plain = (text) => folders.reduce(hideFolder, String(text));
+  const io = { log: (l) => console.log(plain(l)), fetch: globalThis.fetch, sleep: (ms) => new Promise((ok) => setTimeout(ok, ms)) };
   try { process.exitCode = await main(process.argv.slice(2), io); }
   catch (e) {
-    console.error(e instanceof Stop ? `stopped: ${e.message}` : scrub(e?.stack || e));
+    console.error(plain(e instanceof Stop ? `stopped: ${e.message}` : scrub(e?.stack || e)));
     process.exitCode = 1;
   }
 }

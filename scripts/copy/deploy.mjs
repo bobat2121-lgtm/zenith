@@ -2,7 +2,7 @@
 //   node scripts/copy/deploy.mjs --copy=<id> --folder=<dir> [--apply]
 // Without --apply it checks the build and prints the commands; nothing runs. With it, in this order:
 //   1. the build is exactly what its manifest says, its commit is on origin/main (git fetch first), and the copy's SEC
-//      rate and tick minute fit beside the main Zenith and every copy in the folder above that was ever deployed;
+//      rate and tick minute fit beside the main Zenith and every other copy that was ever deployed;
 //   2. both databases are sealed as this copy's and have no migration waiting;
 //   3. the live version is noted; no variable of the build is also a live secret; a copy that has a rubric never gets
 //      a build without one;

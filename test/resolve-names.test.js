@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { jsonText } from "../scripts/copy/common.mjs";
 import { URLS, companiesOf, insiderBuys, linesOf, main, marketValue, match, plainName, shareCount, yearlyRevenue } from "../scripts/copy/resolve-names.mjs";
-import { SHARED, copyFolder, dropTemp, tempDir } from "./helpers/copies.js";
+import { SHARED, copyFolder, dropTemp, opsIn, tempDir } from "./helpers/copies.js";
 
 after(dropTemp);
 const LIST = { fields: ["cik", "name", "ticker", "exchange"], data: [
@@ -106,9 +106,8 @@ test("the command: names.json, the marks in sources.json, short lines, and exit 
 });
 
 test("the command: it needs no copy.json, takes another list, and a refusal of sec.gov writes nothing", async () => {
-  const above = tempDir(), folder = join(above, "a00"), list = join(above, "list.txt");
+  const above = opsIn(tempDir()), folder = join(above, "a00"), list = join(above, "list.txt");
   mkdirSync(folder);
-  writeFileSync(join(above, "shared.local.json"), jsonText(SHARED));
   await assert.rejects(run(folder, web()), /names\.txt is missing/);
   writeFileSync(list, "# nothing\n");
   await assert.rejects(run(folder, web(), `--list=${list}`), /holds no name/);

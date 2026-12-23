@@ -164,7 +164,7 @@ export async function main(argv, io) {
   const args = parseArgs(argv, { values: ["list"] });
   const folder = openFolder(args);
   const file = args.list ? resolve(args.list) : join(folder, "names.txt");
-  if (!existsSync(file)) throw new Stop(`no list of names: ${args.list ? file : "names.txt is missing"}`);
+  if (!existsSync(file)) throw new Stop(`no list of names: ${args.list ? "the file of --list" : "names.txt"} is missing`);
   const lines = linesOf(readFileSync(file, "utf8"));
   if (!lines.length) throw new Stop("the list holds no name");
   const now = (io.now ?? Date.now)();

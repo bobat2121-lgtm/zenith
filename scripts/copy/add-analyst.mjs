@@ -30,9 +30,9 @@
 // passed there is a good set, and changed lists go live with publish.mjs only. A stage that is complete is not done again,
 // except from grading, which a test copy goes through before each test. A copy that was made paused and then started is made:
 // the command without --from does nothing in it. --paused is for a copy that the pool does not collect for yet.
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { REPO, Stop, TEST_COPIES, WRANGLER, d1, dbNames, freeMinute, graderEnv, jsonOf, jsonText, listFiles, openCopy, openFolder, parseArgs, runScript, sha256, workerName, wranglerFor } from "./common.mjs";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { REPO, Stop, TEST_COPIES, WRANGLER, d1, dbNames, folderOf, freeMinute, graderEnv, jsonOf, jsonText, listFiles, openCopy, openFolder, opsFolderOf, parseArgs, runScript, sha256, workerName, wranglerFor } from "./common.mjs";
 import { buildFromCommit } from "./build.mjs";
 import { firstDeploy, prepare, saveConfig } from "./create.mjs";
 import { writeSources } from "./gen-sources.mjs";
@@ -56,7 +56,7 @@ const start = (x) => new Date(x.now()).toISOString();
 
 const PREPARE = (paused) => ["prepare", "copy.json, two databases, tokens, phone keys, address", async (x) => {
   const file = join(x.folder, "copy.json");
-  if (!existsSync(file)) writeFileSync(file, jsonText({ copy: x.copy, tick_offset_min: freeMinute(x.folder), ...(paused ? { paused } : {}) }));
+  if (!existsSync(file)) writeFileSync(file, jsonText({ copy: x.copy, tick_offset_min: freeMinute(x), ...(paused ? { paused } : {}) }));
   const opened = x.open({ needSources: false });
   if (paused && !opened.config.paused) { opened.config.paused = true; saveConfig(opened); }
   await prepare(opened, x.io);
@@ -77,9 +77,7 @@ const CHECK = (keep) => ["check", "wait for the first news, then every check", a
   if (keep) savePack(opened, x.now());
 }];
 const WATCH = (mode) => ["watch", mode === "off" ? "zenith-ops, with this copy switched off" : "zenith-ops, which watches this copy and tells no one yet", async (x) => {
-  const ops = join(dirname(x.folder), "ops");
-  mkdirSync(ops, { recursive: true });
-  x.watch(openOps(ops), x.io);
+  x.watch(openOps(opsFolderOf(x.folder)), x.io);
   if (mode === "off") setAlarms(x, "off");
 }];
 
@@ -170,19 +168,19 @@ function finished(folder, stage) {
 // --- What only the owner can do -----------------------------------------------------------------------------------
 const secretLines = ({ config }, names = FIRE_SECRETS) => names.map((n) => `  npx ${WRANGLER} secret put ${n} --name ${workerName(config)}`);
 function ownerSteps(x) {
-  const opened = x.open(), env = graderEnv(opened.config), again = `add-analyst.mjs --copy=${x.copy} --folder="${x.folder}"`;
+  const opened = x.open(), env = graderEnv(opened.config), to = `--copy=${x.copy} --folder="${folderOf(x.copy)}"`;
   if (x.copy === "a99") return ["a99 has no grader, so its alarms stay quiet. Nothing else is left to do"];
   const out = [`In the browser, on claude.ai:`,
     `  1. an environment grader-${x.copy}: ZENITH_COPY=${env.ZENITH_COPY}, ZENITH_API=${env.ZENITH_API}; network Limited to that address; its network secret is GRADER_TOKEN from secrets.local.json`,
     `  2. a routine grader-${x.copy} on it, every hour, then Run now once`];
   if (!x.test) out.push("  3. on the routine an API trigger; its address and token go into these two, in a terminal window of your own:", ...secretLines(opened).map((l) => `  ${l}`));
-  return [...out, `When the first run has graded: node scripts/copy/${again} --from=grading --apply`,
-    `Sign-in codes, in a window of your own: node scripts/copy/code.mjs --copy=${x.copy} --folder="${x.folder}" --label=computer (then --label=phone)`];
+  return [...out, `When the first run has graded: node scripts/copy/add-analyst.mjs ${to} --from=grading --apply`,
+    `Sign-in codes, in a window of your own: node scripts/copy/code.mjs ${to} --label=computer (then --label=phone)`];
 }
 const ENDS = {
   create: ownerSteps,
   paused: (x) => ["Paused: nothing is collected for it, nothing is graded, no alarm is told, and no sign-in code can be made. Keep its routine's schedule off",
-    `To start it: node scripts/copy/add-analyst.mjs --copy=${x.copy} --folder="${x.folder}" --from=live --apply`],
+    `To start it: node scripts/copy/add-analyst.mjs --copy=${x.copy} --folder="${folderOf(x.copy)}" --from=live --apply`],
   live: ownerSteps,
   grading: (x) => [`${x.copy} is graded and watched`],
 };
@@ -192,7 +190,7 @@ const ENDS = {
 export async function addAnalyst({ copy, folder, stage, alarms }, io, { newsMonitor = NEWS_MONITOR, ref = "HEAD", repo = REPO, feedConfig, now = Date.now, ask = smokeCopy,
   build = (opened) => buildFromCommit(opened, { ref, repo }), watch = (opened, i) => deployOps(opened, i, { repo }) } = {}) {
   const x = { copy, folder, io, test: TEST_COPIES.includes(copy), newsMonitor, repo, feedConfig, now, ask, build, watch,
-    open: (o) => openCopy({ copy, folder }, o), wrangler: () => wranglerFor({ folder }, io, { noBuild: true }) };
+    open: (o) => openCopy({ copy, folder }, o), wrangler: () => wranglerFor({ copy, folder }, io, { noBuild: true }) };
   const config = existsSync(join(folder, "copy.json")) ? x.open({ needSources: false }).config : null, paused = Boolean(config?.paused);
   if (alarms) {
     if (!config) throw new Stop(`${copy} is not made yet`);

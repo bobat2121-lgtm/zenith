@@ -178,7 +178,7 @@ test("publish: the good set is what was built: an edit during the checks is the 
 
 test("publish: it runs only from inside that analyst's own folder", async () => {
   const folder = copyFolder("a00"), io = { log() {}, run: () => assert.fail("ran") };
-  await assert.rejects(main(["--copy=a00", `--folder=${folder}`], io), /publish runs only from inside a00's own folder/);
+  await assert.rejects(main(["--copy=a00", `--folder=${folder}`], io), /publish runs only from inside a00's folder: go there first/);
   await assert.rejects(main(["--copy=a00", `--folder=${folder}`], { ...io, cwd: folder }), /no good set/, "from there it goes on");
 });
 

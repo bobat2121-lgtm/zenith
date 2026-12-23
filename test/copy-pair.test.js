@@ -11,7 +11,7 @@ import { deploy } from "../scripts/copy/deploy.mjs";
 import { backup, main as backupMain } from "../scripts/copy/backup.mjs";
 import { LEASE_TRIES, main as restoreMain, restore } from "../scripts/copy/restore.mjs";
 import { LEASES, STATEMENT_MAX, contentHash, fileName, loadDump, loadStatements, openPair, parentsFirst, schemaOf, writeLoad } from "../scripts/copy/pair.mjs";
-import { dropTemp, editJson, tempDir } from "./helpers/copies.js";
+import { dropTemp, editJson, opsIn, tempDir } from "./helpers/copies.js";
 import { addRow } from "./helpers/feed.js";
 import { act, addNews, buildPair, gradeAll, keyOf, makePair, settle, tokensOf } from "./helpers/isolation.js";
 import { dumpSql, pairCloud, redeployOn } from "./helpers/pair.js";
@@ -30,7 +30,7 @@ const later = () => (clock += 60_000);
 
 // Two running copies with a day's work in them, each in a folder of its own. cloudOf(copy) is its Wrangler.
 async function working({ long = false } = {}) {
-  const parent = tempDir(), own = {};
+  const parent = opsIn(tempDir()), own = {};
   for (const copy of ["a00", "a99"]) { cpSync(built[copy].folder, join(parent, copy), { recursive: true }); own[copy] = { ...built[copy], folder: join(parent, copy), opened: openCopy({ copy, folder: join(parent, copy) }) }; }
   const p = await makePair(built);
   for (const copy of ["a00", "a99"]) await settle(p[copy], p);

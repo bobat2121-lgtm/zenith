@@ -87,10 +87,10 @@ test("the folder: both arguments are required, copy.json must agree, and no fold
   assert.throws(() => openCopy({ copy: "a00" }), /--folder/);
   assert.throws(() => openCopy({ copy: "b1", folder }), /--copy/);
   assert.throws(() => openCopy({ copy: "a99", folder }), /copy\.json says a00/);
-  assert.throws(() => openCopy({ copy: "a00", folder: join(REPO, "test", "fixtures", "copies", "a00") }), /inside the git work tree/);
+  assert.throws(() => openCopy({ copy: "a00", folder: join(REPO, "test", "fixtures", "copies", "a00") }), /inside a git work tree/);
   const repo = tempDir(); mkdirSync(join(repo, "in", "a00"), { recursive: true }); writeFileSync(join(repo, ".git"), "gitdir: elsewhere\n"); // a linked work tree has a .git file
-  assert.throws(() => openCopy({ copy: "a00", folder: join(repo, "in", "a00") }), /inside the git work tree/);
-  assert.throws(() => openCopy({ copy: "a00", folder: join(folder, "none") }), /no folder/);
+  assert.throws(() => openCopy({ copy: "a00", folder: join(repo, "in", "a00") }), /inside a git work tree/);
+  assert.throws(() => openCopy({ copy: "a00", folder: join(folder, "none") }), /names no folder/);
   for (const [change, re] of [
     [(c) => { c.tick_offset_min = 0; }, /1 to 4/], [(c) => { c.tick_offset_min = 5; }, /1 to 4/], [(c) => { c.core_db_id = "zenith-a00-db"; }, /not a database id/], [(c) => { c.extra = 1; }, /unknown field/],
     ...["zenith-a00", "zn-0A0B0C0D0E0F", "zn-0a0b0c0d0e0", "zn-0a0b0c0d0e0f-a00", ""].map((w) => [(c) => { c.worker = w; }, /worker must be zn-/]),

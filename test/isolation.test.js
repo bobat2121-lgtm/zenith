@@ -12,7 +12,7 @@ import { openCopy } from "../scripts/copy/common.mjs";
 import { backup } from "../scripts/copy/backup.mjs";
 import { restore } from "../scripts/copy/restore.mjs";
 import { schemaOf, writeLoad } from "../scripts/copy/pair.mjs";
-import { WORKERS, dropTemp, editJson, loadBuilt, tempDir } from "./helpers/copies.js";
+import { WORKERS, dropTemp, editJson, loadBuilt, opsIn, tempDir } from "./helpers/copies.js";
 import { pairCloud, redeployOn } from "./helpers/pair.js";
 import { addRow } from "./helpers/feed.js";
 import {
@@ -179,7 +179,7 @@ test("wrong wiring: with the guard left out, the same look finds each of these",
 
 // A pair that backup.mjs saved and restore.mjs put back (test/copy-pair.test.js has the rest of it).
 const restoring = async (p, copy, from = copy) => {
-  const parent = tempDir(), made = {};
+  const parent = opsIn(tempDir()), made = {};
   for (const x of COPIES) {
     cpSync(built[x].folder, join(parent, x), { recursive: true });
     const b = { ...built[x], folder: join(parent, x), opened: openCopy({ copy: x, folder: join(parent, x) }) };

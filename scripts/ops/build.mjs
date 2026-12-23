@@ -1,11 +1,12 @@
 // Builds and deploys zenith-ops, the alarm checker (ops/), from a folder of its own.
 //   node scripts/ops/build.mjs --folder=<dir> [--apply]
 //   node scripts/ops/build.mjs --folder=<dir> --main-token [--apply]
-// The folder lies outside every repo, beside the copies' folders (a00, a99, ...):
+// The folder is named zenith-ops and lies outside every repo, beside the copies' folders:
 //   ops.json             { db_id }, the id of zenith-ops-db
 //   secrets.local.json   TOKEN_MAIN, made here once, and each copy's OPS_TOKEN as TOKEN_A00; nothing prints one
 //   out/build/           the Worker's files and its config, made anew each time
-// It watches every copy beside it that was ever deployed (deploys.jsonl), and the main Zenith, whose Worker name it reads
+// It also holds shared.local.json (scripts/copy/secrets.mjs) and the folders of the made-up copies.
+// It watches every copy, there and beside it, that was ever deployed (deploys.jsonl), and the main Zenith, whose Worker name it reads
 // from worker/wrangler.toml. Without --apply it writes out/build and prints the commands; nothing runs and no token is
 // made. With it: the tokens, the database, the build, its migration, the deploy. Every Zenith it names must already run a
 // version with OpsEntry, or Cloudflare refuses the deploy.
@@ -13,10 +14,10 @@
 // That turns the alarms' reads, the heartbeat and the "Operations" choice on there, so it is a live step of its own.
 import { randomBytes } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
-import { COPY_RE, REPO, Stop, UUID_RE, WORKER_RE, WRANGLER, fence, gitTreeOf, jsonOf, jsonText, listFiles, mainValues, parseArgs, readCopyJson, runCommand, runScript, scrub,
-  sha256, workerName } from "../copy/common.mjs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
+import { OPS_FOLDER, REPO, Stop, UUID_RE, WORKER_RE, WRANGLER, copiesUnder, fence, gitTreeOf, jsonOf, jsonText, listFiles, mainValues, parseArgs, runCommand, runScript, scrub,
+  sha256, topOf, workerName } from "../copy/common.mjs";
 import { requireOnMain } from "../copy/deploy.mjs";
 
 export const OPS_DB = "zenith-ops-db";
@@ -27,28 +28,19 @@ const readJson = (file, name) => { try { return JSON.parse(readFileSync(file, "u
 export function openOps(folder) {
   if (!folder) throw new Stop("--folder=<dir> is required");
   const dir = resolve(folder);
-  if (!existsSync(dir)) throw new Stop(`no folder ${dir}`);
-  const tree = gitTreeOf(dir);
-  if (tree) throw new Stop(`--folder is inside the git work tree ${tree}; it stays outside every repo`);
+  if (!existsSync(dir)) throw new Stop("--folder names no folder that is there");
+  if (gitTreeOf(dir)) throw new Stop("--folder is inside a git work tree; it stays outside every repo");
   if (existsSync(join(dir, "copy.json"))) throw new Stop("this is a copy's folder: zenith-ops has its own, beside it");
+  if (basename(realpathSync.native(dir)) !== OPS_FOLDER) throw new Stop(`the alarm checker's folder is the one named ${OPS_FOLDER}, beside the copies' folders`);
   const file = join(dir, "ops.json");
   const config = existsSync(file) ? readJson(file, "ops.json") : { db_id: null };
   if (Object.keys(config).join() !== "db_id" || (config.db_id !== null && !UUID_RE.test(config.db_id))) throw new Stop("ops.json must hold db_id alone, a database id or null");
-  return { folder: dir, config, copies: copiesBeside(dir) };
+  return { folder: dir, config, copies: watched(dir) };
 }
 
-// The copies beside the folder that were ever deployed: [{ copy, worker, folder, ids }].
-function copiesBeside(dir) {
-  const above = dirname(dir), out = [];
-  for (const name of readdirSync(above).filter((n) => COPY_RE.test(n)).sort()) {
-    const folder = join(above, name);
-    if (!existsSync(join(folder, "copy.json")) || !existsSync(join(folder, "deploys.jsonl"))) continue;
-    const c = readCopyJson(folder);
-    if (c.copy !== name) throw new Stop(`folder ${name} holds copy ${c.copy}: each copy's folder has its own name`);
-    out.push({ copy: name, worker: workerName(c), folder, ids: [c.core_db_id, c.mirror_db_id].filter(Boolean) });
-  }
-  return out;
-}
+// The copies that were ever deployed: [{ copy, worker, folder, ids }].
+const watched = (dir) => copiesUnder(topOf(dir)).filter((c) => c.deployed)
+  .map(({ copy, folder, config: c }) => ({ copy, worker: workerName(c), folder, ids: [c.core_db_id, c.mirror_db_id].filter(Boolean) }));
 
 const binding = (key, service, props) => `[[services]]\nbinding = "Z_${key}"\nservice = "${service}"\nentrypoint = "OpsEntry"\nprops = { ${props} }`;
 
@@ -167,7 +159,7 @@ export function mainToken(opened, io) {
 
 export async function main(argv, io) {
   const args = parseArgs(argv, { flags: ["apply", "main-token"] });
-  if (args.copy) throw new Stop("--copy is not an argument here: every deployed copy beside the folder is watched");
+  if (args.copy) throw new Stop("--copy is not an argument here: every deployed copy is watched");
   const opened = openOps(args.folder), live = { ...io, apply: io.apply ?? Boolean(args.apply) };
   return args["main-token"] ? mainToken(opened, live) : deployOps(opened, live);
 }

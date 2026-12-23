@@ -1,10 +1,10 @@
 // Makes a new copy of Zenith, from an empty account entry to a running Worker, in two parts.
 //   node scripts/copy/create.mjs --copy=<id> --folder=<dir> [--prepare] [--commit=<ref>] [--empty] [--apply]
-// The folder holds a copy.json with at least { copy, tick_offset_min }; the folder above it holds shared.local.json
+// The folder holds a copy.json with at least { copy, tick_offset_min }; zenith-ops beside it holds shared.local.json
 // (secrets.mjs). Without --apply it prints what it would do and changes nothing, in the folder or anywhere else. With it:
 // Prepare, which puts no Worker online; --prepare stops after it:
-//   1. the copy's SEC rate and tick minute fit beside the main Zenith and every other copy in the folder above, and a
-//      token file that is already there is this copy's own;
+//   1. the copy's SEC rate and tick minute fit beside the main Zenith and every other copy, and a token file that is
+//      already there is this copy's own;
 //   2. into copy.json: the random name of its Worker and the switches that a new copy starts with, then two databases by
 //      their ids, then the address;
 //   3. five tokens and the keys of its phone alerts, made here and never printed (a token file from before the fifth
@@ -16,9 +16,9 @@
 // After a failure, run it again: it goes on from what copy.json, the two secret files and the sealed rows already show. It
 // never makes a second name, set of tokens or key pair, and never seals twice.
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
-import { COPY_RE, REPO, Stop, checkBuild, checkNeighbours, dbNames, graderEnv, identityOf, jsonOf, jsonText, liveVersion, openCopy, parseArgs, requireSealed,
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { REPO, Stop, checkBuild, checkNeighbours, copiesBeside, dbNames, graderEnv, identityOf, jsonOf, jsonText, liveVersion, openCopy, parseArgs, requireSealed,
   runScript, sha256, workerName, wranglerFor } from "./common.mjs";
 import { buildFromCommit } from "./build.mjs";
 import { migrate } from "./migrate.mjs";
@@ -72,17 +72,16 @@ function tokenHashes(folder, whose = SECRETS) {
   try { return Object.values(JSON.parse(readFileSync(join(folder, SECRETS), "utf8"))).map((t) => sha256(String(t))); }
   catch { throw new Stop(`${whose} is not valid JSON`); }
 }
-// Stops on a token file that came with a folder copied from another copy's: a token that a copy in the folder above
-// also has, or a file beside a copy.json without database ids when the copy never ran (create.mjs makes the tokens
+// Stops on a token file that came with a folder copied from another copy's: a token that another copy also
+// has, or a file beside a copy.json without database ids when the copy never ran (create.mjs makes the tokens
 // after the databases, so it never leaves that). Compares hashes only.
 export function checkOwnTokens(opened, wrangler) {
   const { copy, folder, config } = opened;
   const mine = tokenHashes(folder);
   if (!mine) return;
-  const above = dirname(folder);
-  for (const name of readdirSync(above).filter((n) => COPY_RE.test(n) && n !== basename(folder))) {
-    const theirs = new Set(tokenHashes(join(above, name), `${name}/${SECRETS}`));
-    if (mine.some((h) => theirs.has(h))) throw new Stop(`${SECRETS} holds a token of ${name}: every copy has its own five. If this folder was copied from ${name}'s, delete ${SECRETS} and ${PUSH_KEYS} here`);
+  for (const other of copiesBeside(opened)) {
+    const theirs = new Set(tokenHashes(other.folder, `${other.copy}/${SECRETS}`));
+    if (mine.some((h) => theirs.has(h))) throw new Stop(`${SECRETS} holds a token of ${other.copy}: every copy has its own five. If this folder was copied from ${other.copy}'s, delete ${SECRETS} and ${PUSH_KEYS} here`);
   }
   if (!(config.core_db_id && config.mirror_db_id) && (!config.worker || liveVersion(wrangler, config) === null)) throw new Stop(`${SECRETS} is there, but copy.json has no database ids and ${copy} was never deployed: the file is not this copy's, so delete it and ${PUSH_KEYS}`);
 }

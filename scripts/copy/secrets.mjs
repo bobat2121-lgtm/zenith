@@ -2,13 +2,13 @@
 // ever printed; a refusal names a file and a field, never a value.
 //   <copy's folder>/secrets.local.json    exactly five tokens
 //   <copy's folder>/push-keys.local.json  the key pair that signs the copy's phone alerts
-//   <folder above the copies>/shared.local.json, written once by the owner and read by every copy:
+//   zenith-ops/shared.local.json, beside the copies' folders, written once by the owner and read by every copy:
 //     { "contact_email": "<address>", "workers_dev": "<account>.workers.dev" }
 //     contact_email goes to the SEC with every request; workers_dev is the account's part of every copy's address
 import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { Stop, jsonText } from "./common.mjs";
+import { join } from "node:path";
+import { OPS_FOLDER, Stop, jsonText, opsFolderOf } from "./common.mjs";
 
 // OPS_TOKEN lets the alarm checker (ops/) ask this copy how it is doing. It came later than the other four.
 export const TOKENS = ["ADMIN_TOKEN", "GRADER_TOKEN", "APP_TOKEN", "FEED_TOKEN", "OPS_TOKEN"];
@@ -67,7 +67,7 @@ export async function makePushKeys(folder) {
 // One field of the shared file, checked by its shape.
 const SHARED_SHAPE = { contact_email: /^[^\s@]+@[^\s@]+\.[^\s@]+$/, workers_dev: /^[a-z0-9-]+\.workers\.dev$/ };
 export function sharedValue(folder, field) {
-  const v = readJson(join(dirname(folder), SHARED), `${SHARED} in the folder above the copy's`, "")[field];
+  const v = readJson(join(opsFolderOf(folder), SHARED), `${SHARED} in ${OPS_FOLDER}`, "")[field];
   if (typeof v !== "string" || !SHARED_SHAPE[field].test(v)) throw new Stop(`${SHARED}: ${field} is missing or not ${field === "workers_dev" ? "<account>.workers.dev" : "an email address"}`);
   return v;
 }

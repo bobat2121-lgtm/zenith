@@ -5,7 +5,7 @@ import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { checkNeighbours, checkRoom, dbNames, graderEnv, jsonText, mainValues, openCopy, wranglerFor } from "../scripts/copy/common.mjs";
+import { OPS_FOLDER, checkNeighbours, checkRoom, dbNames, graderEnv, jsonText, mainValues, openCopy, wranglerFor } from "../scripts/copy/common.mjs";
 import { buildCopy } from "../scripts/copy/build.mjs";
 import { CREATION_SWITCHES, create, firstDeploy, main as createMain, makeWorkerName, prepare } from "../scripts/copy/create.mjs";
 import { TOKENS, makePushKeys, makeTokens } from "../scripts/copy/secrets.mjs";
@@ -146,7 +146,7 @@ test("create: a switch that copy.json already sets stays, and a missing or wrong
   const shared = join(folder, "..", "shared.local.json");
   const go = (step = prepare) => { const opened = openCopy({ copy: "a00", folder }); return step(opened, ioFor(c), { repo, build: buildStep(opened) }); };
   const stop = (re, step) => assert.rejects(go(step), (e) => re.test(e.message) && !/wrong-value/.test(e.message), String(re));
-  for (const [text, re] of [[null, /shared\.local\.json in the folder above the copy's is missing/], ["{", /not valid JSON/], ["[]", /must hold an object/], [jsonText({ workers_dev: "https://wrong-value.example.com" }), /workers_dev is missing or not <account>\.workers\.dev/]]) {
+  for (const [text, re] of [[null, /shared\.local\.json in zenith-ops is missing/], ["{", /not valid JSON/], ["[]", /must hold an object/], [jsonText({ workers_dev: "https://wrong-value.example.com" }), /workers_dev is missing or not <account>\.workers\.dev/]]) {
     if (text === null) rmSync(shared); else writeFileSync(shared, text);
     await stop(re);
   }
@@ -191,7 +191,8 @@ test("create: the Worker's name is made once, differs from copy to copy, and one
 });
 
 test("create: the SEC rate and the tick minute must fit beside the main Zenith, the pool and the other copies", () => {
-  const parent = tempDir();
+  const parent = join(tempDir(), OPS_FOLDER);
+  mkdirSync(parent);
   const put = (copy, off, gap) => { const d = join(parent, copy); mkdirSync(d); writeFileSync(join(d, "copy.json"), jsonText({ copy, tick_offset_min: off, switches: gap ? { SEC_GAP_MS: gap } : {} })); return { folder: d, config: JSON.parse(readFileSync(join(d, "copy.json"), "utf8")), copy }; };
   const one = put("a00", 1);
   assert.equal(checkNeighbours(one).copies, 1);
@@ -222,9 +223,9 @@ test("deploy: the SEC rate and the tick minute are checked against every copy th
   beside("a99", 1, null, true);
   await assert.rejects(deploy(opened, ioFor(c), { repo }), /tick_offset_min 1 is another copy's minute/);
   assert.equal(c.uploads, uploads + 1);
-  // A file beside this one that cannot be read is named by its folder: this copy's own file is fine.
+  // A file beside this one that cannot be read is named: this copy's own file is fine.
   const theirs = join(folder, "..", "a99", "copy.json");
-  for (const [text, re] of [["{", /^the copy beside this one in folder a99: copy\.json is not valid JSON$/], [jsonText({ copy: "a99", tick_offset_min: 9 }), /^the copy beside this one in folder a99: copy\.json: tick_offset_min/]]) {
+  for (const [text, re] of [["{", /^a99's folder: copy\.json is not valid JSON$/], [jsonText({ copy: "a99", tick_offset_min: 9 }), /^a99's folder: copy\.json: tick_offset_min/]]) {
     writeFileSync(theirs, text);
     await assert.rejects(deploy(opened, ioFor(c), { repo }), (e) => re.test(e.message), String(re));
   }
@@ -241,7 +242,7 @@ test("deploy: the SEC rate and the tick minute are checked against every copy th
 test("create: a token file that came with a copied folder stops, before anything is made, and no token is said", async () => {
   const tokens = (c) => Object.fromEntries(TOKENS.map((t) => [t, `fake-${c}-${t.toLowerCase()}`.padEnd(43, "0")]));
   const parent = tempDir();
-  const put = (copy, secrets) => writeFileSync(join(parent, copy, "secrets.local.json"), jsonText(secrets));
+  const put = (copy, secrets) => writeFileSync(join(parent, OPS_FOLDER, copy, "secrets.local.json"), jsonText(secrets));
   bare("a99", { parent }); put("a99", tokens("a99"));
   const folder = bare("a00", { parent });
   const c = cloud();
@@ -250,7 +251,7 @@ test("create: a token file that came with a copied folder stops, before anything
   put("a00", tokens("a99")); await stop(/holds a token of a99: every copy has its own five/);
   await stop(/holds a token of a99/, ioFor(c, { apply: false }));
   put("a00", { ...tokens("a00"), FEED_TOKEN: tokens("a99").FEED_TOKEN }); await stop(/holds a token of a99/);
-  // Its source is gone from the folder above, but a copy that never ran has made no tokens either.
+  // Its source is gone, but a copy that never ran has made no tokens either.
   put("a00", tokens("a00")); await stop(/a00 was never deployed: the file is not this copy's/);
   rmSync(join(folder, "secrets.local.json")); await go();
   // A live copy whose copy.json lost its ids keeps its tokens.

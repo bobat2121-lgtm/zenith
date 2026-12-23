@@ -18,8 +18,8 @@
 // A paused copy (add-analyst.mjs) is built, deployed and checked in the same way. Its sources are only checked against the
 // pool, and neither the pool nor the feed learns of them.
 import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync } from "node:fs";
-import { join } from "node:path";
-import { REPO, Stop, listFiles, openCopy, parseArgs, runCommand, runScript, sha256, wranglerFor } from "./common.mjs";
+import { basename, join } from "node:path";
+import { REPO, Stop, folderOf, listFiles, openCopy, parseArgs, runCommand, runScript, sha256, wranglerFor } from "./common.mjs";
 import { PACK, buildFromCommit } from "./build.mjs";
 import { buildSources, keyAccountsOf, writeSources } from "./gen-sources.mjs";
 import { sourceKey } from "./source-key.mjs";
@@ -31,7 +31,8 @@ import { NEWS_MONITOR, admitToPool } from "./pool.mjs";
 import { smokeCopy, smokeUntil } from "./smoke.mjs";
 
 export const SMOKE_MINUTES = 8;
-const readJson = (file, none) => { if (!existsSync(file)) return none; try { return JSON.parse(readFileSync(file, "utf8")); } catch { throw new Stop(`${file} is not valid JSON`); } };
+const IN = { from: " in the last good set", lists: " in out/lists" };
+const readJson = (dir, name, none) => { const file = join(dir, name); if (!existsSync(file)) return none; try { return JSON.parse(readFileSync(file, "utf8")); } catch { throw new Stop(`${name}${IN[basename(dir)] ?? ""} is not valid JSON`); } };
 
 // --- What is in a set ---------------------------------------------------------------------------------------------
 // Every name in the folder's lists: { items: Map(id -> { text, labels }), changes: Map(id -> what else is compared) }.
@@ -39,7 +40,7 @@ const readJson = (file, none) => { if (!existsSync(file)) return none; try { ret
 export function setOf(dir) {
   const items = new Map(), changes = new Map();
   const put = (id, text, labels) => items.set(id, { text, labels: labels.filter(Boolean).map(plainLabel) });
-  const rows = readJson(join(dir, "sources.json"), { rows: [] }).rows, company = new Map();
+  const rows = readJson(dir, "sources.json", { rows: [] }).rows, company = new Map();
   for (const r of rows) {
     const who = [r.ticker, r.entity, r.name], key = sourceKey(r);
     if (r.list === "covered") { company.set(r.ticker, who); put(`covered ${r.ticker}`, `covered company ${r.ticker} (${r.name})`, who); }
@@ -54,12 +55,12 @@ export function setOf(dir) {
     if (sheet) put(`sheet ${sheet}`, `sheet of ${sheet}`, of(sheet));
     changes.set(sheet ? `sheet ${sheet}` : `file ${f}`, { text: sha256(readFileSync(path)) });
   }
-  for (const p of readJson(join(rubric, "peers.json"), [])) put(`peer ${p.key}`, `peer ${p.name}`, [p.key, p.name]);
-  const { company_names = {}, ...accounts } = readJson(join(rubric, "key-accounts.json"), {});
+  for (const p of readJson(dir, "rubric/peers.json", [])) put(`peer ${p.key}`, `peer ${p.name}`, [p.key, p.name]);
+  const { company_names = {}, ...accounts } = readJson(dir, "rubric/key-accounts.json", {});
   for (const [t, list] of Object.entries(accounts)) for (const a of list) put(`account ${t} ${a.name}`, `key account of ${t}: ${a.name}`, [...of(t), a.name]);
   for (const [t, list] of Object.entries(company_names)) for (const n of list) put(`company name ${t} ${n}`, `company name of ${t}: ${n}`, [...of(t), n]);
-  for (const [t, list] of Object.entries(readJson(join(rubric, "own-names.json"), {}).names ?? {})) for (const n of list) put(`own name ${t} ${n.phrase}`, `own name of ${t}: ${n.phrase}`, [...of(t), n.phrase]);
-  for (const [k, v] of Object.entries(readJson(join(dir, "copy.json"), {}).switches ?? {})) changes.set(`setting ${k}`, { value: v });
+  for (const [t, list] of Object.entries(readJson(dir, "rubric/own-names.json", {}).names ?? {})) for (const n of list) put(`own name ${t} ${n.phrase}`, `own name of ${t}: ${n.phrase}`, [...of(t), n.phrase]);
+  for (const [k, v] of Object.entries(readJson(dir, "copy.json", {}).switches ?? {})) changes.set(`setting ${k}`, { value: v });
   return { items, changes };
 }
 const plainLabel = (s) => String(s).normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "_").replace(/^_+|_+$/g, "");
@@ -155,7 +156,7 @@ export async function publish(opened, io, { add = [], drop = [], ref = "HEAD", r
 export async function main(argv, io) {
   const args = parseArgs(argv, { values: ["add", "drop", "news-monitor", "commit"], flags: ["apply"] });
   const opened = openCopy(args);
-  if (realpathSync(io.cwd ?? process.cwd()) !== realpathSync(opened.folder)) throw new Stop(`publish runs only from inside ${args.copy}'s own folder: go to ${opened.folder} first`);
+  if (realpathSync(io.cwd ?? process.cwd()) !== realpathSync(opened.folder)) throw new Stop(`publish runs only from inside ${folderOf(args.copy)}: go there first`);
   return publish(opened, { ...io, apply: io.apply ?? Boolean(args.apply) }, { add: wordsOf(args.add), drop: wordsOf(args.drop), ref: args.commit, newsMonitor: args["news-monitor"] });
 }
 
