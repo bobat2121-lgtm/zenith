@@ -28,6 +28,7 @@ export const URLS = Object.freeze({
 const SEC_GAP_MS = 500;
 const TIMEOUT_MS = 30_000;
 const CANDIDATES = 5;
+const SHARES_MAX_AGE_MS = 400 * 86_400_000;
 
 // --- The list -----------------------------------------------------------------------------------------------------
 export const linesOf = (text) => [...new Set(text.replace(/^\uFEFF/, "").split(/\r?\n/).filter((l) => !/^\s*#/.test(l)).map((l) => l.split("|")[0].trim()).filter(Boolean))];
@@ -85,13 +86,15 @@ export function yearlyRevenue(facts) {
     if (years.length) found.push({ ...years.reduce(later), currency, tag });
   }
   if (!found.length) return null;
-  const newest = found.reduce((a, b) => (b.end > a.end ? b : a)); // on a tie the first tag of REVENUE
+  const newest = found.reduce((a, b) => (b.end > a.end || (b.end === a.end && b.val > a.val) ? b : a)); // one tag can hold a part of another's
   return { value: newest.val, currency: newest.currency, start: newest.start, end: newest.end, form: newest.form, filed: newest.filed, tag: newest.tag };
 }
-export function shareCount(facts) {
+// The newest share count, or null: a company with several classes of shares stopped giving one here years ago.
+export function shareCount(facts, now = Date.now()) {
   const list = facts?.facts?.dei?.EntityCommonStockSharesOutstanding?.units?.shares ?? [];
   if (!list.length) return null;
   const f = list.reduce(later);
+  if (now - Date.parse(f.end) > SHARES_MAX_AGE_MS) return null;
   return { value: f.val, as_of: f.end, form: f.form, filed: f.filed };
 }
 export function marketValue(quote) {
@@ -103,7 +106,7 @@ export const insiderBuys = (value) => (value === null || value < SMALL_CAP_USD ?
 
 // --- Everything together ------------------------------------------------------------------------------------------
 // -> { names, unclear }
-export async function resolveNames(lines, { fetch, sleep, contact }) {
+export async function resolveNames(lines, { fetch, sleep, contact, now = Date.now() }) {
   let asked = false;
   const get = async (url, headers) => {
     const r = await fetch(url, { headers: { accept: "application/json", ...headers }, signal: AbortSignal.timeout(TIMEOUT_MS) });
@@ -133,7 +136,7 @@ export async function resolveNames(lines, { fetch, sleep, contact }) {
       tickers: companies.filter((c) => c.cik === cik).map((c) => c.ticker),
       former_names: (company?.formerNames ?? []).map((f) => ({ name: f.name, until: String(f.to ?? "").slice(0, 10) || null })),
       fiscal_year_end: /^\d{4}$/.test(company?.fiscalYearEnd ?? "") ? company.fiscalYearEnd.replace(/^(..)/, "$1-") : null,
-      revenue: yearlyRevenue(facts), shares: shareCount(facts),
+      revenue: yearlyRevenue(facts), shares: shareCount(facts, now),
       market_value_usd: value, insider_buys: insiderBuys(value),
       sources: { company: URLS.company(cik), figures: URLS.facts(cik), market_value: URLS.quote(ticker) },
     });
@@ -164,9 +167,10 @@ export async function main(argv, io) {
   if (!existsSync(file)) throw new Stop(`no list of names: ${args.list ? file : "names.txt is missing"}`);
   const lines = linesOf(readFileSync(file, "utf8"));
   if (!lines.length) throw new Stop("the list holds no name");
-  const { names, unclear } = await resolveNames(lines, { fetch: io.fetch, sleep: io.sleep, contact: sharedValue(folder, "contact_email") });
+  const now = (io.now ?? Date.now)();
+  const { names, unclear } = await resolveNames(lines, { fetch: io.fetch, sleep: io.sleep, contact: sharedValue(folder, "contact_email"), now });
 
-  const checked = new Date((io.now ?? Date.now)()).toISOString().slice(0, 10);
+  const checked = new Date(now).toISOString().slice(0, 10);
   writeFileSync(join(folder, "names.json"), jsonText({ checked, small_cap_usd: SMALL_CAP_USD, names, unclear }));
   for (const n of names) io.log(`${n.ticker}  ${n.name}  CIK ${n.cik}  ${n.exchange ?? "no exchange"}  ${dollars(n.market_value_usd)}${n.insider_buys ? "  insider purchases kept" : ""}`);
   const at = join(folder, "sources.json");

@@ -57,7 +57,12 @@ test("a name or a ticker finds its company; an ordinary word, a shared beginning
 
 test("figures: the last whole year of revenue in a yearly report, the newest share count, and a market value that is a number", () => {
   assert.deepEqual(yearlyRevenue(FACTS), { value: 101, currency: "USD", start: "2025-01-01", end: "2025-12-31", form: "10-K/A", filed: "2026-04-01", tag: "RevenueFromContractWithCustomerExcludingAssessedTax" });
-  assert.deepEqual(shareCount(FACTS), { value: 5100, as_of: "2026-04-20", form: "10-Q", filed: "2026-05-01" });
+  const both = structuredClone(FACTS);
+  both.facts["us-gaap"].Revenues.units.USD.push(fact("2025-01-01", "2025-12-31", 160));
+  assert.equal(yearlyRevenue(both).value, 160, "the whole, not the part that comes from contracts");
+  const NOW = Date.parse("2026-12-20T00:00:00Z");
+  assert.equal(shareCount(FACTS, NOW + 365 * 86_400_000), null, "an old count is no count");
+  assert.deepEqual(shareCount(FACTS, NOW), { value: 5100, as_of: "2026-04-20", form: "10-Q", filed: "2026-05-01" });
   for (const none of [null, {}, { facts: {} }]) assert.deepEqual([yearlyRevenue(none), shareCount(none)], [null, null]);
   assert.deepEqual(["1,234,567", "$5", "N/A", "", "0"].map((v) => marketValue(quote(v))), [1234567, 5, null, null, null]);
   assert.equal(marketValue({ data: null }), null);
