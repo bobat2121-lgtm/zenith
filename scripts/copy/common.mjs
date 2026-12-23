@@ -53,6 +53,8 @@ export function workerName(config) {
 // name, which must be the first word of that address.
 export const graderEnv = (config) => ({ ZENITH_API: config.origin, ZENITH_COPY: workerName(config) });
 
+// What a refused argument is called: its name alone, because its value, or a bare word, may be a copy's folder.
+export const unknownArgument = (a) => { const name = /^--[a-z-]+(?==|$)/.exec(a)?.[0]; return `unknown argument ${name ?? "without --<name>="}`; };
 // --name=value arguments and bare --flags. Anything not named is a mistake, not a default.
 export function parseArgs(argv, { values = [], flags = [] } = {}) {
   const out = {};
@@ -61,7 +63,7 @@ export function parseArgs(argv, { values = [], flags = [] } = {}) {
     const name = m?.[1];
     if (name && m[2] !== undefined && ["copy", "folder", ...values].includes(name)) out[name] = m[2];
     else if (name && m[2] === undefined && flags.includes(name)) out[name] = true;
-    else throw new Stop(`unknown argument ${name ? `--${name}` : "without --<name>="}`); // its value may be a folder
+    else throw new Stop(unknownArgument(a));
   }
   return out;
 }
@@ -99,6 +101,7 @@ const readJson = (file, name) => {
 export function readCopyJson(folder) {
   const c = readJson(join(folder, "copy.json"), "copy.json");
   const bad = (p) => { throw new Stop(`copy.json: ${p}`); };
+  if (c === null) bad("it is empty (null)");
   for (const k of Object.keys(c)) if (!COPY_KEYS.includes(k)) bad(`unknown field ${k}`);
   if (!COPY_RE.test(c.copy ?? "")) bad("copy must be an id such as a00");
   if (c.worker != null && !WORKER_RE.test(c.worker)) bad("worker must be zn- and 12 of the characters 0-9 and a-f");
@@ -150,14 +153,22 @@ export const opsFolderOf = (folder) => join(topOf(folder), OPS_FOLDER);
 
 const twice = (copy) => new Stop(`two folders are ${copy}'s by their copy.json: every copy has one. If one was copied from the other, put its copy.json right`);
 // Every copy there is, by id: [{ copy, folder, config, deployed }]. deployed: it was at least once (deploys.jsonl).
-export function copiesUnder(top) {
+// A copy.json that cannot be read stops, because a rate, a minute or an alarm that misses a copy is wrong. onBroken(stop),
+// for work on each copy by itself such as a backup, is told instead, and the others come back. Two folders of one copy
+// always stop.
+export function copiesUnder(top, { onBroken } = {}) {
   const found = new Map();
   for (const at of [top, join(top, OPS_FOLDER)]) for (const name of readdirSync(at)) {
     const folder = join(at, name);
     if (!existsSync(join(folder, "copy.json"))) continue;
     let config;
     // Say whose file is wrong, but never the name of a folder that is not an id.
-    try { config = readCopyJson(folder); } catch (e) { throw e instanceof Stop ? new Stop(`${COPY_RE.test(name) ? folderOf(name) : "a folder beside the copies' that is not named after an id"}: ${e.message}`) : e; }
+    try { config = readCopyJson(folder); } catch (e) {
+      const stop = e instanceof Stop ? new Stop(`${COPY_RE.test(name) ? folderOf(name) : "a folder beside the copies' that is not named after an id"}: ${e.message}`) : e;
+      if (!onBroken || stop === e) throw stop;
+      onBroken(stop);
+      continue;
+    }
     if (found.has(config.copy)) throw twice(config.copy);
     found.set(config.copy, { copy: config.copy, folder, config, deployed: existsSync(join(folder, "deploys.jsonl")) });
   }
@@ -173,11 +184,19 @@ export function copiesBeside({ copy, folder }) {
 // An analyst's folder can bear their name, so nothing that is printed or logged holds its path or the last part of it:
 // "a01's folder" stands there. runScript puts all that a script says through this.
 export const folderOf = (copy) => `${copy}'s folder`;
+const literal = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const whole = (re) => new RegExp(`${re}(?![\\p{L}\\p{N}])`, "giu");
+// The path as it was given and, when the folder is there, the one it leads to: a link may have another name.
+function pathsOf(folder) {
+  const given = resolve(folder);
+  try { return [...new Set([given, realpathSync.native(given)])]; } catch { return [given]; }
+}
+// The text with said in place of the folder's full path.
+export const hidePath = (text, folder, said) =>
+  pathsOf(folder).reduce((t, dir) => t.replace(whole(dir.split(/[\\/]+/).map(literal).join("[\\\\/]+")), said), String(text ?? ""));
 export function hideFolder(text, { copy, folder }) {
-  const parts = resolve(folder).split(/[\\/]+/).map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-  const all = (re) => new RegExp(`${re}(?![\\p{L}\\p{N}])`, "giu");
-  const out = String(text ?? "").replace(all(parts.join("[\\\\/]+")), folderOf(copy));
-  return COPY_RE.test(basename(resolve(folder))) ? out : out.replace(all(`(?<![\\p{L}\\p{N}])${parts.at(-1)}`), folderOf(copy));
+  const names = pathsOf(folder).map((dir) => basename(dir)).filter((name) => !COPY_RE.test(name));
+  return names.reduce((t, name) => t.replace(whole(`(?<![\\p{L}\\p{N}])${literal(name)}`), folderOf(copy)), hidePath(text, folder, folderOf(copy)));
 }
 
 // --- The copies beside this one -----------------------------------------------------------------------------------

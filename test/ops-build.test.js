@@ -83,6 +83,7 @@ test("without --apply nothing runs and no token is made; the main Zenith's token
   await main([`--folder=${folder}`], io);
   assert.ok(existsSync(join(folder, "out", "build", "wrangler.toml")) && !existsSync(join(folder, "secrets.local.json")) && !existsSync(join(folder, "ops.json")));
   assert.equal(io.lines.filter((l) => l.startsWith("  [out")).length, 4);
+  assert.ok(io.lines.some((l) => /--secrets-file zenith-ops[\\/]secrets\.local\.json$/.test(l)) && !io.lines.join("\n").includes(folder), "the PC's path is not said");
   await main([`--folder=${folder}`, "--main-token"], io);
   assert.match(io.lines.at(-2), /wrangler secret put OPS_TOKEN --name/);
   const c = cloud();

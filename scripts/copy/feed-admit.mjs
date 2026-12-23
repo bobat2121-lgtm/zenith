@@ -26,7 +26,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { hideFolder, tagStart } from "./common.mjs";
+import { hideFolder, tagStart, unknownArgument } from "./common.mjs";
 import { LANES, isLane } from "./lanes.mjs";
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -154,7 +154,7 @@ export function main(argv, { run = wrangler, now = Date.now(), log = console.log
   try {
     const known = /^--(?:copy=.*|folder=.*|remove-missing|restore-removed|apply)$/;
     const odd = argv.find((a) => !known.test(a));
-    if (odd) stop(`unknown argument ${odd.split("=")[0]}`);
+    if (odd !== undefined) stop(unknownArgument(odd));
     const opt = (k) => argv.find((a) => a.startsWith(`--${k}=`))?.slice(k.length + 3);
     const copy = opt("copy"), removeMissing = argv.includes("--remove-missing"),
       restoreRemoved = argv.includes("--restore-removed"), apply = argv.includes("--apply");

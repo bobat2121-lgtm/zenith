@@ -16,7 +16,7 @@ import { randomBytes } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
-import { OPS_FOLDER, REPO, Stop, UUID_RE, WORKER_RE, WRANGLER, copiesUnder, fence, gitTreeOf, jsonOf, jsonText, listFiles, mainValues, parseArgs, runCommand, runScript, scrub,
+import { OPS_FOLDER, REPO, Stop, UUID_RE, WORKER_RE, WRANGLER, copiesUnder, fence, gitTreeOf, hidePath, jsonOf, jsonText, listFiles, mainValues, parseArgs, runCommand, runScript, scrub,
   sha256, topOf, workerName } from "../copy/common.mjs";
 import { requireOnMain } from "../copy/deploy.mjs";
 
@@ -80,6 +80,7 @@ export function gatherTokens({ folder, copies }) {
 }
 
 // Wrangler for zenith-ops: the only names it may touch are its own. Without --apply a command is printed and null comes back.
+// "zenith-ops" stands for the folder's path in what is printed.
 function wranglerOf(folder, io) {
   const main = mainValues();
   return (args, { build: inBuild = true, mayFail = false } = {}) => {
@@ -87,9 +88,9 @@ function wranglerOf(folder, io) {
       fence(a, "a command", main);
       if (main.names.includes(a) || /^zenith-a\d\d(-|$)/.test(a) || WORKER_RE.test(a)) throw new Stop(`a command names ${a}, which is not zenith-ops's`);
     }
-    if (!io.apply) { io.log(`  [${inBuild ? "out/build" : "out"}] wrangler ${args.join(" ")}`); return null; }
+    if (!io.apply) { io.log(`  [${inBuild ? "out/build" : "out"}] wrangler ${hidePath(args.join(" "), folder, OPS_FOLDER)}`); return null; }
     const r = (io.run ?? runCommand)(args, { cwd: join(folder, "out", ...(inBuild ? ["build"] : [])) });
-    if (r.status !== 0 && !mayFail) throw new Stop(`wrangler ${args.slice(0, 3).join(" ")} failed: ${scrub(`${r.stderr}\n${r.stdout}`).split("\n").map((l) => l.trim()).filter(Boolean).slice(-6).join(" | ")}`);
+    if (r.status !== 0 && !mayFail) throw new Stop(`wrangler ${args.slice(0, 3).join(" ")} failed: ${hidePath(scrub(`${r.stderr}\n${r.stdout}`).split("\n").map((l) => l.trim()).filter(Boolean).slice(-6).join(" | "), folder, OPS_FOLDER)}`);
     return r;
   };
 }

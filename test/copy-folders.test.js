@@ -4,7 +4,7 @@
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { REPO, checkNeighbours, copiesUnder, freeMinute, hideFolder, jsonText, openCopy, tagStart, topOf, wranglerFor } from "../scripts/copy/common.mjs";
 import { checkOwnTokens } from "../scripts/copy/create.mjs";
@@ -68,6 +68,16 @@ test("a token, a Worker or an id that two folders have stops, and so does a brok
     writeFileSync(theirs, text);
     for (const f of all) assert.throws(f, quiet(re));
   }
+  // Work on each copy by itself can go on without the broken one, but not when two folders are one copy's.
+  for (const text of ["{", "null"]) {
+    writeFileSync(theirs, text);
+    const told = [];
+    assert.deepEqual(copiesUnder(p.top, { onBroken: (e) => told.push(e) }).map((c) => c.copy), ["a00", "a99"]);
+    assert.equal(told.length, 1);
+    assert.throws(() => { throw told[0]; }, quiet(/^a folder beside the copies' that is not named after an id: copy\.json/));
+  }
+  writeFileSync(theirs, good.replace("a01", "a00"));
+  assert.throws(() => copiesUnder(p.top, { onBroken: assert.fail }), quiet(/^two folders are a00's/));
   writeFileSync(theirs, good);
   // A folder for an id that another folder has already.
   const next = join(p.top, "TSecond");
@@ -89,6 +99,13 @@ test("the folder's path and its last part are replaced in every spelling, and no
     [at.folder.toUpperCase(), "a01's folder"], [`/other/${NAME}\\out`, "/other/a01's folder\\out"], [`_${NAME}_`, "_a01's folder_"], [`${at.folder}s and ${NAME}s`, `${at.folder}s and ${NAME}s`]]) assert.equal(hide(said), want);
   const own = join(tempDir(), "a00");
   assert.equal(hideFolder(`${own} zenith-a00-db`, { copy: "a00", folder: own }), "a00's folder zenith-a00-db", "an id is no name");
+  // A link with another name, an id included: the folder it leads to is hidden too.
+  mkdirSync(at.folder);
+  for (const name of ["a01", "TLink"]) {
+    const link = join(tempDir(), name);
+    symlinkSync(at.folder, link, "junction");
+    assert.equal(hideFolder(`${link} is ${at.folder}, ${NAME}`, { copy: "a01", folder: link }), "a01's folder is a01's folder, a01's folder", name);
+  }
   const w = wranglerFor(at, { apply: true, run: (_, { cwd }) => ({ status: 1, stdout: "", stderr: `cannot read ${cwd}` }) }, { noBuild: true });
   assert.throws(() => w(["d1", "list"]), quiet(/failed: cannot read a01's folder.out$/));
 });
@@ -111,6 +128,8 @@ test("no command says the folder's name: not in what it prints, not in a refusal
   says(/the file of --list is missing/, "copy/resolve-names.mjs", ...of, `--list=${join(folder, "none.txt")}`);
   says(/unknown argument --foldr$/m, "copy/deploy.mjs", "--copy=a01", `--foldr=${folder}`);
   says(/unknown argument without --<name>=$/m, "copy/deploy.mjs", "--copy=a01", folder);
+  says(/^feed-admit stopped: unknown argument without --<name>=$/m, "copy/feed-admit.mjs", "--copy=a01", folder);
+  says(/^feed-admit stopped: unknown argument --foldr$/m, "copy/feed-admit.mjs", "--copy=a01", `--foldr=${folder}`);
   says(/names no folder that is there/, "copy/deploy.mjs", "--copy=a01", `--folder=${folder}/none`);
   says(/this is a copy's folder/, "ops/build.mjs", `--folder=${folder}`);
   says(/watches the main Zenith and no copy yet/, "ops/build.mjs", `--folder=${join(top, "zenith-ops")}`);
