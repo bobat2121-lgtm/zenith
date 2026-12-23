@@ -4,7 +4,7 @@
 // starts with this copy's own Worker name. It reads the tokens from secrets.local.json, sends none before /health has
 // answered as this copy (else it stops there), and prints one line a check and the counts, never a token. Only its
 // sign-in is a POST that can succeed (the portal counts its page views, as for anyone). The exit code is 1 when a check
-// fails.
+// fails. Of a copy that is paused (copy.json) it wants the opposite in one place: the feed must refuse it.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { REPO, Stop, openCopy, parseArgs, runScript, workerName } from "./common.mjs";
@@ -48,7 +48,8 @@ export function isOwnAddress(origin, worker) {
 const agoText = (ms) => (ms < 2 * 3_600_000 ? `${Math.max(0, Math.round(ms / 60_000))} minutes ago` : `${Math.round(ms / 3_600_000)} hours ago`);
 
 // -> { passed, failed, results: [{ name, ok, why, note }] }. note: what a passed check leaves for a person to judge.
-export async function smoke({ worker, origin, secrets, manifest, tickers, fetch, now = Date.now }) {
+// paused: copy.json's. early: the grader's early starts are meant to be on (GRADER_FIRE).
+export async function smoke({ worker, origin, secrets, manifest, tickers, paused = false, early = false, fetch, now = Date.now }) {
   const results = [];
   const get = (path, token, init = {}) => fetch(`${origin}${path}`, { redirect: "manual", signal: AbortSignal.timeout(TIMEOUT_MS), ...init,
     headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), ...init.headers } });
@@ -89,7 +90,7 @@ export async function smoke({ worker, origin, secrets, manifest, tickers, fetch,
   await check("minute tick", async () => {
     const t = (await (await get("/v1/ops", APP_TOKEN)).json()).minute_tick;
     if (t?.mode !== "on") return "off";
-    if (!tickers.length) return null; // a copy without sources takes no row in, so its time stays empty
+    if (!tickers.length || paused) return null; // a copy that gets no news takes no row in, so its time stays empty
     const last = Math.max(...["coverage", "aux"].map((k) => Date.parse(t.last_ingest_at?.[k] ?? "") || 0));
     if (now() - last < FRESH_MS) return { note: `last news taken in ${agoText(now() - last)}. Older than usual can mean that the cron stopped` };
     return last ? `no news taken in since ${new Date(last).toISOString()}` : "has never taken news in: its cron may not be set (wrangler triggers deploy)";
@@ -98,6 +99,10 @@ export async function smoke({ worker, origin, secrets, manifest, tickers, fetch,
   await check("feed", async () => {
     const f = (await (await get("/v1/ops", APP_TOKEN)).json()).feed;
     if (!f || f.error) return "its state cannot be read";
+    if (paused) {
+      if (f.feed_last_ok_at) return "the feed answers a copy that is paused: news reaches it";
+      return / refused$/.test(f.feed_last_error ?? "") ? null : "the copy has not asked its feed yet: its cron can take 15 minutes to start";
+    }
     const error = f.feed_last_error ? ` (last error: ${f.feed_last_error})` : "";
     const last = Date.parse(f.feed_last_ok_at ?? "");
     const age = Number.isFinite(last) ? (now() - last < FEED_FRESH_MS ? "" : `last answered ${agoText(now() - last)}${error}`)
@@ -107,6 +112,10 @@ export async function smoke({ worker, origin, secrets, manifest, tickers, fetch,
   });
 
   await check("phone alerts", async () => ((await (await get("/v1/ops", APP_TOKEN)).json()).push?.ready === true ? null : "not ready: PUSH_ENABLED, the alert keys or their subject is missing or wrong"));
+  if (early) await check("early starts", async () => {
+    const g = (await (await get("/v1/ops", APP_TOKEN)).json()).grader_fire;
+    return g?.mode !== "on" ? "off: GRADER_FIRE is not on" : g.secrets === "set" ? null : "GRADER_FIRE_URL or GRADER_FIRE_TOKEN is missing or wrong";
+  });
 
   let cookie = null;
   await check("sign-in", async () => {
@@ -126,21 +135,41 @@ export async function smoke({ worker, origin, secrets, manifest, tickers, fetch,
   return done();
 }
 
-export async function main(argv, io) {
-  const args = parseArgs(argv, { values: ["url"] });
-  const { copy, folder, config, sources } = openCopy(args);
-  const worker = workerName(config), origin = String(args.url ?? config.origin ?? "").replace(/\/+$/, "");
+// smoke() of an opened copy, with what its folder holds.
+export async function smokeCopy({ copy, folder, config, sources }, io, { url = null } = {}) {
+  const worker = workerName(config), origin = String(url ?? config.origin ?? "").replace(/\/+$/, "");
   if (!origin) throw new Stop("no address: copy.json has no origin yet");
-  if (!isOwnAddress(origin, worker)) throw new Stop(`${args.url ? "--url" : "copy.json's origin"} is not ${copy}'s address: it must be https://${worker}.<...>, or http://localhost`);
+  if (!isOwnAddress(origin, worker)) throw new Stop(`${url ? "--url" : "copy.json's origin"} is not ${copy}'s address: it must be https://${worker}.<...>, or http://localhost`);
   const read = (f) => { try { return JSON.parse(readFileSync(join(folder, f), "utf8")); } catch { throw new Stop(`${f} is missing or not valid JSON`); } };
   const secrets = read("secrets.local.json");
   if (TOKENS.some((t) => typeof secrets[t] !== "string")) throw new Stop("secrets.local.json does not hold the copy's five tokens (create.mjs adds a missing fifth)");
   const manifest = read(join("out", "manifest.json"));
   const tickers = manifest.rubric_version === "none" ? [] : [...new Set((sources ?? []).filter((r) => r.list === "covered").map((r) => r.ticker))].sort();
-  const { passed, failed, results } = await smoke({ worker, origin, secrets, manifest, tickers, fetch: io.fetch });
-  for (const r of results) io.log(`${r.ok ? "pass" : "FAIL"}  ${r.name}${r.why || r.note ? `: ${r.why || r.note}` : ""}`);
-  io.log(`${copy}: ${passed} passed, ${failed} failed`);
-  return failed ? 1 : 0;
+  return smoke({ worker, origin, secrets, manifest, tickers, paused: Boolean(config.paused), early: config.switches.GRADER_FIRE === "on", fetch: io.fetch });
+}
+function report({ passed, failed, results }, copy, log) {
+  for (const r of results) log(`${r.ok ? "pass" : "FAIL"}  ${r.name}${r.why || r.note ? `: ${r.why || r.note}` : ""}`);
+  log(`${copy}: ${passed} passed, ${failed} failed`);
+}
+// Asks once a minute until every check passes, and prints the last answer only. -> whether all passed. A new cron can take
+// 15 minutes to start, and the first news a few more.
+export async function smokeUntil(opened, io, { minutes, ask = smokeCopy }) {
+  let r = await ask(opened, io);
+  for (let i = 0; r.failed && i < minutes; i++) {
+    if (!i) io.log(`waiting up to ${minutes} minutes for: ${r.results.filter((x) => !x.ok).map((x) => x.name).join(", ")}`);
+    await io.sleep(60_000);
+    r = await ask(opened, io);
+  }
+  report(r, opened.copy, io.log);
+  return !r.failed;
+}
+
+export async function main(argv, io) {
+  const args = parseArgs(argv, { values: ["url"] });
+  const opened = openCopy(args);
+  const r = await smokeCopy(opened, io, { url: args.url });
+  report(r, opened.copy, io.log);
+  return r.failed ? 1 : 0;
 }
 
 await runScript(import.meta.url, main);

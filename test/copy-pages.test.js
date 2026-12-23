@@ -174,15 +174,32 @@ test("smoke: a feed that refuses the copy, one that stopped, and a source the ru
   const why = async () => (await smokeOf(c)).results.find((x) => x.name === "feed").why;
   await c.tick(2);
   assert.match(await why(), /^has never answered \(last error: 20[^)]+ refused\): run feed-admit\.mjs/, "before feed-admit has loaded the copy");
+  // The same for a copy that is paused is what must be so, and it needs no news either.
+  const paused = async () => (await smokeOf(c, { paused: true })).results.filter((x) => !x.ok).map((x) => [x.name, x.why]);
+  assert.deepEqual(await paused(), []);
   c.env.FEED_TOKEN = FEED_TOKENS.a00;
   subscribe(c.feed, "a00", "src_00000000dead"); // followed, and in no catalog of this build
   await c.tick(2);
   assert.equal(await why(), "1 followed sources are not in the running build, so their news is lost: build and deploy it");
+  assert.deepEqual(await paused(), [["feed", "the feed answers a copy that is paused: news reaches it"]]);
   const ops = async (env) => (await (await withEnv(c, env).fetch(`${ORIGIN}/v1/ops`, { headers: { authorization: `Bearer ${FAKE_TOKENS.APP_TOKEN}` } })).json()).feed;
   const f = await ops({});
   assert.deepEqual([f.sources_unknown, Date.now() - Date.parse(f.feed_last_ok_at) < MIN], [1, true]);
   c.dbs.NEWS.exec("UPDATE mirror_meta SET value = '2026-01-01T00:00:00.000Z' WHERE key = 'feed_last_ok_at'");
   assert.match(await why(), /^last answered \d+ hours ago \(last error: .* refused\); 1 followed sources/);
+});
+
+test("smoke: a paused copy whose cron never ran, and early starts that are meant to be on", async () => {
+  const c = await running(a00.b, { CONTACT_EMAIL: "ops@example.com" });
+  const bad = async (over, env = {}) => (await smokeOf(withEnv(c, env), over)).results.filter((x) => !x.ok).map((x) => [x.name, x.why]);
+  assert.deepEqual(await bad({ paused: true }), [["feed", "the copy has not asked its feed yet: its cron can take 15 minutes to start"]]);
+  const early = async (env) => (await bad({ paused: true, early: true }, env)).filter(([n]) => n === "early starts").map(([, why]) => why);
+  assert.deepEqual(await early({}), ["off: GRADER_FIRE is not on"]);
+  assert.deepEqual(await early({ GRADER_FIRE: "on" }), ["GRADER_FIRE_URL or GRADER_FIRE_TOKEN is missing or wrong"]);
+  const { fireSecrets } = await c.imp("grader-fire.js");
+  const set = { GRADER_FIRE: "on", GRADER_FIRE_URL: "https://api.anthropic.com/v1/claude_code/routines/trig_SynCopy01abcd/fire", GRADER_FIRE_TOKEN: "made-up-start-token" };
+  assert.equal(fireSecrets(set).outcome, undefined, "the made-up address has the right form");
+  assert.deepEqual(await early(set), []);
 });
 
 test("smoke: an address that does not answer as this copy gets no token, in any form", async () => {
