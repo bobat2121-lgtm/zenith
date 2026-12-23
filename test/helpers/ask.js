@@ -10,7 +10,7 @@ export const WHO = { actor: "app", via: "access", request_id: null };
 export const TICKERS = ["TST", "TSU"];
 
 export function world(extra = {}) {
-  const env = { DB: zenithDb(), NEWS: newsDb(), ASK: "on", ASK_EXAMPLES: "on", ...extra };
+  const env = { DB: zenithDb(), NEWS: newsDb(), ASK: "on", ASK_EXAMPLES: "on", ASK_TEXT: "on", ...extra };
   env.NEWS.exec("CREATE INDEX idx_items_url ON items(url)");
   const run = (db, sql, ...a) => Number(db.db.prepare(sql).run(...a).lastInsertRowid);
   // A row news-monitor collected. Returns its rowid.

@@ -468,7 +468,7 @@ test("PA-16: the search's lines, what stands first, and the PDF check", async ()
   assert.equal(v.lines.Source, "You graded this 10, so Zenith is not looking for more like it.");
   assert.match(v.text, /value="find_more">[^]*>Look anyway</);
   // Where the grader does not read sent texts, the page asks for a headline and says so.
-  const off = world({ ASK_EXAMPLES: "off" });
+  const off = world({ ASK_TEXT: "off" });
   await send(off.env, { kind: "miss", input: "https://locked.example.net/z" }, { net: web({ "https://locked.example.net/z": 403 }) });
   assert.deepEqual((await view(off, 1)).ans, ["We could not open this page.", "Type its headline. A pasted text is saved, but Zenith's grader does not read it yet."]);
 

@@ -17,6 +17,8 @@ CREATE UNIQUE INDEX ask_requests_send ON ask_requests(send_key) WHERE send_key I
 -- What a tick looks at: reads that stopped, and sent articles that no list holds yet. Both are empty most of the time.
 CREATE INDEX ask_requests_reading ON ask_requests(updated_at) WHERE read_state = 'reading';
 CREATE INDEX ask_requests_loose ON ask_requests(id) WHERE read_state = 'ok' AND item_id IS NULL AND cancelled_at IS NULL;
+-- Grades that are not filed yet, or are kept as examples.
+CREATE INDEX ask_requests_unfiled ON ask_requests(pipeline, item_id) WHERE want_score IS NOT NULL AND label_id IS NULL AND cancelled_at IS NULL;
 -- Every request about one article.
 CREATE INDEX ask_requests_item ON ask_requests(pipeline, item_id) WHERE item_id IS NOT NULL;
 

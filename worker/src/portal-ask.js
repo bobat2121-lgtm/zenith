@@ -11,7 +11,7 @@
 // as itself.
 import { html, itemCard, coName, TICKER_RE } from "./portal-html.js";
 import { denied } from "./portal-stub.js";
-import { ASK_MAX, examplesOn, extendMode } from "./ask-mode.js";
+import { ASK_MAX, textsOn, extendMode } from "./ask-mode.js";
 import { etParts, addDays, fmtDay } from "./et.js";
 
 const PATH = "/p/ask";
@@ -236,7 +236,7 @@ function learnedWords(cur, now) {
     case "wait": return standing(r) === "waiting" && now < gradeBy(r) + AFTER ? `Normally by ${clock(gradeBy(r) + AFTER, now)}.` : "After Zenith’s grade.";
     case "no_score": return "Kept as an example. Zenith has no grade to compare it with.";
     case "old": return "Kept as an example only, because the article was over three weeks old.";
-    case "headline": return "Kept as an example. Paste the text and it counts as a correction.";
+    case "headline": return cur.readsTexts ? "Kept as an example. Paste the text and it counts as a correction." : "Kept as an example, because Zenith’s grader read only the headline.";
     case "filing": return `Normally by ${clock(byFive(now + 5 * MIN), now)}.`;
     case "card": return "You changed or removed this grade on its card, and the card is what counts.";
     case "used": return had ? `${had}Your ${you} is used on that article from the next grading run.` : `Your ${you} is used from the next grading run.`;
@@ -282,7 +282,7 @@ ${changeForm(r.id, "add_to", html`${first.map((k) => box(k, v, words))}<details$
     : `Saved as ${r.number}. Zenith already had this${from ? `, from ${from}` : ""}.`;
   const text = [match, other, !mine ? readWords(r) : "", open ? CLOSE : ""].filter(Boolean).join(" ");
   const soon = mode === "soon" && r.keep_finding ? html`<p class="hint">Saved. Finding similar news starts in a few days, and this request is included.</p>` : "";
-  const learned = line("Learned", learnedWords(cur, now), [isNum(r.want_score) ? b.forget : ""]);
+  const learned = line("Learned", learnedWords({ ...cur, readsTexts: vctx.readsTexts }, now), [isNum(r.want_score) ? b.forget : ""]);
   return html`${answer(head, text, match ? html`<div class="btns">${b.not_same}</div>` : "")}${card}
 <div class="panel"><ul class="lines">${articleLine(cur, vctx, b)}${mode === "on" || cur.search?.state === "live" ? searchLines(cur, vctx, b) : ""}${learned}</ul></div>${soon}${asOf(r, now)}
 ${buttons(b.another, added(r) ? b.company : "", added(r) ? b.all : headlineOnly(r) ? "" : b.text, cur.search?.state === "live" ? "" : b.cancel)}`;
@@ -297,7 +297,7 @@ export async function askView(vctx) {
   const done = (body, status = 200) => ({ title: "Add news", active: "ask", body: html`<div class="ask">${form ? answer("Not saved.", form.error) : ""}${body}</div>`, status: form?.status ?? status });
   const lists = html`${listForm(find)}${requestList("Your requests", recent, vctx.now)}`, waiting = requestList("Needs you", needsYou, vctx.now);
   if (param && !cur) return done(html`${answer("No such request.", "Send the article again.")}${sendForm(vctx)}${waiting}${lists}`, 404);
-  if (cur) return done(current(cur, { ...vctx, readsTexts: examplesOn(vctx.env) }));
+  if (cur) return done(current(cur, { ...vctx, readsTexts: textsOn(vctx.env) }));
   // After a refusal the form stands first, with what was typed.
   return done(form ? html`${sendForm(vctx, form.body.kind === "list" ? {} : form.body)}${waiting}${lists}` : html`${waiting}${sendForm(vctx)}${lists}`);
 }

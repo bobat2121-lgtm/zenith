@@ -10,8 +10,8 @@
 import { json, nowIso } from "./lib.js";
 import { sha256Hex } from "./ledger.js";
 import { askOn, extendMode, ASK_MAX } from "./ask-mode.js";
-import { draftsEnd, gradeChanges, rulesEnd, searchEnds, searchOf, unfile } from "./ask-article.js";
-import { ASK_SOURCE, askedOf, byId, cleanUrl, contextOf, getRequest, headlineOk, keyOf, moveToCoverage, original, readBody, refuse, requestAnswer } from "./ask.js";
+import { draftsEnd, gradeChanges, rulesEnd, searchEnds, searchOf, unfile, unfileOn } from "./ask-article.js";
+import { ASK_SOURCE, askedOf, byId, cleanUrl, contextOf, getRequest, headlineOk, keyOf, moveToCoverage, original, readBody, refuse, requestAnswer, requestsAbout } from "./ask.js";
 import { CLAIMED, markPdf, publisherOf, read, readFile, readLink, textOf, textStmt } from "./ask-send.js";
 
 const same = { changed: false }, done = { changed: true };
@@ -69,6 +69,7 @@ async function changeCompany(ctx, r, row, ticker) {
   if ((now.ticker ?? null) === ticker) return same;
   if (now.state === "claimed" && now.claimed_until > at) return refuse("Claude is grading this article now. Try again in a few minutes", 409);
   const free = `NOT ${CLAIMED.replace("?", "?2")}`;
+  // A grade that was filed belongs to the card it leaves: taken back, and filed again after the new grading.
   if (row.pipeline === "aux") {
     await db.batch([
       // It stood on Coverage before: the same row comes back under the company chosen now.
@@ -81,6 +82,7 @@ async function changeCompany(ctx, r, row, ticker) {
   }
   if (ticker) {
     await db.batch([
+      ...unfileOn(db, { pipeline: "coverage", item_id: id }, at),
       db.prepare(`INSERT INTO ask_events (request_id, at, actor, event, detail_json) SELECT ?1, ?3, ?4, 'grade_again', json_object('pipeline', 'coverage', 'item_id', id, 'grade_id', grade_id)
         FROM items WHERE id = ?2 AND state = 'graded'`).bind(r.id, id, at, ctx.actor),
       event(ctx, r.id, "moved", { pipeline: "coverage", item_id: id }),
@@ -91,6 +93,7 @@ async function changeCompany(ctx, r, row, ticker) {
   }
   const e = publisherOf(r);
   await db.batch([
+    ...unfileOn(db, { pipeline: "coverage", item_id: id }, at),
     db.prepare(`INSERT INTO aux_items (nm_rowid, source_key, entity_key, entity_name, status, url, title, published, nm_first_seen, ingested_at, state, attempts, excerpt, excerpt_status, order_rowid)
       SELECT i.nm_rowid, i.source_key, ?2, ?3, ?4, i.url, i.title, i.published, i.nm_first_seen, ?5, 'pending', 0, i.excerpt, i.excerpt_status,
         (SELECT COALESCE(MAX(nm_rowid), 0) FROM aux_items WHERE nm_rowid > 0) FROM items i WHERE i.id = ?1
@@ -113,7 +116,7 @@ async function edit(ctx, r, body) {
   if (Object.keys(next).every((k) => next[k] === (r[k] ?? null))) return same;
   const a = articleOf(r), graded = next.want_score !== (r.want_score ?? null);
   await db.batch([
-    ...unfile(db, r.id, at), // the correction it filed; the next tick files the new one
+    ...unfile(db, [r.id], at), // the correction it filed; the next tick files the new one
     ...(a && graded ? await gradeChanges(db, a, r.id, next.want_score, await zenithsGrade(db, a), at, ctx.actor) : []),
     db.prepare("UPDATE ask_requests SET why = ?2, grade_why = ?3, want_score = ?4, updated_at = ?5 WHERE id = ?1").bind(r.id, next.why, next.grade_why, next.want_score, at),
     event(ctx, r.id, "edited", { grade: graded }),
@@ -127,7 +130,7 @@ async function cancel(ctx, r) {
   if (a && (await searchOf(db, a))?.state === "live") return refuse("this request already brings stories, so it can be undone but not cancelled", 409);
   await db.batch([
     db.prepare("UPDATE ask_requests SET cancelled_at = ?2, updated_at = ?2 WHERE id = ?1 AND cancelled_at IS NULL").bind(r.id, at),
-    ...unfile(db, r.id, at), ...rulesEnd(db, r.id, at, ctx.actor), ...(a ? searchEnds(db, a) : []),
+    ...unfile(db, [r.id], at), ...rulesEnd(db, r.id, at, ctx.actor), ...(a ? searchEnds(db, a) : []),
     event(ctx, r.id, "cancelled"),
   ]);
   return done;
@@ -139,7 +142,7 @@ async function notSame(ctx, r) {
   if (!a || (by !== "title" && by !== "near")) return (await db.prepare("SELECT 1 AS x FROM ask_events WHERE request_id = ?1 AND event = 'not_same'").bind(r.id).first()) ? same : refuse("this is the article you sent", 409);
   if ((await searchOf(db, a))?.state === "live") return refuse("this request already brings stories; undo it first", 409);
   await db.batch([
-    ...unfile(db, r.id, at), ...rulesEnd(db, r.id, at, ctx.actor),
+    ...unfile(db, [r.id], at), ...rulesEnd(db, r.id, at, ctx.actor),
     ...(r.want_score == null ? [] : await gradeChanges(db, a, r.id, null, await zenithsGrade(db, a), at, ctx.actor)),
     event(ctx, r.id, "not_same", a),
     db.prepare(`UPDATE ask_requests SET kind = 'find', state = 'answered', outcome = NULL, pipeline = NULL, item_id = NULL, ticker = NULL, read_state = 'reading', read_tries = 1, updated_at = ?2 WHERE id = ?1`).bind(r.id, at),
@@ -163,15 +166,16 @@ async function findMore(ctx, r) {
   return done;
 }
 
-// The search goes on, and so does a rule that is on. The grade goes from every request about the article: one that is not filed
-// yet, or an older one, would be filed in its place.
+// The search goes on, and so does a rule that is on. The grade goes from every request about the article, copies of it included:
+// one that is not filed yet, or an older one, would be filed in its place.
 async function removeGrade(ctx, r) {
   const db = ctx.env.DB, at = nowIso(ctx.now), a = articleOf(r);
-  const some = a ? await db.prepare("SELECT 1 AS x FROM ask_requests WHERE pipeline = ?1 AND item_id = ?2 AND (want_score IS NOT NULL OR label_id IS NOT NULL) LIMIT 1").bind(a.pipeline, a.item_id).first() : r.want_score ?? r.label_id;
-  if (some == null) return same;
+  const row = a && await byId(db, a.pipeline, a.item_id), all = row ? await requestsAbout(db, await original(db, row)) : [r];
+  if (all.every((x) => x.want_score == null && x.label_id == null)) return same;
+  const ids = all.map((x) => x.id);
   await db.batch([
-    ...unfile(db, r.id, at, { all: true }), ...draftsEnd(db, r.id, at, ctx.actor),
-    db.prepare(`UPDATE ask_requests AS r SET want_score = NULL, grade_why = NULL, updated_at = ?2 WHERE r.id = ?1 OR (r.pipeline, r.item_id) = (SELECT o.pipeline, o.item_id FROM ask_requests o WHERE o.id = ?1)`).bind(r.id, at),
+    ...unfile(db, ids, at), ...draftsEnd(db, ids, at, ctx.actor),
+    db.prepare("UPDATE ask_requests SET want_score = NULL, grade_why = NULL, updated_at = ?2 WHERE id IN (SELECT value FROM json_each(?1))").bind(JSON.stringify(ids), at),
     event(ctx, r.id, "edited", { grade: true }),
   ]);
   return done;

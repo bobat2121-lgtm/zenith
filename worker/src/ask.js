@@ -16,7 +16,8 @@
 //   - excerpt_status is set at once ('ok' or 'skipped_ask'), so the page readers, which follow redirects without the checks
 //     of safe-fetch.js, never fetch a typed link.
 //   - on Auxiliary it borrows a place in the list (order_rowid; dup-fold.js auxPlaceSql).
-// news-monitor-db is read only (NEWS: SELECT). why and want_score never reach the grader, so its grade stays independent.
+// news-monitor-db is read only (NEWS: SELECT). why and want_score never reach the grader before the article has its grade, so
+// that grade stays independent; what they do afterwards is ask-file.js and ask-examples.js.
 // What was pasted is in ask_requests and ask_texts alone: no log line, audit row or ask_events row holds it.
 import AUX from "./aux-sources.json";
 import { json, nowIso, audit, universeOf, isSecItem, isHttpUrl, MAX_ATTEMPTS } from "./lib.js";
@@ -32,7 +33,7 @@ import { isOfficialRecord, isRegisterSource, OFFICIAL_HOST_RE } from "./records.
 import { andLive, labelRemoveOn } from "./label-live.js";
 import { ownerGradesOn } from "./owner-grades.js";
 import { askOn, ASK_KINDS, ASK_MAX } from "./ask-mode.js";
-import { gradeInForce, rulesFollow, searchOf } from "./ask-article.js";
+import { gradeInForce, rulesFollow, searchOf, unfileOn } from "./ask-article.js";
 import { learnedOf } from "./ask-learned.js";
 
 export { askOn };
@@ -132,10 +133,11 @@ export function headlinePattern(title) {
 
 // --- Stored rows ------------------------------------------------------------------------------------
 export const TABLE = Object.freeze({ coverage: "items", aux: "aux_items" });
+const BODY = "(i.excerpt IS NOT NULL AND COALESCE(i.excerpt_status, '') != 'feed_summary') AS body"; // more than a headline or a teaser was read
 const ROWS = {
-  coverage: `SELECT 'coverage' AS pipeline, i.id AS item_id, i.nm_rowid, i.state, i.skip_reason, i.story_of, i.source_key, i.url, i.title, i.grade_id,
+  coverage: `SELECT 'coverage' AS pipeline, i.id AS item_id, i.nm_rowid, i.state, i.skip_reason, i.story_of, i.source_key, i.url, i.title, i.published, i.nm_first_seen, ${BODY}, i.grade_id,
       g.score, g.band, CAST(g.dup_of AS INTEGER) AS dup_of FROM items i LEFT JOIN grades g ON g.id = i.grade_id`,
-  aux: `SELECT 'aux' AS pipeline, i.id AS item_id, i.nm_rowid, i.state, i.skip_reason, i.story_of, i.source_key, i.url, i.title, i.grade_id,
+  aux: `SELECT 'aux' AS pipeline, i.id AS item_id, i.nm_rowid, i.state, i.skip_reason, i.story_of, i.source_key, i.url, i.title, i.published, i.nm_first_seen, ${BODY}, i.grade_id,
       g.score, g.band, g.dup_of FROM aux_items i LEFT JOIN aux_grades g ON g.id = i.grade_id`,
 };
 export const fromBoth = async (db, where, binds) => (await db.batch(["coverage", "aux"].map((p) => db.prepare(`${ROWS[p]} WHERE ${where}`).bind(...binds))))
@@ -162,6 +164,18 @@ export async function original(db, row) {
     cur = next;
   }
   return cur;
+}
+
+// Every request about one article (a: the original), those on a copy of it included: [{ id, item_id, want_score, cancelled_at,
+// label_id }], the newest first.
+const IS_COPY = "((i.state = 'graded' AND g.band = 'duplicate' AND g.score IS NULL) OR (i.state = 'skipped' AND i.skip_reason = 'story_dup'))";
+export async function requestsAbout(db, a) {
+  const list = (await db.prepare(`SELECT r.id, r.item_id, r.want_score, r.cancelled_at, r.label_id FROM ask_requests r LEFT JOIN ${TABLE[a.pipeline]} i ON i.id = r.item_id
+      LEFT JOIN ${a.pipeline === "aux" ? "aux_grades" : "grades"} g ON g.id = i.grade_id WHERE r.pipeline = ?1 AND r.item_id IS NOT NULL AND (r.item_id = ?2 OR ${IS_COPY}) ORDER BY r.id DESC`)
+    .bind(a.pipeline, a.item_id).all()).results || [];
+  const its = new Map([[a.item_id, true]]);
+  for (const r of list) if (!its.has(r.item_id)) its.set(r.item_id, (await original(db, await byId(db, a.pipeline, r.item_id))).item_id === a.item_id);
+  return list.filter((r) => its.get(r.item_id));
 }
 
 const RANK = { graded: 3, waiting: 2, filtered: 1 };
@@ -715,11 +729,13 @@ function verdict(r) {
 // The Coverage row of an added Auxiliary one: made from it, or an earlier one at the same address.
 const SAME = `i.source_key = '${ASK_SOURCE}' AND (i.nm_rowid = a.nm_rowid OR i.url = a.url)`;
 // Puts an added Auxiliary article on a covered company's Coverage page: one new pending row with the same text, made once, and
-// every request about the article points at it. Its Auxiliary row stays where it is.
+// every request about the article points at it. Its Auxiliary row stays where it is; a grade filed on that one is taken back, to
+// be filed on the new one.
 export const moveToCoverage = (db, itemId, ticker, at, actor) => [
   db.prepare(`INSERT INTO items (nm_rowid, source_key, ticker, affects, role, url, title, published, nm_first_seen, ingested_at, state, attempts, excerpt, excerpt_status, excerpt_at)
     SELECT a.nm_rowid, a.source_key, ?2, ?2, 'media', a.url, a.title, a.published, a.nm_first_seen, ?3, 'pending', 0, a.excerpt, a.excerpt_status, ?3
       FROM aux_items a WHERE a.id = ?1 AND a.source_key = '${ASK_SOURCE}' ON CONFLICT DO NOTHING`).bind(itemId, ticker, at),
+  ...unfileOn(db, { pipeline: "aux", item_id: itemId }, at),
   db.prepare(`INSERT INTO ask_events (request_id, at, actor, event, detail_json)
     SELECT r.id, ?2, ?3, 'moved', json_object('pipeline', 'coverage', 'item_id', i.id) FROM aux_items a JOIN items i ON ${SAME}
       JOIN ask_requests r ON r.pipeline = 'aux' AND r.item_id = a.id WHERE a.id = ?1`).bind(itemId, at, actor),
@@ -818,7 +834,7 @@ export async function askPage(env, { id = null, who = null, now = Date.now() } =
   const card = r.item_id && r.pipeline && r.item_state && r.item_state !== "skipped"
     ? await db.prepare(cardSql(r.pipeline, labelRemoveOn(env), ownerGradesOn(env))).bind(r.item_id).first() : null;
   const row = r.item_id && r.item_state ? await byId(db, r.pipeline, r.item_id) : null, on = row && await original(db, row);
-  const learned = await learnedOf(env, r, on, now);
+  const learned = await learnedOf(env, r, on, now, on ? await requestsAbout(db, on) : []);
   out.current = { request: r, asked: detail("asked"), card, stuck: r.state === "stuck" ? detail("stuck").reason || null : null,
     needs: events[0]?.event === "read_text" ? detail("read_text").why || null : null, sent: Boolean(await db.prepare("SELECT 1 AS x FROM ask_texts WHERE request_id = ?1").bind(id).first()),
     search: r.item_id ? await searchOf(db, r) : null, on: on ? { score: on.score ?? null, copy: on.item_id !== r.item_id } : null,

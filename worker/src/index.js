@@ -190,6 +190,8 @@ import { labelRemoveOn, andLive, inForceIds } from "./label-live.js"; // LABEL_R
 import { askPage, askRoute } from "./ask.js"; // ASK: the Ask tab's page (/p/ask) and GET /v1/ask
 import { askForm, askTick } from "./ask-send.js"; // ASK: POST /p/api/ask, and the tick that finishes a read
 import { askChange } from "./ask-change.js"; // ASK: POST /p/api/ask/change
+import { fileGrades } from "./ask-file.js"; // ASK_EXAMPLES: the analyst's grade on a sent article, filed as a correction
+import { withExamples } from "./ask-examples.js"; // ASK_EXAMPLES: examples and rules in the label routes
 import { removeLabel } from "./label-remove.js"; // LABEL_REMOVE: POST /v1/feedback/remove, /v1/aux/feedback/remove
 import { ownerGradesOn, hasOwnerScore, parseOwnerScore, storedOwnerLabel, ownerLiftOf, scaleRoute, tuneStateRoute, overOwnerBudget, ownerFloorSql } from "./owner-grades.js"; // Owner grades 1-100, upward only (dark: OWNER_GRADES=on)
 
@@ -872,7 +874,8 @@ async function feedback(env, body, who) {
 // one), with the grade shown when labelled and that ticker's current grade.
 // OWNER_NUMBER (owner-number.js): arm null (switch off) runs today's statement and answers today's bytes; otherwise
 // the answer adds `lessons` and, in the "number" arm, each row's owner_score.
-async function labels(env, url, arm = null) {
+// ASK_EXAMPLES (ask-examples.js): on, and with something to show, the answer adds `examples` and `rules`.
+async function labels(env, url, arm = null, who = null) {
   const since = url.searchParams.get("since") || "1970-01-01";
   const limit = Math.max(1, Math.min(500, Number(url.searchParams.get("limit")) || 200));
   const rows = (await env.DB.prepare(
@@ -887,8 +890,8 @@ async function labels(env, url, arm = null) {
       WHERE f.id IN (${inForceIds(labelRemoveOn(env), "coverage")}) AND f.created_at >= ?
       ORDER BY f.id DESC LIMIT ?`,
   ).bind(since, limit).all()).results || [];
-  if (!arm) return json({ labels: rows });
-  return json({ labels: rows, lessons: lessonsBlock(arm) });
+  return json(await withExamples(env, "coverage", arm ? { labels: rows, lessons: lessonsBlock(arm) } : { labels: rows },
+    { arm, rows, runId: url.searchParams.get("run_id"), who }));
 }
 
 const PROGRAM_RECENT = programRecentSql(coverageProgramKeys(COVERED));
@@ -1064,6 +1067,9 @@ async function requeue(env, body, who) {
 // ingest of the same cursor; a held lease gives { skipped: "lease" }. Off: fn alone, no lease statement.
 const leased = (env, key, fn) => (minuteMode(env) === "off" ? fn() : underLease(env.DB, key, fn));
 
+// What ask-file.js files a grade with: the label routes' own handlers.
+const fileDeps = (env) => ({ feedback: (b, w) => feedback(env, b, w), auxFeedback: (b, w) => auxFeedback(env, b, w) });
+
 // Phone alerts (push.js) plug in here, through the minute tick's hooks: wake-up calls only (minute-tick.js header);
 // push.js keeps its own cursors, leases and unique alert and claim rows, so a missed or extra call never loses or
 // repeats an alert. Push off (push-routes.js pushOn, env only): each hook returns at once, with no statement, no
@@ -1214,7 +1220,7 @@ export default {
       }
       case "GET /v1/labels": { // OWNER_NUMBER: off = today's route (no arm, no log)
         const arm = lessonArm(env);
-        const res = await labels(env, url, arm);
+        const res = await labels(env, url, arm, who);
         if (arm) logArm(env, ctx, { pipeline: "coverage", arm, numbered: await numberedOf(res), who });
         return ledgerRead(env, ctx, "labels", url, res, who, arm?.at); // the read row and the arm log share one time
       }
@@ -1263,7 +1269,7 @@ export default {
       case "GET /v1/aux/recent": return ledgerRead(env, ctx, "aux_recent", url, await auxRecent(env, url), who);
       case "GET /v1/aux/labels": { // OWNER_NUMBER: off = today's route (no arm, no log)
         const arm = lessonArm(env);
-        const res = await auxLabels(env, url, arm);
+        const res = await auxLabels(env, url, arm, who);
         if (arm) logArm(env, ctx, { pipeline: "aux", arm, numbered: await numberedOf(res), who });
         return ledgerRead(env, ctx, "aux_labels", url, res, who, arm?.at); // the read row and the arm log share one time
       }
@@ -1346,7 +1352,7 @@ export default {
     if (!isReportCron(event.cron) && tickKind(event, env) === "minute") {
       if (minuteMode(env) === "off") return;
       ctx.waitUntil(feedPull(env).then(() => minuteTick(env, { tickStart: Date.now(), deps: MINUTE_DEPS })).catch((e) => console.error("minute failed", e?.stack || e))
-        .then(() => askTick(env, { tickers: COVERED.tickers })));
+        .then(() => askTick(env, { tickers: COVERED.tickers })).then(() => fileGrades(env, fileDeps(env))));
       return;
     }
     ctx.waitUntil((async () => {
@@ -1370,6 +1376,7 @@ export default {
       try { aux = await leased(env, LEASE_KEYS.aux, () => ingestAux(env)); console.log("aux ingest", JSON.stringify(aux)); } catch (e) { console.error("aux ingest failed", e?.stack || e); }
       await callHook(ARRIVALS, env, { pipeline: "aux", result: aux, now: tickStart });
       await askTick(env, { tickers: COVERED.tickers }); // ASK: reads that stopped, and sent articles that no list held yet (ask-send.js; off: no statement)
+      await fileGrades(env, fileDeps(env)); // ASK_EXAMPLES: the analyst's grades on articles Zenith has graded (ask-file.js; off: no statement)
       // Phase 0 gates: war.gov digests get their text from the bulletin feed (wargov.js).
       try { console.log("wargov excerpts", JSON.stringify(await enrichAuxWargov(env))); } catch (e) { console.error("wargov excerpts failed", e?.stack || e); }
       // Phase 2: orphaned story copies, once a UTC day on the 00:00-00:04 tick (budget.js storyOrphans).

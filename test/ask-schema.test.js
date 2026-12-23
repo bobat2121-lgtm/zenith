@@ -61,7 +61,7 @@ test("SC-3: 0062 only adds: ten columns, six indexes and four tables; a stored r
   d.exec(sql);
   const now = objects(d);
   assert.deepEqual(now.filter((x) => !was.some((y) => y.name === x.name)).map((x) => `${x.type} ${x.name}`),
-    ["index ask_extend_state", "index ask_requests_item", "index ask_requests_loose", "index ask_requests_reading", "index ask_requests_send", "index kept_rules_request",
+    ["index ask_extend_state", "index ask_requests_item", "index ask_requests_loose", "index ask_requests_reading", "index ask_requests_send", "index ask_requests_unfiled", "index kept_rules_request",
       "table ask_extend", "table ask_texts", "table kept_rules", "table rule_reads"]);
   for (const x of was.filter((y) => y.name !== "ask_requests")) assert.deepEqual(now.find((y) => y.name === x.name), x, x.name);
   const added = columns(d, "ask_requests").slice(cols.length);

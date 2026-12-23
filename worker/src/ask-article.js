@@ -80,18 +80,19 @@ export const rulesFollow = (db, a, mine, zeniths, at, actor) =>
   closeRules(db, rulesSql(`k.request_id IN ${about("?1", "?2")}`), [a.pipeline, a.item_id, ruleDirection(mine, zeniths)], at, actor);
 // One request's own rules end (cancel, or it was another article): a draft is withdrawn, one that is on is switched off.
 export const rulesEnd = (db, id, at, actor) => closeRules(db, "k.request_id = ?1 AND k.state IN ('draft','on') AND ?2 IS NULL AND ?3 IS NULL", [id, null, null], at, actor);
-// The analyst takes their grade back: its drafts are withdrawn, a rule that is on stays (it has its own button).
-export const draftsEnd = (db, id, at, actor) => closeRules(db, `(k.request_id = ?1 OR k.request_id IN (SELECT o.id FROM ask_requests o JOIN ask_requests r ON r.id = ?1
-    WHERE o.pipeline = r.pipeline AND o.item_id = r.item_id)) AND k.state = 'draft' AND ?2 IS NULL AND ?3 IS NULL`, [id, null, null], at, actor);
+// The analyst takes the grade of these requests back: their drafts are withdrawn, a rule that is on stays (it has its own button).
+export const draftsEnd = (db, ids, at, actor) => closeRules(db, "k.request_id IN (SELECT value FROM json_each(?1)) AND k.state = 'draft' AND ?2 IS NULL AND ?3 IS NULL", [JSON.stringify(ids), null, null], at, actor);
 
 // --- The filed grade --------------------------------------------------------------------------------
-// Takes back the label row a request filed, also one that is no longer in force, and lets the next grade be filed. For the
-// request ?1, or, with all, for every request about its article.
-export const unfile = (db, id, at, { all = false } = {}) => {
-  const which = all ? "(r.id = ?1 OR (r.pipeline, r.item_id) = (SELECT o.pipeline, o.item_id FROM ask_requests o WHERE o.id = ?1))" : "r.id = ?1";
+// Takes back the label rows these requests filed, also ones that are no longer in force, and lets their grades be filed again.
+// A label_id is a row of its request's own list, so this comes before a step that moves the request to the other list.
+const takeBack = (db, which, binds, at) => {
   const take = (p, table, ticker) => db.prepare(`INSERT INTO label_removals (pipeline, feedback_id, item_id, ticker, label, universe_id, removed_at)
-    SELECT '${p}', f.id, f.item_id, ${ticker}, f.label, f.universe_id, ?2 FROM ask_requests r JOIN ${table} f ON f.id = r.label_id
-     WHERE ${which} AND r.pipeline = '${p}' ON CONFLICT (pipeline, feedback_id) DO NOTHING`).bind(id, at);
+    SELECT '${p}', f.id, f.item_id, ${ticker}, f.label, f.universe_id, ?${binds.length + 1} FROM ask_requests r JOIN ${table} f ON f.id = r.label_id
+     WHERE ${which} AND r.pipeline = '${p}' ON CONFLICT (pipeline, feedback_id) DO NOTHING`).bind(...binds, at);
   return [take("coverage", "feedback", "f.ticker"), take("aux", "aux_feedback", "NULL"),
-    db.prepare(`UPDATE ask_requests AS r SET filed_at = NULL, label_id = NULL WHERE ${which}`).bind(id)];
+    db.prepare(`UPDATE ask_requests AS r SET filed_at = NULL, label_id = NULL WHERE ${which} AND (r.filed_at IS NOT NULL OR r.label_id IS NOT NULL)`).bind(...binds)];
 };
+export const unfile = (db, ids, at) => takeBack(db, "r.id IN (SELECT value FROM json_each(?1))", [JSON.stringify(ids)], at);
+// The same for every request on one article of a list.
+export const unfileOn = (db, a, at) => takeBack(db, "r.pipeline = ?1 AND r.item_id = ?2", [a.pipeline, a.item_id], at);

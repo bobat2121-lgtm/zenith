@@ -10,7 +10,7 @@
 //   SN-9  a read that stopped: the tick finishes a link and a text, asks for the text of a PDF, and gives up after three tries
 //   SN-10 collected and in neither list: found by the tick, or added once both ingests have passed it
 //   SN-11 the grader's "about a covered company": the article moves to its Coverage page by itself, once
-//   SN-12 ASK_EXAMPLES off: no sent text reaches the grader
+//   SN-12 ASK_TEXT off: no sent text reaches the grader
 //   SN-13 ASK off: 404, and the tick makes no statement
 //   SN-14 ASK_EXTEND: the wish is kept with soon, and a search is opened with on, one an article
 import test, { mock } from "node:test";
@@ -316,20 +316,20 @@ test("SN-11: about a covered company: it moves by itself, once", async () => {
   assert.equal((await settleAsk(v.env, NOW)).stuck, 1);
 });
 
-test("SN-12: with ASK_EXAMPLES off no sent text reaches the grader", async () => {
+test("SN-12: with ASK_TEXT off no sent text reaches the grader", async () => {
   for (const body of [{ input: TEXT }, { pdf: file(PDF()) }]) {
-    const w = world({ ASK_EXAMPLES: "off" }), a = await miss(w, body);
+    const w = world({ ASK_TEXT: "off" }), a = await miss(w, body);
     assert.deepEqual([a.request.read_state, last(w, a.request.id, "read_text").why, added(w)], ["needs_text", "text_kept", []], "not even its first line");
     assert.match(text(w, a.request.id).text, /made-up port/);
     const b = await change(w.env, a.request.id, "add_to", { title: "A headline the analyst typed" });
     assert.deepEqual([b.outcome, added(w)[0].title, added(w)[0].excerpt, req(w, a.request.id).text_origin], ["added", "A headline the analyst typed", null, "headline"]);
   }
   // A text on an article that has a grade: kept, and the grade stands.
-  const w = world({ ASK_EXAMPLES: undefined }), id = w.cov(LINK, TITLE); w.grade("coverage", id, 61);
+  const w = world({ ASK_TEXT: undefined }), id = w.cov(LINK, TITLE); w.grade("coverage", id, 61);
   const a = await miss(w, { input: LINK }), b = await change(w.env, a.request.id, "add_to", { text: TEXT });
   assert.deepEqual([b.status, b.item.state, b.item.score, w.rows("SELECT excerpt FROM items")[0].excerpt, text(w, a.request.id).text], [200, "graded", 61, null, TEXT]);
   // A page Zenith reads itself is read as always.
-  const v = world({ ASK_EXAMPLES: "off" });
+  const v = world({ ASK_TEXT: "off" });
   await miss(v, { input: LINK });
   assert.equal(added(v)[0].excerpt_status, "ok");
 });
