@@ -16,11 +16,11 @@ import COVERED from "./covered.json";
 import { AUX_RUBRIC_VERSION, MATCH, CORE } from "./rubric.generated.js";
 import { parseFloors } from "./floors.js";
 import { auxRoute } from "./aux-route.js";
-import { BATCH, MAX_BATCHES, newsRows, newsRowsByIds, feedFields, getMeta, setMeta, initialCursor, storedArchiveCounts, seedMap, isSeedRow, gateContext, parkGroupStatement,
+import { loadForIngest, BATCH, MAX_BATCHES, newsRows, newsRowsByIds, feedFields, getMeta, setMeta, initialCursor, storedArchiveCounts, seedMap, isSeedRow, gateContext, parkGroupStatement,
   coverageOwner, storedOwner, decideOnce, NOT_NAMED, markMirror } from "./ingest.js";
 import { routeNamedOn, namedTickers, nameText } from "./own-names.js";
 import { isOfficialRecord, tagLastSql, tagLastProbe, wideNetListSql } from "./records.js";
-import { LEFT_AT, claimLastKeys, isAdded, loadForIngest, missesWords, onList } from "./source-lists.js"; // the sources a private copy added by itself
+import { LEFT_AT, claimLastKeys, isAdded, missesWords, onList } from "./source-lists.js"; // the sources a private copy added by itself
 import { budgetSettings, fastPathCounter } from "./budget.js";
 // INTAKE_STALE_LINE, INTAKE_DEFAULTS: the 21-day late line and the no-ceiling budget values (intake-gates.js).
 import { gateEnv, staleLineOn } from "./intake-gates.js";
@@ -115,6 +115,11 @@ const STATS_ENTITY_DAYS = 30;
 export const AUX_CS_DONE = "done";
 export const OWN_WORDS = "own_words";
 const COUNTERPARTY = COVERED.counterparty || {};
+
+// Whether a row is left out by the words asked for: it misses them, and it names no covered company. The names are tested
+// here too, because a source that only the build's Auxiliary list knows never passes the Coverage test.
+// row: { source_key, title, body }.
+export const leftByWords = (row) => missesWords(row) && !namedTickers(nameText(row), COVERED.tickers).length;
 
 // ASK: the requests whose grade has landed are closed at the end of every ingest, a failed news read included (settleAsk
 // never throws, and reads nothing with the switch off).
@@ -381,9 +386,7 @@ async function storeAuxRows(db, news, routed, { cursor, hi, now, muted, fastCap,
   // Only http(s) links are ever shown in the feed. Precedence: bad_url, the
   // arrival gate, a muted source, then (phase 2) story_dup. The gate's skip
   // reason never depends on the fast-path cap.
-  // OWN_WORDS: a source whose every holder asked for words, and the row holds none of them and names no covered company
-  // (source-lists.js missesWords).
-  const skipOf = (r, gate) => (!isHttpUrl(r.url) ? "bad_url" : gate.reason || (muted.has(r.source_key) ? "muted_source" : missesWords(r) ? OWN_WORDS : null));
+  const skipOf = (r, gate) => (!isHttpUrl(r.url) ? "bad_url" : gate.reason || (muted.has(r.source_key) ? "muted_source" : leftByWords(r) ? OWN_WORDS : null));
   const pipeOf = (route) => route.gate_pipeline || "aux";
   // Phase 2: exact-key story dedup (story.js), scoped by entity, with the
   // URL key. Rows skipped on arrival, and rows a catch-up finds already

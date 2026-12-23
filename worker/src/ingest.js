@@ -16,7 +16,7 @@ import COVERED from "./covered.json";
 import AUX from "./aux-sources.json";
 import { MATCH, COVERED_NAMES } from "./rubric.generated.js";
 import { copyId } from "./copy-guard.js";
-import { LEFT_AT, isAdded, loadForIngest, onList } from "./source-lists.js"; // the sources a private copy added by itself
+import { LEFT_AT, isAdded, loadAdded, onList } from "./source-lists.js"; // the sources a private copy added by itself
 import { nowIso, isHttpUrl, routeCounterparty, phraseRegex, chunk, isArchiveCandidate, archiveGroupKey, archiveSeedGroups, arrivalGate, isSecItem } from "./lib.js";
 import { feedText, pdfLinkIn, isDocumentTitle, EXCERPT_CHARS } from "./excerpt.js";
 import { textClass, visibleBudgets } from "./text-class.js";
@@ -445,6 +445,15 @@ export function routeFor(r, cp, match = MATCH, media = MEDIA_MATCH, aux) {
   if (cp?.coverage_program) return programRoute(r, cp, match);
   if (unsheetedTag(r, cp, match)) return null;
   return routeCp(r?.title, cp, match, media);
+}
+
+// For both ingests: a copy's added sources, and the last article the copy held before that list was read. The ingest stops
+// there: a source is stored in added_sources before its first article can arrive, so every source up to that article is
+// known. One that came in later waits for the next ingest. -> null on the main Zenith; else { left, top }.
+export async function loadForIngest(env) {
+  if (!copyId(env)) return null;
+  const top = Number((await env.NEWS.prepare("SELECT MAX(rowid) AS top FROM items").first())?.top) || 0;
+  return { ...await loadAdded(env), top };
 }
 
 // INTAKE_TRACE: one tally for the run; the run's one write follows the window loop on every exit, after the

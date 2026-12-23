@@ -18,9 +18,9 @@ import { nowIso, chunk } from "./lib.js";
 import { copyId } from "./copy-guard.js";
 import { getMeta, newsRowsByIds } from "./ingest.js";
 import { mutedSources } from "./tuning.js";
-import { OWN_WORDS } from "./auxiliary.js";
+import { OWN_WORDS, leftByWords } from "./auxiliary.js";
 import { canonUrl, storyKeys } from "./story.js";
-import { isBuildListed, loadAdded, missesWords } from "./source-lists.js";
+import { isBuildListed, loadAdded } from "./source-lists.js";
 import { formOf } from "./terms.js";
 
 const DAY = 86_400_000;
@@ -108,7 +108,7 @@ export async function requeueWords(env, sourceKey, { now = Date.now() } = {}) {
   let n = 0;
   for (const part of chunk(left, 80)) {
     const text = new Map((await newsRowsByIds(env.NEWS, part.map((r) => r.nm_rowid))).map((r) => [r.nm_rowid, r.body]));
-    for (const row of part) if (!missesWords({ ...row, body: text.get(row.nm_rowid) })) n += await requeue(env.DB, "aux", row, OWN_WORDS);
+    for (const row of part) if (!leftByWords({ ...row, body: text.get(row.nm_rowid) })) n += await requeue(env.DB, "aux", row, OWN_WORDS);
   }
   return n;
 }
@@ -125,7 +125,7 @@ async function parkedRows(db, sourceKey, reason, since) {
 }
 // An Auxiliary row without the words asked for is left out by them from now on, so it is counted there.
 async function release(env, { kind, row }, was, text, now) {
-  if (kind === "aux" && missesWords({ ...row, body: text.get(row.nm_rowid) })) {
+  if (kind === "aux" && leftByWords({ ...row, body: text.get(row.nm_rowid) })) {
     await env.DB.prepare("UPDATE aux_items SET skip_reason = ?2 WHERE id = ?1 AND state = 'skipped' AND skip_reason = ?3").bind(row.id, OWN_WORDS, was).run();
     return 0;
   }
