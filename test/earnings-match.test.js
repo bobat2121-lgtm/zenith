@@ -252,3 +252,13 @@ test("C: the owner's link to a call held before the filing is stored for a date-
     assert.equal(await pasted(e, i, PAGE, html, { who, now }), value, why);
   }
 });
+
+test("a very long title is read in a moment", () => {
+  const w = { display_name: "Testco PBC", ticker: "TST", aliases: [] };
+  for (const run of ["-", ",", " ", "("]) {
+    const t0 = performance.now();
+    assert.equal(anyEntityOk("Widgets were sold.", w, { title: `x${run.repeat(100_000)}a` }), 0);
+    assert.ok(performance.now() - t0 < 2000, `a run of "${run}"`);
+  }
+  assert.equal(anyEntityOk("Widgets were sold.", w, { title: `Testco Q3 2026 call ${"-".repeat(100_000)}` }), 1);
+});

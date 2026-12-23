@@ -250,8 +250,9 @@ function namesShort(text, short) {
   return false;
 }
 // The company a page's title is about, folded: what stands before "(", "Q1".."Q4" or "Earnings" -> [as written, without its legal ending].
+const TITLE_MAX = 300;   // a page's title is third-party text of any length; its company stands at the start
 function titleNames(title) {
-  const s = (foldText(String(title || ""))?.C || "").split(/\(|\bq[1-4]\b|\bearnings\b/, 1)[0].replace(/[\s,:|-]+$/, "");
+  const s = (foldText(String(title || "").slice(0, TITLE_MAX))?.C || "").split(/\(|\bq[1-4]\b|\bearnings\b/, 1)[0].replace(/[\s,:|-]+$/, "");
   return s ? [s, dropLegalEnd(s)] : [];
 }
 // 1 when the folded text names the watch: its display name, an alias, or (as a whole word) its ticker. Speakers seldom
