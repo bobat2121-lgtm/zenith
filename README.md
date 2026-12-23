@@ -174,7 +174,7 @@ Every script needs `--copy=<id>` and `--folder=<dir>` and has no default for eit
 | `smoke.mjs [--url=<address>]` | Reads the running copy over HTTP: sign-in, roles, rubric, ticks, pages. It sends no token before `/health` answers as this copy. It fails when the feed has not answered for 5 minutes (a stopped cron, feed or token) or a followed source is not in the running build. A new copy fails that until `feed-admit.mjs` has run and a tick has passed, so run it after that |
 
 - The guard (`worker/src/copy-guard.js`, entry `worker/src/main.js`): a copy whose variable `COPY_ID`, bundle and two sealed `copy_identity` rows do not all name the same copy answers every request with 503 `copy_mismatch` and runs no tick. The main Zenith has no `COPY_ID` and an empty `copy_identity` table: one read per isolate, and a missing table, an error or a slow read never stops it.
-- `TICK_OFFSET_MIN` (0 to 4) is the minute of each five that runs the full tick; `SEC_GAP_MS` (150 or more) is the pause between requests to sec.gov. Unset: 0 and 150. SEC allows 10 requests a second for all copies together; `create.mjs` and `deploy.mjs` check the sum.
+- `TICK_OFFSET_MIN` (0 to 4) is the minute of each five that runs the full tick; `SEC_GAP_MS` (150 or more) is the pause between requests to sec.gov. Unset: 0 and 150 in the main Zenith, 5000 in a copy. SEC allows 10 requests a second from everyone together: the main Zenith, the source pool (one every 2 seconds) and every copy; `create.mjs` and `deploy.mjs` check the sum.
 - `worker/copy-switches.json` lists every setting the Worker reads and what a copy gets. `worker/wrangler.copy.template.toml` is the copy's config.
 
 ### One-time sign-in codes (an analyst's own copy)

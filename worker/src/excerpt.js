@@ -748,7 +748,7 @@ const SEC_GAP_MS = 150;
 // The variable SEC_GAP_MS lengthens the gap, so several Zeniths together stay under SEC's limit: a private copy
 // (COPY_ID set) waits COPY_SEC_GAP_MS unless it says otherwise. Anything that is not a whole number from 150 to 60000
 // reads as the default. copy-guard.js binds it at the start of every request and tick.
-const COPY_SEC_GAP_MS = 1000;
+const COPY_SEC_GAP_MS = 5000;
 let secGap = SEC_GAP_MS;
 export function bindSecGap(env) {
   const v = String(env?.SEC_GAP_MS ?? "").trim();

@@ -108,10 +108,12 @@ export function openCopy({ copy, folder } = {}, { needSources = true } = {}) {
 }
 
 // --- The copies beside this one -----------------------------------------------------------------------------------
-// sec.gov takes 10 requests a second from everyone together; the main Zenith sends one every 150 ms.
+// sec.gov takes 10 requests a second from everyone together; the main Zenith sends one every 150 ms, and the source
+// pool one every 2 seconds.
 export const SEC_PER_SECOND = 10;
 export const MAIN_SEC_GAP_MS = 150;
-export const COPY_SEC_GAP_MS = 1000;
+export const POOL_SEC_GAP_MS = 2000;
+export const COPY_SEC_GAP_MS = 5000;
 
 // The copies in the folder above, this one included, as { copy, gap, offset }. deployed: of the others, only those that
 // were ever deployed (deploys.jsonl).
@@ -132,7 +134,7 @@ function neighbours({ folder, config }, deployed) {
 export const checkNeighbours = (opened, { deployed = false } = {}) => checkRoom(neighbours(opened, deployed));
 // The same for a list as neighbours() gives it, the copy that asks first: { rate, copies }, or a Stop.
 export function checkRoom(all) {
-  const rate = 1000 / MAIN_SEC_GAP_MS + all.reduce((n, c) => n + 1000 / c.gap, 0);
+  const rate = 1000 / MAIN_SEC_GAP_MS + 1000 / POOL_SEC_GAP_MS + all.reduce((n, c) => n + 1000 / c.gap, 0);
   if (!(rate <= SEC_PER_SECOND)) throw new Stop(`SEC requests would reach ${rate.toFixed(1)} a second with ${all.length} copies, and the limit is ${SEC_PER_SECOND}: lengthen SEC_GAP_MS in every copy.json`);
   const mine = all[0].offset;
   const taken = new Set(all.slice(1).map((c) => c.offset));

@@ -227,10 +227,10 @@ test("tick minute: unset or unreadable is today's minute 0; 1 to 4 move the one 
   assert.equal(tickKind({ cron: "*/5 * * * *", scheduledTime: 60_000 }, { TICK_OFFSET_MIN: "3" }), "full", "any other cron stays full");
 });
 
-test("SEC pace: 150 ms for the main Zenith, 1000 ms in a copy without a usable value, else the set one", () => {
+test("SEC pace: 150 ms for the main Zenith, 5000 ms in a copy without a usable value, else the set one", () => {
   for (const v of [undefined, "", "149", "x", "60001", "150.5", "-1"]) {
     assert.equal(bindSecGap({ SEC_GAP_MS: v }), 150);
-    assert.equal(bindSecGap({ COPY_ID: "a00", SEC_GAP_MS: v }), 1000);
+    assert.equal(bindSecGap({ COPY_ID: "a00", SEC_GAP_MS: v }), 5000);
   }
   assert.equal(bindSecGap({ COPY_ID: "a00", SEC_GAP_MS: "2500" }), 2500);
   assert.equal(bindSecGap({ SEC_GAP_MS: "150" }), 150);
@@ -246,8 +246,8 @@ test("SEC pace: a guarded request and a guarded tick each set the pause that req
   const tick = (w, env) => w.scheduled({ cron: "* * * * *", scheduledTime: AT }, env, CTX);
   // Each step starts from another pause than the one it must set.
   for (const [what, run, w, env, want] of [
-    ["a copy's request", ask, copy, copyEnv(dbs), 1000], ["the main Zenith's request", ask, owner, mine, 150],
-    ["a copy's tick", tick, copy, copyEnv(dbs), 1000], ["the main Zenith's tick", tick, owner, mine, 150],
+    ["a copy's request", ask, copy, copyEnv(dbs), 5000], ["the main Zenith's request", ask, owner, mine, 150],
+    ["a copy's tick", tick, copy, copyEnv(dbs), 5000], ["the main Zenith's tick", tick, owner, mine, 150],
     ["a request with its own pause", ask, copy, copyEnv(dbs, slow), 2500], ["the main Zenith's request after it", ask, owner, mine, 150],
     ["a tick with its own pause", tick, copy, copyEnv(dbs, slow), 2500], ["the main Zenith's tick after it", tick, owner, mine, 150],
   ]) {

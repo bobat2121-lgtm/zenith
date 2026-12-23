@@ -184,23 +184,23 @@ test("create: a database that is another copy's, or not the one in copy.json, st
   await assert.rejects(create(o, ioFor(c), { repo, build: buildStep(o) }), /another id than Cloudflare/);
 });
 
-test("create: the SEC rate and the tick minute must fit beside the main Zenith and the other copies", () => {
+test("create: the SEC rate and the tick minute must fit beside the main Zenith, the pool and the other copies", () => {
   const parent = tempDir();
   const put = (copy, off, gap) => { const d = join(parent, copy); mkdirSync(d); writeFileSync(join(d, "copy.json"), jsonText({ copy, tick_offset_min: off, switches: gap ? { SEC_GAP_MS: gap } : {} })); return { folder: d, config: JSON.parse(readFileSync(join(d, "copy.json"), "utf8")), copy }; };
   const one = put("a00", 1);
   assert.equal(checkNeighbours(one).copies, 1);
+  assert.equal(checkNeighbours(one).rate.toFixed(2), "7.37", "6.67 of the main Zenith, 0.5 of the pool, 0.2 of the copy");
   const two = put("a99", 2);
   assert.equal(checkNeighbours(two).copies, 2);
   assert.ok(checkNeighbours(two).rate < 10);
   assert.throws(() => checkNeighbours({ ...two, config: { ...two.config, tick_offset_min: 1 } }), /another copy's minute; 2, 3, 4 are free/);
-  writeFileSync(join(parent, "a00", "copy.json"), jsonText({ copy: "a00", tick_offset_min: 1, switches: { SEC_GAP_MS: "400" } }));
-  assert.throws(() => checkNeighbours(two), /10\.2 a second with 2 copies/);
+  writeFileSync(join(parent, "a00", "copy.json"), jsonText({ copy: "a00", tick_offset_min: 1, switches: { SEC_GAP_MS: "300" } }));
+  assert.throws(() => checkNeighbours(two), /10\.7 a second with 2 copies/);
   // More copies than there are made-up ids, so as a bare list: every one of them counts, and so does every minute taken.
   const list = (n, gap, mine = n) => [{ gap, offset: mine }, ...Array.from({ length: n - 1 }, (_, i) => ({ gap, offset: i + 1 }))];
-  assert.ok(checkRoom(list(3, 1000)).rate < 10);
-  assert.throws(() => checkRoom(list(3, 1000, 2)), /another copy's minute; 3, 4 are free/);
-  assert.throws(() => checkRoom(list(4, 1000)), /10\.7 a second with 4 copies/);
-  assert.deepEqual([checkRoom(list(4, 1250)).copies, checkRoom(list(4, 1250)).rate < 10], [4, true]);
+  assert.throws(() => checkRoom(list(3, 5000, 2)), /another copy's minute; 3, 4 are free/);
+  assert.throws(() => checkRoom(list(3, 1000)), /10\.2 a second with 3 copies/);
+  assert.deepEqual([checkRoom(list(10, 5000)).copies, checkRoom(list(10, 5000)).rate.toFixed(2)], [10, "9.17"], "ten copies fit");
 });
 
 test("deploy: the SEC rate and the tick minute are checked against every copy that was ever deployed, before the upload", async () => {
@@ -212,7 +212,7 @@ test("deploy: the SEC rate and the tick minute are checked against every copy th
   await deploy(opened, ioFor(c), { repo });
   assert.equal(c.uploads, uploads + 1, "a folder that never ran sends nothing to SEC");
   beside("a99", 3, "300", true);
-  await assert.rejects(deploy(opened, ioFor(c), { repo }), /11\.0 a second with 2 copies/);
+  await assert.rejects(deploy(opened, ioFor(c), { repo }), /10\.7 a second with 2 copies/);
   beside("a99", 1, null, true);
   await assert.rejects(deploy(opened, ioFor(c), { repo }), /tick_offset_min 1 is another copy's minute/);
   assert.equal(c.uploads, uploads + 1);
@@ -228,7 +228,7 @@ test("deploy: the SEC rate and the tick minute are checked against every copy th
   editJson(join(folder, "copy.json"), (j) => { j.switches.SEC_GAP_MS = "150"; });
   const short = openCopy({ copy: "a00", folder });
   await buildStep(short)();
-  await assert.rejects(deploy(short, ioFor(c), { repo }), /14\.3 a second with 2 copies/);
+  await assert.rejects(deploy(short, ioFor(c), { repo }), /14\.0 a second with 2 copies/);
   assert.equal(c.uploads, uploads + 1);
 });
 
