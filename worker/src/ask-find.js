@@ -388,7 +388,9 @@ export const TESTED_SQL = Object.freeze({
   drop: "DELETE FROM ask_tested WHERE request_id = ?1 AND n IN (SELECT value FROM json_each(?2))",
   add: "INSERT INTO ask_tested (request_id, n, source_json, result, next_at) VALUES (?1, ?2, ?3, 'wait', ?4)",
   // The addresses are those of the first good read, also after a later one. A place given up on starts anew.
-  good: `UPDATE ask_tested SET result = 'ok', reason = NULL, tries = tries + 1, source_json = ?3, posts_a_day = ?4, title_only = ?5, has_article = ?6, words_json = ?7, headlines_json = ?8, items_json = ?9,
+  // A request that was cancelled, or whose search was closed, while its place was read keeps no posts.
+  good: `UPDATE ask_tested SET result = 'ok', reason = NULL, tries = tries + 1, source_json = ?3, posts_a_day = ?4, title_only = ?5, has_article = ?6, words_json = ?7, headlines_json = ?8,
+    items_json = CASE WHEN EXISTS (SELECT 1 FROM ask_requests WHERE id = ?1 AND cancelled_at IS NOT NULL) OR EXISTS (SELECT 1 FROM ask_extend WHERE request_id = ?1 AND state = 'undone') THEN NULL ELSE ?9 END,
     addresses_json = CASE WHEN result = 'failed' THEN ?10 ELSE COALESCE(addresses_json, ?10) END, tested_at = ?11, next_at = NULL WHERE request_id = ?1 AND n = ?2`,
   notYet: "UPDATE ask_tested SET result = ?3, reason = ?4, tries = tries + 1, tested_at = ?5, next_at = ?6 WHERE request_id = ?1 AND n = ?2",
 });

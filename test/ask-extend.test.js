@@ -125,6 +125,30 @@ test("a request cancelled while a run is under way stays cancelled", async () =>
   assert.deepEqual(await run(w, NOW + WEEK_MS), { looked: 0 });
 });
 
+test("a cancelled request keeps no posts: those that were read go, and a read under way stores none", async () => {
+  const kept = (w) => w.rows("SELECT request_id, n, result, items_json IS NOT NULL AS posts FROM ask_tested ORDER BY request_id, n").map((r) => [r.request_id, r.n, r.result, r.posts]);
+  const w = on(), id = await ask(w);
+  await run(w); await run(w, NOW + 60_000);
+  // Another article's search, which stays as it is.
+  const link = "https://other.example.org/markets/radar/", net = web({ "https://other.example.org/robots.txt": "User-agent: *", [link]: page({ title: "A made-up radar for ferries", body: `<p>${"The ferry line paid for a made-up radar. ".repeat(12)}</p>` }) });
+  const other = await ask(w, { input: link }, net);
+  await run(w, NOW + 120_000, { fetchImpl: net.fetchImpl });
+  assert.deepEqual(kept(w), [[id, 1, "ok", 1], [id, 2, "ok", 1], [other, 1, "ok", 1]]);
+  assert.equal((await change(w.env, id, "cancel")).status, 200);
+  assert.deepEqual(kept(w), [[id, 1, "ok", 0], [id, 2, "ok", 0], [other, 1, "ok", 1]]);
+
+  let late = null;
+  const v = on(async () => { await change(v.env, late, "cancel"); return { result: "ok", items: posts() }; });
+  late = await ask(v);
+  await run(v);
+  assert.deepEqual([row(v, late).state, kept(v)[0]], ["undone", [late, 1, "ok", 0]]);
+
+  // With the switch off the table is not named, so a database without it can still cancel.
+  const off = on(), one = await ask(off);
+  off.env.DB.exec("DROP TABLE ask_tested");
+  assert.equal((await change({ ...off.env, ASK_EXTEND: "off" }, one, "cancel")).status, 200);
+});
+
 test("off and soon: no statement, no page and no question to the feed, whatever stands in the table", async () => {
   const w = on(), id = await ask(w), closed = () => assert.fail("a statement");
   for (const ASK_EXTEND of [undefined, "", "off", "soon", "true"]) {

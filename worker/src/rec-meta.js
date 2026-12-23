@@ -33,13 +33,13 @@ export function registrableDomain(host) {
   return TWO_LABEL.has(two) && labels.length >= 3 ? labels.slice(-3).join(".") : two;
 }
 const IPV4_RE = /^\d{1,3}(?:\.\d{1,3}){3}$/;
-// A host a probe or a website may name: a dotted name, not an IP literal, not localhost, not a
-// workers.dev host.
+const NOT_PUBLIC_RE = /(?:^|\.)(?:localhost|local|internal|home\.arpa|workers\.dev)$/;
+// A host a probe or a website may name: a dotted name, not an IP literal, not a name of a local network, not a
+// workers.dev host. One dot at the end names the same host, so it is judged without it.
 export function hostAllowed(host) {
-  const h = String(host ?? "").toLowerCase();
-  if (!h || !h.includes(".") || h.includes(":") || h.startsWith("[") || IPV4_RE.test(h)) return false;
-  if (h === "localhost" || h.endsWith(".localhost") || h === "workers.dev" || h.endsWith(".workers.dev")) return false;
-  return /^[a-z0-9.-]+$/.test(h) && !h.startsWith(".") && !h.includes("..");
+  const full = String(host ?? "").toLowerCase(), h = full.replace(/\.$/, "");
+  if (!h || !h.includes(".") || h.includes(":") || h.startsWith("[") || IPV4_RE.test(h) || NOT_PUBLIC_RE.test(h)) return false;
+  return /^[a-z0-9.-]+$/.test(h) && !h.startsWith(".") && !full.includes("..");
 }
 // The URL when it is https, has no port and no credentials, and its host passes hostAllowed; else null.
 export function safeHttpsUrl(raw, base) {

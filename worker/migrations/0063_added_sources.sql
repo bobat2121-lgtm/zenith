@@ -55,7 +55,7 @@ CREATE TABLE ask_tested (
   title_only INTEGER CHECK (title_only IN (0,1)),
   words_json TEXT,        -- each word with how many of the posts hold it
   headlines_json TEXT,
-  items_json TEXT,        -- the posts with their text; emptied once the place is live or the request closed
+  items_json TEXT,        -- the posts with their text; emptied when the request is cancelled. A search that ends at ready keeps them
   addresses_json TEXT,    -- every address the first good read held; a very long one as its hash (story.js shortAddress)
   tested_at TEXT,
   next_at TEXT,

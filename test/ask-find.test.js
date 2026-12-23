@@ -6,6 +6,7 @@ hookJsonImports();
 const { default: AUX } = await import("../worker/src/aux-sources.json");
 const { COVERED_NAMES } = await import("../worker/src/rubric.generated.js");
 const F = await import("../worker/src/ask-find.js");
+const { safeHttpsUrl } = await import("../worker/src/rec-meta.js");
 const { termsOf } = await import("../worker/src/terms.js");
 
 COVERED_NAMES.TST = ["Testalon Systems, Inc."];
@@ -218,6 +219,27 @@ test("robots.txt is asked about every address, redirects included, and read once
   assert.equal(hop.asked.includes(moved), false, "the address a redirect leads to is not read when its robots.txt closes it");
   const open = await find({ [ARTICLE.url]: { to: moved }, [moved]: pageOf({ head }) });
   assert.equal(open.places[0].host, "new.example.org");
+});
+
+test("no page can send the finder to a local name or a workers.dev host, by a link, a canonical address or a redirect", async () => {
+  for (const host of ["metadata.google.internal", "localhost.", "printer.local", "router.home.arpa", "some-worker.workers.dev.", "metadata.google.internal.", "127.0.0.1.", "169.254.169.254"]) {
+    const away = `https://${host}/v1/x`, feed = "https://daily.example.com/feed/";
+    for (const [name, sites] of Object.entries({
+      canonical: { [ARTICLE.url]: pageOf({ head: `<link rel="canonical" href="${away}">` }) },
+      published: { [ARTICLE.url]: pageOf({ body: `<p>This article was originally published by <a href="${away}">Wire</a></p>` }) },
+      company: { [ARTICLE.url]: pageOf({ body: `<a href="${away}">Quorvane Robotics</a>` }) },
+      redirect: { [ARTICLE.url]: { to: away } },
+      feed: { [ARTICLE.url]: pageOf({ head: link("/feed/") }), [feed]: { to: away } },
+    })) {
+      const r = await find(sites);
+      assert.ok(r.asked.includes(ARTICLE.url), name);
+      assert.deepEqual([...new Set(r.asked.map((u) => new URL(u).hostname))], ["daily.example.com"], `${name} ${host}`);
+      assert.ok(r.places.every((p) => p.host === "daily.example.com"), `${name} ${host}`);
+    }
+  }
+  for (const bad of ["https://localhost./", "https://x.workers.dev./", "https://a.internal/", "https://a.home.arpa/", "https://daily.example.com../"]) assert.equal(safeHttpsUrl(bad), null, bad);
+  // A public name with a dot at its end is still that name, and names that only look like a local one are public.
+  for (const url of ["https://daily.example.com./a/b/", "https://thelocal.example/a/b/", "https://internal.example.com/a/b/"]) assert.ok((await find({ [url]: pageOf() }, { ...ARTICLE, url })).asked.includes(url), url);
 });
 
 test("a place is followed to where it ends: closed there or on another website it is refused, else that address is handed over", async () => {

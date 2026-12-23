@@ -6,6 +6,7 @@
 //   the filed grade  only the label row a request filed itself (label_id) is ever taken back
 // An article is { pipeline, item_id }. Statements only: every caller puts them in the batch of the step they belong to.
 import { nowIso } from "./lib.js";
+import { extendMode } from "./ask-mode.js";
 
 export const NOISE_BELOW = 40; // an analyst's grade under this says "noise": no search until they ask for one
 const GAP = 10; // the two grades agree when they are closer than this
@@ -49,6 +50,12 @@ export const searchEnds = (db, a) => [
     .bind(a.pipeline, a.item_id),
   db.prepare("UPDATE ask_requests SET keep_finding = 0 WHERE pipeline = ?1 AND item_id = ?2 AND keep_finding = 1").bind(a.pipeline, a.item_id),
 ];
+// After searchEnds, on the cancel of request id: the posts that its places gave go, and those of every other closed search about the
+// article. ask_tested (migration 0063) is named only with ASK_EXTEND on. A read that ends later stores none (ask-find.js TESTED_SQL.good).
+export const postsGo = (env, id, a) => (extendMode(env) !== "on" ? [] : [
+  env.DB.prepare(`UPDATE ask_tested SET items_json = NULL WHERE items_json IS NOT NULL
+      AND (request_id = ?1 OR request_id IN (SELECT request_id FROM ask_extend WHERE state = 'undone' AND request_id IN ${about("?2", "?3")}))`).bind(id, a?.pipeline ?? null, a?.item_id ?? null),
+]);
 export const searchOf = (db, a) => db.prepare(`SELECT x.request_id, x.state, x.made_at FROM ask_extend x JOIN ask_requests r ON r.id = x.request_id
     WHERE r.pipeline = ?1 AND r.item_id = ?2 ORDER BY x.state IN ${OPEN} DESC, x.request_id DESC LIMIT 1`).bind(a.pipeline, a.item_id).first();
 
