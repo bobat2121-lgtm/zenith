@@ -1,7 +1,9 @@
 // Earnings summaries: the Stock Analysis transcript adapter (pure parsers; switch EARNINGS; earnings-tick.js).
 //   A watch's transcript source is "stockanalysis:<slug>"; its index page lists the calls
 //   (https://stockanalysis.com/stocks/<slug>/transcripts/), each a link labelled "Earnings Call: Q3 2026"
-//   followed by its date. parseIndex reads the links, matchEntry picks the event's call (same fiscal
+//   followed by its date. A company listed abroad (its US ticker trades over the counter) has its calls under its home
+//   listing: "stockanalysis:<exchange>/<TICKER>" (tsx/ABCD) reads /quote/tsx/ABCD/transcripts/, whose pages are titled
+//   "(TSX:ABCD)"; the watch keeps its own ticker. parseIndex reads the links, matchEntry picks the event's call (same fiscal
 //   period, or for an event keyed by date the first call on or after the release, within a date window),
 //   parseTranscriptPage checks the page header against the index entry and joins the speaker turns.
 //   The terms page text (mainSlice) is hashed weekly by the tick.
@@ -18,14 +20,21 @@ export const READY_TURNS = 3;
 export const READY_CHARS = 5000;
 export const MATCH_DAYS_BEFORE = 1;
 export const MATCH_DAYS_AFTER = 10;
-const SLUG_RE = /^[a-z0-9.-]{1,12}$/;
+export const PASTE_CALL_DAYS_BEFORE = 14;
+const SLUG_RE = /^(?:[a-z0-9.-]{1,12}|[a-z]{2,8}\/[A-Z0-9][A-Z0-9.-]{0,11})$/;
 
-// "stockanalysis:<slug>" -> slug, else null.
+// "stockanalysis:<slug>" -> slug, "stockanalysis:<exchange>/<TICKER>" -> "<exchange>/<TICKER>", else null.
 export function slugOf(source) {
   const m = /^stockanalysis:(.*)$/.exec(String(source ?? ""));
   return m && SLUG_RE.test(m[1]) ? m[1] : null;
 }
-export const indexUrl = (slug) => `https://${SA_HOST}/stocks/${slug}/transcripts/`;
+const transcriptsPath = (slug) => `/${slug.includes("/") ? "quote" : "stocks"}/${slug}/transcripts/`;
+export const indexUrl = (slug) => `https://${SA_HOST}${transcriptsPath(slug)}`;
+// The tickers a transcript page's title may carry for a watch: its own, and its home listing's ("TSX:ABCD") when the source names one.
+export function titleTickers(w) {
+  const slug = slugOf(w?.transcript_source);
+  return [w?.ticker, slug?.includes("/") ? slug.replace("/", ":").toUpperCase() : null].filter(Boolean);
+}
 
 // --- Entities and dates ---------------------------------------------------------------------------
 const NAMED = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
@@ -95,7 +104,7 @@ const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 export function parseIndex(html, slug) {
   if (!SLUG_RE.test(String(slug ?? ""))) return [];
   const s = String(html ?? "").slice(0, INDEX_SCAN_BYTES);
-  const re = new RegExp(`<a href="(\\/stocks\\/${escapeRe(slug)}\\/transcripts\\/(\\d{1,9})-([a-z0-9-]{1,80})\\/)"[^>]*>([^<]{1,200})<\\/a>`, "g");
+  const re = new RegExp(`<a href="(${escapeRe(transcriptsPath(slug))}(\\d{1,9})-([a-z0-9-]{1,80})\\/)"[^>]*>([^<]{1,200})<\\/a>`, "g");
   const out = [], seen = new Set();
   for (const m of s.matchAll(re)) {
     const url = `https://${SA_HOST}${m[1]}`;
@@ -126,6 +135,14 @@ export function matchEntry(entries, event) {
   return ok[0] || null;
 }
 
+// An owner's pasted page (its <h1> and date) for an event keyed by date: an "Earnings Call:" page dated from
+// PASTE_CALL_DAYS_BEFORE days before the release's ET date (a 10-Q filed after the call) to MATCH_DAYS_AFTER days after it.
+export function pastedCallOk({ label, date }, event) {
+  const rel = releaseDate(event);
+  if (!rel || !date || !isCall(label) || /^FY\d{4}Q[1-4]$/.test(String(event?.period_key ?? ""))) return false;
+  return date >= addDays(rel, -PASTE_CALL_DAYS_BEFORE) && date <= addDays(rel, MATCH_DAYS_AFTER);
+}
+
 // --- Transcript page ------------------------------------------------------------------------------
 // -> { title, h1, date }: the <title> text, the <h1> text and the first date after the </h1>.
 export function pageHeader(html) {
@@ -141,14 +158,15 @@ export function pageHeader(html) {
 
 const PIECE = /<div class="text-lg font-bold[^"]*">([^<]*)<\/div>|<span class="transcript-sentence[^"]*"[^>]*>([^<]*)<\/span>/g;
 // -> { status: "ok" | "not_ready", text, turns, chars, speakers } | { status: "rejected", reason: "header_mismatch" }
-// The header must match the index entry: "(<TICKER>)" in the <title> when a ticker is given, the <h1> equal
+// The header must match the index entry: "(<TICKER>)" in the <title> when a ticker is given (a list: any of them), the <h1> equal
 // to the entry label, the first date after it equal to the entry date. Body: from aria-label="Full transcript",
 // speaker headings and sentences in document order, "<Speaker>: <sentence> <sentence> ..." per turn, turns
 // separated by a blank line. Ready at READY_TURNS turns and READY_CHARS characters.
 export function parseTranscriptPage(html, { ticker = null, label, date } = {}) {
   const s = String(html ?? "");
   const h = pageHeader(s);
-  if ((ticker && !h.title.includes(`(${ticker})`)) || h.h1 !== String(label ?? "").trim() || h.date !== date) {
+  const tickers = [ticker].flat().filter(Boolean);
+  if ((tickers.length && !tickers.some((t) => h.title.includes(`(${t})`))) || h.h1 !== String(label ?? "").trim() || h.date !== date) {
     return { status: "rejected", reason: "header_mismatch" };
   }
   const start = s.indexOf('aria-label="Full transcript"');

@@ -12,7 +12,7 @@
 //   (auxHourReserve); probes stay last, a coverage watch's before an aux watch's.
 //   A ready transcript moves the event to transcript_found and ends the polling.
 // The functions here decide; the tick makes the requests and writes the rows.
-import { slugOf, indexUrl, parseIndex, matchEntry, pageHeader, parseTranscriptPage, SA_TEXT_TITLE } from "./earnings-sources.js";
+import { slugOf, indexUrl, parseIndex, matchEntry, pageHeader, parseTranscriptPage, titleTickers, SA_TEXT_TITLE } from "./earnings-sources.js";
 import { capText } from "./earnings-net.js";
 import { entityOk } from "./earnings-store.js";
 
@@ -98,7 +98,7 @@ export function afterIndex(event, w, res, now) {
 
 // After the candidate page request -> { status, next, clear?: true, transcript?: { text, chars, bytes, full_chars, truncated, url, title } }.
 // The page's header must name the event's call (the index rule applied to its <h1> and date) and match
-// itself as parseTranscriptPage reads it; a transcript that does not name the company is not stored.
+// itself as parseTranscriptPage reads it; a transcript that names the company neither in its text nor in the page's title is not stored.
 export function afterPage(event, w, res, now) {
   const status = String(res?.status ?? "error");
   if (status !== "ok") {
@@ -108,9 +108,10 @@ export function afterPage(event, w, res, now) {
   const h = pageHeader(res.html);
   const url = String(event?.transcript_candidate_url ?? res.finalUrl ?? "");
   if (!matchEntry([{ url, label: h.h1, date: h.date }], event)) return rejected("header_mismatch", url, nextPollAt(event, now));
-  const p = parseTranscriptPage(res.html, { ticker: w?.ticker || null, label: h.h1, date: h.date });
+  const ticker = titleTickers(w);
+  const p = parseTranscriptPage(res.html, { ticker, label: h.h1, date: h.date });
   if (p.status === "rejected") return rejected(p.reason, url, nextPollAt(event, now));
   if (p.status === "not_ready") return { status: "not_ready", next: nextPollAt(event, now) };
-  if (!entityOk(p.text, w)) return rejected("entity", url, nextPollAt(event, now));
+  if (!entityOk(p.text, w, { title: h.title, tickerOk: ticker.length > 0 })) return rejected("entity", url, nextPollAt(event, now));
   return { status: "found", next: null, transcript: { ...capText(p.text), url: res.finalUrl || url, title: SA_TEXT_TITLE } };
 }
