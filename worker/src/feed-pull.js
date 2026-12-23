@@ -256,8 +256,9 @@ export async function feedPull(env, guard = { copyId, copyGuard }, { callMs = CA
 
 // GET /v1/ops feed: when the feed last answered, its last error ("<time> <word>"), how many followed sources this build
 // does not list, whether a whole page was ever stored (positions_at is written with the first; a hold stamps an answer
-// and stores none), and since when the feed says to wait (null when it does not). A copy whose last answer is more than a few minutes old, or that follows an unlisted source, is
-// losing or missing news (scripts/copy/smoke.mjs fails on either). On the main Worker null: no statement, no key.
+// and stores none), and since when the feed says to wait (null when it does not). A copy whose last answer is more than a
+// few minutes old, that follows an unlisted source or that never stored a page is losing or missing news
+// (scripts/copy/smoke.mjs fails on each). On the main Worker null: no statement, no key.
 // Fail-open.
 const OPS_SQL = "SELECT key, value FROM mirror_meta WHERE key IN ('feed_last_ok_at', 'feed_last_error', 'sources_unknown', 'positions_at', 'feed_hold_since')";
 export async function feedOps(env) {
