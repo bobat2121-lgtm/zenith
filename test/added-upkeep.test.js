@@ -5,6 +5,9 @@ import assert from "node:assert/strict";
 import { dropTemp } from "./helpers/copies.js";
 import { AGENCY, BUILD, DAY, HOUR, MIN, PRESS, addSource, ago, asOlderVersion, metaOf, pagesTried, placeOf, post, runningCopy, unknownOf } from "./helpers/added.js";
 import { TOKENS, hookJsonImports, zenithDb } from "./helpers/worker-env.js";
+import { feedEnv } from "./helpers/feed.js";
+import { signIn } from "./helpers/isolation.js";
+import { registry } from "./stubs/pool.js";
 
 after(dropTemp);
 let built;
@@ -89,6 +92,28 @@ test("each full tick compares with the feed: paused there is started, gone there
   feed.calls.length = 0;
   await c.tick("* * * * *", Math.floor(Date.now() / (5 * MIN)) * 5 * MIN + (Number(c.env.TICK_OFFSET_MIN) + 1) * MIN);
   assert.deepEqual(feed.calls, []);
+});
+
+test("the same through the real feed: a paused source is started there, a stopped one leaves its list", async () => {
+  const c = await start(), there = () => Object.fromEntries(c.feed.DB.rows("SELECT source_key, status FROM subscriptions WHERE origin = 'ask'").map((r) => [r.source_key, r.status]));
+  addSource(c, PRESS, { sub: { status: "paused" } });
+  addSource(c, AGENCY, { state: "stopped" });
+  await c.tick();
+  assert.notEqual(there()[PRESS.source_key], "paused");
+  assert.equal(there()[AGENCY.source_key], "removed");
+});
+
+test("with the search on, a sent article's list page goes through the real feed to the pool's reader, and nothing is followed", async () => {
+  const items = [{ title: "Nobody Corp buys a crane", url: "https://daily.example.com/markets/crane", date: null, text: null }];
+  const pool = registry(null, { read: (s) => ({ ok: true, items, addresses: items.map((i) => i.url), reader: { adapter: s.adapter, endpoint: s.endpoint, config: s.config } }) });
+  const c = await start({ env: { ASK_EXTEND: "on" }, feed: feedEnv({ copies: [], registry: pool }) }), cookie = await signIn(c), follows = c.feed.DB.rows("SELECT COUNT(*) AS n FROM subscriptions")[0].n;
+  const sent = await c.fetch("/p/api/ask", { cookie, form: { kind: "miss", input: "Nobody Corp buys a crane today\nhttps://daily.example.com/markets/2026/06/crane/", keep_finding: "1" } });
+  assert.equal(sent.status, 303);
+  await c.tick();
+  assert.deepEqual(pool.reads.map((s) => [s.adapter, s.endpoint, s.lane]), [["html", "https://daily.example.com/markets/", "aux_public"]]);
+  assert.deepEqual(c.dbs.DB.rows("SELECT result, addresses_json FROM ask_tested").map((r) => ({ ...r })), [{ result: "ok", addresses_json: JSON.stringify([items[0].url]) }]);
+  assert.equal(c.dbs.DB.rows("SELECT state FROM ask_extend")[0].state, "ready");
+  assert.deepEqual([pool.calls, c.feed.DB.rows("SELECT COUNT(*) AS n FROM subscriptions")[0].n, c.dbs.DB.rows("SELECT * FROM added_sources")], [[], follows, []]);
 });
 
 test("a feed that fails, waits or has no such call changes nothing, and the tick goes on", async () => {

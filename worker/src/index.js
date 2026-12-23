@@ -192,6 +192,7 @@ import { labelRemoveOn, andLive, inForceIds } from "./label-live.js"; // LABEL_R
 import { askPage, askRoute } from "./ask.js"; // ASK: the Ask tab's page (/p/ask) and GET /v1/ask
 import { askForm, askTick } from "./ask-send.js"; // ASK: POST /p/api/ask, and the tick that finishes a read
 import { askChange } from "./ask-change.js"; // ASK: POST /p/api/ask/change
+import { findTick } from "./ask-extend.js"; // ASK_EXTEND: the search for places with news like a sent article
 import { fileGrades } from "./ask-file.js"; // ASK_EXAMPLES: the analyst's grade on a sent article, filed as a correction
 import { withExamples } from "./ask-examples.js"; // ASK_EXAMPLES: examples and rules in the label routes
 import { removeLabel } from "./label-remove.js"; // LABEL_REMOVE: POST /v1/feedback/remove, /v1/aux/feedback/remove
@@ -1360,7 +1361,7 @@ export default {
     if (!isReportCron(event.cron) && tickKind(event, env) === "minute") {
       if (minuteMode(env) === "off") return;
       ctx.waitUntil(feedPull(env).then(() => minuteTick(env, { tickStart: Date.now(), deps: MINUTE_DEPS })).then(() => undatedBack(env)).catch((e) => console.error("minute failed", e?.stack || e))
-        .then(() => askTick(env, { tickers: COVERED.tickers })).then(() => fileGrades(env, fileDeps(env))));
+        .then(() => askTick(env, { tickers: COVERED.tickers })).then(() => fileGrades(env, fileDeps(env))).then(() => findTick(env)));
       return;
     }
     ctx.waitUntil((async () => {
@@ -1442,6 +1443,7 @@ export default {
       await opsWatchdog(env); // the alarm checker has gone silent (ops-alert.js); OPS_TOKEN unset, or a private copy: nothing
       // Phone alerts: the sweep, last on every tick as on minute ticks (GRADED above; push off: nothing).
       await callHook(GRADED, env, { now: tickStart });
+      await findTick(env); // ASK_EXTEND: after everything else, because it can take minutes (ask-extend.js; not on: no statement)
     })());
   },
 };

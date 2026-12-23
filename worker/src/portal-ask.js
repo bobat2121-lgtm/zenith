@@ -25,6 +25,7 @@ const REASON = {
   undated_burst: ["no date", "It came with no date, in a batch of older pages."],
   story_dup: ["a copy", "It is a copy of a story Zenith already had."],
   muted_source: ["a muted source", "Its source is muted."],
+  own_words: ["without your words", "It has none of the words you chose for this site."],
   not_named: ["no covered company named", "It does not name a company you cover."],
   rival_no_key_account: ["no covered company named", "It is a rival's story that does not name a company you cover."],
   grading_failed: ["could not be graded", "Zenith tried to grade it and could not."],
@@ -223,9 +224,9 @@ function searchLines(cur, vctx, b) {
   if (state === null) return line("Source", "Not looking for more news like this.", [b.find(r.id, "Keep finding news like this")]);
   if (state === "low") return line("Source", `${isNum(r.want_score) && r.want_score < 40 ? `You graded this ${r.want_score}, so` : "Your grade is under 40, so"} Zenith is not looking for more like it.`, [b.find(its, "Look anyway")]);
   if (state === "undone") return line("Source", "The search for more like this was ended.");
-  if (state === "nothing") return line("Source", "No place with similar news was found.");
+  if (state === "nothing") return line("Source", "No place with similar news was found. We try again every week.");
   if (state === "live") return line("Source", "Following a place with similar news.");
-  if (state === "waiting") return line("Source", "The places with similar news cannot be read yet. We try again every week.");
+  if (state === "waiting") return line("Source", "The places with similar news cannot be read just now. The search goes on by itself.");
   const from = Date.parse(s?.made_at ?? r.created_at), due = byFive(Math.max(from, standing(r) === "waiting" ? queued(r) : 0) + GRADE + AFTER), last = byFive(from + 6 * HOUR);
   const when = now < due ? `Looking now, normally by ${clock(due, now)}.` : now < last ? `Still looking. It starts by ${clock(last, now)} either way.` : "Still looking. Nothing is lost.";
   return html`${line("Source", `${when} It counts from ${clock(Date.parse(r.created_at), now)}, when you pressed Send.`)}${line("Words", now < due ? `Chosen with the source, normally by ${clock(due, now)}.` : "Chosen with the source.")}`;

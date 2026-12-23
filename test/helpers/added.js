@@ -8,6 +8,8 @@ import { freshWorker, runCopy, tokensOf } from "./isolation.js";
 import { registry } from "../stubs/pool.js";
 import { pull } from "../../feed/src/pull.js";
 import { propose } from "../../feed/src/propose.js";
+import { test as readOnce } from "../../feed/src/read-once.js";
+import { change } from "../../feed/src/change.js";
 
 export const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
 export const ago = (ms) => iso(Date.now() - ms);
@@ -24,7 +26,7 @@ export async function runningCopy(built, { env: over = {}, dbs = copyDbs("a00"),
     }
   }
   const through = (fn) => async (args) => structuredClone(await fn(feed, { copy: "a00" }, structuredClone(args)));
-  const env = { ...varsOf(built.dir), ...tokens, ...dbs, FEED: { pull: through(pull), propose: through(propose), ...binding }, CONTACT_EMAIL: "ops@example.com", ...over };
+  const env = { ...varsOf(built.dir), ...tokens, ...dbs, FEED: { pull: through(pull), propose: through(propose), test: through(readOnce), change: through(change), ...binding }, CONTACT_EMAIL: "ops@example.com", ...over };
   loaded ??= await loadBuilt(built.dir);
   const c = await runCopy(built, env, { loaded, worker: await freshWorker(loaded.imp) });
   c.feed = feed;

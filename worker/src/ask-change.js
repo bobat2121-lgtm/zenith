@@ -59,6 +59,8 @@ async function addTo(ctx, r, body) {
     db.prepare(`UPDATE ask_requests SET title = COALESCE(?2, title), url = COALESCE(?3, url), url_key = COALESCE(?4, url_key), ticker = CASE WHEN ?5 = 1 THEN ?6 ELSE ticker END,
         text_origin = CASE WHEN ?7 = 1 THEN 'pasted' ELSE text_origin END, read_state = 'reading', read_tries = 1, updated_at = ?8 WHERE id = ?1 AND cancelled_at IS NULL`)
       .bind(r.id, fresh.title ? f.title : null, fresh.link ? url : null, key, set ? 1 : 0, to === "OTHER" ? null : to, fresh.text ? 1 : 0, at),
+    // With a link the search for more like it starts again: without one there was no website to look at.
+    ...(fresh.link && extendMode(ctx.env) === "on" ? [db.prepare("UPDATE ask_extend SET state = 'finding', made_at = ?2, tries = 0, lease_run = NULL, next_at = NULL WHERE request_id = ?1 AND state IN ('finding','waiting','nothing','ready')").bind(r.id, at)] : []),
     ...(fresh.text ? [textStmt(db, r.id, f.input, sha)] : file ? [markPdf(db, r.id)] : []),
     event(ctx, r.id, "added_to", Object.fromEntries(Object.entries(fresh).filter(([, v]) => v).map(([k]) => [k, true]))),
   ]);
