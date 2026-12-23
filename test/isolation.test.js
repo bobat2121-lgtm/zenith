@@ -16,7 +16,7 @@ import { WORKERS, dropTemp, editJson, loadBuilt, tempDir } from "./helpers/copie
 import { pairCloud, redeployOn } from "./helpers/pair.js";
 import { addRow } from "./helpers/feed.js";
 import {
-  COPIES, OWN, SHARED_TITLE, act, addNews, buildPair, changedTables, codeFor, crossed, day, feedRowsOf, freshWorker, gradeAll, issue, keyOf, label, look, makePair, mark, marksIn, missing, notRefused,
+  COPIES, OWN, SHARED_TITLE, act, addNews, buildPair, changedTables, codeFor, crossed, day, feedRowsOf, freshWorker, gradeAll, issue, itemOf, keyOf, label, look, makePair, mark, marksIn, missing, notRefused,
   otherOf, pushesOf, runCopy, settle, signIn, snapshot, tableNames, tokensOf,
 } from "./helpers/isolation.js";
 import { POOL_SQL, poolDb, realPoolSql } from "./stubs/pool.js";
@@ -342,7 +342,8 @@ test("the pool's own schema has the stand-in's columns", { skip: realPoolSql() ?
 });
 
 // --- The live check, run here against the two running copies -----------------------------------------------------------------------
-const sideOf = (p, copy) => ({ copy, worker: WORKERS[copy], origin: p[copy].origin, secrets: tokensOf(copy), tickers: copy === "a00" ? ["TST", "TSX"] : ["TSO", "TST"] });
+const sideOf = (p, copy) => ({ copy, worker: WORKERS[copy], origin: p[copy].origin, secrets: tokensOf(copy), tickers: copy === "a00" ? ["TST", "TSX"] : ["TSO", "TST"],
+  keys: JSON.parse(readFileSync(join(built[copy].folder, "out", "subscriptions.json"), "utf8")).map((s) => s.source_key) });
 // The network between the check and the two copies. seen: what it was sent; change(url, init): an answer instead of theirs.
 function network(p, change = () => null) {
   const seen = [];
@@ -363,29 +364,45 @@ const failedOf = (r) => r.results.filter((x) => !x.ok).map((x) => x.name);
 test("the live check: passes on two right copies, and asks every read the Worker has", async () => {
   const p = await makePair(built);
   for (const copy of COPIES) await p[copy].tick();
-  assert.deepEqual(failedOf(await live(p)), ["an article that both copies have"], "no shared article is a failure");
+  assert.deepEqual(failedOf(await live(p)), ["an article that both copies have", "a00 has an article from a source that a99 does not follow", "a99 has an article from a source that a00 does not follow",
+    "a00 has an auxiliary article"], "what is not there yet is a failure");
+  for (const copy of COPIES) assert.equal(p[copy].dbs.DB.rows("SELECT * FROM grades").length, 0, "and nothing is written then");
   addNews(p);
   for (const copy of COPIES) await p[copy].tick();
-  const was = p.a99.dbs.DB.rows("SELECT * FROM grades").length;
   const r = await live(p);
   assert.deepEqual(r.results.filter((x) => !x.ok), []);
-  assert.equal(r.passed, 11);
-  assert.equal(p.a99.dbs.DB.rows("SELECT * FROM grades").length, was);
-  assert.equal(p.a00.dbs.DB.rows("SELECT * FROM feedback").length, 1);
+  assert.equal(r.passed, 20);
+  const left = (copy) => ["grades", "feedback", "aux_grades", "aux_feedback"].map((t) => p[copy].dbs.DB.rows(`SELECT * FROM ${t}`).length);
+  assert.deepEqual([left("a00"), left("a99")], [[1, 1, 1, 1], [1, 1, 0, 0]]);
   const { ALLOW } = await p.a00.imp("index.js"), { ROUTES } = await p.a00.imp("portal.js");
   const bare = (list) => [...new Set(list.map((x) => x.split("?")[0]))].sort();
   assert.deepEqual(bare(READS), [...Object.keys(ALLOW).filter((x) => x.startsWith("GET ")).map((x) => x.slice(4)), "/v1/rubric/aux"].sort(), "a new read belongs in READS");
   assert.deepEqual(bare(PAGES), ROUTES.filter((x) => x.method === "GET" && x.view && !["recs", "earnings"].includes(x.view)).map((x) => x.path.replace(":ticker", "{ticker}")).sort(), "a new page belongs in PAGES");
 });
 
-test("the live check: fails on a word that crossed, a changed grade and a token that is taken; sends no token to a stranger", async () => {
+test("the live check: fails on a word or an article that crossed, either way, a changed grade and a token that is taken; sends no token to a stranger", async () => {
   const p = await makePair(built);
   addNews(p);
   for (const copy of COPIES) await p[copy].tick();
-  const word = "isolationplantedword";
-  const leak = await live(p, { word, sleep: async () => { p.a99.dbs.DB.exec(`INSERT INTO source_prefs (source_key, action, note, updated_at) VALUES ('planted', 'mute', '${word}', '2026-12-15T12:00:00.000Z')`); } });
-  assert.deepEqual(failedOf(leak), ["no answer of a99 holds the word"]);
-  const graded = await live(p, { sleep: async () => { await gradeAll(p.a99); } });
+  const words = ["isolationplantedfirst", "isolationplantedother"];
+  const plant = (copy, note) => p[copy].dbs.DB.exec(`INSERT INTO source_prefs (source_key, action, note, updated_at) VALUES ('planted', 'mute', '${note}', '2026-12-15T12:00:00.000Z') ON CONFLICT DO UPDATE SET note = excluded.note`);
+  for (const [copy, word, other] of [["a99", words[0], "a00"], ["a00", words[1], "a99"]]) {
+    const leak = await live(p, { words, sleep: async () => plant(copy, word) });
+    assert.deepEqual(failedOf(leak), [`no answer of ${copy} holds the word of ${other}`]);
+    plant(copy, "");
+    // The other's own article, as a row of its news table and nothing else.
+    const { url, title, source_key } = p[other].dbs.NEWS.rows("SELECT url, title, source_key FROM items WHERE title = ?", OWN[other].title)[0];
+    const row = (sql, ...a) => p[copy].dbs.DB.db.prepare(sql).run(...a);
+    const crossed = await live(p, { sleep: async () => { row("UPDATE aux_items SET url = ?, title = ?, source_key = ?", url, title, source_key); } });
+    assert.deepEqual(failedOf(crossed), [`no answer of ${copy} holds a source or an article that only ${other} has`]);
+    row("UPDATE aux_items SET url = 'https://example.com/kites', title = 'Example Kites hires a pilot', source_key = ?", keyOf(built[copy], "example_kites"));
+  }
+  // A grade that one copy writes and the other shows at once, before the wait.
+  const shows = network(p, async (u, init, c) => { if (c.copy !== "a00" || init.method !== "POST" || u.pathname !== "/v1/grades") return null;
+    await p.a99.call("/v1/feedback", "APP", { item_id: itemOf(p.a99, SHARED_TITLE).id, label: "too_high", note: "" }); return null; });
+  assert.deepEqual(failedOf(await live(p, {}, shows)), ["a99 says the same about it"]);
+  const graded = await live(p, { sleep: async () => { await p.a99.call("/v1/grades", "ADMIN", { run_id: "made-up", model: "made-up", grades: [{ item_id: itemOf(p.a99, SHARED_TITLE).id, ticker: "TST", score: 72, read_source: false,
+    confidence: 0.3, flags: ["reason:insufficient_evidence"], why: "A made-up reason.", headline: "Testco opens a second plant", tag: "News" }] }); } });
   assert.deepEqual(failedOf(graded), ["a99 says the same about it"]);
   const open = network(p, (u, init, c) => (c.copy === "a99" && init.headers?.authorization && u.pathname === "/v1/stats" ? c.fetch("/v1/stats", { token: c.env.ADMIN_TOKEN }).then((r) => new Response(r.text)) : null));
   assert.ok(failedOf(await live(p, {}, open)).includes("a99 refuses every token of a00"));

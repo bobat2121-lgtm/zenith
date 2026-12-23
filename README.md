@@ -241,4 +241,6 @@ Zenith's phones when one needs a look. It has no public address (`fetch` answers
   folders. Every Zenith it names must already run a version with `OpsEntry`. `--main-token` is a step of its own: it sets
   `OPS_TOKEN` on the main Worker. Before rolling a Zenith back to a version without `OpsEntry`, take its binding out.
 - `node scripts/copy/isolation-live.mjs --copy=a00 --folder=<dir> --with=a99 --with-folder=<dir>` checks on the two made-up
-  copies, over HTTP, that nothing of one reaches the other. It leaves a label behind, so it takes no other copy.
+  copies, over HTTP and both ways, that nothing of one reaches the other: a made-up word in a grade, a label and a note (once
+  on an auxiliary article), a source that only one follows, and that source's article. Each needs such a source with news
+  first. It leaves grades and labels behind, so it takes no other copy.
