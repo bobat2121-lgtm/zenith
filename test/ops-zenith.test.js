@@ -426,3 +426,20 @@ test("OPS_TOKEN unset: /p/alerts and the choices know no Operations; set: one mo
   const copyPage = await at({ OPS_TOKEN: TOKEN, COPY_ID: "a00" });
   assert.ok(copyPage.page.includes("News is waiting and nothing has been graded for over an hour."));
 });
+
+test("health, a copy on hold: no source is late while the feed says to wait, in the same shape; left on past its hour it is a silent feed and nothing else", async () => {
+  const { judge } = await import("../ops/src/rules.js");
+  const env = copyEnv(), set = (key, min) => env.NEWS.db.prepare("INSERT INTO mirror_meta (key, value) VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET value = ?2").run(key, iso(NOW - min * MIN));
+  env.NEWS.exec(`INSERT INTO mirror_sources (source_key, position, lane, status, start_at, subscribed_at) VALUES ('src_made_up', 0, 'covered_wire', 'active', '2026-01-01', '2026-01-01')`);
+  env.NEWS.exec(`INSERT INTO source_state (key, last_ok) VALUES ('src_made_up', '${iso(NOW - 45 * MIN)}')`);
+  env.DB.exec(`INSERT INTO meta (key, value) VALUES ('ops_beat:since', '${iso(NOW - 2 * HOUR)}'), ('ops_beat:tick', '${iso(NOW)}')`);
+  const wrong = async () => { const a = await copy(env); assert.ok(goodAnswer(a, "a00")); const j = judge(a, NOW); return Object.keys(j).filter((k) => j[k]); };
+  set("feed_last_ok_at", 1);
+  assert.deepEqual(await wrong(), ["sources_late"]);
+  set("feed_hold_since", 40);
+  assert.deepEqual([await wrong(), (await copy(env)).sources], [[], { followed: 1, late: 0 }]);
+  set("feed_hold_since", 64); set("feed_last_ok_at", 4);
+  assert.deepEqual(await wrong(), []);
+  set("feed_hold_since", 66); set("feed_last_ok_at", 6);
+  assert.deepEqual(await wrong(), ["feed_stale"]);
+});

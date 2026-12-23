@@ -4,6 +4,8 @@
 // with an old one at 9,000, so every position answered is at least the one sent. Nothing is written here, in either
 // database: the copy keeps its own positions, so this Worker can be rolled back at any time without losing a row.
 //
+// While the feed takes test copies only, any other copy gets { copy, hold: true } and nothing else (auth.js holdFor).
+//
 // Read order: the pool's highest id first, then first polls, then the rows up to that id. A source whose first poll
 // is still being written has rows and no source_seeds row yet; it is left out with its position unmoved, so a first
 // poll is never half read. After SEED_WAIT_MS its oldest first_seen stands in for the missing record.
@@ -13,9 +15,10 @@
 //   2. it was collected after the source's first poll, and since the copy subscribed (an old page published late);
 //   3. it has no date that can be read, and was collected since the start date.
 // These rules run inside the statement that picks the page, so history nobody asked for never takes up a page and
-// never holds other sources' fresh rows behind it. The subscription's words (terms) are tested in code afterwards,
+// never holds other sources' fresh rows behind it. The subscription's words are tested in code afterwards (terms.js),
 // because D1 limits a LIKE pattern to 50 bytes. Rows that rules or terms drop still move the position.
-import { whoAsks, guarded } from "./auth.js";
+import { whoAsks, guarded, holdFor } from "./auth.js";
+import { termsOf } from "./terms.js";
 import { LANES } from "../../scripts/copy/lanes.mjs";
 
 export const PAGE_ROWS = 200;
@@ -55,19 +58,6 @@ const positionOf = (positions, key) => {
 };
 const pageRows = (limit) => (Number.isFinite(limit) ? Math.min(PAGE_ROWS, Math.max(1, Math.floor(limit))) : PAGE_ROWS);
 
-// The words of a subscription, lower case, or null for everything (none set, or a value that cannot be read).
-export function termsOf(json) {
-  let list;
-  try { list = JSON.parse(json ?? "null"); } catch { return null; }
-  if (!Array.isArray(list)) return null;
-  const words = list.filter((t) => typeof t === "string").map((t) => t.trim().toLowerCase()).filter(Boolean);
-  return words.length ? words : null;
-}
-const wanted = (row, terms) => {
-  if (!terms) return true;
-  const text = `${row.title ?? ""}\n${row.body ?? ""}`.toLowerCase();
-  return terms.some((t) => text.includes(t));
-};
 const charsOf = (r) => [r.url, r.title, r.category, r.body].reduce((n, v) => n + (v ? String(v).length : 0), 0);
 
 // next_poll_at is the copy's own lane after the last good poll, never the pool's real schedule.
@@ -83,6 +73,8 @@ export function pull(env, props, args, { now = Date.now() } = {}) {
   return guarded("pull", async () => {
     const copy = await whoAsks(env, props, args?.token);
     if (!copy) return null;
+    const hold = holdFor(env, copy);
+    if (hold) return hold;
     const subs = rowsOf(await env.DB.prepare(SQL.subs).bind(copy).all());
     if (!subs.length) return { copy, sources: [], rows: [], positions: {}, health: [], more: false };
     const keys = JSON.stringify(subs.map((s) => s.source_key));
@@ -117,7 +109,7 @@ export function pull(env, props, args, { now = Date.now() } = {}) {
     let chars = 0, last = 0;
     read: for (let i = 0; i < page.length; i += TEXT_ROWS) {
       for (const r of rowsOf(await env.POOL.prepare(SQL.text).bind(JSON.stringify(page.slice(i, i + TEXT_ROWS))).all())) {
-        if (wanted(r, terms.get(r.source_key))) {
+        if (terms.get(r.source_key)?.(r) ?? true) {
           const n = charsOf(r);
           if (rows.length && chars + n > PAGE_CHARS) { more = true; break read; }
           rows.push({ pool_id: r.pool_id, source_key: r.source_key, url: r.url, title: r.title ?? null, published: r.published ?? null,

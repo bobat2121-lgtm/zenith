@@ -175,7 +175,7 @@ Every script needs `--copy=<id>` and `--folder=<dir>` and has no default for eit
 | `backup.mjs [--apply]` | Both databases as one checked pair, in the folder's `backups/<time>/`. A database answers nobody while it is exported: at night, one copy at a time |
 | `restore.mjs --pair=<time> [--apply]` | Puts one pair back, both databases or neither, and first saves what is there now. It refuses a mixed, changed or other copy's pair, holds the copy's news while it loads, deploys the build in `out/` at the end so that no running Worker keeps what it knew of the old databases, and goes on when run again after a failure |
 | `code.mjs --label=computer\|phone` | A one-time sign-in code (below). The owner runs it, never a Claude session |
-| `smoke.mjs [--url=<address>]` | Reads the running copy over HTTP: sign-in, roles, rubric, ticks, phone alerts, pages. It sends no token before `/health` answers as this copy's Worker. It fails when the feed has not answered for 5 minutes (a stopped cron, feed or token) or a followed source is not in the running build. A new copy fails that until `feed-admit.mjs` has run and a tick has passed, so run it after that |
+| `smoke.mjs [--url=<address>]` | Reads the running copy over HTTP: sign-in, roles, rubric, ticks, phone alerts, pages. It sends no token before `/health` answers as this copy's Worker. It fails when the feed has not answered for 5 minutes (a stopped cron, feed or token), has never given the copy a page, or a followed source is not in the running build. A new copy fails that until `feed-admit.mjs` has run and a tick has passed, so run it after that |
 
 - **A paused copy** is made, deployed and checked, and nobody uses it yet: `add-analyst.mjs --paused --apply`. `copy.json` then says `"paused": true`. No collecting: its sources are only checked against the pool, and neither the pool nor the feed holds a row of it, so the feed refuses it, which is what `smoke.mjs` wants of it. No grading: `GRADER_FIRE` is `off`, no item comes in, and `--from=grading` refuses; if its routine exists, its schedule stays off by hand. No alarms: its row in `ops_targets` is `off`. No sign-in: `code.mjs` makes no code. Changed lists go in with `publish.mjs` as always. `add-analyst.mjs --from=live --apply` starts it: the pool, the feed with the start dates of that moment, `paused` gone, the checks until the first news is in, alarms `dry`. No deploy is needed for that. Then the owner turns the routine on, makes the codes, and `--from=grading` follows.
 - The guard (`worker/src/copy-guard.js`, entry `worker/src/main.js`): a copy whose variable `COPY_ID`, bundle and two sealed `copy_identity` rows do not all name the same copy answers every request with 503 `copy_mismatch` and runs no tick. The main Zenith has no `COPY_ID` and an empty `copy_identity` table: one read per isolate, and a missing table, an error or a slow read never stops it.
@@ -202,15 +202,30 @@ any of it: with `FEED_PULL` unset there is no statement, request or log line.
 
 - **The feed** has no public address and no cron. A copy calls it over a service binding (`FeedEntry`) with its token;
   `feed/src/pull.js` returns the copy's source list, one page of rows from its start date, its positions and its
-  sources' health, and `feed/src/propose.js` asks the pool for one more source within a budget. The pool is read with
+  sources' health, and `feed/src/propose.js` asks the pool for one more source, with no limit of its own. The pool is read with
   SELECTs only. Positions live in the copy, so the feed can be rolled back at any time.
+- **A source's words** (`terms` in `sources.json`, `feed/src/terms.js`) let a row through when one of them is in its title
+  or text as whole words, with an optional plural or possessive. Capitals, accents, hyphens, dots and commas make no
+  difference, and `&` is "and". `robot*` is a stem; a word like `C++` is looked for as it is written; Chinese, Japanese
+  and Korean words are found anywhere. No words: every row.
 - **The pull** (`worker/src/feed-pull.js`) is the only code that writes through `NEWS`. It needs `FEED_PULL=on`, a copy
   id, the copy guard's ok and a sealed `copy_identity` row in the mirror. It stops after 10 seconds a call and 20 a
   run, and ingest goes ahead whatever happened. `mirror_meta` holds `feed_last_ok_at` and `feed_last_error` (a time and
-  one word: `refused`, `timeout`, `feed_error`, `bad_answer`, `write_failed`, `no_feed`, `no_token`, `pair_gap`),
+  one word: `refused`, `timeout`, `feed_error`, `bad_answer`, `write_failed`, `no_feed`, `no_token`, `pair_gap`, `hold`),
   and `sources_unknown`, how many followed sources this build's catalog does not list: anything above 0 means a build
   is missing, and Coverage passes those sources' rows for good. Both ticks run it first, before ingest. A copy's
   `GET /v1/ops` carries the three under `feed`, which `smoke.mjs` checks; the main Worker's answer has no such key.
+- **Deploying the feed**: `node scripts/feed/deploy.mjs [--test-copies-only] [--apply]` applies `feed/migrations`, deploys
+  `feed/` from a commit on `origin/main`, prints the version before and after and compares the live bindings and setting
+  with what was asked. The pool's Worker must be live first, and the feed before any copy. A changed feed goes out with
+  `--test-copies-only`, is checked on the two test copies, and goes out again from the same code without the flag, which
+  ends by checking that the hold is off.
+- **Hold** (`TEST_COPIES_ONLY=on` on the feed): only the test copies `a00` and `a99` read; every other copy gets its id and
+  the word hold, before any row is read. Such a copy stores no news and moves no position, so nothing is lost: it all
+  comes after. It keeps `feed_hold_since`, and for up to 60 minutes it still stamps `feed_last_ok_at` and counts no
+  source as late, so no alarm rings. After 60 it stops stamping, and the ordinary alarm of a silent feed follows. Every
+  copy must run a build that knows the word before the feed is first deployed with it. `/v1/ops` also says since when a
+  copy is held (`feed_hold_since`) and whether it ever stored a page (`feed_pulled`), which `smoke.mjs` asks for.
 - **The mirror** only grows: triggers refuse an update or a delete and skip a replacing insert. Back up and restore it
   together with the copy's main database, the main one copied first. Never delete one or reset its numbering.
 - **Subscriptions**: `node scripts/copy/feed-admit.mjs --copy=<id> --folder=<private folder>` writes the SQL into that

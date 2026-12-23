@@ -8,8 +8,8 @@ CREATE TABLE feed_copies (
 );
 
 -- start_at: the oldest article date a copy gets. subscribed_at: when the copy began to follow the source.
--- terms_json: a JSON list of plain words (any one, any case, in title or body), or NULL for everything.
--- polls_per_hour: the charge of the lane, counted against the budget for origin 'ask' only.
+-- terms_json: a JSON list of words, any one of which lets a row through (src/terms.js), or NULL for everything.
+-- polls_per_hour: the polls an hour of the lane, for counting. Nothing is limited by it.
 CREATE TABLE subscriptions (
   copy_id TEXT NOT NULL,
   source_key TEXT NOT NULL,

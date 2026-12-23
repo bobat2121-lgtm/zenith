@@ -107,8 +107,10 @@ export async function smoke({ worker, origin, secrets, manifest, tickers, paused
     const last = Date.parse(f.feed_last_ok_at ?? "");
     const age = Number.isFinite(last) ? (now() - last < FEED_FRESH_MS ? "" : `last answered ${agoText(now() - last)}${error}`)
       : `has never answered${error}: run feed-admit.mjs, wait two minutes and run this again`;
+    // A feed that says to wait answers too, and gives nothing: only a stored page shows that this copy is fed.
+    const pulled = !age && !f.feed_pulled ? "answers, and has given this copy no page yet: the feed takes test copies only at the moment (scripts/feed/deploy.mjs)" : "";
     const unknown = Number(f.sources_unknown) > 0 ? `${f.sources_unknown} followed sources are not in the running build, so their news is lost: build and deploy it` : "";
-    return [age, unknown].filter(Boolean).join("; ");
+    return [age, pulled, unknown].filter(Boolean).join("; ");
   });
 
   await check("phone alerts", async () => ((await (await get("/v1/ops", APP_TOKEN)).json()).push?.ready === true ? null : "not ready: PUSH_ENABLED, the alert keys or their subject is missing or wrong"));

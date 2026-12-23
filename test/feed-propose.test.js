@@ -1,8 +1,8 @@
-// zenith-feed, propose: a copy asks for one more source. The answers say nothing about what others follow, the budget
-// holds, and the same request never charges twice. Made-up sources only.
+// zenith-feed, propose: a copy asks for one more source. The answers say nothing about what others follow, no
+// count of polls limits it, and the same request never adds a second row. Made-up sources only.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { propose, BUDGET } from "../feed/src/propose.js";
+import { propose, SAID } from "../feed/src/propose.js";
 import { sourceKeyOf, endpointOf } from "../feed/src/source-key.js";
 import { registry } from "./stubs/pool.js";
 import { feedEnv, subscribe, setStatus, quiet, TOKENS } from "./helpers/feed.js";
@@ -12,6 +12,7 @@ const src = (over = {}) => ({ name: "TST newsroom", entity: "tst", ticker: "TST"
 const ask = (env, id, source, copy = "a00", opts) => propose(env, { copy }, { token: TOKENS[copy], request_id: id, source }, opts);
 const subs = (env, copy = "a00") => env.DB.rows("SELECT * FROM subscriptions WHERE copy_id = ? ORDER BY source_key", copy).map((r) => ({ ...r }));
 const KEY = "src_7848e97e4993";
+const no = (reason) => ({ result: "refused", reason, words: SAID[reason] });
 const pooled = (result) => async (s) => ({ key: await sourceKeyOf(s), result });
 
 test("the key of a source matches the shared vectors, whatever the order of its config", async () => {
@@ -37,33 +38,19 @@ test("the answer and the stored row read the same whether or not the pool had th
   assert.equal(seen[0], seen[1]);
 });
 
-test("a hundred and fifty polls an hour pass and the next does not; onboarding rows never count, a removed one gives its charge back", async () => {
+test("nothing limits how much a copy asks for: every request is available, also many at once and past any count of polls", async () => {
   const env = feedEnv({ registry: registry(pooled("added")) });
-  for (let i = 0; i < 10; i++) subscribe(env, "a00", `src_on${String(i).padStart(10, "0")}`, { lane: "covered_wire" });
-  subscribe(env, "a99", "src_other0000001", { lane: "covered_wire", origin: "ask" });
   const url = (i) => `https://example.com/${i}.xml`;
-  for (let i = 1; i <= 5; i++) assert.deepEqual(await ask(env, i, src({ lane: "aux_fast", endpoint: url(i) })), { result: "available" });
-  assert.equal(env.DB.rows("SELECT SUM(polls_per_hour) AS n FROM subscriptions WHERE copy_id = 'a00' AND origin = 'ask'")[0].n, BUDGET);
-  const calls = env.POOL_REGISTRY.calls.length;
-  assert.deepEqual(await ask(env, 6, src({ lane: "aux_private", endpoint: url(6) })), { result: "refused", reason: "budget" });
-  assert.equal(env.POOL_REGISTRY.calls.length, calls, "over budget: the pool is not asked");
-  // Already followed: available even with no budget left, unchanged, and the pool is not asked to raise its lane.
-  const before = subs(env);
-  assert.deepEqual(await ask(env, 7, src({ lane: "covered_wire", endpoint: url(1) })), { result: "available" });
+  const out = await Promise.all(Array.from({ length: 12 }, (_, i) => ask(env, i + 1, src({ lane: "covered_wire", endpoint: url(i + 1) }))));
+  assert.deepEqual(out, Array(12).fill({ result: "available" }));
+  assert.deepEqual({ ...env.DB.rows("SELECT COUNT(*) AS n, SUM(polls_per_hour) AS polls FROM subscriptions WHERE copy_id = 'a00' AND origin = 'ask' AND status = 'trial'")[0] }, { n: 12, polls: 720 });
+  // Already followed: available, unchanged, and the pool is not asked to raise its lane.
+  const before = subs(env), calls = env.POOL_REGISTRY.calls.length;
+  assert.deepEqual(await ask(env, 13, src({ lane: "aux_public", endpoint: url(1) })), { result: "available" });
   assert.deepEqual([subs(env), env.POOL_REGISTRY.calls.length], [before, calls]);
-  setStatus(env, "a00", await sourceKeyOf({ adapter: "rss", endpoint: url(2), config: {} }), "removed");
-  assert.deepEqual(await ask(env, 8, src({ lane: "aux_public", endpoint: url(8) })), { result: "available" });
 });
 
-test("two requests at once cannot both take the last of the budget", async () => {
-  const env = feedEnv({ registry: registry(pooled("added")) });
-  for (let i = 0; i < 4; i++) subscribe(env, "a00", `src_ask000000${i}`, { lane: "aux_fast", origin: "ask" });
-  const out = await Promise.all([1, 2].map((i) => ask(env, i, src({ lane: "aux_fast", endpoint: `https://example.com/${i}` }))));
-  assert.deepEqual(out.map((r) => r.result).sort(), ["available", "refused"]);
-  assert.equal(out.find((r) => r.result === "refused").reason, "budget");
-});
-
-test("the same request gets its stored answer with no second charge, also when both arrive at once", async () => {
+test("the same request gets its stored answer and adds nothing, also when both arrive at once", async () => {
   const env = feedEnv({ registry: registry(pooled("added")) });
   const both = await Promise.all([ask(env, 1, src()), ask(env, 1, src())]);
   assert.deepEqual(both, [{ result: "available" }, { result: "available" }]);
@@ -85,17 +72,18 @@ test("a subscription that exists is left exactly as it is; a removed one comes b
   assert.deepEqual([row.status, row.origin, row.lane, row.start_at, row.polls_per_hour], ["trial", "ask", "aux_public", "2026-06-01T10:00:00.000Z", 1]);
 });
 
-test("the pool's load and probe reasons all read as needs_review, and a failed or slow call stores nothing so a retry can succeed", async () => {
-  for (const [reason, said] of [["bad_url", "bad_url"], ["unsupported", "unsupported"], ["worker_load", "needs_review"], ["host_load", "needs_review"], ["probe_failed", "needs_review"]]) {
+test("a copy hears three reasons of the pool, in plain words; every other one reads as needs_review, and a failed or slow call stores nothing so a retry can succeed", async () => {
+  for (const [reason, said] of [["bad_url", "bad_url"], ["unsupported", "unsupported"], ["closed_site", "closed_site"], ["held", "needs_review"], ["worker_load", "needs_review"], ["host_load", "needs_review"], ["probe_failed", "needs_review"], ["toString", "needs_review"]]) {
     const env = feedEnv({ registry: registry({ result: "refused", reason }) });
-    assert.deepEqual(await ask(env, 1, src()), { result: "refused", reason: said });
-    assert.deepEqual(await ask(env, 1, src()), { result: "refused", reason: said }, "and again, from the stored row");
+    assert.deepEqual(await ask(env, 1, src()), no(said));
+    assert.deepEqual(await ask(env, 1, src()), no(said), "and again, from the stored row");
     assert.equal(env.DB.rows("SELECT reason FROM proposals")[0].reason, reason);
     assert.equal(subs(env).length, 0);
   }
   let mode = "throw";
   const env = feedEnv({ registry: registry((s) => { if (mode === "throw") throw new Error("secret detail"); if (mode === "hang") return new Promise(() => {}); return pooled("added")(s); }) });
-  const review = { result: "refused", reason: "needs_review" };
+  const review = no("needs_review");
+  assert.deepEqual(Object.values(SAID).filter((w) => !/^[A-Z][^_]+\.$/.test(w)), [], "a sentence each");
   const { out, lines } = await quiet(() => ask(env, 1, src()));
   assert.deepEqual([out, lines], [review, ["feed propose: pool call failed Error"]]);
   mode = "hang";
@@ -110,11 +98,19 @@ test("a source that cannot be polled is refused before the pool is asked, and a 
   let id = 0;
   for (const [over, reason] of [[{ adapter: "edgar" }, "unsupported"], [{ adapter: "html_diff" }, "unsupported"], [{ lane: "constructor" }, "unsupported"], [{ lane: undefined }, "unsupported"],
     [{ config: [] }, "unsupported"], [{ name: " " }, "unsupported"], [{ endpoint: "http://example.com" }, "bad_url"], [{ endpoint: "x" }, "bad_url"]]) {
-    assert.deepEqual(await ask(env, ++id, src(over)), { result: "refused", reason }, JSON.stringify(over));
+    assert.deepEqual(await ask(env, ++id, src(over)), no(reason), JSON.stringify(over));
   }
-  for (const request of [0, -1, 1.5, "1", undefined]) assert.deepEqual(await ask(env, request, src()), { result: "refused", reason: "needs_review" });
-  assert.deepEqual(await ask(env, ++id, null), { result: "refused", reason: "unsupported" });
+  for (const request of [0, -1, 1.5, "1", undefined]) assert.deepEqual(await ask(env, request, src()), no("needs_review"));
+  assert.deepEqual(await ask(env, ++id, null), no("unsupported"));
   assert.equal(env.POOL_REGISTRY.calls.length, 0);
   assert.equal(await propose(env, { copy: "a00" }, { token: TOKENS.a99, request_id: 99, source: src() }), null);
   assert.equal(await propose(env, {}, { token: TOKENS.a00, request_id: 99, source: src() }), null);
+});
+
+test("TEST_COPIES_ONLY: a request of another copy is told to wait, stores nothing and asks the pool nothing, so it can be sent again", async () => {
+  const env = feedEnv({ copies: ["a00", "a77"], registry: registry(pooled("added")) }), on = { ...env, TEST_COPIES_ONLY: "on" };
+  assert.deepEqual(await ask(on, 1, src(), "a77"), { copy: "a77", hold: true });
+  assert.deepEqual([env.DB.rows("SELECT * FROM proposals"), subs(env, "a77"), env.POOL_REGISTRY.calls], [[], [], []]);
+  assert.deepEqual(await ask(on, 1, src()), { result: "available" });
+  assert.deepEqual(await ask(env, 1, src(), "a77"), { result: "available" });
 });

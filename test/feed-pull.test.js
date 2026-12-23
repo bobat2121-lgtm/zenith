@@ -7,7 +7,7 @@ import { hookJsonImports, zenithDb, newsDb } from "./helpers/worker-env.js";
 import { feedEnv, subscribe, setStatus, addRow, seedAt, health, binding, mirrorDb, tap, changes, quiet, iso, DAY, TOKENS } from "./helpers/feed.js";
 
 hookJsonImports();
-const { feedPull, goodAnswer, PAGES_MAX, POSITIONS_MS } = await import("../worker/src/feed-pull.js");
+const { feedPull, feedOps, goodAnswer, isHold, HOLD_MS, PAGES_MAX, POSITIONS_MS } = await import("../worker/src/feed-pull.js");
 const { ingest, sourceFirstSeen } = await import("../worker/src/ingest.js");
 const { ingestAux } = await import("../worker/src/auxiliary.js");
 const { copyId } = await import("../worker/src/copy-guard.js");
@@ -308,6 +308,82 @@ test("the mirror only ever grows: no update, delete or replacing insert changes 
   for (const sql of ["INSERT OR REPLACE INTO copy_identity VALUES (1, 'a99', 'mirror', 't')", "INSERT OR IGNORE INTO copy_identity VALUES (1, 'a99', 'mirror', 't')",
     "INSERT INTO copy_identity VALUES (1, 'a99', 'mirror', 't')", "UPDATE copy_identity SET copy_id = 'a99'", "DELETE FROM copy_identity"]) assert.throws(() => news.exec(sql), /sealed/, sql);
   assert.equal(news.rows("SELECT copy_id FROM copy_identity")[0].copy_id, "a00");
+});
+
+// --- A feed that says to wait ------------------------------------------------------------------------------------------
+// a77 is neither test copy: its list is loaded and it holds positions when the feed starts to take test copies only.
+async function onHold() {
+  const feed = feedEnv({ copies: ["a00", "a99", "a77"] });
+  for (const c of ["a00", "a77"]) subscribe(feed, c, KEY, { lane: "covered_release" });
+  seedAt(feed, KEY, ago(60));
+  for (let i = 0; i < 3; i++) addRow(feed, KEY);
+  health(feed, KEY, { last_ok: iso(Date.now()) });
+  const env = copyEnv(feed, "a77");
+  assert.equal((await run(env)).rows, 3);
+  const at = (key, min) => env.NEWS.db.prepare("UPDATE mirror_meta SET value = ? WHERE key = ?").run(iso(Date.now() - min * 60_000), key);
+  return { feed, env, at };
+}
+const kept = (news) => ["items", "mirror_sources", "source_state"].map((t) => news.rows(`SELECT * FROM ${t}`).map((r) => ({ ...r })));
+
+test("hold: the copy keeps only when it began and that the feed answered; its position does not move, and nothing is lost after", async () => {
+  const { feed, env, at } = await onHold();
+  const was = kept(env.NEWS);
+  feed.TEST_COPIES_ONLY = "on";
+  addRow(feed, KEY, { title: "meanwhile" });
+  at("feed_last_ok_at", 3);
+  let before = changes(env.NEWS);
+  assert.deepEqual(await run(env), { ran: true, pages: 0, rows: 0, reason: "hold" });
+  assert.equal(changes(env.NEWS) - before, 2);
+  const since = meta(env.NEWS).feed_hold_since;
+  assert.ok(Date.now() - Date.parse(since) < 5000 && meta(env.NEWS).feed_last_ok_at === since && !("feed_last_error" in meta(env.NEWS)));
+  await new Promise((r) => setTimeout(r, 5));
+  before = changes(env.NEWS);
+  await run(env);
+  assert.deepEqual([changes(env.NEWS) - before, meta(env.NEWS).feed_hold_since, meta(env.NEWS).feed_last_ok_at > since], [1, since, true], "the start stays, the stamp moves on");
+  assert.deepEqual(kept(env.NEWS), was);
+  // A test copy reads on meanwhile.
+  assert.equal((await run(copyEnv(feed, "a00"))).rows, 4);
+  assert.deepEqual([(await feedOps(env)).feed_hold_since, (await feedOps(env)).feed_pulled], [since, true]);
+
+  feed.TEST_COPIES_ONLY = "off";
+  assert.deepEqual(await run(env), { ran: true, pages: 1, rows: 1 });
+  assert.equal(env.NEWS.rows("SELECT title FROM items ORDER BY id DESC LIMIT 1")[0].title, "meanwhile");
+  assert.equal(source(env.NEWS, KEY).position, 4);
+  assert.ok(!("feed_hold_since" in meta(env.NEWS)));
+  assert.equal((await feedOps(env)).feed_hold_since, null);
+  before = changes(env.NEWS);
+  await run(env);
+  assert.equal(changes(env.NEWS) - before, 1, "a quiet run writes one row again");
+});
+
+test("hold: after an hour it is no longer stamped and is kept as the error; a failure in between does not start the hour again", async () => {
+  const { feed, env, at } = await onHold();
+  feed.TEST_COPIES_ONLY = "on";
+  await run(env);
+  at("feed_hold_since", HOLD_MS / 60_000 - 1);
+  at("feed_last_ok_at", 1);
+  let was = meta(env.NEWS);
+  assert.equal((await run({ ...env, FEED: { pull: async () => null } })).reason, "refused");
+  assert.equal(meta(env.NEWS).feed_hold_since, was.feed_hold_since);
+  await run(env);
+  assert.ok(meta(env.NEWS).feed_last_ok_at > was.feed_last_ok_at, "59 minutes: stamped");
+  at("feed_hold_since", HOLD_MS / 60_000 + 1);
+  was = meta(env.NEWS);
+  assert.deepEqual(await run(env), { ran: true, pages: 0, rows: 0, reason: "hold" });
+  assert.deepEqual([meta(env.NEWS).feed_last_ok_at, meta(env.NEWS).feed_hold_since], [was.feed_last_ok_at, was.feed_hold_since]);
+  assert.match(meta(env.NEWS).feed_last_error, /^\d{4}-\S+Z hold$/);
+});
+
+test("hold: a copy that never had a page says so, and only this copy's exact answer is a hold", async () => {
+  const { feed, env } = await onHold();
+  const fresh = copyEnv(feed, "a77");
+  feed.TEST_COPIES_ONLY = "on";
+  await run(fresh);
+  const f = await feedOps(fresh);
+  assert.deepEqual([f.feed_pulled, f.feed_last_ok_at === f.feed_hold_since], [false, true]);
+  assert.equal(isHold({ copy: "a77", hold: true }, "a77"), true);
+  for (const a of [{ copy: "a99", hold: true }, { hold: true }, { copy: "a77", hold: "on" }, { copy: "a77", hold: true, rows: [] }, { copy: "a77" }, [], null, "hold"]) assert.equal(isHold(a, "a77"), false, JSON.stringify(a));
+  for (const a of [{ copy: "a99", hold: true }, { copy: "a77", hold: true, rows: [] }]) assert.equal((await run({ ...env, FEED: { pull: async () => a } })).reason, "bad_answer");
 });
 
 // --- With the real ingest --------------------------------------------------------------------------------------------
