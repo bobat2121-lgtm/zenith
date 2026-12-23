@@ -315,6 +315,8 @@ const readWords = (r, unread) => (isNum(r.words_read) && (!unread || r.text_orig
 // Of a PDF only its text is ever stored.
 const keptWords = (cur) => (cur.pdf || String(cur.needs).startsWith("pdf_") ? "The PDF itself is not kept; your reasons and grade are." : cur.request.text_origin === "pdf" ? (cur.sent ? "The PDF’s text is kept, the PDF itself is not." : "The PDF itself is not kept; your reasons and grade are.") : "Nothing you sent is lost.");
 const asOf = (r, now) => html`<p class="hint">As of ${clock(now, now)} ET. <a href="${here(r.id)}">Check now</a></p>`;
+// The answer to a request for a company (scripts/copy/requests.mjs).
+const LISTED = { added: "This company is on your list now.", already: "This company was on your list already.", cannot: "This company cannot be followed." };
 const CLOSE = "Nothing more to do. You can close this.";
 
 // The open request: what was read, its card, its lines and its buttons.
@@ -322,7 +324,7 @@ function current(cur, vctx) {
   const r = cur.request, now = vctx.now, b = buttonsOf(cur, vctx), at = standing(r), mode = extendMode(vctx.env);
   const card = cur.card ? itemCard(cur.card, { kind: r.pipeline === "aux" ? "aux" : "coverage", now, returnTo: here(r.id), grade: vctx.grade ?? null }) : "";
   const buttons = (...list) => html`<div class="btns">${list.filter(Boolean)}</div>`;
-  if (at === "review") return html`${r.state === "done" ? answer(`${r.number} is done.`, firstLine(r.input)) : answer(`Saved as ${r.number}.`, `${companyWhen(vctx.env)} You asked for: ${firstLine(r.input)}`)}${buttons(b.another)}`;
+  if (at === "review") return html`${r.state === "done" ? answer(`${r.number} is done.`, `${LISTED[cur.listed] ?? ""} You asked for: ${firstLine(r.input)}`.trim()) : answer(`Saved as ${r.number}.`, `${companyWhen(vctx.env)} You asked for: ${firstLine(r.input)}`)}${buttons(b.another)}`;
   if (at === "cancelled") return html`${cur.undone ? answer(`${r.number} is undone.`, "Its source, words, grade and rule are taken back. Cards already graded stay.") : answer(`${r.number} is cancelled.`, r.item_id ? "The article stays an ordinary card." : "")}${card}${buttons(b.another)}`;
   if (at === "reading") {
     return html`${answer(`Saved as ${r.number}. Still reading it.`, CLOSE)}<div class="panel"><ul class="lines">${line("Article", `Being read now, normally done by ${clock(byFive(Math.max(Date.parse(r.updated_at) + 5 * MIN, now)), now)}.`, [b.grade])}</ul></div>${asOf(r, now)}${buttons(b.another, b.cancel)}`;

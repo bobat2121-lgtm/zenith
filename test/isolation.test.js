@@ -27,7 +27,7 @@ let built, pair;
 const changedBy = { a00: null, a99: null };
 before(async () => {
   built = await buildPair();
-  pair = await makePair(built);
+  pair = await makePair(built, { env: Object.fromEntries(COPIES.map((c) => [c, { ASK_EXTEND: "on" }])) });
   for (const copy of COPIES) await settle(pair[copy], pair);
   addNews(pair);
   // One copy's whole day, then the other's, each watched from the other side.
@@ -48,21 +48,19 @@ async function freshPair() {
 
 // Every table of a copy. A new table belongs in one of these lists: written, when the day above puts a row in it, or not
 // written, with what does. All of them are compared and searched, whichever list they are in.
-const WRITTEN = ["core.ask_events", "core.ask_requests", "core.ask_texts", "core.audit_log", "core.aux_feedback", "core.aux_grades", "core.aux_items", "core.claim_inputs", "core.copy_identity", "core.feedback",
-  "core.grade_stamps", "core.grader_reads", "core.grades", "core.items", "core.label_removals", "core.ledger_texts", "core.meta", "core.portal_codes", "core.portal_tries", "core.portal_views",
-  "core.push_alert_sends", "core.push_alerts", "core.push_prefs", "core.push_subs", "core.push_tests", "core.rule_manifests", "core.run_facts", "core.runs", "core.source_prefs", "core.universes",
+const WRITTEN = ["core.added_sources", "core.ask_events", "core.ask_extend", "core.ask_requests", "core.ask_tested", "core.ask_texts", "core.ask_words", "core.audit_log", "core.aux_feedback", "core.aux_grades", "core.aux_items", "core.claim_inputs", "core.copy_identity", "core.feedback",
+  "core.grade_stamps", "core.grader_reads", "core.grades", "core.items", "core.kept_rules", "core.label_removals", "core.ledger_texts", "core.meta", "core.portal_codes", "core.portal_tries", "core.portal_views",
+  "core.push_alert_sends", "core.push_alerts", "core.push_prefs", "core.push_subs", "core.push_tests", "core.rule_manifests", "core.rule_reads", "core.run_facts", "core.runs", "core.source_holders", "core.source_prefs", "core.universes",
   "mirror.copy_identity", "mirror.items", "mirror.mirror_meta", "mirror.mirror_sources", "mirror.source_state"];
 const NOT_WRITTEN = {
   "off in a copy": ["compare_alerts", "compare_arms", "compare_checks", "compare_live", "compare_seen", "compare_watches", "earnings_actions", "earnings_candidates", "earnings_claims",
     "earnings_event_items", "earnings_events", "earnings_fires", "earnings_hosts", "earnings_state", "earnings_summaries", "earnings_texts", "earnings_watch", "entity_map", "expansion_candidates",
     "grade_checks", "grader_fires", "ground_submits", "item_entities", "more_reads", "portal_pairings", "recommendations", "deliveries", "reports", "feed_probes"].map((t) => `core.${t}`),
-  "the search for more news, and its rules": ["ask_extend", "kept_rules", "rule_reads"].map((t) => `core.${t}`),
   "an administrator's routes": ["answer_key", "entities", "entity_edges", "entity_ids", "golden_docs", "golden_items", "item_noise", "lesson_arms", "logos", "raise_examples", "recall_events",
     "registry_overrides", "registry_snapshots", "replay_checks", "replay_grade_prints", "replay_grades", "replay_ground_arms", "replay_ground_items", "replay_items", "replay_prints", "replay_queue",
     "replay_run_versions", "replay_runs", "replays", "rubric_packs", "universe_entities"].map((t) => `core.${t}`),
   "other crons, longer texts or odd news": ["brief_days", "doc_cuts", "doc_texts", "grade_events", "grade_full_whys", "grade_submissions", "grader_texts", "incidents", "intake_unrouted", "ledger_checks",
     "push_events", "push_sends", "push_watch", "recall_filings", "recall_samples", "sec_seed_done", "sec_subsidiaries", "skip_triage"].map((t) => `core.${t}`),
-  "sources a copy adds by itself": ["added_sources", "ask_tested", "ask_words", "source_holders"].map((t) => `core.${t}`),
   "the main Zenith's collector": ["edgar_latest_matches", "item_matches", "ops_alerts", "register_state", "series_points", "site_structure_changes", "source_diagnostics", "universe_managed_config",
     "universe_managed_health"].map((t) => `mirror.${t}`),
 };
@@ -94,10 +92,13 @@ test("proof 2: no word of one copy is in the other's tables, pages, answers, ale
     assert.deepEqual(pages.filter((p) => p.status >= 500).map((p) => p.path), []);
   }
   // The pool's owner learns the source, never who asked.
-  assert.equal(pair.asked.calls.length, 2);
+  assert.equal(pair.asked.calls.length, 4);
   assert.ok(pair.asked.calls.every((s) => !("copy" in s) && !("terms" in s)));
-  assert.deepEqual(pair.feed.DB.rows("SELECT copy_id, request_id, result FROM proposals ORDER BY copy_id").map((r) => ({ ...r })),
-    COPIES.map((copy_id) => ({ copy_id, request_id: 1, result: "available" })));
+  assert.deepEqual(pair.feed.DB.rows("SELECT copy_id, request_id, result FROM proposals ORDER BY copy_id, request_id").map((r) => ({ ...r })),
+    COPIES.flatMap((copy_id) => [1, 201].map((request_id) => ({ copy_id, request_id, result: "available" }))));
+  // Both found the same source for the same article. Each has its own words for it, and neither learns of the other.
+  const [a, b] = COPIES.map((copy) => pair[copy].dbs.DB.rows("SELECT source_key, state FROM added_sources").map((r) => ({ ...r })));
+  assert.deepEqual([a.length, a], [1, b]);
 });
 
 // What an answer says, without its clock times.
