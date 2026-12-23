@@ -14,8 +14,12 @@
 // this stops unless every key in the file is in the catalog of out/build/, and that build is the last one deployed.
 //
 // Safe to run again. A subscription that exists keeps its dates and its status: only its lane, words and charge are
-// updated, so a paused or removed source is not switched back on. A copy that is off stays off; only its token hash is
-// updated. Subscriptions the feed holds and the file does not are counted, never changed, unless --remove-missing is
+// updated, so a paused or removed source is not switched back on. Two exceptions, for what a copy asks for while it runs
+// (feed/src/propose.js, change.js):
+//   - a source it asked for itself that is now on the list becomes the list's own, and is on, also when the copy had
+//     paused or removed it: every source of the list is read, and one its reader does not want is muted in the copy;
+//   - a source marked whole (whole_at) gets no words from the list: the copy takes everything and tests its own words.
+// A copy that is off stays off; only its token hash is updated. Subscriptions the feed holds and the file does not are counted, never changed, unless --remove-missing is
 // given; that never touches a source the copy asked for itself. A stale file can therefore switch nothing off unseen.
 // --restore-removed is the way back: it makes the removed onboarding sources the file lists active again, with their
 // old dates, and the copy still holds its position in each, so what the pool collected meanwhile arrives too. Without
@@ -115,7 +119,9 @@ export function admitSql({ copy, tokenSha, rows, removeMissing, restoreRemoved, 
     "  ON CONFLICT (copy_id) DO UPDATE SET token_sha256 = excluded.token_sha256;",
     ...rows.map((r) => "INSERT INTO subscriptions (copy_id, source_key, lane, start_at, subscribed_at, terms_json, polls_per_hour, origin, status)\n" +
       `  VALUES (${[copy, r.source_key, r.lane, r.start_at, r.subscribed_at, r.terms_json].map(q).join(", ")}, ${r.polls_per_hour}, 'onboarding', 'active')\n` +
-      "  ON CONFLICT (copy_id, source_key) DO UPDATE SET lane = excluded.lane, terms_json = excluded.terms_json, polls_per_hour = excluded.polls_per_hour;"),
+      "  ON CONFLICT (copy_id, source_key) DO UPDATE SET lane = excluded.lane, polls_per_hour = excluded.polls_per_hour, origin = excluded.origin,\n" +
+      "    terms_json = CASE WHEN subscriptions.whole_at IS NOT NULL THEN NULL ELSE excluded.terms_json END,\n" +
+      "    status = CASE subscriptions.origin WHEN 'ask' THEN excluded.status ELSE subscriptions.status END;"),
   ];
   if (removeMissing) {
     out.push(`UPDATE subscriptions SET status = 'removed' WHERE copy_id = ${q(copy)} AND origin = 'onboarding' AND status != 'removed'\n` +
@@ -183,22 +189,23 @@ export function main(argv, { run = wrangler, now = Date.now(), log = console.log
     if (reads && toml.includes(NO_ID)) stop("feed/wrangler.toml still holds a placeholder database id");
     const before = reads ? held(run, base, copy) : [], listed = new Set(rows.map((r) => r.source_key));
     const missing = before.filter((r) => r.origin === "onboarding" && r.status !== "removed" && !listed.has(r.source_key)).length;
-    const removed = (list, origin) => list.filter((r) => r.origin === origin && r.status === "removed" && listed.has(r.source_key)).length;
-    const gone = removed(before, "onboarding");
+    const removed = (list) => list.filter((r) => r.origin === "onboarding" && r.status === "removed" && listed.has(r.source_key)).length;
+    const gone = removed(before);
     if (!apply) {
       if (removeMissing) log(`--remove-missing: ${missing} not in the file would be removed (sources the copy asked for itself stay)`);
       if (restoreRemoved) log(`--restore-removed: ${gone} in the file are removed in the feed and would be active again`);
       log(`not applied. --apply runs: ${hideFolder(command, { copy, folder })}`);
       return 0;
     }
-    const status = new Map(before.map((r) => [r.source_key, r.status]));
+    const has = new Map(before.map((r) => [r.source_key, r]));
     if (!run([...base, "--yes", "--file", file]).ok) stop("the SQL did not run cleanly (its output is not shown, because it can name sources); read the feed's state before running again");
-    log(`applied: ${rows.filter((r) => !status.has(r.source_key)).length} new, ${rows.filter((r) => status.has(r.source_key)).length} already there`);
-    const paused = rows.filter((r) => status.get(r.source_key) === "paused").length, asked = removed(before, "ask");
+    log(`applied: ${rows.filter((r) => !has.has(r.source_key)).length} new, ${rows.filter((r) => has.has(r.source_key)).length} already there`);
+    const asked = rows.filter((r) => has.get(r.source_key)?.origin === "ask").length;
+    const paused = rows.filter((r) => has.get(r.source_key)?.origin === "onboarding" && has.get(r.source_key).status === "paused").length;
     if (paused) log(`${paused} in the file are paused in the feed and stay paused`);
-    if (restoreRemoved) log(`--restore-removed: ${gone} in the file were removed in the feed, ${removed(held(run, base, copy, "the SQL was applied"), "onboarding")} are now`);
+    if (restoreRemoved) log(`--restore-removed: ${gone} in the file were removed in the feed, ${removed(held(run, base, copy, "the SQL was applied"))} are now`);
     else if (gone) log(`${gone} in the file are removed in the feed and stay removed (--restore-removed brings them back)`);
-    if (asked) log(`${asked} in the file were asked for by the copy itself and later removed: they stay removed until it asks again`);
+    if (asked) log(`${asked} in the file were asked for by the copy itself: they are the list's now, and on`);
     if (missing) log(removeMissing ? `${missing} not in the file: removed` : `${missing} in the feed are not in the file: unchanged (--remove-missing removes them)`);
     return 0;
   } catch (e) {

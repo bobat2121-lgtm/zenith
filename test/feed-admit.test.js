@@ -6,7 +6,8 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { main, mainValues } from "../scripts/copy/feed-admit.mjs";
-import { feedDb, feedEnv, seedAt, addRow, ask, quiet, sha, TOKENS } from "./helpers/feed.js";
+import { feedDb, feedEnv, seedAt, addRow, ask, binding, quiet, sha, TOKENS } from "./helpers/feed.js";
+import { registry } from "./stubs/pool.js";
 
 const AT = "2026-06-15T00:00:00.000Z";
 const sub = (key, over = {}) => ({ copy_id: "a00", source_key: key, lane: "aux_public", start_at: "2026-06-01T00:00:00.000Z", subscribed_at: AT, terms: null,
@@ -62,7 +63,7 @@ function go(dir, { db = feedDb(), args = [], copy = "a00", run, config = CONFIG 
   for (const secret of [TOKENS.a00, sha(TOKENS.a00), "edgar_1234", "src_0000", "INSERT", "it's"]) assert.ok(!text.includes(secret), `printed ${secret}`);
   return { code, text, commands, db };
 }
-const subs = (db) => db.rows("SELECT source_key, lane, start_at, subscribed_at, terms_json, polls_per_hour, origin, status FROM subscriptions ORDER BY source_key").map((r) => ({ ...r }));
+const subs = (db, copy = "a00") => db.rows("SELECT source_key, lane, start_at, subscribed_at, terms_json, polls_per_hour, origin, status FROM subscriptions WHERE copy_id = ? ORDER BY source_key", copy).map((r) => ({ ...r }));
 
 test("without --apply it writes the SQL in the private folder, prints counts and one command, and runs nothing", () => {
   const dir = folder();
@@ -105,6 +106,47 @@ test("run again it changes only lane, words, charge and the token hash: no date,
     [["a00", "src_asked0000001", "trial"], ["a00", "src_gone00000001", "removed"], ["a99", "src_gone00000001", "active"]]);
   const back = go(folder({ rows: [...rows, sub("src_gone00000001")], secrets: { FEED_TOKEN: token } }), { db, args: ["--apply"] });
   assert.match(back.text, /1 in the file are removed in the feed and stay removed \(--restore-removed/);
+});
+
+test("a listed source the copy had asked for becomes the list's own and is on, with its old dates; the first build's rows keep their status", async () => {
+  const { db } = go(folder(), { args: ["--apply"] });
+  const at = "2026-06-10T00:00:00.000Z", keys = ["trial", "active", "paused", "removed"].map((s, i) => [`src_asked000000${i}`, s]);
+  for (const [k, s] of keys) db.exec(`INSERT INTO subscriptions (copy_id, source_key, lane, start_at, subscribed_at, terms_json, polls_per_hour, origin, status) VALUES ('a00', '${k}', 'aux_fast', '${at}', '${at}', NULL, 30, 'ask', '${s}'),
+    ('a99', '${k}', 'aux_fast', '${at}', '${at}', NULL, 30, 'ask', '${s}')`);
+  db.exec("UPDATE subscriptions SET status = 'paused' WHERE source_key = 'edgar_1234'; UPDATE subscriptions SET status = 'removed' WHERE source_key = 'src_000000000001'");
+  const rows = [...TWO, ...keys.map(([k]) => sub(k, { lane: "covered_release", polls_per_hour: 30 }))];
+  const r = go(folder({ rows }), { db, args: ["--apply"] });
+  assert.match(r.text, /4 in the file were asked for by the copy itself: they are the list's now, and on/);
+  assert.match(r.text, /1 in the file are paused in the feed and stay paused/);
+  assert.match(r.text, /1 in the file are removed in the feed and stay removed/);
+  const now = Object.fromEntries(subs(db).map((s) => [s.source_key, s]));
+  for (const [k] of keys) assert.deepEqual(now[k], { source_key: k, lane: "covered_release", start_at: at, subscribed_at: at, terms_json: null, polls_per_hour: 30, origin: "onboarding", status: "active" });
+  assert.deepEqual([now.edgar_1234.status, now.src_000000000001.status], ["paused", "removed"]);
+  assert.deepEqual(db.rows("SELECT origin, status FROM subscriptions WHERE copy_id = 'a99' ORDER BY source_key").map((x) => Object.values(x)), keys.map(([, s]) => ["ask", s]), "another copy's rows are its own");
+  // Dropped from the list later, it goes as every other source of the list does.
+  assert.match(go(folder(), { db, args: ["--apply", "--remove-missing"] }).text, /4 not in the file: removed/);
+});
+
+test("a source marked whole keeps coming whole after a publish that lists words for it; any other takes the list's words", async () => {
+  const env = feedEnv(), db = env.DB, key = "src_000000000001", other = "src_000000000002";
+  const words = (key, terms) => sub(key, { terms });
+  const rows = [words(key, ["drone"]), words(other, ["drone"])];
+  assert.equal(go(folder({ rows }), { db, args: ["--apply"] }).code, 0);
+  for (const k of [key, other]) { seedAt(env, k, "2026-01-01T00:00:00.000Z"); addRow(env, k, { title: `kite ${k}` }); }
+  const titles = async () => (await quiet(() => ask(env, "a00"))).out.rows.map((r) => r.title);
+  assert.deepEqual(await titles(), []);
+  assert.deepEqual((await binding(env, "a00").change({ token: TOKENS.a00, source_key: key, do: "take_everything" })).before.words, ["drone"]);
+  const was = subs(db);
+  assert.deepEqual(await titles(), [`kite ${key}`]);
+  for (const terms of [["drone"], ["radar order"], null]) {
+    assert.equal(go(folder({ rows: [words(key, terms), words(other, terms ?? ["drone"])] }), { db, args: ["--apply"] }).code, 0);
+    assert.deepEqual([(await titles()), subs(db)[0]], [[`kite ${key}`], was[0]], JSON.stringify(terms));
+  }
+  // One the copy asked for whole, and the list then names with words.
+  env.POOL_REGISTRY = registry({ result: "added", key: "src_000000000003" });
+  await binding(env, "a00").propose({ token: TOKENS.a00, request_id: 101, source: { adapter: "rss", endpoint: "https://example.com/feed", name: "TST", entity: "tst", lane: "aux_public" } });
+  assert.equal(go(folder({ rows: [...rows, words("src_000000000003", ["drone"])] }), { db, args: ["--apply"] }).code, 0);
+  assert.deepEqual([subs(db)[2].terms_json, subs(db)[2].origin, subs(db)[2].status], [null, "onboarding", "active"]);
 });
 
 test("it stops while the copy's running build does not know every source in the file", () => {
@@ -169,8 +211,9 @@ test("--restore-removed brings back the onboarding sources the file lists, dates
   assert.equal(subs(db).find((s) => s.source_key === gone).status, "removed");
   const back = go(right, { db, args: ["--restore-removed", "--apply"] });
   assert.match(back.text, /--restore-removed: 1 in the file were removed in the feed, 0 are now/);
-  assert.match(back.text, /1 in the file were asked for by the copy itself and later removed/);
-  assert.deepEqual(subs(db), was, "its dates are the old ones; a paused, an asked-for and an unlisted source stay as they were");
+  assert.match(back.text, /1 in the file were asked for by the copy itself: they are the list's now, and on/);
+  const asked = (s) => (s.source_key === "src_asked0000001" ? { ...s, origin: "onboarding", status: "active" } : s);
+  assert.deepEqual(subs(db), was.map(asked), "its dates are the old ones; a paused and an unlisted source stay as they were");
   assert.equal(db.rows("SELECT status FROM subscriptions WHERE copy_id = 'a99'")[0].status, "removed");
   assert.deepEqual((await quiet(() => ask(env, "a00", { [gone]: position }))).out.rows.map((r) => r.title), ["while away"]);
 });

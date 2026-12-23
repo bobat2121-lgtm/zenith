@@ -204,8 +204,15 @@ any of it: with `FEED_PULL` unset there is no statement, request or log line.
 
 - **The feed** has no public address and no cron. A copy calls it over a service binding (`FeedEntry`) with its token;
   `feed/src/pull.js` returns the copy's source list, one page of rows from its start date, its positions and its
-  sources' health, and `feed/src/propose.js` asks the pool for one more source, with no limit of its own. The pool is read with
-  SELECTs only. Positions live in the copy, so the feed can be rolled back at any time.
+  sources' health. The pool is read with SELECTs only. Positions live in the copy, so the feed can be rolled back at any
+  time.
+- **A copy adds a source itself** with three more calls, and hears nothing about any other copy. `test`
+  (`feed/src/read-once.js`) has the pool read a place once and gives what stands there; nothing is stored. `propose` asks
+  for it, with no limit of its own, by address or by SEC company number, `paused` if asked and from `start_at`; it answers
+  with the key its rows will carry. `change` resumes, pauses or removes it, or drops a source's words
+  (`take_everything`), and answers with the value before. The answer `wait` means that nothing was decided and nothing
+  stored: ask again. A `request_id` stands for one place: asked again it gets the stored answer, and with another place it
+  is refused. A copy cannot pause or remove a source of its own list.
 - **A source's words** (`terms` in `sources.json`, `worker/src/terms.js`) let a row through when one of them is in its title
   or text as whole words, with an optional plural or possessive. Capitals, accents, hyphens, dots and commas make no
   difference, and `&` is "and". `robot*` is a stem; a word like `C++` is looked for as it is written; Chinese, Japanese
@@ -235,8 +242,9 @@ any of it: with `FEED_PULL` unset there is no statement, request or log line.
   folder and prints counts and the command; `--apply` runs it. It stops while a source in the file is missing from the
   build in that folder, or that build is not the one deployed last, so deploy a copy's build first. `--remove-missing`
   removes onboarding sources the file no longer lists, and `--restore-removed` brings back those it lists again, with
-  what they published meanwhile. A run with either flag reads the live feed database even without `--apply`, so only the
-  integrating session runs it.
+  what they published meanwhile. A listed source that the copy had asked for itself becomes the list's own and is on, and
+  one the copy takes whole gets no words from the list. A run with either flag reads the live feed database even without
+  `--apply`, so only the integrating session runs it.
 
 ### Alarms about Zenith itself (`ops/`)
 
