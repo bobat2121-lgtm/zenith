@@ -108,9 +108,10 @@ export function afterPage(event, w, res, now) {
   const h = pageHeader(res.html);
   const url = String(event?.transcript_candidate_url ?? res.finalUrl ?? "");
   if (!matchEntry([{ url, label: h.h1, date: h.date }], event)) return rejected("header_mismatch", url, nextPollAt(event, now));
-  const p = parseTranscriptPage(res.html, { ticker: titleTickers(w), label: h.h1, date: h.date });
+  const ticker = titleTickers(w);
+  const p = parseTranscriptPage(res.html, { ticker, label: h.h1, date: h.date });
   if (p.status === "rejected") return rejected(p.reason, url, nextPollAt(event, now));
   if (p.status === "not_ready") return { status: "not_ready", next: nextPollAt(event, now) };
-  if (!entityOk(p.text, w, { title: h.title })) return rejected("entity", url, nextPollAt(event, now));
+  if (!entityOk(p.text, w, { title: h.title, tickerOk: ticker.length > 0 })) return rejected("entity", url, nextPollAt(event, now));
   return { status: "found", next: null, transcript: { ...capText(p.text), url: res.finalUrl || url, title: SA_TEXT_TITLE } };
 }

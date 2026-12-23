@@ -501,10 +501,12 @@ async function pasteOne(env, ctx, p) {
   if (page.status !== "ok") return { value: pageValue(page), fetched: true };
   const finalUrl = page.finalUrl && page.finalUrl.length <= 2000 ? page.finalUrl : url;
   const head = pageHeader(page.html);
-  let t, title, scan;
+  let t, title, scan, tickerOk = false;
   if (host === SA_HOST) {
-    const pp = parseTranscriptPage(page.html, { ticker: titleTickers(w), label: head.h1, date: head.date });
+    const ticker = titleTickers(w);
+    const pp = parseTranscriptPage(page.html, { ticker, label: head.h1, date: head.date });
     if (pp.status === "rejected") return { value: "header_mismatch", url: finalUrl, fetched: true };
+    tickerOk = ticker.length > 0;
     t = capText(pp.text);
     title = SA_TEXT_TITLE;
     scan = `${head.h1}\n${head.date || ""}\n${t.text}`;
@@ -514,7 +516,7 @@ async function pasteOne(env, ctx, p) {
     scan = `${head.title}\n${t.text}`;
   }
   if (t.chars < PASTE_MIN_CHARS) return { value: "too_short", url: finalUrl, fetched: true };
-  if (!S.entityOk(t.text, w, { title: head.title })) return { value: "rejected_entity", url: finalUrl, fetched: true };
+  if (!S.entityOk(t.text, w, { title: head.title, tickerOk })) return { value: "rejected_entity", url: finalUrl, fetched: true };
   // The owner's own link to a call of this site, for an event keyed by its filing date: the call may be some days earlier.
   const callOk = owner && host === SA_HOST && pastedCallOk({ label: head.h1, date: head.date }, p);
   if (!callOk && !pastePeriodOk(scan, p, ctx)) return { value: "rejected_period", url: finalUrl, fetched: true };

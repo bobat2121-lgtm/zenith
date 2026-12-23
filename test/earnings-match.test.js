@@ -11,7 +11,7 @@ import { readFileSync } from "node:fs";
 import { hookJsonImports, zenithDb, newsDb, TOKENS, request } from "./helpers/worker-env.js";
 import { insertRow, rows } from "./helpers/earnings-fixtures.js";
 import { virtualTick, onVirtualClock } from "./helpers/earnings-clock.js";
-import { entityOk, shortName } from "../worker/src/earnings-store.js";
+import { entityOk as anyEntityOk, shortName } from "../worker/src/earnings-store.js";
 import { slugOf, indexUrl, parseIndex, titleTickers, parseTranscriptPage, pastedCallOk } from "../worker/src/earnings-sources.js";
 
 hookJsonImports();
@@ -84,15 +84,16 @@ async function assertFull(env, id, url, now) {
 // --- A: the name -------------------------------------------------------------------------------------
 test("A: shortName drops a legal ending only, and nothing when fewer than 4 letters are left", () => {
   for (const n of ["Testco Inc", "Testco, Inc.", "Testco Corp.", "Testco Corporation", "TESTCO LTD", "Testco Limited", "Testco PLC", "Testco PBC",
-    "Testco Public Benefit Corporation", "Testco N.V.", "Testco S.A.", "Testco Co., Ltd.", "Testco & Co.", "Testco LLC", "Testco L.P.", "Testco AG", "Testco SE"]) {
+    "Testco Public Benefit Corporation", "Testco N.V.", "Testco S.A.", "Testco Co., Ltd.", "Testco & Co.", "Testco LLC", "Testco L.P.", "Testco AG", "Testco SE", "Testco S.p.A.", "Testco SpA"]) {
     assert.equal(shortName(n)?.toLowerCase(), "testco", n);
   }
   for (const n of ["Testco", "Testco Holdings", "Testco Group", "Testco Technologies", "Abc Inc.", "Inc.", "Testcorp", "", null]) assert.equal(shortName(n), null, String(n));
   assert.equal(shortName("Testco Holdings, Inc."), "Testco Holdings");
 });
 
-test("A: entityOk takes the short name as a whole word in the text or the title; the title never counts for the ticker", () => {
+test("A: entityOk with the title's ticker checked takes the short name as a whole word in the text or the title; the title never counts for the ticker", () => {
   const w = { display_name: "Testco PBC", aliases: [], ticker: "TST" };
+  const entityOk = (text, watch, o = {}) => anyEntityOk(text, watch, { ...o, tickerOk: true });
   assert.equal(entityOk("Welcome to the Testco third quarter call.", w), 1);
   assert.equal(entityOk("Welcome to our third quarter call.", w), 0);
   assert.equal(entityOk("Welcome to our third quarter call.", w, { title: "Testco PBC (TST) Q3 2026 Earnings Call Transcript" }), 1);
@@ -103,6 +104,18 @@ test("A: entityOk takes the short name as a whole word in the text or the title;
   const word = { display_name: "Widget Corp.", aliases: [] };
   assert.equal(entityOk("We sold every widget we made.", word), 0, "an ordinary word in lower case");
   assert.equal(entityOk("Thank you for joining the Widget call.", word), 1);
+});
+
+test("A: entityOk with no ticker checked: the company the title is about must be the watch's, and a short name in the text is not enough", () => {
+  const ok = (title, display_name = "Testco PBC", text = "Welcome to our third quarter call.", aliases = []) => anyEntityOk(text, { display_name, aliases, ticker: "TST" }, { title });
+  for (const t of ["Testco PBC (TST) Q3 2026 Earnings Call Transcript", "Testco (TST) Q3 2026", "Testco Q3 2026 call", "TESTCO, Inc. - Q3 2026 call", "Testco Earnings Call"]) assert.equal(ok(t), 1, t);
+  for (const t of ["Testco Robotics Inc. (TRB) Q3 2026", "Testco Robotics Q3 2026 earnings call", "Otherco Q3 2026 earnings call", "Otherco (TST) Q3 2026", "Q3 2026 Testco", "", null]) assert.equal(ok(t), 0, String(t));
+  assert.equal(ok("Testco S.p.A. Q3 2026", "Testco SpA"), 1);
+  assert.equal(ok("Testco Robotics Q3 2026", "Testco"), 0, "a name with no legal ending");
+  assert.equal(ok("Example Widgets Q3 2026", "Testco PBC", undefined, ["Example Widgets Ltd"]), 1, "an alias");
+  assert.equal(ok("Otherco Q3 2026 earnings call", "Testco PBC", "Otherco sold widgets to Testco"), 0);
+  assert.equal(ok("Otherco Q3 2026 earnings call", "Target Corp.", "Target dates remain"), 0);
+  assert.equal(ok("Otherco Q3 2026 earnings call", "Testco PBC", "Welcome to the Testco PBC call."), 1, "the full name in the text, as before");
 });
 
 test("A: polled and pasted pages of a name with a legal ending are stored; a page about another company is still refused", async () => {
@@ -128,9 +141,24 @@ test("A: polled and pasted pages of a name with a legal ending are stored; a pag
   // Any other pasted page: its title counts too.
   const url = "https://transcripts.example.com/calls/q3-2026";
   const page = (title) => `<html><head><title>${title}</title></head><body><main>${"<p>Synthetic line on the made-up orders of the third quarter of fiscal 2026.</p>\n".repeat(40)}</main></body></html>`;
-  for (const [title, value] of [["Testco Q3 2026 call", "stored"], ["Otherco Q3 2026 call", "rejected_entity"]]) {
+  for (const [title, value, said = ""] of [["Testco Q3 2026 call", "stored"], ["Otherco Q3 2026 call", "rejected_entity"],
+    ["Testco Robotics Q3 2026 earnings call", "rejected_entity", "Welcome to the Testco Robotics call."],
+    ["Otherco Q3 2026 earnings call", "rejected_entity", "Otherco sold widgets to Testco."]]) {
     const e = newEnv({ display_name: "Testco PBC" });
-    assert.equal(await pasted(e, released(e, { poll_next_at: iso(NOW + DAY) }), url, page(title)), value, title);
+    const i = released(e, { poll_next_at: iso(NOW + DAY) });
+    assert.equal(await pasted(e, i, url, page(title).replace("<main>", `<main><p>${said}</p>`)), value, title);
+    assert.equal(event(e, i).state, value === "stored" ? "transcript_found" : "released", title);
+  }
+  // A watch with no ticker: no title ticker is checked on a Stock Analysis page, so its title must name the company itself.
+  for (const [title, value] of [["Testco PBC (TST) Q3 2026 Earnings Call Transcript", "stored"], ["Testco Robotics Inc. (TRB) Q3 2026 Earnings Call Transcript", "rejected_entity"]]) {
+    const html = titled(title);
+    const e = newEnv({ display_name: "Testco PBC", ticker: null });
+    assert.equal(await pasted(e, released(e, { state: "transcript_missing", poll_next_at: null }), PAGE, html), value, title);
+    assert.equal(q(e, "SELECT COUNT(*) n FROM earnings_texts WHERE kind = 'transcript'")[0].n, value === "stored" ? 1 : 0, title);
+    const e2 = newEnv({ display_name: "Testco PBC", ticker: null });
+    const i2 = released(e2);
+    await tick(e2, stub({ [INDEX]: INDEX_HTML, [PAGE]: html }));
+    assert.equal(event(e2, i2).state === "transcript_found", value === "stored", title);
   }
 });
 
