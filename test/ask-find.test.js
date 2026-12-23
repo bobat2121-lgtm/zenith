@@ -41,6 +41,25 @@ test("a comment feed is skipped by its address, by its title, and when it hangs 
   assert.deepEqual(r.places.filter((p) => p.source.adapter === "rss").map((p) => p.source.endpoint), ["https://daily.example.com/commentary/feed/"]);
 });
 
+test("a comment feed in another language, under an /amp/ address or of a plain address is skipped; an opinion section is not", async () => {
+  const story = "https://daily.example.com/2026/06/radarauftrag/", rss = (r) => r.places.filter((p) => p.source.adapter === "rss").map((p) => p.source.endpoint);
+  // Not named as comments at all: only where it hangs says so. The site's own feed is on the page too.
+  for (const shown of ["amp/", "page/2/", "2/"]) {
+    const url = `${story}${shown}`, r = await find({ [url]: pageOf({ head: link(`${story}feed/`, "Radarauftrag") + link("/feed/", "Daily Example") }) }, { ...ARTICLE, url });
+    assert.deepEqual([rss(r), r.places.length], [["https://daily.example.com/feed/"], 1], shown);
+  }
+  const amp = "https://amp.daily.example.com/a/77", own = `<link rel="canonical" href="${story}">`;
+  assert.deepEqual(rss(await find({ [amp]: pageOf({ head: own + link(`${story}feed/`, "Radarauftrag") + link("https://daily.example.com/feed/") }) }, { ...ARTICLE, url: amp })), ["https://daily.example.com/feed/"], "by the page's own address");
+  const plain = "https://daily.example.com/?p=12";
+  assert.deepEqual(rss(await find({ [plain]: pageOf({ head: link("/?feed=rss2&amp;p=12", "Radar") + link("/?feed=rss2", "Daily Example") }) }, { ...ARTICLE, url: plain })), ["https://daily.example.com/?feed=rss2"]);
+  const titled = (title) => F.feedsOf({ url: story, html: link("/x/feed/", title) }).length;
+  for (const t of ["Radarauftrag Kommentar-Feed", "Radar Flux des commentaires", "Radar Feed de los comentarios", "Radar Feed de coment\u00e1rios", "Radar Comment Feed", "Radar Comments Feed"]) assert.equal(titled(t), 0, t);
+  for (const t of ["Commentary", "Daily Example Commentaries", "Drones"]) assert.equal(titled(t), 1, t);
+  // An article whose address is its number keeps the feed of its folder.
+  const numbered = "https://daily.example.com/press-releases/7";
+  assert.deepEqual(rss(await find({ [numbered]: pageOf({ head: link("/press-releases/feed/") }) }, { ...ARTICLE, url: numbered })), ["https://daily.example.com/press-releases/feed/"]);
+});
+
 test("a page cannot name another website's feed as its own", async () => {
   const r = await find({ [ARTICLE.url]: pageOf({ head: link("https://other.example.org/feed/") + link("https://feeds.example.com/daily.xml") }) });
   assert.deepEqual(r.places.filter((p) => p.source.adapter === "rss").map((p) => p.source.endpoint), ["https://feeds.example.com/daily.xml"]);
@@ -107,6 +126,31 @@ test("a covered company's own news page goes on the fast lane, and nothing goes 
   assert.ok([...r.places, ...release.places].every((p) => !/^covered/.test(p.source.lane)));
 });
 
+test("a website is a company's own only when its domain is the name, and never when it calls itself something else", async () => {
+  COVERED_NAMES.TSO = ["Orb"];
+  try {
+    const text = "Orb and Quorvane Robotics said a harbor bought radar.";
+    const owners = async (url, named) => {
+      const r = await find({ [url]: pageOf({ head: link("/feed/") + (named ? `<meta property="og:site_name" content="${named}">` : "") }) }, { url, title: "Radar", text });
+      assert.ok(r.places.length, url);
+      return [...new Set(r.places.map((p) => [p.source.name, p.status_label, p.source.lane].join()))];
+    };
+    assert.deepEqual(await owners("https://www.absorbent-weekly.com/news/radar/", "Absorbent Weekly"), ["Absorbent Weekly,media,aux_public"]);
+    assert.deepEqual(await owners("https://www.absorbent-weekly.com/news/radar/"), ["absorbent-weekly.com,media,aux_public"]);
+    assert.deepEqual(await owners("https://orb.com/news/radar/", "Orb Weekly"), ["Orb Weekly,media,aux_public"]);
+    for (const named of [undefined, "Orb", "Orb Newsroom", "orb.com"]) assert.deepEqual(await owners("https://news.orb.com/news/radar/", named), ["Orb,public,aux_fast"], String(named));
+    for (const host of ["quorvane.com", "www.quorvane-robotics.com", "quorvaneroboticscorp.com"]) assert.deepEqual(await owners(`https://${host}/news/radar/`, "Quorvane Robotics Corp."), ["Quorvane Robotics,private,aux_public"], host);
+  } finally { delete COVERED_NAMES.TSO; }
+  // A link on the article's page that only looks like the company's website, and a home page that calls itself something else.
+  const body = '<a href="https://quorvane-giveaways.net/">Quorvane Robotics</a>', home = pageOf({ head: link("/feed/") });
+  const alike = await find({ [ARTICLE.url]: pageOf({ body }), "https://quorvane-giveaways.net/": home });
+  assert.deepEqual([alike.places.some((p) => p.step === "company"), alike.asked.some((u) => u.includes("giveaways"))], [false, false]);
+  const linked = { [ARTICLE.url]: pageOf({ body: '<a href="https://quorvane.com/">Quorvane Robotics</a>' }) };
+  assert.ok((await find({ ...linked, "https://quorvane.com/": home })).places.some((p) => p.step === "company"));
+  assert.equal((await find({ ...linked, "https://quorvane.com/": pageOf({ head: `${link("/feed/")}<meta property="og:site_name" content="Free Prizes">` }) })).places.some((p) => p.step === "company"), false);
+  assert.equal((await find({ ...linked, "https://quorvane.com/": { to: "https://prizes.example.org/" }, "https://prizes.example.org/": home })).places.some((p) => p.step === "company"), false);
+});
+
 test("a government story gives a search of federal notices, and the agency's own page", async () => {
   const story = await find({ [ARTICLE.url]: pageOf({ body: "The Federal Aviation Administration agreed." }) });
   const federal = story.places.find((p) => p.step === "federal");
@@ -144,6 +188,32 @@ test("robots.txt is asked about every address, redirects included, and read once
   assert.equal(hop.asked.includes(moved), false, "the address a redirect leads to is not read when its robots.txt closes it");
   const open = await find({ [ARTICLE.url]: { to: moved }, [moved]: pageOf({ head }) });
   assert.equal(open.places[0].host, "new.example.org");
+});
+
+test("a place is followed to where it ends: closed there or on another website it is refused, else that address is handed over", async () => {
+  const feed = "https://daily.example.com/feed/", page = { [ARTICLE.url]: pageOf({ head: link("/feed/") }) }, away = "https://other.example.org/private/feed";
+  const rss = (r) => r.places.filter((p) => p.source.adapter === "rss").map((p) => p.source.endpoint);
+  const closed = await find({ ...page, [feed]: { to: away }, "https://other.example.org/robots.txt": "User-agent: *\nDisallow: /" });
+  assert.deepEqual([rss(closed), closed.refused], [[], [{ endpoint: feed, why: "robots" }]]);
+  assert.ok(closed.asked.includes("https://other.example.org/robots.txt") && !closed.asked.includes(away));
+  const elsewhere = await find({ ...page, [feed]: { to: away }, [away]: "x" });
+  assert.deepEqual([rss(elsewhere), elsewhere.refused], [[], [{ endpoint: feed, why: "other_website" }]]);
+  const here = await find({ ...page, [feed]: { to: "https://feeds.example.com/daily.xml" }, "https://feeds.example.com/daily.xml": "x" });
+  assert.deepEqual([rss(here), here.places[0].host, here.refused], [["https://feeds.example.com/daily.xml"], "feeds.example.com", []]);
+  const inside = await find({ ...page, [feed]: { to: "/closed/feed" }, "https://daily.example.com/robots.txt": "User-agent: *\nDisallow: /closed/" });
+  assert.deepEqual([rss(inside), inside.refused.map((x) => x.why)], [[], ["robots"]]);
+  const round = await find({ ...page, [feed]: { to: "/feed" }, "https://daily.example.com/feed": { to: "/feed/" } });
+  assert.deepEqual([rss(round), round.refused.map((x) => x.why)], [[], ["redirect"]]);
+  const down = await find({ ...page, [feed]: [503] });
+  assert.deepEqual([rss(down), down.refused], [[feed], []], "one that does not answer now is left to the feed's own read");
+  // A list page that moved to another host of the website: its links begin there.
+  const moved = await find({ [ARTICLE.url]: pageOf(), "https://daily.example.com/drones/": { to: "https://www.example.com/drones/" }, "https://www.example.com/drones/": pageOf() });
+  assert.deepEqual(moved.places.map((p) => [p.source.endpoint, p.source.config.linkPrefix]), [["https://www.example.com/drones/", "https://www.example.com/drones/"]]);
+});
+
+test("a front page on another website gives nothing for this one", async () => {
+  const r = await find({ [ARTICLE.url]: [403], "https://daily.example.com/": { to: "https://other.example.org/" }, "https://other.example.org/": pageOf({ head: link("/feed/") }) });
+  assert.deepEqual(r.places.map((p) => p.host), ["daily.example.com"]);
 });
 
 // --- What goes into an address --------------------------------------------------------------------------------------------------
