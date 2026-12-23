@@ -241,7 +241,7 @@ const NOTHING = {
   cannot_follow: "The places with similar news cannot be followed yet. We try again every week.",
   muted: "The place with similar news is one you stopped following. We look for another every week.",
 };
-const OTHER_WAY = { none: "We found no other way in.", found: "Zenith found another way in and is changing to it.", looking: "Zenith is looking for another way in.", testing: "Zenith is looking for another way in." };
+const OTHER_WAY = { muted: "The only other way in is one you stopped following.", none: "We found no other way in.", found: "Zenith found another way in and is changing to it.", looking: "Zenith is looking for another way in.", testing: "Zenith is looking for another way in." };
 
 // A page says its own name, so its address stands beside it.
 const nameAt = (s) => (s.host && s.host.toLowerCase().replace(/^www\./, "") !== s.name.toLowerCase().replace(/^www\./, "") ? s.host.replace(/^www\./, "") : null);
@@ -269,6 +269,13 @@ function question(s, now) {
 }
 const mySources = (list, now) => (!list?.length ? "" : html`<h2>My sources</h2><ul class="reqs">${list.map((s) => html`<li><a href="${here(s.request_id)}"><span class="no"></span><span class="t">${s.name}</span><span class="s${s.last_read !== null ? " me" : ""}">${!s.on ? "Stopped" : s.last_read !== null ? "Not answering" : "On"}</span><span class="d">${nameAt(s) ? `${nameAt(s)}. ` : ""}${s.words.length && !s.whole ? `Looking for: ${s.words.join(", ")}. ` : ""}${many(s.got, "article")} since ${sinceWords(s.since, now)}.</span></a></li>`)}</ul>`);
 
+// A request that follows nothing because its place is one the analyst had stopped: only a tap starts that again.
+const named = (s) => html`<b>${s.name}</b>${nameAt(s) ? ` (${nameAt(s)})` : ""}`;
+const stoppedLine = (s, b, last) => line("Source", s.off
+  ? html`${named(s)} has similar news, but you stopped following it, so this request does not follow it. It starts again only when you tap Follow again.${last ? " We look for another place every week." : ""}`
+  : html`${named(s)} has similar news. You had stopped following it when this request found it, so this request does not follow it.${last ? " We look for another place every week." : ""}`,
+[b.on("resume_source", s.off ? "Follow again" : "Follow it for this request", s.n)]);
+
 // The search for more like it: ASK_EXTEND on only. One article has one search, whichever request started it.
 function searchLines(cur, vctx, b) {
   const r = cur.request, now = vctx.now, s = cur.search, state = s?.state ?? (r.keep_finding ? "finding" : null);
@@ -276,6 +283,8 @@ function searchLines(cur, vctx, b) {
   if (state === null) return line("Source", "Not looking for more news like this.", [b.find(r.id, "Keep finding news like this")]);
   if (state === "low") return line("Source", `${isNum(r.want_score) && r.want_score < 40 ? `You graded this ${r.want_score}, so` : "Your grade is under 40, so"} Zenith is not looking for more like it.`, [b.find(its, "Look anyway")]);
   if (state === "undone") return line("Source", "The search for more like this was ended.");
+  if (state === "nothing" && cur.stopped?.length) return html`${cur.stopped.map((x, i) => stoppedLine(x, b, i === cur.stopped.length - 1))}`;
+  if (state === "applying" && cur.starting) return line("Source", html`Starting to follow ${named(cur.starting)}, normally within a few minutes.`);
   if (state === "nothing") return line("Source", NOTHING[cur.nothing] ?? NOTHING.nothing_similar);
   // It is said ten minutes after the search began, always: until then it reads as any other search.
   const on = state === "live" ? (cur.sources ?? []).filter((x) => x.said) : [];

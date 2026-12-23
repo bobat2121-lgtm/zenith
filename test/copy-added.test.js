@@ -201,6 +201,26 @@ test("a list that takes added sources over: a covered company's page is live, on
   assert.deepEqual(c.dbs.DB.rows("SELECT source_key, state FROM added_sources ORDER BY 1").map((r) => [r.source_key, r.state]),
     [["src_synelse", "stopped"], ["src_synlive", "live"], ["src_synown", "live"], ["src_synpress", "stopped"]]);
   assert.deepEqual(c.dbs.DB.rows("SELECT source_key, action FROM source_prefs").map((r) => [r.source_key, r.action]), [["src_synpress", "mute"]]);
+  assert.equal(io.lines.filter((l) => /^note: 1 of the covered companies' own pages had been stopped or undone by their reader\./.test(l)).length, 1, "said once, when it happens");
+});
+
+test("a stopped source with left-out articles that a publish lists: they stay out until it is followed again", async () => {
+  const { c, io, opened } = await deployed(), wrangler = wranglerFor(opened, io, { noBuild: true });
+  resumes(c);
+  addSource(c, PRESS, { holders: { 7: ["radar order"] } });
+  post(c, PRESS.source_key, "Nobody Corp opens a ferry line");
+  await c.tick();
+  const reason = () => placeOf(c, "Nobody Corp opens a ferry line").aux.reason;
+  assert.equal(reason(), "own_words");
+  c.dbs.DB.exec("UPDATE added_sources SET state = 'stopped'");
+  const list = { covered: new Set(), all: new Set([PRESS.source_key]) };
+  muteListed(wrangler, "a00", list, io.log);
+  liveListed(wrangler, "a00", list);
+  for (let i = 0; i < 2; i++) await c.tick();
+  assert.deepEqual([reason(), metaOf(c, `requeue_due:${PRESS.source_key}`) !== null], ["own_words", true]);
+  c.dbs.DB.exec("DELETE FROM source_prefs; UPDATE added_sources SET state = 'live'");
+  await c.tick();
+  assert.deepEqual([reason(), metaOf(c, `requeue_due:${PRESS.source_key}`)], [null, null]);
 });
 
 test("a list that takes over a source a request follows with words: the list follows it too, and what the words left out comes back", async () => {

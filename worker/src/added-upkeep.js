@@ -15,7 +15,8 @@
 //                     The intake itself does not change.
 //   requeueDue        every tick. After a change of a source's words: its left-out rows that pass now go back in the queue, of the last
 //                     WORDS_BACK_DAYS days. The change writes a mark in its own batch (markLeftOut), and the mark goes only when all
-//                     rows were gone through, so a read that fails, or a request that is cut off, loses none.
+//                     rows were gone through, so a read that fails, or a request that is cut off, loses none. A source that the
+//                     analyst stopped or muted brings nothing back: its mark waits until it is followed again.
 import { nowIso, chunk } from "./lib.js";
 import { copyId } from "./copy-guard.js";
 import { getMeta, newsRowsByIds } from "./ingest.js";
@@ -117,13 +118,18 @@ export async function requeueWords(env, sourceKey, { now = Date.now() } = {}) {
 }
 
 const DUE = "requeue_due:"; // and the source's key
+const HELD_OFF = "SELECT s.source_key FROM added_sources s WHERE s.state = 'stopped' AND EXISTS (SELECT 1 FROM source_holders h WHERE h.source_key = s.source_key AND h.released_at IS NULL)";
 // The mark, for the batch that changes the words. select: a statement that gives source_key, with its binds.
 export const markLeftOut = (db, select, binds) => db.prepare(`INSERT INTO meta (key, value) SELECT DISTINCT '${DUE}' || c.source_key, ?${binds.length + 1} FROM (${select}) c WHERE true ON CONFLICT(key) DO UPDATE SET value = excluded.value`).bind(...binds, crypto.randomUUID());
 // key: that source only, right after its change. A mark that was written again meanwhile stays.
 export const requeueDue = (env, { now = Date.now(), key = null } = {}) => step("left-out rows", env, async () => {
-  const due = rowsOf(await env.DB.prepare(`SELECT key, value FROM meta WHERE key >= '${DUE}' AND key < 'requeue_due;' AND (?1 IS NULL OR key = '${DUE}' || ?1) ORDER BY key LIMIT 20`).bind(key).all());
+  const due = rowsOf(await env.DB.prepare(`SELECT key, value FROM meta WHERE key >= '${DUE}' AND key < 'requeue_due;' AND (?1 IS NULL OR key = '${DUE}' || ?1) ORDER BY key`).bind(key).all());
   const out = { back: 0 };
-  for (const m of due) {
+  if (!due.length) return out;
+  await loadAdded(env);
+  const muted = await mutedSources(env.DB), off = new Set(rowsOf(await env.DB.prepare(HELD_OFF).all()).map((r) => r.source_key));
+  const quiet = (k) => muted.has(k) || (off.has(k) && !isBuildListed(k));
+  for (const m of due.filter((d) => !quiet(d.key.slice(DUE.length))).slice(0, 20)) {
     out.back += await requeueWords(env, m.key.slice(DUE.length), { now });
     await env.DB.prepare("DELETE FROM meta WHERE key = ?1 AND value = ?2").bind(m.key, m.value).run();
   }

@@ -91,7 +91,10 @@ test("publish: an addition is in the pool, then built and deployed, then in the 
   const said = await r.go(["--add=example_sleds"]);
   assert.deepEqual(r.steps(), ["news-pool-db", "deploy", "zenith-feed-db"]);
   assert.equal(other(), was, "a99: version, files and subscriptions");
-  for (const { cmd } of r.c.calls) assert.ok(!cmd.join(" ").includes("a99"), cmd.join(" "));
+  // Its id as a word of its own: a hash in a file's name, or a temporary folder's, can hold the same three characters.
+  const names = (text) => /(?<![0-9A-Za-z])a99(?![0-9A-Za-z])/.test(text);
+  assert.deepEqual(["zenith-a99-db", "x/a99/y", "copy_id = 'a99'", "x-4fa99c.sql", "zenith-repo-Xa99b1"].map(names), [true, true, true, false, false]);
+  for (const { cmd } of r.c.calls) assert.ok(!names(cmd.join(" ")), cmd.join(" "));
   const key = sourceKey(KITES);
   assert.ok(r.followed().includes(key) && r.pool.rows("SELECT key FROM pool_sources").some((x) => x.key === key));
   assert.equal(r.followed().length, 12);

@@ -5,15 +5,18 @@
 //                     every other holder that follows it without words gets the same ones, for as long as this request holds
 //                     the source: Undo and Take everything take them back from it too (ask-apply.js takeGiven)
 //   take_everything   without this request's words
-//   stop_source, resume_source   for all of the analyst's requests; the requests keep their grades and rules
+//   stop_source, resume_source   for all of the analyst's requests; the requests keep their grades and rules. Nothing but resume_source
+//                     starts it again. A request that follows nothing because its place is a stopped one has that button too: the
+//                     stop is lifted, and the next tick goes on with the place (ask-apply.js)
 //   keep_source       the answer Keep to the question after 14 days (ask-follow.js)
 //   keep_rule, rule_off   a suggested rule starts, or goes
 // They work whatever ASK_EXTEND says, because a source that is on goes on under every value. One article has one search, so a request
 // changes the source also when another request about the same article found it. Handlers as in ask-change.js: (ctx, r, body).
 import { nowIso } from "./lib.js";
 import { byId, original, parse, refuse, squash } from "./ask.js";
+import { extendMode } from "./ask-mode.js";
 import { gradeInForce, postsGo, ruleDirection, rulesEnd, rulesFollow, searchOf, unfile } from "./ask-article.js";
-import { APPLY_SQL, callFeed, giveWords, notGiven, onHold, release, stopInFeed, takeGiven } from "./ask-apply.js";
+import { APPLY_SQL, STOP_KEY, callFeed, giveWords, notGiven, onHold, release, stopInFeed, stoppedByReader, takeGiven } from "./ask-apply.js";
 import { takesWords } from "./ask-pick.js";
 import { markLeftOut, requeueDue } from "./added-upkeep.js";
 import { isBuildListed, loadAdded } from "./source-lists.js";
@@ -130,8 +133,10 @@ async function stopSource(ctx, r, body) {
     if ((await mutedSources(db)).has(s.key)) return same;
     if ((await postSourcePrefs(ctx.env, { source_key: s.key, action: "mute" }, ctx.who)).status !== 200) return LATER();
   } else {
-    const off = await db.prepare("UPDATE added_sources SET state = 'stopped', stopped_at = ?2 WHERE source_key = ?1 AND state != 'stopped'").bind(s.key, at).run();
-    if (!off.meta.changes) return same;
+    // The mark also when it had stopped by itself: from now on it is the analyst's.
+    const off = await db.batch([db.prepare("UPDATE added_sources SET state = 'stopped', stopped_at = ?2 WHERE source_key = ?1 AND state != 'stopped'").bind(s.key, at),
+      db.prepare("INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO NOTHING").bind(`${STOP_KEY}${s.key}`, at)]);
+    if (!off.some((o) => o.meta.changes)) return same;
     try { await stopInFeed(ctx.env, [s.key]); } catch (e) { console.error("ask: a source is stopped here first", e?.name || "Error"); }
   }
   // Another way in is not looked for any more.
@@ -139,21 +144,54 @@ async function stopSource(ctx, r, body) {
   return done;
 }
 
+const markGoes = (db, key) => db.prepare("DELETE FROM meta WHERE key = ?1").bind(`${STOP_KEY}${key}`);
+const unmute = async (ctx, key) => !(await mutedSources(ctx.env.DB)).has(key) || (await postSourcePrefs(ctx.env, { source_key: key, action: "normal" }, ctx.who)).status === 200;
+
+// The same button on a request that follows nothing because its place is a stopped one (its pick failed as muted, `of`: the source).
+async function followStopped(ctx, r, body, id) {
+  const db = ctx.env.DB, x = await db.prepare("SELECT state, answer_json FROM ask_extend WHERE request_id = ?1").bind(id).first(), plan = parse(x?.answer_json), n = Number(body.place);
+  const its = (plan.picks ?? []).filter((p) => (p.why === "muted" && p.of) || p.again), p = body.place === undefined || body.place === "" ? (its.length === 1 ? its[0] : null) : its.find((o) => o.n === n);
+  if (!p) return refuse("this request follows no source", 409);
+  if (p.again) return same;
+  if (x.state !== "nothing") return refuse("this request follows no source", 409);
+  if (extendMode(ctx.env) !== "on") return refuse("Zenith does not look for more like it just now", 409);
+  await loadAdded(ctx.env);
+  if (await onHold(ctx.env, ctx.now) || !await unmute(ctx, p.of)) return LATER();
+  const key = p.of;
+  Object.assign(p, { state: "todo", again: 1 });
+  for (const k of ["why", "of", "key", "first", "tries", "read", "busy"]) delete p[k];
+  delete plan.nothing;
+  delete plan.seen;
+  const [put] = await db.batch([
+    // A look for other places that is under way at this moment counts no more.
+    db.prepare("UPDATE ask_extend SET state = 'applying', answer_json = ?3, next_at = ?4, tries = 0, lease_run = NULL, lease_until = NULL WHERE request_id = ?1 AND state = 'nothing' AND answer_json = ?2").bind(id, x.answer_json, JSON.stringify(plan), nowIso(ctx.now)),
+    markGoes(db, key), event(ctx, r.id, "source_again", { n: p.n }),
+  ]);
+  return put.meta.changes ? done : LATER();
+}
+
 async function resumeSource(ctx, r, body) {
-  const db = ctx.env.DB, s = await sourceOf(ctx, r, body);
+  const db = ctx.env.DB, a = articleOf(r), search = a && await searchOf(db, a);
+  if (search?.state === "nothing" || search?.state === "applying") return followStopped(ctx, r, body, search.request_id);
+  const s = await sourceOf(ctx, r, body);
   if (s.error) return s;
+  const off = Boolean(await db.prepare("SELECT 1 AS x FROM added_sources WHERE source_key = ?1 AND state = 'stopped'").bind(s.key).first());
+  if (s.listed ? !(await mutedSources(db)).has(s.key) : !off && !await stoppedByReader(db, s.key)) return same;
   if (s.listed) {
-    if (!(await mutedSources(db)).has(s.key)) return same;
-    if ((await postSourcePrefs(ctx.env, { source_key: s.key, action: "normal" }, ctx.who)).status !== 200) return LATER();
+    if (!await unmute(ctx, s.key)) return LATER();
+    // Else the next publish would take it for stopped, and mute it again (scripts/copy/added.mjs muteListed).
+    await db.batch([db.prepare("UPDATE added_sources SET state = 'live', live_at = ?2, stopped_at = NULL WHERE source_key = ?1 AND state = 'stopped'").bind(s.key, nowIso(ctx.now)), markGoes(db, s.key)]);
+  } else if (!off) {
+    if (!await unmute(ctx, s.key)) return LATER();
   } else {
-    if (!await db.prepare("SELECT 1 AS x FROM added_sources WHERE source_key = ?1 AND state = 'stopped'").bind(s.key).first()) return same;
     if (await onHold(ctx.env, ctx.now)) return LATER(); // the copy is going back to an older version
     const go = await callFeed(ctx.env, "change", { source_key: s.key, do: "resume" }, 20_000);
     if (go?.result === "refused") return refuse("this site cannot be followed any more", 409);
-    if (go?.result !== "changed") return LATER();
-    await db.prepare("UPDATE added_sources SET state = 'live', live_at = ?2, stopped_at = NULL WHERE source_key = ?1 AND state = 'stopped'").bind(s.key, nowIso(ctx.now)).run();
+    if (go?.result !== "changed" || !await unmute(ctx, s.key)) return LATER();
+    await db.batch([db.prepare("UPDATE added_sources SET state = 'live', live_at = ?2, stopped_at = NULL WHERE source_key = ?1 AND state = 'stopped'").bind(s.key, nowIso(ctx.now)), markGoes(db, s.key)]);
   }
   await event(ctx, r.id, "source_on", { n: s.n, again: true }).run();
+  await requeueDue(ctx.env, { now: ctx.now, key: s.key }); // what a change of words let in meanwhile
   return done;
 }
 

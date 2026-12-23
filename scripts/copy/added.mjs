@@ -129,7 +129,10 @@ export function settleRestored(wrangler, copy, log) {
 //                       request that had found it would go on leaving articles out. Those come back (added-upkeep.js
 //                       requeueDue).
 export function muteListed(wrangler, copy, { covered, all }, log, now = Date.now()) {
-  const quiet = (addedSources(wrangler, copy) ?? []).filter((r) => all.has(r.source_key) && !covered.has(r.source_key) && r.state === "stopped").map((r) => r.source_key);
+  const rows = addedSources(wrangler, copy) ?? [], own = rows.filter((r) => covered.has(r.source_key) && r.state === "stopped");
+  // A covered company's own page is never muted (worker/src/tuning.js prefLock), so putting it on the list is what starts it: said, not silent.
+  if (own.length) log(`note: ${own.length} of the covered companies' own pages had been stopped or undone by their reader. They are on the list now, so they are followed again`);
+  const quiet = rows.filter((r) => all.has(r.source_key) && !covered.has(r.source_key) && r.state === "stopped").map((r) => r.source_key);
   if (quiet.length) {
     d1(wrangler, dbNames(copy).core, `INSERT INTO source_prefs (source_key, action, note, updated_at) SELECT source_key, 'mute', NULL, '${new Date(now).toISOString()}' FROM added_sources WHERE source_key IN (${listed(quiet)})
       ON CONFLICT(source_key) DO UPDATE SET action = excluded.action, updated_at = excluded.updated_at`);

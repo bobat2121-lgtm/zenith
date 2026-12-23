@@ -108,6 +108,18 @@ test("a hand-out that no session answers is made three times, then no more", asy
   assert.doesNotMatch(words(await view(w, id, T + 6 * HOUR)), /Words may be added/);
 });
 
+test("after three refused answers the page promises no more words, and the request is handed out no more", async () => {
+  const { w, id } = await started();
+  await w.take("run-1", T + MIN);
+  for (let i = 0; i < 3; i++) {
+    assert.match(words(await view(w, id, T + 11 * MIN)), /Words may be added at the next grading run/, `after ${i}`);
+    assert.equal((await w.answer(id, { picks: [{ place: 99, words: WORDS }], reason: "covers_topic" }, { now: T + 2 * MIN })).status, 422);
+  }
+  assert.deepEqual((await w.take("run-2", T + HOUR)).requests, []);
+  assert.match(words(await view(w, id, T + HOUR)), /Started automatically|Following daily\.example\.com/);
+  assert.doesNotMatch(words(await view(w, id, T + HOUR)), /Words may be added/);
+});
+
 // --- Narrow, and taking it back ------------------------------------------------------------------------------------------------
 test("a source of the first list without words, narrowed and undone: it leaves nothing out any more", async () => {
   for (const back of ["undo", "take_everything"]) {
@@ -234,7 +246,7 @@ test("a source of the list that the analyst has muted is not picked: the next pl
     INSERT INTO push_subs (universe_id, actor, endpoint, p256dh, auth, created_at) VALUES ('u1', 'app', 'https://push.example.com/x', 'syn', 'syn', '${iso(NOW)}')`);
   const none = await v.follow();
   assert.deepEqual([v.search(none).state, v.plan(none).nothing, v.holders()], ["nothing", "muted", []]);
-  assert.match(words(await view(v, none, NOW + HOUR)), /The place with similar news is one you stopped following\./);
+  assert.match(words(await view(v, none, NOW + HOUR)), /has similar news, but you stopped following it, so this request does not follow it\. It starts again only when you tap Follow again\. We look for another place every week\./);
   await finishedAlerts(v.env, NOW + HOUR, async () => true);
   assert.match(JSON.parse(v.rows("SELECT payload FROM push_alerts")[0].payload).body, /one you stopped following\. Zenith tries again every week\.$/);
 });

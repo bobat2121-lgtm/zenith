@@ -4,8 +4,8 @@
 import { nowIso } from "./lib.js";
 import { copyId } from "./copy-guard.js";
 import { countsFrom, extendMode } from "./ask-mode.js";
-import { lastReads } from "./ask-apply.js";
-import { OFFERS_MAX, takesWords } from "./ask-pick.js";
+import { lastReads, stoppedByReader } from "./ask-apply.js";
+import { OFFERS_MAX, REFUSED_MAX, takesWords } from "./ask-pick.js";
 import { whyNothing } from "./ask-done.js";
 import { ruleOf } from "./ask-source-change.js";
 import { countWords } from "./ask-find.js";
@@ -23,7 +23,7 @@ const list = (json) => { try { const l = JSON.parse(json ?? "null"); return Arra
 
 // own_words: auxiliary.js OWN_WORDS, written out because that module may not be ready when this one loads.
 export const FOLLOW_SQL = Object.freeze({
-  live: `SELECT x.request_id, x.answer_json, x.done_json, x.say_after, x.made_at, r.created_at, r.title FROM ask_extend x JOIN ask_requests r ON r.id = x.request_id
+  live: `SELECT x.request_id, x.tries, x.answer_json, x.done_json, x.say_after, x.made_at, r.created_at, r.title FROM ask_extend x JOIN ask_requests r ON r.id = x.request_id
     WHERE x.state = 'live' AND r.universe_id = ?1 AND EXISTS (SELECT 1 FROM source_holders h WHERE h.request_id = x.request_id AND h.released_at IS NULL) ORDER BY x.request_id DESC LIMIT 200`,
   sources: "SELECT source_key, name, host, lane, posts_a_day, state, live_at FROM added_sources WHERE source_key IN (SELECT value FROM json_each(?1))",
   holders: `SELECT h.source_key, h.request_id, w.word FROM source_holders h LEFT JOIN ask_words w ON w.source_key = h.source_key AND w.request_id = h.request_id AND w.removed_at IS NULL
@@ -54,10 +54,10 @@ async function following(env, universe, now) {
     const a = isBuildListed(p.key) ? null : row.get(p.key) ?? null, mine = held.filter((h) => h.source_key === p.key), of = Map.groupBy(mine, (h) => h.request_id);
     const words = (of.get(x.request_id) ?? []).map((h) => h.word).filter(Boolean), whole = [...of.values()].some((l) => !l.some((h) => h.word));
     const got = [aux.get(p.key), coverage.get(p.key)], sum = (k) => got.reduce((n, g) => n + (Number(g?.[k]) || 0), 0);
-    const on = a ? a.state === "live" : !muted.has(p.key), last = reads ? Date.parse(reads.get(p.key) ?? p.at) : null;
+    const on = !muted.has(p.key) && (!a || a.state === "live"), last = reads ? Date.parse(reads.get(p.key) ?? p.at) : null;
     const s = { request_id: x.request_id, n: p.n, title: x.title, name: a?.name ?? p.name ?? p.host ?? "This site", host: a?.host ?? p.host ?? null, since: p.at, from: countsFrom(x) === x.created_at ? null : x.made_at, said: x.say_after <= nowIso(now), on, listed: !a,
       stoppable: a ? true : prefLock(p.key) === null, every: a ? EVERY[a.lane] ?? null : null, a_day: a?.posts_a_day ?? null, words, whole, got: sum("n"), left_out: sum("left_out"), undated: sum("undated"),
-      reason: plan.reason ?? null, about: plan.about ?? [], auto: Boolean(plan.auto) && !plan.asked && !done.answered && (done.offered ?? 0) < OFFERS_MAX, last_read: on && last !== null && now - Math.max(last, Date.parse(a?.live_at ?? p.at)) >= QUIET_MS ? last : null, search: done.silent?.n === p.n ? done.silent.state : null };
+      reason: plan.reason ?? null, about: plan.about ?? [], auto: Boolean(plan.auto) && !plan.asked && !done.answered && (done.offered ?? 0) < OFFERS_MAX && x.tries < REFUSED_MAX, last_read: on && last !== null && now - Math.max(last, Date.parse(a?.live_at ?? p.at)) >= QUIET_MS ? last : null, search: done.silent?.n === p.n ? done.silent.why ?? done.silent.state : null };
     const best = Math.max(...got.map((g) => g?.best ?? -1)), old = now - Date.parse(p.at) >= ASK_AFTER_MS, poor = s.got >= ASK_ROWS && sum("open") === 0 && best < LOW_BELOW;
     return { ...s, key: p.key, ask: on && s.stoppable && !done.answered && (old || poor), none_good: s.got > 0 && best < LOW_BELOW };
   });
@@ -75,9 +75,10 @@ function choicesOf(row, words) {
 }
 
 // For ask.js askPage. r: the open request or null; search: its article's search. ->
-//   { mine: every followed source, sources: the open request's, rule, nothing: why nothing was found }
+//   { mine: every followed source, sources: the open request's, rule, nothing: why nothing was found,
+//     stopped: its places that the analyst had stopped (off: still), starting: the one of them that a tap has just started again }
 export async function followPage(env, { r = null, search = null, universe, now }) {
-  const none = { mine: [], sources: [], rule: null, nothing: null };
+  const none = { mine: [], sources: [], rule: null, nothing: null, stopped: [], starting: null };
   if (!copyId(env) && extendMode(env) !== "on") return none;
   try {
     const db = env.DB, all = await following(env, universe, now), bare = ({ key, ...s }) => s;
@@ -90,8 +91,14 @@ export async function followPage(env, { r = null, search = null, universe, now }
         const titles = s.left_out ? rowsOf(await db.prepare(FOLLOW_SQL.titles).bind(s.key, s.since).all()) : [];
         out.sources.push({ ...bare(s), ...choicesOf(tested.get(s.n), s.words), titles });
       }
-    } else if (search?.state === "nothing") {
-      const plan = parse((await db.prepare("SELECT answer_json FROM ask_extend WHERE request_id = ?1").bind(search.request_id).first())?.answer_json);
+    } else if (search?.state === "nothing" || search?.state === "applying") {
+      const plan = parse((await db.prepare("SELECT answer_json FROM ask_extend WHERE request_id = ?1").bind(search.request_id).first())?.answer_json), place = (p) => ({ n: p.n, name: p.name ?? p.host ?? "This site", host: p.host ?? null });
+      if (search.state === "applying") {
+        const p = (plan.picks ?? []).find((o) => o.again && o.state === "todo");
+        return { ...out, starting: p ? place(p) : null };
+      }
+      await loadAddedForPage(env);
+      for (const p of new Map((plan.picks ?? []).filter((o) => o.why === "muted" && o.of).map((o) => [o.of, o])).values()) out.stopped.push({ ...place(p), off: await stoppedByReader(db, p.of) });
       out.nothing = whyNothing(plan.nothing, extendMode(env) === "on" && !plan.nothing && rowsOf(await db.prepare(FOLLOW_SQL.tested).bind(search.request_id).all()).length);
     }
     return out;
