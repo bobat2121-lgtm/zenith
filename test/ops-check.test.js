@@ -107,7 +107,7 @@ test("check: the analyst hears of their own grading and nothing else, on their o
   for (const t of ["a00", "a99"]) await w.waiting(t);
   w.z.a99.feeds = false;
   await w.run(110, async (m) => { if (m === 30) await addGrade(w.z.a99.env.DB, 1, { graded_at: iso(w.now) }); });
-  assert.deepEqual(w.said("a00"), [[80, "Nothing graded for 80 minutes. Open Claude and run the Zenith grading routine once."]]);
+  assert.deepEqual(w.said("a00"), [[80, "Nothing graded for 80 minutes. The owner has been told. Nothing for you to do."]]);
   assert.deepEqual(w.said("a99"), []);
   assert.ok(w.said().some(([, b]) => b === "a99: the news feed has never answered"));
   for (const [t, name, args] of w.calls) if (name === "alert" && t !== "main") assert.deepEqual(args.lines.map((l) => [l.copy, l.kind]), [[t, "grading_stalled"]]);
@@ -120,7 +120,7 @@ test("check: two copies whose grading stops at once: each is told in a call of i
   for (const t of ["a00", "a99"]) {
     const calls = w.calls.filter(([to, name]) => to === t && name === "alert").map(([, , a]) => a.lines.map((l) => [l.copy, l.kind, l.state]));
     assert.deepEqual(calls, [[[t, "grading_stalled", "open"]], [[t, "grading_stalled", "cleared"]]], t);
-    assert.deepEqual(w.said(t).map(([, b]) => b), ["Nothing graded for 80 minutes. Open Claude and run the Zenith grading routine once.", "Nothing to do."], t);
+    assert.deepEqual(w.said(t).map(([, b]) => b), ["Nothing graded for 80 minutes. The owner has been told. Nothing for you to do.", "Nothing to do."], t);
   }
   assert.deepEqual(w.said(), [[80, "a00: nothing graded for 80 minutes, 1 waiting\na99: nothing graded for 80 minutes, 1 waiting"], [95, "a00: news is no longer stuck\na99: news is no longer stuck"]]);
 });

@@ -316,7 +316,7 @@ test("alert, an analyst's copy: only that its own grading stopped, with the step
   const { out, sent } = await ask([line({ copy: "a00" })]);
   assert.deepEqual(out, { sent: true });
   assert.deepEqual(await p.read(sent[0].body), { v: 2, url: "/p/alerts", tag: "ops5", renotify: true, title: "Your news is not being graded",
-    body: "Nothing graded for 63 minutes. Open Claude and run the Zenith grading routine once." });
+    body: "Nothing graded for 63 minutes. The owner has been told. Nothing for you to do." });
   const over = await ask([line({ copy: "a00", state: "cleared" })], 6);
   assert.equal((await p.read(over.sent[0].body)).title, "Your news is no longer stuck");
 });
