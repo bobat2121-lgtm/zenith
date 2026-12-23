@@ -65,7 +65,7 @@ test("sources: every catalog key has one pool row and one subscription, and the 
     for (const [i, s] of subscriptions.entries()) {
       assert.deepEqual(Object.keys(s), ["copy_id", "source_key", "lane", "start_at", "subscribed_at", "terms", "polls_per_hour", "origin", "status"]);
       assert.deepEqual([s.copy_id, s.lane, s.start_at, s.subscribed_at, s.polls_per_hour, s.status], [copy, poolRows[i].lane, "2026-12-01T12:00:00.000Z", START, LANES[s.lane].charge, "active"]);
-      assert.deepEqual(Object.keys(poolRows[i]), ["key", "adapter", "endpoint", "config", "name", "entity", "ticker", "lane", "origin"]);
+      assert.deepEqual(Object.keys(poolRows[i]), ["key", "adapter", "endpoint", "config", "name", "entity", "ticker", "lane", "origin", "insider_buys"]);
       assert.equal(sourceKey(poolRows[i]), poolRows[i].key);
     }
   }
@@ -116,6 +116,9 @@ test("sources: a row that cannot be used stops the build, with its number and th
     [(r) => { delete r[KITES].affects; }, /affects must be a list/],
     [(r) => { r[0].config = {}; }, /cik/],
     [(r) => { r[KITES].terms = []; }, /terms must be/],
+    [(r) => { r[0].insider_buys = "1"; }, /row 1 .* insider_buys must be 0 or 1/],
+    [(r) => { r[COV].insider_buys = 1; }, /row 2 .* covered company's SEC row only/],
+    [(r) => { r[7].insider_buys = 0; }, /row 8 .* covered company's SEC row only/],
     [(r) => { r.push(null); }, /row 12 .*not an object/],
     // A covered company's second feed on another list: it would be graded on Auxiliary and never reach Coverage.
     [(r) => { r[KITES].ticker = "TST"; }, /row 9 .* on the aux list with ticker TST, which is covered/],
@@ -147,6 +150,18 @@ test("gen-sources: writes the two files, needs --start, and an added source keep
   const fresh = second.filter((s) => !first.some((f) => f.source_key === s.source_key));
   assert.deepEqual(fresh.map((s) => [s.start_at, s.subscribed_at]), [["2027-01-18T00:00:00.000Z", "2027-02-01T00:00:00.000Z"]]);
   for (const s of second) if (!fresh.includes(s)) assert.deepEqual(s, first.find((f) => f.source_key === s.source_key));
-  assert.deepEqual(lines, ["a00: 11 sources for 2 covered names (11 new, 0 no longer listed)", "a00: 11 sources for 2 covered names (1 new, 1 no longer listed)"]);
+  const insider = "a00: insider purchases are kept for 0 of 1 covered companies with SEC filings";
+  assert.deepEqual(lines, ["a00: 11 sources for 2 covered names (11 new, 0 no longer listed)", insider, "a00: 11 sources for 2 covered names (1 new, 1 no longer listed)", insider]);
   assert.deepEqual(read("pool-rows.json").map((r) => r.key), second.map((s) => s.source_key));
+});
+
+test("sources: insider purchases: the mark of a covered company's SEC row reaches its pool row, and no other row has one", () => {
+  const rows = fixture("a00");
+  rows[0].insider_buys = 1;
+  const { poolRows, catalog } = built("a00", rows);
+  assert.deepEqual(poolRows.filter((r) => r.insider_buys !== 0).map((r) => [r.key, r.insider_buys]), [["edgar_1234", 1]]);
+  assert.deepEqual(poolRows.find((r) => r.key === "edgar_1234").config, { cik: "0000001234" }, "it is no part of what makes the source");
+  assert.deepEqual(catalog, built("a00").catalog);
+  rows[0].insider_buys = 0;
+  assert.deepEqual(built("a00", rows), built("a00"), "left out means 0");
 });
