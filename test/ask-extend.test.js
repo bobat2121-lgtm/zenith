@@ -143,10 +143,30 @@ test("a cancelled request keeps no posts: those that were read go, and a read un
   await run(v);
   assert.deepEqual([row(v, late).state, kept(v)[0]], ["undone", [late, 1, "ok", 0]]);
 
+  // With the switch on and the table missing the request is cancelled all the same.
+  const bare = on(), first = await ask(bare);
+  bare.env.DB.exec("DROP TABLE ask_tested");
+  await quiet(async () => assert.equal((await change(bare.env, first, "cancel")).status, 200));
+  assert.equal(row(bare, first).state, "undone");
   // With the switch off the table is not named, so a database without it can still cancel.
   const off = on(), one = await ask(off);
   off.env.DB.exec("DROP TABLE ask_tested");
   assert.equal((await change({ ...off.env, ASK_EXTEND: "off" }, one, "cancel")).status, 200);
+});
+
+test("a search that another request's cancel ended starts afresh when it is asked for again, with new numbers", async () => {
+  const w = on(), id = await ask(w), other = await ask(w); // two requests about one article share the first one's search
+  await run(w); await run(w, NOW + 60_000);
+  assert.deepEqual([row(w, id).state, row(w, other), places(w).map((p) => p[0])], ["ready", undefined, [1, 2]]);
+  assert.equal((await change(w.env, other, "cancel")).status, 200);
+  assert.equal(row(w, id).state, "undone");
+  assert.equal((await change(w.env, id, "find_more", {}, { now: NOW + HOUR })).status, 200);
+  assert.deepEqual([row(w, id), places(w)], [{ state: "finding", tries: 0, lease_run: null, next_at: null }, []]);
+  await run(w, NOW + HOUR);
+  assert.deepEqual([row(w, id).state, places(w).map((p) => [p[0], p[2]])], ["finding", [[3, "ok"], [4, "wait"]]]);
+  // A second tap changes nothing.
+  assert.equal((await change(w.env, id, "find_more", {}, { now: NOW + 2 * HOUR })).status, 200);
+  assert.equal(places(w).length, 2);
 });
 
 test("off and soon: no statement, no page and no question to the feed, whatever stands in the table", async () => {

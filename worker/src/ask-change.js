@@ -140,9 +140,11 @@ async function cancel(ctx, r) {
   if (a && (await searchOf(db, a))?.state === "live") return refuse("this request already brings stories, so it can be undone but not cancelled", 409);
   await db.batch([
     db.prepare("UPDATE ask_requests SET cancelled_at = ?2, updated_at = ?2 WHERE id = ?1 AND cancelled_at IS NULL").bind(r.id, at),
-    ...unfile(db, [r.id], at), ...rulesEnd(db, r.id, at, ctx.actor), ...(a ? searchEnds(db, a) : []), ...postsGo(ctx.env, r.id, a),
+    ...unfile(db, [r.id], at), ...rulesEnd(db, r.id, at, ctx.actor), ...(a ? searchEnds(db, a) : []),
     event(ctx, r.id, "cancelled"),
   ]);
+  // The request is cancelled whatever becomes of its posts: their table may be missing.
+  try { for (const s of postsGo(ctx.env, r.id, a)) await s.run(); } catch (e) { console.error("ask: the posts of a cancelled request stay", e?.name || "Error"); }
   return done;
 }
 
@@ -170,10 +172,17 @@ async function findMore(ctx, r) {
   if (mode === "off") return refuse("Zenith does not look for more like it yet", 409);
   const open = a ? await searchOf(db, a) : null;
   if (r.keep_finding && (mode === "soon" || !a || (open && open.state !== "low" && open.state !== "undone"))) return same;
+  // Its own search was ended, together with another request's about the same article: it starts afresh. Its places go, and their
+  // numbers stay used (pick_no, ask-find.js findStep), because the feed keeps one answer a number.
+  const ended = a && mode === "on" && open?.state === "undone" && await db.prepare("SELECT 1 AS x FROM ask_extend WHERE request_id = ?1 AND state = 'undone'").bind(r.id).first();
   await db.batch([
     db.prepare("UPDATE ask_requests SET keep_finding = 1, updated_at = ?2 WHERE id = ?1").bind(r.id, at),
-    ...(a && mode === "on" ? [open?.state === "low" ? db.prepare("UPDATE ask_extend SET state = 'finding', made_at = ?2, tries = 0, next_at = NULL, say_after = NULL WHERE request_id = ?1 AND state = 'low'").bind(open.request_id, at)
-      : db.prepare("INSERT INTO ask_extend (request_id, state, made_at) VALUES (?1, 'finding', ?2) ON CONFLICT DO NOTHING").bind(r.id, at)] : []),
+    ...(!a || mode !== "on" ? [] : open?.state === "low" ? [db.prepare("UPDATE ask_extend SET state = 'finding', made_at = ?2, tries = 0, next_at = NULL, say_after = NULL WHERE request_id = ?1 AND state = 'low'").bind(open.request_id, at)]
+      : ended ? [
+        db.prepare(`UPDATE ask_extend SET state = 'finding', made_at = ?2, tries = 0, next_at = NULL, say_after = NULL, lease_run = NULL, lease_until = NULL, answer_json = NULL, done_json = NULL,
+            pick_no = MAX(COALESCE(pick_no, 0), (SELECT COALESCE(MAX(n), 0) FROM ask_tested WHERE request_id = ?1)) WHERE request_id = ?1 AND state = 'undone'`).bind(r.id, at),
+        db.prepare("DELETE FROM ask_tested WHERE request_id = ?1 AND EXISTS (SELECT 1 FROM ask_extend WHERE request_id = ?1 AND state = 'finding' AND made_at = ?2)").bind(r.id, at),
+      ] : [db.prepare("INSERT INTO ask_extend (request_id, state, made_at) VALUES (?1, 'finding', ?2) ON CONFLICT DO NOTHING").bind(r.id, at)]),
   ]);
   return done;
 }

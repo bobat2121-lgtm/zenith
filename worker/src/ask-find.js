@@ -35,6 +35,7 @@ import { formOf, termsOf } from "./terms.js";
 
 export const PLACES_MAX = 8;
 export const PER_WEBSITE = 3;
+export const NUMBERS_MAX = 99;       // the places of one request, ever: at the feed place n of request r is r * 100 + n
 export const PAGES_MAX = 30;         // requests for pages and places in one findPlaces, redirects counted, robots.txt files aside
 export const POSTS_MAX = 100;
 export const POST_TEXT_CHARS = 2000;
@@ -385,6 +386,8 @@ export async function findPlaces(article, { fetchImpl = fetch, sec = false, file
 // --- The test-read ------------------------------------------------------------------------------------------------------
 export const TESTED_SQL = Object.freeze({
   rows: "SELECT n, source_json, result, reason, tries, posts_a_day, title_only, has_article, tested_at, next_at FROM ask_tested WHERE request_id = ?1 ORDER BY n",
+  used: "SELECT pick_no FROM ask_extend WHERE request_id = ?1",
+  keep: "UPDATE ask_extend SET pick_no = MAX(COALESCE(pick_no, 0), ?2) WHERE request_id = ?1",
   drop: "DELETE FROM ask_tested WHERE request_id = ?1 AND n IN (SELECT value FROM json_each(?2))",
   add: "INSERT INTO ask_tested (request_id, n, source_json, result, next_at) VALUES (?1, ?2, ?3, 'wait', ?4)",
   // The addresses are those of the first good read, also after a later one. A place given up on starts anew.
@@ -487,9 +490,11 @@ export async function findStep(env, requestId, article, { now = Date.now(), agai
   const before = all.filter((r) => (JSON.parse(r.source_json).of ?? of) === of), stale = all.filter((r) => !before.includes(r));
   if (!before.length || again) {
     const { places } = await findPlaces(article, options), has = new Set(before.map((r) => { const { source } = JSON.parse(r.source_json); return `${source.adapter} ${source.endpoint} ${source.config?.cik ?? ""}`; }));
-    const fresh = places.filter(({ source }) => !has.has(`${source.adapter} ${source.endpoint} ${source.config?.cik ?? ""}`)), from = all.at(-1)?.n ?? 0;
-    const stmts = fresh.map((p, i) => env.DB.prepare(TESTED_SQL.add).bind(requestId, from + i + 1, JSON.stringify({ ...p, of }), nowIso(now)));
-    if (stale.length) stmts.unshift(env.DB.prepare(TESTED_SQL.drop).bind(requestId, JSON.stringify(stale.map((r) => r.n))));
+    const fresh = places.filter(({ source }) => !has.has(`${source.adapter} ${source.endpoint} ${source.config?.cik ?? ""}`));
+    // A number is never given twice, also not after its place has gone: the feed keeps one answer a number.
+    const from = Math.max(all.at(-1)?.n ?? 0, Number((await env.DB.prepare(TESTED_SQL.used).bind(requestId).first())?.pick_no) || 0);
+    const stmts = fresh.slice(0, NUMBERS_MAX - from).map((p, i) => env.DB.prepare(TESTED_SQL.add).bind(requestId, from + i + 1, JSON.stringify({ ...p, of }), nowIso(now)));
+    if (stale.length) stmts.unshift(env.DB.prepare(TESTED_SQL.keep).bind(requestId, from), env.DB.prepare(TESTED_SQL.drop).bind(requestId, JSON.stringify(stale.map((r) => r.n))));
     if (stmts.length) await env.DB.batch(stmts);
   }
   await testPlaces(env, requestId, article, { now, ...options });
