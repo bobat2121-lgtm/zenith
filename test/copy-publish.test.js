@@ -119,6 +119,18 @@ test("publish: a source the copy had added and its reader had stopped is muted t
   assert.deepEqual(at, [[key]]);
 });
 
+test("publish: a covered company's page that was undone is live in the copy only once the feed has it back", async () => {
+  const r = await running(), core = r.c.dbs.get("zenith-a00-db").db;
+  let page;
+  r.rows((rows) => { page = { ...rows.find((x) => x.list === "covered" && x.adapter !== "edgar"), endpoint: "https://more.example.com/feed", adapter: "rss", config: {} }; return rows.concat(page); });
+  const key = sourceKey(page), state = () => core.rows("SELECT state FROM added_sources")[0].state;
+  core.db.prepare("INSERT INTO added_sources (source_key, name, adapter, lane, entity, status_label, state, added_at) VALUES (?, 'Testco', 'rss', 'aux_fast', 'tst', 'public', 'stopped', 't')").run(key);
+  const at = [], run = r.c.handlers["d1 execute"];
+  r.c.handlers["d1 execute"] = (args, cwd) => { const out = run(args, cwd); if (args[2] === "zenith-feed-db" && args.includes("--file")) at.push([state(), r.followed().includes(key)]); return out; };
+  await r.go([`--add=${page.ticker}`]);
+  assert.deepEqual([at, state()], [[["stopped", true]], "live"]);
+});
+
 test("publish: a source that only goes away leaves the feed before the build; one that comes back is active again", async () => {
   const r = await running();
   await r.go();

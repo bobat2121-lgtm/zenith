@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { knowsAdded, leftIn, settleListed, settleRestored, writeLeft } from "../scripts/copy/added.mjs";
+import { knowsAdded, leftIn, liveListed, muteListed, settleRestored, writeLeft } from "../scripts/copy/added.mjs";
 import { backup } from "../scripts/copy/backup.mjs";
 import { wranglerFor } from "../scripts/copy/common.mjs";
 import { restore } from "../scripts/copy/restore.mjs";
@@ -170,7 +170,8 @@ test("a restore with nothing asked, and the scripts without --apply, write nothi
   cloud.steps.length = 0;
   const dry = cloud.io({ apply: false }), shown = wranglerFor(opened, dry, { noBuild: true });
   settleRestored(shown, "a00", dry.log);
-  settleListed(shown, "a00", { covered: new Set(), all: new Set() }, dry.log);
+  muteListed(shown, "a00", { covered: new Set(), all: new Set() }, dry.log);
+  liveListed(shown, "a00", { covered: new Set() });
   await rollback(opened, dry, { to: V.old, repo });
   assert.deepEqual(cloud.steps, []);
 });
@@ -179,7 +180,8 @@ test("a list that takes added sources over: a covered company's page is live, on
   const { c, io, opened } = await deployed(), wrangler = wranglerFor(opened, io, { noBuild: true });
   const add = (source_key, state) => addSource(c, { ...PRESS, source_key }, { state, follow: false });
   add("src_synown", "stopped"); add("src_synpress", "stopped"); add("src_synlive", "live"); add("src_synelse", "stopped");
-  for (let i = 0; i < 2; i++) settleListed(wrangler, "a00", { covered: new Set(["src_synown"]), all: new Set(["src_synown", "src_synpress", "src_synlive"]) }, io.log);
+  const list = { covered: new Set(["src_synown"]), all: new Set(["src_synown", "src_synpress", "src_synlive"]) };
+  for (let i = 0; i < 2; i++) { muteListed(wrangler, "a00", list, io.log); liveListed(wrangler, "a00", list); }
   assert.deepEqual(c.dbs.DB.rows("SELECT source_key, state FROM added_sources ORDER BY 1").map((r) => [r.source_key, r.state]),
     [["src_synelse", "stopped"], ["src_synlive", "live"], ["src_synown", "live"], ["src_synpress", "stopped"]]);
   assert.deepEqual(c.dbs.DB.rows("SELECT source_key, action FROM source_prefs").map((r) => [r.source_key, r.action]), [["src_synpress", "mute"]]);

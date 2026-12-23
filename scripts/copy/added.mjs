@@ -113,18 +113,19 @@ export function settleRestored(wrangler, copy, log) {
 }
 
 // --- A publish ------------------------------------------------------------------------------------------------------
-// Before the feed takes a list that now holds a source the copy had added: the list switches it on. A covered company's
-// own source is live here too. Any other one that was stopped here is muted, so it stays silent until it is followed again.
-export function settleListed(wrangler, copy, { covered, all }, log, now = Date.now()) {
-  const rows = addedSources(wrangler, copy);
-  if (!rows) return;
-  const core = dbNames(copy).core, at = new Date(now).toISOString(), here = rows.filter((r) => all.has(r.source_key));
-  const own = here.filter((r) => covered.has(r.source_key) && r.state !== "live").map((r) => r.source_key);
-  const quiet = here.filter((r) => !covered.has(r.source_key) && r.state === "stopped").map((r) => r.source_key);
-  if (own.length) d1(wrangler, core, `UPDATE added_sources SET state = 'live', live_at = '${at}', stopped_at = NULL WHERE source_key IN (${listed(own)})`);
+// A list that now holds a source the copy had added switches it on in the feed. Two steps, both around that:
+//   muteListed  before  a source that was stopped here is muted, so it stays silent until it is followed again;
+//   liveListed  after   a covered company's own source is live here too. Never before: a tick in between would find it live
+//                       here and gone there, and mark it stopped again.
+export function muteListed(wrangler, copy, { covered, all }, log, now = Date.now()) {
+  const quiet = (addedSources(wrangler, copy) ?? []).filter((r) => all.has(r.source_key) && !covered.has(r.source_key) && r.state === "stopped").map((r) => r.source_key);
   if (quiet.length) {
-    d1(wrangler, core, `INSERT INTO source_prefs (source_key, action, note, updated_at) SELECT source_key, 'mute', NULL, '${at}' FROM added_sources WHERE source_key IN (${listed(quiet)})
+    d1(wrangler, dbNames(copy).core, `INSERT INTO source_prefs (source_key, action, note, updated_at) SELECT source_key, 'mute', NULL, '${new Date(now).toISOString()}' FROM added_sources WHERE source_key IN (${listed(quiet)})
       ON CONFLICT(source_key) DO UPDATE SET action = excluded.action, updated_at = excluded.updated_at`);
     log(`${quiet.length} sources on the list were stopped by their reader: they are muted in the copy`);
   }
+}
+export function liveListed(wrangler, copy, { covered }, now = Date.now()) {
+  const own = (addedSources(wrangler, copy) ?? []).filter((r) => covered.has(r.source_key) && r.state !== "live").map((r) => r.source_key);
+  if (own.length) d1(wrangler, dbNames(copy).core, `UPDATE added_sources SET state = 'live', live_at = '${new Date(now).toISOString()}', stopped_at = NULL WHERE source_key IN (${listed(own)})`);
 }

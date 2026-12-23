@@ -10,8 +10,8 @@
 //      pool (pool.mjs). It says which websites are crowded and how often they are read now;
 //   3. when sources only go away, the feed drops them first, so the new build never sees one it does not know;
 //   4. build, which stops when the lists are no longer the compared ones; deploy, then the feed gets the new list:
-//      additions, removals and sources that came back. Before that, sources the copy had added by itself and that are now
-//      on the list are settled in the copy (added.mjs);
+//      additions, removals and sources that came back. Just before and just after, sources the copy had added by itself and
+//      that are now on the list are settled in the copy (added.mjs);
 //   5. smoke.mjs's checks, until they pass or eight minutes are over;
 //   6. the set that was built is kept as the new last good one, and one line goes into publishes.jsonl.
 // After a failure, put it right and run it again with the same words: each step takes up what is there. The way back for the
@@ -29,7 +29,7 @@ import { checkDeployed, main as feedAdmit } from "./feed-admit.mjs";
 import { requireFeedOpen } from "../feed/deploy.mjs";
 import { readDeploys } from "./rollback.mjs";
 import { NEWS_MONITOR, admitToPool } from "./pool.mjs";
-import { settleListed } from "./added.mjs";
+import { liveListed, muteListed } from "./added.mjs";
 import { smokeCopy, smokeUntil } from "./smoke.mjs";
 
 export const SMOKE_MINUTES = 8;
@@ -145,9 +145,10 @@ export async function publish(opened, io, { add = [], drop = [], ref = "HEAD", r
   if (was && was !== manifest.commit) io.log(`note: the program itself changes too, from ${was.slice(0, 12)} to ${manifest.commit.slice(0, 12)}`);
   const { before, after } = await deploy(opened, io, { repo });
   if (!paused) {
-    const keys = (rows) => new Set(rows.map(sourceKey));
-    settleListed(wranglerFor(opened, io), copy, { covered: keys(opened.sources.filter((r) => r.list === "covered")), all: keys(opened.sources) }, io.log, now());
+    const keys = (rows) => new Set(rows.map(sourceKey)), listed = { covered: keys(opened.sources.filter((r) => r.list === "covered")), all: keys(opened.sources) };
+    muteListed(wranglerFor(opened, io), copy, listed, io.log, now());
     admitToFeed(opened, io, { feedConfig });
+    liveListed(wranglerFor(opened, io), copy, listed, now());
   }
   if (!await smokeUntil(opened, io, { minutes: SMOKE_MINUTES, ask })) throw new Stop(`${copy} runs the new version, and a check fails. Run this again, or go back: rollback.mjs --copy=${copy}`);
 
