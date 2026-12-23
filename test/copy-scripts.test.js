@@ -3,7 +3,6 @@
 // that fails. Nothing here reaches a network. Made-up copies and plainly fake tokens only.
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { checkNeighbours, checkRoom, dbNames, graderEnv, jsonText, mainValues, openCopy, wranglerFor } from "../scripts/copy/common.mjs";
@@ -15,98 +14,15 @@ import { main as migrateMain } from "../scripts/copy/migrate.mjs";
 import { main as sealMain, sealSql } from "../scripts/copy/seal.mjs";
 import { main as rollbackMain, rollback } from "../scripts/copy/rollback.mjs";
 import { main as feedAdmit } from "../scripts/copy/feed-admit.mjs";
+import { COMMIT, LATER, bare, buildStep, cloud, ioFor, repo, uuid } from "./helpers/copy-cloud.js";
 import { addRow, binding, feedDb, feedEnv, iso, sha } from "./helpers/feed.js";
 import { FakeD1, hookJsonImports } from "./helpers/worker-env.js";
-import { FAKE_TOKENS, SHARED, builtCopy, copyFolder, dropTemp, editJson, identitySql, sealRow, tempDir, WORKERS, varsOf, worktreeFiles } from "./helpers/copies.js";
+import { FAKE_TOKENS, SHARED, builtCopy, copyFolder, dropTemp, editJson, identitySql, sealRow, tempDir, WORKERS, worktreeFiles } from "./helpers/copies.js";
 
 after(dropTemp);
 hookJsonImports();
 const { pushReady } = await import("../worker/src/push.js");
 
-// A throwaway repo whose one commit is on origin/main, and a second that is not.
-const repo = tempDir("zenith-repo-");
-const git = (...a) => execFileSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.com", ...a], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
-git("init", "-q");
-git("commit", "-q", "--allow-empty", "-m", "one");
-const COMMIT = git("rev-parse", "HEAD");
-git("update-ref", "refs/remotes/origin/main", COMMIT);
-git("commit", "-q", "--allow-empty", "-m", "two");
-const LATER = git("rev-parse", "HEAD");
-
-const uuid = (n) => `11111111-2222-4333-8444-${String(n).padStart(12, "0")}`;
-
-// Cloudflare and Wrangler in memory. faults: { name of a command: result or function } to break one.
-function cloud({ faults = {} } = {}) {
-  const c = { dbs: new Map(), versions: [], live: null, secrets: {}, calls: [], uploads: 0, triggers: 0, migrationsDone: {} };
-  let n = 0;
-  const ok = (v) => ({ status: 0, stdout: typeof v === "string" ? v : JSON.stringify(v), stderr: "" });
-  const bad = (stderr) => ({ status: 1, stdout: "", stderr });
-  const opt = (args, name) => args[args.indexOf(name) + 1];
-  const viewOf = (v) => ({ id: v.id, annotations: { "workers/tag": v.tag }, resources: { bindings: [
-    ...Object.entries(v.vars).map(([name, text]) => ({ type: "plain_text", name, text })), ...Object.keys(v.secrets).map((name) => ({ type: "secret_text", name })),
-    { type: "d1", name: "DB", id: v.dbIds[0] }, { type: "d1", name: "NEWS", id: v.dbIds[1] },
-    { type: "service", name: "FEED", service: "zenith-feed", entrypoint: "FeedEntry" }, ...(v.extra ?? []) ] } });
-  c.newDb = (name, id = uuid(100 + ++n)) => { c.dbs.set(name, { id, db: new FakeD1() }); return id; };
-  c.handlers = {
-    "d1 list": () => ok([...c.dbs].map(([name, d]) => ({ name, uuid: d.id }))),
-    "d1 create": (args) => { c.newDb(args[2]); return ok("made"); },
-    "d1 execute": (args) => {
-      const d = c.dbs.get(args[2]);
-      if (!d) return bad("Couldn't find DB");
-      const sql = opt(args, "--command");
-      try { if (/^SELECT/.test(sql)) return ok([{ results: d.db.rows(sql), success: true }]); d.db.exec(sql); return ok([{ results: [], success: true }]); }
-      catch (e) { return { status: 1, stdout: `${JSON.stringify({ error: { text: e.message, notes: ["a", "b", "c", "d", "e", "f", "g", "h"] } }, null, 2)}\n`, stderr: "" }; } // with --json, errors are on stdout
-    },
-    "d1 migrations": (args, cwd) => {
-      const d = c.dbs.get(args[3]);
-      const dir = join(cwd, /-news$/.test(args[3]) ? "mirror-migrations" : "migrations");
-      d.db.exec("CREATE TABLE IF NOT EXISTS d1_migrations (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE, applied_at TEXT)");
-      const done = new Set(d.db.rows("SELECT name FROM d1_migrations").map((r) => r.name));
-      for (const f of readdirSync(dir).sort()) if (!done.has(f)) { d.db.exec(readFileSync(join(dir, f), "utf8")); d.db.db.prepare("INSERT INTO d1_migrations (name) VALUES (?)").run(f); }
-      return ok("applied");
-    },
-    "deployments status": () => (c.live ? ok({ versions: [{ version_id: c.live, percentage: 100 }] }) : bad("This Worker does not exist on your account. [code: 10007]")),
-    "versions view": (args) => ok(viewOf(c.versions.find((v) => v.id === args[2]))),
-    "secret list": () => ok(Object.keys(c.secrets).map((name) => ({ name, type: "secret_text" }))),
-    "upload": (args, cwd) => {
-      if (args.includes("--secrets-file")) c.sent = opt(args, "--secrets-file");
-      if (args.includes("--secrets-file")) c.secrets = { ...c.secrets, ...JSON.parse(readFileSync(opt(args, "--secrets-file"), "utf8")) };
-      const toml = readFileSync(join(cwd, "wrangler.toml"), "utf8");
-      const v = { id: uuid(++c.uploads), tag: opt(args, "--tag"), vars: varsOf(join(cwd, "..")), secrets: { ...c.secrets }, dbIds: [...toml.matchAll(/^database_id = "(.*)"$/gm)].map((m) => m[1]),
-        rubric: /RUBRIC_VERSION = "([^"]+)"/.exec(readFileSync(join(cwd, "src", "rubric.generated.js"), "utf8"))[1], worker: /^name = "(.*)"$/m.exec(toml)[1] };
-      c.versions.push(v);
-      return v;
-    },
-    "deploy": (args, cwd) => { c.live = c.handlers.upload(args, cwd).id; c.triggers++; return ok(`Uploaded\n  https://${c.versions.at(-1).worker}.example.workers.dev\n`); },
-    "versions deploy": (args) => {
-      const tagged = c.versions.filter((v) => v.tag === opt(args, "--version-tag"));
-      if (tagged.length !== 1) return bad(`Tag matches ${tagged.length} versions`); // as Wrangler does
-      c.live = tagged[0].id;
-      return ok("started");
-    },
-    "triggers deploy": () => { c.triggers++; return ok(`  https://${c.versions.at(-1).worker}.example.workers.dev\n  schedule: * * * * *`); },
-    "rollback": (args) => { c.live = args[1]; return ok("rolled back"); },
-  };
-  const nameOf = (args) => Object.keys(c.handlers).filter((h) => h === args.slice(0, h.split(" ").length).join(" ")).sort((a, b) => b.length - a.length)[0];
-  c.run = (args, { cwd }) => {
-    c.calls.push({ cmd: args, cwd });
-    const name = nameOf(args);
-    assert.ok(name, `the stand-in does not know: ${args.join(" ")}`);
-    const f = faults[name];
-    const r = typeof f === "function" ? f(args, cwd, c) : f;
-    return r ?? c.handlers[name](args, cwd);
-  };
-  c.fetch = async (url) => {
-    if (!String(url).endsWith("/health")) throw new Error("only /health");
-    const v = c.versions.find((x) => x.id === c.live);
-    return new Response(JSON.stringify({ ok: true, rubric_version: v.rubric }), { headers: { "x-zenith-copy": v.vars.WORKER_NAME, "content-type": "application/json" } });
-  };
-  c.names = () => c.calls.map(({ cmd }) => nameOf(cmd));
-  return c;
-}
-const ioFor = (c, over = {}) => { const lines = []; return { lines, log: (l) => lines.push(l), run: c.run, fetch: c.fetch, sleep: async () => {}, apply: true, ...over }; };
-const buildStep = (opened, over = {}) => () => buildCopy(opened, { files: worktreeFiles(), commit: COMMIT, ...over });
-const bare = (copy = "a00", opts = {}) => copyFolder(copy, { ...opts, edit: (d) => { editJson(join(d, "copy.json"), (j) => { delete j.worker; j.core_db_id = null; j.mirror_db_id = null; }); opts.edit?.(d); } });
 const deploysOf = (folder) => readFileSync(join(folder, "deploys.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
 
 // A copy made by create.mjs, once, and reused: { c, folder, opened }.

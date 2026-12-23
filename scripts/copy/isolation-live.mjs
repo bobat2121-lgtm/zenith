@@ -14,11 +14,10 @@
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { Stop, openCopy, parseArgs, runScript, workerName } from "./common.mjs";
+import { Stop, TEST_COPIES, openCopy, parseArgs, runScript, workerName } from "./common.mjs";
 import { TOKENS } from "./secrets.mjs";
 import { isOwnAddress } from "./smoke.mjs";
 
-export const TEST_COPIES = ["a00", "a99"];
 export const WAIT_S = 150; // both copies' every-minute ticks run at least twice
 const TIMEOUT_MS = 20_000;
 

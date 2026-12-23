@@ -10,6 +10,8 @@
 //   push-keys.local.json the keys of its phone alerts, likewise (secrets.mjs)
 //   out/                 what the scripts make: pool-rows.json, subscriptions.json, build/, manifest.json
 //   deploys.jsonl        one line a deploy or rollback, which rollback.mjs reads
+//   packs/<time>/        each good set of lists that went live, the last one being what publish.mjs compares with
+//   publishes.jsonl      one line a publish
 // Every script needs --copy=<id> and --folder=<dir> and has no default for either. Those that reach Cloudflare only
 // print their commands; --apply runs them.
 import { createHash } from "node:crypto";
@@ -25,6 +27,8 @@ export const UUID_RE = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 // One pinned version, so a deploy never depends on which Wrangler the PC fetched last.
 export const WRANGLER = "wrangler@4.169.1";
 export const FEED = Object.freeze({ service: "zenith-feed", entrypoint: "FeedEntry" });
+// The two made-up copies. Every other one is an analyst's.
+export const TEST_COPIES = Object.freeze(["a00", "a99"]);
 
 // A refusal: printed as one line, without a stack.
 export class Stop extends Error {}
@@ -392,6 +396,17 @@ export function liveVersion(wrangler, config) {
   const versions = jsonOf(r)?.versions ?? [];
   if (versions.length !== 1 || Number(versions[0].percentage) !== 100) throw new Stop("the copy does not run one single version");
   return versions[0].version_id;
+}
+
+// Stops when the feed does not run yet, or serves the test copies only (its variable TEST_COPIES_ONLY, on while a changed
+// feed is checked): an analyst's copy would then be loaded or changed without getting its news.
+export function requireFeedOpen(wrangler, copy) {
+  const version = liveVersion(wrangler, { worker: FEED.service });
+  if (version === undefined) return; // without apply
+  if (version === null) throw new Stop(`${FEED.service} does not run yet: deploy it first`);
+  if (TEST_COPIES.includes(copy)) return;
+  const bindings = jsonOf(wrangler(["versions", "view", version, "--name", FEED.service, "--json"]))?.resources?.bindings ?? [];
+  if (bindings.some((b) => b.name === "TEST_COPIES_ONLY" && String(b.text ?? "").trim().toLowerCase() === "on")) throw new Stop("the feed serves the test copies only at the moment: finish its check first, then run this again");
 }
 
 // What differs between the live version and the build: variables by name and value, secrets by name, and the

@@ -1,0 +1,205 @@
+// scripts/copy/publish.mjs and pool.mjs: an analyst's changed lists go live in their own copy only, and nothing goes away
+// or comes in that nobody named. Made-up copies against the stand-in for Wrangler; nothing here reaches a network.
+import test, { after } from "node:test";
+import assert from "node:assert/strict";
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { openCopy, parseArgs } from "../scripts/copy/common.mjs";
+import { create } from "../scripts/copy/create.mjs";
+import { crowdedLines } from "../scripts/copy/pool.mjs";
+import { compareSets, lastPack, main, publish, savePack, setOf, wordsOf } from "../scripts/copy/publish.mjs";
+import { sourceKey } from "../scripts/copy/source-key.mjs";
+import { bare, besideCopies, buildStep, cloud, ioFor, repo } from "./helpers/copy-cloud.js";
+import { copyFolder, dropTemp, editJson, tempDir } from "./helpers/copies.js";
+import { realPoolSql } from "./stubs/pool.js";
+
+after(dropTemp);
+const passes = async () => ({ passed: 1, failed: 0, results: [{ name: "health", ok: true }] });
+const lines = (file) => readFileSync(file, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+
+// Both test copies running beside one feed and one pool, with their first good set.
+async function running({ copies = ["a00"], hold, ...more } = {}) {
+  const parent = tempDir(), c = cloud(), beside = besideCopies(c, { hold, ...more }), out = { c, ...beside };
+  for (const [i, copy] of copies.entries()) {
+    const folder = bare(copy, { parent, edit: (d) => editJson(join(d, "copy.json"), (j) => { j.tick_offset_min = i + 1; }) });
+    const opened = openCopy({ copy, folder });
+    await create(opened, ioFor(c), { repo, build: buildStep(opened) });
+    savePack(opened, Date.parse("2026-12-01T00:00:00Z"));
+    out[copy] = folder;
+  }
+  c.calls.length = 0;
+  // A publish as the command makes it. -> its lines
+  out.go = async (words = [], { copy = "a00", apply = true, ask = passes, wanted, now = () => Date.parse("2026-12-20T00:00:00Z") } = {}) => {
+    const opened = openCopy({ copy, folder: out[copy] }), io = ioFor(c, { apply }), args = parseArgs(words, { values: ["add", "drop"] });
+    out.lines = io.lines;
+    const code = await publish(opened, io, { add: wordsOf(args.add), drop: wordsOf(args.drop), repo, build: buildStep(opened), newsMonitor: out.newsMonitor, feedConfig: out.feedConfig, ask, now });
+    assert.equal(code, 0);
+    return io.lines;
+  };
+  out.rows = (fn, copy = "a00") => editJson(join(out[copy], "sources.json"), (l) => { l.rows = fn(l.rows) ?? l.rows; });
+  out.steps = () => c.calls.map(({ cmd }) => cmd).filter((a) => a[0] === "deploy" || (a[1] === "execute" && a.includes("--file"))).map((a) => (a[0] === "deploy" ? "deploy" : a[2]));
+  out.followed = (copy = "a00") => out.feed.rows(`SELECT source_key AS k, status AS s FROM subscriptions WHERE copy_id = '${copy}'`).filter((r) => r.s === "active").map((r) => r.k).sort();
+  return out;
+}
+const KITES = { name: "Example Sleds", entity: "example_sleds", ticker: null, list: "aux", status: "private", lane: "aux_private", adapter: "rss", endpoint: "https://sleds.example.com/feed", config: {}, affects: ["TST"], role: "rival", terms: null };
+
+test("the comparison: a name that went missing and one nobody asked for stop a publish before anything runs", async () => {
+  const r = await running();
+  r.rows((rows) => rows.filter((x) => x.entity !== "example_kites").concat(KITES));
+  await assert.rejects(r.go(), (e) => {
+    for (const re of [/^4 changes nobody asked for: /, /gone: other name Example Kites/, /gone: source of Example Kites: https:\/\/kites\.example\.com\/feed/, /new: other name Example Sleds/, /Name each with --add or --drop/]) assert.match(e.message, re);
+    return true;
+  });
+  await assert.rejects(r.go(["--drop=example_kites"]), /^Error: 2 changes nobody asked for: new: other name Example Sleds/);
+  await assert.rejects(r.go(["--add=example_sleds"]), /^Error: 2 changes nobody asked for: gone: other name Example Kites/);
+  assert.deepEqual([r.c.calls, existsSync(join(r.a00, "publishes.jsonl"))], [[], false]);
+  assert.ok(r.lines.includes("gone     other name Example Kites") && r.lines.includes("new      source of Example Sleds: https://sleds.example.com/feed"), "every change is listed");
+
+  // Named, but without --apply: still nothing.
+  const shown = await r.go(["--drop=example_kites", "--add=Example Sleds,example_nobody"], { apply: false });
+  assert.ok(shown.includes("note: --add=example_nobody fits nothing that changed"));
+  assert.match(shown.at(-1), /^nothing ran \(--apply\)/);
+  assert.deepEqual(r.c.calls, []);
+});
+
+test("the comparison: a covered company by its ticker takes its sources, sheet and names along; texts and settings are shown and never stop", () => {
+  const was = setOf(copyFolder("a00")), folder = copyFolder("a00", { edit: (d) => {
+    editJson(join(d, "sources.json"), (l) => { l.rows = l.rows.filter((x) => x.ticker !== "TSX").map((x) => ({ ...x, affects: x.affects.filter((t) => t !== "TSX") })); l.rows[0].insider_buys = 1; l.rows[4].terms = ["Testco"]; });
+    rmSync(join(d, "rubric", "companies", "TSX.md"));
+    writeFileSync(join(d, "rubric", "companies", "TST.md"), "another text\n");
+    editJson(join(d, "rubric", "key-accounts.json"), (k) => { delete k.TSX; delete k.company_names.TSX; k.TST.pop(); });
+    editJson(join(d, "rubric", "own-names.json"), (n) => { delete n.names.TSX; });
+    editJson(join(d, "copy.json"), (j) => { j.switches.OWNER_GRADES = "on"; });
+  }, sources: false });
+  const now = setOf(folder);
+  const diff = compareSets(was, now, { drop: wordsOf("tsx, Harbor Robot Program,nobody") });
+  assert.deepEqual([diff.added, diff.unasked, diff.idle], [[], [], ["--drop=nobody"]]);
+  assert.deepEqual(diff.dropped.map((i) => i.text).sort(), ["company name of TSX: Samplex", "covered company TSX (Samplex Systems, Inc.)", "key account of TST: Harbor Robot Program", "own name of TSX: Samplex", "sheet of TSX",
+    "source of Samplex Systems, Inc.: https://samplex.example.org/wp-json/wp/v2/posts"]);
+  for (const c of ["setting OWNER_GRADES: none -> on", "sheet TST", "file key-accounts.json", "source of Testco Holdings, Inc.: SEC filings: insider_buys 0 -> 1", "source of Example Port Authority: https://port.example.com/news: terms none -> Testco"]) assert.ok(diff.changed.includes(c), `${c}\n${diff.changed.join("\n")}`);
+  assert.equal(compareSets(was, now).unasked.length, 6, "unnamed, each of them stops");
+  assert.deepEqual(compareSets(was, was), { added: [], dropped: [], changed: [], unasked: [], idle: [] });
+});
+
+test("publish: an addition is in the pool, then built and deployed, then in the feed; the other copy stays exactly as it was", async () => {
+  const r = await running({ copies: ["a00", "a99"] });
+  const other = () => JSON.stringify([r.c.lives[openCopy({ copy: "a99", folder: r.a99 }).config.worker], readdirSync(r.a99).sort(), readFileSync(join(r.a99, "deploys.jsonl"), "utf8"), r.feed.rows("SELECT * FROM subscriptions WHERE copy_id = 'a99'")]);
+  await r.go([], { copy: "a99" });
+  const was = other(), before = r.c.lives[openCopy({ copy: "a00", folder: r.a00 }).config.worker];
+  r.c.calls.length = 0;
+  r.rows((rows) => [...rows, KITES]);
+  const said = await r.go(["--add=example_sleds"]);
+  assert.deepEqual(r.steps(), ["news-pool-db", "deploy", "zenith-feed-db"]);
+  assert.equal(other(), was, "a99: version, files and subscriptions");
+  for (const { cmd } of r.c.calls) assert.ok(!cmd.join(" ").includes("a99"), cmd.join(" "));
+  const key = sourceKey(KITES);
+  assert.ok(r.followed().includes(key) && r.pool.rows("SELECT key FROM pool_sources").some((x) => x.key === key));
+  assert.equal(r.followed().length, 12);
+  assert.ok(said.includes("crowded  news.example.net: 1 source read every 8 minutes instead of 5 minutes"), said.join("\n"));
+  assert.equal(said.at(-1), "a00: published. 2 new, 0 gone, 0 changed");
+  const [line] = lines(join(r.a00, "publishes.jsonl"));
+  const live = lines(join(r.a00, "deploys.jsonl")).at(-1);
+  assert.deepEqual([line.before, line.version, line.added, line.dropped, line.pack], [before, live.after, ["other name Example Sleds", "source of Example Sleds: https://sleds.example.com/feed"], [], "20261220T000000Z"]);
+
+  // The good set: nine files, and the lists they came from; the one before stays.
+  assert.equal(lastPack(r.a00), join(r.a00, "packs", line.pack));
+  assert.deepEqual(readdirSync(join(r.a00, "packs")), ["20261201T000000Z", "20261220T000000Z"]);
+  assert.deepEqual(readdirSync(lastPack(r.a00)).sort(), ["aux-sources.json", "calendar.generated.js", "copy-id.generated.js", "covered.json", "from", "grader-priority.json", "relations.generated.js", "rubric.generated.js", "segments.json", "site-sources.json"]);
+  assert.deepEqual(readFileSync(join(lastPack(r.a00), "from", "sources.json"), "utf8"), readFileSync(join(r.a00, "sources.json"), "utf8"));
+  assert.ok((await r.go([], { apply: false })).includes("nothing differs from the last good set"));
+});
+
+test("publish: a source that only goes away leaves the feed before the build; one that comes back is active again", async () => {
+  const r = await running();
+  await r.go();
+  const all = r.followed();
+  assert.equal(all.length, 11);
+  r.c.calls.length = 0;
+  let row;
+  r.rows((rows) => { row = rows.find((x) => x.entity === "example_kites"); return rows.filter((x) => x !== row); });
+  const faulty = r.c.handlers.deploy;
+  r.c.handlers.deploy = (...a) => { r.atDeploy = r.followed().length; return faulty(...a); };
+  await r.go(["--drop=example_kites"], { now: () => Date.parse("2026-12-21T00:00:00Z") });
+  assert.deepEqual(r.steps(), ["zenith-feed-db", "deploy", "zenith-feed-db"], "the pool has nothing to do");
+  assert.deepEqual([r.atDeploy, r.followed().length], [10, 10]);
+  r.rows((rows) => [...rows, row]);
+  await r.go(["--add=example_kites"], { now: () => Date.parse("2026-12-22T00:00:00Z") });
+  assert.deepEqual(r.followed(), all);
+});
+
+test("publish: a source the pool refuses stops before the build, and one on a closed website moves to cannot-read.md", async () => {
+  const r = await running();
+  const held = { ...KITES, entity: "example_held", name: "Example Held", endpoint: "https://held.example.com/feed" }, closed = { ...KITES, entity: "example_closed", name: "Example Closed", endpoint: "https://closed.example.com/feed" };
+  r.rows((rows) => [...rows, held, closed]);
+  await assert.rejects(r.go(["--add=example_held,example_closed"]), /the pool refused 2 of 13 sources, so nothing was loaded or built\. 1 on closed websites moved from sources\.json to cannot-read\.md\. Put the others right in sources\.json, then run this again/);
+  assert.ok(r.lines.includes("refused  Example Held, https://held.example.com/feed: held (made up)"));
+  assert.deepEqual(r.steps(), []);
+  assert.match(readFileSync(join(r.a00, "cannot-read.md"), "utf8"), /^# Sources that cannot be read\n\n- Example Closed: https:\/\/closed\.example\.com\/feed, a website/);
+  r.rows((rows) => { assert.equal(rows.length, 12, "the closed one is out, the held one stays"); return rows.filter((x) => x.entity !== "example_held"); });
+  await r.go();
+  assert.deepEqual(crowdedLines([{ website: "w.example.com", slower: [{ key: "a", from: 5, to: 130 }, { key: "b", from: 5, to: 130 }, { key: "c", from: 60, to: 90 }, { key: "z", from: 1, to: 2 }] }, { website: "x.example.com", slower: [{ key: "z", from: 1, to: 2 }] }], ["a", "b", "c"]),
+    ["crowded  w.example.com: 2 sources read every 2.2 hours instead of 5 minutes, 1 source read every 90 minutes instead of 60 minutes"]);
+});
+
+test("publish: checks that keep failing leave the last good set as it is; without any set there is nothing to compare with", async () => {
+  const r = await running();
+  r.rows((rows) => [...rows, KITES]);
+  const fails = async () => ({ passed: 1, failed: 1, results: [{ name: "feed", ok: false, why: "made up" }] });
+  let slept = 0;
+  const opened = openCopy({ copy: "a00", folder: r.a00 });
+  const io = ioFor(r.c, { sleep: async () => { slept++; } });
+  await assert.rejects(publish(opened, io, { add: ["example_sleds"], repo, build: buildStep(opened), newsMonitor: r.newsMonitor, feedConfig: r.feedConfig, ask: fails }), /a00 runs the new version, and a check fails\. Run this again, or go back: rollback\.mjs --copy=a00/);
+  assert.equal(slept, 8);
+  assert.ok(io.lines.includes("waiting up to 8 minutes for: feed") && io.lines.includes("FAIL  feed: made up"));
+  assert.deepEqual([readdirSync(join(r.a00, "packs")).length, existsSync(join(r.a00, "publishes.jsonl"))], [1, false]);
+  await r.go(["--add=example_sleds"]); // the same words again
+  assert.equal(lines(join(r.a00, "publishes.jsonl"))[0].added.length, 2);
+  rmSync(join(r.a00, "packs"), { recursive: true });
+  await assert.rejects(r.go(), /no good set to compare with yet: add-analyst\.mjs keeps the first one/);
+});
+
+test("publish: it runs only from inside that analyst's own folder", async () => {
+  const folder = copyFolder("a00"), io = { log() {}, run: () => assert.fail("ran") };
+  await assert.rejects(main(["--copy=a00", `--folder=${folder}`], io), /publish runs only from inside a00's own folder/);
+  await assert.rejects(main(["--copy=a00", `--folder=${folder}`], { ...io, cwd: folder }), /no good set/, "from there it goes on");
+});
+
+test("publish: while the feed serves the test copies only, an analyst's copy waits and a test copy does not", async () => {
+  const r = await running({ hold: true });
+  await r.go();
+  const folder = copyFolder("a00", { edit: (d) => editJson(join(d, "copy.json"), (j) => { j.copy = "a07"; }) }), c = r.c;
+  const opened = openCopy({ copy: "a07", folder });
+  opened.sources.length = 0;
+  writeFileSync(join(folder, "sources.json"), '{"rows":[]}');
+  mkdirSync(join(folder, "packs", "20261201T000000Z", "from"), { recursive: true });
+  for (const f of ["sources.json", "copy.json", "rubric"]) cpSync(join(folder, f), join(folder, "packs", "20261201T000000Z", "from", f), { recursive: true });
+  c.calls.length = 0;
+  await assert.rejects(publish(opened, ioFor(c), { newsMonitor: r.newsMonitor }), /the feed serves the test copies only at the moment/);
+  assert.deepEqual(c.names(), ["deployments status", "versions view"]);
+  delete c.services["zenith-feed"];
+  await assert.rejects(publish(opened, ioFor(c), {}), /zenith-feed does not run yet: deploy it first/);
+});
+
+test("publish: a paused copy is built and deployed, its sources are only checked, and neither the pool nor the feed learns of it", async () => {
+  const r = await running();
+  editJson(join(r.a00, "copy.json"), (j) => { j.paused = true; });
+  r.rows((rows) => [...rows, KITES]);
+  const said = await r.go(["--add=example_sleds"]);
+  assert.deepEqual(r.steps(), ["deploy"]);
+  assert.deepEqual([r.pool.rows("SELECT * FROM pool_sources"), r.feed.rows("SELECT * FROM feed_copies")], [[], []]);
+  assert.ok(said.includes("a00: the pool would take all 12 sources. Nothing was written there"));
+  assert.match(said.at(-1), /The copy stays paused$/);
+});
+
+test("publish with news-monitor's own pool: its rows arrive, and a refusal names the source", { skip: realPoolSql() ? false : "NEWS_MONITOR_REPO holds no source pool" }, async () => {
+  const r = await running({ newsMonitor: process.env.NEWS_MONITOR_REPO, poolSql: realPoolSql() });
+  await assert.rejects(r.go(), /the pool refused 2 of 11 sources/);
+  assert.ok(r.lines.some((l) => /^refused {2}Example Port Authority, https:\/\/port\.example\.com\/news: unsupported \(html: config\.linkPrefix/.test(l)), "two of the made-up pages name no link");
+  r.rows((rows) => { rows[0].insider_buys = 1; for (const x of rows) if (x.adapter === "html") x.config.linkPrefix ??= `${x.endpoint}/`; });
+  const named = ["--add=example_port,standards_board", "--drop=example_port,standards_board"], said = await r.go(named);
+  assert.ok(said.includes("a00: 11 sources in the pool (11 new, 0 started again, 0 read more often, 0 as they were)"), said.join("\n"));
+  const rows = r.pool.rows("SELECT key, insider_buys, status FROM pool_sources ORDER BY key");
+  assert.deepEqual(rows.map((x) => x.key), r.followed(), "the feed follows exactly what the pool reads");
+  assert.deepEqual(rows.filter((x) => x.insider_buys).map((x) => x.key), ["edgar_1234"]);
+  assert.ok((await r.go()).includes("a00: 11 sources in the pool (0 new, 0 started again, 0 read more often, 11 as they were)"));
+});

@@ -20,6 +20,8 @@ import { REPO, Stop, checkSwitches, copyVars, fence, fillConfig, jsonText, listF
 const EXPORTED = /^(?:worker|scripts|rubric-template)\/|^package\.json$/;
 const CATALOG = ["covered.json", "aux-sources.json", "site-sources.json", "segments.json", "grader-priority.json"];
 const GENERATED = ["rubric", "relations", "calendar", "copy-id"].map((n) => `${n}.generated.js`);
+// What of a build is the analyst's: the nine files of its Worker made from their lists and rules.
+export const PACK = Object.freeze([...CATALOG, ...GENERATED]);
 const OWN = new Set(["worker/wrangler.toml", ...[...CATALOG, ...GENERATED].map((f) => `worker/src/${f}`)]);
 
 // The code that builds, which must equal the commit's.
