@@ -103,15 +103,21 @@ export function readCopyJson(folder) {
   return { ...c, worker: c.worker ?? null, origin: c.origin || null, core_db_id: c.core_db_id || null, mirror_db_id: c.mirror_db_id || null, switches: c.switches ?? {} };
 }
 
-// The folder of --copy, checked: { copy, folder, config, sources }. needSources false: a sources.json that is missing or
-// broken does not stop.
-export function openCopy({ copy, folder } = {}, { needSources = true } = {}) {
+// The folder of --copy, outside every repo, as a full path. It may hold no copy.json yet.
+export function openFolder({ copy, folder } = {}) {
   if (!COPY_RE.test(copy ?? "")) throw new Stop("--copy=<id> is required, such as --copy=a00");
   if (!folder) throw new Stop("--folder=<dir> is required");
   const dir = resolve(folder);
   if (!existsSync(dir)) throw new Stop(`no folder ${dir}`);
   const tree = gitTreeOf(dir);
   if (tree) throw new Stop(`--folder is inside the git work tree ${tree}; a copy's folder stays outside every repo`);
+  return dir;
+}
+
+// The folder of --copy, checked: { copy, folder, config, sources }. needSources false: a sources.json that is missing or
+// broken does not stop.
+export function openCopy({ copy, folder } = {}, { needSources = true } = {}) {
+  const dir = openFolder({ copy, folder });
   const text = existsSync(join(dir, "copy.json")) ? readFileSync(join(dir, "copy.json"), "utf8") : "";
   fence(text, "copy.json");
   const config = readCopyJson(dir);

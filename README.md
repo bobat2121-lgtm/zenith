@@ -162,6 +162,7 @@ Every script needs `--copy=<id>` and `--folder=<dir>` and has no default for eit
 
 | Script | What |
 |---|---|
+| `resolve-names.mjs [--list=<file>]` | A list of names (`names.txt`, one company name or ticker a line) to `names.json`: SEC number, exchange, former names, last yearly revenue and share count, market value. It also sets `insider_buys` on the SEC rows of `sources.json`: 1 for a company worth under $2 billion or of unknown value, whose insiders' open-market purchases are then kept. Run it again each quarter for that. A name that fits no company or several is printed as unclear, never guessed (exit code 2) |
 | `gen-sources.mjs --start=<ISO>` | `sources.json` to `out/pool-rows.json` and `out/subscriptions.json`. A row that cannot be used stops it |
 | `build.mjs [--commit=<ref>] [--empty]` | The commit's code, the copy's catalog and rubric, to `out/build/` and `out/manifest.json` (a SHA-256 a file). The same commit and folder give the same manifest. `--empty`: a copy with no rubric yet |
 | `create.mjs --prepare [--apply]` | From a `copy.json` that holds `copy` and `tick_offset_min`: the Worker's name, the switches a new copy starts with, two databases, the address, five tokens, the alert keys. No Worker is online yet, and the grader's environment is complete: it prints `ZENITH_API` (`origin`) and `ZENITH_COPY` (`worker`), and `GRADER_TOKEN` is in `secrets.local.json` |
