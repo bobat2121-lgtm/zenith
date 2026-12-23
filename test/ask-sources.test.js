@@ -201,7 +201,7 @@ test("a source that does not answer is said in words, with what Zenith does abou
 test("a rule: suggested, kept by a tap, compared again then, and gone when the grades move", async () => {
   const w = pickWorld(), id = await w.follow({}, { rule: "robot cranes at ports" });
   let html = await view(w, id, NOW + HOUR);
-  assert.match(html, /Suggested rule: “Grade robot cranes at ports higher” It starts only when you tap Keep\./);
+  assert.match(html, /Suggested rule: “Grade robot cranes at ports higher\.” It starts only when you tap Keep\./);
   assert.ok(pills(html).includes("Keep") && pills(html).includes("No thanks"));
   for (let i = 0; i < 2; i++) assert.equal((await w.change(id, "keep_rule")).status, 200);
   assert.equal(w.events(id).filter((e) => e === "rule_on").length, 1);

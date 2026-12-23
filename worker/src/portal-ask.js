@@ -286,7 +286,7 @@ function searchLines(cur, vctx, b) {
 // What became of the grade and the reasons (ask-learned.js): the sentence for each code.
 // A lasting rule: suggested, on, or gone because the two grades moved.
 function ruleWords(k) {
-  if (k?.state === "draft") return html` Suggested rule: “${k.text}” It starts only when you tap Keep.`;
+  if (k?.state === "draft") return html` Suggested rule: “${k.text.replace(/\.$/, "")}.” It starts only when you tap Keep.`;
   if (k?.state === "on") return html` Your rule: “${k.text}”`;
   return k && !k.tap ? html` The rule “${k.text}” is ${k.state === "off" ? "switched off" : "withdrawn"}, because your grade and Zenith’s no longer differ that way.` : "";
 }
