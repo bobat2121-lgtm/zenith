@@ -100,7 +100,7 @@ const STAGES = {
     FEED,
     ["open", "the pause ends", async (x) => { const o = x.open(); delete o.config.paused; saveConfig(o); x.io.log(`${x.copy} is no longer paused`); }],
     CHECK(false), // nothing was built, so the last good set stays
-    ["watch", "zenith-ops watches this copy and tells no one yet", async (x) => setAlarms(x, "dry")],
+    ["watch", "zenith-ops watches this copy again", async (x) => watchAgain(x)],
   ],
   grading: [
     ["graded", "the first graded run is there", async (x) => {
@@ -119,7 +119,7 @@ const STAGES = {
       await publish(opened, x.io, { repo: x.repo, build: () => x.build(opened), ask: x.ask, newsMonitor: x.newsMonitor, feedConfig: x.feedConfig, now: x.now });
     }],
     ["alarms", "alarms on after ten clean minutes", async (x) => {
-      if (alarmMode(x) === "off") setAlarms(x, "dry"); // no row means dry
+      watchAgain(x);
       for (let i = 0, clean = 0; i < ALARM_READS; i++) {
         if (i) await x.io.sleep(CHECK_MS);
         const rows = d1(x.wrangler(), OPS_DB, `SELECT kind, open FROM ops_alarms WHERE target = '${x.copy}'`);
@@ -137,7 +137,9 @@ function setAlarms(x, mode) {
   d1(x.wrangler(), OPS_DB, `INSERT INTO ops_targets (target, mode) VALUES ('${x.copy}', '${mode}') ON CONFLICT (target) DO UPDATE SET mode = excluded.mode`);
   x.io.log(`alarms about ${x.copy}: ${mode}`);
 }
-const alarmMode = (x) => d1(x.wrangler(), OPS_DB, `SELECT mode FROM ops_targets WHERE target = '${x.copy}'`)[0]?.mode ?? "dry";
+const alarmMode = (x) => d1(x.wrangler(), OPS_DB, `SELECT mode FROM ops_targets WHERE target = '${x.copy}'`)[0]?.mode ?? "dry"; // no row means dry
+// Out of "off" only: alarms that are on stay on.
+const watchAgain = (x) => { if (alarmMode(x) === "off") setAlarms(x, "dry"); };
 
 // --- What is done -------------------------------------------------------------------------------------------------
 // The lists as they are now, as one hash: the steps after prepare count only for the lists they were done with.

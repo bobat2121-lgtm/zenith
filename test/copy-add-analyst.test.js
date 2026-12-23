@@ -173,6 +173,18 @@ test("paused: a start that fails half way goes on", async () => {
   assert.deepEqual([o.lines[0], o.mode(), o.steps().at(-1)], ["a07: goes on after open", "dry", "live done"]);
 });
 
+test("paused: a start that goes on never turns alarms down that are on by then", async () => {
+  const o = place();
+  await o.go("paused");
+  o.ask = async () => ({ passed: 0, failed: 1, results: [{ name: "feed", ok: false, why: "made up" }] });
+  await assert.rejects(o.go("live"), /a check fails/);
+  o.ops().exec("UPDATE ops_targets SET mode = 'on'");
+  o.ask = async () => ({ passed: 1, failed: 0, results: [] });
+  await o.go("live");
+  assert.deepEqual([o.mode(), o.steps().at(-1)], ["on", "live done"]);
+  assert.ok(!o.lines.some((l) => l.startsWith("alarms about")));
+});
+
 test("paused: a start that fails at its checks goes on after its lists were put right", async () => {
   const o = place();
   await o.go("paused");
