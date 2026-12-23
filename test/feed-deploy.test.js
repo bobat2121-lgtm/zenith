@@ -145,6 +145,13 @@ test("the commit: nothing uncommitted in the feed's code, on origin/main, and a 
   assert.throws(() => source.commit(), /not committed/);
   save("three");
   assert.equal(source.changedSince(first), true, "the lanes are in the bundle");
+  // So is the word matcher, which the feed shares with the copies.
+  const third = git("rev-parse", "HEAD");
+  mkdirSync(join(repo, "worker", "src"), { recursive: true });
+  put("worker/src/terms.js", "1");
+  assert.throws(() => source.commit(), /not committed/);
+  save("matcher");
+  assert.equal(source.changedSince(third), true);
   assert.throws(() => source.changedSince("0".repeat(12)), /not known here/);
   git("commit", "-q", "--allow-empty", "-m", "four");
   assert.throws(() => source.commit(), /not on origin\/main/);
