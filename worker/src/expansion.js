@@ -84,6 +84,7 @@ import AUX from "./aux-sources.json";
 import { MATCH } from "./rubric.generated.js";
 import { json, nowIso, chunk, isHttpUrl, candidateName, dedupeKey, coveredTicker, normalizeAbout, LEGAL_SUFFIXES, RELATION_TYPES, audit } from "./lib.js";
 import { getMeta, setMeta } from "./ingest.js";
+import { onList } from "./source-lists.js";
 // The decision core lives in expansion-decide.js (a leaf module the phase 4 recommender can import).
 // REJECT_REASONS stays defined below (the app's test reads its line in this file); expansion-decide.js
 // holds an equal copy.
@@ -118,13 +119,16 @@ export const ABOUT_FALLBACK_MAX = 240;
 
 // Own sources from the bundled registry: every aux-sources.json source's name
 // and entity (all 148 counterparty keys are there too).
-const AUX_KEYS = new Map();
-for (const [key, e] of Object.entries(AUX.sources || {}).sort(([a], [b]) => a.localeCompare(b))) {
-  for (const n of [e?.name, e?.entity]) {
-    const k = dedupeKey(n);
-    if (k && !AUX_KEYS.has(k)) AUX_KEYS.set(k, key);
+const auxKeys = onList(() => {
+  const out = new Map();
+  for (const [key, e] of Object.entries(AUX.sources || {}).sort(([a], [b]) => a.localeCompare(b))) {
+    for (const n of [e?.name, e?.entity]) {
+      const k = dedupeKey(n);
+      if (k && !out.has(k)) out.set(k, key);
+    }
   }
-}
+  return out;
+});
 // Named only as a term (C3): stays pending with a note.
 const TERM_NOTES = new Map();
 const addTerm = (term, note) => {
@@ -177,7 +181,7 @@ export function registryNotes(names, runtime = { exact: new Map(), prefix: new M
     if (!k) continue;
     const t = coveredTicker(k);
     if (t) own.add(`covered:${t}`);
-    if (AUX_KEYS.has(k)) own.add(`aux_source:${AUX_KEYS.get(k)}`);
+    if (auxKeys().has(k)) own.add(`aux_source:${auxKeys().get(k)}`);
     if (runtime.exact.has(k)) own.add(`aux_item:${runtime.exact.get(k)}`);
     for (const [p, src] of runtime.prefix) if (k.startsWith(p + " ")) terms.add(`aux_item_prefix:${src}`);
     for (const note of TERM_NOTES.get(k) || []) terms.add(note);

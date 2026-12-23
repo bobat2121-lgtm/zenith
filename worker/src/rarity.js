@@ -14,7 +14,8 @@
 // GET /v1/rare over it.
 import COVERED from "./covered.json";
 import AUX from "./aux-sources.json";
-import { OFFICIAL_HOST_RE, isWideNetSource, notWideNetSql } from "./records.js";
+import { OFFICIAL_HOST_RE, isWideNetSource, notWideNetSql, wideNetListSql } from "./records.js";
+import { mediaKeys } from "./source-lists.js";
 import { json, nowIso, universeSql, auxBandShownSql, ownNewsSql, movedOffSql } from "./lib.js";
 
 // The covered peers whose peer entry reads through to ticker (relations.js), [] for none.
@@ -71,8 +72,8 @@ export function rarityClass(row, { covered = COVERED, aux = AUX } = {}) {
     return null;
   }
   // 6. An outside company's own channel (an aux entry that is not a filter
-  // built for a covered company).
-  if (a && !a.coverage_subject) return "issuer";
+  // built for a covered company, nor a news site).
+  if (a && !a.coverage_subject && a.status !== "media") return "issuer";
   // 7. A coverage-subject or counterparty filter feed whose URL is a named outlet.
   return "original";
 }
@@ -140,7 +141,10 @@ export async function rareData(env, { since, until = null, floor, ticker = null,
   let auxExtra = "";
   if (until) { auxExtra += " AND a.nm_first_seen < ?"; auxBinds.push(until); }
   if (ticker) {
-    auxExtra += ` AND ((',' || COALESCE(a.affects, '') || ',') LIKE '%,' || ? || ',%'
+    // An outlet's rows are stored with every covered company in affects (source-lists.js): only what the grade reads
+    // through to counts for them. With no outlet in the catalog the text is as before.
+    const outlets = wideNetListSql(mediaKeys());
+    auxExtra += ` AND ((',' || COALESCE(a.affects, '') || ',') LIKE '%,' || ? || ',%'${outlets ? ` AND a.source_key NOT IN ${outlets}` : ""}
         OR EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(g.reads_through) THEN g.reads_through END) r WHERE json_extract(r.value, '$.ticker') = ?))`;
     auxBinds.push(ticker, ticker);
   }

@@ -24,8 +24,9 @@
 //
 // A source the feed lists and this build's catalog does not is a mistake in the order of steps: Coverage passes its rows
 // for good. The pull goes on as usual and keeps the count of such sources in mirror_meta (sources_unknown), as a flag.
-// A paused one is not counted: it delivers nothing, so nothing is lost, and a source the copy asked for itself waits
-// paused until its entry is written.
+// The sources the copy added by itself are read first (source-lists.js); when that read fails nothing is pulled this
+// minute. A paused source is not counted: it delivers nothing, so nothing is lost, and a source the copy asked for itself
+// waits paused until its entry is written.
 //
 // Rewind: once the feed gives a source without its words (feed/src/change.js, take_everything), what those words left
 // out lies behind the source's position. A row in meta (askRewind) sends the position back to 0, here under the lease,
@@ -42,6 +43,7 @@ import { nowIso } from "./lib.js";
 import { inCatalog, useMirror } from "./ingest.js";
 import { underLease } from "./minute-tick.js";
 import { copyId, copyGuard } from "./copy-guard.js";
+import { loadAdded } from "./source-lists.js";
 
 export const FEED_LEASE = "tick_lease:feed";
 export const PAGES_MAX = 10;
@@ -220,6 +222,8 @@ async function run(env, copy, { callMs, runMs }) {
     catch { return failed("write_failed"); }
     return { ...out, reason: "hold" };
   };
+  // The copy's own added sources, so that each row and count below knows them.
+  try { await loadAdded(env); } catch { return failed("added_sources"); }
   if (!env.FEED) return failed("no_feed");
   if (!str(env.FEED_TOKEN)) return failed("no_token");
   const { floor, rewinds } = await ownState(env.DB, highest);

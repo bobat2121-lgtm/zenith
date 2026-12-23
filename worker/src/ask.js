@@ -30,6 +30,7 @@ import { keepFetched } from "./doc-store.js";
 import { pasteHopProblem } from "./earnings-net.js";
 import { safeFetch } from "./safe-fetch.js";
 import { isOfficialRecord, isRegisterSource, OFFICIAL_HOST_RE } from "./records.js";
+import { onList } from "./source-lists.js";
 import { andLive, labelRemoveOn } from "./label-live.js";
 import { ownerGradesOn } from "./owner-grades.js";
 import { askOn, ASK_KINDS, ASK_MAX } from "./ask-mode.js";
@@ -569,7 +570,7 @@ export const askedDetail = (a) => ({ outcome: a.outcome, by: a.by, ...(a.row ? {
 
 // --- Add --------------------------------------------------------------------------------------------
 export const OTHER = Object.freeze({ entity_key: ASK_SOURCE, entity_name: "Other company", status: "unknown" });
-let names = null;
+const names = onList(catalogNames);
 function catalogNames() {
   const out = new Map();
   for (const key of Object.keys(AUX.sources).sort()) {
@@ -586,9 +587,8 @@ export function entityFor(typed) {
   const name = squash(typed).slice(0, ASK_MAX.entity);
   const norm = normalizeName(name);
   if (!norm) return OTHER;
-  names ||= catalogNames();
   const slug = norm.replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 60);
-  return names.get(norm) || { entity_key: slug || ASK_SOURCE, entity_name: name, status: "unknown" };
+  return names().get(norm) || { entity_key: slug || ASK_SOURCE, entity_name: name, status: "unknown" };
 }
 
 // The page's own date, when it is one: not later than tomorrow.

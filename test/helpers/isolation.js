@@ -243,6 +243,7 @@ export async function act(c, pair) {
 // One copy's whole day, from its phone to its pages; the news is there for both.
 export async function day(c, pair) {
   await c.tick();
+  await c.tick(); // an article that names no covered company waits on Auxiliary for the next tick's read of its page
   const g = await gradeAll(c);
   if (g.rejected.length) throw new Error(`${c.copy}: grades refused: ${JSON.stringify(g.rejected)}`);
   await act(c, pair);

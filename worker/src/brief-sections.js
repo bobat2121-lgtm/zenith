@@ -174,6 +174,7 @@ export async function briefSections(env, covered, { from, to, graded = [], rel =
     rel = await loadRelations();
   }
   if (!aux) aux = (await import("./aux-sources.json")).default;
+  const { isMediaSource } = await import("./source-lists.js");
   const tickers = covered?.tickers || rel.tickers || [];
   const universe = new Set(tickers);
   const inUniverse = (t) => universe.has(t);
@@ -204,7 +205,8 @@ export async function briefSections(env, covered, { from, to, graded = [], rel =
         const tk = cTickers.map((t) => ({ ticker: t, direction: peerMap[r.entity_key]?.[t] || reads.get(t) || "±" }));
         comp.push({ entry: { ...auxEntry(r), tickers: tk }, tickers: tk });
       } else if (p.industry) {
-        const set = [...(r.coverage_subject ? splitTickers(r.affects) : []), ...reads.keys()].filter(inUniverse);
+        // An outlet's row has every covered company in affects (source-lists.js): only its grade's reads tag it.
+        const set = [...(r.coverage_subject && !isMediaSource(r.source_key) ? splitTickers(r.affects) : []), ...reads.keys()].filter(inUniverse);
         const it = order([...new Set(set)]);
         ind.push({ entry: { ...auxEntry(r), tag: r.status ?? null, tickers: it }, tickers: it });
       } else if (r.score >= FLOOR) {

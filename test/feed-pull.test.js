@@ -330,7 +330,7 @@ test("rewind: kept through a held lease, a feed that does not answer and a run t
   assert.deepEqual([marks().length, source(env.NEWS, KEY).position], [1, 6]);
   env.DB.exec("DELETE FROM meta WHERE key = 'tick_lease:feed'");
   // The position is written, and the run stops before the row is deleted: the next one does it again.
-  const stops = { ...tap(env.DB), prepare: (sql) => { if (sql.startsWith("DELETE FROM meta WHERE key IN")) throw new Error("stopped"); return env.DB.prepare(sql); } };
+  const db = tap(env.DB), stops = { ...db, prepare: (sql) => { if (sql.startsWith("DELETE FROM meta WHERE key IN")) throw new Error("stopped"); return db.prepare(sql); } };
   assert.equal((await run({ ...env, DB: stops })).reason, "write_failed");
   assert.deepEqual([marks().length, source(env.NEWS, KEY).position], [1, 0]);
   assert.equal((await run({ ...env, FEED: { pull: async () => { throw new Error("made up"); } } })).reason, "feed_error");

@@ -97,7 +97,9 @@ const BRIEF_CLOSURE = ["brief.js", "brief-sections.js", "brief-store.js", "porta
   "calendar.generated.js", "floors.js", "rubric.generated.js", "relations.js", "relations.generated.js", "records.js", "portal-html.js",
   "portal-stub.js", "push-routes.js", "mobile.js", "portal-shell.js", "portal-icons.generated.js", "covered.json", "aux-sources.json",
   // Holdings wave 1: the display-time holding label of every card (portal-html.js itemCard; covered.json only).
-  "holdings.js"];
+  "holdings.js",
+  // The sources a private copy added itself: which of them are outlets, and their companies (nothing is read in the main Zenith).
+  "source-lists.js", "terms.js", "copy-id.generated.js"];
 function closure(starts) {
   const seen = new Set();
   const go = (f) => {
@@ -113,9 +115,9 @@ function closure(starts) {
   return seen;
 }
 
-test("RC-B1: the brief's import closure is the frozen list of 23 files and reaches no lane C file", () => {
+test("RC-B1: the brief's import closure is the frozen list of 26 files and reaches no lane C file", () => {
   const got = closure(["brief.js", "brief-sections.js", "brief-store.js", "portal-brief.js"]);
-  assert.equal(BRIEF_CLOSURE.length, 23);
+  assert.equal(BRIEF_CLOSURE.length, 26);
   assert.deepEqual([...got].sort(), [...BRIEF_CLOSURE].sort());
   for (const f of ["raise.js", "portal-raise.js", "near-miss.js", "lift.js", "index.js", "auxiliary.js", "portal-today.js"]) assert.ok(!got.has(f), f);
 });

@@ -16,6 +16,7 @@ import COVERED from "./covered.json";
 import AUX from "./aux-sources.json";
 import { MATCH, COVERED_NAMES } from "./rubric.generated.js";
 import { copyId } from "./copy-guard.js";
+import { LEFT_AT, isAdded, loadAdded, onList } from "./source-lists.js"; // the sources a private copy added by itself
 import { nowIso, isHttpUrl, routeCounterparty, phraseRegex, chunk, isArchiveCandidate, archiveGroupKey, archiveSeedGroups, arrivalGate, isSecItem } from "./lib.js";
 import { feedText, pdfLinkIn, isDocumentTitle, EXCERPT_CHARS } from "./excerpt.js";
 import { textClass, visibleBudgets } from "./text-class.js";
@@ -41,9 +42,9 @@ const BACKFILL_DAYS = 30;
 const COUNTERPARTY = COVERED.counterparty || {};
 // Filtered in code, not with SQL IN (...): D1 allows at most 100 bound
 // parameters per query and there are ~150 source keys.
-const SOURCE_KEYS = new Set([...Object.keys(COVERED.sources), ...Object.keys(COUNTERPARTY)]);
+const sourceKeys = onList(() => new Set([...Object.keys(COVERED.sources), ...Object.keys(COUNTERPARTY)]));
 // Whether this build's catalog lists a source for either pipeline (feed-pull.js counts those it does not).
-export const inCatalog = (key) => SOURCE_KEYS.has(key) || Object.prototype.hasOwnProperty.call(AUX.sources, key);
+export const inCatalog = (key) => sourceKeys().has(key) || Object.prototype.hasOwnProperty.call(AUX.sources, key);
 
 // Whether news-monitor-db has items.body, per NEWS binding in this isolate: a
 // yes is kept, a no is checked again after BODY_RECHECK_MS (the column arrives
@@ -446,29 +447,64 @@ export function routeFor(r, cp, match = MATCH, media = MEDIA_MATCH, aux) {
   return routeCp(r?.title, cp, match, media);
 }
 
+// For both ingests: a copy's added sources, and the last article the copy held before that list was read. The ingest stops
+// there: a source is stored in added_sources before its first article can arrive, so every source up to that article is
+// known. One that came in later waits for the next ingest. -> null on the main Zenith; else { left, top }.
+export async function loadForIngest(env) {
+  if (!copyId(env)) return null;
+  const top = Number((await env.NEWS.prepare("SELECT MAX(rowid) AS top FROM items").first())?.top) || 0;
+  return { ...await loadAdded(env), top };
+}
+
 // INTAKE_TRACE: one tally for the run; the run's one write follows the window loop on every exit, after the
 // cursors and under a timer, so a throw in a later window still counts the windows already committed.
 // traceUnrouted never throws (intake-trace.js), so the loop's own error propagates unchanged.
 export async function ingest(env) {
   markMirror(env);
+  const lists = await loadForIngest(env); // a copy's added sources, read fresh; a failure leaves this ingest out and its cursor where it is
   const trace = traceOn(env) ? newTally(env) : null;
   let out, unrouted = 0;
   try {
-    out = await ingestWindows(env, trace);
+    out = await ingestWindows(env, trace, { end: lists?.top });
+    if (lists && lists.left.coverage !== null) out = { ...out, added_again: await addedAgain(env, lists.left.coverage, out.cursor) };
   } finally {
     if (trace) unrouted = await traceUnrouted(env, trace, nowIso());
   }
   return unrouted > 0 ? { ...out, unrouted } : out;
 }
 
-async function ingestWindows(env, trace) {
+// A private copy that went back to a version without source-lists.js and forward again: that version passed the rows of
+// the added sources for good. They are read once more from where it began (meta LEFT_AT.coverage) to the cursor, and the
+// ones that are not stored are stored as any other. The Auxiliary half follows when this one is done (auxiliary.js).
+async function addedAgain(env, from, end) {
+  const r = await ingestWindows(env, null, { again: { from }, end });
+  if (r.cursor < end && !r.empty) return { inserted: r.inserted, done: false };
+  await env.DB.prepare("DELETE FROM meta WHERE key = ?1").bind(LEFT_AT.coverage).run();
+  return { inserted: r.inserted, done: true };
+}
+// Which rows of (from, to] that pass still stores: an added source's, not stored yet, and not standing graded on
+// Auxiliary, where the version in between may have put it. An article graded there as one of a covered company is hidden
+// there, so it is stored here. null: a grader holds one of them right now, so the pass goes on another minute.
+async function notStoredYet(db, rows, from, to, now) {
+  const stored = new Set(((await db.prepare("SELECT nm_rowid FROM items WHERE nm_rowid > ?1 AND nm_rowid <= ?2").bind(from, to).all()).results || []).map((x) => x.nm_rowid));
+  const aux = new Map(((await db.prepare(`SELECT a.nm_rowid, a.state, a.claimed_until, g.band FROM aux_items a LEFT JOIN aux_grades g ON g.id = a.grade_id
+     WHERE a.nm_rowid > ?1 AND a.nm_rowid <= ?2`).bind(from, to).all()).results || []).map((x) => [x.nm_rowid, x]));
+  const again = rows.filter((r) => isAdded(r.source_key) && !stored.has(r.nm_rowid));
+  if (again.some((r) => { const a = aux.get(r.nm_rowid); return a?.state === "claimed" && a.claimed_until >= now; })) return null;
+  return again.filter((r) => { const a = aux.get(r.nm_rowid); return a?.state !== "graded" || a.band === "covered"; });
+}
+
+// end: the last article it may take in; none on the main Zenith.
+// again: { from } for the pass above; it has a position of its own and leaves the ingest's alone.
+async function ingestWindows(env, trace, { again = null, end = null } = {}) {
   const db = env.DB;
   const news = env.NEWS;
-  let cursor = Number(await getMeta(db, "nm_cursor"));
-  if (!Number.isFinite(cursor) || (await getMeta(db, "nm_cursor")) === null) {
+  let cursor = again ? again.from : Number(await getMeta(db, "nm_cursor"));
+  if (!again && (!Number.isFinite(cursor) || (await getMeta(db, "nm_cursor")) === null)) {
     cursor = await initialCursor(news);
     await setMeta(db, "nm_cursor", cursor).run();
   }
+  let empty = false;
   let scanned = 0, inserted = 0, skipped = 0, parkedEarlier = 0, fromFeed = 0, held = 0, storyHeld = 0, storySwapped = 0, groupUnknown = 0;
   // A muted source's rows are stored skipped (source prefs, tuning.js).
   const muted = await mutedSources(db);
@@ -482,12 +518,14 @@ async function ingestWindows(env, trace) {
   const auxStores = (r) => auxRoute(r.source_key) != null && !coverageOwner(r, { on }).owns;
   for (let b = 0; b < MAX_BATCHES; b++) {
     // Find the window end first so the cursor can advance past unmatched rows.
-    const win = await news.prepare("SELECT MAX(rowid) AS hi, COUNT(*) AS n FROM (SELECT rowid FROM items WHERE rowid > ? ORDER BY rowid LIMIT ?)")
-      .bind(cursor, BATCH).first();
-    if (!win || win.hi == null) break;
+    const win = await news.prepare(`SELECT MAX(rowid) AS hi, COUNT(*) AS n FROM (SELECT rowid FROM items WHERE rowid > ?${end !== null ? " AND rowid <= ?" : ""} ORDER BY rowid LIMIT ?)`)
+      .bind(...(end !== null ? [cursor, end, BATCH] : [cursor, BATCH])).first();
+    if (!win || win.hi == null) { empty = true; break; }
     const scannedRows = await newsRows(news, cursor, win.hi); // INTAKE_TRACE: the whole window, before the source filter
-    const rows = scannedRows.filter((r) => SOURCE_KEYS.has(r.source_key));
     const now = nowIso();
+    const ours = scannedRows.filter((r) => sourceKeys().has(r.source_key));
+    const rows = again ? await notStoredYet(db, ours, cursor, win.hi, now) : ours;
+    if (!rows) break;
     const stmts = [];
     const routed = rows.map((r) => ({ r, route: routeRow(r, { on }) })).filter((x) => x.route?.ticker);
     // Phase 4 Part B: group-routed rows whose URL names no known group (routed among all the source's affects).
@@ -555,7 +593,7 @@ async function ingestWindows(env, trace) {
       }
     }
     const n = stmts.length;
-    stmts.push(setMeta(db, "nm_cursor", win.hi));
+    stmts.push(setMeta(db, again ? LEFT_AT.coverage : "nm_cursor", win.hi));
     stmts.push(setMeta(db, "last_ingest_at", now));
     // ROUTE_NAMED: decide-once mode from the first on window on (never cleared, never rewritten).
     if (on) stmts.push(db.prepare("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO NOTHING").bind(ROUTE_NAMED_SINCE, now));
@@ -571,5 +609,5 @@ async function ingestWindows(env, trace) {
     if (win.n < BATCH) break;
   }
   return { cursor, scanned, inserted, skipped_on_arrival: skipped, archive_parked_after_insert: parkedEarlier, feed_excerpts: fromFeed, held,
-    story_held: storyHeld, story_swapped: storySwapped, group_unknown: groupUnknown };
+    story_held: storyHeld, story_swapped: storySwapped, group_unknown: groupUnknown, ...(again ? { empty } : {}) };
 }

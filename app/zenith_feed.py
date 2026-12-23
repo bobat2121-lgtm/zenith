@@ -1821,7 +1821,7 @@ PREF_HELP = ("Mute: muted sources are not graded. New items from the source are 
 LEFT_KINDS = {"coverage": "Coverage", "aux": "Auxiliary"}
 SKIP_TEXT = {"archive_seed": "Archive seed", "muted_source": "Muted source", "rival_no_key_account": "Rival, no key account",
              "grading_failed": "Grading failed", "undated_burst": "Undated burst",
-             "story_dup": "Copy of a queued story"}
+             "story_dup": "Copy of a queued story", "own_words": "None of the words asked for"}
 VERDICT_TEXT = {"too_high": "graded too high", "too_low": "graded too low"}
 
 
