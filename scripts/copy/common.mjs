@@ -8,7 +8,8 @@
 //   rubric/              the analyst's rules, sheets and lists
 //   secrets.local.json   the copy's five tokens, made by create.mjs; no script prints one and none enters out/
 //   push-keys.local.json the keys of its phone alerts, likewise (secrets.mjs)
-//   out/                 what the scripts make: pool-rows.json, subscriptions.json, build/, manifest.json
+//   out/                 what the scripts make: pool-rows.json, subscriptions.json, build/, manifest.json,
+//                        lists/ (the lists that the build was made from)
 //   deploys.jsonl        one line a deploy or rollback, which rollback.mjs reads
 //   steps.jsonl          the finished steps of add-analyst.mjs
 //   packs/<time>/        each good set of lists that went live, the last one being what publish.mjs compares with

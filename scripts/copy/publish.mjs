@@ -9,9 +9,10 @@
 //   2. sources.json becomes the pool's rows and the feed's subscriptions (gen-sources.mjs), and the rows go into the source
 //      pool (pool.mjs). It says which websites are crowded and how often they are read now;
 //   3. when sources only go away, the feed drops them first, so the new build never sees one it does not know;
-//   4. build, deploy, then the feed gets the new list: additions, removals and sources that came back;
+//   4. build, which stops when the lists are no longer the compared ones; deploy, then the feed gets the new list:
+//      additions, removals and sources that came back;
 //   5. smoke.mjs's checks, until they pass or eight minutes are over;
-//   6. the set is kept as the new last good one, and one line goes into publishes.jsonl.
+//   6. the set that was built is kept as the new last good one, and one line goes into publishes.jsonl.
 // After a failure, put it right and run it again with the same words: each step takes up what is there. The way back for the
 // running copy is rollback.mjs; the lists of any earlier set are in packs/<time>/from/.
 // A paused copy (add-analyst.mjs) is built, deployed and checked in the same way. Its sources are only checked against the
@@ -92,9 +93,9 @@ export function lastPack(folder) {
 export function savePack({ folder }, now = Date.now()) {
   const name = new Date(now).toISOString().replace(/[-:]|\.\d+/g, ""), at = join(folder, "packs", name), next = join(folder, `packs.${name}.next`);
   rmSync(next, { recursive: true, force: true });
-  mkdirSync(join(next, "from"), { recursive: true });
+  mkdirSync(next, { recursive: true });
   for (const f of PACK) cpSync(join(folder, "out", "build", "worker", "src", f), join(next, f));
-  for (const f of ["sources.json", "copy.json", "rubric"]) cpSync(join(folder, f), join(next, "from", f), { recursive: true });
+  cpSync(join(folder, "out", "lists"), join(next, "from"), { recursive: true }); // as built, not as they are by now
   mkdirSync(join(folder, "packs"), { recursive: true });
   rmSync(at, { recursive: true, force: true });
   renameSync(next, at); // whole or not at all
@@ -118,7 +119,7 @@ export async function publish(opened, io, { add = [], drop = [], ref = "HEAD", r
   const pack = lastPack(folder);
   if (!pack) throw new Stop("there is no good set to compare with yet: add-analyst.mjs keeps the first one");
   buildSources({ copy, rows: opened.sources, keyAccounts: keyAccountsOf(folder) }); // stops on a row that cannot be used
-  const diff = compareSets(setOf(join(pack, "from")), setOf(folder), { add, drop });
+  const asked = setOf(folder), diff = compareSets(setOf(join(pack, "from")), asked, { add, drop });
   for (const i of diff.dropped) io.log(`gone     ${i.text}`);
   for (const i of diff.added) io.log(`new      ${i.text}`);
   for (const c of diff.changed) io.log(`changed  ${c}`);
@@ -136,6 +137,8 @@ export async function publish(opened, io, { add = [], drop = [], ref = "HEAD", r
   const was = readDeploys(folder).at(-1)?.commit;
   const { manifest, notes } = await build();
   for (const n of notes) io.log(`note: ${n}`);
+  const late = compareSets(asked, setOf(join(folder, "out", "lists")));
+  if (late.unasked.length + late.changed.length) throw new Stop(`the lists changed while this ran, first: ${[...late.unasked, ...late.changed][0]}. The new version is not deployed: run this again`);
   if (was && was !== manifest.commit) io.log(`note: the program itself changes too, from ${was.slice(0, 12)} to ${manifest.commit.slice(0, 12)}`);
   const { before, after } = await deploy(opened, io, { repo });
   if (!paused) admitToFeed(opened, io, { feedConfig });

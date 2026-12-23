@@ -158,6 +158,24 @@ test("publish: checks that keep failing leave the last good set as it is; withou
   await assert.rejects(r.go(), /no good set to compare with yet: add-analyst\.mjs keeps the first one/);
 });
 
+test("publish: the good set is what was built: an edit during the checks is the next publish's, and one before the build stops this one", async () => {
+  const r = await running();
+  r.rows((rows) => [...rows, KITES]);
+  const cut = () => { r.rows((rows) => rows.filter((x) => x.entity !== "example_kites")); writeFileSync(join(r.a00, "rubric", "companies", "TST.md"), `${readFileSync(join(r.a00, "rubric", "companies", "TST.md"), "utf8")}- One more line.\n`); };
+  await r.go(["--add=example_sleds"], { ask: async () => { cut(); return passes(); } });
+  assert.equal(JSON.parse(readFileSync(join(lastPack(r.a00), "from", "sources.json"), "utf8")).rows.length, 12);
+  await assert.rejects(r.go(), /^Error: 2 changes nobody asked for: gone: other name Example Kites/);
+  assert.ok(r.lines.includes("changed  sheet TST"));
+
+  // The pool's answer takes a while: a sheet that goes meanwhile was never compared.
+  const uploads = r.c.uploads, packs = readdirSync(join(r.a00, "packs")).length, answer = r.c.handlers["d1 execute"];
+  r.c.handlers["d1 execute"] = (args, cwd) => { if (args[2] === "news-pool-db") editJson(join(r.a00, "rubric", "key-accounts.json"), (k) => { k.TST.pop(); }); return answer(args, cwd); };
+  await assert.rejects(r.go(["--drop=example_kites"]), /the lists changed while this ran, first: gone: key account of TST: .*The new version is not deployed: run this again/);
+  assert.deepEqual([r.c.uploads, readdirSync(join(r.a00, "packs")).length], [uploads, packs]);
+  r.c.handlers["d1 execute"] = answer;
+  await assert.rejects(r.go(["--drop=example_kites"]), /1 change nobody asked for: gone: key account of TST/);
+});
+
 test("publish: it runs only from inside that analyst's own folder", async () => {
   const folder = copyFolder("a00"), io = { log() {}, run: () => assert.fail("ran") };
   await assert.rejects(main(["--copy=a00", `--folder=${folder}`], io), /publish runs only from inside a00's own folder/);

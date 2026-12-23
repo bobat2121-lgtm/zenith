@@ -21,7 +21,7 @@ test("build: two builds in two folders are the same to the byte; one changed sou
   for (const [f, sha] of Object.entries(one.manifest.files)) assert.equal(sha256(readFileSync(join(one.dir, f))), sha, f);
   const again = await buildCopy(one.opened, { files: worktreeFiles(), commit: COMMIT });
   assert.deepEqual(again.manifest, one.manifest, "a second build over the first");
-  assert.deepEqual(readdirSync(join(one.folder, "out")).sort(), ["build", "manifest.json", "pool-rows.json", "subscriptions.json"]);
+  assert.deepEqual(readdirSync(join(one.folder, "out")).sort(), ["build", "lists", "manifest.json", "pool-rows.json", "subscriptions.json"]);
 
   const differ = (m) => [...new Set([...Object.keys(m.files), ...Object.keys(one.manifest.files)])].filter((f) => m.files[f] !== one.manifest.files[f]).sort();
   const source = await builtCopy("a00", { edit: (d) => editJson(join(d, "sources.json"), (s) => { s.rows[8].endpoint += "2"; }) });
@@ -99,7 +99,7 @@ test("build: --empty is asked for by name, and a folder that does not fit stops 
   ]) {
     const b = await stop(edit, re);
     assert.ok(!existsSync(join(b.folder, "out", "manifest.json")), "an old build never deploys after a failed one");
-    assert.ok(!existsSync(join(b.folder, "out", "build.next")));
+    assert.ok(!existsSync(join(b.folder, "out", "build.next")) && !existsSync(join(b.folder, "out", "lists.next")));
     assert.throws(() => checkBuild(b.opened), /manifest/);
   }
   const rules = await builtCopy("a00", { edit: (d) => writeFileSync(join(d, "rubric", "analyst-rules.md"), "") });
