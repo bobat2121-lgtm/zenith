@@ -59,7 +59,7 @@ export function readLink(value) {
   const s = String(value ?? "").trim();
   if (!s) return {};
   if (s.length > ASK_MAX.input) return { error: `this address is over ${ASK_MAX.input.toLocaleString("en-US")} characters` };
-  if (!ADDRESS.test(s)) return { error: "that is not a web address" };
+  if (!ADDRESS.test(s)) return { error: /^https?:/i.test(s) ? "that link is not a public web address" : "that is not a web address" };
   const link = /^https?:/i.test(s) ? s : `https://${s}`;
   let u = null;
   try { u = new URL(httpsOf(link)); } catch { /* refused below */ }
@@ -219,8 +219,8 @@ async function step(ctx, id, file = null) {
   const why = page?.why;
   if (page && (!page.read || (!page.pages && !isArticle(link, said, page, now)))) page = null;
   const body = bodyOf(env, sent, page);
-  const mine = sent && !examplesOn(env) ? "" : sent?.title; // its first line is the sent text too
-  const title = ([r.title, mine, page?.title, beside, alone].map(squash).find(headlineOk) || [r.title, mine, page?.title, sent?.origin === "pdf" ? r.input : ""].map(squash).find(Boolean) || "").slice(0, ASK_MAX.title);
+  const mine = !sent || !examplesOn(env) ? [] : [sent.title, sent.origin === "pdf" ? r.input : ""]; // the first line and the file's name are sent text too
+  const title = ([r.title, mine[0], page?.title, beside, alone].map(squash).find(headlineOk) || [r.title, mine[0], page?.title, mine[1]].map(squash).find(Boolean) || "").slice(0, ASK_MAX.title);
   if (!title) { await needs(ctx, r, sent ? "text_kept" : why || "no_access"); return true; }
   const url = page?.url ?? link ?? originUrl(id), key = link ? await keyOf(cleanUrl(url)) : r.url_key;
   const known = key ? await knownAdd(db, key, id) : null;
