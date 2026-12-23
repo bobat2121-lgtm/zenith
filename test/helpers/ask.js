@@ -1,6 +1,7 @@
 // A made-up Zenith for the Ask tests: zenith-db with every migration, a news-monitor-db stand-in, rows in both, and a web of
 // made-up pages. Synthetic values only (TST is put on the covered list through deps).
-import { zenithDb, newsDb, hookJsonImports } from "./worker-env.js";
+import { mock } from "node:test";
+import { zenithDb, newsDb, hookJsonImports, TOKENS } from "./worker-env.js";
 
 hookJsonImports();
 export const NOW = Date.parse("2026-03-18T16:00:00.000Z");
@@ -78,4 +79,23 @@ export async function send(env, body, { net = web(), now = NOW, tickers = TICKER
   const { askForm } = await import("../../worker/src/ask-send.js");
   const res = await askForm(env, body, who, { tickers, fetchImpl: net.fetchImpl, now: () => now });
   return { status: res.status, ...(await res.json()) };
+}
+// Files the grades that are due (ask-file.js), through the Worker's own label routes. deps: a stand-in for one of the two.
+export async function fileTick(env, { now = NOW, ...deps } = {}) {
+  const { default: worker } = await import("../../worker/src/index.js");
+  const { fileGrades } = await import("../../worker/src/ask-file.js");
+  const post = (path) => (body) => worker.fetch(new Request(`https://zenith.test${path}`, { method: "POST", headers: { authorization: `Bearer ${TOKENS.APP_TOKEN}`, "content-type": "application/json" }, body: JSON.stringify(body) }), { ...env, ...TOKENS });
+  mock.timers.enable({ apis: ["Date"], now });
+  try { return await fileGrades(env, { feedback: post("/v1/feedback"), auxFeedback: post("/v1/aux/feedback"), now: () => now, ...deps }); } finally { mock.timers.reset(); }
+}
+// A label route's answer: { text, ...answer }.
+export async function route(env, path, { now = NOW, role = "GRADER" } = {}) {
+  const { default: worker } = await import("../../worker/src/index.js"), waits = [];
+  mock.timers.enable({ apis: ["Date"], now });
+  try {
+    const res = await worker.fetch(new Request(`https://zenith.test${path}`, { headers: { authorization: `Bearer ${TOKENS[`${role}_TOKEN`]}` } }), { ...env, ...TOKENS }, { waitUntil: (p) => waits.push(p) });
+    const text = await res.text();
+    await Promise.all(waits);
+    return { status: res.status, text, ...JSON.parse(text) };
+  } finally { mock.timers.reset(); }
 }
