@@ -17,8 +17,8 @@ import { FOR_YOU_LINE } from "./owner-number.js";
 import { inForceIds, labelRemoveOn } from "./label-live.js";
 import { ownerGradesOn } from "./owner-grades.js";
 import { askOn, examplesOn } from "./ask-mode.js";
-import { cardSince, lessonGap, USED_DAYS } from "./ask-learned.js";
-import { fromBoth, original, squash } from "./ask.js";
+import { lessonGap, overtaken, USED_DAYS } from "./ask-learned.js";
+import { originals, placeKey, rowsAt, squash } from "./ask.js";
 
 export const EXAMPLES_MAX = 20;
 export const LESSONS_PRINTED = 40; // grader/zenith.mjs prints this many lessons of an answer, the widest gap first
@@ -35,22 +35,24 @@ async function examplesOf(env, pipeline, { numbers, printed, now }) {
   const db = env.DB, live = labelRemoveOn(env), graded = ownerGradesOn(env), shown = new Set(printed);
   const sent = (await db.prepare(SENT_SQL).bind(pipeline, nowIso(now - USED_DAYS * 86_400_000)).all()).results || [];
   if (!sent.length) return [];
-  const rows = new Map((await fromBoth(db, "i.id IN (SELECT value FROM json_each(?1))", [JSON.stringify(sent.map((r) => r.item_id))])).filter((x) => x.pipeline === pipeline).map((x) => [x.item_id, x]));
   const waits = (x) => !x || x.state === "pending" || x.state === "claimed";
+  const rows = [...(await rowsAt(db, sent.map((r) => ({ pipeline, item_id: r.item_id })))).values()].filter((x) => !waits(x)), firsts = await originals(db, rows);
+  const first = new Map(rows.map((x, i) => [placeKey(x), firsts[i]]));
   const articles = new Map(); // item id of the original: { on, r }, the newest request first
   for (const r of sent) {
-    const row = rows.get(r.item_id), on = waits(row) ? null : await original(db, row);
+    const on = first.get(placeKey({ pipeline, item_id: r.item_id }));
     if (waits(on) || shown.has(on.item_id)) continue;
     const had = articles.get(on.item_id);
     if (!had || (had.r.want_score == null && r.want_score != null)) articles.set(on.item_id, { on, r });
   }
   const filed = [...articles.values()].map((x) => x.r.label_id).filter((id) => id != null);
   const counts = new Set(filed.length ? ((await db.prepare(`SELECT value AS id FROM json_each(?1) WHERE value IN (${inForceIds(live, pipeline)})`).bind(JSON.stringify(filed)).all()).results || []).map((x) => x.id) : []);
+  const passed = await overtaken(db, [...articles.values()].filter((x) => x.r.want_score != null && x.r.label_id == null).map((x) => ({ id: x.r.id, on: x.on })), live);
   const out = [];
   for (const { on, r } of articles.values()) {
     if (out.length >= EXAMPLES_MAX) break;
     if (r.want_score != null && !graded) continue; // the page says "Not used yet"
-    const mine = r.want_score != null && (r.label_id != null ? counts.has(r.label_id) : !(await cardSince(db, on, r.id, live)));
+    const mine = r.want_score != null && (r.label_id != null ? counts.has(r.label_id) : !passed.has(r.id));
     const why = squash(r.why) || null, gradeWhy = (r.want_score == null || mine) && squash(r.grade_why) || null;
     if (!mine && !why && !gradeWhy) continue;
     out.push({ item_id: on.item_id, title: on.title, source_key: on.source_key, ...(mine ? (numbers ? { owner_score: r.want_score } : { range: LEGACY_RANGE[labelFor(r.want_score)].join("-") }) : {}),

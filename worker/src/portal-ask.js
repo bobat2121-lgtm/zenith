@@ -109,7 +109,7 @@ function requestList(title, rows, now) {
   if (!rows?.length) return "";
   return html`<h2>${title}</h2><ul class="reqs">${rows.map((r) => {
     const [status, detail, me] = rowWords(r, now);
-    return html`<li><a href="${here(r.id)}"><span class="no">${r.number}</span><span class="t">${r.title || (hostOf(r.url) ? `A page on ${hostOf(r.url)}` : firstLine(r.input))}</span><span class="s${me ? " me" : ""}">${status}</span><span class="d">${detail}</span></a></li>`;
+    return html`<li><a href="${here(r.id)}"><span class="no">${r.number}</span><span class="t">${r.title || r.item_title || (hostOf(r.url) ? `A page on ${hostOf(r.url)}` : firstLine(r.input))}</span><span class="s${me ? " me" : ""}">${status}</span><span class="d">${detail}</span></a></li>`;
   })}</ul>`;
 }
 
@@ -143,14 +143,14 @@ const opens = (id, what, words, boxes, open = false) => html`<details${open ? ht
 const box = (name, v = {}, words = {}) => ({
   title: () => html`<label>${words.title || "Headline"}<input type="text" name="title" maxlength="${ASK_MAX.title}" value="${v.title || ""}" placeholder="The headline"></label>`,
   text: () => html`<label>${words.text || "Text"}<textarea name="text" rows="4" placeholder="Paste the article&#39;s text">${v.text || ""}</textarea></label>`,
-  link: () => html`<label>${words.link || "Link, or the website’s name"}<input type="text" name="link" maxlength="${ASK_MAX.input}" value="${v.link || ""}" placeholder="example.com/article"></label>`,
+  link: () => html`<label>${words.link || "Link, or the website’s address"}<input type="text" name="link" maxlength="${ASK_MAX.input}" value="${v.link || ""}" placeholder="example.com/article"></label>`,
   pdf: () => html`<label>${words.pdf || "Or its PDF, up to 10 MB"}${PDF_BOX}</label>`,
 })[name]();
 
 // The covered companies by name: [[ticker, name]...].
 const companies = (tickers) => (tickers || []).filter((t) => TICKER_RE.test(t)).map((t) => [t, coName(t)]).sort((a, b) => a[1].localeCompare(b[1]));
 const companyBox = (r, tickers) => {
-  const now = r.pipeline === "coverage" ? r.ticker : null;
+  const now = r.pipeline === "coverage" ? r.item_ticker : null; // the article's own: a later request about it names none
   return html`<label>Company<select name="ticker">${companies(tickers).map(([t, name]) => html`<option value="${t}"${t === now ? html` selected` : ""}>${name === t ? t : `${name} (${t})`}</option>`)}<option value="other"${now ? "" : html` selected`}>Another company (goes to Auxiliary)</option></select></label>`;
 };
 
@@ -201,11 +201,11 @@ function articleLine(cur, vctx, b) {
     if (headlineOnly(r)) words.push(" It is graded on the headline only.");
   } else if (at === "stuck") words.push(html`<b>Not graded.</b> ${stuckWords(cur.stuck)}`);
   else if (at === "moving") words.push(reasonOf("covered")[1]);
-  if (cur.sent && headlineOnly(r) && !vctx.readsTexts) words.push(" Your text is saved, but Zenith’s grader does not read sent texts yet.");
+  if (cur.sent && !vctx.readsTexts) words.push(" Your text is saved, but Zenith’s grader does not read sent texts yet.");
   else if (headlineOnly(r) && vctx.readsTexts) words.push(" Paste the text to have all of it read.");
   words.push(oldWords(r));
   const noLink = added(r) && !r.url;
-  if (noLink) words.push(extendMode(vctx.env) === "off" ? " It has no link yet." : " Add the link or the website’s name, and Zenith can follow that site.");
+  if (noLink) words.push(extendMode(vctx.env) === "off" ? " It has no link yet." : " Add the link, or the website’s address, for example example.com, and Zenith can follow that site.");
   return line("Article", words, [b.grade, headlineOnly(r) && vctx.readsTexts ? b.text : "", noLink ? b.link : ""]);
 }
 
@@ -245,7 +245,8 @@ function learnedWords(cur, now) {
   }
 }
 
-const readWords = (r) => (isNum(r.words_read) ? `Read ${Number(r.words_read).toLocaleString("en-US")} word${Number(r.words_read) === 1 ? "" : "s"}${{ pasted: " of your text", pdf: " of your PDF" }[r.text_origin] || ""}.` : "");
+// Not said of a sent text that the grader does not read.
+const readWords = (r, unread) => (isNum(r.words_read) && !unread ? `Read ${Number(r.words_read).toLocaleString("en-US")} word${Number(r.words_read) === 1 ? "" : "s"}${{ pasted: " of your text", pdf: " of your PDF" }[r.text_origin] || ""}.` : "");
 const asOf = (r, now) => html`<p class="hint">As of ${clock(now, now)} ET. <a href="${here(r.id)}">Check now</a></p>`;
 const CLOSE = "Nothing more to do. You can close this.";
 
@@ -275,13 +276,13 @@ ${changeForm(r.id, "add_to", html`${first.map((k) => box(k, v, words))}<details$
   if (at === "left") return html`${answer("Zenith read this and left it out.", `${reasonOf(r.item_reason)[1]} Send it again to add it.`)}${buttons(b.another, b.cancel)}`;
   if (at === "none") return html`${answer("Not collected.", "Send it again to add it.")}${buttons(b.another, b.cancel)}`;
 
-  const mine = r.kind === "miss" || added(r), from = hostOf(r.item_url), open = at === "waiting" || at === "moving";
+  const read = readWords(r, cur.sent && !vctx.readsTexts), mine = r.kind === "miss" || added(r), from = hostOf(r.item_url), open = at === "waiting" || at === "moving";
   const match = r.kind !== "miss" && (cur.asked.by === "title" || cur.asked.by === "near") ? (cur.asked.by === "title" ? "Matched by its headline." : "Matched by its address, which is nearly the one you sent.") : "";
   const other = !mine && !match && r.url && from && hostOf(r.url) !== from ? "You sent another site’s copy of the same story." : "";
-  const head = mine ? `${at === "graded" ? `${r.number} is graded.` : at === "stuck" ? `${r.number} was not graded.` : `Saved as ${r.number}.`} ${readWords(r)}`.trim()
+  const head = mine ? `${at === "graded" ? `${r.number} is graded.` : at === "stuck" ? `${r.number} was not graded.` : `Saved as ${r.number}.`} ${read}`.trim()
     : `Saved as ${r.number}. Zenith already had this${from ? `, from ${from}` : ""}.`;
-  const text = [match, other, !mine ? readWords(r) : "", open ? CLOSE : ""].filter(Boolean).join(" ");
-  const soon = mode === "soon" && r.keep_finding ? html`<p class="hint">Saved. Finding similar news starts in a few days, and this request is included.</p>` : "";
+  const text = [match, other, !mine ? read : "", open ? CLOSE : ""].filter(Boolean).join(" ");
+  const soon = mode === "soon" && r.keep_finding ? html`<p class="hint">${cur.noise ? "Saved. With a grade under 40, Zenith will not look for more like it." : "Saved. Finding similar news starts in a few days, and this request is included."}</p>` : "";
   const learned = line("Learned", learnedWords({ ...cur, readsTexts: vctx.readsTexts }, now), [isNum(r.want_score) ? b.forget : ""]);
   return html`${answer(head, text, match ? html`<div class="btns">${b.not_same}</div>` : "")}${card}
 <div class="panel"><ul class="lines">${articleLine(cur, vctx, b)}${mode === "on" || cur.search?.state === "live" ? searchLines(cur, vctx, b) : ""}${learned}</ul></div>${soon}${asOf(r, now)}

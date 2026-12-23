@@ -43,15 +43,18 @@ export function keptAs(on) {
   return on.body ? null : "headline";
 }
 
-// Whether the article's card holds a grade or a label that is newer than the grade of request id. The newest one counts, so that
-// grade is not filed over it. Rows that a request filed are not the card's own.
-export async function cardSince(db, on, id, live) {
-  const cov = on.pipeline === "coverage";
-  return Boolean(await db.prepare(`SELECT 1 AS x FROM ${cov ? "feedback" : "aux_feedback"} f JOIN ask_requests r ON r.id = ?1
-     WHERE f.item_id = ?2${cov ? " AND f.ticker = (SELECT COALESCE(g.ticker, i.ticker) FROM items i LEFT JOIN grades g ON g.id = i.grade_id WHERE i.id = ?2)" : ""}${andLive(live, "f", on.pipeline)}
+// Whether the article's card holds a grade or a label that is newer than the grade of a request. The newest one counts, so that
+// grade is not filed over it. Rows that a request filed are not the card's own. pairs: [{ id, on }], a request and the article its
+// grade counts on. The ids of the requests whose grade was overtaken, a Set, in one read.
+const cardSql = (p, live) => `SELECT r.id FROM json_each(?1) j JOIN ask_requests r ON r.id = json_extract(j.value, '$[0]') WHERE EXISTS (SELECT 1 FROM ${p === "coverage" ? "feedback" : "aux_feedback"} f
+     WHERE f.item_id = json_extract(j.value, '$[1]')${p === "coverage" ? " AND f.ticker = (SELECT COALESCE(g.ticker, i.ticker) FROM items i LEFT JOIN grades g ON g.id = i.grade_id WHERE i.id = f.item_id)" : ""}${andLive(live, "f", p)}
        AND f.created_at > MAX(r.created_at, COALESCE((SELECT MAX(e.at) FROM ask_events e WHERE e.request_id = r.id AND e.event = 'edited' AND json_extract(e.detail_json, '$.grade') = 1), ''))
-       AND NOT EXISTS (SELECT 1 FROM ask_requests o WHERE o.pipeline = '${on.pipeline}' AND o.label_id = f.id) LIMIT 1`).bind(id, on.item_id).first());
+       AND NOT EXISTS (SELECT 1 FROM ask_requests o WHERE o.pipeline = '${p}' AND o.label_id = f.id))`;
+export async function overtaken(db, pairs, live) {
+  const of = ["coverage", "aux"].map((p) => [p, pairs.filter((x) => x.on.pipeline === p).map((x) => [x.id, x.on.item_id])]).filter(([, list]) => list.length);
+  return new Set(of.length ? (await db.batch(of.map(([p, list]) => db.prepare(cardSql(p, live)).bind(JSON.stringify(list))))).flatMap((r) => r.results || []).map((r) => r.id) : []);
 }
+export const cardSince = async (db, on, id, live) => (await overtaken(db, [{ id, on }], live)).has(id);
 
 const LABEL_SQL = {
   coverage: (live) => `SELECT f.label, f.owner_score, f.created_at, f.item_id, g.score AS graded_score, f.id IN (${inForceIds(live, "coverage")}) AS live,

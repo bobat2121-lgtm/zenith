@@ -15,8 +15,8 @@ import { ownerGradesOn } from "./owner-grades.js";
 import { underLease } from "./minute-tick.js";
 import { askOn, examplesOn } from "./ask-mode.js";
 import { unfile } from "./ask-article.js";
-import { cardSince, keptAs, speaker } from "./ask-learned.js";
-import { fromBoth, original, requestsAbout, squash } from "./ask.js";
+import { cardSince, keptAs, overtaken, speaker } from "./ask-learned.js";
+import { originals, placeKey, requestsAbout, requestsOn, rowsAt, squash } from "./ask.js";
 
 export const FILE_LEASE = "tick_lease:ask_file";
 const AGAIN_MS = 5 * 60_000, PER_TICK = 20;
@@ -26,22 +26,23 @@ const LABELS = Object.freeze({ coverage: "feedback", aux: "aux_feedback" });
 // Both reasons as the correction's note, never the number. A label's note holds 1,000 characters, two reasons of 480 at most.
 export const noteOf = (r) => [["Why", r.why], ["Grade", r.grade_why]].filter(([, v]) => squash(v)).map(([k, v]) => `${k}: ${squash(v)}`).join(" ") || null;
 
-// The requests with a grade that is not filed, and their articles. A newer one on the same row is left out here, one on a copy later.
+// The requests with a grade that is not filed, and their articles. Many stay here for good, as examples or because a newer grade
+// counts: they are sorted out in the same few reads however many there are, and only what is to be filed goes on.
 const DUE_SQL = `SELECT r.id, r.pipeline, r.item_id, r.filed_at FROM ask_requests r INDEXED BY ask_requests_unfiled
    WHERE r.want_score IS NOT NULL AND r.label_id IS NULL AND r.cancelled_at IS NULL AND r.item_id IS NOT NULL AND r.pipeline IN ('coverage', 'aux')
      AND r.state IN ('done','answered','stuck') AND COALESCE(r.read_state, 'ok') = 'ok' AND (r.filed_at IS NULL OR r.filed_at <= ?1)
      AND NOT EXISTS (SELECT 1 FROM ask_requests n WHERE n.pipeline = r.pipeline AND n.item_id = r.item_id AND n.id > r.id AND n.want_score IS NOT NULL AND n.cancelled_at IS NULL)
    ORDER BY r.id`;
-async function due(db, now) {
+async function due(env, now) {
+  const db = env.DB;
   const list = (await db.prepare(DUE_SQL).bind(nowIso(now - AGAIN_MS)).all()).results || [];
   if (!list.length) return [];
-  const rows = new Map((await fromBoth(db, "i.id IN (SELECT value FROM json_each(?1))", [JSON.stringify(list.map((r) => r.item_id))])).map((x) => [`${x.pipeline}:${x.item_id}`, x]));
-  const out = [];
-  for (const r of list) {
-    const row = rows.get(`${r.pipeline}:${r.item_id}`), on = row && row.state !== "pending" && row.state !== "claimed" ? await original(db, row) : null;
-    if (on && keptAs(on) === null) out.push({ r, on });
-  }
-  return out;
+  const rows = await rowsAt(db, list), here = list.filter((r) => rows.has(placeKey(r))), firsts = await originals(db, here.map((r) => rows.get(placeKey(r))));
+  const open = here.map((r, i) => ({ id: r.id, r, on: firsts[i] })).filter((x) => keptAs(x.on) === null);
+  if (!open.length) return [];
+  // One that was begun is looked at in fileOne: the label that is newer may be its own.
+  const passed = await overtaken(db, open.filter((x) => !x.r.filed_at), labelRemoveOn(env)), about = await requestsOn(db, open.map((x) => x.on));
+  return open.filter((x) => !passed.has(x.id) && speaker(about.get(placeKey(x.on)))?.id === x.id);
 }
 
 // deps: { feedback(body, who), auxFeedback(body, who), now? }, the two label routes' own handlers. { filed } or null (a switch is
@@ -50,11 +51,10 @@ export async function fileGrades(env, deps) {
   if (!askOn(env) || !examplesOn(env) || !ownerGradesOn(env)) return null;
   const now = typeof deps.now === "function" ? deps.now() : Date.now(), out = { filed: 0 };
   try {
-    const list = await due(env.DB, now);
+    const list = (await due(env, now)).slice(0, PER_TICK);
     if (!list.length) return out;
     return await underLease(env.DB, FILE_LEASE, async () => {
       for (const x of list) {
-        if (out.filed >= PER_TICK) break;
         try { if (await fileOne(env, deps, x, now)) out.filed++; } catch (e) { console.error("ask: a grade was not filed", e?.name || "Error"); }
       }
       return out;
@@ -75,7 +75,10 @@ async function fileOne(env, deps, { r, on }, now) {
       AND NOT EXISTS (SELECT 1 FROM ask_requests o WHERE o.pipeline = r.pipeline AND o.label_id = f.id)
       AND NOT EXISTS (SELECT 1 FROM label_removals x WHERE x.pipeline = r.pipeline AND x.feedback_id = f.id) ORDER BY f.id DESC LIMIT 1`)
     .bind(r.id, on.item_id, noteOf(await db.prepare("SELECT why, grade_why FROM ask_requests WHERE id = ?1").bind(r.id).first())).first())?.id ?? null : null;
-  if (label === null && await cardSince(db, on, r.id, labelRemoveOn(env))) return false;
+  if (label === null && await cardSince(db, on, r.id, labelRemoveOn(env))) {
+    if (r.filed_at) await db.prepare("UPDATE ask_requests SET filed_at = NULL WHERE id = ?1 AND filed_at = ?2 AND label_id IS NULL").bind(r.id, r.filed_at).run(); // begun, and nothing came of it
+    return false;
+  }
   const mine = (await claim.bind(r.id, at, r.filed_at).all()).results?.[0];
   if (!mine) return false;
   if (label === null) {

@@ -19,7 +19,7 @@ import { PDF_MAX_BYTES } from "./safe-fetch.js";
 import { underLease } from "./minute-tick.js";
 import { askOn, textsOn, extendMode, ASK_MAX } from "./ask-mode.js";
 import { gradeChanges, openSearches } from "./ask-article.js";
-import { ASK_SOURCE, OTHER, TABLE, askSubmit, askedDetail, askedOf, best, byId, cleanUrl, contextOf, dateOf, entityFor, fromBoth, getRequest, headlineOk, hiddenAdd, httpsOf,
+import { ASK_SOURCE, OTHER, TABLE, alike, askSubmit, askedDetail, askedOf, best, byId, cleanUrl, contextOf, dateOf, entityFor, fromBoth, getRequest, headlineOk, hiddenAdd, httpsOf,
   insertArticle, isArticle, keyOf, knownAdd, lookUp, openPage, original, outcomeOf, passedBoth, readBody, readPaste, readPdf, reasonOf, refuse, requestAnswer, siteOf, squash } from "./ask.js";
 
 export const TEXT_KEPT = 60_000; // characters of a sent or read text that ask_texts keeps
@@ -134,7 +134,7 @@ async function save(ctx, f) {
   const [made] = await db.batch([
     db.prepare(`INSERT INTO ask_requests (universe_id, kind, input, url, url_key, title, ticker, entity, why, want_score, grade_why, keep_finding, text_origin, state, read_state, read_tries, send_key, created_at, updated_at)
       VALUES (?1, 'find', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 'answered', 'reading', 1, ?13, ?14, ?14) ON CONFLICT DO NOTHING`)
-      .bind(ctx.universe, f.label, f.url, urlKey, f.title, f.ticker, f.entity, f.why, f.want_score, f.grade_why, f.keep_finding, f.text ? "pasted" : null, key, at),
+      .bind(ctx.universe, f.label, f.url, urlKey, f.title, f.ticker, f.entity, f.why, f.want_score, f.grade_why, f.keep_finding, f.text ? "pasted" : f.file ? "pdf" : null, key, at),
     ...(textSha || fileSha ? [db.prepare("INSERT INTO ask_texts (request_id, text, sha256, cut) SELECT id, ?2, ?3, ?4 FROM ask_requests WHERE send_key = ?1 ON CONFLICT DO NOTHING")
       .bind(key, f.text.slice(0, TEXT_KEPT), textSha ?? PDF_MARK, f.text.length > TEXT_KEPT ? 1 : 0)] : []),
   ]);
@@ -199,9 +199,10 @@ async function step(ctx, id, file = null) {
   if (r.item_id) return bringTo(ctx, r, sent);
   const link = articleUrl(r);
 
-  // Typed in the form, or beside the link. A text brings its own first line, a PDF without one its file's name.
-  const beside = sent || !link ? "" : readPaste(r.input).headline;
-  const alone = !sent && !link ? r.input : "";
+  // Typed in the form, or beside the link. A text brings its own first line, a PDF without one its file's name. That name is all
+  // there is of a PDF that could not be read, and it is sent text too.
+  const typed = sent || (r.text_origin === "pdf" && !textsOn(env)) ? "" : r.input;
+  const beside = link ? readPaste(typed).headline : "", alone = link ? "" : typed;
   const said = [r.title, sent?.title, beside, alone].map(squash).find(headlineOk) || "";
   if (link && isX(link) && !said) { await needs(ctx, r, "x_post"); return true; }
 
@@ -211,7 +212,7 @@ async function step(ctx, id, file = null) {
   const had = before ? await byId(db, before.pipeline, before.item_id) : null;
   const a = had ? { outcome: outcomeOf(had), by: "text", row: had, reason: reasonOf(had), title: had.title }
     : await lookUp(env, { link, headline: said }, { ...deps, exact: events.length > 0 }, now);
-  if (a.row && (a.outcome !== "filtered" || hiddenAdd(a.row))) { await attach(ctx, r, a, sent); return true; }
+  if (a.row && (a.outcome !== "filtered" || hiddenAdd(a.row))) return attach(ctx, r, a, sent);
   if (!a.row && a.outcome === "waiting") { await settle(ctx, r, a, sent); return true; }
 
   // Zenith does not have it, or left it out: add it.
@@ -220,11 +221,12 @@ async function step(ctx, id, file = null) {
   if (page && (!page.read || (!page.pages && !isArticle(link, said, page, now)))) page = null;
   const body = bodyOf(env, sent, page);
   const mine = !sent || !textsOn(env) ? [] : [sent.title, sent.origin === "pdf" ? r.input : ""]; // the first line and the file's name are sent text too
-  const title = ([r.title, mine[0], page?.title, beside, alone].map(squash).find(headlineOk) || [r.title, mine[0], page?.title, mine[1]].map(squash).find(Boolean) || "").slice(0, ASK_MAX.title);
+  const collected = a.by === "url" || a.by === "news" ? a.found : ""; // left out, and at this very address
+  const title = ([r.title, mine[0], page?.title, beside, alone, collected].map(squash).find(headlineOk) || [r.title, mine[0], page?.title, mine[1], collected].map(squash).find(Boolean) || "").slice(0, ASK_MAX.title);
   if (!title) { await needs(ctx, r, sent ? "text_kept" : why || "no_access"); return true; }
   const url = page?.url ?? link ?? originUrl(id), key = link ? await keyOf(cleanUrl(url)) : r.url_key;
   const known = key ? await knownAdd(db, key, id) : null;
-  if (known?.hidden) { const row = await byId(db, known.pipeline, known.item_id); await attach(ctx, r, { ...a, outcome: outcomeOf(row), row, reason: reasonOf(row) }, sent); return true; }
+  if (known?.hidden) { const row = await byId(db, known.pipeline, known.item_id); return attach(ctx, r, { ...a, outcome: outcomeOf(row), row, reason: reasonOf(row) }, sent); }
   const cut = excerptOf(body, title);
   const ticker = known ? known.ticker ?? null : r.ticker ?? firstNamed(nameText({ title, body: body.text }), deps.tickers || []);
   const to = ticker ? null : known ? { ...OTHER, entity_name: known.entity_name } : publisherOf(r, page);
@@ -267,20 +269,31 @@ const keepText = (env, row, body, cut, now) => (cut.excerpt && row.pipeline === 
 const askedStmt = (ctx, r, a) => ctx.env.DB.prepare(`INSERT INTO ask_events (request_id, at, actor, event, detail_json) SELECT id, ?2, ?3, 'asked', ?4 FROM ask_requests r WHERE id = ?1 AND ${OPEN}
     AND ?4 IS NOT (SELECT e.detail_json FROM ask_events e WHERE e.request_id = r.id AND e.event = 'asked' ORDER BY e.id DESC LIMIT 1)`).bind(r.id, nowIso(ctx.now), ctx.actor, JSON.stringify(askedDetail(a)));
 
-// Stores the answer of a request whose article is not added: Zenith has it (a.row), or has it on its way.
-function settle(ctx, r, a, sent, more = []) {
+// Stores the answer of a request whose article is not added: Zenith has it (a.row), or has it on its way. Only then, and at the very
+// address that was sent, is its headline kept on the request: title goes to the grader, so it never holds the first line of a sent
+// text or the headline of an article that only looked the same. goesOn: the read is not over yet.
+function settle(ctx, r, a, sent, { more = [], goesOn = false } = {}) {
   const db = ctx.env.DB, row = a.row;
   return db.batch([askedStmt(ctx, r, a), ...more,
-    db.prepare(`UPDATE ask_requests SET read_state = 'ok', outcome = ?2, pipeline = ?3, item_id = ?4, title = COALESCE(title, ?5), state = ?6, words_read = ?7, updated_at = ?8 WHERE id = ?1 AND ${OPEN}`)
-      .bind(r.id, row && hiddenAdd(row) ? "waiting" : a.outcome, row?.pipeline ?? null, row?.item_id ?? null, squash(a.title).slice(0, ASK_MAX.title) || null,
+    db.prepare(`UPDATE ask_requests SET read_state = ?9, outcome = ?2, pipeline = ?3, item_id = ?4, title = COALESCE(title, ?5), state = ?6, words_read = ?7, updated_at = ?8 WHERE id = ?1 AND ${OPEN}`)
+      .bind(r.id, row && hiddenAdd(row) ? "waiting" : a.outcome, row?.pipeline ?? null, row?.item_id ?? null, (!row && a.by === "news" && squash(a.found).slice(0, ASK_MAX.title)) || null,
         // A row on its way to Coverage is settled like one that waits for its grade.
-        row && hiddenAdd(row) ? "queued" : "answered", sent ? wordCount(sent.text) : null, nowIso(ctx.now))]);
+        row && hiddenAdd(row) ? "queued" : "answered", sent ? wordCount(sent.text) : null, nowIso(ctx.now), goesOn ? "reading" : "ok")]);
 }
-// Zenith has the article: the reasons and the grade are kept on it, and the newest grade is the one that counts.
+// Zenith has the article: the reasons and the grade are kept on it, and the newest grade is the one that counts. A text goes on to
+// an article that was read by its headline only.
 async function attach(ctx, r, a, sent) {
-  const row = a.row, on = { pipeline: row.pipeline, item_id: row.item_id };
-  await settle(ctx, r, a, sent, r.want_score == null ? [] : await gradeChanges(ctx.env.DB, on, r.id, r.want_score, (await original(ctx.env.DB, row)).score, nowIso(ctx.now), ctx.actor));
+  const db = ctx.env.DB, row = a.row, on = { pipeline: row.pipeline, item_id: row.item_id }, goesOn = lacksText(ctx.env, row, sent, a.by);
+  await settle(ctx, r, a, sent, { goesOn, more: r.want_score == null ? [] : await gradeChanges(db, on, r.id, r.want_score, (await original(db, row)).score, nowIso(ctx.now), ctx.actor) });
+  if (!goesOn) return true;
+  const now = await getRequest(db, r.id, ctx.universe);
+  return now.cancelled_at || now.read_state !== "reading" ? true : bringTo(ctx, now, sent);
 }
+// Whether a sent text ({ text, title }) is what this article (a row of ask.js) lacks. One matched by nearly its address may be
+// another article, so there the text has to carry its headline.
+const lacksText = (env, row, sent, by) => Boolean(sent) && textsOn(env) && !row.body && excerptOf(sent, row.title).excerpt !== null && (by !== "near" || alike(sent.title, row.title));
+// The same for a text pasted on the article's own request.
+export const textFits = (env, row, text) => lacksText(env, row, { text }, null);
 
 // --- More for an article that is in a list ----------------------------------------------------------
 export const CLAIMED = "(state = 'claimed' AND claimed_until > ?)";
@@ -356,15 +369,17 @@ export async function askTick(env, deps = {}) {
 // An article that was collected and stood in neither list: found in one now, or passed over by both ingests (or left out by one),
 // and then it is added.
 async function findLoose(ctx, id) {
-  const db = ctx.env.DB, r = await getRequest(db, id, ctx.universe), nm = (await askedOf(db, id)).nm;
+  const db = ctx.env.DB, r = await getRequest(db, id, ctx.universe), { nm, by } = await askedOf(db, id);
   const row = nm == null ? null : await best(db, await fromBoth(db, "i.nm_rowid = ?1", [nm]));
   if (row && outcomeOf(row) !== "filtered") {
     const at = nowIso(ctx.now), on = { pipeline: row.pipeline, item_id: row.item_id };
+    const kept = row.body ? null : await textOf(db, id), goesOn = lacksText(ctx.env, row, kept && { text: kept.text, title: firstLine(kept.text) }, by);
     await db.batch([
       db.prepare("INSERT INTO ask_events (request_id, at, actor, event, detail_json) VALUES (?1, ?2, ?3, 'found', ?4)").bind(id, at, ctx.actor, JSON.stringify(on)),
       ...(r.want_score == null ? [] : await gradeChanges(db, on, id, r.want_score, row.score, at, ctx.actor)),
-      db.prepare("UPDATE ask_requests SET pipeline = ?2, item_id = ?3, updated_at = ?4 WHERE id = ?1 AND item_id IS NULL AND cancelled_at IS NULL").bind(id, row.pipeline, row.item_id, at),
+      db.prepare(`UPDATE ask_requests SET pipeline = ?2, item_id = ?3, updated_at = ?4${goesOn ? ", read_state = 'reading', read_tries = 1" : ""} WHERE id = ?1 AND item_id IS NULL AND cancelled_at IS NULL`).bind(id, row.pipeline, row.item_id, at),
     ]);
+    if (goesOn) await read(ctx, id);
     return true;
   }
   if (!row && nm != null && nm > await passedBoth(db)) return false;

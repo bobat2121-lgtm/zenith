@@ -33,8 +33,8 @@ import { isOfficialRecord, isRegisterSource, OFFICIAL_HOST_RE } from "./records.
 import { andLive, labelRemoveOn } from "./label-live.js";
 import { ownerGradesOn } from "./owner-grades.js";
 import { askOn, ASK_KINDS, ASK_MAX } from "./ask-mode.js";
-import { gradeInForce, rulesFollow, searchOf, unfileOn } from "./ask-article.js";
-import { learnedOf } from "./ask-learned.js";
+import { gradeInForce, isNoise, rulesFollow, searchOf, unfileOn } from "./ask-article.js";
+import { learnedOf, speaker } from "./ask-learned.js";
 
 export { askOn };
 export const ASK_SOURCE = "ask_added";
@@ -143,6 +143,13 @@ const ROWS = {
 export const fromBoth = async (db, where, binds) => (await db.batch(["coverage", "aux"].map((p) => db.prepare(`${ROWS[p]} WHERE ${where}`).bind(...binds))))
   .flatMap((r) => r.results || []);
 export const byId = (db, pipeline, id) => db.prepare(`${ROWS[pipeline]} WHERE i.id = ?1`).bind(id).first();
+export const placeKey = (a) => `${a.pipeline}:${a.item_id}`;
+// The rows of any number of articles in one read: Map of placeKey to row.
+export async function rowsAt(db, list) {
+  const of = ["coverage", "aux"].map((p) => [p, [...new Set(list.filter((a) => a.pipeline === p).map((a) => a.item_id))]]).filter(([, ids]) => ids.length);
+  const res = of.length ? await db.batch(of.map(([p, ids]) => db.prepare(`${ROWS[p]} WHERE i.id IN (SELECT value FROM json_each(?1))`).bind(JSON.stringify(ids)))) : [];
+  return new Map(res.flatMap((r) => r.results || []).map((x) => [placeKey(x), x]));
+}
 
 // An article added under another company that the grader says is about a covered one. Auxiliary hides it, and until the
 // next settling moves it to that company's Coverage page no list shows it: it answers as left out.
@@ -150,39 +157,48 @@ export const hiddenAdd = (row) => row.pipeline === "aux" && row.source_key === A
 export const outcomeOf = (row) => (hiddenAdd(row) ? "filtered" : row.state === "graded" ? "graded" : row.state === "skipped" ? "filtered" : "waiting");
 export const reasonOf = (row) => (hiddenAdd(row) ? "covered" : row.state === "skipped" ? row.skip_reason ?? null : null);
 
-// A row held or graded as a copy answers with its original: up to three steps, stopping at a missing row or a loop.
-export async function original(db, row) {
-  const seen = new Set([row.item_id]);
-  let cur = row;
+// A row held or graded as a copy answers with its original: up to three steps, stopping at a missing row or a loop. However many
+// rows there are, a step is one read.
+const copyOf = (row) => {
+  const of = row.state === "skipped" && row.skip_reason === "story_dup" ? row.story_of : row.state === "graded" && row.band === "duplicate" && row.score == null ? row.dup_of : null;
+  return Number.isInteger(of) && of > 0 ? of : null;
+};
+export async function originals(db, rows) {
+  const ways = rows.map((row) => ({ row, seen: new Set([row.item_id]) }));
+  let on = ways;
   for (let hop = 0; hop < 3; hop++) {
-    const of = cur.state === "skipped" && cur.skip_reason === "story_dup" ? cur.story_of
-      : cur.state === "graded" && cur.band === "duplicate" && cur.score == null ? cur.dup_of : null;
-    if (!Number.isInteger(of) || of <= 0 || seen.has(of)) break;
-    seen.add(of);
-    const next = await byId(db, cur.pipeline, of);
-    if (!next) break;
-    cur = next;
+    on = on.filter((w) => { w.of = copyOf(w.row); return w.of !== null && !w.seen.has(w.of); });
+    if (!on.length) break;
+    const next = await rowsAt(db, on.map((w) => ({ pipeline: w.row.pipeline, item_id: w.of })));
+    on = on.filter((w) => { const to = next.get(placeKey({ pipeline: w.row.pipeline, item_id: w.of })); w.seen.add(w.of); w.row = to ?? w.row; return Boolean(to); });
   }
-  return cur;
+  return ways.map((w) => w.row);
 }
+export const original = async (db, row) => (await originals(db, [row]))[0];
 
-// Every request about one article (a: the original), those on a copy of it included: [{ id, item_id, want_score, cancelled_at,
-// label_id }], the newest first.
+// Every request about each of these articles (originals), those on a copy of it included: Map of placeKey to [{ id, item_id,
+// want_score, cancelled_at, label_id }], the newest first.
 const IS_COPY = "((i.state = 'graded' AND g.band = 'duplicate' AND g.score IS NULL) OR (i.state = 'skipped' AND i.skip_reason = 'story_dup'))";
-export async function requestsAbout(db, a) {
-  const list = (await db.prepare(`SELECT r.id, r.item_id, r.want_score, r.cancelled_at, r.label_id FROM ask_requests r LEFT JOIN ${TABLE[a.pipeline]} i ON i.id = r.item_id
-      LEFT JOIN ${a.pipeline === "aux" ? "aux_grades" : "grades"} g ON g.id = i.grade_id WHERE r.pipeline = ?1 AND r.item_id IS NOT NULL AND (r.item_id = ?2 OR ${IS_COPY}) ORDER BY r.id DESC`)
-    .bind(a.pipeline, a.item_id).all()).results || [];
-  const its = new Map([[a.item_id, true]]);
-  for (const r of list) if (!its.has(r.item_id)) its.set(r.item_id, (await original(db, await byId(db, a.pipeline, r.item_id))).item_id === a.item_id);
-  return list.filter((r) => its.get(r.item_id));
+export async function requestsOn(db, articles) {
+  const out = new Map(articles.map((a) => [placeKey(a), []])), of = ["coverage", "aux"].map((p) => [p, articles.filter((a) => a.pipeline === p).map((a) => a.item_id)]).filter(([, ids]) => ids.length);
+  if (!of.length) return out;
+  const list = (await db.batch(of.map(([p, ids]) => db.prepare(`SELECT r.id, r.pipeline, r.item_id, r.want_score, r.cancelled_at, r.label_id, ${IS_COPY} AS copy FROM ask_requests r LEFT JOIN ${TABLE[p]} i ON i.id = r.item_id
+      LEFT JOIN ${p === "aux" ? "aux_grades" : "grades"} g ON g.id = i.grade_id WHERE r.pipeline = ?1 AND r.item_id IS NOT NULL AND (r.item_id IN (SELECT value FROM json_each(?2)) OR ${IS_COPY}) ORDER BY r.id DESC`)
+    .bind(p, JSON.stringify(ids))))).flatMap((r) => r.results || []);
+  const copies = [...(await rowsAt(db, list.filter((r) => r.copy))).values()], firsts = await originals(db, copies);
+  const first = new Map(copies.map((c, i) => [placeKey(c), placeKey(firsts[i])]));
+  for (const { copy, pipeline, ...r } of list) {
+    const own = placeKey({ pipeline, item_id: r.item_id });
+    for (const at of new Set([own, first.get(own)])) out.get(at)?.push(r);
+  }
+  return out;
 }
+export const requestsAbout = async (db, a) => (await requestsOn(db, [a])).get(placeKey(a));
 
 const RANK = { graded: 3, waiting: 2, filtered: 1 };
 // The best of the rows a step matched: graded, then waiting, then left out; then Coverage, the higher grade, the newer row.
 export async function best(db, rows) {
-  const list = [];
-  for (const r of rows.slice(0, 40)) list.push(await original(db, r));
+  const list = await originals(db, rows.slice(0, 40));
   const key = (r) => [RANK[outcomeOf(r)], r.pipeline === "coverage" ? 1 : 0, r.score ?? -1, r.item_id];
   const before = (a, b) => {
     const x = key(a), y = key(b);
@@ -361,14 +377,14 @@ export function isArticle(link, said, page, now) {
   return Boolean(own) && cleanUrl(own) === cleanUrl(link);
 }
 
-// The answer to a paste: { outcome, by, row?, nm?, reason?, site?, read?, title, page? }, page: what the link's page gave, when
-// it was opened. With deps.exact only the same address counts, never a headline. The first step that matches wins:
+// The answer to a paste: { outcome, by, row?, nm?, reason?, site?, read?, title, found?, page? }, found: the headline of the article
+// that matched, page: what the link's page gave, when it was opened. With deps.exact only the same address counts, never a headline. The first step that matches wins:
 //   1 the same address (or collected there and kept by neither table)   2 the same headline
 //   3 the page itself, read once for its last address, its own canonical link and its title, then 1 and 2 again with those
 //   4 nearly the same address.
 export async function lookUp(env, { link, headline }, deps, now) {
   const answer = (hit, title, page) => ({ page, outcome: hit.outcome ?? outcomeOf(hit.row), by: hit.by, row: hit.row ?? null, nm: hit.nm ?? null,
-    reason: hit.row ? reasonOf(hit.row) : null, title: title || hit.row?.title || hit.title || "" });
+    reason: hit.row ? reasonOf(hit.row) : null, title: title || hit.row?.title || hit.title || "", found: hit.row?.title || hit.title || "" });
   const first = link ? cleanUrl(link) : null;
   const titles = headline ? [headline] : [];
   const sameHeadline = (list) => (deps.exact ? null : atHeadline(env, list, now));
@@ -418,7 +434,7 @@ async function asNow(env, list) {
   for (let r of list) {
     const nm = away.includes(r) ? nmOf.get(r.id) : undefined;
     const row = stored.has(nm) ? await best(env.DB, stored.get(nm)) : null;
-    if (row) r = { ...r, pipeline: row.pipeline, item_id: row.item_id, item_state: row.state, item_reason: row.skip_reason, item_url: row.url, item_source: row.source_key, score: row.score, band: row.band };
+    if (row) r = { ...r, pipeline: row.pipeline, item_id: row.item_id, item_state: row.state, item_reason: row.skip_reason, item_url: row.url, item_title: row.title, item_source: row.source_key, score: row.score, band: row.band };
     const item = r.item_state ? { pipeline: r.pipeline, source_key: r.item_source, state: r.item_state, band: r.band, skip_reason: r.item_reason } : null;
     out.push({ ...r, ...(item ? { item_reason: reasonOf(item) } : {}), answer: item ? outcomeOf(item) : nm !== undefined && nm <= passed ? "filtered" : r.outcome });
   }
@@ -788,7 +804,7 @@ export async function settleAsk(env, now = Date.now()) {
 // --- Reads ------------------------------------------------------------------------------------------
 // A request with what its article says now.
 const REQUEST_SQL = `SELECT ${REQUEST_COLS.map((c) => `r.${c}`).join(", ")}, COALESCE(i.state, a.state) AS item_state, COALESCE(i.skip_reason, a.skip_reason) AS item_reason,
-    COALESCE(i.url, a.url) AS item_url, COALESCE(i.source_key, a.source_key) AS item_source, COALESCE(i.published, a.published) AS item_published,
+    COALESCE(i.url, a.url) AS item_url, COALESCE(i.title, a.title) AS item_title, i.ticker AS item_ticker, COALESCE(i.source_key, a.source_key) AS item_source, COALESCE(i.published, a.published) AS item_published,
     COALESCE(i.nm_first_seen, a.nm_first_seen) AS item_seen, COALESCE(g.score, ag.score) AS score, COALESCE(g.band, ag.band) AS band, ag.covered_ticker
   FROM ask_requests r LEFT JOIN items i ON r.pipeline = 'coverage' AND i.id = r.item_id LEFT JOIN grades g ON g.id = i.grade_id
   LEFT JOIN aux_items a ON r.pipeline = 'aux' AND a.id = r.item_id LEFT JOIN aux_grades ag ON ag.id = a.grade_id WHERE r.universe_id = ?1`;
@@ -816,9 +832,9 @@ async function queuedAt(db, ids) {
 }
 
 // What the Add news page draws: { needs_you: [request...], recent: [request...] (the newest others), current | null }. Each request
-// has number, answer and queued_at. current: { request, asked, card, stuck, needs (why it could not be read, when nothing came
-// after), sent (whether a text was sent), search (its article's: { state, request_id, made_at }), on (the article its grade is
-// compared with: { score, copy }), learned (ask-learned.js) }.
+// has number, answer and queued_at. current: { request, asked, card, stuck, needs (why it could not be read, while it waits for the
+// analyst), sent (whether a text was sent), search (its article's: { state, request_id, made_at }), noise (the grade in force says
+// that nothing like it is looked for), on (the article its grade is compared with: { score, copy }), learned (ask-learned.js) }.
 export async function askPage(env, { id = null, who = null, now = Date.now() } = {}) {
   const universe = universeOf(who), db = env.DB;
   const stored = Number.isSafeInteger(id) && id > 0 ? await getRequest(db, id, universe) : null;
@@ -834,10 +850,10 @@ export async function askPage(env, { id = null, who = null, now = Date.now() } =
   const card = r.item_id && r.pipeline && r.item_state && r.item_state !== "skipped"
     ? await db.prepare(cardSql(r.pipeline, labelRemoveOn(env), ownerGradesOn(env))).bind(r.item_id).first() : null;
   const row = r.item_id && r.item_state ? await byId(db, r.pipeline, r.item_id) : null, on = row && await original(db, row);
-  const learned = await learnedOf(env, r, on, now, on ? await requestsAbout(db, on) : []);
+  const about = on ? await requestsAbout(db, on) : [], learned = await learnedOf(env, r, on, now, about);
   out.current = { request: r, asked: detail("asked"), card, stuck: r.state === "stuck" ? detail("stuck").reason || null : null,
-    needs: events[0]?.event === "read_text" ? detail("read_text").why || null : null, sent: Boolean(await db.prepare("SELECT 1 AS x FROM ask_texts WHERE request_id = ?1").bind(id).first()),
-    search: r.item_id ? await searchOf(db, r) : null, on: on ? { score: on.score ?? null, copy: on.item_id !== r.item_id } : null,
+    needs: r.read_state === "needs_text" ? detail("read_text").why || null : null, sent: Boolean(await db.prepare("SELECT 1 AS x FROM ask_texts WHERE request_id = ?1").bind(id).first()),
+    search: r.item_id ? await searchOf(db, r) : null, noise: isNoise((speaker(about.filter((x) => x.item_id === r.item_id)) ?? r).want_score), on: on ? { score: on.score ?? null, copy: on.item_id !== r.item_id } : null,
     learned: learned.by ? { ...learned, by: shownNumber(env, learned.by) } : learned };
   return out;
 }

@@ -32,7 +32,7 @@ export async function gradeChanges(db, a, id, wantScore, zeniths, at, actor) {
 }
 
 // --- The search -------------------------------------------------------------------------------------
-const isNoise = (g) => g != null && g < NOISE_BELOW;
+export const isNoise = (g) => g != null && g < NOISE_BELOW;
 // The grade changed from was to is: crossing 40 stops a search that is not live, or starts it again. No grade counts as 40 or more.
 export function searchFollows(db, a, was, is, at) {
   if (isNoise(was) === isNoise(is)) return [];
@@ -85,12 +85,21 @@ export const draftsEnd = (db, ids, at, actor) => closeRules(db, "k.request_id IN
 
 // --- The filed grade --------------------------------------------------------------------------------
 // Takes back the label rows these requests filed, also ones that are no longer in force, and lets their grades be filed again.
-// A label_id is a row of its request's own list, so this comes before a step that moves the request to the other list.
+// A label_id is a row of its request's own list, so this comes before a step that moves the request to the other list. Filing that
+// stopped before it stored the label_id left filed_at alone, and that label is taken back too (ask-file.js looks for it the same way).
 const takeBack = (db, which, binds, at) => {
   const take = (p, table, ticker) => db.prepare(`INSERT INTO label_removals (pipeline, feedback_id, item_id, ticker, label, universe_id, removed_at)
     SELECT '${p}', f.id, f.item_id, ${ticker}, f.label, f.universe_id, ?${binds.length + 1} FROM ask_requests r JOIN ${table} f ON f.id = r.label_id
      WHERE ${which} AND r.pipeline = '${p}' ON CONFLICT (pipeline, feedback_id) DO NOTHING`).bind(...binds, at);
+  // The label no request holds: this request's number and kind of note, stored since filed_at, on its article, or on the first one when it is a copy.
+  const lost = (p, table, ticker, items, grades) => db.prepare(`INSERT INTO label_removals (pipeline, feedback_id, item_id, ticker, label, universe_id, removed_at)
+    SELECT '${p}', f.id, f.item_id, ${ticker}, f.label, f.universe_id, ?${binds.length + 1} FROM ask_requests r CROSS JOIN ${table} f ON f.created_at >= r.filed_at AND f.owner_score = r.want_score
+     WHERE ${which} AND r.pipeline = '${p}' AND r.label_id IS NULL AND r.filed_at IS NOT NULL
+       AND CASE WHEN COALESCE(r.why, r.grade_why) IS NULL THEN f.note IS NULL ELSE f.note LIKE 'Why: %' OR f.note LIKE 'Grade: %' END
+       AND (f.item_id = r.item_id OR EXISTS (SELECT 1 FROM ${items} i LEFT JOIN ${grades} g ON g.id = i.grade_id WHERE i.id = r.item_id AND (i.story_of IS NOT NULL OR g.band = 'duplicate')))
+       AND NOT EXISTS (SELECT 1 FROM ask_requests o WHERE o.pipeline = '${p}' AND o.label_id = f.id) ON CONFLICT (pipeline, feedback_id) DO NOTHING`).bind(...binds, at);
   return [take("coverage", "feedback", "f.ticker"), take("aux", "aux_feedback", "NULL"),
+    lost("coverage", "feedback", "f.ticker", "items", "grades"), lost("aux", "aux_feedback", "NULL", "aux_items", "aux_grades"),
     db.prepare(`UPDATE ask_requests AS r SET filed_at = NULL, label_id = NULL WHERE ${which} AND (r.filed_at IS NOT NULL OR r.label_id IS NOT NULL)`).bind(...binds)];
 };
 export const unfile = (db, ids, at) => takeBack(db, "r.id IN (SELECT value FROM json_each(?1))", [JSON.stringify(ids)], at);

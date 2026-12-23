@@ -12,7 +12,7 @@ import { sha256Hex } from "./ledger.js";
 import { askOn, extendMode, ASK_MAX } from "./ask-mode.js";
 import { draftsEnd, gradeChanges, rulesEnd, searchEnds, searchOf, unfile, unfileOn } from "./ask-article.js";
 import { ASK_SOURCE, askedOf, byId, cleanUrl, contextOf, getRequest, headlineOk, keyOf, moveToCoverage, original, readBody, refuse, requestAnswer, requestsAbout } from "./ask.js";
-import { CLAIMED, markPdf, publisherOf, read, readFile, readLink, textOf, textStmt } from "./ask-send.js";
+import { CLAIMED, markPdf, publisherOf, read, readFile, readLink, textFits, textOf, textStmt } from "./ask-send.js";
 
 const same = { changed: false }, done = { changed: true };
 const event = (ctx, id, name, detail = {}) => ctx.env.DB.prepare("INSERT INTO ask_events (request_id, at, actor, event, detail_json) VALUES (?1, ?2, ?3, ?4, ?5)")
@@ -46,7 +46,9 @@ async function addTo(ctx, r, body) {
     moved = m.changed;
   }
   const stored = await textOf(db, r.id), sha = f.input ? await sha256Hex(f.input) : null;
-  const fresh = { title: Boolean(f.title) && f.title !== r.title, text: Boolean(sha) && sha !== stored?.sha256, link: Boolean(url) && url !== r.url, pdf: Boolean(file) };
+  // The same text again is new while the article still stands on its headline alone.
+  const lacks = Boolean(sha) && row && r.read_state !== "reading" && textFits(ctx.env, row, f.input);
+  const fresh = { title: Boolean(f.title) && f.title !== r.title, text: Boolean(sha) && (sha !== stored?.sha256 || lacks), link: Boolean(url) && url !== r.url, pdf: Boolean(file) };
   const set = to && !row ? (to === "OTHER" ? r.ticker !== null : r.ticker !== to) : false;
   if (!set && !Object.values(fresh).some(Boolean)) return { changed: moved };
   // The new link is the key a later request finds this article by; a site alone names the publisher and is no key.
