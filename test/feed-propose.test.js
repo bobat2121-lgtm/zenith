@@ -94,7 +94,7 @@ test("paused, and from the moment of the request: nothing arrives before it is r
   const own = { source: src(), request_id: 7, token: TOKENS.a00, paused: true, start_at: at(0) };
   assert.deepEqual(await propose(env, { copy: "a00" }, own), yes());
   const [row] = subs(env);
-  assert.deepEqual([row.status, row.start_at, row.whole_at === row.subscribed_at, row.subscribed_at > at(60)], ["paused", at(0), true, true]);
+  assert.deepEqual([row.status, row.start_at, row.subscribed_at, row.whole_at > at(60)], ["paused", at(0), at(0), true]);
   // The first poll finds what was published since the request, and what stood there before.
   const polled = { first_seen: iso(Date.now()) };
   seedAt(env, KEY, polled.first_seen);
@@ -110,6 +110,46 @@ test("paused, and from the moment of the request: nothing arrives before it is r
     await propose(env, { copy: "a00" }, { ...own, paused: false, ...over, request_id: n, source: src({ endpoint: `https://example.com/${n}` }) }, { now: Date.parse("2026-06-01T10:00:00.000Z") });
   }
   assert.deepEqual(subs(env).filter((s) => s.source_key !== KEY).map((s) => [s.start_at, s.status]), Array(2).fill(["2026-06-01T10:00:00.000Z", "trial"]));
+});
+
+// Asked at 21:00 on the US east coast, where it is still 1 June, and switched on an hour later.
+const SENT = "2026-06-02T01:00:00.000Z", ON = "2026-06-02T02:00:00.000Z";
+async function evening(result, start_at = SENT) {
+  const env = feedEnv({ registry: registry(pooled(result)) }), args = { token: TOKENS.a00, request_id: 1, source: src(), paused: true, start_at };
+  assert.deepEqual(await propose(env, { copy: "a00" }, args, { now: Date.parse(ON) }), yes());
+  await change(env, { copy: "a00" }, { token: TOKENS.a00, source_key: KEY, do: "resume" });
+  return { env, titles: async () => (await quiet(() => askRows(env, "a00"))).out.rows.map((r) => r.title) };
+}
+
+test("a source the pool already had: what it collected between the request and the answer comes, whatever day it is dated", async () => {
+  const { env, titles } = await evening("exists");
+  seedAt(env, KEY, "2026-05-01T00:00:00.000Z");
+  const put = (title, published, time) => addRow(env, KEY, { title, published, first_seen: `2026-06-0${time}.000Z` });
+  put("before the request", "2026-06-01T20:00:00.000Z", "2T00:30:00");
+  put("a day", "2026-06-01", "2T01:30:00");
+  put("a day, as the pool writes it", "2026-06-01T00:00:00.000Z", "2T01:30:00");
+  put("a time", "2026-06-01T23:50:00.000Z", "2T01:30:00");
+  put("an old page", "2021-05-05", "2T01:30:00");
+  put("after the answer", "2026-06-01", "2T02:30:00");
+  assert.deepEqual(await titles(), ["a day", "a day, as the pool writes it", "a time", "an old page", "after the answer"]);
+  assert.equal(subs(env)[0].subscribed_at, SENT);
+});
+
+test("a source new to the pool: a date without a time counts from the day it was anywhere at the request", async () => {
+  const first = async (start_at) => {
+    const { env, titles } = await evening("added", start_at), first_seen = "2026-06-02T14:00:00.000Z";
+    seedAt(env, KEY, first_seen);
+    for (const published of ["2026-05-31", "2026-06-01", "2026-06-01T00:00:00.000Z", "2026-06-01T20:00:00.000Z", "2026-06-02", "2026-06-02T13:00:00.000Z"]) addRow(env, KEY, { title: published, published, first_seen });
+    return titles();
+  };
+  const today = ["2026-06-02", "2026-06-02T13:00:00.000Z"];
+  assert.deepEqual(await first(SENT), ["2026-06-01", "2026-06-01T00:00:00.000Z", ...today]);
+  assert.deepEqual(await first("2026-06-02T12:00:00.000Z"), today, "by then it is 2 June everywhere");
+});
+
+test("a start in the future does not hold back what is collected from now on", async () => {
+  const { env } = await evening("exists", "2026-06-09T00:00:00.000Z");
+  assert.equal(subs(env)[0].subscribed_at, ON);
 });
 
 test("whole_at: set on an address followed without words, not with words and not on SEC filings", async () => {

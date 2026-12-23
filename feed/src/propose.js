@@ -13,7 +13,8 @@
 //
 // source.adapter "edgar" is a company's SEC filings, by config.cik and without an address. paused: the subscription
 // starts paused, so the copy can write the source down before the first row comes (change.js resumes it). start_at: the
-// oldest article date the copy gets, the moment its reader asked; without it, now.
+// oldest article date the copy gets, the moment its reader asked; without it, now. subscribed_at is never later than
+// that: what the pool collected between the request and this answer is news of the source too (pull.js, rule 2).
 //
 // A request_id stands for one place. Asked again for the same place (the same key, whatever its name or lane) it gets
 // its stored answer and changes nothing; for another place it is refused and nothing changes: a copy put back from a
@@ -45,7 +46,7 @@ export const SAID = Object.freeze({
 export const SQL = {
   stored: "SELECT source_json, result, reason, source_key FROM proposals WHERE copy_id = ?1 AND request_id = ?2",
   subscribed: "SELECT status FROM subscriptions WHERE copy_id = ?1 AND source_key = ?2",
-  // ?1 copy ?2 key ?3 lane ?4 start ?5 now ?6 terms ?7 charge ?8 whole since ?9 status. A removed source comes back as a
+  // ?1 copy ?2 key ?3 lane ?4 start ?5 since ?6 terms ?7 charge ?8 whole since ?9 status. A removed source comes back as a
   // new one; any other subscription is left exactly as it is.
   subscribe: `INSERT INTO subscriptions (copy_id, source_key, lane, start_at, subscribed_at, terms_json, polls_per_hour, origin, status, whole_at)
   VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'ask', ?9, ?8)
@@ -131,9 +132,9 @@ export function propose(env, props, args, { now = Date.now(), poolMs = POOL_CALL
     if (typeof pool.key !== "string" || !pool.key) return WAIT;
 
     const terms = Array.isArray(src.terms) ? src.terms.map(text).filter(Boolean) : [];
-    const from = Date.parse(args.start_at ?? "");
+    const from = Date.parse(args.start_at ?? ""), start = Number.isFinite(from) ? from : now;
     await db.batch([
-      db.prepare(SQL.subscribe).bind(copy, pool.key, src.lane, Number.isFinite(from) ? new Date(from).toISOString() : at, at,
+      db.prepare(SQL.subscribe).bind(copy, pool.key, src.lane, new Date(start).toISOString(), new Date(Math.min(start, now)).toISOString(),
         terms.length ? JSON.stringify(terms) : null, LANES[src.lane].charge, !terms.length && pool.key.startsWith("src_") ? at : null, args.paused === true ? "paused" : "trial"),
       db.prepare(SQL.settle).bind(copy, request, sourceJson, at, pool.key),
     ]);

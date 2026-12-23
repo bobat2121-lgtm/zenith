@@ -7,7 +7,8 @@ CREATE TABLE feed_copies (
   created_at TEXT NOT NULL
 );
 
--- start_at: the oldest article date a copy gets. subscribed_at: when the copy began to follow the source.
+-- start_at: the oldest article date a copy gets. subscribed_at: when the copy began to follow the source;
+-- for one it asked for, start_at when that is earlier.
 -- terms_json: a JSON list of words, any one of which lets a row through (src/terms.js), or NULL for everything.
 -- polls_per_hour: the polls an hour of the lane, for counting. Nothing is limited by it.
 CREATE TABLE subscriptions (
