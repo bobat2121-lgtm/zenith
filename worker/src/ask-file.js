@@ -27,7 +27,7 @@ const LABELS = Object.freeze({ coverage: "feedback", aux: "aux_feedback" });
 export const noteOf = (r) => [["Why", r.why], ["Grade", r.grade_why]].filter(([, v]) => squash(v)).map(([k, v]) => `${k}: ${squash(v)}`).join(" ") || null;
 
 // The requests with a grade that is not filed, and their articles. A newer one on the same row is left out here, one on a copy later.
-const DUE_SQL = `SELECT r.id, r.pipeline, r.item_id, r.filed_at FROM ask_requests r
+const DUE_SQL = `SELECT r.id, r.pipeline, r.item_id, r.filed_at FROM ask_requests r INDEXED BY ask_requests_unfiled
    WHERE r.want_score IS NOT NULL AND r.label_id IS NULL AND r.cancelled_at IS NULL AND r.item_id IS NOT NULL AND r.pipeline IN ('coverage', 'aux')
      AND r.state IN ('done','answered','stuck') AND COALESCE(r.read_state, 'ok') = 'ok' AND (r.filed_at IS NULL OR r.filed_at <= ?1)
      AND NOT EXISTS (SELECT 1 FROM ask_requests n WHERE n.pipeline = r.pipeline AND n.item_id = r.item_id AND n.id > r.id AND n.want_score IS NOT NULL AND n.cancelled_at IS NULL)

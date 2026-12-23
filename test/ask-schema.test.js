@@ -54,7 +54,7 @@ test("SC-2: the CHECKs refuse unknown words, ask_events rows are permanent, the 
   assert.match(plan, /INDEX ask_requests_open/);
 });
 
-test("SC-3: 0062 only adds: ten columns, six indexes and four tables; a stored request keeps its values", () => {
+test("SC-3: 0062 only adds: ten columns, seven indexes and four tables; a stored request keeps its values", () => {
   const file = "0062_add_news.sql", sql = readFileSync(new URL(file, DIR), "utf8"), d = before(file);
   d.db.prepare("INSERT INTO ask_requests (kind, input, want_score, state, outcome, created_at, updated_at) VALUES ('miss', 'x', 80, 'done', 'added', 'a', 'a')").run();
   const was = objects(d), cols = columns(d, "ask_requests"), row = { ...d.rows("SELECT * FROM ask_requests")[0] };
@@ -78,5 +78,5 @@ test("SC-3: 0062 only adds: ten columns, six indexes and four tables; a stored r
   assert.match(plan("SELECT id FROM ask_requests WHERE read_state = 'reading' AND updated_at <= 'a'"), /INDEX ask_requests_reading/);
   assert.match(plan("SELECT id FROM ask_requests WHERE read_state = 'ok' AND item_id IS NULL AND cancelled_at IS NULL"), /INDEX ask_requests_loose/);
   assert.match(plan("SELECT id FROM ask_requests WHERE pipeline = 'aux' AND item_id = 3"), /INDEX ask_requests_item/);
-  assert.match(plan("SELECT id FROM ask_requests WHERE want_score IS NOT NULL AND label_id IS NULL AND cancelled_at IS NULL AND pipeline IN ('coverage', 'aux') AND item_id IS NOT NULL"), /INDEX ask_requests_unfiled/);
+  assert.match(plan("SELECT id FROM ask_requests WHERE want_score IS NOT NULL AND label_id IS NULL AND cancelled_at IS NULL"), /INDEX ask_requests_unfiled/);
 });
