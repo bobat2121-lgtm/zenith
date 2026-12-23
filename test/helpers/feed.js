@@ -1,11 +1,13 @@
 // A feed, a pool and copies' mirrors for tests, each an in-memory database under D1's limits. Made-up sources only.
 // Exports only.
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { FakeD1 } from "./worker-env.js";
 import { poolDb } from "../stubs/pool.js";
 import { pull } from "../../feed/src/pull.js";
 import { propose } from "../../feed/src/propose.js";
+import { test as readOnce } from "../../feed/src/read-once.js";
+import { change } from "../../feed/src/change.js";
 import { LANES } from "../../scripts/copy/lanes.mjs";
 
 const read = (rel) => readFileSync(new URL(`../../${rel}`, import.meta.url), "utf8");
@@ -17,7 +19,7 @@ export const sha = (t) => createHash("sha256").update(t).digest("hex");
 
 export function feedDb() {
   const d1 = new FakeD1();
-  d1.exec(read("feed/migrations/0001_feed.sql"));
+  for (const f of readdirSync(new URL("../../feed/migrations/", import.meta.url)).sort()) d1.exec(read(`feed/migrations/${f}`));
   return d1;
 }
 export function mirrorDb(copy = "a00", { sealed = true } = {}) {
@@ -35,7 +37,7 @@ export function feedEnv({ copies = ["a00", "a99"], registry = null } = {}) {
 export function subscribe(env, copy, key, over = {}) {
   const now = Date.now();
   const s = { lane: "aux_public", start_at: iso(now - 14 * DAY), subscribed_at: iso(now), terms: null, origin: "onboarding", status: "active", ...over };
-  env.DB.db.prepare("INSERT INTO subscriptions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)").run(copy, key, s.lane, s.start_at, s.subscribed_at,
+  env.DB.db.prepare("INSERT INTO subscriptions (copy_id, source_key, lane, start_at, subscribed_at, terms_json, polls_per_hour, origin, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)").run(copy, key, s.lane, s.start_at, s.subscribed_at,
     s.terms ? JSON.stringify(s.terms) : null, s.polls_per_hour ?? LANES[s.lane].charge, s.origin, s.status);
 }
 export const setStatus = (env, copy, key, status) => env.DB.db.prepare("UPDATE subscriptions SET status = ? WHERE copy_id = ? AND source_key = ?").run(status, copy, key);
@@ -61,6 +63,8 @@ export const ask = (env, copy, positions = {}, over = {}) => pull(env, { copy },
 export const binding = (env, copy) => ({
   pull: async (args) => structuredClone(await pull(env, { copy }, structuredClone(args))),
   propose: async (args) => structuredClone(await propose(env, { copy }, structuredClone(args))),
+  test: async (args) => structuredClone(await readOnce(env, { copy }, structuredClone(args))),
+  change: async (args) => structuredClone(await change(env, { copy }, structuredClone(args))),
 });
 
 // A database that keeps every statement sent to it (log) and every error it gave (errors).

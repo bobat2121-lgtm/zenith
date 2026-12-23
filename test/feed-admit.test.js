@@ -83,7 +83,7 @@ test("without --apply it writes the SQL in the private folder, prints counts and
 test("run again it changes only lane, words, charge and the token hash: no date, no status, no copy switched on, no source removed", () => {
   const { db } = go(folder(), { args: ["--apply"] });
   db.exec(`UPDATE subscriptions SET status = 'paused' WHERE source_key = 'edgar_1234'; UPDATE feed_copies SET status = 'off';
-    INSERT INTO subscriptions VALUES ('a00', 'src_gone00000001', 'program', 's', 's', NULL, 4, 'onboarding', 'active'),
+    INSERT INTO subscriptions (copy_id, source_key, lane, start_at, subscribed_at, terms_json, polls_per_hour, origin, status) VALUES ('a00', 'src_gone00000001', 'program', 's', 's', NULL, 4, 'onboarding', 'active'),
       ('a00', 'src_asked0000001', 'program', 's', 's', NULL, 4, 'ask', 'trial'), ('a99', 'src_gone00000001', 'program', 's', 's', NULL, 4, 'onboarding', 'active')`);
   const later = { start_at: "2026-07-01T00:00:00.000Z", subscribed_at: "2026-07-15T00:00:00.000Z" };
   const rows = [sub("edgar_1234", { ...later, lane: "covered_sec" }), sub("src_000000000001", { ...later, lane: "program", polls_per_hour: 4 }), sub("src_000000000002", later)];
@@ -147,7 +147,7 @@ test("--restore-removed brings back the onboarding sources the file lists, dates
   const env = feedEnv(), db = env.DB, gone = "src_000000000001";
   const on = [sub("edgar_1234", { lane: "covered_sec" }), sub(gone), sub("src_000000000002")];
   assert.equal(go(folder({ rows: on }), { db, args: ["--apply"] }).code, 0);
-  db.exec(`INSERT INTO subscriptions VALUES ('a00', 'src_asked0000001', 'program', 's', 's', NULL, 4, 'ask', 'removed'),
+  db.exec(`INSERT INTO subscriptions (copy_id, source_key, lane, start_at, subscribed_at, terms_json, polls_per_hour, origin, status) VALUES ('a00', 'src_asked0000001', 'program', 's', 's', NULL, 4, 'ask', 'removed'),
     ('a00', 'src_paused000001', 'program', 's', 's', NULL, 4, 'onboarding', 'paused'), ('a00', 'src_other0000001', 'program', 's', 's', NULL, 4, 'onboarding', 'removed'),
     ('a99', '${gone}', 'program', 's', 's', NULL, 4, 'onboarding', 'removed')`);
   for (const r of on) seedAt(env, r.source_key, "2026-01-01T00:00:00.000Z");
