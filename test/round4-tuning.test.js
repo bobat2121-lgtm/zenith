@@ -13,7 +13,7 @@ const { default: worker } = await import("../worker/src/index.js");
 const { ingestAux, rivalGate, AUX_CS_DONE, AUX_OLD_HOURS } = await import("../worker/src/auxiliary.js");
 const { ingest } = await import("../worker/src/ingest.js");
 const { SEC_FORMS, SEC_FORM_RE, LABEL_REASONS, normalizeHeadline, bandFor } = await import("../worker/src/lib.js");
-const { runGaps, graderStatus, prefRefusal, suggestFor, DEMOTE_POINTS } = await import("../worker/src/tuning.js");
+const { runGaps, graderStatus, postSourcePrefs, prefRefusal, suggestFor, DEMOTE_POINTS } = await import("../worker/src/tuning.js");
 const { buildCalibration } = await import("../worker/src/brief.js");
 const { releaseHeld } = await import("../worker/src/budget.js");
 
@@ -315,6 +315,23 @@ test("Z7 source prefs: roles, known keys, never SEC or a covered company's own c
   assert.deepEqual(prefs.map((p) => [p.source_key, p.action, p.note]), [["managed_fort_robotics_news", "mute", null], ["tfvector", "demote", "mostly hiring"]]);
   assert.equal((await post(env, "/v1/source-prefs", { source_key: "tfvector", action: "normal" })).status, 200);
   assert.deepEqual((await get(env, "/v1/source-prefs")).body.prefs.map((p) => p.source_key), ["managed_fort_robotics_news"]);
+});
+
+test("Z7: without a source that a copy added, saving a preference runs these statements and no other", async () => {
+  const env = newEnv(), ran = [], real = env.DB, park = (t) => `UPDATE ${t} SET state = 'skipped', skip_reason = 'muted_source', claim_id = NULL, claimed_until = NULL, admit = NULL WHERE source_key = ? AND (state = 'pending' OR (state = 'claimed' AND claimed_until < ?))`;
+  const seen = { ...env, DB: { prepare: (sql) => { ran.push(sql.replace(/\s+/g, " ").trim()); return real.prepare(sql); }, batch: (stmts) => { ran.push(`batch of ${stmts.length}`); return real.batch(stmts); } } };
+  const OLD = "SELECT action, updated_at, note FROM source_prefs WHERE source_key = ?", GONE = "DELETE FROM source_prefs WHERE source_key = ?";
+  const PUT = "INSERT INTO source_prefs (source_key, action, note, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(source_key) DO UPDATE SET action = excluded.action, note = excluded.note, updated_at = excluded.updated_at";
+  const who = { actor: "app", via: "token", request_id: null }, AUDIT = /^INSERT INTO audit_log/;
+  for (const [action, want] of [["mute", [OLD, PUT, park("items"), park("aux_items"), "batch of 3"]], ["demote", [OLD, PUT, "batch of 1"]], ["normal", [OLD, GONE]]]) {
+    ran.length = 0;
+    assert.equal((await postSourcePrefs(seen, { source_key: "skydio", action }, who)).status, 200);
+    assert.deepEqual(ran.filter((q) => !AUDIT.test(q)), want, action);
+    assert.equal(ran.filter((q) => AUDIT.test(q)).length, 1);
+  }
+  ran.length = 0;
+  await postSourcePrefs(seen, { source_key: "skydio", action: "normal" }, who);
+  assert.deepEqual(ran, [OLD, GONE]);
 });
 
 test("Z7 mute: parks pending and expired-claimed items in both pipelines, skips new ones at ingest, hides cards; normal lets items flow again", async () => {

@@ -4,11 +4,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { hookJsonImports } from "./helpers/worker-env.js";
-import { MIN, HOUR, DAY, NOW, SECOND, HOST, FEED, LIST, iso, pickWorld, posts } from "./helpers/pick.js";
+import { MIN, HOUR, DAY, NOW, SECOND, HOST, FEED, LIST, iso, page, pickWorld, posts } from "./helpers/pick.js";
 import { subscribe } from "./helpers/feed.js";
 
 hookJsonImports();
-const { OWN_PICK_MS, STOP_KEY } = await import("../worker/src/ask-apply.js");
+const { OWN_PICK_MS } = await import("../worker/src/ask-apply.js");
+const { websiteOf } = await import("../worker/src/ask-website.js");
+const { STOP_KEY } = await import("../worker/src/source-lists.js");
 const { compareWithFeed, undatedBack } = await import("../worker/src/added-upkeep.js");
 const { askPage } = await import("../worker/src/ask.js");
 const { askView } = await import("../worker/src/portal-ask.js");
@@ -80,18 +82,123 @@ test("a source that Undo alone let go may come back for a later request, as befo
   assert.deepEqual([state(w), w.search(two).state], ["live", "live"]);
 });
 
-test("the next place is taken when the first one is a stopped source; with none left that can be followed, the page still names the stopped one", async () => {
-  const w = siteWorld({ only: false }), one = await w.follow(), two = await w.ready({ input: SECOND });
+// A copy of an article of the site, on another website: its search finds the site's two places first, then the two of the other one.
+const COPIED = "https://weekly.example.net/ports/2026/03/river-ferry/";
+const FERRY_PAGE = (more = "", title = "Made-up river ferry gets a tide table of its own") => page({ title, body: `<link rel="alternate" type="application/rss+xml" href="/feed/">${more}<p>${"The river ferry waits for the tide. ".repeat(12)}</p>` });
+const ELSEWHERE = { "https://weekly.example.net/robots.txt": "User-agent: *", [COPIED]: FERRY_PAGE(`<link rel="canonical" href="${SECOND}">`), "https://weekly.example.net/feed/": "<rss></rss>", "https://weekly.example.net/ports/": page({ title: "Ports" }) };
+const hexKey = (s) => ({ key: KEYS[s.endpoint] ?? `src_${Buffer.from(s.endpoint).toString("hex").slice(-12)}`, result: "added" });
+const endpoints = (w, id) => w.rows("SELECT n, json_extract(source_json, '$.source.endpoint') AS e FROM ask_tested WHERE request_id = ? ORDER BY n", id).map((r) => r.e);
+const proposed = (w) => w.calls.filter(([k]) => k === "propose").map(([, at]) => at);
+
+test("a stopped source holds back its whole website: the code, a session and a list page alike go on to the next website, or follow nothing", async () => {
+  for (const by of ["zenith", "grader", "second"]) {
+    const w = siteWorld({ only: false }), one = await w.follow(), two = await w.ready({ input: SECOND });
+    assert.equal(w.rows("SELECT 1 FROM ask_tested WHERE request_id = ? AND result = 'ok'", two).length, 2);
+    await w.change(one, "stop_source", {}, NOW + MIN);
+    if (by === "zenith") await w.apply(T + MIN); else await answered(w, two, pick(by === "second" ? 2 : 1, FERRY), NOW + 2 * MIN);
+    for (let i = 0; i < 4; i++) await w.apply(T + HOUR + i * MIN);
+    assert.deepEqual([w.search(two).state, w.plan(two).nothing, picks(w, two), w.sources().map((s) => [s.source_key, s.state]), w.subs().map((s) => s.status)],
+      ["nothing", "muted", [[by === "second" ? 2 : 1, "failed", "muted"]], [[DAILY, "stopped"]], ["removed"]], by);
+    assert.equal(w.plan(two).picks[0].of, DAILY);
+    assert.ok(!proposed(w).some((n) => Math.floor(n / 100) === two), "the feed is not asked for a place there");
+    assert.match(words(await view(w, two, T + 2 * HOUR)), STOPPED, by);
+    assert.match(words(await view(w, one, T + 2 * HOUR)), /Not following daily\.example\.com any more/);
+    // The tap counts for the place that was chosen, also when that is not the stopped source itself.
+    assert.equal((await w.change(two, "resume_source", {}, T + 2 * HOUR)).status, 200);
+    await w.apply(T + 2 * HOUR + MIN);
+    assert.deepEqual([w.search(two).state, state(w, by === "second" ? MARKETS : DAILY)], ["live", "live"], by);
+  }
+  const w = siteWorld({ only: false, add: hexKey, site: ELSEWHERE }), one = await w.follow(), two = await w.ready({ input: COPIED });
+  assert.deepEqual(endpoints(w, two).map((e) => new URL(e).hostname), ["daily.example.com", "daily.example.com", "weekly.example.net", "weekly.example.net"]);
   await w.change(one, "stop_source");
   await answered(w, two, pick(1, FERRY), NOW + MIN);
   await w.apply(NOW + 2 * MIN);
-  assert.deepEqual([picks(w, two), state(w), state(w, MARKETS)], [[[1, "failed", "muted"], [2, "live", undefined]], "stopped", "live"]);
-  const v = siteWorld({ only: false, add: (s) => (s.adapter === "rss" ? { key: DAILY, result: "added" } : { result: "refused", reason: "unreadable" }) }), first = await v.follow(), other = await v.ready({ input: SECOND });
-  await v.change(first, "stop_source");
-  await answered(v, other, pick(1, FERRY), NOW + MIN);
-  for (let i = 2; i < 6; i++) await v.apply(NOW + i * MIN);
-  assert.deepEqual([v.search(other).state, v.plan(other).nothing, state(v)], ["nothing", "muted", "stopped"]);
-  assert.match(words(await view(v, other, NOW + HOUR)), STOPPED);
+  assert.deepEqual([picks(w, two), w.search(two).state, state(w), state(w, MARKETS)], [[[1, "failed", "muted"], [3, "live", undefined]], "live", "stopped", undefined]);
+});
+
+test("another source on the website that is still followed leaves the website open, but never the stopped source itself", async () => {
+  const third = `${HOST}/markets/2026/03/night-ferry/`, w = siteWorld({ only: false, site: { [third]: FERRY_PAGE("", "Made-up night ferry keeps to the tide") } });
+  const one = await w.follow(), two = await w.follow({ input: SECOND }, pick(2, FERRY)), three = await w.ready({ input: third });
+  await w.change(one, "stop_source", {}, NOW + MIN);
+  await answered(w, three, pick(1, FERRY), NOW + 2 * MIN);
+  await w.apply(NOW + 3 * MIN);
+  assert.deepEqual([picks(w, three), state(w), state(w, MARKETS), w.holders().map((h) => [h.source_key, h.request_id])], [[[1, "failed", "muted"], [2, "live", undefined]], "stopped", "live", [[DAILY, one], [MARKETS, two], [MARKETS, three]]]);
+});
+
+test("a stop on the website while the feed switches another place there on: that one goes again", async () => {
+  const w = siteWorld({ only: false }), one = await w.follow(), two = await w.ready({ input: SECOND }), real = w.env.FEED.change;
+  let tapped = false;
+  w.env.FEED.change = async (a) => { if (!tapped && a.do === "resume") { tapped = true; await w.change(one, "stop_source", {}, NOW + MIN); } return real(a); };
+  await answered(w, two, pick(2, FERRY), NOW + MIN);
+  await w.apply(NOW + 2 * MIN);
+  assert.deepEqual([tapped, state(w), state(w, MARKETS), sub(w, MARKETS), picks(w, two), w.holders().map((h) => h.request_id)], [true, "stopped", "stopped", "removed", [[2, "failed", "muted"]], [one]]);
+});
+
+test("not in place of a silent source on another website either", async () => {
+  const w = siteWorld({ only: false, add: hexKey, site: ELSEWHERE }), one = await w.follow(), two = await w.follow({ input: COPIED }, pick(3, FERRY)), at = NOW + 4 * DAY, silent = w.plan(two).picks[0].key;
+  await w.change(one, "stop_source", {}, at);
+  const mirror = (now) => { w.env.NEWS.exec("DELETE FROM source_state; DELETE FROM mirror_meta"); w.env.NEWS.db.prepare("INSERT INTO mirror_meta (key, value) VALUES ('feed_last_ok_at', ?)").run(iso(now)); w.env.NEWS.db.prepare("INSERT INTO source_state (key, last_ok) VALUES (?, ?)").run(silent, iso(NOW)); };
+  mirror(at);
+  await w.apply(at);
+  await w.find(at, 6);
+  for (let i = 7; i < 12; i++) { mirror(at + i * MIN); await w.apply(at + i * MIN); }
+  assert.deepEqual([picks(w, two).slice(0, 3), state(w), state(w, MARKETS)], [[[3, "replaced", undefined], [1, "failed", "muted"], [4, "live", undefined]], "stopped", undefined]);
+});
+
+test("a muted source of the copy's own list holds back its website: known by the place that led to it, or by where its articles stand", async () => {
+  const listed = (s) => (s.adapter === "rss" ? { key: LISTED, result: "exists" } : { key: MARKETS, result: "added" });
+  const other = Object.keys(AUX.sources).find((k) => k !== LISTED && !k.startsWith("edgar_") && !AUX.sources[k].sec && !COVERED.sources[k]);
+  const run = async (n, prepare = () => {}) => {
+    const w = siteWorld({ only: false, add: listed }), two = await w.ready({ input: SECOND });
+    subscribe(w.feed, "a00", LISTED, { start_at: iso(NOW - 9 * DAY), subscribed_at: iso(NOW - 9 * DAY) });
+    w.env.DB.exec(`INSERT INTO source_prefs (source_key, action, updated_at) VALUES ('${LISTED}', 'mute', 't')`);
+    const row = w.env.NEWS.db.prepare("INSERT INTO items (pool_id, source_key, url, title, first_seen) VALUES (?, ?, ?, 'Syn', ?)");
+    let id = 70_000;
+    prepare((key, host, count) => { for (let i = 0; i < count; i++) row.run(++id, key, `https://${host}/syn-${key}-${i}`, iso(NOW)); });
+    await answered(w, two, pick(n, FERRY), NOW + MIN);
+    for (let i = 2; i < 5; i++) await w.apply(NOW + i * MIN);
+    return [w.search(two).state, picks(w, two).map((p) => p[1]).join(), w.plan(two).picks[0].of ?? null];
+  };
+  assert.deepEqual(await run(1), ["nothing", "failed", LISTED], "the feed names it");
+  assert.deepEqual(await run(2, (put) => put(LISTED, "daily.example.com", 5)), ["nothing", "failed", LISTED], "its articles stand there");
+  assert.deepEqual(await run(2, (put) => { put(LISTED, "daily.example.com", 5); put(other, "daily.example.com", 4); }), ["live", "live", null], "another one of the list is followed there");
+  assert.deepEqual(await run(2, (put) => { put(LISTED, "daily.example.com", 5); put(LISTED, "weekly.example.net", 5); }), ["live", "live", null], "a source that carries many websites is on none");
+});
+
+test("what one website is: the finder's rule, and one company alone where many share a host", () => {
+  const same = (a, b) => websiteOf(a) === websiteOf(b);
+  for (const [a, b] of [["https://daily.example.com/feed/", "https://www.example.com/markets/"], ["https://zzta.q4web.com/feed/", "https://zzta.q4web.com/markets/"], ["https://www.prnewswire.com/news/zzta/", "https://rss.prnewswire.com/rss/zzta.rss"],
+    ["https://medium.com/@zzta", "https://medium.com/feed/@zzta"], ["https://news.example.co.uk/a/", "https://example.co.uk/b/"], ["https://www.prnewswire.com/news-releases/", "https://www.prnewswire.com/rss/"]]) assert.ok(same(a, b), `${a} ${b}`);
+  for (const [a, b] of [["https://daily.example.com/", "https://daily.example.net/"], ["https://zzta.q4web.com/feed/", "https://zztb.q4web.com/feed/"], ["https://www.prnewswire.com/news/zzta/", "https://www.prnewswire.com/news/zztb/"],
+    ["https://www.prnewswire.com/rss/", "https://www.prnewswire.com/news/zzta/"], ["https://zzta.gov.uk/a/", "https://zztb.gov.uk/a/"], ["https://www.youtube.com/feeds/videos.xml?channel_id=zzta", "https://www.youtube.com/feeds/videos.xml?channel_id=zztb"]]) assert.ok(!same(a, b), `${a} ${b}`);
+  assert.equal(websiteOf(""), null);
+});
+
+test("a stop on one newsroom of a host that many companies share leaves the others there free, and holds for its own other places", async () => {
+  for (const at of [(co) => `https://${co}.q4web.com/markets/`, (co) => `https://www.prnewswire.com/news/${co}/`]) {
+    const site = {}, link = (co, name) => `${at(co)}2026/03/${name}/`;
+    for (const co of ["zzta", "zztb"]) {
+      site[`${new URL(at(co)).origin}/robots.txt`] = "User-agent: *";
+      site[at(co)] = page({ title: "Newsroom" });
+      site["https://www.prnewswire.com/news/"] = page({ title: "All news" });
+      for (const name of ["harbour-crane", "river-ferry", "night-ferry"]) site[link(co, name)] = page({ title: `Made-up ${name.replace("-", " ")} of ${co} waits for the tide`, body: `<p>${"The river ferry waits for the tide. A robot crane works without a driver. ".repeat(8)}</p>` });
+    }
+    const w = pickWorld({ site, add: (s) => ({ key: `src_${s.endpoint.replace(/[^a-z]/g, "")}`, result: "added" }) }), n = (id) => 1 + endpoints(w, id).findIndex((e) => /\/(?:markets|zzt[ab])\/$/.test(e));
+    const follow = async (input, now) => { const id = await w.ready({ input }, 72, now); await answered(w, id, pick(n(id), FERRY), now); return id; };
+    const one = await follow(link("zzta", "harbour-crane"), NOW);
+    assert.equal(w.search(one).state, "live");
+    await w.change(one, "stop_source", {}, NOW + MIN);
+    const other = await follow(link("zztb", "harbour-crane"), NOW + HOUR), again = await follow(link("zzta", "river-ferry"), NOW + 2 * HOUR);
+    assert.deepEqual([w.search(other).state, w.search(again).state, w.plan(again).nothing], ["live", "nothing", "muted"], at("zzta"));
+    if (!at("zzta").includes("/news/")) continue;
+    // The wire's general page would bring the stopped newsroom back, so it is not taken for this request; for another company it is.
+    const third = await w.ready({ input: link("zzta", "night-ferry") }, 72, NOW + 3 * HOUR), general = endpoints(w, third).indexOf("https://www.prnewswire.com/news/") + 1;
+    assert.ok(general);
+    await answered(w, third, pick(general, FERRY), NOW + 3 * HOUR);
+    const fourth = await w.ready({ input: link("zztb", "night-ferry") }, 72, NOW + 4 * HOUR);
+    await answered(w, fourth, pick(endpoints(w, fourth).indexOf("https://www.prnewswire.com/news/") + 1, FERRY), NOW + 4 * HOUR);
+    assert.deepEqual([w.search(third).state, w.search(fourth).state], ["nothing", "live"]);
+  }
 });
 
 test("not in place of a silent source: the stopped one stays stopped, and the page says that it was the only other way in", async () => {

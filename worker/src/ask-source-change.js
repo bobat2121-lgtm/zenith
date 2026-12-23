@@ -16,10 +16,10 @@ import { nowIso } from "./lib.js";
 import { byId, original, parse, refuse, squash } from "./ask.js";
 import { extendMode } from "./ask-mode.js";
 import { gradeInForce, postsGo, ruleDirection, rulesEnd, rulesFollow, searchOf, unfile } from "./ask-article.js";
-import { APPLY_SQL, STOP_KEY, callFeed, giveWords, notGiven, onHold, release, stopInFeed, stoppedByReader, takeGiven } from "./ask-apply.js";
+import { APPLY_SQL, callFeed, giveWords, notGiven, onHold, release, stopInFeed, stoppedByReader, takeGiven } from "./ask-apply.js";
 import { takesWords } from "./ask-pick.js";
 import { markLeftOut, requeueDue } from "./added-upkeep.js";
-import { isBuildListed, loadAdded } from "./source-lists.js";
+import { STOP_KEY, isBuildListed, loadAdded } from "./source-lists.js";
 import { mutedSources, postSourcePrefs, prefLock } from "./tuning.js";
 import { formOf } from "./terms.js";
 
@@ -178,9 +178,7 @@ async function resumeSource(ctx, r, body) {
   const off = Boolean(await db.prepare("SELECT 1 AS x FROM added_sources WHERE source_key = ?1 AND state = 'stopped'").bind(s.key).first());
   if (s.listed ? !(await mutedSources(db)).has(s.key) : !off && !await stoppedByReader(db, s.key)) return same;
   if (s.listed) {
-    if (!await unmute(ctx, s.key)) return LATER();
-    // Else the next publish would take it for stopped, and mute it again (scripts/copy/added.mjs muteListed).
-    await db.batch([db.prepare("UPDATE added_sources SET state = 'live', live_at = ?2, stopped_at = NULL WHERE source_key = ?1 AND state = 'stopped'").bind(s.key, nowIso(ctx.now)), markGoes(db, s.key)]);
+    if (!await unmute(ctx, s.key)) return LATER(); // also for the next publish (source-lists.js followedAgain)
   } else if (!off) {
     if (!await unmute(ctx, s.key)) return LATER();
   } else {

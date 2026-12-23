@@ -25,6 +25,8 @@ export const LIST_MAX_AGE_MS = 60_000;
 // them). Both ingests go once more through the added sources' rows from there on, and delete them at the end.
 export const LEFT_AT = Object.freeze({ coverage: "added_left_nm", aux: "added_left_aux_nm" });
 
+export const STOP_KEY = "source_stopped:"; // meta, and the source's key: the analyst stopped this added source
+
 export const ADDED_SQL = Object.freeze({
   sources: "SELECT source_key, name, adapter, lane, entity, status_label, official FROM added_sources",
   holders: "SELECT source_key, request_id FROM source_holders WHERE released_at IS NULL",
@@ -57,6 +59,13 @@ export const isMediaSource = (key, covered = COVERED) => own(covered?.counterpar
 export const mediaKeys = (covered = COVERED) => Object.keys(covered?.counterparty || {}).filter((k) => isMediaSource(k, covered)).sort();
 export const isAdded = (key) => every.has(key);
 export const isBuildListed = (key) => !added.has(key) && listed(key);
+// For the batch that lets a source of the build's list be followed again (tuning.js postSourcePrefs): when the copy had added it before
+// and it was stopped, it is live again. Else the next publish would take it for stopped and mute it again (scripts/copy/added.mjs
+// muteListed). No statement for any other source, so none on the main Zenith.
+export const followedAgain = (db, key, at) => (!isAdded(key) || !isBuildListed(key) ? [] : [
+  db.prepare("UPDATE added_sources SET state = 'live', live_at = ?2, stopped_at = NULL WHERE source_key = ?1 AND state = 'stopped'").bind(key, at),
+  db.prepare("DELETE FROM meta WHERE key = ?1").bind(`${STOP_KEY}${key}`),
+]);
 const isAddedOutlet = (key) => added.has(key) && AUX.sources[key]?.status === "media";
 // Claimed after every other waiting row: the wide-net sources, and the news sites that were added.
 export const claimLastKeys = () => [...wideNetKeys(), ...[...added.keys()].filter(isAddedOutlet).sort()];

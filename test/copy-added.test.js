@@ -239,3 +239,26 @@ test("a list that takes over a source a request follows with words: the list fol
   assert.deepEqual(c.dbs.DB.rows("SELECT source_key, word FROM ask_words WHERE request_id = 0 ORDER BY word").map((r) => [r.source_key, r.word]), [["src_synwords", "a cook's hat"], ["src_synwords", "ferry"]]);
   assert.deepEqual([c.dbs.DB.rows("SELECT COUNT(*) AS n FROM source_holders WHERE request_id = 0")[0].n, metaOf(c, `requeue_due:${PRESS.source_key}`)], [2, null]);
 });
+
+test("a stopped source that a publish listed and muted, switched back on by the Sources page: later publishes leave it on", async () => {
+  for (const action of ["normal", "demote"]) {
+    const { c, io, opened } = await deployed(), wrangler = wranglerFor(opened, io, { noBuild: true }), { isBuildListed } = c.lists;
+    const { default: AUX } = await c.imp("aux-sources.json"), { default: COVERED } = await c.imp("covered.json"), { STOP_KEY } = c.lists;
+    const key = Object.keys(AUX.sources).find((k) => !k.startsWith("edgar_") && !AUX.sources[k].sec && !COVERED.sources[k]);
+    addSource(c, { ...PRESS, source_key: key }, { state: "stopped", follow: false });
+    c.dbs.DB.exec(`INSERT INTO meta (key, value) VALUES ('${STOP_KEY}${key}', 't')`);
+    const list = { covered: new Set(), all: new Set([key]) }, publishes = () => { muteListed(wrangler, "a00", list, io.log); liveListed(wrangler, "a00", list); };
+    const pref = () => c.dbs.DB.rows("SELECT action FROM source_prefs WHERE source_key = ?", key)[0]?.action ?? null, state = () => c.dbs.DB.rows("SELECT state FROM added_sources WHERE source_key = ?", key)[0].state;
+    publishes(); publishes();
+    assert.deepEqual([pref(), state()], ["mute", "stopped"], "nobody has switched it on");
+    const said = await c.call("/v1/source-prefs", "APP", { source_key: key, action });
+    assert.deepEqual([said.ok, said.parked, isBuildListed(key)], [true, { coverage: 0, aux: 0 }, true]);
+    const now = action === "normal" ? null : "demote";
+    assert.deepEqual([pref(), state(), metaOf(c, `${STOP_KEY}${key}`)], [now, "live", null]);
+    for (let i = 0; i < 2; i++) { publishes(); assert.deepEqual([pref(), state()], [now, "live"], `${action}, publish ${i + 2}`); }
+    // A mute after that is the analyst's again, and stays.
+    await c.call("/v1/source-prefs", "APP", { source_key: key, action: "mute" });
+    publishes();
+    assert.equal(pref(), "mute");
+  }
+});

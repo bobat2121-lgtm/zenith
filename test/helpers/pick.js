@@ -25,8 +25,8 @@ export const posts = (n = 40, { crane = 3, dated = true, sent = false } = {}) =>
   url: i === 0 && sent ? LINK : `${HOST}/p${i}`, date: dated ? iso(NOW - (i + 1) * 3 * HOUR) : null, text: i < crane ? "A crane without a driver." : "Boats and more boats." }));
 const keyOf = (s) => (s.adapter === "edgar" ? `edgar_${s.config.cik}` : `src_${Buffer.from(s.endpoint).toString("hex").slice(-12)}`);
 
-// read: what the pool reads at a source; add: what it answers to an addition. Both functions of the source.
-export function pickWorld({ read = () => ({ ok: true, items: posts() }), add = (s) => ({ key: keyOf(s), result: "added" }), env = {}, feed = null } = {}) {
+// site: pages of the web beside SITE's. read: what the pool reads at a source; add: what it answers to an addition. Both functions of the source.
+export function pickWorld({ read = () => ({ ok: true, items: posts() }), add = (s) => ({ key: keyOf(s), result: "added" }), env = {}, feed = null, site = {} } = {}) {
   forgetAdded(); // one loaded module for every world of a test file
   const pool = registry(add, { read: async (s) => { const r = await read(s); return r?.ok ? { reader: { adapter: s.adapter, endpoint: s.endpoint, config: s.config }, addresses: r.items.map((i) => i.url), ...r } : r; } });
   const theFeed = feed ?? feedEnv({ registry: pool }), NEWS = mirrorDb("a00");
@@ -34,7 +34,7 @@ export function pickWorld({ read = () => ({ ok: true, items: posts() }), add = (
   const w = world({ ASK_EXTEND: "on", COPY_ID: "a00", FEED_TOKEN: TOKENS.a00, OWNER_GRADES: "on", ...env, NEWS });
   const calls = [], real = binding(theFeed, "a00");
   w.env.FEED = Object.fromEntries(Object.entries(real).map(([k, fn]) => [k, async (args) => { calls.push([k, args.do ?? args.request_id ?? args.source?.endpoint]); return fn(args); }]));
-  const net = web(SITE);
+  const net = web({ ...SITE, ...site });
   const body = async (res) => ({ status: res.status, ...(await res.json()) });
   const mine = {
     ...w, feed: theFeed, pool, calls, net,

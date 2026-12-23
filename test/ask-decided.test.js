@@ -233,13 +233,13 @@ test("two picks that lead to one source: the second adds its words and is the sa
   assert.deepEqual([v.plan(other).picks.map((p) => p.state), v.words(other)], [["live", "same"], []]);
 });
 
-test("a source of the list that the analyst has muted is not picked: the next place, and with none the page and the phone say why", async () => {
+test("a source of the list that the analyst has muted is not picked, nor another place on its website, and the page and the phone say why", async () => {
   const w = pickWorld({ add: (s) => (s.adapter === "rss" ? { key: LISTED, result: "exists" } : { key: "src_synlist", result: "added" }) });
   subscribe(w.feed, "a00", LISTED, { start_at: iso(NOW - 9 * DAY), subscribed_at: iso(NOW - 9 * DAY) });
   w.env.DB.exec(`INSERT INTO source_prefs (source_key, action, updated_at) VALUES ('${LISTED}', 'mute', '${iso(NOW)}')`);
   const id = await w.follow();
   await w.apply(NOW + MIN);
-  assert.deepEqual([w.plan(id).picks.map((p) => [p.n, p.state, p.why]), w.holders().map((h) => h.source_key)], [[[1, "failed", "muted"], [2, "live", undefined]], ["src_synlist"]]);
+  assert.deepEqual([w.plan(id).picks.map((p) => [p.n, p.state, p.why]), w.search(id).state, w.holders()], [[[1, "failed", "muted"]], "nothing", []]);
   const v = pickWorld({ read: (s) => (s.adapter === "rss" ? { ok: true, items: posts() } : { ok: false, reason: "probe_failed" }), add: () => ({ key: LISTED, result: "exists" }) });
   subscribe(v.feed, "a00", LISTED, { start_at: iso(NOW - 9 * DAY), subscribed_at: iso(NOW - 9 * DAY) });
   v.env.DB.exec(`INSERT INTO source_prefs (source_key, action, updated_at) VALUES ('${LISTED}', 'mute', '${iso(NOW)}');

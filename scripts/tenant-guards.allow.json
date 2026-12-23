@@ -35,6 +35,7 @@
   "news_binding": {
     "added-upkeep.js": { "uses": 8 },
     "ask-apply.js": { "uses": 5 },
+    "ask-website.js": { "uses": 5 },
     "ask.js": { "uses": 10 },
     "auxiliary.js": { "uses": 22 },
     "brief-sections.js": { "uses": 2 },
