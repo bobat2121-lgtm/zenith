@@ -193,6 +193,9 @@ import { askPage, askRoute } from "./ask.js"; // ASK: the Ask tab's page (/p/ask
 import { askForm, askTick } from "./ask-send.js"; // ASK: POST /p/api/ask, and the tick that finishes a read
 import { askChange } from "./ask-change.js"; // ASK: POST /p/api/ask/change
 import { findTick } from "./ask-extend.js"; // ASK_EXTEND: the search for places with news like a sent article
+import { askAnswer, askTake, askTry } from "./ask-pick.js"; // ASK_EXTEND: the grading session picks where to find more
+import { pickTick } from "./ask-apply.js"; // ASK_EXTEND: what was picked is switched on
+import { lockRefusal } from "./ask-lock.js"; // ASK_LOCK: no grading call while a session picks (off by default)
 import { fileGrades } from "./ask-file.js"; // ASK_EXAMPLES: the analyst's grade on a sent article, filed as a correction
 import { withExamples } from "./ask-examples.js"; // ASK_EXAMPLES: examples and rules in the label routes
 import { removeLabel } from "./label-remove.js"; // LABEL_REMOVE: POST /v1/feedback/remove, /v1/aux/feedback/remove
@@ -301,6 +304,9 @@ export const ALLOW = {
   "POST /v1/admin/portal-code": ["admin"],         // One-time sign-in codes of an analyst's copy; 404 on any other Worker (portal-codes.js)
   "POST /v1/admin/logo": ["admin"],                 // Eclipse: approve one portal logo (logo-admin.js; table logos, migration 0047)
   "GET /v1/ask": ["app", "admin"],                  // ASK: the Ask tab's requests changed since a time, with their events; 404 while off (ask.js)
+  "POST /v1/ask/take": ["grader"],                  // ASK: requests for the grading session to pick a place for, under a lease; empty unless ASK_EXTEND is on (ask-pick.js)
+  "POST /v1/ask/try": ["grader"],                   // ASK: one numbered link of the sent page, read as a place
+  "POST /v1/ask/answer": ["grader"],                // ASK: the pick, checked by code
 };
 
 async function readJson(request) {
@@ -1205,6 +1211,8 @@ export default {
     const role = roleFor(request, env);
     if (!role) return json({ error: "unauthorized" }, 401);
     if (!allowed.includes(role)) return json({ error: "forbidden" }, 403);
+    const locked = await lockRefusal(env, role, routeKey); // ASK_LOCK: 409 locked while a session picks; off: no statement
+    if (locked) return locked;
     const refused = RUBRIC_ROUTES.has(routeKey) ? noRubric() : null; // 409 no_rubric, before any statement or claim
     if (refused) return refused;
     await loadAddedForPage(env); // a private copy's added sources, at most a minute old; the main Zenith: nothing
@@ -1351,6 +1359,9 @@ export default {
       case "POST /v1/admin/portal-code": return portalCodeRoute(request, env, who, { copy: copyId(env) }); // One-time sign-in codes: portal_codes only (portal-codes.js)
       case "POST /v1/admin/logo": return logoAdmin(env, await readJson(request), who); // Eclipse: writes the logos table only (logo-admin.js)
       case "GET /v1/ask": return askRoute(env, url, who); // ASK (read-only)
+      case "POST /v1/ask/take": return askTake(env, await readJson(request));
+      case "POST /v1/ask/try": return askTry(env, await readJson(request));
+      case "POST /v1/ask/answer": return askAnswer(env, await readJson(request));
     }
     return json({ error: "not found" }, 404);
   },
@@ -1361,7 +1372,7 @@ export default {
     if (!isReportCron(event.cron) && tickKind(event, env) === "minute") {
       if (minuteMode(env) === "off") return;
       ctx.waitUntil(feedPull(env).then(() => minuteTick(env, { tickStart: Date.now(), deps: MINUTE_DEPS })).then(() => undatedBack(env)).catch((e) => console.error("minute failed", e?.stack || e))
-        .then(() => askTick(env, { tickers: COVERED.tickers })).then(() => fileGrades(env, fileDeps(env))).then(() => findTick(env)));
+        .then(() => askTick(env, { tickers: COVERED.tickers })).then(() => fileGrades(env, fileDeps(env))).then(() => pickTick(env, { pushReady: () => pushReady(env) })).then(() => findTick(env)));
       return;
     }
     ctx.waitUntil((async () => {
@@ -1443,6 +1454,7 @@ export default {
       await opsWatchdog(env); // the alarm checker has gone silent (ops-alert.js); OPS_TOKEN unset, or a private copy: nothing
       // Phone alerts: the sweep, last on every tick as on minute ticks (GRADED above; push off: nothing).
       await callHook(GRADED, env, { now: tickStart });
+      await pickTick(env, { pushReady: () => pushReady(env) }); // ASK_EXTEND: the places that were picked (ask-apply.js; not on: no statement)
       await findTick(env); // ASK_EXTEND: after everything else, because it can take minutes (ask-extend.js; not on: no statement)
     })());
   },

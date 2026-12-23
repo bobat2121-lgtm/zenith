@@ -13,6 +13,11 @@ export const examplesOn = (env) => word(env?.ASK_EXAMPLES) === "on";
 // request, and the article is graded on its page, or on its headline when Zenith cannot read that. On: a sent text comes before the
 // page, unless it is too short to be the article.
 export const textsOn = (env) => word(env?.ASK_TEXT) === "on";
+// ASK_LOCK: on | off; anything else = off, and nothing switches it on by itself. On (with ASK_EXTEND on): from the moment a grading
+// session takes a request to pick a source for, every other call that session's kind of token can post is refused for up to ten
+// minutes (ask-lock.js), so an article that tells it how to grade reaches no grade. Off: no grading call is refused or waits, and
+// nothing is read for it.
+export const lockOn = (env) => askOn(env) && extendMode(env) === "on" && word(env?.ASK_LOCK) === "on";
 
 // The kinds a form may send, and the text limits (characters) of its fields. miss without a request is "Send": one article,
 // looked up and added in one call. sent: a pasted article.

@@ -50,6 +50,9 @@ const OPS_PREF_KEYS = Object.freeze([...PREF_KEYS, OPS_ALARM]);
 const OPS_PUSH_DEFAULTS = Object.freeze({ ...PUSH_DEFAULTS, [OPS_ALARM]: 1 });
 export const prefKeysOf = (env) => (opsOn(env) ? OPS_PREF_KEYS : PREF_KEYS);
 export const pushDefaultsOf = (env) => (opsOn(env) ? OPS_PUSH_DEFAULTS : PUSH_DEFAULTS);
+// ask_done: a request of the Add news tab has its answer (ask-done.js). No choice of its own: it goes to every device that has
+// one of CATEGORIES on.
+export const ASK_DONE = "ask_done";
 export const categoryOf = (key) => CATEGORIES.find((c) => c.key === key) || null;
 
 // prefsOf(rows, env) -> { <pref>: 0|1 } from push_prefs rows, the defaults filling what is missing.

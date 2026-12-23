@@ -29,7 +29,7 @@
 // grade never sends "New" for an item that was already on Latest.
 // Logs (written by the caller) carry counts only (and the push service's reason codes, counts.reasons): never an item,
 // a title, an endpoint, a key or a JWT.
-import { pushOn, allowedEndpoint, PUSH_SUBS_PER_ACTOR, OPS_ALARM } from "./push-routes.js";
+import { pushOn, allowedEndpoint, PUSH_SUBS_PER_ACTOR, OPS_ALARM, ASK_DONE } from "./push-routes.js";
 import { sendPush, vapidKeysMatch, validSubject } from "./webpush.js";
 import { feedQuery } from "./portal-feed.js";
 import {
@@ -365,7 +365,7 @@ async function sendDue(env, devices, { fetchImpl, counts, clock, sendCap, over, 
       if (hit && hit.status === "pending") { await run(env, SQL.free, iso(clock()), a.id, lease); counts.deferred++; continue; }
       if (hit) { await run(env, SQL.fold, hit.id, a.id, lease); counts.folded++; continue; }
     }
-    const targets = devices.filter((d) => d.prefs[a.category] === 1 && String(d.created_at) <= String(a.created_at));
+    const targets = devices.filter((d) => (a.category === ASK_DONE ? CATEGORIES.some((c) => d.prefs[c.key] === 1) : d.prefs[a.category] === 1) && String(d.created_at) <= String(a.created_at));
     const missing = targets.map((d) => d.id).filter((id) => !subCache.has(id));
     if (missing.length) {
       for (const id of missing) subCache.set(id, null);
@@ -400,7 +400,7 @@ async function sendDue(env, devices, { fetchImpl, counts, clock, sendCap, over, 
       }
       budget--;
       const payload = JSON.parse((d.prefs[SHOW_SCORE] === 1 && a.payload_score) || a.payload);
-      const status = await sendOne(env, sub, payload, { fetchImpl, now: clock(), topic: a.category === OPS_ALARM ? opsTopic(a.item_id) : topicOf(a.category, a.item_id), counts });
+      const status = await sendOne(env, sub, payload, { fetchImpl, now: clock(), topic: a.category === OPS_ALARM ? opsTopic(a.item_id) : a.category === ASK_DONE ? `ask${Number(a.item_id)}` : topicOf(a.category, a.item_id), counts });
       await run(env, SQL.sent, status, iso(clock()), a.id, d.id);
       day.set(d.id, (day.get(d.id) || 0) + 1);
     }

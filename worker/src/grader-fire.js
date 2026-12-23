@@ -47,6 +47,7 @@ import { HELD_SQL, routeNamedOn, LEASE_MINUTES, MAX_ATTEMPTS } from "./lib.js";
 import { BILL_HOLD_SQL, HOLD_MINUTES } from "./bill-lines.js";
 import { isWideNetSource, recordCounterpartyKeys, coverageProgramKeys } from "./records.js";
 import { onList } from "./source-lists.js";
+import { lockedUntil } from "./ask-lock.js";
 import { postFire, FIRE_URL_RE } from "./earnings-fire.js";
 import { minuteMode } from "./minute-tick.js";
 import { auxTextHoldSql, auxStubHoldSql, STUB_READ_HOLD_MINUTES } from "./claimable.js";
@@ -245,6 +246,8 @@ export function decide(st, now, caps = { per_hour: PER_HOUR, per_day: PER_DAY },
 export async function graderFireTick(env, { now = Date.now(), fetchImpl = fetch, timeoutMs, sql } = {}) {
   const mode = fireMode(env);
   if (mode === "off") return { ran: false };
+  // ASK_LOCK (off by default): while a session picks a source nothing is started and nothing recorded; the next tick looks again.
+  if (await lockedUntil(env, now)) return { ran: true, mode, action: "wait", why: "ask_lock", changed: false };
   const db = env.DB;
   const iso = (ms) => new Date(ms).toISOString();
   const opts = stateOpts(env);

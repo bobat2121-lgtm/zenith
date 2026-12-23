@@ -13,6 +13,7 @@
 //   testPlaces   has the feed read each place once (FEED.test) and keeps what it found in ask_tested, one row per place. A
 //                place that could not be read yet is asked again later; one that cannot be read, once a week.
 //   findStep     both, a little at a time: one call per tick until its answer is no longer "finding".
+//   linksOn, placeAt, tryPlace   for a request that is with a grading session: the links of the sent page, and one of them read as a place.
 //   readAgain    for a place without dates, shortly before it is switched on: whether its addresses hold still.
 //
 // What goes into an address: names of companies on file, and words that stand on the article's own public page. A text
@@ -264,6 +265,15 @@ const isWordpress = (html) => /\/wp-(?:content|includes|json)\//.test(String(htm
 const DATED = /^(?:\d{1,4}|\d{1,2}(?:st|nd|rd|th)|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)$/i;
 const NEWS_PATH = /\/(?:news|newsroom|press|press-releases?|news-releases?|media(?:-center|-room)?|announcements?|investors?\/news)(?:\/|$)/i;
 
+// Whose website a page is: a company on file, an agency, or a publisher. companies: those the article names.
+function ownerOf(host, html, companies) {
+  const named = metaOf(html, "og:site_name"), said = named || host.replace(/^www\./, "");
+  const company = companies.find((c) => isOwnSite(host, c, named));
+  if (company) return { name: company.name, entity: company.entity, status_label: company.status, lane: company.ticker ? "aux_fast" : "aux_public" };
+  if (isGov(host)) { const agency = AGENCIES.find(([, , domain]) => onHost(host, domain))?.[1] ?? said; return { name: agency, entity: entityFor(agency).entity_key, status_label: "program", lane: "program", official: 1 }; }
+  return { name: said, entity: entityFor(said).entity_key, status_label: "media", lane: "aux_public" };
+}
+
 // article: { url or null, title, text }.
 // options: fetchImpl; sec with filers [{ name, cik }], companies the text names whose SEC number is known.
 // -> { places: [{ step, source, host, status_label, official }], refused: [{ endpoint, why }] }
@@ -304,21 +314,12 @@ export async function findPlaces(article, { fetchImpl = fetch, sec = false, file
     return gave;
   };
 
-  // Whose website a page is: a company on file, an agency, or a publisher.
-  const ownerOf = (host, html) => {
-    const named = metaOf(html, "og:site_name"), said = named || host.replace(/^www\./, "");
-    const company = companies.find((c) => isOwnSite(host, c, named));
-    if (company) return { name: company.name, entity: company.entity, status_label: company.status, lane: company.ticker ? "aux_fast" : "aux_public" };
-    if (isGov(host)) { const agency = AGENCIES.find(([, , domain]) => onHost(host, domain))?.[1] ?? said; return { name: agency, entity: entityFor(agency).entity_key, status_label: "program", lane: "program", official: 1 }; }
-    return { name: said, entity: entityFor(said).entity_key, status_label: "media", lane: "aux_public" };
-  };
-
   // Search, section, site and list of one website. step: what they are called instead (original).
   const website = async (at, step = null) => {
     const u = new URL(at.url), front = `${u.origin}/`;
     // The front page, unless it leads to another website.
     const frontPage = async () => { const home = await reader.page(front); return home && site(new URL(home.url).hostname) === site(u.hostname) ? home : null; };
-    const html = at.html || ((await frontPage())?.html ?? ""), owner = ownerOf(u.hostname, html), wordpress = isWordpress(html);
+    const html = at.html || ((await frontPage())?.html ?? ""), owner = ownerOf(u.hostname, html, companies), wordpress = isWordpress(html);
     const own = ownAddress(at), parts = partsOf(own);
     // A feed under the article's own address holds what readers wrote about it.
     const under = [parts, partsOf(u)].filter((p) => p.length).map((p) => `/${p.join("/")}/`);
@@ -389,6 +390,10 @@ export const TESTED_SQL = Object.freeze({
   used: "SELECT pick_no FROM ask_extend WHERE request_id = ?1",
   keep: "UPDATE ask_extend SET pick_no = MAX(COALESCE(pick_no, 0), ?2) WHERE request_id = ?1",
   drop: "DELETE FROM ask_tested WHERE request_id = ?1 AND n IN (SELECT value FROM json_each(?2))",
+  // A link a session asked for.
+  tryOne: `INSERT INTO ask_tested (request_id, n, source_json, result, next_at)
+    SELECT ?1, MAX(COALESCE((SELECT MAX(n) FROM ask_tested WHERE request_id = ?1), 0), COALESCE((SELECT pick_no FROM ask_extend WHERE request_id = ?1), 0)) + 1, ?2, 'wait', ?3
+     WHERE MAX(COALESCE((SELECT MAX(n) FROM ask_tested WHERE request_id = ?1), 0), COALESCE((SELECT pick_no FROM ask_extend WHERE request_id = ?1), 0)) < ?4 RETURNING n`,
   add: "INSERT INTO ask_tested (request_id, n, source_json, result, next_at) VALUES (?1, ?2, ?3, 'wait', ?4)",
   // The addresses are those of the first good read, also after a later one. A place given up on starts anew.
   // A request that was cancelled, or whose search was closed, while its place was read keeps no posts.
@@ -519,4 +524,52 @@ export async function readAgain(env, requestId, n, { now = Date.now() } = {}) {
   const busy = fresh >= 2;
   if (busy) await env.DB.prepare("UPDATE ask_tested SET posts_a_day = ?3 WHERE request_id = ?1 AND n = ?2").bind(requestId, n, BUSY_A_DAY + 1).run();
   return { ok: true, busy };
+}
+
+// --- A link of the sent page --------------------------------------------------------------------------------------------
+// While a request is with a grading session, that session may have a few links of the sent page read as places too, by their numbers.
+export const LINKS_MAX = 40;
+const looksLikeArticle = (u) => { const last = u.pathname.split("/").filter(Boolean).at(-1) ?? ""; return last.split("-").length > 4 || /\d{4,}/.test(last); };
+// The links of the article's page that could be a place, in the page's order: [{ url, text }]. No page: none.
+export async function linksOn(address, { fetchImpl = fetch } = {}) {
+  if (!address || !safeHttpsUrl(address)) return [];
+  const page = await politeReader({ fetchImpl }).page(address);
+  if (!page) return [];
+  const here = canonUrl(page.url), seen = new Set([here]), out = [];
+  for (const { url, text } of linksOf(page)) {
+    url.hash = "";
+    const key = canonUrl(url.href);
+    if (seen.has(key) || !text || url.href.length > ENDPOINT_CHARS || isCommentFeed(url.href, text)) continue;
+    seen.add(key);
+    const rank = (NEWS_PATH.test(url.pathname) ? 3 : 0) + (/\/(?:tag|category|topics?|section)\//.test(url.pathname) ? 2 : 0) + (site(url.hostname) !== site(new URL(page.url).hostname) ? 1 : 0) - (looksLikeArticle(url) ? 3 : 0);
+    out.push({ url: url.href, text: text.slice(0, 100), rank, at: out.length });
+  }
+  return out.sort((a, b) => b.rank - a.rank || a.at - b.at).slice(0, LINKS_MAX).sort((a, b) => a.at - b.at).map(({ url, text }) => ({ url, text }));
+}
+
+// What a link leads to, as a place: the first feed its page names, else the page itself as a list. -> { place } or { why }, why as
+// in findPlaces, or "http" when it gives no page now.
+export async function placeAt(url, article, { fetchImpl = fetch } = {}) {
+  const r = await politeReader({ fetchImpl }).visit(url);
+  if (r.status !== "ok") return { why: r.status === "error" ? "http" : r.status };
+  const at = new URL(r.url), companies = companiesIn(`${article.title ?? ""}\n${article.text ?? ""}`), feed = /^\s*(?:<\?xml[^>]*>\s*)?(?:<!--[\s\S]{0,2000}?-->\s*)?<(?:rss|feed|rdf:RDF)\b/i.test(r.html);
+  at.hash = "";
+  if (at.href.length > ENDPOINT_CHARS) return { why: "too_long" };
+  const { lane, status_label, official = 0, name, entity } = ownerOf(at.hostname, feed ? "" : r.html, companies), found = feed ? null : feedsOf(r)[0];
+  const source = { adapter: feed || found ? "rss" : "html", endpoint: feed ? at.href : found?.url ?? at.href, config: feed || found ? {} : { linkPrefix: `${at.origin}${at.pathname.replace(/\/?$/, "/")}` },
+    name: String(name).slice(0, NAME_CHARS), entity, ticker: null, lane };
+  if (found) { const f = await politeReader({ fetchImpl }).visit(found.url); if (["robots", "redirect", "budget"].includes(f.status) || site(new URL(f.url).hostname) !== site(at.hostname)) return { why: f.status === "ok" ? "other_website" : f.status }; source.endpoint = f.url; }
+  return { place: { step: "link", host: new URL(source.endpoint).hostname, status_label, official, source } };
+}
+
+const samePlace = (a, b) => a.adapter === b.adapter && a.endpoint === b.endpoint;
+// Reads one link as a place of the request, under the next free number. -> { n, result }, or null when no number is left.
+export async function tryPlace(env, requestId, place, article, { now = Date.now() } = {}) {
+  const db = env.DB, of = article.url ? canonUrl(article.url) : "", rows = await placesOf(env, requestId);
+  const had = rows.find((r) => samePlace(JSON.parse(r.source_json).source, place.source));
+  if (had) return { n: had.n, result: had.result };
+  const made = await db.prepare(TESTED_SQL.tryOne).bind(requestId, JSON.stringify({ ...place, of }), nowIso(now), NUMBERS_MAX).first();
+  if (!made) return null;
+  const row = (await placesOf(env, requestId)).find((r) => r.n === made.n);
+  return { n: made.n, result: await testPlace(env, requestId, row, article, now) };
 }

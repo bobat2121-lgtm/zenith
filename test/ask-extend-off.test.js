@@ -1,4 +1,4 @@
-// While ASK_EXTEND is not on, the finder and the lists of added sources change nothing: one made-up day (helpers/day.js) on this
+// While ASK_EXTEND is not on, the finder, the pick and the lists of added sources change nothing: one made-up day (helpers/day.js) on this
 // Worker, and on the same Worker with every call of theirs taken out of index.js.
 //   the main Zenith   the same statements in the same order, answers, pages, log lines, requests to websites and rows; and all of it
 //                     also on a database that never got their tables
@@ -17,15 +17,17 @@ const AUX = (await import("../worker/src/aux-sources.json", { with: { type: "jso
 const OWN = Object.keys(COVERED.sources).find((k) => !k.startsWith("edgar_"));
 const OTHER = Object.keys(AUX.sources).find((k) => !COVERED.sources[k] && !COVERED.counterparty[k] && AUX.sources[k].status === "private" && !AUX.sources[k].coverage_subject);
 const NEWS = [[OWN, "TST old release", 60], [OTHER, "A made-up kite of long ago", 60], [OWN, "TST opens a crane works"], [OTHER, "A made-up kite company hires a pilot"]];
-const TABLES = ["added_sources", "source_holders", "ask_words", "ask_tested"], THEIRS = new RegExp(`\\b(?:${TABLES.join("|")}|tick_lease:ask_find|added_left_nm)\\b`);
+const TABLES = ["added_sources", "source_holders", "ask_words", "ask_tested"], THEIRS = new RegExp(`\\b(?:${TABLES.join("|")}|tick_lease:ask_(?:find|pick)|ask_lock_until|ask_silent_at|added_left_nm)\\b`);
 
 // Each call of theirs in index.js, taken out. One that is not found, or a new one, fails here.
-const CALLS = [["async function portalRequest", null], [".then(() => undatedBack(env))", ""], [".then(() => findTick(env))", ""], ["      await compareWithFeed(env);", ""], ["      await undatedBack(env);", ""], ["      await findTick(env);", ""]];
+const CALLS = [["async function portalRequest", null], [".then(() => undatedBack(env))", ""], [".then(() => findTick(env))", ""], [".then(() => pickTick(env, { pushReady: () => pushReady(env) }))", ""], ["      await pickTick(env, { pushReady: () => pushReady(env) });", ""],
+  ["    const locked = await lockRefusal(env, role, routeKey);", ""], ["    if (locked) return locked;", ""], ['case "POST /v1/ask/take": return askTake(env, await readJson(request));', ""], ['case "POST /v1/ask/try": return askTry(env, await readJson(request));', ""], ['case "POST /v1/ask/answer": return askAnswer(env, await readJson(request));', ""],
+  ["      await compareWithFeed(env);", ""], ["      await undatedBack(env);", ""], ["      await findTick(env);", ""]];
 function without(f, code) {
   if (f !== "index.js") return code;
   let out = code.replace(/await loadAddedForPage\(env\);/g, "");
   for (const [from, to] of CALLS) { assert.equal(out.split(from).length, 2, from); if (to !== null) out = out.replace(from, to); }
-  assert.doesNotMatch(out.replace(/^import .*$/gm, ""), /\b(?:loadAdded\w*|compareWithFeed|undatedBack|findTick)\(/);
+  assert.doesNotMatch(out.replace(/^import .*$/gm, ""), /\b(?:loadAdded\w*|compareWithFeed|undatedBack|findTick|pickTick|lockRefusal|askTake|askTry|askAnswer)\(/);
   return out;
 }
 const asCopy = (f, code) => (f === "copy-id.generated.js" ? code.replace("BUILD_COPY_ID = null", 'BUILD_COPY_ID = "a00"') : code);

@@ -60,7 +60,7 @@ async function addTo(ctx, r, body) {
         text_origin = CASE WHEN ?7 = 1 THEN 'pasted' ELSE text_origin END, read_state = 'reading', read_tries = 1, updated_at = ?8 WHERE id = ?1 AND cancelled_at IS NULL`)
       .bind(r.id, fresh.title ? f.title : null, fresh.link ? url : null, key, set ? 1 : 0, to === "OTHER" ? null : to, fresh.text ? 1 : 0, at),
     // With a link the search for more like it starts again: without one there was no website to look at.
-    ...(fresh.link && extendMode(ctx.env) === "on" ? [db.prepare("UPDATE ask_extend SET state = 'finding', made_at = ?2, tries = 0, lease_run = NULL, next_at = NULL WHERE request_id = ?1 AND state IN ('finding','waiting','nothing','ready')").bind(r.id, at)] : []),
+    ...(fresh.link && extendMode(ctx.env) === "on" ? [db.prepare("UPDATE ask_extend SET state = 'finding', made_at = ?2, tries = 0, lease_run = NULL, next_at = NULL, answer_json = NULL WHERE request_id = ?1 AND state IN ('finding','waiting','nothing','ready')").bind(r.id, at)] : []),
     ...(fresh.text ? [textStmt(db, r.id, f.input, sha)] : file ? [markPdf(db, r.id)] : []),
     event(ctx, r.id, "added_to", Object.fromEntries(Object.entries(fresh).filter(([, v]) => v).map(([k]) => [k, true]))),
   ]);
@@ -177,7 +177,7 @@ async function findMore(ctx, r) {
   const ended = a && mode === "on" && open?.state === "undone" && await db.prepare("SELECT 1 AS x FROM ask_extend WHERE request_id = ?1 AND state = 'undone'").bind(r.id).first();
   await db.batch([
     db.prepare("UPDATE ask_requests SET keep_finding = 1, updated_at = ?2 WHERE id = ?1").bind(r.id, at),
-    ...(!a || mode !== "on" ? [] : open?.state === "low" ? [db.prepare("UPDATE ask_extend SET state = 'finding', made_at = ?2, tries = 0, next_at = NULL, say_after = NULL WHERE request_id = ?1 AND state = 'low'").bind(open.request_id, at)]
+    ...(!a || mode !== "on" ? [] : open?.state === "low" ? [db.prepare("UPDATE ask_extend SET state = 'finding', made_at = ?2, tries = 0, next_at = NULL, say_after = NULL, answer_json = NULL WHERE request_id = ?1 AND state = 'low'").bind(open.request_id, at)]
       : ended ? [
         db.prepare(`UPDATE ask_extend SET state = 'finding', made_at = ?2, tries = 0, next_at = NULL, say_after = NULL, lease_run = NULL, lease_until = NULL, answer_json = NULL, done_json = NULL,
             pick_no = MAX(COALESCE(pick_no, 0), (SELECT COALESCE(MAX(n), 0) FROM ask_tested WHERE request_id = ?1)) WHERE request_id = ?1 AND state = 'undone'`).bind(r.id, at),

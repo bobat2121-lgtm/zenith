@@ -40,7 +40,7 @@ export function searchFollows(db, a, was, is, at) {
   return [isNoise(is)
     ? db.prepare(`UPDATE ask_extend SET state = 'low', lease_run = NULL, lease_until = NULL, next_at = NULL
         WHERE request_id IN ${about("?1", "?2")} AND state IN ('finding','ready','leased','applying','waiting','nothing')`).bind(a.pipeline, a.item_id)
-    : db.prepare(`UPDATE ask_extend SET state = 'finding', made_at = ?3, tries = 0, next_at = NULL, say_after = NULL
+    : db.prepare(`UPDATE ask_extend SET state = 'finding', made_at = ?3, tries = 0, next_at = NULL, say_after = NULL, answer_json = NULL
         WHERE request_id IN ${about("?1", "?2")} AND state = 'low'`).bind(a.pipeline, a.item_id, at)];
 }
 // The article's search ends (cancel): closed, and no other request about the article starts it again by itself. One that is live
