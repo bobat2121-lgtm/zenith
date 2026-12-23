@@ -294,9 +294,9 @@ export async function findPlaces(article, { fetchImpl = fetch, sec = false, file
     const home = host ? await reader.page(`https://${host}/`) : null;
     if (!home) continue;
     const owner = { name: c.name, entity: c.entity, status_label: c.status, lane: c.ticker ? "aux_fast" : "aux_public" }, feeds = feedsOf(home);
-    const news = linksOf(home).find((l) => site(l.url.hostname) === site(host) && NEWS_PATH.test(l.url.pathname))?.url;
+    const press = linksOf(home).find((l) => site(l.url.hostname) === site(host) && NEWS_PATH.test(l.url.pathname))?.url;
     if (feeds.length) await put("company", { ...owner, endpoint: feeds[0].url });
-    else if (news) { const list = `${news.origin}${news.pathname.replace(/\/?$/, "/")}`; await put("company", { ...owner, adapter: "html", endpoint: news.href, config: { linkPrefix: list } }); }
+    else if (press) { const list = `${press.origin}${press.pathname.replace(/\/?$/, "/")}`; await put("company", { ...owner, adapter: "html", endpoint: press.href, config: { linkPrefix: list } }); }
   }
   return { places, refused };
 }
@@ -385,7 +385,7 @@ export async function testPlaces(env, requestId, article, { now = Date.now(), cl
 // hold up the ones that were read. next_at: the next read, if any.
 export function stateOf(rows) {
   const ok = rows.filter((r) => r.result === "ok").length, waits = rows.filter((r) => r.result === "wait" && !(ok && r.tries >= WAITS_MAX));
-  const state = waits.length ? (waits.every((r) => r.reason === "hold") ? "waiting" : "finding") : ok ? "ready" : "nothing";
+  const state = waits.length ? (waits.some((r) => r.reason === "hold") && waits.every((r) => r.reason === "hold" || !r.reason) ? "waiting" : "finding") : ok ? "ready" : "nothing";
   return { state, ok, next_at: rows.map((r) => r.next_at).filter(Boolean).sort()[0] ?? null };
 }
 
