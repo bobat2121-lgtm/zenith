@@ -20,6 +20,7 @@ import { BATCH, MAX_BATCHES, newsRows, newsRowsByIds, feedFields, getMeta, setMe
   coverageOwner, storedOwner, decideOnce, NOT_NAMED, markMirror } from "./ingest.js";
 import { routeNamedOn, namedTickers, nameText } from "./own-names.js";
 import { isOfficialRecord, tagLastSql, tagLastProbe, wideNetListSql } from "./records.js";
+import { claimLastKeys, loadAdded, missesWords, onList } from "./source-lists.js"; // the sources a private copy added by itself
 import { budgetSettings, fastPathCounter } from "./budget.js";
 // INTAKE_STALE_LINE, INTAKE_DEFAULTS: the 21-day late line and the no-ceiling budget values (intake-gates.js).
 import { gateEnv, staleLineOn } from "./intake-gates.js";
@@ -112,6 +113,7 @@ const STATS_ENTITY_DAYS = 30;
 // Muted sources (Z7, tuning.js): their new rows are stored skipped, as
 // 'muted_source', so the grader never spends on them.
 export const AUX_CS_DONE = "done";
+export const OWN_WORDS = "own_words";
 const COUNTERPARTY = COVERED.counterparty || {};
 
 // ASK: the requests whose grade has landed are closed at the end of every ingest, a failed news read included (settleAsk
@@ -122,6 +124,7 @@ export async function ingestAux(env) {
 
 async function ingestNews(env) {
   markMirror(env);
+  await loadAdded(env); // a copy's added sources, read fresh; a failure leaves this ingest out and its cursor where it is
   const db = env.DB;
   const news = env.NEWS;
   const stored = await getMeta(db, "aux_nm_cursor");
@@ -354,7 +357,9 @@ async function storeAuxRows(db, news, routed, { cursor, hi, now, muted, fastCap,
   // Only http(s) links are ever shown in the feed. Precedence: bad_url, the
   // arrival gate, a muted source, then (phase 2) story_dup. The gate's skip
   // reason never depends on the fast-path cap.
-  const skipOf = (r, gate) => (!isHttpUrl(r.url) ? "bad_url" : gate.reason || (muted.has(r.source_key) ? "muted_source" : null));
+  // OWN_WORDS: an added source whose every holder asked for words, and the row holds none of them (source-lists.js). Only here:
+  // a row that names a covered company is on Coverage, whatever its words.
+  const skipOf = (r, gate) => (!isHttpUrl(r.url) ? "bad_url" : gate.reason || (muted.has(r.source_key) ? "muted_source" : missesWords(r) ? OWN_WORDS : null));
   const pipeOf = (route) => route.gate_pipeline || "aux";
   // Phase 2: exact-key story dedup (story.js), scoped by entity, with the
   // URL key. Rows skipped on arrival, and rows a catch-up finds already
@@ -453,8 +458,8 @@ export const AUX_CLAIM_COVERAGE_SQL = `SELECT a.id AS item_id, c.state, c.skip_r
 // isWideNetSource, keyed on the catalog flags) come after every other claimable
 // row, in the claim and in the answer. Only when the probe finds one: a queue
 // with none claims with today's exact text. null: no wide-net key in the
-// catalog, no probe.
-const TAG_LAST = tagLastSql("i.source_key");
+// catalog, no probe. The news sites a private copy added by itself
+// (source-lists.js) come last in the same way.
 // The wide-net keys as an SQL list (the probe; the feed's duplicate guard, dup-fold.js target_wide); null for none.
 const WIDE_LIST = wideNetListSql();
 
@@ -470,13 +475,15 @@ const WIDE_LIST = wideNetListSql();
 // claim could take one. It seeks aux_items_source (source_key, state) with a
 // redundant state IN, so it never reads every stored wide-net row (INDEXED BY, as
 // index.js's probe; without the index it fails and the claim keeps today's text).
-const tagProbeSql = (show) => TAG_LAST && `SELECT 1 AS x FROM aux_items i INDEXED BY aux_items_source WHERE i.source_key IN ${WIDE_LIST} AND i.state IN ('pending','claimed')
+const tagProbeSql = (show, keys) => `SELECT 1 AS x FROM aux_items i INDEXED BY aux_items_source WHERE i.source_key IN ${wideNetListSql(keys)} AND i.state IN ('pending','claimed')
                       AND (i.state='pending' OR (i.state='claimed' AND i.claimed_until < ?1))
                       AND NOT ${HELD_SQL("i.")}
                       AND NOT (i.source_key = 'wargov_contracts' AND i.excerpt_status IS NULL AND i.nm_first_seen > ?2)${show ? `
                       AND NOT ${textHoldSql("i.", "?3")}` : ""} LIMIT 1`;
-const TAG_PROBE_SQL = tagProbeSql(false);
-const TAG_PROBE_SHOW_SQL = tagProbeSql(true);
+const claimLast = onList(() => {
+  const keys = claimLastKeys(), last = tagLastSql("i.source_key", keys);
+  return { last, probe: last && tagProbeSql(false, keys), probeShow: last && tagProbeSql(true, keys) };
+});
 
 // ROUTE_NAMED: the moved rows whose regrade failed MAX_ATTEMPTS times keep their carried grade (auxClaim).
 export const CARRIED_GIVE_UP_SQL = `UPDATE aux_items SET state = 'graded', claim_id = NULL, claimed_until = NULL
@@ -510,11 +517,12 @@ export async function auxClaim(env, body) {
   const holdFrom = nowIso(Date.now() - AUX_TEXT_HOLD_MINUTES * 60_000);
   const wargovFrom = nowIso(Date.now() - WARGOV_HOLD_MINUTES * 60_000);
   // Phase 5 (wide net): wide-net rows last, only when the claim could take one.
-  const probed = await tagLastProbe(env.DB, show ? TAG_PROBE_SHOW_SQL : TAG_PROBE_SQL, [now, wargovFrom, ...(show ? [holdFrom] : [])]);
+  const { last, probe, probeShow } = claimLast();
+  const probed = await tagLastProbe(env.DB, show ? probeShow : probe, [now, wargovFrom, ...(show ? [holdFrom] : [])]);
   // ROUTE_NAMED (switch on): fresh coverage subjects first, and the stub-read hold. Off: today's text.
   const named = routeNamedOn(env);
   const claimOrder = named ? CLAIM_ORDER_NAMED : CLAIM_ORDER;
-  const order = probed ? `${TAG_LAST}, ${claimOrder}` : claimOrder;
+  const order = probed ? `${last}, ${claimOrder}` : claimOrder;
   const stubFrom = nowIso(Date.now() - STUB_READ_HOLD_MINUTES * 60_000);
   await env.DB.prepare(
     `UPDATE aux_items SET state='claimed', claim_id=?2, claimed_until=?3, attempts=attempts+1

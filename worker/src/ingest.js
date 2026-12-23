@@ -16,6 +16,7 @@ import COVERED from "./covered.json";
 import AUX from "./aux-sources.json";
 import { MATCH, COVERED_NAMES } from "./rubric.generated.js";
 import { copyId } from "./copy-guard.js";
+import { loadAdded, onList } from "./source-lists.js"; // the sources a private copy added by itself
 import { nowIso, isHttpUrl, routeCounterparty, phraseRegex, chunk, isArchiveCandidate, archiveGroupKey, archiveSeedGroups, arrivalGate, isSecItem } from "./lib.js";
 import { feedText, pdfLinkIn, isDocumentTitle, EXCERPT_CHARS } from "./excerpt.js";
 import { textClass, visibleBudgets } from "./text-class.js";
@@ -41,9 +42,9 @@ const BACKFILL_DAYS = 30;
 const COUNTERPARTY = COVERED.counterparty || {};
 // Filtered in code, not with SQL IN (...): D1 allows at most 100 bound
 // parameters per query and there are ~150 source keys.
-const SOURCE_KEYS = new Set([...Object.keys(COVERED.sources), ...Object.keys(COUNTERPARTY)]);
+const sourceKeys = onList(() => new Set([...Object.keys(COVERED.sources), ...Object.keys(COUNTERPARTY)]));
 // Whether this build's catalog lists a source for either pipeline (feed-pull.js counts those it does not).
-export const inCatalog = (key) => SOURCE_KEYS.has(key) || Object.prototype.hasOwnProperty.call(AUX.sources, key);
+export const inCatalog = (key) => sourceKeys().has(key) || Object.prototype.hasOwnProperty.call(AUX.sources, key);
 
 // Whether news-monitor-db has items.body, per NEWS binding in this isolate: a
 // yes is kept, a no is checked again after BODY_RECHECK_MS (the column arrives
@@ -451,6 +452,7 @@ export function routeFor(r, cp, match = MATCH, media = MEDIA_MATCH, aux) {
 // traceUnrouted never throws (intake-trace.js), so the loop's own error propagates unchanged.
 export async function ingest(env) {
   markMirror(env);
+  await loadAdded(env); // a copy's added sources, read fresh; a failure leaves this ingest out and its cursor where it is
   const trace = traceOn(env) ? newTally(env) : null;
   let out, unrouted = 0;
   try {
@@ -486,7 +488,7 @@ async function ingestWindows(env, trace) {
       .bind(cursor, BATCH).first();
     if (!win || win.hi == null) break;
     const scannedRows = await newsRows(news, cursor, win.hi); // INTAKE_TRACE: the whole window, before the source filter
-    const rows = scannedRows.filter((r) => SOURCE_KEYS.has(r.source_key));
+    const rows = scannedRows.filter((r) => sourceKeys().has(r.source_key));
     const now = nowIso();
     const stmts = [];
     const routed = rows.map((r) => ({ r, route: routeRow(r, { on }) })).filter((x) => x.route?.ticker);

@@ -422,10 +422,10 @@ test("R8: sourceClass on the bundled maps uses records.js isRecordSource; one is
 });
 
 // --- R9 -----------------------------------------------------------------------------------------
-test("R9: relations.js imports only its six modules, never names CANDIDATE_ or NEWS, makes no fetch and reaches no Discord file", () => {
+test("R9: relations.js imports only its seven modules, never names CANDIDATE_ or NEWS, makes no fetch and reaches no Discord file", () => {
   const text = readFileSync(new URL("relations.js", SRC), "utf8");
   const imports = [...text.matchAll(/^\s*import\s[^;]*?from\s+"([^"]+)"/gm)].map((m) => m[1]).sort();
-  assert.deepEqual(imports, ["./aux-sources.json", "./covered.json", "./lib.js", "./records.js", "./relations.generated.js", "./rubric.generated.js"]);
+  assert.deepEqual(imports, ["./aux-sources.json", "./covered.json", "./lib.js", "./records.js", "./relations.generated.js", "./rubric.generated.js", "./source-lists.js"]);
   assert.doesNotMatch(text, /CANDIDATE_/);
   assert.doesNotMatch(text, /\bNEWS\b/);
   assert.doesNotMatch(text, /\bfetch\(/);

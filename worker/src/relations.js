@@ -16,6 +16,7 @@ import AUX from "./aux-sources.json";
 import { MATCH, INDUSTRY } from "./rubric.generated.js";
 import { phraseRegex, NOT_OWN_NEWS_ROLES } from "./lib.js";
 import { isRecordSource } from "./records.js";
+import { onList } from "./source-lists.js";
 
 const own = (obj, key) => Object.prototype.hasOwnProperty.call(obj || {}, key);
 const DIRECTIONS = new Set(["-", "+", "±"]);
@@ -257,11 +258,11 @@ function build(deps) {
   };
 }
 
-let cached = null;
-// Built once per isolate from the bundles; `deps` injects synthetic maps in
+const bundled = onList(() => build({}));
+// Built once per isolate from the bundles, and again when a copy added a source; `deps` injects synthetic maps in
 // tests ({ relations, version, covered, aux, match, industry, isRecordSource })
 // and is never cached. Callers `await` it (phase 4 makes it async).
 export function loadRelations(deps = {}) {
   if (deps && Object.keys(deps).length) return build(deps);
-  return (cached ??= build({}));
+  return bundled();
 }

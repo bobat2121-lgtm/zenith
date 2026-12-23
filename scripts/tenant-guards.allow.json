@@ -25,6 +25,7 @@
     "reroute-named.js",
     "search.js",
     "sec-parties.js",
+    "source-lists.js",
     "story.js",
     "tagger.js",
     "text-class.js",

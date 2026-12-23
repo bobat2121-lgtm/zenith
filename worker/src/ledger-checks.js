@@ -618,7 +618,7 @@ async function valveCheck(c, pipe) {
 // neither tab: no aux row an hour after the stub was stored, or an aux row skipped for a reason other than the ones
 // the row would have had on Coverage too. Counted by the aux row's skip reason ('no_aux_row' when none). Warn, never red.
 export const NAMED_VALVE_DAYS = 14;
-export const NAMED_VALVE_OK_REASONS = Object.freeze(["muted_source", "bad_url", "story_dup", "archive_seed", "undated_burst"]);
+export const NAMED_VALVE_OK_REASONS = Object.freeze(["muted_source", "bad_url", "story_dup", "archive_seed", "undated_burst", "own_words"]);
 export const NAMED_VALVE_SQL = `SELECT COALESCE(a.skip_reason, CASE WHEN a.id IS NULL THEN 'no_aux_row' ELSE 'skipped' END) AS k, COUNT(*) AS n
   FROM items c LEFT JOIN aux_items a ON a.nm_rowid = c.nm_rowid
  WHERE c.state = 'skipped' AND c.skip_reason = 'not_named' AND c.nm_first_seen >= ?1
