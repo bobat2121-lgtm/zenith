@@ -5,7 +5,8 @@
 //   compareWithFeed   the full tick. The copy's own state and the feed's can part, after a restore, a rollback or a call
 //                     that got lost. Live here and paused there: started again. Live here and gone there, in an answer that
 //                     was asked for after it went live: marked stopped, so no page says it is still read. Stopped here and
-//                     still delivered there: removed there.
+//                     still delivered there: removed there. Not while rollback.mjs has paused them for an older version
+//                     (meta HOLD_KEY, a time that passes by itself).
 //   undatedBack       every tick. The intake parks five or more undated rows of one poll, because it cannot tell an archive
 //                     from news. For an added source something more is known, so for a day some of them go back in the queue:
 //                       first poll    an address that was not on the page when the request was sent (ask_tested) is news;
@@ -15,7 +16,7 @@
 // requeueWords is for a change of words: the left-out rows that pass now, of the last WORDS_BACK_DAYS days.
 import { nowIso, chunk } from "./lib.js";
 import { copyId } from "./copy-guard.js";
-import { newsRowsByIds } from "./ingest.js";
+import { getMeta, newsRowsByIds } from "./ingest.js";
 import { mutedSources } from "./tuning.js";
 import { OWN_WORDS } from "./auxiliary.js";
 import { canonUrl, storyKeys } from "./story.js";
@@ -25,6 +26,7 @@ import { formOf } from "./terms.js";
 const DAY = 86_400_000;
 export const FEED_CALL_MS = 10_000;
 export const CHANGES_PER_TICK = 10;
+export const HOLD_KEY = "added_hold_until";
 export const WORDS_BACK_DAYS = 21;
 const rowsOf = (r) => r?.results || [];
 const listOf = (json) => { try { const l = JSON.parse(json ?? "null"); return Array.isArray(l) ? l : null; } catch { return null; } };
@@ -55,6 +57,7 @@ async function askFeed(env, source_key, what) {
 export const compareWithFeed = (env, { now = Date.now() } = {}) => step("added sources", env, async () => {
   const own = rowsOf(await env.DB.prepare("SELECT source_key, state, live_at FROM added_sources WHERE state IN ('live', 'stopped')").all());
   if (!own.length) return null;
+  if (await getMeta(env.DB, HOLD_KEY) > nowIso(now)) return null;
   await loadAdded(env);
   const [there, kept] = await env.NEWS.batch([env.NEWS.prepare("SELECT source_key, status FROM mirror_sources"),
     env.NEWS.prepare("SELECT key, value FROM mirror_meta WHERE key IN ('feed_last_ok_at', 'feed_hold_since')")]);

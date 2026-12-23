@@ -64,3 +64,13 @@ export const placeOf = (c, title) => ({
 });
 export const metaOf = (c, key) => c.dbs.DB.rows("SELECT value FROM meta WHERE key = ?", key)[0]?.value ?? null;
 export const unknownOf = (c) => c.dbs.NEWS.rows("SELECT value FROM mirror_meta WHERE key = 'sources_unknown'")[0]?.value ?? null;
+
+const TABLES = ["added_sources", "source_holders", "ask_words"];
+
+// Runs fn as a version without source-lists.js would: it cannot name the added sources.
+export async function asOlderVersion(c, fn) {
+  const kept = TABLES.map((t) => c.dbs.DB.rows(`SELECT * FROM ${t}`));
+  for (const t of TABLES) c.dbs.DB.exec(`DELETE FROM ${t}`);
+  await fn();
+  TABLES.forEach((t, i) => { for (const r of kept[i]) c.dbs.DB.db.prepare(`INSERT INTO ${t} (${Object.keys(r).join(", ")}) VALUES (${Object.keys(r).map(() => "?").join(", ")})`).run(...Object.values(r)); });
+}

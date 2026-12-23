@@ -3,22 +3,13 @@
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
 import { dropTemp } from "./helpers/copies.js";
-import { AGENCY, BUILD, DAY, HOUR, MIN, PRESS, addSource, ago, metaOf, pagesTried, placeOf, post, runningCopy, unknownOf } from "./helpers/added.js";
+import { AGENCY, BUILD, DAY, HOUR, MIN, PRESS, addSource, ago, asOlderVersion, metaOf, pagesTried, placeOf, post, runningCopy, unknownOf } from "./helpers/added.js";
 import { TOKENS, hookJsonImports, zenithDb } from "./helpers/worker-env.js";
 
 after(dropTemp);
 let built;
 before(async () => { built = await BUILD(); });
 const start = (o) => runningCopy(built, o);
-const TABLES = ["added_sources", "source_holders", "ask_words"];
-
-// Runs fn as a version without source-lists.js would: it cannot name the added sources.
-async function asOlderVersion(c, fn) {
-  const kept = TABLES.map((t) => c.dbs.DB.rows(`SELECT * FROM ${t}`));
-  for (const t of TABLES) c.dbs.DB.exec(`DELETE FROM ${t}`);
-  await fn();
-  TABLES.forEach((t, i) => { for (const r of kept[i]) c.dbs.DB.db.prepare(`INSERT INTO ${t} (${Object.keys(r).join(", ")}) VALUES (${Object.keys(r).map(() => "?").join(", ")})`).run(...Object.values(r)); });
-}
 const setMeta = (c, key, value) => c.dbs.DB.db.prepare("INSERT INTO meta (key, value) VALUES (?, ?)").run(key, String(value));
 const twice = (c) => c.dbs.DB.rows("SELECT i.title FROM items i JOIN aux_items a ON a.nm_rowid = i.nm_rowid WHERE i.state != 'skipped' AND a.state != 'skipped' AND NOT (a.state = 'graded' AND a.grade_id IN (SELECT id FROM aux_grades WHERE band = 'covered'))");
 

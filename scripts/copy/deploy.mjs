@@ -6,6 +6,8 @@
 //   2. both databases are sealed as this copy's and have no migration waiting;
 //   3. the live version is noted; no variable of the build is also a live secret; a copy that has a rubric never gets
 //      a build without one;
+//      After a way back to a version that did not know the copy's added sources, the positions it began at are written
+//      first (added.mjs);
 //   4. wrangler deploy, with a tag that names the commit and the build. The first one, by create.mjs, carries every secret
 //      in a file that is deleted right after. When Cloudflare answers with error 10013 the
 //      version is uploaded but not started: it is started by its tag, and the cron and address are set on their own;
@@ -16,9 +18,10 @@ import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { appendFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { REPO, Stop, checkBuild, checkNeighbours, compareLive, jsonOf, jsonText, liveVersion, openCopy, parseArgs, pendingMigrations, requireSealed, runScript,
+import { REPO, Stop, checkBuild, checkNeighbours, compareLive, jsonOf, jsonText, liveVersion, openCopy, parseArgs, pendingMigrations, readDeploys, requireSealed, runScript,
   scrub, tagStart, workerName, wranglerFor } from "./common.mjs";
 import { allSecrets } from "./secrets.mjs";
+import { knowsAdded, leftIn, writeLeft } from "./added.mjs";
 
 export const HEALTH_TRIES = 6;
 const HEALTH_WAIT_MS = 5_000;
@@ -85,6 +88,9 @@ export async function deploy(opened, io, { first = false, repo = REPO } = {}) {
     const h = await health(io, config.origin);
     if (h.body?.rubric_version !== "none") throw new Stop("this build has no rubric, and the live copy has one or cannot be asked");
   }
+
+  const knows = (commit) => knowsAdded(commit, repo);
+  if (before && knows(manifest.commit)) writeLeft(wrangler, copy, leftIn(readDeploys(folder), knows), io.log);
 
   // The tag names the commit, the exact build and this one upload: Wrangler starts no version by a tag that two have.
   const tag = `${tagStart(manifest)}${randomBytes(2).toString("hex")}`;

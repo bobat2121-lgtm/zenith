@@ -109,6 +109,16 @@ test("publish: an addition is in the pool, then built and deployed, then in the 
   assert.ok((await r.go([], { apply: false })).includes("nothing differs from the last good set"));
 });
 
+test("publish: a source the copy had added and its reader had stopped is muted there before the feed gets the list that holds it", async () => {
+  const r = await running(), core = r.c.dbs.get("zenith-a00-db").db, key = sourceKey(KITES);
+  core.db.prepare("INSERT INTO added_sources (source_key, name, adapter, lane, entity, status_label, state, added_at) VALUES (?, 'Example Sleds', 'rss', 'aux_public', 'example_sleds', 'private', 'stopped', 't')").run(key);
+  r.rows((rows) => rows.concat(KITES));
+  const at = [], run = r.c.handlers["d1 execute"];
+  r.c.handlers["d1 execute"] = (args, cwd) => { if (args[2] === "zenith-feed-db" && args.includes("--file")) at.push(core.rows("SELECT source_key FROM source_prefs WHERE action = 'mute'").map((x) => x.source_key)); return run(args, cwd); };
+  await r.go(["--add=example_sleds"]);
+  assert.deepEqual(at, [[key]]);
+});
+
 test("publish: a source that only goes away leaves the feed before the build; one that comes back is active again", async () => {
   const r = await running();
   await r.go();

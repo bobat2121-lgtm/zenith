@@ -366,6 +366,13 @@ export function checkBuild({ copy, folder, config }) {
   return { manifest, dir, list, vars };
 }
 
+// The lines of deploys.jsonl, one for each deploy and rollback.
+export function readDeploys(folder) {
+  const file = join(folder, "deploys.jsonl");
+  if (!existsSync(file)) throw new Stop("deploys.jsonl is missing: nothing was deployed from this folder");
+  return readFileSync(file, "utf8").split("\n").filter((l) => l.trim()).map((l) => JSON.parse(l));
+}
+
 // --- Wrangler -----------------------------------------------------------------------------------------------------
 // The real runner: npx through node itself, so no shell reads an argument.
 export function runCommand(args, { cwd }) {
