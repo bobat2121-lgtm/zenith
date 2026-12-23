@@ -11,7 +11,7 @@ import { WIRE_HOSTS } from "./rec-probes.js";
 import { STOP_KEY, isBuildListed } from "./source-lists.js";
 import { mutedSources } from "./tuning.js";
 
-const SHARED = [...new Set([...PORTALS, ...WIRE_HOSTS, "cision.com", "prweb.com", "newswire.com", "mynewsdesk.com", "eqs-news.com", "investegate.co.uk", "londonstockexchange.com", "otcmarkets.com", "q4cdn.com", "mziq.com", "b2i.us", "contentstack.io",
+const SHARED = [...new Set([...PORTALS, ...WIRE_HOSTS, "cision.com", "prweb.com", "newswire.com", "mynewsdesk.com", "prtimes.jp", "openpr.com", "thenewswire.com", "prlog.org", "newsdirect.com", "dvidshub.net", "stockhouse.com", "asx.com.au", "eqs-news.com", "investegate.co.uk", "londonstockexchange.com", "otcmarkets.com", "q4cdn.com", "mziq.com", "b2i.us", "contentstack.io",
   "feedburner.com", "medium.com", "substack.com", "github.com", "reddit.com", "federalregister.gov", "canada.ca", "gov.uk"])];
 
 // The website of an address, or null for one without a host (a company's SEC filings).
@@ -42,12 +42,13 @@ export const WEBSITE_SQL = Object.freeze({
 const rowsOf = (r) => r?.results || [];
 
 // The build's list has no addresses, so a source of it is placed by its articles: on the website that three in four of its newest ones
-// stand on. One that carries many websites is on none. least: how many articles it takes. A muted one holds others back, so it takes
-// three; for one that is followed, a single article will do.
-async function listedOn(env, keys, site, least) {
+// stand on. One that carries many websites is on none, and neither is one with fewer than three articles: a quiet news search with a
+// single article from there says nothing about the website.
+const LEAST = 3;
+async function listedOn(env, keys, site) {
   if (!keys.length || !env.NEWS) return null;
   const read = await env.NEWS.batch(keys.map((k) => env.NEWS.prepare(WEBSITE_SQL.latest).bind(k)));
-  return keys.find((_, i) => { const urls = rowsOf(read[i]).map((r) => r.url); return urls.length >= least && urls.filter((u) => websiteOf(u) === site).length >= urls.length * 0.75; }) ?? null;
+  return keys.find((_, i) => { const urls = rowsOf(read[i]).map((r) => r.url); return urls.length >= LEAST && urls.filter((u) => websiteOf(u) === site).length >= urls.length * 0.75; }) ?? null;
 }
 
 // The source that the analyst stopped on a place's website, or null: none, or another one there is still followed. loadAdded first.
@@ -61,8 +62,8 @@ export async function stoppedOnWebsite(env, endpoint, { id, key, picks = [] }) {
   if (here.some((a) => a.state === "live" && !muted.has(a.key) && (a.key === key ? a.others : a.held))) return null;
   const goes = (k) => isBuildListed(k) && !muted.has(k);
   if (led.some((p) => goes(p.key))) return null;
-  const off = here.find((a) => muted.has(a.key) || (!isBuildListed(a.key) && a.state === "stopped" && a.mark))?.key ?? led.find((p) => muted.has(p.key))?.key ?? await listedOn(env, [...muted].filter(isBuildListed), site, 3);
+  const off = here.find((a) => muted.has(a.key) || (!isBuildListed(a.key) && a.state === "stopped" && a.mark))?.key ?? led.find((p) => muted.has(p.key))?.key ?? await listedOn(env, [...muted].filter(isBuildListed), site);
   if (!off) return null;
   const carry = env.NEWS ? rowsOf(await env.NEWS.prepare(WEBSITE_SQL.carries).bind(site.split("/")[0]).all()).map((r) => r.key).filter(goes) : [];
-  return await listedOn(env, carry, site, 1) ? null : off;
+  return await listedOn(env, carry, site) ? null : off;
 }

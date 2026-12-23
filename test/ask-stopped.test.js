@@ -170,6 +170,8 @@ test("one website is one host, with or without www; where many companies share a
   for (const host of ["q4web.com", "mediaroom.com", "investorroom.com", "house.gov", "senate.gov", "gc.ca", "gov.uk", "example.com"]) assert.ok(!same(`https://zzta.${host}/news/`, `https://zztb.${host}/news/`), host);
   for (const at of ["www.prnewswire.com/news", "www.globenewswire.com/organization", "news.cision.com", "finance.yahoo.com/quote", "seekingalpha.com/symbol", "www.stocktitan.net/news", "www.benzinga.com/quote", "www.canada.ca/en", "medium.com"]) assert.ok(!same(`https://${at}/zzta/`, `https://${at}/zztb/`), at);
   assert.ok(!same("https://www.youtube.com/feeds/videos.xml?channel_id=zzta", "https://www.youtube.com/feeds/videos.xml?channel_id=zztb"));
+  assert.ok(!same("https://prtimes.jp/companyrdf.php?company_id=1", "https://prtimes.jp/companyrdf.php?company_id=2"));
+  for (const host of ["openpr.com", "thenewswire.com", "prlog.org", "newsdirect.com", "dvidshub.net", "stockhouse.com", "asx.com.au"]) assert.ok(!same(`https://${host}/zzta/`, `https://${host}/zztb/`), host);
   assert.ok(!same("https://finance.yahoo.com/quote/ATOM/", "https://finance.yahoo.com/quote/NEWS/"), "a ticker that is an ordinary word");
   assert.equal(websiteOf(""), null);
 });
@@ -225,16 +227,19 @@ test("Follow again on another place of the website keeps the stop of the source 
   assert.match(words(await view(w, one, NOW + 2 * HOUR)), /Not following daily\.example\.com any more/);
 });
 
-test("a listed source that the copy follows is never refused for a stop on its website, however few articles it has", async () => {
+test("a listed source that the copy follows is never refused for a stop on its website, and three articles of it keep the website open", async () => {
   // own: the place that is picked leads to the listed source itself; else to a new source beside it, and its articles tell where it stands.
-  for (const [count, own] of [[0, true], [1, true], [5, true], [1, false], [2, false], [5, false]]) {
+  // One or two say nothing: a quiet news search with a single article from there would open a website that the analyst has stopped.
+  for (const [count, own] of [[0, true], [1, true], [5, true], [1, false], [2, false], [3, false], [5, false]]) {
     const w = siteWorld({ only: false, add: (s) => (own && s.endpoint === LIST ? { key: LISTED, result: "exists" } : { key: KEYS[s.endpoint], result: "added" }) });
     subscribe(w.feed, "a00", LISTED, { start_at: iso(NOW - 9 * DAY), subscribed_at: iso(NOW - 9 * DAY) });
     for (let i = 0; i < count; i++) w.env.NEWS.db.prepare("INSERT INTO items (pool_id, source_key, url, title, first_seen) VALUES (?, ?, ?, 'Syn', ?)").run(80_000 + i, LISTED, `${HOST}/syn-${i}`, iso(NOW));
     const one = await w.follow(), two = await w.ready({ input: SECOND });
     await w.change(one, "stop_source", {}, NOW + MIN);
     await answered(w, two, pick(2, FERRY), NOW + 2 * MIN);
-    assert.deepEqual([picks(w, two), w.search(two).state, state(w)], [[[2, "live", undefined]], "live", "stopped"], `${count} articles, own ${own}`);
+    for (let i = 3; i < 6; i++) await w.apply(NOW + i * MIN);
+    const open = own || count >= 3;
+    assert.deepEqual([picks(w, two), w.search(two).state, state(w)], [open ? [[2, "live", undefined]] : [[2, "failed", "muted"], [1, "failed", "muted"]], open ? "live" : "nothing", "stopped"], `${count} articles, own ${own}`);
   }
   // Without a session's pick: the code goes on from the stopped place to the one that is followed.
   const w = siteWorld({ only: false, add: (s) => (s.endpoint === LIST ? { key: LISTED, result: "exists" } : { key: DAILY, result: "added" }) });
