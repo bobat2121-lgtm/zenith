@@ -127,6 +127,7 @@ test("SN-3: a PDF", async () => {
     assert.deepEqual([req(v, p.request.id).why, req(v, p.request.id).want_score, text(v, p.request.id), added(v)], ["Kept", 70, null, []], why);
     const { askView } = await import("../worker/src/portal-ask.js"), { askPage } = await import("../worker/src/ask.js");
     const shown = await askView({ env: v.env, auth: { ok: true }, now: NOW, url: new URL(`https://zenith.example.com/p/ask?r=${p.request.id}`), tickers: [], ask: { page: (o) => askPage(v.env, o) } });
+    assert.match(String(shown.body), { pdf_locked: /This PDF is locked\./, pdf_no_text: /could not read the text in this PDF\./, pdf_not: /This file is not a PDF\./ }[why]);
     assert.doesNotMatch(String(shown.body), /picture/i);
   }
   // Two at once are read one after the other, and both are stored.

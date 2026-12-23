@@ -49,7 +49,7 @@ export const searchEnds = (db, a) => [
     .bind(a.pipeline, a.item_id),
   db.prepare("UPDATE ask_requests SET keep_finding = 0 WHERE pipeline = ?1 AND item_id = ?2 AND keep_finding = 1").bind(a.pipeline, a.item_id),
 ];
-export const searchOf = (db, a) => db.prepare(`SELECT x.request_id, x.state FROM ask_extend x JOIN ask_requests r ON r.id = x.request_id
+export const searchOf = (db, a) => db.prepare(`SELECT x.request_id, x.state, x.made_at FROM ask_extend x JOIN ask_requests r ON r.id = x.request_id
     WHERE r.pipeline = ?1 AND r.item_id = ?2 ORDER BY x.state IN ${OPEN} DESC, x.request_id DESC LIMIT 1`).bind(a.pipeline, a.item_id).first();
 
 // Makes the search row of every request that wants one and whose article is in a list. One guarded insert each, so two

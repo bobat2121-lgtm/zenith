@@ -33,6 +33,7 @@ import { andLive, labelRemoveOn } from "./label-live.js";
 import { ownerGradesOn } from "./owner-grades.js";
 import { askOn, ASK_KINDS, ASK_MAX } from "./ask-mode.js";
 import { gradeInForce, rulesFollow, searchOf } from "./ask-article.js";
+import { learnedOf } from "./ask-learned.js";
 
 export { askOn };
 export const ASK_SOURCE = "ask_added";
@@ -787,23 +788,42 @@ function cardSql(p, live, owner) {
       LEFT JOIN feedback f ON f.id = (SELECT MAX(x.id) FROM feedback x WHERE x.item_id = i.id AND x.ticker = COALESCE(g.ticker, i.ticker)${andLive(live, "x", "coverage")}) WHERE i.id = ?1`;
 }
 
-// What the Ask page draws: { recent: [request...], current: { request, asked, card, stuck, needs (why it could not be read, when
-// nothing came after), sent (whether a text was sent), search (its article's, by state) } | null }.
-export async function askPage(env, { id = null, who = null } = {}) {
-  const universe = universeOf(who);
-  const numbered = async (list) => (await asNow(env, list)).map((r) => ({ ...r, number: shownNumber(env, r.id) }));
-  const recent = await numbered((await env.DB.prepare(`${REQUEST_SQL} ORDER BY r.id DESC LIMIT ${RECENT}`).bind(universe).all()).results || []);
-  const stored = Number.isSafeInteger(id) && id > 0 ? await getRequest(env.DB, id, universe) : null;
-  if (!stored) return { recent, current: null };
+// Requests that wait for the analyst: nothing could be read, or their article was given up on. They stand first, whatever their age.
+const NEEDS_YOU = `(r.cancelled_at IS NULL AND (r.read_state IS 'needs_text' OR (r.kind = 'miss' AND r.state = 'stuck' AND (COALESCE(i.state, a.state) IS NULL OR COALESCE(i.state, a.state) = 'skipped' OR ag.band IS 'covered'))))`;
+// When each request's article last went in the queue: what its grade is due from. Map of id to time; a request without one was
+// asked about, and its own time counts.
+const QUEUED = "('added','grade_again','moved','found')";
+async function queuedAt(db, ids) {
+  if (!ids.length) return new Map();
+  return new Map(((await db.prepare(`SELECT request_id, MAX(at) AS at FROM ask_events WHERE event IN ${QUEUED} AND request_id IN (SELECT value FROM json_each(?1)) GROUP BY request_id`)
+    .bind(JSON.stringify(ids)).all()).results || []).map((e) => [e.request_id, e.at]));
+}
+
+// What the Add news page draws: { needs_you: [request...], recent: [request...] (the newest others), current | null }. Each request
+// has number, answer and queued_at. current: { request, asked, card, stuck, needs (why it could not be read, when nothing came
+// after), sent (whether a text was sent), search (its article's: { state, request_id, made_at }), on (the article its grade is
+// compared with: { score, copy }), learned (ask-learned.js) }.
+export async function askPage(env, { id = null, who = null, now = Date.now() } = {}) {
+  const universe = universeOf(who), db = env.DB;
+  const stored = Number.isSafeInteger(id) && id > 0 ? await getRequest(db, id, universe) : null;
+  const lists = await Promise.all([NEEDS_YOU, `NOT ${NEEDS_YOU}`].map((w) => db.prepare(`${REQUEST_SQL} AND ${w} ORDER BY r.id DESC LIMIT ${RECENT}`).bind(universe).all()));
+  const [needsYou, recent] = lists.map((x) => x.results || []);
+  const queued = await queuedAt(db, [...needsYou, ...recent, ...(stored ? [stored] : [])].map((r) => r.id));
+  const numbered = async (list) => (await asNow(env, list)).map((r) => ({ ...r, number: shownNumber(env, r.id), queued_at: queued.get(r.id) ?? r.created_at }));
+  const out = { needs_you: await numbered(needsYou), recent: await numbered(recent), current: null };
+  if (!stored) return out;
   const [r] = await numbered([stored]);
-  const events = (await env.DB.prepare("SELECT event, detail_json FROM ask_events WHERE request_id = ?1 ORDER BY id DESC LIMIT 50").bind(id).all()).results || [];
+  const events = (await db.prepare("SELECT event, detail_json FROM ask_events WHERE request_id = ?1 ORDER BY id DESC LIMIT 50").bind(id).all()).results || [];
   const detail = (name) => parse(events.find((e) => e.event === name)?.detail_json);
-  const asked = detail("asked");
   const card = r.item_id && r.pipeline && r.item_state && r.item_state !== "skipped"
-    ? await env.DB.prepare(cardSql(r.pipeline, labelRemoveOn(env), ownerGradesOn(env))).bind(r.item_id).first() : null;
-  return { recent, current: { request: r, asked, card, stuck: r.state === "stuck" ? detail("stuck").reason || null : null,
-    needs: events[0]?.event === "read_text" ? detail("read_text").why || null : null, sent: Boolean(await env.DB.prepare("SELECT 1 AS x FROM ask_texts WHERE request_id = ?1").bind(id).first()),
-    search: r.item_id ? (await searchOf(env.DB, r))?.state ?? null : null } };
+    ? await db.prepare(cardSql(r.pipeline, labelRemoveOn(env), ownerGradesOn(env))).bind(r.item_id).first() : null;
+  const row = r.item_id && r.item_state ? await byId(db, r.pipeline, r.item_id) : null, on = row && await original(db, row);
+  const learned = await learnedOf(env, r, on, now);
+  out.current = { request: r, asked: detail("asked"), card, stuck: r.state === "stuck" ? detail("stuck").reason || null : null,
+    needs: events[0]?.event === "read_text" ? detail("read_text").why || null : null, sent: Boolean(await db.prepare("SELECT 1 AS x FROM ask_texts WHERE request_id = ?1").bind(id).first()),
+    search: r.item_id ? await searchOf(db, r) : null, on: on ? { score: on.score ?? null, copy: on.item_id !== r.item_id } : null,
+    learned: learned.by ? { ...learned, by: shownNumber(env, learned.by) } : learned };
+  return out;
 }
 
 // GET /v1/ask?since=<ISO>: the requests changed since then (without it, the last 200), oldest first, each with its events.

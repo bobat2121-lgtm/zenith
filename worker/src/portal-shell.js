@@ -1071,16 +1071,43 @@ const SCRIPT = `
 // The Ask tab (page({ ask: true }), ASK on): it takes Search's place in the phone tab bar, and Search leads the More list.
 export const ASK_LINK = Object.freeze(["ask", "Add news", "/p/ask"]);
 export const ASK_TABS = Object.freeze(["coverage", "aux", "ask"]);
-// Emitted after the other styles, on the Ask page only.
-export const ASK_STYLE = `.ask{max-width:760px}.ask form{display:grid;gap:10px;margin:0 0 18px}.ask label{display:grid;gap:5px;font-size:13.5px;font-weight:600;color:var(--text2)}
-.ask input[type=text],.ask textarea,.ask select,.ask form:not(.gp) input[type=number]{width:100%;min-height:44px;font:inherit;font-size:16px;font-weight:400;padding:9px 12px;border-radius:10px;border:1px solid var(--line2);background:rgba(0,0,0,.25);color:var(--text)}
-.ask select option{color:#111;background:#fff}.ask form:not(.gp) .go{margin-left:0;justify-self:start;flex:none}.ask form>.lnk{justify-self:start;min-height:44px}.ask form>p{margin:0;font-size:12.5px;color:var(--text3)}.ask .card{margin-bottom:10px}
+// The Ask page's own style and script, emitted after the others, on that page only.
+export const ASK_STYLE = `.ask{max-width:760px}.ask form:not(.gp){display:grid;gap:14px;margin:0 0 18px}.ask label{display:grid;grid-template-columns:minmax(0,1fr);gap:5px;font-size:13.5px;font-weight:600;color:var(--text2)}.ask label small{font-size:12.5px;font-weight:500;color:var(--text3)}
+.ask input[type=text],.ask textarea,.ask select,.ask form:not(.gp) input[type=number]{display:block;width:100%;min-height:44px;font:inherit;font-size:16px;font-weight:400;padding:9px 12px;border-radius:10px;border:1px solid var(--line2);background:rgba(0,0,0,.25);color:var(--text)}
+.ask textarea{resize:vertical}.ask ::placeholder{color:var(--text3);opacity:1}.ask select option{color:#111;background:#fff}.ask form:not(.gp) .go{margin-left:0;justify-self:start;flex:none}.ask .card{margin-bottom:14px}
+.ask .num{max-width:220px}.ask .hint{margin:0 0 14px;font-size:12.5px;color:var(--text3);overflow-wrap:anywhere}.ask form .hint{margin:0}
+.ask input[type=file]{width:100%;min-width:0;min-height:44px;font:inherit;font-size:13px;font-weight:500;color:var(--text3);cursor:pointer}.ask .file-bad{font-size:13.5px;color:var(--gold)}
+.ask input[type=file]::file-selector-button{min-height:40px;margin:0 12px 0 0;padding:0 16px;border-radius:999px;font:inherit;font-weight:600;color:var(--text);border:1px solid var(--line2);background:rgba(255,255,255,.04);cursor:pointer}
+.ask label.keep{grid-template-columns:22px minmax(0,1fr);gap:2px 12px;align-items:center;padding:12px 14px;border-radius:12px;border:1px solid var(--line);background:var(--card);color:var(--text);font-size:14.5px;cursor:pointer}.keep input{width:20px;height:20px;margin:0;accent-color:var(--red-fill)}.keep small{grid-column:2}
 .ask .ans{padding:14px 16px;border-radius:14px;border:1px solid var(--line2);background:rgba(255,255,255,.03);margin:0 0 14px}.ask .ans b{display:block;font-size:16px;color:var(--text);margin:0 0 3px;overflow-wrap:anywhere}.ask .ans p{margin:0;color:var(--text2);font-size:14px;overflow-wrap:anywhere}
-.ask details>summary{min-height:44px;display:flex;align-items:center;cursor:pointer;font-size:13px;font-weight:600;color:var(--text2)}.ask h2{font-size:15px;margin:22px 0 8px}
-.ask ul{list-style:none;margin:0 0 22px;padding:0;display:grid;gap:8px}.ask li{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:2px 12px;align-items:baseline;padding:11px 14px;border-radius:12px;border:1px solid var(--line);background:var(--card)}
-.ask li .no{font-weight:700;color:var(--text3);font-size:12.5px}.ask li .t{overflow-wrap:anywhere;font-size:14.5px;color:var(--text);text-decoration:none}.ask li .s{font-size:12.5px;font-weight:700;color:var(--text2);white-space:nowrap}.ask li .d{grid-column:2/-1;font-size:12.5px;color:var(--text3);overflow-wrap:anywhere}
-@media (max-width:899px){.ask form:not(.gp) .go{width:100%}.ask li{grid-template-columns:auto minmax(0,1fr)}.ask li .s{grid-column:2}}
+.ask .ans.me{border-color:rgba(232,199,123,.35);background:rgba(232,199,123,.06)}.ask .ans form{margin:14px 0 0}
+.ask summary u{color:#A9C8FF;text-underline-offset:3px}.ask .small>summary{gap:0 5px;flex-wrap:wrap}.ask .ans summary,.ask .small>summary{min-height:44px;list-style:none;display:flex;align-items:center;cursor:pointer;font-size:13.5px;font-weight:600;color:var(--text2)}.ask .ans details[open]>label{margin-bottom:12px}.ask h2{margin:26px 0 10px}
+.ask .btns{gap:8px;margin:10px 0 0}.ask>.btns{margin:0 0 22px}.ask .btns form{margin:0}.ask .btns form .go{min-height:44px;padding:0 22px;border:0;border-radius:12px;background:var(--red-fill);color:#fff;font-weight:700}.ask .pill{display:inline-flex;align-items:center;justify-content:center;min-height:40px;padding:0 16px;border-radius:999px;border:1px solid var(--line2);background:rgba(255,255,255,.04);color:var(--text);font:inherit;font-size:13px;font-weight:600;text-decoration:none;cursor:pointer;list-style:none}
+.ask .pill:hover{background:rgba(255,255,255,.08)}.ask .pill::-webkit-details-marker{display:none}.ask .btns details[open]{flex:1 0 100%;min-width:0}.ask .btns details[open]>.pill{border-color:var(--red)}.ask .btns details[open]>form{margin:12px 0 6px}
+.ask .panel{padding:2px 18px;border-radius:18px;border:1px solid var(--line);background:var(--card);margin:0 0 12px}.ask .lines{list-style:none;margin:0;padding:0}.ask .lines>li{display:grid;grid-template-columns:76px minmax(0,1fr);gap:4px 14px;align-items:baseline;padding:13px 0;border-top:1px solid var(--line)}.ask .lines>li:first-child{border-top:0}
+.ask .k{font-size:11px;letter-spacing:.12em;text-transform:uppercase;font-weight:600;color:var(--text3)}.ask .w{min-width:0;font-size:14px;color:var(--text2);overflow-wrap:anywhere}.ask .w b{color:var(--text);font-weight:600}.ask .w .z{color:var(--c-digest)}.ask .w .y{color:var(--gold)}
+.ask .reqs{list-style:none;margin:0 0 22px;padding:0;display:grid;gap:8px}.ask .reqs a{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:2px 12px;align-items:baseline;padding:11px 14px;border-radius:12px;border:1px solid var(--line);background:var(--card);text-decoration:none}.ask .reqs a:hover{border-color:var(--line2);background:var(--card-hi)}
+.ask .no{min-width:20px;font-weight:700;color:var(--text3);font-size:12.5px;white-space:nowrap}.ask .t{overflow-wrap:anywhere;font-size:14.5px;color:var(--text)}.ask .s{font-size:12.5px;font-weight:700;color:var(--text2);white-space:nowrap}.ask .s.me{color:var(--gold)}.ask .d{grid-column:2/-1;font-size:12.5px;color:var(--text3);overflow-wrap:anywhere}
+@media (max-width:899px){.ask form:not(.gp) .go{width:100%}.ask .lines>li{grid-template-columns:minmax(0,1fr)}.ask .panel{padding:2px 14px;border-radius:16px}.ask .reqs a{grid-template-columns:auto minmax(0,1fr)}.ask .s{grid-column:2}}
 `;
+// A chosen PDF that is too large never leaves the device: the reason stands under its box, which is empty again. Without
+// script the server says the same, with everything typed still there (ask-send.js readFile).
+export const ASK_SCRIPT = `
+(function () {
+  document.addEventListener("change", function (e) {
+    var box = e.target, max = box && box.dataset ? Number(box.dataset.mb) : 0;
+    if (!max || box.type !== "file") return;
+    var said = box.parentNode.querySelector(".file-bad"), file = box.files && box.files[0];
+    if (said) said.remove();
+    if (!file || file.size <= max * 1048576) return;
+    box.value = "";
+    said = document.createElement("span");
+    said.className = "file-bad";
+    said.setAttribute("role", "alert");
+    said.textContent = "This PDF is " + Math.ceil(file.size / 1048576) + " MB. The limit is " + max + " MB. Paste the text or the link instead.";
+    box.parentNode.appendChild(said);
+  });
+})();`;
 
 // Nav icons (inline SVG, shell-owned markup).
 const ICON = {
@@ -1133,8 +1160,8 @@ export function eyebrowDate(now = Date.now()) {
 // remove: true only on portal.js REMOVE_VIEWS while LABEL_REMOVE is on: REMOVE_STYLE after the styles, the page's time
 // on the body (data-rm-at, the script's shown_at) and REMOVE_SCRIPT after the script. Absent or anything but true: the page as before, byte for byte.
 // copy: the id of an analyst's copy, where nobody pairs a device: the footer leaves that link out. null: as before.
-// ask: true only while ASK is on (portal.js passes askOn(env)): the Ask tab (ASK_LINK, ASK_TABS), and ASK_STYLE on the Ask
-// page itself. Absent or anything but true: the page as before, byte for byte.
+// ask: true only while ASK is on (portal.js passes askOn(env)): the Ask tab (ASK_LINK, ASK_TABS), and ASK_STYLE and
+// ASK_SCRIPT on the Ask page itself. Absent or anything but true: the page as before, byte for byte.
 export function page({ title, active = "", body, nonce, mode = "", bare = false, recs = false, head = "", rail = "", now = Date.now(), earnings = false, remove = false,
   alerts = false, alertsPage = false, ask = false, copy = null }) {
   const base = recs === true ? [...NAV, ["recs", "Recommendations", "/p/recs"]] : NAV;
@@ -1169,7 +1196,7 @@ ${body}
 ${bare ? "" : html`<nav class="tabs" aria-label="Sections">${tabs.map(navLink(active, true))}<details><summary${
     moreOpen ? html` aria-current="page"` : ""}>More</summary><div class="more">${more.map(navLink(active))}</div></details></nav>
 <div class="toast" role="status" aria-live="polite"><span class="ok" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="m5 12 5 5 9-10"/></svg></span><span class="msg"></span></div>`}
-<script nonce="${nonce}">${raw(SCRIPT)}${remove === true && !bare ? raw(REMOVE_SCRIPT) : ""}${alertsPage === true && !bare ? raw(ALERTS_SCRIPT) : ""}</script></body></html>`}`;
+<script nonce="${nonce}">${raw(SCRIPT)}${remove === true && !bare ? raw(REMOVE_SCRIPT) : ""}${alertsPage === true && !bare ? raw(ALERTS_SCRIPT) : ""}${ask === true && active === "ask" && !bare ? raw(ASK_SCRIPT) : ""}</script></body></html>`}`;
 }
 
 export function htmlResponse(doc, nonce, status = 200, extra = {}) {

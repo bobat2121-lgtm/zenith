@@ -293,7 +293,7 @@ test("AL-9: through the Worker, GET /v1/ask numbers a copy's requests with its i
     const pages = [];
     for (const path of ["/p/ask", "/p/ask?r=1"]) pages.push((await pfetch(worker, env, path, { cookie })).text);
     assert.ok(pages[0].includes(`<span class="no">${shown}</span>`));
-    assert.match(pages[1], new RegExp(`Stored as ${shown}\\.`));
+    assert.match(pages[1], new RegExp(`Saved as ${shown}\\.`));
     if (COPY_ID) for (const text of [sent.text, ...pages]) assert.ok(!text.includes(COPY_ID), "no page or answer of a copy names it");
     const list = await (await worker.fetch(new Request("https://zenith.test/v1/ask", { headers: { authorization: `Bearer ${TOKENS.APP_TOKEN}` } }), env)).json();
     assert.deepEqual(list.requests.map((r) => r.number), [want]);
