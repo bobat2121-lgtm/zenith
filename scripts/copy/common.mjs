@@ -5,7 +5,8 @@
 //   copy.json            { copy, worker, origin, core_db_id, mirror_db_id, tick_offset_min, switches: { NAME: value } }
 //   sources.json         { rows: [...] }            the single list of sources (gen-sources.mjs)
 //   rubric/              the analyst's rules, sheets and lists
-//   secrets.local.json   the copy's tokens, made by create.mjs; no script prints one and none enters out/
+//   secrets.local.json   the copy's five tokens, made by create.mjs; no script prints one and none enters out/
+//   push-keys.local.json the keys of its phone alerts, likewise (secrets.mjs)
 //   out/                 what the scripts make: pool-rows.json, subscriptions.json, build/, manifest.json
 //   deploys.jsonl        one line a deploy or rollback, which rollback.mjs reads
 // Every script needs --copy=<id> and --folder=<dir> and has no default for either. Those that reach Cloudflare only
@@ -40,6 +41,10 @@ export function workerName(config) {
   if (!config.worker) throw new Stop("copy.json has no Worker name yet (create.mjs makes it)");
   return config.worker;
 }
+
+// The two settings in the environment of the copy's grader routine that are no secret: where it grades, and the Worker's
+// name, which must be the first word of that address.
+export const graderEnv = (config) => ({ ZENITH_API: config.origin, ZENITH_COPY: workerName(config) });
 
 // --name=value arguments and bare --flags. Anything not named is a mistake, not a default.
 export function parseArgs(argv, { values = [], flags = [] } = {}) {
@@ -156,7 +161,7 @@ export function checkRoom(all) {
 // copy-switches.json lists every setting the Worker reads: { name, kind, owner_default, copy_value }.
 //   kind "var": copy_value is the value every copy gets; "{copy}", "{worker}" and "{tick_offset_min}" come from
 //     copy.json; null leaves it unset, so the code's default (owner_default) applies. copy.json's switches may set another value.
-//   kind "secret": "made" by create.mjs, "owner" for one the owner sets by hand, null for none.
+//   kind "secret": "made" by create.mjs, "owner" for one the owner gives (shared.local.json, secrets.mjs), null for none.
 const FROM_COPY_JSON = ["COPY_ID", "TICK_OFFSET_MIN", "WORKER_NAME"];
 export function checkSwitchList(list) {
   if (!Array.isArray(list) || !list.length) throw new Stop("copy-switches.json is not a list");

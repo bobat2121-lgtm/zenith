@@ -39,6 +39,8 @@ export function worktreeFiles() {
 export function copyFolder(copy, { edit, sources = true, parent } = {}) {
   const dir = join(parent ?? tempDir(), copy);
   cpSync(join(FIXTURES, copy), dir, { recursive: true });
+  const shared = join(dir, "..", "shared.local.json");
+  if (!existsSync(shared)) writeFileSync(shared, jsonText(SHARED));
   edit?.(dir);
   if (sources) writePool(copy, dir);
   return dir;
@@ -75,5 +77,7 @@ export function varsOf(dir) {
   return Object.fromEntries([...toml.slice(toml.indexOf("[vars]")).matchAll(/^([A-Z_0-9]+) = (".*")$/gm)].map((m) => [m[1], JSON.parse(m[2])]));
 }
 
+// What the owner writes once for every copy, made up.
+export const SHARED = Object.freeze({ contact_email: "ops@example.com", workers_dev: "example.workers.dev" });
 // Plainly fake tokens: 43 characters, as the real ones are.
 export const FAKE_TOKENS = Object.fromEntries(["ADMIN", "GRADER", "APP", "FEED", "OPS"].map((n) => [`${n}_TOKEN`, `fake-${n.toLowerCase()}-token-for-tests-only`.padEnd(43, "0")]));

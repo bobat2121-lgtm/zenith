@@ -1,40 +1,50 @@
-// Makes a new copy of Zenith, from an empty account entry to a running Worker.
-//   node scripts/copy/create.mjs --copy=<id> --folder=<dir> [--commit=<ref>] [--empty] [--apply]
-// Without --apply it prints what it would do and changes nothing, in the folder or anywhere else. With it:
+// Makes a new copy of Zenith, from an empty account entry to a running Worker, in two parts.
+//   node scripts/copy/create.mjs --copy=<id> --folder=<dir> [--prepare] [--commit=<ref>] [--empty] [--apply]
+// The folder holds a copy.json with at least { copy, tick_offset_min }; the folder above it holds shared.local.json
+// (secrets.mjs). Without --apply it prints what it would do and changes nothing, in the folder or anywhere else. With it:
+// Prepare, which puts no Worker online; --prepare stops after it:
 //   1. the copy's SEC rate and tick minute fit beside the main Zenith and every other copy in the folder above, and a
 //      token file that is already there is this copy's own;
-//   2. the random name of its Worker and two databases, the name and their ids into copy.json;
-//   3. the build (build.mjs: the config needs the ids);
-//   4. five tokens into secrets.local.json, made here and never printed (a file from before the fifth gains it);
+//   2. into copy.json: the random name of its Worker and the switches that a new copy starts with, then two databases by
+//      their ids, then the address;
+//   3. five tokens and the keys of its phone alerts, made here and never printed (a token file from before the fifth
+//      gains it). The grader's environment for this copy is then complete, and its two lines that are no secret are printed.
+// Deploy:
+//   4. the build (build.mjs);
 //   5. both databases migrated, then sealed as this copy's;
-//   6. the first deploy, which carries the tokens, and the copy's address into copy.json.
-// After a failure, run it again: it goes on from what copy.json, the token file and the sealed rows already show. It
-// never makes a second set of tokens, and never seals twice.
+//   6. the first deploy, which carries every secret. It stops when Cloudflare printed another address than step 2's.
+// After a failure, run it again: it goes on from what copy.json, the two secret files and the sealed rows already show. It
+// never makes a second name, set of tokens or key pair, and never seals twice.
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { COPY_RE, REPO, Stop, checkBuild, checkNeighbours, dbNames, identityOf, jsonOf, jsonText, liveVersion, openCopy, parseArgs, requireSealed, runScript,
-  sha256, workerName, wranglerFor } from "./common.mjs";
+import { COPY_RE, REPO, Stop, checkBuild, checkNeighbours, dbNames, graderEnv, identityOf, jsonOf, jsonText, liveVersion, openCopy, parseArgs, requireSealed,
+  runScript, sha256, workerName, wranglerFor } from "./common.mjs";
 import { buildFromCommit } from "./build.mjs";
 import { migrate } from "./migrate.mjs";
 import { seal } from "./seal.mjs";
-import { deploy } from "./deploy.mjs";
+import { SECRETS_FILE, deploy } from "./deploy.mjs";
+import { PUSH_KEYS, SECRETS, allSecrets, makePushKeys, makeTokens, sharedValue } from "./secrets.mjs";
 
-// OPS_TOKEN lets the alarm checker (ops/) ask this copy how it is doing. It came later than the other four.
-export const TOKENS = ["ADMIN_TOKEN", "GRADER_TOKEN", "APP_TOKEN", "FEED_TOKEN", "OPS_TOKEN"];
-const FIRST_FOUR = TOKENS.slice(0, 4);
+const saveConfig = ({ folder, config }) => writeFileSync(join(folder, "copy.json"), jsonText(config));
+
+// What a new copy's analyst has from the first day: phone alerts, a grade of their own on an article, and their raises
+// taken as examples. They go into copy.json, once, with the Worker's name; a value that is already there stays.
+export const CREATION_SWITCHES = Object.freeze({ OWNER_GRADES: "on", PUSH_ENABLED: "1", RAISE_EXAMPLES: "on", RAISE_EXAMPLES_AUX: "on", RAISE_LIFT: "on" });
 
 // The copy's Worker name, made once and kept in copy.json.
-export function makeWorkerName({ folder, config }) {
+export function makeWorkerName(opened) {
+  const { config } = opened;
   if (config.worker) return false;
   config.worker = `zn-${randomBytes(6).toString("hex")}`;
-  writeFileSync(join(folder, "copy.json"), jsonText(config));
+  config.switches = { ...CREATION_SWITCHES, ...config.switches };
+  saveConfig(opened);
   return true;
 }
 
 // Both databases, found by name or made, with their ids in copy.json.
 function databases(opened, wrangler, log) {
-  const { copy, folder, config } = opened;
+  const { copy, config } = opened;
   const listed = () => { const r = wrangler(["d1", "list", "--json"]); return r && jsonOf(r); };
   for (const [kind, key] of [["core", "core_db_id"], ["mirror", "mirror_db_id"]]) {
     const name = dbNames(copy)[kind];
@@ -52,11 +62,10 @@ function databases(opened, wrangler, log) {
       log(`${name}: made`);
     }
     config[key] = id;
-    writeFileSync(join(folder, "copy.json"), jsonText(config));
+    saveConfig(opened);
   }
 }
 
-const SECRETS = "secrets.local.json";
 // The SHA-256 of every token in a folder's file, or null without a file. whose: how a refusal names the file.
 function tokenHashes(folder, whose = SECRETS) {
   if (!existsSync(join(folder, SECRETS))) return null;
@@ -73,77 +82,78 @@ export function checkOwnTokens(opened, wrangler) {
   const above = dirname(folder);
   for (const name of readdirSync(above).filter((n) => COPY_RE.test(n) && n !== basename(folder))) {
     const theirs = new Set(tokenHashes(join(above, name), `${name}/${SECRETS}`));
-    if (mine.some((h) => theirs.has(h))) throw new Stop(`${SECRETS} holds a token of ${name}: every copy has its own five. If this folder was copied from ${name}'s, delete the file here`);
+    if (mine.some((h) => theirs.has(h))) throw new Stop(`${SECRETS} holds a token of ${name}: every copy has its own five. If this folder was copied from ${name}'s, delete ${SECRETS} and ${PUSH_KEYS} here`);
   }
-  if (!(config.core_db_id && config.mirror_db_id) && (!config.worker || liveVersion(wrangler, config) === null)) throw new Stop(`${SECRETS} is there, but copy.json has no database ids and ${copy} was never deployed: the file is not this copy's, so delete it`);
+  if (!(config.core_db_id && config.mirror_db_id) && (!config.worker || liveVersion(wrangler, config) === null)) throw new Stop(`${SECRETS} is there, but copy.json has no database ids and ${copy} was never deployed: the file is not this copy's, so delete it and ${PUSH_KEYS}`);
 }
 
-// The copy's tokens, made once. 43 characters each (256 random bits). Never printed. A file that holds exactly the first
-// four gains the fifth and keeps the four.
-const newToken = () => randomBytes(32).toString("base64url");
-export function makeTokens(folder) {
-  const file = join(folder, SECRETS);
-  if (existsSync(file)) {
-    let have;
-    try { have = JSON.parse(readFileSync(file, "utf8")); } catch { throw new Stop(`${SECRETS} is not valid JSON`); }
-    const holds = (names) => Object.keys(have ?? {}).sort().join() === [...names].sort().join() && names.every((t) => String(have[t]).length >= 32);
-    if (holds(FIRST_FOUR)) {
-      writeFileSync(`${file}.new`, jsonText({ ...have, OPS_TOKEN: newToken() }), { mode: 0o600 });
-      renameSync(`${file}.new`, file); // whole or not at all: the four are nowhere else on this PC
-      return { file, made: false, added: true };
-    }
-    if (!holds(TOKENS)) throw new Stop(`${SECRETS} does not hold the copy's five tokens`);
-    return { file, made: false };
-  }
-  writeFileSync(file, jsonText(Object.fromEntries(TOKENS.map((t) => [t, newToken()]))), { mode: 0o600, flag: "wx" });
-  return { file, made: true };
-}
-
-// build: the step that builds (tests pass their own).
-export async function create(opened, io, { ref = "HEAD", empty = false, repo = REPO, build = () => buildFromCommit(opened, { ref, empty, repo }) } = {}) {
+// Everything a copy has before its Worker is online. In copy.json: name, switches, databases, address; beside it the
+// tokens and the alert keys. sources.json and rubric/ are not needed yet.
+export async function prepare(opened, io) {
   const { copy, folder, config } = opened;
   const { rate, copies } = checkNeighbours(opened);
   io.log(`${copy}: SEC ${rate.toFixed(1)} requests a second with ${copies} ${copies === 1 ? "copy" : "copies"}, full tick on minute ${config.tick_offset_min} of 5`);
+  const account = sharedValue(folder, "workers_dev");
   if (io.apply) mkdirSync(join(folder, "out"), { recursive: true });
-  const early = wranglerFor(opened, io, { noBuild: true }); // there is no build yet
-  const wrangler = wranglerFor(opened, io);
+  const wrangler = wranglerFor(opened, io, { noBuild: true }); // there is no build yet
 
-  checkOwnTokens(opened, early);
+  checkOwnTokens(opened, wrangler);
   if (!io.apply) { if (!config.worker) io.log("  (make the Worker's name)"); }
   else if (makeWorkerName(opened)) io.log(`the Worker's name: ${workerName(config)}`);
-  databases(opened, early, io.log);
-  if (!io.apply) return plan(opened, wrangler, io);
+  databases(opened, wrangler, io.log);
+  if (!io.apply) { io.log("  (the address into copy.json; five tokens and the alert keys, each made once)"); return 0; }
 
+  const origin = `https://${workerName(config)}.${account}`;
+  if (config.origin !== origin) { config.origin = origin; saveConfig(opened); }
+  const { made, added } = makeTokens(folder);
+  io.log(made ? "five tokens made" : added ? "the fifth token made, the four kept" : "the tokens were already made");
+  io.log(await makePushKeys(folder) ? "the alert keys made" : "the alert keys were already made");
+  io.log(`the environment of ${copy}'s grader, beside its GRADER_TOKEN from ${SECRETS}:`);
+  for (const [k, v] of Object.entries(graderEnv(config))) io.log(`${k}=${v}`);
+  return 0;
+}
+
+// From the build to the running Worker, for a copy that prepare() has made. build: the step that builds (tests pass their
+// own).
+export async function firstDeploy(opened, io, { ref = "HEAD", empty = false, repo = REPO, build = () => buildFromCommit(opened, { ref, empty, repo }) } = {}) {
+  const { copy, config } = opened;
+  const wrangler = wranglerFor(opened, io);
+  if (!io.apply) return plan(opened, wrangler, io);
+  allSecrets(opened); // each file is there, before anything is built
   const { manifest, notes } = await build();
   for (const n of notes) io.log(`note: ${n}`);
   io.log(`built ${Object.keys(manifest.files).length} files, rubric ${manifest.rubric_version}`);
-  const { file, made, added } = makeTokens(folder);
-  io.log(made ? "five tokens made" : added ? "the fifth token made, the four kept" : "the tokens were already made");
-
   const { dir } = checkBuild(opened);
   for (const kind of ["core", "mirror"]) identityOf(wrangler, copy, kind); // stops on another copy's database
   migrate(wrangler, copy, dir, io.log);
   seal(wrangler, copy, io.log);
-  await deploy(opened, io, { secretsFile: file, repo });
-  io.log(`${copy} runs at ${opened.config.origin}. Left for the owner: the CONTACT_EMAIL secret, without which it reads no SEC filing`);
+  await deploy(opened, io, { first: true, repo });
+  io.log(`${copy} runs at ${config.origin}`);
   return 0;
 }
 
-// The commands that follow the databases, for a copy that may have no build yet.
+export async function create(opened, io, options = {}) {
+  await prepare(opened, io);
+  return firstDeploy(opened, io, options);
+}
+
+// The commands of the second part, for a copy that may have no build yet.
 function plan(opened, wrangler, io) {
   const { copy, folder } = opened;
-  io.log("  (build, then make five tokens in secrets.local.json)");
+  io.log("  (build)");
   for (const kind of ["core", "mirror"]) { identityOf(wrangler, copy, kind); wrangler(["d1", "migrations", "apply", dbNames(copy)[kind], "--remote", "--force"]); }
   seal(wrangler, copy, io.log);
   requireSealed(wrangler, copy);
-  wrangler(["deploy", "--tag", "<commit and build>", "--secrets-file", join(folder, "secrets.local.json")]);
-  io.log("  (then deploy.mjs's checks of the live Worker; the address goes into copy.json)");
+  wrangler(["deploy", "--tag", "<commit and build>", "--secrets-file", join(folder, SECRETS_FILE)]);
+  io.log("  (then deploy.mjs's checks of the live Worker)");
   return 0;
 }
 
 export async function main(argv, io) {
-  const args = parseArgs(argv, { values: ["commit"], flags: ["empty", "apply"] });
-  return create(openCopy(args), { ...io, apply: io.apply ?? Boolean(args.apply) }, { ref: args.commit, empty: args.empty });
+  const args = parseArgs(argv, { values: ["commit"], flags: ["empty", "prepare", "apply"] });
+  const mine = { ...io, apply: io.apply ?? Boolean(args.apply) };
+  if (args.prepare) return prepare(openCopy(args, { needSources: false }), mine);
+  return create(openCopy(args), mine, { ref: args.commit, empty: args.empty });
 }
 
 await runScript(import.meta.url, main);

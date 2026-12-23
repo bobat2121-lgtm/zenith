@@ -54,7 +54,7 @@ export async function rollback(opened, io, { to = null } = {}) {
   const from = deploys.find((d) => d.after === target);
   appendFileSync(join(folder, "deploys.jsonl"), `${JSON.stringify({ at: new Date().toISOString(), rollback: true, commit: from?.commit ?? null, tag: from?.tag ?? null, before: live, after })}\n`);
   io.log(`${copy}: back on ${target}, before ${live}`);
-  if (!config.origin) throw new Stop("the copy's address is not known: put it into copy.json as origin");
+  if (!config.origin) throw new Stop("copy.json has no address yet (create.mjs --prepare makes it)");
   await waitHealthy(io, config, null);
   const compared = compare(after);
   for (const n of compared?.notes ?? []) io.log(`note: ${n}`);

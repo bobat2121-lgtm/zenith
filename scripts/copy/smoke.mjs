@@ -5,11 +5,10 @@
 // answered as this copy (else it stops there), and prints one line a check and the counts, never a token. Only its
 // sign-in is a POST that can succeed (the portal counts its page views, as for anyone). The exit code is 1 when a check
 // fails.
-// "SEC text" fails until the owner has set the CONTACT_EMAIL secret; that is meant.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { REPO, Stop, openCopy, parseArgs, runScript, workerName } from "./common.mjs";
-import { TOKENS } from "./create.mjs";
+import { TOKENS } from "./secrets.mjs";
 
 // A copy pulls its feed every minute and stamps each answer, quiet ones included, so an older answer means that the
 // cron, the feed or the copy's token failed.
@@ -106,6 +105,8 @@ export async function smoke({ worker, origin, secrets, manifest, tickers, fetch,
     const unknown = Number(f.sources_unknown) > 0 ? `${f.sources_unknown} followed sources are not in the running build, so their news is lost: build and deploy it` : "";
     return [age, unknown].filter(Boolean).join("; ");
   });
+
+  await check("phone alerts", async () => ((await (await get("/v1/ops", APP_TOKEN)).json()).push?.ready === true ? null : "not ready: PUSH_ENABLED, the alert keys or their subject is missing or wrong"));
 
   let cookie = null;
   await check("sign-in", async () => {

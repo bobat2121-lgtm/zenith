@@ -4,21 +4,24 @@
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { checkNeighbours, checkRoom, dbNames, jsonText, mainValues, openCopy, wranglerFor } from "../scripts/copy/common.mjs";
+import { checkNeighbours, checkRoom, dbNames, graderEnv, jsonText, mainValues, openCopy, wranglerFor } from "../scripts/copy/common.mjs";
 import { buildCopy } from "../scripts/copy/build.mjs";
-import { TOKENS, create, makeTokens, makeWorkerName } from "../scripts/copy/create.mjs";
+import { CREATION_SWITCHES, create, firstDeploy, main as createMain, makeWorkerName, prepare } from "../scripts/copy/create.mjs";
+import { TOKENS, makePushKeys, makeTokens } from "../scripts/copy/secrets.mjs";
 import { deploy } from "../scripts/copy/deploy.mjs";
 import { main as migrateMain } from "../scripts/copy/migrate.mjs";
 import { main as sealMain, sealSql } from "../scripts/copy/seal.mjs";
 import { main as rollbackMain, rollback } from "../scripts/copy/rollback.mjs";
 import { main as feedAdmit } from "../scripts/copy/feed-admit.mjs";
 import { addRow, binding, feedDb, feedEnv, iso, sha } from "./helpers/feed.js";
-import { FakeD1 } from "./helpers/worker-env.js";
-import { FAKE_TOKENS, builtCopy, copyFolder, dropTemp, editJson, identitySql, sealRow, tempDir, WORKERS, varsOf, worktreeFiles } from "./helpers/copies.js";
+import { FakeD1, hookJsonImports } from "./helpers/worker-env.js";
+import { FAKE_TOKENS, SHARED, builtCopy, copyFolder, dropTemp, editJson, identitySql, sealRow, tempDir, WORKERS, varsOf, worktreeFiles } from "./helpers/copies.js";
 
 after(dropTemp);
+hookJsonImports();
+const { pushReady } = await import("../worker/src/push.js");
 
 // A throwaway repo whose one commit is on origin/main, and a second that is not.
 const repo = tempDir("zenith-repo-");
@@ -66,6 +69,7 @@ function cloud({ faults = {} } = {}) {
     "versions view": (args) => ok(viewOf(c.versions.find((v) => v.id === args[2]))),
     "secret list": () => ok(Object.keys(c.secrets).map((name) => ({ name, type: "secret_text" }))),
     "upload": (args, cwd) => {
+      if (args.includes("--secrets-file")) c.sent = opt(args, "--secrets-file");
       if (args.includes("--secrets-file")) c.secrets = { ...c.secrets, ...JSON.parse(readFileSync(opt(args, "--secrets-file"), "utf8")) };
       const toml = readFileSync(join(cwd, "wrangler.toml"), "utf8");
       const v = { id: uuid(++c.uploads), tag: opt(args, "--tag"), vars: varsOf(join(cwd, "..")), secrets: { ...c.secrets }, dbIds: [...toml.matchAll(/^database_id = "(.*)"$/gm)].map((m) => m[1]),
@@ -116,7 +120,8 @@ async function created(opts = {}) {
 }
 // Never a token in anything printed, logged or built.
 function noToken(folder, lines) {
-  const secrets = Object.values(JSON.parse(readFileSync(join(folder, "secrets.local.json"), "utf8")));
+  const valuesIn = (f) => Object.values(JSON.parse(readFileSync(join(folder, f), "utf8")));
+  const secrets = [...valuesIn("secrets.local.json"), ...valuesIn("push-keys.local.json"), SHARED.contact_email];
   for (const s of secrets) assert.ok(!lines.join("\n").includes(s));
   const walk = (d) => readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(join(d, e.name)) : [join(d, e.name)]));
   for (const f of [...walk(join(folder, "out")), join(folder, "deploys.jsonl")]) { const t = readFileSync(f, "latin1"); for (const s of secrets) assert.ok(!t.includes(s), f); }
@@ -145,14 +150,19 @@ test("create: from nothing to a running copy, in order, each command inside the 
   assert.deepEqual(Object.keys(secrets), TOKENS);
   assert.equal(new Set(Object.values(secrets)).size, 5);
   for (const s of Object.values(secrets)) assert.match(s, /^[A-Za-z0-9_-]{43}$/);
-  assert.deepEqual(c.secrets, secrets);
+  const keys = JSON.parse(readFileSync(join(folder, "push-keys.local.json"), "utf8"));
+  assert.deepEqual(c.secrets, { ...secrets, ...keys, VAPID_SUBJECT: `${opened.config.origin}/`, CONTACT_EMAIL: SHARED.contact_email });
+  assert.equal(c.sent, join(folder, "deploy-secrets.local.json"));
+  assert.ok(!existsSync(c.sent), "the file that carried them is gone");
   noToken(folder, io.lines);
+  assert.deepEqual(opened.config.switches, CREATION_SWITCHES);
+  assert.equal(await pushReady({ ...c.versions[0].vars, ...c.secrets }), true, "phone alerts work from the first deploy");
 
   const [line] = deploysOf(folder);
   assert.deepEqual(Object.keys(line), ["at", "commit", "tag", "before", "after"]);
   assert.deepEqual([line.commit, line.before, line.after], [COMMIT, null, c.live]);
   assert.ok(line.tag.startsWith(`${COMMIT.slice(0, 12)}-`) && c.versions[0].tag === line.tag);
-  assert.match(io.lines.join("\n"), /CONTACT_EMAIL is not set yet/);
+  assert.doesNotMatch(io.lines.join("\n"), /^note:/m, "nothing waits for the owner");
 });
 
 test("create: run again after a failure, it goes on: the same databases, the same tokens, one seal", async () => {
@@ -161,13 +171,14 @@ test("create: run again after a failure, it goes on: the same databases, the sam
   const folder = bare();
   const go = () => { const opened = openCopy({ copy: "a00", folder }); return create(opened, ioFor(c), { repo, build: buildStep(opened) }); };
   await assert.rejects(go(), /wrangler deploy failed: upload failed/);
-  const tokens = readFileSync(join(folder, "secrets.local.json"), "utf8"), copyJson = readFileSync(join(folder, "copy.json"), "utf8");
-  assert.ok(!existsSync(join(folder, "deploys.jsonl")));
+  const both = () => ["secrets.local.json", "push-keys.local.json"].map((f) => readFileSync(join(folder, f), "utf8"));
+  const made = both(), copyJson = readFileSync(join(folder, "copy.json"), "utf8");
+  assert.ok(!existsSync(join(folder, "deploys.jsonl")) && !existsSync(join(folder, "deploy-secrets.local.json")));
   broken = false;
   c.calls.length = 0;
   await go();
-  assert.equal(readFileSync(join(folder, "secrets.local.json"), "utf8"), tokens);
-  assert.deepEqual({ ...JSON.parse(readFileSync(join(folder, "copy.json"), "utf8")), origin: null }, JSON.parse(copyJson));
+  assert.deepEqual(both(), made);
+  assert.equal(readFileSync(join(folder, "copy.json"), "utf8"), copyJson, "the address was there before the first deploy");
   assert.ok(!c.names().includes("d1 create") && !c.names().includes("d1 migrations"));
   assert.ok(!c.calls.some(({ cmd }) => cmd.some((a) => a.includes("INSERT INTO copy_identity"))), "no second seal");
   assert.equal(c.dbs.size, 2);
@@ -184,6 +195,69 @@ test("create: a database that is another copy's, or not the one in copy.json, st
   const other = copyFolder("a00"); // its copy.json has ids that Cloudflare does not
   const o = openCopy({ copy: "a00", folder: other });
   await assert.rejects(create(o, ioFor(c), { repo, build: buildStep(o) }), /another id than Cloudflare/);
+});
+
+test("create --prepare: everything the grader's settings need, with no Worker online; the second part goes on from it", async () => {
+  const c = cloud(), folder = bare("a00", { sources: false }), io = ioFor(c);
+  for (const f of ["sources.json", "rubric"]) rmSync(join(folder, f), { recursive: true });
+  delete io.apply;
+  assert.equal(await createMain(["--copy=a00", `--folder=${folder}`, "--prepare", "--apply"], io), 0);
+  assert.deepEqual([...new Set(c.names())], ["d1 list", "d1 create"]);
+  const { config } = openCopy({ copy: "a00", folder }, { needSources: false });
+  assert.deepEqual(Object.keys(config).sort(), ["copy", "core_db_id", "mirror_db_id", "origin", "switches", "tick_offset_min", "worker"]);
+  assert.equal(config.origin, `https://${config.worker}.${SHARED.workers_dev}`);
+  assert.deepEqual(graderEnv(config), { ZENITH_API: config.origin, ZENITH_COPY: config.worker });
+  assert.deepEqual(io.lines.slice(-2), [`ZENITH_API=${config.origin}`, `ZENITH_COPY=${config.worker}`]);
+  for (const f of ["secrets.local.json", "push-keys.local.json"]) for (const v of Object.values(JSON.parse(readFileSync(join(folder, f), "utf8")))) assert.ok(!io.lines.join("\n").includes(v), f);
+  // Again: nothing is made twice.
+  const files = () => ["copy.json", "secrets.local.json", "push-keys.local.json"].map((f) => readFileSync(join(folder, f), "utf8"));
+  const was = files();
+  await prepare(openCopy({ copy: "a00", folder }, { needSources: false }), ioFor(c));
+  assert.deepEqual(files(), was);
+  assert.equal(c.dbs.size, 2);
+  // The sources and the rules come, and the rest follows.
+  const full = copyFolder("a00");
+  for (const f of ["sources.json", "rubric", "out"]) cpSync(join(full, f), join(folder, f), { recursive: true });
+  c.calls.length = 0;
+  const opened = openCopy({ copy: "a00", folder });
+  await firstDeploy(opened, ioFor(c), { repo, build: buildStep(opened) });
+  assert.ok(!c.names().some((n) => ["d1 list", "d1 create"].includes(n)));
+  assert.deepEqual(files(), was);
+});
+
+test("create: a switch that copy.json already sets stays, and a missing or wrong private file stops without its value", async () => {
+  const c = cloud(), folder = bare("a00", { edit: (d) => editJson(join(d, "copy.json"), (j) => { j.switches = { RAISE_LIFT: "shadow", ASK: "off" }; }) });
+  const shared = join(folder, "..", "shared.local.json");
+  const go = (step = prepare) => { const opened = openCopy({ copy: "a00", folder }); return step(opened, ioFor(c), { repo, build: buildStep(opened) }); };
+  const stop = (re, step) => assert.rejects(go(step), (e) => re.test(e.message) && !/wrong-value/.test(e.message), String(re));
+  for (const [text, re] of [[null, /shared\.local\.json in the folder above the copy's is missing/], ["{", /not valid JSON/], ["[]", /must hold an object/], [jsonText({ workers_dev: "https://wrong-value.example.com" }), /workers_dev is missing or not <account>\.workers\.dev/]]) {
+    if (text === null) rmSync(shared); else writeFileSync(shared, text);
+    await stop(re);
+  }
+  assert.deepEqual(c.calls, []);
+  writeFileSync(shared, jsonText({ workers_dev: SHARED.workers_dev }));
+  await go(); // the contact address is needed for the deploy only
+  assert.deepEqual(openCopy({ copy: "a00", folder }).config.switches, { ...CREATION_SWITCHES, RAISE_LIFT: "shadow", ASK: "off" });
+  await stop(/contact_email is missing or not an email address/, firstDeploy);
+  writeFileSync(shared, jsonText({ ...SHARED, contact_email: "wrong-value" })); await stop(/contact_email/, firstDeploy);
+  writeFileSync(shared, jsonText(SHARED));
+  const keys = join(folder, "push-keys.local.json");
+  writeFileSync(keys, jsonText({ VAPID_PUBLIC_KEY: "wrong-value" })); await stop(/push-keys\.local\.json does not hold the copy's two alert keys/, firstDeploy); await stop(/two alert keys/);
+  rmSync(keys); await stop(/push-keys\.local\.json is missing \(create\.mjs --prepare/, firstDeploy);
+  assert.ok(!c.names().includes("deploy"));
+});
+
+test("create: a first deploy that Cloudflare put at another address stops, and is right after the correction", async () => {
+  const c = cloud(), folder = bare(), shared = join(folder, "..", "shared.local.json");
+  writeFileSync(shared, jsonText({ ...SHARED, workers_dev: "another.workers.dev" }));
+  const go = () => { const opened = openCopy({ copy: "a00", folder }); return create(opened, ioFor(c), { repo, build: buildStep(opened) }); };
+  await assert.rejects(go(), /runs at https:\/\/zn-[0-9a-f]{12}\.example\.workers\.dev, not at copy\.json's .*another\.workers\.dev: correct workers_dev/);
+  assert.equal(deploysOf(folder).length, 1, "the version that is live is noted");
+  writeFileSync(shared, jsonText(SHARED));
+  await go();
+  const { config } = openCopy({ copy: "a00", folder });
+  assert.equal(config.origin, `https://${config.worker}.example.workers.dev`);
+  assert.equal(c.secrets.VAPID_SUBJECT, `${config.origin}/`);
 });
 
 test("create: the Worker's name is made once, differs from copy to copy, and one taken over from another copy's folder stops", async () => {
@@ -262,8 +336,7 @@ test("create: a token file that came with a copied folder stops, before anything
   put("a00", { ...tokens("a00"), FEED_TOKEN: tokens("a99").FEED_TOKEN }); await stop(/holds a token of a99/);
   // Its source is gone from the folder above, but a copy that never ran has made no tokens either.
   put("a00", tokens("a00")); await stop(/a00 was never deployed: the file is not this copy's/);
-  rmSync(join(folder, "secrets.local.json"));
-  await go();
+  rmSync(join(folder, "secrets.local.json")); await go();
   // A live copy whose copy.json lost its ids keeps its tokens.
   editJson(join(folder, "copy.json"), (j) => { j.core_db_id = j.mirror_db_id = null; });
   const was = readFileSync(join(folder, "secrets.local.json"), "utf8");
@@ -290,6 +363,14 @@ test("tokens: made once, a file with the first four gains the fifth, and any oth
   }
 });
 
+test("alert keys: made once, a pair that fits, and never the same for two copies", async () => {
+  const a = tempDir(), b = tempDir(), read = (d) => JSON.parse(readFileSync(join(d, "push-keys.local.json"), "utf8"));
+  assert.deepEqual([await makePushKeys(a), await makePushKeys(a), await makePushKeys(b)], [true, false, true]);
+  assert.notEqual(read(a).VAPID_PUBLIC_KEY, read(b).VAPID_PUBLIC_KEY);
+  const env = { PUSH_ENABLED: "1", VAPID_SUBJECT: "https://zn-0a0b0c0d0e0f.example.workers.dev/" };
+  assert.deepEqual([await pushReady({ ...env, ...read(a) }), await pushReady({ ...env, ...read(a), VAPID_PUBLIC_KEY: read(b).VAPID_PUBLIC_KEY })], [true, false]);
+});
+
 test("without --apply nothing runs: every script prints its commands and changes no file", async () => {
   const never = () => { throw new Error("ran a command"); };
   const io = () => ioFor({ run: never, fetch: never }, { apply: false });
@@ -299,12 +380,13 @@ test("without --apply nothing runs: every script prints its commands and changes
   const i = io();
   await create(openCopy({ copy: "a00", folder }), i, { build: never });
   assert.equal(files(folder), was);
-  for (const s of ["d1 create zenith-a00-db", "d1 create zenith-a00-news", "d1 migrations apply zenith-a00-news --remote", "--secrets-file"]) assert.ok(i.lines.some((l) => l.includes(s)), s);
+  for (const s of ["d1 create zenith-a00-db", "d1 create zenith-a00-news", "d1 migrations apply zenith-a00-news --remote", "deploy-secrets.local.json", "make the Worker's name"]) assert.ok(i.lines.some((l) => l.includes(s)), s);
 
   const b = await builtCopy("a00", { commit: COMMIT });
   const args = ["--copy=a00", `--folder=${b.folder}`];
   for (const m of [sealMain, migrateMain]) { const x = io(); delete x.apply; m(args, x); assert.ok(x.lines.length > 2); }
   const d = io();
+  b.opened.config.origin = `https://${WORKERS.a00}.example.workers.dev`;
   await deploy(b.opened, d, { repo });
   assert.ok(d.lines.some((l) => /^  \[out\/build\/worker\] wrangler deploy --tag /.test(l)), d.lines.join("\n"));
   appendFileSync(join(b.folder, "deploys.jsonl"), `${JSON.stringify({ before: uuid(1), after: uuid(2) })}\n`);
@@ -529,7 +611,7 @@ test("feed-admit: takes a copy made by the real create, build and deploy, and on
   assert.equal(db.rows("SELECT token_sha256 FROM feed_copies")[0].token_sha256, sha(FEED_TOKEN));
 
   // A newer build that was not deployed is refused, a deploy of it is enough, and a rollback to the older one is refused again.
-  editJson(join(folder, "copy.json"), (j) => { j.switches.OWNER_GRADES = "on"; });
+  editJson(join(folder, "copy.json"), (j) => { j.switches.OWNER_GRADES = "off"; });
   const later = openCopy({ copy: "a00", folder });
   await buildStep(later)();
   assert.match(admit().text, /the build in out\/ is not the one deployed last: deploy it first/);

@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { isOwnAddress, mainLabels, main as smokeMain, pageProblems, smoke } from "../scripts/copy/smoke.mjs";
 import { FAKE_TOKENS, WORKERS, builtCopy, copyDbs, dropTemp, editJson, loadBuilt, varsOf } from "./helpers/copies.js";
 
+import { vapidKeys } from "./helpers/isolation.js";
 import { addRow, binding, feedEnv, seedAt, subscribe, TOKENS as FEED_TOKENS } from "./helpers/feed.js";
 
 after(dropTemp);
@@ -31,7 +32,7 @@ const ctxOf = () => { const list = []; return { waitUntil: (p) => list.push(Prom
 async function running(b, over = {}, dbs = copyDbs(b.copy)) {
   const { worker, imp } = await loadBuilt(b.dir);
   const feed = feedEnv();
-  const env = { ...varsOf(b.dir), ...FAKE_TOKENS, ...dbs, FEED: binding(feed, b.copy), FEED_TOKEN: FEED_TOKENS[b.copy], ...over };
+  const env = { ...varsOf(b.dir), ...FAKE_TOKENS, ...dbs, FEED: binding(feed, b.copy), FEED_TOKEN: FEED_TOKENS[b.copy], PUSH_ENABLED: "1", ...await vapidKeys(), ...over };
   const fetchIt = async (url, init) => { const ctx = ctxOf(); const { out } = await quietly(async () => { const r = await worker.fetch(new Request(url, init), env, ctx); await ctx.settled(); return r; }); return out; };
   const tick = async (offset = Number(env.TICK_OFFSET_MIN)) => { const ctx = ctxOf(); return quietly(async () => { await worker.scheduled({ cron: "* * * * *", scheduledTime: fullTick(offset) }, env, ctx); await ctx.settled(); }); };
   return { worker, imp, env, feed, fetch: fetchIt, tick, dbs, b };
@@ -149,6 +150,7 @@ test("smoke: names what is broken", async () => {
   const ok = { CONTACT_EMAIL: "ops@example.com" };
   assert.deepEqual(failed(await smokeOf(withEnv(a00, { ...ok, MINUTE_TICK: "off" }))), ["minute tick"]);
   const chips = failed(await smokeOf(withEnv(a00, { ...ok, SEGMENT_FILTER: "on" })));
+  for (const off of [{ PUSH_ENABLED: "" }, { VAPID_PRIVATE_KEY: "" }, { VAPID_SUBJECT: "" }]) assert.deepEqual(failed(await smokeOf(withEnv(a00, { ...ok, ...off }))), ["phone alerts"], Object.keys(off)[0]);
   assert.ok(chips.length && chips.every((n) => n.startsWith("page ")), chips.join());
   assert.deepEqual(failed(await smokeOf(withEnv(a00, ok), { now: () => Date.now() + 6 * MIN })), ["feed"], "a cron, feed or token that stopped shows within minutes");
   assert.deepEqual(failed(await smokeOf(withEnv(a00, ok), { now: () => Date.now() + 25 * 3_600_000 })), ["minute tick", "feed"]);

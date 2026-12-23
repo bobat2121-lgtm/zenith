@@ -156,7 +156,7 @@ local files. Excerpts are fetched only for the grader and shown as short snippet
 
 ### Private copies (`scripts/copy/`)
 
-A private copy is this code with another analyst's coverage: its own Worker, database and news mirror, built from a commit and a folder outside every repo. The folder holds `copy.json` (`copy`, `worker`, `origin`, the two database ids, `tick_offset_min` 1 to 4, `switches`), `sources.json` (the one list of sources), `rubric/` (`analyst-rules.md`, `companies/<TICKER>.md`, peers, key accounts, own names) and, made by the scripts, `secrets.local.json`, `deploys.jsonl` and `out/`. `test/fixtures/copies/a00/` is a made-up one.
+A private copy is this code with another analyst's coverage: its own Worker, database and news mirror, built from a commit and a folder outside every repo. The folder holds `copy.json` (`copy`, `worker`, `origin`, the two database ids, `tick_offset_min` 1 to 4, `switches`), `sources.json` (the one list of sources), `rubric/` (`analyst-rules.md`, `companies/<TICKER>.md`, peers, key accounts, own names) and, made by the scripts, `secrets.local.json` (exactly five tokens), `push-keys.local.json` (the keys of its phone alerts), `deploys.jsonl` and `out/`. Beside the copies' folders lies one `shared.local.json`, which the owner writes once: `contact_email` (the SEC asks for one with every request) and `workers_dev` (`<account>.workers.dev`, the account's part of every address). `test/fixtures/copies/a00/` is a made-up one.
 
 Every script needs `--copy=<id>` and `--folder=<dir>` and has no default for either. Those that reach Cloudflare print their commands; `--apply` runs them.
 
@@ -164,19 +164,20 @@ Every script needs `--copy=<id>` and `--folder=<dir>` and has no default for eit
 |---|---|
 | `gen-sources.mjs --start=<ISO>` | `sources.json` to `out/pool-rows.json` and `out/subscriptions.json`. A row that cannot be used stops it |
 | `build.mjs [--commit=<ref>] [--empty]` | The commit's code, the copy's catalog and rubric, to `out/build/` and `out/manifest.json` (a SHA-256 a file). The same commit and folder give the same manifest. `--empty`: a copy with no rubric yet |
-| `create.mjs [--apply]` | Databases, build, tokens, migrations, seal, first deploy. After a failure, run it again |
+| `create.mjs --prepare [--apply]` | From a `copy.json` that holds `copy` and `tick_offset_min`: the Worker's name, the switches a new copy starts with, two databases, the address, five tokens, the alert keys. No Worker is online yet, and the grader's environment is complete: it prints `ZENITH_API` (`origin`) and `ZENITH_COPY` (`worker`), and `GRADER_TOKEN` is in `secrets.local.json` |
+| `create.mjs [--apply]` | The same, or what is left of it, then build, migrations, seal and the first deploy, which carries every secret in a file that is deleted right after and stops when Cloudflare printed another address. After a failure, run it again |
 | `migrate.mjs`, `seal.mjs` `[--apply]` | The build's migrations on both databases; the one row that says whose they are |
 | `deploy.mjs [--apply]` | Deploys the build and compares the live Worker with it. The commit must be on `origin/main` |
 | `rollback.mjs [--to=<version>] [--apply]` | The version before the last deploy. Works without a valid build |
 | `backup.mjs [--apply]` | Both databases as one checked pair, in the folder's `backups/<time>/`. A database answers nobody while it is exported: at night, one copy at a time |
 | `restore.mjs --pair=<time> [--apply]` | Puts one pair back, both databases or neither, and first saves what is there now. It refuses a mixed, changed or other copy's pair, holds the copy's news while it loads, and goes on when run again after a failure |
 | `code.mjs --label=computer\|phone` | A one-time sign-in code (below). The owner runs it, never a Claude session |
-| `smoke.mjs [--url=<address>]` | Reads the running copy over HTTP: sign-in, roles, rubric, ticks, pages. It sends no token before `/health` answers as this copy's Worker. It fails when the feed has not answered for 5 minutes (a stopped cron, feed or token) or a followed source is not in the running build. A new copy fails that until `feed-admit.mjs` has run and a tick has passed, so run it after that |
+| `smoke.mjs [--url=<address>]` | Reads the running copy over HTTP: sign-in, roles, rubric, ticks, phone alerts, pages. It sends no token before `/health` answers as this copy's Worker. It fails when the feed has not answered for 5 minutes (a stopped cron, feed or token) or a followed source is not in the running build. A new copy fails that until `feed-admit.mjs` has run and a tick has passed, so run it after that |
 
 - The guard (`worker/src/copy-guard.js`, entry `worker/src/main.js`): a copy whose variable `COPY_ID`, bundle and two sealed `copy_identity` rows do not all name the same copy answers every request with 503 `copy_mismatch` and runs no tick. The main Zenith has no `COPY_ID` and an empty `copy_identity` table: one read per isolate, and a missing table, an error or a slow read never stops it.
 - The Worker's name is `zn-` and 12 random characters, made once by `create.mjs` and kept in `copy.json` as `worker`: it is the first word of a public address, and that address says neither which copy it is nor how to reach another. A copy's `GET /health` names the Worker, never the copy id, in the header `x-zenith-copy` (variable `WORKER_NAME`), and the scripts compare it with `copy.json`. The databases stay `zenith-<copy>-db` and `zenith-<copy>-news`.
 - `TICK_OFFSET_MIN` (0 to 4) is the minute of each five that runs the full tick; `SEC_GAP_MS` (150 or more) is the pause between requests to sec.gov. Unset: 0 and 150 in the main Zenith, 5000 in a copy. SEC allows 10 requests a second from everyone together: the main Zenith, the source pool (one every 2 seconds) and every copy; `create.mjs` and `deploy.mjs` check the sum.
-- `worker/copy-switches.json` lists every setting the Worker reads and what a copy gets. `worker/wrangler.copy.template.toml` is the copy's config.
+- `worker/copy-switches.json` lists every setting the Worker reads and what a copy gets; `create.mjs` also writes into a new copy's `copy.json` the switches its analyst starts with (`CREATION_SWITCHES`: phone alerts, own grades, raises as examples). `scripts/vapid-keys.mjs` is for the main Worker only. `worker/wrangler.copy.template.toml` is the copy's config.
 
 ### One-time sign-in codes (an analyst's own copy)
 

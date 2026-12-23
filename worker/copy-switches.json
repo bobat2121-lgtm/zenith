@@ -97,9 +97,9 @@
   {"name": "TEXT_BUDGETS", "kind": "var", "owner_default": "off", "copy_value": null},
   {"name": "TICK_OFFSET_MIN", "kind": "var", "owner_default": "0", "copy_value": "{tick_offset_min}"},
   {"name": "TRIAGE", "kind": "var", "owner_default": "on", "copy_value": null},
-  {"name": "VAPID_PRIVATE_KEY", "kind": "secret", "owner_default": null, "copy_value": null},
-  {"name": "VAPID_PUBLIC_KEY", "kind": "secret", "owner_default": null, "copy_value": null},
-  {"name": "VAPID_SUBJECT", "kind": "secret", "owner_default": null, "copy_value": null},
+  {"name": "VAPID_PRIVATE_KEY", "kind": "secret", "owner_default": null, "copy_value": "made"},
+  {"name": "VAPID_PUBLIC_KEY", "kind": "secret", "owner_default": null, "copy_value": "made"},
+  {"name": "VAPID_SUBJECT", "kind": "secret", "owner_default": null, "copy_value": "made"},
   {"name": "WIDE_COLLAPSE", "kind": "var", "owner_default": "on", "copy_value": null},
   {"name": "WORKER_NAME", "kind": "var", "owner_default": null, "copy_value": "{worker}"},
   {"name": "ZENITH_PUBLIC_URL", "kind": "var", "owner_default": null, "copy_value": null}
