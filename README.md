@@ -206,7 +206,7 @@ any of it: with `FEED_PULL` unset there is no statement, request or log line.
   `feed/src/pull.js` returns the copy's source list, one page of rows from its start date, its positions and its
   sources' health, and `feed/src/propose.js` asks the pool for one more source, with no limit of its own. The pool is read with
   SELECTs only. Positions live in the copy, so the feed can be rolled back at any time.
-- **A source's words** (`terms` in `sources.json`, `feed/src/terms.js`) let a row through when one of them is in its title
+- **A source's words** (`terms` in `sources.json`, `worker/src/terms.js`) let a row through when one of them is in its title
   or text as whole words, with an optional plural or possessive. Capitals, accents, hyphens, dots and commas make no
   difference, and `&` is "and". `robot*` is a stem; a word like `C++` is looked for as it is written; Chinese, Japanese
   and Korean words are found anywhere. No words: every row.
