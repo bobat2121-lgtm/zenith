@@ -130,12 +130,28 @@ test("a way back that then does not happen: after half an hour the copy starts i
   assert.equal(statusOf(c, PRESS.source_key), "trial");
 });
 
-test("without added sources, and between two versions that know them, the way back is as it was", async () => {
-  const { c, cloud, go } = await deployed();
+test("with no added source on, the hold and the two positions are written all the same; nothing is paused or waited for", async () => {
+  for (const state of [null, "stopped"]) {
+    const { c, cloud, go } = await deployed();
+    if (state) addSource(c, PRESS, { state });
+    await c.tick();
+    const at = { coverage: Number(metaOf(c, "nm_cursor")), aux: Number(metaOf(c, "aux_nm_cursor")) };
+    await go(V.old);
+    assert.deepEqual([c.lines().at(-1).left, cloud.steps.includes("sql feed"), cloud.slept], [at, false, 0]);
+    assert.ok(Date.parse(metaOf(c, "added_hold_until")) > Date.now() + 25 * 60_000);
+    await go(V.new);
+    assert.deepEqual([metaOf(c, "added_left_nm"), metaOf(c, "added_hold_until")], [String(at.coverage), null]);
+  }
+});
+
+test("a source that is just being switched on is paused as well, once more after a minute", async () => {
+  const { c, io, go } = await deployed({ wait: async (copy) => { // the switch that was under way comes through after the first pause
+    copy.feed.DB.exec("UPDATE subscriptions SET status = 'trial' WHERE origin = 'ask'"); copy.dbs.DB.exec("UPDATE added_sources SET state = 'live'"); await copy.tick();
+  } });
+  addSource(c, PRESS, { state: "paused", sub: { status: "paused" } });
+  await c.tick();
   await go(V.old);
-  assert.deepEqual([c.lines().at(-1).left, cloud.steps.includes("sql feed"), cloud.slept], [undefined, false, 0]);
-  await go(V.new);
-  assert.equal(metaOf(c, "added_left_nm"), null);
+  assert.equal(statusOf(c, PRESS.source_key), "paused", io.lines.join("\n"));
 });
 
 test("an older pair put back: a source it does not know is paused and named, nothing is unknown, and a new request has a new number", async () => {
@@ -185,4 +201,21 @@ test("a list that takes added sources over: a covered company's page is live, on
   assert.deepEqual(c.dbs.DB.rows("SELECT source_key, state FROM added_sources ORDER BY 1").map((r) => [r.source_key, r.state]),
     [["src_synelse", "stopped"], ["src_synlive", "live"], ["src_synown", "live"], ["src_synpress", "stopped"]]);
   assert.deepEqual(c.dbs.DB.rows("SELECT source_key, action FROM source_prefs").map((r) => [r.source_key, r.action]), [["src_synpress", "mute"]]);
+});
+
+test("a list that takes over a source a request follows with words: the list follows it too, and what the words left out comes back", async () => {
+  const { c, io, opened } = await deployed(), wrangler = wranglerFor(opened, io, { noBuild: true });
+  resumes(c);
+  addSource(c, PRESS, { holders: { 7: ["radar order"] } });
+  addSource(c, { ...PRESS, source_key: "src_synwords" }, { holders: { 7: ["radar order"] } });
+  for (const k of [PRESS.source_key, "src_synwords"]) { post(c, k, `Nobody Corp opens a ferry line, ${k}`); post(c, k, `Nobody Corp hires a cook, ${k}`); }
+  await c.tick();
+  const reason = (t, k) => placeOf(c, `Nobody Corp ${t}, ${k}`).aux.reason;
+  assert.equal(reason("opens a ferry line", PRESS.source_key), "own_words");
+  const list = { covered: new Set(), all: new Set([PRESS.source_key, "src_synwords", "src_synelse"]), terms: { src_synwords: ["ferry", " ", "a cook's hat"] } };
+  for (let i = 0; i < 2; i++) liveListed(wrangler, "a00", list);
+  await c.tick();
+  assert.deepEqual(["opens a ferry line", "hires a cook"].flatMap((t) => [reason(t, PRESS.source_key), reason(t, "src_synwords")]), [null, null, null, "own_words"]);
+  assert.deepEqual(c.dbs.DB.rows("SELECT source_key, word FROM ask_words WHERE request_id = 0 ORDER BY word").map((r) => [r.source_key, r.word]), [["src_synwords", "a cook's hat"], ["src_synwords", "ferry"]]);
+  assert.deepEqual([c.dbs.DB.rows("SELECT COUNT(*) AS n FROM source_holders WHERE request_id = 0")[0].n, metaOf(c, `requeue_due:${PRESS.source_key}`)], [2, null]);
 });

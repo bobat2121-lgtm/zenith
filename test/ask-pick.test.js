@@ -8,7 +8,7 @@ import { MIN, HOUR, NOW, HOST, TITLE, iso, pickWorld, posts } from "./helpers/pi
 hookJsonImports();
 const { ruleText, readAnswer, REASONS } = await import("../worker/src/ask-pick.js");
 const { ALLOW, default: worker } = await import("../worker/src/index.js");
-const { ASK_ROUTES, LOCK_KEY, LOCK_MS } = await import("../worker/src/ask-lock.js");
+const { ASK_ROUTES, LOCK_EVERY_MS, LOCK_IN_ALL_MS, LOCK_KEY, LOCK_MS } = await import("../worker/src/ask-lock.js");
 const { graderFireTick } = await import("../worker/src/grader-fire.js");
 const PICK = { picks: [{ place: 1, words: ["robot crane", "without a driver"] }], reason: "covers_topic" };
 const codes = (a) => a.problems.map((p) => `${p.field} ${p.code}`);
@@ -22,7 +22,7 @@ test("take: a graded request, its places and its links, under a lease; what othe
   assert.equal(a.status, 200);
   assert.deepEqual([a.requests.length, a.left, a.lease_until], [1, 5, iso(NOW + 45 * MIN)]);
   const [r] = a.requests;
-  assert.deepEqual([r.request_id, r.grade, r.rule, r.tries], [id, { analyst: 85, zenith: 72 }, "higher", 3]);
+  assert.deepEqual([r.request_id, r.grade, r.rule, r.tries], [id, { analyst: "60-89", zenith: 72 }, "higher", 3]);
   assert.deepEqual(r.quoted.places.map((p) => [p.place, p.found, p.takes_words, p.posts_a_day, p.words[0].word, p.words[0].at_least, p.words[0].of]), [[1, "site", true, 8, "robot crane", 3, 40], [2, "list", true, 8, "robot crane", 3, 40]]);
   assert.deepEqual(r.quoted.links.map((l) => [l.link, l.address]), [[1, `${HOST}/newsroom/`], [2, "https://closed.example.org/news/"]]);
   assert.deepEqual(r.quoted.reasons, { news_like_this: "I follow robot cranes at ports", that_grade: "First order" });
@@ -59,6 +59,29 @@ test("take: only what may be picked, at most five at a time, six times and twent
   w.env.DB.exec("UPDATE ask_extend SET state = 'ready', lease_run = NULL, lease_until = NULL WHERE request_id >= 100");
   assert.equal((await w.take("run-10", NOW + 27 * MIN)).requests.length, 0, "twenty minutes after its first one");
   assert.equal((await w.take("", NOW)).status, 400);
+});
+
+test("take: two runs that take turns do not give each other new counts", async () => {
+  const w = pickWorld(), id = await w.ready(), got = { a: 0, b: 0 };
+  for (let i = 0; i < 9; i++) for (const run of ["a", "b"]) {
+    w.env.DB.exec("UPDATE ask_extend SET state = 'ready', lease_run = NULL, lease_until = NULL");
+    got[run] += (await w.take(`run-${run}`, NOW + i * MIN)).requests.length;
+  }
+  assert.deepEqual([got, w.search(id).state], [{ a: 6, b: 6 }, "ready"]);
+  // What an earlier version wrote there is no hindrance, and a run of the day before is forgotten.
+  w.env.DB.exec(`UPDATE meta SET value = '{"run":"run-a","n":6,"first":"${iso(NOW)}"}' WHERE key = 'ask_takes'`);
+  assert.equal((await w.take("run-a", NOW + 10 * MIN)).requests.length, 1);
+  await w.take("run-c", NOW + 26 * HOUR);
+  assert.deepEqual(Object.keys(JSON.parse(w.rows("SELECT value FROM meta WHERE key = 'ask_takes'")[0].value)), ["run-c"]);
+});
+
+test("take: the analyst's grade is a range, and the number only while the graders read numbers", async () => {
+  for (const [mode, want] of [["off", "60-89"], ["on", 85], ["reach", "60-89"]]) {
+    const w = pickWorld({ env: { OWNER_NUMBER: mode } });
+    await w.ready();
+    const [r] = (await w.take()).requests;
+    assert.deepEqual([r.grade, r.rule], [{ analyst: want, zenith: 72 }, "higher"], mode);
+  }
 });
 
 test("try: a numbered link becomes a place; three a request, also over several leases; never an address", async () => {
@@ -128,6 +151,20 @@ test("answer: the checks one by one", () => {
   for (const o of [{ x: { why: null, grade_why: null } }, { grades: { direction: null } }]) assert.deepEqual([read({ ...ok, rule: "boxes" }, o).topic, says({ ...ok, rule: "boxes" }, o)], [null, []]);
   assert.deepEqual(says({ nothing: "maybe" }), ["nothing unknown"]);
   assert.deepEqual(says({ nothing: "nothing_similar", picks: [{ place: 1 }] }), ["nothing with_picks"]);
+  // Digits only: a raised or a circled one is read as the digit it shows, and the letter apostrophe, which a search leaves out, is refused.
+  const small = { x: { why: "orders under 60", grade_why: null }, article: { ...article, reasons: "orders under 60" } };
+  assert.equal(read({ ...ok, rule: "orders under \u2076\u2470" }, { x: { why: "orders under 617", grade_why: null }, article: { ...article, reasons: "orders under 617" } }).topic, "orders under 617");
+  for (const odd of ["orders under 6\u20700", "orders\u02bc under 60"]) assert.deepEqual(says({ ...ok, rule: odd }, small).length, 1, odd);
+  assert.deepEqual(says({ ...ok, rule: "orders\u02bc under 60" }, small), ["rule not_a_topic"]);
+  // A word that is in nearly every article says nothing by itself; in a phrase it may stand.
+  assert.deepEqual(words(["it", "robot crane"]), ["picks[0].words says_nothing"]);
+  assert.deepEqual(words(["Without A", "robot crane"]), ["picks[0].words says_nothing"]);
+  assert.deepEqual(words(["without a driver", "robot crane"]), []);
+  // On a busy place they may not catch more than half of what stands there.
+  const busy = (posts, day = 40) => read({ ...ok, picks: [{ place: 6, words: ["robot crane", "boxes"] }] }, { places: [place(6, {}, { posts_a_day: day, ...posts })] }).problems.map((p) => `${p.field} ${p.code}`);
+  const items = (n, of) => JSON.stringify(Array.from({ length: of }, (_, i) => ({ title: `Post ${i}`, text: i < n ? "It moves boxes." : "Ferries." })));
+  assert.deepEqual([busy({ items_json: items(6, 10) }), busy({ items_json: items(5, 10) }), busy({ items_json: items(6, 10) }, 5), busy({ headlines_json: JSON.stringify(Array.from({ length: 5 }, () => ({ title: "Boxes" }))) })],
+    [["picks[0].words too_wide"], [], [], ["picks[0].words too_wide"]]);
   assert.equal(ruleText("small orders", "raise"), "Grade small orders higher");
   assert.equal(ruleText("small orders", "lower"), "Grade small orders lower. If an item scores 60 or more on its own, do not take it below 60. If it scores under 60, leave it.");
   assert.equal(REASONS.length, 4);
@@ -250,4 +287,24 @@ test("with ASK_LOCK on: a hand-out closes every other POST of the grading token 
   assert.deepEqual([got.action, got.why], ["wait", "ask_lock"]);
   w.env.DB.exec(`UPDATE meta SET value = '${iso(Date.now() - MIN)}' WHERE key = '${LOCK_KEY}'`);
   for (const key of POSTS) assert.notEqual((await call(w.env, "POST", key.slice(5))).error, "locked", key);
+});
+
+test("the pause: thirty minutes in all from the first hand-out on, whichever runs take them, and then half an hour of grading", async () => {
+  const w = pickWorld({ env: { ASK_LOCK: "on" } }), until = () => Date.parse(w.rows("SELECT value FROM meta WHERE key = ?", LOCK_KEY)[0].value) - NOW, got = [];
+  await w.ready();
+  for (const m of [0, 9, 20, 21, 35, 59, 60]) {
+    w.env.DB.exec("UPDATE ask_extend SET state = 'ready', lease_run = NULL, lease_until = NULL");
+    got.push([(await w.take(`run-${m}`, NOW + m * MIN)).requests.length, until() / MIN]);
+  }
+  assert.deepEqual(got, [[1, 10], [1, 19], [1, 30], [0, 30], [0, 30], [0, 30], [1, 70]]);
+  assert.deepEqual([LOCK_IN_ALL_MS, LOCK_EVERY_MS], [30 * MIN, 60 * MIN]);
+});
+
+test("a busy place: words that catch most of its posts are refused when the answer comes", async () => {
+  const many = Array.from({ length: 60 }, (_, i) => ({ title: `Ports today ${i}`, url: `${HOST}/p${i}`, date: iso(NOW - (i + 1) * 20 * MIN), text: "A crane without a driver at a port." }));
+  const w = pickWorld({ read: () => ({ ok: true, items: many }) }), id = await w.ready();
+  await w.take();
+  const a = await w.answer(id, { picks: [{ place: 1, words: ["without a driver", "robot crane"] }], reason: "covers_topic" });
+  assert.deepEqual([a.status, codes(a)], [422, ["picks[0].words too_wide"]]);
+  assert.equal((await w.answer(id, { picks: [{ place: 1, words: ["harbour orders", "robot crane"] }], reason: "covers_topic" })).status, 200);
 });

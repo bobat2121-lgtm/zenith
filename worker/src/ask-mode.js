@@ -23,3 +23,6 @@ export const lockOn = (env) => askOn(env) && extendMode(env) === "on" && word(en
 // looked up and added in one call. sent: a pasted article.
 export const ASK_KINDS = Object.freeze(["find", "miss", "grade", "list"]);
 export const ASK_MAX = Object.freeze({ input: 2000, title: 300, why: 480, grade_why: 480, entity: 80, sent: 200_000 });
+// Where the news of a followed source begins: when the analyst pressed Send. A search that found its place weeks later begins there.
+// x: { created_at of the request, made_at of its search }.
+export const countsFrom = (x) => (Date.parse(x.made_at) - Date.parse(x.created_at) > 86_400_000 ? x.made_at : x.created_at);

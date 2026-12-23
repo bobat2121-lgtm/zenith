@@ -56,7 +56,7 @@ export const postsGo = (env, id, a) => (extendMode(env) !== "on" ? [] : [
   env.DB.prepare(`UPDATE ask_tested SET items_json = NULL WHERE items_json IS NOT NULL
       AND (request_id = ?1 OR request_id IN (SELECT request_id FROM ask_extend WHERE state = 'undone' AND request_id IN ${about("?2", "?3")}))`).bind(id, a?.pipeline ?? null, a?.item_id ?? null),
 ]);
-export const searchOf = (db, a) => db.prepare(`SELECT x.request_id, x.state, x.made_at FROM ask_extend x JOIN ask_requests r ON r.id = x.request_id
+export const searchOf = (db, a) => db.prepare(`SELECT x.request_id, x.state, x.made_at, r.created_at FROM ask_extend x JOIN ask_requests r ON r.id = x.request_id
     WHERE r.pipeline = ?1 AND r.item_id = ?2 ORDER BY x.state IN ${OPEN} DESC, x.request_id DESC LIMIT 1`).bind(a.pipeline, a.item_id).first();
 
 // Makes the search row of every request that wants one and whose article is in a list. One guarded insert each, so two
@@ -77,18 +77,19 @@ export async function openSearches(env, now, limit = 50) {
 
 // --- The rules --------------------------------------------------------------------------------------
 const rulesSql = (which) => `${which} AND ((k.state = 'draft' AND k.direction IS NOT ?3) OR (k.state = 'on' AND ?3 IS NOT NULL AND k.direction != ?3))`;
-const closeRules = (db, where, binds, at, actor) => [
+// why: what the page says of it (portal-ask.js GONE). null: the two grades no longer differ that way.
+const closeRules = (db, where, binds, at, actor, why = null) => [
   db.prepare(`INSERT INTO ask_events (request_id, at, actor, event, detail_json)
-    SELECT k.request_id, ?4, ?5, CASE k.state WHEN 'draft' THEN 'rule_withdrawn' ELSE 'rule_off' END, json_object('rule', k.id) FROM kept_rules k WHERE ${where}`).bind(...binds, at, actor),
+    SELECT k.request_id, ?4, ?5, CASE k.state WHEN 'draft' THEN 'rule_withdrawn' ELSE 'rule_off' END, CASE WHEN ?6 IS NULL THEN json_object('rule', k.id) ELSE json_object('rule', k.id, 'why', ?6) END FROM kept_rules k WHERE ${where}`).bind(...binds, at, actor, why),
   db.prepare(`UPDATE kept_rules AS k SET off_at = CASE k.state WHEN 'on' THEN ?4 ELSE k.off_at END, state = CASE k.state WHEN 'draft' THEN 'withdrawn' ELSE 'off' END WHERE ${where}`).bind(...binds, at),
 ];
 // After either grade changed: what no longer fits is withdrawn or switched off.
 export const rulesFollow = (db, a, mine, zeniths, at, actor) =>
-  closeRules(db, rulesSql(`k.request_id IN ${about("?1", "?2")}`), [a.pipeline, a.item_id, ruleDirection(mine, zeniths)], at, actor);
-// One request's own rules end (cancel, or it was another article): a draft is withdrawn, one that is on is switched off.
-export const rulesEnd = (db, id, at, actor) => closeRules(db, "k.request_id = ?1 AND k.state IN ('draft','on') AND ?2 IS NULL AND ?3 IS NULL", [id, null, null], at, actor);
+  closeRules(db, rulesSql(`k.request_id IN ${about("?1", "?2")}`), [a.pipeline, a.item_id, ruleDirection(mine, zeniths)], at, actor, mine == null ? "no_grade" : null);
+// One request's own rules end (cancel, undo, or it was another article): a draft is withdrawn, one that is on is switched off.
+export const rulesEnd = (db, id, at, actor) => closeRules(db, "k.request_id = ?1 AND k.state IN ('draft','on') AND ?2 IS NULL AND ?3 IS NULL", [id, null, null], at, actor, "ended");
 // The analyst takes the grade of these requests back: their drafts are withdrawn, a rule that is on stays (it has its own button).
-export const draftsEnd = (db, ids, at, actor) => closeRules(db, "k.request_id IN (SELECT value FROM json_each(?1)) AND k.state = 'draft' AND ?2 IS NULL AND ?3 IS NULL", [JSON.stringify(ids), null, null], at, actor);
+export const draftsEnd = (db, ids, at, actor) => closeRules(db, "k.request_id IN (SELECT value FROM json_each(?1)) AND k.state = 'draft' AND ?2 IS NULL AND ?3 IS NULL", [JSON.stringify(ids), null, null], at, actor, "no_grade");
 
 // --- The filed grade --------------------------------------------------------------------------------
 // Takes back the label rows these requests filed, also ones that are no longer in force, and lets their grades be filed again.

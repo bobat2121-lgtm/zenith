@@ -2,7 +2,8 @@
 // place: which of the request's sources, by its number, never by its key; with one source it may be left out.
 //   undo              takes back what the request brought: its source, words, grade and rule. Cards already graded stay
 //   narrow            only the ticked and typed words (word, a list). The one step that may narrow a source that was followed whole:
-//                     every other request that follows it without words gets the same ones
+//                     every other holder that follows it without words gets the same ones, for as long as this request holds
+//                     the source: Undo and Take everything take them back from it too (ask-apply.js takeGiven)
 //   take_everything   without this request's words
 //   stop_source, resume_source   for all of the analyst's requests; the requests keep their grades and rules
 //   keep_source       the answer Keep to the question after 14 days (ask-follow.js)
@@ -12,9 +13,9 @@
 import { nowIso } from "./lib.js";
 import { byId, original, parse, refuse, squash } from "./ask.js";
 import { gradeInForce, postsGo, ruleDirection, rulesEnd, rulesFollow, searchOf, unfile } from "./ask-article.js";
-import { APPLY_SQL, callFeed, release, stopInFeed } from "./ask-apply.js";
+import { APPLY_SQL, callFeed, giveWords, notGiven, onHold, release, stopInFeed, takeGiven } from "./ask-apply.js";
 import { takesWords } from "./ask-pick.js";
-import { requeueWords } from "./added-upkeep.js";
+import { markLeftOut, requeueDue } from "./added-upkeep.js";
 import { isBuildListed, loadAdded } from "./source-lists.js";
 import { mutedSources, postSourcePrefs, prefLock } from "./tuning.js";
 import { formOf } from "./terms.js";
@@ -24,7 +25,8 @@ export const NARROW_MAX = 20, NARROW_CHARS = 60;
 const LATER = () => refuse("that could not be done just now. Try again in a few minutes", 503);
 const event = (ctx, id, name, detail) => ctx.env.DB.prepare("INSERT INTO ask_events (request_id, at, actor, event, detail_json) VALUES (?1, ?2, ?3, ?4, ?5)").bind(id, nowIso(ctx.now), ctx.actor, name, JSON.stringify(detail));
 const articleOf = (r) => (r.item_id && r.pipeline ? { pipeline: r.pipeline, item_id: r.item_id } : null);
-// The question after 14 days is answered by any of these, once.
+// The analyst has decided about the source: the question after 14 days is answered, and no session adds anything to it any more
+// (ask-pick.js decided).
 const answered = (ctx, id) => ctx.env.DB.prepare("UPDATE ask_extend SET done_json = json_set(COALESCE(done_json, '{}'), '$.answered', ?2) WHERE request_id = ?1").bind(id, nowIso(ctx.now));
 
 // The source a step is about: { id: the request that holds it, n, key, listed }, or a refusal.
@@ -38,21 +40,35 @@ async function sourceOf(ctx, r, body) {
   return { id: s.request_id, n: pick.n, key: pick.key, listed: isBuildListed(pick.key) };
 }
 
+const zenithsGrade = async (db, a) => { const row = await byId(db, a.pipeline, a.item_id); return row ? (await original(db, row)).score ?? null : null; };
+// What the page says of the sources that go on after an undo: {} when none does. by: the copy's own list, or another request.
+async function staying(db, id, keys) {
+  const stay = [];
+  for (const key of keys) {
+    if (isBuildListed(key)) { if (!(await mutedSources(db)).has(key)) stay.push("list"); }
+    else if (await db.prepare("SELECT 1 AS x FROM source_holders h JOIN added_sources s ON s.source_key = h.source_key WHERE h.source_key = ?1 AND h.request_id != ?2 AND h.released_at IS NULL AND s.state = 'live'").bind(key, id).first()) stay.push("request");
+  }
+  return stay.length ? { stays: stay.length === keys.length ? "all" : "some", by: stay.includes("request") ? "request" : "list" } : {};
+}
+
 async function undo(ctx, r) {
   const { env } = ctx, db = env.DB, at = nowIso(ctx.now), a = articleOf(r);
   if (r.cancelled_at) return same;
   const s = a && await searchOf(db, a);
   if (s?.state !== "live") return refuse("this request brings no stories yet, so it can be cancelled", 409);
   await loadAdded(env);
-  const { keys, stmts } = await release(env, s.request_id, at);
+  const { keys, stmts } = await release(env, s.request_id, at), stay = await staying(db, s.request_id, keys);
+  const mine = await gradeInForce(db, a, { id: r.id, want_score: null });
   await db.batch([
     db.prepare("UPDATE ask_requests SET cancelled_at = ?2, updated_at = ?2 WHERE id = ?1 AND cancelled_at IS NULL").bind(r.id, at),
     db.prepare("UPDATE ask_extend SET state = 'undone', lease_run = NULL, lease_until = NULL, next_at = NULL WHERE request_id = ?1").bind(s.request_id),
     db.prepare("UPDATE ask_requests SET keep_finding = 0 WHERE pipeline = ?1 AND item_id = ?2 AND keep_finding = 1").bind(a.pipeline, a.item_id),
-    ...unfile(db, [r.id], at), ...rulesEnd(db, r.id, at, ctx.actor), ...stmts,
-    event(ctx, r.id, "undone", {}),
+    // The rule may be another request's: the one whose search it was, or an earlier one about this article, whose grade counts again now.
+    ...unfile(db, [r.id], at), ...[...new Set([r.id, s.request_id])].flatMap((id) => rulesEnd(db, id, at, ctx.actor)), ...rulesFollow(db, a, mine, await zenithsGrade(db, a), at, ctx.actor), ...stmts,
+    event(ctx, r.id, "undone", stay),
   ]);
   // It is undone whatever the feed says: a call that is lost is made up for by the tick (added-upkeep.js).
+  for (const key of keys) await requeueDue(env, { now: ctx.now, key });
   try {
     await stopInFeed(env, keys);
     for (const stmt of postsGo(env, r.id, a)) await stmt.run();
@@ -65,6 +81,14 @@ const liveWords = async (db, id, key) => ((await db.prepare("SELECT word FROM as
 const WHOLE = `SELECT h.request_id FROM source_holders h WHERE h.source_key = ?1 AND h.request_id != ?2 AND h.released_at IS NULL
    AND NOT EXISTS (SELECT 1 FROM ask_words w WHERE w.source_key = h.source_key AND w.request_id = h.request_id AND w.removed_at IS NULL)`;
 
+// The holders that have this request's words from its Narrow, and hold the source still.
+const GIVEN_TO = `SELECT g.value AS request_id FROM ask_extend x, json_each(x.done_json, '$.given."' || ?2 || '"') g JOIN source_holders h ON h.source_key = ?2 AND h.request_id = g.value AND h.released_at IS NULL WHERE x.request_id = ?1`;
+// What is there was chosen again. Nothing changes, but it is the analyst's own choice from now on.
+async function keptAsIs(ctx, id) {
+  await ctx.env.DB.prepare("UPDATE ask_extend SET done_json = json_set(COALESCE(done_json, '{}'), '$.answered', ?2) WHERE request_id = ?1 AND json_extract(done_json, '$.answered') IS NULL").bind(id, nowIso(ctx.now)).run();
+  return same;
+}
+
 async function narrow(ctx, r, body) {
   const db = ctx.env.DB, at = nowIso(ctx.now), s = await sourceOf(ctx, r, body);
   if (s.error) return s;
@@ -74,23 +98,27 @@ async function narrow(ctx, r, body) {
   if (!words.length) return refuse("tick at least one word, or take everything from this site");
   if (words.length > NARROW_MAX) return refuse(`at most ${NARROW_MAX} words`);
   if (words.some((w) => w.length > NARROW_CHARS)) return refuse(`a word can have at most ${NARROW_CHARS} characters`);
-  const had = await liveWords(db, s.id, s.key), others = ((await db.prepare(WHOLE).bind(s.key, s.id).all()).results || []).map((h) => h.request_id);
-  if (!others.length && had.length === words.length && words.every((w) => had.includes(w))) return same;
+  const had = await liveWords(db, s.id, s.key), whole = ((await db.prepare(WHOLE).bind(s.key, s.id).all()).results || []).map((h) => h.request_id);
+  if (!whole.length && had.length === words.length && words.every((w) => had.includes(w))) return keptAsIs(ctx, s.id);
+  // The ones that had this request's words from an earlier Narrow get the new ones.
+  const others = [...new Set([...whole, ...((await db.prepare(GIVEN_TO).bind(s.id, s.key).all()).results || []).map((h) => h.request_id)])];
   await db.batch([
-    db.prepare(APPLY_SQL.wordsOff).bind(s.id, s.key, at),
+    ...takeGiven(db, s.id, at, JSON.stringify([s.key])), db.prepare(APPLY_SQL.wordsOff).bind(s.id, s.key, at), notGiven(db, s.id, s.key),
     ...[s.id, ...others].map((id) => db.prepare("INSERT INTO ask_words (source_key, word, request_id) SELECT ?1, w.value, ?2 FROM json_each(?3) w WHERE true ON CONFLICT (source_key, word, request_id) DO UPDATE SET removed_at = NULL").bind(s.key, id, JSON.stringify(words))),
+    ...giveWords(db, s.id, s.key, others), markLeftOut(db, "SELECT ?1 AS source_key", [s.key]),
     answered(ctx, s.id), event(ctx, r.id, "words_on", { n: s.n, words: words.length }),
   ]);
-  await requeueWords(ctx.env, s.key, { now: ctx.now });
+  await requeueDue(ctx.env, { now: ctx.now, key: s.key });
   return done;
 }
 
 async function takeEverything(ctx, r, body) {
   const db = ctx.env.DB, s = await sourceOf(ctx, r, body);
   if (s.error) return s;
-  if (!(await liveWords(db, s.id, s.key)).length) return same;
-  await db.batch([db.prepare(APPLY_SQL.wordsOff).bind(s.id, s.key, nowIso(ctx.now)), answered(ctx, s.id), event(ctx, r.id, "words_off", { n: s.n })]);
-  await requeueWords(ctx.env, s.key, { now: ctx.now });
+  if (!(await liveWords(db, s.id, s.key)).length) return keptAsIs(ctx, s.id);
+  await db.batch([...takeGiven(db, s.id, nowIso(ctx.now), JSON.stringify([s.key])), db.prepare(APPLY_SQL.wordsOff).bind(s.id, s.key, nowIso(ctx.now)), notGiven(db, s.id, s.key), markLeftOut(db, "SELECT ?1 AS source_key", [s.key]),
+    answered(ctx, s.id), event(ctx, r.id, "words_off", { n: s.n })]);
+  await requeueDue(ctx.env, { now: ctx.now, key: s.key });
   return done;
 }
 
@@ -106,7 +134,8 @@ async function stopSource(ctx, r, body) {
     if (!off.meta.changes) return same;
     try { await stopInFeed(ctx.env, [s.key]); } catch (e) { console.error("ask: a source is stopped here first", e?.name || "Error"); }
   }
-  await db.batch([answered(ctx, s.id), event(ctx, r.id, "source_off", { n: s.n })]);
+  // Another way in is not looked for any more.
+  await db.batch([answered(ctx, s.id), db.prepare("UPDATE ask_extend SET done_json = json_remove(done_json, '$.silent') WHERE request_id = ?1 AND json_extract(done_json, '$.silent.n') = ?2").bind(s.id, s.n), event(ctx, r.id, "source_off", { n: s.n })]);
   return done;
 }
 
@@ -118,6 +147,7 @@ async function resumeSource(ctx, r, body) {
     if ((await postSourcePrefs(ctx.env, { source_key: s.key, action: "normal" }, ctx.who)).status !== 200) return LATER();
   } else {
     if (!await db.prepare("SELECT 1 AS x FROM added_sources WHERE source_key = ?1 AND state = 'stopped'").bind(s.key).first()) return same;
+    if (await onHold(ctx.env, ctx.now)) return LATER(); // the copy is going back to an older version
     const go = await callFeed(ctx.env, "change", { source_key: s.key, do: "resume" }, 20_000);
     if (go?.result === "refused") return refuse("this site cannot be followed any more", 409);
     if (go?.result !== "changed") return LATER();
@@ -136,16 +166,22 @@ async function keepSource(ctx, r, body) {
 }
 
 // --- The rule ---------------------------------------------------------------------------------------------------------------
-// The newest rule about the article of a request, whichever request it came from.
-export const ruleOf = (db, r) => db.prepare(`SELECT k.id, k.request_id, k.direction, k.text, k.state,
-     (SELECT json_extract(e.detail_json, '$.tap') FROM ask_events e WHERE e.request_id = k.request_id AND e.event IN ('rule_off','rule_withdrawn') AND json_extract(e.detail_json, '$.rule') = k.id ORDER BY e.id DESC LIMIT 1) AS tap
+// The newest rule about the article of a request, whichever request it came from. tap: the analyst ended it; why: what else did
+// (ask-article.js closeRules).
+export async function ruleOf(db, r) {
+  const k = await db.prepare(`SELECT k.id, k.request_id, k.direction, k.text, k.state,
+     (SELECT e.detail_json FROM ask_events e WHERE e.request_id = k.request_id AND e.event IN ('rule_off','rule_withdrawn') AND json_extract(e.detail_json, '$.rule') = k.id ORDER BY e.id DESC LIMIT 1) AS ended
    FROM kept_rules k WHERE k.request_id = ?1 OR k.request_id IN (SELECT o.id FROM ask_requests o WHERE o.pipeline = ?2 AND o.item_id = ?3 AND o.cancelled_at IS NULL) ORDER BY k.id DESC LIMIT 1`).bind(r.id, r.pipeline ?? null, r.item_id ?? null).first();
+  if (!k) return null;
+  const { ended, ...rule } = k, { tap = null, why = null } = parse(ended);
+  return { ...rule, tap, why };
+}
 
 async function keepRule(ctx, r) {
   const db = ctx.env.DB, at = nowIso(ctx.now), a = articleOf(r), k = a && await ruleOf(db, r);
   if (k?.state === "on") return same;
   if (k?.state !== "draft") return refuse("there is no suggested rule", 409);
-  const row = await byId(db, a.pipeline, a.item_id), mine = await gradeInForce(db, a), zeniths = row ? (await original(db, row)).score ?? null : null;
+  const mine = await gradeInForce(db, a), zeniths = await zenithsGrade(db, a);
   if (ruleDirection(mine, zeniths) !== k.direction) {
     await db.batch(rulesFollow(db, a, mine, zeniths, at, ctx.actor));
     return refuse("your grade and Zenith’s no longer differ that way, so this suggestion is withdrawn", 409);

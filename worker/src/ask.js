@@ -869,7 +869,7 @@ export async function askPage(env, { id = null, who = null, now = Date.now() } =
   out.current = { request: r, asked: detail("asked"), card, stuck: r.state === "stuck" ? detail("stuck").reason || null : null,
     needs: r.read_state === "needs_text" ? detail("read_text").why || null : null, pdf: noPdf?.event === "read_text" ? parse(noPdf.detail_json).why : null, sent: Boolean(await db.prepare("SELECT 1 AS x FROM ask_texts WHERE request_id = ?1").bind(id).first()),
     search: r.item_id ? await searchOf(db, r) : null, noise: isNoise((speaker(about.filter((x) => x.item_id === r.item_id)) ?? r).want_score), on: on ? { score: on.score ?? null, copy: on.item_id !== r.item_id } : null,
-    learned: learned.by ? { ...learned, by: shownNumber(env, learned.by) } : learned, undone: events.some((e) => e.event === "undone"),
+    learned: learned.by ? { ...learned, by: shownNumber(env, learned.by) } : learned, undone: events.some((e) => e.event === "undone") ? detail("undone") : null,
     listed: detail("answered").answer ?? null };
   Object.assign(out, await followPage(env, { r, search: out.current.search, universe, now }));
   return out;

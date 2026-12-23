@@ -17,7 +17,7 @@ const AUX = (await import("../worker/src/aux-sources.json", { with: { type: "jso
 const OWN = Object.keys(COVERED.sources).find((k) => !k.startsWith("edgar_"));
 const OTHER = Object.keys(AUX.sources).find((k) => !COVERED.sources[k] && !COVERED.counterparty[k] && AUX.sources[k].status === "private" && !AUX.sources[k].coverage_subject);
 const NEWS = [[OWN, "TST old release", 60], [OTHER, "A made-up kite of long ago", 60], [OWN, "TST opens a crane works"], [OTHER, "A made-up kite company hires a pilot"]];
-const TABLES = ["added_sources", "source_holders", "ask_words", "ask_tested"], THEIRS = new RegExp(`\\b(?:${TABLES.join("|")}|tick_lease:ask_(?:find|pick)|ask_lock_until|ask_silent_at|added_left_nm)\\b`);
+const TABLES = ["added_sources", "source_holders", "ask_words", "ask_tested"], THEIRS = new RegExp(`\\b(?:${TABLES.join("|")}|tick_lease:ask_(?:find|pick)|ask_lock_until|ask_silent_at|added_left_nm|requeue_due)\\b`);
 
 // Each call of theirs in index.js, taken out. One that is not found, or a new one, fails here.
 const CALLS = [["async function portalRequest", null], [".then(() => undatedBack(env))", ""], [".then(() => findTick(env))", ""], [".then(() => pickTick(env, { pushReady: () => pushReady(env) }))", ""], ["      await pickTick(env, { pushReady: () => pushReady(env) });", ""],

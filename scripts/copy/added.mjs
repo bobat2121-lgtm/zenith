@@ -1,9 +1,10 @@
-// The sources a running copy added by itself (worker/src/source-lists.js), as the scripts for the way back, a restore and a
-// publish deal with them. A version without that file does not know them: Coverage passes their articles for good, and
-// Auxiliary files them under a made-up name. So before such a version runs they are paused in the feed, where a paused
-// source keeps its place, and the two positions it began at are kept in deploys.jsonl; the next version that knows them
-// gets the numbers and goes through the rows above them once more (worker/src/ingest.js, auxiliary.js). A paused source is
-// started again by the copy itself (worker/src/added-upkeep.js). Exports only.
+// The sources a running copy added by itself (worker/src/source-lists.js), as the scripts for the way back, a restore
+// and a publish deal with them. A version without that file does not know them: Coverage passes their articles for
+// good, and Auxiliary files them under a made-up name. So before such a version runs they are paused in the feed, where
+// a paused source keeps its place, and the two positions it began at are kept in deploys.jsonl, also when none was on:
+// one can be switched on until the copy has read that it must wait. The next version that knows them gets the numbers
+// and goes through the rows above them once more (worker/src/ingest.js, auxiliary.js). A paused source is started again
+// by the copy itself (worker/src/added-upkeep.js). Exports only.
 import { execFileSync } from "node:child_process";
 import { REPO, Stop, d1, dbNames } from "./common.mjs";
 
@@ -27,6 +28,7 @@ export function addedSources(wrangler, copy) {
   return rows;
 }
 
+const HOLD_SQL = () => `INSERT INTO meta (key, value) VALUES ('added_hold_until', '${new Date(Date.now() + HOLD_MS).toISOString()}') ON CONFLICT(key) DO UPDATE SET value = excluded.value`;
 const pauseSql = (copy, keys) => `UPDATE subscriptions SET status = 'paused' WHERE copy_id = '${copy}' AND source_key IN (${listed(keys)}) AND status IN ('trial', 'active')`;
 
 // --- The way back ---------------------------------------------------------------------------------------------------
@@ -36,29 +38,35 @@ const cursorsOf = (wrangler, copy) => {
   return { coverage: of("nm_cursor"), aux: of("aux_nm_cursor") };
 };
 
-// Before a version that does not know them runs. -> { coverage, aux }, the positions for deploys.jsonl, or null when there
-// is nothing to do. It never stops the way back: what fails is said, and the numbers make up for it.
+// Before a version that does not know them runs. -> { coverage, aux }, the positions for deploys.jsonl, or null: a dry run, or
+// they cannot be read. First of all the copy is told to switch nothing on, and only then is it looked what is on. A source that
+// is being switched on at that moment is paused as well. It never stops the way back: what fails is said, and the numbers make
+// up for it.
+const ON_MS = 60_000; // a switch that was under way when the hold was written has ended (ask-apply.js FEED_MS)
 export async function pauseAdded(wrangler, copy, io) {
-  let live;
+  let live, coming = [];
   try {
-    live = addedSources(wrangler, copy);
-    if (live === null) { io.log("  (with live added sources and an older version: they are paused in the feed first, for at most ten minutes)"); return null; }
-    live = live.filter((r) => r.state === "live").map((r) => r.source_key);
-    if (!live.length) return null;
+    if (addedSources(wrangler, copy) === null) { io.log("  (with an older version: the copy's added sources are paused in the feed first, for at most ten minutes, and its two positions are kept)"); return null; }
+  } catch { /* said below */ }
+  try { d1(wrangler, dbNames(copy).core, HOLD_SQL()); } catch { io.log("note: the copy could not be told to switch nothing on meanwhile"); }
+  try {
+    const rows = addedSources(wrangler, copy).filter((r) => r.state !== "stopped");
+    live = rows.map((r) => r.source_key);
+    coming = rows.filter((r) => r.state !== "live");
   } catch { io.log("note: the added sources cannot be read, so none is paused"); live = null; }
-  if (live) {
+  if (live?.length) {
     try {
       const news = dbNames(copy).mirror, answered = () => d1(wrangler, news, "SELECT (SELECT value FROM mirror_meta WHERE key = 'feed_last_ok_at') AS at, (SELECT COALESCE(MAX(id), 0) FROM items) AS top")[0];
       const before = answered().at;
-      d1(wrangler, dbNames(copy).core, `INSERT INTO meta (key, value) VALUES ('added_hold_until', '${new Date(Date.now() + HOLD_MS).toISOString()}') ON CONFLICT(key) DO UPDATE SET value = excluded.value`);
       d1(wrangler, FEED_DB, pauseSql(copy, live));
       io.log(`${live.length} added sources paused in the feed`);
       let passed = false;
       for (let i = 0; i < PASSED_TRIES && !passed; i++) {
         await io.sleep(PASSED_WAIT_MS);
         const now = answered(), at = cursorsOf(wrangler, copy);
-        passed = now.at !== before && at.coverage >= now.top && at.aux >= now.top;
+        passed = now.at !== before && at.coverage >= now.top && at.aux >= now.top && (!coming.length || (i + 1) * PASSED_WAIT_MS >= ON_MS);
       }
+      if (coming.length) d1(wrangler, FEED_DB, pauseSql(copy, live));
       io.log(passed ? "both ingests have taken in what was there" : "note: the ingests did not get through what is there in ten minutes: going back anyway");
     } catch (e) { io.log(`note: the added sources could not be paused: going back anyway (${e instanceof Stop ? e.message : e?.name || "Error"})`); }
   }
@@ -116,7 +124,10 @@ export function settleRestored(wrangler, copy, log) {
 // A list that now holds a source the copy had added switches it on in the feed. Two steps, both around that:
 //   muteListed  before  a source that was stopped here is muted, so it stays silent until it is followed again;
 //   liveListed  after   a covered company's own source is live here too. Never before: a tick in between would find it live
-//                       here and gone there, and mark it stopped again.
+//                       here and gone there, and mark it stopped again. And the list itself follows each of them from now on
+//                       (source_holders, request 0), with the list's own words if it has any: without that the words of the
+//                       request that had found it would go on leaving articles out. Those come back (added-upkeep.js
+//                       requeueDue).
 export function muteListed(wrangler, copy, { covered, all }, log, now = Date.now()) {
   const quiet = (addedSources(wrangler, copy) ?? []).filter((r) => all.has(r.source_key) && !covered.has(r.source_key) && r.state === "stopped").map((r) => r.source_key);
   if (quiet.length) {
@@ -125,7 +136,19 @@ export function muteListed(wrangler, copy, { covered, all }, log, now = Date.now
     log(`${quiet.length} sources on the list were stopped by their reader: they are muted in the copy`);
   }
 }
-export function liveListed(wrangler, copy, { covered }, now = Date.now()) {
-  const own = (addedSources(wrangler, copy) ?? []).filter((r) => covered.has(r.source_key) && r.state !== "live").map((r) => r.source_key);
-  if (own.length) d1(wrangler, dbNames(copy).core, `UPDATE added_sources SET state = 'live', live_at = '${new Date(now).toISOString()}', stopped_at = NULL WHERE source_key IN (${listed(own)})`);
+// terms: { key: [words] } of the list's rows that have words.
+const text = (v) => `'${String(v).replace(/'/g, "''")}'`;
+export function liveListed(wrangler, copy, { covered, all, terms = {} }, now = Date.now()) {
+  const rows = addedSources(wrangler, copy) ?? [], core = dbNames(copy).core, at = new Date(now).toISOString();
+  const own = rows.filter((r) => covered.has(r.source_key) && r.state !== "live").map((r) => r.source_key);
+  if (own.length) d1(wrangler, core, `UPDATE added_sources SET state = 'live', live_at = '${at}', stopped_at = NULL WHERE source_key IN (${listed(own)})`);
+  const taken = rows.filter((r) => all.has(r.source_key)).map((r) => r.source_key);
+  if (!taken.length) return;
+  const held = new Set(d1(wrangler, core, `SELECT source_key FROM source_holders WHERE request_id = 0 AND released_at IS NULL AND source_key IN (${listed(taken)})`).map((r) => r.source_key));
+  const next = taken.filter((k) => !held.has(k)), words = next.flatMap((k) => (terms[k] ?? []).map((w) => w.trim()).filter(Boolean).map((w) => `(${text(k)}, ${text(w)}, 0)`));
+  if (!next.length) return;
+  // The words come first: a tick in between then leaves out no more than before.
+  if (words.length) d1(wrangler, core, `INSERT INTO ask_words (source_key, word, request_id) VALUES ${words.join(", ")} ON CONFLICT (source_key, word, request_id) DO UPDATE SET removed_at = NULL`);
+  d1(wrangler, core, `INSERT INTO source_holders (source_key, request_id) VALUES ${next.map((k) => `(${text(k)}, 0)`).join(", ")} ON CONFLICT (source_key, request_id) DO UPDATE SET released_at = NULL`);
+  d1(wrangler, core, `INSERT INTO meta (key, value) VALUES ${next.map((k) => `(${text(`requeue_due:${k}`)}, ${text(at)})`).join(", ")} ON CONFLICT(key) DO UPDATE SET value = excluded.value`);
 }

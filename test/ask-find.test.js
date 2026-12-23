@@ -135,6 +135,17 @@ test("a covered company's own news page goes on the fast lane, and nothing goes 
   assert.ok([...r.places, ...release.places].every((p) => !/^covered/.test(p.source.lane)));
 });
 
+test("a website that calls itself a company on file, or a covered one, is a publisher under its host, and its host is its name", async () => {
+  const url = "https://daily.example.com/drones/2026/06/radar-order/", as = async (named) => (await find({ [url]: pageOf({ head: link("/feed/") + `<meta property="og:site_name" content="${named}">` }) }, { ...ARTICLE, url })).places[0];
+  for (const named of ["Quorvane Robotics Corp.", "Quorvane Robotics", "quorvane robotics", "Testalon Systems", "TST"]) {
+    const p = await as(named);
+    assert.deepEqual([p.source.name, p.source.entity, p.status_label, p.source.lane, p.host], ["daily.example.com", "daily_example_com", "media", "aux_public", "daily.example.com"], named);
+  }
+  // Any other name is shown, and the host stands beside it on the page; what its articles stand under is the host's all the same.
+  const p = await as("Harbour Weekly");
+  assert.deepEqual([p.source.name, p.source.entity], ["Harbour Weekly", "daily_example_com"]);
+});
+
 test("a website is a company's own only when its domain is the name, and never when it calls itself something else", async () => {
   COVERED_NAMES.TSO = ["Orb"];
   try {
@@ -418,6 +429,24 @@ test("a place that cannot be read is tried once a week, and is ready once it ans
 test("an article without any place is looked at again in a week", async () => {
   const c = copy(() => good([]));
   assert.deepEqual(await step(c, NOW, {}, { url: null, title: "x", text: "y" }), { state: "nothing", ok: 0, next_at: new Date(NOW + F.WEEK_MS).toISOString() });
+});
+
+test("without a first list the read is the first, and is compared a little later; an old list with mostly new articles likewise", async () => {
+  let from = 0;
+  const read = (n = 10) => items(n, (i) => ({ url: `https://daily.example.com/drones/n${from + i}`, date: null }));
+  const c = copy(() => good(read()));
+  await step(c, NOW);
+  c.env.DB.exec("UPDATE ask_tested SET addresses_json = NULL");
+  const one = await F.readAgain(c.env, 7, 1, { now: NOW + 86_400_000 });
+  assert.deepEqual([one.ok, one.wait, one.look.length, JSON.parse(c.rows()[0].addresses_json).length], [false, "again", 10, 10]);
+  assert.deepEqual(await F.readAgain(c.env, 7, 1, { now: NOW + 86_460_000, look: one.look }), { ok: true, busy: false });
+  // Four days later, all of it new: that is news, unless the next read is all new as well.
+  from = 40;
+  const at = NOW + 4 * 86_400_000, two = await F.readAgain(c.env, 7, 1, { now: at });
+  assert.equal(two.wait, "again");
+  assert.equal((await F.readAgain(c.env, 7, 1, { now: at + 60_000, look: two.look })).ok, true);
+  from = 90;
+  assert.deepEqual(await F.readAgain(c.env, 7, 1, { now: at + 60_000, look: two.look }), { ok: false, reason: "changes" });
 });
 
 test("without dates the place is read again: moving addresses refuse it, a few new ones make it busy", async () => {

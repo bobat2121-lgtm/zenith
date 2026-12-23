@@ -11,7 +11,7 @@
 import { json, nowIso } from "./lib.js";
 import { sha256Hex } from "./ledger.js";
 import { askOn, extendMode, ASK_MAX } from "./ask-mode.js";
-import { draftsEnd, gradeChanges, postsGo, rulesEnd, searchEnds, searchOf, unfile, unfileOn } from "./ask-article.js";
+import { draftsEnd, gradeChanges, gradeInForce, postsGo, rulesEnd, rulesFollow, searchEnds, searchOf, unfile, unfileOn } from "./ask-article.js";
 import { ASK_SOURCE, askedOf, byId, cleanUrl, contextOf, getRequest, headlineOk, keyOf, moveToCoverage, original, readBody, refuse, requestAnswer, requestsAbout } from "./ask.js";
 import { release, stopInFeed } from "./ask-apply.js";
 import { SOURCE_DO } from "./ask-source-change.js";
@@ -143,7 +143,8 @@ async function cancel(ctx, r) {
   if (a && (await searchOf(db, a))?.state === "live") return refuse("this request already brings stories, so it can be undone but not cancelled", 409);
   await db.batch([
     db.prepare("UPDATE ask_requests SET cancelled_at = ?2, updated_at = ?2 WHERE id = ?1 AND cancelled_at IS NULL").bind(r.id, at),
-    ...unfile(db, [r.id], at), ...rulesEnd(db, r.id, at, ctx.actor), ...(a ? searchEnds(db, a) : []),
+    // The grade of another request about the article counts again: a rule that does not fit it goes.
+    ...unfile(db, [r.id], at), ...rulesEnd(db, r.id, at, ctx.actor), ...(a ? [...rulesFollow(db, a, await gradeInForce(db, a, { id: r.id, want_score: null }), await zenithsGrade(db, a), at, ctx.actor), ...searchEnds(db, a)] : []),
     event(ctx, r.id, "cancelled"),
   ]);
   // The request is cancelled whatever becomes of its posts: their table may be missing.

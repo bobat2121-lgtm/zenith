@@ -4,7 +4,8 @@
 //   finding   not all places are read yet: looked at on every tick from next_at on (none: at once)
 //   waiting   the feed cannot say yet: again at next_at
 //   nothing   no place could be read, or none was chosen: again a week later, unless another request has the article's search by
-//             then. It goes on only with a place that was not there to choose from before, and as if it had begun that day.
+//             then. It goes on only with a place that was not there to choose from before, or was given up for the time being
+//             (ask-apply.js seen), and as if it had begun that day.
 //   ready     at least one place was read: ask-pick.js and ask-apply.js go on from here
 //
 // One run at a time (FIND_LEASE). A run opens up to 30 pages and can take minutes, so the lease is renewed for as long as the run

@@ -11,24 +11,31 @@
 // The state of the request is compared at each write: one that was cancelled or undone meanwhile gets nothing, and what it had is
 // released again.
 //
-// "wait" from the feed: the same number again after a minute, then every ten minutes for an hour, then hourly; after six hours the next
-// place. A place the feed refuses: the next place at once. Six hours after the search began, a request that no session has
-// answered gets the code's own pick. Words only add: a source leaves nothing out while one of its holders has none.
+// "wait" from the feed: the same number again after a minute, then every ten minutes for an hour, then hourly; after six hours of it the
+// next place. A place the feed refuses, or one the analyst has muted: the next place at once. Six hours after the search began, a request
+// that no session has answered gets the code's own pick. Words only add: a source leaves nothing out while one of its holders has none.
+// Two places that lead to one source are one: the second adds its words (state same).
+//
+// The analyst's own taps come first (ask-source-change.js). What a session adds to a source the code had started, and a place that would
+// stand in for a silent source, are given up once the analyst has decided about that source (givenUp). Asked before the feed is, and
+// again just before the switch.
 //
 // answer_json: { id, at, by: "grader" | "zenith", auto?, asked?, reason, about: [names], nothing?, seen?,
-//   picks: [{ n, words, state: "todo" | "live" | "failed" | "replaced", key, name, host, at, first?, tries?, next?, read?, busy?, more?, instead? }] }
-// done_json: { links?, nothing_at?, silent?: { n, at, state: "looking" | "testing" | "found" | "none" } }
+//   picks: [{ n, words, state: "todo" | "live" | "same" | "failed" | "replaced", key, name, host, at, first?, tries?, next?, look?, read?, busy?, more?, added?, instead? }] }
+// done_json: { links?, nothing_at?, offered?, answered?, given?: { key: [requests] }, silent?: { n, at, state: "looking" | "testing" | "found" | "none" } }
+//   given: the holders that had no words and got this request's by Narrow. They lose them again with this request's hold (release).
 import { nowIso } from "./lib.js";
 import { copyId } from "./copy-guard.js";
-import { extendMode, askOn } from "./ask-mode.js";
+import { extendMode, askOn, countsFrom } from "./ask-mode.js";
 import { underLease } from "./minute-tick.js";
 import { askRewind } from "./feed-pull.js";
 import { getMeta } from "./ingest.js";
-import { HOLD_KEY, requeueWords } from "./added-upkeep.js";
+import { HOLD_KEY, markLeftOut, requeueDue } from "./added-upkeep.js";
+import { mutedSources } from "./tuning.js";
 import { isBuildListed, loadAdded } from "./source-lists.js";
 import { BUSY_A_DAY, NUMBERS_MAX, WEEK_MS, countWords, findStep, readAgain, titleWords } from "./ask-find.js";
 import { articleFor } from "./ask-extend.js";
-import { takesWords } from "./ask-pick.js";
+import { decided, stopped, takesWords, tooWide } from "./ask-pick.js";
 import { finishedAlerts } from "./ask-done.js";
 import { parse } from "./ask.js";
 
@@ -55,7 +62,7 @@ export const APPLY_SQL = Object.freeze({
     ORDER BY COALESCE(x.next_at, x.made_at), x.request_id LIMIT ${PER_TICK}`,
   own: `UPDATE ask_extend SET state = ?3, answer_json = ?4, next_at = ?5, lease_run = NULL, lease_until = NULL, tries = 0, say_after = COALESCE(?7, say_after),
     done_json = CASE WHEN ?3 = 'nothing' THEN json_set(COALESCE(done_json, '{}'), '$.nothing_at', ?7) ELSE done_json END WHERE request_id = ?1 AND state = ?2 AND lease_until IS ?6`,
-  save: "UPDATE ask_extend SET state = ?4, answer_json = ?5, next_at = ?6, say_after = COALESCE(?7, say_after), done_json = COALESCE(?8, done_json) WHERE request_id = ?1 AND state = ?2 AND answer_json = ?3",
+  save: "UPDATE ask_extend SET state = ?4, answer_json = ?5, next_at = ?6, say_after = COALESCE(?7, say_after), done_json = COALESCE(json_patch(COALESCE(done_json, '{}'), ?8), done_json) WHERE request_id = ?1 AND state = ?2 AND answer_json = ?3", // ?8: what changes in it
   places: "SELECT n, source_json, result, posts_a_day, title_only, has_article, words_json, headlines_json FROM ask_tested WHERE request_id = ?1 ORDER BY n",
   // A source the copy did not have, or one it had stopped. One that is live stays as it is.
   source: `INSERT INTO added_sources (source_key, name, host, adapter, lane, about_json, entity, status_label, official, title_only, posts_a_day, state, tested_request, tested_n, added_at)
@@ -65,16 +72,23 @@ export const APPLY_SQL = Object.freeze({
   holder: `INSERT INTO source_holders (source_key, request_id) SELECT ?2, ?1 WHERE ${WANTED} ON CONFLICT (source_key, request_id) DO UPDATE SET released_at = NULL`,
   wordsOff: "UPDATE ask_words SET removed_at = ?3 WHERE source_key = ?2 AND request_id = ?1 AND removed_at IS NULL",
   words: `INSERT INTO ask_words (source_key, word, request_id) SELECT ?2, w.value, ?1 FROM json_each(?3) w WHERE ${WANTED} ON CONFLICT (source_key, word, request_id) DO UPDATE SET removed_at = NULL`,
+  // The same for what a session adds: not once the analyst has decided.
+  more: `INSERT INTO ask_words (source_key, word, request_id) SELECT ?2, w.value, ?1 FROM json_each(?3) w WHERE EXISTS (SELECT 1 FROM ask_extend y WHERE y.request_id = ?1 AND y.state = 'live' AND NOT ${decided("y")})
+    ON CONFLICT (source_key, word, request_id) DO UPDATE SET removed_at = NULL`,
+  decided: `SELECT 1 AS x FROM ask_extend x WHERE x.request_id = ?1 AND ${decided("x")}`,
+  stopped: `SELECT COUNT(*) AS n FROM json_each(?1) k WHERE ${stopped("k.value")}`,
   zero: "INSERT INTO source_holders (source_key, request_id) VALUES (?1, 0) ON CONFLICT (source_key, request_id) DO NOTHING",
   zeroWords: "INSERT INTO ask_words (source_key, word, request_id) SELECT ?1, w.value, 0 FROM json_each(?2) w WHERE true ON CONFLICT (source_key, word, request_id) DO NOTHING",
   on: "UPDATE added_sources SET state = 'live', live_at = ?2, stopped_at = NULL WHERE source_key = ?1 AND state = 'paused' AND EXISTS (SELECT 1 FROM source_holders h WHERE h.source_key = ?1 AND h.released_at IS NULL)",
   // Holders whose request is over: its search was ended, stopped by a low grade, or started again for another article.
   over: `SELECT DISTINCT h.request_id FROM source_holders h JOIN ask_extend x ON x.request_id = h.request_id JOIN ask_requests r ON r.id = h.request_id
     WHERE h.released_at IS NULL AND (x.state NOT IN ('applying','live') OR r.cancelled_at IS NOT NULL) LIMIT 20`,
+  ownWord: "SELECT 1 AS x FROM ask_words WHERE source_key = ?1 AND request_id = ?2 AND removed_at IS NULL LIMIT 1",
   held: "SELECT DISTINCT source_key FROM source_holders WHERE request_id = ?1",
-  // What only served the choice goes once a request's source is on; the chosen place keeps its addresses for the source's first day.
+  // What only served the choice goes once a request's source is on; the chosen place keeps its addresses for the source's first day, and
+  // a place without dates keeps them for the read before it is switched on, should it be picked later (ask-find.js readAgain).
   postsGo: "UPDATE ask_tested SET items_json = NULL WHERE request_id = ?1 AND items_json IS NOT NULL",
-  addressesGo: "UPDATE ask_tested SET addresses_json = NULL WHERE request_id = ?1 AND addresses_json IS NOT NULL AND n NOT IN (SELECT value FROM json_each(?2))",
+  addressesGo: "UPDATE ask_tested SET addresses_json = NULL WHERE request_id = ?1 AND addresses_json IS NOT NULL AND NOT (result = 'ok' AND posts_a_day IS NULL) AND n NOT IN (SELECT value FROM json_each(?2))",
 });
 
 // --- The feed ---------------------------------------------------------------------------------------------------------------
@@ -88,15 +102,33 @@ export async function callFeed(env, name, args, ms = FEED_MS) {
   } catch { return null; } finally { clearTimeout(timer); }
 }
 
+// --- Words that Narrow gave to others -------------------------------------------------------------------------------------------
+const givenAt = (key) => `$.given."${key}"`;
+const GIVEN = "SELECT k.key AS source_key, h.value AS request_id FROM ask_extend x, json_each(x.done_json, '$.given') k, json_each(k.value) h WHERE x.request_id = ?1 AND k.key IN (SELECT value FROM json_each(?2))";
+// Request id takes them back: they go, what they had left out is looked at again, and nothing is written down as given any more.
+export const takeGiven = (db, id, at, keys) => [
+  markLeftOut(db, GIVEN, [id, keys]),
+  db.prepare(`UPDATE ask_words SET removed_at = ?3 WHERE removed_at IS NULL AND (source_key, request_id) IN (${GIVEN})`).bind(id, keys, at),
+  ...JSON.parse(keys).map((key) => db.prepare("UPDATE ask_extend SET done_json = json_remove(done_json, ?2) WHERE request_id = ?1 AND done_json IS NOT NULL").bind(id, givenAt(key))),
+];
+// Written down: these holders have request id's words. After takeGiven in the same batch.
+export const giveWords = (db, id, key, holders) => (!holders.length ? [] : [db.prepare("UPDATE ask_extend SET done_json = json_set(json_set(COALESCE(done_json, '{}'), '$.given', json(COALESCE(json_extract(done_json, '$.given'), '{}'))), ?2, json(?3)) WHERE request_id = ?1").bind(id, givenAt(key), JSON.stringify(holders))]);
+// Holder id has words of its own from now on, or none: nobody else's step takes them.
+export const notGiven = (db, id, key) => db.prepare(`UPDATE ask_extend SET done_json = json_set(done_json, ?2, json((SELECT json_group_array(h.value) FROM json_each(ask_extend.done_json, ?2) h WHERE h.value != ?1)))
+  WHERE EXISTS (SELECT 1 FROM json_each(ask_extend.done_json, ?2) h WHERE h.value = ?1)`).bind(id, givenAt(key));
+
 // --- Letting go ---------------------------------------------------------------------------------------------------------------
-// The statements that take back what a request holds, for the batch of the step that ends it: its words, its hold, and every source
-// that nobody else holds. One of the copy's own list stays: no request ever ends that. only: one source of the request.
+// The statements that take back what a request holds, for the batch of the step that ends it: its words, the same words where its Narrow
+// had given them to a holder without any (what they left out comes back then), its hold, and every source that nobody else holds. One of
+// the copy's own list stays: no request ever ends that. only: one source of the request.
 export async function release(env, requestId, at, only = null) {
   const db = env.DB, held = only ? [only] : rowsOf(await db.prepare(APPLY_SQL.held).bind(requestId).all()).map((r) => r.source_key), keys = JSON.stringify(held);
   const mine = JSON.stringify(held.filter((k) => !isBuildListed(k)));
   return { keys: held, stmts: !held.length ? [] : [
     db.prepare("UPDATE source_holders SET released_at = ?2 WHERE request_id = ?1 AND released_at IS NULL AND source_key IN (SELECT value FROM json_each(?3))").bind(requestId, at, keys),
     db.prepare("UPDATE ask_words SET removed_at = ?2 WHERE request_id = ?1 AND removed_at IS NULL AND source_key IN (SELECT value FROM json_each(?3))").bind(requestId, at, keys),
+    ...takeGiven(db, requestId, at, keys),
+    ...held.map((key) => notGiven(db, requestId, key)),
     db.prepare(`UPDATE added_sources SET state = 'stopped', stopped_at = ?1 WHERE state != 'stopped' AND source_key IN (SELECT value FROM json_each(?2))
       AND NOT EXISTS (SELECT 1 FROM source_holders h WHERE h.source_key = added_sources.source_key AND h.released_at IS NULL)`).bind(at, mine),
   ] };
@@ -143,15 +175,25 @@ export function wordsNow(row, asked, { busy = false, title = "", text = "" } = {
 
 // --- One place ------------------------------------------------------------------------------------------------------------------
 const waitMs = (tries) => (tries < 1 ? MIN : tries < 7 ? 10 * MIN : HOUR);
-// The feed has not said yet. firm: it answered "wait", so the six hours run; a feed that cannot be reached is not the place's fault.
+// The feed has not said yet. firm: it answered "wait", so the six hours run. A feed that cannot be reached is not the place's fault: the
+// six hours begin again after it.
 function later(p, firm, now) {
-  if (firm) p.first ??= nowIso(now);
-  if (p.first && now - Date.parse(p.first) >= OWN_PICK_MS) return failed(p, "wait");
+  if (firm) p.first ??= nowIso(now); else delete p.first;
+  if (firm && now - Date.parse(p.first) >= OWN_PICK_MS) return failed(p, "wait");
   p.next = nowIso(now + waitMs(p.tries ?? 0));
   p.tries = (p.tries ?? 0) + 1;
   p.why = "wait";
 }
-const failed = (p, why) => { p.state = "failed"; p.why = String(why).slice(0, 40); delete p.next; };
+const failed = (p, why) => { p.state = "failed"; p.why = String(why).slice(0, 40); delete p.next; delete p.look; };
+// While the copy goes back to an older version nothing is switched on (scripts/copy/added.mjs).
+export const onHold = async (env, now) => Boolean(copyId(env)) && await getMeta(env.DB, HOLD_KEY) > nowIso(now);
+// Whether the analyst has decided meanwhile, so that this pick is not wanted any more.
+async function givenUp(db, x, p) {
+  if (p.added && await db.prepare(APPLY_SQL.decided).bind(x.request_id).first()) return true;
+  const on = x.plan.picks.filter((o) => live(o) && (!p.instead || o.n === p.instead));
+  if (!on.length) return Boolean(p.instead);
+  return Number((await db.prepare(APPLY_SQL.stopped).bind(JSON.stringify(on.map((o) => o.key))).first()).n) === on.length;
+}
 
 // Takes one pick as far as it goes now. p is changed in place. -> statements for the batch that saves it.
 async function applyPick(env, x, p, rows, article, now) {
@@ -159,22 +201,31 @@ async function applyPick(env, x, p, rows, article, now) {
   if (!row || row.result !== "ok" || p.n > NUMBERS_MAX) return failed(p, "not_read"), [];
   const place = JSON.parse(row.source_json), { source } = place;
   if (!ADAPTERS.includes(source.adapter) || !LANES.includes(source.lane)) return failed(p, "unsupported"), [];
+  if (await givenUp(db, x, p)) return failed(p, "stopped"), [];
   Object.assign(p, { name: source.name, host: place.host ?? null });
   if (row.posts_a_day === null && !p.read) {
-    const again = await readAgain(env, id, p.n, { now });
+    const again = await readAgain(env, id, p.n, { now, look: p.look ?? null });
+    if (again.look) p.look = again.look;
     if (again.wait) return later(p, again.wait === "wait", now), [];
     if (!again.ok) return failed(p, again.reason), [];
     Object.assign(p, { read: 1, busy: again.busy ? 1 : 0 });
   }
-  // News from the moment the analyst pressed Send. A search that found its place weeks later begins there.
-  const start_at = Date.parse(x.made_at) - Date.parse(x.created_at) > DAY ? x.made_at : x.created_at;
-  const said = await callFeed(env, "propose", { request_id: id * 100 + p.n, source, paused: true, start_at });
+  const said = await callFeed(env, "propose", { request_id: id * 100 + p.n, source, paused: true, start_at: countsFrom(x) });
   if (said?.result === "refused") return failed(p, said.reason ?? "refused"), [];
   if (said?.result !== "available" || typeof said.source_key !== "string") return later(p, said?.result === "wait", now), [];
   const key = said.source_key;
 
   await loadAdded(env);
-  const listed = isBuildListed(key), had = listed || Boolean(await db.prepare("SELECT 1 AS x FROM added_sources WHERE source_key = ?1").bind(key).first());
+  const words = p.whole ? null : wordsNow(row, p.busy && p.words && !p.instead && tooWide(row, p.words) ? null : p.words, { busy: Boolean(p.busy), title: article.title, text: article.text });
+  const twin = x.plan.picks.find((o) => o !== p && o.key === key && (live(o) || todo(o)));
+  if (twin) {
+    if (p.instead) return failed(p, "same"), []; // no other way in
+    if (todo(twin)) return Object.assign(p, { next: twin.next ?? nowIso(now + MIN) }), []; // first come, first on
+    return sameSource(env, x, p, key, words, now);
+  }
+  const listed = isBuildListed(key);
+  if (listed && (await mutedSources(db)).has(key)) return failed(p, "muted"), [];
+  const had = listed || Boolean(await db.prepare("SELECT 1 AS x FROM added_sources WHERE source_key = ?1").bind(key).first());
   if (listed && !await db.prepare("SELECT 1 AS x FROM source_holders WHERE source_key = ?1 AND request_id = 0").bind(key).first()) {
     // The copy followed it before: what it was followed for stays, as request 0's. The feed answers with the old words also when it
     // is asked again, so nothing is lost between its answer and this batch.
@@ -184,28 +235,27 @@ async function applyPick(env, x, p, rows, article, now) {
     const old = whole.before?.words ?? [];
     await db.batch([db.prepare(APPLY_SQL.zero).bind(key), ...(old.length ? [db.prepare(APPLY_SQL.zeroWords).bind(key, JSON.stringify(old)), askRewind(db, key)] : [])]);
   }
-  const words = p.whole ? null : wordsNow(row, p.words, { busy: Boolean(p.busy), title: article.title, text: article.text });
   const wrote = await db.batch([
     db.prepare(APPLY_SQL.holder).bind(id, key),
     db.prepare(APPLY_SQL.wordsOff).bind(id, key, at),
     ...(words ? [db.prepare(APPLY_SQL.words).bind(id, key, JSON.stringify(words))] : []),
     ...(listed ? [] : [db.prepare(APPLY_SQL.source).bind(id, key, source.name, place.host ?? null, source.adapter, source.lane, JSON.stringify(x.plan.about ?? []), source.entity, place.status_label, Number(place.official) === 1 ? 1 : 0,
       row.title_only ? 1 : 0, p.busy ? BUSY_A_DAY + 1 : row.posts_a_day, p.n, at)]),
+    ...(had ? [markLeftOut(db, "SELECT ?1 AS source_key", [key])] : []), // what the other holders' words left out and these catch comes back
   ]);
   if (!wrote[0].meta.changes) { // ended meanwhile: the feed has it paused, and gives it up again unless someone else holds it
     if (!listed && !await db.prepare("SELECT 1 AS x FROM source_holders WHERE source_key = ?1 AND released_at IS NULL").bind(key).first()) await callFeed(env, "change", { source_key: key, do: "remove" });
     return failed(p, "ended"), [];
   }
   p.key = key;
+  if (await givenUp(db, x, p)) return failed(p, "stopped"), [];
+  if (await onHold(env, now)) return later(p, false, now), [];
   const go = await callFeed(env, "change", { source_key: key, do: "resume" });
-  if (go?.result === "refused") {
-    await db.batch((await release(env, id, at, key)).stmts);
-    return failed(p, go.reason ?? "refused"), [];
-  }
+  if (go?.result === "refused") return failed(p, go.reason ?? "refused"), [];
   if (go?.result !== "changed") return later(p, go?.result === "wait", now), [];
   await db.prepare(APPLY_SQL.on).bind(key, at).run();
   Object.assign(p, { state: "live", at });
-  for (const k of ["next", "why", "first", "tries", "words", "whole", "busy", "read"]) delete p[k];
+  for (const k of ["next", "why", "first", "tries", "words", "whole", "busy", "read", "look", "added"]) delete p[k];
   const out = [eventStmt(db, id, at, "source_on", { n: p.n, ...(x.plan.auto ? { auto: true } : {}) }), ...(words ? [eventStmt(db, id, at, "words_on", { n: p.n, words: words.length })] : [])];
   // It stands in for one that stopped answering, and has its words: that one goes.
   const old = p.instead ? x.plan.picks.find((o) => o.n === p.instead && live(o)) : null;
@@ -215,19 +265,29 @@ async function applyPick(env, x, p, rows, article, now) {
     await stopInFeed(env, keys);
     old.state = "replaced";
   }
-  // What the other holders' words left out and these catch comes back.
-  if (had) await requeueWords(env, key, { now });
+  if (had) await requeueDue(env, { now, key });
   return out;
+}
+
+// A second place that leads to a source this request follows already: its words come beside the first one's, or all of it.
+async function sameSource(env, x, p, key, words, now) {
+  const db = env.DB, id = x.request_id, whole = !await db.prepare(APPLY_SQL.ownWord).bind(key, id).first();
+  Object.assign(p, { key, state: "same" });
+  for (const k of ["next", "why", "first", "tries", "words", "busy", "read", "look", "added"]) delete p[k];
+  if (whole || await db.prepare(APPLY_SQL.decided).bind(id).first()) return []; // or the analyst has chosen its words meanwhile
+  await db.batch([words ? db.prepare(APPLY_SQL.words).bind(id, key, JSON.stringify(words)) : db.prepare(APPLY_SQL.wordsOff).bind(id, key, nowIso(now)), markLeftOut(db, "SELECT ?1 AS source_key", [key])]);
+  await requeueDue(env, { now, key });
+  return [eventStmt(db, id, nowIso(now), words ? "words_on" : "words_off", { n: p.n, ...(words ? { words: words.length, more: true } : {}) })];
 }
 
 // More words for a source that the code had started with its own. One that is taken whole stays whole.
 async function addWords(env, x, p, now) {
   const words = p.more, db = env.DB;
   delete p.more;
-  if (!await db.prepare("SELECT 1 AS x FROM ask_words WHERE source_key = ?1 AND request_id = ?2 AND removed_at IS NULL").bind(p.key, x.request_id).first()) return [];
-  await db.prepare(APPLY_SQL.words).bind(x.request_id, p.key, JSON.stringify(words)).run();
-  await requeueWords(env, p.key, { now });
-  return [eventStmt(db, x.request_id, nowIso(now), "words_on", { n: p.n, words: words.length, more: true })];
+  if (!await db.prepare(APPLY_SQL.ownWord).bind(p.key, x.request_id).first()) return [];
+  const [put] = await db.batch([db.prepare(APPLY_SQL.more).bind(x.request_id, p.key, JSON.stringify(words)), markLeftOut(db, "SELECT ?1 AS source_key", [p.key])]);
+  await requeueDue(env, { now, key: p.key });
+  return !put.meta.changes ? [] : [eventStmt(db, x.request_id, nowIso(now), "words_on", { n: p.n, words: words.length, more: true })];
 }
 
 // --- One request ------------------------------------------------------------------------------------------------------------------
@@ -248,15 +308,25 @@ async function applyOne(env, x, now) {
     if (live(p) && p.more) stmts.push(...await addWords(env, x, p, now));
     if (!todo(p) || (p.next && p.next > at)) continue;
     stmts.push(...await applyPick(env, x, p, rows, article, now));
-    if (p.state === "failed") stmts.push(eventStmt(db, id, at, "refused", { n: p.n, reason: p.why }));
+    if (p.state !== "failed") continue;
+    stmts.push(eventStmt(db, id, at, "refused", { n: p.n, reason: p.why }));
+    // It was written down and never switched on.
+    if (p.key && !picks.some((o) => o !== p && o.key === p.key && (live(o) || todo(o)))) {
+      const { keys, stmts: gone } = await release(env, id, at, p.key);
+      await db.batch(gone);
+      await stopInFeed(env, keys);
+    }
   }
+  // Given up for now, not for good: the weekly look may take them again (ask-extend.js isNew).
+  const mayAnswer = new Set(picks.filter((p) => p.state === "failed" && ["wait", "changes"].includes(p.why)).map((p) => p.n));
   let state = picks.some(live) ? "live" : "applying", next = picks.filter(todo).map((p) => p.next ?? at).sort()[0] ?? null, done = null;
   if (!next) {
     // A place that stood in for a silent one and failed: the next of them. Else, with nothing on, the next place by itself.
-    const last = picks.at(-1), row = !picks.some(live) || (last?.state === "failed" && last.instead) ? chooseNext(rows, picks.map((p) => p.n)) : null;
+    // One the analyst has stopped meanwhile is not looked for any more.
+    const last = picks.at(-1), row = !picks.some(live) || (last?.state === "failed" && last.instead && last.why !== "stopped") ? chooseNext(rows, picks.map((p) => p.n)) : null;
     if (row) { picks.push({ n: row.n, words: last?.instead ? last.words : null, state: "todo", ...(last?.instead ? { instead: last.instead, ...(last.whole ? { whole: 1 } : {}) } : {}) }); next = at; }
-    else if (last?.state === "failed" && last.instead) done = JSON.stringify({ ...parse(x.done_json), silent: { n: last.instead, at, state: "none" } });
-    if (!row && state === "applying") { state = "nothing"; next = nowIso(now + WEEK_MS); Object.assign(x.plan, { nothing: "cannot_follow", seen: rows.filter((r) => r.result === "ok").map((r) => r.n) }); done = JSON.stringify({ ...parse(x.done_json), nothing_at: at }); }
+    else if (last?.state === "failed" && last.instead) done = JSON.stringify({ silent: last.why === "stopped" ? null : { n: last.instead, at, state: "none" } });
+    if (!row && state === "applying") { state = "nothing"; next = nowIso(now + WEEK_MS); const gone = picks.filter((p) => p.state === "failed"); Object.assign(x.plan, { nothing: gone.length && gone.every((p) => p.why === "muted") ? "muted" : "cannot_follow", seen: rows.filter((r) => r.result === "ok" && !mayAnswer.has(r.n)).map((r) => r.n) }); done = JSON.stringify({ nothing_at: at }); }
   }
   const on = state === "live" ? nowIso(Math.max(Date.parse(x.made_at) + SAY_AFTER_MS, now)) : state === "nothing" ? at : null;
   const saved = await db.batch([
@@ -309,6 +379,11 @@ export async function findSilent(env, { now = Date.now(), ...options } = {}) {
   if (!x) return false;
   const done = parse(x.done_json), plan = parse(x.answer_json), old = plan.picks.find((p) => p.n === done.silent.n && live(p)), at = nowIso(now);
   const s = old ? await findStep(env, x.request_id, await articleFor(db, x), { now, again: done.silent.state === "looking", ...options }) : { state: "nothing" };
+  // The analyst may have stopped it, also while the places were read.
+  if (old && !await db.prepare("SELECT 1 AS x FROM added_sources WHERE source_key = ?1 AND state = 'live'").bind(old.key).first()) {
+    await db.prepare("UPDATE ask_extend SET done_json = json_remove(done_json, '$.silent') WHERE request_id = ?1").bind(x.request_id).run();
+    return true;
+  }
   let next = null;
   done.silent.state = "testing";
   if (s.state !== "finding") {
@@ -321,7 +396,7 @@ export async function findSilent(env, { now = Date.now(), ...options } = {}) {
       next = at;
     } else if (s.state !== "waiting") Object.assign(done.silent, { state: "none", at });
   }
-  await db.prepare(APPLY_SQL.save).bind(x.request_id, "live", x.answer_json, "live", JSON.stringify(plan), next, null, JSON.stringify(done)).run();
+  await db.prepare(APPLY_SQL.save).bind(x.request_id, "live", x.answer_json, "live", JSON.stringify(plan), next, null, JSON.stringify({ silent: done.silent })).run();
   return true;
 }
 
@@ -343,9 +418,7 @@ export async function pickTick(env, { now: clock = Date.now, pushReady = null } 
     return await underLease(env.DB, PICK_TICK_LEASE, async () => {
       const db = env.DB;
       let applied = 0;
-      // While a copy goes back to an older version, nothing new is switched on (scripts/copy/added.mjs).
-      const held = copyId(env) && await getMeta(db, HOLD_KEY) > nowIso(now);
-      const due = held ? [] : rowsOf(await db.prepare(APPLY_SQL.open).bind(nowIso(now), nowIso(now - OWN_PICK_MS)).all());
+      const due = await onHold(env, now) ? [] : rowsOf(await db.prepare(APPLY_SQL.open).bind(nowIso(now), nowIso(now - OWN_PICK_MS)).all());
       for (const x of due) {
         try { await applyOne(env, x, now); applied++; } catch (e) {
           console.error("ask: a pick was not applied", e?.name || "Error");

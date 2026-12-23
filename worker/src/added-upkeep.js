@@ -13,7 +13,9 @@
 //                       later polls   a new headline is news, unless the poll holds more of them than the first poll held
 //                                     addresses: that is an archive or a rebuilt site.
 //                     The intake itself does not change.
-// requeueWords is for a change of words: the left-out rows that pass now, of the last WORDS_BACK_DAYS days.
+//   requeueDue        every tick. After a change of a source's words: its left-out rows that pass now go back in the queue, of the last
+//                     WORDS_BACK_DAYS days. The change writes a mark in its own batch (markLeftOut), and the mark goes only when all
+//                     rows were gone through, so a read that fails, or a request that is cut off, loses none.
 import { nowIso, chunk } from "./lib.js";
 import { copyId } from "./copy-guard.js";
 import { getMeta, newsRowsByIds } from "./ingest.js";
@@ -99,9 +101,10 @@ async function requeue(db, kind, row, was, { released = null } = {}) {
 }
 const COLS = { coverage: "id, nm_rowid, source_key, url, title, published, nm_first_seen, ticker", aux: "id, nm_rowid, source_key, url, title, published, nm_first_seen, entity_key" };
 
-// After a change of a source's words (written already): its left-out rows that pass now. -> how many went back.
+// After a change of a source's words (written already): its left-out rows that pass now. -> how many went back. A source that nobody
+// follows any more brings nothing back.
 export async function requeueWords(env, sourceKey, { now = Date.now() } = {}) {
-  if (!copyId(env)) return 0;
+  if (!copyId(env) || !await env.DB.prepare("SELECT 1 AS x FROM source_holders WHERE source_key = ?1 AND released_at IS NULL LIMIT 1").bind(sourceKey).first()) return 0;
   await loadAdded(env);
   const left = rowsOf(await env.DB.prepare(`SELECT ${COLS.aux} FROM aux_items WHERE source_key = ?1 AND state = 'skipped' AND skip_reason = '${OWN_WORDS}' AND nm_first_seen >= ?2 ORDER BY id`)
     .bind(sourceKey, nowIso(now - WORDS_BACK_DAYS * DAY)).all());
@@ -112,6 +115,20 @@ export async function requeueWords(env, sourceKey, { now = Date.now() } = {}) {
   }
   return n;
 }
+
+const DUE = "requeue_due:"; // and the source's key
+// The mark, for the batch that changes the words. select: a statement that gives source_key, with its binds.
+export const markLeftOut = (db, select, binds) => db.prepare(`INSERT INTO meta (key, value) SELECT DISTINCT '${DUE}' || c.source_key, ?${binds.length + 1} FROM (${select}) c WHERE true ON CONFLICT(key) DO UPDATE SET value = excluded.value`).bind(...binds, crypto.randomUUID());
+// key: that source only, right after its change. A mark that was written again meanwhile stays.
+export const requeueDue = (env, { now = Date.now(), key = null } = {}) => step("left-out rows", env, async () => {
+  const due = rowsOf(await env.DB.prepare(`SELECT key, value FROM meta WHERE key >= '${DUE}' AND key < 'requeue_due;' AND (?1 IS NULL OR key = '${DUE}' || ?1) ORDER BY key LIMIT 20`).bind(key).all());
+  const out = { back: 0 };
+  for (const m of due) {
+    out.back += await requeueWords(env, m.key.slice(DUE.length), { now });
+    await env.DB.prepare("DELETE FROM meta WHERE key = ?1 AND value = ?2").bind(m.key, m.value).run();
+  }
+  return out;
+});
 
 // The undated rows of a source that the intake parked since a time.
 async function parkedRows(db, sourceKey, reason, since) {
@@ -138,7 +155,12 @@ const placeKey = async (url) => canonUrl(await shortAddress(url));
 // Polls already looked at and left parked, with how many rows they held: more rows of the same poll are looked at again.
 const looked = new Map();
 
-export const undatedBack = (env, { now = Date.now() } = {}) => step("undated rows", env, async () => {
+// The one call of every tick for the rows that go back in the queue (index.js), each step by itself.
+export async function undatedBack(env, options = {}) {
+  await requeueDue(env, { now: options.now });
+  return parkedBack(env, options);
+}
+const parkedBack = (env, { now = Date.now() } = {}) => step("undated rows", env, async () => {
   const live = rowsOf(await env.DB.prepare("SELECT source_key, first_n, tested_request, tested_n FROM added_sources WHERE state = 'live'").all());
   if (!live.length) return null;
   await loadAdded(env);

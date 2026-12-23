@@ -27,6 +27,7 @@
 import AUX from "./aux-sources.json";
 import { COVERED_NAMES } from "./rubric.generated.js";
 import { dedupeKey, nowIso } from "./lib.js";
+import { sha256Hex } from "./ledger.js";
 import { entityFor } from "./ask.js";
 import { decodeEntities } from "./earnings-sources.js";
 import { registrableDomain, safeHttpsUrl } from "./rec-meta.js";
@@ -215,6 +216,10 @@ const COMMON = new Set(("about above after again against ahead also amid among a
   + "their them then there these they this those three through time today told took under until update very want week well were what when where which while will with within without work would year years your").split(" "));
 const wordsIn = (text) => String(text ?? "").match(/[\p{L}\p{N}][\p{L}\p{N}'\u2019-]*/gu) ?? [];
 const useful = (w) => (/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(w) ? w.length >= 2 : (w.length >= 4 || /^[A-Z0-9-]{3,}$/.test(w)) && !/^\d+$/.test(w) && !COMMON.has(w.toLowerCase()));
+// Whether a word or phrase says nothing by itself: every word of it is a common one. Capitals make no difference, because they make
+// none when an article is searched for it.
+const SMALL = new Set(("a all am an and any are as at be but by can day did do few for get got had has he her him his how i if in is it its let may me my new no nor not now of off old on one or our out own per put say see set she so than the to too two up us use via was way we who why yet you").split(" "));
+export const saysNothing = (phrase) => { const words = formOf(phrase).trim().split(" ").filter(Boolean); return words.length > 0 && words.every((w) => SMALL.has(w) || COMMON.has(w)); };
 // The words of a headline that say most about the article: the ones its text comes back to, longest first among equals.
 export function titleWords(title, text) {
   const form = formOf(text), times = (w) => form.split(formOf(w)).length - 1;
@@ -266,12 +271,20 @@ const DATED = /^(?:\d{1,4}|\d{1,2}(?:st|nd|rd|th)|jan(?:uary)?|feb(?:ruary)?|mar
 const NEWS_PATH = /\/(?:news|newsroom|press|press-releases?|news-releases?|media(?:-center|-room)?|announcements?|investors?\/news)(?:\/|$)/i;
 
 // Whose website a page is: a company on file, an agency, or a publisher. companies: those the article names.
+// A publisher is known by its host, never by what its page calls itself: any page can call itself a company on file, and its articles
+// would then stand under that company and hide the company's own (story.js). One that does is shown by its host as well.
+const hostKey = (host) => host.replace(/^www\./, "").replace(/[^a-z0-9]+/gi, "_").toLowerCase().slice(0, 60);
+const plainName = (name) => dedupeKey(shortName(name));
+const isCompanyName = (name) => {
+  const its = plainName(name), is = (n) => its !== "" && plainName(n) === its;
+  return Object.entries(COVERED_NAMES ?? {}).some(([ticker, names]) => [ticker, ...(names ?? [])].some(is)) || Object.values(AUX.sources).some((s) => !s.coverage_subject && s.status !== "media" && is(s.name));
+};
 function ownerOf(host, html, companies) {
   const named = metaOf(html, "og:site_name"), said = named || host.replace(/^www\./, "");
   const company = companies.find((c) => isOwnSite(host, c, named));
   if (company) return { name: company.name, entity: company.entity, status_label: company.status, lane: company.ticker ? "aux_fast" : "aux_public" };
   if (isGov(host)) { const agency = AGENCIES.find(([, , domain]) => onHost(host, domain))?.[1] ?? said; return { name: agency, entity: entityFor(agency).entity_key, status_label: "program", lane: "program", official: 1 }; }
-  return { name: said, entity: entityFor(said).entity_key, status_label: "media", lane: "aux_public" };
+  return { name: isCompanyName(said) ? host.replace(/^www\./, "") : said, entity: hostKey(host), status_label: "media", lane: "aux_public" };
 }
 
 // article: { url or null, title, text }.
@@ -508,20 +521,29 @@ export async function findStep(env, requestId, article, { now = Date.now(), agai
 }
 
 // The second read of a place without dates. More than half of its addresses new: they change on every read, so it cannot
-// be followed. Two or more new: it counts as busy. The first read's list stays.
-// -> { ok: true, busy } | { ok: false, reason } | { ok: false, wait }
-export async function readAgain(env, requestId, n, { now = Date.now() } = {}) {
-  const row = await env.DB.prepare("SELECT source_json, addresses_json, posts_a_day FROM ask_tested WHERE request_id = ?1 AND n = ?2 AND result = 'ok'").bind(requestId, n).first();
+// be followed. Two or more new, at a pace of more than BUSY_A_DAY: it counts as busy. The first read's list stays.
+// When there is no first list, or most of it is new and it is hours old, one read cannot tell a page that changes from a page with
+// news: the answer is then { wait: "again", look }, and the caller asks once more, with that look, a little later.
+// -> { ok: true, busy } | { ok: false, reason } | { ok: false, wait, look? }
+const LIST_OLD_MS = 2 * HOUR, LOOK_MAX = 200;
+export async function readAgain(env, requestId, n, { now = Date.now(), look = null } = {}) {
+  const row = await env.DB.prepare("SELECT source_json, addresses_json, posts_a_day, tested_at FROM ask_tested WHERE request_id = ?1 AND n = ?2 AND result = 'ok'").bind(requestId, n).first();
   if (!row) return { ok: false, reason: "not_tested" };
   if (row.posts_a_day !== null) return { ok: true, busy: row.posts_a_day > BUSY_A_DAY }; // it has dates
   const read = await askTest(env, JSON.parse(row.source_json).source);
   if (!read.ok) return read.failed ? { ok: false, reason: read.failed } : { ok: false, wait: read.wait };
-  const had = new Set(JSON.parse(row.addresses_json ?? "[]")), here = await addressesOf(read), fresh = here.filter((a) => !had.has(a)).length;
-  if (fresh * 2 > here.length) {
+  const here = await addressesOf(read), had = row.addresses_json === null ? null : new Set(JSON.parse(row.addresses_json)), age = now - (Date.parse(row.tested_at ?? "") || 0);
+  const fresh = had ? here.filter((a) => !had.has(a)).length : 0, marks = await Promise.all(here.slice(0, LOOK_MAX).map(async (a) => (await sha256Hex(a)).slice(0, 8)));
+  const moved = look ? marks.filter((m) => !look.includes(m)).length : 0;
+  if (!look && (!had || (fresh * 2 > here.length && age > LIST_OLD_MS))) {
+    if (!had) await env.DB.prepare("UPDATE ask_tested SET addresses_json = ?3 WHERE request_id = ?1 AND n = ?2 AND addresses_json IS NULL").bind(requestId, n, JSON.stringify(here)).run();
+    return { ok: false, wait: "again", look: marks };
+  }
+  if (look ? moved * 2 > marks.length : fresh * 2 > here.length) {
     await env.DB.prepare(TESTED_SQL.notYet).bind(requestId, n, "failed", "changes", nowIso(now), nowIso(now + WEEK_MS)).run();
     return { ok: false, reason: "changes" };
   }
-  const busy = fresh >= 2;
+  const busy = moved >= 2 || (fresh >= 2 && fresh / (Math.max(age, HOUR) / DAY) > BUSY_A_DAY);
   if (busy) await env.DB.prepare("UPDATE ask_tested SET posts_a_day = ?3 WHERE request_id = ?1 AND n = ?2").bind(requestId, n, BUSY_A_DAY + 1).run();
   return { ok: true, busy };
 }

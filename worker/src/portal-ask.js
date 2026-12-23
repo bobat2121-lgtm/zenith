@@ -12,7 +12,7 @@
 // as itself.
 import { html, itemCard, coName, TICKER_RE } from "./portal-html.js";
 import { denied } from "./portal-stub.js";
-import { ASK_MAX, textsOn, extendMode } from "./ask-mode.js";
+import { ASK_MAX, countsFrom, textsOn, extendMode } from "./ask-mode.js";
 import { etParts, addDays, fmtDay } from "./et.js";
 
 const PATH = "/p/ask";
@@ -239,15 +239,18 @@ const NOTHING = {
   nothing_similar: "No place with similar news was found. We try again every week.",
   needs_reader: "The places with similar news cannot be read yet. We try again every week.",
   cannot_follow: "The places with similar news cannot be followed yet. We try again every week.",
+  muted: "The place with similar news is one you stopped following. We look for another every week.",
 };
 const OTHER_WAY = { none: "We found no other way in.", found: "Zenith found another way in and is changing to it.", looking: "Zenith is looking for another way in.", testing: "Zenith is looking for another way in." };
 
+// A page says its own name, so its address stands beside it.
+const nameAt = (s) => (s.host && s.host.toLowerCase().replace(/^www\./, "") !== s.name.toLowerCase().replace(/^www\./, "") ? s.host.replace(/^www\./, "") : null);
 function sourceWords(s, now) {
   if (!s.on) return html`Not following <b>${s.name}</b> any more. What it brought stays.`;
-  const w = [html`Following <b>${s.name}</b> since ${sinceWords(s.since, now)}.`, WHY[s.reason] ?? "", s.about.length ? `Chosen for ${s.about.join(", ")}.` : "",
+  const w = [html`Following <b>${s.name}</b>${nameAt(s) ? ` (${nameAt(s)})` : ""} since ${sinceWords(s.since, now)}.`, WHY[s.reason] ?? "", s.about.length ? `Chosen for ${s.about.join(", ")}.` : "",
     s.auto ? "Started automatically. Words may be added at the next grading run." : ""];
   if (s.last_read !== null) w.push(html`<b>It has not answered since ${clock(s.last_read, now)}.</b> ${OTHER_WAY[s.search] ?? "We keep trying."}`);
-  else w.push(everyWords(s.every), s.got ? `It brought ${many(s.got, "article")} so far.` : "Nothing new yet. What it published since you pressed Send is included.");
+  else w.push(everyWords(s.every), s.got ? `It brought ${many(s.got, "article")} so far.` : "Nothing new yet. What it published since " + (s.from ? sinceWords(s.from, now) : "you pressed Send") + " is included.");
   return html`${w.filter(Boolean).map((x, i) => html`${i ? " " : ""}${x}`)}`;
 }
 function followed(s, now, b, one) {
@@ -262,9 +265,9 @@ function followed(s, now, b, one) {
 // After 14 days, or thirty articles of which none was graded 40 or more: keep, narrow or stop? No answer keeps it.
 function question(s, now) {
   const poor = s.none_good ? " Zenith graded none of them 40 or more." : "";
-  return html`<div class="ans me"><b>Is ${s.name} useful?</b><p>${s.got ? `It brought ${many(s.got, "article")} since ${sinceWords(s.since, now)}.${poor}` : `It brought nothing since ${sinceWords(s.since, now)}.`} Without an answer it stays.</p><div class="btns">${tap(s.request_id, "keep_source", "Keep", s.n)}<a class="pill" href="${here(s.request_id)}">Narrow</a>${tap(s.request_id, "stop_source", "Stop following", s.n)}</div></div>`;
+  return html`<div class="ans me"><b>Is ${s.name}${nameAt(s) ? ` (${nameAt(s)})` : ""} useful?</b><p>${s.got ? `It brought ${many(s.got, "article")} since ${sinceWords(s.since, now)}.${poor}` : `It brought nothing since ${sinceWords(s.since, now)}.`} Without an answer it stays.</p><div class="btns">${tap(s.request_id, "keep_source", "Keep", s.n)}<a class="pill" href="${here(s.request_id)}">Narrow</a>${tap(s.request_id, "stop_source", "Stop following", s.n)}</div></div>`;
 }
-const mySources = (list, now) => (!list?.length ? "" : html`<h2>My sources</h2><ul class="reqs">${list.map((s) => html`<li><a href="${here(s.request_id)}"><span class="no"></span><span class="t">${s.name}</span><span class="s${s.last_read !== null ? " me" : ""}">${!s.on ? "Stopped" : s.last_read !== null ? "Not answering" : "On"}</span><span class="d">${s.words.length && !s.whole ? `Looking for: ${s.words.join(", ")}. ` : ""}${many(s.got, "article")} since ${sinceWords(s.since, now)}.</span></a></li>`)}</ul>`);
+const mySources = (list, now) => (!list?.length ? "" : html`<h2>My sources</h2><ul class="reqs">${list.map((s) => html`<li><a href="${here(s.request_id)}"><span class="no"></span><span class="t">${s.name}</span><span class="s${s.last_read !== null ? " me" : ""}">${!s.on ? "Stopped" : s.last_read !== null ? "Not answering" : "On"}</span><span class="d">${nameAt(s) ? `${nameAt(s)}. ` : ""}${s.words.length && !s.whole ? `Looking for: ${s.words.join(", ")}. ` : ""}${many(s.got, "article")} since ${sinceWords(s.since, now)}.</span></a></li>`)}</ul>`);
 
 // The search for more like it: ASK_EXTEND on only. One article has one search, whichever request started it.
 function searchLines(cur, vctx, b) {
@@ -280,15 +283,17 @@ function searchLines(cur, vctx, b) {
   if (state === "waiting") return line("Source", "The places with similar news cannot be read just now. The search goes on by itself.");
   const from = Date.parse(s?.made_at ?? r.created_at), due = byFive(Math.max(from, standing(r) === "waiting" ? queued(r) : 0) + GRADE + AFTER), last = byFive(from + 6 * HOUR);
   const when = now < due ? `Looking now, normally by ${clock(due, now)}.` : now < last ? `Still looking. It starts by ${clock(last, now)} either way.` : "Still looking. Nothing is lost.";
-  return html`${line("Source", `${when} It counts from ${clock(Date.parse(r.created_at), now)}, when you pressed Send.`)}${line("Words", now < due ? `Chosen with the source, normally by ${clock(due, now)}.` : "Chosen with the source.")}`;
+  const counts = s ? countsFrom(s) : r.created_at;
+  return html`${line("Source", `${when} It counts from ${clock(Date.parse(counts), now)}, when ${s && counts !== s.created_at ? "this search began" : "you pressed Send"}.`)}${line("Words", now < due ? `Chosen with the source, normally by ${clock(due, now)}.` : "Chosen with the source.")}`;
 }
 
 // What became of the grade and the reasons (ask-learned.js): the sentence for each code.
 // A lasting rule: suggested, on, or gone because the two grades moved.
+const GONE = { no_grade: "because you took your grade back", ended: "because its request was taken back" };
 function ruleWords(k) {
   if (k?.state === "draft") return html` Suggested rule: “${k.text.replace(/\.$/, "")}.” It starts only when you tap Keep.`;
   if (k?.state === "on") return html` Your rule: “${k.text}”`;
-  return k && !k.tap ? html` The rule “${k.text}” is ${k.state === "off" ? "switched off" : "withdrawn"}, because your grade and Zenith’s no longer differ that way.` : "";
+  return k && !k.tap ? html` The rule “${k.text}” is ${k.state === "off" ? "switched off" : "withdrawn"}, ${GONE[k.why] ?? "because your grade and Zenith’s no longer differ that way"}.` : "";
 }
 function learnedWords(cur, now) {
   const r = cur.request, l = cur.learned, you = r.want_score, had = l.copy ? `Zenith already had this news, graded ${l.score}. ` : "";
@@ -318,6 +323,8 @@ const asOf = (r, now) => html`<p class="hint">As of ${clock(now, now)} ET. <a hr
 // The answer to a request for a company (scripts/copy/requests.mjs).
 const LISTED = { added: "This company is on your list now.", already: "This company was on your list already.", cannot: "This company cannot be followed." };
 const CLOSE = "Nothing more to do. You can close this.";
+// stays, by: ask-source-change.js staying.
+const undoneWords = ({ stays, by }) => `Its ${stays === "all" ? "" : "source, "}words, grade and rule are taken back.${!stays ? "" : ` ${stays === "all" ? "The source" : "One source"} stays, because ${by === "list" ? "it is on your own list" : "another request follows it"}.`} Cards already graded stay.`;
 
 // The open request: what was read, its card, its lines and its buttons.
 function current(cur, vctx) {
@@ -325,7 +332,7 @@ function current(cur, vctx) {
   const card = cur.card ? itemCard(cur.card, { kind: r.pipeline === "aux" ? "aux" : "coverage", now, returnTo: here(r.id), grade: vctx.grade ?? null }) : "";
   const buttons = (...list) => html`<div class="btns">${list.filter(Boolean)}</div>`;
   if (at === "review") return html`${r.state === "done" ? answer(`${r.number} is done.`, `${LISTED[cur.listed] ?? ""} You asked for: ${firstLine(r.input)}`.trim()) : answer(`Saved as ${r.number}.`, `${companyWhen(vctx.env)} You asked for: ${firstLine(r.input)}`)}${buttons(b.another)}`;
-  if (at === "cancelled") return html`${cur.undone ? answer(`${r.number} is undone.`, "Its source, words, grade and rule are taken back. Cards already graded stay.") : answer(`${r.number} is cancelled.`, r.item_id ? "The article stays an ordinary card." : "")}${card}${buttons(b.another)}`;
+  if (at === "cancelled") return html`${cur.undone ? answer(`${r.number} is undone.`, undoneWords(cur.undone)) : answer(`${r.number} is cancelled.`, r.item_id ? "The article stays an ordinary card." : "")}${card}${buttons(b.another)}`;
   if (at === "reading") {
     return html`${answer(`Saved as ${r.number}. Still reading it.`, CLOSE)}<div class="panel"><ul class="lines">${line("Article", `Being read now, normally done by ${clock(byFive(Math.max(Date.parse(r.updated_at) + 5 * MIN, now)), now)}.`, [b.grade])}</ul></div>${asOf(r, now)}${buttons(b.another, b.cancel)}`;
   }

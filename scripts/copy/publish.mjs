@@ -145,7 +145,8 @@ export async function publish(opened, io, { add = [], drop = [], ref = "HEAD", r
   if (was && was !== manifest.commit) io.log(`note: the program itself changes too, from ${was.slice(0, 12)} to ${manifest.commit.slice(0, 12)}`);
   const { before, after } = await deploy(opened, io, { repo });
   if (!paused) {
-    const keys = (rows) => new Set(rows.map(sourceKey)), listed = { covered: keys(opened.sources.filter((r) => r.list === "covered")), all: keys(opened.sources) };
+    const keys = (rows) => new Set(rows.map(sourceKey)), listed = { covered: keys(opened.sources.filter((r) => r.list === "covered")), all: keys(opened.sources),
+      terms: Object.fromEntries(opened.sources.filter((r) => r.terms).map((r) => [sourceKey(r), r.terms])) };
     muteListed(wranglerFor(opened, io), copy, listed, io.log, now());
     admitToFeed(opened, io, { feedConfig });
     liveListed(wranglerFor(opened, io), copy, listed, now());
