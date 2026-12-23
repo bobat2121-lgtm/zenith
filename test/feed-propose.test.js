@@ -96,9 +96,10 @@ test("paused, and from the moment of the request: nothing arrives before it is r
   const [row] = subs(env);
   assert.deepEqual([row.status, row.start_at, row.whole_at === row.subscribed_at, row.subscribed_at > at(60)], ["paused", at(0), true, true]);
   // The first poll finds what was published since the request, and what stood there before.
-  seedAt(env, KEY, iso(Date.now()));
-  addRow(env, KEY, { title: "before", published: iso(asked - 3 * DAY) });
-  addRow(env, KEY, { title: "since", published: at(30) });
+  const polled = { first_seen: iso(Date.now()) };
+  seedAt(env, KEY, polled.first_seen);
+  addRow(env, KEY, { ...polled, title: "before", published: iso(asked - 3 * DAY) });
+  addRow(env, KEY, { ...polled, title: "since", published: at(30) });
   const pull = async (positions) => (await quiet(() => askRows(env, "a00", positions))).out;
   const still = await pull({});
   assert.deepEqual([still.rows, still.positions, still.sources.map((s) => s.status)], [[], { [KEY]: 0 }, ["paused"]]);
