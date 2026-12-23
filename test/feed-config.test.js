@@ -16,6 +16,10 @@ test("the feed has no public address and no cron, and holds none of the main Wor
   assert.match(code, /^preview_urls = false$/m);
   assert.doesNotMatch(code, /\b(?:routes?|crons|triggers|custom_domain)\b/);
   assert.deepEqual([...code.matchAll(/binding = "(\w+)"/g)].map((m) => m[1]), ["DB", "POOL", "POOL_REGISTRY"]);
+  const ids = [...code.matchAll(/^database_id = "(.*)"$/gm)].map((m) => m[1]);
+  assert.equal(new Set(ids).size, 2, "two databases of its own");
+  for (const id of ids) assert.match(id, /^(?!0{8}-)[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/, "a real id, not the placeholder");
+  assert.deepEqual([...code.matchAll(/^(?:database_name|service|entrypoint) = "(.*)"$/gm)].map((m) => m[1]), ["zenith-feed-db", "news-pool-db", "news-monitor-pool", "PoolRegistry"]);
   const own = mainValues();
   assert.equal(own.length, 3, "a name and two database ids were read");
   for (const v of own) assert.ok(!toml.includes(v), "feed/wrangler.toml holds one of the main Worker's values");
