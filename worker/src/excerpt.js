@@ -1128,7 +1128,7 @@ export async function secLeaseHeld(env, now) {
 // waiting reader (it asks every SEC_LEASE_POLL_MS) gets its turn; it falls inside the pause between requests.
 export const SEC_LEASE_WAIT_MS = 20_000;
 const SEC_LEASE_POLL_MS = 1_000;
-const SEC_LEASE_TURN_MS = 1_200;
+const SEC_LEASE_TURN_MS = 1_500;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 // The end of the lease taken, or null when it was held for all of waitMs. Each try is made with a fresh time.
 async function secLeaseWithin(db, waitMs) {
