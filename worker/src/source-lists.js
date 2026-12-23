@@ -21,8 +21,8 @@ import { isWideNetSource, wideNetKeys } from "./records.js";
 import { termsOf } from "./terms.js";
 
 export const LIST_MAX_AGE_MS = 60_000;
-// Where a version that does not know the added sources left off, when one ran in between (rollback.mjs and publish.mjs
-// write them; added-rows.js reads the rows above them once more and takes them away).
+// Where a version that does not know the added sources began, when one ran in between (rollback.mjs and publish.mjs write
+// them). Both ingests go once more through the added sources' rows from there on, and delete them at the end.
 export const LEFT_AT = Object.freeze({ coverage: "added_left_nm", aux: "added_left_aux_nm" });
 
 export const ADDED_SQL = Object.freeze({
@@ -36,6 +36,7 @@ const own = (obj, key) => Object.prototype.hasOwnProperty.call(obj || {}, key);
 const isCopy = (env) => Boolean(String(env?.COPY_ID ?? "").trim() || BUILD_COPY_ID);
 
 let version = 0;            // goes up when an entry was added, changed or taken away
+let every = new Set();      // the key of every added source, also of one the build has listed since
 let added = new Map();      // source_key -> its row as text, for the entries written here
 let wordTests = new Map();  // source_key -> a test of a row, for a source whose every holder has words
 let started = 0, applied = 0, readAt = 0, left = null;
@@ -54,6 +55,8 @@ export function onList(make) {
 // about what an article of it is about.
 export const isMediaSource = (key, covered = COVERED) => own(covered?.counterparty, key) && covered.counterparty[key]?.role === "media";
 export const mediaKeys = (covered = COVERED) => Object.keys(covered?.counterparty || {}).filter((k) => isMediaSource(k, covered)).sort();
+export const isAdded = (key) => every.has(key);
+export const isBuildListed = (key) => !added.has(key) && listed(key);
 const isAddedOutlet = (key) => added.has(key) && AUX.sources[key]?.status === "media";
 // Claimed after every other waiting row: the wide-net sources, and the news sites that were added.
 export const claimLastKeys = () => [...wideNetKeys(), ...[...added.keys()].filter(isAddedOutlet).sort()];
@@ -70,12 +73,14 @@ export const auxEntry = (r) => ({ entity: r.entity, name: r.name, status: r.stat
   ...(r.adapter === "edgar" ? { sec: true } : {}), ...(Number(r.official) === 1 ? { record: true } : {}) });
 export const coverageEntry = () => ({ role: "media", affects: [...(COVERED.tickers || [])] });
 
+const listed = (key) => own(COVERED.sources, key) || own(COVERED.counterparty, key) || own(AUX.sources, key);
 function writeEntries(rows) {
+  every = new Set(rows.map((r) => r.source_key));
   const next = new Map();
   let changed = false;
   for (const r of rows) {
     const key = r.source_key;
-    if (!added.has(key) && (own(COVERED.sources, key) || own(COVERED.counterparty, key) || own(AUX.sources, key))) continue; // the build's own
+    if (!added.has(key) && listed(key)) continue; // the build's own
     const text = JSON.stringify([r.name, r.adapter, r.lane, r.entity, r.status_label, r.official]);
     next.set(key, text);
     if (added.get(key) === text) continue;

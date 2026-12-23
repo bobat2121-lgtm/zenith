@@ -20,7 +20,7 @@ import { BATCH, MAX_BATCHES, newsRows, newsRowsByIds, feedFields, getMeta, setMe
   coverageOwner, storedOwner, decideOnce, NOT_NAMED, markMirror } from "./ingest.js";
 import { routeNamedOn, namedTickers, nameText } from "./own-names.js";
 import { isOfficialRecord, tagLastSql, tagLastProbe, wideNetListSql } from "./records.js";
-import { claimLastKeys, loadAdded, missesWords, onList } from "./source-lists.js"; // the sources a private copy added by itself
+import { LEFT_AT, claimLastKeys, isAdded, loadAdded, missesWords, onList } from "./source-lists.js"; // the sources a private copy added by itself
 import { budgetSettings, fastPathCounter } from "./budget.js";
 // INTAKE_STALE_LINE, INTAKE_DEFAULTS: the 21-day late line and the no-ceiling budget values (intake-gates.js).
 import { gateEnv, staleLineOn } from "./intake-gates.js";
@@ -124,7 +124,7 @@ export async function ingestAux(env) {
 
 async function ingestNews(env) {
   markMirror(env);
-  await loadAdded(env); // a copy's added sources, read fresh; a failure leaves this ingest out and its cursor where it is
+  const lists = await loadAdded(env); // a copy's added sources, read fresh; a failure leaves this ingest out and its cursor where it is
   const db = env.DB;
   const news = env.NEWS;
   const stored = await getMeta(db, "aux_nm_cursor");
@@ -154,9 +154,22 @@ async function ingestNews(env) {
     decide, on });
   const rivals = await catchUp(db, news, main.cursor, "aux_rv_cursor", { muted, fastCap, dedupOn, budgets, lateLine, rivalCatchUp: true, decide, on });
   // ROUTE_NAMED valve guard, switch on or off: a recent not_named stub at or below the aux cursor with no aux row is stored now.
+  const again = lists && lists.left.aux !== null && lists.left.coverage === null
+    ? await addedAgain(db, news, lists.left.aux, main.cursor, { muted, fastCap, dedupOn, budgets, lateLine, decide, on }) : null;
   const guard = await namedOrphans(db, news, { cursor: main.cursor, muted, fastCap, dedupOn, budgets, lateLine });
-  return { ...main, owner_cleanup: ownerCleanup, coverage_subject_catch_up: subjects, rival_catch_up: rivals, ...(guard ? { named_orphans: guard } : {}) };
+  return { ...main, owner_cleanup: ownerCleanup, coverage_subject_catch_up: subjects, rival_catch_up: rivals, ...(guard ? { named_orphans: guard } : {}), ...(again ? { added_again: again } : {}) };
 }
+
+// The Auxiliary half of the same step in ingest.js, after the Coverage half is done: the version in between filed the
+// added sources' rows under a name made from the key. From where it began (meta LEFT_AT.aux) to the cursor, each row is
+// stored if it is missing, gets the right name and place if it is there, and leaves the queue when Coverage has it.
+async function addedAgain(db, news, from, end, opts) {
+  const r = await scanAux(db, news, { cursorKey: LEFT_AT.aux, cursor: from, end, again: true, ...opts });
+  if (r.done || from >= end) await db.prepare("DELETE FROM meta WHERE key = ?1").bind(LEFT_AT.aux).run();
+  return { matched: r.matched, inserted: r.inserted, done: Boolean(r.done || from >= end) };
+}
+const RENAME_SQL = `UPDATE aux_items SET entity_key = ?2, entity_name = ?3, status = ?4, coverage_subject = ?5, affects = ?6
+  WHERE nm_rowid = ?1 AND (entity_key != ?2 OR entity_name != ?3 OR status != ?4)`;
 
 // ROUTE_NAMED valve guard (every ingestAux, the switch on or off): up to
 // NAMED_ORPHAN_LIMIT Coverage stubs skipped not_named, first seen in the last
@@ -259,7 +272,7 @@ export function rivalGate(r) {
 // owner is its stored verdict (ingest.js storedOwner). on: the switch itself
 // (the name gate, for a row Coverage never stored).
 async function scanAux(db, news, { cursorKey, cursor, end = null, stop = null, only = () => true, muted = new Set(), rivalCatchUp = false, fastCap = 0, dedupOn = true,
-  budgets = LEGACY_BUDGET, lateLine = false, decide = false, on = false }) {
+  budgets = LEGACY_BUDGET, lateLine = false, decide = false, on = false, again = false }) {
   const bounded = end !== null;
   const limit = bounded ? end : stop;
   const tally = newAuxTally();
@@ -270,7 +283,7 @@ async function scanAux(db, news, { cursorKey, cursor, end = null, stop = null, o
     const win = await news.prepare(`SELECT MAX(rowid) AS hi, COUNT(*) AS n FROM (SELECT rowid FROM items WHERE rowid > ?${limit !== null ? " AND rowid <= ?" : ""} ORDER BY rowid LIMIT ?)`)
       .bind(...(limit !== null ? [cursor, limit, BATCH] : [cursor, BATCH])).first();
     if (!win || win.hi == null) { done = bounded; break; }
-    const routed = [], onCoverage = [];
+    const routed = [], onCoverage = [], renamed = [];
     const scannedRows = await newsRows(news, cursor, win.hi);
     // ROUTE_NAMED decide-once: the stored Coverage rows of this window, read once.
     const covOf = decide ? await storedCoverage(db, cursor, win.hi) : null;
@@ -278,13 +291,19 @@ async function scanAux(db, news, { cursorKey, cursor, end = null, stop = null, o
       let route = auxRoute(r.source_key);
       if (!route) continue;
       if (rivalCatchUp && COUNTERPARTY[r.source_key]?.role !== "rival") continue;
+      if (again && !isAdded(r.source_key)) continue;
       // One pipeline per item (ingest.js coverageOwner): a row Coverage owns is never stored here.
       const own = covOf ? storedOwner(r, covOf.get(r.nm_rowid) || null, { on }) : coverageOwner(r);
-      if (own.owns) { if (rivalCatchUp) onCoverage.push(r); continue; }
+      if (own.owns) {
+        if (rivalCatchUp || again) onCoverage.push(r);
+        if (again) renamed.push({ r, route });
+        continue;
+      }
       // A dropped rival row, or a row tagged only for covered tickers without a sheet (ingest.js unsheetedTag): its affects narrow.
       if (own.affects) route = { ...route, coverage_subject: true, affects: own.affects };
       // ROUTE_NAMED: a not_named row keeps Coverage's arrival rules (record_late, auxiliary.md section 5).
       if (own.dropped === NOT_NAMED) route = { ...route, gate_pipeline: "coverage" };
+      if (again) renamed.push({ r, route });
       if (only(route)) routed.push({ r, route });
     }
     matched += routed.length;
@@ -292,6 +311,10 @@ async function scanAux(db, news, { cursorKey, cursor, end = null, stop = null, o
     const store = await storeAuxRows(db, news, routed, { cursor, hi: win.hi, now, muted, fastCap, dedupOn, budgets, lateLine, bounded, rivalCatchUp, onCoverage,
       merge: decide });
     const stmts = store.stmts;
+    for (const { r, route } of renamed) {
+      const affects = route.coverage_subject === true ? route.affects || [] : [];
+      stmts.push(db.prepare(RENAME_SQL).bind(r.nm_rowid, route.entity_key, route.entity_name, route.status, route.coverage_subject === true ? 1 : 0, affects.join(",") || null));
+    }
     stmts.push(setMeta(db, cursorKey, win.hi));
     stmts.push(setMeta(db, "aux_last_ingest_at", now));
     const res = await db.batch(stmts);

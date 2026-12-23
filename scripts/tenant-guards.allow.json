@@ -33,8 +33,9 @@
     "tuning.js"
   ],
   "news_binding": {
+    "added-upkeep.js": { "uses": 8 },
     "ask.js": { "uses": 10 },
-    "auxiliary.js": { "uses": 19 },
+    "auxiliary.js": { "uses": 22 },
     "brief-sections.js": { "uses": 2 },
     "brief.js": { "uses": 2 },
     "company.js": { "uses": 19 },

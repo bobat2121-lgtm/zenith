@@ -18,6 +18,8 @@ CREATE TABLE added_sources (
   posts_a_day REAL,
   state TEXT NOT NULL DEFAULT 'paused' CHECK (state IN ('paused','live','stopped')),
   first_n INTEGER,        -- how many addresses its first poll held
+  tested_request INTEGER, -- the ask_tested row it was chosen from: what stood there when the request was sent
+  tested_n INTEGER,
   added_at TEXT NOT NULL,
   live_at TEXT,
   stopped_at TEXT

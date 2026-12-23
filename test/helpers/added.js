@@ -40,11 +40,11 @@ export const AGENCY = Object.freeze({ source_key: "src_synagency", name: "Syn Tr
 export const FILER = Object.freeze({ source_key: "edgar_9876", name: "Elsewhere Motors, Inc.", host: null, adapter: "edgar", lane: "aux_public", entity: "elsewhere_motors", status_label: "public" });
 
 // Stores an added source, and unless follow is false the feed delivers it. holders: { request_id: [words] }; none given: one
-// request that takes everything.
-export function addSource(c, row = PRESS, { state = "live", holders = { 7: [] }, follow = true, sub = {}, ...over } = {}) {
+// request that takes everything. firstPoll: when the source was first read.
+export function addSource(c, row = PRESS, { state = "live", holders = { 7: [] }, follow = true, sub = {}, firstPoll = ago(30 * DAY), ...over } = {}) {
   insert(c.dbs.DB, "added_sources", { ...row, state, added_at: ago(DAY), live_at: state === "paused" ? null : ago(DAY), ...over });
   hold(c, row.source_key, holders);
-  if (follow) { subscribe(c.feed, "a00", row.source_key, { lane: row.lane, origin: "ask", status: state === "paused" ? "paused" : "trial", ...sub }); seedAt(c.feed, row.source_key, ago(30 * DAY)); }
+  if (follow) { subscribe(c.feed, "a00", row.source_key, { lane: row.lane, origin: "ask", status: state === "paused" ? "paused" : "trial", ...sub }); seedAt(c.feed, row.source_key, firstPoll); }
 }
 export function hold(c, key, holders) {
   for (const [id, words] of Object.entries(holders)) {

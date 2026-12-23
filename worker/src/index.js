@@ -140,6 +140,7 @@ import { pushOn } from "./push-routes.js";
 import { portal } from "./portal.js";
 import { copyId } from "./copy-guard.js"; // which private copy this Worker is; null: the main Zenith
 import { claimLastKeys, isClaimLast, loadAddedForPage, onList } from "./source-lists.js"; // the sources a private copy added by itself
+import { compareWithFeed, undatedBack } from "./added-upkeep.js";
 import { feedPull } from "./feed-pull.js"; // FEED_PULL, a private copy only: its news arrives just before ingest reads it; on the main Worker nothing
 import { publicPortalAnswer } from "./portal-gate.js"; // PORTAL_PUBLIC: the portal on this Worker's own address (on | redirect | off)
 import { linkText } from "./portal-feed.js"; // the app's link text, for holding_title
@@ -1350,7 +1351,7 @@ export default {
     // MINUTE_TICK: the every-minute cron's other minutes run the minute tick (minute-tick.js); off: nothing at all.
     if (!isReportCron(event.cron) && tickKind(event, env) === "minute") {
       if (minuteMode(env) === "off") return;
-      ctx.waitUntil(feedPull(env).then(() => minuteTick(env, { tickStart: Date.now(), deps: MINUTE_DEPS })).catch((e) => console.error("minute failed", e?.stack || e)));
+      ctx.waitUntil(feedPull(env).then(() => minuteTick(env, { tickStart: Date.now(), deps: MINUTE_DEPS })).then(() => undatedBack(env)).catch((e) => console.error("minute failed", e?.stack || e)));
       return;
     }
     ctx.waitUntil((async () => {
@@ -1374,6 +1375,8 @@ export default {
       // Auxiliary names last, on their own: coverage is always served first.
       try { aux = await leased(env, LEASE_KEYS.aux, () => ingestAux(env)); console.log("aux ingest", JSON.stringify(aux)); } catch (e) { console.error("aux ingest failed", e?.stack || e); }
       await callHook(ARRIVALS, env, { pipeline: "aux", result: aux, now: tickStart });
+      await compareWithFeed(env); // a private copy's added sources (added-upkeep.js; neither throws); the main Zenith: no statement
+      await undatedBack(env);
       // Phase 0 gates: war.gov digests get their text from the bulletin feed (wargov.js).
       try { console.log("wargov excerpts", JSON.stringify(await enrichAuxWargov(env))); } catch (e) { console.error("wargov excerpts failed", e?.stack || e); }
       // Phase 2: orphaned story copies, once a UTC day on the 00:00-00:04 tick (budget.js storyOrphans).
