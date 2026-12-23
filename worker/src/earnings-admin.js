@@ -12,6 +12,7 @@ import { earningsTick } from "./earnings-tick.js";
 import { irHostValid, suffixHit, NEVER_AUTO, THIRD_PARTY_HOSTS } from "./earnings-net.js";
 import { parseWatchRow } from "./earnings-detect.js";
 import { CURSOR_COV, CURSOR_AUX, STATE_PUT_SQL } from "./earnings-store.js";
+import { slugOf } from "./earnings-sources.js";
 
 const UNIVERSE = "u1";
 const VIEWS = ["watch", "hosts", "candidates", "events"];
@@ -54,7 +55,6 @@ export async function earningsAdminRoute(env, url) {
 // --- Validation -----------------------------------------------------------------------------------
 const isStr = (v, lo, hi) => typeof v === "string" && v.length >= lo && v.length <= hi;
 const KEY_RE = /^[a-z0-9_]{1,64}$/;
-const SOURCE_RE = /^stockanalysis:[a-z0-9.-]{1,12}$/;
 
 // -> { row } | { error }. `has` lists the optional fields given (ir_hosts and enabled omitted keep the stored value).
 export function validateWatchRow(r) {
@@ -78,7 +78,7 @@ export function validateWatchRow(r) {
     irHosts = JSON.stringify([...new Set(r.ir_hosts)]);
     if (irHosts.length > 1000) return { error: "ir_hosts too long" };
   }
-  if (r.transcript_source != null && !(typeof r.transcript_source === "string" && SOURCE_RE.test(r.transcript_source))) return { error: "transcript_source must be stockanalysis:<slug>" };
+  if (r.transcript_source != null && !(typeof r.transcript_source === "string" && slugOf(r.transcript_source))) return { error: "transcript_source must be stockanalysis:<slug> or stockanalysis:<exchange>/<TICKER>" };
   if (r.enabled !== undefined && ![true, false, 0, 1].includes(r.enabled)) return { error: "enabled must be a boolean" };
   return { row: { pipeline: r.pipeline, subject: r.subject, display_name: r.display_name, ticker: r.ticker ?? null, cik: r.cik ?? null,
     source_keys_json: sourceKeys, aliases_json: aliases, ir_hosts_json: irHosts, transcript_source: r.transcript_source ?? null,

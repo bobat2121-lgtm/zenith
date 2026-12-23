@@ -227,16 +227,45 @@ export async function sha256Hex(s) {
   return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-// 1 when the folded text names the watch: its display name, an alias, or (as a whole word) its ticker.
-export function entityOk(text, w) {
+// The legal ending of a company name ("Testco, Inc.", "Testco & Co., Ltd."). Words that are part of the name
+// (Holdings, Group, Technologies) are not endings.
+const LEGAL_END_RE = new RegExp(String.raw`[\s,]+(?:(?:&|and)\s+)?(?:inc(?:orporated)?|(?:public benefit )?corp(?:oration)?|co(?:mpany)?|ltd|limited`
+  + String.raw`|p\.?l\.?c|p\.?b\.?c|l\.?l\.?c|l\.?l?\.?p|n\.?v|b\.?v|s\.?a\.?(?:b\.?)?(?:\s+de\s+c\.?v)?|s\.?a\.?s|s\.p\.a|s\.?e|a\.?g|gmbh|kgaa|ab|asa|a/?s|oyj?|pty)\.?$`, "i");
+export const SHORT_NAME_MIN = 4;
+// The name without its legal ending ("Testco"), or null when it has none or fewer than SHORT_NAME_MIN letters and digits are left.
+export function shortName(name) {
+  const full = foldText(String(name || ""), { lower: false })?.C || "";
+  let s = full;
+  for (let was = null; was !== s;) { was = s; s = s.replace(LEGAL_END_RE, ""); }
+  return s !== full && (s.match(/[\p{L}\p{N}]/gu) || []).length >= SHORT_NAME_MIN ? s : null;
+}
+// The short name as whole words in text (folded, case kept), in any case but all lower case: "Target" the company, not
+// "our target" (unless the name itself is written so).
+function namesShort(text, short) {
+  const re = new RegExp(`(?<![\\p{L}\\p{N}])${escapeRe(short)}(?![\\p{L}\\p{N}])`, "giu");
+  for (const [m] of text.matchAll(re)) if (m !== m.toLowerCase() || short === short.toLowerCase()) return true;
+  return false;
+}
+// 1 when the folded text names the watch: its display name or an alias, each also without its legal ending, or (as a
+// whole word) its ticker. title: the page's own <title>, read for the names too (speakers seldom say the full name),
+// never for the ticker: its parentheses are left out, so "Otherco (TST)" does not name a watch called TST.
+export function entityOk(text, w, { title = null } = {}) {
   const T = foldText(String(text || ""))?.C;
   if (!T) return 0;
-  for (const n of [w?.display_name, ...(w?.aliases || [])]) {
+  const names = [w?.display_name, ...(w?.aliases || [])];
+  const head = String(title || "").replace(/\([^()]*\)/g, " ");
+  const H = foldText(head)?.C || "";
+  for (const n of names) {
     const N = foldText(String(n || ""))?.C;
-    if (N && N.length >= 2 && T.includes(N)) return 1;
+    if (N && N.length >= 2 && (T.includes(N) || H.includes(N))) return 1;
   }
   const t = foldText(String(w?.ticker || ""))?.C;
   if (t && new RegExp(`(?:^|[^\\p{L}\\p{N}])${escapeRe(t)}(?:$|[^\\p{L}\\p{N}])`, "u").test(T)) return 1;
+  const shorts = names.map(shortName).filter(Boolean);
+  if (shorts.length) for (const s of [head, text]) {
+    const C = foldText(String(s), { lower: false })?.C || "";
+    if (shorts.some((n) => namesShort(C, n))) return 1;
+  }
   return 0;
 }
 // Code points and UTF-8 bytes of a stored body.
