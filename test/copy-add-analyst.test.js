@@ -3,7 +3,7 @@
 // Wrangler, with made-up time; nothing here reaches a network.
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
-import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { REPO, freeMinute, jsonText, openCopy } from "../scripts/copy/common.mjs";
 import { addAnalyst, main } from "../scripts/copy/add-analyst.mjs";
@@ -86,6 +86,40 @@ test("a run that stopped goes on after its last finished step, and from the pool
   assert.deepEqual([followed(o), o.steps().at(-1)], [10, "create done"]);
 });
 
+test("once its checks have passed, a changed list goes through publish only: an edit during them or before the last step is not taken", async () => {
+  let broken = true;
+  const o = place("a07", { faults: { deploy: (args, cwd) => (broken && /[\\/]ops[\\/]/.test(cwd) ? { status: 1, stdout: "", stderr: "upload failed" } : null) } });
+  o.ask = async () => { o.cut(); return { passed: 1, failed: 0, results: [] }; };
+  o.cut = () => editJson(join(o.folder, "sources.json"), (l) => { l.rows = l.rows.filter((r) => r.entity !== "example_kites"); });
+  await assert.rejects(o.go(), /upload failed/);
+  assert.equal(JSON.parse(readFileSync(join(o.folder, "packs", "20261220T000000Z", "from", "sources.json"), "utf8")).rows.length, 11, "what was built");
+  broken = false;
+  await o.go();
+  assert.deepEqual([o.lines[0], followed(o), o.steps().at(-1)], ["a07: goes on after check", 11, "create done"]);
+  await assert.rejects(publish(openCopy({ copy: "a07", folder: o.folder }), o.io(), o.options), /2 changes nobody asked for: gone: other name Example Kites/);
+});
+
+test("--paused is refused once the pool collects for the copy", async () => {
+  let broken = true;
+  const o = place("a07", { faults: { deploy: () => (broken ? { status: 1, stdout: "", stderr: "upload failed" } : null) } });
+  await assert.rejects(o.go(), /upload failed/);
+  await assert.rejects(o.go("paused"), /the pool collects for a07 already, so it cannot be paused: go on without --paused/);
+  assert.equal(o.config().paused, undefined);
+  broken = false;
+  await o.go();
+  assert.equal(o.steps().at(-1), "create done");
+
+  // Prepared only: it can still be paused. Its start has loaded the pool: it no longer can.
+  const b = place("a07", { lists: false });
+  await assert.rejects(b.go(), /prepared/);
+  b.putLists();
+  await b.go("paused");
+  b.c.handlers.wasExecute = b.c.handlers["d1 execute"];
+  b.c.handlers["d1 execute"] = (args, cwd) => (args[2] === "zenith-feed-db" ? { status: 1, stdout: "", stderr: "" } : b.c.handlers.wasExecute(args, cwd));
+  await assert.rejects(b.go("live"), /the feed did not take the list/);
+  await assert.rejects(b.go("paused"), /the pool collects for a07 already, so it cannot be paused: go on with --from=live/);
+});
+
 test("paused: the copy runs, the pool and the feed know nothing of it, its alarms are off and it takes changed lists; --from=live starts it", async () => {
   const o = place();
   const said = await o.go("paused");
@@ -117,6 +151,14 @@ test("paused: the copy runs, the pool and the feed know nothing of it, its alarm
   const since = o.feed.rows("SELECT DISTINCT subscribed_at AS at FROM subscriptions").map((r) => r.at);
   assert.deepEqual(since, ["2027-01-19T00:01:00.000Z"], "the start counts, not the day it was made");
   await assert.rejects(place("a08").go("live"), /a08 is not paused, so there is nothing to start/);
+
+  // Started, it is made: the plain command does nothing in it, whatever became of its lists.
+  editJson(join(o.folder, "sources.json"), (l) => { l.rows.pop(); });
+  const files = () => [readFileSync(join(o.folder, "steps.jsonl"), "utf8"), readFileSync(join(o.folder, "deploys.jsonl"), "utf8"), readdirSync(join(o.folder, "packs")).length];
+  const was = files(), again = await o.go();
+  assert.deepEqual([again[0], o.c.calls, followed(o), files()], ["a07: every step was done before", [], 10, was]);
+  assert.ok(again.some((l) => l.includes("--from=grading --apply")));
+  await assert.rejects(publish(openCopy({ copy: "a07", folder: o.folder }), o.io(), o.options), /nobody asked for: gone: /);
 });
 
 test("paused: a start that fails half way goes on", async () => {
@@ -125,9 +167,27 @@ test("paused: a start that fails half way goes on", async () => {
   o.ask = async () => ({ passed: 0, failed: 1, results: [{ name: "feed", ok: false, why: "made up" }] });
   await assert.rejects(o.go("live"), /a check fails/);
   assert.deepEqual([o.config().paused, o.mode()], [undefined, "off"]);
+  await assert.rejects(o.go(), /a07 was made paused and its start is not finished: go on with --from=live/);
   o.ask = async () => ({ passed: 1, failed: 0, results: [] });
   await o.go("live");
   assert.deepEqual([o.lines[0], o.mode(), o.steps().at(-1)], ["a07: goes on after open", "dry", "live done"]);
+});
+
+test("paused: a start that fails at its checks goes on after its lists were put right", async () => {
+  const o = place();
+  await o.go("paused");
+  o.ask = async () => ({ passed: 0, failed: 1, results: [{ name: "feed", ok: false, why: "made up" }] });
+  await assert.rejects(o.go("live"), /a check fails/);
+  const since = () => o.feed.rows("SELECT DISTINCT subscribed_at AS at FROM subscriptions").map((r) => r.at), first = since();
+  o.ask = async () => ({ passed: 1, failed: 0, results: [] });
+  editJson(join(o.folder, "sources.json"), (l) => { l.rows = l.rows.filter((r) => r.entity !== "example_kites"); });
+  await assert.rejects(o.go("live"), /2 changes in the lists are not in the running copy, .*Run publish\.mjs first/);
+  await publish(openCopy({ copy: "a07", folder: o.folder }), o.io(), { ...o.options, build: buildStep(openCopy({ copy: "a07", folder: o.folder })), drop: ["example_kites"] });
+  assert.equal(o.mode(), "off");
+  o.time += 60_000;
+  await o.go("live");
+  assert.deepEqual([o.lines[0], o.mode(), followed(o), o.steps().at(-1)], ["1 of 5  pool: the lists into the source pool", "dry", 10, "live done"]);
+  assert.deepEqual([since(), JSON.parse(readFileSync(join(o.folder, "out", "subscriptions.json"), "utf8"))[0].subscribed_at], [first, first[0]], "the start stays the first one");
 });
 
 test("from grading: a graded item, early starts with both secrets, then ten clean minutes turn the alarms on", async () => {

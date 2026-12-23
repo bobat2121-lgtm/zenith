@@ -26,8 +26,10 @@
 // moment, takes "paused" away, waits for the first news and turns the watching on ("dry").
 //
 // Every finished step is a line in steps.jsonl. After a failure, put it right and run the same command again: it goes on after
-// the last finished step, and from the pool on once more when sources.json or rubric/ changed since. A stage that is
-// complete is not done again, except from grading, which a test copy goes through before each test.
+// the last finished step, and from the pool on once more when sources.json or rubric/ changed since. Once the checks have
+// passed there is a good set, and changed lists go live with publish.mjs only. A stage that is complete is not done again,
+// except from grading, which a test copy goes through before each test. A copy that was made paused and then started is made:
+// the command without --from does nothing in it. --paused is for a copy that the pool does not collect for yet.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { REPO, Stop, TEST_COPIES, WRANGLER, d1, dbNames, freeMinute, graderEnv, jsonOf, jsonText, listFiles, openCopy, openFolder, parseArgs, runScript, sha256, workerName, wranglerFor } from "./common.mjs";
@@ -68,10 +70,11 @@ const POOL = ["pool", "the lists into the source pool", async (x) => {
 }];
 const DEPLOY = ["deploy", "build, migrations, seal, the first deploy", async (x) => { const o = x.open(); await firstDeploy(o, x.io, { repo: x.repo, build: () => x.build(o) }); }];
 const FEED = ["feed", "the feed's subscriptions", async (x) => admitToFeed(x.open(), x.io, x)];
-const CHECK = ["check", "wait for the first news, then every check", async (x) => {
+// keep: the build that was checked is the new last good set.
+const CHECK = (keep) => ["check", "wait for the first news, then every check", async (x) => {
   const opened = x.open();
   if (!await smokeUntil(opened, x.io, { minutes: FIRST_NEWS_MINUTES, ask: x.ask })) throw new Stop(`${x.copy} runs, and a check fails. Put it right, then run this again`);
-  savePack(opened, x.now());
+  if (keep) savePack(opened, x.now());
 }];
 const WATCH = (mode) => ["watch", mode === "off" ? "zenith-ops, with this copy switched off" : "zenith-ops, which watches this copy and tells no one yet", async (x) => {
   const ops = join(dirname(x.folder), "ops");
@@ -81,8 +84,8 @@ const WATCH = (mode) => ["watch", mode === "off" ? "zenith-ops, with this copy s
 }];
 
 const STAGES = {
-  create: [PREPARE(false), POOL, DEPLOY, FEED, CHECK, WATCH("dry")],
-  paused: [PREPARE(true), POOL, DEPLOY, CHECK, WATCH("off")],
+  create: [PREPARE(false), POOL, DEPLOY, FEED, CHECK(true), WATCH("dry")],
+  paused: [PREPARE(true), POOL, DEPLOY, CHECK(true), WATCH("off")],
   live: [
     ["pool", "the lists into the source pool", async (x) => {
       const pack = lastPack(x.folder), opened = x.open();
@@ -91,12 +94,12 @@ const STAGES = {
       const n = diff.unasked.length + diff.changed.length;
       if (n) throw new Stop(`${n} change${n === 1 ? "" : "s"} in the lists are not in the running copy, first: ${[...diff.unasked, ...diff.changed][0]}. Run publish.mjs first, then this again`);
       requireFeedOpen(x.wrangler(), x.copy);
-      const { poolRows } = writeSources(opened, x.io, { start: start(x), fresh: true });
+      const { poolRows } = writeSources(opened, x.io, { start: start(x), fresh: !hasStep(x.folder, "live", "feed") });
       await admitToPool(opened, x.io, poolRows, { newsMonitor: x.newsMonitor });
     }],
     FEED,
     ["open", "the pause ends", async (x) => { const o = x.open(); delete o.config.paused; saveConfig(o); x.io.log(`${x.copy} is no longer paused`); }],
-    CHECK,
+    CHECK(false), // nothing was built, so the last good set stays
     ["watch", "zenith-ops watches this copy and tells no one yet", async (x) => setAlarms(x, "dry")],
   ],
   grading: [
@@ -144,14 +147,19 @@ function listsNow(folder) {
   return sha256(JSON.stringify([["sources.json", join(folder, "sources.json")], ...rubric].map(([name, path]) => [name, sha256(readFileSync(path))])));
 }
 const readSteps = (folder) => { const f = join(folder, "steps.jsonl"); return existsSync(f) ? readFileSync(f, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []; };
-const isDone = (folder, stage) => readSteps(folder).some((l) => l.stage === stage && l.step === "done");
-// How many steps of a stage's last run are finished, in order.
+const hasStep = (folder, stage, step) => readSteps(folder).some((l) => l.stage === stage && l.step === step);
+const isDone = (folder, stage) => hasStep(folder, stage, "done");
+// A copy that was made paused and is so no longer: its start was begun, and is over once the stage live is done.
+const wasPaused = (folder) => isDone(folder, "paused") || readSteps(folder).some((l) => l.stage === "live");
+// How many steps of a stage's last run are finished, in order. After the check the lists no longer matter: they are
+// compared with the good set by publish.mjs.
 function finished(folder, stage) {
   const all = readSteps(folder).filter((l) => l.stage === stage), lists = listsNow(folder);
   const run = all.slice(all.findLastIndex((l) => l.step === "done") + 1);
+  const checked = run.some((l) => l.step === "check");
   let n = 0;
   for (const [name] of STAGES[stage]) {
-    if (!run.some((l) => l.step === name && (name === "prepare" || stage === "grading" || l.lists === lists))) break;
+    if (!run.some((l) => l.step === name && (name === "prepare" || stage === "grading" || checked || l.lists === lists))) break;
     n++;
   }
   return n;
@@ -190,8 +198,10 @@ export async function addAnalyst({ copy, folder, stage, alarms }, io, { newsMoni
     return 0;
   }
   if (stage === "create" && paused) throw new Stop(`${copy} is paused: --paused goes on making it, --from=live starts it`);
+  if (stage === "create" && wasPaused(folder) && !isDone(folder, "live")) throw new Stop(`${copy} was made paused and its start is not finished: go on with --from=live`);
   if (stage === "paused" && config && !paused && existsSync(join(folder, "deploys.jsonl"))) throw new Stop(`${copy} runs already, and not paused`);
-  if (stage === "live" && !paused && !finished(folder, "live") && !isDone(folder, "live")) throw new Stop(`${copy} is not paused, so there is nothing to start`);
+  if (stage === "paused" && (hasStep(folder, "create", "pool") || hasStep(folder, "live", "pool"))) throw new Stop(`the pool collects for ${copy} already, so it cannot be paused: go on ${paused ? "with --from=live" : "without --paused"}`);
+  if (stage === "live" && !paused && !wasPaused(folder)) throw new Stop(`${copy} is not paused, so there is nothing to start`);
   if (stage === "grading") {
     if (copy === "a99") throw new Stop("a99 has no grader, so its alarms stay quiet for good");
     if (paused) throw new Stop(`${copy} is paused: start it first, with --from=live`);
@@ -199,7 +209,7 @@ export async function addAnalyst({ copy, folder, stage, alarms }, io, { newsMoni
   }
 
   const steps = STAGES[stage];
-  if (stage !== "grading" && isDone(folder, stage)) io.log(`${copy}: every step was done before`);
+  if (stage !== "grading" && (isDone(folder, stage) || (stage === "create" && isDone(folder, "live")))) io.log(`${copy}: every step was done before`);
   else {
     const n = finished(folder, stage);
     if (n) io.log(`${copy}: goes on after ${steps[n - 1][0]}`);
@@ -207,8 +217,9 @@ export async function addAnalyst({ copy, folder, stage, alarms }, io, { newsMoni
       if (i < n) continue;
       io.log(`${i + 1} of ${steps.length}  ${name}: ${what}`);
       if (!io.apply) continue;
+      const lists = listsNow(folder); // what the step works with: an edit while it runs is a later one
       await run(x);
-      appendFileSync(join(folder, "steps.jsonl"), `${JSON.stringify({ at: new Date(now()).toISOString(), stage, step: name, lists: listsNow(folder) })}\n`);
+      appendFileSync(join(folder, "steps.jsonl"), `${JSON.stringify({ at: new Date(now()).toISOString(), stage, step: name, lists })}\n`);
     }
     if (!io.apply) { io.log("nothing ran (--apply)"); return 0; }
     appendFileSync(join(folder, "steps.jsonl"), `${JSON.stringify({ at: new Date(now()).toISOString(), stage, step: "done" })}\n`);
