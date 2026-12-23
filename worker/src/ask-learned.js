@@ -98,6 +98,6 @@ export async function learnedOf(env, r, on, now, about) {
   const kept = keptAs(on);
   if (kept) return saved(kept);
   if (!r.filed_at && await cardSince(db, on, r.id, labelRemoveOn(env))) return { code: "card", score: on.score, copy };
-  if (!files) return { code: "later", trial: mode === "alternate" && wouldList(mine, on.score, mode) };
+  if (!files) return { code: "later", trial: mode === "alternate" && wouldList(mine, on.score, "on") && wouldList(mine, on.score, "off") };
   return { code: "filing", score: on.score, copy };
 }

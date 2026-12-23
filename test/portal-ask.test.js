@@ -570,18 +570,19 @@ test("PA-19: the switches of the main Zenith", async () => {
     return p.lines.Learned;
   };
   assert.equal(await say(G), NOT, "nothing is promised before Zenith's grade is in");
-  assert.equal(await say(G, { score: 60 }), TRIAL);
+  assert.equal(await say(G, { score: 75 }), TRIAL);
+  for (const [mine, score] of [["85", 60], ["72", 60], ["25", 10]]) assert.equal(await say({ want_score: mine }, { score }), NOT, `${mine} and ${score}: a lesson only if the trial ends with the number on`);
   // What is never filed, or never listed, is not promised. With the examples on, the same request says why.
   const both = async (v, id) => [(await view(v, id)).lines.Learned, (await view({ env: { ...v.env, ASK_EXAMPLES: "on" } }, id)).lines.Learned];
   const CARD = "You changed or removed this grade on its card, and the card is what counts.", NEWER = "z-R2 is about the same article and newer, so the grade there counts.";
   const card = world(MAIN), a = await send(card.env, { kind: "miss", input: U, ticker: "TST", ...G }, { net: story() });
-  card.grade("coverage", a.item.item_id, 62);
+  card.grade("coverage", a.item.item_id, 75);
   assert.equal((await view(card, 1)).lines.Learned, TRIAL);
   card.env.DB.db.prepare("INSERT INTO feedback (item_id, ticker, label, owner_score, grade_id, created_at) VALUES (?1, 'TST', 'low', 55, (SELECT grade_id FROM items WHERE id = ?1), ?2)").run(a.item.item_id, new Date(NOW + MIN).toISOString());
   assert.deepEqual(await both(card, 1), [CARD, CARD]);
   const twice = world(MAIN), b = await send(twice.env, { kind: "miss", send_id: "a", input: U, ticker: "TST", ...G }, { net: story() });
-  twice.grade("coverage", b.item.item_id, 50);
-  await send(twice.env, { kind: "miss", send_id: "b", input: U, want_score: "70" }, { net: story(), now: NOW + MIN });
+  twice.grade("coverage", b.item.item_id, 75);
+  await send(twice.env, { kind: "miss", send_id: "b", input: U, want_score: "62" }, { net: story(), now: NOW + MIN });
   assert.deepEqual([await both(twice, 1), (await view(twice, 2)).lines.Learned], [[NEWER, NEWER], TRIAL]);
   for (const [mine, score] of [["70", 62], ["62", 60], ["25", 20]]) assert.equal(await say({ want_score: mine }, { score }), NOT, `${mine} and ${score}: close, so no lesson`);
   assert.equal(await say({ ...G, input: `${STORY} ${U}` }, { net: web({ [U]: 402 }) }), NOT, "a paid page, before its grade");
@@ -600,6 +601,15 @@ test("PA-19: the switches of the main Zenith", async () => {
     const p = await view(v, 1);
     assert.deepEqual(p.ans, ans);
     for (const words of [KEPT, LOST]) assert.equal(words.test(p.text), words === kept);
+  }
+  // Nothing of an unreadable PDF is kept, also after a link that fails too: the page never says that its text is.
+  const { change } = await import("./helpers/ask.js");
+  for (const first of [{ pdf: bad() }, { input: U, pdf: bad() }]) {
+    const v = world(MAIN), locked = web({ [U]: 403 }); await send(v.env, { kind: "miss", ...G, ...first }, { net: locked });
+    await change(v.env, 1, "add_to", { link: U }, { net: locked });
+    const text = (await view(v, 1)).text;
+    assert.equal(v.rows("SELECT * FROM ask_texts").length, 0);
+    assert.match(text, KEPT); assert.doesNotMatch(text, /PDF’s text is kept/);
   }
   const link = world(MAIN); await send(link.env, { kind: "miss", ...G, input: U, pdf: bad() }, { net: story() });
   assert.match((await view(link, 1)).ans[1], /^This file is not a PDF\. Zenith went on without it\./);

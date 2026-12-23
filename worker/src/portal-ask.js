@@ -255,7 +255,7 @@ function learnedWords(cur, now) {
 // Not said of a sent text that the grader does not read (unread); of the page beside it, it is.
 const readWords = (r, unread) => (isNum(r.words_read) && (!unread || r.text_origin === "page") ? `Read ${Number(r.words_read).toLocaleString("en-US")} word${Number(r.words_read) === 1 ? "" : "s"}${unread ? " of its page" : { pasted: " of your text", pdf: " of your PDF" }[r.text_origin] || ""}.` : "");
 // Of a PDF only its text is ever stored.
-const keptWords = (cur) => (cur.pdf || String(cur.needs).startsWith("pdf_") ? "The PDF itself is not kept; your reasons and grade are." : cur.request.text_origin === "pdf" ? "The PDF’s text is kept, the PDF itself is not." : "Nothing you sent is lost.");
+const keptWords = (cur) => (cur.pdf || String(cur.needs).startsWith("pdf_") ? "The PDF itself is not kept; your reasons and grade are." : cur.request.text_origin === "pdf" ? (cur.sent ? "The PDF’s text is kept, the PDF itself is not." : "The PDF itself is not kept; your reasons and grade are.") : "Nothing you sent is lost.");
 const asOf = (r, now) => html`<p class="hint">As of ${clock(now, now)} ET. <a href="${here(r.id)}">Check now</a></p>`;
 const CLOSE = "Nothing more to do. You can close this.";
 
