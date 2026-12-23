@@ -1,6 +1,7 @@
 // Builds one copy of Zenith: the Worker's code from a commit, the catalog from the copy's own list of sources, and the
 // rubric from the neutral templates and the copy's own folder. The result is out/build/, deployed from there, and
 // out/manifest.json, the SHA-256 of every file in it. The same commit and the same folder give the same manifest.
+// out/lists/ keeps what the build read of the folder: sources.json, copy.json and rubric/ as they were at that moment.
 //   node scripts/copy/build.mjs --copy=<id> --folder=<dir> [--commit=<ref>] [--empty]
 //     --commit   the commit to build (default HEAD). The code that builds must be that commit's own.
 //     --empty    a copy with no rubric and no source yet: it starts, shows empty pages and refuses to grade. It is
@@ -10,7 +11,7 @@
 // registry, catalog, generated modules and config stay out: the folder where an analyst's research runs must not hold
 // them, and a company both cover must not bring the main one's rivals or sheet along.
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { buildSources, keyAccountsOf } from "./gen-sources.mjs";
@@ -20,6 +21,8 @@ import { REPO, Stop, checkSwitches, copyVars, fence, fillConfig, jsonText, listF
 const EXPORTED = /^(?:worker|scripts|rubric-template)\/|^package\.json$/;
 const CATALOG = ["covered.json", "aux-sources.json", "site-sources.json", "segments.json", "grader-priority.json"];
 const GENERATED = ["rubric", "relations", "calendar", "copy-id"].map((n) => `${n}.generated.js`);
+// What of a build is the analyst's: the nine files of its Worker made from their lists and rules.
+export const PACK = Object.freeze([...CATALOG, ...GENERATED]);
 const OWN = new Set(["worker/wrangler.toml", ...[...CATALOG, ...GENERATED].map((f) => `worker/src/${f}`)]);
 
 // The code that builds, which must equal the commit's.
@@ -63,9 +66,8 @@ export function requireOwnCode(repo, commit) {
 
 const put = (root, path, data) => { const f = join(root, path); mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, data); };
 
-// The copy's rubric/ folder into the tree: the two rulebooks from the templates, the rest as it is.
-async function writeRubric({ folder, tree, tickers }) {
-  const from = join(folder, "rubric");
+// The copy's rubric/ (from) into the tree: the two rulebooks from the templates, the rest as it is.
+async function writeRubric({ from, tree, tickers }) {
   const read = (f) => (existsSync(join(from, f)) ? readFileSync(join(from, f)) : null);
   const rules = read("analyst-rules.md");
   if (rules === null) throw new Stop("rubric/analyst-rules.md is missing (an empty file means no rules of their own)");
@@ -114,9 +116,16 @@ export async function buildCopy(opened, { files, commit, empty = false }) {
     .map((f) => [f.slice("worker/src/".length), files[f].toString("utf8")])), list);
   const toml = fillConfig(text("worker/wrangler.copy.template.toml"), config, copyVars(config, list));
 
-  if (empty && opened.sources?.length) notes.push(`--empty leaves out the ${opened.sources.length} sources of sources.json`);
+  // Everything below reads this one copy of the lists, so an edit in the folder meanwhile is never taken for part of the build.
+  const lists = join(out, "lists.next");
+  rmSync(lists, { recursive: true, force: true });
+  mkdirSync(lists, { recursive: true });
+  for (const f of ["sources.json", "rubric"]) if (existsSync(join(folder, f))) cpSync(join(folder, f), join(lists, f), { recursive: true });
+  writeFileSync(join(lists, "copy.json"), jsonText(config));
+  const sources = existsSync(join(lists, "sources.json")) ? JSON.parse(readFileSync(join(lists, "sources.json"), "utf8")).rows : [];
+  if (empty && sources?.length) notes.push(`--empty leaves out the ${sources.length} sources of sources.json`);
   // The start is any time at all: no date of these subscriptions is used, only what they ask for.
-  const built = buildSources({ copy, rows: empty ? [] : opened.sources, keyAccounts: empty ? {} : keyAccountsOf(folder), start: "2000-01-01T00:00:00.000Z" });
+  const built = buildSources({ copy, rows: empty ? [] : sources, keyAccounts: empty ? {} : keyAccountsOf(lists), start: "2000-01-01T00:00:00.000Z" });
   if (!empty) {
     const pool = join(out, "pool-rows.json");
     if (!existsSync(pool)) throw new Stop("out/pool-rows.json is missing: run gen-sources.mjs");
@@ -144,7 +153,7 @@ export async function buildCopy(opened, { files, commit, empty = false }) {
     put(tree, "worker/wrangler.toml", toml);
     put(tree, "registry/rivals.json", jsonText(built.rivals));
     if (empty) { put(tree, "rubric/peers.json", "[]\n"); put(tree, "rubric/key-accounts.json", "{}\n"); }
-    else await writeRubric({ folder, tree, tickers: built.tickers });
+    else await writeRubric({ from: join(lists, "rubric"), tree, tickers: built.tickers });
 
     runBuilder(tree, "build-rubric.mjs", empty ? ["--empty"] : ["--strict", "--strict-sheets"]);
     runBuilder(tree, "build-calendar.mjs");
@@ -171,10 +180,12 @@ export async function buildCopy(opened, { files, commit, empty = false }) {
       renameSync(tree, done);
     } catch (e) { throw new Stop(`out/build cannot be replaced (${e.code}): close what has it open and build again`); }
     rmSync(old, { recursive: true, force: true });
+    rmSync(join(out, "lists"), { recursive: true, force: true });
+    renameSync(lists, join(out, "lists"));
     writeFileSync(manifestFile, jsonText(manifest));
     return { manifest, notes };
   } finally {
-    rmSync(tree, { recursive: true, force: true });
+    for (const d of [tree, lists]) rmSync(d, { recursive: true, force: true });
   }
 }
 

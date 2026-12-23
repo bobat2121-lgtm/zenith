@@ -12,18 +12,18 @@ preview_urls = false
 [[d1_databases]]
 binding = "DB"
 database_name = "zenith-feed-db"
-database_id = "00000000-0000-0000-0000-000000000000"
+database_id = "bbf33c10-98ae-4603-ad84-914a807dab3f"
 migrations_dir = "migrations"
 
 # The source pool, read only: this Worker sends it SELECTs and nothing else (test/feed-pull-api.test.js).
 [[d1_databases]]
 binding = "POOL"
 database_name = "news-pool-db"
-database_id = "00000000-0000-0000-0000-000000000000"
+database_id = "f3db3bac-199a-48e1-bd72-511506f7ea67"
 
-# Adding a source goes through the pool's own checks.
+# Adding a source goes through the pool's own checks. The pool's Worker must be live before this one is deployed.
 [[services]]
 binding = "POOL_REGISTRY"
-service = "news-monitor-pool-a"
+service = "news-monitor-pool"
 entrypoint = "PoolRegistry"
 props = { client = "zenith-feed" }

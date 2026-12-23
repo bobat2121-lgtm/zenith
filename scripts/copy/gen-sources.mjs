@@ -1,5 +1,7 @@
 // One list of sources in, everything a private copy of Zenith needs out. The list is the copy folder's sources.json:
-// { "rows": [{ name, entity, ticker, list, status, lane, adapter, endpoint, config, affects, role, terms }] }.
+// { "rows": [{ name, entity, ticker, list, status, lane, adapter, endpoint, config, affects, role, terms, insider_buys }] }.
+// insider_buys (0 or 1, may be left out: 0) is for a covered company's SEC row: 1 keeps its insiders' open-market
+// purchases, which the pool drops otherwise. resolve-names.mjs sets it.
 //   buildSources  ->  the rows for the source pool, the copy's subscriptions, the five catalog files its Worker
 //                     imports, and the rivals map. Company, status, role and covered names come straight from each
 //                     row and never from words in a key, and a row that cannot be used stops the build: no row is
@@ -20,7 +22,7 @@ import { openCopy, parseArgs, runScript, Stop, jsonText } from "./common.mjs";
 export const LISTS = ["covered", "aux", "program"];
 export const STATUSES = ["public", "private", "program", "media"];
 export const ADAPTERS = ["edgar", "rss", "wp_json", "html"];
-const FIELDS = ["name", "entity", "ticker", "list", "status", "lane", "adapter", "endpoint", "config", "affects", "role", "terms"];
+const FIELDS = ["name", "entity", "ticker", "list", "status", "lane", "adapter", "endpoint", "config", "affects", "role", "terms", "insider_buys"];
 const ENTITY = /^[a-z][a-z0-9_]{1,63}$/;
 const TICKER = /^[A-Z0-9][A-Z0-9.]{0,9}$/;
 export const HISTORY_DAYS = 14;
@@ -46,8 +48,10 @@ function rowProblems(row) {
   else if (new Set(row.affects).size !== row.affects.length) out.push("affects names a ticker twice");
   if (row.role != null && !ROLES.includes(row.role)) out.push(`role must be one of ${ROLES.join(", ")}, or null`);
   if (row.terms != null && !(Array.isArray(row.terms) && row.terms.length && row.terms.every(isText))) out.push("terms must be a list of words, or null");
+  if (row.insider_buys !== undefined && ![0, 1].includes(row.insider_buys)) out.push("insider_buys must be 0 or 1");
   if (out.length) return out;
 
+  if (row.insider_buys !== undefined && !(row.list === "covered" && row.adapter === "edgar")) out.push("insider_buys is for a covered company's SEC row only");
   if (row.lane === "covered_sec" && row.adapter !== "edgar") out.push("lane covered_sec is for SEC rows only");
   if (row.list === "covered") {
     if (!row.ticker) out.push("is on the covered list with no ticker");
@@ -138,8 +142,8 @@ export function buildSources({ copy, rows, keyAccounts = {}, start = null, befor
     },
   };
 
-  const poolRows = list.map(({ key, adapter, endpoint, config, name, entity, ticker, lane }) =>
-    ({ key, adapter, endpoint, config, name, entity, ticker: ticker ?? null, lane, origin: "onboarding" }));
+  const poolRows = list.map(({ key, adapter, endpoint, config, name, entity, ticker, lane, insider_buys }) =>
+    ({ key, adapter, endpoint, config, name, entity, ticker: ticker ?? null, lane, origin: "onboarding", insider_buys: insider_buys ?? 0 }));
   let subscriptions = null;
   if (start !== null) {
     const at = Date.parse(start);
@@ -161,20 +165,28 @@ export const keyAccountsOf = (folder) => {
   return existsSync(file) ? readJson(file) : {};
 };
 
-export function main(argv, io) {
-  const args = parseArgs(argv, { values: ["start"] });
-  const { copy, folder, sources } = openCopy(args);
-  if (!args.start) throw new Stop("--start=<ISO time> is required: the moment of onboarding");
+// Writes the two files. fresh: every source starts at `start`, whatever dates the files hold (a copy that never had news).
+export function writeSources({ copy, folder, sources }, io, { start, fresh = false }) {
   const out = join(folder, "out");
   const subsFile = join(out, "subscriptions.json");
   const before = existsSync(subsFile) ? readJson(subsFile) : [];
   if (before.some((s) => s?.copy_id !== copy)) throw new Stop("out/subscriptions.json belongs to another copy");
-  const built = buildSources({ copy, rows: sources, keyAccounts: keyAccountsOf(folder), start: args.start, before });
+  const built = buildSources({ copy, rows: sources, keyAccounts: keyAccountsOf(folder), start, before: fresh ? [] : before });
   mkdirSync(out, { recursive: true });
   writeFileSync(subsFile, jsonText(built.subscriptions));
   writeFileSync(join(out, "pool-rows.json"), jsonText(built.poolRows));
   const kept = before.filter((s) => built.poolRows.some((r) => r.key === s.source_key)).length;
   io.log(`${copy}: ${built.poolRows.length} sources for ${built.tickers.length} covered names (${built.poolRows.length - kept} new, ${before.length - kept} no longer listed)`);
+  const sec = built.poolRows.filter((r) => r.adapter === "edgar" && r.lane.startsWith("covered_"));
+  io.log(`${copy}: insider purchases are kept for ${sec.filter((r) => r.insider_buys).length} of ${sec.length} covered companies with SEC filings`);
+  return built;
+}
+
+export function main(argv, io) {
+  const args = parseArgs(argv, { values: ["start"] });
+  const opened = openCopy(args);
+  if (!args.start) throw new Stop("--start=<ISO time> is required: the moment of onboarding");
+  writeSources(opened, io, { start: args.start });
   return 0;
 }
 

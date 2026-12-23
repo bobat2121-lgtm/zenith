@@ -13,6 +13,9 @@
 // bundle on a copy's database). A missing table, a database error, a read slower than OWNER_READ_MS, or a guard that
 // itself fails never stops the main Zenith. /health reads nothing.
 //
+// A copy's /health names its Worker (WORKER_NAME, a random name) in the header x-zenith-copy, and never its copy id:
+// anyone may ask for that address. The scripts check by it that they reach the right copy, behind its guard.
+//
 // An ok is remembered for the isolate; a refusal, and an owner read that failed, for RECHECK_MS.
 import { BUILD_COPY_ID } from "./copy-id.generated.js";
 import { bindSecGap } from "./excerpt.js";
@@ -86,9 +89,10 @@ export function makeGuard(build = BUILD_COPY_ID, { ownerReadMs = OWNER_READ_MS, 
       const g = await copyGuard(env);
       if (!g.ok) return json({ error: "copy_mismatch", reason: g.reason }, 503);
       const res = await worker.fetch(request, env, ctx);
-      if (!g.copy_id || !health) return res;
+      const name = set(env.WORKER_NAME);
+      if (!g.copy_id || !health || !name) return res;
       const named = new Response(res.body, res);
-      named.headers.set(COPY_HEADER, g.copy_id);
+      named.headers.set(COPY_HEADER, name);
       return named;
     },
     async scheduled(event, env, ctx) {

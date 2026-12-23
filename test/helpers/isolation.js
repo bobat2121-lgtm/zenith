@@ -4,7 +4,7 @@
 import { createHash } from "node:crypto";
 import { appendFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { builtCopy, copyDbs, loadBuilt, varsOf } from "./copies.js";
+import { WORKERS, builtCopy, copyDbs, loadBuilt, varsOf } from "./copies.js";
 import { addRow, feedEnv, seedAt, sha, subscribe } from "./feed.js";
 import { pull } from "../../feed/src/pull.js";
 import { propose } from "../../feed/src/propose.js";
@@ -12,7 +12,7 @@ import { registry } from "../stubs/pool.js";
 
 export const COPIES = ["a00", "a99"];
 export const otherOf = (copy) => (copy === "a00" ? "a99" : "a00");
-export const originOf = (copy) => `https://zenith-${copy}.example.workers.dev`;
+export const originOf = (copy) => `https://${WORKERS[copy]}.example.workers.dev`;
 const MIN = 60_000;
 const ago = (ms) => new Date(Date.now() - ms).toISOString();
 

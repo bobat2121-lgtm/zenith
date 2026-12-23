@@ -11,7 +11,8 @@ import { LANES } from "../../scripts/copy/lanes.mjs";
 const read = (rel) => readFileSync(new URL(`../../${rel}`, import.meta.url), "utf8");
 export const DAY = 86_400_000;
 export const iso = (ms) => new Date(ms).toISOString();
-export const TOKENS = { a00: "syn-token-a00-aaaaaaaaaaaaaaaaaaaaaaaaaaaa", a99: "syn-token-a99-bbbbbbbbbbbbbbbbbbbbbbbbbbbb" };
+export const TOKENS = { a00: "syn-token-a00-aaaaaaaaaaaaaaaaaaaaaaaaaaaa", a99: "syn-token-a99-bbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  a77: "syn-token-a77-cccccccccccccccccccccccccccc" }; // a77: a made-up copy that is not one of the two test copies
 export const sha = (t) => createHash("sha256").update(t).digest("hex");
 
 export function feedDb() {

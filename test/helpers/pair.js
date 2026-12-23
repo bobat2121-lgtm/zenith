@@ -25,6 +25,9 @@ export function dumpSql(db) {
   return `${out.join("\n")}\n`;
 }
 
+// A restore's last step, on a made-up build whose commit is on no branch: said as a step, with the leases that are held then.
+export const redeployOn = (cloud, dbs = null) => ({ onMain: () => {}, redeploy: async () => { cloud.steps.push("deploy"); cloud.heldAtDeploy = dbs?.DB.rows("SELECT key FROM meta WHERE key LIKE 'tick_lease:%' ORDER BY key").map((r) => r.key); } });
+
 // c: { copy, dbs: { DB, NEWS }, built } of a running copy. Both databases get the list of their migrations, as Wrangler
 // keeps it. on: { "d1 export"|"load core"|...: (args, db) => result or undefined }, called before the step it names.
 export function pairCloud(c, { on = {}, transaction = false, vars = varsOf(c.built.dir) } = {}) {

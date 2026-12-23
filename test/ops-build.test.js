@@ -4,7 +4,7 @@ import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { REPO, jsonText, mainValues } from "../scripts/copy/common.mjs";
+import { OPS_FOLDER, REPO, jsonText, mainValues } from "../scripts/copy/common.mjs";
 import { OPS_DB, build, deployOps, main, mainToken, openOps } from "../scripts/ops/build.mjs";
 import { targetsOf } from "../ops/src/check.js";
 import { listFiles } from "../scripts/copy/common.mjs";
@@ -15,18 +15,19 @@ const uuid = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const read = (...p) => readFileSync(join(...p), "utf8");
 const TEMPLATE = read(REPO, "ops", "wrangler.template.toml");
 
+const workerOf = (copy) => `zn-0000000000${copy.slice(1)}`;
 function copyAt(parent, copy, { deployed = true, tokens = FAKE_TOKENS, n = 1 } = {}) {
   const dir = join(parent, copy);
   mkdirSync(dir);
-  writeFileSync(join(dir, "copy.json"), jsonText({ copy, origin: null, core_db_id: uuid(n), mirror_db_id: uuid(n + 1), tick_offset_min: 1, switches: {} }));
+  writeFileSync(join(dir, "copy.json"), jsonText({ copy, worker: workerOf(copy), origin: null, core_db_id: uuid(n), mirror_db_id: uuid(n + 1), tick_offset_min: 1, switches: {} }));
   writeFileSync(join(dir, "secrets.local.json"), jsonText(Object.fromEntries(Object.entries(tokens).map(([k, v]) => [k, v.replace("fake", `fake-${copy}`)]))));
   if (deployed) writeFileSync(join(dir, "deploys.jsonl"), "{}\n");
 }
-// A folder for zenith-ops beside a00 and a99 (deployed) and a50 (never deployed).
+// zenith-ops with a00 and a99 in it (deployed), and a50 beside it (never deployed).
 function place() {
-  const parent = tempDir(), folder = join(parent, "ops");
+  const parent = tempDir(), folder = join(parent, OPS_FOLDER);
   mkdirSync(folder);
-  copyAt(parent, "a00"); copyAt(parent, "a99", { n: 3 }); copyAt(parent, "a50", { deployed: false, n: 5 });
+  copyAt(folder, "a00"); copyAt(folder, "a99", { n: 3 }); copyAt(parent, "a50", { deployed: false, n: 5 });
   return { parent, folder };
 }
 function cloud() {
@@ -57,8 +58,8 @@ test("the build: one binding and one secret name for each deployed copy and the 
   deployOps(openOps(folder), io, { committed });
   const toml = read(folder, "out", "build", "wrangler.toml"), own = mainValues();
   const services = [...toml.matchAll(/\[\[services\]\]\nbinding = "(\w+)"\nservice = "([\w-]+)"\nentrypoint = "(\w+)"\nprops = \{ (.*) \}/g)].map((m) => m.slice(1));
-  assert.deepEqual(services, [["Z_MAIN", own.names[0], "OpsEntry", 'client = "zenith-ops"'], ["Z_A00", "zenith-a00", "OpsEntry", 'client = "zenith-ops", copy = "a00"'],
-    ["Z_A99", "zenith-a99", "OpsEntry", 'client = "zenith-ops", copy = "a99"']]);
+  assert.deepEqual(services, [["Z_MAIN", own.names[0], "OpsEntry", 'client = "zenith-ops"'], ["Z_A00", "zn-000000000000", "OpsEntry", 'client = "zenith-ops", copy = "a00"'],
+    ["Z_A99", "zn-000000000099", "OpsEntry", 'client = "zenith-ops", copy = "a99"']]);
   assert.deepEqual([...toml.matchAll(/database_id = "(.*)"/g)].map((m) => m[1]), [uuid(900)]);
   const secrets = JSON.parse(read(folder, "secrets.local.json"));
   assert.deepEqual(Object.keys(secrets), ["TOKEN_MAIN", "TOKEN_A00", "TOKEN_A99"]);
@@ -82,6 +83,7 @@ test("without --apply nothing runs and no token is made; the main Zenith's token
   await main([`--folder=${folder}`], io);
   assert.ok(existsSync(join(folder, "out", "build", "wrangler.toml")) && !existsSync(join(folder, "secrets.local.json")) && !existsSync(join(folder, "ops.json")));
   assert.equal(io.lines.filter((l) => l.startsWith("  [out")).length, 4);
+  assert.ok(io.lines.some((l) => /--secrets-file zenith-ops[\\/]secrets\.local\.json$/.test(l)) && !io.lines.join("\n").includes(folder), "the PC's path is not said");
   await main([`--folder=${folder}`, "--main-token"], io);
   assert.match(io.lines.at(-2), /wrangler secret put OPS_TOKEN --name/);
   const c = cloud();
@@ -99,9 +101,11 @@ test("it stops on a folder in a repo, a copy's folder, a copy without its fifth 
   stop(() => openOps(join(REPO, "ops")), /outside every repo/);
   stop(() => openOps(undefined), /--folder/);
   const { parent, folder } = place(), c = cloud();
-  stop(() => openOps(join(parent, "a00")), /a copy's folder/);
+  mkdirSync(join(parent, "ops"));
+  stop(() => openOps(join(parent, "ops")), /the one named zenith-ops/);
+  stop(() => openOps(join(folder, "a00")), /a copy's folder/);
   const go = (opts = { committed }) => deployOps(openOps(folder), ioOf(c, true), opts);
-  const tokens = join(parent, "a99", "secrets.local.json"), was = readFileSync(tokens, "utf8");
+  const tokens = join(folder, "a99", "secrets.local.json"), was = readFileSync(tokens, "utf8");
   const { OPS_TOKEN, ...four } = JSON.parse(was);
   writeFileSync(tokens, jsonText(four)); stop(go, /a99 has no OPS_TOKEN yet/);
   writeFileSync(tokens, jsonText({ ...four, OPS_TOKEN: FAKE_TOKENS.OPS_TOKEN.replace("fake", "fake-a00") })); stop(go, /two Zeniths have the same token/);

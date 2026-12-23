@@ -3,16 +3,18 @@
 // next article arrives once, a mixed pair is refused, and a restore that stops half way takes no news in.
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { copyFileSync, cpSync, existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { openCopy } from "../scripts/copy/common.mjs";
+import { deploy } from "../scripts/copy/deploy.mjs";
 import { backup, main as backupMain } from "../scripts/copy/backup.mjs";
 import { LEASE_TRIES, main as restoreMain, restore } from "../scripts/copy/restore.mjs";
 import { LEASES, STATEMENT_MAX, contentHash, fileName, loadDump, loadStatements, openPair, parentsFirst, schemaOf, writeLoad } from "../scripts/copy/pair.mjs";
-import { dropTemp, editJson, tempDir } from "./helpers/copies.js";
+import { dropTemp, editJson, opsIn, tempDir } from "./helpers/copies.js";
 import { addRow } from "./helpers/feed.js";
 import { act, addNews, buildPair, gradeAll, keyOf, makePair, settle, tokensOf } from "./helpers/isolation.js";
-import { dumpSql, pairCloud } from "./helpers/pair.js";
+import { dumpSql, pairCloud, redeployOn } from "./helpers/pair.js";
 
 after(dropTemp);
 let built;
@@ -28,7 +30,7 @@ const later = () => (clock += 60_000);
 
 // Two running copies with a day's work in them, each in a folder of its own. cloudOf(copy) is its Wrangler.
 async function working({ long = false } = {}) {
-  const parent = tempDir(), own = {};
+  const parent = opsIn(tempDir()), own = {};
   for (const copy of ["a00", "a99"]) { cpSync(built[copy].folder, join(parent, copy), { recursive: true }); own[copy] = { ...built[copy], folder: join(parent, copy), opened: openCopy({ copy, folder: join(parent, copy) }) }; }
   const p = await makePair(built);
   for (const copy of ["a00", "a99"]) await settle(p[copy], p);
@@ -48,7 +50,7 @@ async function working({ long = false } = {}) {
 const imageOf = (dbs) => [dbs.DB, dbs.NEWS].map((db) => ({ rows: contentHash(db.db, { skip: ["meta", "mirror_meta"] }), schema: schemaOf(db.db), numbers: db.rows("SELECT name, seq FROM sqlite_sequence ORDER BY name").map((r) => ({ ...r })) }));
 const metaOf = (dbs) => Object.fromEntries(dbs.DB.rows("SELECT key, value FROM meta ORDER BY key").map((r) => [r.key, r.value]));
 const stateOf = (folder) => existsSync(join(folder, "backups", "restoring.json"));
-const back = (o, io, pair) => restore(o.opened, io, { pair, now: later });
+const back = (o, io, pair, last = redeployOn({ steps: [] })) => restore(o.opened, io, { pair, now: later, ...last });
 
 test("a full round: what was saved comes back row for row, with its numbering, seals and indexes; nothing of a row or a token is said", async () => {
   for (const transaction of [false, true]) {
@@ -68,9 +70,10 @@ test("a full round: what was saved comes back row for row, with its numbering, s
     const worse = imageOf(c.dbs);
     assert.notDeepEqual(worse, was);
     cloud.steps.length = 0;
-    assert.equal(await back(o, io, name), 0);
+    assert.equal(await back(o, io, name, redeployOn(cloud, c.dbs)), 0);
     assert.deepEqual(imageOf(c.dbs), was);
-    assert.deepEqual(cloud.steps.filter((s) => /^(load|export)/.test(s)), ["export core", "export mirror", "load mirror", "load core"]);
+    assert.deepEqual(cloud.steps.filter((s) => /^(load|export|deploy$)/.test(s)), ["export core", "export mirror", "load mirror", "load core", "deploy"]);
+    assert.deepEqual(cloud.heldAtDeploy, [...LEASES].sort(), "news is held until the new version runs");
     const now = metaOf(c.dbs);
     for (const k of LEASES) assert.ok(!(k in now), k);
     assert.ok("push_seen_at" in meta && !("push_seen_at" in now));
@@ -204,6 +207,18 @@ test("a load that fails: news stays held, whichever of the two it was; a tick ta
   }
 });
 
+test("a deploy that fails at the end keeps the news held, and the same command finishes; a build that cannot be deployed stops before anything", async () => {
+  const { p, own } = await working(), o = own.a00, c = p.a00, cloud = pairCloud({ ...c, built: o });
+  const name = backup(o.opened, cloud.io(), { now: later() }), leases = () => c.dbs.DB.rows("SELECT key FROM meta WHERE key LIKE 'tick_lease:%'").length;
+  cloud.steps.length = 0;
+  await assert.rejects(restore(o.opened, cloud.io(), { pair: name, now: later }), /is not on origin\/main/);
+  assert.deepEqual(cloud.steps, []);
+  await assert.rejects(back(o, cloud.io(), name, { onMain: () => {}, redeploy: async () => { throw new Error("made-up refusal"); } }), /made-up refusal/);
+  assert.deepEqual([leases(), stateOf(o.folder)], [LEASES.length, true]);
+  await back(o, cloud.io(), name);
+  assert.deepEqual([leases(), stateOf(o.folder)], [0, false]);
+});
+
 test("ticks that run during the whole restore take nothing in, and a core whose load stopped in the middle of its file holds still too", async () => {
   const { p, own } = await working(), o = own.a00, c = p.a00, cloud = pairCloud({ ...c, built: o });
   const name = backup(o.opened, cloud.io(), { now: later() });
@@ -252,12 +267,19 @@ test("without --apply both scripts print their commands and change nothing", asy
   const { p, own } = await working(), o = own.a00, cloud = pairCloud({ ...p.a00, built: o });
   const name = backup(o.opened, cloud.io(), { now: later() }), files = () => readdirSync(o.folder, { recursive: true }).sort().join("\n"), was = files();
   const never = { run: () => { throw new Error("ran"); }, sleep: async () => {} };
-  for (const [main, args, words] of [[backupMain, [], ["d1 export zenith-a00-db --remote", "d1 export zenith-a00-news --remote"]], [restoreMain, [`--pair=${name}`], ["tick_lease:feed", "d1 execute zenith-a00-news --remote --yes --file", "d1 execute zenith-a00-db --remote --yes --file"]]]) {
+  // The build's commit, on the main branch of a repo made for it, so that the deploy at the end prints its commands too.
+  const repo = tempDir(), git = (...a) => execFileSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.com", ...a], { encoding: "utf8" }).trim();
+  git("init", "-q"); git("commit", "-q", "--allow-empty", "-m", "one"); git("update-ref", "refs/remotes/origin/main", "HEAD");
+  editJson(join(o.folder, "out", "manifest.json"), (m) => { m.commit = git("rev-parse", "HEAD"); });
+  editJson(join(o.folder, "copy.json"), (c) => { c.origin = p.a00.origin; });
+  const dry = (argv, io) => restore(openCopy({ copy: "a00", folder: o.folder }), { ...io, apply: false }, { pair: argv.at(-1).slice("--pair=".length), onMain: () => {}, redeploy: (opened, x) => deploy(opened, x, { repo }) });
+  for (const [main, args, words] of [[backupMain, [], ["d1 export zenith-a00-db --remote", "d1 export zenith-a00-news --remote"]], [dry, [`--pair=${name}`], ["tick_lease:feed", "wrangler deploy --tag", "d1 execute zenith-a00-news --remote --yes --file", "d1 execute zenith-a00-db --remote --yes --file"]]]) {
     const lines = [];
     assert.equal(await main(["--copy=a00", `--folder=${o.folder}`, ...args], { ...never, log: (l) => lines.push(l) }), 0);
     for (const w of words) assert.ok(lines.some((l) => l.includes(w)), w);
     assert.equal(files(), was);
   }
+  await assert.rejects(restoreMain(["--copy=a00", `--folder=${o.folder}`, `--pair=${name}`], { ...never, log() {} }), /is not on origin\/main/);
   assert.throws(() => backupMain(["--copy=a99", `--folder=${o.folder}`], { ...never, log() {} }), /copy\.json says a00/);
 });
 

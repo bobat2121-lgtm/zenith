@@ -1,13 +1,19 @@
 // What the copy scripts share: their arguments, the copy's folder and its checks, the fence around the main Zenith,
 // the switch list, and the one way they reach Wrangler.
 //
-// A copy's folder (--folder) lives outside every repo:
-//   copy.json            { copy, origin, core_db_id, mirror_db_id, tick_offset_min, switches: { NAME: value } }
+// A copy's folder (--folder) lives outside every repo, under any name, and zenith-ops lies beside it (topOf, below):
+//   copy.json            { copy, worker, origin, core_db_id, mirror_db_id, tick_offset_min, switches: { NAME: value }, paused }
+//                        paused (true, or left out): made and running, and nobody's yet (add-analyst.mjs --paused)
 //   sources.json         { rows: [...] }            the single list of sources (gen-sources.mjs)
 //   rubric/              the analyst's rules, sheets and lists
-//   secrets.local.json   the copy's tokens, made by create.mjs; no script prints one and none enters out/
-//   out/                 what the scripts make: pool-rows.json, subscriptions.json, build/, manifest.json
+//   secrets.local.json   the copy's five tokens, made by create.mjs; no script prints one and none enters out/
+//   push-keys.local.json the keys of its phone alerts, likewise (secrets.mjs)
+//   out/                 what the scripts make: pool-rows.json, subscriptions.json, build/, manifest.json,
+//                        lists/ (the lists that the build was made from)
 //   deploys.jsonl        one line a deploy or rollback, which rollback.mjs reads
+//   steps.jsonl          the finished steps of add-analyst.mjs
+//   packs/<time>/        each good set of lists that went live, the last one being what publish.mjs compares with
+//   publishes.jsonl      one line a publish
 // Every script needs --copy=<id> and --folder=<dir> and has no default for either. Those that reach Cloudflare only
 // print their commands; --apply runs them.
 import { createHash } from "node:crypto";
@@ -23,6 +29,8 @@ export const UUID_RE = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 // One pinned version, so a deploy never depends on which Wrangler the PC fetched last.
 export const WRANGLER = "wrangler@4.169.1";
 export const FEED = Object.freeze({ service: "zenith-feed", entrypoint: "FeedEntry" });
+// The two made-up copies. Every other one is an analyst's.
+export const TEST_COPIES = Object.freeze(["a00", "a99"]);
 
 // A refusal: printed as one line, without a stack.
 export class Stop extends Error {}
@@ -33,8 +41,20 @@ export const sha256 = (data) => createHash("sha256").update(data).digest("hex");
 // that the build in out/ is the one deployed last.
 export const tagStart = (manifest) => `${manifest.commit.slice(0, 12)}-${sha256(jsonText(manifest)).slice(0, 8)}-`;
 export const dbNames = (copy) => ({ core: `zenith-${copy}-db`, mirror: `zenith-${copy}-news` });
-export const workerName = (copy) => `zenith-${copy}`;
+// The name of the copy's Worker is random, made once and kept in copy.json, because it is the first word of a public
+// address: that address must not lead from one copy to the next.
+export const WORKER_RE = /^zn-[0-9a-f]{12}$/;
+export function workerName(config) {
+  if (!config.worker) throw new Stop("copy.json has no Worker name yet (create.mjs makes it)");
+  return config.worker;
+}
 
+// The two settings in the environment of the copy's grader routine that are no secret: where it grades, and the Worker's
+// name, which must be the first word of that address.
+export const graderEnv = (config) => ({ ZENITH_API: config.origin, ZENITH_COPY: workerName(config) });
+
+// What a refused argument is called: its name alone, because its value, or a bare word, may be a copy's folder.
+export const unknownArgument = (a) => { const name = /^--[a-z-]+(?==|$)/.exec(a)?.[0]; return `unknown argument ${name ?? "without --<name>="}`; };
 // --name=value arguments and bare --flags. Anything not named is a mistake, not a default.
 export function parseArgs(argv, { values = [], flags = [] } = {}) {
   const out = {};
@@ -43,7 +63,7 @@ export function parseArgs(argv, { values = [], flags = [] } = {}) {
     const name = m?.[1];
     if (name && m[2] !== undefined && ["copy", "folder", ...values].includes(name)) out[name] = m[2];
     else if (name && m[2] === undefined && flags.includes(name)) out[name] = true;
-    else throw new Stop(`unknown argument ${a}`);
+    else throw new Stop(unknownArgument(a));
   }
   return out;
 }
@@ -71,7 +91,7 @@ export function fence(text, what, main = mainValues()) {
 }
 
 // --- The copy's folder --------------------------------------------------------------------------------------------
-const COPY_KEYS = ["copy", "origin", "core_db_id", "mirror_db_id", "tick_offset_min", "switches"];
+const COPY_KEYS = ["copy", "worker", "origin", "core_db_id", "mirror_db_id", "tick_offset_min", "switches", "paused"];
 const readJson = (file, name) => {
   let text;
   try { text = readFileSync(file, "utf8"); } catch { throw new Stop(`${name} is missing`); }
@@ -81,25 +101,33 @@ const readJson = (file, name) => {
 export function readCopyJson(folder) {
   const c = readJson(join(folder, "copy.json"), "copy.json");
   const bad = (p) => { throw new Stop(`copy.json: ${p}`); };
+  if (c === null) bad("it is empty (null)");
   for (const k of Object.keys(c)) if (!COPY_KEYS.includes(k)) bad(`unknown field ${k}`);
   if (!COPY_RE.test(c.copy ?? "")) bad("copy must be an id such as a00");
+  if (c.worker != null && !WORKER_RE.test(c.worker)) bad("worker must be zn- and 12 of the characters 0-9 and a-f");
   if (!Number.isInteger(c.tick_offset_min) || c.tick_offset_min < 1 || c.tick_offset_min > 4) bad("tick_offset_min must be 1 to 4");
   for (const k of ["core_db_id", "mirror_db_id"]) if (c[k] && !UUID_RE.test(c[k])) bad(`${k} is not a database id`);
   if (c.core_db_id && c.core_db_id === c.mirror_db_id) bad("core_db_id and mirror_db_id are the same");
   if (c.origin && !/^https?:\/\/[^/\s]+$/.test(c.origin)) bad("origin must be an address without a path");
   if (c.switches != null && (typeof c.switches !== "object" || Array.isArray(c.switches))) bad("switches must be an object");
-  return { ...c, origin: c.origin || null, core_db_id: c.core_db_id || null, mirror_db_id: c.mirror_db_id || null, switches: c.switches ?? {} };
+  if (c.paused != null && typeof c.paused !== "boolean") bad("paused must be true or left out");
+  return { ...c, worker: c.worker ?? null, origin: c.origin || null, core_db_id: c.core_db_id || null, mirror_db_id: c.mirror_db_id || null, switches: c.switches ?? {} };
+}
+
+// The folder of --copy, outside every repo, as a full path. It may hold no copy.json yet.
+export function openFolder({ copy, folder } = {}) {
+  if (!COPY_RE.test(copy ?? "")) throw new Stop("--copy=<id> is required, such as --copy=a00");
+  if (!folder) throw new Stop("--folder=<dir> is required");
+  const dir = resolve(folder);
+  if (!existsSync(dir)) throw new Stop("--folder names no folder that is there");
+  if (gitTreeOf(dir)) throw new Stop("--folder is inside a git work tree; a copy's folder stays outside every repo");
+  return dir;
 }
 
 // The folder of --copy, checked: { copy, folder, config, sources }. needSources false: a sources.json that is missing or
 // broken does not stop.
 export function openCopy({ copy, folder } = {}, { needSources = true } = {}) {
-  if (!COPY_RE.test(copy ?? "")) throw new Stop("--copy=<id> is required, such as --copy=a00");
-  if (!folder) throw new Stop("--folder=<dir> is required");
-  const dir = resolve(folder);
-  if (!existsSync(dir)) throw new Stop(`no folder ${dir}`);
-  const tree = gitTreeOf(dir);
-  if (tree) throw new Stop(`--folder is inside the git work tree ${tree}; a copy's folder stays outside every repo`);
+  const dir = openFolder({ copy, folder });
   const text = existsSync(join(dir, "copy.json")) ? readFileSync(join(dir, "copy.json"), "utf8") : "";
   fence(text, "copy.json");
   const config = readCopyJson(dir);
@@ -107,32 +135,101 @@ export function openCopy({ copy, folder } = {}, { needSources = true } = {}) {
   return { copy, folder: dir, config, sources: needSources ? readJson(join(dir, "sources.json"), "sources.json")?.rows : undefined };
 }
 
+// --- Where the copies are -----------------------------------------------------------------------------------------
+// One private folder, the top, holds every copy's folder. An analyst's may have any name; the id is the one in its
+// copy.json. Beside them lies zenith-ops: the alarm checker's folder (scripts/ops/build.mjs), which also holds
+// shared.local.json (secrets.mjs) and the folders of the made-up copies. A folder one level deeper, such as
+// zenith-ops/closed/<id>/, is not counted.
+export const OPS_FOLDER = "zenith-ops";
+
+// The top, from a copy's folder or from zenith-ops itself.
+export function topOf(folder) {
+  const own = realpathSync.native(folder), above = dirname(own);
+  const top = basename(above) === OPS_FOLDER ? dirname(above) : above;
+  if (!existsSync(join(top, OPS_FOLDER))) throw new Stop(`there is no ${OPS_FOLDER} folder beside the copies' folders`);
+  return top;
+}
+export const opsFolderOf = (folder) => join(topOf(folder), OPS_FOLDER);
+
+const twice = (copy) => new Stop(`two folders are ${copy}'s by their copy.json: every copy has one. If one was copied from the other, put its copy.json right`);
+// Every copy there is, by id: [{ copy, folder, config, deployed }]. deployed: it was at least once (deploys.jsonl).
+// A copy.json that cannot be read stops, because a rate, a minute or an alarm that misses a copy is wrong. onBroken(stop),
+// for work on each copy by itself such as a backup, is told instead, and the others come back. Two folders of one copy
+// always stop.
+export function copiesUnder(top, { onBroken } = {}) {
+  const found = new Map();
+  for (const at of [top, join(top, OPS_FOLDER)]) for (const name of readdirSync(at)) {
+    const folder = join(at, name);
+    if (!existsSync(join(folder, "copy.json"))) continue;
+    let config;
+    // Say whose file is wrong, but never the name of a folder that is not an id.
+    try { config = readCopyJson(folder); } catch (e) {
+      const stop = e instanceof Stop ? new Stop(`${COPY_RE.test(name) ? folderOf(name) : "a folder beside the copies' that is not named after an id"}: ${e.message}`) : e;
+      if (!onBroken || stop === e) throw stop;
+      onBroken(stop);
+      continue;
+    }
+    if (found.has(config.copy)) throw twice(config.copy);
+    found.set(config.copy, { copy: config.copy, folder, config, deployed: existsSync(join(folder, "deploys.jsonl")) });
+  }
+  return [...found.values()].sort((a, b) => (a.copy < b.copy ? -1 : 1));
+}
+// The others, from one copy's folder, which may hold no copy.json yet.
+export function copiesBeside({ copy, folder }) {
+  const own = realpathSync.native(folder), others = copiesUnder(topOf(folder)).filter((c) => c.folder !== own);
+  if (others.some((c) => c.copy === copy)) throw twice(copy);
+  return others;
+}
+
+// An analyst's folder can bear their name, so nothing that is printed or logged holds its path or the last part of it:
+// "a01's folder" stands there. runScript puts all that a script says through this.
+export const folderOf = (copy) => `${copy}'s folder`;
+const literal = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const whole = (re) => new RegExp(`${re}(?![\\p{L}\\p{N}])`, "giu");
+// The path as it was given and, when the folder is there, the one it leads to: a link may have another name.
+function pathsOf(folder) {
+  const given = resolve(folder);
+  try { return [...new Set([given, realpathSync.native(given)])]; } catch { return [given]; }
+}
+// The text with said in place of the folder's full path.
+export const hidePath = (text, folder, said) =>
+  pathsOf(folder).reduce((t, dir) => t.replace(whole(dir.split(/[\\/]+/).map(literal).join("[\\\\/]+")), said), String(text ?? ""));
+export function hideFolder(text, { copy, folder }) {
+  const names = pathsOf(folder).map((dir) => basename(dir)).filter((name) => !COPY_RE.test(name));
+  return names.reduce((t, name) => t.replace(whole(`(?<![\\p{L}\\p{N}])${literal(name)}`), folderOf(copy)), hidePath(text, folder, folderOf(copy)));
+}
+
 // --- The copies beside this one -----------------------------------------------------------------------------------
-// sec.gov takes 10 requests a second from everyone together; the main Zenith sends one every 150 ms.
+// sec.gov takes 10 requests a second from everyone together; the main Zenith sends one every 150 ms, and the source
+// pool one every 2 seconds.
 export const SEC_PER_SECOND = 10;
 export const MAIN_SEC_GAP_MS = 150;
-export const COPY_SEC_GAP_MS = 1000;
+export const POOL_SEC_GAP_MS = 2000;
+export const COPY_SEC_GAP_MS = 5000;
 
-// The copies in the folder above, this one included, as { copy, gap, offset }. deployed: of the others, only those that
-// were ever deployed (deploys.jsonl).
-function neighbours({ folder, config }, deployed) {
+// Every copy, this one first, as { copy, gap, offset }. deployed: of the others, only those that were ever deployed.
+function neighbours({ copy, folder, config }, deployed) {
   const gapOf = (c) => Number(c.switches.SEC_GAP_MS ?? COPY_SEC_GAP_MS);
-  const all = [{ copy: config.copy, gap: gapOf(config), offset: config.tick_offset_min }];
-  const above = dirname(folder);
-  for (const name of readdirSync(above).filter((n) => COPY_RE.test(n) && n !== basename(folder))) {
-    if (!existsSync(join(above, name, "copy.json")) || (deployed && !existsSync(join(above, name, "deploys.jsonl")))) continue;
-    let c;
-    // This copy's own copy.json was read before: say whose file is wrong.
-    try { c = readCopyJson(join(above, name)); } catch (e) { throw e instanceof Stop ? new Stop(`the copy beside this one in folder ${name}: ${e.message}`) : e; }
-    if (c.copy !== config.copy) all.push({ copy: c.copy, gap: gapOf(c), offset: c.tick_offset_min });
+  const all = [{ copy, gap: gapOf(config), offset: config.tick_offset_min }];
+  for (const { config: c } of copiesBeside({ copy, folder }).filter((o) => o.deployed || !deployed)) {
+    // A folder made from another copy's: a deploy would replace that copy's Worker.
+    if (c.worker && c.worker === config.worker) throw new Stop(`copy.json names the Worker of ${c.copy}: every copy has its own. If this folder was copied from ${c.copy}'s, take worker out here`);
+    all.push({ copy: c.copy, gap: gapOf(c), offset: c.tick_offset_min });
   }
   return all;
 }
 // Stops when the SEC rate of everyone together would pass the limit, or the tick minute is another copy's.
 export const checkNeighbours = (opened, { deployed = false } = {}) => checkRoom(neighbours(opened, deployed));
+// A tick minute for a new copy, whose folder has no copy.json yet: the first that no other copy has, or, from the
+// fifth copy on, the one that the fewest have.
+export function freeMinute({ copy, folder }) {
+  const used = neighbours({ copy, folder, config: { worker: null, switches: {}, tick_offset_min: null } }, false).map((c) => c.offset);
+  const count = (o) => used.filter((u) => u === o).length;
+  return [1, 2, 3, 4].reduce((a, b) => (count(b) < count(a) ? b : a));
+}
 // The same for a list as neighbours() gives it, the copy that asks first: { rate, copies }, or a Stop.
 export function checkRoom(all) {
-  const rate = 1000 / MAIN_SEC_GAP_MS + all.reduce((n, c) => n + 1000 / c.gap, 0);
+  const rate = 1000 / MAIN_SEC_GAP_MS + 1000 / POOL_SEC_GAP_MS + all.reduce((n, c) => n + 1000 / c.gap, 0);
   if (!(rate <= SEC_PER_SECOND)) throw new Stop(`SEC requests would reach ${rate.toFixed(1)} a second with ${all.length} copies, and the limit is ${SEC_PER_SECOND}: lengthen SEC_GAP_MS in every copy.json`);
   const mine = all[0].offset;
   const taken = new Set(all.slice(1).map((c) => c.offset));
@@ -143,10 +240,10 @@ export function checkRoom(all) {
 
 // --- Switches -----------------------------------------------------------------------------------------------------
 // copy-switches.json lists every setting the Worker reads: { name, kind, owner_default, copy_value }.
-//   kind "var": copy_value is the value every copy gets; "{copy}" and "{tick_offset_min}" come from copy.json; null
-//     leaves it unset, so the code's default (owner_default) applies. copy.json's switches may set another value.
-//   kind "secret": "made" by create.mjs, "owner" for one the owner sets by hand, null for none.
-const FROM_COPY_JSON = ["COPY_ID", "TICK_OFFSET_MIN"];
+//   kind "var": copy_value is the value every copy gets; "{copy}", "{worker}" and "{tick_offset_min}" come from
+//     copy.json; null leaves it unset, so the code's default (owner_default) applies. copy.json's switches may set another value.
+//   kind "secret": "made" by create.mjs, "owner" for one the owner gives (shared.local.json, secrets.mjs), null for none.
+const FROM_COPY_JSON = ["COPY_ID", "TICK_OFFSET_MIN", "WORKER_NAME"];
 export function checkSwitchList(list) {
   if (!Array.isArray(list) || !list.length) throw new Stop("copy-switches.json is not a list");
   return new Map(list.map((s) => [s.name, s]));
@@ -167,7 +264,7 @@ export function copyVars(config, list) {
     const v = config.switches[s.name] ?? s.copy_value;
     if (v == null) continue;
     if (s.name.startsWith("DISCORD_")) throw new Stop(`${s.name} can never be set in a copy`);
-    out[s.name] = v === "{copy}" ? config.copy : v === "{tick_offset_min}" ? String(config.tick_offset_min) : v;
+    out[s.name] = v === "{copy}" ? config.copy : v === "{worker}" ? workerName(config) : v === "{tick_offset_min}" ? String(config.tick_offset_min) : v;
   }
   const gap = Number(out.SEC_GAP_MS);
   if (!/^\d+$/.test(out.SEC_GAP_MS ?? "") || gap < 150 || gap > 60_000) throw new Stop("SEC_GAP_MS must be a whole number from 150 to 60000");
@@ -223,7 +320,7 @@ export function checkSwitches(files, list) {
 export const ENTRY = "src/main.js";
 export function fillConfig(template, config, vars) {
   if (!config.core_db_id || !config.mirror_db_id) throw new Stop("copy.json has no database ids yet (create.mjs makes the two databases)");
-  const values = { COPY: config.copy, CORE_DB_ID: config.core_db_id, MIRROR_DB_ID: config.mirror_db_id,
+  const values = { COPY: config.copy, WORKER: workerName(config), CORE_DB_ID: config.core_db_id, MIRROR_DB_ID: config.mirror_db_id,
     VARS: Object.entries(vars).map(([k, v]) => `${k} = ${JSON.stringify(v)}`).join("\n") };
   const toml = template.replace(/\{\{([A-Z_]+)\}\}/g, (m, k) => {
     if (!Object.hasOwn(values, k)) throw new Stop(`the config template has an unknown place ${m}`);
@@ -285,9 +382,9 @@ export const scrub = (text) => String(text ?? "").replace(/[A-Za-z0-9_-]{40,}/g,
 const lastLines = (r) => scrub(`${r.stderr}\n${r.stdout}`).split("\n").map((l) => l.trim()).filter(Boolean).slice(-6).join(" | ");
 const shown = (a) => (/^[\w@%+=:,./\\{}-]+$/.test(a) ? a : `"${a.replace(/"/g, '\\"')}"`);
 
-// One copy's Wrangler. Without apply it prints each command and answers null, and nothing runs. It only ever runs
-// inside the copy's out/ folder: in the build's worker/ folder, whose config names this copy alone, or, with noBuild, in
-// out/ itself, where there is no config. Every command there names its database or Worker in full.
+// One copy's Wrangler; ctx holds the copy's id and folder. Without apply it prints each command and answers null, and nothing
+// runs. It only ever runs inside the copy's out/ folder: in the build's worker/ folder, whose config names this copy alone,
+// or, with noBuild, in out/ itself, where there is no config. Every command there names its database or Worker in full.
 export function wranglerFor(ctx, io, { noBuild = false } = {}) {
   const main = mainValues();
   const out = join(ctx.folder, "out");
@@ -298,9 +395,9 @@ export function wranglerFor(ctx, io, { noBuild = false } = {}) {
     }
     const inside = relative(out, cwd);
     if (inside.startsWith("..") || resolve(out, inside) !== resolve(cwd)) throw new Stop("wrangler runs only inside the copy's out/ folder");
-    if (!io.apply) { io.log(`  [${join("out", inside).split(sep).join("/")}] wrangler ${args.map(shown).join(" ")}`); return null; }
+    if (!io.apply) { io.log(`  [${join("out", inside).split(sep).join("/")}] wrangler ${hideFolder(args.map(shown).join(" "), ctx)}`); return null; }
     const r = (io.run ?? runCommand)(args, { cwd });
-    if (r.status !== 0 && !mayFail) throw new Stop(`wrangler ${args.slice(0, 3).join(" ")} failed: ${lastLines(r)}`);
+    if (r.status !== 0 && !mayFail) throw new Stop(`wrangler ${args.slice(0, 3).join(" ")} failed: ${hideFolder(lastLines(r), ctx)}`);
     return r;
   };
 }
@@ -358,8 +455,8 @@ export function pendingMigrations(wrangler, copy, kind, buildDir) {
 }
 
 // The version that serves all of the copy's requests, or null before its first deploy. undefined without apply.
-export function liveVersion(wrangler, copy) {
-  const r = wrangler(["deployments", "status", "--name", workerName(copy), "--json"], { mayFail: true });
+export function liveVersion(wrangler, config) {
+  const r = wrangler(["deployments", "status", "--name", workerName(config), "--json"], { mayFail: true });
   if (r === null) return undefined;
   if (r.status !== 0) {
     if (/10007|10090|does not exist|no deployments/i.test(`${r.stderr}${r.stdout}`)) return null;
@@ -373,7 +470,7 @@ export function liveVersion(wrangler, copy) {
 // What differs between the live version and the build: variables by name and value, secrets by name, and the
 // bindings, which must be exactly DB, NEWS and FEED. notes: what is missing but waits for the owner.
 export function compareLive(wrangler, version, { copy, config, vars, list }) {
-  const r = wrangler(["versions", "view", version ?? "<live version>", "--name", workerName(copy), "--json"]);
+  const r = wrangler(["versions", "view", version ?? "<live version>", "--name", workerName(config), "--json"]);
   if (r === null) return null;
   const known = checkSwitchList(list);
   const problems = [], notes = [], seen = new Map();
@@ -411,13 +508,17 @@ export function compareLive(wrangler, version, { copy, config, vars, list }) {
 
 // --- Running a script ---------------------------------------------------------------------------------------------
 const real = (p) => { try { return realpathSync(p); } catch { return resolve(p); } };
-// Runs main(argv, io) when the module is the command itself. -> exit code 1 and one line on a refusal.
+// Runs main(argv, io) when the module is the command itself. -> exit code 1 and one line on a refusal. Nothing it says
+// names a copy's folder, whoever wrote the words: an error of Node or of a program it started holds full paths.
 export async function runScript(url, main) {
   if (!process.argv[1] || real(process.argv[1]) !== real(fileURLToPath(url))) return;
-  const io = { log: (l) => console.log(l), fetch: globalThis.fetch, sleep: (ms) => new Promise((ok) => setTimeout(ok, ms)) };
+  const given = (name) => process.argv.findLast((a) => a.startsWith(`--${name}=`))?.slice(name.length + 3);
+  const folders = [["copy", "folder"], ["with", "with-folder"]].map(([c, f]) => ({ copy: given(c), folder: given(f) })).filter((x) => x.copy && x.folder);
+  const plain = (text) => folders.reduce(hideFolder, String(text));
+  const io = { log: (l) => console.log(plain(l)), fetch: globalThis.fetch, sleep: (ms) => new Promise((ok) => setTimeout(ok, ms)) };
   try { process.exitCode = await main(process.argv.slice(2), io); }
   catch (e) {
-    console.error(e instanceof Stop ? `stopped: ${e.message}` : scrub(e?.stack || e));
+    console.error(plain(e instanceof Stop ? `stopped: ${e.message}` : scrub(e?.stack || e)));
     process.exitCode = 1;
   }
 }

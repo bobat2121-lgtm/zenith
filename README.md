@@ -140,7 +140,7 @@ budgets in `worker/src/index.js`. Under the every-minute cron (`* * * * *`) the 
 |---|---|---|
 | unset, `off` or any other value | nothing: no statement, no request, no log line | nothing: full ticks and the fast grader are as before |
 | `lite` | coverage ingest, aux ingest, the grader fire check | ingests run under leases; the fast grader's minute timing and caps. A coverage row that arrives without feed text fires only once read (the next full tick) or 4 minutes old, so about 4-5 minutes; rows with feed text fire about a minute after they arrive |
-| `on` | `lite` plus the fresh read, after both ingests: the page or filing of each row that minute just stored (at most 4 pages and 2 sec.gov filings, one PDF; the rest is read by the next full tick) | as `lite`; the full tick's excerpt pass takes the SEC lease around its own sec.gov reads. The setting that fires about a minute after every priority arrival |
+| `on` | `lite` plus the fresh read, after both ingests: the page or filing of each row that minute just stored (at most 4 pages and 2 sec.gov filings, one PDF; the rest is read by the next full tick) | as `lite`; both passes take the SEC lease for one filing at a time, store its text and give the lease back before the next, and the fresh read asks for a held lease for 20 seconds before it leaves the filing to the next full tick. The setting that fires about a minute after every priority arrival |
 
 - Leases: while `MINUTE_TICK` is `on` or `lite`, every ingest (minute tick, full tick, `POST /v1/admin/ingest`, `POST /v1/admin/aux-ingest`) holds its pipeline's lease (`meta` keys `tick_lease:ingest`, `tick_lease:aux`, renewed each minute while it runs, lapsing 3 minutes after its holder stops). A held lease skips that ingest and returns or logs `{"skipped":"lease"}`.
 - Alert hooks: `index.js` `ARRIVALS` (after each ingest and after the held-row release, before the fresh read) and `GRADED` (last on every minute and full tick, and after each accepted `POST /v1/grades` or `POST /v1/aux/grades`) are wake-up calls only: the phone alerts keep their own cursors and sent records. They run the phone alerts' stages (Phone alerts above): `ARRIVALS` the Latest stage of that ingest's pipeline when it stored rows, with its 10 s and 25-send limits (none for the release or an ingest that stored nothing: the tick's last stage scans them), `GRADED` after a grade submit that pipeline's For You stage (its 15 s and 25-send limits), and last on a tick everything once more. Push off: no statement, no request and no log line.
@@ -156,26 +156,34 @@ local files. Excerpts are fetched only for the grader and shown as short snippet
 
 ### Private copies (`scripts/copy/`)
 
-A private copy is this code with another analyst's coverage: its own Worker, database and news mirror, built from a commit and a folder outside every repo. The folder holds `copy.json` (`copy`, `origin`, the two database ids, `tick_offset_min` 1 to 4, `switches`), `sources.json` (the one list of sources), `rubric/` (`analyst-rules.md`, `companies/<TICKER>.md`, peers, key accounts, own names) and, made by the scripts, `secrets.local.json`, `deploys.jsonl` and `out/`. `test/fixtures/copies/a00/` is a made-up one.
+A private copy is this code with another analyst's coverage: its own Worker, database and news mirror, built from a commit and a folder outside every repo. The folder holds `copy.json` (`copy`, `worker`, `origin`, the two database ids, `tick_offset_min` 1 to 4, `switches`, and `paused` while it is), `sources.json` (the one list of sources), `rubric/` (`analyst-rules.md`, `companies/<TICKER>.md`, peers, key accounts, own names) and, made by the scripts, `secrets.local.json` (exactly five tokens), `push-keys.local.json` (the keys of its phone alerts), `deploys.jsonl`, `steps.jsonl`, `packs/`, `publishes.jsonl` and `out/`. `test/fixtures/copies/a00/` is a made-up one.
+
+All copies' folders lie in one private folder. An analyst's folder can have any name: the scripts find every copy by the id in its `copy.json`, and stop when two folders have the same one. Beside them lies `zenith-ops/`, the alarm checker's folder, which also holds the folders of the made-up copies (`a00`, `a99`) and one `shared.local.json`, which the owner writes once: `contact_email` (the SEC asks for one with every request) and `workers_dev` (`<account>.workers.dev`, the account's part of every address). A folder one level deeper, such as `zenith-ops/closed/<id>/`, no longer counts as a copy. Because a folder can bear an analyst's name, no script prints its path: it says `a01's folder`, also in the commands it prints, where you put the real path.
 
 Every script needs `--copy=<id>` and `--folder=<dir>` and has no default for either. Those that reach Cloudflare print their commands; `--apply` runs them.
 
 | Script | What |
 |---|---|
+| `resolve-names.mjs [--list=<file>]` | A list of names (`names.txt`, one company name or ticker a line) to `names.json`: SEC number, exchange, former names, last yearly revenue and share count, market value. It also sets `insider_buys` on the SEC rows of `sources.json`: 1 for a company worth under $2 billion or of unknown value, whose insiders' open-market purchases are then kept. Run it again each quarter for that. A name that fits no company or several is printed as unclear, never guessed (exit code 2) |
+| `add-analyst.mjs [--paused] [--from=live\|grading] [--alarms=off] [--news-monitor=<dir>] [--apply]` | The one order for a new copy; it runs the scripts below. Without `--from`: `copy.json` with a free tick minute and all of `create.mjs --prepare` (it stops there until `sources.json` and `rubric/` are in the folder), the source pool, the first deploy, the feed, the checks until the first news is in (up to 25 minutes), the first good set, and `zenith-ops` in its own folder beside the copies', which watches the copy as `dry`. It ends with what only the owner can do, with the two `secret put` commands for that Worker. `--from=grading`, after the first graded run: early starts on by one publish (not in a test copy), then the alarms `on` after ten clean minutes. `--alarms=off`: a test copy between two tests. Each finished step is a line in `steps.jsonl`, and a run that failed goes on after the last one. Once the checks have passed, changed lists go live with `publish.mjs` only |
 | `gen-sources.mjs --start=<ISO>` | `sources.json` to `out/pool-rows.json` and `out/subscriptions.json`. A row that cannot be used stops it |
-| `build.mjs [--commit=<ref>] [--empty]` | The commit's code, the copy's catalog and rubric, to `out/build/` and `out/manifest.json` (a SHA-256 a file). The same commit and folder give the same manifest. `--empty`: a copy with no rubric yet |
-| `create.mjs [--apply]` | Databases, build, tokens, migrations, seal, first deploy. After a failure, run it again |
+| `build.mjs [--commit=<ref>] [--empty]` | The commit's code, the copy's catalog and rubric, to `out/build/` and `out/manifest.json` (a SHA-256 a file); `out/lists/` keeps the lists it was made from. The same commit and folder give the same manifest. `--empty`: a copy with no rubric yet |
+| `create.mjs --prepare [--apply]` | From a `copy.json` that holds `copy` and `tick_offset_min`: the Worker's name, the switches a new copy starts with, two databases, the address, five tokens, the alert keys. No Worker is online yet, and the grader's environment is complete: it prints `ZENITH_API` (`origin`) and `ZENITH_COPY` (`worker`), and `GRADER_TOKEN` is in `secrets.local.json` |
+| `create.mjs [--apply]` | The same, or what is left of it, then build, migrations, seal and the first deploy, which carries every secret in a file that is deleted right after and stops when Cloudflare printed another address. After a failure, run it again |
 | `migrate.mjs`, `seal.mjs` `[--apply]` | The build's migrations on both databases; the one row that says whose they are |
 | `deploy.mjs [--apply]` | Deploys the build and compares the live Worker with it. The commit must be on `origin/main` |
+| `publish.mjs [--add=<a,b>] [--drop=<a,b>] [--news-monitor=<dir>] [--apply]` | Brings changed lists, sheets, rules or settings live in that one copy; it runs only from inside the copy's folder. It compares them with the last good set (`packs/<time>/`: the nine files of a build that are the analyst's, and in `from/` the lists they came from), prints every name and source that is new or gone, and stops on any that `--add` or `--drop` does not name (a ticker, a key of `sources.json`, or a name with `_` between its words). Then: the source pool (`pool.mjs`, which runs the pool's own checks from a news-monitor checkout, by default `news-monitor-repo` beside this one, and says which crowded websites are read less often), build, deploy, the feed, `smoke.mjs`'s checks for up to 8 minutes, one line in `publishes.jsonl`. A source the pool refuses stops it before the build; one on a website closed to the pool moves to `cannot-read.md`. When sources only go away, the feed drops them first. An analyst's copy waits while the feed serves the test copies only (`TEST_COPIES_ONLY`) |
 | `rollback.mjs [--to=<version>] [--apply]` | The version before the last deploy. Works without a valid build |
 | `backup.mjs [--apply]` | Both databases as one checked pair, in the folder's `backups/<time>/`. A database answers nobody while it is exported: at night, one copy at a time |
-| `restore.mjs --pair=<time> [--apply]` | Puts one pair back, both databases or neither, and first saves what is there now. It refuses a mixed, changed or other copy's pair, holds the copy's news while it loads, and goes on when run again after a failure |
+| `restore.mjs --pair=<time> [--apply]` | Puts one pair back, both databases or neither, and first saves what is there now. It refuses a mixed, changed or other copy's pair, holds the copy's news while it loads, deploys the build in `out/` at the end so that no running Worker keeps what it knew of the old databases, and goes on when run again after a failure |
 | `code.mjs --label=computer\|phone` | A one-time sign-in code (below). The owner runs it, never a Claude session |
-| `smoke.mjs [--url=<address>]` | Reads the running copy over HTTP: sign-in, roles, rubric, ticks, pages. It sends no token before `/health` answers as this copy. It fails when the feed has not answered for 5 minutes (a stopped cron, feed or token) or a followed source is not in the running build. A new copy fails that until `feed-admit.mjs` has run and a tick has passed, so run it after that |
+| `smoke.mjs [--url=<address>]` | Reads the running copy over HTTP: sign-in, roles, rubric, ticks, phone alerts, pages. It sends no token before `/health` answers as this copy's Worker. It fails when the feed has not answered for 5 minutes (a stopped cron, feed or token), has never given the copy a page, or a followed source is not in the running build. A new copy fails that until `feed-admit.mjs` has run and a tick has passed, so run it after that |
 
+- **A paused copy** is made, deployed and checked, and nobody uses it yet: `add-analyst.mjs --paused --apply`. `copy.json` then says `"paused": true`. No collecting: its sources are only checked against the pool, and neither the pool nor the feed holds a row of it, so the feed refuses it, which is what `smoke.mjs` wants of it. No grading: `GRADER_FIRE` is `off`, no item comes in, and `--from=grading` refuses; if its routine exists, its schedule stays off by hand. No alarms: its row in `ops_targets` is `off`. No sign-in: `code.mjs` makes no code. Changed lists go in with `publish.mjs` as always. `add-analyst.mjs --from=live --apply` starts it: the pool, the feed with the start dates of that moment, `paused` gone, the checks until the first news is in, alarms `dry`. No deploy is needed for that. A start that failed goes on with the same command, after a `publish.mjs` when the lists had to change. A copy that the pool already collects for cannot be paused. Then the owner turns the routine on, makes the codes, and `--from=grading` follows.
 - The guard (`worker/src/copy-guard.js`, entry `worker/src/main.js`): a copy whose variable `COPY_ID`, bundle and two sealed `copy_identity` rows do not all name the same copy answers every request with 503 `copy_mismatch` and runs no tick. The main Zenith has no `COPY_ID` and an empty `copy_identity` table: one read per isolate, and a missing table, an error or a slow read never stops it.
-- `TICK_OFFSET_MIN` (0 to 4) is the minute of each five that runs the full tick; `SEC_GAP_MS` (150 or more) is the pause between requests to sec.gov. Unset: 0 and 150. SEC allows 10 requests a second for all copies together; `create.mjs` and `deploy.mjs` check the sum.
-- `worker/copy-switches.json` lists every setting the Worker reads and what a copy gets. `worker/wrangler.copy.template.toml` is the copy's config.
+- The Worker's name is `zn-` and 12 random characters, made once by `create.mjs` and kept in `copy.json` as `worker`: it is the first word of a public address, and that address says neither which copy it is nor how to reach another. A copy's `GET /health` names the Worker, never the copy id, in the header `x-zenith-copy` (variable `WORKER_NAME`), and the scripts compare it with `copy.json`. The databases stay `zenith-<copy>-db` and `zenith-<copy>-news`.
+- `TICK_OFFSET_MIN` (0 to 4) is the minute of each five that runs the full tick; `SEC_GAP_MS` (150 or more) is the pause between requests to sec.gov. Unset: 0 and 150 in the main Zenith, 5000 in a copy. SEC allows 10 requests a second from everyone together: the main Zenith, the source pool (one every 2 seconds) and every copy; `create.mjs` and `deploy.mjs` check the sum.
+- `worker/copy-switches.json` lists every setting the Worker reads and what a copy gets; `create.mjs` also writes into a new copy's `copy.json` the switches its analyst starts with (`CREATION_SWITCHES`: phone alerts, own grades, raises as examples). `scripts/vapid-keys.mjs` is for the main Worker only. `worker/wrangler.copy.template.toml` is the copy's config.
 
 ### One-time sign-in codes (an analyst's own copy)
 
@@ -196,15 +204,31 @@ any of it: with `FEED_PULL` unset there is no statement, request or log line.
 
 - **The feed** has no public address and no cron. A copy calls it over a service binding (`FeedEntry`) with its token;
   `feed/src/pull.js` returns the copy's source list, one page of rows from its start date, its positions and its
-  sources' health, and `feed/src/propose.js` asks the pool for one more source within a budget. The pool is read with
+  sources' health, and `feed/src/propose.js` asks the pool for one more source, with no limit of its own. The pool is read with
   SELECTs only. Positions live in the copy, so the feed can be rolled back at any time.
+- **A source's words** (`terms` in `sources.json`, `feed/src/terms.js`) let a row through when one of them is in its title
+  or text as whole words, with an optional plural or possessive. Capitals, accents, hyphens, dots and commas make no
+  difference, and `&` is "and". `robot*` is a stem; a word like `C++` is looked for as it is written; Chinese, Japanese
+  and Korean words are found anywhere. No words: every row.
 - **The pull** (`worker/src/feed-pull.js`) is the only code that writes through `NEWS`. It needs `FEED_PULL=on`, a copy
   id, the copy guard's ok and a sealed `copy_identity` row in the mirror. It stops after 10 seconds a call and 20 a
   run, and ingest goes ahead whatever happened. `mirror_meta` holds `feed_last_ok_at` and `feed_last_error` (a time and
-  one word: `refused`, `timeout`, `feed_error`, `bad_answer`, `write_failed`, `no_feed`, `no_token`, `pair_gap`),
+  one word: `refused`, `timeout`, `feed_error`, `bad_answer`, `write_failed`, `no_feed`, `no_token`, `pair_gap`, `hold`),
   and `sources_unknown`, how many followed sources this build's catalog does not list: anything above 0 means a build
   is missing, and Coverage passes those sources' rows for good. Both ticks run it first, before ingest. A copy's
-  `GET /v1/ops` carries the three under `feed`, which `smoke.mjs` checks; the main Worker's answer has no such key.
+  `GET /v1/ops` carries them under `feed`, which `smoke.mjs` checks; the main Worker's answer has no such key.
+- **Deploying the feed**: `node scripts/feed/deploy.mjs [--test-copies-only] [--apply]` applies `feed/migrations`, deploys
+  `feed/` from a commit on `origin/main`, prints the version before and after and compares the live bindings and setting
+  with what was asked. The pool's Worker must be live first, and the feed before any copy. A changed feed goes out with
+  `--test-copies-only`, is checked on the two test copies, and goes out again from the same code without the flag, which
+  ends by checking that the hold is off. While it stands, `publish.mjs` and `add-analyst.mjs` stop for an analyst's copy
+  and run for the two test copies.
+- **Hold** (`TEST_COPIES_ONLY=on` on the feed): only the test copies `a00` and `a99` read; every other copy gets its id and
+  the word hold, before any row is read. Such a copy stores no news and moves no position, so nothing is lost: it all
+  comes after. It keeps `feed_hold_since`, and for up to 60 minutes it still stamps `feed_last_ok_at` and counts no
+  source as late, so no alarm rings. After 60 it stops stamping, and the ordinary alarm of a silent feed follows. Every
+  copy must run a build that knows the word before the feed is first deployed with it. `/v1/ops` also says since when a
+  copy is held (`feed_hold_since`) and whether it ever stored a page (`feed_pulled`), which `smoke.mjs` asks for.
 - **The mirror** only grows: triggers refuse an update or a delete and skip a replacing insert. Back up and restore it
   together with the copy's main database, the main one copied first. Never delete one or reset its numbering.
 - **Subscriptions**: `node scripts/copy/feed-admit.mjs --copy=<id> --folder=<private folder>` writes the SQL into that
@@ -235,8 +259,10 @@ Zenith's phones when one needs a look. It has no public address (`fetch` answers
   each check. If `zenith-ops` itself stops asking for 20 minutes, the main Worker's full tick says so.
 - **Each Zenith has a switch**, a row in `ops_targets` (`main` or a copy's id): `off`, `dry` (judged and logged, nothing sent;
   also when there is no row) or `on`.
-- **Build and deploy**: `node scripts/ops/build.mjs --folder=<dir> [--apply]`, from a private folder beside the copies'
-  folders. Every Zenith it names must already run a version with `OpsEntry`. `--main-token` is a step of its own: it sets
+- **Build and deploy**: `node scripts/ops/build.mjs --folder=<dir> [--apply]`, from the private folder `zenith-ops`
+  beside the copies' folders. Every Zenith it names must already run a version with `OpsEntry`. `--main-token` is a step of its own: it sets
   `OPS_TOKEN` on the main Worker. Before rolling a Zenith back to a version without `OpsEntry`, take its binding out.
 - `node scripts/copy/isolation-live.mjs --copy=a00 --folder=<dir> --with=a99 --with-folder=<dir>` checks on the two made-up
-  copies, over HTTP, that nothing of one reaches the other. It leaves a label behind, so it takes no other copy.
+  copies, over HTTP and both ways, that nothing of one reaches the other: a made-up word in a grade, a label and a note (once
+  on an auxiliary article), a source that only one follows, and that source's article. Each needs such a source with news
+  first. It leaves grades and labels behind, so it takes no other copy.

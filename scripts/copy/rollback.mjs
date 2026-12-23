@@ -27,7 +27,7 @@ function buildOrNote(opened, log) {
 }
 
 export async function rollback(opened, io, { to = null } = {}) {
-  const { copy, folder } = opened;
+  const { copy, folder, config } = opened;
   const deploys = readDeploys(folder);
   const last = deploys.at(-1);
   if (!to && last?.rollback) throw new Stop("the last step was a rollback already: name the version with --to=<version id>");
@@ -38,24 +38,24 @@ export async function rollback(opened, io, { to = null } = {}) {
   const build = buildOrNote(opened, io.log);
   if (io.apply) mkdirSync(join(folder, "out"), { recursive: true });
   const wrangler = wranglerFor(opened, io, { noBuild: true });
-  const compare = (version) => build && compareLive(wrangler, version, { copy, config: opened.config, vars: build.vars, list: build.list });
+  const compare = (version) => build && compareLive(wrangler, version, { copy, config, vars: build.vars, list: build.list });
   requireSealed(wrangler, copy);
-  const live = liveVersion(wrangler, copy);
+  const live = liveVersion(wrangler, config);
   if (live === null) throw new Stop(`${copy} has never been deployed`);
   if (live && live === target) throw new Stop(`${target} is already live`);
   if (live && !to && live !== last.after) throw new Stop("the live version is not the last one deployed from this folder: name the version with --to=<version id>");
   const armed = d1(wrangler, dbNames(copy).core, "SELECT COUNT(*) AS n FROM replays WHERE status = 'armed'");
   if (armed && Number(armed[0]?.n) !== 0) throw new Stop("a rubric replay is armed: abort it first");
 
-  wrangler(["rollback", target, "--name", workerName(copy), "--message", "rollback", "--yes"]);
-  const after = liveVersion(wrangler, copy);
+  wrangler(["rollback", target, "--name", workerName(config), "--message", "rollback", "--yes"]);
+  const after = liveVersion(wrangler, config);
   if (after === undefined) { compare(target); return { target }; }
   if (after !== target) throw new Stop(`the live version is ${after}, not ${target}`);
   const from = deploys.find((d) => d.after === target);
   appendFileSync(join(folder, "deploys.jsonl"), `${JSON.stringify({ at: new Date().toISOString(), rollback: true, commit: from?.commit ?? null, tag: from?.tag ?? null, before: live, after })}\n`);
   io.log(`${copy}: back on ${target}, before ${live}`);
-  if (!opened.config.origin) throw new Stop("the copy's address is not known: put it into copy.json as origin");
-  await waitHealthy(io, opened.config.origin, copy, null);
+  if (!config.origin) throw new Stop("copy.json has no address yet (create.mjs --prepare makes it)");
+  await waitHealthy(io, config, null);
   const compared = compare(after);
   for (const n of compared?.notes ?? []) io.log(`note: ${n}`);
   if (compared?.problems.length) throw new Stop(`the rollback is done, and ${target} differs from the build in out/: ${compared.problems.join("; ")}`);

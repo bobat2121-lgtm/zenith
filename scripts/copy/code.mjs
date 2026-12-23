@@ -8,6 +8,8 @@
 // The folder holds copy.json ({ copy, origin }) and secrets.local.json ({ ADMIN_TOKEN }). No value from the second is ever
 // printed, and neither is an error's own text, because that can quote what was being read.
 //
+// While copy.json says paused it makes no code, so nobody can sign in to a copy that was not started yet (add-analyst.mjs).
+//
 // A Claude session never runs this: what a session runs, it reads. It stops when the output is not a terminal or a
 // session's variables are set. It cannot tell the Claude app's own Terminal panel from any other terminal, hence line 1.
 import { randomBytes, createHash } from "node:crypto";
@@ -57,6 +59,7 @@ function readFolder(args) {
   }
   const copy = readJson(folder, "copy.json");
   if (copy.copy !== args.copy) stop(`copy.json in that folder is not for ${args.copy}.`);
+  if (copy.paused && !args.revokeAll) stop(`${args.copy} is paused, so no code is made. Start it first: add-analyst.mjs --from=live.`);
   let url = null;
   try { url = new URL(copy.origin); } catch { /* said below */ }
   if (!url || url.protocol !== "https:" || `${url.origin}/` !== url.href) stop("origin in copy.json must be an https address with nothing after the host.");

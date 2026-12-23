@@ -47,9 +47,9 @@ const lineText = (l) => `${l.copy ?? "Your Zenith"}: ${l.state === "cleared" ? C
 export function alarmPayload(id, lines, { own = false } = {}) {
   const base = { v: 2, url: "/p/alerts", tag: opsTopic(id), renotify: true };
   const over = lines.every((l) => l.state === "cleared");
-  if (own) { // an analyst's own copy: one thing, one step
+  if (own) { // an analyst's own copy: the owner mends it, so there is no step for them
     return over ? { ...base, title: "Your news is no longer stuck", body: "Nothing to do." }
-      : { ...base, title: "Your news is not being graded", body: `Nothing graded for ${span(lines[0].minutes ?? 80)}. Open Claude and run the Zenith grading routine once.` };
+      : { ...base, title: "Your news is not being graded", body: `Nothing graded for ${span(lines[0].minutes ?? 80)}. The owner has been told. Nothing for you to do.` };
   }
   const texts = [...lines].sort((a, b) => (a.state === "cleared") - (b.state === "cleared")).map(lineText);
   for (let k = texts.length; ; k--) {

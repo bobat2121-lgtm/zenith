@@ -37,7 +37,7 @@ test("a request through the gate sets the pause that requests to sec.gov keep, a
   const through = (over) => new PortalEntry({ props: { client: GATE_CLIENT }, waitUntil: () => {} }, sessionEnv({ DB: new D1(), NEWS: new D1(), TENANT_ID: WS, ...over }))
     .handlePortal(new Request(`${GATE}/p/ask`), ANALYST);
   // Each step starts from another pause than the one it must set.
-  for (const [what, over, want] of [["a copy", { COPY_ID: "a00" }, 1000], ["the main Zenith", {}, 150], ["a copy with its own pause", { COPY_ID: "a00", SEC_GAP_MS: "2500" }, 2500]]) {
+  for (const [what, over, want] of [["a copy", { COPY_ID: "a00" }, 5000], ["the main Zenith", {}, 150], ["a copy with its own pause", { COPY_ID: "a00", SEC_GAP_MS: "2500" }, 2500]]) {
     await through(over);
     assert.equal(await measuredGap(t), want, what);
   }

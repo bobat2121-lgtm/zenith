@@ -9,7 +9,9 @@
 //   3. the copy's three ingest and feed leases are taken for 24 hours, after a running tick has given them back, so nothing
 //      is fetched or taken in half way. backups/restoring.json notes it;
 //   4. the mirror is loaded, then the core (pair.mjs loadStatements: what is there is dropped first);
-//   5. the rows are counted, migrations that the pair lacks are applied, and the leases are given back.
+//   5. the rows are counted and migrations that the pair lacks are applied;
+//   6. the build in out/ is deployed (deploy.mjs), because a Worker that is already running checks whose databases it has
+//      once in its life: a new version makes every one of them look again. Then the leases are given back.
 // When something fails from step 3 on, the leases stay, the copy takes in no news and its alarm rings. Run the same command
 // again: it goes on from the load. Or give the pair of step 2, named in backups/restoring.json.
 // While it runs, pages and the grader get errors. Articles that came after the pair was saved are fetched again and graded
@@ -17,6 +19,7 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Stop, checkBuild, d1, dbNames, jsonOf, jsonText, liveVersion, openCopy, parseArgs, requireSealed, runScript, workerName, wranglerFor } from "./common.mjs";
+import { deploy, requireOnMain } from "./deploy.mjs";
 import { migrate } from "./migrate.mjs";
 import { KINDS, LEASES, openPair, writeLoad } from "./pair.mjs";
 import { backup, backupsOf, totalOf } from "./backup.mjs";
@@ -62,15 +65,17 @@ function load(wrangler, db, file) {
 
 const readState = (file) => { if (!existsSync(file)) return null; try { return JSON.parse(readFileSync(file, "utf8")); } catch { throw new Stop("backups/restoring.json is not valid JSON"); } };
 
-export async function restore(opened, io, { pair: name, now = Date.now } = {}) {
-  const { copy, folder } = opened, backups = backupsOf(folder), dbs = dbNames(copy);
+// onMain, redeploy: deploy.mjs's own check of the commit and its deploy (tests pass theirs).
+export async function restore(opened, io, { pair: name, now = Date.now, onMain = requireOnMain, redeploy = deploy } = {}) {
+  const { copy, folder, config } = opened, backups = backupsOf(folder), dbs = dbNames(copy);
   const known = existsSync(backups) ? readdirSync(backups) : [];
   if (!/^\d{8}T\d{6}Z$/.test(name ?? "") || !known.includes(name)) throw new Stop("--pair=<a folder in backups/> is required, such as --pair=20260101T020304Z");
   const dir = join(backups, name), stateFile = join(backups, "restoring.json");
   const { info, core, mirror } = openPair(dir, copy);
   io.log(`pair ${info.pair} of ${info.at}: core ${totalOf(info.core.rows)} rows, mirror ${totalOf(info.mirror.rows)} rows, one pair of ${copy}`);
 
-  const { dir: build } = checkBuild(opened);
+  const { dir: build, manifest } = checkBuild(opened);
+  onMain(manifest.commit); // the deploy at the end would refuse it, with the news held
   for (const [kind, sub] of [["core", "migrations"], ["mirror", "mirror-migrations"]]) {
     const files = readdirSync(join(build, "worker", sub)), odd = info[kind].migrations.filter((m) => !files.includes(m));
     if (odd.length) throw new Stop(`the pair has ${odd.length} ${kind} migrations that the build does not know, first ${odd[0]}: build and deploy newer code first`);
@@ -93,9 +98,9 @@ export async function restore(opened, io, { pair: name, now = Date.now } = {}) {
     if (io.apply) writeFileSync(stateFile, jsonText(state));
   } else {
     requireSealed(wrangler, copy);
-    const version = liveVersion(wrangler, copy);
+    const version = liveVersion(wrangler, config);
     if (version === null) throw new Stop(`${copy} has never been deployed`);
-    const r = wrangler(["versions", "view", version ?? "<live version>", "--name", workerName(copy), "--json"]);
+    const r = wrangler(["versions", "view", version ?? "<live version>", "--name", workerName(config), "--json"]);
     const mode = r && jsonOf(r)?.resources?.bindings?.find((b) => b.name === "MINUTE_TICK")?.text;
     if (r && !["on", "lite"].includes(String(mode).trim().toLowerCase())) throw new Stop("the copy's MINUTE_TICK is off, so its ingest takes no lease and could run in the middle of this: turn it on first");
     const seen = d1(wrangler, dbs.core, "SELECT MAX(last_seen_at) AS t FROM runs")?.[0]?.t;
@@ -126,6 +131,7 @@ export async function restore(opened, io, { pair: name, now = Date.now } = {}) {
   }
   requireSealed(wrangler, copy);
   migrate(wrangler, copy, build, io.log);
+  await redeploy(opened, io);
   d1(wrangler, dbs.core, giveSql(state.until));
   if (!io.apply) { io.log("nothing ran (--apply)"); return 0; }
   rmSync(stateFile, { force: true });

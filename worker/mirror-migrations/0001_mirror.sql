@@ -40,7 +40,8 @@ CREATE TABLE mirror_sources (
   subscribed_at TEXT NOT NULL,
   first_poll_at TEXT
 );
--- feed_last_ok_at, feed_last_error, positions_at, sources_unknown (followed sources the build's catalog does not list).
+-- feed_last_ok_at, feed_last_error, positions_at, sources_unknown (followed sources the build's catalog does not list),
+-- feed_hold_since (while the feed says to wait).
 CREATE TABLE mirror_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 
 -- Whose mirror this is: one sealed row. A replacing insert would pass the update and delete triggers, so no insert is

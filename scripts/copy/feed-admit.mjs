@@ -4,7 +4,8 @@
 //
 // Reads, from the copy's private folder: copy.json, out/subscriptions.json, the build (out/manifest.json, the two
 // catalog files under out/build/ and deploys.jsonl) and, for FEED_TOKEN alone, secrets.local.json. Writes
-// out/feed-admit.sql there and prints counts and the one command that runs it. The SQL and the rows it is made from
+// out/feed-admit.sql there and prints counts and the one command that runs it, with
+// "<id>'s folder" for the path (hideFolder). The SQL and the rows it is made from
 // name sources, so neither is ever printed; nor is the token, or any output of the command. --apply runs the command,
 // after reading what the feed holds, and prints how the two compare.
 //
@@ -25,7 +26,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { tagStart } from "./common.mjs";
+import { hideFolder, tagStart, unknownArgument } from "./common.mjs";
 import { LANES, isLane } from "./lanes.mjs";
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -153,7 +154,7 @@ export function main(argv, { run = wrangler, now = Date.now(), log = console.log
   try {
     const known = /^--(?:copy=.*|folder=.*|remove-missing|restore-removed|apply)$/;
     const odd = argv.find((a) => !known.test(a));
-    if (odd) stop(`unknown argument ${odd.split("=")[0]}`);
+    if (odd !== undefined) stop(unknownArgument(odd));
     const opt = (k) => argv.find((a) => a.startsWith(`--${k}=`))?.slice(k.length + 3);
     const copy = opt("copy"), removeMissing = argv.includes("--remove-missing"),
       restoreRemoved = argv.includes("--restore-removed"), apply = argv.includes("--apply");
@@ -187,7 +188,7 @@ export function main(argv, { run = wrangler, now = Date.now(), log = console.log
     if (!apply) {
       if (removeMissing) log(`--remove-missing: ${missing} not in the file would be removed (sources the copy asked for itself stay)`);
       if (restoreRemoved) log(`--restore-removed: ${gone} in the file are removed in the feed and would be active again`);
-      log(`not applied. --apply runs: ${command}`);
+      log(`not applied. --apply runs: ${hideFolder(command, { copy, folder })}`);
       return 0;
     }
     const status = new Map(before.map((r) => [r.source_key, r.status]));

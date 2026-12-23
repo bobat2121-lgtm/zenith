@@ -140,3 +140,12 @@ test("a refused, lost or foreign answer shows no code", async () => {
     [{ answer: () => { throw new Error(`socket closed while sending ${ADMIN}`); } }, REDO],
   ]) assert.equal(await refuses(OK, opts, re, String(re)), 1, "one request, no retry");
 });
+
+test("a paused copy: no code is made and nothing is sent, and ending the unused ones still works", async () => {
+  const dir = folder({ copy: { copy: "a00", origin: "https://a00.example.com", paused: true } });
+  const { exit, out, calls } = await run(["--copy=a00", "--label=phone"], { dir });
+  assert.deepEqual([exit, calls], [1, []]);
+  assert.match(out, /a00 is paused, so no code is made\. Start it first: add-analyst\.mjs --from=live\./);
+  assert.doesNotMatch(out, CODE);
+  assert.equal((await run(["--copy=a00", "--revoke-all"], { dir })).exit, 0);
+});

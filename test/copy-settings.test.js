@@ -12,7 +12,7 @@ const SRC = join(REPO, "worker", "src");
 const LIST = JSON.parse(readFileSync(join(REPO, "worker", "copy-switches.json"), "utf8"));
 const TEMPLATE = readFileSync(join(REPO, "worker", "wrangler.copy.template.toml"), "utf8");
 const MAIN_TOML = readFileSync(join(REPO, "worker", "wrangler.toml"), "utf8");
-const config = (switches = {}) => ({ copy: "a00", origin: null, core_db_id: "00000000-0000-4000-8000-000000000001", mirror_db_id: "00000000-0000-4000-8000-000000000002", tick_offset_min: 3, switches });
+const config = (switches = {}) => ({ copy: "a00", worker: "zn-0a0b0c0d0e0f", origin: null, core_db_id: "00000000-0000-4000-8000-000000000001", mirror_db_id: "00000000-0000-4000-8000-000000000002", tick_offset_min: 3, switches });
 
 test("settings: every setting the Worker's code reads is in the list, and every computed read is a known one", () => {
   const files = workerSources(SRC);
@@ -46,18 +46,19 @@ test("settings: the list is sorted, complete and gives no copy a Discord address
     if (s.kind === "secret") { assert.equal(s.owner_default, null, s.name); assert.ok([null, "made", "owner"].includes(s.copy_value), s.name); }
     if (s.name.startsWith("DISCORD_")) assert.equal(s.copy_value, null);
   }
-  assert.deepEqual(LIST.filter((s) => s.copy_value === "made").map((s) => s.name), ["ADMIN_TOKEN", "APP_TOKEN", "FEED_TOKEN", "GRADER_TOKEN", "OPS_TOKEN"]);
+  assert.deepEqual(LIST.filter((s) => s.copy_value === "made").map((s) => s.name), ["ADMIN_TOKEN", "APP_TOKEN", "FEED_TOKEN", "GRADER_TOKEN", "OPS_TOKEN", "VAPID_PRIVATE_KEY", "VAPID_PUBLIC_KEY", "VAPID_SUBJECT"]);
+  assert.deepEqual(LIST.filter((s) => s.copy_value === "owner").map((s) => s.name), ["CONTACT_EMAIL"]);
 });
 
 test("settings: the values of a copy, and copy.json's own choices over them", () => {
   assert.deepEqual(copyVars(config(), LIST), { ASK: "on", COPY_ID: "a00", EARNINGS: "off", ENTITY_TAGS: "off", FEED_PULL: "on", GRADER_FIRE: "off", LOGIN_LIMIT: "on", MINUTE_TICK: "on",
-    OWNER_NUMBER: "off", RECS: "off", SEC_GAP_MS: "1000", SEGMENT_FILTER: "off", TICK_OFFSET_MIN: "3" });
+    OWNER_NUMBER: "off", RECS: "off", SEC_GAP_MS: "5000", SEGMENT_FILTER: "off", TICK_OFFSET_MIN: "3", WORKER_NAME: "zn-0a0b0c0d0e0f" });
   const own = copyVars(config({ OWNER_GRADES: "on", SEC_GAP_MS: "2000" }), LIST);
   assert.equal(own.OWNER_GRADES, "on");
   assert.equal(own.SEC_GAP_MS, "2000");
   for (const [switches, re] of [
     [{ NO_SUCH: "on" }, /not a setting the Worker reads/], [{ DISCORD_BRIEF_WEBHOOK: "x" }, /never be set/], [{ DISCORD_NEW: "x" }, /never be set/], [{ APP_TOKEN: "x" }, /is a secret/],
-    [{ COPY_ID: "a99" }, /own fields/], [{ TICK_OFFSET_MIN: "0" }, /own fields/], [{ RECS: true }, /must be text/], [{ SEC_GAP_MS: "100" }, /150 to 60000/],
+    [{ COPY_ID: "a99" }, /own fields/], [{ TICK_OFFSET_MIN: "0" }, /own fields/], [{ WORKER_NAME: "zn-1a1b1c1d1e1f" }, /own fields/], [{ RECS: true }, /must be text/], [{ SEC_GAP_MS: "100" }, /150 to 60000/],
   ]) assert.throws(() => copyVars(config(switches), LIST), re, JSON.stringify(switches));
 });
 
@@ -65,13 +66,14 @@ test("settings: the filled config names this copy alone and keeps the main one's
   const toml = fillConfig(TEMPLATE, config(), copyVars(config(), LIST));
   const line = (text, re) => re.exec(text)?.[1];
   for (const re of [/^crons = (.*)$/m, /^compatibility_date = (.*)$/m, /^main = (.*)$/m]) assert.equal(line(toml, re), line(MAIN_TOML, re), String(re));
-  for (const s of ['name = "zenith-a00"', 'database_name = "zenith-a00-db"', 'database_name = "zenith-a00-news"', 'migrations_dir = "mirror-migrations"',
+  for (const s of ['name = "zn-0a0b0c0d0e0f"', 'WORKER_NAME = "zn-0a0b0c0d0e0f"', 'database_name = "zenith-a00-db"', 'database_name = "zenith-a00-news"', 'migrations_dir = "mirror-migrations"',
     'service = "zenith-feed"', 'entrypoint = "FeedEntry"', 'props = { copy = "a00" }', 'COPY_ID = "a00"', 'TICK_OFFSET_MIN = "3"', "preview_urls = false", 'main = "src/main.js"']) assert.ok(toml.includes(`\n${s}\n`), s);
   assert.ok(!/\{\{[A-Z]/.test(toml));
   const main = mainValues();
   fence(toml, "the config");
   for (const n of main.names) assert.ok(!toml.includes(`"${n}"`), `the config names ${n}`);
   assert.throws(() => fillConfig(TEMPLATE, { ...config(), mirror_db_id: null }, {}), /no database ids yet/);
+  assert.throws(() => fillConfig(TEMPLATE, { ...config(), worker: null }, {}), /no Worker name yet/);
   // Another entry would run the copy without its guard, whatever the main config says.
   for (const main of ['main = "src/index.js"', "", 'main = "src/main.js"\nmain = "src/index.js"', "main = 'src/index.js'"]) assert.throws(() => fillConfig(TEMPLATE.replace('main = "src/main.js"', main), config(), {}), /without its guard/, main);
   assert.throws(() => fillConfig("name = \"{{OTHER}}\"", config(), {}), /unknown place/);
@@ -85,12 +87,13 @@ test("the folder: both arguments are required, copy.json must agree, and no fold
   assert.throws(() => openCopy({ copy: "a00" }), /--folder/);
   assert.throws(() => openCopy({ copy: "b1", folder }), /--copy/);
   assert.throws(() => openCopy({ copy: "a99", folder }), /copy\.json says a00/);
-  assert.throws(() => openCopy({ copy: "a00", folder: join(REPO, "test", "fixtures", "copies", "a00") }), /inside the git work tree/);
+  assert.throws(() => openCopy({ copy: "a00", folder: join(REPO, "test", "fixtures", "copies", "a00") }), /inside a git work tree/);
   const repo = tempDir(); mkdirSync(join(repo, "in", "a00"), { recursive: true }); writeFileSync(join(repo, ".git"), "gitdir: elsewhere\n"); // a linked work tree has a .git file
-  assert.throws(() => openCopy({ copy: "a00", folder: join(repo, "in", "a00") }), /inside the git work tree/);
-  assert.throws(() => openCopy({ copy: "a00", folder: join(folder, "none") }), /no folder/);
+  assert.throws(() => openCopy({ copy: "a00", folder: join(repo, "in", "a00") }), /inside a git work tree/);
+  assert.throws(() => openCopy({ copy: "a00", folder: join(folder, "none") }), /names no folder/);
   for (const [change, re] of [
     [(c) => { c.tick_offset_min = 0; }, /1 to 4/], [(c) => { c.tick_offset_min = 5; }, /1 to 4/], [(c) => { c.core_db_id = "zenith-a00-db"; }, /not a database id/], [(c) => { c.extra = 1; }, /unknown field/],
+    ...["zenith-a00", "zn-0A0B0C0D0E0F", "zn-0a0b0c0d0e0", "zn-0a0b0c0d0e0f-a00", ""].map((w) => [(c) => { c.worker = w; }, /worker must be zn-/]),
     [(c) => { c.mirror_db_id = c.core_db_id; }, /the same/], [(c) => { c.core_db_id = mainValues().ids[0]; }, /main Zenith/], [(c) => { c.origin = "https://a.example.com/x"; }, /without a path/],
   ]) {
     const dir = copyFolder("a00", { edit: (d) => editJson(join(d, "copy.json"), change) });
