@@ -22,8 +22,9 @@
 //
 // A source that the analyst stopped (Stop following, or a mute) never starts again by itself: not for a request sent before the stop, not
 // for one sent after it, not in place of a silent source and not as a second place. The stop holds for its whole website: no other place
-// there is taken either, unless another source on it is still followed (ask-website.js). The pick fails as muted, and `of` keeps the
-// stopped source's key. Only a tap starts it (ask-source-change.js resumeSource): the page of a request that follows nothing offers one. The stop is
+// there is taken either, unless its own source, or another one on the website, is still followed (ask-website.js). The pick fails as
+// muted: `key` is the place's own source, and `of` the stopped one, the same where that is stopped itself. Only a tap starts it
+// (ask-source-change.js followStopped): the page of a request that follows nothing offers one. The stop is
 // written down under STOP_KEY (source-lists.js), because added_sources says stopped also of a source that nobody holds any more, or that the feed gave up.
 //
 // answer_json: { id, at, by: "grader" | "zenith", auto?, asked?, reason, about: [names], nothing?, seen?,
@@ -197,9 +198,13 @@ const failed = (p, why) => { p.state = "failed"; p.why = String(why).slice(0, 40
 export const onHold = async (env, now) => Boolean(copyId(env)) && await getMeta(env.DB, HOLD_KEY) > nowIso(now);
 // Whether the analyst has stopped a source and not started it again. loadAdded first. One of the copy's own list is stopped by its mute alone.
 export const stoppedByReader = async (db, key) => (await mutedSources(db)).has(key) || (!isBuildListed(key) && Boolean(await db.prepare(APPLY_SQL.byReader).bind(key).first()));
-// The places of this request that a stopped source was found behind, for stoppedOnWebsite: they may not be stored yet.
-const endpointOf = (row) => (row ? JSON.parse(row.source_json).source.endpoint : null);
-const stoppedPicks = (picks, rows) => picks.filter((p) => p.state === "failed" && p.of).map((p) => ({ key: p.of, endpoint: endpointOf(rows.find((r) => r.n === p.n)) }));
+// The places of this request that led to a source, for stoppedOnWebsite: they may not be stored yet.
+const ledTo = (picks, rows) => picks.filter((p) => p.key).map((p) => { const row = rows.find((r) => r.n === p.n); return { key: p.key, endpoint: row ? JSON.parse(row.source_json).source.endpoint : null }; });
+// The feed gives up what it was asked for in vain, unless the source is the list's or goes on for a request.
+async function giveBack(env, key) {
+  if (isBuildListed(key) || await env.DB.prepare("SELECT 1 AS x FROM source_holders h LEFT JOIN added_sources s ON s.source_key = h.source_key WHERE h.source_key = ?1 AND h.released_at IS NULL AND COALESCE(s.state, '') != 'stopped'").bind(key).first()) return;
+  await callFeed(env, "change", { source_key: key, do: "remove" }, 10_000);
+}
 // Whether the analyst has decided meanwhile, so that this pick is not wanted any more.
 async function givenUp(db, x, p) {
   if (p.added && await db.prepare(APPLY_SQL.decided).bind(x.request_id).first()) return true;
@@ -217,12 +222,6 @@ async function applyPick(env, x, p, rows, article, now) {
   if (await givenUp(db, x, p)) return failed(p, "stopped"), [];
   Object.assign(p, { name: source.name, host: place.host ?? null });
   await loadAdded(env);
-  // Not asked for a place that the analyst has just started by a tap. Before the feed is asked, so it gets no place on such a website.
-  const websiteStopped = async (key = null) => {
-    const of = p.again ? null : await stoppedOnWebsite(env, source.endpoint, { id, key, picks: stoppedPicks(x.plan.picks, rows), places: rows.map(endpointOf) });
-    return Boolean(of) && (failed(p, "muted"), p.of = of, true);
-  };
-  if (await websiteStopped()) return [];
   if (row.posts_a_day === null && !p.read) {
     const again = await readAgain(env, id, p.n, { now, look: p.look ?? null });
     if (again.look) p.look = again.look;
@@ -235,11 +234,18 @@ async function applyPick(env, x, p, rows, article, now) {
   if (said?.result !== "available" || typeof said.source_key !== "string") return later(p, said?.result === "wait", now), [];
   const key = said.source_key;
 
-  // The feed may have it again by now, from the proposal or a switch that was under way: it gives it up once more.
-  const isStopped = async () => await stoppedByReader(db, key) && (await stopInFeed(env, [key]), failed(p, "muted"), p.of = key, true);
+  const twin = x.plan.picks.find((o) => o !== p && o.key === key && (live(o) || todo(o)));
+  // The place's own source first, then its website: that one is not asked about for a place the analyst has just started by a tap, or a
+  // source of this request already. The feed may have the source again by now, from the proposal or a switch that was under way.
+  const isStopped = async () => {
+    const of = await stoppedByReader(db, key) ? key : p.again || twin ? null : await stoppedOnWebsite(env, source.endpoint, { id, key, picks: ledTo(x.plan.picks, rows) });
+    if (!of) return false;
+    await giveBack(env, key);
+    failed(p, "muted");
+    return Boolean(Object.assign(p, { key, of }));
+  };
   if (await isStopped()) return [];
   const words = p.whole ? null : wordsNow(row, p.busy && p.words && !p.instead && tooWide(row, p.words) ? null : p.words, { busy: Boolean(p.busy), title: article.title, text: article.text });
-  const twin = x.plan.picks.find((o) => o !== p && o.key === key && (live(o) || todo(o)));
   if (twin) {
     if (p.instead) return failed(p, "same"), []; // no other way in
     if (todo(twin)) return Object.assign(p, { next: twin.next ?? nowIso(now + MIN) }), []; // first come, first on
@@ -265,18 +271,18 @@ async function applyPick(env, x, p, rows, article, now) {
     ...(had ? [markLeftOut(db, "SELECT ?1 AS source_key", [key])] : []), // what the other holders' words left out and these catch comes back
   ]);
   if (!wrote[0].meta.changes) { // ended meanwhile: the feed has it paused, and gives it up again unless someone else holds it
-    if (!listed && !await db.prepare("SELECT 1 AS x FROM source_holders WHERE source_key = ?1 AND released_at IS NULL").bind(key).first()) await callFeed(env, "change", { source_key: key, do: "remove" });
+    await giveBack(env, key);
     return failed(p, "ended"), [];
   }
   p.key = key;
   if (await givenUp(db, x, p)) return failed(p, "stopped"), [];
-  if (await isStopped() || await websiteStopped(key)) return [];
+  if (await isStopped()) return [];
   if (await onHold(env, now)) return later(p, false, now), [];
   const go = await callFeed(env, "change", { source_key: key, do: "resume" });
   if (go?.result === "refused") return failed(p, go.reason ?? "refused"), [];
   if (go?.result !== "changed") return later(p, go?.result === "wait", now), [];
   await db.prepare(APPLY_SQL.on).bind(key, at).run();
-  if (await isStopped() || await websiteStopped(key)) return []; // while the feed was asked
+  if (await isStopped()) return []; // while the feed was asked
   Object.assign(p, { state: "live", at });
   for (const k of ["next", "why", "first", "tries", "words", "whole", "busy", "read", "look", "added", "again"]) delete p[k];
   const out = [eventStmt(db, id, at, "source_on", { n: p.n, ...(x.plan.auto ? { auto: true } : {}) }), ...(words ? [eventStmt(db, id, at, "words_on", { n: p.n, words: words.length })] : [])];
@@ -313,16 +319,6 @@ async function addWords(env, x, p, now) {
   return !put.meta.changes ? [] : [eventStmt(db, x.request_id, nowIso(now), "words_on", { n: p.n, words: words.length, more: true })];
 }
 
-// The next place, without the others on a website that a pick of this request has just been refused for.
-async function nextElsewhere(env, id, picks, rows) {
-  const taken = picks.map((p) => p.n), known = stoppedPicks(picks, rows);
-  for (;;) {
-    const row = chooseNext(rows, taken);
-    if (!row || !known.length || !await stoppedOnWebsite(env, endpointOf(row), { id, picks: known, places: rows.map(endpointOf) })) return row;
-    taken.push(row.n);
-  }
-}
-
 // --- One request ------------------------------------------------------------------------------------------------------------------
 async function applyOne(env, x, now) {
   const db = env.DB, at = nowIso(now), id = x.request_id, rows = rowsOf(await db.prepare(APPLY_SQL.places).bind(id).all());
@@ -356,7 +352,7 @@ async function applyOne(env, x, now) {
   if (!next) {
     // A place that stood in for a silent one and failed: the next of them. Else, with nothing on, the next place by itself.
     // One the analyst has stopped meanwhile is not looked for any more.
-    const last = picks.at(-1), row = !picks.some(live) || (last?.state === "failed" && last.instead && last.why !== "stopped") ? await nextElsewhere(env, id, picks, rows) : null;
+    const last = picks.at(-1), row = !picks.some(live) || (last?.state === "failed" && last.instead && last.why !== "stopped") ? chooseNext(rows, picks.map((p) => p.n)) : null;
     if (row) { picks.push({ n: row.n, words: last?.instead ? last.words : null, state: "todo", ...(last?.instead ? { instead: last.instead, ...(last.whole ? { whole: 1 } : {}) } : {}) }); next = at; }
     else if (last?.state === "failed" && last.instead) done = JSON.stringify({ silent: last.why === "stopped" ? null : { n: last.instead, at, state: "none", ...(picks.some((p) => p.instead === last.instead && p.why === "muted") ? { why: "muted" } : {}) } });
     if (!row && state === "applying") { state = "nothing"; next = nowIso(now + WEEK_MS); Object.assign(x.plan, { nothing: picks.some((p) => p.why === "muted") ? "muted" : "cannot_follow", seen: rows.filter((r) => r.result === "ok" && !mayAnswer.has(r.n)).map((r) => r.n) }); done = JSON.stringify({ nothing_at: at }); }

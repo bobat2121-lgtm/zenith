@@ -7,7 +7,7 @@ import { countsFrom, extendMode } from "./ask-mode.js";
 import { lastReads, stoppedByReader } from "./ask-apply.js";
 import { OFFERS_MAX, REFUSED_MAX, takesWords } from "./ask-pick.js";
 import { whyNothing } from "./ask-done.js";
-import { ruleOf } from "./ask-source-change.js";
+import { ruleOf, stoppedPlaces } from "./ask-source-change.js";
 import { countWords } from "./ask-find.js";
 import { parse } from "./ask.js";
 import { isBuildListed, loadAddedForPage } from "./source-lists.js";
@@ -98,7 +98,7 @@ export async function followPage(env, { r = null, search = null, universe, now }
         return { ...out, starting: p ? place(p) : null };
       }
       await loadAddedForPage(env);
-      for (const p of new Map((plan.picks ?? []).filter((o) => o.why === "muted" && o.of).map((o) => [o.of, o])).values()) out.stopped.push({ ...place(p), off: await stoppedByReader(db, p.of) });
+      for (const p of stoppedPlaces(plan)) out.stopped.push({ ...place(p), off: await stoppedByReader(db, p.of) });
       out.nothing = whyNothing(plan.nothing, extendMode(env) === "on" && !plan.nothing && rowsOf(await db.prepare(FOLLOW_SQL.tested).bind(search.request_id).all()).length);
     }
     return out;

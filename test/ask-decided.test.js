@@ -81,7 +81,7 @@ test("Stop while the second place is being switched on: it is not, and it is giv
   w.env.FEED.propose = async (a) => { const r = await propose(a); await w.change(id, "stop_source", {}, T + 3 * MIN); return r; };
   await w.apply(T + 3 * MIN);
   await w.apply(T + 4 * MIN);
-  assert.deepEqual([w.sources().map((s) => s.state), w.subs().filter((s) => s.status !== "removed")], [["stopped", "stopped"], []]);
+  assert.deepEqual([w.sources().map((s) => s.state), w.subs().filter((s) => s.status !== "removed")], [["stopped"], []]);
 });
 
 test("without a button the words are added and the second place starts, as asked", async () => {
@@ -239,7 +239,7 @@ test("a source of the list that the analyst has muted is not picked, nor another
   w.env.DB.exec(`INSERT INTO source_prefs (source_key, action, updated_at) VALUES ('${LISTED}', 'mute', '${iso(NOW)}')`);
   const id = await w.follow();
   await w.apply(NOW + MIN);
-  assert.deepEqual([w.plan(id).picks.map((p) => [p.n, p.state, p.why]), w.search(id).state, w.holders()], [[[1, "failed", "muted"]], "nothing", []]);
+  assert.deepEqual([w.plan(id).picks.map((p) => [p.n, p.state, p.why]), w.search(id).state, w.holders()], [[[1, "failed", "muted"], [2, "failed", "muted"]], "nothing", []]);
   const v = pickWorld({ read: (s) => (s.adapter === "rss" ? { ok: true, items: posts() } : { ok: false, reason: "probe_failed" }), add: () => ({ key: LISTED, result: "exists" }) });
   subscribe(v.feed, "a00", LISTED, { start_at: iso(NOW - 9 * DAY), subscribed_at: iso(NOW - 9 * DAY) });
   v.env.DB.exec(`INSERT INTO source_prefs (source_key, action, updated_at) VALUES ('${LISTED}', 'mute', '${iso(NOW)}');

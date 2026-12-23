@@ -7,7 +7,7 @@
 //   take_everything   without this request's words
 //   stop_source, resume_source   for all of the analyst's requests; the requests keep their grades and rules. Nothing but resume_source
 //                     starts it again. A request that follows nothing because its place is a stopped one has that button too: the
-//                     stop is lifted, and the next tick goes on with the place (ask-apply.js)
+//                     next tick goes on with that place (ask-apply.js). The stop of its own source is lifted, and no other's
 //   keep_source       the answer Keep to the question after 14 days (ask-follow.js)
 //   keep_rule, rule_off   a suggested rule starts, or goes
 // They work whatever ASK_EXTEND says, because a source that is on goes on under every value. One article has one search, so a request
@@ -147,17 +147,20 @@ async function stopSource(ctx, r, body) {
 const markGoes = (db, key) => db.prepare("DELETE FROM meta WHERE key = ?1").bind(`${STOP_KEY}${key}`);
 const unmute = async (ctx, key) => !(await mutedSources(ctx.env.DB)).has(key) || (await postSourcePrefs(ctx.env, { source_key: key, action: "normal" }, ctx.who)).status === 200;
 
-// The same button on a request that follows nothing because its place is a stopped one (its pick failed as muted, `of`: the source).
+// The places the analyst had stopped, as the page names them: of several that read the same, the first. again: a tap has started it.
+export const stoppedPlaces = (plan) => (plan.picks ?? []).filter((p) => p.why === "muted" || p.again).filter((p, i, all) => all.findIndex((o) => o.name === p.name && o.host === p.host) === i);
+// The same button on a request that follows nothing because of them. Only the place's own source is started again (its pick's key): where
+// another one on the website is the stopped one (of), that one stays stopped.
 async function followStopped(ctx, r, body, id) {
   const db = ctx.env.DB, x = await db.prepare("SELECT state, answer_json FROM ask_extend WHERE request_id = ?1").bind(id).first(), plan = parse(x?.answer_json), n = Number(body.place);
-  const its = (plan.picks ?? []).filter((p) => (p.why === "muted" && p.of) || p.again), p = body.place === undefined || body.place === "" ? (its.length === 1 ? its[0] : null) : its.find((o) => o.n === n);
+  const its = stoppedPlaces(plan), p = body.place === undefined || body.place === "" ? (its.length === 1 ? its[0] : null) : its.find((o) => o.n === n);
   if (!p) return refuse("this request follows no source", 409);
   if (p.again) return same;
   if (x.state !== "nothing") return refuse("this request follows no source", 409);
   if (extendMode(ctx.env) !== "on") return refuse("Zenith does not look for more like it just now", 409);
   await loadAdded(ctx.env);
-  if (await onHold(ctx.env, ctx.now) || !await unmute(ctx, p.of)) return LATER();
-  const key = p.of;
+  if (await onHold(ctx.env, ctx.now) || !await unmute(ctx, p.key)) return LATER();
+  const key = p.key;
   Object.assign(p, { state: "todo", again: 1 });
   for (const k of ["why", "of", "key", "first", "tries", "read", "busy"]) delete p[k];
   delete plan.nothing;
