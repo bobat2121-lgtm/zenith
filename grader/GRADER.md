@@ -72,9 +72,11 @@ above ends the whole run.
      "Driver lines" section in the Counterparty items step below.
    - **Earlier items:** before marking anything a duplicate or `already_covered`,
      run `node grader/zenith.mjs recent <TICKER> 14` and use only item_ids it shows
-     (or ids in the current claim) for `dup_of:`. For a newly opened defense challenge
-     (core.md 4.2.5) look back 60 days, across sources and tickers: `recent floor:new_challenge 60`,
-     then `recent <TICKER> 60`.
+     (or ids in the current claim) for `dup_of:`. For a newly opened defense challenge,
+     or a U.S. gauntlet that opens for entries or starts (core.md 4.2.5), look back 60 days, across
+     sources and tickers: `recent floor:new_challenge 60`, then `recent <TICKER> 60`. A gauntlet's
+     opening and its start are two milestones: a copy is a copy only of the same one. With no
+     start graded yet, the first report that the event is under way is the start.
    - **Other companies:** when an item names a customer, partner, competitor or
      acquirer, look it up with `grep -i -A5 "<name>" .zenith/rubric/peers.md` (do not
      read the whole file). A peer's own news counts for a covered company only
@@ -102,8 +104,10 @@ above ends the whole run.
      <TICKER>" means no grade for it. The bare `item_id` grade for the item's own
      ticker is still required: if that sheet's Driver lines do not cover the item,
      grade it by core.md section 9 as usual (`reason:out_of_scope`, 0-15). When the
-     item is a newly opened defense challenge or solicitation (core.md 4.2.5), that bare
-     grade takes `floor:new_challenge` instead, with or without a company named. When it
+     item is a newly opened defense challenge or solicitation, or a U.S. gauntlet for unmanned
+     or autonomous systems that opens for entries or starts (core.md 4.2.5), that bare
+     grade takes `floor:new_challenge` instead, with or without a company named, also when no
+     covered company sells that product line. When it
      reports a prize-challenge win by outside companies only (core.md 4.2.1, "Outside
      winners"), that bare grade takes `floor:unmanned_award` at 65; first check
      `recent floor:unmanned_award 60` for a copy under another ticker.
@@ -209,8 +213,11 @@ above ends the whole run.
    - **Earlier items:** before marking anything a duplicate, run
      `node grader/zenith.mjs aux-recent "<entity>" 14` and use only item_ids it shows
      (or ids in the current auxiliary claim) for `dup_of`. For a newly opened defense
-     challenge (aux.md section 3) look back 60 days, across sources and entities:
-     `aux-recent floor:new_challenge 60`, then `aux-recent "<office>" 60`.
+     challenge, or a U.S. gauntlet that opens for entries or starts (aux.md section 3), look back
+     60 days, across sources and entities: `aux-recent floor:new_challenge 60`, then
+     `aux-recent "<office>" 60`. A copy is a copy only of the same gauntlet milestone, its
+     opening or its start. With no start graded yet, the first report that the event is
+     under way is the start.
    - **Sources:** grade from the title and the excerpt. Open a URL only for a would-be
      Lead that lacks its deciding fact (aux.md section 7); do not search the web for
      auxiliary items.

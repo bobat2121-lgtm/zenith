@@ -315,8 +315,8 @@ export { parseFloors } from "./floors.js";
 // capped at 79 instead (section 8), so no floor is enforced for them.
 const NO_FLOOR_REASONS = ["stale", "off_entity", "duplicate", "already_covered", "late_repost"];
 const NO_FLOOR_FLAGS = ["late_first_sighting", "archive_burst"];
-// The floors a late_first_sighting keeps (core.md 4.2.5: a challenge still open when first seen). Every other floor
-// is unchecked with that flag. auxiliary.js reads the same list.
+// The floors a late_first_sighting keeps (core.md 4.2.5: a challenge still open, or a gauntlet still running, when
+// first seen). Every other floor is unchecked with that flag. auxiliary.js reads the same list.
 export const LATE_KEEPS_FLOOR = ["new_challenge"];
 export const lateKeepsFloor = (id, flags) => LATE_KEEPS_FLOOR.includes(id) && !flags.includes("archive_burst");
 // floor:investor_day needs the company's own words (core.md section 6).

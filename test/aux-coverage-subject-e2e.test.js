@@ -69,7 +69,7 @@ before(async () => {
   // post routes to a covered ticker: Coverage owns it, it is never stored here.
   insertNews(news, [
     { source_key: RIVAL, title: "NEURA Robotics sets Phase 3 evaluation dates", first_seen: iso(1 * HOUR) },
-    { source_key: "dronedominance", title: "Drone Dominance program office sets Phase 3 evaluation dates", first_seen: iso(0.5 * HOUR) },
+    { source_key: "dronedominance_lists", title: "Drone Dominance program office sets Phase 3 evaluation dates", first_seen: iso(0.5 * HOUR) },
   ]);
   server = await serveWorker(worker, env);
   cwd = mkdtempSync(join(tmpdir(), "zenith-aux-cs-e2e-"));
