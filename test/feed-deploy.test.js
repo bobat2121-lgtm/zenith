@@ -133,22 +133,25 @@ test("the commit: nothing uncommitted in the feed's code, on origin/main, and a 
   const put = (file, text) => writeFileSync(join(repo, ...file.split("/")), text);
   const save = (what) => { git("add", "-A"); git("commit", "-q", "-m", what); const c = git("rev-parse", "HEAD"); git("update-ref", "refs/remotes/origin/main", c); return c; };
   git("init", "-q");
-  mkdirSync(join(repo, "feed")); mkdirSync(join(repo, "scripts", "copy"), { recursive: true }); mkdirSync(join(repo, "worker", "src"), { recursive: true });
-  put("feed/x.js", "1"); put("scripts/copy/lanes.mjs", "1"); put("worker/src/terms.js", "1");
+  mkdirSync(join(repo, "feed")); mkdirSync(join(repo, "scripts", "copy"), { recursive: true });
+  put("feed/x.js", "1"); put("scripts/copy/lanes.mjs", "1");
   const source = gitSource(repo), first = save("one");
   assert.equal(source.commit(), first);
-  put("notes.md", "1"); put("worker/src/other.js", "1");
+  put("notes.md", "1");
   assert.equal(source.commit(), first, "a change elsewhere is not the feed's");
   save("two");
   assert.equal(source.changedSince(first.slice(0, 12)), false);
-  let last = first;
-  for (const [file, why] of [["scripts/copy/lanes.mjs", "the lanes are in the bundle"], ["worker/src/terms.js", "the matcher is in the bundle"]]) {
-    put(file, "2");
-    assert.throws(() => source.commit(), /not committed/);
-    const next = save(file);
-    assert.equal(source.changedSince(last), true, why);
-    last = next;
-  }
+  put("scripts/copy/lanes.mjs", "2");
+  assert.throws(() => source.commit(), /not committed/);
+  save("three");
+  assert.equal(source.changedSince(first), true, "the lanes are in the bundle");
+  // So is the word matcher, which the feed shares with the copies.
+  const third = git("rev-parse", "HEAD");
+  mkdirSync(join(repo, "worker", "src"), { recursive: true });
+  put("worker/src/terms.js", "1");
+  assert.throws(() => source.commit(), /not committed/);
+  save("matcher");
+  assert.equal(source.changedSince(third), true);
   assert.throws(() => source.changedSince("0".repeat(12)), /not known here/);
   git("commit", "-q", "--allow-empty", "-m", "four");
   assert.throws(() => source.commit(), /not on origin\/main/);

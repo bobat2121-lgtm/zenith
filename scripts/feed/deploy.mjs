@@ -1,7 +1,7 @@
 // Deploys zenith-feed (feed/), the Worker that hands every copy its own rows.
 //   node scripts/feed/deploy.mjs [--test-copies-only] [--apply]
 // Without --apply it prints the commands and runs nothing. With it, in this order:
-//   1. the feed's code (PARTS) holds no uncommitted change, and the commit is on origin/main (git fetch first);
+//   1. feed/ and what its bundle takes from elsewhere hold no uncommitted change, and the commit is on origin/main (git fetch first);
 //   2. the live version is noted;
 //   3. feed/migrations are applied to zenith-feed-db;
 //   4. wrangler deploy, with a tag that names the commit and TEST_COPIES_ONLY given on the command line, "on" with the flag
@@ -35,7 +35,7 @@ export const gitSource = (repo = REPO) => {
   const git = (...a) => execFileSync("git", ["-C", repo, ...a], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
   return {
     commit() {
-      if (git("status", "--porcelain", "--", ...PARTS)) throw new Stop("the code of the feed has changes that are not committed");
+      if (git("status", "--porcelain", "--", ...PARTS)) throw new Stop("feed/ or a file it uses has changes that are not committed");
       const commit = git("rev-parse", "HEAD");
       requireOnMain(commit, repo);
       return commit;

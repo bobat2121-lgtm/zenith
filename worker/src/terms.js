@@ -1,5 +1,5 @@
-// The words (terms) of a source: which of its rows are taken. One match is enough. The feed tests a subscription with
-// them (feed/src/terms.js) and a private copy its own requests, so every change here changes the feed as well.
+// The words (terms) of a source: which of its rows a copy gets. One match is enough. The feed tests a subscription's
+// words with this code (feed/src/terms.js re-exports it), and a copy the words of a source it added (source-lists.js).
 //
 // Term and text are brought to one form, and a term matches there as whole words, with an optional s or es at its end:
 //   &amp; is &; compatibility forms, accents and capitals make no difference; soft hyphens and apostrophes are deleted;

@@ -221,8 +221,8 @@ any of it: with `FEED_PULL` unset there is no statement, request or log line.
   id, the copy guard's ok and a sealed `copy_identity` row in the mirror. It stops after 10 seconds a call and 20 a
   run, and ingest goes ahead whatever happened. `mirror_meta` holds `feed_last_ok_at` and `feed_last_error` (a time and
   one word: `refused`, `timeout`, `feed_error`, `bad_answer`, `write_failed`, `no_feed`, `no_token`, `pair_gap`, `hold`),
-  and `sources_unknown`, how many followed sources this build's catalog does not list: anything above 0 means a build
-  is missing, and Coverage passes those sources' rows for good. Both ticks run it first, before ingest. A copy's
+  and `sources_unknown`, how many followed sources this build's catalog does not list, paused ones aside: anything above
+  0 means a build is missing, and Coverage passes those sources' rows for good. Both ticks run it first, before ingest. A copy's
   `GET /v1/ops` carries them under `feed`, which `smoke.mjs` checks; the main Worker's answer has no such key.
 - **Deploying the feed**: `node scripts/feed/deploy.mjs [--test-copies-only] [--apply]` applies `feed/migrations`, deploys
   `feed/` from a commit on `origin/main`, prints the version before and after and compares the live bindings and setting
