@@ -227,16 +227,60 @@ export async function sha256Hex(s) {
   return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-// 1 when the folded text names the watch: its display name, an alias, or (as a whole word) its ticker.
-export function entityOk(text, w) {
+// The legal ending of a company name ("Testco, Inc.", "Testco & Co., Ltd."). Words that are part of the name
+// (Holdings, Group, Technologies) are not endings.
+const LEGAL_END_RE = new RegExp(String.raw`[\s,]+(?:(?:&|and)\s+)?(?:inc(?:orporated)?|(?:public benefit )?corp(?:oration)?|co(?:mpany)?|ltd|limited`
+  + String.raw`|p\.?l\.?c|p\.?b\.?c|l\.?l\.?c|l\.?l?\.?p|n\.?v|b\.?v|s\.?a\.?(?:b\.?)?(?:\s+de\s+c\.?v)?|s\.?a\.?s|s\.?p\.?a|s\.?e|a\.?g|gmbh|kgaa|ab|asa|a/?s|oyj?|pty)\.?$`, "i");
+function dropLegalEnd(s) {
+  for (let was = null; was !== s;) { was = s; s = s.replace(LEGAL_END_RE, ""); }
+  return s;
+}
+export const SHORT_NAME_MIN = 4;
+// The name without its legal ending ("Testco"), or null when it has none or fewer than SHORT_NAME_MIN letters and digits are left.
+export function shortName(name) {
+  const full = foldText(String(name || ""), { lower: false })?.C || "";
+  const s = dropLegalEnd(full);
+  return s !== full && (s.match(/[\p{L}\p{N}]/gu) || []).length >= SHORT_NAME_MIN ? s : null;
+}
+// The short name as whole words in text (folded, case kept), in any case but all lower case: "Target" the company, not
+// "our target" (unless the name itself is written so).
+function namesShort(text, short) {
+  const re = new RegExp(`(?<![\\p{L}\\p{N}])${escapeRe(short)}(?![\\p{L}\\p{N}])`, "giu");
+  for (const [m] of text.matchAll(re)) if (m !== m.toLowerCase() || short === short.toLowerCase()) return true;
+  return false;
+}
+// The company a page's title is about, folded: what stands before "(", "Q1".."Q4" or "Earnings" -> [as written, without its legal ending].
+const TITLE_MAX = 300;   // a page's title is third-party text of any length; its company stands at the start
+function titleNames(title) {
+  const s = (foldText(String(title || "").slice(0, TITLE_MAX))?.C || "").split(/\(|\bq[1-4]\b|\bearnings\b/, 1)[0].replace(/[\s,:|-]+$/, "");
+  return s ? [s, dropLegalEnd(s)] : [];
+}
+// 1 when the folded text names the watch: its display name, an alias, or (as a whole word) its ticker. Speakers seldom
+// say the full name, so the page's own <title> counts too:
+//   tickerOk (the title was checked to carry the watch's ticker): a name anywhere in the title, or a name without its
+//   legal ending in the title or the text. The title's parentheses are left out, so "Otherco (TST)" alone names nobody.
+//   Otherwise: the company the title is about must be the watch's, each with or without its legal ending, so
+//   "Testco Robotics" is not Testco PBC, and a page of another company that only mentions Testco is not its call.
+export function entityOk(text, w, { title = null, tickerOk = false } = {}) {
   const T = foldText(String(text || ""))?.C;
   if (!T) return 0;
-  for (const n of [w?.display_name, ...(w?.aliases || [])]) {
-    const N = foldText(String(n || ""))?.C;
-    if (N && N.length >= 2 && T.includes(N)) return 1;
-  }
+  const names = [w?.display_name, ...(w?.aliases || [])];
+  const full = names.map((n) => foldText(String(n || ""))?.C).filter((n) => n && n.length >= 2);
+  if (full.some((n) => T.includes(n))) return 1;
   const t = foldText(String(w?.ticker || ""))?.C;
   if (t && new RegExp(`(?:^|[^\\p{L}\\p{N}])${escapeRe(t)}(?:$|[^\\p{L}\\p{N}])`, "u").test(T)) return 1;
+  const shorts = names.map(shortName).filter(Boolean);
+  if (!tickerOk) {
+    const known = [...full, ...shorts.map((n) => n.toLowerCase())];
+    return titleNames(title).some((n) => known.includes(n)) ? 1 : 0;
+  }
+  const head = String(title || "").replace(/\([^()]*\)/g, " ");
+  const H = foldText(head)?.C || "";
+  if (full.some((n) => H.includes(n))) return 1;
+  if (shorts.length) for (const s of [head, text]) {
+    const C = foldText(String(s), { lower: false })?.C || "";
+    if (shorts.some((n) => namesShort(C, n))) return 1;
+  }
   return 0;
 }
 // Code points and UTF-8 bytes of a stored body.

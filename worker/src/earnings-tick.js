@@ -41,7 +41,7 @@ import { classifyItem, parsePeriod, parseCallTime, callAtOn, watchIndex, matchWa
 import { HOSTS, fetchCapped, ownHost, hostOf, exhibitsFromIndex, earningsHtmlText, capText, REMARKS_RE, hostOpen, robotsAllowed, releaseHosts,
   hostGet, isBlock, suffixHit, NEVER_AUTO, pasteUrlCheck, pasteHopProblem, ROBOTS_MAX_BYTES } from "./earnings-net.js";
 import { SA_HOST, SA_TERMS_URL, SA_TEXT_TITLE, slugOf, indexUrl, mainSlice, pageHeader, parseTranscriptPage, pasteSlice, periodWritten,
-  dateWritten } from "./earnings-sources.js";
+  dateWritten, titleTickers, pastedCallOk } from "./earnings-sources.js";
 import { planPoll, afterIndex, afterPage, probeDue, probeStatus, waitAt, isCoverage, auxHourReserve, PROBE_PER_TICK, FAST_UNTIL_HOURS } from "./earnings-poll.js";
 import * as S from "./earnings-store.js";
 import { fireStage, owesFire } from "./earnings-fire.js";
@@ -382,8 +382,9 @@ async function fetchRemarks(env, ctx, rows) {
 //   CONTACT_EMAIL: no_contact), the tick's SEC budget, and the SEC lease (a paste waits while an admin refresh holds it).
 //   Text: a Stock Analysis transcript page through its parser; any other page from its <main>, else <article>,
 //   else the whole page (text only: nothing in the page is run or followed). Accepted from PASTE_MIN_CHARS
-//   characters when it names the company (entityOk) and the event's period (FY..Q.. keys) or date (R.../N...
-//   keys) in its first 6,000 characters. Stored in earnings_texts only (source owner_url; trust issuer only for
+//   characters when it names the company (entityOk, the page's title included) and the event's period (FY..Q.. keys) or
+//   date (R.../N... keys) in its first 6,000 characters; for a date key, an owner's link to a Stock Analysis page headed
+//   "Earnings Call:" is also accepted when its date is near the release's (pastedCallOk). Stored in earnings_texts only (source owner_url; trust issuer only for
 //   remarks on one of the watch's own hosts); the event moves to transcript_found.
 // Values: stored | duplicate | too_short | rejected_entity | rejected_period | header_mismatch | robots_disallowed |
 // robots_unreadable | host_paused | denylisted | no_contact | not_released | redirect_other_host | refused | too_large |
@@ -500,10 +501,12 @@ async function pasteOne(env, ctx, p) {
   if (page.status !== "ok") return { value: pageValue(page), fetched: true };
   const finalUrl = page.finalUrl && page.finalUrl.length <= 2000 ? page.finalUrl : url;
   const head = pageHeader(page.html);
-  let t, title, scan;
+  let t, title, scan, tickerOk = false;
   if (host === SA_HOST) {
-    const pp = parseTranscriptPage(page.html, { ticker: w.ticker || null, label: head.h1, date: head.date });
+    const ticker = titleTickers(w);
+    const pp = parseTranscriptPage(page.html, { ticker, label: head.h1, date: head.date });
     if (pp.status === "rejected") return { value: "header_mismatch", url: finalUrl, fetched: true };
+    tickerOk = ticker.length > 0;
     t = capText(pp.text);
     title = SA_TEXT_TITLE;
     scan = `${head.h1}\n${head.date || ""}\n${t.text}`;
@@ -513,8 +516,10 @@ async function pasteOne(env, ctx, p) {
     scan = `${head.title}\n${t.text}`;
   }
   if (t.chars < PASTE_MIN_CHARS) return { value: "too_short", url: finalUrl, fetched: true };
-  if (!S.entityOk(t.text, w)) return { value: "rejected_entity", url: finalUrl, fetched: true };
-  if (!pastePeriodOk(scan, p, ctx)) return { value: "rejected_period", url: finalUrl, fetched: true };
+  if (!S.entityOk(t.text, w, { title: head.title, tickerOk })) return { value: "rejected_entity", url: finalUrl, fetched: true };
+  // The owner's own link to a call of this site, for an event keyed by its filing date: the call may be some days earlier.
+  const callOk = owner && host === SA_HOST && pastedCallOk({ label: head.h1, date: head.date }, p);
+  if (!callOk && !pastePeriodOk(scan, p, ctx)) return { value: "rejected_period", url: finalUrl, fetched: true };
   const kind = p.kind === "remarks" ? "remarks" : "transcript";
   const sha = await S.sha256Hex(t.text);
   if (await env.DB.prepare(S.TEXT_BY_SHA_SQL).bind(p.event_id, kind, sha).first()) return { value: "duplicate", url: finalUrl, fetched: true };
