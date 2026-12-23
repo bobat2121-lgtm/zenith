@@ -214,12 +214,13 @@ any of it: with `FEED_PULL` unset there is no statement, request or log line.
   one word: `refused`, `timeout`, `feed_error`, `bad_answer`, `write_failed`, `no_feed`, `no_token`, `pair_gap`, `hold`),
   and `sources_unknown`, how many followed sources this build's catalog does not list: anything above 0 means a build
   is missing, and Coverage passes those sources' rows for good. Both ticks run it first, before ingest. A copy's
-  `GET /v1/ops` carries the three under `feed`, which `smoke.mjs` checks; the main Worker's answer has no such key.
+  `GET /v1/ops` carries them under `feed`, which `smoke.mjs` checks; the main Worker's answer has no such key.
 - **Deploying the feed**: `node scripts/feed/deploy.mjs [--test-copies-only] [--apply]` applies `feed/migrations`, deploys
   `feed/` from a commit on `origin/main`, prints the version before and after and compares the live bindings and setting
   with what was asked. The pool's Worker must be live first, and the feed before any copy. A changed feed goes out with
   `--test-copies-only`, is checked on the two test copies, and goes out again from the same code without the flag, which
-  ends by checking that the hold is off.
+  ends by checking that the hold is off. While it stands, `publish.mjs` and `add-analyst.mjs` stop for an analyst's copy
+  and run for the two test copies.
 - **Hold** (`TEST_COPIES_ONLY=on` on the feed): only the test copies `a00` and `a99` read; every other copy gets its id and
   the word hold, before any row is read. Such a copy stores no news and moves no position, so nothing is lost: it all
   comes after. It keeps `feed_hold_since`, and for up to 60 minutes it still stamps `feed_last_ok_at` and counts no

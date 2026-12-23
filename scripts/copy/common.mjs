@@ -406,17 +406,6 @@ export function liveVersion(wrangler, config) {
   return versions[0].version_id;
 }
 
-// Stops when the feed does not run yet, or serves the test copies only (its variable TEST_COPIES_ONLY, on while a changed
-// feed is checked): an analyst's copy would then be loaded or changed without getting its news.
-export function requireFeedOpen(wrangler, copy) {
-  const version = liveVersion(wrangler, { worker: FEED.service });
-  if (version === undefined) return; // without apply
-  if (version === null) throw new Stop(`${FEED.service} does not run yet: deploy it first`);
-  if (TEST_COPIES.includes(copy)) return;
-  const bindings = jsonOf(wrangler(["versions", "view", version, "--name", FEED.service, "--json"]))?.resources?.bindings ?? [];
-  if (bindings.some((b) => b.name === "TEST_COPIES_ONLY" && String(b.text ?? "").trim().toLowerCase() === "on")) throw new Stop("the feed serves the test copies only at the moment: finish its check first, then run this again");
-}
-
 // What differs between the live version and the build: variables by name and value, secrets by name, and the
 // bindings, which must be exactly DB, NEWS and FEED. notes: what is missing but waits for the owner.
 export function compareLive(wrangler, version, { copy, config, vars, list }) {

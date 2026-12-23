@@ -10,9 +10,10 @@
 //      feed/wrangler.toml.
 //
 // A changed feed takes two runs. First with --test-copies-only: the test copies a00 and a99 read through the new code and
-// every other copy is told to wait (worker/src/feed-pull.js; no alarm for an hour, nothing lost). Check the two, then run
-// it again without the flag: it refuses a feed whose code changed since the check. The way back from either: wrangler
-// rollback to the version printed as "before", which carries its own setting.
+// every other copy is told to wait (worker/src/feed-pull.js; no alarm for an hour, nothing lost), and publish.mjs and
+// add-analyst.mjs stop for it. Check the two, then run it again without the flag: it refuses a feed whose code changed
+// since the check. The way back from either: wrangler rollback to the version printed as "before", which carries its own
+// setting.
 //
 // The pool's Worker (news-monitor-pool) must be live with its PoolRegistry before the first deploy, and this one before
 // any copy: Cloudflare refuses a binding to a Worker that does not exist. Before the first run with the flag, every copy
@@ -21,7 +22,7 @@ import { randomBytes } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { FEED, REPO, Stop, fence, jsonOf, mainValues, parseArgs, runCommand, runScript, scrub } from "../copy/common.mjs";
+import { FEED, REPO, Stop, TEST_COPIES, fence, jsonOf, mainValues, parseArgs, runCommand, runScript, scrub } from "../copy/common.mjs";
 import { requireOnMain } from "../copy/deploy.mjs";
 
 export const FEED_DB = "zenith-feed-db";
@@ -61,7 +62,7 @@ function wranglerOf(io, cwd) {
 
 // The feed that runs now: { version, commit (its first 12 characters, or null), hold, bindings }; null before the first
 // deploy, undefined without apply. hold: only the test copies are served. wrangler(args, { mayFail }) is any runner of
-// common.mjs's kind, so a script that must not run during a hold can ask with its own.
+// common.mjs's kind.
 export function liveFeed(wrangler) {
   const r = wrangler(["deployments", "status", "--name", FEED.service, "--json"], { mayFail: true });
   if (r === null) return undefined;
@@ -77,6 +78,15 @@ export function liveFeed(wrangler) {
   if (!Array.isArray(bindings)) throw new Stop("cannot read what the feed's live version holds");
   return { version, commit: /^[0-9a-f]{12}(?=-)/.exec(v.annotations?.["workers/tag"] ?? "")?.[0] ?? null,
     hold: String(bindings.find((b) => b.name === SWITCH)?.text ?? "").trim().toLowerCase() === "on", bindings };
+}
+
+// Stops when the feed does not run yet, or serves the test copies only: an analyst's copy would then be loaded or changed
+// without getting its news. publish.mjs and add-analyst.mjs ask this with the copy's own Wrangler.
+export function requireFeedOpen(wrangler, copy) {
+  const live = liveFeed(wrangler);
+  if (live === undefined) return; // without apply
+  if (live === null) throw new Stop(`${FEED.service} does not run yet: deploy it first (scripts/feed/deploy.mjs)`);
+  if (live.hold && !TEST_COPIES.includes(copy)) throw new Stop("the feed serves the test copies only at the moment: finish its check first (scripts/feed/deploy.mjs without --test-copies-only), then run this again");
 }
 
 // What the live version's bindings lack or have too much, against feed/wrangler.toml and the setting asked for.

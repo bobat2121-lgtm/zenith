@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { pull, SQL, PAGE_ROWS, PAGE_CHARS } from "../feed/src/pull.js";
 import { TEST_COPIES } from "../feed/src/auth.js";
-import { TEST_COPIES as LIVE_TEST_COPIES } from "../scripts/copy/isolation-live.mjs";
+import { TEST_COPIES as SCRIPT_TEST_COPIES } from "../scripts/copy/common.mjs";
 import { feedEnv, subscribe, setStatus, addRow, seedAt, health, ask, tap, changes, quiet, iso, DAY, TOKENS } from "./helpers/feed.js";
 
 const NOW = Date.now();
@@ -277,7 +277,7 @@ test("a failure leaves as one fixed word: no SQL, source or token in the error o
 });
 
 test("TEST_COPIES_ONLY: a copy that is not a test copy gets its id and the word, before any of its rows is read; the test copies read on", async () => {
-  assert.deepEqual([...TEST_COPIES].sort(), [...LIVE_TEST_COPIES].sort());
+  assert.deepEqual([...TEST_COPIES].sort(), [...SCRIPT_TEST_COPIES].sort());
   const env = feedEnv({ copies: ["a00", "a99", "a77"] }), key = "src_one000000001";
   for (const c of ["a00", "a99", "a77"]) subscribe(env, c, key);
   seedAt(env, key, ago(60));

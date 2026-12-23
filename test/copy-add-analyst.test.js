@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { REPO, freeMinute, jsonText, openCopy } from "../scripts/copy/common.mjs";
 import { addAnalyst, main } from "../scripts/copy/add-analyst.mjs";
 import { publish } from "../scripts/copy/publish.mjs";
+import { deployFeed } from "../scripts/feed/deploy.mjs";
 import { OPS_DB, deployOps } from "../scripts/ops/build.mjs";
 import { COMMIT, besideCopies, buildStep, cloud, ioFor, repo } from "./helpers/copy-cloud.js";
 import { SHARED, dropTemp, editJson, tempDir } from "./helpers/copies.js";
@@ -201,6 +202,24 @@ test("an analyst's copy waits while the feed serves the test copies only; a new 
   assert.equal(freeMinute(next), 1, "all taken: the fewest");
   beside("a13", 1);
   assert.equal(freeMinute(next), 2);
+});
+
+test("a changed feed: what the feed's own deploy sets is what both commands ask; a test copy runs meanwhile, an analyst's waits for the second deploy", async () => {
+  const source = { commit: () => COMMIT, changedSince: () => false }, wait = /test copies only at the moment: finish its check first \(scripts\/feed\/deploy\.mjs without --test-copies-only\)/;
+  const t = place("a00");
+  deployFeed(t.io(), { testCopiesOnly: true, source });
+  await t.go();
+  assert.equal(followed(t), 11);
+
+  const o = place("a07");
+  deployFeed(o.io(), { testCopiesOnly: true, source });
+  await assert.rejects(o.go(), wait);
+  deployFeed(o.io(), { source });
+  await o.go();
+  assert.deepEqual([followed(o), o.c.uploads], [11, 1]);
+  deployFeed(o.io(), { testCopiesOnly: true, source });
+  await assert.rejects(publish(openCopy({ copy: "a07", folder: o.folder }), o.io(), o.options), wait);
+  assert.deepEqual([o.c.uploads, o.c.feeds], [1, 3]);
 });
 
 test("the command's words", async () => {

@@ -30,13 +30,14 @@
 // complete is not done again, except from grading, which a test copy goes through before each test.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { REPO, Stop, TEST_COPIES, WRANGLER, d1, dbNames, freeMinute, graderEnv, jsonOf, jsonText, listFiles, openCopy, openFolder, parseArgs, requireFeedOpen, runScript, sha256, workerName, wranglerFor } from "./common.mjs";
+import { REPO, Stop, TEST_COPIES, WRANGLER, d1, dbNames, freeMinute, graderEnv, jsonOf, jsonText, listFiles, openCopy, openFolder, parseArgs, runScript, sha256, workerName, wranglerFor } from "./common.mjs";
 import { buildFromCommit } from "./build.mjs";
 import { firstDeploy, prepare, saveConfig } from "./create.mjs";
 import { writeSources } from "./gen-sources.mjs";
 import { NEWS_MONITOR, admitToPool } from "./pool.mjs";
 import { admitToFeed, compareSets, lastPack, publish, savePack, setOf } from "./publish.mjs";
 import { smokeCopy, smokeUntil } from "./smoke.mjs";
+import { requireFeedOpen } from "../feed/deploy.mjs";
 import { OPS_DB, deployOps, openOps } from "../ops/build.mjs";
 
 const FIRST_NEWS_MINUTES = 25;

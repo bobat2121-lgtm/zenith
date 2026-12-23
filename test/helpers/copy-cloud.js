@@ -5,6 +5,8 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { buildCopy } from "../../scripts/copy/build.mjs";
+import { REPO } from "../../scripts/copy/common.mjs";
+import { FEED_DB } from "../../scripts/feed/deploy.mjs";
 import { FakeD1 } from "./worker-env.js";
 import { copyFolder, editJson, tempDir, varsOf, worktreeFiles } from "./copies.js";
 
@@ -22,9 +24,9 @@ export const uuid = (n) => `11111111-2222-4333-8444-${String(n).padStart(12, "0"
 
 // Cloudflare and Wrangler in memory. faults: { name of a command: result or function } to break one. c.live is the running
 // version of the Worker that was deployed last, c.lives each one's; c.services: { name: bindings } of Workers that were
-// there before; c.ops counts the deploys of zenith-ops.
+// there before, c.feeds the deploys of zenith-feed among them; c.ops counts the deploys of zenith-ops.
 export function cloud({ faults = {} } = {}) {
-  const c = { dbs: new Map(), versions: [], lives: {}, services: {}, secrets: {}, calls: [], uploads: 0, triggers: 0, ops: 0,
+  const c = { dbs: new Map(), versions: [], lives: {}, services: {}, secrets: {}, calls: [], uploads: 0, triggers: 0, ops: 0, feeds: 0,
     get live() { return c.lives[c.versions.at(-1)?.worker] ?? null; }, set live(id) { c.lives[c.versions.at(-1).worker] = id; } };
   let n = 0;
   const ok = (v) => ({ status: 0, stdout: typeof v === "string" ? v : JSON.stringify(v), stderr: "" });
@@ -53,8 +55,8 @@ export function cloud({ faults = {} } = {}) {
       for (const f of readdirSync(dir).sort()) if (!done.has(f)) { d.db.exec(readFileSync(join(dir, f), "utf8")); d.db.db.prepare("INSERT INTO d1_migrations (name) VALUES (?)").run(f); }
       return ok("applied");
     },
-    "deployments status": (args) => { const name = opt(args, "--name"), id = c.services[name] ? `v-${name}` : c.lives[name]; return id ? ok({ versions: [{ version_id: id, percentage: 100 }] }) : bad("This Worker does not exist on your account. [code: 10007]"); },
-    "versions view": (args) => ok(args[2].startsWith("v-") ? { id: args[2], resources: { bindings: c.services[args[2].slice(2)] } } : viewOf(c.versions.find((v) => v.id === args[2]))),
+    "deployments status": (args) => { const name = opt(args, "--name"), id = c.services[name] ? `v-${name}.${c.feeds}` : c.lives[name]; return id ? ok({ versions: [{ version_id: id, percentage: 100 }] }) : bad("This Worker does not exist on your account. [code: 10007]"); },
+    "versions view": (args) => ok(args[2].startsWith("v-") ? { id: args[2], resources: { bindings: c.services[/^v-([^.]+)/.exec(args[2])[1]] } } : viewOf(c.versions.find((v) => v.id === args[2]))),
     "secret list": () => ok(Object.keys(c.secrets).map((name) => ({ name, type: "secret_text" }))),
     "upload": (args, cwd) => {
       if (args.includes("--secrets-file")) c.sent = opt(args, "--secrets-file");
@@ -66,7 +68,15 @@ export function cloud({ faults = {} } = {}) {
       return v;
     },
     "deploy": (args, cwd) => {
-      if (/^name = "zenith-ops"$/m.test(readFileSync(join(cwd, "wrangler.toml"), "utf8"))) { c.ops++; return ok("Uploaded"); }
+      const toml = readFileSync(join(cwd, "wrangler.toml"), "utf8");
+      if (/^name = "zenith-ops"$/m.test(toml)) { c.ops++; return ok("Uploaded"); }
+      if (/^name = "zenith-feed"$/m.test(toml)) {
+        const part = (re, type) => [...toml.matchAll(re)].map((m) => ({ type, ...m.groups })), [name, text] = opt(args, "--var").split(":");
+        c.feeds++;
+        c.services["zenith-feed"] = [{ type: "plain_text", name, text }, ...part(/^binding = "(?<name>.+)"\r?\ndatabase_name = .+\r?\ndatabase_id = "(?<id>.+)"$/gm, "d1"),
+          ...part(/^binding = "(?<name>.+)"\r?\nservice = "(?<service>.+)"\r?\nentrypoint = "(?<entrypoint>.+)"$/gm, "service")];
+        return ok("Uploaded");
+      }
       c.live = c.handlers.upload(args, cwd).id;
       c.triggers++;
       return ok(`Uploaded\n  https://${c.versions.at(-1).worker}.example.workers.dev\n`);
@@ -125,10 +135,10 @@ export function poolCheckout() {
 // Adds both databases and the running feed to a cloud. hold: the feed serves the test copies only.
 // -> { newsMonitor, feedConfig, pool, feed }: what the scripts are given, and the two databases.
 export function besideCopies(c, { hold = false, newsMonitor = poolCheckout(), poolSql = "CREATE TABLE pool_sources (key TEXT PRIMARY KEY, insider_buys INTEGER)" } = {}) {
-  c.newDb("news-pool-db"); c.newDb("zenith-feed-db");
-  const pool = c.dbs.get("news-pool-db").db, feed = c.dbs.get("zenith-feed-db").db;
+  c.newDb("news-pool-db"); c.newDb(FEED_DB);
+  const pool = c.dbs.get("news-pool-db").db, feed = c.dbs.get(FEED_DB).db;
   pool.exec(poolSql);
-  feed.exec(readFileSync(new URL("../../feed/migrations/0001_feed.sql", import.meta.url), "utf8"));
+  c.handlers["d1 migrations"](["d1", "migrations", "apply", FEED_DB], join(REPO, "feed"));
   c.services["zenith-feed"] = hold ? [{ type: "plain_text", name: "TEST_COPIES_ONLY", text: "on" }] : [];
   const feedConfig = join(tempDir("zenith-feed-"), "wrangler.toml");
   writeFileSync(feedConfig, `name = "zenith-feed"\ndatabase_id = "${uuid(77)}"\n`);

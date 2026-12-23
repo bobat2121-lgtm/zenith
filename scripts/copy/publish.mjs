@@ -18,12 +18,13 @@
 // pool, and neither the pool nor the feed learns of them.
 import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { REPO, Stop, listFiles, openCopy, parseArgs, requireFeedOpen, runCommand, runScript, sha256, wranglerFor } from "./common.mjs";
+import { REPO, Stop, listFiles, openCopy, parseArgs, runCommand, runScript, sha256, wranglerFor } from "./common.mjs";
 import { PACK, buildFromCommit } from "./build.mjs";
 import { buildSources, keyAccountsOf, writeSources } from "./gen-sources.mjs";
 import { sourceKey } from "./source-key.mjs";
 import { deploy } from "./deploy.mjs";
 import { checkDeployed, main as feedAdmit } from "./feed-admit.mjs";
+import { requireFeedOpen } from "../feed/deploy.mjs";
 import { readDeploys } from "./rollback.mjs";
 import { NEWS_MONITOR, admitToPool } from "./pool.mjs";
 import { smokeCopy, smokeUntil } from "./smoke.mjs";
