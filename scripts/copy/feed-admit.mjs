@@ -19,8 +19,9 @@
 //   - a source it asked for itself that is now on the list becomes the list's own, and is on, also when the copy had
 //     paused or removed it: every source of the list is read, and one its reader does not want is muted in the copy;
 //   - a source marked whole (whole_at) gets no words from the list: the copy takes everything and tests its own words.
-// A copy that is off stays off; only its token hash is updated. Subscriptions the feed holds and the file does not are counted, never changed, unless --remove-missing is
-// given; that never touches a source the copy asked for itself. A stale file can therefore switch nothing off unseen.
+// A copy that is off stays off; only its token hash is updated. Subscriptions the feed holds and the file does not are
+// counted, never changed, unless --remove-missing is given; that never touches a source the copy asked for itself. A
+// stale file can therefore switch nothing off unseen.
 // --restore-removed is the way back: it makes the removed onboarding sources the file lists active again, with their
 // old dates, and the copy still holds its position in each, so what the pool collected meanwhile arrives too. Without
 // --apply, each of the two flags reads the live feed and prints how many rows it would change, so only the

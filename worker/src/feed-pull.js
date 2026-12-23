@@ -10,10 +10,10 @@
 //
 // One run: at most PAGES_MAX pages, CALL_MS a call and RUN_MS in all, then ingest goes ahead whatever happened; the
 // next minute continues. Each page is one batch (its rows, the changed source and health rows, the positions), so a
-// crash leaves either all of a page or none of it. A position goes back by a rewind only (below), and pool_id is unique in the mirror, so
-// asking again for rows already stored adds nothing. An answer that comes after its time is dropped, never written.
-// A failure leaves feed_last_ok_at alone and writes feed_last_error ("<time> <word>", one fixed word), so silence
-// shows. feedPull never throws.
+// crash leaves either all of a page or none of it. A position goes back by a rewind only (below), and pool_id is
+// unique in the mirror, so asking again for rows already stored adds nothing. An answer that comes after its time is
+// dropped, never written. A failure leaves feed_last_ok_at alone and writes feed_last_error ("<time> <word>", one
+// fixed word), so silence shows. feedPull never throws.
 //
 // Hold: while a changed feed is being checked it answers { copy, hold: true }. Nothing of the news moves, and only
 // feed_hold_since is kept, the time of the first such answer, until the next whole page clears it. For HOLD_MS from then
