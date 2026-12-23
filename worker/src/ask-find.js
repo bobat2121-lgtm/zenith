@@ -1,5 +1,5 @@
-// Finds the places where a sent article could be followed from, and has each one read once. A module: nothing calls it
-// from a tick or a page yet. It asks nothing of Claude and switches no source on.
+// Finds the places where a sent article could be followed from, and has each one read once. Called by the tick's search
+// (ask-extend.js), with ASK_EXTEND on only. It asks nothing of Claude and switches no source on.
 //
 //   findPlaces   from the article's own page to at most PLACES_MAX places, at most PER_WEBSITE on one website, in this order:
 //                  original   where a syndicated copy came from
@@ -30,7 +30,7 @@ import { entityFor } from "./ask.js";
 import { decodeEntities } from "./earnings-sources.js";
 import { registrableDomain, safeHttpsUrl } from "./rec-meta.js";
 import { WIRE_HOSTS, feedUrl, probeFetch, robotsAllows } from "./rec-probes.js";
-import { canonUrl } from "./story.js";
+import { canonUrl, shortAddress } from "./story.js";
 import { formOf, termsOf } from "./terms.js";
 
 export const PLACES_MAX = 8;
@@ -40,8 +40,13 @@ export const POSTS_MAX = 100;
 export const POST_TEXT_CHARS = 2000;
 export const WORDS_MAX = 40;
 export const BUSY_A_DAY = 20;        // more posts a day than this is a busy place
-const ADDRESSES_MAX = 5000, ADDRESSES_BYTES = 500_000;
-const TITLE_CHARS = 300, NAME_CHARS = 80;
+export const ENDPOINT_CHARS = 2000;  // a longer address is no place
+// What one place may fill of its row: the database refuses a row over 2 MB, and a request whose row is refused would never
+// end. The rest of the row (headlines, words, the place) adds at most 0.3 MB.
+export const POSTS_BYTES = 900_000;
+const ADDRESSES_MAX = 1000;          // each at most ADDRESS_BYTES long (story.js); the pool gives 500
+const CONFIG_BYTES = 10_000;
+const TITLE_CHARS = 300, NAME_CHARS = 80, DATE_CHARS = 40;
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
 export const WEEK_MS = 7 * DAY;
 const TEST_MS = 50_000;              // the feed gives up after 45 seconds
@@ -112,7 +117,7 @@ const known = (list, host) => list.includes(site(host)) || list.includes(String(
 const bare = (text) => String(text ?? "").normalize("NFKD").toLowerCase().replace(/[^a-z0-9]/g, "");
 // Whether a website is a company's own: its domain is the company's name, with or without the legal ending, or the name's
 // first word. A domain that only holds the name is somebody else's. said: what the website calls itself (og:site_name), if
-// that is known; another name than the company's means it is not the company's.
+// that is known, whole or one part of it ("Name | What we do"); another name than the company's means it is not the company's.
 const isOwnSite = (host, company, said = "") => {
   const names = new Set();
   for (const name of company.names) {
@@ -124,7 +129,8 @@ const isOwnSite = (host, company, said = "") => {
   names.delete("");
   if (!names.has(bare(site(host).split(".")[0]))) return false;
   const own = String(said).replace(/[\s|:\u2013\u2014-]+(?:newsroom|investor relations|official (?:web)?site)$/i, "");
-  return !own || names.has(bare(own)) || names.has(bare(dedupeKey(own))) || bare(own) === bare(site(host));
+  const its = (name) => names.has(bare(name)) || names.has(bare(dedupeKey(name))) || bare(name) === bare(site(host));
+  return !own || its(own) || own.split(/\s*[|\u00b7\u2022]\s*|\s+[\u2013\u2014-]\s+|:\s+/).some((part) => bare(part) && its(part));
 };
 const isGov = (host) => /\.(?:gov|mil)$/i.test(host);
 
@@ -253,13 +259,14 @@ const AGENCIES = [
 const onHost = (host, domain) => host === domain || host.endsWith(`.${domain}`);
 const FEDERAL = "https://www.federalregister.gov/api/v1/documents.rss";
 const isWordpress = (html) => /\/wp-(?:content|includes|json)\//.test(String(html ?? ""));
-const DATED = /^(?:\d{1,4}|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*$/i;
+// A folder that is a year, a month or a day. Whole words only: /markets/ and /marine/ are sections.
+const DATED = /^(?:\d{1,4}|\d{1,2}(?:st|nd|rd|th)|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)$/i;
 const NEWS_PATH = /\/(?:news|newsroom|press|press-releases?|news-releases?|media(?:-center|-room)?|announcements?|investors?\/news)(?:\/|$)/i;
 
 // article: { url or null, title, text }.
 // options: fetchImpl; sec with filers [{ name, cik }], companies the text names whose SEC number is known.
 // -> { places: [{ step, source, host, status_label, official }], refused: [{ endpoint, why }] }
-// why: robots, redirect or budget, as in politeReader, or other_website.
+// why: robots, redirect or budget, as in politeReader, other_website or too_long.
 export async function findPlaces(article, { fetchImpl = fetch, sec = false, filers = [] } = {}) {
   const reader = politeReader({ fetchImpl }), places = [], refused = [], perSite = new Map();
   const start = article.url ? safeHttpsUrl(article.url) : null;
@@ -270,25 +277,30 @@ export async function findPlaces(article, { fetchImpl = fetch, sec = false, file
   const asked = companies[0]?.name ?? publicWords[0] ?? null;
 
   // prefixAt: for a list page, how the links to its articles begin, from the address the page ends at.
+  // -> "ok": the place is on the list and gives a page now; "later": on the list, but it gave none; null: not on it.
   const put = async (step, { adapter = "rss", endpoint, config = {}, prefixAt = null, name, entity, lane, status_label, official = 0 }) => {
     const has = () => places.some((p) => p.source.endpoint === endpoint && p.source.adapter === adapter && adapter !== "edgar");
-    if (places.length >= PLACES_MAX || has()) return;
+    if (has()) return "ok";
+    if (places.length >= PLACES_MAX) return null;
+    let gave = "ok";
     let host = adapter === "edgar" ? null : new URL(endpoint).hostname;
     const website = host ? site(host) : `sec ${config.cik}`;
-    if ((perSite.get(website) ?? 0) >= PER_WEBSITE) return;
+    if ((perSite.get(website) ?? 0) >= PER_WEBSITE) return null;
     if (host) {
       // A place that gives no page now is taken all the same: the feed reads it, and asks again later.
       const { status, url } = await reader.visit(endpoint), at = new URL(url);
-      const why = ["robots", "redirect", "budget"].includes(status) ? status : site(at.hostname) !== website ? "other_website" : null;
-      if (why) { refused.push({ endpoint, why }); return; }
+      const why = ["robots", "redirect", "budget"].includes(status) ? status : site(at.hostname) !== website ? "other_website" : at.href.length > ENDPOINT_CHARS ? "too_long" : null;
+      if (why) { refused.push({ endpoint, why }); return null; }
+      if (status !== "ok") gave = "later";
       at.hash = "";
       endpoint = at.href;
       host = at.hostname;
-      if (has()) return;
+      if (has()) return gave;
       if (prefixAt) config = { ...config, linkPrefix: prefixAt(at) };
     }
     perSite.set(website, (perSite.get(website) ?? 0) + 1);
     places.push({ step, host, status_label, official, source: { adapter, endpoint, config, name: String(name).slice(0, NAME_CHARS), entity, ticker: null, lane } });
+    return gave;
   };
 
   // Whose website a page is: a company on file, an agency, or a publisher.
@@ -363,8 +375,9 @@ export async function findPlaces(article, { fetchImpl = fetch, sec = false, file
     if (!home || !isOwnSite(there, c, metaOf(home.html, "og:site_name"))) continue;
     const owner = { name: c.name, entity: c.entity, status_label: c.status, lane: c.ticker ? "aux_fast" : "aux_public" }, feeds = feedsOf(home);
     const press = linksOf(home).find((l) => site(l.url.hostname) === site(there) && NEWS_PATH.test(l.url.pathname))?.url;
-    if (feeds.length) await put("company", { ...owner, endpoint: feeds[0].url });
-    else if (press) await put("company", { ...owner, adapter: "html", endpoint: press.href, prefixAt: (at) => `${at.origin}${(at.pathname.length > 1 ? at : press).pathname.replace(/\/?$/, "/")}` });
+    // The press page also when the feed is refused, or gives nothing now: then either may be the one that can be read.
+    if (feeds.length && await put("company", { ...owner, endpoint: feeds[0].url }) === "ok") continue;
+    if (press) await put("company", { ...owner, adapter: "html", endpoint: press.href, prefixAt: (at) => `${at.origin}${(at.pathname.length > 1 ? at : press).pathname.replace(/\/?$/, "/")}` });
   }
   return { places, refused };
 }
@@ -372,6 +385,7 @@ export async function findPlaces(article, { fetchImpl = fetch, sec = false, file
 // --- The test-read ------------------------------------------------------------------------------------------------------
 export const TESTED_SQL = Object.freeze({
   rows: "SELECT n, source_json, result, reason, tries, posts_a_day, title_only, has_article, tested_at, next_at FROM ask_tested WHERE request_id = ?1 ORDER BY n",
+  drop: "DELETE FROM ask_tested WHERE request_id = ?1 AND n IN (SELECT value FROM json_each(?2))",
   add: "INSERT INTO ask_tested (request_id, n, source_json, result, next_at) VALUES (?1, ?2, ?3, 'wait', ?4)",
   // The addresses are those of the first good read, also after a later one. A place given up on starts anew.
   good: `UPDATE ask_tested SET result = 'ok', reason = NULL, tries = tries + 1, source_json = ?3, posts_a_day = ?4, title_only = ?5, has_article = ?6, words_json = ?7, headlines_json = ?8, items_json = ?9,
@@ -403,13 +417,17 @@ export function postsADay(items, now) {
   const from = Math.max(Math.min(...at), now - 30 * DAY), days = Math.max((now - from) / DAY, 1 / 24);
   return Math.round((at.filter((t) => t >= from).length / days) * 100) / 100;
 }
-const addressesOf = (read) => (Array.isArray(read.addresses) && read.addresses.length ? read.addresses : read.items.map((i) => i.url)).map(String);
+// Every address of a read, none left out: a later poll takes one that is missing here for news (added-upkeep.js).
+const addressesOf = (read) => Promise.all([...new Set((Array.isArray(read.addresses) && read.addresses.length ? read.addresses : read.items.map((i) => i.url)).map(String))].slice(0, ADDRESSES_MAX).map(shortAddress));
 const bytesOf = (s) => new TextEncoder().encode(s).length;
-function kept(addresses) {
-  const out = [];
-  let bytes = 0;
-  for (const a of new Set(addresses)) { bytes += bytesOf(a) + 3; if (out.length >= ADDRESSES_MAX || bytes > ADDRESSES_BYTES) break; out.push(a); }
-  return out;
+// The posts as text of at most POSTS_BYTES: where they are more, first the texts get shorter, then the last posts go.
+function postsJson(posts) {
+  for (let chars = POST_TEXT_CHARS; ; chars = chars > 250 ? Math.floor(chars / 2) : 0) {
+    const list = posts.map((p) => JSON.stringify({ ...p, text: p.text.slice(0, chars) }));
+    let bytes = 2;
+    const fit = list.filter((s) => (bytes += bytesOf(s) + 1) <= POSTS_BYTES);
+    if (fit.length === list.length || chars === 0) return `[${fit.join(",")}]`;
+  }
 }
 const isSent = (article) => {
   const url = article.url ? canonUrl(article.url) : null, title = formOf(article.title ?? "");
@@ -425,11 +443,12 @@ async function testPlace(env, requestId, row, article, now) {
     await db.prepare(TESTED_SQL.notYet).bind(requestId, row.n, result, why.slice(0, 40), at, next).run();
     return result;
   }
-  const posts = read.items.slice(0, POSTS_MAX).map((i) => ({ title: String(i.title ?? "").slice(0, TITLE_CHARS), url: String(i.url ?? "").slice(0, 2000), date: i.date ?? null, text: String(i.text ?? "").slice(0, POST_TEXT_CHARS) }));
+  const posts = read.items.slice(0, POSTS_MAX).map((i) => ({ title: String(i.title ?? "").slice(0, TITLE_CHARS), url: String(i.url ?? "").slice(0, 2000), date: i.date == null ? null : String(i.date).slice(0, DATE_CHARS), text: String(i.text ?? "").slice(0, POST_TEXT_CHARS) }));
   const { adapter, endpoint, config } = read.reader ?? {};
-  const source = adapter ? { ...place.source, adapter, endpoint, config } : place.source; // the settings that worked
+  // The settings that worked, unless they are too much to be settings.
+  const source = adapter && String(endpoint ?? "").length <= ENDPOINT_CHARS && bytesOf(JSON.stringify(config ?? {})) <= CONFIG_BYTES ? { ...place.source, adapter, endpoint, config } : place.source;
   await db.prepare(TESTED_SQL.good).bind(requestId, row.n, JSON.stringify({ ...place, source }), postsADay(posts, now), posts.some((p) => p.text) ? 0 : 1, posts.some(isSent(article)) ? 1 : 0,
-    JSON.stringify(countWords(wordsFor(article), posts)), JSON.stringify(posts.map(({ title, date }) => ({ title, date }))), JSON.stringify(posts), JSON.stringify(kept(addressesOf(read))), at).run();
+    JSON.stringify(countWords(wordsFor(article), posts)), JSON.stringify(posts.map(({ title, date }) => ({ title, date }))), postsJson(posts), JSON.stringify(await addressesOf(read)), at).run();
   return "ok";
 }
 
@@ -459,13 +478,17 @@ export function stateOf(rows) {
 
 // One step for one request. article: { url, title, text, reasons }. -> stateOf's answer. The places are written down
 // before the first is read, so a step that is cut off goes on where it was. A request without any place, and one asked for
-// with again: true, is looked at afresh; the places it has stay.
+// with again: true, is looked at afresh; the places it has stay. The ones found from another address than the article has now
+// (the analyst added its link, or said that it was another article) go, and new ones get new numbers.
 export async function findStep(env, requestId, article, { now = Date.now(), again = false, ...options } = {}) {
-  const before = await placesOf(env, requestId);
+  const all = await placesOf(env, requestId), of = article.url ? canonUrl(article.url) : "";
+  const before = all.filter((r) => (JSON.parse(r.source_json).of ?? of) === of), stale = all.filter((r) => !before.includes(r));
   if (!before.length || again) {
     const { places } = await findPlaces(article, options), has = new Set(before.map((r) => { const { source } = JSON.parse(r.source_json); return `${source.adapter} ${source.endpoint} ${source.config?.cik ?? ""}`; }));
-    const fresh = places.filter(({ source }) => !has.has(`${source.adapter} ${source.endpoint} ${source.config?.cik ?? ""}`)), from = before.at(-1)?.n ?? 0;
-    if (fresh.length) await env.DB.batch(fresh.map((p, i) => env.DB.prepare(TESTED_SQL.add).bind(requestId, from + i + 1, JSON.stringify(p), nowIso(now))));
+    const fresh = places.filter(({ source }) => !has.has(`${source.adapter} ${source.endpoint} ${source.config?.cik ?? ""}`)), from = all.at(-1)?.n ?? 0;
+    const stmts = fresh.map((p, i) => env.DB.prepare(TESTED_SQL.add).bind(requestId, from + i + 1, JSON.stringify({ ...p, of }), nowIso(now)));
+    if (stale.length) stmts.unshift(env.DB.prepare(TESTED_SQL.drop).bind(requestId, JSON.stringify(stale.map((r) => r.n))));
+    if (stmts.length) await env.DB.batch(stmts);
   }
   await testPlaces(env, requestId, article, { now, ...options });
   const rows = await placesOf(env, requestId);
@@ -481,7 +504,7 @@ export async function readAgain(env, requestId, n, { now = Date.now() } = {}) {
   if (row.posts_a_day !== null) return { ok: true, busy: row.posts_a_day > BUSY_A_DAY }; // it has dates
   const read = await askTest(env, JSON.parse(row.source_json).source);
   if (!read.ok) return read.failed ? { ok: false, reason: read.failed } : { ok: false, wait: read.wait };
-  const had = new Set(JSON.parse(row.addresses_json ?? "[]")), here = kept(addressesOf(read)), fresh = here.filter((a) => !had.has(a)).length;
+  const had = new Set(JSON.parse(row.addresses_json ?? "[]")), here = await addressesOf(read), fresh = here.filter((a) => !had.has(a)).length;
   if (fresh * 2 > here.length) {
     await env.DB.prepare(TESTED_SQL.notYet).bind(requestId, n, "failed", "changes", nowIso(now), nowIso(now + WEEK_MS)).run();
     return { ok: false, reason: "changes" };

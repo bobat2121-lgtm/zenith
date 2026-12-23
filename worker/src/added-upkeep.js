@@ -19,7 +19,7 @@ import { copyId } from "./copy-guard.js";
 import { getMeta, newsRowsByIds } from "./ingest.js";
 import { mutedSources } from "./tuning.js";
 import { OWN_WORDS, leftByWords } from "./auxiliary.js";
-import { canonUrl, storyKeys } from "./story.js";
+import { canonUrl, shortAddress, storyKeys } from "./story.js";
 import { isBuildListed, loadAdded } from "./source-lists.js";
 import { formOf } from "./terms.js";
 
@@ -132,7 +132,8 @@ async function release(env, { kind, row }, was, text, now) {
   return requeue(env.DB, kind, row, was, { released: nowIso(now) });
 }
 const textsOf = async (env, rows) => new Map((await newsRowsByIds(env.NEWS, rows.map((x) => x.row.nm_rowid))).map((r) => [r.nm_rowid, r.body]));
-const placeKey = (url) => canonUrl(String(url ?? ""));
+// An address, of a row or of the stored list, in the one form both are compared in.
+const placeKey = async (url) => canonUrl(await shortAddress(url));
 
 // Polls already looked at and left parked, with how many rows they held: more rows of the same poll are looked at again.
 const looked = new Map();
@@ -160,7 +161,7 @@ export const undatedBack = (env, { now = Date.now() } = {}) => step("undated row
     if (isNew) {
       const parked = await parkedRows(env.DB, s.source_key, "archive_seed", first), known = parked.length ? await addresses() : null;
       if (known) {
-        const stood = new Set(known.map(placeKey)), fresh = parked.filter((x) => !stood.has(placeKey(x.row.url)));
+        const stood = new Set(await Promise.all(known.map(placeKey))), keys = await Promise.all(parked.map((x) => placeKey(x.row.url))), fresh = parked.filter((_, i) => !stood.has(keys[i]));
         const text = fresh.length ? await textsOf(env, fresh) : null;
         for (const x of fresh) out.first_poll += await release(env, x, "archive_seed", text, now);
       }

@@ -73,6 +73,13 @@ export function canonUrl(u) {
   }
 }
 
+// An address as it is stored in a long list: itself, or a hash of its canonical form when it is longer than ADDRESS_BYTES.
+export const ADDRESS_BYTES = 300;
+export async function shortAddress(u) {
+  const s = String(u ?? "");
+  return new TextEncoder().encode(JSON.stringify(s)).length <= ADDRESS_BYTES ? s : `long:${await hex16(canonUrl(s))}`;
+}
+
 // --- Hard keys ------------------------------------------------------------------
 export function secAccession(url) {
   const m = /sec\.gov\/Archives\/edgar\/data\/(\d+)\/(\d{18})\//.exec(String(url || ""));

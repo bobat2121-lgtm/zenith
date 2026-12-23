@@ -144,6 +144,15 @@ test("the first poll of a page without dates: an address that was not there at S
   assert.equal(placeOf(c, "Nobody Corp buys a new ferry").aux.state, "pending");
 });
 
+test("the first poll of a page with very long addresses: what stood there at Send is known by its hash", async () => {
+  const c = await start(), at = ago(10 * MIN), { shortAddress } = await c.imp("story.js"), far = (n) => `a${n}?${"y".repeat(1500)}`;
+  listPage(c, { known: [], firstPoll: at });
+  c.dbs.DB.db.prepare("UPDATE ask_tested SET addresses_json = ?").run(JSON.stringify(await Promise.all([1, 2, 3, 4, 5].map((n) => shortAddress(`${PAGE}${far(n)}`)))));
+  for (let i = 1; i <= 6; i++) undated(c, far(i), `Nobody Corp ferry story number ${i}`, at);
+  await c.tick();
+  assert.deepEqual([1, 5, 6].map((i) => placeOf(c, `Nobody Corp ferry story number ${i}`).aux.state), ["skipped", "skipped", "pending"]);
+});
+
 test("a page where only some items have dates: the first poll counts every address the test-read held", async () => {
   const c = await start(), at = ago(3 * HOUR);
   listPage(c, { known: Array.from({ length: 40 }, (_, i) => i + 1), firstPoll: at });

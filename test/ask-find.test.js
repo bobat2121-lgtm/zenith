@@ -83,6 +83,14 @@ test("a page without a feed gives its list pages, with the links' own beginning,
     [["list", "html", "https://daily.example.com/drones/", { linkPrefix: "https://daily.example.com/drones/" }]]);
 });
 
+test("a section is not taken for a month, and a folder that is a date is not taken for a section", async () => {
+  const at = (folder) => find({ [`https://daily.example.com/${folder}/2026/06/radar-order/`]: pageOf({ head: link("/feed/") + link(`/${folder}/feed/`) }) }, { ...ARTICLE, url: `https://daily.example.com/${folder}/2026/06/radar-order/` });
+  for (const folder of ["markets", "marine", "maritime", "decarbonization", "security", "2026-outlook"]) {
+    assert.deepEqual(seen(await at(folder)).map((x) => [x[0], x[2]]), [["section", `https://daily.example.com/${folder}/feed/`], ["site", "https://daily.example.com/feed/"], ["list", `https://daily.example.com/${folder}/`]], folder);
+  }
+  for (const folder of ["jun", "June", "sept", "september", "05", "5th", "2026"]) assert.deepEqual(seen(await at(folder)).map((x) => x[0]), ["site"], folder);
+});
+
 test("a tag the article links to is followed when the page names no section feed", async () => {
   const body = '<a href="/category/weather/">Weather</a><a rel="tag" href="/tag/quorvane-robotics/">Quorvane Robotics</a>';
   const r = await find({ [ARTICLE.url]: pageOf({ head: WP, body }) });
@@ -149,6 +157,28 @@ test("a website is a company's own only when its domain is the name, and never w
   assert.ok((await find({ ...linked, "https://quorvane.com/": home })).places.some((p) => p.step === "company"));
   assert.equal((await find({ ...linked, "https://quorvane.com/": pageOf({ head: `${link("/feed/")}<meta property="og:site_name" content="Free Prizes">` }) })).places.some((p) => p.step === "company"), false);
   assert.equal((await find({ ...linked, "https://quorvane.com/": { to: "https://prizes.example.org/" }, "https://prizes.example.org/": home })).places.some((p) => p.step === "company"), false);
+});
+
+test("a company's website that adds what it does to its name is still the company's own", async () => {
+  const text = "Testalon Systems and Quorvane Robotics said a harbor bought radar.";
+  const owner = async (url, named) => { const r = await find({ [url]: pageOf({ head: `${link("/feed/")}<meta property="og:site_name" content="${named}">` }) }, { url, title: "Radar", text }); return [r.places[0].source.name, r.places[0].source.lane].join(); };
+  for (const named of ["Testalon Systems | News", "Testalon Systems - Radar for harbors", "Testalon Systems \u2013 Radar", "Testalon Systems: radar for harbors", "News | Testalon Systems, Inc."]) {
+    assert.equal(await owner("https://testalonsystems.com/news/radar/", named), "Testalon Systems,aux_fast", named);
+  }
+  // Another name stays another name, also one that only begins with the company's.
+  for (const named of ["Testalon Systems Weekly", "Radar Weekly | Harbor news"]) assert.equal((await owner("https://testalonsystems.com/news/radar/", named)).endsWith(",aux_public"), true, named);
+  const linked = { [ARTICLE.url]: pageOf({ body: '<a href="https://quorvane.com/">Quorvane Robotics</a>' }) };
+  assert.ok((await find({ ...linked, "https://quorvane.com/": pageOf({ head: `${link("/feed/")}<meta property="og:site_name" content="Quorvane Robotics | Autonomous boats">` }) })).places.some((p) => p.step === "company"));
+});
+
+test("a company whose feed is refused, or gives nothing now, is followed by its press page", async () => {
+  const feed = "https://quorvane.com/feed/", press = "https://quorvane.com/news/", base = { [ARTICLE.url]: pageOf({ body: '<a href="https://quorvane.com/">Quorvane Robotics</a>' }),
+    "https://quorvane.com/": pageOf({ head: link("/feed/"), body: '<a href="/news/">News</a>' }), [press]: pageOf() };
+  const own = async (more) => (await find({ ...base, ...more })).places.filter((p) => p.step === "company").map((p) => [p.source.adapter, p.source.endpoint]);
+  assert.deepEqual(await own({ [feed]: "<rss></rss>" }), [["rss", feed]], "a feed that can be read is enough");
+  assert.deepEqual(await own({ [feed]: { to: "https://feeds.example.org/q" }, "https://feeds.example.org/q": "x" }), [["html", press]], "it leads to another website");
+  assert.deepEqual(await own({ [feed]: "x", "https://quorvane.com/robots.txt": "User-agent: *\nDisallow: /feed" }), [["html", press]], "robots.txt closes it");
+  assert.deepEqual(await own({ [feed]: [403] }), [["rss", feed], ["html", press]], "it answers 403: both are tried");
 });
 
 test("a government story gives a search of federal notices, and the agency's own page", async () => {
@@ -299,6 +329,38 @@ test("eight places with a hundred long posts each are all stored", async () => {
     assert.equal(JSON.parse(row.addresses_json).length, 120, "every address, not only the first hundred");
     assert.ok(Object.values(row).reduce((n, v) => n + Buffer.byteLength(String(v ?? "")), 0) < 2_000_000);
   }
+});
+
+const bytesIn = (row) => Object.values(row).reduce((n, v) => n + Buffer.byteLength(String(v ?? "")), 0);
+test("a hostile page cannot fill a row: long addresses are kept as a hash, none is lost, and long posts get shorter", async () => {
+  const long = (n) => `https://daily.example.com/drones/p${n}?${"%22x\"".repeat(900)}`.slice(0, 4096), addresses = Array.from({ length: 500 }, (_, i) => (i === 3 ? "https://daily.example.com/short" : long(i)));
+  const hostile = items(100, (i) => ({ title: "\u0001".repeat(5000), url: long(i), date: "\u0002".repeat(100_000), text: "\u0003".repeat(100_000) }));
+  const c = copy((source) => good(hostile, { addresses, reader: { adapter: "rss", endpoint: source.endpoint, config: { a: "x".repeat(2_000_000) } } }));
+  await step(c, NOW);
+  const [row] = c.rows(), kept = JSON.parse(row.addresses_json);
+  assert.equal(row.result, "ok");
+  assert.ok(bytesIn(row) < 1_500_000, String(bytesIn(row)));
+  assert.deepEqual([kept.length, new Set(kept).size, kept[3]], [500, 500, "https://daily.example.com/short"]);
+  assert.ok(kept.every((a) => a.length < 310));
+  assert.ok(JSON.parse(row.items_json).length > 0);
+  assert.deepEqual(JSON.parse(row.source_json).source.config, {}, "settings of two megabytes are none");
+  // The same page read again has the same addresses.
+  const same = copy(() => good(items(3, (i) => ({ date: null, url: long(i) }))));
+  await step(same, NOW);
+  assert.deepEqual(await F.readAgain(same.env, 7, 1, { now: min(60) }), { ok: true, busy: false });
+  // An address too long to be a place is refused when it is found.
+  const far = await find({ [ARTICLE.url]: pageOf({ head: link("/feed/") }), "https://daily.example.com/feed/": { to: `/feed/?${"x".repeat(2000)}` } });
+  assert.deepEqual([far.places.some((p) => p.source.adapter === "rss"), far.refused.map((x) => x.why)], [false, ["too_long"]]);
+});
+
+test("places found from another address than the article has now go, and new ones get new numbers", async () => {
+  const c = copy(() => good(items(3)));
+  await step(c, NOW);
+  const url = "https://weekly.example.net/drones/radar/", other = { ...ARTICLE, url };
+  await step(c, min(1), { fetchImpl: web({ [url]: pageOf({ head: link("/feed/") }) }).fetchImpl }, other);
+  assert.deepEqual(c.rows().map((r) => [r.n, JSON.parse(r.source_json).host, r.result]), [[4, "weekly.example.net", "ok"], [5, "weekly.example.net", "wait"]]);
+  await step(c, min(2), { fetchImpl: async () => assert.fail("not looked at again") }, other);
+  assert.deepEqual(c.rows().map((r) => r.result), ["ok", "ok"]);
 });
 
 test("a website that has to wait is asked again in a minute, a feed that does not answer every ten and then hourly", async () => {

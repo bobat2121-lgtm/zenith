@@ -13,7 +13,9 @@
 // A row is delivered when any of these holds:
 //   1. it is dated on or after the subscription's start date. Where the copy asked for no history (it subscribed no later
 //      than the start), a date without a time counts from the day it was then anywhere on Earth: a site that names only
-//      the day still writes yesterday's in the American evening. The pool stores such a date as midnight UTC;
+//      the day still writes yesterday's in the American evening. The pool stores such a date as midnight UTC. Accepted: a
+//      feed that writes the day as midnight in its own time zone (00:00 -0400) looks like one with a time, so of a source new
+//      to the pool, a post from the hours between the request and the first poll can stay out; from then on 2 holds;
 //   2. it was collected after the source's first poll, and since the copy subscribed (an old page published late);
 //   3. it has no date that can be read, and was collected since the start date.
 // These rules run inside the statement that picks the page, so history nobody asked for never takes up a page and
