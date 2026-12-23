@@ -9,7 +9,8 @@ const leaves = (term, ...texts) => { for (const t of texts) assert.equal(has(ter
 
 test("a term is a whole word or words, in any case, with its plural and its possessive", () => {
   finds("Synthco", "SYNTHCO wins", "Synthco", "a deal for synthco.", "Synthco's award", "Synthco\u2019s award", "the Synthcos", "(Synthco)", "[Synthco]", "\u201cSynthco\u201d", "'Synthco'",
-    "Synthco/Testco", "Synthco-led team", "pre-Synthco", "https://example.com/synthco/news", "Synthco\nwins", "Synthco\u2122 wins", "Synthco\u00ae wins", "Synthco\u00a0Inc");
+    "Synthco/Testco", "Synthco-led team", "pre-Synthco", "https://example.com/synthco/news", "Synthco\nwins", "Synthco\u2122 wins", "Synthco\u00ae wins", "Synthco\u00a0Inc",
+    "Synthco\u00b9 said", "Synthco\u00b2\u2070 said", "Synthco\u2074, Testco\u00b3", "Synthco\u2019s\u2079 award");
   leaves("Synthco", "Synthcolor wins", "Biosynthco", "Synthco2", "2Synthco", "Synth co", "nothing", "");
   finds("Tst Box", "two Tst boxes", "TST BOX");
   leaves("Tst Box", "Tst boxer", "Tst big box");
@@ -48,6 +49,8 @@ test("a term whose signs say something is looked for as written", () => {
   leaves("Tst!", "Tst wins");
   finds("Tst&Co!", "TST&amp;CO!");
   finds("US$", "US$5");
+  finds("Tst\u00b2", "TST\u00b2 wins");
+  leaves("Tst\u00b2", "Tst wins");
   for (const t of ["...", "-", "$", "*"]) { finds(t, `a ${t} b`); leaves(t, "a b"); }
 });
 

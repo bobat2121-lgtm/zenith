@@ -11,8 +11,9 @@
 //            itself, is looked for as it is written, capitals aside.
 // There is no shortest length: a short word is its author's to choose.
 const unescape = (v) => v.replace(/&amp;/gi, "&");
-// The trade and service marks would come apart into the letters TM and SM: they are signs, as the registered mark is.
-const letters = (v) => unescape(v).replace(/[\u2122\u2120]/g, "\u00ae").normalize("NFKD").replace(/\p{M}+/gu, "").normalize("NFC").toLowerCase()
+// The trade and service marks would come apart into the letters TM and SM, and a raised digit, which marks a footnote,
+// into a digit of the word before it: they are signs, as the registered mark is.
+const letters = (v) => unescape(v).replace(/[\u2122\u2120\u00b9\u00b2\u00b3\u2070\u2074-\u2079]/g, "\u00ae").normalize("NFKD").replace(/\p{M}+/gu, "").normalize("NFC").toLowerCase()
   .replace(/[\u00ad'\u2018\u2019\u02bc]/g, "");
 // Letters and digits in words, one space between and around them: a whole word is that word with its two spaces.
 export const formOf = (v) => ` ${letters(v).replace(/&/g, " and ").replace(/[^\p{L}\p{N}]+/gu, " ").trim()} `;
