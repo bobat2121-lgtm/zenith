@@ -15,6 +15,13 @@
 // A failure leaves feed_last_ok_at alone and writes feed_last_error ("<time> <word>", one fixed word), so silence
 // shows. feedPull never throws.
 //
+// Hold: while a changed feed is being checked it answers { copy, hold: true }. Nothing of the news moves, and only
+// feed_hold_since is kept, the time of the first such answer, until the next whole page clears it. For HOLD_MS from then
+// feed_last_ok_at is stamped as usual, because the feed is there and nothing is lost: what the pool collects meanwhile
+// comes with the first page after. A hold that lasts longer was left on by mistake: it is recorded as the error "hold"
+// and no longer stamped, so it becomes the ordinary alarm of a feed that went silent. While feed_hold_since stands,
+// ops-health.js counts no source as late: the mirror's health is as old as the hold.
+//
 // A source the feed lists and this build's catalog does not is a mistake in the order of steps: Coverage passes its rows
 // for good. The pull goes on as usual and keeps the count of such sources in mirror_meta (sources_unknown), as a flag.
 //
@@ -34,6 +41,7 @@ export const PAGES_MAX = 10;
 export const PAGE_LIMIT = 200;
 export const CALL_MS = 10_000;
 export const RUN_MS = 20_000;
+export const HOLD_MS = 60 * 60_000;
 export const POSITIONS_MS = 15 * 60_000; // positions are written at least this often on quiet runs
 
 const META_SET = "INSERT INTO mirror_meta (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value";
@@ -43,7 +51,7 @@ export const FEED_SQL = Object.freeze({
   sources: "SELECT source_key, position, lane, status, start_at, subscribed_at, first_poll_at FROM mirror_sources",
   health: "SELECT key, last_polled, last_ok, last_attempt, next_poll_at, fail_count, last_error FROM source_state",
   highest: "SELECT COALESCE(MAX(id), 0) AS id FROM items",
-  kept: "SELECT key, value FROM mirror_meta WHERE key IN ('positions_at', 'sources_unknown')",
+  kept: "SELECT key, value FROM mirror_meta WHERE key IN ('positions_at', 'sources_unknown', 'feed_hold_since')",
   cursors: "SELECT value FROM meta WHERE key IN ('nm_cursor', 'aux_nm_cursor')",
   row: `INSERT OR IGNORE INTO items (${ROW_COLS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)`,
   // ?9 the higher ingest cursor (pair_gap).
@@ -65,6 +73,7 @@ export const FEED_SQL = Object.freeze({
   positions: `UPDATE mirror_sources SET position = j.value FROM json_each(?1) j
   WHERE mirror_sources.source_key = j.key AND j.value > mirror_sources.position`,
   meta: META_SET,
+  holdOver: "DELETE FROM mirror_meta WHERE key = 'feed_hold_since'",
 });
 
 const on = (v) => String(v ?? "").trim().toLowerCase() === "on";
@@ -100,6 +109,9 @@ export function goodAnswer(a, copy) {
     && Object.entries(a.positions).every(([k, v]) => listed.has(k) && count(v));
 }
 
+// The feed's word for "wait": exactly this copy's id and the word.
+export const isHold = (a, copy) => isMap(a) && a.copy === copy && a.hold === true && Object.keys(a).length === 2;
+
 // What one page changes, against what the mirror holds (known: sources and health by key, kept up to date here).
 function pageWrites(db, a, known, { now, floor, saveAt }) {
   const stmts = a.rows.slice().sort((x, y) => x.pool_id - y.pool_id).map((r) => {
@@ -132,6 +144,7 @@ function pageWrites(db, a, known, { now, floor, saveAt }) {
   const unknown = String(a.sources.filter((s) => !inCatalog(s.source_key)).length), flag = unknown !== known.unknown;
   if (flag) stmts.push(db.prepare(FEED_SQL.meta).bind("sources_unknown", unknown));
   if (floor !== null) stmts.push(db.prepare(FEED_SQL.meta).bind("feed_last_error", `${nowIso(now)} pair_gap`));
+  if (known.holdSince) stmts.push(db.prepare(FEED_SQL.holdOver));
   stmts.push(db.prepare(FEED_SQL.meta).bind("feed_last_ok_at", nowIso(now)));
 
   const apply = () => {
@@ -144,6 +157,7 @@ function pageWrites(db, a, known, { now, floor, saveAt }) {
     for (const h of health) known.health.set(h.source_key, h);
     for (const k of stale) known.health.delete(k);
     if (save) known.positionsAt = now;
+    known.holdSince = null;
     if (flag) {
       known.unknown = unknown;
       if (unknown !== "0") console.error("feed pull", JSON.stringify({ sources_unknown: Number(unknown) }));
@@ -172,13 +186,22 @@ async function run(env, copy, { callMs, runMs }) {
     useMirror(db);
     const at = new Map(rowsOf(kept).map((r) => [r.key, r.value]));
     known = { sources: new Map(rowsOf(sources).map((r) => [r.source_key, { ...r }])), health: new Map(rowsOf(health).map(({ key, ...h }) => [key, h])),
-      positionsAt: Date.parse(at.get("positions_at") ?? ""), unknown: at.get("sources_unknown") };
+      positionsAt: Date.parse(at.get("positions_at") ?? ""), unknown: at.get("sources_unknown"), holdSince: at.get("feed_hold_since") ?? null };
     highest = Number(rowsOf(top)[0]?.id) || 0;
   } catch { return { ...out, ran: false, reason: "mirror_db" }; }
 
   const failed = async (word) => {
     try { await db.prepare(FEED_SQL.meta).bind("feed_last_error", `${nowIso()} ${word}`).run(); } catch { /* the stale feed_last_ok_at shows it */ }
     return { ...out, reason: word };
+  };
+  // Nothing is stored but the hold's own start and, for its first hour, the stamp that the feed answered.
+  const held = async (now) => {
+    const since = Date.parse(known.holdSince ?? "");
+    if (now - since > HOLD_MS) return failed("hold");
+    const stamp = db.prepare(FEED_SQL.meta).bind("feed_last_ok_at", nowIso(now));
+    try { await db.batch(Number.isFinite(since) ? [stamp] : [db.prepare(FEED_SQL.meta).bind("feed_hold_since", nowIso(now)), stamp]); }
+    catch { return failed("write_failed"); }
+    return { ...out, reason: "hold" };
   };
   if (!env.FEED) return failed("no_feed");
   if (!str(env.FEED_TOKEN)) return failed("no_token");
@@ -194,8 +217,9 @@ async function run(env, copy, { callMs, runMs }) {
     catch { return failed("feed_error"); }
     if (answer === LATE) return failed("timeout");
     if (answer === null) return failed("refused");
-    if (!goodAnswer(answer, copy)) return failed("bad_answer");
     const now = Date.now();
+    if (isHold(answer, copy)) return held(now);
+    if (!goodAnswer(answer, copy)) return failed("bad_answer");
     const { stmts, apply } = pageWrites(db, answer, known, { now, floor, saveAt: !(now - known.positionsAt < POSITIONS_MS) });
     try {
       const res = await db.batch(stmts);
@@ -230,15 +254,17 @@ export async function feedPull(env, guard = { copyId, copyGuard }, { callMs = CA
   return out;
 }
 
-// GET /v1/ops feed: when the feed last answered, its last error ("<time> <word>") and how many followed sources this
-// build does not list. A copy whose last answer is more than a few minutes old, or that follows an unlisted source, is
+// GET /v1/ops feed: when the feed last answered, its last error ("<time> <word>"), how many followed sources this build
+// does not list, whether a whole page was ever stored (positions_at is written with the first; a hold stamps an answer
+// and stores none), and since when the feed says to wait (null when it does not). A copy whose last answer is more than a few minutes old, or that follows an unlisted source, is
 // losing or missing news (scripts/copy/smoke.mjs fails on either). On the main Worker null: no statement, no key.
 // Fail-open.
-const OPS_SQL = "SELECT key, value FROM mirror_meta WHERE key IN ('feed_last_ok_at', 'feed_last_error', 'sources_unknown')";
+const OPS_SQL = "SELECT key, value FROM mirror_meta WHERE key IN ('feed_last_ok_at', 'feed_last_error', 'sources_unknown', 'positions_at', 'feed_hold_since')";
 export async function feedOps(env) {
   if (!copyId(env)) return null;
   try {
     const at = new Map(rowsOf(await env.NEWS.prepare(OPS_SQL).all()).map((r) => [r.key, r.value]));
-    return { feed_last_ok_at: at.get("feed_last_ok_at") ?? null, feed_last_error: at.get("feed_last_error") ?? null, sources_unknown: Number(at.get("sources_unknown") ?? 0) };
+    return { feed_last_ok_at: at.get("feed_last_ok_at") ?? null, feed_last_error: at.get("feed_last_error") ?? null, sources_unknown: Number(at.get("sources_unknown") ?? 0),
+      feed_pulled: at.has("positions_at"), feed_hold_since: at.get("feed_hold_since") ?? null };
   } catch { return { error: "unavailable" }; }
 }

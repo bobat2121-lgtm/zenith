@@ -171,7 +171,7 @@ Every script needs `--copy=<id>` and `--folder=<dir>` and has no default for eit
 | `backup.mjs [--apply]` | Both databases as one checked pair, in the folder's `backups/<time>/`. A database answers nobody while it is exported: at night, one copy at a time |
 | `restore.mjs --pair=<time> [--apply]` | Puts one pair back, both databases or neither, and first saves what is there now. It refuses a mixed, changed or other copy's pair, holds the copy's news while it loads, and goes on when run again after a failure |
 | `code.mjs --label=computer\|phone` | A one-time sign-in code (below). The owner runs it, never a Claude session |
-| `smoke.mjs [--url=<address>]` | Reads the running copy over HTTP: sign-in, roles, rubric, ticks, pages. It sends no token before `/health` answers as this copy. It fails when the feed has not answered for 5 minutes (a stopped cron, feed or token) or a followed source is not in the running build. A new copy fails that until `feed-admit.mjs` has run and a tick has passed, so run it after that |
+| `smoke.mjs [--url=<address>]` | Reads the running copy over HTTP: sign-in, roles, rubric, ticks, pages. It sends no token before `/health` answers as this copy. It fails when the feed has not answered for 5 minutes (a stopped cron, feed or token), has never given the copy a page, or a followed source is not in the running build. A new copy fails that until `feed-admit.mjs` has run and a tick has passed, so run it after that |
 
 - The guard (`worker/src/copy-guard.js`, entry `worker/src/main.js`): a copy whose variable `COPY_ID`, bundle and two sealed `copy_identity` rows do not all name the same copy answers every request with 503 `copy_mismatch` and runs no tick. The main Zenith has no `COPY_ID` and an empty `copy_identity` table: one read per isolate, and a missing table, an error or a slow read never stops it.
 - `TICK_OFFSET_MIN` (0 to 4) is the minute of each five that runs the full tick; `SEC_GAP_MS` (150 or more) is the pause between requests to sec.gov. Unset: 0 and 150. SEC allows 10 requests a second for all copies together; `create.mjs` and `deploy.mjs` check the sum.
@@ -205,10 +205,16 @@ any of it: with `FEED_PULL` unset there is no statement, request or log line.
 - **The pull** (`worker/src/feed-pull.js`) is the only code that writes through `NEWS`. It needs `FEED_PULL=on`, a copy
   id, the copy guard's ok and a sealed `copy_identity` row in the mirror. It stops after 10 seconds a call and 20 a
   run, and ingest goes ahead whatever happened. `mirror_meta` holds `feed_last_ok_at` and `feed_last_error` (a time and
-  one word: `refused`, `timeout`, `feed_error`, `bad_answer`, `write_failed`, `no_feed`, `no_token`, `pair_gap`),
+  one word: `refused`, `timeout`, `feed_error`, `bad_answer`, `write_failed`, `no_feed`, `no_token`, `pair_gap`, `hold`),
   and `sources_unknown`, how many followed sources this build's catalog does not list: anything above 0 means a build
   is missing, and Coverage passes those sources' rows for good. Both ticks run it first, before ingest. A copy's
   `GET /v1/ops` carries the three under `feed`, which `smoke.mjs` checks; the main Worker's answer has no such key.
+- **Hold** (`TEST_COPIES_ONLY=on` on the feed): only the test copies `a00` and `a99` read; every other copy gets its id and
+  the word hold, before any row is read. Such a copy stores no news and moves no position, so nothing is lost: it all
+  comes after. It keeps `feed_hold_since`, and for up to 60 minutes it still stamps `feed_last_ok_at` and counts no
+  source as late, so no alarm rings. After 60 it stops stamping, and the ordinary alarm of a silent feed follows. Every
+  copy must run a build that knows the word before the feed is first deployed with it. `/v1/ops` also says since when a
+  copy is held (`feed_hold_since`) and whether it ever stored a page (`feed_pulled`), which `smoke.mjs` asks for.
 - **The mirror** only grows: triggers refuse an update or a delete and skip a replacing insert. Back up and restore it
   together with the copy's main database, the main one copied first. Never delete one or reset its numbering.
 - **Subscriptions**: `node scripts/copy/feed-admit.mjs --copy=<id> --folder=<private folder>` writes the SQL into that

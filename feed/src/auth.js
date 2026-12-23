@@ -16,6 +16,12 @@ export async function whoAsks(env, props, token) {
   return row && row.token_sha256 === (await sha256Hex(token)) ? copy : null;
 }
 
+// TEST_COPIES_ONLY ("on"; set by scripts/feed/deploy.mjs, never by wrangler.toml): a changed feed runs with it until it is
+// checked, so that only the made-up test copies read through it. Any other copy that proved itself gets this one answer,
+// its own id and the word, before a row of anything else is read: it is told to wait, not that something is wrong.
+export const TEST_COPIES = Object.freeze(["a00", "a99"]);
+export const holdFor = (env, copy) => (String(env.TEST_COPIES_ONLY ?? "").trim().toLowerCase() === "on" && !TEST_COPIES.includes(copy) ? { copy, hold: true } : null);
+
 // Runs one call. A failure inside is logged by its kind and leaves as one fixed word, so no SQL, source or other
 // copy's name can travel back in an error message.
 export async function guarded(name, fn) {

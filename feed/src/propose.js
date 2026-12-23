@@ -8,9 +8,11 @@
 // The same request_id gets its stored answer and changes nothing. When the pool call itself fails nothing is stored, so
 // the same request can be tried again.
 //
+// While the feed takes test copies only, any other copy gets { copy, hold: true }; nothing is stored, so it can ask again.
+//
 // Nothing here tells the pool to stop a source. One whose followers have all left stays in the pool: another copy may be
 // taking it up at that very moment, and a stop would cost that copy news.
-import { whoAsks, guarded } from "./auth.js";
+import { whoAsks, guarded, holdFor } from "./auth.js";
 import { LANES, isLane } from "../../scripts/copy/lanes.mjs";
 import { sourceKeyOf, endpointOf } from "./source-key.js";
 
@@ -72,6 +74,8 @@ export function propose(env, props, args, { now = Date.now(), poolMs = POOL_CALL
   return guarded("propose", async () => {
     const copy = await whoAsks(env, props, args?.token);
     if (!copy) return null;
+    const hold = holdFor(env, copy);
+    if (hold) return hold;
     const db = env.DB, request = args?.request_id, src = args?.source;
     if (!Number.isSafeInteger(request) || request < 1) return REVIEW;
     const stored = () => db.prepare(SQL.stored).bind(copy, request).first();

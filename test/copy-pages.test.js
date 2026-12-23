@@ -181,6 +181,12 @@ test("smoke: a feed that refuses the copy, one that stopped, and a source the ru
   assert.deepEqual([f.sources_unknown, Date.now() - Date.parse(f.feed_last_ok_at) < MIN], [1, true]);
   c.dbs.NEWS.exec("UPDATE mirror_meta SET value = '2026-01-01T00:00:00.000Z' WHERE key = 'feed_last_ok_at'");
   assert.match(await why(), /^last answered \d+ hours ago \(last error: .* refused\); 1 followed sources/);
+  // A hold: the feed answers and the stamp is fresh, but no page ever came. One page is enough, hold or not.
+  const now = new Date().toISOString();
+  c.dbs.NEWS.exec(`DELETE FROM mirror_meta; INSERT INTO mirror_meta (key, value) VALUES ('feed_hold_since', '${now}'), ('feed_last_ok_at', '${now}')`);
+  assert.match(await why(), /^answers, and has given this copy no page yet/);
+  c.dbs.NEWS.exec(`INSERT INTO mirror_meta (key, value) VALUES ('positions_at', '${now}')`);
+  assert.equal(await why(), null);
 });
 
 test("smoke: an address that does not answer as this copy gets no token, in any form", async () => {

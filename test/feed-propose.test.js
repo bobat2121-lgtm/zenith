@@ -106,3 +106,11 @@ test("a source that cannot be polled is refused before the pool is asked, and a 
   assert.equal(await propose(env, { copy: "a00" }, { token: TOKENS.a99, request_id: 99, source: src() }), null);
   assert.equal(await propose(env, {}, { token: TOKENS.a00, request_id: 99, source: src() }), null);
 });
+
+test("TEST_COPIES_ONLY: a request of another copy is told to wait, stores nothing and asks the pool nothing, so it can be sent again", async () => {
+  const env = feedEnv({ copies: ["a00", "a77"], registry: registry(pooled("added")) }), on = { ...env, TEST_COPIES_ONLY: "on" };
+  assert.deepEqual(await ask(on, 1, src(), "a77"), { copy: "a77", hold: true });
+  assert.deepEqual([env.DB.rows("SELECT * FROM proposals"), subs(env, "a77"), env.POOL_REGISTRY.calls], [[], [], []]);
+  assert.deepEqual(await ask(on, 1, src()), { result: "available" });
+  assert.deepEqual(await ask(env, 1, src(), "a77"), { result: "available" });
+});

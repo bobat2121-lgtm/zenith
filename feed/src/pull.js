@@ -4,6 +4,8 @@
 // with an old one at 9,000, so every position answered is at least the one sent. Nothing is written here, in either
 // database: the copy keeps its own positions, so this Worker can be rolled back at any time without losing a row.
 //
+// While the feed takes test copies only, any other copy gets { copy, hold: true } and nothing else (auth.js holdFor).
+//
 // Read order: the pool's highest id first, then first polls, then the rows up to that id. A source whose first poll
 // is still being written has rows and no source_seeds row yet; it is left out with its position unmoved, so a first
 // poll is never half read. After SEED_WAIT_MS its oldest first_seen stands in for the missing record.
@@ -15,7 +17,7 @@
 // These rules run inside the statement that picks the page, so history nobody asked for never takes up a page and
 // never holds other sources' fresh rows behind it. The subscription's words are tested in code afterwards (terms.js),
 // because D1 limits a LIKE pattern to 50 bytes. Rows that rules or terms drop still move the position.
-import { whoAsks, guarded } from "./auth.js";
+import { whoAsks, guarded, holdFor } from "./auth.js";
 import { termsOf } from "./terms.js";
 import { LANES } from "../../scripts/copy/lanes.mjs";
 
@@ -71,6 +73,8 @@ export function pull(env, props, args, { now = Date.now() } = {}) {
   return guarded("pull", async () => {
     const copy = await whoAsks(env, props, args?.token);
     if (!copy) return null;
+    const hold = holdFor(env, copy);
+    if (hold) return hold;
     const subs = rowsOf(await env.DB.prepare(SQL.subs).bind(copy).all());
     if (!subs.length) return { copy, sources: [], rows: [], positions: {}, health: [], more: false };
     const keys = JSON.stringify(subs.map((s) => s.source_key));
