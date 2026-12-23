@@ -196,7 +196,7 @@ any of it: with `FEED_PULL` unset there is no statement, request or log line.
 
 - **The feed** has no public address and no cron. A copy calls it over a service binding (`FeedEntry`) with its token;
   `feed/src/pull.js` returns the copy's source list, one page of rows from its start date, its positions and its
-  sources' health, and `feed/src/propose.js` asks the pool for one more source within a budget. The pool is read with
+  sources' health, and `feed/src/propose.js` asks the pool for one more source, with no limit of its own. The pool is read with
   SELECTs only. Positions live in the copy, so the feed can be rolled back at any time.
 - **A source's words** (`terms` in `sources.json`, `feed/src/terms.js`) let a row through when one of them is in its title
   or text as whole words, with an optional plural or possessive. Capitals, accents, hyphens, dots and commas make no
