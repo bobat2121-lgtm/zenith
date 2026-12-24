@@ -6,6 +6,7 @@
 //   SR-3  a block that either reader sees stops both; a terms pause and a block at the same time end one by one
 //   SR-4  the main Zenith waited once and has nothing left to ask: the copies are not kept waiting for it
 //   SR-5  the main Zenith stops: the copies hear so, read nothing, and one alarm says it   SR-6 pasted links
+//   SR-7  a desk that only says wait: the main Zenith reads by itself after an hour and the alarm says so, both until the first ok
 import test from "node:test";
 import assert from "node:assert/strict";
 import { hookJsonImports, newsDb, zenithDb } from "./helpers/worker-env.js";
@@ -237,5 +238,25 @@ test("SR-6: a pasted link: the copy reads it itself in a place of its own, and t
     assert.deepEqual(requestsOf(w.feed).map((r) => [r.kind, Boolean(r.ended_at)]), [["paste", true], ["paste", true]]);
     assert.ok(!JSON.stringify(w.feed.DB.rows("SELECT * FROM transcript_pages")).includes("cxa"));
     assert.equal(w.a00.texts()[0].body.includes(`about the widgets of ${calls[0].id}.`), true);
+  });
+});
+
+test("SR-7: a desk that says only wait to the main Zenith: silent for an hour, then it reads by itself and the alarm says so, until the first ok", async () => {
+  const start = OPEN + 3 * HOUR, call = (slug, at) => ({ slug, start: at, who: { owner: "coverage" }, listed: at + 20 * MIN });
+  await world([call("owa", start), call("owb", start + 4 * HOUR)], async (w) => {
+    const slot = w.owner.env.READER_DESK.slot, stuck = async () => (await w.owner.health()).earnings.stuck, alarm = async () => judgeReader([{ copy: null, a: await w.owner.health() }], w.clock());
+    let silent = true;
+    w.owner.env.READER_DESK.slot = async () => (silent ? "wait" : slot());
+    await w.go(start + 85 * MIN); // its first question comes half an hour after the call
+    assert.deepEqual([w.log, w.owner.texts(), await stuck(), Boolean(w.owner.kept().waiting_since)], [[], [], null, true]);
+    assert.ok(!await alarm());
+    await w.go(start + 2.5 * HOUR);
+    assert.equal(w.owner.texts().length, 1, "read without the desk");
+    assert.ok(Math.min(...w.log.map((r) => r.start)) >= start + 90 * MIN);
+    assert.deepEqual([(await stuck())?.cause, Boolean(await alarm())], [4, true]);
+    silent = false;
+    await w.go(start + 6 * HOUR); // the next call: the desk lets it read
+    assert.equal(w.owner.texts().length, 2);
+    assert.deepEqual([w.owner.kept().waiting_since, w.owner.kept().alone_since, await stuck(), Boolean(await alarm())], [null, null, null, false]);
   });
 });

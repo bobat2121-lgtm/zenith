@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { dropTemp, loadBuilt, tempDir } from "./helpers/copies.js";
 import { newsDb, zenithDb } from "./helpers/worker-env.js";
 import { freshWorker, makePair, runCopy, tableNames } from "./helpers/isolation.js";
-import { earningsCliHarness, seedVerifyEvent } from "./helpers/earnings-cli.js";
+import { addVerifyText, earningsCliHarness, seedVerifyEvent, verifySummaryFor } from "./helpers/earnings-cli.js";
 import { insertRow, rows } from "./helpers/earnings-fixtures.js";
 import { REPO } from "../scripts/copy/common.mjs";
 import { COPIES, DOORS, EARNINGS_ON, ETOK, PAGES, builds, card, changedTables, claim, otherOf, seed, signIn, snapshot, submit, tokensOf, w, wordsOf, work, workingPair } from "./helpers/earnings-copies.js";
@@ -126,6 +126,23 @@ test("one folder used by two analysts: nothing but summary.json is left of the f
     const left = Object.entries(next.files).filter(([, text]) => wordsOf("a00", text).length).map(([f]) => f.split("/").at(-1));
     assert.deepEqual(left.filter((f) => f !== "summary.json"), []);
   } finally { await cli.close(); }
+});
+
+test("a covered company's card, first take or finished, is refused with 4 bullets, stores nothing, and is taken with its 7", async () => {
+  const p = await makePair(built, { env: EARNINGS_ON });
+  await both(async (copy) => {
+    const { event } = seedVerifyEvent(p[copy].env.DB, {}), count = () => p[copy].dbs.DB.rows("SELECT COUNT(*) AS n FROM earnings_summaries")[0].n;
+    for (const [n, stage] of ["first_take", "full"].entries()) {
+      if (stage === "full") addVerifyText(p[copy].env.DB, event, "transcript");
+      const got = await claim(p[copy], ETOK(copy), { event_id: event, stage }), whole = verifySummaryFor(`coverage-${stage.replace("_", "-")}.json`, event);
+      assert.equal(got.status, 200, got.text.slice(0, 300));
+      whole.bullets = whole.bullets.slice(0, 7);
+      const cut = await submit(p[copy], ETOK(copy), got.json.claim_id, { ...whole, bullets: whole.bullets.slice(0, 4) });
+      assert.deepEqual([cut.status, count()], [422, n], stage);
+      const taken = await submit(p[copy], ETOK(copy), got.json.claim_id, whole);
+      assert.deepEqual([taken.status, count()], [200, n + 1], `${stage}: ${taken.text.slice(0, 400)}`);
+    }
+  });
 });
 
 test("an auxiliary claim never carries the sheet of another company", async () => {

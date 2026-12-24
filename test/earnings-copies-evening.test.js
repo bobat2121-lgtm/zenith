@@ -112,6 +112,7 @@ for (const copy of COPIES) {
   test(`on: ${copy}: no page holds anything of ${other}`, () => { assert.ok(on.crossed[copy].looked.pages > 40); assert.deepEqual(part(/^(?:earlier )?\/(?!v1\/)/), []); });
   test(`on: ${copy}: no alert holds anything of ${other}, and every alert goes to its own phone`, () => { assert.ok(on.crossed[copy].looked.alerts >= 10); assert.deepEqual(part(/^alert/), []); });
   test(`on: ${copy}: no outgoing request, log line or feed answer holds anything of ${other}`, () => { assert.ok(on.crossed[copy].looked.requests > 40); assert.deepEqual(part(/^(?:request|log|feed)/), []); });
+  test(`on: ${copy}: its log holds none of its own summaries, sheets, notes or links either`, () => assert.deepEqual(wordsIn(copy, on.pair[copy].heard.lines.join("\n")), []));
   test(`on: ${copy}: nothing at all crossed from ${other}`, () => assert.deepEqual(on.crossed[copy].found, []));
   test(`on: ${copy}: its own words are there to be found: sheet, rules, summary, topic, corrections, link, grade`, () => {
     const c = on.pair[copy], tables = Object.values(snapshot(c.dbs)).join("\n"), shown = on.looks[copy].map((l) => l.text).join("\n"), claims = c.wrote.map((w) => w.claimText).join("\n");
