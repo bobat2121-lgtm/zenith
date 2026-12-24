@@ -35,7 +35,7 @@ test("settings: the scan sees an unlisted setting in each form, and a read it ca
   stop({ "x.js": "const a = env[name];" }, /computed name/);
   stop({ "x.js": "const e = env;" }, /another name/);
   stop({ "x.js": "const { PUSH_ENABLED } = env;" }, /another name/);
-  checkSwitches({ "x.js": "// env.NEW_SWITCH in a comment\nconst a = env.RECS; const b = env.DB;" }, LIST);
+  checkSwitches({ "x.js": "// env.NEW_SWITCH in a comment\nconst a = env.RECS; const b = env.DB; const c = env.READER_DESK;" }, LIST);
 });
 
 test("settings: the list is sorted, complete and gives no copy a Discord address, a live value or the main SEC pace", () => {
@@ -51,7 +51,7 @@ test("settings: the list is sorted, complete and gives no copy a Discord address
 });
 
 test("settings: the values of a copy, and copy.json's own choices over them", () => {
-  assert.deepEqual(copyVars(config(), LIST), { ASK: "on", ASK_EXAMPLES: "on", ASK_EXTEND: "soon", ASK_TEXT: "on", COPY_ID: "a00", EARNINGS: "off", ENTITY_TAGS: "off", FEED_PULL: "on", GRADER_FIRE: "off", LOGIN_LIMIT: "on", MINUTE_TICK: "on",
+  assert.deepEqual(copyVars(config(), LIST), { ASK: "on", ASK_EXAMPLES: "on", ASK_EXTEND: "soon", ASK_TEXT: "on", COPY_ID: "a00", EARNINGS: "off", EARNINGS_CARD: "seven_four", EARNINGS_MS: "50000", EARNINGS_RETRY_MIN: "60", ENTITY_TAGS: "off", FEED_PULL: "on", GRADER_FIRE: "off", LOGIN_LIMIT: "on", MINUTE_TICK: "on",
     OWNER_NUMBER: "reach", RECS: "off", ROUTE_NAMED: "on", SEC_GAP_MS: "5000", SEGMENT_FILTER: "off", TICK_OFFSET_MIN: "3", WORKER_NAME: "zn-0a0b0c0d0e0f" });
   const own = copyVars(config({ OWNER_GRADES: "on", SEC_GAP_MS: "2000" }), LIST);
   assert.equal(own.OWNER_GRADES, "on");

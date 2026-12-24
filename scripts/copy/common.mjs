@@ -280,6 +280,9 @@ const COMPUTED = {
 };
 const ALIAS = { "intake-gates.js": "base" }; // const base = env ?? {}
 export const BINDINGS = ["DB", "NEWS", "FEED"];
+// Bindings that only the main Worker has. The scan knows them, and compareLive refuses a copy that holds one, so they are
+// never part of BINDINGS.
+export const OWNER_BINDINGS = ["READER_DESK"];
 
 // Every setting the Worker's code reads, and what the scan cannot follow. files: { name: source text }.
 export function scanSettings(files) {
@@ -301,7 +304,7 @@ export function scanSettings(files) {
       if (!m[1] || m[1] !== ALIAS[file]) problems.push(`${file}: env is read under another name (${m[0].trim()})`);
     }
   }
-  for (const b of BINDINGS) names.delete(b);
+  for (const b of [...BINDINGS, ...OWNER_BINDINGS]) names.delete(b);
   return { names: [...names].sort(), problems };
 }
 export function workerSources(dir) {
