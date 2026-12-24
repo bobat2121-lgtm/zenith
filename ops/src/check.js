@@ -7,7 +7,7 @@
 // A notice that the owner's Zenith could not send (push off, no device, no answer) leaves the state as it was, so the next
 // check says what is still true then, under a new number. Once it is taken, the retries are that Zenith's.
 // Logs hold counts, targets and fixed words only.
-import { FAILS, KINDS, LISTS, due, goodAnswer, judge, seenWaiting, step, told } from "./rules.js";
+import { FAILS, KINDS, LISTS, due, goodAnswer, judge, judgeReader, seenWaiting, step, told } from "./rules.js";
 
 export const CALL_MS = 15_000;
 export const KEEP_NOTICES = 5_000;
@@ -73,9 +73,9 @@ export async function check(env, { now = Date.now(), callMs = CALL_MS } = {}) {
   const answers = await Promise.all(targets.map((t) => inTime(() => t.z.health({ token: t.token }), callMs)));
 
   const state = new Map(), out = { asked: targets.length, answered: 0, open: {}, notices: {} };
-  const writes = [];
+  const writes = [], good = targets.map((t, i) => (answers[i] !== LATE && goodAnswer(answers[i], t.copy) ? answers[i] : null));
   targets.forEach((t, i) => {
-    const a = answers[i] !== LATE && goodAnswer(answers[i], t.copy) ? answers[i] : null;
+    const a = good[i];
     if (a) out.answered++;
     if (t.mode === "off") { writes.push(env.DB.prepare(SQL.forget).bind(t.target), env.DB.prepare(SQL.forgetWaits).bind(t.target)); return; }
     const seen = a ? seenWaiting(waited[t.target], a, now) : {};
@@ -94,12 +94,22 @@ export async function check(env, { now = Date.now(), callMs = CALL_MS } = {}) {
     const down = state.get(keyOf(t.target, "no_answer", "owner"));
     if (down.open) down.minutes = Math.floor((now - down.opened_at) / 60_000) || null;
     const found = a && !down.open ? judge(a, now, open, seen) : {};
-    for (const kind of KINDS) if (kind !== "no_answer") next(kind, found[kind], 1);
+    for (const kind of KINDS) if (kind !== "no_answer" && kind !== "reader_stuck") next(kind, found[kind], 1);
     for (const kind of KINDS) {
       const s = state.get(keyOf(t.target, kind, "owner"));
-      if (s.open) (out.open[t.target] ??= {})[kind] = s.n;
+      if (s?.open) (out.open[t.target] ??= {})[kind] = s.n;
     }
+    // Who reports it is logged with each Zenith; the alarm is the owner's alone (below).
+    if (t.copy && a?.earnings?.stuck) (out.open[t.target] ??= {}).reader_stuck = a.earnings.stuck.cause;
   });
+  // One alarm for all who report that the transcript reader is stuck. A copy that is not "on" is only logged.
+  const main = targets.find((t) => t.copy === null);
+  if (main && main.mode !== "off") {
+    const k = keyOf(main.target, "reader_stuck", "owner"), s = was.get(k) ?? null;
+    const asked = targets.map((t, i) => ({ copy: t.copy, mode: t.mode, a: good[i] })).filter((t) => t.copy === null || t.mode === "on");
+    state.set(k, step(s, judgeReader(asked, now, s?.open ? s.n : null), now));
+    if (state.get(k).open) (out.open[main.target] ??= {}).reader_stuck = state.get(k).n;
+  }
 
   // Tell: the owner's Zenith everything in one notice, a copy's own analyst only that their grading stopped.
   const say = async (receiver, reader, about) => {
@@ -122,7 +132,7 @@ export async function check(env, { now = Date.now(), callMs = CALL_MS } = {}) {
     .map(([k, s]) => { was.set(k, s); return env.DB.prepare(SQL.save).bind(...k.split(" "), ...COLUMNS.map((c) => s[c])); });
   writes.push(...save());
   if (writes.length) await env.DB.batch(writes);
-  await say(targets.find((t) => t.copy === null), "owner", targets);
+  await say(main, "owner", targets);
   for (const t of targets) if (t.copy) await say(t, "analyst", [t]);
   const after = save();
   if (after.length) await env.DB.batch(after);

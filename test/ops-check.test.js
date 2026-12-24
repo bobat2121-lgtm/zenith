@@ -8,6 +8,7 @@ import { copyDbs } from "./helpers/copy-dbs.js";
 import { addItem, addGrade } from "./helpers/d1.js";
 import { caught, ctxOf, phone, vapidKeys } from "./helpers/isolation.js";
 import { check, targetsOf } from "../ops/src/check.js";
+import { insertRow, rows } from "./helpers/earnings-fixtures.js";
 import ops from "../ops/src/main.js";
 
 hookJsonImports();
@@ -312,4 +313,93 @@ test("zenith-ops: it keeps and logs counts and fixed words only, answers 404 to 
   assert.equal(lines.length, 1);
   assert.deepEqual(targetsOf({ DB: 1, Z_A99: {}, Z_MAIN: {}, Z_A00: {}, TOKEN_A00: "t", Z_OTHER: {} }).map((t) => [t.target, t.copy, t.token]), [["main", null, undefined], ["a00", "a00", "t"], ["a99", "a99", undefined]]);
   for (const f of ["main.js", "check.js", "rules.js"]) assert.doesNotMatch(readFileSync(new URL(`../ops/src/${f}`, import.meta.url), "utf8"), /cloudflare:workers|discord|\bfetch\(/i, f);
+});
+
+// --- Earnings ----------------------------------------------------------------------------------------------------------
+// What a Zenith's transcript reader keeps about itself: "desk" in the owner's, "reader" in a copy.
+const keeps = (w, target, key, value) => w.z[target].env.DB.db.prepare("INSERT INTO earnings_state (key, value) VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET value = excluded.value").run(key, JSON.stringify(value));
+const drops = (w, target, key) => w.z[target].env.DB.exec(`DELETE FROM earnings_state WHERE key = '${key}'`);
+async function earningsWorld(over = {}) {
+  const w = await world(over);
+  for (const z of Object.values(w.z)) z.env.EARNINGS = "detect";
+  return w;
+}
+const refused = (w, target, why) => keeps(w, target, "reader", { why, since: iso(START), at: iso(w.now) });
+const STUCK_5 = "Your Zenith: transcript reading is stuck for 6 hours: the analysts' reader hears nothing from your Zenith";
+
+test("check: the owner's Zenith without its line to the shared reader for 7 hours is one alarm after 6, however many copies report it, and one end", async () => {
+  const w = await earningsWorld({ push: { main: true, a00: true, a99: true } });
+  await w.run(9 * 60, (m) => { for (const t of ["a00", "a99"]) (m < 8 * 60 ? refused(w, t, "no_owner") : drops(w, t, "reader")); });
+  assert.deepEqual(w.said(), [[365, STUCK_5], [425, STUCK_5.replace("is stuck for 6", "is still stuck for 7")], [485, "Your Zenith: transcript reading is no longer stuck"]]);
+  assert.deepEqual([w.said("a00"), w.said("a99")], [[], []], "no analyst is told");
+  assert.deepEqual(w.env.DB.rows("SELECT target, reader FROM ops_alarms WHERE kind = 'reader_stuck'").map((r) => ({ ...r })), [{ target: "main", reader: "owner" }]);
+});
+
+test("check: a reader stopped by hand with a transcript due in one copy is told after 6 hours; with earnings off it is not", async () => {
+  for (const on of [true, false]) {
+    const w = await earningsWorld();
+    if (!on) for (const z of Object.values(w.z)) z.env.EARNINGS = "off";
+    await w.run(380, () => refused(w, "a00", "stopped"));
+    assert.deepEqual(w.said(), on ? [[365, "Your Zenith: transcript reading is stuck for 6 hours: the analysts' reader is stopped by hand"]] : []);
+  }
+});
+
+test("check: a terms pause is told at once, and stays the one alarm when copies report too; switched off it ends", async () => {
+  const w = await earningsWorld();
+  keeps(w, "main", "desk", { own: { since: iso(START + 10 * MIN), until: "9999-12-31T00:00:00Z", reason: "terms_changed" } });
+  await w.run(60, () => refused(w, "a00", "no_owner"));
+  assert.deepEqual(w.said(), [[0, "Your Zenith: transcript reading is stuck: the site's terms page changed and nobody has read it yet"]]);
+  assert.deepEqual(w.last.out.open, { main: { reader_stuck: 1 } });
+  w.z.main.env.EARNINGS = "off";
+  await w.run(10);
+  assert.equal(w.said().at(-1)[1], "Your Zenith: transcript reading is no longer stuck");
+});
+
+test("check: whoever told of the stuck reader stops answering: the alarm does not end for that; a silent owner's Zenith does not hide it", async () => {
+  const w = await earningsWorld();
+  await w.run(370, () => refused(w, "a00", "no_owner"));
+  w.z.a00.answers = false;
+  await w.run(30);
+  assert.deepEqual(alarms(w), ["a00 no_answer owner", "main reader_stuck owner"]);
+  drops(w, "a00", "reader"); w.z.a00.answers = true;
+  await w.run(10);
+  assert.deepEqual(alarms(w), []);
+  const x = await earningsWorld();
+  x.env.Z_MAIN.health = async () => null;
+  await x.run(370, () => refused(x, "a99", "no_owner"));
+  assert.ok(x.said().some(([m, b]) => m === 365 && b === STUCK_5), JSON.stringify(x.said()));
+});
+
+test("check: a copy that is not \"on\" is logged when it reports the stuck reader and opens nothing; the owner's switch decides what is told", async () => {
+  const w = await earningsWorld({ modes: { main: "on", a99: "on" } });
+  await w.run(370, () => refused(w, "a00", "stopped"));
+  assert.deepEqual([w.said(), alarms(w), w.last.out.open], [[], [], { a00: { reader_stuck: 6 } }]);
+  const x = await earningsWorld({ modes: { a00: "on" } });
+  await x.run(370, () => refused(x, "a00", "stopped"));
+  assert.deepEqual([x.said(), alarms(x)], [[], ["main reader_stuck owner"]]);
+});
+
+test("check: a card that waits 12 hours with its text ready is told of the Zenith it is in, the owner's too", async () => {
+  const w = await earningsWorld({ push: { main: true, a00: true } });
+  for (const t of ["main", "a00"]) {
+    const { DB } = w.z[t].env;
+    w.z[t].env.EARNINGS = "summarize";
+    insertRow(DB, "earnings_watch", rows.watch());
+    insertRow(DB, "earnings_events", rows.event({ release_at: iso(START - HOUR), release_text_at: iso(START) }));
+    insertRow(DB, "earnings_texts", rows.text({ fetched_at: iso(START) }));
+  }
+  await w.run(13 * 60, (m) => { if (m === 750) insertRow(w.z.a00.env.DB, "earnings_summaries", rows.summary({ submitted_at: iso(w.now) })); });
+  const late = "1 earnings card not written for 12 hours, the text is ready";
+  assert.deepEqual(w.said(), [[725, `Your Zenith: ${late}\na00: ${late}`], [755, "a00: no earnings card is late now"]]);
+  assert.deepEqual(w.said("a00"), []);
+});
+
+test("check: Zeniths of an older version beside new ones: each answer counts, and nothing opens", async () => {
+  const w = await earningsWorld();
+  for (const key of ["Z_MAIN", "Z_A00"]) {
+    const real = w.env[key].health;
+    w.env[key].health = async (args) => { const { earnings, ...old } = await real(args); assert.notEqual(earnings, undefined); return old; };
+  }
+  await w.run(60);
+  assert.deepEqual([w.last.out.answered, w.last.out.open, w.said()], [3, {}, []]);
 });

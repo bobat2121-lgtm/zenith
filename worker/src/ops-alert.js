@@ -17,7 +17,7 @@ import { OPS_ALARM, opsOn } from "./push-routes.js";
 import { copyGuard, copyId, COPY_ID_RE } from "./copy-guard.js";
 import { OPS_SEEN, opsCaller } from "./ops-health.js";
 
-export const ALARM_KINDS = Object.freeze(["no_answer", "cron_stopped", "grading_stalled", "list_stalled", "feed_stale", "no_sources", "sources_late", "sources_unknown"]);
+export const ALARM_KINDS = Object.freeze(["no_answer", "cron_stopped", "grading_stalled", "list_stalled", "feed_stale", "no_sources", "sources_late", "sources_unknown", "reader_stuck", "cards_waiting"]);
 // open: new. still: open for longer. more: the count rose. cleared: over.
 export const ALARM_STATES = Object.freeze(["open", "still", "more", "cleared"]);
 export const LINES_MAX = 200;
@@ -28,6 +28,15 @@ const HALF_DAY = 43_200_000;
 // --- Words --------------------------------------------------------------------------------------------------------
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 const span = (min) => (min < 120 ? plural(min, "minute", "minutes") : min < 2880 ? `${Math.round(min / 60)} hours` : `${Math.round(min / 1440)} days`);
+// Why no transcript is read, by the number the health answer gives it (ops-health.js).
+const STUCK = {
+  1: "the site's terms page changed and nobody has read it yet",
+  2: "your reader pauses, because the site turned it away or failed",
+  3: "the site turned the analysts' reader away, so yours pauses too",
+  4: "the shared count of requests only says wait, so your reader goes on alone",
+  5: "the analysts' reader hears nothing from your Zenith",
+  6: "the analysts' reader is stopped by hand",
+};
 const WORDS = {
   no_answer: ({ minutes }) => `no answer${minutes ? ` for ${span(minutes)}` : ""}`,
   cron_stopped: ({ n, minutes }) => `${n > 1 ? `${n} crons` : "a cron"} stopped${minutes ? `, last run ${span(minutes)} ago` : ""}`,
@@ -37,11 +46,13 @@ const WORDS = {
   no_sources: () => "follows no covered source",
   sources_late: ({ n }) => `${plural(n ?? 1, "covered source", "covered sources")} late`,
   sources_unknown: ({ n }) => `${plural(n ?? 1, "source", "sources")} missing from its build`,
+  reader_stuck: ({ n, minutes, state }) => `transcript reading is ${state === "still" ? "still " : ""}stuck${minutes ? ` for ${span(minutes)}` : ""}${Object.hasOwn(STUCK, n ?? "") ? `: ${STUCK[n]}` : ""}`,
+  cards_waiting: ({ n, minutes }) => `${plural(n ?? 1, "earnings card", "earnings cards")} not written${minutes ? ` for ${span(minutes)}` : ""}, the text is ready`,
 };
 const CLEARED = { no_answer: "answers again", cron_stopped: "crons run again", grading_stalled: "news is no longer stuck", list_stalled: "no list is stuck now", feed_stale: "news feed is back",
   no_sources: "follows sources again", sources_late: "sources on time again",
-  sources_unknown: "no source missing" };
-const lineText = (l) => `${l.copy ?? "Your Zenith"}: ${l.state === "cleared" ? CLEARED[l.kind] : `${l.state === "still" ? "still " : ""}${WORDS[l.kind](l)}`}`;
+  sources_unknown: "no source missing", reader_stuck: "transcript reading is no longer stuck", cards_waiting: "no earnings card is late now" };
+const lineText = (l) => `${l.copy ?? "Your Zenith"}: ${l.state === "cleared" ? CLEARED[l.kind] : `${l.state === "still" && l.kind !== "reader_stuck" ? "still " : ""}${WORDS[l.kind](l)}`}`;
 
 // The notification: at most PAYLOAD_MAX_BYTES of JSON, whole lines only, with how many were left out. Open alarms first.
 export function alarmPayload(id, lines, { own = false } = {}) {
