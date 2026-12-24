@@ -16,6 +16,7 @@ import { INDUSTRY } from "./rubric.generated.js";
 import { HELD_SQL, auxBandShownSql, universeSql, ownNewsSql, movedOffSql } from "./lib.js";
 import { OFFICIAL_HOST_RE } from "./records.js";
 import { rarityClass, hostOf } from "./rarity.js";
+import { isMediaSource } from "./source-lists.js";
 
 // A guard on each window query; the view says "Showing the newest 1,000" when
 // a pipeline reaches it.
@@ -300,7 +301,7 @@ function groupsOf(cards, { ticker, industry, rel, kind, limitPer }) {
 
 // Per covered ticker T (or only `ticker`): coverage program rows, industry-rung
 // rows and rows with an industry flag (under the grade ticker), and aux rows
-// the placement rule sends to Industry (under their affects, else reads_through
+// the placement rule sends to Industry (under their affects, unless the source is an outlet, else reads_through
 // tickers; with neither they are sector-wide, shown only without a ticker
 // filter). A coverage row and an aux row of the same news-monitor row show as
 // one card, the coverage copy, with the aux grade under `also`. The merge runs
@@ -320,7 +321,8 @@ export function industryView(rows, rel, { ticker = null, minScore = 0, kind = nu
     also.get(a.nm_rowid).push({ item_id: a.item_id, entity: a.entity || a.entity_name || null, score: a.score ?? null, band: a.band ?? null });
   }
   const card = (r) => ({ ...r, low: isLow(r), also: r.pipeline === "coverage" ? also.get(r.nm_rowid) || [] : [] });
-  const auxTickers = (a) => (a.affects?.length ? a.affects : (a.reads || []).map((r) => r.ticker));
+  // An outlet's row has every covered company in affects (source-lists.js), so only its reads place it.
+  const auxTickers = (a) => (a.affects?.length && !isMediaSource(a.source_key) ? a.affects : (a.reads || []).map((r) => r.ticker));
   const keep = (r) => passesMin(r, minScore);
   const keptCoverage = coverage.filter(keep);
   // An aux row is folded into a kept coverage card in `rowids`, else it stands alone.

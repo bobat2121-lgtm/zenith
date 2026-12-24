@@ -16,7 +16,9 @@
 // A copy's /health names its Worker (WORKER_NAME, a random name) in the header x-zenith-copy, and never its copy id:
 // anyone may ask for that address. The scripts check by it that they reach the right copy, behind its guard.
 //
-// An ok is remembered for the isolate; a refusal, and an owner read that failed, for RECHECK_MS.
+// An ok is remembered for the isolate; a refusal, and an owner read that failed, for RECHECK_MS. A copy's answer also holds
+// only for the two database bindings and the id it was given for: Cloudflare may keep an isolate when only the bindings
+// change, and the databases it then has are read again. The main Zenith keeps its one read.
 import { BUILD_COPY_ID } from "./copy-id.generated.js";
 import { bindSecGap } from "./excerpt.js";
 import { json } from "./lib.js";
@@ -40,8 +42,10 @@ async function readIdentity(db, ms) {
 
 // One guard with its own memory. The Worker uses the one below; tests make their own.
 export function makeGuard(build = BUILD_COPY_ID, { ownerReadMs = OWNER_READ_MS, copyReadMs = COPY_READ_MS, now = Date.now } = {}) {
-  let memory = null; // { answer, until }
-  const remember = (answer, ms) => { memory = { answer, until: ms === Infinity ? Infinity : now() + ms }; return answer; };
+  let memory = null; // { answer, until, of }; of: what the copy was wired to when it got the answer
+  const remember = (answer, ms, of = null) => { memory = { answer, until: ms === Infinity ? Infinity : now() + ms, of }; return answer; };
+  const wiring = (env) => [env.DB, env.NEWS, set(env.COPY_ID)];
+  const holds = (env) => { if (!memory || now() >= memory.until) return false; const is = wiring(env); return !memory.of || memory.of.every((x, i) => x === is[i]); };
 
   // The copy this Worker says it is, or null for the main Zenith. No database read.
   const copyId = (env) => set(env?.COPY_ID) || set(build) || null;
@@ -63,16 +67,17 @@ export function makeGuard(build = BUILD_COPY_ID, { ownerReadMs = OWNER_READ_MS, 
       catch { return remember({ ok: true, copy_id: null, reason: null }, RECHECK_MS); }
       return row ? remember(no("core_db"), RECHECK_MS) : remember({ ok: true, copy_id: null, reason: null }, Infinity);
     }
-    if (!COPY_ID_RE.test(set(env?.COPY_ID))) return remember(no("config"), RECHECK_MS);
-    if (set(build) !== set(env.COPY_ID)) return remember(no("build"), RECHECK_MS);
-    const [core, mirror] = await Promise.all([problem(env.DB, id, "core", "core_db"), problem(env.NEWS, id, "mirror", "mirror_db")]);
+    const of = wiring(env), [coreDb, mirrorDb, named] = of;
+    if (!COPY_ID_RE.test(named)) return remember(no("config"), RECHECK_MS, of);
+    if (set(build) !== named) return remember(no("build"), RECHECK_MS, of);
+    const [core, mirror] = await Promise.all([problem(coreDb, id, "core", "core_db"), problem(mirrorDb, id, "mirror", "mirror_db")]);
     const reason = core || mirror;
-    return reason ? remember(no(reason), RECHECK_MS) : remember({ ok: true, copy_id: id, reason: null }, Infinity);
+    return reason ? remember(no(reason), RECHECK_MS, of) : remember({ ok: true, copy_id: id, reason: null }, Infinity, of);
   }
 
   // -> { ok, copy_id, reason }. Never throws.
   async function copyGuard(env) {
-    try { return memory && now() < memory.until ? memory.answer : await check(env); }
+    try { return holds(env) ? memory.answer : await check(env); }
     catch {
       const id = copyId(env);
       return id ? { ok: false, copy_id: id, reason: "db_error" } : { ok: true, copy_id: null, reason: null };

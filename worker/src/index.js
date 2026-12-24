@@ -83,7 +83,7 @@ import { releaseHeld, rescueSkipped } from "./budget.js";
 // Phase 2: exact-key story dedup (story.js): the key backfill, orphaned copies and the copies' rollback.
 import { storyOrphans, storyRelease, isStoryOrphanTick } from "./budget.js";
 import { storyBackfill } from "./story.js";
-import { isOfficialRecord, isWideNetSource, tagLastSql, tagLastProbe, wideNetListSql, recordCounterpartyKeys, coverageProgramKeys } from "./records.js";
+import { isOfficialRecord, tagLastSql, tagLastProbe, wideNetListSql, recordCounterpartyKeys, coverageProgramKeys } from "./records.js";
 import { enrichAuxWargov } from "./wargov.js";
 import { enrichAuxText } from "./aux-text.js";
 import { deliveryTick } from "./delivery.js";
@@ -139,6 +139,8 @@ import { pushOn } from "./push-routes.js";
 // Phase 3: the portal (portal.js): /p/* behind its own gate, /s/* public install files.
 import { portal } from "./portal.js";
 import { copyId } from "./copy-guard.js"; // which private copy this Worker is; null: the main Zenith
+import { claimLastKeys, isClaimLast, loadAddedForPage, onList } from "./source-lists.js"; // the sources a private copy added by itself
+import { compareWithFeed, undatedBack } from "./added-upkeep.js";
 import { feedPull } from "./feed-pull.js"; // FEED_PULL, a private copy only: its news arrives just before ingest reads it; on the main Worker nothing
 import { publicPortalAnswer } from "./portal-gate.js"; // PORTAL_PUBLIC: the portal on this Worker's own address (on | redirect | off)
 import { linkText } from "./portal-feed.js"; // the app's link text, for holding_title
@@ -190,6 +192,10 @@ import { labelRemoveOn, andLive, inForceIds } from "./label-live.js"; // LABEL_R
 import { askPage, askRoute } from "./ask.js"; // ASK: the Ask tab's page (/p/ask) and GET /v1/ask
 import { askForm, askTick } from "./ask-send.js"; // ASK: POST /p/api/ask, and the tick that finishes a read
 import { askChange } from "./ask-change.js"; // ASK: POST /p/api/ask/change
+import { findTick } from "./ask-extend.js"; // ASK_EXTEND: the search for places with news like a sent article
+import { askAnswer, askTake, askTry } from "./ask-pick.js"; // ASK_EXTEND: the grading session picks where to find more
+import { pickTick } from "./ask-apply.js"; // ASK_EXTEND: what was picked is switched on
+import { lockRefusal } from "./ask-lock.js"; // ASK_LOCK: no grading call while a session picks (off by default)
 import { fileGrades } from "./ask-file.js"; // ASK_EXAMPLES: the analyst's grade on a sent article, filed as a correction
 import { withExamples } from "./ask-examples.js"; // ASK_EXAMPLES: examples and rules in the label routes
 import { removeLabel } from "./label-remove.js"; // LABEL_REMOVE: POST /v1/feedback/remove, /v1/aux/feedback/remove
@@ -298,6 +304,9 @@ export const ALLOW = {
   "POST /v1/admin/portal-code": ["admin"],         // One-time sign-in codes of an analyst's copy; 404 on any other Worker (portal-codes.js)
   "POST /v1/admin/logo": ["admin"],                 // Eclipse: approve one portal logo (logo-admin.js; table logos, migration 0047)
   "GET /v1/ask": ["app", "admin"],                  // ASK: the Ask tab's requests changed since a time, with their events; 404 while off (ask.js)
+  "POST /v1/ask/take": ["grader"],                  // ASK: requests for the grading session to pick a place for, under a lease; empty unless ASK_EXTEND is on (ask-pick.js)
+  "POST /v1/ask/try": ["grader"],                   // ASK: one numbered link of the sent page, read as a place
+  "POST /v1/ask/answer": ["grader"],                // ASK: the pick, checked by code
 };
 
 async function readJson(request) {
@@ -320,14 +329,17 @@ const ITEM_COLS = `i.id AS item_id, i.ticker, i.source_key, i.title, i.url, i.pu
 // otherwise send the planner to the state indexes; without the index the probe
 // fails, reads as no row, and the claim keeps today's text). null: no wide-net
 // key in the catalog, no probe.
-const TAG_LAST = tagLastSql("source_key");
+// The news sites a private copy added by itself (source-lists.js) are claimed last too.
+const claimLast = onList(() => {
+  const keys = claimLastKeys(), last = tagLastSql("source_key", keys);
+  return { last, probe: last && `SELECT 1 AS x FROM items INDEXED BY idx_items_source WHERE source_key IN ${wideNetListSql(keys)} AND state IN ('pending','claimed')
+                      AND ${coverageClaimableSql("?1", "?2")} LIMIT 1` };
+});
 // The wide-net keys as an SQL list (the probe; the duplicate guard of the feeds, the item record and portal Today,
 // dup-fold.js target_wide; the near-miss shelf and Next up leave them out); null for none.
 const WIDE_LIST = wideNetListSql();
 // The counterparty record keys: on Latest's one card per story a record ranks with the company's own lane (dup-fold.js tier).
-const RECORD_KEYS = recordCounterpartyKeys();
-const TAG_PROBE_SQL = TAG_LAST && `SELECT 1 AS x FROM items INDEXED BY idx_items_source WHERE source_key IN ${WIDE_LIST} AND state IN ('pending','claimed')
-                      AND ${coverageClaimableSql("?1", "?2")} LIMIT 1`;
+const recordKeys = onList(() => recordCounterpartyKeys());
 
 async function claim(env, body) {
   const limit = Math.max(1, Math.min(MAX_CLAIM, Number(body?.limit) || 30));
@@ -348,11 +360,12 @@ async function claim(env, body) {
   const drain = await coverageDrain(env, env.DB, now);
   const holdCutoff = nowIso(Date.now() - HOLD_MINUTES * 60_000);
   // Phase 5 (wide net): wide-net rows last, only when one is claimable.
-  const tagLast = await tagLastProbe(env.DB, TAG_PROBE_SQL, [now, holdCutoff]);
+  const { last, probe } = claimLast();
+  const tagLast = await tagLastProbe(env.DB, probe, [now, holdCutoff]);
   await env.DB.prepare(
     `UPDATE items SET state='claimed', claim_id=?1, claimed_until=?2, attempts=attempts+1
       WHERE id IN (SELECT id FROM items WHERE ${coverageClaimableSql("?3", "?5")}
-                    ORDER BY ${tagLast ? `${TAG_LAST}, ` : ""}${drain.backlog ? DRAIN_ORDER : "(excerpt_status IS NULL), nm_first_seen DESC, id DESC"} LIMIT ?4)
+                    ORDER BY ${tagLast ? `${last}, ` : ""}${drain.backlog ? DRAIN_ORDER : "(excerpt_status IS NULL), nm_first_seen DESC, id DESC"} LIMIT ?4)
         AND (state='pending' OR (state='claimed' AND claimed_until < ?3))`,
   ).bind(claimId, until, now, limit, holdCutoff, ...(drain.backlog ? [drain.cutoff] : [])).run();
   // ROUTE_NAMED (switch on): the covered tickers the item names (NAMED line) and how; off, today's text.
@@ -372,7 +385,7 @@ async function claim(env, body) {
     const base = drain.backlog ? drainCompare(drain.cutoff) : (a, b) => (a.excerpt_status == null) - (b.excerpt_status == null)
       || desc(a.first_seen ?? "", b.first_seen ?? "") || Number(b.item_id) - Number(a.item_id);
     // Phase 5 (wide net): the claim's own order, wide-net rows last when the probe found one.
-    const order = [...items].sort(tagLast ? (a, b) => isWideNetSource(a.source_key) - isWideNetSource(b.source_key) || base(a, b) : base);
+    const order = [...items].sort(tagLast ? (a, b) => isClaimLast(a.source_key) - isClaimLast(b.source_key) || base(a, b) : base);
     const keep = new Set();
     let used = 0;
     for (const it of order) {
@@ -621,7 +634,7 @@ async function feed(env, url, opts = {}) {
   // fold=latest (dup-fold.js Latest; the portal's Latest tab): one card per story, its copies under it. Only on the plain
   // Latest query with the fold on; noLatest (a failed Latest read) answers as without it.
   const latest = fold && !opts.noLatest && latestAsked(q);
-  const latestOpts = { pipeline: "coverage", universe: IN_UNIVERSE, muted: MUTED_SQL, wide: WIDE_LIST, records: RECORD_KEYS };
+  const latestOpts = { pipeline: "coverage", universe: IN_UNIVERSE, muted: MUTED_SQL, wide: WIDE_LIST, records: recordKeys() };
   // Owner grades (owner-grades.js), OWNER_GRADES=on only: rows carry the latest label's owner_score, and on the raise
   // path a grade of 30+ places its card at the largest of the raise rule, its lifted Claude score as if unlabelled
   // (keep) and the grade. Off, or the fail-open pass (opts.plain), build today's text exactly.
@@ -1160,8 +1173,9 @@ function pushSoon(env, ctx, scope) {
 // Phase 3: the portal. Handlers that live here or in auxiliary.js and tuning.js arrive through deps.
 // gate: null for a request on this Worker's own address; the checked principal when the request came through the
 // sign-in gate (gate-entry.js PortalEntry.handlePortal, checks in portal-gate.js).
-export function portalRequest(request, env, ctx, gate = null) {
+export async function portalRequest(request, env, ctx, gate = null) {
   bindRegistry(env);
+  await loadAddedForPage(env);
   const url = new URL(request.url);
   return portal(request, env, url, { feedback: (b, w) => feedback(env, b, w), auxFeedback: (b, w) => auxFeedback(env, b, w),
     tickers: COVERED.tickers, muted: MUTED_SQL, wide: WIDE_LIST, ctx, recDecide: (b, w) => recDecide(env, b, w), recsOn: recsOn(env), ownerOn: ownerGradesOn(env),
@@ -1197,8 +1211,11 @@ export default {
     const role = roleFor(request, env);
     if (!role) return json({ error: "unauthorized" }, 401);
     if (!allowed.includes(role)) return json({ error: "forbidden" }, 403);
+    const locked = await lockRefusal(env, role, routeKey); // ASK_LOCK: 409 locked while a session picks; off: no statement
+    if (locked) return locked;
     const refused = RUBRIC_ROUTES.has(routeKey) ? noRubric() : null; // 409 no_rubric, before any statement or claim
     if (refused) return refused;
+    await loadAddedForPage(env); // a private copy's added sources, at most a minute old; the main Zenith: nothing
     // Phase 1: who acts, for the audit log (lib.js audit).
     const who = whoFor(role, request);
     switch (routeKey) {
@@ -1342,6 +1359,9 @@ export default {
       case "POST /v1/admin/portal-code": return portalCodeRoute(request, env, who, { copy: copyId(env) }); // One-time sign-in codes: portal_codes only (portal-codes.js)
       case "POST /v1/admin/logo": return logoAdmin(env, await readJson(request), who); // Eclipse: writes the logos table only (logo-admin.js)
       case "GET /v1/ask": return askRoute(env, url, who); // ASK (read-only)
+      case "POST /v1/ask/take": return askTake(env, await readJson(request));
+      case "POST /v1/ask/try": return askTry(env, await readJson(request));
+      case "POST /v1/ask/answer": return askAnswer(env, await readJson(request));
     }
     return json({ error: "not found" }, 404);
   },
@@ -1351,13 +1371,14 @@ export default {
     // MINUTE_TICK: the every-minute cron's other minutes run the minute tick (minute-tick.js); off: nothing at all.
     if (!isReportCron(event.cron) && tickKind(event, env) === "minute") {
       if (minuteMode(env) === "off") return;
-      ctx.waitUntil(feedPull(env).then(() => minuteTick(env, { tickStart: Date.now(), deps: MINUTE_DEPS })).catch((e) => console.error("minute failed", e?.stack || e))
-        .then(() => askTick(env, { tickers: COVERED.tickers })).then(() => fileGrades(env, fileDeps(env))));
+      ctx.waitUntil(feedPull(env).then(() => minuteTick(env, { tickStart: Date.now(), deps: MINUTE_DEPS })).then(() => undatedBack(env)).catch((e) => console.error("minute failed", e?.stack || e))
+        .then(() => askTick(env, { tickers: COVERED.tickers })).then(() => fileGrades(env, fileDeps(env))).then(() => pickTick(env, { pushReady: () => pushReady(env) })).then(() => findTick(env)));
       return;
     }
     ctx.waitUntil((async () => {
       // Brief and calibration crons (both EST and EDT candidates; brief.js keeps the right one).
       if (isReportCron(event.cron)) {
+        await loadAddedForPage(env);
         try { console.log("reports", JSON.stringify(await runReportSlots(env, COVERED, event.scheduledTime))); } catch (e) { console.error("reports failed", e?.stack || e); }
         return;
       }
@@ -1377,6 +1398,8 @@ export default {
       await callHook(ARRIVALS, env, { pipeline: "aux", result: aux, now: tickStart });
       await askTick(env, { tickers: COVERED.tickers }); // ASK: reads that stopped, and sent articles that no list held yet (ask-send.js; off: no statement)
       await fileGrades(env, fileDeps(env)); // ASK_EXAMPLES: the analyst's grades on articles Zenith has graded (ask-file.js; off: no statement)
+      await compareWithFeed(env); // a private copy's added sources (added-upkeep.js; neither throws); the main Zenith: no statement
+      await undatedBack(env);
       // Phase 0 gates: war.gov digests get their text from the bulletin feed (wargov.js).
       try { console.log("wargov excerpts", JSON.stringify(await enrichAuxWargov(env))); } catch (e) { console.error("wargov excerpts failed", e?.stack || e); }
       // Phase 2: orphaned story copies, once a UTC day on the 00:00-00:04 tick (budget.js storyOrphans).
@@ -1431,6 +1454,8 @@ export default {
       await opsWatchdog(env); // the alarm checker has gone silent (ops-alert.js); OPS_TOKEN unset, or a private copy: nothing
       // Phone alerts: the sweep, last on every tick as on minute ticks (GRADED above; push off: nothing).
       await callHook(GRADED, env, { now: tickStart });
+      await pickTick(env, { pushReady: () => pushReady(env) }); // ASK_EXTEND: the places that were picked (ask-apply.js; not on: no statement)
+      await findTick(env); // ASK_EXTEND: after everything else, because it can take minutes (ask-extend.js; not on: no statement)
     })());
   },
 };

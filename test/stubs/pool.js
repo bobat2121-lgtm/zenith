@@ -25,12 +25,15 @@ export function poolDb(sql = realPoolSql() ?? POOL_SQL) {
   return d1;
 }
 
-// calls: every source it was given. reply: an answer, or a function of the source.
-export function registry(reply = null) {
-  const calls = [];
-  return { calls, async upsertSource(source) {
-    calls.push(source);
-    const r = typeof reply === "function" ? await reply(source) : reply;
-    return r ?? { key: `src_${String(calls.length).padStart(12, "0")}`, result: "added" };
-  } };
+// calls: every source it was given to add; reads: to read once; states: the changes of a row's state. reply: the answer
+// to an addition, or a function of the source; read and state the same for the other two.
+export function registry(reply = null, { read = null, state = null } = {}) {
+  const calls = [], reads = [], states = [], of = async (r, v) => (typeof r === "function" ? r(v) : r);
+  return { calls, reads, states,
+    async testRead(source) { reads.push(source); return (await of(read, source)) ?? { ok: false, reason: "wait" }; },
+    async setState(change) { states.push(change); return (await of(state, change)) ?? { ok: true }; },
+    async upsertSource(source) {
+      calls.push(source);
+      return (await of(reply, source)) ?? { key: `src_${String(calls.length).padStart(12, "0")}`, result: "added" };
+    } };
 }

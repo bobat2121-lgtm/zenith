@@ -11,7 +11,9 @@
 //   4. the mirror is loaded, then the core (pair.mjs loadStatements: what is there is dropped first);
 //   5. the rows are counted and migrations that the pair lacks are applied;
 //   6. the build in out/ is deployed (deploy.mjs), because a Worker that is already running checks whose databases it has
-//      once in its life: a new version makes every one of them look again. Then the leases are given back.
+//      once in its life: a new version makes every one of them look again;
+//   7. sources the copy added after the pair was saved are paused in the feed and named here, and its requests go on with a
+//      number the feed has not answered (added.mjs). Then the leases are given back.
 // When something fails from step 3 on, the leases stay, the copy takes in no news and its alarm rings. Run the same command
 // again: it goes on from the load. Or give the pair of step 2, named in backups/restoring.json.
 // While it runs, pages and the grader get errors. Articles that came after the pair was saved are fetched again and graded
@@ -21,6 +23,7 @@ import { join } from "node:path";
 import { Stop, checkBuild, d1, dbNames, jsonOf, jsonText, liveVersion, openCopy, parseArgs, requireSealed, runScript, workerName, wranglerFor } from "./common.mjs";
 import { deploy, requireOnMain } from "./deploy.mjs";
 import { migrate } from "./migrate.mjs";
+import { settleRestored } from "./added.mjs";
 import { KINDS, LEASES, openPair, writeLoad } from "./pair.mjs";
 import { backup, backupsOf, totalOf } from "./backup.mjs";
 
@@ -132,6 +135,7 @@ export async function restore(opened, io, { pair: name, now = Date.now, onMain =
   requireSealed(wrangler, copy);
   migrate(wrangler, copy, build, io.log);
   await redeploy(opened, io);
+  settleRestored(wrangler, copy, io.log);
   d1(wrangler, dbs.core, giveSql(state.until));
   if (!io.apply) { io.log("nothing ran (--apply)"); return 0; }
   rmSync(stateFile, { force: true });

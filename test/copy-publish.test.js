@@ -91,7 +91,10 @@ test("publish: an addition is in the pool, then built and deployed, then in the 
   const said = await r.go(["--add=example_sleds"]);
   assert.deepEqual(r.steps(), ["news-pool-db", "deploy", "zenith-feed-db"]);
   assert.equal(other(), was, "a99: version, files and subscriptions");
-  for (const { cmd } of r.c.calls) assert.ok(!cmd.join(" ").includes("a99"), cmd.join(" "));
+  // Its id as a word of its own: a hash in a file's name, or a temporary folder's, can hold the same three characters.
+  const names = (text) => /(?<![0-9A-Za-z])a99(?![0-9A-Za-z])/.test(text);
+  assert.deepEqual(["zenith-a99-db", "x/a99/y", "copy_id = 'a99'", "x-4fa99c.sql", "zenith-repo-Xa99b1"].map(names), [true, true, true, false, false]);
+  for (const { cmd } of r.c.calls) assert.ok(!names(cmd.join(" ")), cmd.join(" "));
   const key = sourceKey(KITES);
   assert.ok(r.followed().includes(key) && r.pool.rows("SELECT key FROM pool_sources").some((x) => x.key === key));
   assert.equal(r.followed().length, 12);
@@ -107,6 +110,28 @@ test("publish: an addition is in the pool, then built and deployed, then in the 
   assert.deepEqual(readdirSync(lastPack(r.a00)).sort(), ["aux-sources.json", "calendar.generated.js", "copy-id.generated.js", "covered.json", "from", "grader-priority.json", "relations.generated.js", "rubric.generated.js", "segments.json", "site-sources.json"]);
   assert.deepEqual(readFileSync(join(lastPack(r.a00), "from", "sources.json"), "utf8"), readFileSync(join(r.a00, "sources.json"), "utf8"));
   assert.ok((await r.go([], { apply: false })).includes("nothing differs from the last good set"));
+});
+
+test("publish: a source the copy had added and its reader had stopped is muted there before the feed gets the list that holds it", async () => {
+  const r = await running(), core = r.c.dbs.get("zenith-a00-db").db, key = sourceKey(KITES);
+  core.db.prepare("INSERT INTO added_sources (source_key, name, adapter, lane, entity, status_label, state, added_at) VALUES (?, 'Example Sleds', 'rss', 'aux_public', 'example_sleds', 'private', 'stopped', 't')").run(key);
+  r.rows((rows) => rows.concat(KITES));
+  const at = [], run = r.c.handlers["d1 execute"];
+  r.c.handlers["d1 execute"] = (args, cwd) => { if (args[2] === "zenith-feed-db" && args.includes("--file")) at.push(core.rows("SELECT source_key FROM source_prefs WHERE action = 'mute'").map((x) => x.source_key)); return run(args, cwd); };
+  await r.go(["--add=example_sleds"]);
+  assert.deepEqual(at, [[key]]);
+});
+
+test("publish: a covered company's page that was undone is live in the copy only once the feed has it back", async () => {
+  const r = await running(), core = r.c.dbs.get("zenith-a00-db").db;
+  let page;
+  r.rows((rows) => { page = { ...rows.find((x) => x.list === "covered" && x.adapter !== "edgar"), endpoint: "https://more.example.com/feed", adapter: "rss", config: {} }; return rows.concat(page); });
+  const key = sourceKey(page), state = () => core.rows("SELECT state FROM added_sources")[0].state;
+  core.db.prepare("INSERT INTO added_sources (source_key, name, adapter, lane, entity, status_label, state, added_at) VALUES (?, 'Testco', 'rss', 'aux_fast', 'tst', 'public', 'stopped', 't')").run(key);
+  const at = [], run = r.c.handlers["d1 execute"];
+  r.c.handlers["d1 execute"] = (args, cwd) => { const out = run(args, cwd); if (args[2] === "zenith-feed-db" && args.includes("--file")) at.push([state(), r.followed().includes(key)]); return out; };
+  await r.go([`--add=${page.ticker}`]);
+  assert.deepEqual([at, state()], [[["stopped", true]], "live"]);
 });
 
 test("publish: a source that only goes away leaves the feed before the build; one that comes back is active again", async () => {

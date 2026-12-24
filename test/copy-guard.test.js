@@ -129,6 +129,36 @@ test("copy guard: a refusal is looked at again after 30 seconds", async () => {
   assert.equal((await copyGuard(copyEnv(d))).ok, true);
 });
 
+test("copy guard: an ok holds only for the databases it was given for: after a swap every route and tick is refused and nothing is written", async () => {
+  for (const [name, swap, reason] of [["core", (o) => ({ DB: o.DB }), "core_db"], ["mirror", (o) => ({ NEWS: o.NEWS }), "mirror_db"], ["both", (o) => o, "core_db"], ["both and the id", (o) => ({ ...o, COPY_ID: "a99" }), "build"]]) {
+    const guarded = makeGuard("a00").guardWorker(worker), env = copyEnv(a00());
+    assert.equal((await call(guarded, env, "GET", "/v1/stats")).status, 200, name);
+    const other = a99(), seen = { DB: watched(other.DB), NEWS: watched(other.NEWS) }, wrong = { ...env, ...swap(seen) };
+    const { lines } = await quiet(async () => {
+      for (const [method, path] of [...ROUTES, ["GET", "/p/ask"], ["POST", "/p/ask"], ["POST", "/v1/ask"], ["GET", "/v1/ask"]]) {
+        const r = await call(guarded, wrong, method, path);
+        assert.deepEqual([r.status, await r.json()], [503, { error: "copy_mismatch", reason }], `${name}: ${method} ${path}`);
+      }
+      for (const [cron, scheduledTime] of TICKS) await guarded.scheduled({ cron, scheduledTime }, wrong, CTX);
+    });
+    assert.equal(lines.length, TICKS.length, name);
+    for (const db of Object.values(seen)) assert.ok(db.seen.every((s) => s === IDENTITY_SQL), `${name}: only the identity is read`);
+    assert.equal((await call(guarded, env, "GET", "/v1/stats")).status, 200, `${name}: put right, it answers at once`);
+  }
+});
+
+test("copy guard: a new binding object for the same database is read again and answers", async () => {
+  const { copyGuard } = makeGuard("a00"), d = a00(), reads = [];
+  for (let i = 0; i < 3; i++) { const env = copyEnv({ DB: watched(d.DB), NEWS: watched(d.NEWS) }); assert.equal((await copyGuard(env)).ok, true); assert.equal((await copyGuard({ ...env })).ok, true); reads.push(env.DB.seen.length, env.NEWS.seen.length); }
+  assert.deepEqual(reads, [1, 1, 1, 1, 1, 1], "one read each, however often it is asked");
+});
+
+test("copy guard: the main Zenith reads its identity once, also when its binding objects are new", async () => {
+  const { copyGuard } = makeGuard(null), first = watched(zenithDb()), second = watched(zenithDb());
+  for (const DB of [first, second]) assert.deepEqual(await copyGuard({ ...TOKENS, DB, NEWS: newsDb() }), { ok: true, copy_id: null, reason: null });
+  assert.deepEqual([first.seen.length, second.seen.length], [1, 0]);
+});
+
 // --- The main Zenith is unchanged ------------------------------------------------------------------------------------
 const stall = () => ({ first: () => new Promise(() => {}) });
 // The main database, with another answer to the identity read.

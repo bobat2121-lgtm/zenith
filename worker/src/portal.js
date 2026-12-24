@@ -479,7 +479,7 @@ async function earningsPost(request, url, auth, deps) {
 export const ASK_BODY_MAX = 25 * 1024 * 1024;
 const ASK_KEYS = {
   submit: ["kind", "send_id", "input", "link", "pdf", "request_id", "ticker", "entity", "title", "why", "want_score", "grade_why", "keep_finding"],
-  change: ["request_id", "do", "title", "text", "pdf", "link", "ticker", "why", "want_score", "grade_why", "word"],
+  change: ["request_id", "do", "title", "text", "pdf", "link", "ticker", "why", "want_score", "grade_why", "word", "place"],
 };
 const ASK_LISTS = new Set(["word"]); // a name that may stand more than once: always a list
 const isMultipart = (request) => /^multipart\/form-data\b/i.test(request.headers.get("content-type") || "");

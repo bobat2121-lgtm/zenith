@@ -8,6 +8,8 @@ import { WORKERS, builtCopy, copyDbs, loadBuilt, varsOf } from "./copies.js";
 import { addRow, feedEnv, seedAt, sha, subscribe } from "./feed.js";
 import { pull } from "../../feed/src/pull.js";
 import { propose } from "../../feed/src/propose.js";
+import { test as readOnce } from "../../feed/src/read-once.js";
+import { change } from "../../feed/src/change.js";
 import { registry } from "../stubs/pool.js";
 
 export const COPIES = ["a00", "a99"];
@@ -70,15 +72,26 @@ export const changedTables = (was, now) => [...new Set([...Object.keys(was), ...
 // --- Calls --------------------------------------------------------------------------------------------------------------
 export const ctxOf = () => { const list = []; return { waitUntil: (p) => list.push(Promise.resolve(p).catch((e) => console.error(e))), passThroughOnException() {}, settled: async () => { while (list.length) await list.shift(); } }; };
 // Runs fn with the console and the network caught. Push services accept; every other address answers 404.
-export async function caught(fn) {
+// web: made-up pages, { address: html }.
+export async function caught(fn, web = {}) {
   const names = ["log", "warn", "error"], was = names.map((k) => console[k]), real = globalThis.fetch, lines = [], sent = [];
   names.forEach((k) => { console[k] = (...a) => lines.push(a.map(String).join(" ")); });
   globalThis.fetch = async (u, init) => {
     const url = String(u?.url ?? u);
     sent.push({ url, body: init?.body ?? null });
+    if (Object.hasOwn(web, url)) return new Response(web[url], { status: 200, headers: { "content-type": "text/html; charset=utf-8" } });
     return new Response(null, { status: url.startsWith("https://fcm.googleapis.com/") ? 201 : 404 });
   };
   try { return { out: await fn(), lines, sent }; } finally { names.forEach((k, i) => { console[k] = was[i]; }); globalThis.fetch = real; }
+}
+// One article that both analysts send, and the feed of the site it stands on.
+export const CRANE = "https://daily.example.org/markets/harbour-crane/";
+const WEB = { "https://daily.example.org/robots.txt": "User-agent: *", [CRANE]: `<html><head><title>A made-up harbour orders a robot crane</title><link rel="alternate" type="application/rss+xml" href="/feed/"></head><body><p>${"The made-up crane lifts boxes without a driver. ".repeat(12)}</p></body></html>` };
+const cranePosts = () => ({ ok: true, items: Array.from({ length: 20 }, (_, i) => ({ title: i < 2 ? `A robot crane, part ${i}` : `Ferry news ${i}`, url: `https://daily.example.org/p${i}`, date: ago((i + 1) * 3 * 60 * MIN), text: "" })), reader: { adapter: "rss", endpoint: "https://daily.example.org/feed/", config: {} } });
+// A pool that reads that site and gives each address one key.
+export function craneRegistry() {
+  const keys = new Map(), keyFor = ({ endpoint }) => { if (!keys.has(endpoint)) keys.set(endpoint, `src_${String(keys.size + 1).padStart(12, "0")}`); return keys.get(endpoint); };
+  return registry((s) => ({ key: keyFor(s), result: "added" }), { read: cranePosts });
 }
 const fullTick = (offset) => Math.floor(Date.now() / (5 * MIN)) * 5 * MIN + offset * MIN;
 
@@ -105,7 +118,7 @@ export async function runCopy(built, env, { worker = null, loaded = null } = {})
     if (form) { init.headers["content-type"] = "application/x-www-form-urlencoded"; init.body = new URLSearchParams(form).toString(); }
     else if (body !== undefined) { init.headers["content-type"] = "application/json"; init.body = JSON.stringify(body); }
     const ctx = ctxOf();
-    const got = await caught(async () => { const r = await w.fetch(new Request(`${origin}${path}`, init), env, ctx); const text = await r.text(); await ctx.settled(); return { r, text }; });
+    const got = await caught(async () => { const r = await w.fetch(new Request(`${origin}${path}`, init), env, ctx); const text = await r.text(); await ctx.settled(); return { r, text }; }, WEB);
     keep(got);
     const { r, text } = got.out;
     heard.answers.push({ path, text });
@@ -118,7 +131,7 @@ export async function runCopy(built, env, { worker = null, loaded = null } = {})
   };
   c.tick = async (cron = "* * * * *", at = fullTick(Number(env.TICK_OFFSET_MIN))) => {
     const ctx = ctxOf();
-    const got = await caught(async () => { await w.scheduled({ cron, scheduledTime: at }, env, ctx); await ctx.settled(); });
+    const got = await caught(async () => { await w.scheduled({ cron, scheduledTime: at }, env, ctx); await ctx.settled(); }, WEB);
     keep(got);
     return got;
   };
@@ -143,13 +156,13 @@ export async function buildPair() {
 // The feed as a copy's binding reaches it. answers: every answer it gave.
 function feedBinding(feed, copy, answers) {
   const through = (fn) => async (args) => { const out = structuredClone(await fn(feed, { copy }, structuredClone(args))); answers.push({ copy, text: JSON.stringify(out) ?? "null", out }); return out; };
-  return { pull: through(pull), propose: through(propose) };
+  return { pull: through(pull), propose: through(propose), test: through(readOnce), change: through(change) };
 }
 
 // Two running copies on one feed: { a00, a99, feed, built, sources, feedAnswers }. Both follow their own sources and one
 // article waits for each: shared.id is in both, the rest is one copy's only.
 export async function makePair(built, { dbs = {}, env: over = {} } = {}) {
-  const asked = registry();
+  const asked = craneRegistry();
   const feed = feedEnv({ copies: [], registry: asked });
   const feedAnswers = [], pair = { feed, built, feedAnswers, asked, phones: {} };
   const keys = await vapidKeys();
@@ -238,12 +251,34 @@ export async function act(c, pair) {
   await c.tick();
 }
 
+// The same article sent by each: its places read, one picked with a word of the analyst's own, followed, and a rule kept.
+export async function follow(c) {
+  const sent = await c.fetch("/p/api/ask", { cookie: c.cookie, body: { kind: "miss", input: CRANE, why: `robot cranes ${mark(c.copy, "request")}`, want_score: 95, keep_finding: "1" } });
+  if (sent.status !== 200) throw new Error(`${c.copy} ask: ${sent.status} ${sent.text}`);
+  const id = sent.json.request.id, run_id = mark(c.copy, "run");
+  await gradeAll(c);
+  for (let i = 0; i < 3; i++) await c.tick();
+  const { requests } = await c.call("/v1/ask/take", "GRADER", { run_id });
+  if (requests.length !== 1 || !requests[0].quoted.places.length) throw new Error(`${c.copy}: nothing to pick: ${JSON.stringify(requests)}`);
+  await c.call("/v1/ask/answer", "GRADER", { run_id, request_id: id, picks: [{ place: 1, words: ["robot crane", mark(c.copy, "request")] }], reason: "covers_topic", rule: `robot cranes ${mark(c.copy, "request")}` });
+  await c.tick();
+  for (const body of [{ request_id: id, do: "keep_rule" }, { request_id: id, do: "narrow", word: ["robot crane", mark(c.copy, "source")] }]) {
+    const r = await c.fetch("/p/api/ask/change", { cookie: c.cookie, body });
+    if (r.status !== 200) throw new Error(`${c.copy} ${body.do}: ${r.status} ${r.text}`);
+  }
+  await c.call(`/v1/labels?run_id=${run_id}`, "GRADER");
+  const { text } = await c.fetch(`/p/ask?r=${id}`, { cookie: c.cookie });
+  return { id, text };
+}
+
 // One copy's whole day, from its phone to its pages; the news is there for both.
 export async function day(c, pair) {
   await c.tick();
+  await c.tick(); // an article that names no covered company waits on Auxiliary for the next tick's read of its page
   const g = await gradeAll(c);
   if (g.rejected.length) throw new Error(`${c.copy}: grades refused: ${JSON.stringify(g.rejected)}`);
   await act(c, pair);
+  if (c.env.ASK_EXTEND === "on") await follow(c);
 }
 
 // --- Everything one can read ------------------------------------------------------------------------------------------------

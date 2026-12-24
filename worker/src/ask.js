@@ -28,13 +28,17 @@ import { htmlToText, excerptInfo, firstHeading, isBlockPage, parsePdf, MIN_BODY_
 import { pagePublished } from "./lane-metrics.js";
 import { keepFetched } from "./doc-store.js";
 import { pasteHopProblem } from "./earnings-net.js";
+import { SA_HOST } from "./earnings-sources.js";
+import { copyId } from "./copy-guard.js";
 import { safeFetch } from "./safe-fetch.js";
 import { isOfficialRecord, isRegisterSource, OFFICIAL_HOST_RE } from "./records.js";
+import { onList } from "./source-lists.js";
 import { andLive, labelRemoveOn } from "./label-live.js";
 import { ownerGradesOn } from "./owner-grades.js";
 import { askOn, ASK_KINDS, ASK_MAX } from "./ask-mode.js";
 import { gradeInForce, isNoise, rulesFollow, searchOf, unfileOn } from "./ask-article.js";
 import { learnedOf, speaker } from "./ask-learned.js";
+import { followPage } from "./ask-follow.js";
 
 export { askOn };
 export const ASK_SOURCE = "ask_added";
@@ -345,12 +349,15 @@ export async function readPdf(bytes) {
   return { pages: r.pages, text, title: line.slice(0, ASK_MAX.title) };
 }
 
+// The website of the call transcripts. A copy never reads it here, as the earnings reader has a few pages an hour there for all
+// copies: the article counts as one whose page cannot be read, so its text can be pasted.
+const ofTranscripts = (host) => `.${host.replace(/\.$/, "")}`.endsWith(`.${SA_HOST}`);
 // The page behind a typed link: { url (the last address), read, html, title, canonical, site }. With deps.pdf a link to a PDF is
 // read too, and gives pages and text; why says why it was not. read: its own page came back, not a
 // refusal, a bot check or a wall; a page titled as the headline (said) is never a wall. A refusal still gives the address a
 // short link led to; a wall's own address is worth nothing, so url is then the link.
-export async function openPage(link, said, deps) {
-  const r = await safeFetch(httpsOf(link), { ...(deps.pdf ? { pdf: true } : {}), ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}) });
+export async function openPage(env, link, said, deps) {
+  const r = await safeFetch(httpsOf(link), { ...(copyId(env) ? { closed: ofTranscripts } : {}), ...(deps.pdf ? { pdf: true } : {}), ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}) });
   if (r.pdf) {
     // A part of a PDF is never read: its fonts and its list of pages often stand at its end.
     const doc = r.cut ? { why: "pdf_large" } : await readPdf(r.pdf);
@@ -391,7 +398,7 @@ export async function lookUp(env, { link, headline }, deps, now) {
   let hit = (first && await atAddress(env, [first])) || await sameHeadline(titles);
   if (hit) return answer(hit, headline);
   if (!link) return { outcome: "not_collected", by: null, title: headline };
-  const page = await openPage(link, headline, deps);
+  const page = await openPage(env, link, headline, deps);
   const more = new Set([cleanUrl(page.url)]);
   const own = page.canonical && absolute(page.canonical, page.url);
   if (own) more.add(cleanUrl(own));
@@ -569,7 +576,7 @@ export const askedDetail = (a) => ({ outcome: a.outcome, by: a.by, ...(a.row ? {
 
 // --- Add --------------------------------------------------------------------------------------------
 export const OTHER = Object.freeze({ entity_key: ASK_SOURCE, entity_name: "Other company", status: "unknown" });
-let names = null;
+const names = onList(catalogNames);
 function catalogNames() {
   const out = new Map();
   for (const key of Object.keys(AUX.sources).sort()) {
@@ -586,9 +593,8 @@ export function entityFor(typed) {
   const name = squash(typed).slice(0, ASK_MAX.entity);
   const norm = normalizeName(name);
   if (!norm) return OTHER;
-  names ||= catalogNames();
   const slug = norm.replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 60);
-  return names.get(norm) || { entity_key: slug || ASK_SOURCE, entity_name: name, status: "unknown" };
+  return names().get(norm) || { entity_key: slug || ASK_SOURCE, entity_name: name, status: "unknown" };
 }
 
 // The page's own date, when it is one: not later than tomorrow.
@@ -644,7 +650,7 @@ async function addArticle(ctx, r, asked, f) {
   // What the analyst says the headline is: the form's, else the one pasted with the link.
   const pasted = readPaste(r.input).headline;
   const said = f.title || (headlineOk(pasted) ? pasted : "");
-  let page = await openPage(r.url, said, ctx.deps);
+  let page = await openPage(env, r.url, said, ctx.deps);
   if (page.read && !isArticle(r.url, said, page, now)) page = { read: false, html: "", title: "" };
   const url = page.read ? page.url : r.url;
   const titles = [page.title, r.title].map(squash);
@@ -856,7 +862,7 @@ export async function askPage(env, { id = null, who = null, now = Date.now() } =
   const queued = await queuedAt(db, [...needsYou, ...recent, ...(stored ? [stored] : [])].map((r) => r.id));
   const numbered = async (list) => (await asNow(env, list)).map((r) => ({ ...r, number: shownNumber(env, r.id), queued_at: queued.get(r.id) ?? r.created_at }));
   const out = { needs_you: await numbered(needsYou), recent: await numbered(recent), current: null };
-  if (!stored) return out;
+  if (!stored) return { ...out, ...await followPage(env, { universe, now }) };
   const [r] = await numbered([stored]);
   const events = (await db.prepare("SELECT event, detail_json FROM ask_events WHERE request_id = ?1 ORDER BY id DESC LIMIT 50").bind(id).all()).results || [];
   const detail = (name) => parse(events.find((e) => e.event === name)?.detail_json);
@@ -868,7 +874,9 @@ export async function askPage(env, { id = null, who = null, now = Date.now() } =
   out.current = { request: r, asked: detail("asked"), card, stuck: r.state === "stuck" ? detail("stuck").reason || null : null,
     needs: r.read_state === "needs_text" ? detail("read_text").why || null : null, pdf: noPdf?.event === "read_text" ? parse(noPdf.detail_json).why : null, sent: Boolean(await db.prepare("SELECT 1 AS x FROM ask_texts WHERE request_id = ?1").bind(id).first()),
     search: r.item_id ? await searchOf(db, r) : null, noise: isNoise((speaker(about.filter((x) => x.item_id === r.item_id)) ?? r).want_score), on: on ? { score: on.score ?? null, copy: on.item_id !== r.item_id } : null,
-    learned: learned.by ? { ...learned, by: shownNumber(env, learned.by) } : learned };
+    learned: learned.by ? { ...learned, by: shownNumber(env, learned.by) } : learned, undone: events.some((e) => e.event === "undone") ? detail("undone") : null,
+    listed: detail("answered").answer ?? null };
+  Object.assign(out, await followPage(env, { r, search: out.current.search, universe, now }));
   return out;
 }
 

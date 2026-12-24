@@ -4,6 +4,7 @@ import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { dbNames } from "../../scripts/copy/common.mjs";
 import { varsOf } from "./copies.js";
+import { feedEnv } from "./feed.js";
 
 // A database as wrangler d1 export writes it: each table and its rows, the numbering, then the indexes and triggers.
 export function dumpSql(db) {
@@ -30,9 +31,9 @@ export const redeployOn = (cloud, dbs = null) => ({ onMain: () => {}, redeploy: 
 
 // c: { copy, dbs: { DB, NEWS }, built } of a running copy. Both databases get the list of their migrations, as Wrangler
 // keeps it. on: { "d1 export"|"load core"|...: (args, db) => result or undefined }, called before the step it names.
-export function pairCloud(c, { on = {}, transaction = false, vars = varsOf(c.built.dir) } = {}) {
-  const names = dbNames(c.copy), of = { [names.core]: ["core", c.dbs.DB], [names.mirror]: ["mirror", c.dbs.NEWS] };
-  for (const [kind, db] of Object.values(of)) {
+export function pairCloud(c, { on = {}, transaction = false, vars = varsOf(c.built.dir), feed = c.feed?.DB ?? feedEnv().DB } = {}) {
+  const names = dbNames(c.copy), of = { [names.core]: ["core", c.dbs.DB], [names.mirror]: ["mirror", c.dbs.NEWS], "zenith-feed-db": ["feed", feed] };
+  for (const [kind, db] of Object.values(of).filter(([kind]) => kind !== "feed")) {
     db.exec("CREATE TABLE IF NOT EXISTS d1_migrations (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE, applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL)");
     for (const f of readdirSync(join(c.built.dir, "worker", kind === "core" ? "migrations" : "mirror-migrations")).sort()) db.db.prepare("INSERT INTO d1_migrations (name) VALUES (?) ON CONFLICT DO NOTHING").run(f);
   }

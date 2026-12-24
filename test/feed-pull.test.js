@@ -7,7 +7,7 @@ import { hookJsonImports, zenithDb, newsDb } from "./helpers/worker-env.js";
 import { feedEnv, subscribe, setStatus, addRow, seedAt, health, binding, mirrorDb, tap, changes, quiet, iso, DAY, TOKENS } from "./helpers/feed.js";
 
 hookJsonImports();
-const { feedPull, feedOps, goodAnswer, isHold, HOLD_MS, PAGES_MAX, POSITIONS_MS } = await import("../worker/src/feed-pull.js");
+const { feedPull, feedOps, askRewind, goodAnswer, isHold, HOLD_MS, PAGES_MAX, POSITIONS_MS } = await import("../worker/src/feed-pull.js");
 const { ingest, sourceFirstSeen } = await import("../worker/src/ingest.js");
 const { ingestAux } = await import("../worker/src/auxiliary.js");
 const { copyId } = await import("../worker/src/copy-guard.js");
@@ -278,6 +278,68 @@ test("a source this build's catalog does not list is counted in mirror_meta and 
   for (const k of [KEY, OTHER]) setStatus(feed, "a00", k, "removed");
   await run(env);
   assert.equal(meta(env.NEWS).sources_unknown, "0");
+});
+
+test("a paused source the catalog does not list is not counted until it delivers", async () => {
+  const feed = feedEnv();
+  subscribe(feed, "a00", KEY, { origin: "ask", status: "paused" });
+  const env = copyEnv(feed);
+  await run(env);
+  assert.equal(meta(env.NEWS).sources_unknown, "0");
+  setStatus(feed, "a00", KEY, "trial");
+  await run(env);
+  assert.equal(meta(env.NEWS).sources_unknown, "1");
+});
+
+// --- A source again from the day it was followed ----------------------------------------------------------------------
+// Two sources with words, each with a kite the words left out, and one more that has none.
+async function narrowed() {
+  const feed = feedEnv();
+  for (const k of [KEY, OTHER]) {
+    subscribe(feed, "a00", k, { terms: ["drone"], start_at: ago(10), subscribed_at: ago(5) });
+    seedAt(feed, k, ago(60));
+    addRow(feed, k, { title: `old kite ${k}`, first_seen: ago(20) });
+    for (const what of ["kite", "drone"]) addRow(feed, k, { title: `${what} ${k}`, first_seen: ago(3) });
+  }
+  const env = copyEnv(feed);
+  assert.equal((await run(env)).rows, 2);
+  const titles = () => env.NEWS.rows("SELECT title FROM items ORDER BY id").map((r) => r.title);
+  return { feed, env, titles, take: () => env.FEED.change({ token: TOKENS.a00, source_key: KEY, do: "take_everything" }), marks: () => env.DB.rows("SELECT key FROM meta WHERE key LIKE 'feed_%'").map((r) => r.key) };
+}
+
+test("rewind: what a source's words left out comes after all, from the day it was followed; nothing twice, and no other source moves", async () => {
+  const { env, titles, take, marks } = await narrowed();
+  const was = titles(), other = source(env.NEWS, OTHER);
+  assert.deepEqual((await take()).before.words, ["drone"]);
+  assert.deepEqual([(await run(env)).rows, titles()], [0, was], "without a rewind the position is past them");
+  await env.DB.batch([askRewind(env.DB, KEY), askRewind(env.DB, KEY)]);
+  assert.deepEqual([(await run(env)).rows, titles(), marks()], [1, [...was, `kite ${KEY}`], []]);
+  assert.deepEqual([source(env.NEWS, KEY).position, source(env.NEWS, OTHER)], [6, other]);
+  const before = changes(env.NEWS);
+  await run(env);
+  assert.equal(changes(env.NEWS) - before, 1, "a quiet run writes one row again");
+});
+
+test("rewind: kept through a held lease, a feed that does not answer and a run that stops half way", async () => {
+  const { env, titles, take, marks } = await narrowed();
+  await take();
+  await askRewind(env.DB, KEY).run();
+  const lease = iso(Date.now() + 60_000);
+  env.DB.db.prepare("INSERT INTO meta (key, value) VALUES ('tick_lease:feed', ?)").run(lease);
+  assert.equal((await run(env)).reason, "lease");
+  assert.deepEqual([marks().length, source(env.NEWS, KEY).position], [1, 6]);
+  env.DB.exec("DELETE FROM meta WHERE key = 'tick_lease:feed'");
+  // The position is written, and the run stops before the row is deleted: the next one does it again.
+  const db = tap(env.DB), stops = { ...db, prepare: (sql) => { if (sql.startsWith("DELETE FROM meta WHERE key IN")) throw new Error("stopped"); return db.prepare(sql); } };
+  assert.equal((await run({ ...env, DB: stops })).reason, "write_failed");
+  assert.deepEqual([marks().length, source(env.NEWS, KEY).position], [1, 0]);
+  assert.equal((await run({ ...env, FEED: { pull: async () => { throw new Error("made up"); } } })).reason, "feed_error");
+  assert.deepEqual([marks().length, source(env.NEWS, KEY).position], [0, 0], "the position itself keeps it from here");
+  assert.equal((await run(env)).rows, 1);
+  assert.equal(titles().at(-1), `kite ${KEY}`);
+  // One the mirror does not hold is no error.
+  await askRewind(env.DB, "src_nobody000001").run();
+  assert.deepEqual([await run(env), marks()], [{ ran: true, pages: 1, rows: 0 }, []]);
 });
 
 test("a page is all or nothing: a write that fails leaves no row and no position, and the next run stores it once", async () => {

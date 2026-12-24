@@ -5,13 +5,16 @@
 //   not_same      the article Zenith matched by its headline or by nearly its address is another one: add this one
 //   find_more     look for more news like it after all
 //   remove_grade  the analyst's grade on this article is taken back
+//   undo, narrow, take_everything, stop_source, resume_source, keep_source, keep_rule, rule_off   ask-source-change.js
 // Each compares what it would write with what is stored, so a second tap changes nothing. DO is the whole list: a step that needs
 // another module puts its own handler in. A handler gets (ctx, r, body) and gives { changed } or { error, status }.
 import { json, nowIso } from "./lib.js";
 import { sha256Hex } from "./ledger.js";
 import { askOn, extendMode, ASK_MAX } from "./ask-mode.js";
-import { draftsEnd, gradeChanges, rulesEnd, searchEnds, searchOf, unfile, unfileOn } from "./ask-article.js";
+import { draftsEnd, gradeChanges, gradeInForce, postsGo, rulesEnd, rulesFollow, searchEnds, searchOf, unfile, unfileOn } from "./ask-article.js";
 import { ASK_SOURCE, askedOf, byId, cleanUrl, contextOf, getRequest, headlineOk, keyOf, moveToCoverage, original, readBody, refuse, requestAnswer, requestsAbout } from "./ask.js";
+import { release, stopInFeed } from "./ask-apply.js";
+import { SOURCE_DO } from "./ask-source-change.js";
 import { CLAIMED, markPdf, publisherOf, read, readFile, readLink, takeOff, textFits, textOf, textStmt } from "./ask-send.js";
 
 const same = { changed: false }, done = { changed: true };
@@ -59,6 +62,8 @@ async function addTo(ctx, r, body) {
     db.prepare(`UPDATE ask_requests SET title = COALESCE(?2, title), url = COALESCE(?3, url), url_key = COALESCE(?4, url_key), ticker = CASE WHEN ?5 = 1 THEN ?6 ELSE ticker END,
         text_origin = CASE WHEN ?7 = 1 THEN 'pasted' ELSE text_origin END, read_state = 'reading', read_tries = 1, updated_at = ?8 WHERE id = ?1 AND cancelled_at IS NULL`)
       .bind(r.id, fresh.title ? f.title : null, fresh.link ? url : null, key, set ? 1 : 0, to === "OTHER" ? null : to, fresh.text ? 1 : 0, at),
+    // With a link the search for more like it starts again: without one there was no website to look at.
+    ...(fresh.link && extendMode(ctx.env) === "on" ? [db.prepare("UPDATE ask_extend SET state = 'finding', made_at = ?2, tries = 0, lease_run = NULL, next_at = NULL, answer_json = NULL WHERE request_id = ?1 AND state IN ('finding','waiting','nothing','ready')").bind(r.id, at)] : []),
     ...(fresh.text ? [textStmt(db, r.id, f.input, sha)] : file ? [markPdf(db, r.id)] : []),
     event(ctx, r.id, "added_to", Object.fromEntries(Object.entries(fresh).filter(([, v]) => v).map(([k]) => [k, true]))),
   ]);
@@ -138,9 +143,12 @@ async function cancel(ctx, r) {
   if (a && (await searchOf(db, a))?.state === "live") return refuse("this request already brings stories, so it can be undone but not cancelled", 409);
   await db.batch([
     db.prepare("UPDATE ask_requests SET cancelled_at = ?2, updated_at = ?2 WHERE id = ?1 AND cancelled_at IS NULL").bind(r.id, at),
-    ...unfile(db, [r.id], at), ...rulesEnd(db, r.id, at, ctx.actor), ...(a ? searchEnds(db, a) : []),
+    // The grade of another request about the article counts again: a rule that does not fit it goes.
+    ...unfile(db, [r.id], at), ...rulesEnd(db, r.id, at, ctx.actor), ...(a ? [...rulesFollow(db, a, await gradeInForce(db, a, { id: r.id, want_score: null }), await zenithsGrade(db, a), at, ctx.actor), ...searchEnds(db, a)] : []),
     event(ctx, r.id, "cancelled"),
   ]);
+  // The request is cancelled whatever becomes of its posts: their table may be missing.
+  try { for (const s of postsGo(ctx.env, r.id, a)) await s.run(); } catch (e) { console.error("ask: the posts of a cancelled request stay", e?.name || "Error"); }
   return done;
 }
 
@@ -148,17 +156,19 @@ async function notSame(ctx, r) {
   const db = ctx.env.DB, at = nowIso(ctx.now), a = articleOf(r);
   const { by } = await askedOf(db, r.id);
   if (!a || (by !== "title" && by !== "near")) return (await db.prepare("SELECT 1 AS x FROM ask_events WHERE request_id = ?1 AND event = 'not_same'").bind(r.id).first()) ? same : refuse("this is the article you sent", 409);
-  if ((await searchOf(db, a))?.state === "live") return refuse("this request already brings stories; undo it first", 409);
+  // A source that its own search found for the wrong article goes, as with Undo. Another request's search is that request's.
+  const s = await searchOf(db, a), mine = s?.state === "live" && s.request_id === r.id ? await release(ctx.env, r.id, at) : { keys: [], stmts: [] };
   // The text, headline or link this request brought goes with it. First, so that the grades are compared as they are then.
   if (!await takeOff(ctx, r)) return refuse("Claude is grading that article now. Try again in a few minutes", 409);
   await db.batch([
-    ...unfile(db, [r.id], at), ...rulesEnd(db, r.id, at, ctx.actor),
+    ...unfile(db, [r.id], at), ...rulesEnd(db, r.id, at, ctx.actor), ...mine.stmts,
     ...(r.want_score == null ? [] : await gradeChanges(db, a, r.id, null, await zenithsGrade(db, a), at, ctx.actor)),
     event(ctx, r.id, "not_same", a),
     db.prepare(`UPDATE ask_requests SET kind = 'find', state = 'answered', outcome = NULL, pipeline = NULL, item_id = NULL, ticker = NULL, brought_json = NULL, read_state = 'reading', read_tries = 1, updated_at = ?2 WHERE id = ?1`).bind(r.id, at),
     // Its search starts again, for the other article.
-    db.prepare("UPDATE ask_extend SET state = 'finding', answer_json = NULL, lease_run = NULL, lease_until = NULL, tries = 0, next_at = NULL, say_after = NULL, made_at = ?2 WHERE request_id = ?1 AND state != 'undone'").bind(r.id, at),
+    db.prepare("UPDATE ask_extend SET state = 'finding', answer_json = NULL, done_json = NULL, lease_run = NULL, lease_until = NULL, tries = 0, next_at = NULL, say_after = NULL, made_at = ?2 WHERE request_id = ?1 AND state != 'undone'").bind(r.id, at),
   ]);
+  if (mine.keys.length) await stopInFeed(ctx.env, mine.keys).catch(() => {}); // else the tick does it (added-upkeep.js)
   await read(ctx, r.id);
   return done;
 }
@@ -168,10 +178,17 @@ async function findMore(ctx, r) {
   if (mode === "off") return refuse("Zenith does not look for more like it yet", 409);
   const open = a ? await searchOf(db, a) : null;
   if (r.keep_finding && (mode === "soon" || !a || (open && open.state !== "low" && open.state !== "undone"))) return same;
+  // Its own search was ended, together with another request's about the same article: it starts afresh. Its places go, and their
+  // numbers stay used (pick_no, ask-find.js findStep), because the feed keeps one answer a number.
+  const ended = a && mode === "on" && open?.state === "undone" && await db.prepare("SELECT 1 AS x FROM ask_extend WHERE request_id = ?1 AND state = 'undone'").bind(r.id).first();
   await db.batch([
     db.prepare("UPDATE ask_requests SET keep_finding = 1, updated_at = ?2 WHERE id = ?1").bind(r.id, at),
-    ...(a && mode === "on" ? [open?.state === "low" ? db.prepare("UPDATE ask_extend SET state = 'finding', made_at = ?2, tries = 0, next_at = NULL, say_after = NULL WHERE request_id = ?1 AND state = 'low'").bind(open.request_id, at)
-      : db.prepare("INSERT INTO ask_extend (request_id, state, made_at) VALUES (?1, 'finding', ?2) ON CONFLICT DO NOTHING").bind(r.id, at)] : []),
+    ...(!a || mode !== "on" ? [] : open?.state === "low" ? [db.prepare("UPDATE ask_extend SET state = 'finding', made_at = ?2, tries = 0, next_at = NULL, say_after = NULL, answer_json = NULL WHERE request_id = ?1 AND state = 'low'").bind(open.request_id, at)]
+      : ended ? [
+        db.prepare(`UPDATE ask_extend SET state = 'finding', made_at = ?2, tries = 0, next_at = NULL, say_after = NULL, lease_run = NULL, lease_until = NULL, answer_json = NULL, done_json = NULL,
+            pick_no = MAX(COALESCE(pick_no, 0), (SELECT COALESCE(MAX(n), 0) FROM ask_tested WHERE request_id = ?1)) WHERE request_id = ?1 AND state = 'undone'`).bind(r.id, at),
+        db.prepare("DELETE FROM ask_tested WHERE request_id = ?1 AND EXISTS (SELECT 1 FROM ask_extend WHERE request_id = ?1 AND state = 'finding' AND made_at = ?2)").bind(r.id, at),
+      ] : [db.prepare("INSERT INTO ask_extend (request_id, state, made_at) VALUES (?1, 'finding', ?2) ON CONFLICT DO NOTHING").bind(r.id, at)]),
   ]);
   return done;
 }
@@ -191,18 +208,18 @@ async function removeGrade(ctx, r) {
   return done;
 }
 
-export const DO = { add_to: addTo, edit, cancel, not_same: notSame, find_more: findMore, remove_grade: removeGrade };
+export const DO = { add_to: addTo, edit, cancel, not_same: notSame, find_more: findMore, remove_grade: removeGrade, ...SOURCE_DO };
 
 // POST /p/api/ask/change. body, who and deps: as ask-send.js askForm. A cancelled request changes no more.
 export async function askChange(env, body, who, deps = {}) {
   if (!askOn(env)) return json({ error: "not found" }, 404);
   const run = Object.hasOwn(DO, String(body?.do ?? "")) ? DO[body.do] : null;
   if (!run) return json({ error: `do must be one of ${Object.keys(DO).join(", ")}` }, 400);
-  const id = Number(body.request_id), ctx = contextOf(env, who, deps);
+  const id = Number(body.request_id), ctx = { ...contextOf(env, who, deps), who };
   const r = Number.isSafeInteger(id) && id > 0 ? await getRequest(env.DB, id, ctx.universe) : null;
   if (!r) return json({ error: "no such request" }, 404);
   if (r.kind === "list") return json({ error: "this request is for a company, not an article" }, 409);
-  if (r.cancelled_at && body.do !== "cancel") return json({ error: "this request is cancelled; send the article again" }, 409);
+  if (r.cancelled_at && body.do !== "cancel" && body.do !== "undo") return json({ error: "this request is cancelled; send the article again" }, 409);
   const out = await run(ctx, r, body);
   return out.error ? json({ error: out.error }, out.status) : requestAnswer(ctx, who, r.id, out.changed ? { do: body.do } : null);
 }

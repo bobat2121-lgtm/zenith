@@ -18,6 +18,7 @@ import { budgetSettings, releasedToday, heldCounts, utcDayStart, fastPathCounts 
 // INTAKE_DEFAULTS: the no-ceiling budget values when a GATE_* secret is unset (intake-gates.js).
 import { gateEnv } from "./intake-gates.js";
 import { isRecordSource } from "./records.js";
+import { followedAgain } from "./source-lists.js";
 import { storyKeys, storyDedupOn, STORY_WINDOW_DAYS } from "./story.js";
 // Phase 2: the golden-set replay line (replay.js replayOps).
 import { replayOps } from "./replay.js";
@@ -91,7 +92,9 @@ export async function getSourcePrefs(env) {
 // Saving a mute also parks the source's pending items, and its claimed ones
 // whose lease ran out, as muted_source in both pipelines. normal deletes the
 // row: future items flow again, and parked items stay parked (Left out can
-// send one back to the grader).
+// send one back to the grader). In a private copy, normal and demote also hold
+// for a listed source that the copy had added and stopped (followedAgain);
+// without such a source the statements are the same as ever.
 // Phase 1 audit (who: lib.js whoFor): one row when the action or the note
 // changed, or the call parked rows (a repeated mute parks new pending rows);
 // an identical repeat, or normal on an unset source, writes none. The note
@@ -107,7 +110,8 @@ export async function postSourcePrefs(env, body, who) {
   const old = await db.prepare("SELECT action, updated_at, note FROM source_prefs WHERE source_key = ?").bind(key).first();
   const before = old ? { action: old.action, updated_at: old.updated_at, has_note: old.note != null } : null;
   if (action === "normal") {
-    await db.prepare("DELETE FROM source_prefs WHERE source_key = ?").bind(key).run();
+    const gone = db.prepare("DELETE FROM source_prefs WHERE source_key = ?").bind(key), again = followedAgain(db, key, now);
+    if (again.length) await db.batch([gone, ...again]); else await gone.run();
     if (old) await audit(db, who, { action: "source_pref", target_kind: "source", target_id: key, before, after: null });
     return json({ ok: true, source_key: key, action, parked: { coverage: 0, aux: 0 } });
   }
@@ -126,8 +130,9 @@ export async function postSourcePrefs(env, body, who) {
       ).bind(key, now));
     }
   }
-  const res = await db.batch(stmts);
-  const parked = { coverage: res[1]?.meta?.changes || 0, aux: res[2]?.meta?.changes || 0 };
+  if (action !== "mute") stmts.push(...followedAgain(db, key, now));
+  const [, items, aux] = action === "mute" ? await db.batch(stmts) : (await db.batch(stmts), []);
+  const parked = { coverage: items?.meta?.changes || 0, aux: aux?.meta?.changes || 0 };
   const noteChanged = (old?.note ?? null) !== note;
   if (old?.action !== action || noteChanged || parked.coverage + parked.aux > 0) {
     await audit(db, who, { action: "source_pref", target_kind: "source", target_id: key, before,

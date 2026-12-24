@@ -73,7 +73,13 @@ database_id = "d9217220-a23b-4715-b4ab-c7ddd057415c"
 # Optional setting ASK_TEXT (on | off; unset = off): the grader may read the text of an article sent on that tab. Off:
 # the text is kept with the request and never reaches the grader, which gets the page behind the link, or a headline alone.
 # Optional setting ASK_EXTEND (off | soon | on; unset = off): looking for more articles like a sent one. soon: the form
-# offers it and the wish is kept. on: a search is opened for each kept wish.
+# offers it and the wish is kept. on: a search is opened for each kept wish. on needs migration 0063 and the private feed (FEED),
+# so only a private copy can have it: without the table every search fails and is tried again every ten minutes, without end.
+# On also lets the grading session pick a place with its own token (POST /v1/ask/take, /try and /answer, ask-pick.js), and the
+# tick switch the source on (ask-apply.js). A source that is on goes on, with its words and buttons, whatever this is set to.
+# Optional setting ASK_LOCK (on | off; unset = off; read only while ASK_EXTEND is on): while a grading session picks, every other
+# POST of the grader token gets 409 locked for up to 10 minutes after each hand-out (30 in all), and the fast lane starts no
+# session (ask-lock.js). Off: no grading call is refused or waits.
 # Optional secret OPS_TOKEN (unset = off): the alarm checker zenith-ops (ops/) may ask this Worker for counts and times and
 # send alarms about Zenith itself to its phones, over a private service binding (src/ops-entry.js OpsEntry). Set by
 # scripts/ops/build.mjs --main-token. Unset: no heartbeat, no statement, no choice on /p/alerts, and every call gets null.

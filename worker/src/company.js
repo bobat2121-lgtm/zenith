@@ -39,6 +39,7 @@ import { noticeDate, occurrences, councilAgendas } from "./calendar.js";
 import { CALENDAR, CALENDAR_VERSION } from "./calendar.generated.js";
 import { COVERED_NAMES } from "./rubric.generated.js";
 import { loadRelations } from "./relations.js";
+import { isMediaSource, onList } from "./source-lists.js";
 import { addDays, etParts } from "./et.js";
 import { notShownOn } from "./view-switches.js"; // NOT_SHOWN
 import { coverageCurrentSql } from "./grade-current.js";
@@ -98,17 +99,17 @@ const msOf = (s) => {
 // group. Built on first use and kept per isolate (cron invocations pay nothing);
 // `rel` is for tests and is never cached. Async because loadRelations is
 // awaited (spec I6: phase 4 makes it async; callers already await it).
-const channelMemo = new Map();
+const channelMemos = onList(() => new Map());
 export async function channelsFor(ticker, rel = null) {
-  if (!rel && channelMemo.has(ticker)) return channelMemo.get(ticker);
+  if (!rel && channelMemos().has(ticker)) return channelMemos().get(ticker);
   return channelMap(ticker, rel || await loadRelations(), !rel);
 }
 
 // The map from an already loaded relations object; `cache` for the bundled one only.
 function channelMap(T, relations, cache) {
-  if (cache && channelMemo.has(T)) return channelMemo.get(T);
+  if (cache && channelMemos().has(T)) return channelMemos().get(T);
   const out = buildChannels(T, relations);
-  if (cache) channelMemo.set(T, out);
+  if (cache) channelMemos().set(T, out);
   return out;
 }
 
@@ -130,7 +131,8 @@ function buildChannels(T, rel) {
   for (const [k, cp] of Object.entries(COVERED.counterparty || {})) {
     if (!affectsOf(cp?.affects).includes(T)) continue;
     if (cp.role === "rival") put("rivals", k);
-    else if (isRecordSource(k)) put("registers", k);
+    // An added agency (role media) is no company's register: it affects every one of them.
+    else if (isRecordSource(k) && !isMediaSource(k)) put("registers", k);
     else if (KA_ROLES.has(cp.role)) put("key_accounts", k);
   }
   // Aux keys: a search about T (coverage_subject naming T), else a competitor's source.

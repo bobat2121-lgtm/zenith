@@ -4,18 +4,18 @@
 // only. It refuses while a rubric replay is armed, because the older version may not carry the rubric the replay is
 // graded on. A version carries its own variables and secrets, so an older one can lack a secret set since, or bring
 // back a replaced token: the comparison at the end says so. Its database stays as it is.
+// A version from before worker/src/source-lists.js does not know the sources the copy added by itself. Before it runs they
+// are paused in the feed, it waits up to ten minutes until what came is taken in, and the two positions go into the new
+// line of deploys.jsonl; the way forward uses them (added.mjs). A failure there never stops the way back.
 // It needs no valid build, because a failed build or an edit that was never built must not close the way back: it reads
 // copy.json, deploys.jsonl and the sealed rows only. The comparison is left out, with a note, when no build is valid.
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { appendFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { Stop, UUID_RE, checkBuild, compareLive, d1, dbNames, liveVersion, openCopy, parseArgs, requireSealed, runScript, workerName, wranglerFor } from "./common.mjs";
+import { REPO, Stop, UUID_RE, checkBuild, compareLive, d1, dbNames, liveVersion, openCopy, parseArgs, readDeploys, requireSealed, runScript, workerName, wranglerFor } from "./common.mjs";
+import { knowsAdded, leftIn, pauseAdded, writeLeft } from "./added.mjs";
 import { waitHealthy } from "./deploy.mjs";
 
-export function readDeploys(folder) {
-  const file = join(folder, "deploys.jsonl");
-  if (!existsSync(file)) throw new Stop("deploys.jsonl is missing: nothing was deployed from this folder");
-  return readFileSync(file, "utf8").split("\n").filter((l) => l.trim()).map((l) => JSON.parse(l));
-}
+export { readDeploys };
 
 // The finished build, or null with a note: the comparison at the end is all that needs one.
 function buildOrNote(opened, log) {
@@ -26,7 +26,7 @@ function buildOrNote(opened, log) {
   }
 }
 
-export async function rollback(opened, io, { to = null } = {}) {
+export async function rollback(opened, io, { to = null, repo = REPO } = {}) {
   const { copy, folder, config } = opened;
   const deploys = readDeploys(folder);
   const last = deploys.at(-1);
@@ -47,12 +47,17 @@ export async function rollback(opened, io, { to = null } = {}) {
   const armed = d1(wrangler, dbNames(copy).core, "SELECT COUNT(*) AS n FROM replays WHERE status = 'armed'");
   if (armed && Number(armed[0]?.n) !== 0) throw new Stop("a rubric replay is armed: abort it first");
 
+  const commitOf = (version) => deploys.findLast((d) => d.after === version)?.commit ?? null, knows = (commit) => knowsAdded(commit, repo);
+  const now = commitOf(live), runsNow = now === null || knows(now); // a version this file does not name may know them
+  const left = runsNow && !knows(commitOf(target)) ? await pauseAdded(wrangler, copy, io) : null;
+  if (knows(commitOf(target))) writeLeft(wrangler, copy, leftIn(deploys, knows), io.log);
+
   wrangler(["rollback", target, "--name", workerName(config), "--message", "rollback", "--yes"]);
   const after = liveVersion(wrangler, config);
   if (after === undefined) { compare(target); return { target }; }
   if (after !== target) throw new Stop(`the live version is ${after}, not ${target}`);
   const from = deploys.find((d) => d.after === target);
-  appendFileSync(join(folder, "deploys.jsonl"), `${JSON.stringify({ at: new Date().toISOString(), rollback: true, commit: from?.commit ?? null, tag: from?.tag ?? null, before: live, after })}\n`);
+  appendFileSync(join(folder, "deploys.jsonl"), `${JSON.stringify({ at: new Date().toISOString(), rollback: true, commit: from?.commit ?? null, tag: from?.tag ?? null, before: live, after, ...(left ? { left } : {}) })}\n`);
   io.log(`${copy}: back on ${target}, before ${live}`);
   if (!config.origin) throw new Stop("copy.json has no address yet (create.mjs --prepare makes it)");
   await waitHealthy(io, config, null);
