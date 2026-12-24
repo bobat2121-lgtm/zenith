@@ -280,7 +280,8 @@ request of either reader. The main Zenith asks it through `READER_DESK` (entrypo
   minutes. The copies get at most 7 of them, 10 seconds after any other request, and only while the main Zenith checks in every
   15 minutes at the least; after a longer gap they wait an hour more. A block that either reader sees pauses both.
 - **The main Zenith never depends on it** (`worker/src/reader-desk.js`). No answer in 300 ms, or nothing but "wait" for an hour, and
-  it reads on within its own limits; a pause is always obeyed. Unbound, it reads as it did before the desk.
+  it reads on within its own limits; a pause is always obeyed, one it was told of also while the desk is silent. Unbound, it
+  reads as it did before the desk.
 - **What is kept** in `earnings_state`: in the main Zenith `desk` (both pauses, since when it waits, the requests the desk missed);
   in a copy `reader` (since when the shared reader has been stopped or without the main Zenith) and `paste_at:<id>` (where a pasted
   link had got to); `terms_text:new:<n>` and `terms_text:old:<n>` hold both texts when the site's terms changed.

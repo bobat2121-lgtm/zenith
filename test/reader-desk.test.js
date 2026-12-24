@@ -6,6 +6,7 @@
 //   RD-4  wait and paused: nothing sent, nothing written, asked once a run; soon: again in 2 seconds in the same run
 //   RD-5  only wait for 60 minutes: goes on alone, a pasted link too, until the next ok; a pause starts the clock again
 //   RD-9  a reader that stopped asking no longer counts as waiting
+//   RD-10 the desk's own pause, once heard, holds to its end also when the desk no longer answers
 //   RD-6  the check-in and the kept row; RD-7 a waiting link holds up no other site; RD-8 host_resume and the hosts view
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -245,6 +246,22 @@ test("RD-9: one wait and then no ask: after 15 minutes the desk hears of no wait
   released(env, { period_key: "FY2026Q2", poll_next_at: iso(T0 + 3 * HOUR) });
   await tick(env, f, T0 + 3 * HOUR);
   assert.deepEqual([f.urls(), told()], [[], iso(T0 + 3 * HOUR)], "it waits, and does not go on alone");
+});
+
+test("RD-10: a pause the desk told of is obeyed to its end, also when the desk then gives no answer; after it the reader goes on alone", async () => {
+  const until = iso(T0 + 4 * HOUR), d = desk({ slot: "paused", here: { paused_until: until, reason: "http_429 step 1", pause_ended_at: null } }), env = newEnv({ READER_DESK: d }), f = stub();
+  fresh(env, { robots_at: iso(T0 + 3 * HOUR) });
+  const id = released(env), was = event(env, id), p = paste(env, id, PAGE);
+  await tick(env, f);
+  for (const slot of [boom, () => { advance(DESK_MS); return new Promise(() => {}); }, "nonsense"]) {
+    Object.assign(d.say, { slot, here: boom });
+    await tick(env, f, T0 + 10 * MIN);
+    assert.deepEqual([f.urls(), event(env, id), kept(env).unconfirmed], [[], was, []]);
+  }
+  assert.equal(q(env, "SELECT COUNT(*) n FROM earnings_actions WHERE ref_id = ?", p)[0].n, 0, "the link waits");
+  await tick(env, f, T0 + 4 * HOUR + MIN);
+  assert.ok(f.calls.length > 0);
+  assert.equal(kept(env).unconfirmed.length, f.calls.length);
 });
 
 test("RD-6: the check-in: this reader's own pause or none, the kept row, and since when each pause runs", async () => {

@@ -9,7 +9,7 @@
 // left alone for the rest of the run, the reader goes on within its own limits, and the time of each request the desk did not
 // confirm is kept for the next check-in. A desk that said nothing but wait for ALONE_MS, with no pause in that time, is taken for
 // broken: the reader goes on alone, still says how each request ended, and follows the desk again from its next ok. A pause is
-// always obeyed.
+// always obeyed: one the last check-in told of also while the desk gives no answer, until its end.
 // What is kept: earnings_state "desk" { waiting_since, alone_since, pause_ended_at, own, desk, unconfirmed, waited_at }, written only when
 // it changes. waited_at is the last wait of those since waiting_since: a reader that stops asking (its transcript came another way,
 // or the one ask was a link of Add news) waits no longer, and the copies' reading must not stand still for it. own (this reader's own pause, as earnings_hosts has it) is kept without the binding too: the alarm reads it.
@@ -72,7 +72,7 @@ export async function deskSlot(env, ctx, { need, sleep }) {
   for (;;) {
     const now = clock(ctx);
     const said = await call(view, () => env.READER_DESK.slot());
-    if (!SLOTS.includes(said)) { view.dead = true; return { missed: iso(now) }; }
+    if (!SLOTS.includes(said)) { view.dead = true; return inForce(rec.desk, now) ? { busy: true } : { missed: iso(now) }; }
     view.asked = true;
     if (said === "ok" || said === "paused") {
       rec.waiting_since = rec.alone_since = rec.waited_at = null;

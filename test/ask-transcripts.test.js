@@ -96,4 +96,9 @@ test("AT-4: the desk is asked for a slot for each request and hears how it ended
   const got = await sitePage(v.env, CALL, { fetchImpl: web({ [CALL]: HTML }).fetchImpl });
   assert.equal(got.ok, true, "a desk that is down stops nothing");
   assert.equal(JSON.parse(v.rows("SELECT value FROM earnings_state WHERE key = 'desk'")[0].value).unconfirmed.length, 1);
+  // But for the pause that it told of before.
+  v.env.DB.db.prepare("UPDATE earnings_state SET value = ? WHERE key = 'desk'").run(JSON.stringify({ desk: { since: real(-HOUR), until: real(HOUR), reason: "http_429 step 1" } }));
+  v.env.DB.db.prepare("UPDATE earnings_hosts SET last_fetch_at = NULL").run();
+  const still = web({ [CALL]: HTML });
+  assert.deepEqual([(await sitePage(v.env, CALL, { fetchImpl: still.fetchImpl })).ok, still.calls.length], [false, 0]);
 });
