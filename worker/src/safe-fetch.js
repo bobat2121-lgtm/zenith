@@ -37,8 +37,8 @@ export async function safeFetch(url, { maxBytes = 2_000_000, pdf = false, timeou
       try { u = new URL(next, hop ? at.url : undefined); } catch { return no("not a web address"); }
       const bad = pasteHopProblem(u);
       if (bad) return no(bad);
-      if (closed?.(u.hostname)) return no("not read from here"); // a host the caller leaves alone, also when a redirect leads there
       at.url = u.href;
+      if (closed?.(u.hostname)) return no("not read from here"); // a host the caller leaves alone, also when a redirect leads there
       if (isSec(u.hostname)) await secPace();
       const r = await fetchImpl(u.href, { headers: { "user-agent": PAGE_UA, accept: pdf ? PDF_ACCEPT : ACCEPT }, redirect: "manual", signal: ctl.signal });
       at.status = r.status;

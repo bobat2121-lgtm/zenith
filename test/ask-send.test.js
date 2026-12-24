@@ -529,11 +529,11 @@ test("SN-19: a PDF that cannot be read, beside a link", async () => {
 });
 
 test("SN: a copy never reads the website of the call transcripts for a sent link, directly or by a redirect, and grades what is pasted; the main Zenith reads it as before", async () => {
-  const call = "https://stockanalysis.com/stocks/tst/transcripts/1-q3-2026/", www = call.replace("//", "//www."), short = "https://short.example.com/abc";
+  const call = "https://stockanalysis.com/stocks/tst/transcripts/1-q3-2026/", www = call.replace("//", "//www."), short = "https://short.example.com/abc", dotted = "https://short.example.com/dot", dot = call.replace(".com/", ".com./");
   const text = "Testco Robotics said on its call that a port ordered forty made-up robots. ".repeat(12);
-  for (const COPY_ID of ["a00", undefined]) for (const link of [call, www, short]) {
+  for (const COPY_ID of ["a00", undefined]) for (const link of [call, www, short, dotted]) {
     const { env, rows } = world({ COPY_ID, ASK_TEXT: "on" }), body = page({ title: "Testco third quarter call on made-up robots", published: ago(DAY), body: `<p>${text}</p>` });
-    const net = web({ [call]: body, [www]: body, [short]: { to: call } });
+    const net = web({ [call]: body, [www]: body, [short]: { to: call }, [dot]: body, [dotted]: { to: dot } });
     await send(env, { kind: "miss", input: link }, { net });
     await tick(env, { net });
     const asked = net.calls.filter((u) => u.includes("stockanalysis.com")).length;
@@ -544,4 +544,12 @@ test("SN: a copy never reads the website of the call transcripts for a sent link
     assert.equal(net.calls.filter((u) => u.includes("stockanalysis.com")).length, 0);
     assert.ok(rows("SELECT excerpt FROM items UNION ALL SELECT excerpt FROM aux_items").some((r) => r.excerpt?.includes("forty made-up robots")), `the pasted text is what is graded: ${link}`);
   }
+});
+
+test("SN: a short link that leads to the call transcripts' website joins the article a copy already has", async () => {
+  const call = "https://stockanalysis.com/stocks/tst/transcripts/1-q3-2026/", short = "https://short.example.com/abc", { env, rows } = world({ COPY_ID: "a00", ASK_TEXT: "on" }), net = web({ [short]: { to: call } });
+  const text = `Testco third quarter call on made-up robots\n${"Testco Robotics said on its call that a port ordered forty made-up robots. ".repeat(12)}`;
+  const one = await send(env, { kind: "miss", input: `${text}\n${call}` }, { net }), two = await send(env, { kind: "miss", input: short }, { net, now: NOW + HOUR });
+  assert.equal(two.item?.item_id, one.item.item_id);
+  assert.deepEqual([net.calls, rows("SELECT (SELECT COUNT(*) FROM items) + (SELECT COUNT(*) FROM aux_items) AS n")[0].n], [[short], 1]);
 });

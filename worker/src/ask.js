@@ -351,7 +351,7 @@ export async function readPdf(bytes) {
 
 // The website of the call transcripts. A copy never reads it here, as the earnings reader has a few pages an hour there for all
 // copies: the article counts as one whose page cannot be read, so its text can be pasted.
-const ofTranscripts = (host) => host === SA_HOST || host.endsWith(`.${SA_HOST}`);
+const ofTranscripts = (host) => `.${host.replace(/\.$/, "")}`.endsWith(`.${SA_HOST}`);
 // The page behind a typed link: { url (the last address), read, html, title, canonical, site }. With deps.pdf a link to a PDF is
 // read too, and gives pages and text; why says why it was not. read: its own page came back, not a
 // refusal, a bot check or a wall; a page titled as the headline (said) is never a wall. A refusal still gives the address a

@@ -71,7 +71,7 @@ const text = (v) => (typeof v === "string" ? v.trim() : "");
 
 // The website of the call transcripts, which the earnings reader alone reads, a few pages an hour.
 export const TRANSCRIPT_HOST = "stockanalysis.com";
-const ofTranscripts = (address) => { const host = new URL(address).hostname; return host === TRANSCRIPT_HOST || host.endsWith(`.${TRANSCRIPT_HOST}`); };
+const ofTranscripts = (address) => `.${new URL(address).hostname.replace(/\.$/, "")}`.endsWith(`.${TRANSCRIPT_HOST}`);
 
 // What is wrong with a proposed source before anyone is asked about it: a reason, or null.
 export function fault(src) {
