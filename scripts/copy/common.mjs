@@ -4,9 +4,10 @@
 // A copy's folder (--folder) lives outside every repo, under any name, and zenith-ops lies beside it (topOf, below):
 //   copy.json            { copy, worker, origin, core_db_id, mirror_db_id, tick_offset_min, switches: { NAME: value }, paused }
 //                        paused (true, or left out): made and running, and nobody's yet (add-analyst.mjs --paused)
+//                        transcripts ("none", or left out): earnings summaries from the releases alone (earnings-watch.mjs)
 //   sources.json         { rows: [...] }            the single list of sources (gen-sources.mjs)
 //   rubric/              the analyst's rules, sheets and lists
-//   secrets.local.json   the copy's five tokens, made by create.mjs; no script prints one and none enters out/
+//   secrets.local.json   the copy's six tokens, made by create.mjs; no script prints one and none enters out/
 //   push-keys.local.json the keys of its phone alerts, likewise (secrets.mjs)
 //   out/                 what the scripts make: pool-rows.json, subscriptions.json, build/, manifest.json,
 //                        lists/ (the lists that the build was made from)
@@ -91,7 +92,7 @@ export function fence(text, what, main = mainValues()) {
 }
 
 // --- The copy's folder --------------------------------------------------------------------------------------------
-const COPY_KEYS = ["copy", "worker", "origin", "core_db_id", "mirror_db_id", "tick_offset_min", "switches", "paused"];
+const COPY_KEYS = ["copy", "worker", "origin", "core_db_id", "mirror_db_id", "tick_offset_min", "switches", "paused", "transcripts"];
 const readJson = (file, name) => {
   let text;
   try { text = readFileSync(file, "utf8"); } catch { throw new Stop(`${name} is missing`); }
@@ -111,6 +112,7 @@ export function readCopyJson(folder) {
   if (c.origin && !/^https?:\/\/[^/\s]+$/.test(c.origin)) bad("origin must be an address without a path");
   if (c.switches != null && (typeof c.switches !== "object" || Array.isArray(c.switches))) bad("switches must be an object");
   if (c.paused != null && typeof c.paused !== "boolean") bad("paused must be true or left out");
+  if (c.transcripts != null && c.transcripts !== "none") bad('transcripts must be "none" or left out');
   return { ...c, worker: c.worker ?? null, origin: c.origin || null, core_db_id: c.core_db_id || null, mirror_db_id: c.mirror_db_id || null, switches: c.switches ?? {} };
 }
 

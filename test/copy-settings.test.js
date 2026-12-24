@@ -46,7 +46,7 @@ test("settings: the list is sorted, complete and gives no copy a Discord address
     if (s.kind === "secret") { assert.equal(s.owner_default, null, s.name); assert.ok([null, "made", "owner"].includes(s.copy_value), s.name); }
     if (s.name.startsWith("DISCORD_")) assert.equal(s.copy_value, null);
   }
-  assert.deepEqual(LIST.filter((s) => s.copy_value === "made").map((s) => s.name), ["ADMIN_TOKEN", "APP_TOKEN", "FEED_TOKEN", "GRADER_TOKEN", "OPS_TOKEN", "VAPID_PRIVATE_KEY", "VAPID_PUBLIC_KEY", "VAPID_SUBJECT"]);
+  assert.deepEqual(LIST.filter((s) => s.copy_value === "made").map((s) => s.name), ["ADMIN_TOKEN", "APP_TOKEN", "EARNINGS_TOKEN", "FEED_TOKEN", "GRADER_TOKEN", "OPS_TOKEN", "VAPID_PRIVATE_KEY", "VAPID_PUBLIC_KEY", "VAPID_SUBJECT"]);
   assert.deepEqual(LIST.filter((s) => s.copy_value === "owner").map((s) => s.name), ["CONTACT_EMAIL"]);
 });
 
