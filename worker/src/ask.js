@@ -27,10 +27,10 @@ import { sha256Hex } from "./ledger.js";
 import { htmlToText, excerptInfo, firstHeading, isBlockPage, parsePdf, MIN_BODY_CHARS } from "./excerpt.js";
 import { pagePublished } from "./lane-metrics.js";
 import { keepFetched } from "./doc-store.js";
-import { pasteHopProblem } from "./earnings-net.js";
+import { pasteHopProblem, sitePage } from "./earnings-net.js";
 import { SA_HOST } from "./earnings-sources.js";
 import { copyId } from "./copy-guard.js";
-import { safeFetch } from "./safe-fetch.js";
+import { CLOSED, safeFetch } from "./safe-fetch.js";
 import { isOfficialRecord, isRegisterSource, OFFICIAL_HOST_RE } from "./records.js";
 import { onList } from "./source-lists.js";
 import { andLive, labelRemoveOn } from "./label-live.js";
@@ -349,15 +349,20 @@ export async function readPdf(bytes) {
   return { pages: r.pages, text, title: line.slice(0, ASK_MAX.title) };
 }
 
-// The website of the call transcripts. A copy never reads it here, as the earnings reader has a few pages an hour there for all
-// copies: the article counts as one whose page cannot be read, so its text can be pasted.
+// The website of the call transcripts, which gives a visitor few pages an hour. A copy never reads it here: the article counts as
+// one whose page cannot be read, so its text can be pasted. The main Zenith reads it through the earnings reader's own door
+// (earnings-net.js sitePage), which spaces and counts its requests and obeys its pauses; what gets no turn there counts the same.
 const ofTranscripts = (host) => `.${host.replace(/\.$/, "")}`.endsWith(`.${SA_HOST}`);
 // The page behind a typed link: { url (the last address), read, html, title, canonical, site }. With deps.pdf a link to a PDF is
 // read too, and gives pages and text; why says why it was not. read: its own page came back, not a
 // refusal, a bot check or a wall; a page titled as the headline (said) is never a wall. A refusal still gives the address a
 // short link led to; a wall's own address is worth nothing, so url is then the link.
 export async function openPage(env, link, said, deps) {
-  const r = await safeFetch(httpsOf(link), { ...(copyId(env) ? { closed: ofTranscripts } : {}), ...(deps.pdf ? { pdf: true } : {}), ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}) });
+  const its = deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {};
+  let r = await safeFetch(httpsOf(link), { closed: ofTranscripts, ...(deps.pdf ? { pdf: true } : {}), ...its });
+  if (r.reason === CLOSED && !copyId(env)) {
+    r = await sitePage(env, r.url, { ...its, ...(typeof deps.now === "function" ? { now: deps.now() } : {}), ...(deps.sleep ? { sleep: deps.sleep } : {}) });
+  }
   if (r.pdf) {
     // A part of a PDF is never read: its fonts and its list of pages often stand at its end.
     const doc = r.cut ? { why: "pdf_large" } : await readPdf(r.pdf);

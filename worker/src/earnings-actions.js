@@ -3,7 +3,8 @@
 //   paste_url     { event_id, url, kind? }  an https page the owner points at (kind transcript, the default, or remarks):
 //                 queued and fetched once by the next cron tick (earnings-tick.js "paste"), never retried; the owner may
 //                 paste again. A released event only (else 409). At most 5 pastes per event per UTC day. A
-//                 www.stockanalysis.com URL is stored as stockanalysis.com; another name under it is refused.
+//                 www.stockanalysis.com URL is stored as stockanalysis.com; another name under it is refused, and in a private
+//                 copy every page of it that is not the page of one call.
 //   mark_wrong    { event_id, summary_id, note? }  flags one stored summary of the event; the card is never hidden.
 //   regenerate    { event_id }  summarize only: the stage the claim route gives is due again under a new fire
 //                 generation (earnings-fire.js, reason owner_regenerate). At most 3 per event per UTC day.
@@ -23,6 +24,7 @@ import { etToUtc } from "./et.js";
 import { earningsMode } from "./earnings-mode.js";
 import { pasteUrlCheck } from "./earnings-net.js";
 import { nextPollAt } from "./earnings-poll.js";
+import { feedNextAt } from "./reader-feed.js";
 import { bodyOf } from "./earnings-api.js";
 
 export const ACTIONS = Object.freeze(["paste_url", "mark_wrong", "regenerate", "set_call_time"]);
@@ -73,7 +75,7 @@ export async function earningsActionRoute(env, request, who) {
 }
 
 // Checks of the body alone (no statement). -> { a } (the action's fields) | { res } (400).
-function validate(body) {
+function validate(env, body) {
   const bad = (error) => ({ res: json({ error }, 400) });
   if (!isObj(body)) return bad("body must be a JSON object");
   const action = body.action;
@@ -81,7 +83,7 @@ function validate(body) {
   if (!isId(body.event_id)) return bad("event_id must be a positive integer");
   const a = { action, event_id: body.event_id };
   if (action === "paste_url") {
-    const u = pasteUrlCheck(body.url);
+    const u = pasteUrlCheck(body.url, { callPage: Boolean(env.FEED) });
     if (u.error) return bad(u.error);
     const kind = body.kind ?? "transcript";
     if (!PASTE_KINDS.includes(kind)) return bad("kind must be transcript or remarks");
@@ -104,7 +106,7 @@ function validate(body) {
 export async function earningsAction(env, body, who, { now = Date.now() } = {}) {
   const mode = earningsMode(env);
   if (mode === "off") return json({ error: "earnings is off" }, 409);
-  const { a, res } = validate(body);
+  const { a, res } = validate(env, body);
   if (res) return res;
   if (a.action === "regenerate" && mode !== "summarize") return json({ error: "earnings summaries are off" }, 409);
   const db = env.DB;
@@ -143,9 +145,10 @@ export async function earningsAction(env, body, who, { now = Date.now() } = {}) 
     return json({ error: "call_at must be from 2 hours before to 7 days after the release (or the expected date)" }, 400);
   }
   const callAt = iso(a.call_ms);
-  // A released event of a watch with a transcript source polls from the new time (none once its 48 hours are over).
+  // A released event of a watch with a transcript source polls from the new time (none once its 48 hours are over; a private
+  // copy asks the shared reader, by its own times).
   const repoll = ev.state === "released" && ev.transcript_source != null;
-  const pollNext = repoll ? nextPollAt({ call_at: callAt }, now) : null;
+  const pollNext = !repoll ? null : env.FEED ? feedNextAt(callAt, now) : nextPollAt({ call_at: callAt }, now);
   const [r] = await db.batch([insert(row({ value: callAt })), db.prepare(CALL_TIME_SQL).bind(a.event_id, callAt, repoll ? 1 : 0, pollNext, at)]);
   return json({ action_id: r?.meta?.last_row_id ?? null, call_at: callAt, call_at_source: "owner", poll_next_at: repoll ? pollNext : ev.poll_next_at ?? null });
 }

@@ -528,21 +528,21 @@ test("SN-19: a PDF that cannot be read, beside a link", async () => {
   }
 });
 
-test("SN: a copy never reads the website of the call transcripts for a sent link, directly or by a redirect, and grades what is pasted; the main Zenith reads it as before", async () => {
+test("SN: a copy never reads the website of the call transcripts for a sent link, directly or by a redirect, and grades what is pasted; the main Zenith reads the page", async () => {
   const call = "https://stockanalysis.com/stocks/tst/transcripts/1-q3-2026/", www = call.replace("//", "//www."), short = "https://short.example.com/abc", dotted = "https://short.example.com/dot", dot = call.replace(".com/", ".com./");
   const text = "Testco Robotics said on its call that a port ordered forty made-up robots. ".repeat(12);
   for (const COPY_ID of ["a00", undefined]) for (const link of [call, www, short, dotted]) {
     const { env, rows } = world({ COPY_ID, ASK_TEXT: "on" }), body = page({ title: "Testco third quarter call on made-up robots", published: ago(DAY), body: `<p>${text}</p>` });
-    const net = web({ [call]: body, [www]: body, [short]: { to: call }, [dot]: body, [dotted]: { to: dot } });
+    const net = web({ [call]: body, [short]: { to: call }, [dotted]: { to: dot }, "https://stockanalysis.com/robots.txt": 404 });
     await send(env, { kind: "miss", input: link }, { net });
     await tick(env, { net });
-    const asked = net.calls.filter((u) => u.includes("stockanalysis.com")).length;
-    assert.equal(asked > 0, !COPY_ID, `${COPY_ID} ${link}`);
-    if (!COPY_ID) continue;
+    const asked = net.calls.filter((u) => u.includes("stockanalysis.com")), graded = () => rows("SELECT excerpt FROM items UNION ALL SELECT excerpt FROM aux_items").some((r) => r.excerpt?.includes("forty made-up robots"));
+    assert.deepEqual(asked, COPY_ID ? [] : ["https://stockanalysis.com/robots.txt", call], `${COPY_ID} ${link}`);
+    if (!COPY_ID) { assert.ok(graded(), link); continue; }
     await send(env, { kind: "miss", input: `Testco third quarter call on made-up robots\n${text}\n${link}` }, { net });
     await tick(env, { net });
     assert.equal(net.calls.filter((u) => u.includes("stockanalysis.com")).length, 0);
-    assert.ok(rows("SELECT excerpt FROM items UNION ALL SELECT excerpt FROM aux_items").some((r) => r.excerpt?.includes("forty made-up robots")), `the pasted text is what is graded: ${link}`);
+    assert.ok(graded(), `the pasted text is what is graded: ${link}`);
   }
 });
 

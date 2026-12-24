@@ -1,5 +1,6 @@
 // One request read under limits: https only, manual redirects (at most 3 hops), a body capped at maxBytes, its own charset
-// sniffing, and its own timeout (the request is abandoned even when the fetch ignores the abort).
+// sniffing, and its own timeout (the request is abandoned even when the fetch ignores the abort). The pause before a request to
+// sec.gov is not part of that time: a private copy waits 5 seconds there, which would leave a slow answer 3.
 import { NEVER_AUTO, hostRefused, isSecHost, suffixHit } from "./web-address.js";
 import { secPace } from "./sec-pace.js";
 
@@ -26,8 +27,11 @@ export function charsetOfE(contentType, head) {
 export async function fetchCapped(url, { ua, accept = "text/html,application/xhtml+xml,*/*;q=0.8", timeoutMs = 8000, maxBytes = 2_000_000,
   sameHostRedirects = false, allowHost = null, allowUrl = null, auto = true, follow = true, fetchImpl = fetch } = {}) {
   const ctl = new AbortController();
-  let timer;
-  const timeout = new Promise((resolve) => { timer = setTimeout(() => { try { ctl.abort("timeout"); } catch {} resolve({ status: "error_timeout" }); }, timeoutMs); });
+  let timer, since, left = timeoutMs, late;
+  const timeout = new Promise((resolve) => { late = () => { try { ctl.abort("timeout"); } catch {} resolve({ status: "error_timeout" }); }; });
+  const run = () => { since = Date.now(); timer = setTimeout(late, left); };
+  const hold = () => { clearTimeout(timer); left = Math.max(0, left - (Date.now() - since)); };
+  run();
   const work = (async () => {
     let cur = String(url);
     let firstHost = null;
@@ -41,7 +45,7 @@ export async function fetchCapped(url, { ua, accept = "text/html,application/xht
       if (allowUrl && !allowUrl(u)) return { status: "refused", reason: "url_not_allowed", host: h };
       if (firstHost == null) firstHost = h;
       else if (sameHostRedirects && h !== firstHost) return { status: "refused", reason: "cross_host_redirect", host: h };
-      if (isSecHost(h)) await secPace();
+      if (isSecHost(h)) { hold(); await secPace(); run(); }
       const r = await fetchImpl(u.toString(), { headers: { "user-agent": ua, accept }, redirect: "manual", signal: ctl.signal });
       if (r.status >= 300 && r.status < 400) {
         const loc = r.headers.get("location");

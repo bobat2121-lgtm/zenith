@@ -10,10 +10,13 @@ export const TERMS_NEXT_AT = "terms_next_at";
 export const SEED_NOTE = "seed_note";
 export const SA_FAIL_STREAK = "sa_fail_streak"; // Stock Analysis 5xx/timeouts in a row (a pause at FAIL_STREAK)
 // earnings-net.js keeps two keys a capped host: "lease:<host>" (the tick asking it now) and "backoff:<host>" (its block
-// step and hourly level).
+// step and hourly level). reader-desk.js keeps "desk", reader-feed.js (private copies) "reader" and "paste_at:<paste id>".
 
-// One read gives the cursors and, for a first run, where they start (no backfill of old rows).
-export const STATE_READ_SQL = `SELECT key, value FROM earnings_state WHERE key IN ('cursor_cov','cursor_aux','terms_next_at','sa_fail_streak') UNION ALL SELECT 'max_cov', CAST(MAX(id) AS TEXT) FROM items UNION ALL SELECT 'max_aux', CAST(MAX(id) AS TEXT) FROM aux_items`;
+// One read gives the cursors and, for a first run, where they start (no backfill of old rows). sa_pause: the pause of the
+// transcript site ("<until> <reason>"), so a tick that asked it nothing still knows it.
+export const STATE_READ_SQL = `SELECT key, value FROM earnings_state WHERE key IN ('cursor_cov','cursor_aux','terms_next_at','sa_fail_streak','desk','reader') UNION ALL
+  SELECT 'sa_pause', paused_until || ' ' || COALESCE(pause_reason, '') FROM earnings_hosts WHERE host = 'stockanalysis.com' UNION ALL SELECT 'max_cov', CAST(MAX(id) AS TEXT) FROM items UNION ALL SELECT 'max_aux', CAST(MAX(id) AS TEXT) FROM aux_items`;
+export const STATE_GET_SQL = "SELECT value FROM earnings_state WHERE key = ?1";
 export const STATE_PUT_SQL = "INSERT INTO earnings_state (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value";
 
 // Every watch row (disabled ones too: a pending candidate of a disabled watch is closed, not processed).
@@ -107,6 +110,10 @@ export const CANDIDATE_SET_SQL = "UPDATE earnings_candidates SET status = ?2, tr
 // HOUSE_UNFOUND_SQL, with the full-source rule below).
 export const HOUSE_CLOSE_SQL = "UPDATE earnings_events SET state = 'closed', close_reason = 'no_release', updated_at = ?2 WHERE state = 'expected' AND expected_date < ?1";
 export const HOUSE_MISSING_SQL = "UPDATE earnings_events SET state = 'transcript_missing', poll_next_at = NULL, updated_at = ?2 WHERE state = 'released' AND call_at < ?1";
+// The same in a private copy, whose transcripts come from a shared reader that may keep an event waiting for days: an event it is
+// still asked about keeps its turn until ?3 (14 days after the call). One that nobody asks about is missing 48 h after the call.
+export const HOUSE_MISSING_FEED_SQL = `UPDATE earnings_events SET state = 'transcript_missing', poll_next_at = NULL, updated_at = ?2 WHERE state = 'released' AND call_at < ?1
+  AND (call_at < ?3 OR poll_next_at IS NULL OR watch_id IN (SELECT id FROM earnings_watch WHERE transcript_source IS NULL OR transcript_status = 'not_found'))`;
 export const HOUSE_EXPIRE_SQL = "UPDATE earnings_candidates SET status = 'expired', last_status = COALESCE(last_status, 'expired'), updated_at = ?2 WHERE status = 'pending' AND created_at < ?1";
 
 // --- Transcript polling ---------------------------------------------------------------------------
@@ -126,6 +133,15 @@ export const DUE_EVENTS_SQL = `SELECT id, watch_id, pipeline, subject, period_ke
       AND w.transcript_status NOT IN ('disallowed','not_found'))
   WHERE n <= 8
   ORDER BY poll_last_status IS 'entry_found' DESC, call_at > ?2 DESC, coverage DESC, poll_next_at, id`;
+// The same in a private copy, which asks the shared reader (reader-feed.js): coverage first, then a call the list already has, then
+// the oldest call. ?1 now ?2 a call before this is over (14 days)
+export const DUE_FEED_SQL = `SELECT e.id, e.watch_id, e.period_key, e.release_at, e.call_at, e.call_at_source, e.poll_last_status, e.transcript_candidate_url
+  FROM earnings_events e JOIN earnings_watch w ON w.id = e.watch_id
+  WHERE e.state = 'released' AND e.poll_next_at <= ?1 AND e.call_at >= ?2 AND w.enabled = 1 AND w.transcript_source IS NOT NULL
+    AND w.transcript_status NOT IN ('disallowed','not_found')
+  ORDER BY w.pipeline = 'coverage' DESC, COALESCE(e.poll_last_status, '') IN ('entry_found','not_ready') DESC, e.call_at, e.id`;
+// A source robots.txt refused is asked for again a day later: in a copy no probe does it. ?1 checked before
+export const WATCH_AGAIN_SQL = "UPDATE earnings_watch SET transcript_status = 'unchecked' WHERE transcript_status = 'disallowed' AND (transcript_checked_at IS NULL OR transcript_checked_at <= ?1)";
 // One poll's outcome. ?1 event ?2 poll_next_at ?3 poll_last_status ?4 candidate: 0 keep, 1 set to ?5 (NULL clears)
 // ?6 requests made (0/1) ?7 now ?8 missing (1: the 48 hours are over)
 export const EVENT_POLL_SQL = `UPDATE earnings_events SET poll_next_at = CASE WHEN ?8 = 1 THEN NULL ELSE ?2 END, poll_last_status = ?3,
@@ -154,6 +170,24 @@ export const TERMS_PUT_SQL = `UPDATE earnings_hosts SET terms_sha = ?2, terms_at
   paused_until = CASE WHEN ?4 = 1 THEN '${TERMS_PAUSE_UNTIL}' ELSE paused_until END,
   pause_reason = CASE WHEN ?4 = 1 THEN 'terms_changed' ELSE pause_reason END WHERE host = ?1`;
 
+// The text of the terms page, kept so that a person can see what changed: pieces of at most TERMS_PIECE characters under
+// "terms_text:new:<n>", n from 1. A changed page moves the text before it to "terms_text:old:<n>" (what was there goes).
+export const TERMS_PIECE = 4000;
+export function termsPieces(text) {
+  const out = [];
+  for (let i = 0, end; i < text.length; i = end) {
+    end = Math.min(i + TERMS_PIECE, text.length);
+    if (end < text.length && /[\ud800-\udbff]/.test(text[end - 1])) end--;   // never half a character
+    out.push(text.slice(i, end));
+  }
+  return out;
+}
+export const TERMS_OLD_SQL = ["DELETE FROM earnings_state WHERE key GLOB 'terms_text:old:*'",
+  "UPDATE earnings_state SET key = 'terms_text:old:' || substr(key, 16) WHERE key GLOB 'terms_text:new:*'"];
+// ?1 the pieces as a JSON list
+export const TERMS_TEXT_SQL = `INSERT INTO earnings_state (key, value) SELECT 'terms_text:new:' || (key + 1), value FROM json_each(?1) WHERE true
+  ON CONFLICT (key) DO NOTHING`;
+
 // --- Owner-pasted URLs ----------------------------------------------------------------------------
 // A paste_url action is fetched once by the tick (sub-stage "paste") and answered by one paste_result action
 // (ref_id = the paste's id). While one tick works on a paste it holds a lock row in earnings_state, taken just before
@@ -170,6 +204,19 @@ export const PENDING_PASTES_SQL = `SELECT a.id, a.event_id, a.url, a.kind, a.via
   WHERE a.action = 'paste_url' AND a.at >= ?1
     AND NOT EXISTS (SELECT 1 FROM earnings_actions r WHERE r.action = 'paste_result' AND r.ref_id = a.id)
   ORDER BY a.id LIMIT ${PASTES_PER_TICK}`;
+// The same where a link to the transcript site can wait for days (the desk's pause, or a private copy's two places an hour): one
+// link of that site beside two of other sites, so waiting ones never hold up the rest; that one last, as its answer can take
+// longest. reached: where a link got to before it had to wait (reader-feed.js). ?1 pasted since
+export const PENDING_PASTES_APART_SQL = `SELECT id, event_id, url, kind, via, watch_id, period_key, state, release_at, expected_date, locked_at, reached
+  FROM (SELECT a.id, a.event_id, a.url, a.kind, a.via, e.watch_id, e.period_key, e.state, e.release_at, e.expected_date, a.url LIKE 'https://stockanalysis.com/%' AS site,
+    (SELECT l.value FROM earnings_state l WHERE l.key = 'paste_lock:' || a.id) AS locked_at,
+    (SELECT l.value FROM earnings_state l WHERE l.key = 'paste_at:' || a.id) AS reached,
+    ROW_NUMBER() OVER (PARTITION BY a.url LIKE 'https://stockanalysis.com/%' ORDER BY a.id) AS n
+    FROM earnings_actions a JOIN earnings_events e ON e.id = a.event_id
+    WHERE a.action = 'paste_url' AND a.at >= ?1
+      AND NOT EXISTS (SELECT 1 FROM earnings_actions r WHERE r.action = 'paste_result' AND r.ref_id = a.id))
+  WHERE n <= CASE WHEN site THEN 1 ELSE ${PASTES_PER_TICK} END ORDER BY site, id`;
+export const pasteAtKey = (id) => `paste_at:${Number(id)}`;
 // Taken only while the paste has no answer: a tick that read the paste before another tick answered it (and dropped
 // its lock) gets no lock and never fetches it again. ?1 key ?2 now ?3 paste id
 export const PASTE_LOCK_SQL = `INSERT INTO earnings_state (key, value) SELECT ?1, ?2

@@ -38,9 +38,12 @@ export function pasteHopProblem(u) {
 // The pasted text as given: a string of at most PASTE_URL_MAX characters, no spaces or control characters, then
 // pasteHopProblem. -> { url } (the parsed URL's href, the form that is fetched, stored and shown) | { error }.
 // Stock Analysis is one host: its www name is read as stockanalysis.com (so the host's pause, caps and parser
-// apply); any other name under it is refused.
+// apply); any other name under it is refused. callPage (a private copy, whose links to that site use the two an hour that
+// all copies share): of that site only the page of one call.
 const SA_APEX = "stockanalysis.com";
-export function pasteUrlCheck(raw) {
+// The two forms such a page has, as the list of a company's calls writes them (transcript-pages.js parseIndex).
+const CALL_PAGE = /^\/(?:stocks\/[a-z0-9.-]{1,12}|quote\/[a-z]{2,8}\/[A-Z0-9][A-Z0-9.-]{0,11})\/transcripts\/\d{1,9}-[a-z0-9-]{1,80}\/$/;
+export function pasteUrlCheck(raw, { callPage = false } = {}) {
   if (typeof raw !== "string" || !raw) return { error: "url must be a non-empty string" };
   if (raw.length > PASTE_URL_MAX) return { error: `url over ${PASTE_URL_MAX} characters` };
   if (/[\s\u0000-\u001f\u007f-\u009f]/.test(raw)) return { error: "url must not contain spaces or control characters" };
@@ -52,6 +55,11 @@ export function pasteUrlCheck(raw) {
   if (h !== SA_APEX && suffixHit(h, [SA_APEX])) {
     if (h !== `www.${SA_APEX}`) return { error: `url host must be ${SA_APEX}` };
     u.hostname = SA_APEX;
+  }
+  if (callPage && suffixHit(h, [SA_APEX])) {
+    const path = u.pathname.endsWith("/") ? u.pathname : `${u.pathname}/`;
+    if (!CALL_PAGE.test(path)) return { error: `of ${SA_APEX} only the page of one call can be read` };
+    return { url: `https://${SA_APEX}${path}` };
   }
   if (u.href.length > PASTE_URL_MAX) return { error: `url over ${PASTE_URL_MAX} characters` };
   return { url: u.href };
