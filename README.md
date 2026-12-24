@@ -293,8 +293,8 @@ request of either reader. The main Zenith asks it through `READER_DESK` (entrypo
   `a99` get, and `page --clear` removes them. Everything but `status` needs `--apply`, and `resume` is refused while a made-up
   page is left.
 - **Deploy.** The feed first, then the main Worker's binding to its desk (The desk, above). Migration `0003_transcripts.sql` adds
-  `transcript_pages`, `desk_requests` and `desk` to `zenith-feed-db`, before the feed that reads them. The feed bundles some files of `worker/src/`: a change in one of them is a change of the feed, which
-  is then deployed again.
+  `transcript_pages`, `desk_requests` and `desk` to `zenith-feed-db`, before the feed that reads them. The feed bundles some
+  files of `worker/src/`: a change in one of them is a change of the feed, which is then deployed again.
 
 ### Alarms about Zenith itself (`ops/`)
 
