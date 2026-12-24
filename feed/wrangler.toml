@@ -1,5 +1,6 @@
 # zenith-feed: hands each copy of Zenith its own rows from the source pool, and nothing else.
-# Copies reach it through a private service binding (entrypoint FeedEntry, src/entry.js). It has no public
+# Copies reach it through a private service binding (entrypoint FeedEntry, src/entry.js), and the main Zenith through
+# another (ReaderDesk), which counts the requests to the call transcripts' website. It has no public
 # address: no workers.dev host, no preview hosts, no route and no cron, and fetch answers 404.
 # Never put the main Worker's name or database ids in this file (test/feed-config.test.js fails on them).
 name = "zenith-feed"
@@ -8,7 +9,7 @@ compatibility_date = "2026-07-09"
 workers_dev = false
 preview_urls = false
 
-# The feed's own database: copies, their subscriptions and their proposals.
+# The feed's own database: copies, their subscriptions and their proposals, and public transcript pages.
 [[d1_databases]]
 binding = "DB"
 database_name = "zenith-feed-db"
