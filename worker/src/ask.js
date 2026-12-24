@@ -28,6 +28,8 @@ import { htmlToText, excerptInfo, firstHeading, isBlockPage, parsePdf, MIN_BODY_
 import { pagePublished } from "./lane-metrics.js";
 import { keepFetched } from "./doc-store.js";
 import { pasteHopProblem } from "./earnings-net.js";
+import { SA_HOST } from "./earnings-sources.js";
+import { copyId } from "./copy-guard.js";
 import { safeFetch } from "./safe-fetch.js";
 import { isOfficialRecord, isRegisterSource, OFFICIAL_HOST_RE } from "./records.js";
 import { onList } from "./source-lists.js";
@@ -347,12 +349,15 @@ export async function readPdf(bytes) {
   return { pages: r.pages, text, title: line.slice(0, ASK_MAX.title) };
 }
 
+// The website of the call transcripts. A copy never reads it here, as the earnings reader has a few pages an hour there for all
+// copies: the article counts as one whose page cannot be read, so its text can be pasted.
+const ofTranscripts = (host) => host === SA_HOST || host.endsWith(`.${SA_HOST}`);
 // The page behind a typed link: { url (the last address), read, html, title, canonical, site }. With deps.pdf a link to a PDF is
 // read too, and gives pages and text; why says why it was not. read: its own page came back, not a
 // refusal, a bot check or a wall; a page titled as the headline (said) is never a wall. A refusal still gives the address a
 // short link led to; a wall's own address is worth nothing, so url is then the link.
-export async function openPage(link, said, deps) {
-  const r = await safeFetch(httpsOf(link), { ...(deps.pdf ? { pdf: true } : {}), ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}) });
+export async function openPage(env, link, said, deps) {
+  const r = await safeFetch(httpsOf(link), { ...(copyId(env) ? { closed: ofTranscripts } : {}), ...(deps.pdf ? { pdf: true } : {}), ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}) });
   if (r.pdf) {
     // A part of a PDF is never read: its fonts and its list of pages often stand at its end.
     const doc = r.cut ? { why: "pdf_large" } : await readPdf(r.pdf);
@@ -393,7 +398,7 @@ export async function lookUp(env, { link, headline }, deps, now) {
   let hit = (first && await atAddress(env, [first])) || await sameHeadline(titles);
   if (hit) return answer(hit, headline);
   if (!link) return { outcome: "not_collected", by: null, title: headline };
-  const page = await openPage(link, headline, deps);
+  const page = await openPage(env, link, headline, deps);
   const more = new Set([cleanUrl(page.url)]);
   const own = page.canonical && absolute(page.canonical, page.url);
   if (own) more.add(cleanUrl(own));
@@ -645,7 +650,7 @@ async function addArticle(ctx, r, asked, f) {
   // What the analyst says the headline is: the form's, else the one pasted with the link.
   const pasted = readPaste(r.input).headline;
   const said = f.title || (headlineOk(pasted) ? pasted : "");
-  let page = await openPage(r.url, said, ctx.deps);
+  let page = await openPage(env, r.url, said, ctx.deps);
   if (page.read && !isArticle(r.url, said, page, now)) page = { read: false, html: "", title: "" };
   const url = page.read ? page.url : r.url;
   const titles = [page.title, r.title].map(squash);

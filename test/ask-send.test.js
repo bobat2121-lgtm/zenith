@@ -20,7 +20,7 @@
 //   SN-14 ASK_EXTEND: the wish is kept with soon, and a search is opened with on, one an article
 import test, { mock } from "node:test";
 import assert from "node:assert/strict";
-import { world, web, page, send, tick, change, file, NOW, HOUR, DAY } from "./helpers/ask.js";
+import { world, web, page, send, tick, change, file, NOW, HOUR, DAY, ago } from "./helpers/ask.js";
 import { TOKENS, request } from "./helpers/worker-env.js";
 import { simplePdf } from "./helpers/pdf.js";
 import { spyDb } from "./helpers/portal.js";
@@ -208,7 +208,8 @@ test("SN-6: the company is never asked", async () => {
 
 test("SN-7: one form is one request, and one article is one article", async () => {
   const w = world(), net = web({ [LINK]: HTML }), body = { kind: "miss", send_id: "one", input: LINK, want_score: 60 };
-  const [a, b] = await Promise.all([send(w.env, { ...body }, { net }), send(w.env, { ...body }, { net })]);
+  // Either of the two may be the one that is stored first; the other answers while that one is still being read.
+  const [a, b] = (await Promise.all([send(w.env, { ...body }, { net }), send(w.env, { ...body }, { net })])).sort((x, y) => (y.item ? 1 : 0) - (x.item ? 1 : 0));
   const c = await send(w.env, { ...body }, { net, now: NOW + 3000 });
   assert.deepEqual([b.request.id, c.request.id], [a.request.id, a.request.id]);
   assert.deepEqual([w.rows("SELECT COUNT(*) AS n FROM ask_requests")[0].n, events(w, a.request.id), net.calls.length, added(w).length], [1, ["asked", "added"], 1, 1]);
@@ -524,5 +525,23 @@ test("SN-19: a PDF that cannot be read, beside a link", async () => {
     const l = world(o), e = await miss(l, { input: TITLE });
     await change(l.env, e.request.id, "add_to", { link: LINK, pdf: bad("d.pdf") }, { net: web({ [LINK]: HTML }) });
     assert.deepEqual([added(l).map((x) => [x.url, x.excerpt_status]), req(l, e.request.id).read_state], [[[LINK, "ok"]], "ok"]);
+  }
+});
+
+test("SN: a copy never reads the website of the call transcripts for a sent link, directly or by a redirect, and grades what is pasted; the main Zenith reads it as before", async () => {
+  const call = "https://stockanalysis.com/stocks/tst/transcripts/1-q3-2026/", www = call.replace("//", "//www."), short = "https://short.example.com/abc";
+  const text = "Testco Robotics said on its call that a port ordered forty made-up robots. ".repeat(12);
+  for (const COPY_ID of ["a00", undefined]) for (const link of [call, www, short]) {
+    const { env, rows } = world({ COPY_ID, ASK_TEXT: "on" }), body = page({ title: "Testco third quarter call on made-up robots", published: ago(DAY), body: `<p>${text}</p>` });
+    const net = web({ [call]: body, [www]: body, [short]: { to: call } });
+    await send(env, { kind: "miss", input: link }, { net });
+    await tick(env, { net });
+    const asked = net.calls.filter((u) => u.includes("stockanalysis.com")).length;
+    assert.equal(asked > 0, !COPY_ID, `${COPY_ID} ${link}`);
+    if (!COPY_ID) continue;
+    await send(env, { kind: "miss", input: `Testco third quarter call on made-up robots\n${text}\n${link}` }, { net });
+    await tick(env, { net });
+    assert.equal(net.calls.filter((u) => u.includes("stockanalysis.com")).length, 0);
+    assert.ok(rows("SELECT excerpt FROM items UNION ALL SELECT excerpt FROM aux_items").some((r) => r.excerpt?.includes("forty made-up robots")), `the pasted text is what is graded: ${link}`);
   }
 });

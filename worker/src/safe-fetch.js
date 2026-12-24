@@ -21,7 +21,7 @@ const PDF_TYPE = /^application\/(?:x-)?pdf\b|octet-stream|binary|download/i;
 const TEXTUAL = /^(?:text\/|application\/(?:xhtml\+xml|xml|json|[a-z0-9.+-]+\+xml)\b)/i;
 const isSec = (h) => /(?:^|\.)sec\.gov$/i.test(h.replace(/\.$/, ""));
 
-export async function safeFetch(url, { maxBytes = 2_000_000, pdf = false, timeoutMs = pdf ? PDF_MS : 10_000, maxHops = 5, fetchImpl = fetch } = {}) {
+export async function safeFetch(url, { maxBytes = 2_000_000, pdf = false, timeoutMs = pdf ? PDF_MS : 10_000, maxHops = 5, fetchImpl = fetch, closed = null } = {}) {
   const ctl = new AbortController();
   const at = { status: 0, url: String(url ?? "") };
   const no = (reason) => ({ ok: false, status: at.status, url: at.url, text: "", reason });
@@ -37,6 +37,7 @@ export async function safeFetch(url, { maxBytes = 2_000_000, pdf = false, timeou
       try { u = new URL(next, hop ? at.url : undefined); } catch { return no("not a web address"); }
       const bad = pasteHopProblem(u);
       if (bad) return no(bad);
+      if (closed?.(u.hostname)) return no("not read from here"); // a host the caller leaves alone, also when a redirect leads there
       at.url = u.href;
       if (isSec(u.hostname)) await secPace();
       const r = await fetchImpl(u.href, { headers: { "user-agent": PAGE_UA, accept: pdf ? PDF_ACCEPT : ACCEPT }, redirect: "manual", signal: ctl.signal });

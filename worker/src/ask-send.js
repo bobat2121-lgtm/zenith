@@ -235,7 +235,7 @@ async function step(ctx, id, file = null) {
   if (!a.row && a.outcome === "waiting") { await settle(ctx, r, a, sent); return true; }
 
   // Zenith does not have it, or left it out: add it.
-  let page = a.page ?? (link ? await openPage(link, said, deps) : null);
+  let page = a.page ?? (link ? await openPage(env, link, said, deps) : null);
   const why = page?.why;
   if (page && (!page.read || (!page.pages && !isArticle(link, said, page, now)))) page = null;
   const mine = !sent || !textsOn(env) ? [] : [sent.title, sent.origin === "pdf" ? r.input : ""]; // the first line and the file's name are sent text too
@@ -329,7 +329,7 @@ async function bringTo(ctx, r, sent) {
   const title = (added && r.title) || row?.title || "";
   let page = null;
   if (row && link && !row.excerpt && added && !isEnough(env, sent, title)) {
-    page = await openPage(link, title, { ...ctx.deps, pdf: true });
+    page = await openPage(env, link, title, { ...ctx.deps, pdf: true });
     if (page.why || !page.read || (!page.pages && !isArticle(link, title, page, now))) page = null;
   }
   const body = bodyOf(env, sent, page, title), cut = excerptOf(body, title);
