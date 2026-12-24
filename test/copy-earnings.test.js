@@ -210,6 +210,12 @@ test("a publish brings the watch list along while EARNINGS is on, and asks nothi
 });
 
 // --- The desk's binding -------------------------------------------------------------------------------------------
+test("the desk is bound once in the main config, by its own entrypoint, and a copy's config has the feed alone", () => {
+  const services = (f) => readFileSync(join(REPO, "worker", f), "utf8").split(/\r?\n(?=\[)/).filter((t) => t.startsWith("[[services]]")).map((t) => Object.fromEntries([...t.matchAll(/^(\w+) = "(.*)"$/gm)].map((m) => [m[1], m[2]])));
+  assert.deepEqual(services("wrangler.toml"), [{ binding: "READER_DESK", service: "zenith-feed", entrypoint: "ReaderDesk" }]);
+  assert.deepEqual(services("wrangler.copy.template.toml"), [{ binding: "FEED", service: "zenith-feed", entrypoint: "FeedEntry" }]);
+});
+
 test("READER_DESK is the main Zenith's alone: no build binds it, and a live copy that holds it is refused", async () => {
   assert.ok(OWNER_BINDINGS.includes("READER_DESK") && !BINDINGS.includes("READER_DESK"));
   const list = readJson(REPO, "worker", "copy-switches.json");
