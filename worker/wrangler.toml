@@ -40,14 +40,8 @@ binding = "NEWS"
 database_name = "news-monitor-db"
 database_id = "d9217220-a23b-4715-b4ab-c7ddd057415c"
 
-# The desk that counts every request to the transcript site, this Worker's and the private copies' (feed/). Bound here only:
-# never add it to wrangler.copy.template.toml. Cloudflare refuses a deploy that names a Worker or an entrypoint that is not
-# there, so zenith-feed must run a version with ReaderDesk first, and is never rolled back below one while this is here. To
-# deploy without it, take this binding out: the Worker then reads as it did before the desk.
-[[services]]
-binding = "READER_DESK"
-service = "zenith-feed"
-entrypoint = "ReaderDesk"
+# The desk that counts every request to the transcript site (READER_DESK, README) is not bound yet. Cloudflare refuses a deploy
+# that names a Worker that is not there, so the binding comes here in a change of its own once zenith-feed runs.
 
 # Delivery (each channel is a no-op until its secret is set):
 #   DISCORD_LEAD_WEBHOOK  (secret) Lead pushes, edited on re-grade

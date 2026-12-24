@@ -222,9 +222,9 @@ test("after --only a publish that changes nothing leaves the other companies off
 });
 
 // --- The desk's binding -------------------------------------------------------------------------------------------
-test("the desk is bound once in the main config, by its own entrypoint, and a copy's config has the feed alone", () => {
+test("the main config names no other Worker, so it can be deployed before the feed is there, and a copy's config has the feed alone", () => {
   const services = (f) => readFileSync(join(REPO, "worker", f), "utf8").split(/\r?\n(?=\[)/).filter((t) => t.startsWith("[[services]]")).map((t) => Object.fromEntries([...t.matchAll(/^(\w+) = "(.*)"$/gm)].map((m) => [m[1], m[2]])));
-  assert.deepEqual(services("wrangler.toml"), [{ binding: "READER_DESK", service: "zenith-feed", entrypoint: "ReaderDesk" }]);
+  assert.deepEqual(services("wrangler.toml"), []);
   assert.deepEqual(services("wrangler.copy.template.toml"), [{ binding: "FEED", service: "zenith-feed", entrypoint: "FeedEntry" }]);
 });
 
