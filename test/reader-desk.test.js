@@ -5,6 +5,7 @@
 //   RD-3  one slot a request, robots.txt and each redirect too; an unused one goes back; done says how each ended
 //   RD-4  wait and paused: nothing sent, nothing written, asked once a run; soon: again in 2 seconds in the same run
 //   RD-5  only wait for 60 minutes: goes on alone, a pasted link too, until the next ok; a pause starts the clock again
+//   RD-9  a reader that stopped asking no longer counts as waiting
 //   RD-6  the check-in and the kept row; RD-7 a waiting link holds up no other site; RD-8 host_resume and the hosts view
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -232,6 +233,20 @@ test("RD-5: a desk that says only wait: silent for 60 minutes, then alone within
   assert.deepEqual([kept(v).waiting_since, kept(v).alone_since], [null, null]);
 });
 
+test("RD-9: one wait and then no ask: after 15 minutes the desk hears of no wait, and a wait much later does not count from the first", async () => {
+  const d = desk({ slot: "wait" }), env = newEnv({ READER_DESK: d }), f = stub(), told = () => d.of("here").at(-1)[0].waiting_since;
+  fresh(env);
+  const id = released(env);
+  await tick(env, f);
+  env.DB.db.prepare("UPDATE earnings_events SET state = 'transcript_found', poll_next_at = NULL WHERE id = ?").run(id); // it came another way
+  for (const m of [5, 10, 15]) { await tick(env, f, T0 + m * MIN); assert.equal(told(), iso(T0), "a run that did not get to ask changes nothing"); }
+  await tick(env, f, T0 + 20 * MIN);
+  assert.deepEqual([told(), kept(env)?.waiting_since], [null, null]);
+  released(env, { period_key: "FY2026Q2", poll_next_at: iso(T0 + 3 * HOUR) });
+  await tick(env, f, T0 + 3 * HOUR);
+  assert.deepEqual([f.urls(), told()], [[], iso(T0 + 3 * HOUR)], "it waits, and does not go on alone");
+});
+
 test("RD-6: the check-in: this reader's own pause or none, the kept row, and since when each pause runs", async () => {
   const d = desk(), env = newEnv({ READER_DESK: d }), f = stub();
   fresh(env);
@@ -244,7 +259,7 @@ test("RD-6: the check-in: this reader's own pause or none, the kept row, and sin
   await tick(env, f, T0 + 10 * MIN);
   assert.deepEqual(d.of("here").at(-1)[0], { paused_until: "9999-12-31T00:00:00Z", reason: "terms_changed", unconfirmed: [], waiting_since: null });
   assert.deepEqual(kept(env), { waiting_since: null, alone_since: null, pause_ended_at: null, own: { since: iso(T0 + 5 * MIN), until: "9999-12-31T00:00:00Z", reason: "terms_changed" },
-    desk: { since: iso(T0 + 5 * MIN), until: iso(T0 + 3 * HOUR), reason: "http_429 step 2" }, unconfirmed: [] });
+    desk: { since: iso(T0 + 5 * MIN), until: iso(T0 + 3 * HOUR), reason: "http_429 step 2" }, unconfirmed: [], waited_at: null });
   assert.equal(host(env).pause_reason, "terms_changed");
   env.DB.db.prepare("UPDATE earnings_hosts SET paused_until = NULL, pause_reason = NULL").run();
   d.say.here = boom;
@@ -258,7 +273,7 @@ test("RD-6: the check-in: this reader's own pause or none, the kept row, and sin
   const e = newEnv();
   fresh(e, { paused_until: iso(T0 + HOUR), pause_reason: "http_403 step 1" });
   for (const t of [0, 5, 10]) await tick(e, f, T0 + t * MIN);
-  assert.deepEqual(kept(e), { waiting_since: null, alone_since: null, pause_ended_at: null, own: { since: iso(T0), until: iso(T0 + HOUR), reason: "http_403 step 1" }, desk: null, unconfirmed: [] });
+  assert.deepEqual(kept(e), { waiting_since: null, alone_since: null, pause_ended_at: null, own: { since: iso(T0), until: iso(T0 + HOUR), reason: "http_403 step 1" }, desk: null, unconfirmed: [], waited_at: null });
   await tick(e, f, T0 + 65 * MIN);
   assert.equal(kept(e).own, null);
   assert.deepEqual(parseDesk("not json").unconfirmed, []);

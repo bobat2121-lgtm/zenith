@@ -10,8 +10,9 @@
 // confirm is kept for the next check-in. A desk that said nothing but wait for ALONE_MS, with no pause in that time, is taken for
 // broken: the reader goes on alone, still says how each request ended, and follows the desk again from its next ok. A pause is
 // always obeyed.
-// What is kept: earnings_state "desk" { waiting_since, alone_since, pause_ended_at, own, desk, unconfirmed }, written only when it
-// changes. own (this reader's own pause, as earnings_hosts has it) is kept without the binding too: the alarm reads it.
+// What is kept: earnings_state "desk" { waiting_since, alone_since, pause_ended_at, own, desk, unconfirmed, waited_at }, written only when
+// it changes. waited_at is the last wait of those since waiting_since: a reader that stops asking (its transcript came another way,
+// or the one ask was a link of Add news) waits no longer, and the copies' reading must not stand still for it. own (this reader's own pause, as earnings_hosts has it) is kept without the binding too: the alarm reads it.
 // Without the binding, and in a private copy, no request is asked for and none is made differently.
 import { copyId } from "./copy-guard.js";
 import { STATE_GET_SQL, STATE_PUT_SQL } from "./earnings-store.js";
@@ -22,6 +23,7 @@ export const SOON_MS = 2_000;
 export const ALONE_MS = 3_600_000;
 export const DESK_KEY = "desk";
 const HOUR = 3_600_000;
+const ASKS_MS = 900_000;                              // three runs: a reader that waits asks in each
 const SLOTS = ["ok", "soon", "wait", "paused"];
 const MISSED_MAX = 60;
 
@@ -39,7 +41,8 @@ export function parseDesk(value) {
   try { v = JSON.parse(value ?? "null"); } catch { v = null; }
   v = v && typeof v === "object" ? v : {};
   return { waiting_since: timeOr(v.waiting_since), alone_since: timeOr(v.alone_since), pause_ended_at: timeOr(v.pause_ended_at),
-    own: pauseOf(v.own), desk: pauseOf(v.desk), unconfirmed: Array.isArray(v.unconfirmed) ? v.unconfirmed.filter((t) => time(t) !== null) : [] };
+    own: pauseOf(v.own), desk: pauseOf(v.desk), unconfirmed: Array.isArray(v.unconfirmed) ? v.unconfirmed.filter((t) => time(t) !== null) : [],
+    waited_at: timeOr(v.waited_at) };
 }
 // The pause while it runs, as { until, reason }, else null.
 export const inForce = (p, now) => (p && time(p.until) > now ? { until: p.until, reason: p.reason } : null);
@@ -72,11 +75,12 @@ export async function deskSlot(env, ctx, { need, sleep }) {
     if (!SLOTS.includes(said)) { view.dead = true; return { missed: iso(now) }; }
     view.asked = true;
     if (said === "ok" || said === "paused") {
-      rec.waiting_since = rec.alone_since = null;
+      rec.waiting_since = rec.alone_since = rec.waited_at = null;
       return said === "ok" ? { counted: true } : { busy: true };
     }
     if (said === "soon" && ctx.left() > SOON_MS + need) { await sleep(SOON_MS); continue; }
     rec.waiting_since ||= iso(now);
+    rec.waited_at = iso(now);
     if (!saysOnlyWait(rec, now)) return { busy: true };
     rec.alone_since ||= iso(now);
     return { alone: iso(now) };
@@ -114,7 +118,8 @@ export function deskOwn(env, ctx) {
 // What this run learned, on top of the row as it stands now: Add news may have written it in between.
 function merged(raw, view, now) {
   const rec = parseDesk(raw);
-  if (view.asked) Object.assign(rec, { waiting_since: view.rec.waiting_since, alone_since: view.rec.alone_since });
+  if (view.asked) Object.assign(rec, { waiting_since: view.rec.waiting_since, alone_since: view.rec.alone_since, waited_at: view.rec.waited_at });
+  if (rec.waiting_since && !rec.alone_since && now - (time(rec.waited_at) ?? 0) > ASKS_MS) rec.waiting_since = rec.waited_at = null;
   rec.unconfirmed = [...new Set([...rec.unconfirmed, ...view.missed])].filter((t) => time(t) > now - HOUR).sort().slice(-MISSED_MAX);
   return rec;
 }

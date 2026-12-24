@@ -25,7 +25,7 @@ export const mark = (copy, place) => `mk${copy}${place}`;
 export const marksIn = (copy, text) => [...new Set(String(text).match(new RegExp(`mk${copy}[a-z]+`, "g")) ?? [])].sort();
 
 // --- Tokens, all different --------------------------------------------------------------------------------------------
-export const TOKEN_NAMES = ["ADMIN_TOKEN", "GRADER_TOKEN", "APP_TOKEN", "FEED_TOKEN", "OPS_TOKEN"];
+export const TOKEN_NAMES = ["ADMIN_TOKEN", "GRADER_TOKEN", "APP_TOKEN", "FEED_TOKEN", "OPS_TOKEN", "EARNINGS_TOKEN"];
 export const tokensOf = (copy) => Object.fromEntries(TOKEN_NAMES.map((n) => [n, `made-up-${copy}-${n.toLowerCase().replace("_", "-")}`.padEnd(43, copy.at(-1))]));
 
 // --- A phone that reads what it is sent ----------------------------------------------------------------------------------
