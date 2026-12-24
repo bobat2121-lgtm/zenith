@@ -34,6 +34,8 @@
 import { nowIso, isHttpUrl, routeNamedOn, HELD_SQL } from "./lib.js";
 import { pdfText } from "./pdf-text.js";
 import { minuteMode } from "./minute-tick.js";
+import { bindSecGap, secGap, secPace } from "./sec-pace.js";
+import { PAGE_UA } from "./fetch-capped.js";
 
 // --- Document store (DOC_STORE) ---------------------------------------------------------------
 // The full text a read fetched, kept privately by doc-store.js. noteDoc records it against the item
@@ -740,34 +742,10 @@ export const REFUSED = (status) => status === "http_403" || status === "blocked"
 export const RETRYABLE = (status) => status === "skipped_sec_needs_contact" || status === "http_429" || /^http_5\d\d$/.test(status) || status.startsWith("error");
 const isSecUrl = (u) => /(^|\.)sec\.gov$/i.test(u.hostname);
 
-// sec.gov fair access allows 10 requests a second. Requests to it start at
-// least secGap apart (SEC_GAP_MS unless bound) in this isolate (under 7 a second, whatever the
-// concurrency), and the cron's SEC pass stands aside while an admin refresh
-// holds the lease (refreshSecExcerpts), so the two never add up.
-const SEC_GAP_MS = 150;
-// The variable SEC_GAP_MS lengthens the gap, so several Zeniths together stay under SEC's limit: a private copy
-// (COPY_ID set) waits COPY_SEC_GAP_MS unless it says otherwise. Anything that is not a whole number from 150 to 60000
-// reads as the default. copy-guard.js binds it at the start of every request and tick.
-const COPY_SEC_GAP_MS = 5000;
-let secGap = SEC_GAP_MS;
-export function bindSecGap(env) {
-  const v = String(env?.SEC_GAP_MS ?? "").trim();
-  const n = /^\d{3,5}$/.test(v) ? Number(v) : 0;
-  secGap = n >= SEC_GAP_MS && n <= 60_000 ? n : env?.COPY_ID ? COPY_SEC_GAP_MS : SEC_GAP_MS;
-  return secGap;
-}
+export { PAGE_UA, bindSecGap, secPace };
+export { ROBOTS_AGENT, ROBOTS_RULES_MAX, ROBOTS_RULE_MAX, ROBOTS_PATH_MAX, robotsRuleMatches, robotsAllows } from "./robots.js";
 const SEC_LEASE_KEY = "sec_refresh_until";
 const SEC_LEASE_MS = 120_000;
-// The gap runs from the previous request's actual start: a waiter that wakes
-// late, or alongside another, checks again before it goes.
-let secNextStart = 0;
-export async function secPace() {
-  for (;;) {
-    const now = Date.now();
-    if (now >= secNextStart) { secNextStart = now + secGap; return; }
-    await new Promise((resolve) => setTimeout(resolve, secNextStart - now));
-  }
-}
 
 // Up to limit bytes of a body; more = the body went on past them.
 async function readBody(body, limit) {
@@ -966,8 +944,6 @@ async function fetchSecExcerpt(env, item, budget = EXCERPT_CHARS) {
   if (excerpt.length >= MIN_BODY_CHARS) noteDoc(item, { kind: "sec", filing: text, exhibit: exText }); // document store
   return excerpt.length >= MIN_BODY_CHARS ? { status: "ok", excerpt } : { status: "skipped_empty" };
 }
-
-export const PAGE_UA = "zenith-core/1.0 (research feed)";
 
 // ctx.pdfBudget ({ left }) is shared by every fetch of one enrich call.
 // Counterparty items (they carry a role) never have their PDFs read.
