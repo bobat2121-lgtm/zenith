@@ -209,6 +209,18 @@ test("a publish brings the watch list along while EARNINGS is on, and asks nothi
   assert.equal(r.c.dbs.get("zenith-a00-db").db.rows("SELECT * FROM earnings_watch WHERE enabled = 1 AND transcript_source IS NOT NULL").length, 0);
 });
 
+test("after --only a publish that changes nothing leaves the other companies off, and the words of the script and the README say so", async () => {
+  const r = await running();
+  editJson(join(r.folder, "copy.json"), (j) => { j.switches.EARNINGS = "detect"; });
+  await r.publish();
+  await putWatch(r.open(), ioFor(r.c), { only: "TST" });
+  await r.publish();
+  assert.deepEqual(r.watched(), ["coverage TST", "coverage TSX off", "aux digit_robotics off", "aux example_port off"]);
+  const [header] = readFileSync(join(REPO, "scripts", "copy", "earnings-watch.mjs"), "utf8").replace(/\r?\n\/\/ */g, " ").split("import ");
+  const row = readFileSync(join(REPO, "README.md"), "utf8").split(/\r?\n/).find((l) => l.startsWith("| `earnings-watch.mjs"));
+  for (const text of [header, row]) assert.match(text, /[Rr]un it again without (it|--only) for all of them.*a publish (does that|switches them on) only when it changes something/);
+});
+
 // --- The desk's binding -------------------------------------------------------------------------------------------
 test("the desk is bound once in the main config, by its own entrypoint, and a copy's config has the feed alone", () => {
   const services = (f) => readFileSync(join(REPO, "worker", f), "utf8").split(/\r?\n(?=\[)/).filter((t) => t.startsWith("[[services]]")).map((t) => Object.fromEntries([...t.matchAll(/^(\w+) = "(.*)"$/gm)].map((m) => [m[1], m[2]])));

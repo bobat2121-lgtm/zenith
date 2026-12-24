@@ -310,6 +310,29 @@ test("from earnings: the watch list, looking for results, both start secrets, ca
   assert.equal(o.lines[0], "a07: goes on after detect");
 });
 
+test("from earnings: switched off while the first start was still awaited, the same command begins again; one that fails after that goes on where it was", async () => {
+  const o = place();
+  await o.go();
+  Object.assign(o.c.secrets, { EARNINGS_FIRE_URL: "x", EARNINGS_FIRE_TOKEN: "x" });
+  await assert.rejects(o.go("earnings"), /no start was sent yet/);
+  const live = () => o.c.versions.at(-1).vars.EARNINGS;
+  assert.equal(live(), "summarize");
+  editJson(join(o.folder, "copy.json"), (j) => { j.switches.EARNINGS = "off"; });
+  const opened = openCopy({ copy: o.copy, folder: o.folder });
+  await publish(opened, o.io(), { ...o.options, build: () => o.options.build(opened) });
+  assert.equal(live(), "off");
+
+  // The checks of the publish that sets detect fail; EARNINGS is on in copy.json by then.
+  const ask = o.ask;
+  o.ask = async () => ({ passed: 0, failed: 1, results: [{ ok: false, name: "made up", note: "" }] });
+  await assert.rejects(o.go("earnings"), /a check fails/);
+  assert.equal(o.lines[0], "1 of 5  companies: the companies whose results are watched");
+  o.ask = ask;
+  await assert.rejects(o.go("earnings"), /no start was sent yet/);
+  assert.equal(o.lines[0], "a07: goes on after companies");
+  assert.deepEqual([live(), o.config().switches.EARNINGS], ["summarize", "summarize"]);
+});
+
 test("from earnings: a99 has no routine, so nothing is asked of the owner; a paused copy is started first", async () => {
   const o = place("a99");
   assert.ok((await o.go()).some((l) => l.endsWith("--from=earnings --apply")) && !o.lines.some((l) => /secret put/.test(l)));

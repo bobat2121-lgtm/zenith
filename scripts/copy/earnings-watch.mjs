@@ -14,8 +14,9 @@
 // admin token is sent; companies that left the lists are switched off (their cards stay), the rest is written over what is
 // there and switched on, and the last seven days are read again. EARNINGS may still be off.
 //   --only   every other company is left switched off, for a first look at one. Run it again without --only for all of them;
-//            a publish does that too.
-// add-analyst.mjs (--from=earnings) runs it first, and publish.mjs after each publish while EARNINGS is on.
+//            a publish does that only when it changes something.
+// add-analyst.mjs (--from=earnings) runs it first; while EARNINGS is on, publish.mjs after each publish that changes something, and
+// restore.mjs at its end.
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Stop, openCopy, parseArgs, runScript, workerName } from "./common.mjs";

@@ -10,9 +10,11 @@ import { openCopy } from "../scripts/copy/common.mjs";
 import { deploy } from "../scripts/copy/deploy.mjs";
 import { backup, main as backupMain } from "../scripts/copy/backup.mjs";
 import { LEASE_TRIES, main as restoreMain, restore } from "../scripts/copy/restore.mjs";
+import { putWatch } from "../scripts/copy/earnings-watch.mjs";
 import { LEASES, STATEMENT_MAX, contentHash, fileName, loadDump, loadStatements, openPair, parentsFirst, schemaOf, writeLoad } from "../scripts/copy/pair.mjs";
 import { dropTemp, editJson, opsIn, tempDir } from "./helpers/copies.js";
 import { addRow } from "./helpers/feed.js";
+import { buildStep } from "./helpers/copy-cloud.js";
 import { act, addNews, buildPair, gradeAll, keyOf, makePair, settle, tokensOf } from "./helpers/isolation.js";
 import { dumpSql, pairCloud, redeployOn } from "./helpers/pair.js";
 
@@ -113,6 +115,44 @@ test("after a restore the copy runs: an article that came since the backup, and 
   const told = [];
   for (const { url, body } of c.heard.sent) if (url === p.phones.a00.endpoint) told.push((await p.phones.a00.read(body)).title);
   assert.ok(told.length <= 1, JSON.stringify(told));
+});
+
+test("while EARNINGS is on, a restore puts the list of watched companies in again; off, it asks nothing", async () => {
+  const { own, p } = await working(), o = own.a00, c = p.a00, cloud = pairCloud({ ...c, built: o }), { worker } = o.opened.config;
+  const set = async (mode) => {
+    editJson(join(o.folder, "copy.json"), (j) => { j.switches.EARNINGS = mode; j.origin = `https://${worker}.example.workers.dev`; });
+    o.opened = openCopy({ copy: "a00", folder: o.folder });
+    await buildStep(o.opened)();
+  };
+  const watched = () => c.dbs.DB.rows("SELECT subject FROM earnings_watch WHERE enabled = 1 ORDER BY id").map((r) => r.subject);
+  const asked = [], fetch = async (url, init) => {
+    asked.push(url);
+    const { pathname, search } = new URL(url);
+    if (pathname === "/health") return new Response("{}", { headers: { "x-zenith-copy": worker } });
+    const r = await c.fetch(pathname + search, { method: init.method, token: c.env.ADMIN_TOKEN, ...(init.body ? { body: JSON.parse(init.body) } : {}) });
+    return new Response(typeof r.text === "string" ? r.text : JSON.stringify(r.json), { status: r.status });
+  };
+  const io = () => Object.assign(cloud.io(), { fetch });
+  writeFileSync(join(o.folder, "secrets.local.json"), JSON.stringify(tokensOf("a00")));
+  const name = backup(o.opened, io(), { now: later() }); // from before the list
+  await set("detect");
+  await putWatch(o.opened, io());
+  const all = watched();
+  assert.ok(all.length > 1);
+  await back(o, io(), name);
+  assert.deepEqual(watched(), all);
+  for (const k of LEASES) assert.ok(!(k in metaOf(c.dbs)), k);
+  await set("off");
+  asked.length = 0;
+  await back(o, io(), name);
+  assert.deepEqual([watched(), asked], [[], []]);
+
+  // A list that is not taken does not undo the restore, and the words say what is left to do.
+  await set("detect");
+  const down = Object.assign(cloud.io(), { fetch: async () => new Response("", { status: 503 }) });
+  await assert.rejects(back(o, down, name), /does not answer as its Worker \(503\)/);
+  assert.ok(down.lines.some((l) => /earnings-watch\.mjs --apply/.test(l)));
+  assert.ok(!stateOf(o.folder));
 });
 
 test("a mixed or changed pair is refused before anything runs, and no row is repeated in the refusal", async () => {

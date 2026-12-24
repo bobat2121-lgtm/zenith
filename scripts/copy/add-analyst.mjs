@@ -202,9 +202,10 @@ const isDone = (folder, stage) => hasStep(folder, stage, "done");
 const wasPaused = (folder) => isDone(folder, "paused") || readSteps(folder).some((l) => l.stage === "live");
 // How many steps of a stage's last run are finished, in order. After the check the lists no longer matter: they are
 // compared with the good set by publish.mjs.
+// Earnings that were switched off begin again at any time, so there a run is what follows its own first step.
 function finished(folder, stage) {
   const all = readSteps(folder).filter((l) => l.stage === stage), lists = listsNow(folder);
-  const run = all.slice(all.findLastIndex((l) => l.step === "done") + 1);
+  const run = all.slice(Math.max(all.findLastIndex((l) => l.step === "done") + 1, stage === "earnings" ? all.findLastIndex((l) => l.step === STAGES.earnings[0][0]) : 0));
   const checked = run.some((l) => l.step === "check");
   let n = 0;
   for (const [name] of STAGES[stage]) {
@@ -274,11 +275,12 @@ export async function addAnalyst({ copy, folder, stage, alarms }, io, { newsMoni
   }
 
   const steps = STAGES[stage];
-  // Earnings are gone through again once they were switched off, and a run that is half way goes on.
-  const again = stage === "grading" || (stage === "earnings" && (!earningsOn(config.switches) || readSteps(folder).findLast((l) => l.stage === stage)?.step !== "done"));
+  // Earnings that are off begin with the first step, whatever was done before; a run that is half way goes on.
+  const off = stage === "earnings" && !earningsOn(config.switches);
+  const again = stage === "grading" || off || (stage === "earnings" && readSteps(folder).findLast((l) => l.stage === stage)?.step !== "done");
   if (!again && (isDone(folder, stage) || (stage === "create" && isDone(folder, "live")))) io.log(`${copy}: every step was done before`);
   else {
-    const n = finished(folder, stage);
+    const n = off ? 0 : finished(folder, stage);
     if (n) io.log(`${copy}: goes on after ${steps[n - 1][0]}`);
     for (const [i, [name, what, run]] of steps.entries()) {
       if (i < n) continue;

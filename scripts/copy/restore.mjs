@@ -13,7 +13,9 @@
 //   6. the build in out/ is deployed (deploy.mjs), because a Worker that is already running checks whose databases it has
 //      once in its life: a new version makes every one of them look again;
 //   7. sources the copy added after the pair was saved are paused in the feed and named here, and its requests go on with a
-//      number the feed has not answered (added.mjs). Then the leases are given back.
+//      number the feed has not answered (added.mjs). Then the leases are given back;
+//   8. while EARNINGS is on, the list of companies whose results are watched is put in again (earnings-watch.mjs), because the
+//      pair holds the one of its own day, or none.
 // When something fails from step 3 on, the leases stay, the copy takes in no news and its alarm rings. Run the same command
 // again: it goes on from the load. Or give the pair of step 2, named in backups/restoring.json.
 // While it runs, pages and the grader get errors. Articles that came after the pair was saved are fetched again and graded
@@ -24,6 +26,8 @@ import { Stop, checkBuild, d1, dbNames, jsonOf, jsonText, liveVersion, openCopy,
 import { deploy, requireOnMain } from "./deploy.mjs";
 import { migrate } from "./migrate.mjs";
 import { settleRestored } from "./added.mjs";
+import { putWatch } from "./earnings-watch.mjs";
+import { earningsOn } from "../../worker/src/earnings-mode.js";
 import { KINDS, LEASES, openPair, writeLoad } from "./pair.mjs";
 import { backup, backupsOf, totalOf } from "./backup.mjs";
 
@@ -140,6 +144,10 @@ export async function restore(opened, io, { pair: name, now = Date.now, onMain =
   if (!io.apply) { io.log("nothing ran (--apply)"); return 0; }
   rmSync(stateFile, { force: true });
   io.log(`${copy} runs on the pair of ${info.at} again. What was there before is backups/${state.before}. Run smoke.mjs`);
+  if (earningsOn(config.switches)) {
+    io.log("the watched companies are put in again; if that fails, run earnings-watch.mjs --apply");
+    await putWatch(opened, io);
+  }
   return 0;
 }
 
