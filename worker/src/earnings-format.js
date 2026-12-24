@@ -1,5 +1,6 @@
 // Earnings summaries: the two card formats (switch EARNINGS; the verifier and its CLI use these).
-//   FORMATS / limitsFor: bullet titles, counts and word budgets of the coverage and auxiliary formats;
+//   FORMATS / formatsOf / limitsFor: bullet titles, counts and word budgets of the coverage and auxiliary formats, for
+//     the main Zenith's card and for the one a private copy may set (EARNINGS_CARD, earnings-settings.js);
 //   wordCount: the words of a card or a summary (titles, texts and lines; the links line excluded);
 //   foldQuotes / quotedSpans / splitUnits: quotes and clauses of one bullet line;
 //   labelBans / titleBans / linkBans: wording a card never carries;
@@ -46,12 +47,23 @@ export const FORMATS = Object.freeze({
   }),
 });
 
-// The limits a claim hands the routine.
-export function limitsFor(format) {
-  const f = FORMATS[format];
+// The "seven_four" card: the same titles in the same order, always seven bullets for a covered company and four for
+// another, with no bullet whose title the writer picks (extra_title_words null).
+const SEVEN_FOUR = Object.freeze({
+  coverage: Object.freeze({ ...FORMATS.coverage, bullets: Object.freeze([7, 7]), first_take_bullets: Object.freeze([7, 7]), extra_title_words: null }),
+  aux: Object.freeze({ ...FORMATS.aux, bullets: Object.freeze([4, 4]), first_take_bullets: Object.freeze([4, 4]), words: Object.freeze([80, 120]),
+    extra_title_words: null }),
+});
+export const formatsOf = (card) => (card === "seven_four" ? SEVEN_FOUR : FORMATS);
+
+// The limits a claim hands the routine. The seven_four card's also hold its titles, its first take's bullet count and the
+// bullets that say "call pending" in one, because the instructions its writer has do not carry them.
+export function limitsFor(format, card = "owner") {
+  const f = formatsOf(card)[format];
   if (!f) return null;
   return { words: [...f.words], bullets: [...f.bullets], bullet_words: [...BULLET_WORDS],
-    quote_words_max: QUOTE_WORDS_MAX, forecast_quote_words_max: FORECAST_QUOTE_WORDS_MAX };
+    quote_words_max: QUOTE_WORDS_MAX, forecast_quote_words_max: FORECAST_QUOTE_WORDS_MAX,
+    ...(card === "seven_four" ? { titles: [...f.titles], first_take_bullets: [...f.first_take_bullets], pending: [...f.pending] } : {}) };
 }
 
 // --- Words --------------------------------------------------------------------------------------------

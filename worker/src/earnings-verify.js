@@ -1,11 +1,12 @@
 // Earnings summaries: the verifier (switch EARNINGS). The server runs it on every submitted summary and
 // the routine's CLI runs the same module first, so both reach the same verdicts.
 //
-// verifySummary(summary, { event, stage, format, texts }) never throws (an internal error is one blocking
+// verifySummary(summary, { event, stage, format, texts, card }) never throws (an internal error is one blocking
 // failure "internal") and returns
 //   { ok, blocking: [F], failures: [F], warnings: [W], verdicts: [V], withheld: [Wh], card, counts, flags }
 //   F / W: { class, bullet, line?, reason, snippet }.
-// texts are the claim's texts: [{ text_id, kind, trust, url, sha256, body, entity_ok }].
+// texts are the claim's texts: [{ text_id, kind, trust, url, sha256, body, entity_ok }]. card: the claim's card, "owner"
+// when it names none (earnings-format.js formatsOf).
 //
 // Blocking failures (the shape, the format, the labels, the period, the links, the facts' form) refuse the
 // summary. Figure and quote failures never block: the clause (or forecast line) holding one is withheld
@@ -23,7 +24,7 @@
 import { findQuote, foldText, quoteKey } from "./quote-match.js";
 import { textExpressions, judgeFacts, valueCheck } from "./grade-figures.js";
 import {
-  FORMATS, CALL_PENDING, BULLET_WORDS, BULLET_WORDS_HARD, TOTAL_WORDS_HARD_FACTOR, QUOTE_WORDS_MAX, FORECAST_QUOTE_WORDS_MAX,
+  formatsOf, CALL_PENDING, BULLET_WORDS, BULLET_WORDS_HARD, TOTAL_WORDS_HARD_FACTOR, QUOTE_WORDS_MAX, FORECAST_QUOTE_WORDS_MAX,
   TITLE_CHARS_MAX, TEXT_CHARS_MAX, LINE_CHARS_MAX,
   SUMMARY_JSON_MAX, FORECAST_LINES, WITHHELD_NOTE, wordCount, foldQuotes, quotedSpans, quotesBalanced, splitUnits, joinUnits,
   labelBans, titleBans, linkBans, capitalise, extraFigures, multiplesIn,
@@ -268,10 +269,10 @@ function failingMatches(fig, r) {
 }
 
 // --- The run --------------------------------------------------------------------------------------------
-function run(summary, { event, stage, format, texts }) {
+function run(summary, { event, stage, format, texts, card: cardForm }) {
   const blocking = [];
   const B = (cls, bullet, reason, snippet, line) => blocking.push(fail(cls, bullet, reason, snippet, line));
-  const F = FORMATS[format];
+  const F = formatsOf(cardForm)[format];
   if (!F) return result({ blocking: [fail("shape", null, "unknown format", format)] });
   if (stage !== "first_take" && stage !== "full") return result({ blocking: [fail("shape", null, "unknown stage", stage)] });
   const ev = isObj(event) ? event : {};
@@ -308,7 +309,7 @@ function run(summary, { event, stage, format, texts }) {
     const title = b.title.trim().replace(/\.+$/, "");
     if (b.n >= 1 && b.n <= F.titles.length) {
       if (title !== F.titles[b.n - 1]) B("title", b.n, `bullet ${b.n} title must be "${F.titles[b.n - 1]}"`, b.title);
-    } else {
+    } else if (F.extra_title_words) {
       const w = words(title);
       if (w < F.extra_title_words[0] || w > F.extra_title_words[1]) B("title", b.n, `bullet ${b.n} title must be ${F.extra_title_words.join("-")} words`, b.title);
       if (format === "aux" && b.n === 5) {
@@ -322,6 +323,11 @@ function run(summary, { event, stage, format, texts }) {
       if (b.text !== CALL_PENDING) B("pending", b.n, `first take: bullet ${b.n} text must be "${CALL_PENDING}"`, b.text);
       if (b.facts.length) B("pending", b.n, `first take: bullet ${b.n} has no facts`, "");
     }
+  }
+
+  // A card with no topic bullet has no topic: a chosen_tag would be stored with nothing on the card to show for it.
+  if (format === "aux" && !F.extra_title_words && summary.chosen_tag != null) {
+    B("title", null, "this card has no topic bullet: leave chosen_tag out", String(summary.chosen_tag));
   }
 
   // 3. One line each; word limits.
