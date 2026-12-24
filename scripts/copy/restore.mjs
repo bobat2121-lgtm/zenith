@@ -16,8 +16,9 @@
 //      number the feed has not answered (added.mjs). Then the leases are given back;
 //   8. while EARNINGS is on, the list of companies whose results are watched is put in again (earnings-watch.mjs), because the
 //      pair holds the one of its own day, or none.
-// When something fails from step 3 on, the leases stay, the copy takes in no news and its alarm rings. Run the same command
-// again: it goes on from the load. Or give the pair of step 2, named in backups/restoring.json.
+// When something fails from step 3 to step 7, the leases stay, the copy takes in no news and its alarm rings. Run the same
+// command again: it goes on from the load. Or give the pair of step 2, named in backups/restoring.json. When step 8 alone
+// fails, the restore is complete: run earnings-watch.mjs --apply, never this again, which would load the old pair once more.
 // While it runs, pages and the grader get errors. Articles that came after the pair was saved are fetched again and graded
 // again; grades, labels and notes made since are only in the pair of step 2. Phone alerts start from now.
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
