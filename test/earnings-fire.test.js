@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { hookJsonImports, zenithDb, newsDb, TOKENS } from "./helpers/worker-env.js";
 import { insertRow, rows, roundTrips, addItem, filing, edgarIndexHtml, releaseHtml, remarksHtml, TESTCO_TRANSCRIPT } from "./helpers/earnings-fixtures.js";
 import { virtualTick, slow } from "./helpers/earnings-clock.js";
-import { fireFor, sendFire, fireSecrets, fireStage, FIRE_BETA, FIRE_URL_RE, FIRE_TIMEOUT_MS, DUE_FIRES_SQL } from "../worker/src/earnings-fire.js";
+import { fireFor, sendFire, fireSecrets, fireStage, FIRE_BETA, FIRE_URL_RE, FIRE_TIMEOUT_MS, DUE_FIRES_SQL, RESEND_DUE_SQL } from "../worker/src/earnings-fire.js";
 
 hookJsonImports();
 const { earningsTick } = await import("../worker/src/earnings-tick.js");
@@ -493,4 +493,138 @@ test("dry tick: the fire stage reports what is due and writes and sends nothing"
   assert.equal(r.fire.due, 1);
   assert.equal(f.calls.length, 0);
   assert.equal(fires(env).length, 0);
+});
+
+// --- resends (EARNINGS_RETRY_MIN) ----------------------------------------------------------------------
+const REFUSED = () => ({ status: 429, body: "{}" });
+const RETRY = { EARNINGS_RETRY_MIN: "60" };
+const START = Date.parse(REL);
+// An event whose stage was started twice, the second time at `at`.
+function twice(env, at, { outcome = "rate_limited", stage = "first_take", watch, subject, transcript = false, releaseAt } = {}) {
+  const id = released(env, { watch, subject, transcript, releaseAt, state: transcript ? "transcript_found" : "released" });
+  const reason = stage === "full" ? "transcript" : "release";
+  insertRow(env.DB, "earnings_fires", rows.fire({ event_id: id, stage, reason, at: iso(at - 10 * MIN), outcome, http_status: 429, session_id: null }));
+  insertRow(env.DB, "earnings_fires", rows.fire({ event_id: id, stage, attempt: 2, reason: "refire", at: iso(at), outcome, http_status: 429, session_id: null }));
+  return id;
+}
+const claimRow = (env, id, at, over = {}) => insertRow(env.DB, "earnings_claims", rows.claim({ event_id: id, claim_id: `00000000-0000-4000-8000-${String(at).padStart(12, "0").slice(-12)}`,
+  at: iso(at), lease_until: iso(at + 30 * MIN), text_ids_json: "[1]", ...over }));
+
+test("resend: unset, 0 or any other word: the same rows, requests and statements as before, however long a stage waits", async () => {
+  for (const v of [undefined, "0", "", "60m", "1441"]) {
+    const env = newEnv({ EARNINGS_RETRY_MIN: v });
+    twice(env, NOW);
+    const before = fires(env), sql = [];
+    env.DB = new Proxy(env.DB, { get: (t, k) => (k === "prepare" ? (s) => { sql.push(s); return t.prepare(s); } : typeof t[k] === "function" ? t[k].bind(t) : t[k]) });
+    const f = stub({ fire: REFUSED });
+    for (const h of [1, 3, 24]) await tick(env, f, NOW + h * HOUR);
+    assert.equal(f.fires().length, 0, String(v));
+    assert.deepEqual(fires(env), before);
+    assert.ok(sql.includes(DUE_FIRES_SQL) && !sql.includes(RESEND_DUE_SQL));
+  }
+});
+
+test("resend: attempt 2 goes again in its own row, 60 minutes after its last start and no sooner, refused or accepted", async () => {
+  const env = newEnv(RETRY), id = twice(env, NOW);
+  const f = stub({ fire: (n) => (n === 1 ? REFUSED() : { status: 200, body: JSON.stringify({ claude_code_session_id: "session_syn02" }) }) });
+  await tick(env, f, NOW + 59 * MIN);
+  assert.equal(f.fires().length, 0);
+  const r = await tick(env, f, NOW + 60 * MIN);
+  assert.equal(f.fires().length, 1);
+  assert.equal(f.fires()[0].init.body, `{"text":"event=${id} stage=first_take"}`);
+  assert.equal(r.fire_late.fired, 1);
+  const second = () => fires(env).filter((x) => x.attempt === 2);
+  assert.deepEqual(second(), [{ event_id: id, stage: "first_take", gen: 1, attempt: 2, reason: "release", at: iso(NOW + 60 * MIN), outcome: "rate_limited", http_status: 429, session_id: null }]);
+  await tick(env, f, NOW + 119 * MIN);
+  assert.equal(f.fires().length, 1);
+  await tick(env, f, NOW + 120 * MIN);
+  assert.equal(second()[0].outcome, "sent");
+  assert.equal(second()[0].session_id, "session_syn02");
+  await tick(env, f, NOW + 180 * MIN);
+  assert.equal(f.fires().length, 3, "a start that was accepted and came to nothing goes again too");
+  assert.equal(fires(env).length, 2, "still the two rows of the generation");
+});
+
+test("resend: two runs at once send one start", async () => {
+  const env = newEnv(RETRY);
+  twice(env, NOW);
+  const f = stub(), at = NOW + 61 * MIN;
+  const ctx = () => ({ now: at, at: iso(at), left: () => 60_000, fetchImpl: f, mode: "summarize" });
+  // Both read the stage as due before either one's lock.
+  let waiting = 0, open;
+  const gate = new Promise((ok) => { open = ok; });
+  const held = { ...env, DB: new Proxy(env.DB, { get: (t, k) => (k === "batch" ? async (s) => { if (++waiting === 2) open(); await gate; return t.batch(s); } : typeof t[k] === "function" ? t[k].bind(t) : t[k]) }) };
+  const [a, b] = await Promise.all([fireStage(held, ctx(), { late: true }), fireStage(held, ctx(), { late: true })]);
+  assert.equal(f.fires().length, 1);
+  assert.deepEqual([a.fired, b.fired].sort(), [0, 1]);
+});
+
+test("resend: one a tick and 3 in any hour for the whole copy, refused ones counted; the longest waiting first", async () => {
+  const env = newEnv(RETRY), ids = [0, 1, 2, 3, 4].map((k) => twice(env, NOW + k * MIN));
+  const f = stub({ fire: REFUSED }), sent = () => f.fires().map((c) => Number(/event=(\d+)/.exec(c.init.body)[1]));
+  const times = [];
+  for (let m = 65; m <= 65 + 180; m += 5) {
+    const was = f.fires().length;
+    await tick(env, f, NOW + m * MIN);
+    assert.ok(f.fires().length - was <= 1, "one a tick");
+    if (f.fires().length > was) times.push(m);
+  }
+  assert.deepEqual(sent().slice(0, 6), [...ids, ids[0]], "no stage waits behind the same three");
+  for (const t of times) assert.ok(times.filter((x) => x >= t && x < t + 60).length <= 3, `${times}`);
+  assert.deepEqual(times.slice(0, 4), [65, 70, 75, 130]);
+});
+
+test("resend: the count of the hour holds at the lock too: a resend made after the read takes the last place", async () => {
+  const env = newEnv(RETRY), at = NOW + 65 * MIN, f = stub();
+  const ids = [0, 1, 2, 3].map((k) => twice(env, NOW + k * MIN));
+  const resent = (list) => env.DB.db.prepare(`UPDATE earnings_fires SET reason = 'release', at = ? WHERE attempt = 2 AND event_id IN (${list.join(",")})`).run(iso(at - MIN));
+  resent(ids.slice(1, 3));
+  const held = { ...env, DB: new Proxy(env.DB, { get: (t, k) => (k === "batch" ? (s) => { resent([ids[3]]); return t.batch(s); } : typeof t[k] === "function" ? t[k].bind(t) : t[k]) }) };
+  const r = await fireStage(held, { now: at, at: iso(at), left: () => 60_000, fetchImpl: f, mode: "summarize" }, { late: true });
+  assert.deepEqual([r.due, r.fired, f.fires().length], [1, 0, 0]);
+  assert.equal(fires(env).find((x) => x.event_id === ids[0] && x.attempt === 2).at, iso(NOW), "its row is untouched");
+});
+
+test("resend: none with a card, a live lease, 3 spent claims in 24 h, a disabled watch or a release over 14 days old", async () => {
+  const at = NOW + 2 * HOUR;
+  const go = async (set, when = at) => {
+    const env = newEnv(RETRY), id = twice(env, NOW), f = stub();
+    set(env, id);
+    await tick(env, f, when);
+    return f.fires().length;
+  };
+  assert.equal(await go(() => {}), 1);
+  assert.equal(await go((env, id) => insertRow(env.DB, "earnings_summaries", rows.summary({ event_id: id }))), 0, "a card");
+  assert.equal(await go((env, id) => claimRow(env, id, at - 10 * MIN)), 0, "a live lease");
+  assert.equal(await go((env, id) => claimRow(env, id, at - 31 * MIN)), 1, "a run that claimed and died");
+  assert.equal(await go((env, id) => { for (const m of [100, 70, 40]) claimRow(env, id, at - m * MIN); }), 0, "3 spent claims");
+  assert.equal(await go((env, id) => { for (const m of [100, 70, 40]) claimRow(env, id, at - m * MIN); }, at + 25 * HOUR), 1, "a day later it has its tries back");
+  assert.equal(await go((env) => env.DB.db.prepare("UPDATE earnings_watch SET enabled = 0").run()), 0);
+  assert.equal(await go(() => {}, START + 14 * DAY - MIN), 1);
+  assert.equal(await go(() => {}, START + 14 * DAY + MIN), 0);
+});
+
+test("resend: a run that claimed after attempt 1 and died is started again as attempt 2; an unclaimed one keeps today's re-fire", async () => {
+  const env = newEnv(RETRY), id = released(env), f = stub();
+  await tick(env, f);
+  claimRow(env, id, NOW + 2 * MIN);
+  await tick(env, f, NOW + 40 * MIN);
+  assert.equal(f.fires().length, 1, "no re-fire after a claim, as before");
+  await tick(env, f, NOW + 60 * MIN);
+  assert.deepEqual(fires(env).map((x) => [x.attempt, x.reason]), [[1, "release"], [2, "release"]]);
+  const other = newEnv(RETRY), g = stub({ fire: REFUSED });
+  released(other);
+  await tick(other, g);
+  await tick(other, g, NOW + 11 * MIN);
+  assert.deepEqual(fires(other).map((x) => [x.attempt, x.reason]), [[1, "release"], [2, "refire"]]);
+});
+
+test("resend: once the call is in, the full summary's stage goes again, not the first take's; a first start goes before a resend", async () => {
+  const env = newEnv(RETRY), id = twice(env, NOW, { stage: "full", transcript: true }), f = stub();
+  insertRow(env.DB, "earnings_summaries", rows.summary({ event_id: id }));
+  const fresh = released(env);
+  const r = await tick(env, f, NOW + 61 * MIN);
+  assert.deepEqual(f.fires().map((c) => c.init.body), [`{"text":"event=${fresh} stage=first_take"}`, `{"text":"event=${id} stage=full"}`]);
+  assert.equal(r.fire.deferred, 1);
+  assert.equal(fires(env).find((x) => x.event_id === id && x.attempt === 2).reason, "transcript");
 });

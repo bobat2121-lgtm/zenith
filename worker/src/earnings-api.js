@@ -2,17 +2,23 @@
 //   POST /v1/earnings/claim   (earnings, admin)  {} | { event_id } | { event_id, stage }: the due stage of one event (or,
 //        with no event_id, the oldest due event released in the last 14 days whose due stage has a backstop try left,
 //        BACKSTOP_TRIES in 24 hours) with its texts, under a 30-minute lease. The only route that ever returns a text body.
+//        A private copy's claim may add three things, never the main Zenith's: with EARNINGS_CARD=seven_four `card` and the
+//        limits that go with it, and for an auxiliary company `focus` (earnings-focus.js).
 //   POST /v1/earnings/summary (earnings, admin)  { claim_id, summary }: re-verified here (earnings-verify.js, the very
 //        module the routine's CLI runs); blocking failures answer 422 and store nothing; otherwise one append-only
 //        version is stored (figure and quote failures withheld from the card, never blocking).
 //   GET  /v1/earnings         (app, admin)  view=list|event: events and their latest card; text metadata only.
 //        view=tile: the earnings tile, computed on read (open events, lags, missing transcripts, withheld figures,
-//        fire outcomes, host pauses, due events the backstop has given up on for now); it flags and never blocks anything.
+//        fire outcomes, host pauses (the transcript desk's too), due events the backstop has given up on for now);
+//        it flags and never blocks anything.
 // EARNINGS off: every route answers 409 before any statement. detect: claim and summary answer 409 (no summaries are
 // written); the read route works. Earnings code writes only earnings_* tables.
 import { json } from "./lib.js";
 import { frontMatter } from "./calendar.js";
+import { copyId } from "./copy-guard.js";
+import { focusOf } from "./earnings-focus.js";
 import { earningsMode } from "./earnings-mode.js";
+import { earningsCard } from "./earnings-settings.js";
 import { FULL_SOURCE_SQL, sha256Hex } from "./earnings-store.js";
 import { verifySummary, VERIFIER_VERSION } from "./earnings-verify.js";
 import { limitsFor, cardMarkdown } from "./earnings-format.js";
@@ -101,7 +107,7 @@ export const DUE_SQL = `(${FULL_DUE_SQL}
     OR ${FIRST_TAKE_DUE_SQL})`;
 // The texts a claim serves: a transcript or an owner-pasted text that failed the entity check never is (and is never
 // stored); release and EDGAR remarks texts always are.
-const SERVED_SQL = "NOT (t.entity_ok = 0 AND (t.kind = 'transcript' OR t.source = 'owner_url'))";
+export const SERVED_SQL = "NOT (t.entity_ok = 0 AND (t.kind = 'transcript' OR t.source = 'owner_url'))";
 
 // The backstop's bound. A run takes one claim through its own two fix rounds and then submits (submit --final), so a
 // claim whose lease ended with no summary is a whole run that stopped without posting: nothing it could post (no text
@@ -118,7 +124,7 @@ export const BACKSTOP_TRIES_MS = DAY;
 // Spent claims of a stage: made in the tries window, lease ended, no summary, made after the newest regenerate, and
 // served every text the event now serves (texts are append-only, so a claim that saw fewer, below the CLAIM_TEXTS_MAX
 // cap, came before a new one).
-const spentSql = (stage) => `(SELECT COUNT(*) FROM earnings_claims c WHERE c.event_id = y.id AND c.stage = '${stage}' AND c.at > ?3 AND c.lease_until <= ?1
+export const spentSql = (stage) => `(SELECT COUNT(*) FROM earnings_claims c WHERE c.event_id = y.id AND c.stage = '${stage}' AND c.at > ?3 AND c.lease_until <= ?1
         AND NOT EXISTS (SELECT 1 FROM earnings_summaries s WHERE s.claim_id = c.claim_id)
         AND (y.regen_at IS NULL OR c.at > y.regen_at) AND json_array_length(c.text_ids_json) >= y.served_n)`;
 export const BACKSTOP_TRIES_SQL = `(CASE WHEN ${FULL_DUE_SQL} THEN z.fu_spent < ${BACKSTOP_TRIES}
@@ -267,7 +273,9 @@ export async function earningsClaim(env, request, { who = null, companies = {} }
   }
   const format = row.pipeline;
   const ticker = row.ticker || row.subject;
-  const sheet = format === "coverage" && Object.hasOwn(companies || {}, ticker) ? sheetOf(companies[ticker]) : null;
+  const sheetFor = (t) => (Object.hasOwn(companies || {}, t) ? sheetOf(companies[t]) : null);
+  const sheet = format === "coverage" ? sheetFor(ticker) : null;
+  const card = earningsCard(env);
   return json({
     claim_id: claimId, lease_until: leaseUntil, stage, format, verifier_version: VERIFIER_VERSION,
     event: eventOut(row),
@@ -275,7 +283,9 @@ export async function earningsClaim(env, request, { who = null, companies = {} }
       fetched_at: t.fetched_at, sha256: t.sha256, chars: t.chars, truncated: t.truncated, entity_ok: t.entity_ok, body: t.body })),
     first_take: ft ? { summary_id: ft.summary_id, version: ft.version, card: parse(ft.card_json, null) } : null,
     sheet,
-    limits: limitsFor(format),
+    limits: limitsFor(format, card),
+    ...(card === "owner" ? {} : { card }),
+    ...(copyId(env) && format === "aux" ? { focus: await focusOf(row.subject, row.display_name, (t) => sheetFor(t)?.sections) } : {}),
   });
 }
 
@@ -345,7 +355,7 @@ export async function earningsSummary(env, request) {
   if (c.stage === "first_take" && Number(c.full_exists)) return json({ error: "stage not due" }, 409);
   const texts = (await db.prepare(SUBMIT_TEXTS_SQL).bind(c.event_id, c.text_ids_json).all()).results || [];
   const format = c.pipeline;
-  const r = verifySummary(summary, { event: eventOut(c), stage: c.stage, format, texts: texts.map(verifierText) });
+  const r = verifySummary(summary, { event: eventOut(c), stage: c.stage, format, texts: texts.map(verifierText), card: earningsCard(env) });
   if (!r.ok) return json({ error: "blocking", failures: r.blocking }, 422);
 
   const facts = summary.bullets.flatMap((b) => (isObj(b) && Array.isArray(b.facts) ? b.facts.filter(isObj).map((f) => ({ bullet: b.n, ...f })) : []));
@@ -442,6 +452,9 @@ const TILE_EVENTS_SQL = `SELECT state, release_at, call_at, first_take_at, full_
 const TILE_OPEN_SQL = "SELECT COUNT(*) AS n FROM earnings_events WHERE state IN ('expected','released')";
 const TILE_WITHHELD_SQL = "SELECT COALESCE(SUM(figures_withheld), 0) AS n FROM earnings_summaries WHERE submitted_at >= ?1";
 const TILE_FIRES_SQL = "SELECT outcome, COUNT(*) AS n FROM earnings_fires WHERE at >= ?1 GROUP BY outcome";
+// The transcript desk's own pause as the reader last heard it (earnings_state "desk"): it holds this Zenith's reading too, and
+// earnings_hosts has only this Zenith's own pause.
+const TILE_DESK_SQL = "SELECT value FROM earnings_state WHERE key = 'desk'";
 const TILE_HOSTS_SQL = "SELECT host, paused_until, pause_reason, terms_changed_at FROM earnings_hosts ORDER BY host LIMIT 50";
 
 // The p-th percentile of values by nearest rank (the smallest value with at least p% of values at or below it); null when empty.
@@ -457,7 +470,7 @@ const lagOf = (rows, from, to) => rows.map((r) => {
 const lagStats = (vals) => ({ p50: nearestRank(vals, 50), p90: nearestRank(vals, 90), n: vals.length });
 
 // -> the tile object (pure over the rows the tile reads).
-export function tileOf({ mode, now, events = [], open = 0, withheld = 0, fires = [], hosts = [], givenUp = [] }) {
+export function tileOf({ mode, now, events = [], open = 0, withheld = 0, fires = [], hosts = [], givenUp = [], desk = null }) {
   const at = new Date(now).toISOString();
   const f = Object.fromEntries(TILE_FIRE_OUTCOMES.map((o) => [o, 0]));
   for (const r of fires) if (Object.hasOwn(f, r.outcome)) f[r.outcome] = Number(r.n) || 0;
@@ -465,6 +478,8 @@ export function tileOf({ mode, now, events = [], open = 0, withheld = 0, fires =
     const paused = Boolean(h.paused_until && String(h.paused_until) > at);
     return { host: h.host, paused, reason: paused ? h.pause_reason ?? null : null, terms_changed_at: h.terms_changed_at ?? null };
   });
+  const held = isObj(desk) && isObj(desk.desk) ? desk.desk : null;
+  if (held?.until && String(held.until) > at) hostRows.push({ host: "analysts' reader", paused: true, reason: held.reason ?? null, terms_changed_at: null });
   const missing = events.filter((e) => e.state === "transcript_missing").length;
   const given = givenUp.map((r) => ({ event_id: r.id, subject: r.subject, period_label: r.period_label ?? null, stage: dueStage(r) }));
   const warn = f.auth > 0 || f.no_secret > 0 || f.bad_url > 0 || hostRows.some((h) => h.paused) || missing > 0 || Number(withheld) > 0
@@ -480,16 +495,18 @@ export function tileOf({ mode, now, events = [], open = 0, withheld = 0, fires =
 
 export async function earningsTile(env, mode, now = Date.now()) {
   const db = env.DB;
-  const [events, open, withheld, fires, hosts, givenUp] = await db.batch([
+  const [events, open, withheld, fires, hosts, givenUp, desk] = await db.batch([
     db.prepare(TILE_EVENTS_SQL).bind(iso(now - TILE_DAYS * DAY)),
     db.prepare(TILE_OPEN_SQL),
     db.prepare(TILE_WITHHELD_SQL).bind(iso(now - TILE_WITHHELD_DAYS * DAY)),
     db.prepare(TILE_FIRES_SQL).bind(iso(now - DAY)),
     db.prepare(TILE_HOSTS_SQL),
     db.prepare(GIVEN_UP_SQL).bind(...backstopBinds(now)),
+    db.prepare(TILE_DESK_SQL),
   ]);
   return json(tileOf({ mode, now, events: events?.results || [], open: open?.results?.[0]?.n, withheld: withheld?.results?.[0]?.n,
-    fires: fires?.results || [], hosts: hosts?.results || [], givenUp: givenUp?.results || [] }));
+    fires: fires?.results || [], hosts: hosts?.results || [], givenUp: givenUp?.results || [],
+    desk: parse(desk?.results?.[0]?.value ?? null, null) }));
 }
 
 export async function earningsRoute(env, url) {
