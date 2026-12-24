@@ -69,13 +69,18 @@ const REVIEW = refused("needs_review");
 const answer = (row) => (row.result === "available" ? { result: "available", source_key: row.source_key } : refused(saidOf(row.reason)));
 const text = (v) => (typeof v === "string" ? v.trim() : "");
 
+// The website of the call transcripts, which the earnings reader alone reads, a few pages an hour.
+export const TRANSCRIPT_HOST = "stockanalysis.com";
+const ofTranscripts = (address) => { const host = new URL(address).hostname; return host === TRANSCRIPT_HOST || host.endsWith(`.${TRANSCRIPT_HOST}`); };
+
 // What is wrong with a proposed source before anyone is asked about it: a reason, or null.
 export function fault(src) {
   if (!src || typeof src !== "object" || !ADAPTERS.has(src.adapter) || !isLane(src.lane)) return "unsupported";
   if (src.config != null && (typeof src.config !== "object" || Array.isArray(src.config))) return "unsupported";
   if (!text(src.name) || !text(src.entity)) return "unsupported";
   if (src.adapter === "edgar") return cikOf(src.config?.cik) ? null : "unsupported";
-  return endpointOf(src.endpoint) ? null : "bad_url";
+  const at = endpointOf(src.endpoint);
+  return !at ? "bad_url" : ofTranscripts(at) ? "closed_site" : null;
 }
 
 // The seven fields the pool gets of a source without a fault.

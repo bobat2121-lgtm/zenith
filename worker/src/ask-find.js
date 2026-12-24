@@ -29,7 +29,7 @@ import { COVERED_NAMES } from "./rubric.generated.js";
 import { dedupeKey, nowIso } from "./lib.js";
 import { sha256Hex } from "./ledger.js";
 import { entityFor } from "./ask.js";
-import { decodeEntities } from "./earnings-sources.js";
+import { SA_HOST, decodeEntities } from "./earnings-sources.js";
 import { registrableDomain, safeHttpsUrl } from "./rec-meta.js";
 import { WIRE_HOSTS, feedUrl, probeFetch, robotsAllows } from "./rec-probes.js";
 import { canonUrl, shortAddress } from "./story.js";
@@ -78,7 +78,8 @@ export function politeReader({ fetchImpl = fetch } = {}) {
   };
   const allows = async (url) => {
     const u = safeHttpsUrl(url);
-    if (!u) return false;
+    // The website of the call transcripts is read by the earnings reader alone, a few pages an hour: more would close it to every Zenith.
+    if (!u || registrableDomain(u.hostname) === SA_HOST) return false;
     const text = await robotsOf(u.hostname);
     return text !== null && robotsAllows(text, u.pathname + u.search);
   };

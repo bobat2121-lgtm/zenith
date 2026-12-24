@@ -222,6 +222,10 @@ test("robots.txt is asked about every address, redirects included, and read once
 
   const page = await find({ [ARTICLE.url]: pageOf({ head }), [robots]: "User-agent: *\nDisallow: /" });
   assert.deepEqual([page.places, page.asked], [[], [robots]]);
+  // The website of the call transcripts is not asked at all, its robots.txt included, directly or by a redirect.
+  const call = "https://stockanalysis.com/stocks/tst/transcripts/1-q3-2026/";
+  const direct = await find({ [call]: pageOf({ head }) }, { ...ARTICLE, url: call }), led = await find({ [ARTICLE.url]: { to: call }, [call]: pageOf({ head }) });
+  assert.deepEqual([direct.places, direct.asked, led.places.map((p) => p.host), led.asked.filter((u) => u.includes("stockanalysis"))], [[], [], ["daily.example.com"], []]);
   const forbidden = await find({ [ARTICLE.url]: pageOf({ head }), [robots]: [403] });
   assert.deepEqual([forbidden.places, forbidden.asked], [[], [robots]]);
 

@@ -5,7 +5,8 @@ import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { SAID } from "../feed/src/propose.js";
+import { SAID, TRANSCRIPT_HOST } from "../feed/src/propose.js";
+import { SA_HOST } from "../worker/src/earnings-sources.js";
 import { sourceKeyOf } from "../feed/src/source-key.js";
 import { registry } from "./stubs/pool.js";
 import { feedEnv, subscribe, binding, addRow, seedAt, ask, quiet, iso, DAY, TOKENS } from "./helpers/feed.js";
@@ -194,4 +195,9 @@ test("with the pool's own code: test, propose paused, resume, SEC filings, and i
   assert.deepEqual([await read(env, held), await propose(401, held)], [no("needs_review"), no("needs_review")]);
   assert.deepEqual(await propose(402, src({ endpoint: "https://feeds.nasdaq.com/x" })), no("closed_site"));
   assert.deepEqual(await propose(403, src({ endpoint: "https://127.0.0.1/x" })), no("bad_url"));
+  // The website of the call transcripts is never read or followed for a source, and the pool is not asked.
+  const transcripts = src({ endpoint: `https://www.${TRANSCRIPT_HOST}/stocks/tst/transcripts/` });
+  assert.equal(TRANSCRIPT_HOST, SA_HOST);
+  assert.deepEqual([await read(env, transcripts), await propose(404, transcripts)], [no("closed_site"), no("closed_site")]);
+  assert.equal(poolRows().filter((r) => JSON.stringify(r).includes(TRANSCRIPT_HOST)).length, 0);
 });
