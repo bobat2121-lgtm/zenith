@@ -2,7 +2,8 @@
 // its crons run. All of it is off while the secret OPS_TOKEN is unset: no statement, no write, no changed byte.
 //
 //   opsHealth   counts and times in one fixed shape, over the private entrypoint (ops-entry.js). Every statement reads
-//               fixed columns, never a title, an address, a text, a reason, a note or an error, and names no source.
+//               fixed columns, never a title, an address, a text, a reason, a note or an error, and names no source. The one
+//               exception is the reader's own row of earnings_state: its words are compared here and never leave.
 //   opsBeat     one meta row for each cron expression (ops_beat:tick, :am, :pm, :week), written at the top of every
 //               cron run, at most once a minute, and ops_beat:since once, the time the first was written. A quiet tick
 //               leaves no other trace, so without it nobody can tell a quiet hour from a dead cron.
@@ -16,6 +17,9 @@ import { WARGOV_HOLD_MINUTES } from "./wargov.js";
 import { AUX_TEXT_HOLD_MINUTES } from "./aux-text.js";
 import { auxTextShown } from "./text-class.js";
 import { opsOn } from "./push-routes.js";
+import { earningsOn, summarizeOn } from "./earnings-mode.js";
+import { BACKSTOP_DAYS, DUE_SQL } from "./earnings-api.js";
+import { FULL_SOURCE_SQL } from "./earnings-store.js";
 import { copyGuard, copyId } from "./copy-guard.js";
 
 export { opsOn };
@@ -29,6 +33,16 @@ export const LATE_MIN = Object.freeze({ covered_release: 30, covered_wire: 30, c
 // On the main Zenith a covered source is late this long after its next poll was due, or when it has failed for this long.
 export const OWNER_OVERDUE_MIN = 15;
 export const OWNER_FAILING_MIN = 120;
+// The earnings part, null while EARNINGS is off (it then sends no statement either).
+//   stuck   why transcripts are not being read, as a number (ops-alert.js has the words). A main Zenith reports 1 its own
+//           pause because the site's terms changed, 2 another pause of its own, 3 the shared reader's pause, 4 that the
+//           shared count of requests only ever says to wait. A copy reports what that one cannot see: a transcript is due
+//           and the only answers were 5 that the main Zenith does not check in, 6 that the reader is stopped by hand.
+//           1 and 4 hold at once, the others after STUCK_MIN. Of several the lowest number.
+//   cards   how many cards have waited longer than CARD_LATE_MIN with their text ready, and since when the oldest has.
+export const STUCK_MIN = 6 * 60;
+export const REPORT_FRESH_MIN = 15;       // a copy notes such an answer at each ask, so an older one is no longer so
+export const CARD_LATE_MIN = 12 * 60;
 
 // --- The crons ----------------------------------------------------------------------------------------------------
 const BEATS = Object.freeze({ "* * * * *": "tick", "0 11,12 * * *": "am", "30 21,22 * * *": "pm", "0 12,13 * * mon": "week" });
@@ -89,6 +103,25 @@ export const HEALTH_SQL = Object.freeze({
   feed: "SELECT key, value FROM mirror_meta WHERE key IN ('feed_last_ok_at', 'sources_unknown', 'feed_hold_since')",
   // Every source past ?1, or failing with no good poll since ?2; the covered ones are picked below.
   ownerSources: "SELECT key FROM source_state WHERE next_poll_at < ?1 OR (fail_count > 0 AND (last_ok IS NULL OR last_ok < ?2))",
+  // ?1 the row the transcript reader keeps about itself: "desk" on the main Zenith, "reader" in a copy.
+  reader: "SELECT value FROM earnings_state WHERE key = ?1",
+  // The cards the claim could hand out (earnings-api.js DUE_SQL and its window, ?1), ready since before ?2. Ready since: no
+  // card yet, the first text; a call text no full card has used, that text; else the owner's "write again". release_text_at
+  // is when the release was stored: the text's own time can be days older.
+  cards: `SELECT COUNT(*) AS n, MIN(r.t) AS t FROM (
+      SELECT CASE WHEN z.last_summary_at IS NULL THEN MIN(COALESCE(z.release_text_at, z.unused_at), COALESCE(z.unused_at, z.release_text_at))
+          WHEN z.full_text_id IS NOT NULL AND z.full_covered = 0 THEN z.unused_at ELSE z.regen_at END AS t
+        FROM (SELECT y.*, EXISTS (SELECT 1 FROM earnings_summaries s, json_each(s.text_ids_json) j WHERE s.event_id = y.id AND s.stage = 'full' AND j.value = y.full_text_id) AS full_covered
+          FROM (SELECT e.id, e.release_text_at,
+              EXISTS (SELECT 1 FROM earnings_texts r WHERE r.event_id = e.id AND r.kind = 'release') AS has_release,
+              (SELECT MAX(t.id) FROM earnings_texts t WHERE t.event_id = e.id AND ${FULL_SOURCE_SQL}) AS full_text_id,
+              (SELECT MIN(t.fetched_at) FROM earnings_texts t WHERE t.event_id = e.id AND ${FULL_SOURCE_SQL} AND NOT EXISTS
+                (SELECT 1 FROM earnings_summaries s, json_each(s.text_ids_json) j WHERE s.event_id = e.id AND s.stage = 'full' AND j.value = t.id)) AS unused_at,
+              (SELECT MAX(s.submitted_at) FROM earnings_summaries s WHERE s.event_id = e.id) AS last_summary_at,
+              (SELECT MAX(a.at) FROM earnings_actions a WHERE a.event_id = e.id AND a.action = 'regenerate') AS regen_at
+            FROM earnings_events e JOIN earnings_watch w ON w.id = e.watch_id
+            WHERE e.release_at >= ?1 AND w.enabled = 1) y) z
+       WHERE ${DUE_SQL}) r WHERE r.t < ?2`,
   stamp: `INSERT INTO meta (key, value) VALUES ('${OPS_SEEN}', ?1) ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
 });
 
@@ -99,8 +132,27 @@ const TIME_RE = /^\d{4}-\d\d-\d\d[T ]\d\d:\d\d/;
 const timeOf = (v) => { const ms = TIME_RE.test(v ?? "") ? Date.parse(v) : NaN; return Number.isFinite(ms) ? nowIso(ms) : null; };
 const listOf = (waiting, graded) => ({ waiting: Number(first(waiting).n) || 0, oldest_at: timeOf(first(waiting).t), graded_at: timeOf(first(graded).t) });
 
+// The reader's row as { cause, since }, or null when nothing is stuck. A row that cannot be read says nothing.
+function stuckOf(copy, value, now) {
+  let r = null;
+  try { r = JSON.parse(value ?? "null"); } catch { /* says nothing */ }
+  const ms = (v) => Date.parse(timeOf(v) ?? "");                       // NaN compares false
+  const long = (v) => now - ms(v) > STUCK_MIN * MIN, ahead = (p) => ms(p?.until) > now;
+  const is = (cause, since) => ({ cause, since: timeOf(since) });
+  if (copy) {
+    const cause = r?.why === "no_owner" ? 5 : r?.why === "stopped" ? 6 : null;
+    return cause && long(r.since) && now - ms(r.at) < REPORT_FRESH_MIN * MIN ? is(cause, r.since) : null;
+  }
+  const own = r?.own, desk = r?.desk;
+  if (ahead(own) && own.reason === "terms_changed") return is(1, own.since);
+  if (ahead(own) && long(own.since)) return is(2, own.since);
+  if (ahead(desk) && long(desk.since)) return is(3, desk.since);
+  return timeOf(r?.alone_since) ? is(4, r.waiting_since ?? r.alone_since) : null;
+}
+
 // health({ token }) -> { v, copy, grading: { coverage, aux: { waiting, oldest_at, graded_at }, run_at }, sources: { followed, late },
-//   feed: { ok_at, unknown } (null on the main Zenith), crons: { since, tick, am, pm, week } }, or null.
+//   feed: { ok_at, unknown } (null on the main Zenith), crons: { since, tick, am, pm, week },
+//   earnings: { stuck: { cause, since } | null, cards: { late, oldest_at } } (null while EARNINGS is off) }, or null.
 export async function opsHealth(env, props, args, { now = Date.now(), guard = copyGuard } = {}) {
   try {
     const who = await opsCaller(env, props, args?.token, guard);
@@ -110,7 +162,10 @@ export async function opsHealth(env, props, args, { now = Date.now(), guard = co
     const reads = [db.prepare(S.coverage).bind(nowIso(now), at(HOLD_MINUTES)),
       db.prepare(S.aux).bind(nowIso(now), at(WARGOV_HOLD_MINUTES), MAX_ATTEMPTS, auxTextShown(env) ? at(AUX_TEXT_HOLD_MINUTES) : NEVER, routeNamedOn(env) ? at(STUB_READ_HOLD_MINUTES) : NEVER),
       ...[S.graded, S.auxGraded, S.run, S.beats].map((q) => db.prepare(q))];
-    const [cov, aux, graded, auxGraded, run, beats] = await db.batch(copy ? reads : [...reads, db.prepare(S.stamp).bind(nowIso(now))]);
+    const on = earningsOn(env), writes = summarizeOn(env); // detect reads transcripts and writes no card
+    if (on) reads.push(db.prepare(S.reader).bind(copy ? "reader" : "desk"));
+    if (writes) reads.push(db.prepare(S.cards).bind(at(BACKSTOP_DAYS * 24 * 60), at(CARD_LATE_MIN)));
+    const [cov, aux, graded, auxGraded, run, beats, reader, cards] = await db.batch(copy ? reads : [...reads, db.prepare(S.stamp).bind(nowIso(now))]);
     let sources, feed = null;
     if (copy) {
       const [s, f] = await nm.batch([nm.prepare(S.copySources).bind(at(LATE_MIN.covered_sec), at(LATE_MIN.covered_release)), nm.prepare(S.feed)]);
@@ -129,6 +184,8 @@ export async function opsHealth(env, props, args, { now = Date.now(), guard = co
       grading: { coverage: listOf(cov, graded), aux: listOf(aux, auxGraded), run_at: timeOf(first(run).t) },
       sources, feed,
       crons: Object.fromEntries(["since", ...BEAT_NAMES].map((k) => [k, timeOf(beat.get(k))])),
+      earnings: on ? { stuck: stuckOf(copy, first(reader).value, now),
+        cards: writes ? { late: Number(first(cards).n) || 0, oldest_at: timeOf(first(cards).t) } : { late: 0, oldest_at: null } } : null,
     };
   } catch (e) {
     console.error("ops health failed", e?.name || "Error");

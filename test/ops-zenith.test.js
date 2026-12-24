@@ -10,6 +10,7 @@ import { addItem, addGrade } from "./helpers/d1.js";
 import { spyDb, newDb, sessionEnv, sessionCookie, pfetch, ORIGIN } from "./helpers/portal.js";
 import { loadWorker } from "./helpers/worker.js";
 import { caught, ctxOf, phone, vapidKeys } from "./helpers/isolation.js";
+import { TESTCO_TRANSCRIPT, insertRow, rows } from "./helpers/earnings-fixtures.js";
 
 hookJsonImports();
 hookCloudflareWorkers();
@@ -442,4 +443,118 @@ test("health, a copy on hold: no source is late while the feed says to wait, in 
   assert.deepEqual(await wrong(), []);
   set("feed_hold_since", 66); set("feed_last_ok_at", 6);
   assert.deepEqual(await wrong(), ["feed_stale"]);
+});
+
+// --- Earnings ---------------------------------------------------------------------------------------------------------------
+const keeps = (env, key, value) => env.DB.db.prepare("INSERT INTO earnings_state (key, value) VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET value = excluded.value").run(key, typeof value === "string" ? value : JSON.stringify(value));
+const NONE = { stuck: null, cards: { late: 0, oldest_at: null } };
+
+test("health, earnings: off it is null and reads no earnings table; detect counts no card; the answer is one the checker takes", async () => {
+  for (const [make, ask, id] of [[ownerEnv, owner, null], [copyEnv, copy, "a00"]]) for (const [EARNINGS, want, reads] of [[undefined, null, 0], ["off", null, 0], ["detect", NONE, 1], ["summarize", NONE, 2]]) {
+    const env = make({ EARNINGS }), spy = { ...env, DB: spyDb(env.DB) };
+    const a = await ask(spy);
+    assert.deepEqual([a.earnings, spy.DB.seen.filter((s) => /earnings_/.test(s)).length], [want, reads], `${id} ${EARNINGS}`);
+    assert.ok(goodAnswer(a, id));
+    assert.equal(rowsOf(env, "SELECT * FROM meta WHERE key = 'ops_seen_at'").length, id ? 0 : 1, "the stamp is written beside them");
+  }
+});
+
+test("health, the main Zenith: a stuck transcript reader has the lowest number that holds, just after its limit; a pause that is over is none", async () => {
+  const env = ownerEnv({ EARNINGS: "detect" }), at = (min) => iso(NOW - min * MIN), H6 = 6 * 60;
+  const stuck = async (row) => { keeps(env, "desk", row); return (await owner(env)).earnings.stuck; };
+  const pause = (since, reason = "http_429 step 2", until = -60) => ({ since: at(since), until: at(until), reason });
+  const terms = { since: at(2), until: "9999-12-31T00:00:00Z", reason: "terms_changed" };
+  for (const [row, want] of [
+    [{}, null], [{ waiting_since: at(500), alone_since: null, own: null, desk: null, unconfirmed: [] }, null],
+    [{ own: terms }, { cause: 1, since: at(2) }],
+    [{ own: pause(H6) }, null], [{ own: pause(H6 + 1) }, { cause: 2, since: at(H6 + 1) }], [{ own: pause(H6 + 1, "http_429 step 2", 1) }, null],
+    [{ own: { ...terms, until: at(1) } }, null],
+    [{ desk: pause(H6) }, null], [{ desk: pause(H6 + 1) }, { cause: 3, since: at(H6 + 1) }], [{ desk: pause(H6 + 1, "http_403", 1) }, null],
+    [{ waiting_since: at(65), alone_since: at(5) }, { cause: 4, since: at(65) }], [{ alone_since: at(5) }, { cause: 4, since: at(5) }],
+    [{ own: pause(H6 + 1), desk: pause(H6 + 9), alone_since: at(5) }, { cause: 2, since: at(H6 + 1) }],
+    [{ own: pause(5), desk: pause(H6 + 9), alone_since: at(5) }, { cause: 3, since: at(H6 + 9) }],
+    [{ own: terms, desk: pause(H6 + 9) }, { cause: 1, since: at(2) }],
+    ["not JSON", null], ["null", null], ["5", null], [{ own: "mkword", desk: ["mkword"], alone_since: "mkword" }, null],
+    [{ own: { since: "mkword", until: at(-60), reason: "mkword" } }, null], [{ own: { ...terms, since: "mkword" } }, { cause: 1, since: null }],
+  ]) assert.deepEqual(await stuck(row), want, JSON.stringify(row));
+  keeps(env, "desk", {}); keeps(env, "reader", { why: "stopped", since: at(999), at: at(1) });
+  assert.equal((await owner(env)).earnings.stuck, null, "a copy's row says nothing here");
+});
+
+test("health, a copy: only \"no owner\" and \"stopped\", for over 6 hours and heard in the last 15 minutes, are a stuck reader", async () => {
+  const env = copyEnv({ EARNINGS: "detect" }), at = (min) => iso(NOW - min * MIN);
+  const stuck = async (why, since, last) => { keeps(env, "reader", { why, since: at(since), at: at(last) }); return (await copy(env)).earnings.stuck; };
+  for (const [why, cause] of [["no_owner", 5], ["stopped", 6]]) {
+    assert.deepEqual(await stuck(why, 361, 14), { cause, since: at(361) });
+    assert.deepEqual([await stuck(why, 360, 1), await stuck(why, 361, 15)], [null, null]);
+  }
+  for (const why of ["wait", "paused", "constructor", null]) assert.equal(await stuck(why, 999, 1), null, String(why));
+  env.DB.exec("DELETE FROM earnings_state");
+  keeps(env, "desk", { alone_since: at(5) });
+  assert.equal((await copy(env)).earnings.stuck, null, "the owner's row says nothing here");
+});
+
+test("health, late cards: a due card counts 12 hours after its text was stored; the clock is of what is not written, and a claim that failed changes nothing", async () => {
+  const at = (min) => iso(NOW - min * MIN), H12 = 12 * 60;
+  let env, n;
+  const fresh = (over = {}, watch = {}) => {
+    env = ownerEnv({ EARNINGS: "summarize" }); n = 0;
+    insertRow(env.DB, "earnings_watch", rows.watch(watch));
+    insertRow(env.DB, "earnings_events", rows.event({ release_at: at(20 * 60), release_text_at: at(H12 + 1), ...over }));
+  };
+  const text = (min, over = {}) => insertRow(env.DB, "earnings_texts", rows.text({ fetched_at: at(min), body: `Testco made-up text ${++n}.`, ...over }));
+  const call = (min, over = {}) => text(min, { kind: "transcript", trust: "third_party", source: "stockanalysis", body: `${TESTCO_TRANSCRIPT} ${++n}`, ...over });
+  const card = (min, stage, ids) => insertRow(env.DB, "earnings_summaries", rows.summary({ version: ++n, stage, claim_id: `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`, submitted_at: at(min), text_ids_json: JSON.stringify(ids) }));
+  const again = (min) => insertRow(env.DB, "earnings_actions", rows.action({ action: "regenerate", value: null, at: at(min) }));
+  const late = async () => (await owner(env)).earnings.cards;
+  const none = NONE.cards, one = (min) => ({ late: 1, oldest_at: at(min) });
+
+  fresh(); assert.deepEqual(await late(), none, "no text yet");
+  text(5 * 24 * 60); assert.deepEqual(await late(), one(H12 + 1), "from when it was stored, not from when the page was first read");
+  insertRow(env.DB, "earnings_claims", rows.claim({ at: at(700), lease_until: at(670) }));
+  text(60); assert.deepEqual(await late(), one(H12 + 1), "a later copy of the release does not start the clock again");
+  call(30); assert.deepEqual(await late(), one(H12 + 1), "nor does the call, while there is no card at all");
+  again(10); assert.deepEqual(await late(), one(H12 + 1), "nor does asking again");
+  card(5, "first_take", [1]); assert.deepEqual(await late(), none, "the call's card is due, for 30 minutes");
+
+  fresh({ release_text_at: at(H12) }); text(H12); assert.deepEqual(await late(), none, "12 hours to the minute");
+  // A first take is there; the call's text waits. Then a full card used it, and a newer text comes.
+  fresh(); const r = text(H12 + 60); card(H12 + 50, "first_take", [r]);
+  assert.deepEqual(await late(), none);
+  const c1 = call(H12 + 40); call(H12 - 5); assert.deepEqual(await late(), one(H12 + 40));
+  card(H12, "full", [r, c1]); assert.deepEqual(await late(), none, "the text that no full card used is under 12 hours old");
+  // Written, and asked to be written again.
+  fresh(); const r2 = text(H12 + 90), c2 = call(H12 + 80); card(H12 + 70, "full", [r2, c2]); assert.deepEqual(await late(), none);
+  again(H12 + 5); assert.deepEqual(await late(), one(H12 + 5));
+  card(3, "full", [r2, c2]); assert.deepEqual(await late(), none);
+  // What a claim would not hand out does not count.
+  fresh(); text(H12 + 1, { kind: "remarks" }); assert.deepEqual(await late(), none, "remarks alone");
+  fresh({ release_at: at(14 * 24 * 60 + 1) }); text(H12 + 1); assert.deepEqual(await late(), none, "released over 14 days ago");
+  fresh({}, { enabled: 0 }); text(H12 + 1); assert.deepEqual(await late(), none, "no longer followed");
+  // Two late ones: the count, and the older time. Detect writes no cards.
+  fresh(); text(H12 + 1);
+  insertRow(env.DB, "earnings_events", rows.event({ period_key: "FY2026Q2", release_at: at(30 * 60), release_text_at: at(29 * 60) })); text(29 * 60, { event_id: 2 });
+  assert.deepEqual(await late(), { late: 2, oldest_at: at(29 * 60) });
+  env.EARNINGS = "detect"; assert.deepEqual(await late(), none);
+});
+
+test("health, earnings on: a word in every text column, and in the reader's own row, shows in no answer and no log line", async () => {
+  const hold = { since: "mkword", until: iso(NOW + HOUR), reason: "mkword" };
+  for (const [env, ask, id] of [[ownerEnv({ EARNINGS: "summarize" }), owner, null], [copyEnv({ EARNINGS: "summarize" }), copy, "a00"]]) {
+    fill(env.DB, "mkword");
+    keeps(env, "desk", { waiting_since: "mkword", alone_since: iso(NOW), own: hold, desk: hold }); keeps(env, "reader", { why: "stopped", since: iso(NOW - 7 * HOUR), at: iso(NOW), note: "mkword" });
+    const { out, lines } = await caught(() => ask(env));
+    assert.ok(!`${JSON.stringify(out)}${lines.join()}`.includes("mkword"), JSON.stringify(out));
+    assert.deepEqual([out.earnings.stuck.cause, goodAnswer(out, id)], [id ? 6 : 4, true]);
+  }
+});
+
+test("alert: a stuck reader says its cause in words, a late card how long; a number without words says only that it is stuck", () => {
+  const body = (over) => A.alarmPayload(1, [line(over)]).body;
+  const says = [1, 2, 3, 4, 5, 6].map((n) => body({ kind: "reader_stuck", n, minutes: 400 }));
+  assert.equal(new Set(says).size, 6);
+  for (const s of says) assert.match(s, /^Your Zenith: transcript reading is stuck for 7 hours: [a-zZ' ,]+$/);
+  assert.match(says[0], /terms page changed/); assert.match(says[5], /stopped by hand/);
+  assert.equal(body({ kind: "reader_stuck", state: "still", n: 7, minutes: null }), "Your Zenith: transcript reading is still stuck");
+  assert.equal(body({ kind: "cards_waiting", state: "still", copy: "a00", n: 2, minutes: 780 }), "a00: still 2 earnings cards not written for 13 hours, the text is ready");
 });
