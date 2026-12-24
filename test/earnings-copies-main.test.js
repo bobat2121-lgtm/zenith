@@ -4,7 +4,7 @@
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { appendFileSync, cpSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { dropTemp, loadBuilt, tempDir } from "./helpers/copies.js";
 import { newsDb, zenithDb } from "./helpers/worker-env.js";
@@ -23,8 +23,12 @@ const both = async (fn) => { for (const copy of COPIES) await fn(copy, otherOf(c
 test("a company that the main Zenith covers too: the copy's build holds the analyst's own sheet and no line of the main one's", () => {
   const dir = join(tempDir(), "program"), MARK = "mainzenithview";
   for (const p of ["worker", "scripts", "rubric-template", "rubric", "feed", "test/helpers", "test/fixtures", "test/stubs", "package.json"]) cpSync(join(REPO, p), join(dir, p), { recursive: true });
-  // A main sheet for TST, and the mark in each rulebook and list that the main Zenith keeps as text.
-  const sheet = readFileSync(join(REPO, "test/fixtures/copies/a00/rubric/companies/TST.md"), "utf8").replace(/(## What the stock trades on\r?\n)/, `$1\n- ${MARK}sheet\n`);
+  // A main sheet for TST, and the mark in every main sheet and in each rulebook and list that the main Zenith keeps as text.
+  const heading = /(## What the stock trades on\r?\n)/, companies = join(dir, "rubric/companies");
+  const marked = readdirSync(companies).filter((n) => heading.test(readFileSync(join(companies, n), "utf8")));
+  assert.ok(marked.length > 0);
+  for (const n of marked) writeFileSync(join(companies, n), readFileSync(join(companies, n), "utf8").replace(heading, `$1\n- ${MARK}sheet\n`));
+  const sheet = readFileSync(join(REPO, "test/fixtures/copies/a00/rubric/companies/TST.md"), "utf8").replace(heading, `$1\n- ${MARK}sheet\n`);
   assert.ok(sheet.includes(MARK));
   writeFileSync(join(dir, "rubric/companies/TST.md"), sheet);
   for (const f of ["core.md", "auxiliary.md", "peers.md"]) appendFileSync(join(dir, "rubric", f), `\n${MARK}${f[0]}\n`);
