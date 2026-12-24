@@ -6,14 +6,14 @@ import assert from "node:assert/strict";
 import { cpSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { dropTemp, editJson, loadBuilt, tempDir } from "./helpers/copies.js";
-import { freshWorker, runCopy } from "./helpers/isolation.js";
+import { freshWorker, makePair, runCopy, signIn } from "./helpers/isolation.js";
 import { pairCloud, redeployOn } from "./helpers/pair.js";
 import { checkBuild, openCopy } from "../scripts/copy/common.mjs";
 import { backup } from "../scripts/copy/backup.mjs";
 import { restore } from "../scripts/copy/restore.mjs";
 import { schemaOf, writeLoad } from "../scripts/copy/pair.mjs";
 import { sealRow } from "./helpers/copy-dbs.js";
-import { COPIES, DOORS, ETOK, OWN, PAGES, builds, card, changedTables, claim, moved, oneBuild, otherOf, seed, shots, snapshot, submit, w, wordsOf, work, workingPair } from "./helpers/earnings-copies.js";
+import { COPIES, DOORS, EARNINGS_ON, ETOK, OWN, PAGES, builds, card, changedTables, claim, moved, oneBuild, otherOf, seed, shots, snapshot, submit, w, wordsOf, work, workingPair } from "./helpers/earnings-copies.js";
 
 after(dropTemp);
 let built;
@@ -136,6 +136,19 @@ test("one program, loaded once and unguarded, serving both copies' databases in 
       const r = await at(copy, path, opts);
       assert.deepEqual(db(otherOf(copy), r.text), [], `${copy} ${path}`);
     }
+  }
+});
+
+// The names of the sources that a copy added itself are kept for 60 seconds, but only for the database they were read from.
+test("the same program: the sources one copy added are not remembered for the other", async () => {
+  const p = await makePair(built, { env: EARNINGS_ON }), { imp } = await loadBuilt(built.a00.dir), index = (await imp("index.js")).default, lists = await imp("source-lists.js"), key = (copy) => `src_${copy === "a00" ? "0" : "9"}00000000000`;
+  for (const copy of COPIES) p[copy].env.DB.db.prepare("INSERT INTO added_sources (source_key, name, host, adapter, lane, entity, status_label, state, added_at) VALUES (?, ?, ?, 'rss', 'aux_public', ?, 'media', 'live', ?)")
+    .run(key(copy), `Made-up site ${w(copy, "source")}`, `${copy}.example.com`, `site_${copy}`, new Date().toISOString());
+  for (const copy of COPIES) p[copy].cookie = await signIn(p[copy]);
+  for (const copy of ["a00", "a99", "a00"]) {
+    const c = await runCopy({ ...built.a00, copy }, p[copy].env, { loaded: { imp, worker: index }, worker: index });
+    assert.equal((await c.fetch("/p/today", { cookie: p[copy].cookie })).status, 200);
+    assert.deepEqual([lists.isAdded(key(copy)), lists.isAdded(key(otherOf(copy)))], [true, false], copy);
   }
 });
 
