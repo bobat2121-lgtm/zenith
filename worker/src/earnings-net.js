@@ -11,13 +11,14 @@
 // The parts that need nothing of this Worker's own (no list, no table) are small files that another Worker can bundle:
 // web-address.js, fetch-capped.js, robots.js, block-steps.js, cap-text.js. They are exported from here too.
 import { sameFiling, htmlToText } from "./excerpt.js";
-import { NEVER_AUTO, suffixHit } from "./web-address.js";
+import { NEVER_AUTO, hostOf, pasteUrlCheck, suffixHit } from "./web-address.js";
 import { PAGE_UA, fetchCapped } from "./fetch-capped.js";
-import { ROBOTS_MAX_BYTES, ROBOTS_READABLE, ROBOTS_TTL_MS } from "./robots.js";
+import { ROBOTS_MAX_BYTES, ROBOTS_READABLE, ROBOTS_TTL_MS, robotsAllowed } from "./robots.js";
 import { backoffNow, blockPause, blockStep, isBlock, parseBackoff } from "./block-steps.js";
 import { capText } from "./cap-text.js";
-import { SA_POLICY } from "./transcript-pages.js";
-import { STATE_PUT_SQL } from "./earnings-store.js";
+import { SA_HOST, SA_POLICY } from "./transcript-pages.js";
+import { STATE_GET_SQL, STATE_PUT_SQL, SA_FAIL_STREAK } from "./earnings-store.js";
+import { deskDone, deskKeep, deskSlot, hasDesk } from "./reader-desk.js";
 export { NEVER_AUTO, suffixHit, hostOf, PASTE_URL_MAX, pasteHopProblem, pasteUrlCheck } from "./web-address.js";
 export { charsetOfE, fetchCapped, retryAfterMs } from "./fetch-capped.js";
 export { ROBOTS_AGENT, ROBOTS_MAX_BYTES, ROBOTS_TTL_MS, robotsAllowed } from "./robots.js";
@@ -184,7 +185,6 @@ export const HOST_LEASE_SQL = `INSERT INTO earnings_state (key, value) VALUES (?
   ON CONFLICT (key) DO UPDATE SET value = excluded.value WHERE earnings_state.value < ?3`;
 // ?1 key ?2 the holder's value
 export const HOST_UNLEASE_SQL = "DELETE FROM earnings_state WHERE key = ?1 AND value = ?2";
-export const STATE_GET_SQL = "SELECT value FROM earnings_state WHERE key = ?1";
 // One request: the hour's count (within the host's level), and no other request to the host running, in one
 // conditional UPDATE. ?1 UTC hour key (YYYY-MM-DDTHH) ?2 slots (1) ?3 host ?4 level ?5 the request's latest end ?6 now
 export const HOUR_RESERVE_SQL = `UPDATE earnings_hosts SET hour_count = CASE WHEN hour_key = ?1 THEN hour_count + ?2 ELSE ?2 END, hour_key = ?1, last_fetch_at = ?5
@@ -347,7 +347,10 @@ export async function takeSlots(env, ctx, host, policy, { page = false, reserve 
 
 // One request to a capped host when the tick may make it: a slot left, time for the wait and the timeout, then the
 // wait (ctx.sleep), then the reservation (takeSlots), then the fetch (PAGE_UA, the host's own limits, no hop off the
-// host; opts: accept, maxBytes, allowUrl), then its end time on the host's row. -> { res } | { refused }.
+// host; opts: accept, maxBytes, allowUrl, follow), then its end time on the host's row. -> { res } | { refused }.
+// With the desk bound (reader-desk.js) the transcript site's requests are also asked for there, just before the reservation, and
+// each hop of a redirect for itself. No slot there reads as busy: nothing is written, the work stays due, and the host counts as
+// busy for the rest of the run, so the desk is not asked again for each thing that waits.
 export async function hostFetch(env, ctx, host, policy, url, { page = false, reserve = 0, ...opts } = {}) {
   if (!slotLeft(ctx, host, policy, page)) return { refused: "tick_cap" };
   if (ctx.hourFull?.[host]) return { refused: "hour_cap" };
@@ -357,25 +360,55 @@ export async function hostFetch(env, ctx, host, policy, url, { page = false, res
   if (!hostTimeFor(ctx, host, policy)) return { refused: "deadline" };
   if (reserve > 0 && policy.perHour && backoffNow(row, policy, ctx.now).level - reserve < 1) return { refused: "hour_reserve" };
   const wait = hostWait(ctx, host, policy);
-  if (wait > 0) await (ctx.sleep || realSleep)(wait);
+  const sleep = ctx.sleep || realSleep;
+  if (wait > 0) await sleep(wait);
+  const desk = host === SA_HOST && hasDesk(env);
+  const ask = (ms) => deskSlot(env, ctx, { sleep, need: ms + 500 + (ctx.sent?.[host] ? Number(ctx.reserveMs) || 0 : 0) });
+  let pass = desk ? await ask(policy.timeoutMs) : null;
+  if (pass?.busy) { if (row) row.busy = true; return { refused: "busy" }; }
   const slot = await takeSlots(env, ctx, host, policy, { page, reserve });
-  if (!slot.granted) return { refused: slot.reason || "tick_cap" };
+  if (!slot.granted) {
+    if (pass) await deskDone(env, ctx, pass, "not_sent");
+    return { refused: slot.reason || "tick_cap" };
+  }
   ctx.sent ||= {};
   ctx.sent[host] = (ctx.sent[host] || 0) + 1;
-  const res = await fetchCapped(url, { ua: PAGE_UA, timeoutMs: policy.timeoutMs, maxBytes: policy.maxBytes, sameHostRedirects: true,
-    allowHost: (h) => h === host, fetchImpl: ctx.fetchImpl, ...opts });
+  const how = { ua: PAGE_UA, timeoutMs: policy.timeoutMs, maxBytes: policy.maxBytes, sameHostRedirects: true,
+    allowHost: (h) => h === host, fetchImpl: ctx.fetchImpl, ...opts };
+  let res;
+  if (!desk) res = await fetchCapped(url, how);
+  else {
+    // The same hops, checks and time limit as one fetchCapped that follows, one request at a time.
+    let left = policy.timeoutMs, sent = false;
+    const fetchImpl = (...a) => { sent = true; return (ctx.fetchImpl || fetch)(...a); };
+    for (let hop = 0, cur = url; ; hop++) {
+      const from = Date.now();
+      sent = false;
+      res = await fetchCapped(cur, { ...how, fetchImpl, follow: false, timeoutMs: Math.max(1, left) });
+      left -= Date.now() - from;
+      await deskDone(env, ctx, pass, sent ? res.status : "not_sent", res.retryAfterMs ?? null);
+      if (res.status !== "redirect" || how.follow === false) break;
+      if (hop === 3) { res = { status: "refused", reason: "too_many_redirects" }; break; }
+      cur = res.url;
+      // An address off the host, or one the caller refuses: refused as fetchCapped does it, with no request and no slot.
+      if (hostOf(cur) !== host || (how.allowUrl && !how.allowUrl(new URL(cur)))) { res = await fetchCapped(cur, how); break; }
+      pass = await ask(Math.max(1, left));
+      if (pass.busy) { if (row) row.busy = true; res = null; break; }
+    }
+  }
   if (slot.running) {
     const end = isoAt(wallNow(ctx));
     await env.DB.prepare(HOST_FETCHED_SQL).bind(host, end, slot.running).run();
     if (row) row.last_fetch_at = end;
   }
-  return { res };
+  return res ? { res } : { refused: "busy" };
 }
 
 // One request to a capped host (hostFetch), then its effect on the host (noteResult). -> { res } | { refused }.
 // opts: { page } for a transcript page, { allowUrl } for a paste's hops, { reserve } for an auxiliary name's request (takeSlots).
-export async function hostGet(env, ctx, host, policy, url, { page = false, allowUrl, reserve = 0 } = {}) {
-  const got = await hostFetch(env, ctx, host, policy, url, { page, reserve, ...(allowUrl ? { allowUrl } : {}) });
+// follow: false for a caller that asks for each redirect itself.
+export async function hostGet(env, ctx, host, policy, url, { page = false, allowUrl, reserve = 0, follow } = {}) {
+  const got = await hostFetch(env, ctx, host, policy, url, { page, reserve, ...(allowUrl ? { allowUrl } : {}), ...(follow === false ? { follow } : {}) });
   if (got.res) await noteResult(env, ctx, host, got.res, policy);
   return got;
 }
@@ -419,5 +452,64 @@ export async function noteResult(env, ctx, host, res, policy = HOSTS[host] || {}
     await env.DB.prepare(HOST_CLEAR_SQL).bind(host, ctx.at).run();
     ctx.wrote = true;
     row.pause_reason = null;
+  }
+}
+
+// The error streak (5xx/timeouts in a row) of the transcript site outlives the run in earnings_state; written only when it changes.
+export async function keepStreak(env, ctx) {
+  if (!ctx.state || ctx.dry) return;
+  const n = ctx.fails?.[SA_HOST] || 0;
+  if (n === (Number(ctx.state[SA_FAIL_STREAK]) || 0)) return;
+  await env.DB.prepare(STATE_PUT_SQL).bind(SA_FAIL_STREAK, String(n)).run();
+  ctx.state[SA_FAIL_STREAK] = String(n);
+  ctx.wrote = true;
+}
+
+// --- One page of the transcript site for Add news ---------------------------------------------------
+// A link to the site that the main Zenith's owner sends to Add news goes through the reader's own door: the same lease, pause,
+// robots.txt, hour count, 3 seconds between requests, desk and answer to a block, each redirect a request of its own. Before,
+// such a link was read at once and uncounted, during a pause too, and its 429 stopped nobody.
+// The time is less than the lease of a tick lasts, so a tick never takes the host over while this still reads.
+export const SITE_PAGE_MS = 14_000;
+const SITE_REQUESTS = 5;                                   // robots.txt, the page, three redirects
+// -> { ok: true, status, url, text } | { ok: false, status: 0, url, text: "" }: any refusal is a page that could not be read. Never throws.
+export async function sitePage(env, link, { now = Date.now(), fetchImpl = fetch, sleep = null } = {}) {
+  let url = String(link);
+  const unread = () => ({ ok: false, status: 0, url, text: "" });
+  const until = Date.now() + SITE_PAGE_MS;
+  const ctx = { now, at: isoAt(now), left: () => until - Date.now(), fetchImpl, hosts: new Map(), budget: { [SA_HOST]: SITE_REQUESTS }, pageBudget: { [SA_HOST]: 0 },
+    ...(sleep ? { sleep } : {}) };
+  // The site's www name and one with a trailing dot are the site; another name under it is not read.
+  const site = (raw) => {
+    const c = pasteUrlCheck(raw);
+    if (c.error || hostOf(c.url) !== SA_HOST) return null;
+    const u = new URL(c.url);
+    u.hostname = SA_HOST;
+    return u.href;
+  };
+  try {
+    let next = site(url);
+    if (!next) return unread();
+    const rows = (await env.DB.prepare("SELECT key, value FROM earnings_state WHERE key IN ('desk', ?1)").bind(SA_FAIL_STREAK).all()).results || [];
+    ctx.state = Object.fromEntries(rows.map((r) => [r.key, r.value]));
+    ctx.fails = { [SA_HOST]: Number(ctx.state[SA_FAIL_STREAK]) || 0 };
+    const gate = await hostOpen(env, ctx, SA_HOST, SA_POLICY);
+    if (gate.refused) return unread();
+    for (let hop = 0; next && hop <= 3; hop++) {
+      if (!robotsAllowed(gate.row, next)) return unread();
+      url = next;
+      const { res } = await hostGet(env, ctx, SA_HOST, SA_POLICY, url, { follow: false });
+      if (res?.status === "ok" && !res.html.startsWith("%PDF")) return { ok: true, status: 200, url: res.finalUrl, text: res.html };
+      if (res?.status !== "redirect") return unread();
+      next = site(res.url);
+    }
+    return unread();
+  } catch (e) {
+    console.warn("transcript page unavailable", String(e?.name || "Error"));
+    return unread();
+  } finally {
+    for (const last of [releaseHosts, keepStreak, deskKeep]) {
+      try { await last(env, ctx); } catch (e) { console.warn("transcript page state unavailable", String(e?.name || "Error")); }
+    }
   }
 }

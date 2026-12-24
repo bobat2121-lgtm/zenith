@@ -943,6 +943,35 @@ test("terms: not watched while no enabled watch uses a transcript source; a fail
   assert.equal(host(env2).terms_sha, null);
 });
 
+test("EP-7: the text of the terms page is kept in pieces, and the one before it when it changes", async () => {
+  const env = newEnv({ termsNext: null }), kept = () => q(env, "SELECT key, value FROM earnings_state WHERE key LIKE 'terms_text:%' ORDER BY key");
+  const text = (which) => kept().filter((r) => r.key.startsWith(`terms_text:${which}:`)).sort((a, b) => a.key.split(":")[2] - b.key.split(":")[2]).map((r) => r.value).join("");
+  const long = (word) => TERMS_HTML.replace("only for tests.", `only for tests. ${word} \u{1F916}`.repeat(1500));
+  const read = async (body, week) => {
+    const at = T0 + week * 7 * DAY + week * MIN, f = stub({ ...SA_ROUTES, [TERMS]: { body } });
+    if (host(env)) env.DB.db.prepare("UPDATE earnings_hosts SET robots_at = ?, paused_until = NULL, pause_reason = NULL").run(iso(at)); else fresh(env);
+    await tick(env, f, at);
+    assert.deepEqual(f.urls(), [TERMS]);
+  };
+  await read(long("first"), 0);
+  const first = text("new");
+  assert.ok(first.includes("first") && first.length > 30_000 && kept().length > 8);
+  assert.ok(kept().every((r) => r.value.length <= 4000 && !/[\ud800-\udbff]$/.test(r.value)), "no piece over 4000 characters or ending in half a character");
+  assert.equal(text("old"), "");
+  // The same page: nothing is written anew. A Zenith that knew only the hash gets the text at its next weekly read.
+  await read(long("first"), 1);
+  assert.deepEqual([text("new"), text("old")], [first, ""]);
+  env.DB.db.prepare("DELETE FROM earnings_state WHERE key LIKE 'terms_text:%'").run();
+  await read(long("first"), 2);
+  assert.deepEqual([text("new"), text("old")], [first, ""]);
+  // Changed: both stand side by side; changed again and shorter: only the last two, no piece of an older one.
+  await read(long("second"), 3);
+  const second = text("new");
+  assert.ok(second.includes("second") && text("old") === first);
+  await read(TERMS_HTML, 4);
+  assert.deepEqual([text("old"), kept().filter((r) => r.key.startsWith("terms_text:new:")).length], [second, 1]);
+});
+
 // --- isolation --------------------------------------------------------------------------------------
 test("EP-8: a stored transcript never reaches doc_texts; the stage writes only earnings tables; dry ticks fetch nothing", async () => {
   const env = newEnv({ termsNext: null });
