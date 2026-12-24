@@ -155,6 +155,26 @@ test("requests the desk did not confirm: added by the check-in, each once, befor
   assert.equal(await copyAsks(env, "coverage", T0 + 3 * MIN), "wait", "with those four there are 12");
 });
 
+test("a request the desk missed is never taken for the one just before it, and one it counted too late to say so counts once", async () => {
+  const env = openFeed(T0), at = (min, ms) => T0 - min * MIN + ms;
+  // A redirect: the first request is confirmed, the slot for the second never reached the desk.
+  await slot(env, { now: at(50, 0) });
+  await done(env, "redirect", null, { now: at(50, 300) });
+  // The same, and the second was counted; only its answer got lost.
+  await slot(env, { now: at(40, 0) });
+  await done(env, "redirect", null, { now: at(40, 300) });
+  await slot(env, { now: at(40, 420) });
+  // The first of two was counted after the caller had stopped waiting, so the second was not asked for.
+  await slot(env, { now: at(30, 500) });
+  // No slot was given, and the answer to the end of the request got lost.
+  await done(env, "ok", null, { now: at(20, 700) });
+  const unconfirmed = [at(50, 400), at(40, 400), at(30, 0), at(30, 400), at(20, 0)].map(iso);
+  for (let i = 0; i < 2; i++) {
+    await here(env, { ...NONE, unconfirmed }, { now: T0 + i * MIN });
+    assert.deepEqual([50, 40, 30, 20].map((m) => requestsOf(env).filter((r) => Math.abs(Date.parse(r.at) - at(m, 0)) < MIN).length), [2, 2, 2, 1]);
+  }
+});
+
 test("the main Zenith heard only wait: after 30 minutes the copies stop, until it gets a slot; after 60 for an hour more", async () => {
   const waits = (min, now) => ({ ...NONE, waiting_since: iso(now - min * MIN) });
   const env = openFeed(T0);

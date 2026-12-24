@@ -158,13 +158,32 @@ test("a page that is listed and not ready, or gone, is read again at the next lo
 });
 
 test("a read that fails is no look: the address is asked again from the next half hour on, and it pauses nobody", async () => {
-  const w = world({ ...both, [LIST]: 500 }, { now: CALL + 49 * HOUR });
+  const w = world({ ...both, [LIST]: 500 }, { now: CALL + 47 * HOUR });
   assert.deepEqual(await w.ask(), { answer: "wait" });
-  assert.deepEqual(await w.at(CALL + 49 * HOUR + 25 * MIN).ask("a99"), { answer: "wait" }, "never the last look");
+  assert.deepEqual(await w.at(CALL + 47 * HOUR + 25 * MIN).ask("a99"), { answer: "wait" });
   assert.equal(w.asked.length, 1);
   assert.deepEqual([deskOf(w.env).own_paused_until, deskOf(w.env).coverage_mark_at], [null, null]);
   w.site[LIST] = both[LIST];
-  assert.equal((await w.at(CALL + 49.5 * HOUR).ask()).answer, "ready");
+  assert.equal((await w.at(CALL + 47.5 * HOUR).ask()).answer, "ready");
+});
+
+test("an address that goes on failing after the last look is asked again every 12 hours, and it is never said to be the last look", async () => {
+  for (const [bad, pages] of [[LIST, { ...both, [LIST]: 500 }], [PAGE, { ...both, [PAGE]: 500 }], [PAGE, { ...both, [PAGE]: { status: 302, to: "https://example.com/x" } }]]) {
+    const w = world(pages, { now: CALL + 35 * HOUR }), times = [];
+    for (let t = CALL + 35 * HOUR, n = 0; t <= CALL + 14 * DAY; t += 10 * MIN) {
+      const a = await w.at(t).ask();
+      assert.equal(a.answer, "wait");
+      const now = w.asked.filter((u) => u === bad).length;
+      if (now > n) times.push((t - CALL) / HOUR);
+      n = now;
+    }
+    const after = times.filter((h) => h >= 48);
+    assert.equal(after[0], 48, "the last look itself is not put off by a try just before it");
+    assert.ok(after.every((h, i) => !i || h - after[i - 1] >= 12), String(after));
+    assert.ok(after.length > 20 && after.length <= 25, String(after.length));
+    Object.assign(w.site, both);
+    assert.equal((await w.at(CALL + 14 * DAY + 12 * HOUR).runs()).answer, "ready");
+  }
 });
 
 test("no such list: said for 24 hours without asking again", async () => {

@@ -31,6 +31,7 @@ const REQUEST_MS = SA_POLICY.timeoutMs + 500; // a request starts only with this
 const OUT_MS = 2_000;                        // while another request is out: look again this soon, it may bring the same page
 const HOPS_MAX = 3;
 const NO_PAGE_MS = 24 * 3_600_000;
+const AFTER_LAST_MS = 12 * 3_600_000;        // between two tries of an address that still fails when the last look is over
 const GONE = ["http_404", "http_410"];
 export const ROBOTS_URL = `https://${SA_HOST}/robots.txt`;
 
@@ -126,11 +127,12 @@ function askOf(a) {
   return { slug, kind: a.priority, looks: looksOf(start, a.assumed === true), event: { period_key: a.period, release_at: `${a.release_date}T17:00:00Z` } };
 }
 
-// Is this address to be read (again)? After a read that failed only from the next half hour on.
+// Is this address to be read (again)? After a read that failed only from the next half hour on, and after the last look, which
+// is then still owed, only every 12 hours.
 function toRead(row, looks, now) {
   if (row?.status === "redirect") return true;
-  const good = Date.parse(row?.good_at ?? "") || 0;
-  return looks.some((t) => t > good && t <= now) && !(Date.parse(row?.read_at ?? "") >= halfHour(now));
+  const good = Date.parse(row?.good_at ?? "") || 0, tried = Date.parse(row?.read_at ?? "") || 0;
+  return looks.some((t) => t > good && t <= now) && (tried < looks.at(-1) ? tried < halfHour(now) : tried <= now - AFTER_LAST_MS);
 }
 // The answer when nothing is to be read: the next look, or that the last one is over.
 function notYet(row, looks, now, found) {

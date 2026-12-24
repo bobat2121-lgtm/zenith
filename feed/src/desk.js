@@ -33,7 +33,7 @@ export const HERE_MS = 15 * MIN;             // without a check-in for this long
 export const AFTER_GAP_MS = HOUR;            // and after it, or after the main Zenith went on alone, not for this long
 export const OWNER_WAITS_MS = 30 * MIN;      // the main Zenith heard only "wait" for this long: the copies stop first
 const ALONE_MS = HOUR;                       // and from here on it goes on by itself
-const SAME_MS = 2 * SEC;                     // two times this near are one request
+const LATE_SLOT_MS = 2 * SEC;                // how long after a caller asked for a slot the desk may still have counted it
 const KEEP_REQUESTS_MS = 2 * HOUR;
 export const KEEP_PAGES_MS = 3 * 24 * HOUR;
 
@@ -97,9 +97,14 @@ export const SQL = {
     ${whose}_pause_reason = CASE WHEN ${whose}_paused_until > ?5 THEN ${whose}_pause_reason ELSE ?6 END,
     ${whose}_paused_until = CASE WHEN ${whose}_paused_until > ?5 THEN ${whose}_paused_until ELSE ?5 END
    WHERE id = 1 AND step IS ?7 AND level IS ?8 AND level_at IS ?9`,
-  // ?1 [{ at, from, to }]: requests the desk did not hear of, each once
+  // ?1 [{ at, to }]: requests the desk did not confirm, each once. The desk has one already when it was told of the same time
+  // before, or when it counted the request after all and only its answer was lost: a row that never got its end, or that an end
+  // alone made. Such a row belongs to the last of these times before it. A request with a slot and an end is another one, however
+  // near: the requests of a redirect follow each other within a second.
   unconfirmed: `INSERT INTO desk_requests (at, ended_at, kind) SELECT json_extract(u.value, '$.at'), json_extract(u.value, '$.at'), 'owner' FROM json_each(?1) u
-   WHERE NOT EXISTS (SELECT 1 FROM desk_requests r WHERE r.kind = 'owner' AND r.at BETWEEN json_extract(u.value, '$.from') AND json_extract(u.value, '$.to'))`,
+   WHERE NOT EXISTS (SELECT 1 FROM desk_requests r WHERE r.kind = 'owner' AND (r.ended_at IS NULL OR r.ended_at = r.at)
+     AND r.at BETWEEN json_extract(u.value, '$.at') AND json_extract(u.value, '$.to')
+     AND NOT EXISTS (SELECT 1 FROM json_each(?1) v WHERE json_extract(v.value, '$.at') > json_extract(u.value, '$.at') AND json_extract(v.value, '$.at') <= r.at))`,
   // ?1 now ?2 pause ?3 reason ?4 waiting since ?5 HERE_MS ago ?6 ALONE_MS ago ?7 AFTER_GAP_MS from now
   here: `UPDATE desk SET here_at = ?1, owner_paused_until = ?2, owner_pause_reason = ?3, waiting_since = ?4,
     look_first = CASE WHEN ?2 > ?1 THEN 1 ELSE look_first END,
@@ -153,7 +158,7 @@ export const here = (env, report, { now = Date.now() } = {}) => guarded("desk he
   const until = isoOf(report?.paused_until), db = env.DB;
   const missed = (Array.isArray(report?.unconfirmed) ? report.unconfirmed : []).map(isoOf)
     .filter((at) => at && at <= iso(now) && at > iso(now - KEEP_REQUESTS_MS))
-    .map((at) => ({ at, from: iso(Date.parse(at) - SAME_MS), to: iso(Date.parse(at) + SAME_MS) }));
+    .map((at) => ({ at, to: iso(Date.parse(at) + LATE_SLOT_MS) }));
   // In one transaction, so the check-in that lets the copies go on never stands without the requests it brought.
   const res = await db.batch([
     db.prepare(SQL.unconfirmed).bind(JSON.stringify(missed)),
