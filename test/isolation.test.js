@@ -19,6 +19,7 @@ import {
   COPIES, OWN, SHARED_TITLE, act, addNews, buildPair, changedTables, codeFor, crossed, day, feedRowsOf, freshWorker, gradeAll, issue, itemOf, keyOf, label, look, makePair, mark, marksIn, missing, notRefused,
   otherOf, pushesOf, runCopy, settle, signIn, snapshot, tableNames, tokensOf,
 } from "./helpers/isolation.js";
+import { summaryDay, w as earningsWord, wordsOf } from "./helpers/earnings-copies.js";
 import { POOL_SQL, poolDb, realPoolSql } from "./stubs/pool.js";
 
 
@@ -27,13 +28,14 @@ let built, pair;
 const changedBy = { a00: null, a99: null };
 before(async () => {
   built = await buildPair();
-  pair = await makePair(built, { env: Object.fromEntries(COPIES.map((c) => [c, { ASK_EXTEND: "on" }])) });
+  pair = await makePair(built, { env: Object.fromEntries(COPIES.map((c) => [c, { ASK_EXTEND: "on", EARNINGS: "summarize" }])) });
   for (const copy of COPIES) await settle(pair[copy], pair);
   addNews(pair);
   // One copy's whole day, then the other's, each watched from the other side.
   for (const copy of COPIES) {
     const other = otherOf(copy), was = snapshot(pair[other].dbs), feed = feedRowsOf(pair, other);
     await day(pair[copy], pair);
+    await summaryDay(pair[copy], pair);
     changedBy[copy] = [...changedTables(was, snapshot(pair[other].dbs)), ...(feedRowsOf(pair, other) === feed ? [] : ["the feed's rows"])];
   }
 });
@@ -48,13 +50,14 @@ async function freshPair() {
 
 // Every table of a copy. A new table belongs in one of these lists: written, when the day above puts a row in it, or not
 // written, with what does. All of them are compared and searched, whichever list they are in.
-const WRITTEN = ["core.added_sources", "core.ask_events", "core.ask_extend", "core.ask_requests", "core.ask_tested", "core.ask_texts", "core.ask_words", "core.audit_log", "core.aux_feedback", "core.aux_grades", "core.aux_items", "core.claim_inputs", "core.copy_identity", "core.feedback",
+const WRITTEN = ["core.added_sources", "core.ask_events", "core.ask_extend", "core.ask_requests", "core.ask_tested", "core.ask_texts", "core.ask_words", "core.audit_log", "core.aux_feedback", "core.aux_grades", "core.aux_items", "core.claim_inputs", "core.copy_identity",
+  "core.earnings_actions", "core.earnings_candidates", "core.earnings_claims", "core.earnings_event_items", "core.earnings_events", "core.earnings_fires", "core.earnings_state", "core.earnings_summaries",
+  "core.earnings_texts", "core.earnings_watch", "core.feedback",
   "core.grade_stamps", "core.grader_reads", "core.grades", "core.items", "core.kept_rules", "core.label_removals", "core.ledger_texts", "core.meta", "core.portal_codes", "core.portal_tries", "core.portal_views",
   "core.push_alert_sends", "core.push_alerts", "core.push_prefs", "core.push_subs", "core.push_tests", "core.rule_manifests", "core.rule_reads", "core.run_facts", "core.runs", "core.source_holders", "core.source_prefs", "core.universes",
   "mirror.copy_identity", "mirror.items", "mirror.mirror_meta", "mirror.mirror_sources", "mirror.source_state"];
 const NOT_WRITTEN = {
-  "off in a copy": ["compare_alerts", "compare_arms", "compare_checks", "compare_live", "compare_seen", "compare_watches", "earnings_actions", "earnings_candidates", "earnings_claims",
-    "earnings_event_items", "earnings_events", "earnings_fires", "earnings_hosts", "earnings_state", "earnings_summaries", "earnings_texts", "earnings_watch", "entity_map", "expansion_candidates",
+  "off in a copy": ["compare_alerts", "compare_arms", "compare_checks", "compare_live", "compare_seen", "compare_watches", "earnings_hosts", "entity_map", "expansion_candidates",
     "grade_checks", "grader_fires", "ground_submits", "item_entities", "more_reads", "portal_pairings", "recommendations", "deliveries", "reports", "feed_probes"].map((t) => `core.${t}`),
   "an administrator's routes": ["answer_key", "entities", "entity_edges", "entity_ids", "golden_docs", "golden_items", "item_noise", "lesson_arms", "logos", "raise_examples", "recall_events",
     "registry_overrides", "registry_snapshots", "replay_checks", "replay_grade_prints", "replay_grades", "replay_ground_arms", "replay_ground_items", "replay_items", "replay_prints", "replay_queue",
@@ -84,6 +87,11 @@ test("proof 2: no word of one copy is in the other's tables, pages, answers, ale
   for (const copy of COPIES) {
     assert.deepEqual(await missing(pair, pair[copy]), [], `${copy} holds each of its own words, so the search can find one`);
     assert.deepEqual(await crossed(pair, pair[copy]), [], copy);
+    // The words of the earnings cards, which hold letters only: a digit in a card is a figure.
+    const { heard } = pair[copy], said = heard.answers.map((a) => a.text).join("\n");
+    for (const place of ["card", "note", "paste"]) assert.ok(said.includes(earningsWord(copy, place)), `${copy} shows its own ${place}`);
+    assert.deepEqual(wordsOf(otherOf(copy), [said, JSON.stringify(snapshot(pair[copy].dbs)), ...heard.lines, ...heard.sent.map((x) => `${x.url} ${typeof x.body === "string" ? x.body : ""}`)].join("\n")), [], copy);
+    assert.deepEqual(wordsOf(copy, heard.lines.join("\n")), [], "and no log line holds its own");
     const pushes = await pushesOf(pair, pair[copy]);
     assert.ok(pushes.length >= 5 && pushes.every((p) => p.to === copy), `${copy}: its alerts go to its own phone`);
     assert.ok(pushes.some((p) => p.payload.body.includes(mark(copy, "headline"))), "and carry its own headline");
