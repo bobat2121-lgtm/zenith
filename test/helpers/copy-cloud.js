@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { buildCopy } from "../../scripts/copy/build.mjs";
 import { REPO } from "../../scripts/copy/common.mjs";
 import { FEED_DB } from "../../scripts/feed/deploy.mjs";
+import { earningsAdmin, earningsAdminRoute } from "../../worker/src/earnings-admin.js";
 import { FakeD1 } from "./worker-env.js";
 import { copyFolder, editJson, tempDir, varsOf, worktreeFiles } from "./copies.js";
 
@@ -24,9 +25,10 @@ export const uuid = (n) => `11111111-2222-4333-8444-${String(n).padStart(12, "0"
 
 // Cloudflare and Wrangler in memory. faults: { name of a command: result or function } to break one. c.live is the running
 // version of the Worker that was deployed last, c.lives each one's; c.services: { name: bindings } of Workers that were
-// there before, c.feeds the deploys of zenith-feed among them; c.ops counts the deploys of zenith-ops.
+// there before, c.feeds the deploys of zenith-feed among them; c.ops counts the deploys of zenith-ops. c.fetch is the running
+// Worker over HTTP: /health and, for its admin token, the real earnings admin route on its database; c.asked: what that was asked.
 export function cloud({ faults = {} } = {}) {
-  const c = { dbs: new Map(), versions: [], lives: {}, services: {}, secrets: {}, calls: [], uploads: 0, triggers: 0, ops: 0, feeds: 0,
+  const c = { dbs: new Map(), versions: [], lives: {}, services: {}, secrets: {}, calls: [], asked: [], uploads: 0, triggers: 0, ops: 0, feeds: 0,
     get live() { return c.lives[c.versions.at(-1)?.worker] ?? null; }, set live(id) { c.lives[c.versions.at(-1).worker] = id; } };
   let n = 0;
   const ok = (v) => ({ status: 0, stdout: typeof v === "string" ? v : JSON.stringify(v), stderr: "" });
@@ -99,9 +101,16 @@ export function cloud({ faults = {} } = {}) {
     const r = typeof f === "function" ? f(args, cwd, c) : f;
     return r ?? c.handlers[name](args, cwd);
   };
-  c.fetch = async (url) => {
-    if (!String(url).endsWith("/health")) throw new Error("only /health");
+  c.fetch = async (url, init = {}) => {
+    const u = new URL(url), admin = u.pathname === "/v1/admin/earnings";
+    if (u.pathname !== "/health" && !admin) throw new Error("only /health and the earnings admin route");
     const v = c.versions.find((x) => x.id === c.lives[new URL(url).hostname.split(".")[0]]) ?? c.versions.find((x) => x.id === c.live);
+    if (admin) {
+      if (init.headers?.authorization !== `Bearer ${v.secrets.ADMIN_TOKEN}`) return new Response("{}", { status: 401 });
+      const env = { ...v.vars, DB: c.dbs.get(`zenith-${v.vars.COPY_ID}-db`).db }, body = init.body ? JSON.parse(init.body) : null;
+      c.asked.push(body ?? { get: u.search });
+      return body ? earningsAdmin(env, body) : earningsAdminRoute(env, u);
+    }
     return new Response(JSON.stringify({ ok: true, rubric_version: v.rubric }), { headers: { "x-zenith-copy": v.vars.WORKER_NAME, "content-type": "application/json" } });
   };
   c.names = () => c.calls.map(({ cmd }) => nameOf(cmd));

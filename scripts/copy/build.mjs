@@ -7,6 +7,9 @@
 //     --empty    a copy with no rubric and no source yet: it starts, shows empty pages and refuses to grade. It is
 //                asked for by name, because a wrong folder must never put an empty copy over a working one.
 //
+// It stops when a database number in copy.json, or a sheet, is another copy's: both come from a copied folder. The build
+// would hold another analyst's research, or write into their databases until a later check saw it.
+//
 // What goes in from the commit: worker/, scripts/, rubric-template/ and package.json. The main Zenith's rubric,
 // registry, catalog, generated modules and config stay out: the folder where an analyst's research runs must not hold
 // them, and a company both cover must not bring the main one's rivals or sheet along.
@@ -15,7 +18,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeF
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { buildSources, keyAccountsOf } from "./gen-sources.mjs";
-import { REPO, Stop, checkSwitches, copyVars, fence, fillConfig, jsonText, listFiles, mainValues, openCopy, parseArgs, runScript, sha256 } from "./common.mjs";
+import { REPO, Stop, checkSwitches, copiesBeside, copyVars, fence, fillConfig, jsonText, listFiles, mainValues, openCopy, parseArgs, runScript, sha256 } from "./common.mjs";
 
 // The files a build takes from the commit, and those it makes itself instead.
 const EXPORTED = /^(?:worker|scripts|rubric-template)\/|^package\.json$/;
@@ -98,6 +101,17 @@ function runBuilder(tree, script, flags = []) {
   throw new Stop(`${script} refused the rubric (exit code ${r.status}):\n  ${(said.length ? said : lines.slice(-8)).join("\n  ")}`);
 }
 
+// Stops on a database number that another copy's copy.json also has, or a sheet that is byte for byte another copy's. Only
+// hashes of the sheets are compared, and the refusal names this copy's file and never whose the other one is.
+function requireOwnParts({ copy, folder, config }) {
+  const sheets = (dir) => { const at = join(dir, "rubric", "companies"); return existsSync(at) ? Object.entries(listFiles(at)).map(([name, path]) => [name, sha256(readFileSync(path))]) : []; };
+  const others = copiesBeside({ copy, folder });
+  const ids = new Set(others.flatMap((o) => [o.config.core_db_id, o.config.mirror_db_id]).filter(Boolean));
+  for (const k of ["core_db_id", "mirror_db_id"]) if (ids.has(config[k])) throw new Stop(`copy.json: ${k} is a database of another copy: every copy has its own two`);
+  const theirs = new Set(others.flatMap((o) => sheets(o.folder)).map(([, hash]) => hash));
+  for (const [name, hash] of sheets(folder)) if (theirs.has(hash)) throw new Stop(`rubric/companies/${name} is byte for byte a sheet of another copy: every analyst has their own`);
+}
+
 // opened: openCopy's answer. files: { path: Buffer } of the commit (commitFiles), worker/wrangler.toml included.
 // -> { manifest, notes }. Nothing in the result holds a time, a path or a machine name.
 export async function buildCopy(opened, { files, commit, empty = false }) {
@@ -109,6 +123,8 @@ export async function buildCopy(opened, { files, commit, empty = false }) {
   const hasRubric = existsSync(join(folder, "rubric"));
   if (empty && hasRubric) throw new Stop("--empty, but the folder has a rubric/: leave the flag out, or the copy would lose its rubric");
   if (!empty && !hasRubric) throw new Stop("no rubric/ folder. A copy without a rubric is built only with --empty");
+
+  requireOwnParts(opened);
 
   const text = (path) => { if (!files[path]) throw new Stop(`this commit has no ${path}`); return files[path].toString("utf8"); };
   const list = JSON.parse(text("worker/copy-switches.json"));

@@ -13,7 +13,8 @@
 //      additions, removals and sources that came back. Just before and just after, sources the copy had added by itself and
 //      that are now on the list are settled in the copy (added.mjs);
 //   5. smoke.mjs's checks, until they pass or eight minutes are over;
-//   6. the set that was built is kept as the new last good one, and one line goes into publishes.jsonl.
+//   6. while EARNINGS is on, the companies whose results are watched (earnings-watch.mjs), when anything changed;
+//   7. the set that was built is kept as the new last good one, and one line goes into publishes.jsonl.
 // After a failure, put it right and run it again with the same words: each step takes up what is there. The way back for the
 // running copy is rollback.mjs; the lists of any earlier set are in packs/<time>/from/.
 // A paused copy (add-analyst.mjs) is built, deployed and checked in the same way. Its sources are only checked against the
@@ -30,7 +31,9 @@ import { requireFeedOpen } from "../feed/deploy.mjs";
 import { readDeploys } from "./rollback.mjs";
 import { NEWS_MONITOR, admitToPool } from "./pool.mjs";
 import { liveListed, muteListed } from "./added.mjs";
+import { putWatch } from "./earnings-watch.mjs";
 import { smokeCopy, smokeUntil } from "./smoke.mjs";
+import { earningsOn } from "../../worker/src/earnings-mode.js";
 
 export const SMOKE_MINUTES = 8;
 const IN = { from: " in the last good set", lists: " in out/lists" };
@@ -48,7 +51,7 @@ export function setOf(dir) {
     if (r.list === "covered") { company.set(r.ticker, who); put(`covered ${r.ticker}`, `covered company ${r.ticker} (${r.name})`, who); }
     else put(`other ${r.entity}`, `${r.list === "program" ? "program" : "other name"} ${r.name}`, who);
     put(`source ${key}`, `source of ${r.name}: ${r.endpoint || "SEC filings"}`, [...who, key]);
-    changes.set(`source ${key}`, { ...Object.fromEntries(["name", "ticker", "list", "status", "lane", "affects", "role", "terms"].map((f) => [f, r[f] ?? null])), insider_buys: r.insider_buys ?? 0 });
+    changes.set(`source ${key}`, { ...Object.fromEntries(["name", "ticker", "list", "status", "lane", "affects", "role", "terms", "transcript_listing"].map((f) => [f, r[f] ?? null])), insider_buys: r.insider_buys ?? 0 });
   }
   const of = (ticker) => company.get(ticker) ?? [ticker], rubric = join(dir, "rubric");
   const files = existsSync(rubric) ? listFiles(rubric) : {};
@@ -62,7 +65,9 @@ export function setOf(dir) {
   for (const [t, list] of Object.entries(accounts)) for (const a of list) put(`account ${t} ${a.name}`, `key account of ${t}: ${a.name}`, [...of(t), a.name]);
   for (const [t, list] of Object.entries(company_names)) for (const n of list) put(`company name ${t} ${n}`, `company name of ${t}: ${n}`, [...of(t), n]);
   for (const [t, list] of Object.entries(readJson(dir, "rubric/own-names.json", {}).names ?? {})) for (const n of list) put(`own name ${t} ${n.phrase}`, `own name of ${t}: ${n.phrase}`, [...of(t), n.phrase]);
-  for (const [k, v] of Object.entries(readJson(dir, "copy.json", {}).switches ?? {})) changes.set(`setting ${k}`, { value: v });
+  const { switches, transcripts } = readJson(dir, "copy.json", {});
+  for (const [k, v] of Object.entries(switches ?? {})) changes.set(`setting ${k}`, { value: v });
+  changes.set("setting transcripts", { value: transcripts === "none" ? "no source" : "from their sources" });
   return { items, changes };
 }
 const plainLabel = (s) => String(s).normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "_").replace(/^_+|_+$/g, "");
@@ -152,6 +157,9 @@ export async function publish(opened, io, { add = [], drop = [], ref = "HEAD", r
     liveListed(wranglerFor(opened, io), copy, listed, now());
   }
   if (!await smokeUntil(opened, io, { minutes: SMOKE_MINUTES, ask })) throw new Stop(`${copy} runs the new version, and a check fails. Run this again, or go back: rollback.mjs --copy=${copy}`);
+
+  // Before the set counts as good: a list that was not taken is then still a change for the next run.
+  if (earningsOn(config.switches) && diff.added.length + diff.dropped.length + diff.changed.length) await putWatch(opened, io);
 
   const name = savePack(opened, now());
   const texts = (list) => list.map((i) => i.text);

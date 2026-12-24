@@ -36,7 +36,7 @@
   {"name": "EARNINGS_FIRE_URL", "kind": "secret", "owner_default": null, "copy_value": null},
   {"name": "EARNINGS_MS", "kind": "var", "owner_default": "12000", "copy_value": "50000"},
   {"name": "EARNINGS_RETRY_MIN", "kind": "var", "owner_default": "0", "copy_value": "60"},
-  {"name": "EARNINGS_TOKEN", "kind": "secret", "owner_default": null, "copy_value": null},
+  {"name": "EARNINGS_TOKEN", "kind": "secret", "owner_default": null, "copy_value": "made"},
   {"name": "ENTITY_TAGS", "kind": "var", "owner_default": "off", "copy_value": "off"},
   {"name": "ENTITY_TAG_BATCH", "kind": "var", "owner_default": "200", "copy_value": null},
   {"name": "FACTS_ASK", "kind": "var", "owner_default": "off", "copy_value": null},

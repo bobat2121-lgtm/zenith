@@ -7,8 +7,8 @@
 //      already there is this copy's own;
 //   2. into copy.json: the random name of its Worker and the switches that a new copy starts with, then two databases by
 //      their ids, then the address;
-//   3. five tokens and the keys of its phone alerts, made here and never printed (a token file from before the fifth
-//      gains it). The grader's environment for this copy is then complete, and its two lines that are no secret are printed.
+//   3. six tokens and the keys of its phone alerts, made here and never printed (a token file from before the fifth or
+//      the sixth gains what is missing; the deploy below then carries it to a copy that runs already). The grader's environment for this copy is then complete, and its two lines that are no secret are printed.
 // Deploy:
 //   4. the build (build.mjs);
 //   5. both databases migrated, then sealed as this copy's;
@@ -81,7 +81,7 @@ export function checkOwnTokens(opened, wrangler) {
   if (!mine) return;
   for (const other of copiesBeside(opened)) {
     const theirs = new Set(tokenHashes(other.folder, `${other.copy}/${SECRETS}`));
-    if (mine.some((h) => theirs.has(h))) throw new Stop(`${SECRETS} holds a token of ${other.copy}: every copy has its own five. If this folder was copied from ${other.copy}'s, delete ${SECRETS} and ${PUSH_KEYS} here`);
+    if (mine.some((h) => theirs.has(h))) throw new Stop(`${SECRETS} holds a token of ${other.copy}: every copy has its own six. If this folder was copied from ${other.copy}'s, delete ${SECRETS} and ${PUSH_KEYS} here`);
   }
   if (!(config.core_db_id && config.mirror_db_id) && (!config.worker || liveVersion(wrangler, config) === null)) throw new Stop(`${SECRETS} is there, but copy.json has no database ids and ${copy} was never deployed: the file is not this copy's, so delete it and ${PUSH_KEYS}`);
 }
@@ -100,12 +100,12 @@ export async function prepare(opened, io) {
   if (!io.apply) { if (!config.worker) io.log("  (make the Worker's name)"); }
   else if (makeWorkerName(opened)) io.log(`the Worker's name: ${workerName(config)}`);
   databases(opened, wrangler, io.log);
-  if (!io.apply) { io.log("  (the address into copy.json; five tokens and the alert keys, each made once)"); return 0; }
+  if (!io.apply) { io.log("  (the address into copy.json; six tokens and the alert keys, each made once)"); return 0; }
 
   const origin = `https://${workerName(config)}.${account}`;
   if (config.origin !== origin) { config.origin = origin; saveConfig(opened); }
   const { made, added } = makeTokens(folder);
-  io.log(made ? "five tokens made" : added ? "the fifth token made, the four kept" : "the tokens were already made");
+  io.log(made ? "six tokens made" : added.length ? `${added.join(" and ")} made, the others kept` : "the tokens were already made");
   io.log(await makePushKeys(folder) ? "the alert keys made" : "the alert keys were already made");
   io.log(`the environment of ${copy}'s grader, beside its GRADER_TOKEN from ${SECRETS}:`);
   for (const [k, v] of Object.entries(graderEnv(config))) io.log(`${k}=${v}`);

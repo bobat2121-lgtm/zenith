@@ -1,7 +1,10 @@
 // One list of sources in, everything a private copy of Zenith needs out. The list is the copy folder's sources.json:
-// { "rows": [{ name, entity, ticker, list, status, lane, adapter, endpoint, config, affects, role, terms, insider_buys }] }.
+// { "rows": [{ name, entity, ticker, list, status, lane, adapter, endpoint, config, affects, role, terms, insider_buys,
+// transcript_listing }] }.
 // insider_buys (0 or 1, may be left out: 0) is for a covered company's SEC row: 1 keeps its insiders' open-market
 // purchases, which the pool drops otherwise. resolve-names.mjs sets it.
+// transcript_listing ("<exchange>/<TICKER>", such as tsx/TST, may be left out) is for a public company whose home listing is
+// abroad: its calls' transcripts are found there. One row of the company is enough; earnings-watch.mjs reads it.
 //   buildSources  ->  the rows for the source pool, the copy's subscriptions, the five catalog files its Worker
 //                     imports, and the rivals map. Company, status, role and covered names come straight from each
 //                     row and never from words in a key, and a row that cannot be used stops the build: no row is
@@ -22,9 +25,10 @@ import { openCopy, parseArgs, runScript, Stop, jsonText } from "./common.mjs";
 export const LISTS = ["covered", "aux", "program"];
 export const STATUSES = ["public", "private", "program", "media"];
 export const ADAPTERS = ["edgar", "rss", "wp_json", "html"];
-const FIELDS = ["name", "entity", "ticker", "list", "status", "lane", "adapter", "endpoint", "config", "affects", "role", "terms", "insider_buys"];
+const FIELDS = ["name", "entity", "ticker", "list", "status", "lane", "adapter", "endpoint", "config", "affects", "role", "terms", "insider_buys", "transcript_listing"];
 const ENTITY = /^[a-z][a-z0-9_]{1,63}$/;
 const TICKER = /^[A-Z0-9][A-Z0-9.]{0,9}$/;
+const LISTING = /^[a-z]{2,8}\/[A-Z0-9][A-Z0-9.-]{0,11}$/;
 export const HISTORY_DAYS = 14;
 
 const isText = (v) => typeof v === "string" && v.trim() !== "";
@@ -49,9 +53,11 @@ function rowProblems(row) {
   if (row.role != null && !ROLES.includes(row.role)) out.push(`role must be one of ${ROLES.join(", ")}, or null`);
   if (row.terms != null && !(Array.isArray(row.terms) && row.terms.length && row.terms.every(isText))) out.push("terms must be a list of words, or null");
   if (row.insider_buys !== undefined && ![0, 1].includes(row.insider_buys)) out.push("insider_buys must be 0 or 1");
+  if (row.transcript_listing != null && !LISTING.test(row.transcript_listing)) out.push("transcript_listing must be <exchange>/<TICKER>, such as tsx/TST");
   if (out.length) return out;
 
   if (row.insider_buys !== undefined && !(row.list === "covered" && row.adapter === "edgar")) out.push("insider_buys is for a covered company's SEC row only");
+  if (row.transcript_listing != null && (row.status !== "public" || row.list === "program")) out.push("transcript_listing is for a public company only");
   if (row.lane === "covered_sec" && row.adapter !== "edgar") out.push("lane covered_sec is for SEC rows only");
   if (row.list === "covered") {
     if (!row.ticker) out.push("is on the covered list with no ticker");
@@ -78,7 +84,7 @@ export function buildSources({ copy, rows, keyAccounts = {}, start = null, befor
   // The companies of the covered list, by their key, for the rows beside them.
   const coveredEntities = new Set(rows.filter((r) => r?.list === "covered" && isText(r.entity)).map((r) => r.entity));
   const list = [];
-  const keys = new Map(), names = new Map();
+  const keys = new Map(), names = new Map(), listings = new Map();
   rows.forEach((row, i) => {
     const own = rowProblems(row);
     own.forEach((p) => say(i, p));
@@ -98,6 +104,11 @@ export function buildSources({ copy, rows, keyAccounts = {}, start = null, befor
     const known = names.get(row.entity);
     if (known && known.name !== row.name) say(i, `calls ${row.entity} "${row.name}", and row ${known.i + 1} calls it "${known.name}"`);
     else if (!known) names.set(row.entity, { name: row.name, i });
+    if (row.transcript_listing != null) {
+      const first = listings.get(row.entity);
+      if (first && first.at !== row.transcript_listing) say(i, `gives ${row.entity} the listing ${row.transcript_listing}, and row ${first.i + 1} gives ${first.at}`);
+      else if (!first) listings.set(row.entity, { at: row.transcript_listing, i });
+    }
     list.push({ ...row, key, endpoint, config, role: row.role ?? (row.list === "program" && row.affects.length ? "program" : null) });
   });
   if (problems.length) throw new Stop(`sources.json has ${problems.length} problem${problems.length === 1 ? "" : "s"}:\n  ${problems.join("\n  ")}`);

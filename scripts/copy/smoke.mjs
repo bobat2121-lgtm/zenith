@@ -144,7 +144,7 @@ export async function smokeCopy({ copy, folder, config, sources }, io, { url = n
   if (!isOwnAddress(origin, worker)) throw new Stop(`${url ? "--url" : "copy.json's origin"} is not ${copy}'s address: it must be https://${worker}.<...>, or http://localhost`);
   const read = (f) => { try { return JSON.parse(readFileSync(join(folder, f), "utf8")); } catch { throw new Stop(`${f} is missing or not valid JSON`); } };
   const secrets = read("secrets.local.json");
-  if (TOKENS.some((t) => typeof secrets[t] !== "string")) throw new Stop("secrets.local.json does not hold the copy's five tokens (create.mjs adds a missing fifth)");
+  if (TOKENS.some((t) => typeof secrets[t] !== "string")) throw new Stop("secrets.local.json does not hold the copy's six tokens (create.mjs adds a missing one)");
   const manifest = read(join("out", "manifest.json"));
   const tickers = manifest.rubric_version === "none" ? [] : [...new Set((sources ?? []).filter((r) => r.list === "covered").map((r) => r.ticker))].sort();
   return smoke({ worker, origin, secrets, manifest, tickers, paused: Boolean(config.paused), early: config.switches.GRADER_FIRE === "on", fetch: io.fetch });

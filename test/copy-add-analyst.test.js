@@ -3,6 +3,7 @@
 // Wrangler, with made-up time; nothing here reaches a network.
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { REPO, TEST_COPIES, freeMinute, jsonText, openCopy } from "../scripts/copy/common.mjs";
@@ -234,7 +235,7 @@ test("from grading: a graded item, early starts with both secrets, then ten clea
 test("a test copy: no early starts, its alarms go off between two tests and on again after a graded run; a99 stays quiet", async () => {
   const o = place("a00");
   await o.go();
-  assert.ok(!o.lines.some((l) => /secret put/.test(l)));
+  assert.deepEqual(o.lines.filter((l) => /secret put/.test(l)).map((l) => / put (\S+)/.exec(l)[1]), ["EARNINGS_FIRE_URL", "EARNINGS_FIRE_TOKEN"], "its cards are started, its grader is not");
   o.grade("2026-12-19T23:50:00Z");
   o.alarm("no_answer", 0);
   const versions = o.c.versions.length;
@@ -259,6 +260,65 @@ test("a test copy: no early starts, its alarms go off between two tests and on a
   const b = place("a99");
   assert.match((await b.go()).at(-1), /^a99 has no grader/);
   await assert.rejects(b.go("grading"), /a99 has no grader/);
+});
+
+// What the running Worker writes when it starts a session for a card, and when a session takes one.
+const fire = (o, at, outcome = "sent", gen = 1) => o.c.dbs.get(`zenith-${o.copy}-db`).db.exec(`INSERT INTO earnings_fires (event_id, stage, gen, attempt, reason, at, outcome) VALUES (1, 'full', ${gen}, 1, 'release', '${at}', '${outcome}')`);
+const take = (o, at, actor = "earnings") => o.c.dbs.get(`zenith-${o.copy}-db`).db.exec(`INSERT INTO earnings_claims (event_id, stage, claim_id, actor, at, lease_until, text_ids_json) VALUES (1, 'full', '${randomUUID()}', '${actor}', '${at}', '${at}', '[]')`);
+const iso = (o, min = 0) => new Date(o.time + min * 60_000).toISOString();
+
+test("from earnings: the watch list, looking for results, both start secrets, cards, and a first start that this copy answered", async () => {
+  const o = place();
+  await assert.rejects(o.go("earnings"), /a07 is not finished: run this without --from first/);
+  const made = await o.go(), { worker, origin } = o.config();
+  for (const l of [`  1. an environment earnings-a07: ZENITH_COPY=${worker}, ZENITH_API=${origin}; network Limited to that address; its network secret is EARNINGS_TOKEN from secrets.local.json`,
+    `    npx wrangler@4.169.1 secret put EARNINGS_FIRE_URL --name ${worker}`, `    npx wrangler@4.169.1 secret put EARNINGS_FIRE_TOKEN --name ${worker}`]) assert.ok(made.includes(l), l);
+  assert.ok(made.some((l) => l.endsWith("--from=earnings --apply")));
+  assert.equal(o.c.versions.at(-1).vars.EARNINGS, "off", "nothing of it runs until it is asked for");
+
+  o.c.secrets.EARNINGS_FIRE_URL = "x";
+  o.time += 60_000;
+  await assert.rejects(o.go("earnings"), /EARNINGS_FIRE_TOKEN is not set yet: the owner runs the lines above/);
+  assert.ok(o.lines.some((l) => l.startsWith("  2. a routine earnings-a07 on it, twice a day")) && !o.lines.some((l) => /put EARNINGS_FIRE_URL/.test(l)));
+  assert.deepEqual([o.c.versions.at(-1).vars.EARNINGS, o.c.versions.length, o.steps().slice(-2)], ["detect", 2, ["earnings companies", "earnings detect"]]);
+  const watched = () => o.c.dbs.get("zenith-a07-db").db.rows("SELECT subject FROM earnings_watch WHERE enabled = 1 ORDER BY id").map((r) => r.subject);
+  assert.deepEqual(watched(), ["TST", "TSX", "digit_robotics", "example_port"]);
+
+  o.c.secrets.EARNINGS_FIRE_TOKEN = "x";
+  await assert.rejects(o.go("earnings"), /cards are on, and no start was sent yet: one goes out when a company of the list has reported/);
+  assert.deepEqual([o.lines[0], o.c.versions.at(-1).vars.EARNINGS, o.config().switches.EARNINGS], ["a07: goes on after detect", "summarize", "summarize"]);
+  fire(o, iso(o), "auth");
+  await assert.rejects(o.go("earnings"), /no start went through \(auth\): set EARNINGS_FIRE_URL and EARNINGS_FIRE_TOKEN again/);
+  // A start that another routine got: nobody here takes the card, and a card taken by hand is no answer.
+  const sent = iso(o);
+  fire(o, sent, "sent", 2); take(o, iso(o, 1), "admin");
+  await assert.rejects(o.go("earnings"), new RegExp(`a start was sent at ${sent} and no session took a card of a07\\. Look at the routine earnings-a07: .*another routine's address`));
+  o.onSleep = () => { o.onSleep = null; take(o, iso(o)); };
+  const versions = o.c.versions.length;
+  await o.go("earnings");
+  assert.deepEqual([o.lines[0], o.c.versions.length, o.steps().at(-1)], ["a07: goes on after summarize", versions, "earnings done"]);
+  assert.match(o.lines.at(-1), /^a07 writes earnings cards\. To stop it: EARNINGS "off" under switches in copy\.json, then publish\.mjs$/);
+  assert.equal((await o.go("earnings"))[0], "a07: every step was done before");
+
+  // Switched off, it is gone through again, and a run that is half way goes on.
+  editJson(join(o.folder, "copy.json"), (j) => { j.switches.EARNINGS = "off"; });
+  delete o.c.secrets.EARNINGS_FIRE_URL;
+  await assert.rejects(o.go("earnings"), /EARNINGS_FIRE_URL is not set yet/);
+  assert.equal(o.lines[0], "1 of 5  companies: the companies whose results are watched");
+  o.c.secrets.EARNINGS_FIRE_URL = "x";
+  await assert.rejects(o.go("earnings"), /no start was sent yet/, "the starts of last time do not count");
+  assert.equal(o.lines[0], "a07: goes on after detect");
+});
+
+test("from earnings: a99 has no routine, so nothing is asked of the owner; a paused copy is started first", async () => {
+  const o = place("a99");
+  assert.ok((await o.go()).some((l) => l.endsWith("--from=earnings --apply")) && !o.lines.some((l) => /secret put/.test(l)));
+  await o.go("earnings");
+  assert.deepEqual([o.c.versions.at(-1).vars.EARNINGS, o.steps().at(-1)], ["summarize", "earnings done"]);
+  assert.equal(o.lines.filter((l) => l === "a99 has no earnings routine: nothing is started for it").length, 2);
+  const b = place();
+  await b.go("paused");
+  await assert.rejects(b.go("earnings"), /a07 is paused: start it first, with --from=live/);
 });
 
 test("an analyst's copy waits while the feed serves the test copies only; a new folder takes a free tick minute", async () => {
@@ -298,6 +358,6 @@ test("a changed feed: what the feed's own deploy sets is what both commands ask;
 
 test("the command's words", async () => {
   const o = place(), io = { log() {}, run: () => assert.fail("ran") }, args = ["--copy=a07", `--folder=${o.folder}`];
-  for (const [more, re] of [[["--from=start"], /--from is live or grading/], [["--alarms=on"], /--from=grading turns them on/], [["--paused", "--from=live"], /one each/], [["--alarms=off"], /not made yet/]]) await assert.rejects(main([...args, ...more], io), re);
+  for (const [more, re] of [[["--from=start"], /--from is live, grading or earnings/], [["--alarms=on"], /--from=grading turns them on/], [["--paused", "--from=live"], /one each/], [["--alarms=off"], /not made yet/]]) await assert.rejects(main([...args, ...more], io), re);
   assert.equal(await main(args, io), 0);
 });
