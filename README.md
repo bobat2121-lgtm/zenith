@@ -198,6 +198,7 @@ Every script needs `--copy=<id>` and `--folder=<dir>` and has no default for eit
 - **A paused copy** is made, deployed and checked, and nobody uses it yet: `add-analyst.mjs --paused --apply`. `copy.json` then says `"paused": true`. No collecting: its sources are only checked against the pool, and neither the pool nor the feed holds a row of it, so the feed refuses it, which is what `smoke.mjs` wants of it. No grading: `GRADER_FIRE` is `off`, no item comes in, and `--from=grading` refuses; if its routine exists, its schedule stays off by hand. No alarms: its row in `ops_targets` is `off`. No sign-in: `code.mjs` makes no code. Changed lists go in with `publish.mjs` as always. `add-analyst.mjs --from=live --apply` starts it: the pool, the feed with the start dates of that moment, `paused` gone, the checks until the first news is in, alarms `dry`. No deploy is needed for that. A start that failed goes on with the same command, after a `publish.mjs` when the lists had to change. A copy that the pool already collects for cannot be paused. Then the owner turns the routine on, makes the codes, and `--from=grading` follows.
 - **Earnings cards in a copy.** `EARNINGS` is `off` in every new copy. `add-analyst.mjs --from=earnings --apply` turns them on, after the grading stage: the watch list, `EARNINGS` `detect` by one publish, the two start secrets (it stops and prints what is missing, with the environment and routine they belong to), `summarize` by one publish, and a look whether the first start was answered in this copy. A wrong address in `EARNINGS_FIRE_URL` starts another copy's routine, and nothing else says so. Until a company has reported there is no start: run it again then. `a99` has no routine and leaves those steps out. To stop the cards: `EARNINGS` `off` under `switches` in `copy.json`, then `publish.mjs`; the same command starts them again.
 - **Call transcripts** are found by a company's US ticker. One listed abroad has them under its home listing: write `"transcript_listing": "<exchange>/<TICKER>"` (such as `tsx/TST`) on one of its rows in `sources.json`, after a person has checked the listing on the company's own investor page. A company that `names.json` has as over the counter or without an exchange, or that has no US ticker, gets cards from its releases alone, and `earnings-watch.mjs` prints it each time until it has one.
+- **The cards of a copy.** `EARNINGS_CARD=seven_four` gives seven bullets for a covered company and four for another, with no topic bullet; unset is the main card. `EARNINGS_RETRY_MIN` (1 to 1440, unset is off) starts a stage that still has no card again that many minutes after its last start, one a tick and three an hour. `EARNINGS_MS` is the time the earnings stage may take. In a copy an auxiliary claim holds `focus`, the analyst's own context (`worker/src/earnings-focus.js`), or null.
 - **A copy from before the sixth token** (`EARNINGS_TOKEN`, the earnings routine's) cannot be published: the check after the deploy says that the secret is missing. Run `create.mjs --apply` once: it adds the token, keeps the others and deploys with all of them. Then `publish.mjs` as always.
 - The guard (`worker/src/copy-guard.js`, entry `worker/src/main.js`): a copy whose variable `COPY_ID`, bundle and two sealed `copy_identity` rows do not all name the same copy answers every request with 503 `copy_mismatch` and runs no tick. The main Zenith has no `COPY_ID` and an empty `copy_identity` table: one read per isolate, and a missing table, an error or a slow read never stops it.
 - The Worker's name is `zn-` and 12 random characters, made once by `create.mjs` and kept in `copy.json` as `worker`: it is the first word of a public address, and that address says neither which copy it is nor how to reach another. A copy's `GET /health` names the Worker, never the copy id, in the header `x-zenith-copy` (variable `WORKER_NAME`), and the scripts compare it with `copy.json`. The databases stay `zenith-<copy>-db` and `zenith-<copy>-news`.
@@ -266,6 +267,32 @@ any of it: with `FEED_PULL` unset there is no statement, request or log line.
   one the copy takes whole gets no words from the list. A run with either flag reads the live feed database even without
   `--apply`, so only the integrating session runs it.
 
+### Call transcripts, one count for everybody (`feed/`, `READER_DESK`)
+
+The call transcripts website sees one visitor. The main Zenith reads it itself, as before; the copies never do, apart from a link
+their analyst pasted. `zenith-feed` reads for them, each page once for whoever needs it, and holds one desk that counts every
+request of either reader. The main Zenith asks it through `READER_DESK` (entrypoint `ReaderDesk`: `slot`, `done`, `here`,
+`resume`), a copy through `FEED` (`transcript`, and `slot` and `done` for a pasted link).
+
+- **The limits** (`feed/src/desk.js`). While a copy's request lies in the last hour, all requests together stay at 15 in any 60
+  minutes. The copies get at most 7 of them, 10 seconds after any other request, and only while the main Zenith checks in every
+  15 minutes at the least; after a longer gap they wait an hour more. A block that either reader sees pauses both.
+- **The main Zenith never depends on it** (`worker/src/reader-desk.js`). No answer in 300 ms, or nothing but "wait" for an hour, and
+  it reads on within its own limits; a pause is always obeyed. Unbound, it reads as it did before the desk.
+- **What is kept** in `earnings_state`: in the main Zenith `desk` (both pauses, since when it waits, the requests the desk missed);
+  in a copy `reader` (since when the shared reader has been stopped or without the main Zenith) and `paste_at:<id>` (where a pasted
+  link had got to); `terms_text:new:<n>` and `terms_text:old:<n>` hold both texts when the site's terms changed.
+- **Two pauses.** `POST /v1/admin/earnings` with `host_resume` ends the main Zenith's own pause, and with `"desk": true` the
+  desk's; the answer's `pauses` shows what is left of both, and `GET ...?view=hosts` shows `desk` too. A link to this site
+  sent to Add news goes through the same door and count.
+- **The copies' reading is stopped by hand from the start.** `node scripts/feed/reader.mjs status` shows the desk; `pause` and
+  `resume` stop and start the copies' reading; `page --put <folder>` stores a made-up list and call page that only `a00` and
+  `a99` get, and `page --clear` removes them. Everything but `status` needs `--apply`, and `resume` is refused while a made-up
+  page is left.
+- **Deploy.** Migration `0003_transcripts.sql` adds `transcript_pages`, `desk_requests` and `desk` to `zenith-feed-db`, before
+  the feed that reads them. The feed bundles some files of `worker/src/`: a change in one of them is a change of the feed, which
+  is then deployed again.
+
 ### Alarms about Zenith itself (`ops/`)
 
 A small private Worker, `zenith-ops`, asks every Zenith each five minutes how it is doing and sends an alarm to the main
@@ -279,6 +306,11 @@ Zenith's phones when one needs a look. It has no public address (`fetch` answers
 - **Alarms** (`ops/src/rules.js`, limits included): items wait and nothing was graded for 80 minutes (an hourly grader that
   starts late stays under it), one of the two lists waits ungraded for 3 hours, a covered source is late, a copy's feed is
   over 5 minutes old or has sources its build lacks, a copy follows no covered source, a cron stopped, no answer twice.
+  While `EARNINGS` is on, two more. Transcript reading is stuck, with its cause in words: in the main Zenith at once when the
+  site's terms changed or the shared count of requests has said only "wait" for an hour, and after 6 hours of its own or the
+  shared reader's pause; in a copy when a transcript is due and for 6 hours the shared reader has not heard from the main
+  Zenith or is stopped by hand. And earnings cards not written 12 hours after their text was ready. A stuck reader is one
+  alarm under the main Zenith, whichever Zenith reports it; a copy counts for it only while its switch is `on`.
   Waiting is what a claim could hand out now or has out: never a row that is held back on purpose. One cause gives one
   alarm. It is told at once, after 1 hour, after 4 more, then every 12; two good checks close it, told once. One that comes
   back within half an hour of that is told again at once, and its next end after half an hour without it. An analyst's own
@@ -290,6 +322,9 @@ Zenith's phones when one needs a look. It has no public address (`fetch` answers
 - **Build and deploy**: `node scripts/ops/build.mjs --folder=<dir> [--apply]`, from the private folder `zenith-ops`
   beside the copies' folders. Every Zenith it names must already run a version with `OpsEntry`. `--main-token` is a step of its own: it sets
   `OPS_TOKEN` on the main Worker. Before rolling a Zenith back to a version without `OpsEntry`, take its binding out.
+  A `zenith-ops` that knows a new part of the health answer goes live before the Zeniths that send it: an older one takes
+  the new answer for none. Do not roll the main Zenith back past a new alarm kind while `zenith-ops` sends it: it would
+  refuse the whole notice.
 - `node scripts/copy/isolation-live.mjs --copy=a00 --folder=<dir> --with=a99 --with-folder=<dir>` checks on the two made-up
   copies, over HTTP and both ways, that nothing of one reaches the other: a made-up word in a grade, a label and a note (once
   on an auxiliary article), a source that only one follows, that source's article, and all six tokens at every door of
