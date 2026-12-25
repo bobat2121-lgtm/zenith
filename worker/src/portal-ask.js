@@ -440,10 +440,11 @@ const daysAgo = (ms, now) => Math.round((Date.parse(etParts(now).date) - Date.pa
 // "Today", "Tue" within the week, else "3 Mar".
 const shortDay = (ms, now) => { const n = daysAgo(ms, now), day = fmtDay(etParts(ms).date); return n < 1 ? "Today" : n < 7 ? day.split(" ")[0] : day.split(" ").slice(1).join(" "); };
 const titleOf = (r) => r.title || r.item_title || (hostOf(r.url) ? `A page on ${hostOf(r.url)}` : firstLine(r.input));
-// One earlier message: both grades once it has one, else how it stands and what is said of that.
+// One earlier message: its grades once it has one (Claude's or the reader's), else how it stands and what is said of that.
 function lookRow(r, now, open) {
   const [status, detail, me] = rowWords(r, now), at = standing(r), sent = sentWhen(r, now), graded = isNum(r.score) && (at === "graded" || at === "waiting");
-  return { href: here(r.id), z: graded ? r.score : null, zone: graded ? zoneFor(Number(r.score)) : null, you: isNum(r.want_score) ? r.want_score : null, status: at === "graded" || at === "waiting" ? null : status, me,
+  const word = (at === "graded" || at === "waiting") && (graded || isNum(r.want_score)) ? null : at === "waiting" ? "Pending" : status;
+  return { href: here(r.id), z: graded ? r.score : null, zone: graded ? zoneFor(Number(r.score)) : null, you: isNum(r.want_score) ? r.want_score : null, status: word, me,
     title: titleOf(r), detail: me || (at === "graded" && graded) ? "" : detail.replace(sent, "").trim(), day: shortDay(Date.parse(r.created_at), now), here: r.id === open };
 }
 function lookView({ vctx, cur, param, needsYou, recent, mine, find }) {
