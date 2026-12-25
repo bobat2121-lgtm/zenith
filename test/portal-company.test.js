@@ -327,17 +327,17 @@ test("T19: nine sections in the audit's order, each with its empty text on an em
   assert.deepEqual(secs.map((s) => s.head.replace(/ \(\d+\)$/, "")),
     ["Own items", "Filings", "Ownership", "Registers", "Series", "Rivals", "Key accounts", "Calendar", "Source health"]);
   const body = (id) => sectionBody(r.text, id);
-  const pl = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+  const none = (keys, one) => (keys.length ? "source health unavailable, checks not confirmed" : `0 ${one}s checked`);
   const days = 30;
-  assert.ok(body("own").includes(esc(`No release, deck, event or newsroom post from ${T}'s own channels in the last ${days} days (${pl(e.own.length, "own channel")} checked).`)));
+  assert.ok(body("own").includes(esc(`No release, deck, event or newsroom post from ${T}'s own channels in the last ${days} days (${none(e.own, "own channel")}).`)));
   assert.ok(body("filings").includes(e.sec.length ? `No SEC filing for ${T} in the last ${days} days.` : `${T} has no SEC channel.`));
   assert.ok(body("ownership").includes(`No ownership filing stored for ${T} in the last ${days} days. Zenith keeps only open-market Form 4 buys at small caps and 13D filings; the full strip (Forms 3, 4, 5, 144, 13G, D) waits on decision 3.`));
   assert.ok(body("registers").includes(e.registers.length
     ? `No register record (contracts, council items, federal notices) for ${T} in the last ${days} days; source health unavailable, checks not confirmed.`
     : `No register source follows ${T} yet.`));
   assert.ok(body("series").includes(`No number series for ${T}. Series come from registers such as the Texas DMV automated-vehicle report.`));
-  assert.ok(body("rivals").includes(`No rival news shown for ${T} in the last ${days} days (${pl(e.rivals.length, "rival source")} checked; 0 stored headlines left out).`));
-  assert.ok(body("key_accounts").includes(`No key-account news shown for ${T} in the last ${days} days (${pl(e.key_accounts.length, "source")} checked).`));
+  assert.ok(body("rivals").includes(`No rival news shown for ${T} in the last ${days} days (${none(e.rivals, "rival source")}; 0 stored headlines left out).`));
+  assert.ok(body("key_accounts").includes(`No key-account news shown for ${T} in the last ${days} days (${none(e.key_accounts, "source")}).`));
   const { fmtDay } = await imp("et.js");
   assert.ok(body("calendar").includes(`No dated catalyst for ${T} between ${fmtDay(addDays(today, -days))} and ${fmtDay(addDays(today, 30))}.`));
   assert.ok(body("source_health").includes("Source health unavailable; channels not confirmed."), "no NEWS binding");
@@ -364,6 +364,24 @@ test("Registers, empty: only sources that were polled count as checked", async (
   assert.ok((await text({ [regs[0]]: { last_ok: null, next_poll_at: null } })).includes(`; ${n - 1} of ${n} register sources checked.`));
   assert.ok((await text({ [regs[0]]: { fail_count: 3, last_error: "HTTP 503" } })).includes(`; ${n} register sources checked.`), "a source that fails now was read before; Source health names it");
   assert.ok((await text(null)).includes(`; its ${n} register sources have not been checked yet.`));
+});
+
+test("Own items, Rivals and Key accounts, empty: only sources that were polled count as checked", async () => {
+  const unread = { last_ok: null, next_poll_at: null };
+  for (const [name, group, one] of [["own", "own", "own channel"], ["rivals", "rivals", "rival source"], ["key_accounts", "key_accounts", "source"]]) {
+    let T, keys = [];
+    for (T of COV.tickers) if ((keys = (await company.channelsFor(T))[group]).length > 2) break;
+    const text = async (over) => {
+      const news = newsDb();
+      if (over) await allOk(news, T, over);
+      return sectionBody((await open({ ...sessionEnv(), NEWS: news }, page(T))).text, name);
+    };
+    const n = keys.length;
+    assert.ok(n > 2, name);
+    assert.ok((await text({})).includes(`(${n} ${one}s checked`), name);
+    assert.ok((await text({ [keys[0]]: unread, [keys[1]]: unread })).includes(`(${n - 2} of ${n} ${one}s checked`), name);
+    assert.ok((await text(null)).includes(`(its ${n} ${one}s have not been checked yet`), name);
+  }
 });
 
 test("T19: 'Show all' only above 8 rows; ?section=own renders up to 100 and says how many more are stored", async () => {

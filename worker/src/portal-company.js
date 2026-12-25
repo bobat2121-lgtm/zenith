@@ -143,36 +143,38 @@ export function truncatedNote(name, data) {
     : html`<p class="meta">More rows are stored than one read returns; some are not shown.</p>`;
 }
 
-// How many register sources were read, from their poll state: a source in the list may not have been polled yet.
-function registersChecked(g, available) {
+// How many sources of a group were read, from their poll state: a source in the list may not have been polled yet.
+function sourcesChecked(g, available, one) {
   const all = Number(g?.keys) || 0, read = all - list(g?.never).length;
+  if (!all) return `${plural(0, one)} checked`;
   if (!available) return "source health unavailable, checks not confirmed";
-  if (!read) return `${all === 1 ? "its register source has" : `its ${all} register sources have`} not been checked yet`;
-  return `${read < all ? `${read} of ` : ""}${plural(all, "register source")} checked`;
+  if (!read) return `${all === 1 ? `its ${one} has` : `its ${all} ${one}s have`} not been checked yet`;
+  return `${read < all ? `${read} of ` : ""}${plural(all, one)} checked`;
 }
 
 function emptyText(name, data, ctx) {
   const { T, days } = ctx;
   const g = data.quiet?.groups || {};
   const keys = (k) => Number(g[k]?.keys) || 0;
+  const checked = (k, one) => sourcesChecked(g[k], data.quiet?.available === true, one);
   const lo = Number(data.sections?.[name]?.left_out?.n) || 0;
   switch (name) {
     case "own":
-      return `No release, deck, event or newsroom post from ${T}'s own channels in the last ${days} days (${plural(keys("own"), "own channel")} checked).`;
+      return `No release, deck, event or newsroom post from ${T}'s own channels in the last ${days} days (${checked("own", "own channel")}).`;
     case "filings":
       return keys("sec") ? `No SEC filing for ${T} in the last ${days} days.` : `${T} has no SEC channel.`;
     case "ownership":
       return `No ownership filing stored for ${T} in the last ${days} days. Zenith keeps only open-market Form 4 buys at small caps and 13D filings; the full strip (Forms 3, 4, 5, 144, 13G, D) waits on decision 3.`;
     case "registers":
       return keys("registers")
-        ? `No register record (contracts, council items, federal notices) for ${T} in the last ${days} days; ${registersChecked(g.registers, data.quiet?.available === true)}.`
+        ? `No register record (contracts, council items, federal notices) for ${T} in the last ${days} days; ${checked("registers", "register source")}.`
         : `No register source follows ${T} yet.`;
     case "series":
       return `No number series for ${T}. Series come from registers such as the Texas DMV automated-vehicle report.`;
     case "rivals":
-      return `No rival news shown for ${T} in the last ${days} days (${plural(keys("rivals"), "rival source")} checked; ${plural(lo, "stored headline")} left out).`;
+      return `No rival news shown for ${T} in the last ${days} days (${checked("rivals", "rival source")}; ${plural(lo, "stored headline")} left out).`;
     case "key_accounts":
-      return `No key-account news shown for ${T} in the last ${days} days (${plural(keys("key_accounts"), "source")} checked).`;
+      return `No key-account news shown for ${T} in the last ${days} days (${checked("key_accounts", "source")}).`;
     case "holdings":
       return `No news on ${T}'s holdings in the last ${days} days.`;
     case "calendar":
