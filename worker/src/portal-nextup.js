@@ -687,9 +687,9 @@ export async function loadNextUp(vctx, kind) {
   return { kind, today, events: all, recurring };
 }
 
-// --- Rendering -------------------------------------------------------------------------------------------
-const dayN = (today, date) => Math.round((Date.parse(`${date}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / DAY);
-const dayParts = (date) => { const [, m, d] = date.split("-").map(Number); return { wd: WD[weekdayOf(date)], d, mo: MON3[m - 1] }; };
+// --- Rendering (the newer look, portal-look-top.js, draws from the same small parts) ------------------------
+export const dayN = (today, date) => Math.round((Date.parse(`${date}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / DAY);
+export const dayParts = (date) => { const [, m, d] = date.split("-").map(Number); return { wd: WD[weekdayOf(date)], d, mo: MON3[m - 1] }; };
 
 // "in 7 h", "today", "in 3 days", "about 27 days", "approx."
 export function countdown(e, now, today) {
@@ -712,7 +712,7 @@ export function countdown(e, now, today) {
   return n === 1 ? "in 1 day" : `in ${n} days`;
 }
 
-function dayHead(e, today) {
+export function dayHead(e, today) {
   const p = dayParts(e.date);
   if (e.part) return { k: `p:${e.approx}`, label: e.approx, sub: "approximate" };
   const n = dayN(today, e.date);
@@ -722,8 +722,8 @@ function dayHead(e, today) {
   return { k: e.date, label: `${p.wd} ${p.d} ${p.mo}`, sub: "" };
 }
 
-const evPic = (e) => pic(e.key, e.ticker || initials(e.name), { glyph: e.ticker ? null : glyphKind(e.source_key, e.status) });
-const hot = (e) => TONE[e.type] === "gold";
+export const evPic = (e) => pic(e.key, e.ticker || initials(e.name), { glyph: e.ticker ? null : glyphKind(e.source_key, e.status) });
+export const hot = (e) => TONE[e.type] === "gold";
 
 function row(e, n, { lim = 0, now, today }) {
   const x = lim && n >= lim;
@@ -757,7 +757,7 @@ const IC_X = html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" str
 export const EMPTY = "Nothing scheduled in the next 30 days.";
 export const AUX_LINE = "More dates show up here as new notices from these companies are read.";
 
-function notes(nu) {
+export function notes(nu) {
   if (nu.kind === "aux") return html`<div class="nu-note">${IC_INFO}<span>${AUX_LINE}</span></div>`;
   return nu.recurring.map((r) => html`<div class="nu-note">${IC_REPEAT}<span>${r.text}</span></div>`);
 }
@@ -770,7 +770,7 @@ ${N ? html`<div class="nu-body" role="list">${list(nu.events, { lim: RAIL_ROWS, 
 ${notes(nu)}${N > RAIL_ROWS ? html`<div class="nu-foot"><button type="button" class="nu-more" aria-expanded="false" data-n="${N}"><span>Show all ${N}</span>${IC_DOWN}</button></div>` : ""}</section>`;
 }
 
-function dateBox(e, today) {
+export function dateBox(e, today) {
   const p = dayParts(e.date);
   if (e.part) {
     // "Early to mid-December" -> "Early–mid"; "Mid-December" -> "Mid".

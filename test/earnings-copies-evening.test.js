@@ -60,7 +60,7 @@ for (const { copy, t, how } of holders) {
     // The list page shows the company, a link to the event and the card's first line.
     const list = await page(c, "/p/earnings");
     assert.equal(list.status, 200);
-    assert.ok(list.text.includes(`/p/earnings?e=${events[0].id}"`) && list.text.includes("Revenue $12.0M"), "on the list");
+    assert.ok(list.text.includes(`/p/earnings?e=${events[0].id}"`) && list.text.replace(/<\/?b\b[^>]*>/g, "").includes("Revenue $12.0M"), "on the list"); // the words: a look may set a figure in bold
     assert.ok((await admin(c, `/v1/earnings?view=list&ticker=${t}`)).text.includes(own), "on the list answer");
     // The company page exists for a covered company only; an auxiliary card is on the Auxiliary page and its news item.
     const co = await page(c, `/p/c/${t}`);
