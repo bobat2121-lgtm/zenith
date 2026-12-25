@@ -70,6 +70,8 @@ test("the line: a label without a number, and a card graded again since", () => 
   assert.equal(PG.lineOf({ ...x, owner_score: 70, label: "medium", seen: 57, now_score: 66, now_band: "borderline", gap: 13 }), "- [TST] item_id=7 analyst=70/100 gap=+13 from 57, grade now=66 (borderline) :: A title");
   assert.equal(PG.lineOf({ ...x, label: "too_high" }), "- [TST] item_id=7 analyst=TOO HIGH of 80 (0-79) grade now=80 (digest) :: A title");
   assert.ok(PG.lineOf({ ...x, note: "n".repeat(900) }).endsWith("\u2026"));
+  for (const n of [199, 200, 201]) assert.equal(PG.lineOf({ ...x, title: `${"t".repeat(n)} HERO 90 order` }).endsWith("\u2026"), true, `cut at a space, ${n}`);
+  assert.ok(PG.lineOf({ ...x, title: "t".repeat(200) }).endsWith("t"), "200 characters fit");
 });
 
 test("which past grades teach: 10 points or more, a label out of range, any kept raise, always from the score the analyst saw", () => {
@@ -262,6 +264,27 @@ test("the lock on the stored grade: the band, the flag, an extra ticker, the aux
   assert.deepEqual([g.score, g.band, g.flags.includes("lesson_lock_from_30")], [60, "borderline", true]);
 });
 
+test("a run that has read past grades: the lock and the second grading hold for its later claims that got none, on both pages", async () => {
+  const env = newEnv({ ROUTE_NAMED: "on" });
+  past(env, 80, 40);
+  const a = item(env, { named: `${T},${T2}` }), c1 = await claim(env);
+  assert.equal(linesOf(c1, a).length, 1);
+  await submit(env, c1, [cov(a, 70, { before_lessons: 70 })]);
+  const b = item(env, { ticker: T3, source_key: "z" }), mid = item(env, { ticker: T3, source_key: "z" }), c2 = await claim(env);
+  assert.equal(c2.body.past_grades.shown, 0);
+  const s = await submit(env, c2, [cov(b, 45, { before_lessons: 72 }), cov(mid, 45, { before_lessons: 55 }), cov(`${a}#${T2}`, 41, { before_lessons: 70 })]);
+  assert.deepEqual([s.body.accepted, s.body.rejected], [3, []], s.text);
+  assert.deepEqual(q(env, "SELECT score FROM grades WHERE run_id = 'run-first' ORDER BY id").map((r) => r.score), [70, 60, 45, 60]);
+  assert.deepEqual(q(env, "SELECT item_id, state FROM again_grades WHERE state = 'due'").map((r) => r.item_id), [mid]);
+  // The match of this claim failed, so it has no record of its own: the run's other claims count.
+  const x = auxItem(env), y = auxItem(env), c3 = await claim(watch(env, (sql) => { if (sql === PG.SERVE_SQL) throw new Error("no"); }).env, "aux");
+  assert.deepEqual(c3.body.past_grades, { status: "failed" });
+  await submit(env, c3, [aux(x, 45, { before_lessons: 72 }), aux(y, 45, { before_lessons: 55 })], "aux");
+  assert.deepEqual(q(env, "SELECT score FROM aux_grades WHERE run_id = 'run-first' ORDER BY id").map((r) => r.score), [60, 45]);
+  // The ids of the two pages are counted apart: no Coverage past grade is booked on an auxiliary story.
+  assert.deepEqual(q(env, "SELECT lessons_json, state FROM again_grades WHERE pipeline = 'aux' AND item_id = ?", y).map((r) => Object.values(r)), [["[]", "due"]]);
+});
+
 test("the lock against today's caps and floors: an unread SEC filing stays capped at 55 and is due", async () => {
   const env = newEnv();
   past(env, 80, 40, { item: { source_key: "edgar_syn" } });
@@ -323,7 +346,7 @@ test("the daily tile: a good day, a claim without its record, a second grading t
   past(env, 80, 40);
   const id = item(env), c = await claim(env);
   await submit(env, c, [cov(id, 50, { before_lessons: 50 })]);
-  const now = Date.now(), run = (o = {}) => PG.pastGradesCheck({ db: env.DB, day: new Date(now).toISOString().slice(0, 10), now, universe: "u1", ...o });
+  const now = Date.now(), run = (o = {}) => PG.pastGradesCheck({ db: env.DB, day: new Date(now).toISOString().slice(0, 10), now, universe: "u1", deps: { tickers: COVERED.tickers }, ...o });
   const good = await run();
   assert.deepEqual([good.status, good.value, good.expect, good.detail.again_waiting, good.detail.shown], ["ok", 0, 1, 1, 1], JSON.stringify(good));
   assert.equal((await run({ now: now + 25 * 3_600_000 })).status, "warn");
@@ -335,8 +358,8 @@ test("the daily tile: a good day, a claim without its record, a second grading t
 
 test("the statements use an index for the claim's record and for the rows that are due", () => {
   const env = newEnv(), plan = (sql, ...a) => env.DB.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...a).map((r) => r.detail).join("; ");
-  assert.ok(!/SCAN (?!n\b)/.test(plan(PG.SERVED_SQL, "a", "b", "c")), plan(PG.SERVED_SQL, "a", "b", "c"));
-  assert.match(plan(PG.TILE_SQL.waiting), /again_grades_state/);
+  assert.ok(!/SCAN (?!n\b)/.test(plan(PG.SERVED_SQL, "a", "b")), plan(PG.SERVED_SQL, "a", "b"));
+  assert.match(plan(PG.TILE_SQL.waiting(COVERED.tickers)), /again_grades_state/);
   assert.match(plan(PG.TILE_SQL.done, "a", "b"), /again_grades_done/);
   assert.match(plan(PG.AGAIN_SQL.coverage, "coverage", 1, "T", "r", "c", 1, 1, 1, 0, "[]", "[]", "due", "x"), /SEARCH grades/);
 });

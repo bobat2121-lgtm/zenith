@@ -38,7 +38,7 @@
 // claim, aux-claim, headlines-claim, rubric and aux-rubric record what this run did in .zenith/run-state.json.
 // claim and aux-claim ask for the analyst's past grades that fit the batch (zenith-core's PAST_GRADES) and write them to
 // .zenith/past-grades.md or .zenith/aux-past-grades.md (GRADER.md, "Past grades"); without them in the answer nothing changes.
-import { mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from "node:fs";
+import { mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, statSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
@@ -261,7 +261,7 @@ const PAST_HEAD = () => [
   "The analyst's past grades that fit the claimed items, at most 3 an item, each under the item it fits. Write before_lessons for every item of the batch before you read on.",
   LABEL_RANGES,
   "analyst=N/100: N is the analyst's own 1-100 grade of that earlier item. gap is the analyst's grade minus the score the analyst saw; \"gap=+13 from 57, grade now=66\" means that the item has been graded again since. Aim similar items toward the analyst's number.",
-  "REACH: a past grade counts only for the item it stands under. A lowering one (a negative gap, TOO HIGH, or a label range under the score) may bring an item down, but never under 60 when before_lessons is 60 or more, also when both report the same event; zenith-core enforces it. A raising one is not limited. A past grade never makes an item a duplicate or covered_name.",
+  "REACH: a past grade counts only for the item it stands under. A lowering one (a negative gap, TOO HIGH, or a label range under the score) may bring an item down, but never under 60 when before_lessons is 60 or more, also when both report the same event; zenith-core enforces it. If before_lessons is already under 60, a lowering one leaves the score as it is. A raising one is not limited. A past grade never makes an item a duplicate or covered_name.",
   REASON_HELP,
 ];
 // Takes the lines off a claim's answer, before it is saved, into their file. Returns the one line to print, or null (no past
@@ -284,8 +284,10 @@ function takePastGrades(c, pipeline) {
     if (more > 0) out.push(`(${more} more past grade${more === 1 ? "" : "s"} fit; not listed)`);
   }
   p.printed = shown;
-  if (p.status !== "ok") return "PAST GRADES: could not be read for this claim. Grade without them; do not run labels.";
-  if (!shown) return "PAST GRADES: none fit these items. Grade without them; do not run labels.";
+  const still = hasReadPast(c.run_id) ? " This run has read past grades: send before_lessons and lessons_used on every grade all the same." : "";
+  if (p.status !== "ok") return `PAST GRADES: could not be read for this claim. Grade without them; do not run labels.${still}`;
+  if (!shown) return `PAST GRADES: none fit these items. Grade without them; do not run labels.${still}`;
+  markRun({ past_grades_read: true });
   writeFileSync(file, `${[...PAST_HEAD(), ...out].join("\n")}\n`);
   return `PAST GRADES: ${shown} lines for ${stories} of ${c.items.length} items, in .zenith/${PAST_FILE[pipeline]}. First write before_lessons for every item, then read the file.${p.pool_full ? " (Only the newest past grades were read: there are more than zenith-core reads at once.)" : ""}`;
 }
@@ -299,10 +301,15 @@ function labelsReplaced(claimName, pipeline) {
   return true;
 }
 const wholeScore = (v) => { const n = typeof v === "number" ? v : typeof v === "string" && /^\s*\d{1,3}\s*$/.test(v) ? Number(v) : NaN; return Number.isInteger(n) && n >= 0 && n <= 100; };
-// The field a submit adds when its claim carried past grades. The first file of a claim in which some scored grade has no valid
+// Whether a claim of this run, on either page, has printed past grades: what was read stays read for all of its later batches.
+function hasReadPast(id) {
+  const st = readRunState();
+  return Boolean(st && st.past_grades_read && st.run_id === id);
+}
+// The field a submit adds once its run has read past grades. The first file of a claim in which some scored grade has no valid
 // before_lessons is not sent: one correction is asked. The next one goes as it is.
 function pastGradesField(claim, list) {
-  if (!(Number(claim.past_grades?.printed) > 0)) return {};
+  if (!(Number(claim.past_grades?.printed) > 0) && !hasReadPast(claim.run_id)) return {};
   const lack = list.filter((g) => g && g.score != null && g.score !== "" && !wholeScore(g.before_lessons)).map((g) => g.item_id);
   const asked = join(OUT, `before-asked-${claim.claim_id}.json`);
   if (lack.length && !existsSync(asked)) {
@@ -328,10 +335,12 @@ async function callAgain(path, body) {
     return data;
   } catch (e) { return nothingAgain(`cannot reach zenith-core: ${e?.cause?.code || e?.name || "error"}`); }
 }
-// What shows that this checkout has read a claim or the analyst's grades: then it may not grade anything again.
+// Whether this run has claimed or read the analyst's grades: then it may not grade anything again. A label file names no run, so one
+// that is younger than a run id can get counts as this run's. What an earlier run left in the checkout does not count.
 const hasReadGrades = () => {
   const st = readRunState();
-  return Boolean(st && (st.coverage_claimed != null || st.aux_claimed != null)) || ["labels.json", "aux-labels.json", ...Object.values(PAST_FILE)].some((f) => existsSync(join(OUT, f)));
+  return Boolean(st && st.run_id === runId() && (st.coverage_claimed != null || st.aux_claimed != null))
+    || ["labels.json", "aux-labels.json"].some((f) => existsSync(join(OUT, f)) && Date.now() - statSync(join(OUT, f)).mtimeMs < RUN_TTL_MS);
 };
 
 // The owner's number on the lessons (zenith-core's OWNER_NUMBER switch): the label routes then answer `lessons`

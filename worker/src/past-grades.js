@@ -3,7 +3,7 @@
 //   attachPastGrades  index.js, both claim cases, before the ledger stamps the claim. It matches, writes one past_grade_serves
 //                     row and only then puts the lines on the answer. A failure or the timer leaves the claim as it is, with
 //                     { status: "failed" }: news never waits, and no line is in play without a record.
-//   servedOf, lockRaw, againRow   index.js submitGrades and auxiliary.js submitAuxGrades, only for a claim that carried lines:
+//   servedOf, lockRaw, againRow   index.js submitGrades and auxiliary.js submitAuxGrades, only for a run that has read past grades:
 //                     a past grade never takes a story below 60 when the grader gave it 60 or more before it read them, and a
 //                     grade stored at 40-59 with past grades in play is due for a second grading without them (again-grades.js).
 //   pastGradesCheck   the daily tile raise_shown while the switch is on (ledger-checks.js).
@@ -12,7 +12,7 @@
 // Which past grades fit: 1 the same company and kind of event, 2 the same source and kind, 3 the same company; within one tier
 // the newest first, never two about one event, never the story's own card. A past card's kind is its event type; a story's is
 // guessed from its title, its source and (Coverage) the first words of its text, learned from the newest graded cards.
-import { nowIso, bandFor, DIRECTION_POINTS } from "./lib.js";
+import { nowIso, universeSql, bandFor, DIRECTION_POINTS } from "./lib.js";
 import { inForceIds, labelRemoveOn } from "./label-live.js";
 import { LEGACY_RANGE } from "./tune-math.js";
 import { cleanText, raiseResidual } from "./raise-examples.js";
@@ -208,7 +208,7 @@ export function matchOne(story, lessons) {
 }
 
 const cut = (v, n) => {
-  const s = cleanText(v, n + 1);
+  const s = cleanText(v, Infinity); // cut here and not there: a text that ends at a space would lose its mark
   return s && Array.from(s).length > n ? `${Array.from(s).slice(0, n - 1).join("").trimEnd()}\u2026` : s;
 };
 const signed = (n) => (n > 0 ? `+${n}` : String(n));
@@ -306,14 +306,15 @@ export const emptyLabels = (env, url, body) => (pastGradesOn(env) && url.searchP
   ? { ...body, ...("total" in body ? { total: 0 } : {}), labels: [] } : body);
 
 // --- The lock ---------------------------------------------------------------------------------------
-// What this run was given, for a submit whose claim carried past grades: a Map of story id to its past grades. null for every other
-// submit, without a statement, and when nothing is on record: then no past grade was in play.
-// The run's other claims are read too: a run may add a "#TICKER" grade to a story of an earlier batch.
-export const SERVED_SQL = "SELECT claim_id, served_json FROM past_grade_serves WHERE claim_id = ?1 OR (run_id = ?2 AND pipeline = ?3)";
+// What this run was given, for a submit of a run that has read past grades: a Map of story id (of this page) to its past grades. null
+// for every other submit, without a statement, and when nothing is on record: then no past grade was in play.
+// All of the run's claims count, on both pages: a later batch that got none is graded by a session that has read the earlier ones,
+// and a run may add a "#TICKER" grade to a story of an earlier batch.
+export const SERVED_SQL = "SELECT pipeline, served_json FROM past_grade_serves WHERE claim_id = ?1 OR run_id = ?2";
 export async function servedOf(env, pipeline, body) {
   if (body?.past_grades !== 1) return null;
   let rows;
-  try { rows = (await env.DB.prepare(SERVED_SQL).bind(String(body.claim_id ?? ""), String(body.run_id ?? "").trim().slice(0, 80), pipeline).all()).results || []; }
+  try { rows = (await env.DB.prepare(SERVED_SQL).bind(String(body.claim_id ?? ""), String(body.run_id ?? "").trim().slice(0, 80)).all()).results || []; }
   catch (e) {
     if (!/no such table/i.test(String(e?.message ?? ""))) throw e; // like every other read of a submit: nothing is stored, and the file is sent again
     return null;
@@ -321,6 +322,7 @@ export async function servedOf(env, pipeline, body) {
   if (!rows.length) return null;
   const by = new Map();
   for (const r of rows) {
+    if (r.pipeline !== pipeline) continue; // the two pages count their stories apart
     let served = null;
     try { served = JSON.parse(r.served_json); } catch { /* no line can be named */ }
     for (const [id, ids] of Object.entries(served || {})) by.set(Number(id), Array.isArray(ids) ? ids : []);
@@ -386,6 +388,11 @@ export function againRow(env, pipeline, lock, { itemId, ticker = null, runId, cl
     JSON.stringify(lock.lessons), JSON.stringify(lock.used), isDue(lock, stored) ? "due" : "none", now);
 }
 
+// Whether the story of an again_grades row (alias a) can be graded now: graded, not waiting for a normal regrade, not skipped, and
+// (Coverage) of a company on the list. A row whose story cannot is left as it is: the story may come back at the same score.
+export const readySql = (tickers, a) => `CASE ${a}.pipeline WHEN 'aux' THEN (SELECT i.state FROM aux_items i WHERE i.id = ${a}.item_id)
+    ELSE (SELECT i.state FROM items i WHERE i.id = ${a}.item_id AND ${a}.ticker IN ${universeSql(tickers)}) END IS 'graded'`;
+
 // --- The daily tile ----------------------------------------------------------------------------------
 export const WAIT_WARN_MS = DAY_MS;
 export const TILE_SQL = Object.freeze({
@@ -396,7 +403,8 @@ export const TILE_SQL = Object.freeze({
  WHERE f.first_at >= ?1 AND f.first_at < ?2 AND +f.universe_id = ?3 AND substr(c.claim_id, 1, 6) <> 'again-'`,
   serves: "SELECT COUNT(*) AS n, TOTAL(shown) AS shown, TOTAL(cut) AS cut, TOTAL(shown + cut <> fitted) AS off FROM past_grade_serves WHERE at >= ?1 AND at < ?2",
   done: "SELECT COUNT(*) AS n, TOTAL(winner = 'second') AS higher FROM again_grades WHERE done_at >= ?1 AND done_at < ?2 AND +state = 'done'",
-  waiting: "SELECT COUNT(*) AS n, MIN(made_at) AS oldest FROM again_grades WHERE state IN ('due','claimed')",
+  // A row whose story cannot be graded now waits for the story, not for a run.
+  waiting: (tickers) => `SELECT COUNT(*) AS n, MIN(a.made_at) AS oldest FROM again_grades a WHERE a.state IN ('due','claimed') AND ${readySql(tickers, "a")}`,
 });
 // raise_shown while the switch is on: every claim of the day with stories has its record, the lines shown and cut add up, and the
 // second gradings are done within a day. value: what does not add up; expect: the day's claims. Never red.
@@ -404,7 +412,7 @@ export async function pastGradesCheck(c) {
   const lo = `${c.day}T00:00:00.000Z`, hi = new Date(Date.parse(lo) + DAY_MS).toISOString();
   const one = (sql, ...a) => c.db.prepare(sql).bind(...a).first();
   const claims = await one(TILE_SQL.claims, lo, hi, c.universe ?? UNIVERSE), serves = await one(TILE_SQL.serves, lo, hi);
-  const done = await one(TILE_SQL.done, lo, hi), waiting = await c.db.prepare(TILE_SQL.waiting).first();
+  const done = await one(TILE_SQL.done, lo, hi), waiting = await c.db.prepare(TILE_SQL.waiting(c.deps?.tickers)).first();
   const age = waiting?.oldest ? Math.max(0, c.now - Date.parse(waiting.oldest)) : 0;
   const n = (v) => Number(v) || 0;
   const bad = n(claims?.missing) + n(serves?.off);

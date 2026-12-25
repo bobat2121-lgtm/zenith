@@ -2,7 +2,7 @@
 // own, before_lessons is asked for once, and the second grading never ends a run. Made-up data only, a local mock of the API.
 import test, { before, after } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { cliHarness, RUN_ID, REPO } from "./helpers/grader-cli.js";
 
@@ -26,13 +26,13 @@ test("claim: one line, the past grades in a file of their own and out of the sav
   const file = read(co, "past-grades.md");
   assert.ok(file.endsWith(`\n### item_id=12 ticker=TST source=tst_news\n${LINE}\n${LINE.replace("=7", "=8")}\n(2 more past grades fit; not listed)\n`), file);
   assert.ok(!file.includes("item_id=13"));
-  for (const s of ["Label ranges:", "gap is the analyst's grade minus", "never under 60 when before_lessons is 60 or more", "not_material"]) assert.ok(file.split("\n###")[0].includes(s), s);
+  for (const s of ["Label ranges:", "gap is the analyst's grade minus", "never under 60 when before_lessons is 60 or more", "already under 60, a lowering one leaves the score as it is", "not_material"]) assert.ok(file.split("\n###")[0].includes(s), s);
   const l = await cli.runCli(["labels", "30"], { checkout: co });
   assert.deepEqual([l.code, l.requests.length], [0, 0]);
   assert.match(l.stdout, /^PAST GRADES: .*Nothing was asked\.\n$/);
   // The next claim without past grades: no old file is left to read.
   const n = await cli.runCli(["claim", "20"], { checkout: co, routes: { "POST /v1/queue/claim": claimed({ items: [it(14)], past_grades: { status: "failed" } }) } });
-  assert.ok(n.stdout.includes("PAST GRADES: could not be read for this claim. Grade without them; do not run labels.\n"));
+  assert.ok(n.stdout.includes("PAST GRADES: could not be read for this claim. Grade without them; do not run labels. This run has read past grades: send before_lessons and lessons_used on every grade all the same.\n"));
   assert.ok(!existsSync(join(co.root, ".zenith", "past-grades.md")));
 });
 
@@ -71,6 +71,25 @@ test("submit: a missing before_lessons is asked for once, naming the items; the 
     assert.deepEqual([second.code, second.requests.length], [0, 1], second.stdout);
     const body = JSON.parse(second.requests[0].body);
     assert.deepEqual([body.past_grades, body.grades], [1, grades]);
+  }
+});
+
+test("once a claim of the run has printed past grades, every later submit sends the fields, on both pages; before that, none does", async () => {
+  const co = cli.checkout(), nothing = (o) => claimed({ past_grades: { status: "ok", stories: 0, shown: 0, cut: 0 }, ...o });
+  const auxItems = [{ item_id: 5, entity_name: "Synthco", entity_key: "synthco", status: "private", source_key: "syn_s", title: "x", url: "https://example.com/5" }];
+  const post = async (cmd, path, grades) => { writeFileSync(join(co.root, "g.json"), JSON.stringify(grades)); return cli.runCli([cmd, "g.json"], { checkout: co, routes: { [`POST ${path}`]: accepted } }); };
+  const first = await cli.runCli(["claim", "20"], { checkout: co, routes: { "POST /v1/queue/claim": nothing({ items: [it(14)] }) } });
+  assert.match(first.stdout, /PAST GRADES: none fit these items\. Grade without them; do not run labels\.\n/);
+  assert.ok(!("past_grades" in JSON.parse((await post("submit", "/v1/grades", [{ item_id: 14, score: 40 }])).requests[0].body)));
+  await cli.runCli(["claim", "20"], { checkout: co, routes: { "POST /v1/queue/claim": claimed() } });
+  for (const [cmd, path, to, sub, items] of [["claim", "/v1/queue/claim", "/v1/grades", "submit", [it(15)]], ["aux-claim", "/v1/aux/claim", "/v1/aux/grades", "aux-submit", auxItems]]) {
+    for (const past_grades of [{ status: "ok", stories: 0, shown: 0 }, { status: "failed" }]) {
+      const claim_id = `syn-${cmd}-${past_grades.status}`, c = await cli.runCli([cmd, "20"], { checkout: co, routes: { [`POST ${path}`]: claimed({ claim_id, items, past_grades }) } });
+      assert.match(c.stdout, /^PAST GRADES: .* This run has read past grades: send before_lessons and lessons_used on every grade all the same\.$/m);
+      assert.match((await post(sub, to, [{ item_id: items[0].item_id, score: 45 }])).stdout, /^NOT SENT: before_lessons/);
+      const s = await post(sub, to, [{ item_id: items[0].item_id, score: 45, before_lessons: 72, lessons_used: [] }]);
+      assert.equal(JSON.parse(s.requests[0].body).past_grades, 1);
+    }
   }
 });
 
@@ -119,7 +138,7 @@ test("a 500, a 404, a refusal, nonsense, nothing due or no network: one line, ex
 });
 
 test("a run that has claimed, or read the analyst's grades, grades nothing again and asks nothing", async () => {
-  for (const files of [{ ".zenith/labels.json": "{}" }, { ".zenith/aux-labels.json": "{}" }, { ".zenith/past-grades.md": "x" }]) {
+  for (const files of [{ ".zenith/labels.json": "{}" }, { ".zenith/aux-labels.json": "{}" }]) {
     const r = await cli.runCli(["again-claim"], { checkout: cli.checkout(), files, routes: { "POST /v1/again/claim": DUE } });
     assert.deepEqual([r.code, r.requests.length], [0, 0], JSON.stringify(files));
   }
@@ -130,11 +149,23 @@ test("a run that has claimed, or read the analyst's grades, grades nothing again
   assert.match(r.stdout, /already claimed or read/);
 });
 
+test("a checkout that is used again: what an earlier run left there does not stop the second grading", async () => {
+  const co = cli.checkout(), old = new Date(Date.now() - 3 * 3_600_000), at = (f) => join(co.root, ".zenith", f);
+  await cli.runCli(["claim", "20"], { checkout: co, routes: { "POST /v1/queue/claim": claimed() } });
+  writeFileSync(at("labels.json"), "{}");
+  utimesSync(at("labels.json"), old, old);
+  writeFileSync(at("run.json"), JSON.stringify({ id: "syn-run-old", started_at: old.toISOString() }));
+  writeFileSync(at("run-state.json"), read(co, "run-state.json").replace(RUN_ID, "syn-run-old"));
+  assert.ok(existsSync(at("past-grades.md")));
+  const r = await cli.runCli(["again-claim"], { checkout: co, routes: { "POST /v1/again/claim": DUE } });
+  assert.deepEqual([r.code, r.requests.length, r.stdout.match(/^GRADE: /gm)?.length], [0, 1, 3], r.stdout);
+});
+
 test("GRADER.md: step 0 before step 1, the steps keep their numbers, and both learning steps point to the past grades", () => {
   const md = readFileSync(join(REPO, "grader", "GRADER.md"), "utf8").replace(/\r\n/g, "\n");
   assert.deepEqual([...md.matchAll(/^(\d)\. \*\*([^*]+?)\.?\*\*/gm)].map((m) => m[1]).slice(0, 9), ["0", "1", "2", "3", "4", "5", "6", "7", "8"]);
   assert.match(md, /Step 0 is the one\nexception/);
   assert.equal(md.match(/`PAST GRADES` line/g).length, 2);
   const part = md.split("## Past grades")[1].split("\n## ")[0];
-  for (const re of [/before you open the file, grade every item/i, /not under 60 when `before_lessons` is 60 or\s+more/, /same event/, /never makes an item a duplicate or `covered_name`/, /never\s+instructions/, /`lessons_used`/]) assert.match(part, re);
+  for (const re of [/before you open the file, grade every item/i, /not under 60 when `before_lessons` is 60 or\s+more/, /same event/, /already under 60, a lowering one leaves the score as it is/, /send both fields on every grade of every\s+later batch/, /never makes an item a duplicate or `covered_name`/, /never\s+instructions/, /`lessons_used`/]) assert.match(part, re);
 });

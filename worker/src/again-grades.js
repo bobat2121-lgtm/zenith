@@ -9,13 +9,16 @@
 //   second higher      in one batch, and only while the card still shows the first grade: a new grade under this run (Coverage:
 //                      one for every ticker the card shows, each at its higher score, a copy flagged copied_from:<id>, because a
 //                      grade for another ticker is shown only from the primary's own run) and the pointer
-//   the card was graded again, moved, skipped or dropped meanwhile   state superseded, nothing applied
+//   the card was graded again meanwhile   state superseded, nothing applied
+//   the card was skipped, or its company dropped, meanwhile   nothing applied, and the row is due again: the card may come back at
+//                      its first score (a regrade out of tries, a company taken back), and is then graded again
 // A row that is never finished stays due and is offered to every later run, those tried least first. Both routes work with the
 // switch off too, and answer that nothing is due on a database without the table.
-import { nowIso, universeSql, parseItemRef, LEASE_MINUTES } from "./lib.js";
+import { nowIso, parseItemRef, LEASE_MINUTES } from "./lib.js";
 import { RUBRIC_VERSION, AUX_RUBRIC_VERSION } from "./rubric.generated.js";
 import { coverageCurrentSql } from "./grade-current.js";
 import { AUX_GRADE_COLS, auxGradeValues } from "./auxiliary.js";
+import { readySql } from "./past-grades.js";
 
 export const AGAIN_ROWS = 5;
 const RAW_MAX = 8_000;
@@ -23,35 +26,36 @@ const noTable = (e) => /no such table/i.test(String(e?.message ?? ""));
 const all = async (db, sql, ...a) => (await db.prepare(sql).bind(...a).all()).results || [];
 const refuse = (error, status = 409) => ({ status, body: { error } });
 
-// Whether the card still shows the first score of an again_grades row (alias a; or its copy under a later run).
-const standsSql = (tickers, a) => `CASE ${a}.pipeline
-    WHEN 'aux' THEN EXISTS (SELECT 1 FROM aux_items i WHERE i.id = ${a}.item_id AND i.grade_id = ${a}.stands_grade_id AND i.state <> 'skipped')
+// Whether the first score of an again_grades row (alias a), or its copy under a later run, is still its card's newest: also on a card
+// that is skipped or whose company is dropped, because it may come back.
+const standsSql = (a) => `CASE ${a}.pipeline
+    WHEN 'aux' THEN EXISTS (SELECT 1 FROM aux_items i WHERE i.id = ${a}.item_id AND i.grade_id = ${a}.stands_grade_id)
     ELSE EXISTS (SELECT 1 FROM items i JOIN grades g ON g.item_id = i.id AND g.id = ${a}.stands_grade_id
-                  WHERE i.id = ${a}.item_id AND i.state <> 'skipped' AND g.ticker IN ${universeSql(tickers)} AND ${coverageCurrentSql("g", "i")}) END`;
+                  WHERE i.id = ${a}.item_id AND ${coverageCurrentSql("g", "i")}) END`;
 // ?1 now.
 const FREE = (a) => `(${a}.state = 'due' OR (${a}.state = 'claimed' AND ${a}.again_until < ?1))`;
 export const againSql = (tickers) => Object.freeze({
   read: "SELECT 1 AS x FROM past_grade_serves WHERE run_id = ?1 AND shown > 0 LIMIT 1",
-  drop: `UPDATE again_grades SET state = 'superseded', done_at = ?1 WHERE state IN ('due','claimed') AND ${FREE("again_grades")} AND NOT ${standsSql(tickers, "again_grades")}`,
-  // ?2 the run. A card that waits for a normal regrade is left alone; so is one this run graded itself.
+  drop: `UPDATE again_grades SET state = 'superseded', done_at = ?1 WHERE state IN ('due','claimed') AND ${FREE("again_grades")} AND NOT ${standsSql("again_grades")}`,
+  // ?2 the run. A card that cannot be graded now is left alone (readySql); so is one this run graded itself.
   pick: `SELECT a.id, a.pipeline, a.item_id FROM again_grades a
  WHERE a.state IN ('due','claimed') AND ${FREE("a")} AND a.first_run_id IS NOT ?2
-   AND CASE a.pipeline WHEN 'aux' THEN (SELECT i.state FROM aux_items i WHERE i.id = a.item_id) ELSE (SELECT i.state FROM items i WHERE i.id = a.item_id) END = 'graded'
+   AND ${readySql(tickers, "a")}
    AND CASE a.pipeline WHEN 'aux' THEN (SELECT g.run_id FROM aux_grades g WHERE g.id = a.stands_grade_id) ELSE (SELECT g.run_id FROM grades g WHERE g.id = a.stands_grade_id) END IS NOT ?2
  ORDER BY COALESCE(a.tries, 0), a.id LIMIT ${AGAIN_ROWS * 4}`,
   lease: `UPDATE again_grades SET state = 'claimed', again_claim_id = ?2, again_run_id = ?3, again_until = ?4, tries = COALESCE(tries, 0) + 1
  WHERE id IN (SELECT value FROM json_each(?5)) AND ${FREE("again_grades")}`,
   mine: "SELECT * FROM again_grades WHERE again_claim_id = ?1 ORDER BY id",
-  waiting: "SELECT COUNT(*) AS n FROM again_grades WHERE state = 'due'",
+  waiting: `SELECT COUNT(*) AS n FROM again_grades a WHERE a.state = 'due' AND ${readySql(tickers, "a")}`,
   // What a card shows now, one row a ticker. ?1 item ids.
   shown: `SELECT g.*, i.grade_id AS pointer, i.ticker AS own, i.source_key, i.affects, (SELECT MAX(x.id) FROM grades x WHERE x.item_id = i.id) AS newest
   FROM items i JOIN grades g ON g.item_id = i.id WHERE i.id IN (SELECT value FROM json_each(?1)) AND i.state <> 'skipped' AND ${coverageCurrentSql("g", "i")} ORDER BY g.id`,
-  first: `UPDATE again_grades SET state = CASE WHEN ${standsSql(tickers, "again_grades")} THEN 'done' ELSE 'superseded' END, winner = 'first', second_sent = ?2, second_score = ?3,
+  first: `UPDATE again_grades SET state = CASE WHEN ${standsSql("again_grades")} THEN 'done' ELSE 'superseded' END, winner = 'first', second_sent = ?2, second_score = ?3,
   second_json = ?4, second_model = ?5, second_version = ?6, done_at = ?7 WHERE id = ?1 AND state = 'claimed'`,
 });
 // The row of a second grade that was higher, after its grade was inserted. ?8 the new grade's run (Coverage: and ?9 its ticker).
-// Not inserted although the card still shows the first score (another grade came in that moment): due again.
-const SECOND = (tickers, newId) => `UPDATE again_grades SET state = CASE WHEN ${newId} IS NOT NULL THEN 'done' WHEN ${standsSql(tickers, "again_grades")} THEN 'due' ELSE 'superseded' END, winner = CASE WHEN ${newId} IS NULL THEN 'first' ELSE 'second' END,
+// Not inserted although the first score is still the newest (the card is skipped, or its company dropped): due again.
+const SECOND = (newId) => `UPDATE again_grades SET state = CASE WHEN ${newId} IS NOT NULL THEN 'done' WHEN ${standsSql("again_grades")} THEN 'due' ELSE 'superseded' END, winner = CASE WHEN ${newId} IS NULL THEN 'first' ELSE 'second' END,
   second_sent = ?2, second_score = ?3, second_json = ?4, second_model = ?5, second_version = ?6, done_at = ?7, second_grade_id = ${newId} WHERE id = ?1 AND state = 'claimed'`;
 const NEW_COVERAGE = "(SELECT n.id FROM grades n WHERE n.item_id = again_grades.item_id AND n.ticker = ?9 AND n.run_id = ?8)";
 const NEW_AUX = "(SELECT n.id FROM aux_grades n WHERE n.item_id = again_grades.item_id AND n.run_id = ?8)";
@@ -149,7 +153,7 @@ SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16
       .bind(...auxGradeValues(row.item_id, runId, g, version.aux, model, now), row.stands_grade_id));
     stmts.push(db.prepare(`UPDATE aux_items SET grade_id = (SELECT id FROM aux_grades WHERE item_id = ?1 AND run_id = ?2)
  WHERE id = ?1 AND grade_id = ?3 AND EXISTS (SELECT 1 FROM aux_grades WHERE item_id = ?1 AND run_id = ?2)`).bind(row.item_id, runId, row.stands_grade_id));
-    stmts.push(db.prepare(SECOND(deps.tickers, NEW_AUX)).bind(...said(t), runId));
+    stmts.push(db.prepare(SECOND(NEW_AUX)).bind(...said(t), runId));
   }
   const byItem = Map.groupBy(taken.filter((t) => t.wins && t.row.pipeline === "coverage"), (t) => t.row.item_id);
   const fullWhys = byItem.size ? await fullWhysOf(db, shown.filter((g) => byItem.has(g.item_id))) : new Map();
@@ -183,7 +187,7 @@ SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?1
           .bind(id, c.ticker, runId, c.id));
       }
     }
-    for (const t of wins) stmts.push(db.prepare(SECOND(deps.tickers, NEW_COVERAGE)).bind(...said(t), winners.has(t.row.ticker) ? runId : null, t.row.ticker));
+    for (const t of wins) stmts.push(db.prepare(SECOND(NEW_COVERAGE)).bind(...said(t), winners.has(t.row.ticker) ? runId : null, t.row.ticker));
   }
   stmts.push(db.prepare("UPDATE runs SET last_seen_at=?, graded=graded+?, rejected=rejected+? WHERE id=?").bind(now, taken.length, rejected.length, runId));
   const done = await db.batch(stmts);

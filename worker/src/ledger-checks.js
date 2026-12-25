@@ -45,6 +45,7 @@ const WEEKLY_STALE_MS = 9 * 86_400_000;
 export const WEEKLY_READ_DAYS = 60;
 export const WEEKLY_NEWEST_SQL = `SELECT day, check_id, status, value, expect, detail_json, ran_at FROM ledger_checks
  WHERE universe_id = ?1 AND day >= ?2 AND check_id IN (${WEEKLY.map((id) => `'${id}'`).join(", ")}) ORDER BY day DESC LIMIT 200`;
+const PAST_LABEL = "Past grades shown to the grader are on record, second gradings done in a day"; // raise_shown on a day with PAST_GRADES on
 const LABEL = Object.freeze({
   seal: "Grades and labels are sealed",
   evidence_seal: "Evidence tables sealed (applied after 3 clean days)",
@@ -715,7 +716,8 @@ function view(rows, { now, detail = false, stale: staleAllowed = true, older = [
   // The tiles' day: the newest day with a 'ran' row; with none in the read (a tick that stopped part way),
   // the newest day with a check row.
   const day = ran ? ran.day : rows.find((r) => CHECKS.includes(r.check_id))?.day ?? lastRan?.day ?? null;
-  const tile = (r, status = r.status) => ({ id: r.check_id, label: LABEL[r.check_id], status, value: intOrNull(r.value), expect: intOrNull(r.expect),
+  const labelOf = (r) => (r.check_id === "raise_shown" && detailOf(r)?.past_grades ? PAST_LABEL : LABEL[r.check_id]);
+  const tile = (r, status = r.status) => ({ id: r.check_id, label: labelOf(r), status, value: intOrNull(r.value), expect: intOrNull(r.expect),
     ...(detail ? { detail: detailOf(r) } : {}) });
   const tiles = [];
   if (day) for (const id of CHECKS) { const r = rows.find((x) => x.day === day && x.check_id === id); if (r) tiles.push(tile(r)); }

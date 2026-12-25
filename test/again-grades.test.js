@@ -2,10 +2,10 @@
 // wins on both pages for every ticker a card shows, and the daily checks stay green. Made-up data only.
 import test, { mock } from "node:test";
 import assert from "node:assert/strict";
-import { COVERED, T, T2, T3, ago, newEnv, q, watch, send, item, grade, auxItem, auxGrade, past, auxPast, claim, cov, aux, submit } from "./helpers/past-grades.js";
+import { PG, COVERED, T, T2, T3, ago, newEnv, q, watch, send, item, grade, auxItem, auxGrade, past, auxPast, claim, cov, aux, submit } from "./helpers/past-grades.js";
 const C = await import("../worker/src/ledger-checks.js");
 const { MUTED_SQL } = await import("../worker/src/tuning.js");
-const { againSql } = await import("../worker/src/again-grades.js");
+const { againSql, againClaim } = await import("../worker/src/again-grades.js");
 
 mock.method(console, "warn", () => {});
 const again = (env, run = "run-second") => send(env, "POST", "/v1/again/claim", { run_id: run, model: "syn-model" });
@@ -140,20 +140,58 @@ test("a duplicate, a covered_name and a grade outside the claim are refused; the
   assert.equal((await answer(env, c, [cov(id, 60)])).body.accepted, 1, "corrected, it is taken");
 });
 
-test("the card was graded again, moved, skipped or dropped meanwhile: nothing is applied", async () => {
+test("the card was graded again, skipped or dropped meanwhile: nothing is applied; the row of a card that may come back stays due", async () => {
   const env = newEnv(), ids = await graded(env, [50, 50, 50]), c = await again(env), [newer, skipped, lower] = ids, dropped = droppedCard(env, c.body.claim_id);
   for (const id of [newer, lower]) grade(env, id, 65, { run: "run-newer" });
   env.DB.db.prepare("UPDATE items SET state = 'skipped' WHERE id = ?").run(skipped);
   const r = await answer(env, c, [cov(newer, 90), cov(skipped, 90), cov(lower, 20), cov(dropped, 90)]);
   assert.equal(r.status, 200, r.text);
-  assert.deepEqual([newer, skipped, lower, dropped].map((id) => row(env, id).state), Array(4).fill("superseded"));
+  assert.deepEqual([newer, skipped, lower, dropped].map((id) => row(env, id).state), ["superseded", "due", "superseded", "due"]);
   assert.deepEqual([card(env, newer).score, card(env, skipped).score, card(env, lower).score, card(env, dropped).score], [65, 50, 65, 50]);
-  // At the next claim rows whose card moved on are closed without a grader; a card that waits for a normal regrade is left alone.
+  // At the next claim rows whose card has a newer grade are closed without a grader; the others wait.
   const e2 = newEnv(), [a, w] = await graded(e2, [50, 50]), b = droppedCard(e2);
   grade(e2, a, 65, { run: "run-newer" });
   e2.DB.db.prepare("UPDATE items SET state = 'pending' WHERE id = ?").run(w);
   assert.deepEqual((await again(e2)).body.coverage, []);
-  assert.deepEqual([a, b, w].map((id) => row(e2, id).state), ["superseded", "superseded", "due"]);
+  assert.deepEqual([a, b, w].map((id) => row(e2, id).state), ["superseded", "due", "due"]);
+});
+
+test("a card that comes back at its first score is graded again: skipped for a while, or its company dropped for a while", async () => {
+  const env = newEnv(), [id] = await graded(env, [50]), aid = await auxGraded(env, 50), dropped = droppedCard(env), run = (n) => again(env, `run-${n}`);
+  const skip = (state) => { for (const t of ["items", "aux_items"]) env.DB.db.prepare(`UPDATE ${t} SET state = ? WHERE id = ?`).run(state, t === "items" ? id : aid); };
+  const tile = async () => (await PG.pastGradesCheck({ db: env.DB, day: ago(0).slice(0, 10), now: Date.now() + 25 * 3_600_000, deps: { tickers: COVERED.tickers } }));
+  skip("skipped");
+  const none = await run("a");
+  assert.deepEqual([none.body.coverage, none.body.aux], [[], []]);
+  assert.deepEqual([(await tile()).status, (await tile()).detail.again_waiting], ["ok", 0], "nothing that a run could do waits");
+  skip("graded");
+  assert.deepEqual([(await tile()).status, (await tile()).detail.again_waiting], ["warn", 2]);
+  const back = await run("b");
+  assert.deepEqual([...back.body.coverage, ...back.body.aux].map((i) => i.item_id), id === aid ? [id] : [id, aid]);
+  // The company is taken back: the same claim with it on the list.
+  env.DB.db.prepare("UPDATE again_grades SET state = 'none' WHERE item_id <> ? OR pipeline = 'aux'").run(dropped);
+  const deps = { runClaimSql: "INSERT INTO runs (id, started_at, last_seen_at, claimed, rubric_version, model) VALUES (?, ?, ?, ?, ?, ?)", coverageItems: async (e, ids) => ids.map((item_id) => ({ item_id, ticker: "TSTX" })) };
+  const ids = async (tickers, run_id) => ((await againClaim(env, { run_id }, { ...deps, tickers })).body.coverage || []).map((i) => i.item_id);
+  assert.deepEqual([await ids(COVERED.tickers, "run-c"), await ids([...COVERED.tickers, "TSTX"], "run-d")], [[], [dropped]]);
+});
+
+test("the answer leaves out the earlier grade of the other page: of a promoted copy, and of a card that moved off Coverage", async () => {
+  const env = newEnv({ ROUTE_NAMED: "on" }), from = auxItem(env), promoted = auxGrade(env, from, 47), id = item(env, { named: T });
+  env.DB.db.prepare("UPDATE aux_items SET state = 'skipped' WHERE id = ?").run(from);
+  env.DB.db.prepare("UPDATE items SET named_via = ? WHERE id = ?").run(`aux:${promoted}`, id);
+  const moved = item(env), first = grade(env, moved, 46), aid = auxItem(env), carried = auxGrade(env, aid, 46, { flags: `["carried:${first}"]` });
+  env.DB.db.prepare("UPDATE items SET state = 'skipped', skip_reason = 'not_named', nm_rowid = (SELECT nm_rowid FROM aux_items WHERE id = ?) WHERE id = ?").run(aid, moved);
+  env.DB.db.prepare("UPDATE aux_items SET state = 'pending' WHERE id = ?").run(aid);
+  const c = await claim(env, "coverage", { past_grades: undefined }), a = await claim(env, "aux", { past_grades: undefined });
+  assert.deepEqual([c.body.items.find((i) => i.item_id === id).prior_aux_grade?.score, a.body.items.find((i) => i.item_id === aid).prior_grade?.score], [47, 46], "a normal claim has them");
+  const due = env.DB.db.prepare(`INSERT INTO again_grades (pipeline, item_id, ticker, first_grade_id, stands_grade_id, first_run_id, first_score, state, made_at, tries) VALUES (?, ?, ?, ?, ?, 'run-first', 50, 'due', ?, 0)`);
+  const g = grade(env, id, 50);
+  due.run("coverage", id, T, g, g, ago(0));
+  due.run("aux", aid, null, carried, carried, ago(0));
+  env.DB.db.prepare("UPDATE aux_items SET state = 'graded' WHERE id = ?").run(aid);
+  const d = await again(env);
+  assert.deepEqual([d.body.coverage.map((i) => i.item_id), d.body.aux.map((i) => i.item_id)], [[id], [aid]], d.text);
+  assert.ok(!d.text.includes("prior_"), d.text);
 });
 
 test("a card with two more tickers: the main grade, one of the others, or both win; every ticker stays shown at its higher score", async () => {

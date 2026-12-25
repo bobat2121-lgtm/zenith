@@ -18,7 +18,7 @@ import { ownerNumberMode } from "./owner-number.js";
 import { labelFor, ownerGradesOn, storedOwnerLabel } from "./owner-grades.js";
 import { andLive, inForceIds, labelRemoveOn } from "./label-live.js";
 import { examplesOn } from "./ask-mode.js";
-import { pastGradesOn } from "./past-grades.js"; // PAST_GRADES: a filed grade counts with no end date, and by its number
+import { pastGradesOn, lessonGapOf } from "./past-grades.js"; // PAST_GRADES: a filed grade counts with no end date, from the score the analyst saw
 
 const DAY = 86_400_000;
 export const OLD_DAYS = 21, USED_DAYS = 30;
@@ -80,7 +80,7 @@ export const speaker = (about) => about.find((x) => !x.cancelled_at && x.want_sc
 export async function learnedOf(env, r, on, now, about) {
   const db = env.DB, mine = r.want_score ?? null, copy = Boolean(on) && on.item_id !== r.item_id;
   if (mine === null && !r.why && !r.grade_why) return { code: "none" };
-  const mode = pastGradesOn(env) ? "on" : ownerNumberMode(env), files = examplesOn(env), saved = (code) => ({ code: files ? code : "later" });
+  const past = pastGradesOn(env), mode = past ? "on" : ownerNumberMode(env), files = examplesOn(env), saved = (code) => ({ code: files ? code : "later" });
   if (mine === null) return saved("reasons");
   if (!ownerGradesOn(env)) return saved("off");
   if (!on) return saved("wait");
@@ -89,10 +89,11 @@ export async function learnedOf(env, r, on, now, about) {
   if (r.label_id) {
     const l = await db.prepare(LABEL_SQL[r.pipeline](labelRemoveOn(env))).bind(r.label_id).first();
     if (l) {
-      const at = { score: l.current_score, copy: l.item_id !== r.item_id };
+      const score = past ? l.graded_score ?? l.current_score : l.current_score, at = { score, copy: l.item_id !== r.item_id };
+      const listed = past ? lessonGapOf({ label: l.label, owner_score: l.owner_score, seen: l.graded_score, now_score: l.current_score }) != null : isListed(l, mode);
       if (!l.live) return { code: "card", ...at };
-      if (!pastGradesOn(env) && now - Date.parse(l.created_at) > USED_DAYS * DAY) return { code: "over", ...at };
-      return { code: l.current_score == null ? "no_score" : isListed(l, mode) ? "used" : "range", ...at, near: mode === "on" };
+      if (!past && now - Date.parse(l.created_at) > USED_DAYS * DAY) return { code: "over", ...at };
+      return { code: score == null ? "no_score" : listed ? "used" : "range", ...at, near: mode === "on" };
     }
   }
   if (on.band === "covered" && r.state === "queued") return saved("wait"); // on its way to that company's page, and graded there
