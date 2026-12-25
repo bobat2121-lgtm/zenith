@@ -10,7 +10,9 @@
 // Every card is drawn from the stored card (card_json) by the shared formatter's rules: earnings-format.js
 // bulletMarkdown decides each bullet's form (the title-note rule) and linksMarkdown gives the links line's words, so the
 // portal never formats a card differently from cardMarkdown. The links line ("Transcript | Press release") is always the
-// card's last child. Every string goes through `html`; a link is an anchor only for an https URL that passes safeHref;
+// card's last child. A private copy's pages say whose the actions are ("Your actions") and name the transcript's site beside
+// its link, where a phone shows it too; the main Zenith's are unchanged.
+// Every string goes through `html`; a link is an anchor only for an https URL that passes safeHref;
 // no style= and no event attribute. Read-only: nothing here changes a row.
 import { html, safeHref, tickerHref, coName, pic, initials } from "./portal-html.js";
 import { denied } from "./portal-stub.js";
@@ -74,6 +76,7 @@ export const httpsHref = (u) => {
   const h = safeHref(u);
   return h && /^https:\/\//i.test(h) ? h : null;
 };
+const inCopy = (vctx) => Boolean(String(vctx?.env?.COPY_ID ?? "").trim());
 const isId = (n) => Number.isSafeInteger(n) && n > 0;
 const eventHref = (id) => (isId(id) ? `${PATH}?e=${id}` : null);
 const shortName = (s) => String(s ?? "").split(" (", 1)[0].trim();
@@ -140,8 +143,9 @@ function bulletItem(b) {
 
 // The links line: "Transcript | Press release", anchors only for https URLs; the words for a missing link are the
 // shared formatter's ("Transcript: pending", "Transcript: none found in 48 h", "Press release: none"). The transcript's
-// source goes in the title only. On the event page a missing transcript points at the owner forms.
-function linksLine(m, { eventPage = false } = {}) {
+// source goes in the title only; in a copy also after the word, up to its bracket ("Transcript (Stock Analysis)"). On the
+// event page a missing transcript points at the owner forms.
+function linksLine(m, { eventPage = false, copy = false } = {}) {
   const links = isObj(m.card.links) ? m.card.links : {};
   const t = isObj(links.transcript) ? links.transcript : null;
   const p = isObj(links.press_release) ? links.press_release : null;
@@ -149,14 +153,15 @@ function linksLine(m, { eventPage = false } = {}) {
   const tHref = t ? httpsHref(t.url) : null;
   const pHref = p ? httpsHref(p.url) : null;
   const src = t && typeof t.source === "string" && t.source.trim() ? t.source.trim() : null;
-  const left = tHref ? html`<a href="${tHref}" target="_blank" rel="noopener noreferrer"${src ? html` title="${src}"` : ""}>Transcript</a>`
+  const site = copy && src ? src.split(" (", 1)[0].trim() : "";
+  const left = tHref ? html`<a href="${tHref}" target="_blank" rel="noopener noreferrer"${src ? html` title="${src}"` : ""}>Transcript${site ? ` (${site})` : ""}</a>`
     : eventPage ? html`<a href="#earn-actions">${tWord}</a>` : tWord;
   const right = pHref ? html`<a href="${pHref}" target="_blank" rel="noopener noreferrer">Press release</a>` : pWord;
   return html`<p class="earn-links">${left} | ${right}</p>`;
 }
 
-// earningsCard(m, { form: "compact" | "full", eventPage, listitem }) -> one <article class="card earn-card">.
-export function earningsCard(m, { form = "full", eventPage = false, listitem = false } = {}) {
+// earningsCard(m, { form: "compact" | "full", eventPage, listitem, copy }) -> one <article class="card earn-card">.
+export function earningsCard(m, { form = "full", eventPage = false, listitem = false, copy = false } = {}) {
   const card = m.card;
   const bullets = card.bullets.filter(isObj).map(bulletItem);
   const flag = m.marked_wrong === true;
@@ -175,7 +180,7 @@ export function earningsCard(m, { form = "full", eventPage = false, listitem = f
 <h3 class="earn-t">${href ? html`<a href="${href}">${title}</a>` : title}</h3>
 ${card.alert ? html`<p class="earn-alert">${String(card.alert)}</p>
 ` : ""}${list}
-${linksLine(m, { eventPage })}</article>`;
+${linksLine(m, { eventPage, copy })}</article>`;
 }
 
 // --- Hooks ---------------------------------------------------------------------------------------------------------
@@ -190,11 +195,11 @@ async function hookRows(vctx, sql, binds, what) {
 }
 
 // The band: newest first, at most cap compact cards, the count of every match and "All results".
-function band(models, { cap, heading, pipeline }) {
+function band(models, { cap, heading, pipeline, copy }) {
   if (!models.length) return "";
   return html`<section class="earn-band" aria-label="Earnings"><div class="nus-hd"><h3>${heading}</h3><span class="nu-ct">${models.length}</span><a class="see" href="${
     `${PATH}?pipeline=${pipeline === "aux" ? "aux" : "coverage"}`}">All results</a></div>
-<div class="earn-row" role="list">${models.slice(0, cap).map((m) => earningsCard(m, { form: "compact", listitem: true }))}</div></section>
+<div class="earn-row" role="list">${models.slice(0, cap).map((m) => earningsCard(m, { form: "compact", listitem: true, copy }))}</div></section>
 `;
 }
 const cardsOf = (rows, tickers) => rows.map(modelOfRow).filter((m) => m.card && (!tickers || tickers.includes(m.subject)));
@@ -207,7 +212,7 @@ export async function earningsBand(vctx, { pipeline }) {
   const rows = await hookRows(vctx, BAND_SQL, [iso(now - BAND_HOURS * HOUR), iso(now + 60_000), kind], "earnings band");
   if (!rows) return "";
   const tickers = kind === "coverage" ? (Array.isArray(vctx.tickers) ? vctx.tickers : []) : null;
-  return band(cardsOf(rows, tickers), { cap: TAB_CAP, heading: `Earnings · ${BAND_HOURS} h`, pipeline: kind });
+  return band(cardsOf(rows, tickers), { cap: TAB_CAP, heading: `Earnings · ${BAND_HOURS} h`, pipeline: kind, copy: inCopy(vctx) });
 }
 
 // Today: the page's range; a preset range (the default Today included) reaches back at least 36 hours, so last
@@ -221,7 +226,7 @@ export async function todayEarnings(vctx, { range, tickers }) {
   if (range.key !== "custom" && back < Date.parse(range.fromIso)) { from = iso(back); heading = `Earnings · last ${BAND_HOURS} h`; }
   const rows = await hookRows(vctx, BAND_SQL, [from, range.toIso, "coverage"], "earnings band");
   if (!rows) return "";
-  return band(cardsOf(rows, Array.isArray(tickers) ? tickers : []), { cap: TODAY_CAP, heading, pipeline: "coverage" });
+  return band(cardsOf(rows, Array.isArray(tickers) ? tickers : []), { cap: TODAY_CAP, heading, pipeline: "coverage", copy: inCopy(vctx) });
 }
 
 // The company page: the newest summarised event's full card, then the other events as "Past quarters".
@@ -240,7 +245,7 @@ export async function companyEarnings(vctx, ticker) {
     return html`<li>${href ? html`<a href="${href}">${t}</a>` : t} · ${m.summary_id != null ? stageWord(m.stage) : stateWord(m.state)}${day ? ` · ${fmtDay(day)}` : ""}</li>`;
   };
   return html`<h2>Latest results</h2>
-${earningsCard(top, { form: "full" })}${past.length ? html`<p class="meta">Past quarters</p><ul class="earn-past">${past.map(line)}</ul>` : ""}
+${earningsCard(top, { form: "full", copy: inCopy(vctx) })}${past.length ? html`<p class="meta">Past quarters</p><ul class="earn-past">${past.map(line)}</ul>` : ""}
 `;
 }
 
@@ -252,7 +257,7 @@ export async function itemEarnings(vctx, { kind, id }) {
   if (!m?.card) return "";
   return html`
 <h2>Results summary</h2>
-${earningsCard(m, { form: "compact" })}`;
+${earningsCard(m, { form: "compact", copy: inCopy(vctx) })}`;
 }
 
 // --- /p/earnings ---------------------------------------------------------------------------------------------------
@@ -445,14 +450,14 @@ async function eventPage(vctx, id, mode) {
     failed();
     return { title: "Earnings", active: "earnings", body: UNAVAILABLE };
   }
-  const ev = r.json;
+  const ev = r.json, copy = inCopy(vctx);
   const m = modelOfEvent(ev);
   const kind = isAux(m) ? "aux" : "coverage";
   const itemLink = (label, n) => (isId(n) ? html` · <a href="${`/p/item?kind=${kind}&id=${n}`}">${label}</a>` : "");
   const released = etAt(ev.release_at);
   const meta = html`<p class="meta">${[tickText(m), wordOf(PIPE_WORD, kind), stateWord(ev.state), released ? `Released ${released}` : ""].filter(Boolean).join(" · ")}${
     itemLink("Release item", ev.release_item_id)}${itemLink("Notice item", ev.notice_item_id)}</p>`;
-  const card = m.card ? earningsCard(m, { form: "full", eventPage: true }) : html`<p class="empty">${stateLine(ev)}</p>`;
+  const card = m.card ? earningsCard(m, { form: "full", eventPage: true, copy }) : html`<p class="empty">${stateLine(ev)}</p>`;
   const jump = html`<nav class="earn-jump" aria-label="On this page"><a href="#earn-sources">Sources</a><a href="#earn-withheld">Withheld</a><a href="#earn-actions">Actions</a></nav>`;
   const facts = list(ev.facts);
   const sources = html`<h2 id="earn-sources">Sources</h2>
@@ -463,10 +468,10 @@ ${facts.length ? html`<ol class="earn-src">${facts.map(factLine)}</ol>` : html`<
   const withheldPart = html`<h2 id="earn-withheld">Withheld</h2>
 ${withheld.length ? html`<ul class="earn-src">${withheld.map(withheldLine)}</ul>` : html`<p class="empty">Nothing withheld.</p>`}`;
   const actions = list(ev.actions);
-  const actionsPart = html`<h2 id="earn-actions">Owner actions</h2>
+  const actionsPart = html`<h2 id="earn-actions">${copy ? "Your actions" : "Owner actions"}</h2>
 ${ownerForms(ev, m, { summarize: mode === "summarize" })}
 <p class="meta">Action log</p>
-${actions.length ? html`<ul class="earn-src">${actions.map(actionLine)}</ul>` : html`<p class="empty">No owner actions yet.</p>`}`;
+${actions.length ? html`<ul class="earn-src">${actions.map(actionLine)}</ul>` : html`<p class="empty">${copy ? "No actions yet." : "No owner actions yet."}</p>`}`;
   const detail = Array.isArray(ev.detail) ? ev.detail.filter((x) => typeof x === "string") : [];
   const computations = html`<h2>Computations</h2>
 ${detail.length ? html`<ul class="earn-src">${detail.map((x) => html`<li>${x}</li>`)}</ul>` : html`<p class="empty">No computations recorded.</p>`}`;

@@ -27,7 +27,9 @@ import { requireOnMain } from "../copy/deploy.mjs";
 
 export const FEED_DB = "zenith-feed-db";
 const SWITCH = "TEST_COPIES_ONLY";
-const PARTS = ["feed", "scripts/copy/lanes.mjs", "worker/src/terms.js"]; // everything the bundle is made of
+// Everything the bundle is made of (test/feed-config.test.js compares it with the imports).
+export const PARTS = ["feed", "scripts/copy/lanes.mjs", "worker/src/terms.js",
+  ...["block-steps", "cap-text", "earnings-detect", "et", "fetch-capped", "robots", "sec-pace", "transcript-pages", "web-address"].map((f) => `worker/src/${f}.js`)];
 const lastLines = (r) => scrub(`${r.stderr}\n${r.stdout}`).split("\n").map((l) => l.trim()).filter(Boolean).slice(-6).join(" | ");
 
 // The commit that is deployed, and whether the feed's code is another one than at an earlier commit.
@@ -49,7 +51,7 @@ export const gitSource = (repo = REPO) => {
 
 // Wrangler in feed/, whose config names zenith-feed and its two databases. Without apply a command is printed and null
 // comes back.
-function wranglerOf(io, cwd) {
+export function wranglerOf(io, cwd) {
   const main = mainValues();
   return (args, { mayFail = false } = {}) => {
     for (const a of args) fence(a, "a command", main);

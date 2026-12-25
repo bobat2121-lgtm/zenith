@@ -261,7 +261,7 @@ test("pull writes nothing in either database, and the feed's code never writes t
   for (const f of files) {
     const code = readFileSync(new URL(f, src), "utf8");
     if (/\.POOL\b/.test(code)) assert.equal(f, "pull.js", "only pull.js reads the pool");
-    if (f !== "propose.js" && f !== "change.js") assert.doesNotMatch(code.replace(/\/\/.*$/gm, ""), /\b(?:INSERT|UPDATE|DELETE|REPLACE|CREATE|DROP|ALTER)\s/);
+    if (!["propose.js", "change.js", "desk.js", "transcripts.js"].includes(f)) assert.doesNotMatch(code.replace(/\/\/.*$/gm, ""), /\b(?:INSERT|UPDATE|DELETE|REPLACE|CREATE|DROP|ALTER)\s/);
   }
   const uses = readFileSync(new URL("pull.js", src), "utf8").match(/POOL\.(\w+)/g);
   assert.deepEqual([...new Set(uses)], ["POOL.prepare"]);

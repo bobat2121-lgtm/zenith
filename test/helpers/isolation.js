@@ -10,6 +10,7 @@ import { pull } from "../../feed/src/pull.js";
 import { propose } from "../../feed/src/propose.js";
 import { test as readOnce } from "../../feed/src/read-once.js";
 import { change } from "../../feed/src/change.js";
+import { done, slot, transcript } from "../../feed/src/transcripts.js";
 import { registry } from "../stubs/pool.js";
 
 export const COPIES = ["a00", "a99"];
@@ -25,7 +26,7 @@ export const mark = (copy, place) => `mk${copy}${place}`;
 export const marksIn = (copy, text) => [...new Set(String(text).match(new RegExp(`mk${copy}[a-z]+`, "g")) ?? [])].sort();
 
 // --- Tokens, all different --------------------------------------------------------------------------------------------
-export const TOKEN_NAMES = ["ADMIN_TOKEN", "GRADER_TOKEN", "APP_TOKEN", "FEED_TOKEN", "OPS_TOKEN"];
+export const TOKEN_NAMES = ["ADMIN_TOKEN", "GRADER_TOKEN", "APP_TOKEN", "FEED_TOKEN", "OPS_TOKEN", "EARNINGS_TOKEN"];
 export const tokensOf = (copy) => Object.fromEntries(TOKEN_NAMES.map((n) => [n, `made-up-${copy}-${n.toLowerCase().replace("_", "-")}`.padEnd(43, copy.at(-1))]));
 
 // --- A phone that reads what it is sent ----------------------------------------------------------------------------------
@@ -153,15 +154,17 @@ export async function buildPair() {
   return built;
 }
 
-// The feed as a copy's binding reaches it. answers: every answer it gave.
-function feedBinding(feed, copy, answers) {
-  const through = (fn) => async (args) => { const out = structuredClone(await fn(feed, { copy }, structuredClone(args))); answers.push({ copy, text: JSON.stringify(out) ?? "null", out }); return out; };
-  return { pull: through(pull), propose: through(propose), test: through(readOnce), change: through(change) };
+// The feed as a copy's binding reaches it. answers: every answer it gave. site: the network of its transcript reader, where every
+// page is 404 unless a test brings its own.
+function feedBinding(feed, copy, answers, site = async () => new Response(null, { status: 404 })) {
+  const through = (fn, opts = {}) => async (args) => { const out = structuredClone(await fn(feed, { copy }, structuredClone(args), opts)); answers.push({ copy, text: JSON.stringify(out) ?? "null", out }); return out; };
+  return { pull: through(pull), propose: through(propose), test: through(readOnce), change: through(change),
+    transcript: through(transcript, { fetchImpl: site }), slot: through(slot), done: through(done) };
 }
 
 // Two running copies on one feed: { a00, a99, feed, built, sources, feedAnswers }. Both follow their own sources and one
 // article waits for each: shared.id is in both, the rest is one copy's only.
-export async function makePair(built, { dbs = {}, env: over = {} } = {}) {
+export async function makePair(built, { dbs = {}, env: over = {}, site } = {}) {
   const asked = craneRegistry();
   const feed = feedEnv({ copies: [], registry: asked });
   const feedAnswers = [], pair = { feed, built, feedAnswers, asked, phones: {} };
@@ -174,7 +177,7 @@ export async function makePair(built, { dbs = {}, env: over = {} } = {}) {
       subscribe(feed, copy, key, { lane, terms });
       if (!seeded.has(key)) { seedAt(feed, key, ago(60 * 24 * 60 * MIN)); seeded.add(key); }
     }
-    const env = { ...varsOf(b.dir), ...tokens, ...(dbs[copy] ?? copyDbs(copy)), FEED: feedBinding(feed, copy, feedAnswers), CONTACT_EMAIL: "ops@example.com",
+    const env = { ...varsOf(b.dir), ...tokens, ...(dbs[copy] ?? copyDbs(copy)), FEED: feedBinding(feed, copy, feedAnswers, site), CONTACT_EMAIL: "ops@example.com",
       PUSH_ENABLED: "1", ...keys, ...over[copy] };
     // A guard of its own, so that one test's answer is never another's.
     const loaded = await loadBuilt(b.dir);

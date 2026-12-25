@@ -1,8 +1,9 @@
 // When something is an alarm, and when an alarm is told. Pure functions: check.js reads and writes.
 //
-// Judging (judge): one cause gives one alarm. A Zenith that does not answer is judged for nothing else. While a copy's
-// every-minute cron is stopped its feed is not judged, and while either is wrong its sources are not: the mirror's numbers
-// are as old as the last pull. While nothing at all is graded, one list of the two is not judged by itself.
+// Judging (judge, judgeReader): one cause gives one alarm. A Zenith that does not answer is judged for nothing else. While
+// a copy's every-minute cron is stopped its feed is not judged, and while either is wrong its sources are not: the mirror's
+// numbers are as old as the last pull. While nothing at all is graded, one list of the two is not judged by itself. One
+// shared reader fetches transcripts for every copy, so whoever reports it stuck, it is one alarm, the owner's Zenith's.
 // Telling (step, due, told): an alarm is told when it opens, after 1 hour, after 4 more, then every 12; a count that
 // rises is told again, at most hourly. Two good checks in a row close it, and that is told once. One that opens again
 // before its end was told goes on as the old one. Once the end was told, it is told again at once as a new one, and its next
@@ -11,7 +12,7 @@
 // word. So an alarm that flaps is neither lost nor a flood.
 export const MIN = 60_000;
 export const HOUR = 60 * MIN;
-export const KINDS = Object.freeze(["no_answer", "cron_stopped", "grading_stalled", "list_stalled", "feed_stale", "no_sources", "sources_late", "sources_unknown"]);
+export const KINDS = Object.freeze(["no_answer", "cron_stopped", "grading_stalled", "list_stalled", "feed_stale", "no_sources", "sources_late", "sources_unknown", "reader_stuck", "cards_waiting"]);
 export const CRONS = Object.freeze({ tick: 10 * MIN, am: 26 * HOUR, pm: 26 * HOUR, week: 7 * 24 * HOUR + 2 * HOUR });
 export const LISTS = Object.freeze(["coverage", "aux"]);
 // A grader runs hourly: an item may wait for a whole hour, for a run that starts late, and for that run's first grade. The
@@ -40,8 +41,13 @@ const TIME_RE = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?(?:Z|[+-]\d\d:\d\d
 const time = (v) => v === null || (typeof v === "string" && TIME_RE.test(v) && Number.isFinite(Date.parse(v)));
 const count = (v) => Number.isSafeInteger(v) && v >= 0;
 const has = (o, keys) => o !== null && typeof o === "object" && !Array.isArray(o) && Object.keys(o).sort().join() === [...keys].sort().join();
+// Without the earnings part it is the answer of an older version, which is as good.
+const goodEarnings = (e) => e === null || (has(e, ["stuck", "cards"])
+  && (e.stuck === null || (has(e.stuck, ["cause", "since"]) && [1, 2, 3, 4, 5, 6].includes(e.stuck.cause) && time(e.stuck.since)))
+  && has(e.cards, ["late", "oldest_at"]) && count(e.cards.late) && time(e.cards.oldest_at));
 export function goodAnswer(a, copy) {
-  return has(a, ["v", "copy", "grading", "sources", "feed", "crons"]) && a.v === 1 && a.copy === copy
+  const parts = ["v", "copy", "grading", "sources", "feed", "crons"];
+  return (has(a, parts) || (has(a, [...parts, "earnings"]) && goodEarnings(a.earnings))) && a.v === 1 && a.copy === copy
     && has(a.grading, [...LISTS, "run_at"]) && time(a.grading.run_at)
     && LISTS.every((l) => has(a.grading[l], ["waiting", "oldest_at", "graded_at"]) && count(a.grading[l].waiting) && time(a.grading[l].oldest_at) && time(a.grading[l].graded_at))
     && has(a.sources, ["followed", "late"]) && count(a.sources.followed) && count(a.sources.late)
@@ -89,6 +95,10 @@ export function judge(a, now, isOpen = () => false, seen = {}) {
     out.list_stalled = stuck ? { n: stuck.n, minutes: minutes(stuck.ms) } : null;
   }
 
+  // The answer itself has the limit in it (worker/src/ops-health.js): each card it counts is late.
+  const cards = a.earnings?.cards;
+  out.cards_waiting = cards?.late ? { n: cards.late, minutes: cards.oldest_at === null ? null : minutes(ageOf(cards.oldest_at, now)) } : null;
+
   const bad = (n) => (n > 0 ? { n, minutes: null } : null);
   if (a.feed === null) { out.sources_late = bad(a.sources.late); return out; }
   // Quiet for longer than the feed may be old, and not yet long enough to be called stopped: wait for that answer.
@@ -101,6 +111,15 @@ export function judge(a, now, isOpen = () => false, seen = {}) {
     out.sources_unknown = bad(a.feed.unknown);
   }
   return out;
+}
+
+// reader_stuck. asked: [{ copy, a }], each Zenith that counts with its good answer or null, the owner's among them. told: the
+// cause (1 to 4 the owner's Zenith reports, 5 and 6 a copy) while the alarm is open, else null. -> { n: the lowest cause
+// reported, minutes }, null, or undefined: nobody reports it, but one that could have has not answered.
+export function judgeReader(asked, now, told = null) {
+  const all = asked.map(({ a }) => a?.earnings?.stuck).filter(Boolean).map((s) => ({ n: s.cause, ms: ageOf(s.since, now) ?? 0 }));
+  if (all.length) { const { n, ms } = all.sort((x, y) => x.n - y.n || y.ms - x.ms)[0]; return { n, minutes: minutes(ms) || null }; }
+  return asked.some(({ copy, a }) => a === null && (copy === null || told > 4)) ? undefined : null;
 }
 
 // --- One alarm's state --------------------------------------------------------------------------------------------

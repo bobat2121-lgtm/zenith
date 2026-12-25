@@ -12,7 +12,8 @@ import { earningsTick } from "./earnings-tick.js";
 import { irHostValid, suffixHit, NEVER_AUTO, THIRD_PARTY_HOSTS } from "./earnings-net.js";
 import { parseWatchRow } from "./earnings-detect.js";
 import { CURSOR_COV, CURSOR_AUX, STATE_PUT_SQL } from "./earnings-store.js";
-import { slugOf } from "./earnings-sources.js";
+import { SA_HOST, slugOf } from "./earnings-sources.js";
+import { deskResume, hasDesk, sitePauses } from "./reader-desk.js";
 
 const UNIVERSE = "u1";
 const VIEWS = ["watch", "hosts", "candidates", "events"];
@@ -47,7 +48,10 @@ export async function earningsAdminRoute(env, url) {
   const limit = Number.isFinite(raw) && raw > 0 ? Math.min(raw, 100) : 100;
   const all = async (sql, ...b) => (await env.DB.prepare(sql).bind(...b).all()).results || [];
   if (view === "watch") return json((await all(WATCH_VIEW_SQL)).map(watchOut));
-  if (view === "hosts") return json(await all(HOSTS_VIEW_SQL));
+  if (view === "hosts") {
+    const rows = await all(HOSTS_VIEW_SQL), desk = hasDesk(env) ? (await sitePauses(env)).desk : null;
+    return json(hasDesk(env) ? rows.map((r) => (r.host === SA_HOST ? { ...r, desk } : r)) : rows);
+  }
   if (view === "candidates") return json(await all(CANDIDATES_VIEW_SQL, limit));
   return json(await all(EVENTS_VIEW_SQL, limit));
 }
@@ -220,11 +224,18 @@ async function watchProbe(env, body) {
   return json({ reset: Number(r?.meta?.changes) || 0 });
 }
 
+// Ends the pause that is named, never both: a terms pause ends when a person has read the page, a block needs time. The transcript
+// site has two, this reader's own and the desk's (reader-desk.js); { desk: true } ends the desk's. The answer shows both as they stand then.
 async function hostResume(env, body) {
   const host = body?.host;
   if (!(typeof host === "string" && /^[a-z0-9.-]{3,253}$/.test(host))) return json({ error: "host is required" }, 400);
+  const site = host === SA_HOST;
+  if (site && body.desk === true) {
+    return await deskResume(env) ? json({ ok: true, pauses: await sitePauses(env) }) : json({ error: "the desk did not answer" }, 502);
+  }
   const r = await env.DB.prepare("UPDATE earnings_hosts SET paused_until = NULL, pause_reason = NULL WHERE host = ?").bind(host).run();
-  return Number(r?.meta?.changes) ? json({ ok: true }) : json({ error: "no such host" }, 404);
+  if (!Number(r?.meta?.changes)) return json({ error: "no such host" }, 404);
+  return json(site ? { ok: true, pauses: await sitePauses(env) } : { ok: true });
 }
 
 // Moves a pipeline's cursor back to just before the first row ingested in the last `hours` (never forward).

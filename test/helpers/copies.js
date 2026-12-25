@@ -86,4 +86,4 @@ export function varsOf(dir) {
 // What the owner writes once for every copy, made up.
 export const SHARED = Object.freeze({ contact_email: "ops@example.com", workers_dev: "example.workers.dev" });
 // Plainly fake tokens: 43 characters, as the real ones are.
-export const FAKE_TOKENS = Object.fromEntries(["ADMIN", "GRADER", "APP", "FEED", "OPS"].map((n) => [`${n}_TOKEN`, `fake-${n.toLowerCase()}-token-for-tests-only`.padEnd(43, "0")]));
+export const FAKE_TOKENS = Object.fromEntries(["ADMIN", "GRADER", "APP", "FEED", "OPS", "EARNINGS"].map((n) => [`${n}_TOKEN`, `fake-${n.toLowerCase()}-token-for-tests-only`.padEnd(43, "0")]));

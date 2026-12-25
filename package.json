@@ -7,6 +7,7 @@
     "build:rubric": "node scripts/build-rubric.mjs",
     "build:calendar": "node scripts/build-calendar.mjs",
     "test": "node scripts/build-rubric.mjs && node scripts/build-calendar.mjs && node scripts/build-relations.mjs && node scripts/tenant-guards.mjs && node --test",
+    "test:breaks": "node scripts/earnings-breaks.mjs",
     "check:rubric": "node scripts/build-rubric.mjs --strict",
     "check:guards": "node scripts/tenant-guards.mjs"
   }

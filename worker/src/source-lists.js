@@ -13,7 +13,8 @@
 // On the main Zenith (no copy id) loadAdded returns at once: no statement, and the lists are the build's. In a copy it
 // reads whatever any switch says, so a switched-off feature never loses the articles of a source that is still read.
 // A read that fails throws. The pull or ingest it belongs to is then left out for that minute and its position stays, so
-// no article is passed over. Only page requests may use a list up to LIST_MAX_AGE_MS old.
+// no article is passed over. Only page requests may use a list up to LIST_MAX_AGE_MS old, and only one of the database they
+// have now: Cloudflare may keep an isolate when only the bindings change, and the names are then another database's.
 import COVERED from "./covered.json";
 import AUX from "./aux-sources.json";
 import { BUILD_COPY_ID } from "./copy-id.generated.js";
@@ -41,7 +42,7 @@ let version = 0;            // goes up when an entry was added, changed or taken
 let every = new Set();      // the key of every added source, also of one the build has listed since
 let added = new Map();      // source_key -> its row as text, for the entries written here
 let wordTests = new Map();  // source_key -> a test of a row, for a source whose every holder has words
-let started = 0, applied = 0, readAt = 0, left = null;
+let started = 0, applied = 0, readAt = 0, readFrom = null, left = null;
 
 export const listVersion = () => version;
 // A value made from the lists, made again when they have changed.
@@ -127,7 +128,7 @@ function testsOf(holders, words) {
 // LEFT_AT (numbers, or null). Throws when a read fails.
 export async function loadAdded(env, { maxAgeMs = 0, now = Date.now() } = {}) {
   if (!isCopy(env)) return null;
-  if (maxAgeMs > 0 && applied > 0 && now - readAt < maxAgeMs) return { left };
+  if (maxAgeMs > 0 && applied > 0 && readFrom === env.DB && now - readAt < maxAgeMs) return { left };
   const turn = ++started;
   const res = await env.DB.batch(["sources", "holders", "words", "left"].map((k) => env.DB.prepare(ADDED_SQL[k])));
   const [sources, holders, words, at] = res.map((r) => r?.results || []);
@@ -135,6 +136,7 @@ export async function loadAdded(env, { maxAgeMs = 0, now = Date.now() } = {}) {
   if (turn > applied) {
     applied = turn;
     readAt = now;
+    readFrom = env.DB;
     writeEntries(sources);
     wordTests = testsOf(holders, words);
     const of = (key) => { const v = at.find((r) => r.key === key)?.value; return v == null || !Number.isFinite(Number(v)) ? null : Number(v); };
@@ -153,5 +155,5 @@ export function forgetAdded() {
   writeEntries([]);
   wordTests = new Map();
   started = applied = readAt = 0;
-  left = null;
+  readFrom = left = null;
 }

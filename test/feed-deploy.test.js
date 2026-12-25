@@ -152,6 +152,17 @@ test("the commit: nothing uncommitted in the feed's code, on origin/main, and a 
   assert.throws(() => source.commit(), /not committed/);
   save("matcher");
   assert.equal(source.changedSince(third), true);
+  // And the parts of the transcript reader that the main Worker uses too.
+  const fourth = git("rev-parse", "HEAD");
+  put("worker/src/transcript-pages.js", "1");
+  put("worker/src/other.js", "1");
+  assert.throws(() => source.commit(), /not committed/);
+  save("pages");
+  assert.equal(source.changedSince(fourth), true);
+  const fifth = git("rev-parse", "HEAD");
+  put("worker/src/other.js", "2");
+  save("another file");
+  assert.equal(source.changedSince(fifth), false);
   assert.throws(() => source.changedSince("0".repeat(12)), /not known here/);
   git("commit", "-q", "--allow-empty", "-m", "four");
   assert.throws(() => source.commit(), /not on origin\/main/);

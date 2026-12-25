@@ -8,6 +8,7 @@ import { pull } from "../../feed/src/pull.js";
 import { propose } from "../../feed/src/propose.js";
 import { test as readOnce } from "../../feed/src/read-once.js";
 import { change } from "../../feed/src/change.js";
+import { transcript, slot, done } from "../../feed/src/transcripts.js";
 import { LANES } from "../../scripts/copy/lanes.mjs";
 
 const read = (rel) => readFileSync(new URL(`../../${rel}`, import.meta.url), "utf8");
@@ -59,12 +60,16 @@ export function health(env, key, over = {}) {
 }
 export const ask = (env, copy, positions = {}, over = {}) => pull(env, { copy }, { token: TOKENS[copy], positions, ...over });
 
-// The FEED binding a copy holds: calls cross as plain data, as they do between two Workers.
-export const binding = (env, copy) => ({
+// The FEED binding a copy holds: calls cross as plain data, as they do between two Workers. opts: the transcript reader's
+// clock, sleep and fetchImpl.
+export const binding = (env, copy, opts = {}) => ({
   pull: async (args) => structuredClone(await pull(env, { copy }, structuredClone(args))),
   propose: async (args) => structuredClone(await propose(env, { copy }, structuredClone(args))),
   test: async (args) => structuredClone(await readOnce(env, { copy }, structuredClone(args))),
   change: async (args) => structuredClone(await change(env, { copy }, structuredClone(args))),
+  transcript: async (args) => structuredClone(await transcript(env, { copy }, structuredClone(args), opts)),
+  slot: async (args) => structuredClone(await slot(env, { copy }, structuredClone(args), opts)),
+  done: async (args) => structuredClone(await done(env, { copy }, structuredClone(args), opts.clock ? { now: opts.clock() } : {})),
 });
 
 // A database that keeps every statement sent to it (log) and every error it gave (errors).

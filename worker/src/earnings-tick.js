@@ -28,25 +28,33 @@
 //     house   - expected events with no release in 14 days close; an event found only by remarks that failed the
 //               company check goes back to released (S.HOUSE_UNFOUND_SQL); released events with no transcript 48 h
 //               after the call are marked missing; candidates pending for 48 h expire.
-// Silent, bounded and fail-open: a cooperative deadline (EARNINGS_MS) and an outer race 1 s later; the
+// At the end the desk both transcript readers share is told how things stand (reader-desk.js).
+// A private copy (binding FEED) never reads the transcript site itself: "poll" asks the shared reader (reader-feed.js), "terms" and
+// "probe" do nothing, "paste" reads a link to that site only on a place the shared reader gives.
+// Silent, bounded and fail-open: a cooperative deadline (earningsMs, 12 s unless set) and an outer race 1 s later; the
 // caller logs one line only when something changed. Writes only earnings_* tables; never reads or writes
 // news-monitor-db; sends nothing but the routine fire (event id and stage only, summarize only).
 import { earningsMode } from "./earnings-mode.js";
 import { noticeDate } from "./calendar.js";
 import { etParts, addDays } from "./et.js";
 import { nowIso } from "./lib.js";
-import { secLeaseHeld, secUserAgent, filingIndexUrl, primaryFromIndex, PAGE_UA } from "./excerpt.js";
+import { releaseSecLease, secLeaseHeld, secLeaseUntil, secUserAgent, takeSecLease, filingIndexUrl, primaryFromIndex, PAGE_UA } from "./excerpt.js";
 import { classifyItem, parsePeriod, parseCallTime, callAtOn, watchIndex, matchWatch, parseWatchRow, parseFilingTitleE, PERIODIC_FORMS,
   opensAsResults } from "./earnings-detect.js";
 import { HOSTS, fetchCapped, ownHost, hostOf, exhibitsFromIndex, earningsHtmlText, capText, REMARKS_RE, hostOpen, robotsAllowed, releaseHosts,
-  hostGet, isBlock, suffixHit, NEVER_AUTO, pasteUrlCheck, pasteHopProblem, ROBOTS_MAX_BYTES } from "./earnings-net.js";
+  hostGet, isBlock, suffixHit, NEVER_AUTO, pasteUrlCheck, pasteHopProblem, ROBOTS_MAX_BYTES, keepStreak } from "./earnings-net.js";
+import { secGap } from "./sec-pace.js";
+import { copyId } from "./copy-guard.js";
+import { earningsMs } from "./earnings-settings.js";
+import { deskCheckIn, deskOwn, hasDesk } from "./reader-desk.js";
+import { FEED_DAYS, feedNextAt, feedPaste, feedPoll, releasedAt } from "./reader-feed.js";
 import { SA_HOST, SA_TERMS_URL, SA_TEXT_TITLE, slugOf, indexUrl, mainSlice, pageHeader, parseTranscriptPage, pasteSlice, periodWritten,
   dateWritten, titleTickers, pastedCallOk } from "./earnings-sources.js";
 import { planPoll, afterIndex, afterPage, probeDue, probeStatus, waitAt, isCoverage, auxHourReserve, PROBE_PER_TICK, FAST_UNTIL_HOURS } from "./earnings-poll.js";
 import * as S from "./earnings-store.js";
 import { fireStage, owesFire } from "./earnings-fire.js";
 
-export const EARNINGS_MS = 12_000;
+export const EARNINGS_MS = 12_000;       // the default of earningsMs (earnings-settings.js)
 const MIN = 60_000;
 const HOUR = 60 * MIN;
 const DAY = 24 * HOUR;
@@ -58,7 +66,6 @@ export const SEC_PER_CANDIDATE = 4;      // index, release exhibit, at most 2 re
 export const PASTE_MIN_CHARS = 2000;    // a pasted page's text is accepted only from this length
 const SEC = HOSTS["www.sec.gov"];
 const IR = HOSTS.ir;
-const SA = HOSTS[SA_HOST];
 const PASTE = HOSTS.paste;
 const etDate = (iso) => etParts(Date.parse(iso)).date;
 
@@ -71,15 +78,17 @@ function warnOnce(name, e) {
 
 // -> { ran: false } | { ran: true, mode, changed, detect, release, probe, poll, paste, terms, fire, fire_late?, house, timeout? }
 // dry: reads only (no write, no fetch), for the admin tick action. sleep(ms): the wait between two requests to one
-// host (a timer by default; tests pass their own). The time left is measured with Date.now(); the gap between
+// host (a timer by default; tests pass their own), random: Math.random unless a test says otherwise. The time left is measured with Date.now(); the gap between
 // requests to a host, its lease and its pauses with earnings-net.js wallNow (Date.now(), or `now` when later).
-export async function earningsTick(env, { now = Date.now(), fetchImpl = fetch, deadlineMs = EARNINGS_MS, dry = false, sleep = null } = {}) {
+export async function earningsTick(env, { now = Date.now(), fetchImpl = fetch, deadlineMs = earningsMs(env), dry = false, sleep = null, random = Math.random } = {}) {
   const mode = earningsMode(env);
   if (mode === "off" || !env?.DB) return { ran: false };
   const t0 = Date.now(), left = () => deadlineMs - (Date.now() - t0);
   const r = { ran: true, mode, changed: false, detect: null, release: null, probe: null, poll: null, paste: null, terms: null, fire: null, house: null };
   if (dry) r.dry = true;
-  const ctx = { now: Number(now) || Date.now(), fetchImpl, left, dry, mode, budget: { sec: SEC.perTick, ir: IR.perTick, [SA_HOST]: SA.perTick },
+  // The site's lease outlasts the stage, however long that is set to run.
+  const SA = { ...HOSTS[SA_HOST], leaseMs: Math.max(HOSTS[SA_HOST].leaseMs, earningsMs(env) + 3000) };
+  const ctx = { now: Number(now) || Date.now(), fetchImpl, left, dry, mode, random, site: SA, budget: { sec: SEC.perTick, ir: IR.perTick, [SA_HOST]: SA.perTick },
     pageBudget: { [SA_HOST]: SA.pagePerTick }, hosts: new Map() };
   if (typeof sleep === "function") ctx.sleep = sleep;
   ctx.at = nowIso(ctx.now);
@@ -92,6 +101,7 @@ export async function earningsTick(env, { now = Date.now(), fetchImpl = fetch, d
       catch (e) { r[name] = { error: String(e?.name || "Error") }; warnOnce(name, e); }
     }
     try { await releaseHosts(env, ctx); } catch (e) { warnOnce("lease", e); }
+    if (!dry) try { await deskCheckIn(env, ctx); } catch (e) { warnOnce("desk", e); }
     return r;
   })();
   work.catch(() => {});
@@ -132,7 +142,11 @@ async function detectStage(env, ctx) {
       if (cls.ignored) { ignore(cls.ignored); continue; }
       const url = String(row.url || "");
       if (!url || url.length > 2000) { ignore("bad_url"); continue; }
-      const firstSeen = row.nm_first_seen || row.ingested_at || ctx.at;
+      let firstSeen = row.nm_first_seen || row.ingested_at || ctx.at;
+      if (cls.role === "release" && copyId(env)) {
+        firstSeen = releasedAt(row.published, firstSeen, ctx.now);
+        if (!firstSeen) { ignore("too_old"); continue; }
+      }
       const cand = (status, lastStatus, periodKey) => db.prepare(S.CANDIDATE_INSERT_SQL).bind(w.universe_id || "u1", w.id, pipeline, row.id, cls.role, cls.src,
         cls.form ?? null, String(row.title || "").slice(0, 500), url, firstSeen, row.ingested_at || ctx.at, status, ctx.at, lastStatus ?? null, periodKey ?? null, ctx.at);
       if (cls.role === "release") { out.releases++; writes.push(cand("pending", cls.last_status)); continue; }
@@ -175,7 +189,7 @@ async function releaseStage(env, ctx) {
     catch (e) {
       warnOnce("release candidate", e);
       try { res = await failCandidate(env, ctx, c, "error_internal"); } catch { res = { failed: true }; }
-    }
+    } finally { await secDone(env, ctx); }
     if (res.attached) out.attached++;
     else if (res.status === "not_results") out.not_results++;
     else if (res.wait) out.waiting++;
@@ -245,7 +259,7 @@ async function processCandidate(env, ctx, c) {
     let callAt = call.call_at, callSrc = call.call_at_source;
     // A time the owner set, or one a notice stated, is kept over an assumed one.
     if (ev?.call_at && (ev.call_at_source === "owner" || (ev.call_at_source === "notice" && callSrc === "assumed"))) { callAt = ev.call_at; callSrc = ev.call_at_source; }
-    const poll = full || !w.transcript_source || !callAt ? null : iso(Date.parse(callAt) + 30 * MIN);
+    const poll = full || !w.transcript_source || !callAt ? null : env.FEED ? feedNextAt(callAt, ctx.now) : iso(Date.parse(callAt) + 30 * MIN);
     stmts.push(db.prepare(S.EVENT_RELEASE_SQL).bind(w.id, evKey, full ? "transcript_found" : "released", c.item_id, c.pipeline, c.src, c.first_seen,
       c.ingested_at, p?.label ?? null, callAt, callSrc, call.webcast_url, poll, full ? ctx.at : null, ctx.at));
   } else {
@@ -265,13 +279,42 @@ async function processCandidate(env, ctx, c) {
 // A fetch may start only with time for its own timeout left.
 const timeFor = (ctx, timeoutMs) => ctx.left() > timeoutMs + 500;
 
+// The same for sec.gov, where a private copy's requests stand secGap (5 s) apart.
+const secTimeFor = (env, ctx) => timeFor(ctx, SEC.timeoutMs + (copyId(env) ? secGap : 0));
+
 // Before a candidate's first sec.gov request: a contact address, SEC_PER_CANDIDATE requests of the tick's
 // budget, time, and no SEC lease held by an admin refresh (checked once a tick).
 async function secGate(env, ctx) {
   if (ctx.budget.sec < SEC_PER_CANDIDATE) return "sec_budget";
-  if (!timeFor(ctx, SEC.timeoutMs)) return "deadline";
-  if (ctx.secLease === undefined) ctx.secLease = await secLeaseHeld(env, ctx.at);
-  return ctx.secLease ? "sec_lease" : null;
+  if (!secTimeFor(env, ctx)) return "deadline";
+  return await secBusy(env, ctx) ? "sec_lease" : null;
+}
+// Is another reader of sec.gov at work? In a private copy this stage takes the lease itself, for one release or link at a time
+// (secDone gives it back), as the readers of filings do (excerpt.js eachFiling): its stage is long, and beside the minute's
+// filings it would double the copy's requests. A lease held by one of those is waited for, SEC_WAIT_MS at most.
+const SEC_WAIT_MS = 20_000, SEC_ASK_MS = 1000, SEC_TURN_MS = 1500;
+const secSleep = (ctx, ms) => (ctx.sleep ? ctx.sleep(ms) : new Promise((resolve) => { setTimeout(resolve, ms); }));
+async function secBusy(env, ctx) {
+  if (!copyId(env)) {
+    if (ctx.secLease === undefined) ctx.secLease = await secLeaseHeld(env, ctx.at);
+    return ctx.secLease;
+  }
+  if (ctx.secUntil) return false;
+  if (ctx.secLease) return true;                        // waited for once already
+  // Between two releases a waiting reader gets its turn.
+  if (ctx.secHad) await secSleep(ctx, Math.min(secGap, SEC_TURN_MS));
+  for (const from = Date.now(); ;) {
+    const at = nowIso(Date.now());
+    if (await takeSecLease(env.DB, at)) { ctx.secUntil = secLeaseUntil(at); ctx.secHad = true; return false; }
+    if (Date.now() - from >= SEC_WAIT_MS || !secTimeFor(env, ctx)) { ctx.secLease = true; return true; }
+    await secSleep(ctx, SEC_ASK_MS);
+  }
+}
+async function secDone(env, ctx) {
+  if (!ctx.secUntil) return;
+  const until = ctx.secUntil;
+  ctx.secUntil = null;
+  try { await releaseSecLease(env.DB, until); } catch (e) { warnOnce("sec lease", e); }
 }
 function secGet(env, ctx, url) {
   ctx.budget.sec--;
@@ -324,7 +367,7 @@ async function releaseText(env, ctx, c, w) {
     const ex = exhibitsFromIndex(idx.html, idxUrl);
     const docUrl = PERIODIC_FORMS.includes(c.form) ? primaryFromIndex(idx.html, idxUrl) : ex.releaseExhibit?.url;
     if (!docUrl) return { fail: "no_exhibit" };
-    if (!timeFor(ctx, SEC.timeoutMs)) return { wait: "deadline" };
+    if (!secTimeFor(env, ctx)) return { wait: "deadline" };
     const page = await secGet(env, ctx, docUrl);
     if (page.status !== "ok") return { fail: page.status };
     const t = earningsHtmlText(page.html);
@@ -357,7 +400,7 @@ async function fetchRemarks(env, ctx, rows) {
     const desc = String(row.description || "").trim();
     if (desc && !REMARKS_RE.test(desc)) continue;
     if (ctx.budget.sec <= 0) { note = "remarks_sec_budget"; continue; }
-    if (!timeFor(ctx, SEC.timeoutMs)) { note = "remarks_deadline"; continue; }
+    if (!secTimeFor(env, ctx)) { note = "remarks_deadline"; continue; }
     const page = await secGet(env, ctx, row.url);
     if (page.status !== "ok") { note = `remarks_${page.status}`; continue; }
     const t = earningsHtmlText(page.html);
@@ -380,6 +423,8 @@ async function fetchRemarks(env, ctx, rows) {
 //   host once for the paste, on that host only (404/410 = allowed; another answer = robots_unreadable); it is
 //   checked for the pasted path and for every redirect hop's path. sec.gov: the contact user agent only (no
 //   CONTACT_EMAIL: no_contact), the tick's SEC budget, and the SEC lease (a paste waits while an admin refresh holds it).
+//   While a link to the transcript site may have to wait for days (the desk bound, or a private copy), a tick takes one such link
+//   beside PASTES_PER_TICK others. In a private copy that link goes through reader-feed.js: call pages only, and no pause here.
 //   Text: a Stock Analysis transcript page through its parser; any other page from its <main>, else <article>,
 //   else the whole page (text only: nothing in the page is run or followed). Accepted from PASTE_MIN_CHARS
 //   characters when it names the company (entityOk, the page's title included) and the event's period (FY..Q.. keys) or
@@ -391,13 +436,13 @@ async function fetchRemarks(env, ctx, rows) {
 // http_NNN | error_timeout | error | interrupted (a lock left by a tick that never answered).
 async function pasteStage(env, ctx) {
   const db = env.DB;
-  const due = (await db.prepare(S.PENDING_PASTES_SQL).bind(iso(ctx.now - S.PASTE_WINDOW_MS)).all()).results || [];
+  const due = (await db.prepare(env.FEED || hasDesk(env) ? S.PENDING_PASTES_APART_SQL : S.PENDING_PASTES_SQL).bind(iso(ctx.now - S.PASTE_WINDOW_MS)).all()).results || [];
   const out = { due: due.length, fetched: 0, results: {}, waiting: 0, changed: false };
   if (!due.length || ctx.dry) return out;
   if (!ctx.watches) await loadWatches(env, ctx);
   const answer = (p, value, { url = null, writes = [] } = {}) => [...writes,
     db.prepare(S.PASTE_RESULT_SQL).bind(p.event_id, p.id, ctx.at, url, p.kind ?? null, String(value).slice(0, 60)),
-    db.prepare(S.PASTE_UNLOCK_SQL).bind(S.pasteLockKey(p.id))];
+    db.prepare(S.PASTE_UNLOCK_SQL).bind(S.pasteLockKey(p.id)), ...(env.FEED ? [db.prepare(S.PASTE_UNLOCK_SQL).bind(S.pasteAtKey(p.id))] : [])];
   const tally = (value) => { out.results[value] = (out.results[value] || 0) + 1; };
   const stale = due.filter((p) => p.locked_at != null && !(Date.parse(p.locked_at) + S.PASTE_LOCK_STALE_MS > ctx.now));
   if (stale.length) {
@@ -414,6 +459,7 @@ async function pasteStage(env, ctx) {
     let res;
     try { res = await pasteOne(env, ctx, p); }
     catch (e) { warnOnce("paste", e); res = { value: "error" }; }
+    finally { await secDone(env, ctx); }
     if (res.fetched) out.fetched++;
     if (res.wait) {
       out.waiting++;
@@ -432,7 +478,7 @@ async function pasteStage(env, ctx) {
     tally(value);
     ctx.wrote = true;
   }
-  await flushStreak(env, ctx);
+  await keepStreak(env, ctx);
   out.changed = tookWrites(ctx);
   return out;
 }
@@ -444,7 +490,7 @@ const pageValue = (res) => (res.status === "refused" ? PAGE_REFUSED[res.reason] 
 async function pasteOne(env, ctx, p) {
   const w = ctx.watches.get(Number(p.watch_id));
   if (!w) return { value: "error" };
-  const check = pasteUrlCheck(p.url);
+  const check = pasteUrlCheck(p.url, { callPage: Boolean(env.FEED) });
   if (check.error) return { value: "refused" };
   const url = check.url;
   const host = hostOf(url);
@@ -463,8 +509,13 @@ async function pasteOne(env, ctx, p) {
     robotsHop = true;
     return false;
   };
-  let page;
-  if (host === SA_HOST) {
+  let page, reached = url;
+  if (host === SA_HOST && env.FEED) {
+    const got = await feedPaste(env, ctx, p, w);
+    if (!got.page) return got;
+    ({ page, url: reached } = got);
+  } else if (host === SA_HOST) {
+    const SA = ctx.site;
     const gate = await hostOpen(env, ctx, SA_HOST, SA);
     if (HELD.includes(gate.refused)) return { wait: gate.refused };
     if (gate.refused) return { value: gate.refused };
@@ -476,12 +527,12 @@ async function pasteOne(env, ctx, p) {
     // sec.gov: always the contact user agent (none set: answered no_contact, no request), the tick's SEC budget, and
     // no request while an admin refresh holds the SEC lease (checked once a tick, only when a sec.gov paste is due).
     const sec = host === "sec.gov" || host.endsWith(".sec.gov");
+    const enough = () => (sec ? secTimeFor(env, ctx) : timeFor(ctx, PASTE.timeoutMs));
     if (sec && !env.CONTACT_EMAIL) return { value: "no_contact" };
     if (sec && ctx.budget.sec < 2) return { wait: "sec_budget" };
-    if (!timeFor(ctx, PASTE.timeoutMs)) return { wait: "deadline" };
+    if (!enough()) return { wait: "deadline" };
     if (sec) {
-      if (ctx.secLease === undefined) ctx.secLease = await secLeaseHeld(env, ctx.at);
-      if (ctx.secLease) return { wait: "sec_lease" };
+      if (await secBusy(env, ctx)) return { wait: "sec_lease" };
     }
     const ua = sec ? secUserAgent(env) : PAGE_UA;
     if (sec) ctx.budget.sec--;
@@ -492,14 +543,14 @@ async function pasteOne(env, ctx, p) {
     if (!readable) return { value: "robots_unreadable" };
     const row = { robots_status: readable, robots_text: readable === "ok" ? String(robots.html ?? "").slice(0, ROBOTS_MAX_BYTES) : "" };
     if (!robotsAllowed(row, url)) return { value: "robots_disallowed" };
-    if (!timeFor(ctx, PASTE.timeoutMs)) return { wait: "deadline" };
+    if (!enough()) return { wait: "deadline" };
     if (sec) ctx.budget.sec--;
     page = await fetchCapped(url, { ua, timeoutMs: PASTE.timeoutMs, maxBytes: PASTE.maxBytes, sameHostRedirects: true, auto: !owner,
       allowUrl: pageHopOk(row), fetchImpl: ctx.fetchImpl });
   }
   if (page.status === "refused" && robotsHop) return { value: "robots_disallowed", fetched: true };
   if (page.status !== "ok") return { value: pageValue(page), fetched: true };
-  const finalUrl = page.finalUrl && page.finalUrl.length <= 2000 ? page.finalUrl : url;
+  const finalUrl = page.finalUrl && page.finalUrl.length <= 2000 ? page.finalUrl : reached;
   const head = pageHeader(page.html);
   let t, title, scan, tickerOk = false;
   if (host === SA_HOST) {
@@ -552,15 +603,6 @@ function pastePeriodOk(text, p, ctx) {
 // No request for lack of time or slots, or while another tick holds the host: nothing written, still due.
 const HELD = ["deadline", "tick_cap", "hour_cap", "hour_reserve", "busy"];
 
-// The error streak (5xx/timeouts in a row) outlives the tick in earnings_state; written only when it changes.
-async function flushStreak(env, ctx) {
-  if (!ctx.state || ctx.dry) return;
-  const n = ctx.fails?.[SA_HOST] || 0;
-  if (n === (Number(ctx.state[S.SA_FAIL_STREAK]) || 0)) return;
-  await env.DB.prepare(S.STATE_PUT_SQL).bind(S.SA_FAIL_STREAK, String(n)).run();
-  ctx.state[S.SA_FAIL_STREAK] = String(n);
-  ctx.wrote = true;
-}
 const tookWrites = (ctx) => { const w = Boolean(ctx.wrote); ctx.wrote = false; return w; };
 
 // probe: the lowest priority. One watch a tick (PROBE_PER_TICK) whose source slug was never checked (or failed a day
@@ -568,6 +610,8 @@ const tookWrites = (ctx) => { const w = Boolean(ctx.wrote); ctx.wrote = false; r
 // not_found (until an admin watch_probe); robots -> disallowed; a block (403, 429) -> no verdict, so the watch is
 // probed again after the pause; else error.
 async function probeStage(env, ctx) {
+  if (env.FEED) return { skipped: "feed" };
+  const SA = ctx.site;
   if (!ctx.watches) await loadWatches(env, ctx);
   const all = [...ctx.watches.values()].filter((w) => probeDue(w, ctx.now));
   const due = [...all.filter(isCoverage), ...all.filter((w) => !isCoverage(w))].slice(0, PROBE_PER_TICK);   // coverage first, then by id
@@ -595,7 +639,7 @@ async function probeStage(env, ctx) {
     verdict(w, probeStatus(res));
   }
   if (writes.length) await env.DB.batch(writes);
-  await flushStreak(env, ctx);
+  await keepStreak(env, ctx);
   out.changed = tookWrites(ctx) || writes.length > 0;
   return out;
 }
@@ -611,7 +655,11 @@ async function probeStage(env, ctx) {
 // event could use this tick, and never one of the hour's requests a coverage poll due later in the hour may need
 // (auxHourReserve: hour_reserve); an aux request left without a slot is not written and stays due.
 async function pollStage(env, ctx) {
-  const db = env.DB;
+  if (env.FEED) {
+    if (!ctx.watches) await loadWatches(env, ctx);
+    return feedPoll(env, ctx);
+  }
+  const db = env.DB, SA = ctx.site;
   const due = (await db.prepare(S.DUE_EVENTS_SQL).bind(ctx.at, iso(ctx.now - FAST_UNTIL_HOURS * HOUR)).all()).results || [];
   const out = { due: due.length, requests: 0, entries: 0, found: 0, missing: 0, waiting: 0, statuses: {}, changed: false };
   if (!due.length || ctx.dry) return out;
@@ -686,14 +734,17 @@ async function pollStage(env, ctx) {
     eventWrite(r.e, { next: a.next, status: a.status, candidate, requested: 1, missing: a.next == null ? 1 : 0 });
   }
   if (writes.length) await db.batch(writes);
-  await flushStreak(env, ctx);
+  await keepStreak(env, ctx);
   out.changed = tookWrites(ctx) || writes.length > 0;
   return out;
 }
 
 // terms: weekly, while some watch uses Stock Analysis: hash the terms page text; the first hash is kept, a
-// changed one pauses the host until an admin resumes it (host_resume). A failure tries again in an hour.
+// changed one pauses the host until an admin resumes it (host_resume). A failure tries again in an hour. The text is kept too,
+// with the one before it when it changed (termsPieces), so whoever reads the page can see what is new.
 async function termsStage(env, ctx) {
+  if (env.FEED) return { skipped: "feed" };
+  const SA = ctx.site;
   if (!ctx.state) return { skipped: "no_state" };
   if (!ctx.watches) await loadWatches(env, ctx);
   const nextAt = Date.parse(ctx.state[S.TERMS_NEXT_AT] ?? "");
@@ -704,7 +755,7 @@ async function termsStage(env, ctx) {
   const done = async (status, { retry = true } = {}) => {
     out.status = status;
     if (retry) { await putNext(S.TERMS_RETRY_MS).run(); ctx.state[S.TERMS_NEXT_AT] = iso(ctx.now + S.TERMS_RETRY_MS); ctx.wrote = true; }
-    await flushStreak(env, ctx);
+    await keepStreak(env, ctx);
     out.changed = tookWrites(ctx);
     return out;
   };
@@ -722,7 +773,8 @@ async function termsStage(env, ctx) {
   const sha = await S.sha256Hex(text);
   const old = gate.row.terms_sha ?? null;
   const changed = old != null && old !== sha ? 1 : 0;
-  await env.DB.batch([env.DB.prepare(S.TERMS_PUT_SQL).bind(SA_HOST, sha, ctx.at, changed), putNext(S.TERMS_EVERY_MS)]);
+  await env.DB.batch([env.DB.prepare(S.TERMS_PUT_SQL).bind(SA_HOST, sha, ctx.at, changed), putNext(S.TERMS_EVERY_MS),
+    ...(old !== sha ? S.TERMS_OLD_SQL.map((sql) => env.DB.prepare(sql)) : []), env.DB.prepare(S.TERMS_TEXT_SQL).bind(JSON.stringify(S.termsPieces(text)))]);
   ctx.state[S.TERMS_NEXT_AT] = iso(ctx.now + S.TERMS_EVERY_MS);
   Object.assign(gate.row, { terms_sha: sha, terms_at: ctx.at }, changed ? { terms_changed_at: ctx.at, paused_until: S.TERMS_PAUSE_UNTIL, pause_reason: "terms_changed" } : {});
   ctx.wrote = true;
@@ -738,8 +790,9 @@ async function houseStage(env, ctx) {
   const [closed, reopened, missing, expired] = await db.batch([
     db.prepare(S.HOUSE_CLOSE_SQL).bind(addDays(today, -14), ctx.at),
     db.prepare(S.HOUSE_UNFOUND_SQL).bind(ctx.at),
-    db.prepare(S.HOUSE_MISSING_SQL).bind(ago48, ctx.at),
+    env.FEED ? db.prepare(S.HOUSE_MISSING_FEED_SQL).bind(ago48, ctx.at, iso(ctx.now - FEED_DAYS * DAY)) : db.prepare(S.HOUSE_MISSING_SQL).bind(ago48, ctx.at),
     db.prepare(S.HOUSE_EXPIRE_SQL).bind(ago48, ctx.at),
+    ...[deskOwn(env, ctx)].filter(Boolean),
   ]);
   const n = (x) => Number(x?.meta?.changes) || 0;
   const out = { closed: n(closed), missing: n(missing), expired: n(expired), reopened: n(reopened) };

@@ -6,17 +6,19 @@
 // nothing is written.
 //
 // Both addresses must be their copy's own (smoke.mjs's rule), and /health of each must answer as that copy, before any
-// token is sent anywhere. Then every token of each copy is tried on the other. The shared article is graded, labelled and
-// noted in each copy with a made-up word of its own, and an auxiliary one in the first copy with the same word. After a
-// wait long enough for a tick of both, what each copy says about the shared article must be as before the other wrote, and
-// no answer of either may hold the other's word, a source that only the other follows, or that source's article. Counts
-// are printed, never a token, a title or an answer. The exit code is 1 when a check fails.
+// token is sent anywhere. Then every token of each copy is tried at every door of the other that wants one, by the
+// Worker's own table of routes (ALLOW in worker/src/index.js): each answer must be 401. The shared article is graded,
+// labelled and noted in each copy with a made-up word of its own, and an auxiliary one in the first copy with the same
+// word. After a wait long enough for a tick of both, what each copy says about the shared article must be as before the
+// other wrote, and no answer of either may hold the other's word, a source that only the other follows, or that source's
+// article. Counts are printed, never a token, a title or an answer. The exit code is 1 when a check fails.
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Stop, TEST_COPIES, openCopy, parseArgs, runScript, workerName } from "./common.mjs";
 import { TOKENS } from "./secrets.mjs";
 import { isOwnAddress } from "./smoke.mjs";
+import { hookJsonImports } from "../json-import-hook.mjs";
 
 export const WAIT_S = 150; // both copies' every-minute ticks run at least twice
 const TIMEOUT_MS = 20_000;
@@ -30,6 +32,13 @@ export const READS = ["/v1/labels", "/v1/recent?ticker={ticker}", "/v1/rubric", 
   "/v1/item?kind=coverage&id={id}", "/v1/admin/raise-examples", "/v1/archive", "/v1/archive?pipeline=aux", "/v1/admin/doc", "/v1/admin/trust?grade_id=1", "/v1/admin/earnings", "/v1/earnings", "/v1/ask"];
 export const PAGES = ["/p/coverage", "/p/aux", "/p/today", "/p/c", "/p/c/{ticker}", "/p/competitors", "/p/industry", "/p/rare", "/p/search?q={word}", "/p/search?q={title}", "/p/brief", "/p/item?kind=coverage&id={id}",
   "/p/archive", "/p/archive?pipeline=aux", "/p/alerts", "/p/ask"];
+
+// Every door of the API that wants a token, as [method, path], from the table the Worker itself answers by.
+export async function doors() {
+  hookJsonImports();
+  const { ALLOW } = await import("../../worker/src/index.js");
+  return Object.keys(ALLOW).map((k) => k.split(" "));
+}
 
 // What a copy says about an article that only its own people and grader change. News and texts may come in meanwhile.
 export function said(record) {
@@ -73,8 +82,10 @@ export async function isolationLive({ first, second, fetch, sleep, waitMs = WAIT
   for (const [side, other] of [[first, second], [second, first]]) {
     await check(`${side.copy} refuses every token of ${other.copy}`, async () => {
       let taken = 0;
-      for (const name of TOKENS) {
-        for (const path of ["/v1/stats", "/v1/feed", "/v1/admin/packs"]) { const r = await get(side, path, other.secrets[name]); await r.arrayBuffer(); if (r.status !== 401) taken++; }
+      for (const [method, path] of await doors()) {
+        const ask = (token) => (method === "GET" ? get(side, path, token) : post(side, path, token, {}));
+        const answers = await Promise.all(TOKENS.map(async (name) => { const r = await ask(other.secrets[name]); await r.arrayBuffer(); return r.status; }));
+        taken += answers.filter((s) => s !== 401).length;
       }
       const r = await get(side, "/p/login", null, { method: "POST", headers: { origin: side.origin, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ token: other.secrets.APP_TOKEN }).toString() });
       await r.arrayBuffer();

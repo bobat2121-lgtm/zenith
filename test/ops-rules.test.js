@@ -2,7 +2,7 @@
 // when an alarm is told. Pure functions, made-up times.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { AGAIN_MS, HOUR, KINDS, MIN, calmMs, due, goodAnswer, judge, seenWaiting, step, told } from "../ops/src/rules.js";
+import { AGAIN_MS, HOUR, KINDS, MIN, calmMs, due, goodAnswer, judge, judgeReader, seenWaiting, step, told } from "../ops/src/rules.js";
 
 const NOW = Date.parse("2026-12-15T15:00:00.000Z"); // a Tuesday
 const ago = (ms) => (ms === null ? null : new Date(NOW - ms).toISOString());
@@ -99,8 +99,8 @@ test("rules: the feed is stale after 5 minutes or when it never answered; late a
   assert.equal(feed(5 * MIN), null);
   assert.deepEqual(feed(5 * MIN + 1), { n: null, minutes: 5 });
   assert.deepEqual(feed(null), { n: null, minutes: null });
-  assert.deepEqual(judge(well({ sources: { late: 2 }, feed: { unknown: 1 } }), NOW), { cron_stopped: null, grading_stalled: null, list_stalled: null, feed_stale: null, no_sources: null, sources_late: { n: 2, minutes: null }, sources_unknown: { n: 1, minutes: null } });
-  assert.deepEqual(judge(well({ copy: null, sources: { late: 2 } }), NOW), { cron_stopped: null, grading_stalled: null, list_stalled: null, sources_late: { n: 2, minutes: null } }, "the main Zenith has no feed");
+  assert.deepEqual(judge(well({ sources: { late: 2 }, feed: { unknown: 1 } }), NOW), { cron_stopped: null, grading_stalled: null, list_stalled: null, cards_waiting: null, feed_stale: null, no_sources: null, sources_late: { n: 2, minutes: null }, sources_unknown: { n: 1, minutes: null } });
+  assert.deepEqual(judge(well({ copy: null, sources: { late: 2 } }), NOW), { cron_stopped: null, grading_stalled: null, list_stalled: null, cards_waiting: null, sources_late: { n: 2, minutes: null } }, "the main Zenith has no feed");
 });
 
 test("rules: one cause, one alarm", () => {
@@ -226,5 +226,43 @@ test("rules: what could not be sent is told when it can be, if it is still so; a
   const late = play("sources_late", (m) => (m < 400 ? { n: 1 } : null), 500, { taken: (m) => m >= 300 }).said;
   assert.deepEqual(late.map(([m, w]) => [m, w]), [[300, "open"], [360, "still"], [405, "cleared"]]);
   assert.deepEqual(play("sources_late", (m) => (m < 100 ? { n: 1 } : null), 500, { taken: (m) => m >= 300 }).said, []);
-  assert.equal(KINDS.length, 8);
+  assert.equal(KINDS.length, 10);
+});
+
+// --- Earnings ----------------------------------------------------------------------------------------------------------
+const earnings = (stuck = null, cards = {}) => ({ stuck, cards: { late: 0, oldest_at: null, ...cards } });
+const withE = (e, over) => ({ ...well(over), earnings: e });
+
+test("rules: the answer of a version without the earnings part is good, and one with it; any other shape of the part is not", () => {
+  for (const e of [null, earnings(), earnings({ cause: 1, since: ago(HOUR) }), earnings({ cause: 6, since: ago(HOUR) }, { late: 2, oldest_at: ago(13 * HOUR) })]) {
+    assert.ok(goodAnswer(withE(e), "a00") && goodAnswer(withE(e, { copy: null }), null), JSON.stringify(e));
+  }
+  for (const e of [undefined, "off", [], {}, { stuck: null }, { ...earnings(), why: "x" }, earnings({ cause: 0, since: ago(1) }), earnings({ cause: 7, since: ago(1) }), earnings({ cause: "1", since: ago(1) }), earnings({ cause: 1 }),
+    earnings({ cause: 1, since: "terms_changed" }), earnings({ cause: 1, since: ago(1), reason: "x" }), earnings(null, { late: -1 }), earnings(null, { oldest_at: "Testco" }), earnings(null, { subject: "TST" })]) {
+    assert.ok(!goodAnswer(withE(e), "a00"), JSON.stringify(e));
+  }
+});
+
+test("rules: late cards are each Zenith's own alarm, as its answer counts them; with earnings off, or an older version, none", () => {
+  for (const copy of ["a00", null]) {
+    const cards = (e) => judge(withE(e, { copy }), NOW).cards_waiting;
+    assert.deepEqual(cards(earnings(null, { late: 3, oldest_at: ago(13 * HOUR) })), { n: 3, minutes: 13 * 60 });
+    for (const e of [earnings(), null, undefined]) assert.equal(cards(e), null);
+    assert.ok(!("reader_stuck" in judge(withE(earnings({ cause: 1, since: ago(HOUR) }), { copy }), NOW)), "not a Zenith's own");
+  }
+  assert.deepEqual(play("cards_waiting", (m) => ({ n: 1 + m }), 180).said.map(([m]) => m), [0, 60], "more cards alone are not told again");
+});
+
+test("rules: a stuck reader: the lowest cause of all who report it, its longest time; over only once who told of it has answered", () => {
+  const main = (stuck) => ({ copy: null, a: withE(earnings(stuck), { copy: null }) }), a = (copy, stuck) => ({ copy, a: withE(earnings(stuck), { copy }) });
+  const five = (h) => ({ cause: 5, since: ago(h * HOUR) });
+  assert.equal(judgeReader([main(null), a("a00", null)], NOW), null);
+  assert.deepEqual(judgeReader([main(null), a("a00", five(7)), a("a99", five(9))], NOW), { n: 5, minutes: 9 * 60 });
+  assert.deepEqual(judgeReader([main({ cause: 1, since: ago(MIN) }), a("a00", five(7))], NOW), { n: 1, minutes: 1 });
+  assert.deepEqual(judgeReader([{ copy: null, a: null }, a("a00", five(7))], NOW), { n: 5, minutes: 7 * 60 }, "the owner's Zenith does not answer");
+  // Nobody reports it, and somebody did not answer.
+  assert.equal(judgeReader([{ copy: null, a: null }, a("a00", null)], NOW, 1), undefined);
+  assert.equal(judgeReader([main(null), { copy: "a00", a: null }], NOW, 5), undefined);
+  assert.equal(judgeReader([main(null), { copy: "a00", a: null }], NOW, 1), null, "only the owner's Zenith could know");
+  assert.equal(judgeReader([{ copy: null, a: well({ copy: null }) }, { copy: "a00", a: withE(null) }], NOW, 5), null, "older version, and earnings off");
 });

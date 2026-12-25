@@ -3,6 +3,7 @@
 //   node scripts/copy/add-analyst.mjs --copy=<id> --folder=<dir> --paused --apply        makes it, and starts nothing
 //   node scripts/copy/add-analyst.mjs --copy=<id> --folder=<dir> --from=live --apply     starts a paused copy
 //   node scripts/copy/add-analyst.mjs --copy=<id> --folder=<dir> --from=grading --apply  after the first graded run
+//   node scripts/copy/add-analyst.mjs --copy=<id> --folder=<dir> --from=earnings --apply its earnings cards, after grading
 //   node scripts/copy/add-analyst.mjs --copy=<id> --folder=<dir> --alarms=off --apply    a test copy between two tests
 // Also --news-monitor=<dir> (a checkout that holds the source pool) and --commit=<ref>. Without --apply it prints the steps
 // that are left and does none.
@@ -11,9 +12,14 @@
 // until the folder holds sources.json and rubric/. Then the sources into the pool; build, migrations, seal and the first
 // deploy; the feed; smoke.mjs's checks until the first news is in (up to 25 minutes, 15 of them for a new cron); the first
 // good set for publish.mjs; zenith-ops, which from then on watches the copy without telling anyone ("dry"). It ends with
-// what only the owner can do: the grader's environment and routine, its two secrets, the sign-in codes.
+// what only the owner can do: the grader's environment and routine, its two secrets, the sign-in codes, and the
+// environment and routine that write its earnings cards.
 // From grading: a graded item of the last two hours is there; an analyst's copy gets early starts (GRADER_FIRE on, by one
 // publish, whose checks want both secrets); then two clean checks of zenith-ops, ten minutes, turn its alarms on.
+// From earnings: the companies whose results are watched (earnings-watch.mjs); EARNINGS on "detect", by one publish; the two
+// start secrets, set by the owner; EARNINGS on "summarize", by one publish; then up to a quarter of an hour for the first
+// start to be answered in this copy, because a wrong address in the secret starts another copy's routine and neither says so.
+// a99 has no routine: its cards are written by hand, and the two steps about starts are left out.
 //
 // Paused is a copy that is made, deployed and checked, and that nobody uses yet. copy.json says so ("paused": true), and:
 //   no collecting   its sources are only checked against the pool; the pool and the feed hold no row of it, so nothing is
@@ -28,7 +34,7 @@
 // Every finished step is a line in steps.jsonl. After a failure, put it right and run the same command again: it goes on after
 // the last finished step, and from the pool on once more when sources.json or rubric/ changed since. Once the checks have
 // passed there is a good set, and changed lists go live with publish.mjs only. A stage that is complete is not done again,
-// except from grading, which a test copy goes through before each test. A copy that was made paused and then started is made:
+// except from grading, which a test copy goes through before each test, and from earnings once EARNINGS is off again. A copy that was made paused and then started is made:
 // the command without --from does nothing in it. --paused is for a copy that the pool does not collect for yet.
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -39,6 +45,8 @@ import { writeSources } from "./gen-sources.mjs";
 import { NEWS_MONITOR, admitToPool } from "./pool.mjs";
 import { admitToFeed, compareSets, lastPack, publish, savePack, setOf } from "./publish.mjs";
 import { smokeCopy, smokeUntil } from "./smoke.mjs";
+import { putWatch } from "./earnings-watch.mjs";
+import { earningsOn } from "../../worker/src/earnings-mode.js";
 import { requireFeedOpen } from "../feed/deploy.mjs";
 import { OPS_DB, deployOps, openOps } from "../ops/build.mjs";
 
@@ -47,7 +55,9 @@ const GRADED_WITHIN_MS = 2 * 3_600_000;
 const CHECK_MS = 5 * 60_000;     // zenith-ops checks once in five minutes
 const CLEAN_READS = 3;           // ten minutes from the first to the third
 const ALARM_READS = 13;          // for an hour
+const START_READS = 15;          // a minute apart: a started session claims its card within a few
 const FIRE_SECRETS = ["GRADER_FIRE_URL", "GRADER_FIRE_TOKEN"];
+const EARNINGS_SECRETS = ["EARNINGS_FIRE_URL", "EARNINGS_FIRE_TOKEN"];
 
 // --- The steps ----------------------------------------------------------------------------------------------------
 // Each is [name, what it says without --apply, async (x) => {}]. x: { copy, folder, io, test, open(), wrangler(), ...options }.
@@ -81,6 +91,17 @@ const WATCH = (mode) => ["watch", mode === "off" ? "zenith-ops, with this copy s
   if (mode === "off") setAlarms(x, "off");
 }];
 
+// Stops until the live Worker holds the secrets; before(opened): what the owner is told above their commands.
+function requireSecrets(x, opened, wanted, before = () => []) {
+  const names = jsonOf(x.wrangler()(["secret", "list", "--name", workerName(opened.config), "--format", "json"])).map((s) => s.name);
+  const missing = wanted.filter((n) => !names.includes(n));
+  if (!missing.length) return;
+  for (const l of [...before(opened), ...secretLines(opened, missing)]) x.io.log(l);
+  throw new Stop(`${missing.join(" and ")} ${missing.length === 1 ? "is" : "are"} not set yet: the owner runs the lines above, then run this again`);
+}
+const goLive = (x, opened) => publish(opened, x.io, { repo: x.repo, build: () => x.build(opened), ask: x.ask, newsMonitor: x.newsMonitor, feedConfig: x.feedConfig, now: x.now });
+const noRoutine = (x) => { if (x.copy === "a99") x.io.log("a99 has no earnings routine: nothing is started for it"); return x.copy === "a99"; };
+
 const STAGES = {
   create: [PREPARE(false), POOL, DEPLOY, FEED, CHECK(true), WATCH("dry")],
   paused: [PREPARE(true), POOL, DEPLOY, CHECK(true), WATCH("off")],
@@ -110,11 +131,9 @@ const STAGES = {
     ["early", "early starts on, by one publish", async (x) => {
       const opened = x.open();
       if (x.test) { x.io.log("a test copy keeps early starts as copy.json has them"); return; }
-      const names = jsonOf(x.wrangler()(["secret", "list", "--name", workerName(opened.config), "--format", "json"])).map((s) => s.name);
-      const missing = FIRE_SECRETS.filter((n) => !names.includes(n));
-      if (missing.length) { for (const l of secretLines(opened, missing)) x.io.log(l); throw new Stop(`${missing.join(" and ")} ${missing.length === 1 ? "is" : "are"} not set yet: the owner runs the lines above, then run this again`); }
+      requireSecrets(x, opened, FIRE_SECRETS);
       if (opened.config.switches.GRADER_FIRE !== "on") { opened.config.switches.GRADER_FIRE = "on"; saveConfig(opened); }
-      await publish(opened, x.io, { repo: x.repo, build: () => x.build(opened), ask: x.ask, newsMonitor: x.newsMonitor, feedConfig: x.feedConfig, now: x.now });
+      await goLive(x, opened);
     }],
     ["alarms", "alarms on after ten clean minutes", async (x) => {
       watchAgain(x);
@@ -127,6 +146,36 @@ const STAGES = {
         if (!clean) x.io.log(rows.length ? `waiting, wrong now: ${open.join(", ")}` : "waiting for zenith-ops's first check");
       }
       throw new Stop("zenith-ops had no ten clean minutes in the last hour, so the alarms stay quiet. Put right what is wrong, then run this again");
+    }],
+  ],
+  earnings: [
+    ["companies", "the companies whose results are watched", async (x) => { await putWatch(x.open(), x.io); }],
+    ["detect", "results are looked for, by one publish", async (x) => {
+      const opened = x.open();
+      if (!earningsOn(opened.config.switches)) { opened.config.switches.EARNINGS = "detect"; saveConfig(opened); }
+      await goLive(x, opened);
+    }],
+    ["secrets", "the routine that writes its cards, and the two secrets that start it", async (x) => { if (!noRoutine(x)) requireSecrets(x, x.open(), EARNINGS_SECRETS, earningsSteps); }],
+    ["summarize", "cards are written, by one publish", async (x) => {
+      const opened = x.open();
+      if (opened.config.switches.EARNINGS !== "summarize") { opened.config.switches.EARNINGS = "summarize"; saveConfig(opened); }
+      await goLive(x, opened);
+    }],
+    ["start", "the first start is answered in this copy", async (x) => {
+      if (noRoutine(x)) return;
+      // Since the step before the last publish, because a start can be sent while that publish still checks.
+      const since = readSteps(x.folder).findLast((l) => l.stage === "earnings" && l.step === "secrets").at;
+      let fires = [];
+      for (let i = 0; i < START_READS; i++) {
+        if (i) await x.io.sleep(60_000);
+        fires = d1(x.wrangler(), dbNames(x.copy).core, `SELECT f.at, f.outcome, EXISTS (SELECT 1 FROM earnings_claims c WHERE c.event_id = f.event_id AND c.stage = f.stage AND c.actor = 'earnings' AND c.at >= f.at) AS answered FROM earnings_fires f WHERE f.at >= '${since}' ORDER BY f.id`);
+        const first = fires.find((f) => f.answered);
+        if (first) { x.io.log(`the start of ${first.at} was answered by a session of ${x.copy}`); return; }
+      }
+      const sent = fires.find((f) => f.outcome === "sent");
+      if (sent) throw new Stop(`a start was sent at ${sent.at} and no session took a card of ${x.copy}. Look at the routine earnings-${x.copy}: when it did not run, EARNINGS_FIRE_URL holds another routine's address, so set both secrets again. Then run this again`);
+      if (fires.length) throw new Stop(`no start went through (${fires.at(-1).outcome}): set EARNINGS_FIRE_URL and EARNINGS_FIRE_TOKEN again, then run this again`);
+      throw new Stop("cards are on, and no start was sent yet: one goes out when a company of the list has reported. Run this again after that");
     }],
   ],
 };
@@ -153,13 +202,14 @@ const isDone = (folder, stage) => hasStep(folder, stage, "done");
 const wasPaused = (folder) => isDone(folder, "paused") || readSteps(folder).some((l) => l.stage === "live");
 // How many steps of a stage's last run are finished, in order. After the check the lists no longer matter: they are
 // compared with the good set by publish.mjs.
+// Earnings that were switched off begin again at any time, so there a run is what follows its own first step.
 function finished(folder, stage) {
   const all = readSteps(folder).filter((l) => l.stage === stage), lists = listsNow(folder);
-  const run = all.slice(all.findLastIndex((l) => l.step === "done") + 1);
+  const run = all.slice(Math.max(all.findLastIndex((l) => l.step === "done") + 1, stage === "earnings" ? all.findLastIndex((l) => l.step === STAGES.earnings[0][0]) : 0));
   const checked = run.some((l) => l.step === "check");
   let n = 0;
   for (const [name] of STAGES[stage]) {
-    if (!run.some((l) => l.step === name && (name === "prepare" || stage === "grading" || checked || l.lists === lists))) break;
+    if (!run.some((l) => l.step === name && (name === "prepare" || ["grading", "earnings"].includes(stage) || checked || l.lists === lists))) break;
     n++;
   }
   return n;
@@ -167,14 +217,24 @@ function finished(folder, stage) {
 
 // --- What only the owner can do -----------------------------------------------------------------------------------
 const secretLines = ({ config }, names = FIRE_SECRETS) => names.map((n) => `  npx ${WRANGLER} secret put ${n} --name ${workerName(config)}`);
+// The second environment and routine, which hold the token for the earnings doors and nothing else.
+function earningsSteps({ copy, config }) {
+  const env = graderEnv(config);
+  return [`In the browser, on claude.ai, for ${copy}'s earnings cards:`,
+    `  1. an environment earnings-${copy}: ZENITH_COPY=${env.ZENITH_COPY}, ZENITH_API=${env.ZENITH_API}; network Limited to that address; its network secret is EARNINGS_TOKEN from secrets.local.json`,
+    `  2. a routine earnings-${copy} on it, twice a day at about 02:47 and 10:47 UTC, some minutes away from every other copy's`,
+    "  3. on that routine an API trigger; its address and token, never the grader's, go into these two, in a terminal window of your own:"];
+}
 function ownerSteps(x) {
   const opened = x.open(), env = graderEnv(opened.config), to = `--copy=${x.copy} --folder="${folderOf(x.copy)}"`;
-  if (x.copy === "a99") return ["a99 has no grader, so its alarms stay quiet. Nothing else is left to do"];
+  const cards = `Its earnings cards${x.copy === "a99" ? "" : ", after that"}: node scripts/copy/add-analyst.mjs ${to} --from=earnings --apply`;
+  if (x.copy === "a99") return [cards, "a99 has no grader, so its alarms stay quiet. Nothing else is left to do"];
   const out = [`In the browser, on claude.ai:`,
     `  1. an environment grader-${x.copy}: ZENITH_COPY=${env.ZENITH_COPY}, ZENITH_API=${env.ZENITH_API}; network Limited to that address; its network secret is GRADER_TOKEN from secrets.local.json`,
     `  2. a routine grader-${x.copy} on it, every hour, then Run now once`];
   if (!x.test) out.push("  3. on the routine an API trigger; its address and token go into these two, in a terminal window of your own:", ...secretLines(opened).map((l) => `  ${l}`));
-  return [...out, `When the first run has graded: node scripts/copy/add-analyst.mjs ${to} --from=grading --apply`,
+  out.push(...earningsSteps(opened), ...secretLines(opened, EARNINGS_SECRETS).map((l) => `  ${l}`));
+  return [...out, `When the first run has graded: node scripts/copy/add-analyst.mjs ${to} --from=grading --apply`, cards,
     `Sign-in codes, in a window of your own: node scripts/copy/code.mjs ${to} --label=computer (then --label=phone)`];
 }
 const ENDS = {
@@ -183,6 +243,7 @@ const ENDS = {
     `To start it: node scripts/copy/add-analyst.mjs --copy=${x.copy} --folder="${folderOf(x.copy)}" --from=live --apply`],
   live: ownerSteps,
   grading: (x) => [`${x.copy} is graded and watched`],
+  earnings: (x) => [`${x.copy} writes earnings cards. To stop it: EARNINGS "off" under switches in copy.json, then publish.mjs`],
 };
 
 // --- The command --------------------------------------------------------------------------------------------------
@@ -208,10 +269,18 @@ export async function addAnalyst({ copy, folder, stage, alarms }, io, { newsMoni
     if (!lastPack(folder)) throw new Stop(`${copy} is not finished: run this without --from first`);
   }
 
+  if (stage === "earnings") {
+    if (paused) throw new Stop(`${copy} is paused: start it first, with --from=live`);
+    if (!lastPack(folder)) throw new Stop(`${copy} is not finished: run this without --from first`);
+  }
+
   const steps = STAGES[stage];
-  if (stage !== "grading" && (isDone(folder, stage) || (stage === "create" && isDone(folder, "live")))) io.log(`${copy}: every step was done before`);
+  // Earnings that are off begin with the first step, whatever was done before; a run that is half way goes on.
+  const off = stage === "earnings" && !earningsOn(config.switches);
+  const again = stage === "grading" || off || (stage === "earnings" && readSteps(folder).findLast((l) => l.stage === stage)?.step !== "done");
+  if (!again && (isDone(folder, stage) || (stage === "create" && isDone(folder, "live")))) io.log(`${copy}: every step was done before`);
   else {
-    const n = finished(folder, stage);
+    const n = off ? 0 : finished(folder, stage);
     if (n) io.log(`${copy}: goes on after ${steps[n - 1][0]}`);
     for (const [i, [name, what, run]] of steps.entries()) {
       if (i < n) continue;
@@ -231,7 +300,7 @@ export async function addAnalyst({ copy, folder, stage, alarms }, io, { newsMoni
 export async function main(argv, io) {
   const args = parseArgs(argv, { values: ["from", "alarms", "news-monitor", "commit"], flags: ["paused", "apply"] });
   const folder = openFolder(args);
-  if (args.from !== undefined && !["live", "grading"].includes(args.from)) throw new Stop("--from is live or grading");
+  if (args.from !== undefined && !["live", "grading", "earnings"].includes(args.from)) throw new Stop("--from is live, grading or earnings");
   if (args.alarms !== undefined && args.alarms !== "off") throw new Stop("--alarms is off or left out: --from=grading turns them on");
   if ([args.from, args.alarms, args.paused].filter(Boolean).length > 1) throw new Stop("--paused, --from and --alarms are one each");
   return addAnalyst({ copy: args.copy, folder, stage: args.from ?? (args.paused ? "paused" : "create"), alarms: args.alarms }, { ...io, apply: io.apply ?? Boolean(args.apply) },

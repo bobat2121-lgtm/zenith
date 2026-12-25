@@ -63,21 +63,22 @@ export function web(map = {}) {
 
 // A chosen file, as a form gives it.
 export const file = (bytes, name = "synthetic.pdf") => new File([bytes], name, { type: "application/pdf" });
+const noWait = async () => {}; // the 3 seconds between two requests to the transcript site
 // Sends one change of a request: { status, ...answer }.
-export async function change(env, id, what, body = {}, { net = web(), now = NOW, tickers = TICKERS, who = WHO } = {}) {
+export async function change(env, id, what, body = {}, { net = web(), now = NOW, tickers = TICKERS, who = WHO, sleep = noWait } = {}) {
   const { askChange } = await import("../../worker/src/ask-change.js");
-  const res = await askChange(env, { request_id: id, do: what, ...body }, who, { tickers, fetchImpl: net.fetchImpl, now: () => now });
+  const res = await askChange(env, { request_id: id, do: what, ...body }, who, { tickers, fetchImpl: net.fetchImpl, now: () => now, sleep });
   return { status: res.status, ...(await res.json()) };
 }
 // One run of the tab's tick.
-export async function tick(env, { net = web(), now = NOW, tickers = TICKERS } = {}) {
+export async function tick(env, { net = web(), now = NOW, tickers = TICKERS, sleep = noWait } = {}) {
   const { askTick } = await import("../../worker/src/ask-send.js");
-  return askTick(env, { tickers, fetchImpl: net.fetchImpl, now: () => now });
+  return askTick(env, { tickers, fetchImpl: net.fetchImpl, now: () => now, sleep });
 }
 // Sends one form body through askForm: { status, ...answer }.
-export async function send(env, body, { net = web(), now = NOW, tickers = TICKERS, who = WHO } = {}) {
+export async function send(env, body, { net = web(), now = NOW, tickers = TICKERS, who = WHO, sleep = noWait } = {}) {
   const { askForm } = await import("../../worker/src/ask-send.js");
-  const res = await askForm(env, body, who, { tickers, fetchImpl: net.fetchImpl, now: () => now });
+  const res = await askForm(env, body, who, { tickers, fetchImpl: net.fetchImpl, now: () => now, sleep });
   return { status: res.status, ...(await res.json()) };
 }
 // Files the grades that are due (ask-file.js), through the Worker's own label routes. deps: a stand-in for one of the two.

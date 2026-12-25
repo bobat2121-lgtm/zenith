@@ -13,6 +13,7 @@
 import { pasteHopProblem, charsetOfE } from "./earnings-net.js";
 import { PAGE_UA, secPace } from "./excerpt.js";
 
+export const CLOSED = "not read from here"; // the reason for a host the caller leaves alone
 const ACCEPT = "text/html,application/xhtml+xml,*/*;q=0.8";
 export const PDF_MAX_BYTES = 10 * 1024 * 1024;
 const PDF_MS = 20_000;
@@ -38,7 +39,7 @@ export async function safeFetch(url, { maxBytes = 2_000_000, pdf = false, timeou
       const bad = pasteHopProblem(u);
       if (bad) return no(bad);
       at.url = u.href;
-      if (closed?.(u.hostname)) return no("not read from here"); // a host the caller leaves alone, also when a redirect leads there
+      if (closed?.(u.hostname)) return no(CLOSED); // also when a redirect leads there
       if (isSec(u.hostname)) await secPace();
       const r = await fetchImpl(u.href, { headers: { "user-agent": PAGE_UA, accept: pdf ? PDF_ACCEPT : ACCEPT }, redirect: "manual", signal: ctl.signal });
       at.status = r.status;

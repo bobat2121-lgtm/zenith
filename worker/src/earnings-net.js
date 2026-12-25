@@ -8,18 +8,26 @@
 //   exhibitsFromIndex: the exhibits of an EDGAR filing index; earningsHtmlText: text of large documents.
 // No owner details anywhere: PAGE_UA for pages, secUserAgent(env) for sec.gov (excerpt.js).
 //   Robots cache, host caps, pacing and backoff (hostOpen, takeSlots, hostGet): see "Host caps" below.
-import { sameFiling, htmlToText, secPace, PAGE_UA } from "./excerpt.js";
-import { robotsAllows, ROBOTS_AGENT } from "./rec-probes.js";
-import { STATE_PUT_SQL } from "./earnings-store.js";
+// The parts that need nothing of this Worker's own (no list, no table) are small files that another Worker can bundle:
+// web-address.js, fetch-capped.js, robots.js, block-steps.js, cap-text.js. They are exported from here too.
+import { sameFiling, htmlToText } from "./excerpt.js";
+import { NEVER_AUTO, hostOf, pasteUrlCheck, suffixHit } from "./web-address.js";
+import { PAGE_UA, fetchCapped } from "./fetch-capped.js";
+import { ROBOTS_MAX_BYTES, ROBOTS_READABLE, ROBOTS_TTL_MS, robotsAllowed } from "./robots.js";
+import { backoffNow, blockPause, blockStep, isBlock, parseBackoff } from "./block-steps.js";
+import { capText } from "./cap-text.js";
+import { SA_HOST, SA_POLICY } from "./transcript-pages.js";
+import { STATE_GET_SQL, STATE_PUT_SQL, SA_FAIL_STREAK } from "./earnings-store.js";
+import { deskDone, deskKeep, deskSlot, hasDesk } from "./reader-desk.js";
+export { NEVER_AUTO, suffixHit, hostOf, PASTE_URL_MAX, pasteHopProblem, pasteUrlCheck } from "./web-address.js";
+export { charsetOfE, fetchCapped, retryAfterMs } from "./fetch-capped.js";
+export { ROBOTS_AGENT, ROBOTS_MAX_BYTES, ROBOTS_TTL_MS, robotsAllowed } from "./robots.js";
+export { BLOCK_STEPS_MS, LEVEL_RAISE_PER_DAY, RETRY_AFTER_MAX_MS, RETRY_AFTER_MIN_MS, STEP_KEEP_MS, backoffNow, blockPause, blockStep, isBlock,
+  parseBackoff } from "./block-steps.js";
+export { TEXT_MAX_BYTES, TEXT_MAX_CHARS, capText } from "./cap-text.js";
 
-// Suffix match on the hostname.
-export const NEVER_AUTO = ["fool.com", "roic.ai", "seekingalpha.com", "investing.com", "earningswhispers.com", "statementdog.com"];
 export const HOSTS = {
-  // A small site: one tick at a time (a lease of leaseMs), one request at a time, spacingMs (wall clock) after the end of the
-  // one before it; perTick a tick (5 minutes), plus pagePerTick for a transcript page whose index entry was found; perHour an
-  // hour (well under the 2 a tick that drew a 429), halved after each block down to minPerHour, back up 2 a quiet day.
-  "stockanalysis.com": { robots: true, perTick: 1, pagePerTick: 1, perHour: 15, minPerHour: 4, spacingMs: 3000, leaseMs: 15_000, timeoutMs: 6000,
-    maxBytes: 2_000_000, sameHostRedirects: true },
+  "stockanalysis.com": SA_POLICY,
   "www.sec.gov":       { robots: false, perTick: 8, sec: true, timeoutMs: 8000, maxBytes: 4_000_000 },
   // company IR hosts: only a host in the watch's own-host list (earnings_watch.ir_hosts_json), checked by ownHost() before the
   // request and on every redirect hop (allowHost); never a THIRD_PARTY_HOSTS / NEVER_AUTO host, never the host of a feed key alone
@@ -32,7 +40,6 @@ export const THIRD_PARTY_HOSTS = ["nasdaq.com", "medium.com", "substack.com", "m
   "gcs-web.com", "contentstack.io", "globenewswire.com", "businesswire.com", "prnewswire.com", "accessnewswire.com",
   "accesswire.com", "newsfilecorp.com", "einpresswire.com", "newswire.ca", "stocktitan.net", "yahoo.com", "marketwatch.com",
   "benzinga.com", "tipranks.com", "marketscreener.com", "x.com", "twitter.com", "linkedin.com", "youtube.com"];
-export const suffixHit = (host, list) => list.some((d) => host === d || host.endsWith("." + d));
 // A listed own host: valid shape, not denylisted, not third-party, not a host with its own policy (stockanalysis.com, sec.gov).
 export function irHostValid(h) {
   return typeof h === "string" && /^(?=.{3,253}$)[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/.test(h)
@@ -44,154 +51,6 @@ export function ownHost(host, irHosts) {
   const h = String(host || "").toLowerCase().replace(/\.$/, "");
   return Array.isArray(irHosts) && irHosts.some((d) => irHostValid(d) && (h === d || h.endsWith("." + d)))
     && !suffixHit(h, NEVER_AUTO) && !suffixHit(h, THIRD_PARTY_HOSTS);
-}
-// The hostname of an https: URL, else "" (so ownHost fails).
-export function hostOf(url) {
-  try {
-    const u = new URL(String(url));
-    return u.protocol === "https:" ? u.hostname.toLowerCase().replace(/\.$/, "") : "";
-  } catch { return ""; }
-}
-const isSecHost = (h) => h === "sec.gov" || h.endsWith(".sec.gov");
-// Hosts no automatic fetch may name: IP literals, localhost, *.local, *.internal.
-function hostRefused(h) {
-  return !h || h.includes(":") || /^\[/.test(h) || /^\d+(?:\.\d+){3}$/.test(h) || /(?:^|\.)(?:localhost|local|internal)$/.test(h);
-}
-
-// --- Owner-pasted URLs ----------------------------------------------------------------------------
-// A URL the owner pastes (POST /v1/earnings/action paste_url) and every redirect hop of its one fetch: https on the
-// default port, no user name or password, a host name of two labels or more that is not an address in any form
-// (the URL parser turns decimal, hex and octal IPv4 forms into dotted decimal; IPv6 is bracketed) and not a
-// local name. -> null when allowed, else the reason.
-export const PASTE_URL_MAX = 2000;
-const LOCAL_NAMES = ["localhost", "local", "internal", "home.arpa"];
-export function pasteHopProblem(u) {
-  if (!(u instanceof URL)) return "not a URL";
-  if (u.protocol !== "https:") return "url must be https";
-  if (u.username || u.password) return "url must not carry a user name or password";
-  if (u.port !== "") return "url must use the default https port";
-  const h = u.hostname.toLowerCase().replace(/\.$/, "");
-  if (!h || h.startsWith("[") || h.includes(":") || /^[0-9.]+$/.test(h)) return "url host must be a name, not an address";
-  if (!/^(?=.{3,253}$)(?:[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?\.)+[a-z0-9-]{2,63}$/.test(h) || !/[a-z]/.test(h.slice(h.lastIndexOf(".") + 1))) {
-    return "url host must be a public host name";
-  }
-  if (suffixHit(h, LOCAL_NAMES)) return "url host must be a public host name";
-  return null;
-}
-// The pasted text as given: a string of at most PASTE_URL_MAX characters, no spaces or control characters, then
-// pasteHopProblem. -> { url } (the parsed URL's href, the form that is fetched, stored and shown) | { error }.
-// Stock Analysis is one host: its www name is read as stockanalysis.com (so the host's pause, caps and parser
-// apply); any other name under it is refused.
-const SA_APEX = "stockanalysis.com";
-export function pasteUrlCheck(raw) {
-  if (typeof raw !== "string" || !raw) return { error: "url must be a non-empty string" };
-  if (raw.length > PASTE_URL_MAX) return { error: `url over ${PASTE_URL_MAX} characters` };
-  if (/[\s\u0000-\u001f\u007f-\u009f]/.test(raw)) return { error: "url must not contain spaces or control characters" };
-  let u;
-  try { u = new URL(raw); } catch { return { error: "url is not a URL" }; }
-  const bad = pasteHopProblem(u);
-  if (bad) return { error: bad };
-  const h = u.hostname.toLowerCase().replace(/\.$/, "");
-  if (h !== SA_APEX && suffixHit(h, [SA_APEX])) {
-    if (h !== `www.${SA_APEX}`) return { error: `url host must be ${SA_APEX}` };
-    u.hostname = SA_APEX;
-  }
-  if (u.href.length > PASTE_URL_MAX) return { error: `url over ${PASTE_URL_MAX} characters` };
-  return { url: u.href };
-}
-
-// --- Charset --------------------------------------------------------------------------------------
-// The page's charset: charset= in the Content-Type header, else a <meta charset> or <meta http-equiv
-// content="...charset=..."> in the first 2,048 bytes; normalised to a TextDecoder label; unknown -> utf-8.
-export function charsetOfE(contentType, head) {
-  const label = /charset\s*=\s*["']?([\w.:-]+)/i.exec(String(contentType || ""))?.[1]
-    || /<meta\b[^>]*?\bcharset\s*=\s*["']?\s*([\w.:-]+)/i.exec(String(head || "").slice(0, 2048))?.[1];
-  if (!label) return "utf-8";
-  try { return new TextDecoder(label.toLowerCase()).encoding; } catch { return "utf-8"; }
-}
-
-// --- fetchCapped ----------------------------------------------------------------------------------
-// -> { status: "ok" | "http_NNN" | "too_large" | "refused" | "error_timeout" | "error", html?, finalUrl?, bytes?, reason?, retryAfterMs? }
-// retryAfterMs: a 429 or 503 answer's Retry-After header (seconds or an HTTP date), in ms from now, when it has one.
-// auto (default true): an automatic fetch, refused for a NEVER_AUTO host (reason "denylisted").
-// allowHost(host): checked for the first URL and every redirect hop before any request (reason "host_not_allowed").
-// allowUrl(url): the same for the whole parsed URL (reason "url_not_allowed").
-export async function fetchCapped(url, { ua, accept = "text/html,application/xhtml+xml,*/*;q=0.8", timeoutMs = 8000, maxBytes = 2_000_000,
-  sameHostRedirects = false, allowHost = null, allowUrl = null, auto = true, fetchImpl = fetch } = {}) {
-  const ctl = new AbortController();
-  let timer;
-  const timeout = new Promise((resolve) => { timer = setTimeout(() => { try { ctl.abort("timeout"); } catch {} resolve({ status: "error_timeout" }); }, timeoutMs); });
-  const work = (async () => {
-    let cur = String(url);
-    let firstHost = null;
-    for (let hop = 0; hop <= 3; hop++) {
-      let u;
-      try { u = new URL(cur); } catch { return { status: "refused", reason: "bad_url" }; }
-      const h = u.hostname.toLowerCase().replace(/\.$/, "");
-      if (u.protocol !== "https:" || hostRefused(h)) return { status: "refused", reason: "bad_host" };
-      if (auto && suffixHit(h, NEVER_AUTO)) return { status: "refused", reason: "denylisted" };
-      if (allowHost && !allowHost(h)) return { status: "refused", reason: "host_not_allowed", host: h };
-      if (allowUrl && !allowUrl(u)) return { status: "refused", reason: "url_not_allowed", host: h };
-      if (firstHost == null) firstHost = h;
-      else if (sameHostRedirects && h !== firstHost) return { status: "refused", reason: "cross_host_redirect", host: h };
-      if (isSecHost(h)) await secPace();
-      const r = await fetchImpl(u.toString(), { headers: { "user-agent": ua, accept }, redirect: "manual", signal: ctl.signal });
-      if (r.status >= 300 && r.status < 400) {
-        const loc = r.headers.get("location");
-        try { await r.body?.cancel(); } catch {}
-        if (!loc) return { status: `http_${r.status}` };
-        try { cur = new URL(loc, u).toString(); } catch { return { status: "refused", reason: "bad_url" }; }
-        continue;
-      }
-      if (!r.ok) {
-        const out = { status: `http_${r.status}` };
-        const ra = r.status === 429 || r.status === 503 ? retryAfterMs(r.headers.get("retry-after")) : null;
-        if (ra != null) out.retryAfterMs = ra;
-        try { await r.body?.cancel(); } catch {}
-        return out;
-      }
-      const len = Number(r.headers.get("content-length"));
-      if (Number.isFinite(len) && len > maxBytes) { try { await r.body?.cancel(); } catch {} return { status: "too_large" }; }
-      const { buf, more } = await readCapped(r.body, maxBytes);
-      if (more) return { status: "too_large" };
-      const head = new TextDecoder("latin1").decode(buf.subarray(0, 2048));
-      let html;
-      try { html = new TextDecoder(charsetOfE(r.headers.get("content-type"), head)).decode(buf); } catch { html = new TextDecoder("utf-8").decode(buf); }
-      return { status: "ok", html, finalUrl: u.toString(), bytes: buf.length };
-    }
-    return { status: "refused", reason: "too_many_redirects" };
-  })().catch((e) => ({ status: String(e).includes("timeout") ? "error_timeout" : "error" }));
-  try { return await Promise.race([work, timeout]); } finally { clearTimeout(timer); }
-}
-
-// A Retry-After value -> ms from now (delta seconds, or an HTTP date; a past date is 0), else null.
-export function retryAfterMs(value, now = Date.now()) {
-  const s = String(value ?? "").trim();
-  if (/^\d{1,9}$/.test(s)) return Number(s) * 1000;
-  if (!/^[A-Za-z]{3},? /.test(s)) return null;
-  const t = Date.parse(s);
-  return Number.isFinite(t) ? Math.max(0, t - now) : null;
-}
-
-// Up to limit bytes; more = the body went past them.
-async function readCapped(body, limit) {
-  const chunks = [];
-  let size = 0, more = false;
-  if (body) {
-    const reader = body.getReader();
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      size += value.length;
-      if (size > limit) { more = true; break; }
-      chunks.push(value);
-    }
-    try { await reader.cancel(); } catch {}
-  }
-  const buf = new Uint8Array(more ? 0 : size);
-  let off = 0;
-  if (!more) for (const c of chunks) { buf.set(c, off); off += c.length; }
-  return { buf, more };
 }
 
 // --- EDGAR exhibits -------------------------------------------------------------------------------
@@ -223,8 +82,6 @@ export function exhibitsFromIndex(html, indexUrl) {
 
 // --- Large-document text --------------------------------------------------------------------------
 export const PART_CHARS = 280_000;
-export const TEXT_MAX_CHARS = 250_000;
-export const TEXT_MAX_BYTES = 1_000_000;
 const DROP_TAGS = ["script", "style", "noscript", "svg", "template"];
 const CUTS = ["</p>", "</tr>", "</div>", "</table>", "</li>", "<br>", "<br/>", "<br />"];
 
@@ -314,19 +171,9 @@ export function earningsHtmlText(html) {
 // pause_reason names the last pause ("http_429 step 2"); FAIL_STREAK 5xx/timeouts in a row pause it FAIL_PAUSE_MS
 // ("errors"); an unreadable robots.txt pauses it at least ROBOTS_PAUSE_MS. After any pause the host is on
 // probation: one request a tick until an answer that is neither a block nor an error, which clears pause_reason.
-export const ROBOTS_TTL_MS = 24 * 3_600_000;
-export const ROBOTS_MAX_BYTES = 65_536;
 export const ROBOTS_PAUSE_MS = 3_600_000;
-export const BLOCK_STEPS_MS = [30 * 60_000, 3_600_000, 2 * 3_600_000, 4 * 3_600_000, 8 * 3_600_000, 24 * 3_600_000];
-export const RETRY_AFTER_MIN_MS = 60_000;
-export const RETRY_AFTER_MAX_MS = 24 * 3_600_000;
-export const STEP_KEEP_MS = 24 * 3_600_000;
-export const LEVEL_RAISE_PER_DAY = 2;
 export const FAIL_PAUSE_MS = 3_600_000;
 export const FAIL_STREAK = 3;
-export { ROBOTS_AGENT };
-const ROBOTS_READABLE = ["ok", "http_404", "http_410"];
-const DAY_MS = 24 * 3_600_000;
 
 export const HOST_ENSURE_SQL = "INSERT INTO earnings_hosts (host) VALUES (?1) ON CONFLICT (host) DO NOTHING";
 export const HOST_READ_SQL = `SELECT host, robots_status, robots_text, robots_at, terms_sha, terms_at, terms_changed_at, paused_until, pause_reason,
@@ -338,7 +185,6 @@ export const HOST_LEASE_SQL = `INSERT INTO earnings_state (key, value) VALUES (?
   ON CONFLICT (key) DO UPDATE SET value = excluded.value WHERE earnings_state.value < ?3`;
 // ?1 key ?2 the holder's value
 export const HOST_UNLEASE_SQL = "DELETE FROM earnings_state WHERE key = ?1 AND value = ?2";
-export const STATE_GET_SQL = "SELECT value FROM earnings_state WHERE key = ?1";
 // One request: the hour's count (within the host's level), and no other request to the host running, in one
 // conditional UPDATE. ?1 UTC hour key (YYYY-MM-DDTHH) ?2 slots (1) ?3 host ?4 level ?5 the request's latest end ?6 now
 export const HOUR_RESERVE_SQL = `UPDATE earnings_hosts SET hour_count = CASE WHEN hour_key = ?1 THEN hour_count + ?2 ELSE ?2 END, hour_key = ?1, last_fetch_at = ?5
@@ -363,39 +209,6 @@ const realSleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); })
 // minutes after its scheduled time, and a Retry-After counts from the answer).
 export const wallNow = (ctx) => Math.max(Number(ctx?.now) || 0, Date.now());
 
-// The backoff step a pause reason records (0: none): read only for a host with no backoff record yet (a reason
-// "http_429" with no step, as older code wrote it, is step 1).
-export function blockStep(reason) {
-  const m = /^http_(?:403|429|503)(?: step (\d{1,3}))?$/.exec(String(reason ?? ""));
-  return m ? Number(m[1] || 1) : 0;
-}
-// An answer that tells the host's client to stay away: 403, 429, or a 503 with Retry-After.
-export const isBlock = (res) => res?.status === "http_403" || res?.status === "http_429" || (res?.status === "http_503" && res?.retryAfterMs != null);
-
-// A stored backoff record -> { step, level, at } | null.
-export function parseBackoff(value) {
-  let v;
-  try { v = JSON.parse(String(value ?? "")); } catch { return null; }
-  if (!v || !Number.isInteger(v.step) || v.step < 0 || !Number.isInteger(v.level) || v.level < 1 || !Number.isFinite(Date.parse(v.at))) return null;
-  return { step: v.step, level: v.level, at: String(v.at) };
-}
-// Step and level as they stand at `now`: { step, level }. No record: step from an older pause reason, the full level.
-export function backoffNow(row, policy, now) {
-  const base = Number(policy?.perHour) || 1;
-  const rec = row?.backoff;
-  if (!rec) return { step: blockStep(row?.pause_reason), level: base };
-  const age = Math.max(0, now - Date.parse(rec.at));
-  return { step: age < STEP_KEEP_MS ? rec.step : 0, level: Math.min(base, rec.level + LEVEL_RAISE_PER_DAY * Math.floor(age / DAY_MS)) };
-}
-// What a block does (pure): -> { ms, reason, backoff }: the next step's pause (or the answer's Retry-After, kept within
-// 1 minute to 24 h), and the record to store: that step, half the level (not under policy.minPerHour), `at` the block.
-export function blockPause(cur, res, policy, at) {
-  const step = Math.min((Number(cur?.step) || 0) + 1, 999);
-  const ms = res?.retryAfterMs != null ? Math.min(Math.max(Number(res.retryAfterMs) || 0, RETRY_AFTER_MIN_MS), RETRY_AFTER_MAX_MS)
-    : BLOCK_STEPS_MS[Math.min(step, BLOCK_STEPS_MS.length) - 1];
-  const level = Math.max(Number(policy?.minPerHour) || 1, Math.floor((Number(cur?.level) || Number(policy?.perHour) || 1) / 2));
-  return { ms, reason: `${res.status} step ${step}`, backoff: { step, level, at: isoAt(at) } };
-}
 async function putBackoff(env, host, rec) {
   await env.DB.prepare(STATE_PUT_SQL).bind(backoffKey(host), JSON.stringify(rec)).run();
 }
@@ -490,14 +303,6 @@ export async function hostOpen(env, ctx, host, policy) {
   return { row };
 }
 
-// May the host's cached robots.txt be fetched at this URL's path (agent zenith-core)? An unreadable copy allows nothing.
-export function robotsAllowed(row, url) {
-  if (!row || !ROBOTS_READABLE.includes(row.robots_status)) return false;
-  let path;
-  try { const u = new URL(url); path = u.pathname + u.search; } catch { return false; }
-  return robotsAllows(row.robots_text || "", path, ROBOTS_AGENT);
-}
-
 // Does the tick still have a slot for the host (a transcript page may use the page slot)?
 const slotLeft = (ctx, host, policy, page) => (ctx.budget?.[host] ?? policy.perTick ?? 1) > 0
   || (page && (ctx.pageBudget?.[host] ?? policy.pagePerTick ?? 0) > 0);
@@ -542,7 +347,10 @@ export async function takeSlots(env, ctx, host, policy, { page = false, reserve 
 
 // One request to a capped host when the tick may make it: a slot left, time for the wait and the timeout, then the
 // wait (ctx.sleep), then the reservation (takeSlots), then the fetch (PAGE_UA, the host's own limits, no hop off the
-// host; opts: accept, maxBytes, allowUrl), then its end time on the host's row. -> { res } | { refused }.
+// host; opts: accept, maxBytes, allowUrl, follow), then its end time on the host's row. -> { res } | { refused }.
+// With the desk bound (reader-desk.js) the transcript site's requests are also asked for there, just before the reservation, and
+// each hop of a redirect for itself. No slot there reads as busy: nothing is written, the work stays due, and the host counts as
+// busy for the rest of the run, so the desk is not asked again for each thing that waits.
 export async function hostFetch(env, ctx, host, policy, url, { page = false, reserve = 0, ...opts } = {}) {
   if (!slotLeft(ctx, host, policy, page)) return { refused: "tick_cap" };
   if (ctx.hourFull?.[host]) return { refused: "hour_cap" };
@@ -552,25 +360,55 @@ export async function hostFetch(env, ctx, host, policy, url, { page = false, res
   if (!hostTimeFor(ctx, host, policy)) return { refused: "deadline" };
   if (reserve > 0 && policy.perHour && backoffNow(row, policy, ctx.now).level - reserve < 1) return { refused: "hour_reserve" };
   const wait = hostWait(ctx, host, policy);
-  if (wait > 0) await (ctx.sleep || realSleep)(wait);
+  const sleep = ctx.sleep || realSleep;
+  if (wait > 0) await sleep(wait);
+  const desk = host === SA_HOST && hasDesk(env);
+  const ask = (ms) => deskSlot(env, ctx, { sleep, need: ms + 500 + (ctx.sent?.[host] ? Number(ctx.reserveMs) || 0 : 0) });
+  let pass = desk ? await ask(policy.timeoutMs) : null;
+  if (pass?.busy) { if (row) row.busy = true; return { refused: "busy" }; }
   const slot = await takeSlots(env, ctx, host, policy, { page, reserve });
-  if (!slot.granted) return { refused: slot.reason || "tick_cap" };
+  if (!slot.granted) {
+    if (pass) await deskDone(env, ctx, pass, "not_sent");
+    return { refused: slot.reason || "tick_cap" };
+  }
   ctx.sent ||= {};
   ctx.sent[host] = (ctx.sent[host] || 0) + 1;
-  const res = await fetchCapped(url, { ua: PAGE_UA, timeoutMs: policy.timeoutMs, maxBytes: policy.maxBytes, sameHostRedirects: true,
-    allowHost: (h) => h === host, fetchImpl: ctx.fetchImpl, ...opts });
+  const how = { ua: PAGE_UA, timeoutMs: policy.timeoutMs, maxBytes: policy.maxBytes, sameHostRedirects: true,
+    allowHost: (h) => h === host, fetchImpl: ctx.fetchImpl, ...opts };
+  let res;
+  if (!desk) res = await fetchCapped(url, how);
+  else {
+    // The same hops, checks and time limit as one fetchCapped that follows, one request at a time.
+    let left = policy.timeoutMs, sent = false;
+    const fetchImpl = (...a) => { sent = true; return (ctx.fetchImpl || fetch)(...a); };
+    for (let hop = 0, cur = url; ; hop++) {
+      const from = Date.now();
+      sent = false;
+      res = await fetchCapped(cur, { ...how, fetchImpl, follow: false, timeoutMs: Math.max(1, left) });
+      left -= Date.now() - from;
+      await deskDone(env, ctx, pass, sent ? res.status : "not_sent", res.retryAfterMs ?? null);
+      if (res.status !== "redirect" || how.follow === false) break;
+      if (hop === 3) { res = { status: "refused", reason: "too_many_redirects" }; break; }
+      cur = res.url;
+      // An address off the host, or one the caller refuses: refused as fetchCapped does it, with no request and no slot.
+      if (hostOf(cur) !== host || (how.allowUrl && !how.allowUrl(new URL(cur)))) { res = await fetchCapped(cur, how); break; }
+      pass = await ask(Math.max(1, left));
+      if (pass.busy) { if (row) row.busy = true; res = null; break; }
+    }
+  }
   if (slot.running) {
     const end = isoAt(wallNow(ctx));
     await env.DB.prepare(HOST_FETCHED_SQL).bind(host, end, slot.running).run();
     if (row) row.last_fetch_at = end;
   }
-  return { res };
+  return res ? { res } : { refused: "busy" };
 }
 
 // One request to a capped host (hostFetch), then its effect on the host (noteResult). -> { res } | { refused }.
 // opts: { page } for a transcript page, { allowUrl } for a paste's hops, { reserve } for an auxiliary name's request (takeSlots).
-export async function hostGet(env, ctx, host, policy, url, { page = false, allowUrl, reserve = 0 } = {}) {
-  const got = await hostFetch(env, ctx, host, policy, url, { page, reserve, ...(allowUrl ? { allowUrl } : {}) });
+// follow: false for a caller that asks for each redirect itself.
+export async function hostGet(env, ctx, host, policy, url, { page = false, allowUrl, reserve = 0, follow } = {}) {
+  const got = await hostFetch(env, ctx, host, policy, url, { page, reserve, ...(allowUrl ? { allowUrl } : {}), ...(follow === false ? { follow } : {}) });
   if (got.res) await noteResult(env, ctx, host, got.res, policy);
   return got;
 }
@@ -617,15 +455,61 @@ export async function noteResult(env, ctx, host, res, policy = HOSTS[host] || {}
   }
 }
 
-export function capText(full) {
-  let chars = 0, bytes = 0, end = 0, cut = false;
-  for (const ch of full) {
-    const cp = ch.codePointAt(0);
-    const b = cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;
-    if (chars + 1 > TEXT_MAX_CHARS || bytes + b > TEXT_MAX_BYTES) { cut = true; break; }
-    chars++; bytes += b; end += ch.length;
+// The error streak (5xx/timeouts in a row) of the transcript site outlives the run in earnings_state; written only when it changes.
+export async function keepStreak(env, ctx) {
+  if (!ctx.state || ctx.dry) return;
+  const n = ctx.fails?.[SA_HOST] || 0;
+  if (n === (Number(ctx.state[SA_FAIL_STREAK]) || 0)) return;
+  await env.DB.prepare(STATE_PUT_SQL).bind(SA_FAIL_STREAK, String(n)).run();
+  ctx.state[SA_FAIL_STREAK] = String(n);
+  ctx.wrote = true;
+}
+
+// --- One page of the transcript site for Add news ---------------------------------------------------
+// A link to the site that the main Zenith's owner sends to Add news goes through the reader's own door: the same lease, pause,
+// robots.txt, hour count, 3 seconds between requests, desk and answer to a block, each redirect a request of its own. Before,
+// such a link was read at once and uncounted, during a pause too, and its 429 stopped nobody.
+// The time is less than the lease of a tick lasts, so a tick never takes the host over while this still reads.
+export const SITE_PAGE_MS = 14_000;
+const SITE_REQUESTS = 5;                                   // robots.txt, the page, three redirects
+// -> { ok: true, status, url, text } | { ok: false, status: 0, url, text: "" }: any refusal is a page that could not be read. Never throws.
+export async function sitePage(env, link, { now = Date.now(), fetchImpl = fetch, sleep = null } = {}) {
+  let url = String(link);
+  const unread = () => ({ ok: false, status: 0, url, text: "" });
+  const until = Date.now() + SITE_PAGE_MS;
+  const ctx = { now, at: isoAt(now), left: () => until - Date.now(), fetchImpl, hosts: new Map(), budget: { [SA_HOST]: SITE_REQUESTS }, pageBudget: { [SA_HOST]: 0 },
+    ...(sleep ? { sleep } : {}) };
+  // The site's www name and one with a trailing dot are the site; another name under it is not read.
+  const site = (raw) => {
+    const c = pasteUrlCheck(raw);
+    if (c.error || hostOf(c.url) !== SA_HOST) return null;
+    const u = new URL(c.url);
+    u.hostname = SA_HOST;
+    return u.href;
+  };
+  try {
+    let next = site(url);
+    if (!next) return unread();
+    const rows = (await env.DB.prepare("SELECT key, value FROM earnings_state WHERE key IN ('desk', ?1)").bind(SA_FAIL_STREAK).all()).results || [];
+    ctx.state = Object.fromEntries(rows.map((r) => [r.key, r.value]));
+    ctx.fails = { [SA_HOST]: Number(ctx.state[SA_FAIL_STREAK]) || 0 };
+    const gate = await hostOpen(env, ctx, SA_HOST, SA_POLICY);
+    if (gate.refused) return unread();
+    for (let hop = 0; next && hop <= 3; hop++) {
+      if (!robotsAllowed(gate.row, next)) return unread();
+      url = next;
+      const { res } = await hostGet(env, ctx, SA_HOST, SA_POLICY, url, { follow: false });
+      if (res?.status === "ok" && !res.html.startsWith("%PDF")) return { ok: true, status: 200, url: res.finalUrl, text: res.html };
+      if (res?.status !== "redirect") return unread();
+      next = site(res.url);
+    }
+    return unread();
+  } catch (e) {
+    console.warn("transcript page unavailable", String(e?.name || "Error"));
+    return unread();
+  } finally {
+    for (const last of [releaseHosts, keepStreak, deskKeep]) {
+      try { await last(env, ctx); } catch (e) { console.warn("transcript page state unavailable", String(e?.name || "Error")); }
+    }
   }
-  let fullChars = chars;
-  if (cut) { fullChars = 0; for (const _ of full) fullChars++; } // eslint-disable-line no-unused-vars
-  return { text: full.slice(0, end), chars, bytes, full_chars: fullChars, truncated: cut ? 1 : 0 };
 }

@@ -148,6 +148,15 @@ test("paste URL rules: https on the default port, a public host name, no address
   assert.deepEqual(pasteUrlCheck("https://WWW.StockAnalysis.com./stocks/tst/transcripts/1003-q3-2026/"), { url: SA_PAGE });
   for (const u of ["https://api.stockanalysis.com/x", "https://a.www.stockanalysis.com/x"]) assert.match(pasteUrlCheck(u).error, /must be stockanalysis\.com/, u);
   assert.deepEqual(pasteUrlCheck("https://notstockanalysis.com/x"), { url: "https://notstockanalysis.com/x" });
+  // A private copy: of that site only the page of one call, in the two forms its lists use.
+  const call = (u) => pasteUrlCheck(u, { callPage: true });
+  assert.deepEqual(call("https://www.stockanalysis.com/stocks/tst/transcripts/1003-q3-2026?a=1#b"), { url: SA_PAGE });
+  assert.deepEqual(call("https://stockanalysis.com/quote/tsx/TST.A/transcripts/7-q3-2026/"), { url: "https://stockanalysis.com/quote/tsx/TST.A/transcripts/7-q3-2026/" });
+  for (const path of ["", "pro/anything", "stocks/tst/", "stocks/tst/transcripts/", "stocks/tst/transcripts/q3-2026/", "stocks/tst/transcripts/1-q3/../../x/", "etf/tst/transcripts/1-q3/", "e/stocks/tst/transcripts/1-q3/"]) {
+    assert.match(call(`https://stockanalysis.com/${path}`).error, /only the page of one call/, path);
+    assert.ok(pasteUrlCheck(`https://stockanalysis.com/${path}`).url, "the main Zenith takes any page of it, as before");
+  }
+  assert.deepEqual(call("https://calls.example.com/x?a=1"), { url: "https://calls.example.com/x?a=1" });
   assert.equal(pasteHopProblem(new URL("https://ir.testco.example.com/a")), null);
   assert.ok(pasteHopProblem(new URL("https://192.168.1.1/")));
   assert.ok(pasteHopProblem("https://testco.example.com/"), "a string is not a parsed URL");
