@@ -1824,6 +1824,34 @@
       ],
       "coverage_program": true
     },
+    "govinfo_passed_bills": {
+      "role": "program",
+      "affects": [
+        "RCAT",
+        "UMAC",
+        "PUSA",
+        "ONDS",
+        "DPRO",
+        "SPAI",
+        "SERV",
+        "SYM",
+        "AGLT",
+        "PDYN",
+        "AUR",
+        "KDK",
+        "GRRR",
+        "EVLV",
+        "XTRAF",
+        "AXON",
+        "SRFM",
+        "MRLN",
+        "PL",
+        "SATL",
+        "PLTR",
+        "BBAI"
+      ],
+      "coverage_program": true
+    },
     "flightbrief_blue_uas": {
       "role": "program",
       "affects": [

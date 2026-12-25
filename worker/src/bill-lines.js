@@ -1,10 +1,14 @@
 // Bill autonomy lines (plans/round7-phase1a2-budget.md, B): for a Coverage item
-// from an official bill source (drv_govinfo_defense_bills), the autonomy items
-// in the bill, grouped, with their amounts (owner, 2026-11-24: "any autonomy
-// items in a bill ... grouped together and ... tell me the amount").
+// from an official bill source (BILL_SOURCES: drv_govinfo_defense_bills, a
+// bill's earlier versions, and govinfo_passed_bills, the enrolled text both
+// chambers passed), the autonomy items in the bill, grouped, with their amounts
+// (owner, 2026-11-24: "any autonomy items in a bill ... grouped together and
+// ... tell me the amount").
 //
 // The item URL names a govinfo package (https://www.govinfo.gov/app/details/
-// BILLS-119hr3838rh). A bill is read from its official XML
+// BILLS-119hr3838rh); a fragment after it is not part of the name
+// (govinfo_passed_bills marks a bill's steps #step=passed, #step=outcome and
+// #step=override). A bill is read from its official XML
 // (/content/pkg/<pkg>/xml/<pkg>.xml), a committee report (CRPT-...) from its
 // HTML (/content/pkg/<pkg>/html/<pkg>.htm). Three kinds of lines:
 //   - funding table rows (NDAA sections 4101-4701): the table's caption, its
@@ -29,7 +33,7 @@
 // blockText() in its claim; the app's Coverage card shows the groups.
 import { nowIso, isHttpUrl } from "./lib.js";
 
-export const BILL_SOURCES = ["drv_govinfo_defense_bills"];
+export const BILL_SOURCES = ["drv_govinfo_defense_bills", "govinfo_passed_bills"];
 export const BILL_SOURCES_SQL = `(${BILL_SOURCES.map((s) => `'${s}'`).join(", ")})`;
 // Grading waits for the lines at most this long after ingest; after that the
 // item is graded with whatever bill_lines holds (nothing, or a failure).

@@ -231,6 +231,8 @@ export const FILTER_ADAPTERS = [
   ...CANADA_ADAPTERS,
   // The FCC's daily papers, kept by their words (Dec 2026).
   "fcc_releases",
+  // Bills that passed both chambers, kept by their words (Dec 2026).
+  "govinfo_passed_bills",
 ];
 // A source routed by its title's leading tag (phase 5): config.tagAffects === true.
 export const isTagAffects = (s) => s?.config?.tagAffects === true;

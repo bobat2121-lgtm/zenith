@@ -298,6 +298,27 @@ test("cron pass: reads the official XML once, stores the lines; other sources ar
   assert.equal(env.DB.db.prepare("SELECT bill_lines FROM items WHERE id = ?").get(other).bill_lines, null);
 });
 
+test("passed bills: the passed, outcome and override cards of one bill each get the lines of the enrolled text, and wait for them", async () => {
+  assert.deepEqual(BL.BILL_SOURCES, ["drv_govinfo_defense_bills", "govinfo_passed_bills"]);
+  assert.equal(BL.BILL_SOURCES_SQL, "('drv_govinfo_defense_bills', 'govinfo_passed_bills')");
+  const env = newEnv();
+  const page = "https://www.govinfo.gov/app/details/BILLS-119hr9901enr"; // a made-up bill
+  const steps = ["passed", "outcome", "override"];
+  for (const s of steps) assert.equal(BL.packageOf(`${page}#step=${s}`), "BILLS-119hr9901enr", s);
+  const ids = steps.map((s) => addItem(env, { source_key: "govinfo_passed_bills", url: `${page}#step=${s}`, title: `H.R. 9901 ${s} - Example Drone Act` }));
+  const claim = async (run) => (await request(worker, env, "POST", "/v1/queue/claim", { role: "grader", body: { limit: 10, run_id: run } })).body.items;
+  assert.deepEqual(await claim("run-passed-1"), [], "held while the lines are unread");
+  const xml = fixture("ndaa-house-tables.xml");
+  await withFetch(async () => new Response(xml, { status: 200 }), async (calls) => {
+    assert.equal((await BL.billLinesPass(env, { limit: 5 })).tried, 3);
+    assert.deepEqual([...new Set(calls)], ["https://www.govinfo.gov/content/pkg/BILLS-119hr9901enr/xml/BILLS-119hr9901enr.xml"]);
+  });
+  for (const id of ids) assert.deepEqual([stored(env, id).status, stored(env, id).bill, stored(env, id).stage], ["ok", "H.R. 9901", "enrolled, passed both chambers"]);
+  const items = await claim("run-passed-2");
+  assert.deepEqual(items.map((i) => i.item_id).sort((a, b) => a - b), ids);
+  for (const i of items) assert.match(i.autonomy_lines, /^AUTONOMY LINES \(from the official bill text\): H\.R\. 9901 ENR \(enrolled, passed both chambers\): 7 lines/);
+});
+
 test("cron pass: transient failures retry with backoff, then the failure is recorded; a 404 is final at once", async () => {
   const env = newEnv();
   const id = addItem(env);
