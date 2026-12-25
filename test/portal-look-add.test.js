@@ -8,6 +8,7 @@
 //   LA-6  the browser's part: the link as a chip, and one whole message again before it is sent; the plus; nothing without an article
 //   LA-7  what is typed by others is text
 //   LA-8  Phone alerts ends with sign out and pairing, and More holds three pages
+//   LA-9  the earlier messages: Claude's grade and the reader's under their own headings, and "Pending" where there is neither
 import test, { mock } from "node:test";
 import assert from "node:assert/strict";
 import { hookJsonImports } from "./helpers/worker-env.js";
@@ -16,7 +17,7 @@ import { NOW, lookSite } from "./helpers/look-site.js";
 
 hookJsonImports();
 const { worker } = await loadWorkerModule();
-const { ADD_JS, addBox, sentMessage } = await import("../worker/src/portal-look-add.js");
+const { ADD_JS, ADD_STYLE, addBox, sentMessage } = await import("../worker/src/portal-look-add.js");
 
 const frozen = (name, fn) => test(name, async () => {
   mock.timers.enable({ apis: ["Date"], now: NOW });
@@ -181,4 +182,26 @@ frozen("LA-8: Phone alerts and More", async () => {
   assert.ok(!(await s.get("/p/coverage")).text.includes('class="acct"'));
   const more = /<div class="more-in"[^]*?<\/div>/.exec(t)[0];
   assert.deepEqual([...more.matchAll(/<a href="([^"]+)"/g)].map((m) => m[1]), ["/p/search", "/p/earnings", "/p/alerts"]);
+});
+
+frozen("LA-9: each grade under its heading, and Pending while there is none", async () => {
+  const s = site(), past = async () => /<section class="past"[^]*?<\/section>/.exec(main((await s.get("/p/ask")).text))[0];
+  const grades = (t, id) => new RegExp(`<a href="/p/ask\\?r=${id}"><span class="gr">([^]*?)</span><span class="t">`).exec(t)[1];
+  const t = await past();
+  // The heading and every row share the class that lays the two columns out.
+  assert.match(t, /<div class="hd gr" aria-hidden="true"><span>Claude<\/span><span>You<\/span><\/div>/);
+  assert.equal(grades(t, s.ids.ask1), '<b class="z z-lead">94</b><b>85</b>');
+  assert.equal(grades(t, s.ids.ask2), '<span class="st">Pending</span>');
+  assert.ok(!t.includes("·"), "no bare dots");
+  // Both columns are held open by the same unseen words in the heading and in the rows, apart by a width that grows with the text.
+  assert.match(ADD_STYLE, /\.past \.gr\{[^}]*grid-template-columns:max-content max-content;/);
+  assert.match(ADD_STYLE, /\.past \.gr::before\{content:"Claude";grid-column:1;padding-right:[\d.]+em;/);
+  assert.match(ADD_STYLE, /\.past \.gr::after\{content:"100";grid-column:2;/);
+  assert.match(ADD_STYLE, /\.past \.gr>\*\{[^}]*white-space:nowrap/, "a grade stays on one line");
+  // The reader's own grade stands while Claude's is on its way.
+  s.env.DB.db.prepare("UPDATE ask_requests SET want_score = 60 WHERE id = ?").run(s.ids.ask2);
+  assert.equal(grades(await past(), s.ids.ask2), '<b class="z">·</b><b>60</b>');
+  // News Zenith already had is not pending.
+  s.env.DB.db.prepare("UPDATE ask_requests SET want_score = NULL, item_id = ?, pipeline = 'coverage', state = 'done', outcome = 'graded' WHERE id = ?").run(s.ids.copy1, s.ids.ask2);
+  assert.equal(grades(await past(), s.ids.ask2), '<span class="st">Graded</span>');
 });
