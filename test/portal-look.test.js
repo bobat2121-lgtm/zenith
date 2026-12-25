@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 import vm from "node:vm";
 import { readFileSync, readdirSync } from "node:fs";
 import { hookJsonImports } from "./helpers/worker-env.js";
-import { loadWorkerModule } from "./helpers/portal.js";
+import { loadWorkerModule, iconsAsRecorded } from "./helpers/portal.js";
 import { NOW, T1, lookSite } from "./helpers/look-site.js";
 
 hookJsonImports();
@@ -56,7 +56,7 @@ test("LOOK is on for exactly on, trimmed, in any case", () => {
 });
 
 test("off: the older page template keeps its bytes", () => {
-  const sha = (args) => createHash("sha256").update(page({ title: "T", body: html`<p>x</p>`, nonce: "N", now: NOW, ...args })).digest("hex").slice(0, 16);
+  const sha = (args) => createHash("sha256").update(iconsAsRecorded(page({ title: "T", body: html`<p>x</p>`, nonce: "N", now: NOW, ...args }))).digest("hex").slice(0, 16);
   assert.deepEqual([sha({ active: "coverage", mode: "session" }), sha({ bare: true }),
     sha({ active: "ask", mode: "session", earnings: true, remove: true, alerts: true, ask: true, recs: true }), sha({ active: "alerts", mode: "gate", alerts: true, alertsPage: true, ask: true, copy: "a99" })],
   ["10bed44d523eb3be", "424fcf3e7f39cf2b", "1baa9a5d1e4c58df", "87589f729309853a"]);

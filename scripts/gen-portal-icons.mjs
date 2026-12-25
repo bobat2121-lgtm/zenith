@@ -1,7 +1,7 @@
 // Builds the portal's home-screen icons (and, through gen-portal-fonts.mjs, its self-hosted fonts) into
 // worker/src/portal-icons.generated.js from the
-// committed PNG files in worker/assets/icons/ (the eclipse: a dark disc with a faint,
-// realistic corona of fine streamers). The module holds each PNG as base64 with the first 8 hex of its
+// committed PNG files in worker/assets/icons/ (Ember: a black hole in its ring of glowing
+// orange gas, on black). The module holds each PNG as base64 with the first 8 hex of its
 // SHA-256 (the ?v= cache key), so the output depends only on those files.
 // Usage: node scripts/gen-portal-icons.mjs [--check]
 //   --check  exits 1 when the committed file differs from a fresh build.
@@ -15,8 +15,8 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const OUT = join(root, "worker", "src", "portal-icons.generated.js");
 const SRC = join(root, "worker", "assets", "icons");
 
-// The manifest's background_color and theme_color (the portal's navy).
-const ICON_COLOR = "#152a4a";
+// The manifest's background_color and theme_color: the newer look's page colour (LOOK_BG, worker/src/portal-look-base.js).
+const ICON_COLOR = "#181716";
 
 // name -> expected size. A maskable icon keeps the art inside the central safe zone.
 const ICONS = [
