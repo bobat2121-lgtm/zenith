@@ -85,6 +85,9 @@ test("the rail: For You's numbers by band, a band with none left out, none at al
   assert.match(t, /<span class="z-lead"><b>2<\/b> Lead<\/span><span class="z-digest"><b>1<\/b> Digest<\/span><\/div>/);
   assert.ok(!t.includes("Borderline"));
   assert.match(t, /<section class="nus up"/);
+  // The reader's own grade counts where the card shows it, as in the approved design.
+  const mine = [["lead", 45], ["borderline", 95], ["digest", 20], ["digest", 5], ["digest", null], ["digest", ""]].map(([band, owner_score]) => ({ band, owner_score }));
+  assert.match(String(T.railBlock({ items: mine, nu: null, now: NOW })), /<b>1<\/b> Lead<\/span><span class="z-digest"><b>2<\/b> Digest<\/span><span class="z-borderline"><b>1<\/b> Borderline<\/span><span class="z-reject"><b>2<\/b> Reject</);
   const latest = String(T.railBlock({ items: null, nu: null, now: NOW }));
   assert.equal(latest, '<div class="sum"></div>');
 });
@@ -157,4 +160,10 @@ test("the same earnings bullets, titles and links stand on every page with the l
     }
     assert.ok(seen > 8, "the pages hold earnings cards");
   } finally { console.error = log; mock.timers.reset(); }
+});
+
+test("the See all list prints a title in full, the strip its short form", () => {
+  const long = ev("2026-03-21", "Testco", "Event", "Testco opens a made-up plant…", { full: "Testco opens a made-up plant with four robots" });
+  const p = parts([long]);
+  assert.ok(p.sheet.includes(long.full) && !p.strip.includes(long.full));
 });

@@ -16,7 +16,7 @@
 // links are built from integers. Existing classes only; no style, no script, no table. The view
 // fails closed (403, no statement) unless vctx.auth?.ok === true.
 // Imports portal-html.js, portal-stub.js, et.js, archive.js and grade-current.js only (S18).
-import { html, safeHref } from "./portal-html.js";
+import { html, safeHref, decoded } from "./portal-html.js";
 import { denied } from "./portal-stub.js";
 import { fmtEt } from "./et.js";
 import { parseArchiveQuery, loadArchivePage, archiveBounds, ARCHIVE } from "./archive.js";
@@ -90,7 +90,7 @@ function card(r, pipeline, look = false) {
     .filter((s) => typeof s === "string" && s !== "");
   // The newer look: the headline opens the article, as on every card, and the item page is the quiet link.
   const page = itemHref(pipeline, r.item_id);
-  const title = r.title || r.headline || "(untitled)";
+  const title = decoded(r.title || r.headline || "(untitled)");
   const head = look && src ? html`<a href="${src}" target="_blank" rel="noopener noreferrer">${title}</a>` : html`<a href="${page}">${title}</a>`;
   const other = !src ? "" : look ? html` · <a href="${page}">item page</a>` : html` · <a href="${src}" target="_blank" rel="noopener noreferrer">source</a>`;
   return html`<article class="card${aux ? " aux" : ""}" id="g${Number(r.grade_id)}">

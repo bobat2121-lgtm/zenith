@@ -15,7 +15,7 @@
 //     segment, so a term never lands inside an HTML entity.
 //   - A failure is logged by its class name only, never q or the message.
 // Imports portal-html.js, portal-stub.js, search.js and not-shown.js only (the portal import rule, S18).
-import { html, parseRange, rangeControl, tickerHref, safeReturn, RANGE_PRESETS } from "./portal-html.js";
+import { html, parseRange, rangeControl, tickerHref, safeReturn, decoded, RANGE_PRESETS } from "./portal-html.js";
 import { cardFor } from "./portal-look-cards.js";
 import { denied } from "./portal-stub.js";
 import { searchRows, highlight, SEARCH_DEFAULT_RANGE, SEARCH_MAX_DAYS, SEARCH_SCOPED_MAX_DAYS, SEARCH_MAX_Q, SEARCH_LIMIT, SEARCH_MAX_TERMS, SEARCH_NOT_SHOWN_CAP } from "./search.js";
@@ -137,7 +137,7 @@ const statusChip = (r) => (r.status === "skipped" ? `skipped${r.skip_reason ? `:
 
 function snippetLine(r, terms) {
   const field = HIT_LABELS[r.hit] || "";
-  const segs = highlight(r.snippet, terms);
+  const segs = highlight(decoded(r.snippet), terms);
   if (!field && !segs.length) return "";
   return html`<p class="meta snip">${field ? `Matched in the ${field}` : ""}${field && segs.length ? ": " : ""}${
     segs.map((s) => (s.mark ? html`<mark>${s.text}</mark>` : s.text))}</p>`;

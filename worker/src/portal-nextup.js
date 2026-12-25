@@ -22,8 +22,8 @@
 //              While EARNINGS is not off, Coverage also reads its recent graded results releases (one more bounded
 //              read, COVERAGE_RELEASES_SQL) and the earnings read reaches OUT_DAYS back, for REPORTED only.
 // Every read is a SELECT, bounded, and fails open (an error drops that part, never the page). Nothing is written.
-import { html, coName, pic, initials, glyphKind } from "./portal-html.js";
-import { noticeDate, occurrences, gradedNotices, plainText } from "./calendar.js";
+import { html, coName, shortCompany, pic, initials, glyphKind } from "./portal-html.js";
+import { noticeDate, occurrences, gradedNotices, plainText, PERIOD_END } from "./calendar.js";
 import { CALENDAR } from "./calendar.generated.js";
 import { addDays, etParts, etToUtc, weekdayOf } from "./et.js";
 import { earningsOn } from "./earnings-mode.js";
@@ -49,7 +49,7 @@ export const TONE = { Earnings: "gold", "Investor day": "gold", Conference: "blu
   Debt: "grey", Dividend: "grey", Shares: "grey", Deadline: "quiet" };
 const TYPE_RULES = [
   ["Investor day", /\b(investor|analyst)\s+(day|webcast|update|event)\b|\bcapital markets day\b/i],
-  ["Earnings", /\b(results|earnings|quarterly report|financial report)\b|\bQ[1-4]\b[^.;]*\b(call|print|report)\b/i],
+  ["Earnings", /\b(results|earnings|quarterly report|financial report)\b|\bQ[1-4]\b[^.;]*\b(call|print|report)\b|\b(?:(?:first|second|third|fourth)[- ](?:fiscal[- ])?quarter|full[- ]year)\b[^.;]*\bcall\b/i],
   ["Conference", /\b(conferences?|summits?|symposi(?:um|a)|expos?|forums?|fireside chats?)\b|\bCES\b/i],
   ["Meeting", /\b(annual (general )?meeting|special meeting|shareholders?'? meeting|stockholders?'? meeting|AGM|EGM)\b/i],
   ["Dividend", /\bdividends?\b/i],
@@ -99,6 +99,8 @@ const MARKERS = [
   /\b[a-z0-9]+_[a-z0-9_]+\b/g,                                     // a bare snake_case id
 ];
 
+// titled(s) -> { title, full }: full is the whole text, only when the title is cut (the See all list shows it).
+const titled = (s) => { const title = clip(s); return title === s ? { title } : { title, full: s }; };
 // clip(s): at most TITLE_MAX characters, cut at a word boundary with "…".
 export function clip(s, n = TITLE_MAX) {
   if (s.length <= n) return s;
@@ -109,7 +111,7 @@ export function clip(s, n = TITLE_MAX) {
 // A vote list ("Votes on: ...", "Proposals: ...") ends the title: the meeting is the event, its agenda is detail.
 const VOTE_LIST_RE = /\s*\b(?:votes? on|to vote on|proposals?|agenda)\s*:.*$/i;
 
-// cleanTitle(text) -> { title, time }: the company's words without a leading date, internal ids or grading notes;
+// cleanTitle(text) -> { title, full?, time }: the company's words without a leading date, internal ids or grading notes;
 // the first "; " clause, then each later clause that is an event of its own (CLAUSE_TYPES: a CFO change after a
 // dividend change), each up to its first sentence (later sentences are context), joined with "; ", cut to TITLE_MAX
 // at a word. time: a time named in the leading date part ("17:00 CET").
@@ -145,9 +147,9 @@ export function cleanTitle(text) {
     if (c.length >= 3 && (!parts.length || CLAUSE_TYPES.has(eventType(c)))) parts.push(c);
     if (votes) break;   // the clauses after a vote list are the list
   }
-  s = clip(parts.join("; "));
+  s = parts.join("; ");
   if (s) s = s[0].toUpperCase() + s.slice(1);
-  return { title: s, time };
+  return { ...titled(s), time };
 }
 
 // --- Dates -------------------------------------------------------------------------------------------
@@ -257,7 +259,7 @@ function reported(key, date, period, signals) {
 export function withoutReported(events, signals) {
   const strong = (signals || []).filter((s) => s.strong);
   if (!strong.length) return events;
-  return events.filter((e) => !(e.type === "Earnings" && reported(e.key, e.date, periodOf(e.title), strong)));
+  return events.filter((e) => !(e.type === "Earnings" && [e.key, e.wide].some((k) => k && reported(k, e.date, periodOf(e.title), strong))));
 }
 // Signals of coverage graded notices: a results-release title (strong); an earnings notice day before today (weak).
 export function noticeSignals(entries, today) {
@@ -337,11 +339,13 @@ export function coverageEvents(entries, { today, tickers = null, days = NEXT_DAY
     } else continue;
     if (date < today || date > to) continue;
     const notice = e.kind === "graded_notice";
-    const { title, time } = notice ? noticeTitle(raw) : cleanTitle(raw);
+    const ahead = notice ? comingPart(raw) : raw;
+    if (ahead !== raw && !NOTICE_RE.test(ahead)) continue;
+    const { title, full, time } = notice ? noticeTitle(raw) : cleanTitle(raw);
     if (!title) continue;
     // The type is the first event's (a title can join several with "; ").
     const first = title.split("; ")[0];
-    const kind = e.kind === "earnings" ? "Earnings"
+    const kind = e.kind === "earnings" ? "Earnings" : ahead !== raw ? eventType(ahead)
       : eventType(first) === "Event" ? eventType(raw.split(/;\s/)[0]) : eventType(first);
     // Recurring wording: one footer line (a named weekday joins that day's line), never a row.
     if (!notice && e.kind !== "earnings" && RECUR_RE.test(title)) {
@@ -357,7 +361,7 @@ export function coverageEvents(entries, { today, tickers = null, days = NEXT_DAY
       && (unannouncedDay(raw) || reported(e.ticker, date, periodOf(title) || periodOf(raw), sig))))) continue;
     if (!notice && e.kind !== "earnings" && (SAID_RE.test(raw) || ((kind === "Event" || kind === "Deadline") && EXPECT_RE.test(raw)))) continue;
     events.push({
-      date, approx, ticker: e.ticker, key: e.ticker, name: coName(e.ticker), type: kind, title,
+      date, approx, ticker: e.ticker, key: e.ticker, name: coName(e.ticker), type: kind, title, ...(full ? { full } : {}),
       time: withZone(e.time || time || null, [raw]), confirmed: Boolean(e.confirmed), part: e.precision === "part" ? [e.start, e.end] : null,
       pk: e.precision === "part" ? partKey(e.start, e.end) : "",
       href: Number.isInteger(e.item_id) ? `/p/item?kind=coverage&id=${e.item_id}` : null,
@@ -387,9 +391,27 @@ export function coverageEvents(entries, { today, tickers = null, days = NEXT_DAY
 // Earnings (EARNINGS not off): an entry from earnings_events carries eid (its event id). When the confirmed-entry rule
 // drops such an entry (an expected earnings event beside a graded notice of the same name, type and day), the first
 // matching confirmed entry carries that eid instead, so its row opens the event page; entries without eid are as before.
-const norm = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+// A company of the wide net has a key made of its name ("wn:<name>"): when the list has the same company under its own key
+// (its logo's too), the event stands under that one, so one event is one row. A key can also be a source's, with many
+// companies: such a key is not taken, or one company's event would merge into another's. wide keeps the first key, which
+// the signals of that read carry (withoutReported).
+const norm = (s) => String(s).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+const WIDE_KEY = /^wn:/;
+const companyOf = (e) => norm(shortCompany(e.name));
+function ownKeys(list) {
+  if (!list.some((e) => WIDE_KEY.test(e.key))) return list;
+  const names = new Map();
+  for (const e of list) if (!WIDE_KEY.test(e.key)) names.set(e.key, (names.get(e.key) ?? new Set()).add(companyOf(e)));
+  const own = list.filter((e) => names.get(e.key)?.size === 1);
+  return list.map((e) => {
+    const co = WIDE_KEY.test(e.key) && companyOf(e), same = co ? own.filter((o) => companyOf(o) === co) : [];
+    const o = same.find((x) => x.date === e.date && x.type === e.type) ?? same[0];
+    return o ? { ...e, key: o.key, wide: e.key } : e;
+  });
+}
 const covers = (c, e) => c.key === e.key && c.type === e.type && (e.part ? c.date >= e.part[0] && c.date <= e.part[1] : c.date === e.date);
-export function dedupe(list) {
+export function dedupe(rows) {
+  const list = ownKeys(rows);
   const carry = new Map();
   for (const e of list) {
     if (e.confirmed || !e.eid) continue;
@@ -443,8 +465,8 @@ function merge(g) {
   const eid = g.find((e) => e.eid)?.eid;
   if (g.length === 1) return eid ? { ...g[0], href: eventLink(eid) } : g[0];
   const derived = g[0].type === "Earnings" ? earningsTitle(g.map((e) => e.title)) : null;
-  const src = [...g].sort((a, b) => a.title.length - b.title.length)[0];
-  return { ...src, title: derived || src.title, time: src.time || g.find((e) => e.time)?.time || null,
+  const src = [...g].sort((a, b) => a.title.length - b.title.length)[0], wide = g.find((e) => e.wide)?.wide;
+  return { ...src, ...(wide ? { wide } : {}), title: derived || src.title, ...(derived ? { full: undefined } : {}), time: src.time || g.find((e) => e.time)?.time || null,
     confirmed: g.some((e) => e.confirmed), href: eid ? eventLink(eid) : src.href || g.find((e) => e.href)?.href || null, ...(eid ? { eid } : {}) };
 }
 
@@ -511,18 +533,36 @@ const LEAD_TAG = /^\s*\[[^\]]*\]\s*/;
 
 // A title that announces a coming event (not one that reports a past one).
 const NOTICE_RE = /\b(?:to|will)\s+(?:host|hold|report|announce|release|present|participate|webcast|attend|ring)\b|\bto present at\b|\bconference call\b|\b(?:investor|analyst) day\b|\b(?:annual|special|extraordinary)(?: general)? meeting\b|\b(?:shareholders?|stockholders?)'? meeting\b|\bfireside chat\b|\bdate (?:for|of)\b|\bschedul\w+\b/i;
+// comingPart(title): the title without the words that report the results of a shareholders' meeting: that meeting is over. The
+// rest may still announce something ("... and Sets Conference Call"); a meeting adjourned to a new day is still to come, and so
+// are results a title says will be given ("to Publish Results of ...", "Results of ... to Be Announced"). Results of anything
+// else, only given at a meeting ("Results of a Trial at the Example Society Annual Meeting"), are not the meeting's.
+const MEETING = "(?:(?:annual|special|extraordinary)(?: general)?|general|shareholders?['’]?|stockholders?['’]?)\\s+meeting(?:\\s+of\\s+(?:share|stock|unit)holders)?|\\b[AE]GM";
+const OTHER_RESULTS = "quarter|earnings|financial|operations|trials?|stud(?:y|ies)|tests?|survey|review|and|to|in|for|during|before|ahead";
+const MEETING_RESULTS = new RegExp(`(?<!\\b(?:quarter|year|financial|earnings)\\s+)\\bresults\\s+(?:of|from)\\s+(?:(?:(?!\\b(?:${OTHER_RESULTS}|at)\\b)[^.;,])*?\\b(?:vot(?:es?|ing|ed)|elections?|ballots?)\\b[^.;,]*?\\bat\\b)?(?:(?!\\b(?:${OTHER_RESULTS}|at)\\b)[^.;,])*?\\b(?:${MEETING})\\b|\\b(?:${MEETING})\\s+(?:(?:final|voting|vote|election)\\s+)*results\\b`, "gi");
+const TO_COME = /\b(?:will|shall|expects?|awaits?|to\s+(?!(?:the|its|an?|our|board|\w*holders)\b)\w+)\b[^.;,]*$/i;
+const STILL_TO_COME = /^\s*(?:to be|will|due|expected|scheduled)\b/i;
+export const comingPart = (title) => (/\b(?:adjourn|postpone|reconvene)/i.test(title) ? title
+  : title.replace(MEETING_RESULTS, (m, at) => (TO_COME.test(title.slice(0, at)) || STILL_TO_COME.test(title.slice(at + m.length)) ? m : " ")));
 const NOTICE_TYPES = new Set(["Earnings", "Investor day", "Conference", "Meeting", "Event"]);
 const shortName = (s) => String(s ?? "").split(" (", 1)[0].trim();
 // Drops the date and time phrases a notice title carries ("on Friday, March 5, 2027", "at 9:00 a.m. ET").
-const DATE_TAIL = new RegExp(`\\s*(?:,|\\bon|\\bfor|\\bat)?\\s*(?:(?:mon|tues|wednes|thurs|fri|satur|sun)day,?\\s+)?\\b${MONTH_WORD}\\.?\\s+\\d{1,2}(?:st|nd|rd|th)?(?:,?\\s+20\\d\\d)?`, "gi");
+// The day an accounting period ended is no such date: it stays.
+const DATE_TAIL = new RegExp(`(${PERIOD_END})?\\s*(?:,|\\bon|\\bfor|\\bat)?\\s*(?:(?:mon|tues|wednes|thurs|fri|satur|sun)day,?\\s+)?\\b${MONTH_WORD}\\.?\\s+\\d{1,2}(?:st|nd|rd|th)?(?:,?\\s+20\\d\\d)?`, "gi");
+
+// The time with the words that belong to it, from "at" or a comma before it to the zone after it.
+const TIME_TAIL = new RegExp(`(?:\\s*,?\\s*\\b(?:at|from|starting at|beginning at)\\s+|\\s*,\\s*)?(?:${TIMEISH.source})(?:\\s*(?:${ZONE_WORDS})(?![A-Za-z]))?(?:\\s+(?:Standard |Daylight )?Time\\b)?`, "gi");
 
 // A notice's own title without its date and time ("... Results on December 2, 2026 at 5:00 p.m. ET").
 export function noticeTitle(text) {
   const raw = plainText(text);
   const t = TIMEISH.exec(raw);
-  let s = raw.replace(MARKERS[0], " ").replace(DATE_TAIL, "").replace(new RegExp(TIMEISH.source, "gi"), "").replace(/\s+(?:at|on)\s*$/i, "")
-    .replace(/\s+/g, " ").replace(/[\s,;:.-]+$/, "").replace(/^[\s,;:.\-–—|]+/, "").trim();
-  return { title: clip(s || raw), time: t ? t[0].replace(/\s+/g, " ") : null };
+  const plain = raw.replace(MARKERS[0], " ");
+  let s = plain.replace(DATE_TAIL, (m, period) => (period ? m : "")).replace(TIME_TAIL, "").replace(/\([\s,;]*\)/g, " ");
+  // A word left open by the cut goes with it ("... Conference Call, at").
+  if (s !== plain) s = s.replace(/[\s,;:-]+(?:at|on|to|from|for|and)[\s,;:-]*$/i, "");
+  s = s.replace(/\s+/g, " ").replace(/[\s,;:.-]+$/, "").replace(/^[\s,;:.\-–—|]+/, "").trim();
+  return { ...titled(s || raw), time: t ? t[0].replace(/\s+/g, " ") : null };
 }
 
 // The event's date (and time) in a notice: the first date (calendar.js noticeDate) of the title, then the stored
@@ -551,8 +591,9 @@ export function auxEvents(rows, { today, days = NEXT_DAYS } = {}) {
   const out = [];
   for (const r of rows || []) {
     const title = plainText(r.title);
-    if (!NOTICE_RE.test(title) || excluded(title)) continue;
-    const type = eventType(title);
+    const ahead = comingPart(title);
+    if (!NOTICE_RE.test(ahead) || excluded(title)) continue;
+    const type = eventType(ahead);
     if (!NOTICE_TYPES.has(type)) continue;
     const ref = r.published || r.nm_first_seen;
     const hit = eventDateIn({ title, excerpt: r.excerpt, why: r.why }, ref, r.published);
@@ -561,9 +602,9 @@ export function auxEvents(rows, { today, days = NEXT_DAYS } = {}) {
     // ANNOUNCED: an earnings day the notice's own words hedge ("on or about", "the week of", "around") is no row.
     if (type === "Earnings" && approxDay(hit.text, d.date)) continue;
     const name = shortName(r.entity) || String(r.entity_key || "");
-    const t = noticeTitle(title).title;
+    const { title: t, full } = noticeTitle(title);
     out.push({
-      date: d.date, approx: null, ticker: null, key: String(r.entity_key || ""), name, type, title: t || title,
+      date: d.date, approx: null, ticker: null, key: String(r.entity_key || ""), name, type, title: t || title, ...(full ? { full } : {}),
       time: withZone(d.time || null, [title, r.excerpt, r.why]), confirmed: true, part: null, status: r.status || null, source_key: r.source_key || null,
       href: Number.isInteger(r.item_id) ? `/p/item?kind=aux&id=${r.item_id}` : null,
     });
@@ -726,9 +767,9 @@ export const evPic = (e) => pic(e.key, e.ticker || initials(e.name), { glyph: e.
 export const hot = (e) => TONE[e.type] === "gold";
 
 function row(e, n, { lim = 0, now, today }) {
-  const x = lim && n >= lim;
+  const x = lim && n >= lim, title = lim ? e.title : e.full || e.title;
   const inner = html`<span class="nu-av">${evPic(e)}</span><span class="nu-who"><b>${e.name}</b>${e.ticker ? html`<span class="tick">${e.ticker}</span>` : ""}</span>
-<span class="nu-in${hot(e) ? " g" : ""}">${countdown(e, now, today)}</span><span class="nu-t">${e.title}</span>
+<span class="nu-in${hot(e) ? " g" : ""}">${countdown(e, now, today)}</span><span class="nu-t">${title}</span>
 <span class="nu-m"><span class="ev2 t-${TONE[e.type] || "grey"}">${e.type}</span>${e.time ? html`<span>${e.time}</span>` : ""}</span>`;
   const cls = `nu-row${hot(e) ? " hot" : ""}${x ? " x" : ""}`;
   return e.href ? html`<a class="${cls}" href="${e.href}" role="listitem" data-n="${n}">${inner}</a>` : html`<div class="${cls}" role="listitem" data-n="${n}">${inner}</div>`;

@@ -11,7 +11,7 @@
 //   precision: day | part (early/mid/late month) | month | quarter | half | season | year | range
 import { addDays, weekdayOf } from "./et.js";
 import { MATCH } from "./rubric.generated.js";
-import { phraseRegex, movedOffSql } from "./lib.js";
+import { phraseRegex, movedOffSql, decoded } from "./lib.js";
 
 const MONTHS = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, sept: 9, oct: 10, nov: 11, dec: 12 };
 const MONTH_RE = "(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)";
@@ -25,7 +25,7 @@ const monthKey = (s) => MONTHS[s.slice(0, 3)] ?? MONTHS[s.slice(0, 4)];
 
 // Plain text from a markdown fragment.
 export function plainText(s) {
-  return String(s ?? "")
+  return decoded(s)
     .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
     .replace(/\*\*|__|`/g, "")
     .replace(/\s+/g, " ")
@@ -332,13 +332,19 @@ export function briefCatalysts(entries, today, days = 7) {
   return list.filter((e) => e.confirmed || !(e.approx && confirmed.has(`${e.ticker}|${e.start}`)));
 }
 
+// The end of an accounting period, a date that is never the day of an event: "fiscal year ending <date>", "quarter ended
+// <date>", "Fiscal 2026 (Ended <date>)". Up to the date, which follows it. Any other period that is still "ending" (a tender's
+// acceptance period) is an event.
+export const PERIOD_END = "\\b(?:(?:(?:years?|quarters?|half|Q[1-4]|fiscal(?=\\s+(?:20)?\\d\\d))(?:,?\\s+(?:FY\\s?)?(?:20)?\\d\\d)?[,\\s(]+(?:(?:that|which)\\s+)?|(?:months|weeks|(?:month|week|quarterly|fiscal|reporting)\\s+period)\\s+)(?:ended|ending|ends)|periods?\\s+ended|(?:fiscal|financial)\\s+year[- ]end)[,:\\s]+(?:on\\s+)?(?:(?:sun|mon|tues|wednes|thurs|fri|satur)day,?\\s+)?";
+const PERIOD_DATE = new RegExp(`${PERIOD_END}(?:20\\d\\d-\\d\\d-\\d\\d|${MONTH_RE}\\.?\\s+\\d{1,2}(?:st|nd|rd|th)?\\b(?:,?\\s+20\\d\\d)?)`, "gi");
+
 // Date (and time) of the event a notice announces: the first date in the title,
 // then the why line, that is not before the notice itself.
 export function noticeDate(title, why, refIso) {
   const ref = refIso ? String(refIso).slice(0, 10) : null;
   const refYear = ref ? Number(ref.slice(0, 4)) : null;
   for (const text of [title, why]) {
-    const s = String(text || "");
+    const s = String(text || "").replace(PERIOD_DATE, " ");
     const cands = [];
     for (const m of s.matchAll(/\b(20\d\d)-(\d\d)-(\d\d)\b/g)) cands.push({ date: m[0], idx: m.index });
     const re = new RegExp(`\\b${MONTH_RE}\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?\\b(?:,?\\s+(20\\d\\d))?`, "gi");

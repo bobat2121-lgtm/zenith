@@ -14,6 +14,7 @@
 // An undated item alerts on Latest only within PUSH_UNDATED_LATEST_MINUTES of first sight; on For You as delivery.js
 // (undated allowed within PUSH_FRESH_HOURS).
 import { linkText, shortName, FOR_YOU_MIN } from "./portal-feed.js";
+import { decoded } from "./portal-html.js";
 
 // The categories, their defaults and a device's choices live in push-routes.js (the brief's import closure already holds
 // it, and the routes need them); re-exported here for push.js and the tests.
@@ -86,7 +87,7 @@ export function alertPayload(categoryKey, card, { score = false } = {}) {
   const sc = Number.isFinite(Number(card.score)) && card.score !== null ? Math.round(Number(card.score)) : null;
   const title = cat.mode === "latest" ? `${name} · New`
     : score && sc !== null ? `${name} · ${sc}${band ? ` ${band}` : ""}` : `${name} · For You${band ? ` · ${band}` : ""}`;
-  let body = clip(card.holding_title || linkText(card) || "", BODY_CLIP);
+  let body = clip(card.holding_title || decoded(linkText(card)) || "", BODY_CLIP);
   const make = () => ({ v: 2, title, body, url: `/p/item?kind=${aux ? "aux" : "coverage"}&id=${id}`, tag: `${aux ? "a" : "c"}${id}`, renotify: true });
   while (new TextEncoder().encode(JSON.stringify(make())).length > PAYLOAD_MAX_BYTES && body) body = clip(body, Math.floor(body.length * 0.8));
   return make();

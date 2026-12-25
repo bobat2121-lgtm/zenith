@@ -151,3 +151,14 @@ test("the generated calendar covers the sheets and the dates this roadmap protec
     if (!e.recur) assert.ok(/^\d{4}-\d{2}-\d{2}$/.test(e.start) && e.end >= e.start, JSON.stringify(e));
   }
 });
+
+test("noticeDate: the day an accounting period ended is never the event's; a real date beside it still is", () => {
+  const ref = "2026-12-20T12:00:00Z", at = (title, why = "") => noticeDate(title, why, ref)?.date ?? null;
+  for (const t of ["the fiscal year ending December 31, 2026", "its fiscal quarter ended Dec. 31, 2026", "the year ended 2026-12-31", "the fourth quarter and fiscal year 2026, which ends on Thursday, December 31, 2026",
+    "the three months ended December 31, 2026", "the three months ending December 31, 2026", "the period ended December 31, 2026", "the nine-month period ending December 31, 2026", "Q4 ended December 31, 2026",
+    "fiscal 2026 (ended December 31, 2026)", "fiscal year-end December 31, 2026"]) {
+    assert.equal(at(`Testco Announces Results of ${t}`), null, t);
+    assert.equal(at("Testco to Report Results", `The auditor stays for ${t}. The call is on January 14, 2027.`), "2027-01-14", t);
+  }
+  assert.equal(at("Testco extends its offer; the acceptance period ending January 8, 2027"), "2027-01-08", "another period is an event");
+});

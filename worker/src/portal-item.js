@@ -16,7 +16,7 @@
 // links are built from integers. Existing classes only; no style, no script, no table. The view
 // fails closed (403, no statement) unless vctx.auth?.ok === true, and a bad id makes no statement.
 // Imports portal-html.js, portal-stub.js, et.js, item-record.js and grade-current.js only (S18).
-import { html, safeHref, tickerHref } from "./portal-html.js";
+import { html, safeHref, tickerHref, decoded } from "./portal-html.js";
 import { cardFor } from "./portal-look-cards.js";
 import { denied } from "./portal-stub.js";
 import { fmtEt } from "./et.js";
@@ -46,6 +46,7 @@ export const INPUT_TEXT = {
   changed_after: `${BEFORE} The stored text was fetched after this grade, so what the grader saw is not known.`,
 };
 export const INPUT_SUMMARY = { served: "What the grader was given", probable: "Probable input" };
+// The quote is the text as it was served, word for word: HTML codes in it are not decoded.
 // No quote: NO_EXCERPT when the stamp records an input with no excerpt (a hash and 0 characters; a
 // coverage item may still have carried its AUTONOMY LINES block, so the page never says "title only");
 // TEXT_NOT_STORED when the record says text was given (chars > 0) but its copy is missing, or the
@@ -97,7 +98,7 @@ function theCard(rec, ctx) {
   const it = rec.item;
   if (rec.kind === "coverage" && !it.in_universe) {
     const href = safeHref(it.url);
-    const title = it.title || it.headline || "(untitled)";
+    const title = decoded(it.title || it.headline || "(untitled)");
     return html`${hiddenLine(rec, false)}<article class="card" id="i${rec.item_id}">
 <div class="top"><span class="tk">${it.ticker || ""}</span>${current?.score == null ? "" : html`<span class="score">${current.score}</span>`}${
   current?.band ? html`<span class="band">${current.band}</span>` : ""}<span class="badge">no longer covered</span></div>
@@ -212,7 +213,7 @@ function recordPart(rec) {
     it.ingested_at ? `ingested ${when(it.ingested_at)}` : ""]).join(" · ")}</p>`);
   const textMeta = filled([`status ${t.status || "none"}`, t.source ? `from ${t.source}` : "", t.fetched_at ? `fetched ${when(t.fetched_at)}` : "",
     `${plural(Number(t.chars) || 0, "character")}`, t.cap ? `cap ${t.cap}` : ""]);
-  lines.push(html`<details><summary>${TEXT_SUMMARY}</summary><p class="meta">${textMeta.join(" · ")}</p>${t.snippet ? html`<p>${t.snippet}</p>` : ""}</details>`);
+  lines.push(html`<details><summary>${TEXT_SUMMARY}</summary><p class="meta">${textMeta.join(" · ")}</p>${t.snippet ? html`<p>${decoded(t.snippet)}</p>` : ""}</details>`);
   if (rec.kind === "aux" && it.page) {
     lines.push(html`<p class="meta">${filled([`Page text: status ${it.page.status || "none"}`, it.page.fetched_at ? `fetched ${when(it.page.fetched_at)}` : "",
       plural(Number(it.page.chars) || 0, "character")]).join(" · ")}</p>`);

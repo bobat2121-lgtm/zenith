@@ -214,25 +214,28 @@ frozen("no count while more may exist: before Load more, at the most cards a pag
   assert.deepEqual(await list("/p/coverage?mode=latest&wide=low"), [3, []], "the wide net is not all of Latest");
 });
 
-test("Load more: the rail's numbers and the list's own number follow the longer list", async () => {
+test("Load more: the rail's numbers are counted again from the cards, and the list's own number follows the longer list", async () => {
   mock.timers.enable({ apis: ["Date"], now: NOW });
   try {
     const { text } = await lookSite(worker, { LOOK: "on" }).get("/p/coverage");
     // What the script looks for is what the page draws, and the older page's tile is not looked for.
     assert.match(text, /<aside class="rail"[^>]*><div class="sum"[^>]*><span class="z-lead"><b>\d+<\/b> Lead/);
     assert.ok(text.includes(COUNTS_JS) && !text.includes(".rail .kpis"));
+    // After the new cards stand on the page, with the count a grade uses (portal-look-cards.test.js), in its reach.
+    assert.ok(text.indexOf("col.insertBefore(D.adoptNode(n), pager)") < text.indexOf(COUNTS_JS));
+    assert.match(text, /\n  var sums = function \(\) \{[\s\S]*?\n  \};\n  \(function \(\) \{\n  var smooth/);
   } finally { mock.timers.reset(); }
   const run = (page, next) => {
     const did = [];
     const node = (name, more = {}) => ({ name, replaceWith: (n) => did.push(`${name} -> ${n.name}`), appendChild: (n) => did.push(`${name} + ${n.name}`), querySelector: () => null, ...more });
     const doc = (set) => ({ querySelector: (s) => (set[s] ? node(set[s]) : null), adoptNode: (n) => n });
-    new Function("D", "nd", COUNTS_JS)(doc(page), doc(next));
+    new Function("D", "nd", "sums", COUNTS_JS)(doc(page), doc(next), () => did.push("counted"));
     return did;
   };
-  const sum = ".rail .sum", mode = ".modes [aria-current]", all = `${mode} i`;
-  assert.deepEqual(run({ [sum]: "old", [mode]: "For You" }, { [sum]: "new" }), ["old -> new"], "more to come: no number beside the list");
-  assert.deepEqual(run({ [sum]: "old", [mode]: "For You" }, { [sum]: "new", [all]: "74" }), ["old -> new", "For You + 74"], "the whole list");
-  assert.deepEqual(run({}, {}), [], "a page without either");
+  const mode = ".modes [aria-current]", all = `${mode} i`;
+  assert.deepEqual(run({ [mode]: "For You" }, {}), ["counted"], "more to come: no number beside the list");
+  assert.deepEqual(run({ [mode]: "For You" }, { [all]: "74" }), ["counted", "For You + 74"], "the whole list");
+  assert.deepEqual(run({}, {}), ["counted"], "a page without either");
 });
 
 test("a jump to a card stops clear of the bar that stays over it", () => {
