@@ -8,7 +8,7 @@
 //   SC-6  no grade from another button of the mouse, nor from a touch the system takes away
 //   SC-7  a grade stated in the message: which words give one, and which numbers never do
 //   SC-8  it stands on the scale while the reader has not touched it, and follows the words; after a touch or Clear it does not
-import test from "node:test";
+import test, { mock } from "node:test";
 import assert from "node:assert/strict";
 import { hookJsonImports } from "./helpers/worker-env.js";
 hookJsonImports();
@@ -36,13 +36,13 @@ function form({ value = "", change = false, message } = {}) {
   box.parts = { input: num };
   num.value = value; num.form = f; f.elements = change ? { request_id: {} } : {};
   const words = message === undefined ? null : new El("textarea");
-  if (words) { words.value = message; f.elements.message = words; }
+  if (words) { words.value = message; f.elements.message = words; f.parts = { ".say": new El("p") }; }
   grade.className = "grade";
   grade.parts = Object.fromEntries([".num", ".clr", ".scale", ".sl", ".ro .v", ".zone", ".mean", ".step", ".dn", ".up"].map((s) => [s, new El()]));
   grade.parts[".num"] = box; grade.parts[".scale"].hidden = grade.parts[".step"].hidden = true;
   new Function("document", "window", ASK_SCRIPT)(document, window);
   const p = grade.parts, range = p[".sl"].kids.at(-1);
-  return { window, grade, num, box, p, range, words, type(t) { words.value = t; words.fire("input"); },
+  return { window, told: f.parts?.[".say"], grade, num, box, p, range, words, type(t) { words.value = t; words.fire("input"); },
     get v() { return p[".ro .v"].textContent; },
     say: () => [p[".ro .v"].textContent, p[".zone"].textContent, p[".mean"].textContent, range.attrs["aria-valuetext"], num.value],
     // A finger or a mouse: the browser moves the range first (an input event only when that changes it), then lets go.
@@ -135,7 +135,11 @@ test("SC-6: what is no touch", () => {
 
 test("SC-7: a grade in words", () => {
   const f = new Function(`return (${GRADE_WORDS_JS})`)();
-  for (const s of ["I would rate this 87", "I'd give it an 87", "I’d give it an 87.", "grade: 87", "Grade 87", "GRADE:87", "87/100", "87 / 100.", "(87/100)", "87 out of 100", "My grade is 87", "my score would be about 87", "I'd say 87", "I'd give it a grade of 87",
+  for (const s of ["I would rate this 87", "I'd give it an 87", "I’d give it an 87.", "grade: 87", "Grade 87", "GRADE:87", "87/100", "87 / 100.", "(87/100)", "87 out of 100", "My grade is 87", "my score would be about 87", "I'd give it a grade of 87",
+    // The grade closes a sentence without a stop, or a bracket follows it; Zenith's own grade beside it changes nothing.
+    "First port order with its size stated grade 87", "First order, its size stated grade: 87.", "I would rate this 87 (new buyer)", "I would rate this 87 points", "I would rate 87", "i would rate this 87", "I rated this 87", "That's why I would rate this 87",
+    "I would rate this 87 (Zenith said 40/100).", "I would rate this 87 (Zenith's grade was 40/100).", "Grade: 87 (new buyer). Zenith had 40/100.", "Zenith gave 40 but I would rate this 87", "Zenith gave this 40/100. I'd rate this 87.", "Zenith missed this, grade 87", "I can’t believe Zenith missed this I would rate it 87",
+    "I would rate this 87. The robot scored 12/100 on a safety test.", "I would rate this 87, up from 40", "I would rate this 87, not 40", "I would rate this 87 because 40 robots were ordered", "First order, 87/100", "I'd say 87/100",
     "It matters. I would rate this article 87 because it is new.", "First order of 40 robots for $12 million.\n\nGrade: 87", "I would rate this 87, a first.", "I would rate this 87.\n400 robots ordered", "I would rate this\n87", "I’d rate this 87 - a new buyer",
     "https://example.com/a/40/100 port order. I'd grade it at 87", "Rate this https://example.com/news/12 87", "87/100 and again 87/100", "not huge but I would rate this 87"]) assert.equal(f(s), 87, s);
   assert.deepEqual([f("grade: 1"), f("grade: 100"), f("100/100")], [1, 100, 100]);
@@ -146,10 +150,15 @@ test("SC-7: a grade in words", () => {
     // a range, a limit, two candidates
     "grade: 87-90", "grade: 80 to 87", "I'd rate this 80–87", "80 - 87/100", "between 80 and 87/100", "grade: 80 or 85", "I'd rate this 80, maybe 85", "I would rate this above 80", "I would rate this at least 80", "above 80/100", "less than 87/100", "80/100 or more", "I would rate this 80 or higher",
     "I would rate this 80+", "I'd give it up to 87", "I'd rate this 60. My grade: 87", "I'd rate it 80, the other one 90/100.",
+    "I would rate this 80, but 90 if the order is confirmed", "I would rate this 80, 90 with the size", "I would rate this 87 (up to 90)", "My grade is 40 but it should be 87", "The grade is 40 but it should be 87.",
+    // a count, or a number out of 100 that is no grade
+    "How many robots? I'd say 40, for now", "I'd say 87", "The robot scored 87/100 on a safety test", "A robot that scored 12/100 on a safety test.", "Safety score: 87/100", "Made of steel grade 80", "at least grade 80", "mark the 24",
     // another's grade, a denial, a part of an address
+    "Zenith would rate this 40, which is too low", "I think Zenith will give this 40.", "Why did Zenith rate this 40?", "Zenith gave it a grade of 40, too low.", "Zenith had this, grade 40", "Zenith had it already, 40/100", "Zenith's grade:\n40/100", "Zenith thinks this deserves a grade of 40", "Zenith read it and would rate this 40",
+    "Analysts would rate this 40", "Its grade 40.", "I cannot rate this 87", "I'd never rate this 87", "I don't think I'd rate this 87", "I do not think I would rate this 87", "Should I rate this 87?", "Would you rate this 87?",
     "Zenith's grade is 40", "Its rating of 87 is new", "I would not rate this 87", "I wouldn’t rate this 87", "https://example.com/87/100", "example.com/a/87/100", "www.example.com/rate-this-87"]) assert.equal(f(s), null, s);
   const t = Date.now();
-  for (const s of ["a".repeat(3e5), "9".repeat(3e5), "grade ".repeat(5e4), " ".repeat(3e5), "a.".repeat(1.5e5), "1 ".repeat(1e5)]) f(s);
+  for (const s of ["a".repeat(3e5), "9".repeat(3e5), "grade ".repeat(5e4), " ".repeat(3e5), "a.".repeat(1.5e5), "1 ".repeat(1e5), "1 ".repeat(2400), "I still ".repeat(600) + "8", "grade 9 ".repeat(600)]) f(s);
   assert.ok(Date.now() - t < 5000, "a long paste does not hold the page");
 });
 
@@ -170,6 +179,15 @@ test("SC-8: the message fills the scale", () => {
   const own = form({ message: "grade: 87", value: "60" }); own.type("grade: 40"); assert.equal(own.v, "60");
   const none = form({ message: "grade: 87" }); assert.deepEqual(none.say(), EMPTY); none.type("grade: 40"); assert.deepEqual(none.say(), EMPTY);
   const back = form({ message: "" }); back.words.value = "grade: 87"; back.num.value = "87"; back.window.fire("pageshow"); assert.equal(back.v, "87"); back.type("grade: 40"); assert.equal(back.v, "40");
+  // A screen reader is told once the typing rests, and nothing more after a touch.
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const t = form({ message: "" });
+    t.type("grade: 8"); mock.timers.tick(300); t.type("grade: 87"); mock.timers.tick(600); assert.equal(t.told.textContent, "");
+    mock.timers.tick(100); assert.equal(t.told.textContent, "Your grade: 87, from your message");
+    t.type("grade: 87%"); mock.timers.tick(700); assert.equal(t.told.textContent, "No grade on the scale");
+    t.type("grade: 40"); t.key(60); mock.timers.tick(700); assert.equal(t.told.textContent, "No grade on the scale", "the scale speaks for itself");
+  } finally { mock.timers.reset(); }
   // A change of a sent article has no message: its words fill nothing.
   assert.equal(form({ value: "82", change: true }).v, "82");
 });

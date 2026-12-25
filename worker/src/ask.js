@@ -39,6 +39,8 @@ import { askOn, ASK_KINDS, ASK_MAX } from "./ask-mode.js";
 import { gradeInForce, isNoise, rulesFollow, searchOf, unfileOn } from "./ask-article.js";
 import { learnedOf, speaker } from "./ask-learned.js";
 import { followPage } from "./ask-follow.js";
+import { readPaste, squash } from "./ask-paste.js";
+export { bareLink, readPaste, squash } from "./ask-paste.js";
 
 export { askOn };
 export const ASK_SOURCE = "ask_added";
@@ -54,8 +56,6 @@ const SETTLE_MAX = 200;
 const DAY_MS = 86_400_000;
 const REVIEW_KINDS = new Set(["list"]);
 
-export const squash = (v) => String(v ?? "").replace(/\s+/g, " ").trim();
-
 // A request's number, as GET /v1/ask gives it: z-R3 on the main Zenith, a00-R3 on copy a00. A private copy has its id in
 // COPY_ID.
 export function requestNumber(env, id) {
@@ -64,28 +64,7 @@ export function requestNumber(env, id) {
 // The number its own reader sees, on the pages and in the form's answer: a copy's analyst has one Zenith, so R3 is enough.
 export const shownNumber = (env, id) => (String(env?.COPY_ID ?? "").trim() ? `R${Number(id)}` : requestNumber(env, id));
 
-// --- The pasted text --------------------------------------------------------------------------------
-const LINK_RE = /https?:\/\/[^\s<>"“”]+/i;
-const BARE_RE = /(?:^|\s)((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,24}\/[^\s<>"“”]+)/i;
-
-// { link, headline }: the first web address in the text (or null) and what is left of it, the headline.
-export function readPaste(text) {
-  const s = String(text ?? "");
-  const m = LINK_RE.exec(s);
-  const b = m ? null : BARE_RE.exec(s);
-  let link = m ? m[0] : b ? b[1] : null;
-  if (!link) return { link: null, headline: squash(s) };
-  const headline = squash(s.replace(link, " ")).replace(/^[\s"'“”‘’:|-]+|[\s"'“”‘’:|-]+$/g, "");
-  link = bareLink(link);
-  return { link: m ? link : `https://${link}`, headline };
-}
-// An address without the punctuation of the sentence it stood in.
-export function bareLink(link) {
-  let s = link.replace(/[.,;:!?'’»\]]+$/, "");
-  while (s.endsWith(")") && s.split(")").length > s.split("(").length) s = s.slice(0, -1);
-  return s;
-}
-
+// --- Addresses and headlines ------------------------------------------------------------------------
 // Share and campaign codes canonUrl (utm_*, fbclid, gclid, mc_*) does not drop. Only names that never pick an article.
 const TRACKING = new Set(["igshid", "msclkid", "dclid", "yclid", "twclid", "ttclid", "gbraid", "wbraid", "srsltid", "gad_source", "li_fat_id",
   "cmpid", "ncid", "icid", "smid", "s_cid", "sr_share", "xtor", "wt_mc", "mkt_tok", "_hsenc", "_hsmi", "hsctatracking", "vero_id", "oly_enc_id",
@@ -241,7 +220,7 @@ async function newsAt(news, clean, near = false) {
   if (!u) return [];
   const path = `${u.hostname}${u.pathname.replace(/\/+$/, "")}`;
   const starts = [...new Set([`${path}${u.search}`, path])];
-  const sql = `SELECT rowid AS nm, url, title, source_key FROM items WHERE url >= ?1 AND url < ?2 ORDER BY url LIMIT ${NEWS_FORM_ROWS}`;
+  const sql = `SELECT rowid AS nm, url, title, source_key, first_seen FROM items WHERE url >= ?1 AND url < ?2 ORDER BY url LIMIT ${NEWS_FORM_ROWS}`;
   const res = await news.batch(FORMS.flatMap((f) => starts.map((s) => startsWith(news, sql, f + s))));
   const bare = noFragment(clean);
   const same = (r) => {
@@ -284,7 +263,7 @@ async function atAddress(env, cleans, near = false) {
   if (!collected.length) return null;
   // Collected, and in neither table: still ahead of an ingest, or passed over by both.
   const newest = collected.reduce((a, b) => (b.nm > a.nm ? b : a));
-  return { by: near ? "near" : "news", nm: Number(newest.nm), title: newest.title, outcome: newest.nm > await passedBoth(env.DB) ? "waiting" : "filtered" };
+  return { by: near ? "near" : "news", nm: Number(newest.nm), seen: collected.map((c) => c.first_seen).filter(Boolean).sort()[0] ?? null, title: newest.title, outcome: newest.nm > await passedBoth(env.DB) ? "waiting" : "filtered" };
 }
 
 // The same headline, over the last HEADLINE_DAYS days of both tables.
@@ -400,7 +379,7 @@ export function isArticle(link, said, page, now) {
 //   3 the page itself, read once for its last address, its own canonical link and its title, then 1 and 2 again with those
 //   4 nearly the same address.
 export async function lookUp(env, { link, headline }, deps, now) {
-  const answer = (hit, title, page) => ({ page, outcome: hit.outcome ?? outcomeOf(hit.row), by: hit.by, row: hit.row ?? null, nm: hit.nm ?? null,
+  const answer = (hit, title, page) => ({ page, outcome: hit.outcome ?? outcomeOf(hit.row), by: hit.by, row: hit.row ?? null, nm: hit.nm ?? null, seen: hit.seen ?? null,
     reason: hit.row ? reasonOf(hit.row) : null, title: title || hit.row?.title || hit.title || "", found: hit.row?.title || hit.title || "" });
   const first = link ? cleanUrl(link) : null;
   const titles = headline ? [headline] : [];
@@ -429,7 +408,7 @@ const REQUEST_COLS = ["id", "kind", "input", "url", "url_key", "title", "ticker"
   "grade_why", "keep_finding", "words_read", "text_origin", "read_state", "read_tries", "filed_at", "label_id", "cancelled_at"];
 export const getRequest = (db, id, universe) => db.prepare(`${REQUEST_SQL} AND r.id = ?2`).bind(universe, id).first();
 export const parse = (s) => { try { return JSON.parse(s || "{}") || {}; } catch { return {}; } };
-// The answer "Did you find this?" gave, as its event kept it: { outcome, by, nm?, reason?, site?, read? }.
+// The answer "Did you find this?" gave, as its event kept it: { outcome, by, nm?, seen?, reason?, site?, read? }.
 export const askedOf = async (db, id) => parse((await db.prepare("SELECT detail_json FROM ask_events WHERE request_id = ?1 AND event = 'asked' ORDER BY id DESC LIMIT 1")
   .bind(id).first())?.detail_json);
 // Requests as they stand now: each gets answer, what "Did you find this?" answers today. The article may have been stored,
@@ -457,11 +436,15 @@ async function asNow(env, list) {
   }
   return out;
 }
-// A request sent as one message (ask-send.js readMessage) keeps the message in input, as it was sent. Its words are the reason, so nothing
-// there is ever read as a headline. Its message event says so: { text: true } when a text came with it, { file: the PDF's name }. Else null.
+// A request sent as one message (ask-send.js readMessage) keeps the message in input, as it was sent, and after it, on lines of its own, the
+// headline or link that stood beside it. The words of the message are the reason and are never read as a headline. Its message event says
+// how to read input, without any of the words: { beside: how many characters the last part has, text: true when a text came with it, file:
+// the PDF's name }. This gives { words, beside, text?, file? }; null for any other request.
 export async function messageOf(db, id) {
-  const e = await db.prepare("SELECT detail_json FROM ask_events WHERE request_id = ?1 AND event = 'message' LIMIT 1").bind(id).first();
-  return e ? parse(e.detail_json) : null;
+  const e = await db.prepare("SELECT e.detail_json, r.input FROM ask_events e JOIN ask_requests r ON r.id = e.request_id WHERE e.request_id = ?1 AND e.event = 'message' LIMIT 1").bind(id).first();
+  if (!e) return null;
+  const { beside = 0, ...more } = parse(e.detail_json);
+  return { ...more, words: beside ? e.input.slice(0, -beside - 1) : e.input, beside: beside ? e.input.slice(-beside) : "" };
 }
 // Whether "Add it" applies (r from asNow): the paste holds a link, and nothing was found, or it was left out, or the match
 // was only by a headline or a nearly equal address.
@@ -587,7 +570,7 @@ async function ask(ctx, f) {
     title: squash(a.title).slice(0, ASK_MAX.title), state: "answered", outcome: a.outcome, pipeline: a.row?.pipeline, item_id: a.row?.item_id }, "asked", askedDetail(a)) };
 }
 // What the 'asked' event keeps of an answer.
-export const askedDetail = (a) => ({ outcome: a.outcome, by: a.by, ...(a.row ? { pipeline: a.row.pipeline, item_id: a.row.item_id } : {}), ...(a.nm ? { nm: a.nm } : {}),
+export const askedDetail = (a) => ({ outcome: a.outcome, by: a.by, ...(a.row ? { pipeline: a.row.pipeline, item_id: a.row.item_id } : {}), ...(a.nm ? { nm: a.nm } : {}), ...(a.nm && a.seen ? { seen: a.seen } : {}),
     ...(a.reason ? { reason: a.reason } : {}), ...(a.site ? { site: true } : {}), ...(a.read === false ? { read: false } : {}) });
 
 // --- Add --------------------------------------------------------------------------------------------
@@ -664,7 +647,7 @@ async function addArticle(ctx, r, asked, f) {
   if (!r.url) return refuse("paste the article's link to add it", 409);
   if (!canAdd(r, asked)) return refuse("Zenith already has this article", 409);
   // What the analyst says the headline is: the form's, else the one pasted with the link.
-  const pasted = await messageOf(env.DB, r.id) ? "" : readPaste(r.input).headline;
+  const message = await messageOf(env.DB, r.id), pasted = readPaste(message ? message.beside : r.input).headline;
   const said = f.title || (headlineOk(pasted) ? pasted : "");
   let page = await openPage(env, r.url, said, ctx.deps);
   if (page.read && !isArticle(r.url, said, page, now)) page = { read: false, html: "", title: "" };
@@ -890,7 +873,7 @@ export async function askPage(env, { id = null, who = null, now = Date.now() } =
   const asked = detail("asked");
   // What the look-up found may be another row than the request's article now: one that was left out, and then added.
   const seen = !asked.item_id ? (r.kind === "miss" ? null : r.item_seen) : asked.item_id === r.item_id && asked.pipeline === r.pipeline ? r.item_seen : (await byId(db, asked.pipeline, asked.item_id))?.nm_first_seen;
-  out.current = { request: r, asked, message: await messageOf(db, id), since: seen ?? null, card, stuck: r.state === "stuck" ? detail("stuck").reason || null : null,
+  out.current = { request: r, asked, message: await messageOf(db, id), since: seen ?? asked.seen ?? null, card, stuck: r.state === "stuck" ? detail("stuck").reason || null : null,
     needs: r.read_state === "needs_text" ? detail("read_text").why || null : null, pdf: noPdf?.event === "read_text" ? parse(noPdf.detail_json).why : null, sent: Boolean(await db.prepare("SELECT 1 AS x FROM ask_texts WHERE request_id = ?1").bind(id).first()),
     search: r.item_id ? await searchOf(db, r) : null, noise: isNoise((speaker(about.filter((x) => x.item_id === r.item_id)) ?? r).want_score), on: on ? { score: on.score ?? null, copy: on.item_id !== r.item_id } : null,
     learned: learned.by ? { ...learned, by: shownNumber(env, learned.by) } : learned, undone: events.some((e) => e.event === "undone") ? detail("undone") : null,

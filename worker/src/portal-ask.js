@@ -12,6 +12,7 @@
 // as itself.
 import { html, itemCard, coName, safeHref, TICKER_RE, BARE_SCALE } from "./portal-html.js";
 import { denied } from "./portal-stub.js";
+import { bareLink, readSent } from "./ask-paste.js";
 import { ASK_MAX, countsFrom, examplesOn, textsOn, extendMode } from "./ask-mode.js";
 import { etParts, addDays, fmtDay } from "./et.js";
 
@@ -125,15 +126,22 @@ const gradeBoxes = (v, kept = null) => html`<label>Why does it matter?<textarea 
 ${scaleBox(v)}`;
 const scaleBox = (v) => html`<div class="grade"><label class="num">Your grade, 1 to 100<input type="number" name="want_score" min="1" max="100" step="1" inputmode="numeric" value="${v.want_score ?? ""}"></label>${BARE_SCALE}</div>`;
 
-// v: what was typed, when the form is drawn again after a refusal; the reasons of an older page stand in the message then. The two
-// text boxes have no maxlength: a browser would cut a long paste without a word, and the server refuses it with everything still
-// there. The plus is drawn open when something is behind it (pdf: a PDF was attached).
-function sendForm(vctx, v = {}, pdf = false) {
+// What an older page sent, for the form of today: its link goes first in the message, before the reasons, so that it stays the article also
+// when a reason holds another one; its headline or text goes under the plus.
+function asMessage(v) {
+  if (v.message !== undefined) return v;
+  const s = readSent(v.input), words = [s.link ?? v.link, v.why, v.grade_why].filter(Boolean).join("\n");
+  return { ...v, message: words, input: s.text || s.headline };
+}
+// typed: what the form held, when it is drawn again after a refusal. The two text boxes have no maxlength: a browser would cut a long
+// paste without a word, and the server refuses it with everything still there. The plus is drawn open when something is behind it (pdf: a PDF was attached).
+function sendForm(vctx, typed = {}, pdf = false) {
+  const v = asMessage(typed);
   const find = extendMode(vctx.env) !== "off", copy = String(vctx.env?.COPY_ID ?? "").trim(), reads = textsOn(vctx.env);
   return html`<form method="post" action="${ASK_PATH}" enctype="multipart/form-data"><input type="hidden" name="kind" value="miss"><input type="hidden" name="send_id" value="${v.send_id || crypto.randomUUID()}">
-<div class="msg"><label>The article’s link, and why it matters<textarea name="message" rows="5" placeholder="Paste the link, say why it matters, and grade it. For example: https://example.com/port The port’s first robot order, with its size stated. I would rate this 75.">${v.message || [v.why, v.grade_why].filter(Boolean).join("\n")}</textarea></label>
-<details class="plus"${pdf || v.input ? html` open` : ""}><summary><span class="pl" aria-hidden="true">+</span>${reads ? "Paste the article’s text, or attach a PDF" : "Add the headline, the text or a PDF"}</summary><div class="more-in"><label>${reads ? "Paste the article’s text" : "Type the headline, or paste the article’s text"}<textarea name="input" rows="4">${v.input || ""}</textarea><small>${reads ? "For a paid story, or one without a link." : `For a paid story, or one without a link. ${NOT_READ}`}</small></label><label>Attach a PDF, up to 10 MB${PDF_BOX}</label></div></details>
-${scaleBox(v)}</div>
+<div class="msg"><label>The article’s link, and why it matters<textarea name="message" rows="5" placeholder="Paste the link, say why it matters, and grade it. For example: https://example.com/port The port’s first robot order, with its size stated. I would rate this 75.">${v.message}</textarea></label>
+<details class="plus"${pdf || v.input ? html` open` : ""}><summary><span class="pl">+</span>${reads ? "Paste the article’s text, or attach a PDF" : "Add the headline, the text or a PDF"}</summary><div class="more-in"><label>${reads ? "Paste the article’s text" : "Type the headline, or paste the article’s text"}<textarea name="input" rows="4">${v.input || ""}</textarea><small>${reads ? "For a paid story, or one without a link." : `For a paid story, or one without a link. ${NOT_READ}`}</small></label><label>Attach a PDF, up to 10 MB${PDF_BOX}</label></div></details>
+${scaleBox(v)}<p class="say" role="status"></p></div>
 ${find ? html`<label class="keep"><input type="checkbox" name="keep_finding" value="1"${v.send_id && !v.keep_finding ? "" : html` checked`}><span>Find more like this</span><small>Zenith looks for places with similar news, and asks you before it follows one.</small></label>` : ""}
 <p class="hint">Only the article is needed. Published news only, paid sites included. Nothing private from a company, a client or your firm.${copy ? " The owner can read what you send." : ""}</p>
 <button type="submit" class="go">Send</button></form>`;
@@ -342,12 +350,19 @@ const CLOSE = "Nothing more to do. You can close this.";
 const undoneWords = ({ stays, by }) => `Its ${stays === "all" ? "" : "source, "}words, grade and rule are taken back.${!stays ? "" : ` ${stays === "all" ? "The source" : "One source"} stays, because ${by === "list" ? "it is on your own list" : "another request follows it"}.`} Cards already graded stay.`;
 
 // What the analyst sent, as it was typed; an address is shown short. A request from before the one message shows its parts.
-const shortLink = (u) => { const s = String(u).replace(/^https?:\/\/(?:www\.)?/i, "").replace(/[?#].*$/, "").replace(/\/$/, ""); return s.length > 32 ? `${s.slice(0, 31)}…` : s; };
+// Short: the site and the last part of the address, which names the article.
+const cutAt = (s, n) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+function shortLink(u) {
+  const s = String(u).replace(/^https?:\/\/(?:www\.)?/i, "").replace(/[?#].*$/, "").replace(/\/$/, "");
+  if (s.length <= 32) return s;
+  const parts = s.split("/"), host = cutAt(parts[0], 20);
+  return parts.length > 2 ? `${host}/…/${cutAt(parts.at(-1), Math.max(8, 29 - host.length))}` : cutAt(s, 32);
+}
 function sentBox(cur) {
-  const r = cur.request, m = cur.message, words = m ? r.input : [r.input, r.why, r.grade_why].filter(Boolean).join("\n");
-  const parts = words.split(/(https?:\/\/[^\s<>"“”]*[^\s<>"“”.,;:!?'’»)\]])/i).map((p, i) => (i % 2 && safeHref(p) ? html`<a href="${safeHref(p)}" title="${p}" target="_blank" rel="noopener noreferrer">${shortLink(p)}</a>` : p));
+  const r = cur.request, m = cur.message, words = m ? m.words : [r.input, r.why, r.grade_why].filter(Boolean).join("\n");
+  const linked = (s) => s.split(/(https?:\/\/[^\s<>"“”]+)/i).map((p, i) => { const u = i % 2 ? bareLink(p) : ""; return safeHref(u) ? html`<a href="${safeHref(u)}" title="${u}" target="_blank" rel="noopener noreferrer">${shortLink(u)}</a>${p.slice(u.length)}` : p; });
   const more = [m?.text ? "the article’s text" : "", m?.file ? `the PDF ${m.file}` : ""].filter(Boolean);
-  return html`<div class="sent" role="group" aria-label="Your message"><p>${parts}</p>${more.length ? html`<small>With ${more.join(" and ")}</small>` : ""}</div>`;
+  return html`<div class="sent" role="group" aria-label="Your message"><p>${linked(words)}</p>${m?.beside ? html`<small>Under +: ${linked(m.beside)}</small>` : ""}${more.length ? html`<small>With ${more.join(" and ")}</small>` : ""}</div>`;
 }
 // Whether Zenith had the article, as its look-up answered (asked): [the first sentence, more of the same]. [] of a request without one.
 // Its grade is the one that stands now.
@@ -359,8 +374,9 @@ function hadWords(cur, at, now) {
   }
   if (outcome === "not_collected") return r.kind !== "miss" ? [] : [at === "stuck" ? "Zenith missed this." : open && !isNum(r.score) ? "Zenith missed this and is adding it now." : "Zenith missed this, and has added it.", ""];
   if (!outcome) return [];
-  const from = added(r) ? "" : hostOf(r.item_url), score = cur.on?.score ?? r.score;
-  return [`Zenith had this${since}${from ? `, from ${from}` : ""}${isNum(score) ? `, graded ${score}` : open ? ". It is not graded yet" : ""}.`, ""];
+  // An article that is only here because the analyst sent it before.
+  const from = added(r) ? "" : hostOf(r.item_url), by = !added(r) ? "" : cur.since ? ", when you added it" : ", because you added it", score = cur.on?.score ?? r.score;
+  return [`Zenith had this${since}${by}${from ? `, from ${from}` : ""}${isNum(score) ? `, graded ${score}` : open ? ". It is not graded yet" : ""}.`, ""];
 }
 
 // The open request: what was sent, whether Zenith had it, what was read, its card, its lines and its buttons.

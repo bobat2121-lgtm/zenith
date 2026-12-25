@@ -48,6 +48,15 @@ test("MS-1: the address and the reason", () => {
     // Two names with a stroke are no address, and a website's front page is the article only when there is no other.
     [`Example.com/Testco deal ${A}`, A, "Example.com/Testco deal"],
     ["Example.com/Testco deal matters", null, "Example.com/Testco deal matters"],
+    // One without http may end in a stroke or in one name, when more of a path or www says that it is one.
+    ["www.example.com/news/port-orders/ A first order.", "https://www.example.com/news/port-orders/", "A first order."],
+    [`www.example.com/news/port-orders/ A first, unlike ${B}`, "https://www.example.com/news/port-orders/", `A first, unlike ${B}`],
+    ["example.com/news/Testco matters", "https://example.com/news/Testco", "matters"],
+    ["www.example.com/Testco matters", "https://www.example.com/Testco", "matters"],
+    // Two sentences without the space between them are none.
+    [`Forty robots.And/or cranes ${A}`, A, "Forty robots.And/or cranes"],
+    [`Forty robots.and/or cranes ${A}`, A, "Forty robots.and/or cranes"],
+    [`See https://example.com/wiki/Crane_(machine), a first`, "https://example.com/wiki/Crane_(machine)", "See, a first"],
     [`From https://example.com, see ${B}`, B, "From https://example.com, see"],
     ["From https://example.com", "https://example.com", "From"],
     ["No address, 24/7 and and/or", null, "No address, 24/7 and and/or"],
@@ -113,7 +122,19 @@ test("MS-5: under the plus", async () => {
   // A headline: the request's title, beside an address or alone.
   for (const message of [WHY, `${WHY} ${LINK}`]) {
     const w = world(); await miss(w, { message, input: "A typed made-up headline" }, { net: web({ [LINK]: 402 }) });
-    assert.deepEqual([rows(w)[0].title, added(w).map((x) => x.title), note(w)], ["A typed made-up headline", ["A typed made-up headline"], [{}]], message);
+    assert.deepEqual([rows(w)[0].title, added(w).map((x) => x.title), note(w)], ["A typed made-up headline", ["A typed made-up headline"], [{ beside: 24 }]], message);
+    assert.equal(rows(w)[0].input, `${message}\nA typed made-up headline`);
+  }
+  // A page that can be read says its headline itself: a pasted first paragraph never replaces it.
+  const para = "The made-up port said on Tuesday that it will take the first ten cranes in the spring.", p = world();
+  await miss(p, { message: `${WHY} ${LINK}`, input: para });
+  assert.deepEqual([rows(p)[0].title, added(p)[0].title, rows(p)[0].why], [TITLE, TITLE, WHY]);
+  // Nothing there is lost: a second link, a word or two, the link of a text. No event holds any of it.
+  const OTHER = "https://other.example.org/older-story";
+  for (const [input, kept, more] of [[OTHER, OTHER, {}], ["Crane deal", "Crane deal", {}], [`${TEXT}\n${OTHER}`, OTHER, { text: true }]]) {
+    const w = world(); await miss(w, { message: `${WHY} ${LINK}`, input });
+    assert.deepEqual([rows(w)[0].url, rows(w)[0].input, note(w), added(w)[0].title], [LINK, `${WHY} ${LINK}\n${kept}`, [{ beside: kept.length, ...more }], TITLE], input);
+    assert.doesNotMatch(JSON.stringify(w.rows("SELECT detail_json FROM ask_events")), /Crane deal|older-story/);
   }
   // A link there still counts when the message has none.
   const l = world(); await miss(l, { message: WHY, input: LINK });
@@ -129,15 +150,17 @@ test("MS-5: under the plus", async () => {
 });
 
 test("MS-6: refusals", async () => {
-  const w = world(), NO = "add the article's link, or paste its text under +";
+  const w = world(), t = Date.now(), NO = "add the article's link, or paste its text under +";
   for (const [body, error] of [
     [{ message: WHY }, NO], [{ message: "", input: "" }, NO], [{ message: "https://example.com" }, NO],
     [{ message: `${LINK} ${"r".repeat(481)}` }, "the reason is over 480 characters"],
     [{ message: `${WHY} https://localhost/x` }, "that link is not a public web address"],
     [{ message: `${WHY} https://${"a".repeat(10)}.example.com/${"b".repeat(2000)}` }, "this address is over 2,000 characters"],
     [{ message: { a: 1 } }, "the message must be text"],
+    [{ message: `${LINK}${")".repeat(1e5)}x` }, "the reason is over 480 characters"], [{ message: `${"-".repeat(1e5)}x ${LINK}` }, "the reason is over 480 characters"],
   ]) { const a = await miss(w, body); assert.deepEqual([a.status, a.error], [400, error]); }
   assert.deepEqual([rows(w), w.rows("SELECT * FROM ask_events")], [[], []]);
+  assert.ok(Date.now() - t < 5000, "one that is far too long is refused before it is read");
   // The address does not count: a long one with a full reason is taken.
   const long = `${LINK}?q=${"a".repeat(1500)}`, a = await miss(w, { message: `${long} ${"r".repeat(480)}` }, { net: web({ [long]: HTML }) });
   assert.deepEqual([a.status, rows(w)[0].why.length], [200, 480]);

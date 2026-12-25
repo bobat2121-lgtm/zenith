@@ -280,8 +280,8 @@ test("PA-7: GET /v1/ask", async () => {
 
 test("PA-8: what the view reaches", async () => {
   const importsOf = (f) => [...readFileSync(new URL(f, SRC), "utf8").matchAll(/from\s+"\.\/([^"]+\.js)"/g)].map((m) => m[1]);
-  assert.deepEqual(importsOf("portal-ask.js").sort(), ["ask-mode.js", "et.js", "portal-html.js", "portal-stub.js"]);
-  assert.deepEqual(importsOf("ask-mode.js"), []);
+  assert.deepEqual(importsOf("portal-ask.js").sort(), ["ask-mode.js", "ask-paste.js", "et.js", "portal-html.js", "portal-stub.js"]);
+  for (const f of ["ask-mode.js", "ask-paste.js"]) assert.deepEqual(importsOf(f), [], f);
   for (const f of readdirSync(SRC).filter((x) => /^portal.*\.js$/.test(x))) assert.ok(!importsOf(f).includes("ask.js"), f);
   assert.equal((await askView({ auth: { ok: false } })).status, 403);
 });
@@ -688,10 +688,18 @@ test("PA-22: the message form", async () => {
   assert.match((await post(w, { kind: "miss", message: "", input: "" })).text, /Add the article&#39;s link, or paste its text under \+\./);
   // A page from before the message, refused: its link and its two reasons are all there, and sent again they are one request.
   const old = await post(w, { kind: "miss", input: U, why: "Ports", grade_why: "New buyer", want_score: "0" });
-  assert.deepEqual([box(old.text, "message"), box(old.text, "input"), plus(old.text)], ["Ports\nNew buyer", U, " open"]);
+  assert.deepEqual([box(old.text, "message"), box(old.text, "input"), plus(old.text)], [`${U}\nPorts\nNew buyer`, "", ""]);
   assert.equal(w.rows("SELECT COUNT(*) AS n FROM ask_requests")[0].n, 0);
-  await withWeb({ [U]: htmlPage({ og: STORY }) }, () => go(w, { kind: "miss", message: "Ports\r\nNew buyer", input: U }));
+  await withWeb({ [U]: htmlPage({ og: STORY }) }, () => go(w, { kind: "miss", message: `${U}\r\nPorts\r\nNew buyer`, input: "" }));
   assert.deepEqual(w.rows("SELECT url, why, title FROM ask_requests"), [{ url: U, why: "Ports\nNew buyer", title: STORY }]);
+  // Its article stays the article when a reason holds another link; its headline and its text go under the plus.
+  const two = await post(w, { kind: "miss", input: `A made-up headline here ${U}`, why: "Bigger than https://other.example.org/older-story", want_score: "0" });
+  assert.deepEqual([box(two.text, "message"), box(two.text, "input"), plus(two.text)], [`${U}\nBigger than https://other.example.org/older-story`, "A made-up headline here", " open"]);
+  const LONG = `A made-up story\n${"Its synthetic words go on. ".repeat(20)}`.trim(), txt = await post(w, { kind: "miss", input: `${LONG}\n${U}`, why: "Ports", want_score: "0" });
+  assert.deepEqual([box(txt.text, "message"), box(txt.text, "input")], [`${U}\nPorts`, LONG]);
+  // The plus has its name for a screen reader too, and one line there says what the words did to the scale.
+  assert.match(two.text, /<summary><span class="pl">\+<\/span>/);
+  assert.match(two.text, /<p class="say" role="status"><\/p><\/div>/);
   // The tick box: ticked at first, and it promises to ask. Without the search there is none.
   const home = (await view(w)).text;
   assert.match(home, /name="keep_finding" value="1" checked><span>Find more like this<\/span><small>Zenith looks for places with similar news, and asks you before it follows one\.<\/small>/);
@@ -717,7 +725,7 @@ test("PA-23: the answer as a conversation", async () => {
   assert.deepEqual((await say(g, {})).ans, ["Zenith had this since 7:00 AM, from paper.example.com, graded 72.", "Saved as z-R1."]);
   const q = world(); q.cov(U, STORY, { seen: new Date(NOW - 30 * HOUR).toISOString() });
   assert.deepEqual((await say(q, {})).ans, ["Zenith had this since 6:00 AM yesterday, from paper.example.com. It is not graded yet.", "Saved as z-R1. Nothing more to do. You can close this."]);
-  assert.equal((await say(w, { send_id: "again" }, { now: NOW + MIN })).ans[0], "Zenith had this since 12:00 PM, graded 71.");
+  assert.equal((await say(w, { send_id: "again" }, { now: NOW + MIN })).ans[0], "Zenith had this since 12:00 PM, when you added it, graded 71.");
   // Had it and left it out, with the reason; collected and kept by neither list; an unknown reason.
   const stale = world(); stale.cov(U, STORY, { state: "skipped", reason: "stale_on_arrival" });
   const left = await say(stale, {});
@@ -725,9 +733,9 @@ test("PA-23: the answer as a conversation", async () => {
   stale.grade(left.a.item.pipeline, left.a.item.item_id, 55); await settleAsk(stale.env, NOW);
   assert.match((await view(stale, 1)).ans[1], /Zenith added it when you sent it\. z-R1 is graded\./);
   const none = world(); none.news(U, STORY); none.cursors(1000);
-  assert.equal((await say(none, {})).ans[0], "Zenith had this already and left it out, because its filter took it out.");
+  assert.equal((await say(none, {})).ans[0], "Zenith had this since 7:00 AM and left it out, because its filter took it out.");
   const later = world(); later.news(U, STORY); later.cursors(0);
-  assert.equal((await say(later, {})).ans[0], "Zenith had this already. It is not graded yet.");
+  assert.equal((await say(later, {})).ans[0], "Zenith had this since 7:00 AM. It is not graded yet.");
   // Still reading, and what it needs: the message stands above both.
   const r = world(); await say(r, {}); r.env.DB.exec("UPDATE ask_requests SET read_state = 'reading'");
   const reading = await view(r, 1);
@@ -737,6 +745,9 @@ test("PA-23: the answer as a conversation", async () => {
   // What came with it. The message is shown as it was sent, also after the reason was changed.
   const { change } = await import("./helpers/ask.js"), t = world(), TEXT = `A made-up story\n${"Its synthetic words go on for a while. ".repeat(12)}`;
   assert.deepEqual((await say(t, { message: "First port order", input: TEXT })).sent, ["First port order", "With the article’s text"]);
+  // What stood under the plus and was no text is shown too, and a link that ends in a bracket is whole.
+  const B = "https://paper.example.com/wiki/Crane_(machine)", side = await say(world(), { message: `${B} first`, input: "Crane deal" }, { net: web({ [B]: htmlPage({ og: STORY }) }) });
+  assert.deepEqual(side.sent, [`<a href="${B}" title="${B}" target="_blank" rel="noopener noreferrer">paper.example.com/…/Crane_(mach…</a> first`, "Under +: Crane deal"]);
   await change(t.env, 1, "edit", { why: "Another reason" });
   assert.equal(sentOf((await view(t, 1)).text)[0], "First port order");
   assert.deepEqual((await say(world(), { pdf: new File(["no such file"], "a<b>.pdf") })).sent[1], "With the PDF a&lt;b&gt;.pdf");

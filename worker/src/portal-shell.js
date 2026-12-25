@@ -1111,9 +1111,9 @@ export const ASK_STYLE = `.ask{max-width:760px}.ask form:not(.gp){display:grid;g
 .ask .ans{padding:14px 16px;border-radius:14px;border:1px solid var(--line2);background:rgba(255,255,255,.03);margin:0 0 14px}.ask .ans b{display:block;font-size:16px;color:var(--text);margin:0 0 3px;overflow-wrap:anywhere}.ask .ans p{margin:0;color:var(--text2);font-size:14px;overflow-wrap:anywhere}
 .ask .ans.me{border-color:rgba(232,199,123,.35);background:rgba(232,199,123,.06)}.ask .ans form{margin:14px 0 0}
 .ask summary u{color:#A9C8FF;text-underline-offset:3px}.ask .small>summary{gap:0 5px;flex-wrap:wrap}.ask .ans summary,.ask .small>summary{min-height:44px;list-style:none;display:flex;align-items:center;cursor:pointer;font-size:13.5px;font-weight:600;color:var(--text2)}.ask .ans details[open]>label{margin-bottom:12px}.ask h2{margin:26px 0 10px}
-.ask .msg{border:1px solid var(--line2);border-radius:18px;background:rgba(0,0,0,.25)}.ask .msg:focus-within{border-color:rgba(232,199,123,.5)}.ask .msg>label{padding:12px 16px 0;gap:2px}.ask .msg>label textarea{min-height:130px;padding:6px 0 8px;border:0;border-radius:0;background:none;outline:none}
+.ask .msg{position:relative;border:1px solid var(--line2);border-radius:18px;background:rgba(0,0,0,.25)}.ask .msg:focus-within{border-color:rgba(232,199,123,.5)}.ask .msg>label{padding:12px 16px 0;gap:2px}.ask .msg>label textarea{min-height:130px;padding:6px 0 8px;border:0;border-radius:0;background:none;outline:none}
 .ask .plus>summary{min-height:44px;margin:0 16px;list-style:none;display:flex;align-items:center;gap:10px;cursor:pointer;font-size:13.5px;font-weight:600;color:var(--text2)}.ask .plus>summary::-webkit-details-marker{display:none}.ask .plus .pl{display:grid;place-items:center;flex:none;width:32px;height:32px;border-radius:50%;border:1px solid var(--line2);font-size:20px;font-weight:400;line-height:1;color:var(--text)}.ask .plus[open] .pl{transform:rotate(45deg)}.ask .more-in{display:grid;gap:14px;padding:8px 16px 14px}
-.ask .msg .grade{margin-top:8px;padding:14px 16px;border-top:1px solid var(--line)}.ask .msg .gpi{padding:0;border:0;background:none}
+.ask .msg .grade{margin-top:8px;padding:14px 16px;border-top:1px solid var(--line)}.ask .msg .gpi{padding:0;border:0;background:none}.ask .say{position:absolute;bottom:0;width:1px;height:1px;margin:0;overflow:hidden;clip-path:inset(50%)}
 .ask .sent{width:fit-content;max-width:min(88%,600px);margin:0 0 14px auto;padding:11px 16px;border-radius:18px 18px 5px 18px;border:1px solid var(--line2);background:rgba(255,255,255,.07);overflow-wrap:anywhere}.ask .sent p{margin:0;white-space:pre-wrap;font-size:14.5px;color:var(--text)}.ask .sent a{color:#A9C8FF;text-underline-offset:3px}.ask .sent small{display:block;margin-top:4px;font-size:12.5px;color:var(--text3)}
 .ask .btns{gap:8px;margin:10px 0 0}.ask>.btns{margin:0 0 22px}.ask .btns form{margin:0}.ask .btns form .go{min-height:44px;padding:0 22px;border:0;border-radius:12px;background:var(--red-fill);color:#fff;font-weight:700}.ask .pill{display:inline-flex;align-items:center;justify-content:center;min-height:40px;padding:0 16px;border-radius:999px;border:1px solid var(--line2);background:rgba(255,255,255,.04);color:var(--text);font:inherit;font-size:13px;font-weight:600;text-decoration:none;cursor:pointer;list-style:none}
 .ask .pill:hover{background:rgba(255,255,255,.08)}.ask .pill::-webkit-details-marker{display:none}.ask .btns details[open]{flex:1 0 100%;min-width:0}.ask .btns details[open]>.pill{border-color:var(--red)}.ask .btns details[open]>form{margin:12px 0 6px}
@@ -1123,38 +1123,68 @@ export const ASK_STYLE = `.ask{max-width:760px}.ask form:not(.gp){display:grid;g
 .ask .no{min-width:20px;font-weight:700;color:var(--text3);font-size:12.5px;white-space:nowrap}.ask .t{overflow-wrap:anywhere;font-size:14.5px;color:var(--text)}.ask .s{font-size:12.5px;font-weight:700;color:var(--text2);white-space:nowrap}.ask .s.me{color:var(--gold)}.ask .d{grid-column:2/-1;font-size:12.5px;color:var(--text3);overflow-wrap:anywhere}
 @media (max-width:899px){.ask form:not(.gp) .go{width:100%}.ask .lines>li{grid-template-columns:minmax(0,1fr)}.ask .panel{padding:2px 14px;border-radius:16px}.ask .reqs a{grid-template-columns:auto minmax(0,1fr)}.ask .s{grid-column:2}}
 `;
-// The grade a message states in words ("I would rate this 87", "grade: 87", "87/100"), or null: none, or two that differ. Kept as source
-// text like SCALE_JS. A number counts only after such words, or before "/100", and only when what follows it cannot make it money, a
-// percentage, a date, a count, a range or a limit ("above 80", "80 or more"); what is unclear is left to the reader. The words are only
-// ever read here, on the page: the reader sees the number on the scale before Send, and the server takes the grade from its own field.
+// The grade the reader states in a message ("I would rate this 87", "grade: 87", "87/100"), or null. Kept as source text like SCALE_JS.
+// Only the reader's own grade counts: a number after "I would rate this" and the like, after such words that open a part of a sentence,
+// after "my grade" or "grade", or an "87/100" that stands by itself. A denied one, one said of Zenith or of somebody else, and any other
+// number out of 100 do not. When what follows makes it money, a percentage, a date, a count, a range or a limit, or when the same sentence
+// or another one holds a second grade, there is none: what is unclear is left to the reader. The words are only ever read here, on the page:
+// the reader sees the number on the scale before Send, and the server takes the grade from its own field.
 export const GRADE_WORDS_JS = String.raw`function gradeInWords(message) {
-    var ABOUT = "(?:(?:about|around|roughly|maybe|probably|perhaps|solid|strong|an?|as|at)\\s+){0,3}$";
-    var THIS = "\\s+(?:it|th(?:is|at|e))(?:\\s+(?:one|article|story|news|piece|item|link))?\\s*[:,]?\\s+";
-    var SAID = [
-      new RegExp("\\b(?:rate|grade|score|mark|rank|give|giving|put)" + THIS + ABOUT, "i"),
-      new RegExp("\\bI(?:['’]d|\\s+would)\\s+(?:say|go(?:\\s+with)?)\\s+" + ABOUT, "i"),
-      new RegExp("(?:(?:^|[\\n.,;:!?()–—-])\\s*|\\b(?:my|the|and|give|deserves|worth|it|this)\\s+)(?:an?\\s+|my\\s+)?(?:overall\\s+)?(?:grade|score|rating)\\s*(?:(?:is|of|would\\s+be|should\\s+be|:|=|-|–|—)\\s*){0,2}" + ABOUT, "i")
-    ];
-    var LIMIT = /(?:\b(?:above|over|below|under|least|most|than|beyond|past|nearly|almost|to|from|until|minimum|maximum|min|max|not|usd|eur|gbp)|[$€£¥])\s+(?:an?\s+)?$/i;
-    var RANGE = /\d\s*(?:[-–—:\/]|to|or|and|through)\s*$/i;
-    var NEXT = /^(?:\s*$|[.,;:!?)"”'’]+(?:\s|$)|[^\S\n]*\n|\s+[-–—]\s+(?!\d)|\s+(?:because|since|as|given|due|for|but|and|so|if|on|when|while|with|though|although|please|thanks|overall|here|it|this|that|in\s+my)\b)/i;
-    var MORE = /^[^\S\n]*[,;(]?[^\S\n]*(?:(?:and|or|maybe|perhaps|even|an?|[-–—])\s+)*(?:(?:up|above|over|higher|more|below|under|lower|less|plus|minimum|maximum|min|max|at\s+(?:least|most))\b|\d)/i;
+    if (message.length > 5000) return null;
+    var ABOUT = "(?:(?:about|around|roughly|maybe|probably|perhaps|solid|strong|an?|as|at) ){0,3}$";
+    var THING = "(?:it|(?:this|that)(?: (?:one|article|story|news|piece|item|link))?|the (?:article|story|news|piece|item|link))";
+    var IS = " ?(?:(?:is|of|would be|should be|:|=|-|–|—) ?){0,2}";
+    var OPENS = "(?:^|[\\n.,;:!?()] ?|(?:^| )[-–—] ?|\\b(?:and|but|so|then) )(?:please )?";
+    var I = "\\bI(?:['’](?:d|ll)| would| will| might| could| want to)?(?: (?:personally|still|also|probably|only|just|rather|definitely|easily|now|then|say|think)){0,3} ";
+    var OWN = [
+      I + "(?:rated?|graded?|scored?|mark(?:ed)?|rank(?:ed)?|give|gave|put) " + THING + ",?:?\\s" + ABOUT,
+      I + "(?:rate|grade|score) " + ABOUT,
+      "\\bI(?:['’]m| am) (?:giving|rating|grading) " + THING + ",?:?\\s" + ABOUT,
+      OPENS + "(?:would |will )?(?:rate|grade|score|mark|rank|give|giving|put) " + THING + ",?:?\\s" + ABOUT,
+      OPENS + "(?:an? |overall )*grade" + IS + ABOUT,
+      "(?:^|[\\n.!?] ?)(?:overall )?(?:score|rating)" + IS + ABOUT,
+      "\\bmy (?:own |overall )?(?:grade|score|rating)(?: (?:here|for (?:it|this)))?" + IS + ABOUT,
+      "(?:" + I + "(?:give|gave) " + THING + "|\\b(?:deserves|merits|worth)) (?:an? )?(?:grade|score|rating)" + IS + ABOUT
+    ].map(function (x) { return new RegExp(x, "i"); });
+    // "... its size stated grade 87", at the end of a line; not "steel grade 80" or "its grade 40".
+    var LAST = /(\S+) grade ?:? ?$/i, NO_LAST = /(?:['’]s|\b(?:the|its|their|his|her|your|of|in|a|no|above|over|below|under|least|most|than|to|high|low|top|investment|credit|safety|steel|alloy|metal|alumini?um|titanium|stainless|iron|copper|material|armou?r|fuel))$/i;
+    // "87/100" with nothing before it in its part of the sentence, or after "I'd say".
+    var ALONE = /(?:(?:^|[\n.,;!?] ?| [-–—] ?)\(?|\bI(?:['’]d| would) (?:say|go with) )(?:(?:about|around|an?|solid|strong) ){0,2}$/i;
+    var DENIED = /(?:\b(?:not|never|cannot|how|should|would|could|do|did|does|can|will|may)|n['’]t) $/i;
+    var DOUBT = /(?:\b(?:not|never|cannot)|n['’]t) (?:\S+ )?(?:think|believe I|say|mean|agree|expect|sure|feel)\b|\b(?:if|unless|whether|doubt)\b/i;
+    var OTHERS = /\b(?:zenith|claude|grader|model|system|machine|they|he|she|you|analysts?|broker|bank|consensus|street|boss|colleague)\b/i;
+    var MISSED = /\bzenith (?:(?:has|had) )?(?:missed|misses|should|must|needs|did ?n|does ?n|never|overlooked|skipped|left)\b/ig;
+    var RANGE = /\d ?(?:[-–—:\/]|to|or|and|through) ?$/i;
+    var NEXT = /^(?: ?$|[.,;:!?)"”'’]+(?:\s|$)| ?\n| \(| [-–—] (?!\d)| (?:points?|pts)\b| (?:because|since|as|given|due|for|but|and|so|if|with|though|although|please|thanks|overall|personally|here|it|this|that|in my)\b)/i;
+    var MORE = /^ ?[,;(]? ?(?:(?:and|or|maybe|perhaps|even|an?|[-–—]) )*(?:(?:up(?! from)|above|over|higher|more|below|under|lower|less|plus|minimum|maximum|min|max|at (?:least|most))\b|\d)/i;
+    var ASIDE = /(?:\b(?:of|from|not|than|top|first|last|next|phase|page|on|in|by|since|until|for|the|january|february|march|april|may|june|july|august|september|october|november|december)|[$€£¥#]) ?$/i;
     // An address is no words: a part of one that looks like a grade is not read.
-    var text = message.split(/(\s+)/).map(function (w) { return /:\/\/|^www\.|[a-z0-9]\.[a-z]{2,}\//i.test(w) ? " " : w; }).join("");
-    var number = /\d+/g, found = null, m;
+    var text = message.replace(/\r/g, "").split(/(\s+)/).map(function (w) { return /:\/\/|^www\.|[a-z0-9]\.[a-z]{2,}\//i.test(w) ? " " : w; }).join("").replace(/[^\S\n]+/g, " ").replace(/ ?\n ?/g, "\n");
+    var number = /\d+/g, found = null, at = -1, others = [], start = 0, stop = /[.!?;](?=\s)|[^:\n]\n/g, m, b;
+    // The part of a text after the last match.
+    var after = function (s, r) { var x, i = 0; r.lastIndex = 0; while ((x = r.exec(s))) i = x.index + x[0].length; return s.slice(i); };
     while ((m = number.exec(text))) {
-      var before = text.slice(Math.max(0, m.index - 80), m.index), after = text.slice(m.index + m[0].length, m.index + 60);
-      if (!/^(?:[1-9]\d?|100)$/.test(m[0]) || /[^\s(:="“'‘]$/.test(before) || RANGE.test(before) || LIMIT.test(before)) continue;
-      var hundred = /^\s*(?:\/|out\s+of\b)\s*100(?!\d)/i.exec(after);
-      if (hundred) after = after.slice(hundred[0].length);
-      if (!NEXT.test(after) || MORE.test(after)) continue;
-      var said = Boolean(hundred);
-      SAID.forEach(function (r) { var x = r.exec(before); if (x && !/(?:\bnot|\bnever|n['’]t)\s+$/i.test(before.slice(0, x.index))) said = true; });
-      if (!said) continue;
-      if (found !== null && found !== Number(m[0])) return null;
-      found = Number(m[0]);
+      while ((b = stop.exec(text)) && b.index < m.index) start = b.index + b[0].length;
+      stop.lastIndex = b ? b.index : text.length;
+      var from = Math.max(0, m.index - 200), before = (from ? "x" : "") + text.slice(from, m.index), next = text.slice(m.index + m[0].length, m.index + m[0].length + 60);
+      if (/[^\s(:="“'‘]$/.test(before) || RANGE.test(before)) continue;
+      var valid = /^(?:[1-9]\d?|100)$/.test(m[0]), hundred = /^ ?(?:\/|out of\b) ?100(?!\d)/i.exec(next);
+      if (hundred) next = next.slice(hundred[0].length);
+      var clear = valid && NEXT.test(next) && !MORE.test(next), said = false, sentence = text.slice(Math.max(from, start), m.index);
+      var denied = function (s) { return DENIED.test(s) || DOUBT.test(after(s, /[.,;:!?\n()–—]|\b(?:but|so|because|and)\b/ig)); };
+      OWN.forEach(function (r) { var x = r.exec(before); if (x && !denied(before.slice(0, x.index))) said = true; });
+      var last = LAST.exec(before);
+      if (last && !NO_LAST.test(last[1]) && !denied(before.slice(0, last.index)) && /^[.!]?(?:\n|$)/.test(next)) said = true;
+      if (hundred && clear && ALONE.test(before)) said = true;
+      if (said && OTHERS.test(after(sentence, /\b(?:I|my)\b/ig).replace(MISSED, ""))) said = false;
+      if (!said) {
+        if (clear && !ASIDE.test(before) && !OTHERS.test(after(sentence, /[,;:()–—]|\bI\b/ig))) others.push([Number(m[0]), start]);
+        continue;
+      }
+      if (!clear || (found !== null && found !== Number(m[0]))) return null;
+      found = Number(m[0]); at = start;
     }
-    return found;
+    return others.some(function (o) { return o[1] === at && o[0] !== found; }) ? null : found;
   }`;
 // The grade is given on the card's own scale (SCALE_JS). The number box of the page without script stays the form's field, out of
 // sight, so the browser itself brings a grade back with the rest of the form (also after its back button: pageshow). The scale
@@ -1172,7 +1202,7 @@ export const ASK_SCRIPT = `
   var S = gradeScale(document, ${ZONE_DATA}, window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
   document.querySelectorAll(".grade").forEach(function (g) {
     var box = g.querySelector(".num"), num = box.querySelector("input"), clear = g.querySelector(".clr"), range;
-    var message = num.form.elements.message, touched = false, filling = false;
+    var message = num.form.elements.message, touched = false, filling = false, say = message && num.form.querySelector(".say"), later;
     box.hidden = true;
     g.querySelector(".scale").hidden = false;
     var s = S.scale({ root: g, sl: g.querySelector(".sl"), label: "Your grade, 1 to 100", empty: "Slide to grade", claude: null, change: function (v, r) {
@@ -1182,15 +1212,17 @@ export const ASK_SCRIPT = `
       r.setAttribute("aria-valuetext", v === null ? "No grade yet" : v + ", " + S.zoneOf(v)[3]);
       g.classList.toggle("none", v === null);
       clear.hidden = v === null;
-      if (!filling) touched = true;
+      if (!filling) { touched = true; clearTimeout(later); }
     } });
+    // Told to a screen reader once the typing rests: the reader is in the message then, not on the scale.
+    var tell = function (v) { clearTimeout(later); if (say) later = setTimeout(function () { say.textContent = v === null ? "No grade on the scale" : "Your grade: " + v + ", from your message"; }, 700); };
     var fill = function (v) { filling = true; s.set(v); filling = false; };
     var sync = function () {
       var v = Number(num.value); v = v >= 1 && v <= 100 && v % 1 === 0 ? v : null;
       touched = Boolean(message) && v !== gradeInWords(message.value);
       fill(v);
     };
-    if (message) message.addEventListener("input", function () { var v = touched ? null : gradeInWords(message.value); if (!touched && v !== s.get()) fill(v); });
+    if (message) message.addEventListener("input", function () { var v = touched ? null : gradeInWords(message.value); if (!touched && v !== s.get()) { fill(v); tell(v); } });
     clear.addEventListener("click", function () { s.set(null); range.focus(); });
     sync();
     range.addEventListener("click", function () { touched = true; });
