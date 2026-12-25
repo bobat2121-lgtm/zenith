@@ -300,10 +300,12 @@ test("the Ember mark turns beside the name on every page, signed in or not, and 
     assert.ok(!t.includes(MARK.turn.b64.slice(0, 400)));
   }
   assert.match(PORTAL_CSP("N"), /img-src 'self' data:;/);
-  // 40 px on a row 30 px high: the margin and the lowered line keep the words below where they were. The box shows one picture:
-  // the loop has the height its file gives it, none until it is here, and the still one is left with none from then on. The column is out of the flow: in it, its change moved the whole page by a few px.
-  assert.ok(BASE_STYLE.includes(`.mark{position:relative;width:40px;height:40px;margin:-5px 0;grid-row:span 2;align-self:center}
-.mark span{position:absolute;inset:0;display:flex;flex-direction:column;overflow:hidden}.mark picture{flex:none}.mark img{display:block;width:40px}.mark span>img{height:40px;min-height:0}`));
+  // 40 px on a row 30 px high: the margin and the lowered line keep the words below where they were. The box shows the
+  // second of three columns: the loop only at its full 40 px, which does not fit under the first one's 1 px, and the still one at any height
+  // below that (none while it loads, a small box in a browser that draws a failed picture). The strip is out of the flow: in it, its change moved the whole page by a few px.
+  assert.ok(BASE_STYLE.includes(`.mark{position:relative;overflow:hidden;width:40px;height:40px;margin:-5px 0;grid-row:span 2;align-self:center}
+.mark span{position:absolute;top:0;left:-40px;width:120px;height:40px;display:flex;flex-flow:column wrap;align-content:flex-start}.mark span::before{content:"";height:1px}
+.mark span::before,.mark img{display:block;flex:none;width:40px}.mark picture{flex:none}.mark span>img{height:40px}`));
   assert.match(BASE_STYLE, /\.brand\{[^}]*;vertical-align:-5px;/);
 });
 

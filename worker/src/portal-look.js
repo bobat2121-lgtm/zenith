@@ -44,9 +44,9 @@ const BARE_SCRIPT = `
 
 // The Ember mark: beside the name, and nowhere else, turning (scripts/gen-portal-icons.mjs). The box is fixed and shows one of
 // two pictures, never both. The page carries one, the loop's first picture (4 KB), so the mark stands in the first paint with no
-// request. The other is the loop, linked, so it loads once: until its size is known it is 0 px high, and from then on it fills
-// the box and leaves the still one no room (.mark, portal-look-base.js), with no script. So the loop must never say its width
-// and height here. If it cannot load, the still mark stays. Whoever asked for less motion gets the still picture in the loop's
+// request. The other is the loop, linked, so it loads once: from when its size is known it is 40 px high, and only at that height
+// does it take the still one's place (.mark, portal-look-base.js), with no script. So the loop must never say its width and
+// height here. If it cannot load, the still mark stays. Whoever asked for less motion gets the still picture in the loop's
 // place, and no loop is fetched. It says nothing the name does not: no alt text.
 const markUrl = (m) => `/s/${m.name}?v=${m.sha8}`;
 const LOGO = html`<span class="mark"><span><picture><source media="(prefers-reduced-motion: reduce)" srcset="${markUrl(MARK.still)}"><img src="${markUrl(MARK.turn)}" alt="" decoding="async" fetchpriority="low"></picture><img src="data:${MARK.still.type};base64,${MARK.still.b64}" alt="" decoding="sync"></span></span>`;
