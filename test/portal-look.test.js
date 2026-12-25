@@ -7,13 +7,14 @@ import { createHash } from "node:crypto";
 import vm from "node:vm";
 import { readFileSync, readdirSync } from "node:fs";
 import { hookJsonImports } from "./helpers/worker-env.js";
-import { loadWorkerModule } from "./helpers/portal.js";
+import { loadWorkerModule, iconsAsRecorded } from "./helpers/portal.js";
 import { NOW, T1, lookSite } from "./helpers/look-site.js";
 
 hookJsonImports();
 const { worker } = await loadWorkerModule();
 const { lookOn } = await import("../worker/src/look-mode.js");
-const { page } = await import("../worker/src/portal-shell.js");
+const { page, PORTAL_CSP } = await import("../worker/src/portal-shell.js");
+const { MARK } = await import("../worker/src/portal-icons.generated.js");
 const { lookPage, pageFor, COUNTS_JS } = await import("../worker/src/portal-look.js");
 const { html } = await import("../worker/src/portal-html.js");
 const { COLORS, BASE_STYLE, LOOK_BG } = await import("../worker/src/portal-look-base.js");
@@ -56,7 +57,7 @@ test("LOOK is on for exactly on, trimmed, in any case", () => {
 });
 
 test("off: the older page template keeps its bytes", () => {
-  const sha = (args) => createHash("sha256").update(page({ title: "T", body: html`<p>x</p>`, nonce: "N", now: NOW, ...args })).digest("hex").slice(0, 16);
+  const sha = (args) => createHash("sha256").update(iconsAsRecorded(page({ title: "T", body: html`<p>x</p>`, nonce: "N", now: NOW, ...args }))).digest("hex").slice(0, 16);
   assert.deepEqual([sha({ active: "coverage", mode: "session" }), sha({ bare: true }),
     sha({ active: "ask", mode: "session", earnings: true, remove: true, alerts: true, ask: true, recs: true }), sha({ active: "alerts", mode: "gate", alerts: true, alertsPage: true, ask: true, copy: "a99" })],
   ["10bed44d523eb3be", "424fcf3e7f39cf2b", "1baa9a5d1e4c58df", "87589f729309853a"]);
@@ -84,7 +85,7 @@ frozen("on: every page is in the new look, and carries only what the page's secu
     assert.doesNotMatch(m, /<[^>]*\sstyle=/, `${name}: a style attribute`);
     assert.doesNotMatch(m, /<[^>]*\son[a-z]+=/, `${name}: a handler attribute`);
     assert.doesNotMatch(m, /class="(?:disc|corona|stars|sky)/, `${name}: the older ground`);
-    assert.equal((m.match(/fill="url\(#sun\)"/g) || []).length, 1, `${name}: one logo`);
+    assert.equal((m.match(/<img class="mark"/g) || []).length, 1, `${name}: one mark`);
     assert.equal((m.match(/<h1>/g) || []).length, 1, `${name}: one title`);
   }
 });
@@ -272,6 +273,37 @@ test("colours stand in one place, and every variable a part uses is defined", ()
   assert.ok(BASE_STYLE.includes(COLORS));
   assert.doesNotMatch(style, /https?:|@import/, "nothing from outside");
   assert.match(style, /@media \(prefers-reduced-motion:reduce\)/);
+});
+
+test("the ground fades in below the phone's top strip: on a phone only, from the safe edge down, and nowhere in the older look", () => {
+  const rule = /@media \(max-width:1119px\)\{\.dots\{--fade:([^;]*);-webkit-mask-image:var\(--fade\);mask-image:var\(--fade\)\}\}/.exec(BASE_STYLE);
+  assert.equal(rule?.[1], "linear-gradient(to bottom,transparent var(--safe),var(--dot-veil) calc(var(--safe) + 40px),black calc(var(--safe) + 120px))");
+  assert.match(COLORS, /--dot-veil:rgba\(0,0,0,\.35\)/);
+  assert.match(BASE_STYLE, /--safe:env\(safe-area-inset-top,0px\)/, "0 where the phone has no such edge");
+  assert.equal(BASE_STYLE.split("mask-image").length, 3, "the one rule: a laptop has no mask");
+  const old = page({ title: "T", body: "", nonce: "N", now: NOW }), on = lookPage({ title: "T", body: "", nonce: "N", now: NOW });
+  assert.ok(!old.includes("--fade"));
+  for (const t of [old, on]) assert.ok(!t.includes("apple-mobile-web-app-status-bar-style"), "the phone draws its own strip");
+});
+
+test("the Ember mark stands beside the name on every page, signed in or not, in the first paint; the older look has none", () => {
+  const args = { title: "T", body: "", nonce: "N", now: NOW }, old = page(args);
+  assert.ok(!old.includes('class="mark" src') && !old.includes(MARK.b64) && !page({ ...args, bare: true }).includes(MARK.b64));
+  for (const bare of [false, true]) {
+    const t = lookPage({ ...args, bare });
+    // The picture is in the page, which the security rule allows (img-src data:), with its size and no words of its own.
+    assert.match(t, /<(?:a|span) class="brand"[^>]*><img class="mark" src="data:image\/webp;base64,[A-Za-z0-9+/=]+" width="40" height="40" alt="" decoding="sync"><b>Zenith<\/b>/);
+    assert.equal(t.split(MARK.b64).length, 2, "once");
+  }
+  assert.match(PORTAL_CSP("N"), /img-src 'self' data:;/);
+  // 40 px on a row 30 px high: the margin and the lowered line keep the words below where they were.
+  assert.match(BASE_STYLE, /\.mark\{width:40px;height:40px;margin:-5px 0;/);
+  assert.match(BASE_STYLE, /\.brand\{[^}]*;vertical-align:-5px;/);
+  // A still picture without metadata, small enough for every page to carry.
+  const b = Buffer.from(MARK.b64, "base64"), kinds = [];
+  for (let at = 12; at < b.length; at += 8 + b.readUInt32LE(at + 4) + (b.readUInt32LE(at + 4) & 1)) kinds.push(b.toString("latin1", at, at + 4));
+  assert.deepEqual(kinds, ["VP8X", "ALPH", "VP8 "]);
+  assert.ok(b.length < 6000, `${b.length} bytes`);
 });
 
 // The ground, run against a stand-in page.

@@ -3,6 +3,8 @@
 // while the look is on; nothing here reads a row. portal-look-top.js draws Next up with the same row line.
 import { html } from "./portal-html.js";
 import { figures } from "./portal-look-figures.js";
+import { logoTries } from "./portal-look-ring.js";
+export { logoTries };
 
 export const fig = (text) => figures(text, { results: true });
 
@@ -30,14 +32,14 @@ const link = (l) => {
     : l.out ? html`<a href="${l.href}" target="_blank" rel="noopener noreferrer"${l.title ? html` title="${l.title}"` : ""}>${words}</a>` : html`<a href="${l.href}">${words}</a>`;
 };
 
-// lookEarningsCard(c) -> one <article class="card earn-card">. c: { id, href, title, name, avatar, tick, posted, full, flag, alert,
+// lookEarningsCard(c) -> one <article class="card earn-card">. c: { id, href, title, name, symbol, avatar, tick, posted, full, flag, alert,
 // bullets, links, compact, listitem }. compact: the first bullet, the rest in a closed <details> of this one card.
 export function lookEarningsCard(c) {
   const [first, ...rest] = c.bullets;
   const folds = c.compact && rest.length > 0;
   const all = `All ${c.bullets.length} bullets`;
   return html`<article class="card earn-card${folds ? " folds" : ""}${c.flag ? " earn-flag" : ""}" id="earn-${c.id}"${c.listitem ? html` role="listitem"` : ""}>
-<div class="earn-hd"><span class="earn-av">${c.avatar}</span><div class="earn-who"><div class="earn-name"><b>${c.name}</b>${c.tick}</div><div class="earn-at">${
+<div class="earn-hd"><span class="earn-av"${logoTries(c.name, { ticker: c.symbol, picture: c.avatar })}>${c.avatar}</span><div class="earn-who"><div class="earn-name"><b>${c.name}</b>${c.tick}</div><div class="earn-at">${
   c.posted ? html`<span>Posted ${c.posted}</span>` : ""}<span class="ev2${c.full ? "" : " dash"}">${c.full ? "Full" : "First take"}</span>${c.flag ? html`<span class="ev2 earn-bad">Marked wrong</span>` : ""}</div></div>${
   folds ? html`<button type="button" class="earn-up" aria-label="Show fewer">${IC_UP}</button>` : ""}</div>
 <h3 class="earn-t">${c.href ? html`<a href="${c.href}">${c.title}</a>` : c.title}</h3>
@@ -53,17 +55,19 @@ ${c.alert ? html`<p class="earn-alert">${c.alert}</p>
 export const EARN_LOOK_STYLE = `
 .earn-band{margin:3px 0 0}.earn-row{display:flex;gap:9px;margin:0 calc(var(--gut)*-1) 4px;padding:0 var(--gut);overflow-x:auto;scroll-snap-type:x mandatory;scroll-padding-left:var(--gut);scrollbar-width:none;overscroll-behavior-x:contain}.earn-row::-webkit-scrollbar{display:none}
 .earn-row:has(.earn-more[open]){align-items:flex-start}.earn-row>.earn-card{flex:none;width:calc(100vw - var(--gut)*2 - 28px);scroll-snap-align:start;margin:0}.earn-row>.earn-card:only-child{width:100%}
-.earn-card{display:flex;flex-direction:column;padding:12px 14px 3px}
-.earn-hd{position:relative;display:grid;grid-template-columns:40px minmax(0,1fr);gap:0 11px;align-items:center;min-height:44px}.earn-av{position:relative;width:40px;height:40px}.earn-av .pic{position:absolute;inset:0}
+.earn-card{display:flex;flex-direction:column;padding:12px 14px 3px;background:linear-gradient(180deg,var(--teal-wash),transparent 84px),var(--card)}
+.earn-card::before{content:"";position:absolute;inset:0;border-radius:inherit;padding:1px;pointer-events:none;background:linear-gradient(180deg,var(--teal-1),var(--teal-2) 60px,transparent 130px);-webkit-mask:linear-gradient(var(--on-logo) 0 0) content-box exclude,linear-gradient(var(--on-logo) 0 0);mask:linear-gradient(var(--on-logo) 0 0) content-box exclude,linear-gradient(var(--on-logo) 0 0)}
+.earn-hd{position:relative;display:grid;grid-template-columns:44px minmax(0,1fr);gap:0 11px;align-items:center;min-height:44px}.earn-av{position:relative;width:40px;height:40px}.earn-av .pic{position:absolute;inset:0}
 .earn-name{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 6px}.earn-name b{font-weight:600;font-size:16px;line-height:20px;overflow-wrap:anywhere}.earn-name a.tk::after{content:"";position:absolute;inset:-6px 0 0}
 .earn-at{display:flex;flex-wrap:wrap;align-items:center;gap:2px 8px;margin-top:1px;font-size:13px;line-height:21px;color:var(--text2)}
 .earn-card .ev2,.earn-list .ev2{padding:0 6px;background:none;box-shadow:inset 0 0 0 1px var(--line2);font-size:12px;line-height:18px;color:var(--text2)}.earn-card .ev2.dash,.earn-list .ev2.t-blue{box-shadow:none;border:1px dashed var(--line2);padding:0 5px;line-height:16px}
+.earn-card .ev2:not(.dash,.earn-bad){color:var(--teal);background:var(--teal-off);box-shadow:inset 0 0 0 1px var(--teal-line)}
 .earn-card .ev2.earn-bad,.earn-list .ev2.earn-bad{color:var(--c-data)}
 .earn-up{display:none;position:absolute;z-index:1;right:-14px;top:-11px;width:46px;height:46px;padding:0;border:0;background:none;place-items:center;color:var(--text)}.earn-up svg{width:18px;height:18px}.js .earn-card:has(.earn-more[open]) .earn-up{display:grid}.js .earn-card:has(.earn-more[open]) .earn-name{padding-right:28px}
 .card .earn-t,.earn-t{position:relative;margin:7px 0 0;font:660 18.5px/23px var(--f-head);letter-spacing:-.012em}.card .earn-t a{padding:0;margin:0}.earn-t a::before{content:"";position:absolute;z-index:1;inset:-7px 0 -6px}.earn-alert{margin:7px 0 0;font-size:14px;font-weight:560;color:var(--c-data)}
 .earn-b{list-style:none;margin:0;padding:0}.earn-b>li{position:relative;margin:0;padding:6px 0 6px 29px;color:var(--body);line-height:21px;text-wrap:pretty}.earn-b b{color:var(--text);font-weight:640}.earn-b b.fig{font-weight:560}
 .earn-b>li+li,.earn-more .earn-b>li{border-top:1px solid var(--line);padding-top:8px;padding-bottom:8px}.earn-more .earn-b>li>.earn-n,.earn-b>li+li>.earn-n{top:9px}
-.earn-n{position:absolute;left:0;top:7px;width:20px;height:20px;border-radius:50%;background:var(--raised);text-align:center;font-size:12px;line-height:20px;font-weight:600;color:var(--body);font-variant-numeric:tabular-nums}.earn-wh{font-size:13px;color:var(--c-data)}.earn-pend{color:var(--text3);font-style:italic}
+.earn-n{position:absolute;left:0;top:7px;width:20px;height:20px;border-radius:50%;background:var(--teal-soft);text-align:center;font-size:12px;line-height:20px;font-weight:600;color:var(--teal);font-variant-numeric:tabular-nums}.earn-wh{font-size:13px;color:var(--c-data)}.earn-pend{color:var(--text3);font-style:italic}
 .earn-l{list-style:none;margin:2px 0 0;padding:0}.earn-l li{position:relative;margin:0;padding:3px 0 3px 14px}.earn-l li::before{content:"";position:absolute;left:0;top:13px;width:7px;height:1.5px;background:var(--text3)}
 .earn-more>summary{position:absolute;left:14px;bottom:3px;z-index:1;height:44px;gap:7px;padding-right:8px;font-size:14px;font-weight:600;color:var(--text);white-space:nowrap}.earn-more>summary svg{width:15px;height:15px;transition:transform .3s}.earn-more[open]>summary svg{transform:rotate(180deg)}
 .earn-more>summary .wide,.earn-more[open]>summary .all{display:none}.earn-more[open]>summary .wide{display:inline}

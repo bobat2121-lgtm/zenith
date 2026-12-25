@@ -19,7 +19,7 @@ import { denied } from "./portal-stub.js";
 import { fmtEt, fmtDay, fmtAge, etParts } from "./et.js";
 import { earningsMode, summarizeOn } from "./earnings-mode.js";
 import { bulletMarkdown, linksMarkdown, capitalise, CALL_PENDING } from "./earnings-format.js";
-import { lookEarningsCard, rowHead, fig } from "./portal-look-earnings.js"; // how the newer look (LOOK) draws the card
+import { lookEarningsCard, logoTries, rowHead, fig } from "./portal-look-earnings.js"; // how the newer look (LOOK) draws the card
 
 const HOUR = 3_600_000;
 export const BAND_HOURS = 36;
@@ -178,7 +178,7 @@ function bulletParts(b) {
 export function earningsCard(m, { form = "full", eventPage = false, listitem = false, copy = false, look = false } = {}) {
   const card = m.card;
   if (look === true) {
-    return lookEarningsCard({ id: isId(m.id) ? m.id : "", href: eventHref(m.id), title: periodTitle(m.period_label), name: nameOf(m) || "(unnamed)", avatar: avatar(m), tick: tickerChip(m),
+    return lookEarningsCard({ id: isId(m.id) ? m.id : "", href: eventHref(m.id), title: periodTitle(m.period_label), name: nameOf(m) || "(unnamed)", symbol: isAux(m) ? "" : m.subject, avatar: avatar(m), tick: tickerChip(m),
       posted: etAt(m.submitted_at), full: (m.stage || card.stage) === "full", flag: m.marked_wrong === true, alert: card.alert ? String(card.alert) : "",
       bullets: card.bullets.filter(isObj).map(bulletParts), links: linksLine(m, { eventPage, copy, parts: true }), compact: form === "compact", listitem });
   }
@@ -334,7 +334,7 @@ function listRow(ev, look) {
   const tick = tickText(m);
   const chips = [chip("t-grey", stateWord(ev.state)), m.summary_id != null ? chip(m.stage === "full" ? "t-gold" : "t-blue", stageWord(m.stage)) : "",
     m.marked_wrong ? chip("earn-bad", "Marked wrong") : ""];
-  const inner = html`<span class="nu-av">${avatar(m)}</span><span class="nu-who"><b>${nameOf(m) || "(unnamed)"}</b>${tick ? html`<span class="tick">${tick}</span>` : ""}</span>
+  const inner = html`<span class="nu-av"${look === true ? logoTries(nameOf(m), { ticker: isAux(m) ? "" : m.subject, picture: avatar(m) }) : ""}>${avatar(m)}</span><span class="nu-who"><b>${nameOf(m) || "(unnamed)"}</b>${tick ? html`<span class="tick">${tick}</span>` : ""}</span>
 <span class="nu-in">${etTime(ev.release_at)}</span><span class="nu-t">${t}</span><span class="nu-m">${chips}</span>`;
   return href ? html`<a class="nu-row" href="${href}" role="listitem">${inner}</a>` : html`<div class="nu-row" role="listitem">${inner}</div>`;
 }
