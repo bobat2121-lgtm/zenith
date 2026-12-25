@@ -158,3 +158,33 @@ test("a grade given on the page, or more cards loaded, moves the rail's numbers"
   assert.deepEqual(run({}, ["ic z-digest", "ic z-borderline"]), ["z-lead 1 Lead", "z-digest 3 Digest", "z-borderline 1 Borderline", "z-reject 1 Reject"], "a card graded down stays counted");
   assert.deepEqual(run(null), [], "Latest has no numbers");
 });
+
+test("the grade's colour: a wash on a Lead, a Digest and a Borderline and on nothing else, an edge on a Lead only, all by the class a grade moves", () => {
+  const wash = [...CARDS_STYLE.matchAll(/([^{}\n]*)\{background:radial-gradient/g)].map((m) => m[1]);
+  assert.deepEqual(wash, [".card:has(>.ic:is(.z-lead,.z-digest,.z-borderline))"]);
+  const edge = [...CARDS_STYLE.matchAll(/([^{}\n]*)::before\{[^}]*--edge-1/g)].map((m) => m[1]);
+  assert.deepEqual(edge, [".card:has(>.ic.z-lead)"]);
+  assert.match(card({ owner_score: 95 }), /class="ic z-lead graded"/, "the grade the card shows");
+});
+
+test("a duplicate is short until opened: the note, the tags and the rest wait; the head, the headline and the arrow stay", () => {
+  const c = card({ band: "duplicate", score: null, dup_of: "3" });
+  assert.match(c, /<div class="ic z-duplicate">/);
+  for (const part of ['class="ct"', 'class="hl"', 'class="why"', 'class="foot"', 'class="gbtn" aria-expanded="false" hidden']) assert.ok(c.includes(part), `${part} is in the page: without script the whole card shows`);
+  const rules = [...CARDS_STYLE.matchAll(/([^{}\n]*z-duplicate:not\(\.open\)[^{}]*)\{([^}]*)\}/g)];
+  assert.ok(rules.length >= 5);
+  for (const [, sel] of rules) for (const one of sel.split(/,(?=\.js)/)) assert.match(one, /^\.js /, "with script only");
+  const hidden = rules.filter((r) => r[2] === "display:none").map((r) => r[1]).join(" ");
+  for (const cls of [".why", ".both", ".meta", ".wt", ".foot"]) assert.ok(hidden.includes(cls), cls);
+  for (const cls of [".ct", ".hl", ".gbtn", ".score", ".status"]) assert.ok(!hidden.includes(cls), cls);
+  // Another band, and a duplicate the reader has graded, are cards like the others.
+  assert.match(card({ band: "duplicate", score: null, dup_of: "3", owner_score: 82 }), /class="ic z-digest graded"/);
+  assert.match(card({ band: "covered", score: null }), /class="ic z-covered"/);
+});
+
+test("a card whose key has no logo names its company's other keys", () => {
+  const c = String(lookCard({ ...ROW, ticker: undefined, entity_key: "widenet_syn", entity_name: "Sample Made-up Works", status: "private" }, { kind: "aux", now: NOW }));
+  assert.match(c, /<div class="av" data-lk="sample_made_up_works samplemadeupworks"><span class="pic mono [^>]*data-logo="widenet_syn"/);
+  const icon = String(lookCard({ ...ROW, ticker: undefined, entity_key: "widenet_syn", entity_name: "Sample Made-up Works", status: "media" }, { kind: "aux", now: NOW }));
+  assert.match(icon, /<div class="av" data-lk="[^"]+" data-logo=""><span class="pic glyph">/);
+});
