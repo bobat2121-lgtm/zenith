@@ -34,6 +34,7 @@ import { CLOSED, safeFetch } from "./safe-fetch.js";
 import { isOfficialRecord, isRegisterSource, OFFICIAL_HOST_RE } from "./records.js";
 import { onList } from "./source-lists.js";
 import { andLive, labelRemoveOn } from "./label-live.js";
+import { addLines } from "./current-lines.js"; // CARD_LINES
 import { ownerGradesOn } from "./owner-grades.js";
 import { askOn, ASK_KINDS, ASK_MAX } from "./ask-mode.js";
 import { gradeInForce, isNoise, rulesFollow, searchOf, unfileOn } from "./ask-article.js";
@@ -874,6 +875,7 @@ export async function askPage(env, { id = null, who = null, now = Date.now() } =
   const noPdf = events.find((e) => e.event === "added_to" || (e.event === "read_text" && parse(e.detail_json).state === "link"));
   const card = r.item_id && r.pipeline && r.item_state && r.item_state !== "skipped"
     ? await db.prepare(cardSql(r.pipeline, labelRemoveOn(env), ownerGradesOn(env))).bind(r.item_id).first() : null;
+  if (card) await addLines(env, [card], r.pipeline);
   const row = r.item_id && r.item_state ? await byId(db, r.pipeline, r.item_id) : null, on = row && await original(db, row);
   const about = on ? await requestsAbout(db, on) : [], learned = await learnedOf(env, r, on, now, about);
   out.current = { request: r, asked: detail("asked"), card, stuck: r.state === "stuck" ? detail("stuck").reason || null : null,

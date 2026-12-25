@@ -8,7 +8,8 @@
 //           (on), aux ingest and the grader fire check; off: nothing
 //   grader: POST /v1/queue/claim, POST /v1/grades, GET /v1/rubric[/TICKER|/peers|/aux], GET /v1/labels, GET /v1/recent,
 //           POST /v1/aux/claim, POST /v1/aux/grades, GET /v1/aux/recent, GET /v1/aux/labels,
-//           POST /v1/headlines/claim, POST /v1/headlines (headline-only pass; headlines.js)
+//           POST /v1/headlines/claim, POST /v1/headlines (headline-only pass; headlines.js),
+//           POST /v1/lines/claim, POST /v1/lines (the line under a headline; CARD_LINES; card-lines.js)
 //   app   : GET /v1/feed, POST /v1/feedback, GET /v1/stats, GET /v1/aux/feed, POST /v1/aux/feedback,
 //           GET /v1/site-changes, GET /v1/source-health (news-monitor ops signals; source-signals.js)
 //   app   : GET /v1/ops, GET|POST /v1/source-prefs, GET /v1/source-yield, GET /v1/left-out, POST /v1/left-out/grade
@@ -91,6 +92,7 @@ import { isReportCron, runReportSlots, briefRoute, calendarRoute, calibrationRou
 import { mobile } from "./mobile.js";
 import { siteChanges, sourceHealth } from "./source-signals.js";
 import { headlineClaim, submitHeadlines } from "./headlines.js";
+import { claimLines, submitLines, linesCounts } from "./card-lines.js";
 import { expansionCandidates, expansionDecide, expansionCompiled, expansionBackfill, upsertAfterGrades, relationSightings } from "./expansion.js";
 import { secParties } from "./sec-parties.js";
 import { billLinesPass, HOLD_MINUTES, blockText, parseStored } from "./bill-lines.js";
@@ -116,6 +118,7 @@ import { liftOn, loadLift, liftSql, cardLift, liftPreview } from "./lift.js"; //
 // DUP_FOLD: duplicates under their original in the feeds (dup-fold.js; on unless "off").
 import { dupGuardSql, guardRowsSql, readRows, mergeGuardRows, loadFolds, foldOf, DUP_HIDE_SQL, latestAsked, latestCardSql, latestRowsSql, latestWithSql, loadLatestFolds, latestKeepSql } from "./dup-fold.js";
 import { dupFoldOn, segmentFilterOn, wideCollapseOn } from "./view-switches.js";
+import { addLines, addBriefLines } from "./current-lines.js"; // CARD_LINES: the line under a card's headline
 // Latest's wide-net collapse (wide-collapse.js): the portal's Latest asks wide=split or wide=low.
 import { wideAsked, wideLowSql, wideGradeLowSql, wideCountSql, wideCountOf, WIDE_COUNT_HOURS } from "./wide-collapse.js";
 // The segment filter (segments.js): GET /v1/feed?segment=physical_ai|ai_apps narrows the feed to that segment.
@@ -241,6 +244,10 @@ export const ALLOW = {
   // Headline-only pass for graded items without a headline (headlines.js).
   "POST /v1/headlines/claim": ["grader", "admin"],
   "POST /v1/headlines": ["grader", "admin"],
+  // The line under a card's headline (card-lines.js): CARD_LINES off | write | on; off reads and writes nothing.
+  "POST /v1/lines/claim": ["grader", "admin"],
+  "POST /v1/lines": ["grader", "admin"],
+  "GET /v1/admin/lines": ["admin"], // counts only
   // Grader health and source tuning for the app's Tuning page (tuning.js).
   "GET /v1/ops": ["app", "admin"],
   "GET /v1/source-prefs": ["app", "admin"],
@@ -787,7 +794,8 @@ async function feed(env, url, opts = {}) {
   }
   const seg = segment === SEGMENT_ALL ? {} : { segment };
   const rm = removeOn ? { label_remove: "on" } : {};
-  if (!fold) return json({ items: rows, next_before_id: next, raise_on: tuned, ...rm, ...seg, ...await wideOut() });
+  const lined = (list) => (only ? list : addLines(env, list, "coverage")); // CARD_LINES: phone alerts need no line
+  if (!fold) return json({ items: await lined(rows), next_before_id: next, raise_on: tuned, ...rm, ...seg, ...await wideOut() });
   // DUP_FOLD: guard rows in the base order (not counted in limit; the cursor is the base rows'), then the fold.
   // dups_alone_cut: the guard-rows read hit its cap with more of them due on this page.
   const merged = alone?.length ? mergeGuardRows(rows, alone, { full: rows.length === limit, key: (r) => r.item_id }) : { items: rows, cut: false };
@@ -800,7 +808,7 @@ async function feed(env, url, opts = {}) {
     const dups = foldOf(folds, r.item_id, "coverage", { latest });
     if (dups) r.dups = dups;
   }
-  return json({ items, next_before_id: next, raise_on: tuned, ...rm, ...(folds?.cut ? { dups_cut: true } : {}), ...(merged.cut ? { dups_alone_cut: true } : {}), ...seg,
+  return json({ items: await lined(items), next_before_id: next, raise_on: tuned, ...rm, ...(folds?.cut ? { dups_cut: true } : {}), ...(merged.cut ? { dups_alone_cut: true } : {}), ...seg,
     ...(latest ? { fold: "latest" } : {}), ...await wideOut() });
 }
 
@@ -1203,7 +1211,7 @@ export default {
       return publicPortalAnswer(request, url, env) || portalRequest(request, env, ctx);
     }
     if (url.pathname === "/m" || url.pathname.startsWith("/m/")) {
-      return mobile(request, env, url, { feedback: (body, w) => feedback(env, body, w), tickers: COVERED.tickers });
+      return mobile(request, env, url, { feedback: (body, w) => feedback(env, body, w), tickers: COVERED.tickers, addLines });
     }
     const routeKey = `${request.method} ${url.pathname.startsWith("/v1/rubric") ? "/v1/rubric" : url.pathname}`;
     const allowed = ALLOW[routeKey];
@@ -1247,7 +1255,7 @@ export default {
       case "POST /v1/feedback": return feedback(env, await readJson(request), who);
       case "POST /v1/feedback/remove": return removeLabel(env, "coverage", await readJson(request), who);
       case "GET /v1/stats": return stats(env);
-      case "GET /v1/brief": return briefRoute(env, COVERED, url);
+      case "GET /v1/brief": return briefRoute(env, COVERED, url, addBriefLines);
       case "GET /v1/calendar": {
         const res = await calendarRoute(env, COVERED, url);
         if (role === "grader" || !earningsOn(env) || res.status !== 200) return res; // EARNINGS: grader bytes identical; off: not entered
@@ -1298,6 +1306,9 @@ export default {
       case "GET /v1/source-health": return sourceHealth(env);
       case "POST /v1/headlines/claim": return json(await headlineClaim(env, await readJson(request)));
       case "POST /v1/headlines": return submitHeadlines(env, await readJson(request), role);
+      case "POST /v1/lines/claim": return json(await claimLines(env, await readJson(request)));
+      case "POST /v1/lines": return submitLines(env, await readJson(request));
+      case "GET /v1/admin/lines": return json(await linesCounts(env));
       case "GET /v1/ops": return ops(env, { pushReady: () => pushReady(env) }); // phone alerts: the push block only while on
       case "GET /v1/source-prefs": return getSourcePrefs(env);
       case "POST /v1/source-prefs": return postSourcePrefs(env, await readJson(request), who);

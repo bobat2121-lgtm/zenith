@@ -477,6 +477,36 @@ class PureFunctions(unittest.TestCase):
         pending = zf.card_html(zf.COVERAGE, COVERAGE_ITEMS[2])
         self.assertIn("grading…", pending)
 
+    def test_card_line_in_place_of_why(self):
+        # A row with no card_line (CARD_LINES off or write, an older zenith-core) draws as before.
+        for page, it in ((zf.COVERAGE, COVERAGE_ITEMS[0]), (zf.AUXILIARY, AUX_ITEMS[0])):
+            was = zf.card_html(page, it)
+            why = f'<div class="z-why">{zf.html.escape(it["why"])}</div>'
+            self.assertIn(why, was)
+            self.assertEqual(zf.card_html(page, {**it, "card_line": None}), was)
+            line = '<div class="z-why" style="-webkit-line-clamp:none">Two years, &lt;b&gt;cancellable&lt;/b&gt;.</div>'
+            lined = {**it, "card_line": "Two years,\n <b>cancellable</b>."}
+            self.assertEqual(zf.card_html(page, lined), was.replace(why, line))
+            self.assertEqual(zf.card_html(page, {**lined, "card_watch": "vote on <i>May 5</i>"}),
+                             was.replace(why, f'{line}<div class="z-why">Watch: vote on &lt;i&gt;May 5&lt;/i&gt;</div>'))
+
+    def test_card_headline_is_the_title_above_a_line(self):
+        # zenith-core sends it on a row that carries only the original title.
+        self.assertEqual(zf.link_text({"title": "Original title", "card_line": "x", "card_headline": "Graded headline"}), "Graded headline")
+        self.assertEqual(zf.link_text({"title": "Original title"}), "Original title")
+
+    def test_brief_shows_the_line_whole(self):
+        row = {**BRIEF["leads_digests"][0]["items"][0], "card_line": "x" * 200, "card_watch": "vote on May 5"}
+        out = zf.brief_item_html(row)
+        self.assertIn("x" * 200, out)
+        self.assertIn("Watch: vote on May 5", out)
+        self.assertNotIn("Program of record", out)
+        cp = BRIEF["counterparty"][0]
+        out = zf.brief_counterparty_html({**cp, "card_line": "x" * 200})
+        self.assertIn(" — " + "x" * 200, out)
+        self.assertNotIn(cp["why"], out)
+        self.assertIn(f" — {cp['why']}", zf.brief_counterparty_html(cp))
+
     def test_card_html_coverage_read_through(self):
         # A covered peer's own row (zenith-core relations.js readThrough) carries reads_through on /v1/feed,
         # as its auxiliary rows did on /v1/aux/feed: the same chips. Other Coverage rows carry none.

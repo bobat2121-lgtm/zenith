@@ -22,6 +22,7 @@ import { universeSql } from "./lib.js";
 import { fmtEt } from "./et.js";
 import { loadRelations } from "./relations.js";
 import { windowRows, competitorsView, industryView, KINDS, WINDOW_LIMIT } from "./views.js";
+import { addLines } from "./current-lines.js"; // CARD_LINES=on: one read, the lines of the cards shown
 import { rareData, bounded, RARE, peersReadingTo } from "./rarity.js";
 
 export const VIEW_DEF = "14d";
@@ -161,6 +162,7 @@ export async function competitorsPage(vctx, opts = {}) {
   const rows = await windowRows(env, { fromIso: st.range.fromIso, toIso: st.range.toIso, ticker: st.ticker, muted, universe: universeSql(st.tickers), rel });
   const view = competitorsView(rows, rel, { ticker: st.ticker, minScore: st.min_score ?? 0, direction: st.dir ? DIR_WORDS[st.dir] : null,
     sort: st.sort ?? "score", limitPer: PER_GROUP, ...(opts.aux ? { aux: opts.aux } : {}) }).filter((s) => st.tickers.includes(s.ticker));
+  await addLines(env, view.flatMap((s) => s.items), (r) => r.pipeline);
   const returnTo = hrefOf(st);
   const take = budget();
   const render = (t) => (r) => card(r, { now, returnTo, grade: vctx.grade ?? null,
@@ -203,6 +205,7 @@ export async function industryPage(vctx, opts = {}) {
   const rows = await windowRows(env, { fromIso: st.range.fromIso, toIso: st.range.toIso, ticker: st.ticker, muted, universe: universeSql(st.tickers), rel });
   const view = industryView(rows, rel, { ticker: st.ticker, minScore: st.min_score ?? 0, kind: st.kind, limitPer: PER_GROUP,
     ...(opts.industry ? { industry: opts.industry } : {}) });
+  await addLines(env, [...view.tickers.flatMap((s) => [...s.areas, ...s.groups]), ...(view.sector_wide?.groups ?? [])].flatMap((g) => g.items), (r) => r.pipeline);
   const returnTo = hrefOf(st);
   const take = budget();
   const render = (r) => card(r, { now, returnTo, grade: vctx.grade ?? null, badges: [rarityBadge(r)],

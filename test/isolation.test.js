@@ -57,7 +57,7 @@ const WRITTEN = ["core.added_sources", "core.ask_events", "core.ask_extend", "co
   "core.push_alert_sends", "core.push_alerts", "core.push_prefs", "core.push_subs", "core.push_tests", "core.rule_manifests", "core.rule_reads", "core.run_facts", "core.runs", "core.source_holders", "core.source_prefs", "core.universes",
   "mirror.copy_identity", "mirror.items", "mirror.mirror_meta", "mirror.mirror_sources", "mirror.source_state"];
 const NOT_WRITTEN = {
-  "off in a copy": ["compare_alerts", "compare_arms", "compare_checks", "compare_live", "compare_seen", "compare_watches", "earnings_hosts", "entity_map", "expansion_candidates",
+  "off in a copy": ["card_lines", "compare_alerts", "compare_arms", "compare_checks", "compare_live", "compare_seen", "compare_watches", "earnings_hosts", "entity_map", "expansion_candidates",
     "grade_checks", "grader_fires", "ground_submits", "item_entities", "more_reads", "portal_pairings", "recommendations", "deliveries", "reports", "feed_probes"].map((t) => `core.${t}`),
   "an administrator's routes": ["answer_key", "entities", "entity_edges", "entity_ids", "golden_docs", "golden_items", "item_noise", "lesson_arms", "logos", "raise_examples", "recall_events",
     "registry_overrides", "registry_snapshots", "replay_checks", "replay_grade_prints", "replay_grades", "replay_ground_arms", "replay_ground_items", "replay_items", "replay_prints", "replay_queue",

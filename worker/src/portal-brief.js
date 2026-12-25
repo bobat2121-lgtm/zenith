@@ -3,7 +3,7 @@
 // on the 5-minute tick) and never builds one: the live, on-request brief stays
 // at /v1/brief for the Streamlit app, so this module never imports brief.js.
 // Reads per open: Q3 (the last 10 stored days, no contents) and Q1' (one row by
-// primary key). It writes nothing; the router's portal_views upsert counts the
+// primary key), and with CARD_LINES=on the cards' lines. It writes nothing; the router's portal_views upsert counts the
 // open. Every stored string is escaped by `html`; item links go through itemCard
 // (safeHref) and ticker links through tickerHref.
 //
@@ -318,6 +318,7 @@ export async function briefView(vctx) {
   }
   const c = parseJson(row.contents);
   if (!c || typeof c !== "object") return { title: "Brief", active: "brief", body: html`${head}<p class="empty">The stored copy could not be read.</p>${tail}${panel}` };
+  await vctx.addBriefLines?.(env, c); // CARD_LINES (current-lines.js, handed in by portal.js)
   const counts = parseJson(row.counts) || {};
   const cuts = cutsOf(c);
   const ctx = { now, returnTo: `${BRIEF_PATH}?day=${day}` };

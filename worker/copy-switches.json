@@ -14,6 +14,8 @@
   {"name": "AUX_TEXT_PRESS", "kind": "var", "owner_default": "0", "copy_value": null},
   {"name": "AUX_TEXT_SHOW", "kind": "var", "owner_default": "0", "copy_value": null},
   {"name": "BRIEF_STORE", "kind": "var", "owner_default": "on", "copy_value": null},
+  {"name": "CARD_LINES", "kind": "var", "owner_default": "off", "copy_value": null},
+  {"name": "CARD_WATCH", "kind": "var", "owner_default": "off", "copy_value": null},
   {"name": "CHECKS_PAGE", "kind": "var", "owner_default": "off", "copy_value": null},
   {"name": "CLAIM_CUT", "kind": "var", "owner_default": "off", "copy_value": null},
   {"name": "COMPARE_CHECKS", "kind": "var", "owner_default": "off", "copy_value": null},
