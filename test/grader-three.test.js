@@ -252,3 +252,25 @@ test("two whole runs with every switch on: each step in its place, one claim and
     assert.deepEqual([by.raise_shown.detail.claims, by.raise_shown.detail.no_record, by.raise_shown.detail.again_waiting], [2, 0, 0], "neither the last check nor the second grading is a claim of past grades");
   } finally { await server.close(); }
 });
+
+test("a file with one missing number, on the real Worker and both pages: the other stories are stored at once, the corrected file stores the rest, and nothing twice", async () => {
+  const env = newEnv(), server = await serveWorker(worker, env), cwd = mkdtempSync(join(dir, "run-"));
+  past(env, 80, 40); auxPast(env, 80, 40);
+  const cmd = (...args) => runGrader(args, { api: server.url, token: TOKENS.GRADER_TOKEN, cwd });
+  try {
+    for (const p of ["coverage", "aux"]) {
+      const [a, b] = [1, 2].map((n) => MAKE[p](env, { pending: true, title: `Made-up port ${n} opens a synthetic quay` })), pre = p === "aux" ? "aux-" : "";
+      const stored = () => q(env, `SELECT item_id, score FROM ${pre ? "aux_grades" : "grades"} WHERE item_id IN (?, ?) ORDER BY id`, a, b).map((g) => [g.item_id, g.score]);
+      const grades = [{ ...giveOn(p, a, 45), lessons_used: [] }, { ...giveOn(p, b, 72), before_lessons: 72, lessons_used: [] }];
+      const file = (list) => { writeFileSync(join(cwd, "g.json"), JSON.stringify(list)); return "g.json"; };
+      assert.match((await cmd(`${pre}claim`)).stdout, /PAST GRADES: \d+ lines for/);
+      const first = await cmd(`${pre}submit`, file(grades));
+      assert.equal(first.code, 2, first.stdout + first.stderr);
+      assert.match(first.stdout, new RegExp(`^accepted 1,[^]*NOT YET GRADED from this claim: ${a}\n[^]*NOT SENT: [^\n]* on item\\(s\\) ${a}\\. `));
+      assert.deepEqual(stored(), [[b, 72]], p);
+      const rest = await cmd(`${pre}submit`, file([{ ...grades[0], before_lessons: 62 }, grades[1]]));
+      assert.match(rest.stdout, /^accepted 1, already accepted 1, rejected 0/, rest.stdout + rest.stderr);
+      assert.deepEqual(stored(), [[b, 72], [a, 60]], `${p}: the number holds the story at the line`);
+    }
+  } finally { await server.close(); }
+});

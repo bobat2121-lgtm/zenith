@@ -31,7 +31,8 @@ A stop condition above ends the whole run.
    any claim and before you read any of the analyst's grades. If it prints `NOTHING TO GRADE
    AGAIN (<reason>)`, whatever the reason, go on to step 1. If it prints items (at most 5):
    - Load the rubric it names (step 2; for auxiliary items step 5, "Load once"). Do not run
-     `labels`, `aux-labels`, `recent` or `aux-recent`.
+     `labels`, `aux-labels`, `recent` or `aux-recent`, also where the rubric asks for a look
+     at `recent` before a flag: they show earlier grades. Decide that flag from the item alone.
    - Grade each one fresh by the rules of step 4 (auxiliary items by step 5), one object per
      `GRADE:` line, with the `item_id` that line gives. Always give a score: no duplicate and
      no `covered_name` here.
@@ -395,7 +396,7 @@ A stop condition above ends the whole run.
      Fix any REJECTED objects and resubmit the same file, at most twice. If it prints
      `REPLAY CLOSED`, the replay pass is over.
    - Replay grades are never shown to the analyst and never change a live grade.
-7b. **Last check.** When every batch of this run is sent, the test items included, run `node grader/zenith.mjs last-check` once and do what it prints. Then only the report is left. An error here never stops the run.
+7b. **Last check.** When every batch of this run is sent, the test items included, run `node grader/zenith.mjs last-check` and do what it prints. Then only the report is left. An error here never stops the run.
 8. **Report.** End with one line: items graded, how many Lead/Digest, the highest
    item, and anything that looked broken (e.g. many items with no excerpt from one
    source, or sheets flagged `sheet_stale`); then the auxiliary counts: auxiliary

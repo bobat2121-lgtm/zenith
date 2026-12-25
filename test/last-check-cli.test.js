@@ -40,7 +40,7 @@ test("no file a grader reads holds a word of the question: GRADER.md, the CLI, C
 test("GRADER.md has one step for it, after the test items and before the report", () => {
   const md = readFileSync(join(REPO, "grader", "GRADER.md"), "utf8").replace(/\r\n/g, "\n"), at = (s) => md.indexOf(`\n${s} **`);
   assert.ok(at("7.") > 0 && at("7.") < at("7b.") && at("7b.") < at("8."));
-  assert.equal(md.slice(at("7b.") + 1, at("8.")), "7b. **Last check.** When every batch of this run is sent, the test items included, run `node grader/zenith.mjs last-check` once and do what it prints. Then only the report is left. An error here never stops the run.");
+  assert.equal(md.slice(at("7b.") + 1, at("8.")), "7b. **Last check.** When every batch of this run is sent, the test items included, run `node grader/zenith.mjs last-check` and do what it prints. Then only the report is left. An error here never stops the run.");
   assert.equal(md.match(/last.check/gi).length, 2, "and no other word");
 });
 
@@ -122,6 +122,20 @@ test("with stories the run is marked before the request and stays marked; with n
   assert.equal(hour.requests.length, 1);
   const z = await cli.runCli(["claim"], { checkout: co, routes: EMPTY, files: { ".zenith/run.json": { id: "syn-run-0002", started_at: new Date().toISOString() } } });
   assert.equal(z.requests.length, 1);
+});
+test("the next run in the same folder starts clean with its again-claim, however late the last check was read; the same session stays stopped", async () => {
+  const again = { "POST /v1/again/claim": { json: { coverage: [], aux: [], reason: "none due" } } }, MIN = 60_000;
+  for (const [min, open] of [[1, false], [9, false], [11, true], [36, true], [70, true]]) {
+    const co = cli.checkout();
+    await cli.runCli(["claim"], { checkout: co, routes: EMPTY });
+    await cli.runCli(["last-check"], { checkout: co, routes: { [ROUTE]: SOME } });
+    const files = { ".zenith/run-state.json": { ...state(co), replay_claims: 2, last_check: ago(min * MIN) } };
+    const first = await cli.runCli(["again-claim"], { checkout: co, files, routes: again });
+    assert.deepEqual([first.code, first.requests.length], [0, open ? 1 : 0], `${min} minutes`);
+    if (!open) assert.equal(first.stdout.trim(), DONE_LINE);
+    for (const c of ["claim", "aux-claim", "headlines-claim"]) assert.equal((await cli.runCli([c], { checkout: co, routes: EMPTY })).requests.length, open ? 1 : 0, `${min} minutes: ${c}`);
+    if (open) assert.deepEqual([state(co).last_check, state(co).replay_claims], [undefined, undefined], "nothing of the earlier run is left");
+  }
 });
 test("every failure of both commands prints one line and exits 0", async () => {
   const claimFile = { ".zenith/last-claim.json": { claim_id: "last-1", run_id: "syn-run-0001", keys: ["C1"] } }, answers = { "a.json": [no("C1")] };

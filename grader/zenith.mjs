@@ -324,18 +324,24 @@ function hasReadPast(id) {
   const st = readRunState();
   return Boolean(st && st.past_grades_read && [st.run_id, ...(st.earlier_runs || [])].includes(id));
 }
-// The field a submit adds once its run has read past grades. The first file of a claim in which some scored grade has no valid
-// before_lessons is not sent: one correction is asked. The next one goes as it is.
-function pastGradesField(claim, list) {
-  if (!(Number(claim.past_grades?.printed) > 0) && !hasReadPast(claim.run_id)) return {};
-  const lack = list.filter((g) => g && g.score != null && g.score !== "" && !wholeScore(g.before_lessons)).map((g) => g.item_id);
+// What a submit sends once its run has read past grades: { grades, field, ask() }. In the first file of a claim a story with a scored
+// grade that has no valid before_lessons waits for one correction, with its other grades and its duplicates; the other stories go at
+// once, so a run that ends here loses no more than those. The next file goes as it is. ask: prints what is wanted, after the answer.
+function withPastGrades(claim, list) {
+  if (!(Number(claim.past_grades?.printed) > 0) && !hasReadPast(claim.run_id)) return { grades: list, field: {}, ask() {} };
+  const field = { past_grades: 1 }, lack = list.filter((g) => g && g.score != null && g.score !== "" && !wholeScore(g.before_lessons)).map((g) => g.item_id);
   const asked = join(OUT, `before-asked-${claim.claim_id}.json`);
-  if (lack.length && !existsSync(asked)) {
+  if (!lack.length || existsSync(asked)) return { grades: list, field, ask() {} };
+  const story = (id) => String(id).split("#")[0], wait = new Set(lack.map(story));
+  const dupOf = (g) => [g.dup_of, ...(Array.isArray(g.flags) ? g.flags : []).filter((f) => /^dup_of:/.test(f)).map((f) => f.slice(7))];
+  const grades = list.filter((g) => !(g && [g.item_id, ...dupOf(g)].some((id) => id != null && wait.has(story(id)))));
+  const ask = () => {
     writeFileSync(asked, JSON.stringify(lack));
-    console.log(`NOT SENT: before_lessons is missing or not a whole number from 0 to 100 on item(s) ${lack.join(", ")}. Add your score from before you read the past grades (GRADER.md, "Past grades"), then submit the file again; it then goes as it is.`);
-    process.exit(2);
-  }
-  return { past_grades: 1 };
+    console.log(`NOT SENT: before_lessons is missing or not a whole number from 0 to 100 on item(s) ${lack.join(", ")}. Add your score from before you read the past grades (GRADER.md, "Past grades"), then submit the file again; it then goes as it is.${grades.length ? " The other stories of the file were sent." : ""}`);
+    process.exitCode = 2;
+  };
+  if (!grades.length) { ask(); process.exit(2); }
+  return { grades, field, ask };
 }
 
 // The second grading never ends a run: whatever goes wrong, one line and exit 0.
@@ -388,6 +394,7 @@ try { mkdirSync(join(OUT, "rubric"), { recursive: true }); } catch (e) { if (!LA
 const LAST_FILE = join(OUT, "last-claim.json");
 const LAST_MS = 60_000;
 const LAST_FOR_MS = 45 * 60_000; // a run id is reused for two hours: a run that starts in this folder an hour later must still grade
+const NEW_RUN_MS = 10 * 60_000;  // the same for a run whose first command, again-claim, comes sooner than that, but not at once
 async function lastPost(path, body) {
   if (!API || !TOKEN) throw new Error("ZENITH_API and ZENITH_GRADER_TOKEN are not set");
   const r = await fetch(API + path, { method: "POST", headers: { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(LAST_MS) });
@@ -398,6 +405,11 @@ async function lastPost(path, body) {
 const errorLine = (e) => String(e?.message ?? e).replace(/\s+/g, " ").slice(0, 240);
 const lastRead = () => { const st = readRunState(); return typeof st?.last_check === "string" && Date.now() - Date.parse(st.last_check) < LAST_FOR_MS && st.run_id === runId(); };
 
+if (cmd === "again-claim") {
+  // The first command of a run. A run that read its last check some time ago is over: the new one gets its own id and marks.
+  const at = readRunState()?.last_check;
+  if (typeof at === "string" && !(Date.now() - Date.parse(at) < NEW_RUN_MS)) for (const f of [RUN_FILE, RUN_STATE_FILE]) rmSync(f, { force: true });
+}
 if (/(?:^|-)(?:claim|submit)$/.test(cmd ?? "") && cmd !== "headlines-submit" && cmd !== "lines-submit" && lastRead()) {
   // Nothing more is graded in this run once its last check was read. Headlines and lines change no grade, so theirs may still be sent.
   console.log("The last check has been read: finish with the report");
@@ -562,7 +574,8 @@ if (cmd === "last-check") {
   if (!existsSync(join(OUT, "claim.json"))) die("no current claim (.zenith/claim.json); run claim first");
   const claim = JSON.parse(readFileSync(join(OUT, "claim.json"), "utf8"));
   const version = existsSync(join(OUT, "rubric", "VERSION")) ? readFileSync(join(OUT, "rubric", "VERSION"), "utf8") : claim.rubric_version;
-  const r = await call("POST", "/v1/grades", { claim_id: claim.claim_id, run_id: claim.run_id, rubric_version: version, model: MODEL, grades: list, ...pastGradesField(claim, list) });
+  const { grades: sent, field, ask } = withPastGrades(claim, list);
+  const r = await call("POST", "/v1/grades", { claim_id: claim.claim_id, run_id: claim.run_id, rubric_version: version, model: MODEL, grades: sent, ...field });
   console.log(`accepted ${r.accepted}, already accepted ${r.already_accepted}, rejected ${r.rejected.length}`);
   for (const x of r.rejected) console.log(`  REJECTED item ${x.item_id}: ${x.error}`);
   // Dropped relations and candidate-save problems: the grade itself was accepted.
@@ -576,6 +589,7 @@ if (cmd === "last-check") {
   const missing = claim.items.filter((i) => !done.has(String(i.item_id)));
   if (missing.length) console.log(`  NOT YET GRADED from this claim: ${missing.map((i) => i.item_id).join(", ")}`);
   if (r.rejected.length) process.exitCode = 2;
+  ask();
 } else if (cmd === "aux-claim") {
   const limit = Math.max(1, Math.min(AUX_MAX_CLAIM, Math.trunc(Number(args[0])) || 30));
   const c = await call("POST", "/v1/aux/claim", { limit, run_id: runId(), model: MODEL, rubric_version: readText(AUX_VERSION_FILE), max_chars: AUX_CLAIM_CHARS, past_grades: 1 });
@@ -674,7 +688,8 @@ if (cmd === "last-check") {
   if (!existsSync(claimFile)) die("no current auxiliary claim (.zenith/aux-claim.json); run aux-claim first");
   const claim = JSON.parse(readFileSync(claimFile, "utf8"));
   const version = readText(AUX_VERSION_FILE) || claim.rubric_version;
-  const r = await call("POST", "/v1/aux/grades", { claim_id: claim.claim_id, run_id: claim.run_id, rubric_version: version, model: MODEL, grades: list, ...pastGradesField(claim, list) });
+  const { grades: sent, field, ask } = withPastGrades(claim, list);
+  const r = await call("POST", "/v1/aux/grades", { claim_id: claim.claim_id, run_id: claim.run_id, rubric_version: version, model: MODEL, grades: sent, ...field });
   const rejected = r.rejected || [];
   const idOf = (x) => String(x && typeof x === "object" ? x.item_id : x);
   const results = Array.isArray(r.results) ? r.results : Array.isArray(r.accepted) ? r.accepted : [];
@@ -692,11 +707,12 @@ if (cmd === "last-check") {
   const done = new Set(existsSync(doneFile) ? JSON.parse(readFileSync(doneFile, "utf8")) : []);
   const refused = new Set(rejected.map(idOf));
   for (const x of [...results, ...(r.already || [])]) done.add(idOf(x));
-  for (const g of list) if (g && g.item_id != null && !refused.has(idOf(g))) done.add(idOf(g));
+  for (const g of sent) if (g && g.item_id != null && !refused.has(idOf(g))) done.add(idOf(g));
   writeFileSync(doneFile, JSON.stringify([...done]));
   const missing = (claim.items || []).filter((i) => !done.has(String(i.item_id)));
   if (missing.length) console.log(`  NOT YET GRADED from this claim: ${missing.map((i) => i.item_id).join(", ")}`);
   if (rejected.length) process.exitCode = 2;
+  ask();
 } else if (cmd === "headlines-claim") {
   const limit = Math.max(1, Math.min(HEADLINES_MAX_CLAIM, Math.trunc(Number(args[0])) || 40));
   const days = Math.max(1, Math.min(60, Math.trunc(Number(args[1])) || 30));

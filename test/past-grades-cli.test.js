@@ -65,13 +65,30 @@ test("submit: a missing before_lessons is asked for once, naming the items; the 
     const grades = [{ item_id: 12, score: 40, before_lessons: 59.5 }, { item_id: "12#TS2", score: 40 }, { item_id: 13, score: 70, before_lessons: 70, lessons_used: [] }, { item_id: 14, score: null, band: "duplicate" }];
     writeFileSync(join(co.root, "g.json"), JSON.stringify(grades));
     const first = await cli.runCli([file, "g.json"], { checkout: co, routes: { [to]: accepted } });
-    assert.deepEqual([first.code, first.requests.length], [2, 0]);
-    assert.match(first.stdout, /^NOT SENT: before_lessons is missing .* on item\(s\) 12, 12#TS2\. /);
+    // The other stories are stored at once: they do not wait for the correction.
+    assert.deepEqual([first.code, first.requests.length], [2, 1]);
+    assert.deepEqual([JSON.parse(first.requests[0].body).past_grades, JSON.parse(first.requests[0].body).grades], [1, grades.slice(2)]);
+    assert.match(first.stdout, /^NOT SENT: before_lessons is missing .* on item\(s\) 12, 12#TS2\. .*The other stories of the file were sent\.$/m);
     const second = await cli.runCli([file, "g.json"], { checkout: co, routes: { [to]: accepted } });
     assert.deepEqual([second.code, second.requests.length], [0, 1], second.stdout);
     const body = JSON.parse(second.requests[0].body);
     assert.deepEqual([body.past_grades, body.grades], [1, grades]);
   }
+});
+
+test("submit: what belongs to a story that waits for its number waits with it: its other grades and its duplicates; with nothing else in the file nothing is sent", async () => {
+  const co = cli.checkout(), num = { before_lessons: 40, lessons_used: [] };
+  const send = async (grades) => { writeFileSync(join(co.root, "g.json"), JSON.stringify(grades)); return cli.runCli(["submit", "g.json"], { checkout: co, routes: { "POST /v1/grades": accepted } }); };
+  const held = [{ item_id: 12, score: 40, ...num }, { item_id: "12#TS2", score: 40 }, { item_id: 15, score: null, dup_of: 12 }, { item_id: 16, score: null, flags: ["reason:duplicate", "dup_of:12"] }];
+  await cli.runCli(["claim"], { checkout: co, routes: { "POST /v1/queue/claim": claimed() } });
+  const first = await send([...held, { item_id: 17, score: 30, ...num }]);
+  assert.deepEqual(JSON.parse(first.requests[0].body).grades.map((g) => g.item_id), [17]);
+  assert.match(first.stdout, /on item\(s\) 12#TS2\. /);
+  assert.equal(JSON.parse((await send([...held, { item_id: 17, score: 30, ...num }])).requests[0].body).grades.length, 5, "the second file goes as it is");
+  await cli.runCli(["claim"], { checkout: co, routes: { "POST /v1/queue/claim": claimed({ claim_id: "syn-next" }) } });
+  const none = await send(held);
+  assert.deepEqual([none.code, none.requests.length], [2, 0]);
+  assert.doesNotMatch(none.stdout, /were sent/);
 });
 
 test("once a claim of the run has printed past grades, every later submit sends the fields, on both pages; before that, none does", async () => {
