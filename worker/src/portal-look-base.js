@@ -16,7 +16,7 @@ export const COLORS = `:root{--bg:${LOOK_BG};--card:#222120;--raised:#2b2a29;--i
 --red:#c43a32;--red-hi:#cc433b;--red-off:#432a27;--on-red:#f8f4f2;--on-red-off:#b39f9b;--red-text:#e39a91;--ember:#e0915a;
 --c-lead:#d8ba7e;--c-digest:#9ab3da;--c-border:#b9b6b0;--c-reject:#969490;--c-data:#cb9d8c;--c-wait:#9c9a96;--good:#a9c7a4;
 --sel:#c6c4c0;--on-sel:#222120;--focus:#e0deda;--scrim:rgba(12,12,11,.66);--logo-line:rgba(224,223,219,.14);
---sun:#000;--sun-line:#fff3dc;--sun-in:#ffe9c8;--sun-out:#ffdca0;--dot:#d9d3ca;--dot-red:#d5493d;--dot-veil:rgba(0,0,0,.35);
+--dot:#d9d3ca;--dot-red:#d5493d;--dot-veil:rgba(0,0,0,.35);
 --on-logo:#fff;--logo-light:#f4f6fa;--logo-dark:#17191d;--logo-self:#fff;
 --t0:#1f4f8f;--t1:#6b2e7a;--t2:#8a3b1e;--t3:#1e6b5c;--t4:#5a4a9e;--t5:#9a2f45;--t6:#2f5e8a;--t7:#6a5212;--t8:#3b6b1f;--t9:#4a4f63}
 `;
@@ -44,11 +44,11 @@ button,input,select,textarea{font:inherit;color:inherit}button{cursor:pointer}[h
 /* the phone's own top strip, solid once the page is scrolled */
 .app::before{content:"";position:fixed;z-index:6;top:0;left:0;right:0;height:var(--safe);background:var(--bg);opacity:0;pointer-events:none}.stuck .app::before{opacity:1}
 
-/* logo, name, date, search */
+/* mark, name, date, search. The mark reaches 5 px over its row above and below, and takes no height from the page for it (its margin,
+and the row lowered by as much on its line); on a phone its tip stands a little left of the words below */
 .mhead{position:relative;min-height:calc(46px + var(--safe));padding:calc(var(--safe) + 8px) 22px 0}
-.brand{display:inline-grid;grid-template-columns:30px auto;gap:0 11px;color:var(--text);text-decoration:none}
-.brand svg{width:30px;height:30px;grid-row:span 2;align-self:center}
-.brand circle:last-child{fill:var(--sun);stroke:var(--sun-line)}.brand stop:first-child{stop-color:var(--sun-in)}.brand stop:last-child{stop-color:var(--sun-out)}
+.brand{display:inline-grid;grid-template-columns:40px auto;gap:0 8px;margin-left:-5px;vertical-align:-5px;color:var(--text);text-decoration:none}
+.mark{width:40px;height:40px;margin:-5px 0;grid-row:span 2;align-self:center}
 .brand b{align-self:end;font:660 18px/1.1 var(--f-head);letter-spacing:-.01em}.brand .eyebrow{grid-column:2;margin-top:1px;font-size:13px;line-height:1.25;color:var(--text2)}
 .find{position:absolute;right:8px;top:calc(var(--safe) + 6px);width:44px;height:44px;border-radius:50%;display:grid;place-items:center;color:var(--text);background:var(--card);box-shadow:inset 0 0 0 1px var(--line2)}
 .find:hover{box-shadow:inset 0 0 0 1px var(--text2)}.find svg{width:22px;height:22px}
@@ -153,7 +153,7 @@ label{color:var(--text2);font-size:13.5px;font-weight:560}
 @media (min-width:1120px){
 :root{--rail:200px;--gut:0px;--pad:22px;--dock:0px}
 .app{padding-left:calc(var(--rail) + 24px)}.bare .app{padding-left:0}
-.mhead{position:fixed;z-index:8;left:26px;top:24px;padding:0;min-height:0}.bare .mhead{position:relative;left:0;top:0;padding:40px 22px 14px}.brand b{font-size:19px}.brand .eyebrow{margin-top:2px}.find{display:none}
+.mhead{position:fixed;z-index:8;left:26px;top:24px;padding:0;min-height:0}.bare .mhead{position:relative;left:0;top:0;padding:40px 22px 14px}.brand{margin-left:0}.brand b{font-size:19px}.brand .eyebrow{margin-top:2px}.find{display:none}
 main{display:grid;grid-template-columns:min(880px,66.5%) minmax(0,1fr);padding-bottom:32px}.bare main{display:block}
 .phead{position:sticky;top:0;z-index:5;display:flex;align-items:center;min-height:68px;padding-left:22px}
 .phead::before{content:"";position:absolute;inset:0;background:var(--bg);opacity:0}.stuck .phead::before{opacity:1;box-shadow:inset 0 -1px 0 var(--line)}.phead.plain{position:relative;padding-top:12px;padding-bottom:12px}.phead.plain::before{display:none}

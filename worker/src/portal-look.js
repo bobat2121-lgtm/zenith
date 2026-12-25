@@ -10,6 +10,7 @@
 import { html, raw } from "./portal-html.js";
 import { page, headTags, eyebrowDate, HOME, ALERTS_LINK, EARN_LINK, ASK_LINK, PAGE_JS, REMOVE_SCRIPT, ALERTS_SCRIPT, ASK_SCRIPT } from "./portal-shell.js";
 import { lookOn } from "./look-mode.js";
+import { MARK } from "./portal-icons.generated.js";
 import { BASE_STYLE, LOOK_BG } from "./portal-look-base.js";
 import { DOTS_JS } from "./portal-look-dots.js";
 import { CARDS_STYLE, CARDS_JS } from "./portal-look-cards.js";
@@ -41,8 +42,9 @@ const BARE_SCRIPT = `
   D.documentElement.classList.add("js");${DOTS_JS}})();
 `;
 
-// The small eclipse: in the header, and nowhere else.
-const LOGO = html`<svg viewBox="0 0 32 32" aria-hidden="true"><defs><radialGradient id="sun"><stop offset=".72" stop-opacity=".55"/><stop offset="1" stop-opacity="0"/></radialGradient></defs><circle cx="16" cy="16" r="16" fill="url(#sun)"/><circle cx="16" cy="16" r="11.2" stroke-width="1.1"/></svg>`;
+// The Ember mark: beside the name, and nowhere else. The page carries the picture itself (scripts/gen-portal-icons.mjs), so it
+// stands in the first paint of every page with no request, and its size is fixed. It says nothing the name does not: no alt text.
+const LOGO = html`<img class="mark" src="data:${MARK.type};base64,${MARK.b64}" width="40" height="40" alt="" decoding="sync">`;
 const ICON = {
   coverage: html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4.5" y="3.5" width="15" height="17" rx="2.5"/><path d="M8 8h8M8 12h8M8 16h4.5"/></svg>`,
   aux: html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5 20.5 8 12 12.5 3.5 8z"/><path d="M3.5 12.2 12 16.7l8.5-4.5M3.5 16.4 12 20.9l8.5-4.5"/></svg>`,
