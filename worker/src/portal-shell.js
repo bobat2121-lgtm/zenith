@@ -1034,9 +1034,13 @@ export const PAGE_JS = Object.freeze({
       Array.prototype.forEach.call(ncol.children, function (n) { if (n.matches("p:not(.line-note)") && n.querySelector(":scope > a.loadmore")) nPager = n; });
       add.forEach(function (n) { col.insertBefore(D.adoptNode(n), pager); });
       if (nPager) pager.replaceWith(D.adoptNode(nPager)); else pager.remove();
-      var tile = D.querySelector(".rail .kpis"), nTile = nd.querySelector(".rail .kpis");
+`,
+  // the pager goes on: the page's counts follow the longer list (D the page, nd the fetched one; portal-look.js has its own)
+  counts: `      var tile = D.querySelector(".rail .kpis"), nTile = nd.querySelector(".rail .kpis");
       if (tile && nTile) tile.closest(".panel").replaceWith(D.adoptNode(nTile.closest(".panel")));
-      add.forEach(function (n) {
+`,
+  // the pager's end: the new cards get their parts, and the page keeps its place
+  pagerEnd: `      add.forEach(function (n) {
         if (!n.matches("article.card")) return;
         var ic = n.querySelector(":scope > .ic");
         if (ic) gradeCard(ic);
@@ -1114,7 +1118,7 @@ export const PAGE_JS = Object.freeze({
   });
 })();`,
 });
-const SCRIPT = PAGE_JS.open + PAGE_JS.grade + PAGE_JS.logos + PAGE_JS.nextup + PAGE_JS.tabs + PAGE_JS.pager + PAGE_JS.close + PAGE_JS.push;
+const SCRIPT = PAGE_JS.open + PAGE_JS.grade + PAGE_JS.logos + PAGE_JS.nextup + PAGE_JS.tabs + PAGE_JS.pager + PAGE_JS.counts + PAGE_JS.pagerEnd + PAGE_JS.close + PAGE_JS.push;
 
 // The Ask tab (page({ ask: true }), ASK on): it takes Search's place in the phone tab bar, and Search leads the More list.
 export const ASK_LINK = Object.freeze(["ask", "Add news", "/p/ask"]);

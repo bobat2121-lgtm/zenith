@@ -30,6 +30,8 @@ const SIZES = `:root{--rail:0px;--gut:8px;--pad:14px;--safe:env(safe-area-inset-
 
 export const BASE_STYLE = `${FONT_CSS}
 ${COLORS}${SIZES}*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+/* a jump to a card, and the keyboard, stop clear of the bars that stay (Coverage and Auxiliary; Add news has its own) */
+html:has(.modes){scroll-padding:calc(var(--safe) + var(--bar) + 8px) 0 calc(var(--dock) + 8px)}
 html{background:var(--bg);-webkit-text-size-adjust:100%;scrollbar-color:var(--line2) var(--bg)}
 body{margin:0;min-height:100%;color:var(--text);font:400 15px/1.45 var(--f-ui);font-feature-settings:'cv11','ss03';-webkit-font-smoothing:antialiased;overflow-x:hidden}
 a{color:inherit;text-decoration:underline;text-decoration-thickness:1px;text-decoration-color:var(--under);text-underline-offset:3px}a:hover{text-decoration-color:var(--text)}
@@ -41,7 +43,7 @@ button,input,select,textarea{font:inherit;color:inherit}button{cursor:pointer}[h
 .app::before{content:"";position:fixed;z-index:6;top:0;left:0;right:0;height:var(--safe);background:var(--bg);opacity:0;pointer-events:none}.stuck .app::before{opacity:1}
 
 /* logo, name, date, search */
-.mhead{position:relative;height:calc(46px + var(--safe));padding:calc(var(--safe) + 8px) 22px 0}
+.mhead{position:relative;min-height:calc(46px + var(--safe));padding:calc(var(--safe) + 8px) 22px 0}
 .brand{display:inline-grid;grid-template-columns:30px auto;gap:0 11px;color:var(--text);text-decoration:none}
 .brand svg{width:30px;height:30px;grid-row:span 2;align-self:center}
 .brand circle:last-child{fill:var(--sun);stroke:var(--sun-line)}.brand stop:first-child{stop-color:var(--sun-in)}.brand stop:last-child{stop-color:var(--sun-out)}
@@ -57,10 +59,10 @@ h1{font:680 33px/38px var(--f-head);letter-spacing:-.026em;margin:2px 14px 0;pad
 .modes{position:sticky;top:var(--safe);z-index:5;display:grid;grid-auto-flow:column;grid-auto-columns:1fr;height:var(--bar);margin:0 calc(var(--gut)*-1);padding:5px var(--gut) 9px}
 .modes::before{content:"";position:absolute;inset:0;background:var(--bg);box-shadow:inset 0 -1px 0 var(--line);opacity:0;z-index:-2}.stuck .modes::before,html:not(.js) .modes::before{opacity:1}
 .modes::after{content:"";position:absolute;inset:5px var(--gut) 9px;border-radius:13px;background:var(--raised);box-shadow:inset 0 0 0 1px var(--line2);z-index:-1}
-.modes a{display:flex;align-items:center;justify-content:center;gap:7px;margin:4px 0;border-radius:9.5px;font:640 17px/1 var(--f-head);letter-spacing:-.006em;color:var(--text2);text-decoration:none;white-space:nowrap;transition:color .18s,background .18s}
-.modes a:first-child{margin-left:4px}.modes a:last-child{margin-right:4px}
+.modes a{position:relative;display:flex;align-items:center;justify-content:center;gap:7px;margin:4px 0;border-radius:9.5px;font:640 17px/1 var(--f-head);letter-spacing:-.006em;color:var(--text2);text-decoration:none;white-space:nowrap;transition:color .18s,background .18s}
+.modes a::after{content:"";position:absolute;inset:-4px 0}.modes a:first-child{margin-left:4px}.modes a:last-child{margin-right:4px}
 .modes a:hover{color:var(--text)}.modes a[aria-current]{color:var(--on-red);font-weight:700;background:var(--red)}
-.modes i{font:500 13.5px/1 var(--f-ui);font-style:normal;font-variant-numeric:tabular-nums}
+.modes i{margin-top:2.5px;font:500 13.5px/1 var(--f-ui);font-style:normal;font-variant-numeric:tabular-nums}
 .col{min-width:0}.rail{display:none}
 
 /* headings, plain words, lists */
@@ -135,7 +137,7 @@ label{color:var(--text2);font-size:13.5px;font-weight:560}
 .tabs{position:fixed;z-index:8;left:0;right:0;bottom:0;height:var(--dock);padding-bottom:env(safe-area-inset-bottom,0px);display:grid;grid-template-columns:repeat(auto-fit,minmax(0,1fr));grid-auto-flow:column}
 .tabs::before{content:"";position:absolute;inset:0;background:var(--bg);box-shadow:inset 0 1px 0 var(--line)}
 .tabs>a,.tabs summary{position:relative;min-height:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;height:72px;padding-bottom:4px;font-size:12px;font-weight:560;color:var(--text3);text-decoration:none;touch-action:manipulation;transition:color .15s}
-.tabs svg{width:22px;height:22px}.tabs>a:hover,.tabs>[aria-current],.tabs summary:hover,.tabs summary[aria-current]{color:var(--text)}
+.tabs svg{width:22px;height:22px}.tabs>a:hover,.tabs>[aria-current],.tabs summary:hover,.tabs summary[aria-current],.tabs [open]>summary{color:var(--text)}
 .tabs>a::after,.tabs summary::after{content:"";position:absolute;top:1px;left:50%;width:26px;height:2.5px;margin-left:-13px;background:linear-gradient(90deg,var(--red),var(--ember));opacity:0}
 .tabs>[aria-current]::after,.tabs summary[aria-current]::after{opacity:1}
 .toast{position:fixed;z-index:12;left:50%;bottom:calc(var(--dock) + 14px);width:max-content;max-width:calc(100vw - 32px);padding:12px 17px;border-radius:9px;background:var(--raised);box-shadow:0 0 0 1px var(--line2);font-weight:560;font-size:14px;line-height:1.35;opacity:0;transform:translate(-50%,8px);pointer-events:none;transition:.2s}
@@ -149,7 +151,7 @@ label{color:var(--text2);font-size:13.5px;font-weight:560}
 @media (min-width:1120px){
 :root{--rail:200px;--gut:0px;--pad:22px;--dock:0px}
 .app{padding-left:calc(var(--rail) + 24px)}.bare .app{padding-left:0}
-.mhead{position:fixed;z-index:8;left:26px;top:24px;padding:0;height:auto}.bare .mhead{position:relative;left:0;top:0;padding:40px 22px 14px}.brand b{font-size:19px}.brand .eyebrow{margin-top:2px}.find{display:none}
+.mhead{position:fixed;z-index:8;left:26px;top:24px;padding:0;min-height:0}.bare .mhead{position:relative;left:0;top:0;padding:40px 22px 14px}.brand b{font-size:19px}.brand .eyebrow{margin-top:2px}.find{display:none}
 main{display:grid;grid-template-columns:min(880px,66.5%) minmax(0,1fr);padding-bottom:32px}.bare main{display:block}
 .phead{position:sticky;top:0;z-index:5;display:flex;align-items:center;min-height:68px;padding-left:22px}
 .phead::before{content:"";position:absolute;inset:0;background:var(--bg);opacity:0}.stuck .phead::before{opacity:1;box-shadow:inset 0 -1px 0 var(--line)}.phead.plain{position:relative;padding-top:12px;padding-bottom:12px}.phead.plain::before{display:none}

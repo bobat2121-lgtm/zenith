@@ -120,7 +120,7 @@ html:has(.ask){--kb:0px;scroll-padding:128px 0 calc(var(--dock) + 84px)}main:has
 .chip i{flex:none;display:grid;place-items:center;width:34px;height:34px;border-radius:8px;background:var(--raised);font:680 15px/1 var(--f-head);color:var(--text)}.chip>span{flex:1;min-width:0;display:flex;flex-direction:column;font-size:14.5px;line-height:1.3;color:var(--text)}.chip b{font-weight:600;text-wrap:pretty;overflow-wrap:anywhere}.chip small{font-size:12.5px;line-height:1.3;color:var(--text2)}
 .ask .ans{position:relative;margin-top:0;margin-bottom:14px}.ask>.ans{margin-left:var(--in)}.ans::before,.talk .lines::before{content:"";position:absolute;left:calc(6px - var(--in));top:8px;width:8px;height:8px;border-radius:50%;background:var(--text3)}.ans.me::before{background:var(--red)}
 .ans>b{display:block;font:660 17.5px/1.28 var(--f-head);letter-spacing:-.012em;overflow-wrap:anywhere;text-wrap:balance}.ans p{margin:2px 0 0;font-size:14.5px;line-height:1.42;color:var(--text2);overflow-wrap:anywhere;text-wrap:pretty}
-.talk>.hint{margin-top:10px}.talk .hint a{display:inline-block;padding:13px 4px;margin:-13px 0;font-weight:600;color:var(--text)}.talk .card{margin-bottom:14px}
+.talk>.hint{margin-top:10px}.talk .hint a{display:inline-block;padding:13px 4px;margin:-13px 0;font-weight:600;color:var(--text)}.talk .card{margin-bottom:14px}.talk>.card:has(>.ic){width:auto}
 .talk .panel{margin-bottom:0;padding:0;background:none;box-shadow:none}.lines{position:relative;list-style:none;margin:0;padding:0}.lines>li{display:grid;grid-template-columns:76px minmax(0,1fr);gap:0 8px;align-items:baseline;margin:0;padding:5px 0}
 .ask .k{font-size:13.5px;color:var(--text3)}.ask .w{min-width:0;font-size:14.5px;line-height:1.46;color:var(--text2);overflow-wrap:anywhere;text-wrap:pretty}.ask .w b{font-weight:600;color:var(--text)}
 
@@ -311,7 +311,8 @@ export const ADD_JS = String.raw`
 
   // The foot of the talk stays where it is while the box grows, for a reader who is there.
   window.addEventListener("scroll", function () { low = bottom() < 60; }, { passive: true });
-  if (window.ResizeObserver) new ResizeObserver(function () { if (low) down(); }).observe(box);
+  var tall = 0; // the box's height, so that its first report, which is no change, moves nothing
+  if (window.ResizeObserver) new ResizeObserver(function () { if (box.offsetHeight === tall) return; tall = box.offsetHeight; if (low) down(); }).observe(box);
   var v = window.visualViewport, kb = 0;
   if (v) {
     var stand = function () {
@@ -328,6 +329,7 @@ export const ADD_JS = String.raw`
     take(true); used(ready() || Boolean(words.value.trim()) || Boolean(err.textContent)); draw();
   };
   begin();
+  tall = box.offsetHeight;
   window.addEventListener("pageshow", begin);
   var nav = window.performance && performance.getEntriesByType ? performance.getEntriesByType("navigation")[0] : null;
   if (!nav || nav.type === "navigate") {

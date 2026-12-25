@@ -72,7 +72,7 @@ test("tags, names it reaches, copies and the lines of the card stand in their pl
   const c = card({ headline_tag: "8-K", read_source: 0 }, { extra, copies: html`<details class="dups"><summary>+2 copies</summary></details>`, under: html`<p class="meta">Matched</p>` });
   const foot = c.slice(c.indexOf('<div class="foot">'), c.indexOf('<button type="button" class="gbtn"'));
   assert.equal(text(foot.replace(/<\/span>|<\/summary>/g, " ")), "8-K Order Your pick event Mar 24 Source not read TSTB + TSTC − +2 copies");
-  assert.ok(c.indexOf("Matched") < c.indexOf('<div class="btm">'));
+  assert.match(c, /<p class="meta">Matched<\/p>\s*<div class="btm">/, "the lines handed over stand before the tags");
   assert.deepEqual(extra.badges.length, 4, "the caller's list is left alone");
 });
 
@@ -97,7 +97,7 @@ test("Remove stands inside the opened card, and only when it is on", () => {
 });
 
 test("the script parses with the parts it stands on, and finds what the card has", () => {
-  assert.doesNotThrow(() => new Function(PAGE_JS.open + PAGE_JS.grade + PAGE_JS.logos + PAGE_JS.nextup + PAGE_JS.tabs + PAGE_JS.pager + CARDS_JS + PAGE_JS.close));
+  assert.doesNotThrow(() => new Function(PAGE_JS.open + PAGE_JS.grade + PAGE_JS.logos + PAGE_JS.nextup + PAGE_JS.tabs + PAGE_JS.pager + PAGE_JS.counts + PAGE_JS.pagerEnd + CARDS_JS + PAGE_JS.close));
   const c = card({ owner_score: 80 });
   for (const cls of ["gbtn", "gp", "both", "shut", "status", "score", "n", "w", "you", "btm", "foot"]) assert.match(c, new RegExp(`class="${cls}"`), cls);
   // A finger that goes up or down over the scale scrolls the page, on every scale.

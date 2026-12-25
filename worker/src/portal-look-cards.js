@@ -78,13 +78,13 @@ export const CARDS_STYLE = `
 .ic>.meta{margin:7px 0 0}.ic>.meta a{display:inline-block;padding:6px 0;margin:-6px 0}
 .btm{position:relative}.wt{position:relative;margin:7px 0 0;padding-left:18px;font-size:14px;line-height:1.35;font-weight:500;color:var(--text)}.wt::before{content:"";position:absolute;left:2px;top:6px;width:7px;height:7px;border-radius:50%;background:var(--zc)}
 .foot{display:flex;flex-wrap:wrap;align-items:center;gap:5px 12px;min-height:33px;margin-top:1px;padding:7px 40px 7px 0;font-size:13px;line-height:19px}
-.foot :is(.tag,.badge){display:inline;min-height:0;color:var(--text3);white-space:normal;overflow-wrap:anywhere}.foot :is(.badge,.when){color:var(--text2)}
+.foot :is(.tag,.badge){display:inline;font-size:inherit;min-height:0;color:var(--text3);white-space:normal;overflow-wrap:anywhere}.foot :is(.badge,.when){color:var(--text2)}
 .to{display:inline-flex;align-items:center;gap:4px;font-weight:560;color:var(--text2);white-space:nowrap}.to svg{width:12px;height:9px}
 .gbtn{position:absolute;right:-14px;bottom:-5px;width:50px;height:46px;display:grid;place-items:center;padding:0;border:0;background:none;color:var(--text2)}.gbtn:hover{color:var(--text)}.gbtn svg,.shut svg{width:12px;height:12px;transition:transform .3s}.ic.open .gbtn svg,.shut svg{transform:rotate(180deg)}.gbtn:focus-visible{outline-offset:-6px;border-radius:12px}
 /* the copies of a story: a word among the tags, their list under them */
 .dups,.copies{color:var(--text2);font-size:13px}.foot :is(.dups,.copies)>summary{position:relative;display:inline;min-height:0;font-weight:400;color:var(--text2)}.foot :is(.dups,.copies)>summary::before{content:"";position:absolute;inset:-13px -8px}.foot :is(.dups,.copies)>summary:hover{color:var(--text);text-decoration:underline;text-decoration-color:var(--under);text-underline-offset:3px}.foot :is(.dups,.copies)>summary::after{display:none}
 .foot :is(.dups,.copies)[open]{flex:1 0 100%;margin-right:-40px}.foot:has(>[open])~.gbtn{bottom:auto;top:-6px}
-.dups ul,.copies ul{list-style:none;margin:5px 0 4px;padding:0}.col .dups li,.col .copies li{margin:0;padding:8px 0;border-top:1px solid var(--line);font-size:13.5px;line-height:1.42;color:var(--text3)}.dups li a,.copies li a{color:var(--body)}.dups .meta,.copies .meta{margin:0 0 4px}
+.dups ul,.copies ul{list-style:none;margin:5px 0 4px;padding:0}.col .dups li,.col .copies li{margin:0;padding:8px 0;border-top:1px solid var(--line);font-size:13.5px;line-height:1.42;color:var(--text3)}.dups li a,.copies li a{position:relative;padding:8px 0;color:var(--body)}.dups .meta,.copies .meta{margin:0 0 4px}
 /* the opened story: today's scale, part for part. --zc is the zone's colour */
 .js .gp{display:grid;grid-template-rows:0fr;transition:grid-template-rows .36s var(--ease)}.js .ic.open .gp{grid-template-rows:1fr}
 .js .gp>.gpi{overflow:hidden;min-height:0;visibility:hidden;padding-top:0;padding-bottom:0;transition:visibility .36s,padding .36s var(--ease)}.js .ic.open .gp>.gpi{visibility:visible;padding:14px 12px 12px}.js .ic.open .gp{margin-top:3px}
@@ -112,7 +112,8 @@ export const CARDS_STYLE = `
 .shut{display:none;align-items:center;justify-content:center;gap:9px;width:100%;height:48px;margin:0;padding:0;border:0;border-top:1px solid var(--line);background:none;font-weight:600;font-size:14.5px;color:var(--text2)}.ic.open>.shut{display:flex;margin-top:12px}.ic.open>:is(.status:not(:empty),.rm)+.shut{margin-top:4px}.shut:hover{color:var(--text)}
 /* a short list of its own keeps the cards' gaps */
 .second>.dups{margin:0 0 9px;padding:2px 14px;border-radius:11px;background:var(--card);box-shadow:inset 0 0 0 1px var(--line)}.second>.dups ul{margin:0}.second>.dups li:first-child{border-top:0}.second>.dups b{font:640 15px/1 var(--f-head);color:var(--text)}
-@media (max-width:1119px){.sl .zn.sm,.sl .num.near{visibility:hidden}.act .lnk.rs{display:none}}
+/* a finger: one line of headline is a full target too, as it is the only way to the article */
+@media (max-width:1119px){.hl a{position:relative}.hl a::after{content:"";position:absolute;inset:-9px 0}.sl .zn.sm,.sl .num.near{visibility:hidden}.act .lnk.rs{display:none}}
 @media (max-width:374px){.gpi .ro{gap:9px}.ro .v{min-width:48px}.zone{padding:0 9px}.sl .zn{letter-spacing:.02em}}
 @media (min-width:1120px){
 .ic{--hs:19px;--ns:34px;position:relative}.ic.z-lead{--hs:28px;--ns:50px}.ic.z-digest{--hs:22px;--ns:41px}.ic:is(.z-reject,.z-data,.z-duplicate,.z-covered){--hs:18px;--ns:29px}

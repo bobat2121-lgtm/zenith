@@ -8,13 +8,13 @@ import vm from "node:vm";
 import { readFileSync, readdirSync } from "node:fs";
 import { hookJsonImports } from "./helpers/worker-env.js";
 import { loadWorkerModule } from "./helpers/portal.js";
-import { NOW, lookSite } from "./helpers/look-site.js";
+import { NOW, T1, lookSite } from "./helpers/look-site.js";
 
 hookJsonImports();
 const { worker } = await loadWorkerModule();
 const { lookOn } = await import("../worker/src/look-mode.js");
 const { page } = await import("../worker/src/portal-shell.js");
-const { lookPage, pageFor } = await import("../worker/src/portal-look.js");
+const { lookPage, pageFor, COUNTS_JS } = await import("../worker/src/portal-look.js");
 const { html } = await import("../worker/src/portal-html.js");
 const { COLORS, BASE_STYLE, LOOK_BG } = await import("../worker/src/portal-look-base.js");
 const { DOTS_JS } = await import("../worker/src/portal-look-dots.js");
@@ -179,6 +179,48 @@ test("the count beside the current list stands only while the whole list is on t
     assert.match(text, new RegExp(`aria-current="page">For You<i>${cards}</i></a>`));
     assert.match(text, />Latest<\/a>/, "the other list's number is not known here");
   } finally { mock.timers.reset(); }
+});
+
+test("Load more: the rail's numbers and the list's own number follow the longer list", async () => {
+  mock.timers.enable({ apis: ["Date"], now: NOW });
+  try {
+    const { text } = await lookSite(worker, { LOOK: "on" }).get("/p/coverage");
+    // What the script looks for is what the page draws, and the older page's tile is not looked for.
+    assert.match(text, /<aside class="rail"[^>]*><div class="sum"[^>]*><span class="z-lead"><b>\d+<\/b> Lead/);
+    assert.ok(text.includes(COUNTS_JS) && !text.includes(".rail .kpis"));
+  } finally { mock.timers.reset(); }
+  const run = (page, next) => {
+    const did = [];
+    const node = (name, more = {}) => ({ name, replaceWith: (n) => did.push(`${name} -> ${n.name}`), appendChild: (n) => did.push(`${name} + ${n.name}`), querySelector: () => null, ...more });
+    const doc = (set) => ({ querySelector: (s) => (set[s] ? node(set[s]) : null), adoptNode: (n) => n });
+    new Function("D", "nd", COUNTS_JS)(doc(page), doc(next));
+    return did;
+  };
+  const sum = ".rail .sum", mode = ".modes [aria-current]", all = `${mode} i`;
+  assert.deepEqual(run({ [sum]: "old", [mode]: "For You" }, { [sum]: "new" }), ["old -> new"], "more to come: no number beside the list");
+  assert.deepEqual(run({ [sum]: "old", [mode]: "For You" }, { [sum]: "new", [all]: "74" }), ["old -> new", "For You + 74"], "the whole list");
+  assert.deepEqual(run({}, {}), [], "a page without either");
+});
+
+test("a jump to a card stops clear of the bar that stays over it", () => {
+  assert.match(BASE_STYLE, /html:has\(\.modes\)\{scroll-padding:calc\(var\(--safe\) \+ var\(--bar\)/);
+});
+
+frozen("the lines a page hangs on a card stand in the card: Search's two and Today's (a company page's: holdings.test.js)", async () => {
+  const s = lookSite(worker, { LOOK: "on", FULL_WHY: "on", LEDGER_TODAY: "links" }), db = s.env.DB.db;
+  const cardOf = (t, id) => all(markup(t), /(<article class="card(?! earn-card)[\s\S]*?<\/article>)/g).find((c) => c.includes(`id="i${id}"`)) || "";
+  const at = new Date(NOW - 3_600_000).toISOString(), add = (sql, ...a) => Number(db.prepare(sql).run(...a).lastInsertRowid);
+  const id = add(`INSERT INTO items (nm_rowid, source_key, ticker, role, url, title, published, category, nm_first_seen, nm_notified, ingested_at, state, attempts)
+    VALUES (990001, 'syn_press', ?, NULL, 'https://news.example.com/z/1', 'Testco paints a made-up lighthouse', ?, NULL, ?, 1, ?, 'pending', 0)`, T1, at, at, at);
+  const g = add(`INSERT INTO grades (item_id, ticker, run_id, rubric_version, model, score, band, why, note_hook, event_type, read_source, confidence, flags, dup_of, graded_at)
+    VALUES (?, ?, 'syn-run', 'r-test', 'm', 72, 'digest', ?, NULL, 'order', 1, 0.8, '[]', NULL, ?)`, id, T1, `Synthetic: ${"a long made-up reason ".repeat(20)}`, at);
+  db.prepare("UPDATE items SET state = 'graded', grade_id = ? WHERE id = ?").run(g, id);
+  // Search: the words that matched, and the way to a note that is cut there.
+  const found = cardOf((await s.get("/p/search?q=lighthouse")).text, id);
+  assert.match(found, /<p class="meta snip">Matched in the title: [^\n]*<mark>lighthouse<\/mark>/);
+  assert.ok(found.includes(`<a href="/p/item?kind=coverage&amp;id=${id}">Full note on the item page</a>`));
+  // Today: the way to the record.
+  assert.ok(cardOf((await s.get("/p/today")).text, id).includes(`<a href="/p/item?kind=coverage&amp;id=${id}">Grade history for this item</a>`));
 });
 
 test("colours stand in one place, and every variable a part uses is defined", () => {

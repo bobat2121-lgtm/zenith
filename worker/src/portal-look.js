@@ -25,10 +25,15 @@ const EDGE_JS = `
   window.addEventListener("scroll", edge, { passive: true });
   edge();
 `;
+// Load more: the rail's numbers, and the one beside the list's name once the whole list is on the page (in place of PAGE_JS.counts).
+export const COUNTS_JS = `      var sum = D.querySelector(".rail .sum"), nSum = nd.querySelector(".rail .sum"), all = nd.querySelector(".modes [aria-current] i"), mode = D.querySelector(".modes [aria-current]");
+      if (sum && nSum) sum.replaceWith(D.adoptNode(nSum));
+      if (all && mode && !mode.querySelector("i")) mode.appendChild(D.adoptNode(all));
+`;
 const LOOK_STYLE = BASE_STYLE + CARDS_STYLE + TOP_STYLE + MORE_STYLE;
 // One function, in this order: the page's own parts first (portal-shell.js PAGE_JS), then each part of the look.
 const ADD_SCRIPT = ADD_JS;
-const LOOK_SCRIPT = PAGE_JS.open + PAGE_JS.grade + PAGE_JS.logos + PAGE_JS.nextup + PAGE_JS.tabs + PAGE_JS.pager + EDGE_JS + MORE_JS + CARDS_JS + TOP_JS + DOTS_JS + PAGE_JS.close;
+const LOOK_SCRIPT = PAGE_JS.open + PAGE_JS.grade + PAGE_JS.logos + PAGE_JS.nextup + PAGE_JS.tabs + PAGE_JS.pager + COUNTS_JS + PAGE_JS.pagerEnd + EDGE_JS + MORE_JS + CARDS_JS + TOP_JS + DOTS_JS + PAGE_JS.close;
 // A page with no places (sign in, a message, an error) needs only the ground.
 const BARE_SCRIPT = `
 (function () {
