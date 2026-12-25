@@ -23,7 +23,7 @@
 // the covered tickers before every statement, so the 150-card cap, the quiet list, the queue line and the calendar
 // are that segment's own; chips under the range switch segments. All (no parameter) is the page as it was, with
 // the chips added only when SEGMENT_FILTER is "on".
-import { html, parseRange, rangeControl, tickerHref } from "./portal-html.js";
+import { html, parseRange, rangeControl, tickerHref, decoded } from "./portal-html.js";
 import { cardFor } from "./portal-look-cards.js";
 import { denied } from "./portal-stub.js";
 import { HELD_SQL, universeSql, movedOffSql } from "./lib.js";
@@ -130,7 +130,7 @@ function dupsBlock(f, id, now) {
   const line = (d) => {
     const seen = Date.parse(d.first_seen || "");
     const facts = [d.source_key || "", Number.isFinite(seen) ? `${fmtAge(now - seen)} ago` : "", d.alone ? "also shown on its own" : ""].filter(Boolean);
-    return html`<li><a href="${`/p/item?kind=coverage&id=${Number(d.item_id)}`}">${d.title || "(untitled)"}</a>${facts.length ? ` · ${facts.join(" · ")}` : ""}</li>`;
+    return html`<li><a href="${`/p/item?kind=coverage&id=${Number(d.item_id)}`}">${decoded(d.title || "(untitled)")}</a>${facts.length ? ` · ${facts.join(" · ")}` : ""}</li>`;
   };
   return html`<details class="dups"><summary>${plural(f.n, "duplicate")} of this card</summary><ul class="names">${f.items.map(line)}</ul>${
     f.more ? html`<p class="meta">${f.n - f.items.length} more on <a href="${`/p/item?kind=coverage&id=${Number(id)}`}">this item's page</a>.</p>` : ""}</details>`;

@@ -25,9 +25,9 @@ const EDGE_JS = `
   window.addEventListener("scroll", edge, { passive: true });
   edge();
 `;
-// Load more: the rail's numbers, and the one beside the list's name once the whole list is on the page (in place of PAGE_JS.counts).
-export const COUNTS_JS = `      var sum = D.querySelector(".rail .sum"), nSum = nd.querySelector(".rail .sum"), all = nd.querySelector(".modes [aria-current] i"), mode = D.querySelector(".modes [aria-current]");
-      if (sum && nSum) sum.replaceWith(D.adoptNode(nSum));
+// Load more: the rail's numbers (sums, portal-look-cards.js, counts the cards now on the page), and the one beside the list's name once the whole list is on the page (in place of PAGE_JS.counts).
+export const COUNTS_JS = `      var all = nd.querySelector(".modes [aria-current] i"), mode = D.querySelector(".modes [aria-current]");
+      sums();
       if (all && mode && !mode.querySelector("i")) mode.appendChild(D.adoptNode(all));
 `;
 const LOOK_STYLE = BASE_STYLE + CARDS_STYLE + TOP_STYLE + MORE_STYLE;

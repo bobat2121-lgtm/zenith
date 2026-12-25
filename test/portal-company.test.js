@@ -431,10 +431,12 @@ test("E27 and the header: name, window links 7/14/30, Full calendar, Search this
     assert.doesNotMatch(b.text, /&lt;x&gt;|<x>/, `${q}: the raw query is never echoed`);
   }
   // The filled counts the exit test reads are on the page.
-  const f = /<p class="meta filled" data-filled="(\d+)" data-filled-no-reject="(\d+)" data-filled-lenient="(\d+)">/.exec(m);
+  const f = /<p class="quiet" data-new="\d+" data-filled="(\d+)" data-filled-no-reject="(\d+)" data-filled-lenient="(\d+)">/.exec(m);
   assert.ok(f);
   const d = await company.companyData(env, SHAPE, { now: NOW });
   assert.deepEqual(f.slice(1).map(Number), [d.filled_count, d.filled_excluding_reject_count, d.filled_lenient_count]);
+  // As data only: nothing on the page says how many sections are filled.
+  assert.doesNotMatch(m.replace(/<[^>]+>/g, " "), /filled|counted/);
 });
 
 test("the all-quiet line comes first; source health shows failing channels with redacted errors clipped to 80", async () => {
@@ -443,7 +445,7 @@ test("the all-quiet line comes first; source health shows failing channels with 
   await allOk(news, SHAPE);
   let r = await open({ ...env, NEWS: news }, page(SHAPE));
   const m = main(r.text);
-  const quiet = /<p class="quiet" data-new="0">([^<]*)<\/p>/.exec(m);
+  const quiet = /<p class="quiet" data-new="0"[^>]*>([^<]*)<\/p>/.exec(m);
   assert.ok(quiet, "the quiet line");
   assert.ok(quiet[1].startsWith(`All quiet for ${SHAPE} in the last 24 hours. Checked:`), quiet[1]);
   assert.ok(m.indexOf('<p class="quiet"') < m.indexOf("<section"), "before the sections");

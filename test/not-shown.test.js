@@ -8,7 +8,7 @@
 //         recorded SQL (no extra statement); the grader routes are the same under every value.
 //   NS-2: on: each JSON answer deep-equals off minus not_shown (Search: its cost counts the extra
 //         statements); each page equals off minus the one "Not shown here" line.
-//   NS-3: Company causes and the archive link; the count cap; the line follows the filled counts.
+//   NS-3: Company causes and the archive link; the count cap; the line follows the quiet line.
 //   NS-4: Search causes (literals and the fragment over 60 mutes), every match shown or counted,
 //         links per scope and pipeline; the line follows the matches count.
 //   NS-5: fail-open: a failed count gives not_shown null, "count unavailable", the rest equal.
@@ -270,10 +270,10 @@ const BASE = {
   "/v1/company?ticker=TST&days=7": { body: "200 9a3bacc30369dc5c5e4fe59f1e500e9fc15ddcfb85da7ee7fbefd3d529f202ee", sql: "2101d8449cb5cecc2f84e80628f3de20b81dbd1dae3216864979036eb01794dd" },
   "/v1/company?ticker=TST&section=own": { body: "200 44bf06cfa72a402457e6383ac666cd11a4a712b669f78e02d4363d624d8d63ff", sql: "2101d8449cb5cecc2f84e80628f3de20b81dbd1dae3216864979036eb01794dd" },
   "/v1/company?ticker=TS2": { body: "200 5879dd212471cc79a70f7bbf7d2e24f98722cec0ea2efea88f3f8633adadd712", sql: "753b22e592fd1a0f3f50911a36436757d0d70642d23bbf0b274333e1db604c7b" },
-  "/p/c/TST": { body: "200 ca0681360267b57ec1e0e2101c5fb81f3ac69b7db87031d8aca4f5ec71240c87", sql: "d636a3124801fc30b67e2a2dfe6c03ac46e678c502c7092fccff5bce7348f581" },
-  "/p/c/TST?days=7": { body: "200 2911e39661973239115722bcb0bc716b60c87fd1734c0e3db3e6dd137ad9cff9", sql: "d636a3124801fc30b67e2a2dfe6c03ac46e678c502c7092fccff5bce7348f581" },
-  "/p/c/TST?section=own": { body: "200 acfc01002ef0fbc75b8b5779bd132a599a7a0f23a6e4b26270179bc6cf193f87", sql: "d636a3124801fc30b67e2a2dfe6c03ac46e678c502c7092fccff5bce7348f581" },
-  "/p/c/TS2": { body: "200 e4878fcf91d4dc67537661dadf9a1b6d2765c552715e2a96893bc31754f89ffc", sql: "100cc91ca2eccde99f550ff4b87ca58c57e8d60771cc038ddcc59b95d8b83cc9" },
+  "/p/c/TST": { body: "200 fe657cc40d470400263ea357f3e494ea450be3a2161540ae1b7c507889e654ca", sql: "d636a3124801fc30b67e2a2dfe6c03ac46e678c502c7092fccff5bce7348f581" },
+  "/p/c/TST?days=7": { body: "200 0666c047151348ee472b0e528399314c0c6cbfe0ab288ef5c2c47a95c037032e", sql: "d636a3124801fc30b67e2a2dfe6c03ac46e678c502c7092fccff5bce7348f581" },
+  "/p/c/TST?section=own": { body: "200 5226c62da4d86d1a11d778c204e5406c50a9254a175e6aae21b808acef55d6d4", sql: "d636a3124801fc30b67e2a2dfe6c03ac46e678c502c7092fccff5bce7348f581" },
+  "/p/c/TS2": { body: "200 28480c14ae1ed33ad1d1b16e01c5e714bc1ec71a66d5e5ecadbab4f1254deebc", sql: "100cc91ca2eccde99f550ff4b87ca58c57e8d60771cc038ddcc59b95d8b83cc9" },
   "/v1/search?q=widget": { body: "200 fbfb2f3516d1438ecfff16fdac02ba4b77bc864327b08d309d827c0b9242a9d8", sql: "f9dcea4f18a2c16add97229c38c7b80b7a23e5b799001e5d2491fb4b37695127" },
   "/v1/search?q=widget&sort=newest": { body: "200 beb585789d240f831f1dfd88160af4467cd47de69a8350a252c4f4819d4e216d", sql: "d93c516d0478425fc0a876ec4489b553f2510964bb6ef252a267a4a2fac54527" },
   "/v1/search?q=widget&sort=newest&limit=3": { body: "200 3747556e7d240203dcc11cf4c85fc708583fcd44c3afde48695b6cc0e64bfc4f", sql: "d93c516d0478425fc0a876ec4489b553f2510964bb6ef252a267a4a2fac54527" },
@@ -418,8 +418,8 @@ test("NS-3: Company counts each cause once and links the archive from the window
   // The muted source's ungraded row (mutedU) is waiting, state pending, so it is not called "left out at intake".
   assert.match(line, /Not shown here: 1 graded row from a muted source, 1 ungraded row from a muted source \(waiting, held or skipped\), 1 row in no section, 2 earlier grades replaced or retracted · 2 left out at intake \(skipped for a muted source or a bad link\)/);
   assert.doesNotMatch(line, /left out at intake \([^)]*from a muted source/);
-  // The line follows the filled counts.
-  assert.match(v["/p/c/TST"].body, /<p class="meta filled"[^>]*>[^<]*<\/p><p class="meta notshown"/);
+  // The line follows the quiet line, which carries the filled counts.
+  assert.match(v["/p/c/TST"].body, /<p class="quiet"[^>]*data-filled="\d+"[^>]*>[^<]*<\/p>\s*<p class="meta notshown"/);
   assert.match(line, /<a href="\/p\/archive\?ticker=TST&amp;from=2026-02-16">Every grade for TST graded on or after Mon 16 Feb in the archive<\/a>/);
   assert.match(v["/p/c/TST?days=7"].body.match(LINE)[0], /href="\/p\/archive\?ticker=TST&amp;from=2026-03-11"/);
   // The rows counted are rows the page leaves out: none of them is a card.

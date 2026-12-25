@@ -53,7 +53,7 @@ ${line ? html`<p class="why">${figures(line)}</p>` : ""}
 ${under}
 <div class="btm">${row.card_watch ? html`<p class="wt">${row.card_watch}</p>` : ""}<div class="foot">${c.tags}${
   touches.map((t) => html`<span class="to">${ARROW}${t.replace(TOUCH, "")}</span>`)}${copies}</div><button type="button" class="gbtn" aria-expanded="false" hidden>${CHEVRON}<span class="vh">${graded ? "Edit grade" : "Grade"}</span></button></div>
-${c.panel}
+${row.full_title ? html`<p class="ft">Full title: ${row.full_title}</p>` : ""}${c.panel}
 <p class="status" aria-live="polite">${markedLine(c.labelled)}</p>
 ${c.remover}<button type="button" class="shut" hidden>Close${CHEVRON}</button></div></article>`;
   };
@@ -114,6 +114,7 @@ export const CARDS_STYLE = `
 .act .go{flex:1;margin-left:4px;border-radius:12px;font-weight:700}
 .ic>.status{margin:2px 0 7px}.ic.open>.status{margin-top:9px}
 .rm summary{display:inline-flex;font-size:13.5px;font-weight:400;text-decoration:underline;text-decoration-color:var(--under);text-underline-offset:3px}.rm{margin:4px 0 0 2px}.rmq{margin:0 0 10px;font-size:14px;color:var(--text2)}.rm[open]{margin-bottom:12px}.js .ic:not(.open)>.rm{display:none}
+.ft{margin:4px 0 8px;font-size:13.5px;line-height:1.42;color:var(--text2);overflow-wrap:anywhere}.js .ic:not(.open)>.ft{display:none}
 .shut{display:none;align-items:center;justify-content:center;gap:9px;width:100%;height:48px;margin:0;padding:0;border:0;border-top:1px solid var(--line);background:none;font-weight:600;font-size:14.5px;color:var(--text2)}.ic.open>.shut{display:flex;margin-top:12px}.ic.open>:is(.status:not(:empty),.rm)+.shut{margin-top:4px}.shut:hover{color:var(--text)}
 /* a short list of its own keeps the cards' gaps */
 .second>.dups{margin:0 0 9px;padding:2px 14px;border-radius:11px;background:var(--card);box-shadow:inset 0 0 0 1px var(--line)}.second>.dups ul{margin:0}.second>.dups li:first-child{border-top:0}.second>.dups b{font:640 15px/1 var(--f-head);color:var(--text)}
@@ -143,6 +144,21 @@ export const CARDS_STYLE = `
 //   where it was aimed. One set of listeners for every scale of the page: it moves the range input, which does the rest.
 export const CARDS_JS = `
   // Cards (portal-look-cards.js).
+  // The rail's numbers are those of the cards on the page, as they stand: after a grade given here, and after Load more. The
+  // page's first ones are the same count (portal-look-top.js railBlock).
+  var sums = function () {
+    var sum = D.querySelector(".rail .sum"), n = {};
+    if (!sum || !sum.firstChild) return;
+    D.querySelectorAll("article.card > .ic").forEach(function (c) { var z = /\\bz-([a-z]+)/.exec(c.className), b = z && (z[1] === "data" ? "reject" : z[1]); n[b] = (n[b] || 0) + 1; });
+    sum.textContent = "";
+    ["Lead", "Digest", "Borderline", "Reject"].forEach(function (w) {
+      var b = w.toLowerCase(), s = el("span", "z-" + b);
+      if (!n[b]) return;
+      s.appendChild(el("b", "", String(n[b])));
+      s.appendChild(D.createTextNode(" " + w));
+      sum.appendChild(s);
+    });
+  };
   (function () {
   var smooth = reduce ? "auto" : "smooth";
   var face = function (card) {
@@ -155,6 +171,7 @@ export const CARDS_JS = `
     both.textContent = form.dataset.score === "" ? "" : "Claude " + form.dataset.score + ", ";
     both.appendChild(el("b", "", text));
     both.hidden = false;
+    sums();
   };
   var reveal = function (card) {
     var bar = D.querySelector(".tabs"), low = window.innerWidth < 1120 && bar ? bar.offsetHeight : 0;
