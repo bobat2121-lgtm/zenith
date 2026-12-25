@@ -83,18 +83,23 @@ function badges(r) {
   return b;
 }
 
-function card(r, pipeline) {
+function card(r, pipeline, look = false) {
   const aux = pipeline === "aux";
   const src = safeHref(r.url);
   const meta = [`graded ${when(r.graded_at)}`, r.rubric_version ? `rubric ${r.rubric_version}` : "", r.model ? `model ${r.model}` : "", r.source_key || ""]
     .filter((s) => typeof s === "string" && s !== "");
+  // The newer look: the headline opens the article, as on every card, and the item page is the quiet link.
+  const page = itemHref(pipeline, r.item_id);
+  const title = r.title || r.headline || "(untitled)";
+  const head = look && src ? html`<a href="${src}" target="_blank" rel="noopener noreferrer">${title}</a>` : html`<a href="${page}">${title}</a>`;
+  const other = !src ? "" : look ? html` · <a href="${page}">item page</a>` : html` · <a href="${src}" target="_blank" rel="noopener noreferrer">source</a>`;
   return html`<article class="card${aux ? " aux" : ""}" id="g${Number(r.grade_id)}">
 <div class="top"><span class="tk">${(aux ? r.entity : r.ticker) || ""}</span>${r.score === null || r.score === undefined ? "" : html`<span class="score">${r.score}</span>`}${
   r.band ? html`<span class="band">${r.band}</span>` : ""}${r.event_type ? html`<span class="ev">${r.event_type}</span>` : ""}${
   badges(r).map((b) => html`<span class="badge">${b}</span>`)}</div>
-<h3><a href="${itemHref(pipeline, r.item_id)}">${r.title || r.headline || "(untitled)"}</a></h3>
+<h3>${head}</h3>
 ${r.why ? html`<p class="why">${r.why}</p>` : ""}
-<p class="meta">${meta.join(" · ")}${src ? html` · <a href="${src}" target="_blank" rel="noopener noreferrer">source</a>` : ""}</p>
+<p class="meta">${meta.join(" · ")}${other}</p>
 </article>`;
 }
 
@@ -131,7 +136,7 @@ export async function archiveView(vctx) {
   const page = await loadArchivePage(vctx.env.DB, q, { tickers, muted: vctx.muted, universe: ledgerUniverse(vctx.who) });
   const cur = stateOf(q);
   const body = html`${controls(cur)}
-${page.rows.map((r) => card(r, q.pipeline))}
+${page.rows.map((r) => card(r, q.pipeline, vctx.look === true))}
 ${foot(page, q, cur).map((line) => html`${line}${"\n"}`)}`;
   return { title: "Archive", active: "", body };
 }

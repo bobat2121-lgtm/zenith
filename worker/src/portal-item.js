@@ -16,7 +16,8 @@
 // links are built from integers. Existing classes only; no style, no script, no table. The view
 // fails closed (403, no statement) unless vctx.auth?.ok === true, and a bad id makes no statement.
 // Imports portal-html.js, portal-stub.js, et.js, item-record.js and grade-current.js only (S18).
-import { html, itemCard, safeHref, tickerHref } from "./portal-html.js";
+import { html, safeHref, tickerHref } from "./portal-html.js";
+import { cardFor } from "./portal-look-cards.js";
 import { denied } from "./portal-stub.js";
 import { fmtEt } from "./et.js";
 import { loadItemRecord, parseItemQuery, QUOTED_LEVELS, dupFoldOn, DUP_CHECK_TEXT, fullWhyOn, moreViewOn, checksPageOn, routeNamedOn, labelRemoveOn } from "./item-record.js"; // DUP_FOLD, FULL_WHY, MORE_VIEW, CHECKS_PAGE: the switches, the guard words
@@ -111,7 +112,7 @@ function theCard(rec, ctx) {
     : { id: rec.item_id, ticker: it.ticker, grade_ticker: current?.ticker || it.ticker, title: it.title, headline: it.headline, url: it.url,
       score: current?.score, band: current?.band, event_type: current?.event_type, why: current?.why, note_hook: current?.note_hook,
       role: it.role, source_key: it.source_key, nm_first_seen: it.first_seen, read_source: current?.read_source, label: cardLabel(rec) };
-  return html`${hiddenLine(rec, true)}${itemCard(row, { kind: rec.kind, now: ctx.now, returnTo: itemHref(rec.kind, rec.item_id),
+  return html`${hiddenLine(rec, true)}${ctx.card(row, { kind: rec.kind, now: ctx.now, returnTo: itemHref(rec.kind, rec.item_id),
     extra: { badges: cardBadges(rec, current) }, grade: ctx.grade, remove: ctx.remove === true })}`;
 }
 
@@ -250,7 +251,7 @@ export async function itemView(vctx) {
   if (vctx?.auth?.ok !== true) return denied("");
   const q = parseItemQuery(vctx.url?.searchParams);
   if (!q) return NOT_FOUND;
-  const ctx = { now: vctx.now ?? Date.now(), tickers: Array.isArray(vctx.tickers) ? vctx.tickers : [], grade: vctx.grade ?? null, remove: vctx.remove === true };
+  const ctx = { now: vctx.now ?? Date.now(), tickers: Array.isArray(vctx.tickers) ? vctx.tickers : [], grade: vctx.grade ?? null, remove: vctx.remove === true, card: cardFor(vctx.look) };
   const rec = await loadItemRecord(vctx.env.DB, { kind: q.kind, id: q.id, tickers: ctx.tickers, muted: vctx.muted, wide: vctx.wide, universe: ledgerUniverse(vctx.who),
     fold: dupFoldOn(vctx.env), fullWhy: fullWhyOn(vctx.env), reads: moreViewOn(vctx.env), checks: checksPageOn(vctx.env), routeNamed: routeNamedOn(vctx.env),
     labelLive: labelRemoveOn(vctx.env) }); // DUP_FOLD, FULL_WHY, MORE_VIEW, CHECKS_PAGE, ROUTE_NAMED, LABEL_REMOVE

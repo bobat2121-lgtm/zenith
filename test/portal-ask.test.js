@@ -115,7 +115,8 @@ test("PA-2: the tab bar, More and the style", async () => {
   assert.match(home.text, /Published news only, paid sites included\. Nothing private from a company, a client or your firm\.<\/p>/);
   // Not said where it would not be true: with no search nothing more is found, and the owner's own Zenith has no other reader.
   assert.doesNotMatch(home.text, /send one article like it|The owner can read/);
-  assert.doesNotMatch(home.text, /Friday|Something else/);
+  // The date line of the header is left out: on a Friday it says so.
+  assert.doesNotMatch(home.text.replace(/class="eyebrow">[^<]*</g, ""), /Friday|Something else/);
   assert.match(home.text, /<a href="\/p\/ask" aria-current="page">/);
   assert.ok(!home.text.includes("Your requests"), "no empty list");
 });
@@ -280,7 +281,7 @@ test("PA-7: GET /v1/ask", async () => {
 
 test("PA-8: what the view reaches", async () => {
   const importsOf = (f) => [...readFileSync(new URL(f, SRC), "utf8").matchAll(/from\s+"\.\/([^"]+\.js)"/g)].map((m) => m[1]);
-  assert.deepEqual(importsOf("portal-ask.js").sort(), ["ask-mode.js", "ask-paste.js", "et.js", "portal-html.js", "portal-stub.js"]);
+  assert.deepEqual(importsOf("portal-ask.js").sort(), ["ask-mode.js", "ask-paste.js", "et.js", "portal-html.js", "portal-look-cards.js", "portal-stub.js"]);
   for (const f of ["ask-mode.js", "ask-paste.js"]) assert.deepEqual(importsOf(f), [], f);
   for (const f of readdirSync(SRC).filter((x) => /^portal.*\.js$/.test(x))) assert.ok(!importsOf(f).includes("ask.js"), f);
   assert.equal((await askView({ auth: { ok: false } })).status, 403);

@@ -27,6 +27,8 @@ import { fmtAge, etParts } from "./et.js";
 import { loadNextUp, nextUpRail, nextUpStrip } from "./portal-nextup.js";
 // Earnings summaries (EARNINGS=summarize only): the band of recent results after the Next up strip, the view's last read.
 import { earningsBand } from "./portal-earnings.js";
+import { cardFor } from "./portal-look-cards.js";
+import { topBlock, groupHead, railBlock } from "./portal-look-top.js";
 
 export const MODES = [["foryou", "For You"], ["latest", "Latest"]];
 // For You's one line on both tabs, and the name the page gives it.
@@ -208,7 +210,7 @@ async function readJson(res) {
 // The For You groups: the leading run of Leads (the feed pins recent Leads first), then the rest newest first. Latest:
 // the cards by day first seen (Today, Yesterday, Earlier). Headers only: the feed's own order is never changed.
 const BAND_SW = { lead: "z-lead", digest: "z-digest", borderline: "z-borderline", reject: "z-reject" };
-function grouped(items, mode, now, card) {
+function grouped(items, mode, now, card, look = false) {
   const out = [];
   let cur = null;
   const today = etParts(now).date;
@@ -225,7 +227,7 @@ function grouped(items, mode, now, card) {
       key = day === today ? "today" : day === yesterday ? "yesterday" : "earlier";
       head = html`<div class="group"><b>${key === "today" ? "Today" : key === "yesterday" ? "Yesterday" : "Earlier"}</b></div>`;
     }
-    if (key !== cur) { out.push({ head, lead: key === "lead" }); cur = key; }
+    if (key !== cur) { out.push({ head: look ? groupHead(key) : head, lead: key === "lead" }); cur = key; }
     out.push({ card: card(it, i), lead: key === "lead" });
   });
   return out.map((x) => x.head || x.card);
@@ -268,10 +270,10 @@ function feedView(key) {
     const { url, now } = vctx;
     const st = parseFeedState(url);
     const returnTo = hrefOf(page.path, st);
-    const modes = MODES.map(([m, label]) => html`<a href="${hrefOf(page.path, { mode: m, limit: PAGE_SIZE })}"${
-      m === st.mode ? html` aria-current="page"` : ""}>${label}</a>`);
+    const modesOf = (count) => MODES.map(([m, label]) => html`<a href="${hrefOf(page.path, { mode: m, limit: PAGE_SIZE })}"${
+      m === st.mode ? html` aria-current="page"` : ""}>${label}${m === st.mode ? count : ""}</a>`);
     // For You draws no caption line (owner, 2026-12-02); FOR_YOU_MIN still sets what the feed is asked for.
-    const head = html`<nav class="modes" aria-label="Sort">${modes}</nav>`;
+    const headOf = (count = "") => html`<nav class="modes" aria-label="Sort">${modesOf(count)}</nav>`;
     const feed = vctx.feeds && typeof vctx.feeds[page.feed] === "function" ? vctx.feeds[page.feed] : null;
     let data = null;
     try {
@@ -284,10 +286,13 @@ function feedView(key) {
     const nu = await loadNextUp(vctx, page.kind).catch(() => null);
     const strip = nu ? nextUpStrip(nu, { now }) : null;
     const band = await earningsBand(vctx, { pipeline: page.kind });
-    const rail = (items) => html`${items && st.mode === "foryou" ? countsTile(items) : ""}${nu ? nextUpRail(nu, { now }) : ""}`;
+    // The newer look (portal-look-top.js, portal-look-cards.js) draws the same parts; what is shown and its order stay here.
+    const look = vctx.look === true;
+    const top = look ? topBlock({ kind: page.kind, nu, now, strip, band }) : html`${strip ? strip.strip : ""}${band}`;
+    const rail = (items) => look ? railBlock({ kind: page.kind, items: st.mode === "foryou" ? items : null, nu, now }) : html`${items && st.mode === "foryou" ? countsTile(items) : ""}${nu ? nextUpRail(nu, { now }) : ""}`;
     if (!data) {
-      return { title: page.title, active: key, head, rail: rail(null),
-        body: html`${strip ? strip.strip : ""}${band}<p class="empty">${page.name} feed unavailable. Try again.</p>${strip ? strip.sheet : ""}` };
+      return { title: page.title, active: key, head: headOf(), rail: rail(null),
+        body: html`${top}<p class="empty">${page.name} feed unavailable. Try again.</p>${strip ? strip.sheet : ""}` };
     }
     const ctx = { now, returnTo, grade: vctx.grade ?? null };
     const items = data.items;
@@ -295,8 +300,10 @@ function feedView(key) {
     const fetched = items.filter((it) => !it?.dup_check).length;
     const cards = grouped(items, st.mode, now, (it) => {
       const c = cardOf(it, page.kind);
-      return html`${itemCard(c.row, { kind: page.kind, now, extra: c.extra, returnTo, grade: ctx.grade, remove: vctx.remove === true })}${dupsBlock(it, page.kind, now)}`;
-    });
+      const copies = dupsBlock(it, page.kind, now);
+      const options = { kind: page.kind, now, extra: c.extra, returnTo, grade: ctx.grade, remove: vctx.remove === true };
+      return look ? cardFor(true)(c.row, { ...options, copies }) : html`${itemCard(c.row, options)}${copies}`;
+    }, look);
     // The wide view past MAX_LIMIT: Older, the next cards after the last one on the feed's cursor (every row reachable).
     const next = Number(data.next_before_id);
     const older = st.wide === "low" && data.wide === "low" && Number.isSafeInteger(next) && next > 0;
@@ -307,8 +314,11 @@ function feedView(key) {
       : fetched >= st.limit && older ? html`<p><a class="loadmore" href="${hrefOf(page.path, { mode: "latest", limit: PAGE_SIZE, wide: "low", before: next })}">Older</a></p>` : "";
     const empty = st.wide === "low" && data.wide === "low" ? html`<p class="empty">No low-relevance wide-net articles.</p>`
       : html`<p class="empty">Nothing here yet. The grader routine runs hourly; ungraded items show in Latest.</p>`;
-    return { title: page.title, active: key, head, rail: rail(items),
-      body: html`${strip ? strip.strip : ""}${band}${wideLine(page, st, data)}${cards.length ? cards : empty}${more}${strip ? strip.sheet : ""}` };
+    // The newer look: how many cards this list holds, only while the whole list is on the page. The other list's number
+    // is not known here, and no statement is run for it.
+    const count = look && cards.length && !more ? html`<i>${items.length}</i>` : "";
+    return { title: page.title, active: key, head: headOf(count), rail: rail(items),
+      body: html`${top}${wideLine(page, st, data)}${cards.length ? cards : empty}${more}${strip ? strip.sheet : ""}` };
   };
 }
 

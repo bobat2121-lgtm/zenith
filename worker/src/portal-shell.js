@@ -720,7 +720,11 @@ export const SCALE_JS = `function gradeScale(D, ZONES, reduce) {
 //     settings page replaced it); it is kept so every page keeps its pinned bytes, and goes with the next re-pin.
 // The Phone alerts settings script (ALERTS_SCRIPT) is appended only on /p/alerts.
 // XMLHttpRequest, JSON bodies, same origin only. Text is set with textContent only.
-const SCRIPT = `
+// The page script in named parts, in the order they run: one function from open to close, so a later part may use what an
+// earlier one declares. The newer look (portal-look.js) builds its script from the same parts.
+export const PAGE_JS = Object.freeze({
+  // the helpers every part uses: D, ZONES, LABELS, reduce, labelFor, S, el, zoneOf, post(path, body, done), toast(text)
+  open: `
 (function () {
   var D = document;
   D.documentElement.classList.add("js");
@@ -749,7 +753,9 @@ const SCRIPT = `
     toastT = setTimeout(function () { t.classList.remove("on"); }, 4000);
   };
 
-  // The Grade panel.
+`,
+  // openCard(card, on) and gradeCard(card), run on every card of the page
+  grade: `  // The Grade panel.
   var openCard = function (card, on) {
     card.classList.toggle("open", on);
     var b = card.querySelector(".gbtn");
@@ -833,7 +839,9 @@ const SCRIPT = `
   };
   D.querySelectorAll("article.card > .ic").forEach(gradeCard);
 
-  // Approved logos fade in over the monogram (no layout shift: the picture's box is fixed). GET /p/logo once per page;
+`,
+  // logos(nodes): the approved logos
+  logos: `  // Approved logos fade in over the monogram (no layout shift: the picture's box is fixed). GET /p/logo once per page;
   // pictures the pager appends later use the same answer.
   var logoMap = null, logoAsked = false, logoWait = [];
   var logos = function (pics) {
@@ -872,7 +880,9 @@ const SCRIPT = `
   };
   logos(D.querySelectorAll("[data-logo]"));
 
-  // Next up: "Show all" in the rail, and the phone strip's bottom sheet.
+`,
+  // the rail list and the bottom sheet
+  nextup: `  // Next up: "Show all" in the rail, and the phone strip's bottom sheet.
   D.querySelectorAll(".nu .nu-more").forEach(function (b) {
     var nu = b.closest(".nu");
     var n = b.dataset.n;
@@ -909,7 +919,9 @@ const SCRIPT = `
     D.addEventListener("keydown", function (e) { if (e.key === "Escape") close(); });
   }
 
-  // Tab state (tabState above): Coverage and Auxiliary keep their place while this browser tab lives; two quick taps on
+`,
+  // the tabs keep their place; save() and plain(event)
+  tabs: `  // Tab state (tabState above): Coverage and Auxiliary keep their place while this browser tab lives; two quick taps on
   // a tab open its For You at the top; a reload or a home-screen launch starts clean.
   var store = null;
   try { store = window.sessionStorage; store.setItem("zt:t", "1"); store.removeItem("zt:t"); } catch (_) { store = null; }
@@ -976,7 +988,9 @@ const SCRIPT = `
     location.assign(r.url);
   });
 
-  // The pager in place: GET the link's own page (XMLHttpRequest, a parsed document), append the cards this page does
+`,
+  // Load more in place
+  pager: `  // The pager in place: GET the link's own page (XMLHttpRequest, a parsed document), append the cards this page does
   // not have yet before the pager, swap the pager for the new one, and keep the scroll. Any failure follows the link.
   var listNode = function (n) { return n.nodeType === 1 && (n.matches("article.card") || n.matches("div.group") || n.matches("details.dups")); };
   D.addEventListener("click", function (e) {
@@ -1038,8 +1052,12 @@ const SCRIPT = `
       }
     };
   });
-})();
-// Lead alerts (web push, Part E). Inert unless the page holds the panel, which the
+`,
+  // the end of the one function
+  close: `})();
+`,
+  // the older Lead alerts panel, inert on every page
+  push: `// Lead alerts (web push, Part E). Inert unless the page holds the panel, which the
 // Brief view renders only while push is on and the viewer signed in through Access.
 (function () {
   var panel = document.querySelector("[data-push-panel]");
@@ -1094,7 +1112,9 @@ const SCRIPT = `
     b.disabled = true;
     Promise.resolve().then(actions[b.dataset.push]).catch(function () { say("That did not work on this device."); }).then(function () { b.disabled = false; });
   });
-})();`;
+})();`,
+});
+const SCRIPT = PAGE_JS.open + PAGE_JS.grade + PAGE_JS.logos + PAGE_JS.nextup + PAGE_JS.tabs + PAGE_JS.pager + PAGE_JS.close + PAGE_JS.push;
 
 // The Ask tab (page({ ask: true }), ASK on): it takes Search's place in the phone tab bar, and Search leads the More list.
 export const ASK_LINK = Object.freeze(["ask", "Add news", "/p/ask"]);
@@ -1287,6 +1307,19 @@ export function eyebrowDate(now = Date.now()) {
   }
 }
 
+// What stands in <head> before the style. bg: the page's ground, the colour of the phone's status bar.
+export const headTags = (title, bg = THEME_BG) => html`<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="${bg}">
+<link rel="manifest" href="/s/manifest.webmanifest" crossorigin="use-credentials">
+<link rel="apple-touch-icon" href="${ICON_180}">
+<link rel="icon" type="image/png" sizes="32x32" href="${ICON_32}">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Zenith">
+<title>${title ? `${title} · Zenith` : "Zenith"}</title>`;
+
 // page({ title, active, body, nonce, mode, bare, recs, head, rail, now }) -> the full HTML document.
 // bare: no nav and no footer (the sign-in page, error pages).
 // recs: true only with RECS=on (portal.js passes deps.recsOn === true); it appends the
@@ -1314,17 +1347,7 @@ export function page({ title, active = "", body, nonce, mode = "", bare = false,
   // A page under More marks "More" as current; the menu stays closed, so it never covers the page on open.
   const moreOpen = more.some(([k]) => k === active);
   const brand = html`<a class="brand" href="${HOME}"><span class="mark" aria-hidden="true"></span><b>Zenith</b></a>`;
-  return `<!doctype html>${html`<html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="robots" content="noindex">
-<meta name="color-scheme" content="dark">
-<meta name="theme-color" content="${THEME_BG}">
-<link rel="manifest" href="/s/manifest.webmanifest" crossorigin="use-credentials">
-<link rel="apple-touch-icon" href="${ICON_180}">
-<link rel="icon" type="image/png" sizes="32x32" href="${ICON_32}">
-<meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-title" content="Zenith">
-<title>${title ? `${title} · Zenith` : "Zenith"}</title>
+  return `<!doctype html>${html`<html lang="en"><head>${headTags(title)}
 <style nonce="${nonce}">${raw(STYLE)}${earnings === true && !bare ? raw(EARN_STYLE) : ""}${remove === true && !bare ? raw(REMOVE_STYLE) : ""}${alertsPage === true && !bare ? raw(ALERTS_STYLE) : ""}${ask === true && active === "ask" && !bare ? raw(ASK_STYLE) : ""}</style></head>
 <body${bare ? html` class="bare"` : ""}${remove === true && !bare ? html` data-rm-at="${new Date(now).toISOString()}"` : ""}><div class="corona" aria-hidden="true"><div class="disc"></div></div>
 <div class="app">${bare ? "" : html`<div class="sidecol"><nav class="side" aria-label="Sections">${brand}${tabs.map(navLink(active, true))}<p class="more-h">More</p>${more.map(navLink(active))}</nav></div>
@@ -1343,14 +1366,14 @@ export function htmlResponse(doc, nonce, status = 200, extra = {}) {
   return new Response(doc, { status, headers: portalHeaders(nonce, { "content-type": "text/html; charset=utf-8", ...extra }) });
 }
 
-// A short message page (sign-in failures, 403, 404, 405). Fixed text only.
-export function messagePage(title, text, status, { link = null, extra = {} } = {}) {
+// A short message page (sign-in failures, 403, 404, 405). Fixed text only. draw: the page template (portal-look.js pageFor).
+export function messagePage(title, text, status, { link = null, extra = {}, draw = page } = {}) {
   const nonce = newNonce();
   const body = html`<p>${text}</p>${link ? html`<p><a href="${link[0]}">${link[1]}</a></p>` : ""}`;
-  return htmlResponse(page({ title, body, nonce, bare: true }), nonce, status, extra);
+  return htmlResponse(draw({ title, body, nonce, bare: true }), nonce, status, extra);
 }
 
 // The generic 500: fixed text, never the error.
-export function errorPage(nonce = newNonce()) {
-  return htmlResponse(page({ title: "Error", body: html`<p>Something went wrong. Try again.</p>`, nonce, bare: true }), nonce, 500);
+export function errorPage(nonce = newNonce(), draw = page) {
+  return htmlResponse(draw({ title: "Error", body: html`<p>Something went wrong. Try again.</p>`, nonce, bare: true }), nonce, 500);
 }

@@ -10,7 +10,8 @@
 // that the message states, and checks a chosen PDF's size. A refused form is drawn again with everything typed in it (vctx.form, portal.js). Every read is vctx.ask.page (ask.js askPage, handed in by index.js), so this
 // module reaches no database, no page and no ingest code. Every string goes through `html`, and a code is shown in words, never
 // as itself.
-import { html, itemCard, coName, safeHref, TICKER_RE, BARE_SCALE } from "./portal-html.js";
+import { html, coName, safeHref, TICKER_RE, BARE_SCALE } from "./portal-html.js";
+import { cardFor } from "./portal-look-cards.js";
 import { denied } from "./portal-stub.js";
 import { bareLink, readSent } from "./ask-paste.js";
 import { ASK_MAX, countsFrom, examplesOn, textsOn, extendMode } from "./ask-mode.js";
@@ -382,7 +383,7 @@ function hadWords(cur, at, now) {
 // The open request: what was sent, whether Zenith had it, what was read, its card, its lines and its buttons.
 function current(cur, vctx) {
   const r = cur.request, now = vctx.now, b = buttonsOf(cur, vctx), at = standing(r), mode = extendMode(vctx.env);
-  const card = cur.card ? itemCard(cur.card, { kind: r.pipeline === "aux" ? "aux" : "coverage", now, returnTo: here(r.id), grade: vctx.grade ?? null }) : "";
+  const card = cur.card ? cardFor(vctx.look)(cur.card, { kind: r.pipeline === "aux" ? "aux" : "coverage", now, returnTo: here(r.id), grade: vctx.grade ?? null }) : "";
   const buttons = (...list) => html`<div class="btns">${list.filter(Boolean)}</div>`;
   if (at === "review") return html`${r.state === "done" ? answer(`${r.number} is done.`, `${LISTED[cur.listed] ?? ""} You asked for: ${firstLine(r.input)}`.trim()) : answer(`Saved as ${r.number}.`, `${companyWhen(vctx.env)} You asked for: ${firstLine(r.input)}`)}${buttons(b.another)}`;
   const sent = sentBox(cur);
