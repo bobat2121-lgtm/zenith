@@ -94,7 +94,8 @@ function facts(text) {
   return {
     forms: all(main, /(<form\b[\s\S]*?<\/form>)/g).filter((f) => !f.includes("/p/logout")).map((f) => [/action="([^"]*)"/.exec(f)?.[1] ?? "", ...all(f, /name="([^"]*)"/g), ...all(f, /\svalue="([^"]*)"/g)].join("|")),
     cards: all(main, /<article class="card[^>]*?(?:data-id|id)="([^"]*)"/g),
-    scores: all(main, /<div class="score"[^>]*>(?:<[^>]+>)*(\d+)/g),
+    scores: all(main, /<form class="gp"[^>]*data-score="(\d*)"/g), // Claude's; a graded card of the newer look shows the owner's number
+    grades: all(main, /You (\d+(?: \([^)]*\))?)<\/span>/g),
     links: [...new Set(all(main, /href="([^"]*)"/g))].filter((h) => h !== "/p/pair").sort(),
   };
 }

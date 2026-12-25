@@ -159,7 +159,9 @@ function card(r, terms, now, returnTo, grade = null, remove = false, look = fals
   if (aux && r.band === "covered") meta.push("graded as covered company news");
   if (r.also_graded_for) meta.push(`graded for ${r.also_graded_for}`);
   const chip = statusChip(r);
-  return html`${cardFor(look)(row, { kind: aux ? "aux" : "coverage", now, returnTo, extra: { badges: chip ? [chip] : [], meta }, grade, remove })}
+  const options = { kind: aux ? "aux" : "coverage", now, returnTo, extra: { badges: chip ? [chip] : [], meta }, grade, remove };
+  if (look) return cardFor(look)(row, { ...options, under: html`${snippetLine(r, terms)}${fullNoteLine(r)}` });
+  return html`${cardFor(look)(row, options)}
 ${snippetLine(r, terms)}${fullNoteLine(r)}`;
 }
 
