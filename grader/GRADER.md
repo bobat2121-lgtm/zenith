@@ -437,12 +437,13 @@ come from every grade the analyst ever gave, up and down. For every batch that p
    **The analyst's written rule wins over a lowering past grade.** Only these count, and only
    when they cover this item: a floor you flag (`floor:<id>`; where it has a ladder, the rung,
    not the minimum); a score, floor or band in a line or section marked `owner:<date>`; an
-   outside company's **Matters** line in peers.md; core's bands for quantified MOUs (section 4.1)
-   and for capital by dilution (4.2.2). The other ladders and tables, and auxiliary "Own
-   merits", do not count. For a lowering past grade, do not go under what that rule gives after
-   the rubric's own deductions and caps. Inside its band the past grade may still lower the
-   score, as far as the band's low end. This never lifts a score above `before_lessons`. Never
-   drop a `floor:` flag to follow a past grade.
+   outside company's **Matters** line in peers.md; core's bands for quantified MOUs (section
+   4.1, with the MOU column of 4.2.1 it points to) and for capital by dilution (4.2.2). The
+   other ladders and tables, and auxiliary "Own merits", do not count. For a lowering past
+   grade, do not go under what that rule gives after the rubric's own deductions and caps.
+   Inside its band the past grade may still lower the score, as far as the band's low end.
+   This rule alone never lifts a score above `before_lessons`; a raising past grade still can.
+   Never drop a `floor:` flag to follow a past grade.
 4. A past grade never makes an item a duplicate or `covered_name`: decide that from the item,
    as steps 4 and 5 say.
 5. **Send both fields on every grade of the batch,** `<id>#TICKER` grades too, beside the
