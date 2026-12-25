@@ -153,7 +153,8 @@ test("the committed aux-sources.json agrees with covered.json and the spec's spo
   // Canadian rival firms' own channels are plain auxiliary names.
   // DIU and DRPM RAS (Dec 22 2026): +drpm_ras_dvids, a DVIDS unit feed (rss_filtered), so 172; diu_solicitations is DIU's
   // own channel, a plain auxiliary name.
-  assert.equal(Object.values(aux.sources).filter((e) => e.coverage_subject).length, 172);
+  // FCC releases (Dec 25 2026): +fcc_releases, the FCC's daily papers kept by their words (fcc_releases), so 173.
+  assert.equal(Object.values(aux.sources).filter((e) => e.coverage_subject).length, 173);
   for (const key of ["pn_breakingdefense", "pn_defensescoop", "pn_defensenews_unmanned", "pn_wargov_news", "pn_wargov_releases"]) {
     assert.equal(aux.sources[key]?.coverage_program, true, `${key}: coverage_program on the auxiliary entry`);
     assert.equal(covered.counterparty[key]?.coverage_program, true, `${key}: coverage_program on the counterparty entry`);

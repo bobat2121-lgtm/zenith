@@ -229,6 +229,8 @@ export const FILTER_ADAPTERS = [
   "wp_search",
   // Government of Canada notice files and indexes filtered to drone items (Dec 2026).
   ...CANADA_ADAPTERS,
+  // The FCC's daily papers, kept by their words (Dec 2026).
+  "fcc_releases",
 ];
 // A source routed by its title's leading tag (phase 5): config.tagAffects === true.
 export const isTagAffects = (s) => s?.config?.tagAffects === true;

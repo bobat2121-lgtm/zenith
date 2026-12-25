@@ -1148,6 +1148,35 @@
       ],
       "coverage_program": true
     },
+    "fcc_releases": {
+      "role": "program",
+      "affects": [
+        "RCAT",
+        "PUSA",
+        "UMAC",
+        "DPRO",
+        "ONDS",
+        "AXON",
+        "PDYN",
+        "PL",
+        "SATL",
+        "AGLT",
+        "SYM",
+        "SERV",
+        "KDK",
+        "AUR",
+        "MRLN",
+        "SRFM",
+        "EVLV",
+        "XTRAF",
+        "GRRR",
+        "TWLO",
+        "FIVN",
+        "CXDO",
+        "MCHX",
+        "SOUN"
+      ]
+    },
     "fpds_onds": {
       "role": "customer",
       "affects": [
