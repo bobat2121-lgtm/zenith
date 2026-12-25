@@ -3,13 +3,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { loadWorkerModule, pfetch, sessionEnv, sessionCookie } from "./helpers/portal.js";
 import { hookJsonImports } from "./helpers/worker-env.js";
 
 // portal-html.js's holding label reads covered.json: direct imports of the portal modules need the hook.
 hookJsonImports();
-import { ICONS, ICON_COLOR } from "../worker/src/portal-icons.generated.js";
+import { ICONS, ICON_COLOR, MARK } from "../worker/src/portal-icons.generated.js";
 
 const { worker } = await loadWorkerModule();
 
@@ -104,5 +106,19 @@ test("the icon files hold a picture and nothing else: no text, date or other met
     for (let at = 8; at < b.length; at += 12 + b.readUInt32BE(at)) kinds.add(b.toString("latin1", at + 4, at + 8));
     assert.deepEqual([...kinds], ["IHDR", "IDAT", "IEND"], name);
     assert.equal(b[25], 2, `${name}: colour without transparency`);
+  }
+});
+
+test("the mark's two files are public under /s/ with no session, typed, kept for as long as the icons, and byte for byte the committed ones", async () => {
+  const env = sessionEnv();
+  for (const [key, type] of [["turn", "image/webp"], ["still", "image/png"]]) {
+    const m = MARK[key], file = readFileSync(new URL(`../worker/assets/icons/${m.name}`, import.meta.url));
+    assert.equal(m.sha8, createHash("sha256").update(file).digest("hex").slice(0, 8), m.name);
+    const r = await worker.fetch(new Request(`https://zenith.example.com/s/${m.name}?v=${m.sha8}`), env);
+    assert.equal(r.status, 200);
+    assert.equal(r.headers.get("content-type"), type);
+    assert.equal(r.headers.get("cache-control"), "public, max-age=604800, immutable");
+    assert.equal(r.headers.get("set-cookie"), null);
+    assert.ok(Buffer.from(await r.arrayBuffer()).equals(file), m.name);
   }
 });

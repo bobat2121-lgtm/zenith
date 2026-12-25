@@ -42,9 +42,14 @@ const BARE_SCRIPT = `
   D.documentElement.classList.add("js");${DOTS_JS}})();
 `;
 
-// The Ember mark: beside the name, and nowhere else. The page carries the picture itself (scripts/gen-portal-icons.mjs), so it
-// stands in the first paint of every page with no request, and its size is fixed. It says nothing the name does not: no alt text.
-const LOGO = html`<img class="mark" src="data:${MARK.type};base64,${MARK.b64}" width="40" height="40" alt="" decoding="sync">`;
+// The Ember mark: beside the name, and nowhere else, turning (scripts/gen-portal-icons.mjs). The box is fixed and shows one of
+// two pictures, never both. The page carries one, the loop's first picture (4 KB), so the mark stands in the first paint with no
+// request. The other is the loop, linked, so it loads once: until its size is known it is 0 px high, and from then on it fills
+// the box and leaves the still one no room (.mark, portal-look-base.js), with no script. So the loop must never say its width
+// and height here. If it cannot load, the still mark stays. Whoever asked for less motion gets the still picture in the loop's
+// place, and no loop is fetched. It says nothing the name does not: no alt text.
+const markUrl = (m) => `/s/${m.name}?v=${m.sha8}`;
+const LOGO = html`<span class="mark"><span><picture><source media="(prefers-reduced-motion: reduce)" srcset="${markUrl(MARK.still)}"><img src="${markUrl(MARK.turn)}" alt="" decoding="async" fetchpriority="low"></picture><img src="data:${MARK.still.type};base64,${MARK.still.b64}" alt="" decoding="sync"></span></span>`;
 const ICON = {
   coverage: html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4.5" y="3.5" width="15" height="17" rx="2.5"/><path d="M8 8h8M8 12h8M8 16h4.5"/></svg>`,
   aux: html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5 20.5 8 12 12.5 3.5 8z"/><path d="M3.5 12.2 12 16.7l8.5-4.5M3.5 16.4 12 20.9l8.5-4.5"/></svg>`,

@@ -1,7 +1,7 @@
 // Builds the portal's home-screen icons (and, through gen-portal-fonts.mjs, its self-hosted fonts) into
 // worker/src/portal-icons.generated.js from the
-// committed PNG files in worker/assets/icons/ (Ember: a black hole in its ring of glowing
-// orange gas, on black; the mark is the same on a clear ground). The module holds each PNG as base64 with the first 8 hex of its
+// committed files in worker/assets/icons/ (Ember: a black hole in its ring of glowing
+// orange gas, on black; the mark is the same on a clear ground). The module holds each file as base64 with the first 8 hex of its
 // SHA-256 (the ?v= cache key), so the output depends only on those files.
 // Usage: node scripts/gen-portal-icons.mjs [--check]
 //   --check  exits 1 when the committed file differs from a fresh build.
@@ -28,8 +28,9 @@ const ICONS = [
 ];
 
 // The mark beside the name in the newer look, drawn 40 px wide: 120 px is sharp on a phone with three device pixels to one.
-// The one place that names its file: portal-look.js draws whatever stands here.
-const MARK = { name: "mark-120.webp", size: 120, type: "image/webp" };
+// It turns: one loop, and its first picture for the first paint and for whoever asked for less motion. This is the one place
+// that names the two files: portal-static.js serves and portal-look.js draws whatever stands here.
+const MARK = { turn: { name: "mark-turn-120.webp", size: 120, type: "image/webp" }, still: { name: "mark-still-120.png", size: 120, type: "image/png" } };
 
 const PNG_SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
@@ -41,14 +42,19 @@ function readIcon(name, size) {
   return bytes;
 }
 
-// An extended WebP (VP8X: the kind that can be see-through) says its size in 24-bit numbers, one less than each side.
-function readMark({ name, size }) {
+// An extended WebP (VP8X: the kind that can move and be see-through) says its size in 24-bit numbers, one less than each side.
+function readLoop(name, size) {
   const bytes = readFileSync(join(SRC, name));
   if (bytes.toString("latin1", 0, 4) !== "RIFF" || bytes.toString("latin1", 8, 16) !== "WEBPVP8X") throw new Error(`${name}: not an extended WebP`);
   const w = bytes.readUIntLE(24, 3) + 1, h = bytes.readUIntLE(27, 3) + 1;
   if (w !== size || h !== size) throw new Error(`${name}: ${w}x${h}, expected ${size}x${size}`);
+  if (bytes.toString("latin1", 30, 34) !== "ANIM" || bytes.readUInt16LE(42) !== 0) throw new Error(`${name}: not a loop without end`);
   return bytes;
 }
+
+const sha = (bytes) => createHash("sha256").update(bytes).digest("hex").slice(0, 8);
+const markLine = (key, { name, size, type }, bytes) =>
+  `  ${key}: { name: ${JSON.stringify(name)}, type: ${JSON.stringify(type)}, sha8: ${JSON.stringify(sha(bytes))}, b64: ${JSON.stringify(bytes.toString("base64"))} },`;
 
 export function build() {
   const lines = [
@@ -59,11 +65,13 @@ export function build() {
   ];
   for (const [name, size] of ICONS) {
     const bytes = readIcon(name, size);
-    const sha8 = createHash("sha256").update(bytes).digest("hex").slice(0, 8);
-    lines.push(`  ${JSON.stringify(name)}: { size: ${size}, sha8: ${JSON.stringify(sha8)}, b64: ${JSON.stringify(bytes.toString("base64"))} },`);
+    lines.push(`  ${JSON.stringify(name)}: { size: ${size}, sha8: ${JSON.stringify(sha(bytes))}, b64: ${JSON.stringify(bytes.toString("base64"))} },`);
   }
-  lines.push("});", "// The mark beside the name in the newer look, which every page carries inside itself (portal-look.js).",
-    `export const MARK = Object.freeze({ type: ${JSON.stringify(MARK.type)}, b64: ${JSON.stringify(readMark(MARK).toString("base64"))} });`,
+  lines.push("});", "// The mark beside the name in the newer look (portal-look.js): the loop it turns in, and its first picture.",
+    "export const MARK = Object.freeze({",
+    markLine("turn", MARK.turn, readLoop(MARK.turn.name, MARK.turn.size)),
+    markLine("still", MARK.still, readIcon(MARK.still.name, MARK.still.size)),
+    "});",
     ...fontModuleLines(), "");
   return lines.join("\n");
 }

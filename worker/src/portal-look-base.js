@@ -45,10 +45,13 @@ button,input,select,textarea{font:inherit;color:inherit}button{cursor:pointer}[h
 .app::before{content:"";position:fixed;z-index:6;top:0;left:0;right:0;height:var(--safe);background:var(--bg);opacity:0;pointer-events:none}.stuck .app::before{opacity:1}
 
 /* mark, name, date, search. The mark reaches 5 px over its row above and below, and takes no height from the page for it (its margin,
-and the row lowered by as much on its line); on a phone its tip stands a little left of the words below */
+and the row lowered by as much on its line); on a phone its tip stands a little left of the words below. In it is a
+column with room for one of its two pictures: a loop not yet here has no height, so the still one fills it; once here the loop does, and
+the still one shrinks to nothing. The column is out of the flow, so its change moves nothing around it (the row's line would follow it) */
 .mhead{position:relative;min-height:calc(46px + var(--safe));padding:calc(var(--safe) + 8px) 22px 0}
 .brand{display:inline-grid;grid-template-columns:40px auto;gap:0 8px;margin-left:-5px;vertical-align:-5px;color:var(--text);text-decoration:none}
-.mark{width:40px;height:40px;margin:-5px 0;grid-row:span 2;align-self:center}
+.mark{position:relative;width:40px;height:40px;margin:-5px 0;grid-row:span 2;align-self:center}
+.mark span{position:absolute;inset:0;display:flex;flex-direction:column;overflow:hidden}.mark picture{flex:none}.mark img{display:block;width:40px}.mark span>img{height:40px;min-height:0}
 .brand b{align-self:end;font:660 18px/1.1 var(--f-head);letter-spacing:-.01em}.brand .eyebrow{grid-column:2;margin-top:1px;font-size:13px;line-height:1.25;color:var(--text2)}
 .find{position:absolute;right:8px;top:calc(var(--safe) + 6px);width:44px;height:44px;border-radius:50%;display:grid;place-items:center;color:var(--text);background:var(--card);box-shadow:inset 0 0 0 1px var(--line2)}
 .find:hover{box-shadow:inset 0 0 0 1px var(--text2)}.find svg{width:22px;height:22px}
