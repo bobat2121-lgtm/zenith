@@ -85,7 +85,7 @@ frozen("on: every page is in the new look, and carries only what the page's secu
     assert.doesNotMatch(m, /<[^>]*\sstyle=/, `${name}: a style attribute`);
     assert.doesNotMatch(m, /<[^>]*\son[a-z]+=/, `${name}: a handler attribute`);
     assert.doesNotMatch(m, /class="(?:disc|corona|stars|sky)/, `${name}: the older ground`);
-    assert.equal((m.match(/<img class="mark"/g) || []).length, 1, `${name}: one mark`);
+    assert.equal((m.match(/<span class="mark">/g) || []).length, 1, `${name}: one mark`);
     assert.equal((m.match(/<h1>/g) || []).length, 1, `${name}: one title`);
   }
 });
@@ -286,24 +286,46 @@ test("the ground fades in below the phone's top strip: on a phone only, from the
   for (const t of [old, on]) assert.ok(!t.includes("apple-mobile-web-app-status-bar-style"), "the phone draws its own strip");
 });
 
-test("the Ember mark stands beside the name on every page, signed in or not, in the first paint; the older look has none", () => {
-  const args = { title: "T", body: "", nonce: "N", now: NOW }, old = page(args);
-  assert.ok(!old.includes('class="mark" src') && !old.includes(MARK.b64) && !page({ ...args, bare: true }).includes(MARK.b64));
+test("the Ember mark turns beside the name on every page, signed in or not, and stands in the first paint; the older look has none", () => {
+  const args = { title: "T", body: "", nonce: "N", now: NOW }, old = page(args) + page({ ...args, bare: true });
+  assert.ok(!old.includes('<span class="mark">') && !old.includes("/s/mark-") && !old.includes(MARK.still.b64));
+  const turn = `/s/mark-turn-120.webp?v=${MARK.turn.sha8}`, still = `/s/mark-still-120.png?v=${MARK.still.sha8}`;
+  const box = `<span class="mark"><span><picture><source media="(prefers-reduced-motion: reduce)" srcset="${still}"><img src="${turn}" alt="" decoding="async" fetchpriority="low"></picture>`
+    + `<img src="data:image/png;base64,${MARK.still.b64}" alt="" decoding="sync"></span></span><b>Zenith</b>`;
   for (const bare of [false, true]) {
     const t = lookPage({ ...args, bare });
-    // The picture is in the page, which the security rule allows (img-src data:), with its size and no words of its own.
-    assert.match(t, /<(?:a|span) class="brand"[^>]*><img class="mark" src="data:image\/webp;base64,[A-Za-z0-9+/=]+" width="40" height="40" alt="" decoding="sync"><b>Zenith<\/b>/);
-    assert.equal(t.split(MARK.b64).length, 2, "once");
+    // The loop is linked, never carried: it loads once. The still picture is carried, so there is a mark with no request. The
+    // loop has no width or height of its own here: with one it would hold the box while it loads, and the box would be empty.
+    assert.equal(t.split(box).length, 2, "once");
+    assert.ok(!t.includes(MARK.turn.b64.slice(0, 400)));
   }
   assert.match(PORTAL_CSP("N"), /img-src 'self' data:;/);
-  // 40 px on a row 30 px high: the margin and the lowered line keep the words below where they were.
-  assert.match(BASE_STYLE, /\.mark\{width:40px;height:40px;margin:-5px 0;/);
+  // 40 px on a row 30 px high: the margin and the lowered line keep the words below where they were. The box shows the
+  // second of three columns: the loop only at its full 40 px, which does not fit under the first one's 1 px, and the still one at any height
+  // below that (none while it loads, a small box in a browser that draws a failed picture). The strip is out of the flow: in it, its change moved the whole page by a few px.
+  assert.ok(BASE_STYLE.includes(`.mark{position:relative;overflow:hidden;width:40px;height:40px;margin:-5px 0;grid-row:span 2;align-self:center}
+.mark span{position:absolute;top:0;left:-40px;width:120px;height:40px;display:flex;flex-flow:column wrap;align-content:flex-start}.mark span::before{content:"";height:1px}
+.mark span::before,.mark img{display:block;flex:none;width:40px}.mark picture{flex:none}.mark span>img{height:40px}`));
   assert.match(BASE_STYLE, /\.brand\{[^}]*;vertical-align:-5px;/);
-  // A still picture without metadata, small enough for every page to carry.
-  const b = Buffer.from(MARK.b64, "base64"), kinds = [];
-  for (let at = 12; at < b.length; at += 8 + b.readUInt32LE(at + 4) + (b.readUInt32LE(at + 4) & 1)) kinds.push(b.toString("latin1", at, at + 4));
-  assert.deepEqual(kinds, ["VP8X", "ALPH", "VP8 "]);
-  assert.ok(b.length < 6000, `${b.length} bytes`);
+});
+
+test("the mark's two files are pictures without metadata: a loop without end of 4.2 seconds, and its first picture, small enough for every page to carry", () => {
+  const b = Buffer.from(MARK.turn.b64, "base64"), kinds = {};
+  let ms = 0;
+  for (let at = 12; at < b.length; at += 8 + b.readUInt32LE(at + 4) + (b.readUInt32LE(at + 4) & 1)) {
+    const kind = b.toString("latin1", at, at + 4);
+    kinds[kind] = (kinds[kind] || 0) + 1;
+    if (kind === "ANMF") ms += b.readUIntLE(at + 20, 3);
+    if (kind === "ANIM") assert.equal(b.readUInt16LE(at + 12), 0, "no end");
+  }
+  assert.deepEqual([MARK.turn.type, kinds, ms], ["image/webp", { VP8X: 1, ANIM: 1, ANMF: 60 }, 4200]);
+  assert.deepEqual([b.readUIntLE(24, 3) + 1, b.readUIntLE(27, 3) + 1], [120, 120]);
+  assert.ok(b.length < 210_000, `${b.length} bytes`);
+  const p = Buffer.from(MARK.still.b64, "base64"), parts = [];
+  for (let at = 8; at < p.length; at += 12 + p.readUInt32BE(at)) parts.push(p.toString("latin1", at + 4, at + 8));
+  assert.deepEqual([MARK.still.type, parts], ["image/png", ["IHDR", "PLTE", "tRNS", "IDAT", "IEND"]]);
+  assert.deepEqual([p.readUInt32BE(16), p.readUInt32BE(20)], [120, 120]);
+  assert.ok(p.length < 5000, `${p.length} bytes`);
 });
 
 // The ground, run against a stand-in page.

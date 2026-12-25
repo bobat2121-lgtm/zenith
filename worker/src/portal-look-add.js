@@ -47,7 +47,7 @@ export function addBox({ action, v, sendId, keep, pdf, reads, notRead, readBy, e
 ${lookScale(v.want_score)}<p class="say" role="status"></p><p class="er" role="alert">${error}</p>
 <details class="plus"><summary aria-label="Other ways to add">${PLUS}</summary><div class="menu"><button type="button" data-do="text">${TEXT}${text}</button><button type="button" data-do="pdf">${PDF}<span>Attach a PDF<small>Up to 10 MB</small></span></button><button type="button" data-do="company">${LIST}Add a company to my list</button></div></details>
 ${keep === null ? "" : html`<label class="find-more"><input type="checkbox" name="keep_finding" value="1"${keep ? html` checked` : ""}><span>Find more like this</span></label>`}<button type="submit" class="send" aria-label="Send">${UP}</button>
-<p class="fine">Published news only. Nothing private from a company, a client or your firm.${readBy}</p></form>`;
+${readBy ? html`<p class="fine">Published news only. Nothing private from a company, a client or your firm.${readBy}</p>` : ""}</form>`;
 }
 // Asking for a whole company: its own small form, behind the plus on a phone and beside the talk on a laptop.
 export const companyBox = ({ action, max, when, typed = "", error = "" }) => html`<details class="co"${error ? html` open` : ""}><summary>${LIST}Add a company to my list</summary><form method="post" action="${action}"><input type="hidden" name="kind" value="list"><label>Which company?<textarea name="input" rows="2" maxlength="${max}" required>${typed}</textarea></label>${error ? html`<p class="er" role="alert">${error}</p>` : ""}<p class="hint">${when}</p><div class="btns"><button type="button" class="pill" data-do="noco" hidden>Cancel</button><button type="submit" class="go">Send</button></div></form></details>`;
