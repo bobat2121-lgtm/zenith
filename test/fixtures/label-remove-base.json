@@ -130,55 +130,55 @@
   },
   "GET /p/coverage": {
    "status": 200,
-   "sha": "e42457098e942d4fbdd9b29f32d513c35022f42a3fc8f4b0adbb4ed1868c4079"
+   "sha": "99dde754382954b51b503690c7dedd8ef0ba415cd8e7fe9d20c6d13e82d41365"
   },
   "GET /p/coverage?mode=latest": {
    "status": 200,
-   "sha": "9977ef89a420bf2281dbd9895092655b6af7062446f6e856c54d86b37a74861e"
+   "sha": "4b529b229f302a145eaeaeddebd8ef8796e9a4cb26a5e9bc034ad8635dff1f62"
   },
   "GET /p/aux": {
    "status": 200,
-   "sha": "a079a70588a4aa898e0f7af239b93a1db2a51a41a9660cf3046708c014c57a33"
+   "sha": "21b5ef2cf05ba9e66a84e47b0c002ed8a7ae09132366142b94a97fb703bf57a5"
   },
   "GET /p/today": {
    "status": 200,
-   "sha": "e32e21099efa93e21844cbf7219292d9e6cca7f7a786fb5ac91fc8dfd117f961"
+   "sha": "3400692db5fc0af075f1a375b7a0cd0b78935931c82230bac8829a2908fd5dd1"
   },
   "GET /p/today?range=7d": {
    "status": 200,
-   "sha": "09ad31b9bba22619bf46ecf7eb0f07345b1f12f25b05d48e9fda151c709cd227"
+   "sha": "b03d2266e93d6f02346658a0fd8322381e309688af4e6320eaac6d63a72590b2"
   },
   "GET /p/search": {
    "status": 200,
-   "sha": "fbad68463456cc2b94c99e304ffd138b0d42bcfb738aef15fd0d695529cd50b2"
+   "sha": "d5cb96edac5e92de852cdd00675ccc8d44102bf758773c8bd280abd835062984"
   },
   "GET /p/item coverage": {
    "status": 200,
-   "sha": "d6236023d7d5b83aefbdc89ffbfe00ec87e87be49f1c244f3be48a0f29e131ca"
+   "sha": "2ceaeaf3ccf86ed2c74969b39d21f10b2ece426a55557a5aa1fa84d12d754d8e"
   },
   "GET /p/item aux": {
    "status": 200,
-   "sha": "06e236b9d7b4b43114e678e56a11a20864a72a640b664f5015ce95aa3e6f0cc5"
+   "sha": "7bd28e01c9ad10587e49fccb086158d8b2a6e8ed6cf4d669a34e861570f43ced"
   },
   "GET /p/c/TST": {
    "status": 200,
-   "sha": "603fd1ea6a72ac1764673ad5f6aec86543132a249a7f2dc17ea4115859d91631"
+   "sha": "6daae60a8b3abb413db4349a36876bd4c1cabb256af0759277f105fc1eb88155"
   },
   "GET /p/brief": {
    "status": 200,
-   "sha": "1467fb7b9748335720957ca527e0ed07b791f9a3cd9e49e96b8b836dfd7327e9"
+   "sha": "53acbb13b3f63c19f6140026c36daadb0cd5d3d5fd06801229e12de58d45c6d2"
   },
   "GET /p/competitors": {
    "status": 200,
-   "sha": "5a0b71397b12f9d778ff61317bc1bcf2d8c2b6be7f6026d2e3d88fcd154b0d46"
+   "sha": "cec9de9a9da911c75e2824e9dad938ec1b42472bd086413baee3719b34349916"
   },
   "GET /p/industry": {
    "status": 200,
-   "sha": "3c6fb516cf44019069e8c71accb0d22be4137ca69aa5a22f8284b6b1f3a45063"
+   "sha": "0b797450a082155e3b7e99645e76fe13f79fd06e22b8b5ec58c3dea9dc1d29fd"
   },
   "GET /p/rare": {
    "status": 200,
-   "sha": "dc3e1bbc86fa0528049fb661557a5d5b16071a308cf5929ad0b043d4821085da"
+   "sha": "3959f915e0fa649c177a53631dd16774d2f232f94abf5a9cb14f772c765f0d6a"
   },
   "GET /m": {
    "status": 200,
@@ -320,55 +320,55 @@
   },
   "GET /p/coverage": {
    "status": 200,
-   "sha": "c88744020f76375a123b755a996178441e72e107eae1946127cea53cf5f9da05"
+   "sha": "49a6c4fa5f59f64588a77a7d5095e3a80dbb98a1b64d3fe23b49aac6690190b5"
   },
   "GET /p/coverage?mode=latest": {
    "status": 200,
-   "sha": "b92772bc2995b4a215e938af44fabce602e653ee489c4aeebb465a3b5b081cc4"
+   "sha": "49e1b7c04c8aec310a7f1cdbde68259878a5eb842564ff63397eeba63d75630d"
   },
   "GET /p/aux": {
    "status": 200,
-   "sha": "6af4f59ce3d8e228e644589fddd2c964cbc66f585734a248d3bcc8536a075dea"
+   "sha": "350a65e1b35143d0c01456d6b8c0149919f6aae34dbdb73a8093cd5bc3bc5723"
   },
   "GET /p/today": {
    "status": 200,
-   "sha": "8abc550446b5c71f43cb127ef0686729735bd364d5e4d3f6f64f3c280ef71d22"
+   "sha": "3134f5550b992b66cf8e8a887b3823131faeea11c84af2bb4ebe8d36b36363d1"
   },
   "GET /p/today?range=7d": {
    "status": 200,
-   "sha": "c09daff4a694e4a29d33155c3dfbfb8aede375ccbaa1ca8c3095dda8013018d0"
+   "sha": "276976aa0d8ef83de846acc0b7c44a3626ceb58c335a121c7ddbbb926bdc66c8"
   },
   "GET /p/search": {
    "status": 200,
-   "sha": "fbad68463456cc2b94c99e304ffd138b0d42bcfb738aef15fd0d695529cd50b2"
+   "sha": "d5cb96edac5e92de852cdd00675ccc8d44102bf758773c8bd280abd835062984"
   },
   "GET /p/item coverage": {
    "status": 200,
-   "sha": "d6236023d7d5b83aefbdc89ffbfe00ec87e87be49f1c244f3be48a0f29e131ca"
+   "sha": "2ceaeaf3ccf86ed2c74969b39d21f10b2ece426a55557a5aa1fa84d12d754d8e"
   },
   "GET /p/item aux": {
    "status": 200,
-   "sha": "06e236b9d7b4b43114e678e56a11a20864a72a640b664f5015ce95aa3e6f0cc5"
+   "sha": "7bd28e01c9ad10587e49fccb086158d8b2a6e8ed6cf4d669a34e861570f43ced"
   },
   "GET /p/c/TST": {
    "status": 200,
-   "sha": "603fd1ea6a72ac1764673ad5f6aec86543132a249a7f2dc17ea4115859d91631"
+   "sha": "6daae60a8b3abb413db4349a36876bd4c1cabb256af0759277f105fc1eb88155"
   },
   "GET /p/brief": {
    "status": 200,
-   "sha": "1467fb7b9748335720957ca527e0ed07b791f9a3cd9e49e96b8b836dfd7327e9"
+   "sha": "53acbb13b3f63c19f6140026c36daadb0cd5d3d5fd06801229e12de58d45c6d2"
   },
   "GET /p/competitors": {
    "status": 200,
-   "sha": "5a0b71397b12f9d778ff61317bc1bcf2d8c2b6be7f6026d2e3d88fcd154b0d46"
+   "sha": "cec9de9a9da911c75e2824e9dad938ec1b42472bd086413baee3719b34349916"
   },
   "GET /p/industry": {
    "status": 200,
-   "sha": "3c6fb516cf44019069e8c71accb0d22be4137ca69aa5a22f8284b6b1f3a45063"
+   "sha": "0b797450a082155e3b7e99645e76fe13f79fd06e22b8b5ec58c3dea9dc1d29fd"
   },
   "GET /p/rare": {
    "status": 200,
-   "sha": "dc3e1bbc86fa0528049fb661557a5d5b16071a308cf5929ad0b043d4821085da"
+   "sha": "3959f915e0fa649c177a53631dd16774d2f232f94abf5a9cb14f772c765f0d6a"
   },
   "GET /m": {
    "status": 200,

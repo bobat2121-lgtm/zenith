@@ -289,7 +289,8 @@ const isInt100 = (v) => Number.isInteger(v) && v >= 1 && v <= 100;
 
 // remove (LABEL_REMOVE on, portal.js REMOVE_VIEWS only): a labelled or graded card gets the Remove label control
 // (removeControl). Absent or anything but true: the card as before, byte for byte.
-export function itemCard(row, { kind = "coverage", now = Date.now(), extra = {}, returnTo = "/p/today", grade = null, remove = false } = {}) {
+// draw (portal-look-cards.js only): draws the card itself from the words worked out here, so both looks say the same.
+export function itemCard(row, { kind = "coverage", now = Date.now(), extra = {}, returnTo = "/p/today", grade = null, remove = false, draw = null } = {}) {
   const aux = kind === "aux";
   const id = Number(row.item_id ?? row.id);
   const itemId = Number.isInteger(id) ? id : "";
@@ -333,13 +334,18 @@ export function itemCard(row, { kind = "coverage", now = Date.now(), extra = {},
   const glyph = aux ? g : g === "government" ? null : g;
   const logoKey = aux ? String(row.entity_key || "") : shownTicker;
   const mono = aux ? initials(entity) : shownTicker;
-  const avatar = html`<div class="av">${ring(score, ownerScore)}${pic(logoKey, mono, { glyph })}${
-    !aux && glyph && shownTicker ? html`<span class="co">${pic(shownTicker, shownTicker, { size: "sm" })}</span>` : ""}</div>`;
+  const picture = html`${pic(logoKey, mono, { glyph })}${
+    !aux && glyph && shownTicker ? html`<span class="co">${pic(shownTicker, shownTicker, { size: "sm" })}</span>` : ""}`;
+  const avatar = html`<div class="av">${ring(score, ownerScore)}${picture}</div>`;
   const endpoint = aux ? "/p/api/aux-feedback" : "/p/api/feedback";
   const graded = ownerScore !== null;
   const d = graded && score !== null ? ownerScore - Math.round(score) : 0;
   const you = graded ? `You ${ownerScore}${d ? ` (${d > 0 ? "+" : "−"}${Math.abs(d)})` : ""}` : "";
   const lead = band === "lead" || (graded && ownerScore >= 90);
+  if (draw) return draw({ aux, itemId, href, title, name, shownTicker, tHref, src, seen, score, ownerScore, you, bandCls, bandWord, tags, picture,
+    chip: aux ? AUX_CHIP[row.status] || "" : "", labelled: label && !graded ? LABEL_WORD[label] || label.replace("_", " ") : "",
+    panel: gradePanel({ aux, itemId, shownTicker, endpoint, returnTo, score, ownerScore, name: aux ? entity : shownTicker }),
+    remover: remove === true && (label || graded) && itemId !== "" ? removeControl({ aux, itemId, shownTicker, label, ownerScore, returnTo, now }) : "" });
   return html`<article class="card${aux ? " aux" : ""}" id="${aux ? "a" : "i"}${itemId}"><div class="ic z-${bandCls}${lead ? " lead" : ""}${graded ? " graded" : ""}">
 ${avatar}<div class="who"><div class="name"><b>${name || "(unnamed)"}</b>${
   aux ? (AUX_CHIP[row.status] ? html`<span class="tk">${AUX_CHIP[row.status]}</span>` : "") : tHref ? html`<a class="tk" href="${tHref}">${shownTicker}</a>` : shownTicker ? html`<span class="tk">${shownTicker}</span>` : ""}</div>
@@ -381,6 +387,7 @@ export function removeControl({ aux, itemId, shownTicker, label, ownerScore, ret
 // number, zone chip, the difference from Claude, the zone line, the notched 1-100 slider starting at Claude's score,
 // the note directly below it, the steppers, Reset and "Grade N". It posts { item_id, ticker?, owner_score, label, note? }
 // as JSON to the same route, where label is the label the route derives from owner_score (score-bands.js labelFor).
+const STEP = html`<div class="step" hidden><button type="button" class="dn" aria-label="Minus one">−</button><button type="button" class="up" aria-label="Plus one">+</button></div>`;
 export function gradePanel({ aux, itemId, shownTicker, endpoint, returnTo, score, ownerScore, name }) {
   const claude = score !== null && score >= 1 ? Math.min(100, Math.round(score)) : null;
   const base = ownerScore ?? claude ?? 50;
@@ -393,5 +400,13 @@ export function gradePanel({ aux, itemId, shownTicker, endpoint, returnTo, score
 <p class="mean">${zoneLine(z)}</p>
 <div class="sl"><input type="number" name="owner_score" min="1" max="100" step="1" value="${base}" inputmode="numeric" required aria-label="Your grade"></div>
 <div class="note"><textarea name="note" rows="1" maxlength="1000" placeholder="Add a note (optional)" aria-label="Your note"></textarea></div>
-<div class="act"><div class="step" hidden><button type="button" class="dn" aria-label="Minus one">−</button><button type="button" class="up" aria-label="Plus one">+</button></div><button type="button" class="lnk rs" hidden>Reset</button><button type="submit" class="go">Grade ${base}</button></div></div></form>`;
+<div class="act">${STEP}<button type="button" class="lnk rs" hidden>Reset</button><button type="submit" class="go">Grade ${base}</button></div></div></form>`;
 }
+
+// The same scale on its own, for a grade on an article that Claude has not graded (portal-ask.js): no score to compare with, no
+// note and no button of its own. It stands beside a number box and is shown by the script that makes it work (portal-shell.js
+// ASK_SCRIPT); without script the box is what there is.
+export const BARE_SCALE = html`<div class="scale" hidden><span class="gl">Your grade</span><div class="gpi"><div class="ro"><span class="v"></span><span class="zone"></span></div>
+<p class="mean"></p>
+<div class="sl"></div>
+<div class="act">${STEP}<button type="button" class="lnk clr">Clear</button></div></div></div>`;

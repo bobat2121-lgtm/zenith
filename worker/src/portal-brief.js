@@ -16,7 +16,8 @@
 // rows it cut per list in contents.truncated ({ list: rows cut }). The page says
 // so at the top and in each cut section, so a list emptied by the cut is never
 // shown as a list with nothing in it.
-import { html, itemCard, tickerHref, TICKER_RE } from "./portal-html.js";
+import { html, tickerHref, TICKER_RE } from "./portal-html.js";
+import { cardFor } from "./portal-look-cards.js";
 import { denied } from "./portal-stub.js";
 import { etParts, fmtEt, fmtDay, addDays, weekdayOf } from "./et.js";
 import { pushOn } from "./push-routes.js";
@@ -104,12 +105,12 @@ const failed = () => html`<p class="empty">This section failed to build.</p>`;
 const missing = () => html`<p class="empty">Not in this stored brief.</p>`;
 
 function coverageCard(r, ctx) {
-  return itemCard(r, { kind: "coverage", now: ctx.now, returnTo: ctx.returnTo });
+  return ctx.card(r, { kind: "coverage", now: ctx.now, returnTo: ctx.returnTo });
 }
 
 function auxCard(r, ctx, { badges = [], meta = [] } = {}) {
   const seen = etTime(r.graded_at);
-  return itemCard({ ...r, why: clip(r.why, WHY_CLIP) || null }, {
+  return ctx.card({ ...r, why: clip(r.why, WHY_CLIP) || null }, {
     kind: "aux", now: ctx.now, returnTo: ctx.returnTo,
     extra: { badges, meta: [...meta, seen ? `graded ${seen}` : ""] },
   });
@@ -125,7 +126,7 @@ function competitorCard(r, ctx, below = false) {
   const tk = below ? list(r.tickers).filter((t) => t && typeof t.ticker === "string" && TICKER_RE.test(t.ticker)) : [];
   const badges = tk.length ? tk.map((t) => `${signOf(t.direction)} ${t.ticker}`) : [`${signOf(r.direction)} ${r.ticker || ""}`.trim()];
   if (r.pipeline === "coverage") {
-    return itemCard({ ...r, why: clip(r.why, WHY_CLIP) || null }, {
+    return ctx.card({ ...r, why: clip(r.why, WHY_CLIP) || null }, {
       kind: "coverage", now: ctx.now, returnTo: ctx.returnTo, extra: { badges },
     });
   }
@@ -320,7 +321,7 @@ export async function briefView(vctx) {
   if (!c || typeof c !== "object") return { title: "Brief", active: "brief", body: html`${head}<p class="empty">The stored copy could not be read.</p>${tail}${panel}` };
   const counts = parseJson(row.counts) || {};
   const cuts = cutsOf(c);
-  const ctx = { now, returnTo: `${BRIEF_PATH}?day=${day}` };
+  const ctx = { now, returnTo: `${BRIEF_PATH}?day=${day}`, card: cardFor(vctx.look) };
   const body = html`${head}${truncatedNote(c)}
 ${leadsSection(c, counts, ctx, cuts)}
 ${competitorsSection(c, ctx, cuts)}

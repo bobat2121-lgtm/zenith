@@ -2,6 +2,8 @@
 //  LR-0: the base record. test/fixtures/label-remove-base.json holds, recorded on origin/main before any removal code
 //        (LR_RECORD=1 writes it), the status and SHA-256 of the content-type, cache-control and body of every listed
 //        route and page, under two switch sets. The later tests compare against it.
+//        The page digests alone were re-pinned, from LR-0's own answers, when the Grade panel's scale became one source with
+//        the Add news form's (the shell script only, SCALE_JS, 2026-12-24).
 //  LR-1: LABEL_REMOVE=off: every route and page answers the recorded bytes (the readers build their earlier text).
 //  LR-2: the switch on (the default) and no removal: every route and page answers the recorded bytes once the
 //        switch-gated additions are taken out (the Remove label control on labelled cards, its style and script on

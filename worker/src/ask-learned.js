@@ -1,6 +1,6 @@
 // What became of the analyst's grade and reasons on one request, for the Learned line of the Add news page. Read from what is
 // stored and never from what is meant to happen: learnedOf gives one code, and portal-ask.js has the words for each.
-//   none       no grade and no reason was given          reasons    reasons without a grade: an example
+//   none       no grade and no reason was given          reasons    reasons without a grade: an example (ASK_EXAMPLES on only)
 //   later      ASK_EXAMPLES is off: saved, not used      off        OWNER_GRADES is off: not used, and not tried again
 //   newer      a newer request about this article has the grade that counts (by: its id)
 //   wait       Zenith has not graded the article yet     no_score   there is no Zenith grade to compare with
@@ -9,6 +9,7 @@
 //   filing     to be filed by the next tick              card       changed or removed on the article's card since
 //   used       filed, and the label route lists it       range      filed, and the route does not list it: the two agree
 //   over       filed more than 30 days ago, so the route lists it no more
+// With ASK_EXAMPLES at file the codes are the same, but what is not filed is no example either: portal-ask.js words it so.
 // With ASK_EXAMPLES off only newer, card and what became of a filed grade are said, because they stay true; the rest is later.
 // copy: the grade counts on the earlier article this one is a copy of. trial: the grade-number trial (OWNER_NUMBER alternate) is
 // running, and as things stand this grade would be filed and listed. near: the grader sees the number itself, so to agree is to be close.
@@ -17,7 +18,7 @@ import { LEGACY_RANGE } from "./tune-math.js";
 import { ownerNumberMode } from "./owner-number.js";
 import { labelFor, ownerGradesOn, storedOwnerLabel } from "./owner-grades.js";
 import { andLive, inForceIds, labelRemoveOn } from "./label-live.js";
-import { examplesOn } from "./ask-mode.js";
+import { examplesOn, filesOn } from "./ask-mode.js";
 
 const DAY = 86_400_000;
 export const OLD_DAYS = 21, USED_DAYS = 30;
@@ -79,8 +80,8 @@ export const speaker = (about) => about.find((x) => !x.cancelled_at && x.want_sc
 export async function learnedOf(env, r, on, now, about) {
   const db = env.DB, mine = r.want_score ?? null, copy = Boolean(on) && on.item_id !== r.item_id;
   if (mine === null && !r.why && !r.grade_why) return { code: "none" };
-  const mode = ownerNumberMode(env), files = examplesOn(env), saved = (code) => ({ code: files ? code : "later" });
-  if (mine === null) return saved("reasons");
+  const mode = ownerNumberMode(env), files = filesOn(env), saved = (code) => ({ code: files ? code : "later" });
+  if (mine === null) return { code: examplesOn(env) ? "reasons" : "later" };
   if (!ownerGradesOn(env)) return saved("off");
   if (!on) return saved("wait");
   const last = speaker(about);

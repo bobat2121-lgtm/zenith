@@ -300,30 +300,31 @@ const shellOf = (text) => text.slice(0, text.indexOf("<main>")) + text.slice(tex
 // near-miss shelf removal (shell CSS and script only); re-pinned again 2026-12-02 when the hint line stopped telling a
 // direction in the noise bucket (the shell script's dirOf only); re-pinned again 2026-12-03 for the taller tap targets
 // of the copies listed under a card (shell CSS only: .dups li); re-pinned again 2026-12-07 for the feed tabs' kept place
-// and in-place Load more (shell script and two CSS rules only); the RECS checks below are unchanged.
+// and in-place Load more (shell script and two CSS rules only); re-pinned again 2026-12-24 when the Grade panel's scale became one
+// source with the Add news form's (the shell script only, SCALE_JS); the RECS checks below are unchanged.
 const PAGE_BEFORE = {
-  "session/-": "2UC_1VAFRjMMISEOkG8Gi-w_COM6H1N3QbRRS5X4Vto",
-  "session/today": "-pCG7vP2nb2ZP-GhDoZZQjsqBdyMRE4Z4WgTiOAAYPk",
-  "session/brief": "In6EBe5kQwNTR9VdANnzE4dNOXuS_7vAa7BcjGgstl4",
-  "session/rare": "rQMJrnOl1npxuBfWCmaMJpu3yLjuhlPUtHPLXu-IWjI",
-  "-/-": "MfKSI4JcYB0fYWguaHq8SeZR_3Y-TNGktHx5S2Bwrek",
-  "-/today": "CnebxEF9tbrKIUOE6IyUtfEQ4D0R_fZ4CtUkvAPawZw",
-  "-/brief": "mOz2nSTM7m5TFoQ4eNNcv8frDHmaQzdqBqjsdV5nmmk",
-  "-/rare": "e0mFb4VuFYMsOsDomo7zydEWwepmBn942sYtY0EJnlQ",
-  bare: "hM0G9VuHzAvlVsOvnJhKeOuOtGjdMzsiKAkN4lpZPNY",
+  "session/-": "wMijdfkcsyHPm92jIOnjphzsp9fNdLH02z-3ktuBniw",
+  "session/today": "6HiToRc_VnE7KZE4q0-sTVc5OgHbtEc6W_TWMiTfOO8",
+  "session/brief": "-P5BF6prUg5FOUxek-venDuL9e4AbZrScZu8-tu-8fg",
+  "session/rare": "Yxu4icm5q4Q1w5kCTTjrAFOac9usdDcoG6ojrNXIBFA",
+  "-/-": "SYIPX-MI7kFxoUHpTPvBsfcG6Q7o-LBv0-6HXPKZGi8",
+  "-/today": "0UtjRf4O-Rj_XRQeplVdaHI-H4RQDvkxjo_CIrAxDh4",
+  "-/brief": "I65j1Nqt81fsBc_xUH2i79VhrUG4BhaPcbkkpcdPiHI",
+  "-/rare": "0sD75kGJPlxxjXHZEaSeuyd_NorebYQaJdHx4UjjPF4",
+  bare: "67_Qr8YvFBk7IggqqvO2keIgUMnxJ528a_VaO6hD5WM",
 };
 const SHELL_BEFORE = {
-  "/p/today": [200, "S8NVfEs_XtBVmhUh4B7v0z3VrshRMAIzfYbxF56U4Ug"],
-  "/p/c": [200, "NQfVTIZmdvO1BMx-dw0UVHuDF2wqeWg0DfFSRf6XT6U"],
-  "/p/c/TST": [200, "LD6UykcFcR55qiAa756-GIvnqmwksamTvFcse_oTMR8"],
-  "/p/competitors": [200, "ROvelMoGWDfZSN0n_J4uL2xL8QB6wscMkSETd1F5CN8"],
-  "/p/industry": [200, "-RuQCFxii4lIppA8lrhDOgCKyJZjSZxOttbMu2E_aww"],
-  "/p/rare": [200, "R5SCHH3S5wSralCQEB7YAt64K6ThQu_fbhhPSddPnoc"],
-  "/p/search": [200, "few43PMBRSIKmKFUa8CWyaTJYMD-ilPATt5UaAY3_M0"],
-  "/p/brief": [200, "YAIr41QvGWWjOcEwu8QJTPv6I3-nq1xds2Tx5W5iXlk"],
-  "/p/item": [404, "vPddJifvnkwy0zXwz9m7oXCVj-fuPh_15nsjoOd9grM"],
-  "/p/archive": [200, "LsjDiXxzrCMabi8WbPAtROvyIbLUymFMhMWz48yRoeo"],
-  "/p/pair": [200, "phhYafiuziWBTPfagH0Qy4F0aXk8Qv-HYUwk-z8Pf2Q"],
+  "/p/today": [200, "vo0dm7YMVj8836xbmc9T2qgmJ6GeDiqW4Z-0dl0ASaE"],
+  "/p/c": [200, "pJuT7zUWO08d7MQx5yZlNq_t3nyiUzCO3mCQL_MZ7As"],
+  "/p/c/TST": [200, "vPiwjkGo_yLqlgDe8OelSp-4Qdvhn6M1kt1Sk16B2vk"],
+  "/p/competitors": [200, "M9l2FNm9YNphnpcacU2T4cCpBozXCSg_rzfaY6n2pO8"],
+  "/p/industry": [200, "dvv_VZtrwCjXZEpizbgf1SH46JGoWpEAVTUkUou24aM"],
+  "/p/rare": [200, "OmaZ_A4QlVe4P1g__D4KUqHde9hfykKbOl3tWLsVZj4"],
+  "/p/search": [200, "EVpcT_67Chy2PvKS0dTI7DxsJ-edQadw9MaScb_6oUE"],
+  "/p/brief": [200, "lbm4kr5sNqaoBliqrmLRleHMKyby32PSEUV9wjJlCkU"],
+  "/p/item": [404, "6SZIisjWhaHuwOFhMv0IPfkqoKXwKV2xEzXcoo1DIVE"],
+  "/p/archive": [200, "xpBhsJXWQBP6W6kzEDAV8twTYXT_Wc2AHXwWXXRxK0g"],
+  "/p/pair": [200, "NagZO6OLynYE2WpW8vIhrBOzgvvQ-oZjIT2tR4ZdgZg"],
 };
 
 test("W-RE3-5: with RECS unset every page is byte-identical to the pinned shell; with RECS=on it differs only by the two Recommendations links", async (t) => {

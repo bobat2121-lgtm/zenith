@@ -174,7 +174,7 @@ test("the question: after 14 days, or thirty graded articles of which none reach
   assert.ok(!(await view(w, null, NOW + 13 * DAY)).includes("useful?"));
   const html = await view(w, null, NOW + 14 * DAY);
   assert.match(html, /Is daily\.example\.com useful\?.*It brought nothing since .*Without an answer it stays\./s);
-  assert.ok(html.indexOf("useful?") < html.indexOf("Paste a link"), "at the top");
+  assert.ok(html.indexOf("useful?") < html.indexOf('name="message"'), "at the top");
   await w.change(id, "keep_source", { place: "1" });
   assert.ok(!(await view(w, null, NOW + 20 * DAY)).includes("useful?"));
   const v = pickWorld();
@@ -221,6 +221,20 @@ test("a rule: suggested, kept by a tap, compared again then, and gone when the g
   const no = await u.change(third, "keep_rule");
   assert.deepEqual([no.status, u.rows("SELECT state FROM kept_rules")[0].state], [409, "withdrawn"]);
   assert.match(no.error, /withdrawn/);
+});
+
+test("a rule while the grader is shown none (ASK_EXAMPLES file or off): it does not say that the rule starts", async () => {
+  for (const ASK_EXAMPLES of ["file", "off"]) {
+    const w = pickWorld(), id = await w.follow({}, { rule: "robot cranes at ports" });
+    w.env.ASK_EXAMPLES = ASK_EXAMPLES;
+    const learned = async () => lines(await view(w, id, NOW + HOUR)).Learned;
+    assert.match(await learned(), / Suggested rule: “Grade robot cranes at ports higher\.” Keep saves it, but Zenith’s grader does not use rules yet\.$/);
+    assert.equal((await w.change(id, "keep_rule")).status, 200);
+    assert.match(await learned(), / Your rule: “Grade robot cranes at ports higher”\. It is saved, but Zenith’s grader does not use rules yet\.$/);
+    // Shown again: the kept rule is in force.
+    w.env.ASK_EXAMPLES = "on";
+    assert.match(await learned(), / Your rule: “Grade robot cranes at ports higher”$/);
+  }
 });
 
 test("not the same article: the source found for the wrong one goes, and the search starts again", async () => {

@@ -623,6 +623,94 @@ export const TAB_STATE_JS = `function tabState(store) {
   };
 }`;
 
+// The 1-100 scale, kept as source text for the same reason as TAB_STATE_JS: the page script embeds it for the Grade panel of a
+// card and ASK_SCRIPT for the Add news form, so the two are one. scale(p) turns the empty box p.sl into the track with its zones,
+// notches and thumb, over a range input, and gives the plus and minus of p.root their work:
+//   root    the element that holds the readout (.v the number, .zone its zone, .mean the zone's line) and the steppers, and
+//           that takes the zone's colour
+//   claude  Claude's score, marked on the track, or null: no mark
+//   label   what the range is called;  empty: the words in place of the number while there is no grade
+//   change(v, range)  after every change; v is null while there is no grade
+// Returns { set(v), get() }. It draws nothing until the first set. Without a grade any touch gives one: a tap in the middle moves
+// nothing, so the end of a touch (and a screen reader's click) counts too, and plus or minus begins there. Another button of the
+// mouse, and a touch the system takes away, are no touch.
+export const SCALE_JS = `function gradeScale(D, ZONES, reduce) {
+    var MAJ = [10, 40, 70, 90], MIN = [20, 30, 50, 60, 80, 100], MID = 50;
+    var zoneOf = function (v) { for (var i = 0; i < ZONES.length; i++) if (v >= ZONES[i][0] && v <= ZONES[i][1]) return ZONES[i]; return null; };
+    var pct = function (v) { return ((v - 1) / 99 * 100) + "%"; };
+    var el = function (tag, cls, text) { var e = D.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+    var setZone = function (node, band) { node.className = node.className.replace(/\\bz-[a-z]+/g, "").trim() + (band ? " z-" + band : ""); };
+    var scale = function (p) {
+      var sl = p.sl, claude = p.claude, cur = null, lastZone = null, drag = false;
+      var range = el("input");
+      range.type = "range"; range.min = "1"; range.max = "100"; range.step = "1";
+      range.setAttribute("aria-label", p.label);
+      sl.classList.add("on");
+      var segs = [[1, 10, "data", "Data"], [10, 40, "reject", "Reject"], [40, 70, "borderline", "Borderline"], [70, 90, "digest", "Digest"], [90, 100, "lead", "Lead"]];
+      var trk = el("div", "trk");
+      segs.forEach(function (s) {
+        var zs = el("span", "zs " + s[2]); zs.style.left = pct(s[0]); zs.style.width = ((s[1] - s[0]) / 99 * 100) + "%"; trk.appendChild(zs);
+        var zn = el("span", "zn " + (s[2] === "data" ? "sm" : s[2]), s[3]); zn.style.left = pct(s[0]); zn.style.width = ((s[1] - s[0]) / 99 * 100) + "%"; sl.appendChild(zn);
+      });
+      sl.appendChild(trk);
+      var dl = el("span", "dl"); sl.appendChild(dl);
+      for (var t = 10; t <= 100; t += 10) { var tk = el("span", "tk" + (MAJ.indexOf(t) >= 0 ? " mj" : "")); tk.dataset.v = String(t); tk.style.left = pct(t); sl.appendChild(tk); }
+      [1, 10, 40, 70, 100].forEach(function (v) {
+        if (claude !== null && Math.abs(v - claude) < 10) return;
+        var n = el("span", "num" + (claude !== null && Math.abs(v - claude) < 16 ? " near" : ""), String(v)); n.style.left = pct(v); sl.appendChild(n);
+      });
+      if (claude !== null) {
+        var cm = el("span", "cm"); cm.style.left = pct(claude); sl.appendChild(cm);
+        var cl = el("span", "cl", "Claude " + claude); cl.style.left = pct(claude); sl.appendChild(cl);
+      }
+      var th = el("span", "th"); sl.appendChild(th);
+      sl.appendChild(range);
+      var vEl = p.root.querySelector(".ro .v"), zEl = p.root.querySelector(".zone"), mEl = p.root.querySelector(".mean");
+      var set = function (v) {
+        cur = v; range.value = String(v === null ? MID : v);
+        var z = v === null ? null : zoneOf(v);
+        th.hidden = zEl.hidden = !z;
+        if (z) th.style.left = pct(v);
+        if (z && claude !== null) {
+          var a = Math.min(v, claude), b = Math.max(v, claude);
+          dl.style.left = pct(a); dl.style.width = ((b - a) / 99 * 100) + "%"; dl.style.opacity = v === claude ? "0" : "0.9";
+        } else dl.style.opacity = "0";
+        vEl.textContent = z ? String(v) : p.empty;
+        setZone(p.root, z && z[2]);
+        zEl.textContent = z ? z[3] : "";
+        var key = z && z[2] + z[0];
+        if (lastZone && z && lastZone !== key && !reduce) { zEl.classList.remove("pop"); void zEl.offsetWidth; zEl.classList.add("pop"); }
+        lastZone = key;
+        mEl.textContent = z ? z[0] + "-" + z[1] + " · " + z[4] : "";
+        p.change(v, range);
+      };
+      var snap = function (v) {
+        for (var i = 0; i < MAJ.length; i++) if (Math.abs(v - MAJ[i]) <= 2) return MAJ[i];
+        for (var k = 0; k < MIN.length; k++) if (Math.abs(v - MIN[k]) <= 1) return MIN[k];
+        if (claude !== null && Math.abs(v - claude) <= 1) return claude;
+        return v;
+      };
+      range.addEventListener("pointerdown", function (e) { if (e.button) return; drag = true; sl.classList.add("drag"); });
+      var letGo = function () { var was = drag; drag = false; sl.classList.remove("drag"); return was; };
+      var first = function () { if (cur === null) set(snap(Number(range.value))); };
+      window.addEventListener("pointerup", function () { if (letGo()) first(); });
+      window.addEventListener("pointercancel", letGo);
+      range.addEventListener("input", function () {
+        var v = Number(range.value); if (drag) v = snap(v);
+        if (v !== cur && (MAJ.indexOf(v) >= 0 || MIN.indexOf(v) >= 0) && !reduce) {
+          var f = sl.querySelector('.tk[data-v="' + v + '"]'); if (f) { f.classList.remove("flash"); void f.offsetWidth; f.classList.add("flash"); }
+        }
+        set(v);
+      });
+      range.addEventListener("click", first);
+      p.root.querySelector(".step").hidden = false;
+      p.root.querySelector(".dn").addEventListener("click", function () { set(cur === null ? MID : Math.max(1, cur - 1)); });
+      p.root.querySelector(".up").addEventListener("click", function () { set(cur === null ? MID : Math.min(100, cur + 1)); });
+      return { set: set, get: function () { return cur; } };
+    };
+    return { scale: scale, zoneOf: zoneOf, el: el };
+  }`;
+
 // The page script (progressive enhancement; every feature works or degrades with JavaScript off):
 //   - the Grade panel: slider, steppers, Reset, the growing note, and the JSON post to the label route;
 //   - approved logos fade in over the monograms (GET /p/logo once, then /p/logo/<key>?v=<sha8>);
@@ -632,7 +720,11 @@ export const TAB_STATE_JS = `function tabState(store) {
 //     settings page replaced it); it is kept so every page keeps its pinned bytes, and goes with the next re-pin.
 // The Phone alerts settings script (ALERTS_SCRIPT) is appended only on /p/alerts.
 // XMLHttpRequest, JSON bodies, same origin only. Text is set with textContent only.
-const SCRIPT = `
+// The page script in named parts, in the order they run: one function from open to close, so a later part may use what an
+// earlier one declares. The newer look (portal-look.js) builds its script from the same parts.
+export const PAGE_JS = Object.freeze({
+  // the helpers every part uses: D, ZONES, LABELS, reduce, labelFor, S, el, zoneOf, post(path, body, done), toast(text)
+  open: `
 (function () {
   var D = document;
   D.documentElement.classList.add("js");
@@ -640,10 +732,9 @@ const SCRIPT = `
   var LABELS = ${LABEL_DATA};
   var DIR = ${DIRECTION_POINTS};
   var reduce = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  var zoneOf = function (v) { for (var i = 0; i < ZONES.length; i++) if (v >= ZONES[i][0] && v <= ZONES[i][1]) return ZONES[i]; return null; };
   var labelFor = function (v) { for (var i = 0; i < LABELS.length; i++) if (v >= LABELS[i][0]) return LABELS[i][1]; return null; };
-  var pct = function (v) { return ((v - 1) / 99 * 100) + "%"; };
-  var el = function (tag, cls, text) { var e = D.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+  ${SCALE_JS}
+  var S = gradeScale(D, ZONES, reduce), el = S.el, zoneOf = S.zoneOf;
   var post = function (path, body, done) {
     var x = new XMLHttpRequest();
     x.open("POST", path);
@@ -661,10 +752,10 @@ const SCRIPT = `
     clearTimeout(toastT);
     toastT = setTimeout(function () { t.classList.remove("on"); }, 4000);
   };
-  var setZone = function (node, band) { node.className = node.className.replace(/\\bz-[a-z]+/g, "").trim() + " z-" + band; };
 
-  // The Grade panel.
-  var MAJ = [10, 40, 70, 90], MIN = [20, 30, 50, 60, 80, 100];
+`,
+  // openCard(card, on) and gradeCard(card), run on every card of the page
+  grade: `  // The Grade panel.
   var openCard = function (card, on) {
     card.classList.toggle("open", on);
     var b = card.querySelector(".gbtn");
@@ -681,36 +772,10 @@ const SCRIPT = `
     gb.hidden = false;
     var claude = form.dataset.score === "" ? null : Number(form.dataset.score);
     var start = Number(form.dataset.start) || 50;
-    var sl = form.querySelector(".sl");
-    var num = sl.querySelector("input[name=owner_score]");
-    var range = el("input");
-    range.type = "range"; range.min = "1"; range.max = "100"; range.step = "1"; range.value = String(start);
-    range.setAttribute("aria-label", num.getAttribute("aria-label") || "Your grade");
+    var sl = form.querySelector(".sl"), num = sl.querySelector("input[name=owner_score]"), label = num.getAttribute("aria-label") || "Your grade";
     num.remove();
-    sl.classList.add("on");
-    var segs = [[1, 10, "data", "Data"], [10, 40, "reject", "Reject"], [40, 70, "borderline", "Borderline"], [70, 90, "digest", "Digest"], [90, 100, "lead", "Lead"]];
-    var trk = el("div", "trk");
-    segs.forEach(function (s) {
-      var zs = el("span", "zs " + s[2]); zs.style.left = pct(s[0]); zs.style.width = ((s[1] - s[0]) / 99 * 100) + "%"; trk.appendChild(zs);
-      var zn = el("span", "zn " + (s[2] === "data" ? "sm" : s[2]), s[3]); zn.style.left = pct(s[0]); zn.style.width = ((s[1] - s[0]) / 99 * 100) + "%"; sl.appendChild(zn);
-    });
-    sl.appendChild(trk);
-    var dl = el("span", "dl"); sl.appendChild(dl);
-    for (var t = 10; t <= 100; t += 10) { var tk = el("span", "tk" + (MAJ.indexOf(t) >= 0 ? " mj" : "")); tk.dataset.v = String(t); tk.style.left = pct(t); sl.appendChild(tk); }
-    [1, 10, 40, 70, 100].forEach(function (v) {
-      if (claude !== null && Math.abs(v - claude) < 10) return;
-      var n = el("span", "num" + (claude !== null && Math.abs(v - claude) < 16 ? " near" : ""), String(v)); n.style.left = pct(v); sl.appendChild(n);
-    });
-    if (claude !== null) {
-      var cm = el("span", "cm"); cm.style.left = pct(claude); sl.appendChild(cm);
-      var cl = el("span", "cl", "Claude " + claude); cl.style.left = pct(claude); sl.appendChild(cl);
-    }
-    var th = el("span", "th"); sl.appendChild(th);
-    sl.appendChild(range);
-    var vEl = form.querySelector(".ro .v"), zEl = form.querySelector(".zone"), dEl = form.querySelector(".delta"), mEl = form.querySelector(".mean"), go = form.querySelector(".go");
-    var step = form.querySelector(".step"), rs = form.querySelector(".rs");
-    step.hidden = false; rs.hidden = false;
-    var cur = start, lastZone = null, drag = false;
+    var dEl = form.querySelector(".delta"), mEl = form.querySelector(".mean"), go = form.querySelector(".go"), rs = form.querySelector(".rs");
+    rs.hidden = false;
     // Grading direction (lib.js DIRECTION_POINTS; the label route decides with the score it reads itself): one quiet
     // line when the grade shares Claude's label but lies DIR or more points from it (never in Noise: it stays noise).
     var gd = el("p", "gdir"); gd.hidden = true; mEl.parentNode.insertBefore(gd, mEl.nextSibling);
@@ -718,21 +783,7 @@ const SCRIPT = `
       if (claude === null || labelFor(v) !== labelFor(claude) || labelFor(v) === "noise" || Math.abs(v - claude) < DIR) return "";
       return v < claude ? "too high" : "too low";
     };
-    var paint = function (v) {
-      cur = v; range.value = String(v);
-      var z = zoneOf(v);
-      th.style.left = pct(v);
-      if (claude !== null) {
-        var a = Math.min(v, claude), b = Math.max(v, claude);
-        dl.style.left = pct(a); dl.style.width = ((b - a) / 99 * 100) + "%"; dl.style.opacity = v === claude ? "0" : "0.9";
-      } else dl.style.opacity = "0";
-      vEl.textContent = String(v);
-      setZone(form, z[2]);
-      zEl.textContent = z[3];
-      var key = z[2] + z[0];
-      if (lastZone && lastZone !== key && !reduce) { zEl.classList.remove("pop"); void zEl.offsetWidth; zEl.classList.add("pop"); }
-      lastZone = key;
-      mEl.textContent = z[0] + "-" + z[1] + " · " + z[4];
+    var scale = S.scale({ root: form, sl: sl, label: label, claude: claude, change: function (v) {
       if (claude === null) { dEl.textContent = "Claude has not graded it"; dEl.className = "delta"; }
       else {
         var d = v - claude;
@@ -742,33 +793,16 @@ const SCRIPT = `
       go.textContent = "Grade " + v;
       var dw = dirOf(v);
       gd.textContent = dw ? "Tells the grader: " + dw : ""; gd.hidden = !dw;
-    };
-    var snap = function (v) {
-      for (var i = 0; i < MAJ.length; i++) if (Math.abs(v - MAJ[i]) <= 2) return MAJ[i];
-      for (var k = 0; k < MIN.length; k++) if (Math.abs(v - MIN[k]) <= 1) return MIN[k];
-      if (claude !== null && Math.abs(v - claude) <= 1) return claude;
-      return v;
-    };
-    range.addEventListener("pointerdown", function () { drag = true; sl.classList.add("drag"); });
-    window.addEventListener("pointerup", function () { if (drag) { drag = false; sl.classList.remove("drag"); } });
-    range.addEventListener("input", function () {
-      var v = Number(range.value); if (drag) v = snap(v);
-      if (v !== cur && (MAJ.indexOf(v) >= 0 || MIN.indexOf(v) >= 0) && !reduce) {
-        var f = sl.querySelector('.tk[data-v="' + v + '"]'); if (f) { f.classList.remove("flash"); void f.offsetWidth; f.classList.add("flash"); }
-      }
-      paint(v);
-    });
-    form.querySelector(".dn").addEventListener("click", function () { paint(Math.max(1, cur - 1)); });
-    form.querySelector(".up").addEventListener("click", function () { paint(Math.min(100, cur + 1)); });
-    rs.addEventListener("click", function () { paint(start); });
+    } });
+    rs.addEventListener("click", function () { scale.set(start); });
     var ta = form.querySelector(".note textarea");
     var fit = function () { ta.style.height = "42px"; var h = Math.min(ta.scrollHeight + 2, 180); ta.style.height = h + "px"; ta.style.overflowY = ta.scrollHeight + 2 > 180 ? "auto" : "hidden"; };
     ta.addEventListener("input", fit);
     gb.addEventListener("click", function () { openCard(card, !card.classList.contains("open")); });
-    paint(start);
+    scale.set(start);
     form.addEventListener("submit", function (e) {
       e.preventDefault();
-      var v = cur;
+      var v = scale.get();
       var status = card.querySelector(".status");
       var body = { item_id: Number(form.dataset.item), owner_score: v, label: labelFor(v) };
       if (form.dataset.ticker) body.ticker = form.dataset.ticker;
@@ -805,7 +839,9 @@ const SCRIPT = `
   };
   D.querySelectorAll("article.card > .ic").forEach(gradeCard);
 
-  // Approved logos fade in over the monogram (no layout shift: the picture's box is fixed). GET /p/logo once per page;
+`,
+  // logos(nodes): the approved logos
+  logos: `  // Approved logos fade in over the monogram (no layout shift: the picture's box is fixed). GET /p/logo once per page;
   // pictures the pager appends later use the same answer.
   var logoMap = null, logoAsked = false, logoWait = [];
   var logos = function (pics) {
@@ -844,7 +880,9 @@ const SCRIPT = `
   };
   logos(D.querySelectorAll("[data-logo]"));
 
-  // Next up: "Show all" in the rail, and the phone strip's bottom sheet.
+`,
+  // the rail list and the bottom sheet
+  nextup: `  // Next up: "Show all" in the rail, and the phone strip's bottom sheet.
   D.querySelectorAll(".nu .nu-more").forEach(function (b) {
     var nu = b.closest(".nu");
     var n = b.dataset.n;
@@ -881,7 +919,9 @@ const SCRIPT = `
     D.addEventListener("keydown", function (e) { if (e.key === "Escape") close(); });
   }
 
-  // Tab state (tabState above): Coverage and Auxiliary keep their place while this browser tab lives; two quick taps on
+`,
+  // the tabs keep their place; save() and plain(event)
+  tabs: `  // Tab state (tabState above): Coverage and Auxiliary keep their place while this browser tab lives; two quick taps on
   // a tab open its For You at the top; a reload or a home-screen launch starts clean.
   var store = null;
   try { store = window.sessionStorage; store.setItem("zt:t", "1"); store.removeItem("zt:t"); } catch (_) { store = null; }
@@ -948,7 +988,9 @@ const SCRIPT = `
     location.assign(r.url);
   });
 
-  // The pager in place: GET the link's own page (XMLHttpRequest, a parsed document), append the cards this page does
+`,
+  // Load more in place
+  pager: `  // The pager in place: GET the link's own page (XMLHttpRequest, a parsed document), append the cards this page does
   // not have yet before the pager, swap the pager for the new one, and keep the scroll. Any failure follows the link.
   var listNode = function (n) { return n.nodeType === 1 && (n.matches("article.card") || n.matches("div.group") || n.matches("details.dups")); };
   D.addEventListener("click", function (e) {
@@ -992,9 +1034,13 @@ const SCRIPT = `
       Array.prototype.forEach.call(ncol.children, function (n) { if (n.matches("p:not(.line-note)") && n.querySelector(":scope > a.loadmore")) nPager = n; });
       add.forEach(function (n) { col.insertBefore(D.adoptNode(n), pager); });
       if (nPager) pager.replaceWith(D.adoptNode(nPager)); else pager.remove();
-      var tile = D.querySelector(".rail .kpis"), nTile = nd.querySelector(".rail .kpis");
+`,
+  // the pager goes on: the page's counts follow the longer list (D the page, nd the fetched one; portal-look.js has its own)
+  counts: `      var tile = D.querySelector(".rail .kpis"), nTile = nd.querySelector(".rail .kpis");
       if (tile && nTile) tile.closest(".panel").replaceWith(D.adoptNode(nTile.closest(".panel")));
-      add.forEach(function (n) {
+`,
+  // the pager's end: the new cards get their parts, and the page keeps its place
+  pagerEnd: `      add.forEach(function (n) {
         if (!n.matches("article.card")) return;
         var ic = n.querySelector(":scope > .ic");
         if (ic) gradeCard(ic);
@@ -1010,8 +1056,12 @@ const SCRIPT = `
       }
     };
   });
-})();
-// Lead alerts (web push, Part E). Inert unless the page holds the panel, which the
+`,
+  // the end of the one function
+  close: `})();
+`,
+  // the older Lead alerts panel, inert on every page
+  push: `// Lead alerts (web push, Part E). Inert unless the page holds the panel, which the
 // Brief view renders only while push is on and the viewer signed in through Access.
 (function () {
   var panel = document.querySelector("[data-push-panel]");
@@ -1066,7 +1116,9 @@ const SCRIPT = `
     b.disabled = true;
     Promise.resolve().then(actions[b.dataset.push]).catch(function () { say("That did not work on this device."); }).then(function () { b.disabled = false; });
   });
-})();`;
+})();`,
+});
+const SCRIPT = PAGE_JS.open + PAGE_JS.grade + PAGE_JS.logos + PAGE_JS.nextup + PAGE_JS.tabs + PAGE_JS.pager + PAGE_JS.counts + PAGE_JS.pagerEnd + PAGE_JS.close + PAGE_JS.push;
 
 // The Ask tab (page({ ask: true }), ASK on): it takes Search's place in the phone tab bar, and Search leads the More list.
 export const ASK_LINK = Object.freeze(["ask", "Add news", "/p/ask"]);
@@ -1075,13 +1127,18 @@ export const ASK_TABS = Object.freeze(["coverage", "aux", "ask"]);
 export const ASK_STYLE = `.ask{max-width:760px}.ask form:not(.gp){display:grid;gap:14px;margin:0 0 18px}.ask label{display:grid;grid-template-columns:minmax(0,1fr);gap:5px;font-size:13.5px;font-weight:600;color:var(--text2)}.ask label small{font-size:12.5px;font-weight:500;color:var(--text3)}
 .ask input[type=text],.ask textarea,.ask select,.ask form:not(.gp) input[type=number]{display:block;width:100%;min-height:44px;font:inherit;font-size:16px;font-weight:400;padding:9px 12px;border-radius:10px;border:1px solid var(--line2);background:rgba(0,0,0,.25);color:var(--text)}
 .ask textarea{resize:vertical}.ask ::placeholder{color:var(--text3);opacity:1}.ask select option{color:#111;background:#fff}.ask form:not(.gp) .go{margin-left:0;justify-self:start;flex:none}.ask .card{margin-bottom:14px}
-.ask .num{max-width:220px}.ask .hint{margin:0 0 14px;font-size:12.5px;color:var(--text3);overflow-wrap:anywhere}.ask form .hint{margin:0}
+.ask label.num{max-width:220px}.ask .grade [hidden]{display:none}.ask .gl{display:block;margin:0 0 5px;font-size:13.5px;font-weight:600;color:var(--text2)}.ask .none .ro .v{font-size:20px;letter-spacing:-.01em;color:var(--text2)}.ask .none .sl:focus-within .trk{box-shadow:0 0 0 3px var(--gold)}.ask .grade{overflow-wrap:normal}.ask .grade .zn{overflow:visible}.ask .clr{min-height:40px;padding:8px 10px;border:0;border-radius:0;background:none;color:var(--text2)}
+.ask .btns .step button{min-height:0;padding:0;border:0;border-radius:0;background:none;font-weight:400}.ask .btns .step button+button{border-left:1px solid var(--line2)}.ask .btns .step button:hover{background:rgba(255,255,255,.06)}.ask .hint{margin:0 0 14px;font-size:12.5px;color:var(--text3);overflow-wrap:anywhere}.ask form .hint{margin:0}
 .ask input[type=file]{width:100%;min-width:0;min-height:44px;font:inherit;font-size:13px;font-weight:500;color:var(--text3);cursor:pointer}.ask .file-bad{font-size:13.5px;color:var(--gold)}
 .ask input[type=file]::file-selector-button{min-height:40px;margin:0 12px 0 0;padding:0 16px;border-radius:999px;font:inherit;font-weight:600;color:var(--text);border:1px solid var(--line2);background:rgba(255,255,255,.04);cursor:pointer}
 .ask label.keep{grid-template-columns:22px minmax(0,1fr);gap:2px 12px;align-items:center;padding:12px 14px;border-radius:12px;border:1px solid var(--line);background:var(--card);color:var(--text);font-size:14.5px;cursor:pointer}.keep input{width:20px;height:20px;margin:0;accent-color:var(--red-fill)}.keep small{grid-column:2}
 .ask .ans{padding:14px 16px;border-radius:14px;border:1px solid var(--line2);background:rgba(255,255,255,.03);margin:0 0 14px}.ask .ans b{display:block;font-size:16px;color:var(--text);margin:0 0 3px;overflow-wrap:anywhere}.ask .ans p{margin:0;color:var(--text2);font-size:14px;overflow-wrap:anywhere}
 .ask .ans.me{border-color:rgba(232,199,123,.35);background:rgba(232,199,123,.06)}.ask .ans form{margin:14px 0 0}
 .ask summary u{color:#A9C8FF;text-underline-offset:3px}.ask .small>summary{gap:0 5px;flex-wrap:wrap}.ask .ans summary,.ask .small>summary{min-height:44px;list-style:none;display:flex;align-items:center;cursor:pointer;font-size:13.5px;font-weight:600;color:var(--text2)}.ask .ans details[open]>label{margin-bottom:12px}.ask h2{margin:26px 0 10px}
+.ask .msg{position:relative;border:1px solid var(--line2);border-radius:18px;background:rgba(0,0,0,.25)}.ask .msg:focus-within{border-color:rgba(232,199,123,.5)}.ask .msg>label{padding:12px 16px 0;gap:2px}.ask .msg>label textarea{min-height:130px;padding:6px 0 8px;border:0;border-radius:0;background:none;outline:none}
+.ask .plus>summary{min-height:44px;margin:0 16px;list-style:none;display:flex;align-items:center;gap:10px;cursor:pointer;font-size:13.5px;font-weight:600;color:var(--text2)}.ask .plus>summary::-webkit-details-marker{display:none}.ask .plus .pl{display:grid;place-items:center;flex:none;width:32px;height:32px;border-radius:50%;border:1px solid var(--line2);font-size:20px;font-weight:400;line-height:1;color:var(--text)}.ask .plus[open] .pl{transform:rotate(45deg)}.ask .more-in{display:grid;gap:14px;padding:8px 16px 14px}
+.ask .msg .grade{margin-top:8px;padding:14px 16px;border-top:1px solid var(--line)}.ask .msg .gpi{padding:0;border:0;background:none}.ask .say{position:absolute;bottom:0;width:1px;height:1px;margin:0;overflow:hidden;clip-path:inset(50%)}
+.ask .sent{width:fit-content;max-width:min(88%,600px);margin:0 0 14px auto;padding:11px 16px;border-radius:18px 18px 5px 18px;border:1px solid var(--line2);background:rgba(255,255,255,.07);overflow-wrap:anywhere}.ask .sent p{margin:0;white-space:pre-wrap;font-size:14.5px;color:var(--text)}.ask .sent a{color:#A9C8FF;text-underline-offset:3px}.ask .sent small{display:block;margin-top:4px;font-size:12.5px;color:var(--text3)}
 .ask .btns{gap:8px;margin:10px 0 0}.ask>.btns{margin:0 0 22px}.ask .btns form{margin:0}.ask .btns form .go{min-height:44px;padding:0 22px;border:0;border-radius:12px;background:var(--red-fill);color:#fff;font-weight:700}.ask .pill{display:inline-flex;align-items:center;justify-content:center;min-height:40px;padding:0 16px;border-radius:999px;border:1px solid var(--line2);background:rgba(255,255,255,.04);color:var(--text);font:inherit;font-size:13px;font-weight:600;text-decoration:none;cursor:pointer;list-style:none}
 .ask .pill:hover{background:rgba(255,255,255,.08)}.ask .pill::-webkit-details-marker{display:none}.ask .btns details[open]{flex:1 0 100%;min-width:0}.ask .btns details[open]>.pill{border-color:var(--red)}.ask .btns details[open]>form{margin:12px 0 6px}
 .ask .panel{padding:2px 18px;border-radius:18px;border:1px solid var(--line);background:var(--card);margin:0 0 12px}.ask .lines{list-style:none;margin:0;padding:0}.ask .lines>li{display:grid;grid-template-columns:76px minmax(0,1fr);gap:4px 14px;align-items:baseline;padding:13px 0;border-top:1px solid var(--line)}.ask .lines>li:first-child{border-top:0}
@@ -1090,10 +1147,91 @@ export const ASK_STYLE = `.ask{max-width:760px}.ask form:not(.gp){display:grid;g
 .ask .no{min-width:20px;font-weight:700;color:var(--text3);font-size:12.5px;white-space:nowrap}.ask .t{overflow-wrap:anywhere;font-size:14.5px;color:var(--text)}.ask .s{font-size:12.5px;font-weight:700;color:var(--text2);white-space:nowrap}.ask .s.me{color:var(--gold)}.ask .d{grid-column:2/-1;font-size:12.5px;color:var(--text3);overflow-wrap:anywhere}
 @media (max-width:899px){.ask form:not(.gp) .go{width:100%}.ask .lines>li{grid-template-columns:minmax(0,1fr)}.ask .panel{padding:2px 14px;border-radius:16px}.ask .reqs a{grid-template-columns:auto minmax(0,1fr)}.ask .s{grid-column:2}}
 `;
+// The grade the reader states in a message, or null: { v, words }, words as they were typed. Kept as source text like SCALE_JS.
+// Kept short on purpose. It counts only when the message holds exactly one phrase of these, wherever it stands: "grade 87", "grade: 87",
+// "rate this 87", "I'd grade it 87", "87/100". None when
+//   the number is only the start of something ("87%", "87-90", "87 or 90", "87 robots");
+//   another number of 1 to 100 may be the grade: it stands after the phrase in the same sentence, or anywhere as no count of
+//   something ("40 robots" is a count, "80 or 87/100" is not);
+//   one of the two words before it denies it, or it stands between quotation marks;
+//   Zenith or Claude is the one who gives it: the name stands before it in the same part of the sentence, or in brackets after it.
+// What is unclear is left to the reader. The words are only ever read here, on the page: the number is on the scale before Send, and
+// the server takes the grade from its own field.
+export const GRADE_WORDS_JS = String.raw`function gradeInWords(message) {
+    if (message.length > 5000) return null;
+    // An address is no words: it ends the part before it.
+    var text = message.replace(/(?:https?:\/\/|\bwww\.)\S+|\S+\.[a-z]{2,}\/\S*/gi, "\n").replace(/[^\S\n]+/g, " ").replace(/:\s*\n\s*/g, ": ");
+    var PHRASE = /(?:\bI(?:['’]d| would) )?\b(?:rate|grade) (?:this|it) (?:an? )?(\d+)(?: ?\/ ?100)?(?!\d)|\bgrade ?:? ?(\d+)(?: ?\/ ?100)?(?!\d)|(\d+) ?\/ ?100(?!\d)/gi;
+    var found = [], m;
+    while ((m = PHRASE.exec(text))) found.push(m);
+    if (found.length !== 1) return null;
+    m = found[0];
+    var v = Number(m[1] || m[2] || m[3]), before = text.slice(0, m.index), after = text.slice(m.index + m[0].length), part = before.split(/[.,;!?\n]|\bbut\b/i).pop();
+    if (v < 1 || v > 100 || /[\w.,\/$€£%+#–—-]$/.test(before) || !/^(?:$|[.,;:!)](?!\d)| ?\n| [(–—-] ?(?!\d)| (?:because|since|as|for|given|but)\b)/i.test(after)) return null;
+    if (/(?:\b(?:not?|never|cannot)|n['’]t)(?: \S+){0,2} $/i.test(part)) return null;
+    if ((before.match(/["“”]/g) || []).length % 2 || /['‘]$/.test(before)) return null;
+    if ((/\b(?:zenith|claude)\b/i.test(part) && !/^I\b/.test(m[0])) || /^ ?\((?:zenith|claude)\b[^\d]{0,3}\)/i.test(after)) return null;
+    var other = function (s, counts) { return s.replace(counts ? / (?:100|[1-9]\d?) (?!(?:or|and|to)\b)[a-z]+/gi : /$^/, " ").search(/(?:^|[\s(:,;–—-])(?:100|[1-9]\d?)(?=$|[\s);:!?–—-]|[.,](?!\d))/) >= 0; };
+    var end = after.search(/[.!?;](?!\d)|\n/);
+    return other(end < 0 ? after : after.slice(0, end), false) || other(" " + before, true) || other(end < 0 ? "" : after.slice(end + 1), true) ? null : { v: v, words: m[0] };
+  }`;
+// The grade is given on the card's own scale (SCALE_JS). The number box of the page without script stays the form's field, out of
+// sight, so the browser itself brings a grade back with the rest of the form (also after its back button: pageshow). The scale
+// begins without a grade, and then a new article sends no grade at all; a change of a request does send the empty box, because
+// that is how a grade is taken off.
+// On the form with the message, a grade that the message states (GRADE_WORDS_JS) stands on the scale while the reader has not touched it;
+// after a touch, Clear included, the words change nothing. A form that comes back filled (refused, or the browser's back button) counts
+// as touched when its grade is not the one in its words.
 // A chosen PDF that is too large never leaves the device: the reason stands under its box, which is empty again. Without
 // script the server says the same, with everything typed still there (ask-send.js readFile).
 export const ASK_SCRIPT = `
 (function () {
+  ${SCALE_JS}
+  ${GRADE_WORDS_JS}
+  var S = gradeScale(document, ${ZONE_DATA}, window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+  document.querySelectorAll(".grade").forEach(function (g) {
+    var box = g.querySelector(".num"), num = box.querySelector("input"), clear = g.querySelector(".clr"), mean = g.querySelector(".mean"), range;
+    var message = num.form.elements.message, touched = false, filling = false, said = null, say = message && num.form.querySelector(".say"), later;
+    box.hidden = true;
+    g.querySelector(".scale").hidden = false;
+    var s = S.scale({ root: g, sl: g.querySelector(".sl"), label: "Your grade, 1 to 100", empty: "Slide to grade", claude: null, change: function (v, r) {
+      range = r;
+      var typed = v === null ? "" : String(v);
+      if (num.value !== typed) num.value = typed;
+      r.setAttribute("aria-valuetext", v === null ? "No grade yet" : v + ", " + S.zoneOf(v)[3]);
+      g.classList.toggle("none", v === null);
+      clear.hidden = v === null;
+      if (!filling) { touched = true; clearTimeout(later); }
+      // The words it was read from, for the newer look: they stand in the place of the zone's line.
+      if (v !== null && filling && !touched && said) mean.setAttribute("data-said", said.words); else mean.removeAttribute("data-said");
+    } });
+    // Told to a screen reader once the typing rests: the reader is in the message then, not on the scale.
+    var tell = function (v) { clearTimeout(later); if (say) later = setTimeout(function () { say.textContent = v === null ? "No grade on the scale" : "Your grade: " + v + ", from your message"; }, 700); };
+    var fill = function (v) { filling = true; s.set(v); filling = false; };
+    var sync = function () {
+      var v = Number(num.value); v = v >= 1 && v <= 100 && v % 1 === 0 ? v : null;
+      said = message ? gradeInWords(message.value) : null;
+      touched = Boolean(message) && v !== (said && said.v);
+      fill(v);
+    };
+    if (message) message.addEventListener("input", function () {
+      if (touched) return;
+      var had = s.get(), v;
+      said = gradeInWords(message.value); v = said && said.v;
+      if (v !== had || v !== null) fill(v);
+      if (v !== had) tell(v);
+    });
+    clear.addEventListener("click", function () { s.set(null); range.focus(); });
+    sync();
+    range.addEventListener("click", function () { touched = true; });
+    window.addEventListener("pageshow", sync);
+    num.form.addEventListener("formdata", function (e) { if (s.get() === null && !num.form.elements.request_id) e.formData.delete("want_score"); });
+  });
+  // A PDF or a text that the browser brought back with the form is not left behind a closed fold.
+  window.addEventListener("pageshow", function () {
+    document.querySelectorAll(".plus textarea").forEach(function (t) { if (t.value) t.closest("details").open = true; });
+    document.querySelectorAll("details input[type=file]").forEach(function (f) { if (f.files.length) f.closest("details").open = true; });
+  });
   document.addEventListener("change", function (e) {
     var box = e.target, max = box && box.dataset ? Number(box.dataset.mb) : 0;
     if (!max || box.type !== "file") return;
@@ -1147,6 +1285,19 @@ export function eyebrowDate(now = Date.now()) {
   }
 }
 
+// What stands in <head> before the style. bg: the page's ground, the colour of the phone's status bar.
+export const headTags = (title, bg = THEME_BG) => html`<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="${bg}">
+<link rel="manifest" href="/s/manifest.webmanifest" crossorigin="use-credentials">
+<link rel="apple-touch-icon" href="${ICON_180}">
+<link rel="icon" type="image/png" sizes="32x32" href="${ICON_32}">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Zenith">
+<title>${title ? `${title} · Zenith` : "Zenith"}</title>`;
+
 // page({ title, active, body, nonce, mode, bare, recs, head, rail, now }) -> the full HTML document.
 // bare: no nav and no footer (the sign-in page, error pages).
 // recs: true only with RECS=on (portal.js passes deps.recsOn === true); it appends the
@@ -1174,17 +1325,7 @@ export function page({ title, active = "", body, nonce, mode = "", bare = false,
   // A page under More marks "More" as current; the menu stays closed, so it never covers the page on open.
   const moreOpen = more.some(([k]) => k === active);
   const brand = html`<a class="brand" href="${HOME}"><span class="mark" aria-hidden="true"></span><b>Zenith</b></a>`;
-  return `<!doctype html>${html`<html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="robots" content="noindex">
-<meta name="color-scheme" content="dark">
-<meta name="theme-color" content="${THEME_BG}">
-<link rel="manifest" href="/s/manifest.webmanifest" crossorigin="use-credentials">
-<link rel="apple-touch-icon" href="${ICON_180}">
-<link rel="icon" type="image/png" sizes="32x32" href="${ICON_32}">
-<meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-title" content="Zenith">
-<title>${title ? `${title} · Zenith` : "Zenith"}</title>
+  return `<!doctype html>${html`<html lang="en"><head>${headTags(title)}
 <style nonce="${nonce}">${raw(STYLE)}${earnings === true && !bare ? raw(EARN_STYLE) : ""}${remove === true && !bare ? raw(REMOVE_STYLE) : ""}${alertsPage === true && !bare ? raw(ALERTS_STYLE) : ""}${ask === true && active === "ask" && !bare ? raw(ASK_STYLE) : ""}</style></head>
 <body${bare ? html` class="bare"` : ""}${remove === true && !bare ? html` data-rm-at="${new Date(now).toISOString()}"` : ""}><div class="corona" aria-hidden="true"><div class="disc"></div></div>
 <div class="app">${bare ? "" : html`<div class="sidecol"><nav class="side" aria-label="Sections">${brand}${tabs.map(navLink(active, true))}<p class="more-h">More</p>${more.map(navLink(active))}</nav></div>
@@ -1203,14 +1344,14 @@ export function htmlResponse(doc, nonce, status = 200, extra = {}) {
   return new Response(doc, { status, headers: portalHeaders(nonce, { "content-type": "text/html; charset=utf-8", ...extra }) });
 }
 
-// A short message page (sign-in failures, 403, 404, 405). Fixed text only.
-export function messagePage(title, text, status, { link = null, extra = {} } = {}) {
+// A short message page (sign-in failures, 403, 404, 405). Fixed text only. draw: the page template (portal-look.js pageFor).
+export function messagePage(title, text, status, { link = null, extra = {}, draw = page } = {}) {
   const nonce = newNonce();
   const body = html`<p>${text}</p>${link ? html`<p><a href="${link[0]}">${link[1]}</a></p>` : ""}`;
-  return htmlResponse(page({ title, body, nonce, bare: true }), nonce, status, extra);
+  return htmlResponse(draw({ title, body, nonce, bare: true }), nonce, status, extra);
 }
 
 // The generic 500: fixed text, never the error.
-export function errorPage(nonce = newNonce()) {
-  return htmlResponse(page({ title: "Error", body: html`<p>Something went wrong. Try again.</p>`, nonce, bare: true }), nonce, 500);
+export function errorPage(nonce = newNonce(), draw = page) {
+  return htmlResponse(draw({ title: "Error", body: html`<p>Something went wrong. Try again.</p>`, nonce, bare: true }), nonce, 500);
 }

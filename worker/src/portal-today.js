@@ -23,7 +23,8 @@
 // the covered tickers before every statement, so the 150-card cap, the quiet list, the queue line and the calendar
 // are that segment's own; chips under the range switch segments. All (no parameter) is the page as it was, with
 // the chips added only when SEGMENT_FILTER is "on".
-import { html, parseRange, rangeControl, itemCard, tickerHref } from "./portal-html.js";
+import { html, parseRange, rangeControl, tickerHref } from "./portal-html.js";
+import { cardFor } from "./portal-look-cards.js";
 import { denied } from "./portal-stub.js";
 import { HELD_SQL, universeSql, movedOffSql } from "./lib.js";
 import { etParts, fmtEt, fmtDay, fmtAge } from "./et.js";
@@ -253,8 +254,9 @@ export async function todayView(vctx) {
   const placed = placeToday(rows, raisedRes?.results || [], { on, rowBand: ROW_BAND, splitRows, limit: T1_LIMIT, lift, owner });
   const split = placed.split;
   const returnTo = todayHref(range, { rejects: showRejects, segment: segP });
-  const card = (r) => itemCard(r, { kind: "coverage", now, returnTo, extra: placed.extraOf(r), grade: vctx.grade ?? null, remove: vctx.remove === true });
-  const cardL = ledger ? (r) => html`${card(r)}${recordLink(r)}` : card;
+  const draw = cardFor(vctx.look);
+  const card = (r, more) => draw(r, { kind: "coverage", now, returnTo, extra: placed.extraOf(r), grade: vctx.grade ?? null, remove: vctx.remove === true, ...more });
+  const cardL = ledger ? (r) => html`${card(r)}${recordLink(r)}` : (r) => card(r);
 
   const groups = SECTIONS.map(([band, label]) => [label, placed.sections[band] || []]).filter(([, list]) => list.length);
   // Rejects sort last in T1, so a reject among the rows means every non-reject row came back
@@ -266,8 +268,10 @@ export async function todayView(vctx) {
   // DUP_FOLD: T6 after the others (it needs the page's cards); null (off, or any error) leaves the page as it was.
   const shownCards = [...Object.values(placed.sections).flat(), ...(showRejects ? split.rejectCards : [])];
   const dups = dupFoldOn(env) ? await loadDups(db, tickers, muted, range, shownCards.map((r) => r.id), wide, live) : null;
-  const cardF = dups ? (r) => { const f = foldOf(dups.folds, r.id); return html`${cardL(r)}${f ? dupsBlock(f, r.id, now) : ""}`; } : cardL;
-  const aloneCard = (r) => html`${itemCard(r, { kind: "coverage", now, returnTo, extra: { badges: [r.alone === "target_wide" ? "duplicate of a wide-net copy" : "duplicate of a card not shown"],
+  // The newer look: the record link and the copies stand inside the card.
+  const cardIn = (r) => { const f = dups ? foldOf(dups.folds, r.id) : null; return card(r, { under: ledger ? recordLink(r) : "", copies: f ? dupsBlock(f, r.id, now) : "" }); };
+  const cardF = vctx.look === true ? cardIn : dups ? (r) => { const f = foldOf(dups.folds, r.id); return html`${cardL(r)}${f ? dupsBlock(f, r.id, now) : ""}`; } : cardL;
+  const aloneCard = (r) => html`${draw(r, { kind: "coverage", now, returnTo, extra: { badges: [r.alone === "target_wide" ? "duplicate of a wide-net copy" : "duplicate of a card not shown"],
     meta: [`shown on its own: ${DUP_CHECK_TEXT[r.alone] || r.alone}`] }, grade: vctx.grade ?? null, remove: vctx.remove === true })}${ledger ? recordLink(r) : ""}`;
   const aloneSection = dups?.alone.length ? html`<h2>Duplicates shown on their own</h2>
 <p class="meta">Each was graded a duplicate of a card this page cannot show under it.</p>${dups.alone.map(aloneCard)}${

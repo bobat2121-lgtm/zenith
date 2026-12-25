@@ -918,8 +918,8 @@ test("PE-9: ROUTES gains exactly the two earnings entries; without credentials e
 
 // --- PE-10 -----------------------------------------------------------------------------------------------------
 const importsOf = (f) => [...readFileSync(new URL(f, SRC), "utf8").matchAll(/^\s*(?:import|export)\s[^;]*?from\s+"\.\/([^"]+\.js)"/gm)].map((m) => m[1]);
-test("PE-10: portal-earnings.js is read-only and imports the formatter, the switch, et, html and the stub only; the views gain one import each", () => {
-  assert.deepEqual(importsOf("portal-earnings.js").sort(), ["earnings-format.js", "earnings-mode.js", "et.js", "portal-html.js", "portal-stub.js"]);
+test("PE-10: portal-earnings.js is read-only and imports the formatter, the switch, et, html, the stub and how the newer look draws a card only; the views gain one import each", () => {
+  assert.deepEqual(importsOf("portal-earnings.js").sort(), ["earnings-format.js", "earnings-mode.js", "et.js", "portal-html.js", "portal-look-earnings.js", "portal-stub.js"]);
   const code = readFileSync(new URL("portal-earnings.js", SRC), "utf8");
   assert.doesNotMatch(code, /\b(INSERT|UPDATE|DELETE|REPLACE|CREATE|DROP|ALTER)\b/, "no write verb");
   assert.doesNotMatch(code, /\bfetch\(|\benv\.NEWS\b|\.run\(|\.batch\(/);

@@ -1,5 +1,6 @@
-// The Ask tab's one form (switch ASK, ask-mode.js): an article, as a link, a pasted text, a PDF or a headline, with the
-// analyst's reasons and grade. One Send looks it up, adds it when Zenith does not have it, and is one request.
+// The Ask tab's one form (switch ASK, ask-mode.js): one message that holds the article's link and why it matters (readMessage), with
+// a grade, and beside it a pasted text, a headline or a PDF. The fields of older pages (input with the link, why) go on working. One
+// Send looks it up, adds it when Zenith does not have it, and is one request.
 //
 // The request is saved first and read afterwards, so a read that fails or is cut off never loses it. read_state says where it is:
 //   reading     saved. askTick takes one that has stood for two minutes: a link or a text goes through the same steps again,
@@ -20,7 +21,9 @@ import { underLease } from "./minute-tick.js";
 import { askOn, textsOn, extendMode, ASK_MAX } from "./ask-mode.js";
 import { gradeChanges, openSearches } from "./ask-article.js";
 import { ASK_SOURCE, OTHER, TABLE, alike, askSubmit, askedDetail, askedOf, best, byId, cleanUrl, contextOf, dateOf, entityFor, fromBoth, getRequest, headlineOk, hiddenAdd, httpsOf,
-  insertArticle, isArticle, keyOf, knownAdd, lookUp, openPage, original, outcomeOf, passedBoth, readBody, readPaste, readPdf, reasonOf, refuse, requestAnswer, siteOf, squash } from "./ask.js";
+  insertArticle, isArticle, keyOf, knownAdd, lookUp, messageOf, openPage, original, outcomeOf, passedBoth, readBody, readPdf, reasonOf, refuse, requestAnswer, siteOf } from "./ask.js";
+import { ADDRESS, bareLink, readPaste, readSent, squash } from "./ask-paste.js";
+export { readSent } from "./ask-paste.js";
 
 export const TEXT_KEPT = 60_000; // characters of a sent or read text that ask_texts keeps
 const STALE_MS = 2 * 60_000, TRIES = 3, PER_TICK = 5, WAITING_PER_TICK = 20;
@@ -31,27 +34,35 @@ const PDF_MARK = "~"; // ask_texts.sha256 while a PDF is being read
 export const NEEDS = Object.freeze(["no_access", "x_post", "pdf_no_text", "pdf_locked", "pdf_not", "pdf_large", "pdf_stopped", "text_kept", "could_not_read"]);
 
 // --- What was sent ----------------------------------------------------------------------------------
-const ADDRESS = /^(?:https?:\/\/)?(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,24}(?::\d+)?(?:[/?#]\S*)?$/i;
-const isAddress = (s) => ADDRESS.test(s) && (/^https?:/i.test(s) || /[/?#]/.test(s));
-const LONG = 300, LINES = 2; // over either, a paste is the article's text
-
-// One field that may hold a link, a headline with or without a link, or the article's text: { link, headline, text }. In a text
-// a link counts only alone on its first or last line: a newsletter's own links stand inside one.
-export function readSent(input) {
-  const s = String(input ?? "").trim();
-  if (!s) return { link: null, headline: "", text: "" };
-  if (isAddress(s)) return { link: readPaste(s).link ?? `https://${s}`, headline: "", text: "" };
-  const lines = s.split("\n").filter((l) => l.trim());
-  if (s.length <= LONG && lines.length <= LINES) return { ...readPaste(s), text: "" };
-  let link = null;
-  for (const at of [0, lines.length - 1]) {
-    if (link || !isAddress(lines[at].trim())) continue;
-    link = readPaste(lines[at]).link ?? `https://${lines[at].trim()}`;
-    lines.splice(at, 1);
-  }
-  const text = link ? lines.join("\n").trim() : s;
-  // A long address under its headline is still a link and a headline.
-  return link && text.length <= LONG && lines.length <= LINES ? { link, headline: squash(text), text: "" } : { link, headline: "", text };
+// One message: { text (as it was typed), link, reason }. Its article is the first address in it, wherever that stands, and a website's
+// front page only when there is no other. All the rest is the reason, other addresses included; none of it is a headline or a text of the
+// article. Two things look like an address without http and are none: two names with a stroke ("Example.com/Testco"), and two sentences
+// without the space between them ("robots.And/or").
+const IN_WORDS = /https?:\/\/[^\s<>"“”]+|(?<=^|[\s(])(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,24}\/[^\s<>"“”]+/gi;
+const isName = (s) => {
+  const [host, path] = [s.slice(0, s.indexOf("/")), s.slice(s.indexOf("/") + 1)], end = host.slice(host.lastIndexOf(".") + 1);
+  return !/^www\./i.test(host) && (/^(?:[A-Z][A-Za-z]*)?$/.test(path) || (/[a-z]/.test(end) && /[A-Z]/.test(end)) || (end === "and" && path === "or"));
+};
+export function readMessage(message) {
+  const text = String(message ?? "").replace(/\r\n?/g, "\n").trim();
+  const all = [...text.matchAll(IN_WORDS)].map((m) => ({ at: m.index, typed: bareLink(m[0]) })).filter(({ typed }) => /^https?:/i.test(typed) || !isName(typed))
+    .map((x) => ({ ...x, link: /^https?:/i.test(x.typed) ? x.typed : `https://${x.typed}` }));
+  const pages = all.filter(({ link }) => { try { return !isSite(link); } catch { return false; } });
+  // One without http whose path is a single word may be two sentences that run together ("vs.it/that"): a surer one comes first.
+  const its = pages.find(({ typed }) => /^(?:https?:|www\.)/i.test(typed) || !/^[^/]*\/[a-z]*$/i.test(typed)) ?? pages[0] ?? all[0];
+  return its ? { text, link: its.link, reason: without(text, its.at, its.typed.length) } : { text, link: null, reason: text };
+}
+// A text without the part at that place, and without what only stood there for it: a space, a pair of brackets, the punctuation of an
+// empty half of a line, an empty line.
+function without(text, at, length) {
+  let a = text.slice(0, at), b = text.slice(at + length);
+  if (/[([<"“'‘]$/.test(a) && /^[)\]>"”'’]/.test(b)) { a = a.slice(0, -1); b = b.slice(1); }
+  a = a.replace(/[^\S\n]+$/, ""); b = b.replace(/^[^\S\n]+/, "");
+  if (!a || a.endsWith("\n")) b = b.replace(/^[.,;:!?|–—-]+(?=\s|$)[^\S\n]*/, "");
+  if (!b || b.startsWith("\n")) a = a.replace(/[^\S\n]*[,|:–—-]+$/, "");
+  const first = !a || a.endsWith("\n"), last = !b || b.startsWith("\n");
+  if (first && last) return [a.trim(), b.trim()].filter(Boolean).join("\n");
+  return `${a}${first || last || /^[.,;:!?)]/.test(b) ? "" : " "}${b}`.trim();
 }
 
 // The link field: { link } an article's address, { site } a website alone ("example.com"), or { error }.
@@ -105,8 +116,14 @@ export async function askForm(env, body, who, deps = {}) {
   return requestAnswer(ctx, who, saved.id, saved.fresh ? {} : null);
 }
 
+const MESSAGE_MAX = 5000; // more than the longest address and the longest reason together
+const NO_ARTICLE = "add the article's link, or paste its text under +";
 function readSend(ctx, body) {
-  const { fields: f, error } = readBody(body, ctx.deps.tickers || [], { input: ASK_MAX.sent });
+  if (body.message && typeof body.message !== "string") return refuse("the message must be text");
+  if (body.message?.trim().length > MESSAGE_MAX) return refuse(`the reason is over ${ASK_MAX.why.toLocaleString("en-US")} characters`);
+  const msg = readMessage(body.message);
+  // The limit of the reason counts the reason alone, never the address.
+  const { fields: f, error } = readBody(msg.text ? { ...body, why: [msg.reason, body.why].filter(Boolean).join("\n") } : body, ctx.deps.tickers || [], { input: ASK_MAX.sent });
   if (error) return refuse(error);
   const { file, error: tooLarge } = readFile(body.pdf);
   if (tooLarge) return refuse(tooLarge, 413);
@@ -114,15 +131,18 @@ function readSend(ctx, body) {
   if (sent.text && file) return refuse("send the text or the PDF, not both");
   const more = readLink(body.link);
   if (more.error) return refuse(more.error);
-  const at = sent.link ? readLink(sent.link) : more;
+  const its = msg.link ?? sent.link, at = its ? readLink(its) : more;
   if (at.error) return refuse(at.error);
   const { link = null, site = null } = at;
   const headline = headlineOk(sent.headline) ? sent.headline : "";
-  if (!link && !sent.text && !file && !headline && !headlineOk(f.title ?? "")) return refuse(f.input ? "paste the article's link or its text, or its whole headline (three words or more)" : "paste a link or the article's text, or attach its PDF");
-  // A headline sent beside a PDF is the request's: input then holds the file's name.
+  if (!link && !sent.text && !file && !headline && !headlineOk(f.title ?? "")) return refuse(body.message !== undefined && !f.input ? NO_ARTICLE : f.input ? "paste the article's link or its text, or its whole headline (three words or more)" : "paste a link or the article's text, or attach its PDF");
+  // What stands beside a message and is no text (a headline, a link, both, a word; of a text its link) is kept behind it. A headline sent beside a PDF is the
+  // request's own; beside a link it gives way to the page's, so that a pasted first paragraph never replaces that.
+  const beside = (msg.text && (sent.text ? sent.link : f.input)) || "";
   return { ...f, title: f.title ?? (file && headline ? headline : null), link, url: link ?? site, text: sent.text, file, keep_finding: extendMode(ctx.env) !== "off" && truthy(body.keep_finding) ? 1 : 0,
     send_id: typeof body.send_id === "string" && body.send_id ? body.send_id.slice(0, 80) : crypto.randomUUID(),
-    label: file ? file.name || "PDF" : sent.text ? firstLine(sent.text) : f.input ?? f.title };
+    message: msg.text ? { ...(beside ? { beside: beside.length } : {}), ...(sent.text ? { text: true } : {}), ...(file ? { file: file.name || "PDF" } : {}) } : null,
+    label: msg.text ? [msg.text, beside].filter(Boolean).join("\n") : file ? file.name || "PDF" : sent.text ? firstLine(sent.text) : f.input ?? f.title };
 }
 
 // The row goes in first; the same form again finds it. { id, fresh }.
@@ -130,12 +150,14 @@ async function save(ctx, f) {
   const db = ctx.env.DB, at = nowIso(ctx.now);
   const bytes = f.file ? await f.file.take() : null, fileSha = bytes ? await sha256Hex(bytes) : null, textSha = f.text ? await sha256Hex(f.text) : null;
   if (bytes) f.file.bytes = bytes;
-  const key = await sha256Hex(JSON.stringify([ctx.universe, f.send_id, f.input, f.url, fileSha, f.title, f.ticker, f.entity, f.why, f.want_score, f.grade_why, f.keep_finding]));
+  const key = await sha256Hex(JSON.stringify([ctx.universe, f.send_id, f.input, f.url, fileSha, f.title, f.ticker, f.entity, f.why, f.want_score, f.grade_why, f.keep_finding, ...(f.message ? [f.label] : [])]));
   const urlKey = f.link ? await keyOf(cleanUrl(f.link)) : textSha ? `t:${textSha.slice(0, 16)}` : fileSha ? `f:${fileSha.slice(0, 16)}` : null;
   const [made] = await db.batch([
     db.prepare(`INSERT INTO ask_requests (universe_id, kind, input, url, url_key, title, ticker, entity, why, want_score, grade_why, keep_finding, text_origin, state, read_state, read_tries, send_key, created_at, updated_at)
       VALUES (?1, 'find', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 'answered', 'reading', 1, ?13, ?14, ?14) ON CONFLICT DO NOTHING`)
       .bind(ctx.universe, f.label, f.url, urlKey, f.title, f.ticker, f.entity, f.why, f.want_score, f.grade_why, f.keep_finding, f.text ? "pasted" : f.file ? "pdf" : null, key, at),
+    ...(f.message ? [db.prepare(`INSERT INTO ask_events (request_id, at, actor, event, detail_json) SELECT r.id, ?2, ?3, 'message', ?4 FROM ask_requests r
+      WHERE r.send_key = ?1 AND NOT EXISTS (SELECT 1 FROM ask_events e WHERE e.request_id = r.id AND e.event = 'message')`).bind(key, at, ctx.actor, JSON.stringify(f.message))] : []),
     ...(textSha || fileSha ? [db.prepare("INSERT INTO ask_texts (request_id, text, sha256, cut) SELECT id, ?2, ?3, ?4 FROM ask_requests WHERE send_key = ?1 ON CONFLICT DO NOTHING")
       .bind(key, f.text.slice(0, TEXT_KEPT), textSha ?? PDF_MARK, f.text.length > TEXT_KEPT ? 1 : 0)] : []),
   ]);
@@ -218,11 +240,16 @@ async function step(ctx, id, file = null) {
   if (r.item_id) return bringTo(ctx, r, sent);
   const link = articleUrl(r);
 
-  // Typed in the form, or beside the link. A text brings its own first line, a PDF without one its file's name. That name is all
-  // there is of a PDF that could not be read: it is sent text too, and beside a link it names a file, not the page.
-  const typed = sent || (r.text_origin === "pdf" && (link || !textsOn(env))) ? "" : r.input;
+  // Typed in the form, or beside the link; of a message only the name of the PDF that came with it, or what stood beside it. A text brings its own
+  // first line, a PDF without one its file's name. That name is all there is of a PDF that could not be read: it is sent text too, and
+  // beside a link it names a file, not the page.
+  const message = await messageOf(db, id), input = message ? message.file ?? message.beside : r.input;
+  const typed = sent || (r.text_origin === "pdf" && (link || !textsOn(env))) ? "" : input;
   const beside = link ? readPaste(typed).headline : "", alone = link ? "" : typed;
   const said = [r.title, sent?.title, beside, alone].map(squash).find(headlineOk) || "";
+  // A short text under + beside a message may be the first words of the article and not its headline: a page the link led to elsewhere
+  // then counts too when it is dated, as an article is.
+  const loose = Boolean(message) && said !== "" && said === squash(beside);
   if (link && isX(link) && !said) { await needs(ctx, r, "x_post"); return true; }
 
   // Look it up: the same text or file sent before, else the address and the headline.
@@ -230,15 +257,15 @@ async function step(ctx, id, file = null) {
   const before = !link && r.url_key ? await knownAdd(db, r.url_key, id) : null;
   const had = before ? await byId(db, before.pipeline, before.item_id) : null;
   const a = had ? { outcome: outcomeOf(had), by: "text", row: had, reason: reasonOf(had), title: had.title }
-    : await lookUp(env, { link, headline: said }, { ...deps, exact: events.length > 0 }, now);
+    : await lookUp(env, { link, headline: said }, { ...deps, exact: events.length > 0, loose }, now);
   if (a.row && (a.outcome !== "filtered" || hiddenAdd(a.row))) return attach(ctx, r, a, sent);
   if (!a.row && a.outcome === "waiting") { await settle(ctx, r, a, sent); return true; }
 
   // Zenith does not have it, or left it out: add it.
   let page = a.page ?? (link ? await openPage(env, link, said, deps) : null);
   const why = page?.why;
-  if (page && (!page.read || (!page.pages && !isArticle(link, said, page, now)))) page = null;
-  const mine = !sent || !textsOn(env) ? [] : [sent.title, sent.origin === "pdf" ? r.input : ""]; // the first line and the file's name are sent text too
+  if (page && (!page.read || (!page.pages && !isArticle(link, said, page, now) && !(loose && dateOf(page.html, now) !== null)))) page = null;
+  const mine = !sent || !textsOn(env) ? [] : [sent.title, sent.origin === "pdf" ? (message ? message.file ?? "" : input) : ""]; // the first line and the file's name are sent text too
   const collected = a.by === "url" || a.by === "news" ? a.found : ""; // left out, and at this very address
   const title = ([r.title, mine[0], page?.title, beside, alone, collected].map(squash).find(headlineOk) || [r.title, mine[0], page?.title, mine[1], collected].map(squash).find(Boolean) || "").slice(0, ASK_MAX.title);
   if (!title) { await needs(ctx, r, sent ? "text_kept" : why || "no_access"); return true; }

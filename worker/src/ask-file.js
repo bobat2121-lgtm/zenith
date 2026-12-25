@@ -1,5 +1,5 @@
 // Files the analyst's grade on a sent article as one ordinary correction, the way a grade given on its card is stored (switch
-// ASK_EXAMPLES, ask-mode.js; it needs ASK and OWNER_GRADES on). A stage of every tick, after the ingests and the settling:
+// ASK_EXAMPLES on or file, ask-mode.js; it needs ASK and OWNER_GRADES on). A stage of every tick, after the ingests and the settling:
 //   which   the newest request about an article that has a grade, once Zenith has graded that article. Of a copy of an earlier
 //           article it is the earlier one, because the label routes leave a correction on a copy out for good. A grade on an
 //           article that is old, or was read by its headline only, or that Zenith has no grade for, stays an example
@@ -13,7 +13,7 @@ import { nowIso } from "./lib.js";
 import { labelRemoveOn } from "./label-live.js";
 import { ownerGradesOn } from "./owner-grades.js";
 import { underLease } from "./minute-tick.js";
-import { askOn, examplesOn } from "./ask-mode.js";
+import { askOn, filesOn } from "./ask-mode.js";
 import { unfile } from "./ask-article.js";
 import { cardSince, keptAs, overtaken, speaker } from "./ask-learned.js";
 import { originals, placeKey, requestsAbout, requestsOn, rowsAt, squash } from "./ask.js";
@@ -48,7 +48,7 @@ async function due(env, now) {
 // deps: { feedback(body, who), auxFeedback(body, who), now? }, the two label routes' own handlers. { filed } or null (a switch is
 // off: no statement). With nothing to file it is one read of a short index. Never throws.
 export async function fileGrades(env, deps) {
-  if (!askOn(env) || !examplesOn(env) || !ownerGradesOn(env)) return null;
+  if (!askOn(env) || !filesOn(env) || !ownerGradesOn(env)) return null;
   const now = typeof deps.now === "function" ? deps.now() : Date.now(), out = { filed: 0 };
   try {
     const list = (await due(env, now)).slice(0, PER_TICK);

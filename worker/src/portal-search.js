@@ -15,7 +15,8 @@
 //     segment, so a term never lands inside an HTML entity.
 //   - A failure is logged by its class name only, never q or the message.
 // Imports portal-html.js, portal-stub.js, search.js and not-shown.js only (the portal import rule, S18).
-import { html, parseRange, rangeControl, itemCard, tickerHref, safeReturn, RANGE_PRESETS } from "./portal-html.js";
+import { html, parseRange, rangeControl, tickerHref, safeReturn, RANGE_PRESETS } from "./portal-html.js";
+import { cardFor } from "./portal-look-cards.js";
 import { denied } from "./portal-stub.js";
 import { searchRows, highlight, SEARCH_DEFAULT_RANGE, SEARCH_MAX_DAYS, SEARCH_SCOPED_MAX_DAYS, SEARCH_MAX_Q, SEARCH_LIMIT, SEARCH_MAX_TERMS, SEARCH_NOT_SHOWN_CAP } from "./search.js";
 import { searchLine } from "./not-shown.js"; // NOT_SHOWN
@@ -146,7 +147,7 @@ function snippetLine(r, terms) {
 export const FULL_NOTE_LINK = "Full note on the item page";
 const fullNoteLine = (r) => (r.why_more === 1
   ? html`<p class="meta"><a href="${`/p/item?kind=${r.pipeline === "aux" ? "aux" : "coverage"}&id=${Number(r.item_id)}`}">${FULL_NOTE_LINK}</a></p>` : "");
-function card(r, terms, now, returnTo, grade = null, remove = false) {
+function card(r, terms, now, returnTo, grade = null, remove = false, look = false) {
   const aux = r.pipeline === "aux";
   const row = aux
     ? { item_id: r.item_id, entity_name: r.entity, title: r.title, headline: r.headline, url: r.url, score: r.score, band: r.band,
@@ -158,11 +159,13 @@ function card(r, terms, now, returnTo, grade = null, remove = false) {
   if (aux && r.band === "covered") meta.push("graded as covered company news");
   if (r.also_graded_for) meta.push(`graded for ${r.also_graded_for}`);
   const chip = statusChip(r);
-  return html`${itemCard(row, { kind: aux ? "aux" : "coverage", now, returnTo, extra: { badges: chip ? [chip] : [], meta }, grade, remove })}
+  const options = { kind: aux ? "aux" : "coverage", now, returnTo, extra: { badges: chip ? [chip] : [], meta }, grade, remove };
+  if (look) return cardFor(look)(row, { ...options, under: html`${snippetLine(r, terms)}${fullNoteLine(r)}` });
+  return html`${cardFor(look)(row, options)}
 ${snippetLine(r, terms)}${fullNoteLine(r)}`;
 }
 
-function results(result, cur, now, grade = null, remove = false) {
+function results(result, cur, now, grade = null, remove = false, look = false) {
   const returnTo = returnHref(cur);
   const n = result.results.length;
   const best = result.sort === "best";
@@ -183,7 +186,7 @@ function results(result, cur, now, grade = null, remove = false) {
   return html`<h2>Results for “${result.q}”</h2>
 <p class="meta">${n ? `${n} ${n === 1 ? "match" : "matches"} shown${best ? ", best first" : ", newest first"}` : "No matches."}</p>${notShown}
 ${lines}
-${result.results.map((r) => card(r, result.terms, now, returnTo, grade, remove))}
+${result.results.map((r) => card(r, result.terms, now, returnTo, grade, remove, look))}
 ${next}`;
 }
 
@@ -215,5 +218,5 @@ export async function searchView(vctx) {
 ${result.range.fell_back ? html`<p class="meta">${fallBackLine(sp, isScoped(scope))}</p>` : ""}
 ${scopeLines(result, cur)}
 ${namesBlock(result)}
-${results(result, cur, now, vctx.grade ?? null, vctx.remove === true)}`);
+${results(result, cur, now, vctx.grade ?? null, vctx.remove === true, vctx.look === true)}`);
 }

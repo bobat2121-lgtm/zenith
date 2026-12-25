@@ -86,6 +86,10 @@ test("FI-3: switches", async () => {
     assert.deepEqual(await fileTick(w.env, { now: LATER + DAY }), { filed: 1 }, "saved meanwhile, and filed when it is on");
     assert.deepEqual(await fileTick(w.env, { now: LATER + 2 * DAY }), { filed: 0 });
   }
+  // file: the same as on, and what is stored is the same.
+  const [f, o] = ["file", "on"].map((ASK_EXAMPLES) => on({ ASK_EXAMPLES })), rows = [];
+  for (const w of [f, o]) { await sent(w, { form: { send_id: "same" } }); assert.deepEqual(await fileTick(w.env, { now: LATER }), { filed: 1 }); rows.push(labels(w).map((x) => [x.label, x.owner_score, x.note])); }
+  assert.deepEqual(rows[0], rows[1]);
   // The search for more news has no part in it.
   for (const ASK_EXTEND of ["off", "soon", "on"]) {
     const w = on({ ASK_EXTEND });

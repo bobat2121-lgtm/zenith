@@ -19,6 +19,7 @@ import { denied } from "./portal-stub.js";
 import { fmtEt, fmtDay, fmtAge, etParts } from "./et.js";
 import { earningsMode, summarizeOn } from "./earnings-mode.js";
 import { bulletMarkdown, linksMarkdown, capitalise, CALL_PENDING } from "./earnings-format.js";
+import { lookEarningsCard, rowHead, fig } from "./portal-look-earnings.js"; // how the newer look (LOOK) draws the card
 
 const HOUR = 3_600_000;
 export const BAND_HOURS = 36;
@@ -145,7 +146,7 @@ function bulletItem(b) {
 // shared formatter's ("Transcript: pending", "Transcript: none found in 48 h", "Press release: none"). The transcript's
 // source goes in the title only; in a copy also after the word, up to its bracket ("Transcript (Stock Analysis)"). On the
 // event page a missing transcript points at the owner forms.
-function linksLine(m, { eventPage = false, copy = false } = {}) {
+function linksLine(m, { eventPage = false, copy = false, parts = false } = {}) {
   const links = isObj(m.card.links) ? m.card.links : {};
   const t = isObj(links.transcript) ? links.transcript : null;
   const p = isObj(links.press_release) ? links.press_release : null;
@@ -154,15 +155,33 @@ function linksLine(m, { eventPage = false, copy = false } = {}) {
   const pHref = p ? httpsHref(p.url) : null;
   const src = t && typeof t.source === "string" && t.source.trim() ? t.source.trim() : null;
   const site = copy && src ? src.split(" (", 1)[0].trim() : "";
+  if (parts) {
+    // The newer look's pieces: the word, a second line under it (what is missing, or the transcript's site), and the target.
+    const none = (words) => { const [word, note] = words.split(": "); return { word, note }; };
+    return [tHref ? { word: "Transcript", note: site, href: tHref, title: src, out: true } : { ...none(tWord), href: eventPage ? "#earn-actions" : null },
+      pHref ? { word: "Press release", href: pHref, out: true } : none(pWord)];
+  }
   const left = tHref ? html`<a href="${tHref}" target="_blank" rel="noopener noreferrer"${src ? html` title="${src}"` : ""}>Transcript${site ? ` (${site})` : ""}</a>`
     : eventPage ? html`<a href="#earn-actions">${tWord}</a>` : tWord;
   const right = pHref ? html`<a href="${pHref}" target="_blank" rel="noopener noreferrer">Press release</a>` : pWord;
   return html`<p class="earn-links">${left} | ${right}</p>`;
 }
 
-// earningsCard(m, { form: "compact" | "full", eventPage, listitem, copy }) -> one <article class="card earn-card">.
-export function earningsCard(m, { form = "full", eventPage = false, listitem = false, copy = false } = {}) {
+// The newer look draws a bullet itself (portal-look-earnings.js): its pieces, in the same form.
+function bulletParts(b) {
+  const p = bulletLead(b);
+  return { n: b?.n, title: p.title, text: p.text, pending: p.text === CALL_PENDING, withheld: b?.withheld_note ? String(b.withheld_note) : "",
+    lines: Array.isArray(b?.lines) ? b.lines.map(String) : [] };
+}
+
+// earningsCard(m, { form: "compact" | "full", eventPage, listitem, copy, look }) -> one <article class="card earn-card">.
+export function earningsCard(m, { form = "full", eventPage = false, listitem = false, copy = false, look = false } = {}) {
   const card = m.card;
+  if (look === true) {
+    return lookEarningsCard({ id: isId(m.id) ? m.id : "", href: eventHref(m.id), title: periodTitle(m.period_label), name: nameOf(m) || "(unnamed)", avatar: avatar(m), tick: tickerChip(m),
+      posted: etAt(m.submitted_at), full: (m.stage || card.stage) === "full", flag: m.marked_wrong === true, alert: card.alert ? String(card.alert) : "",
+      bullets: card.bullets.filter(isObj).map(bulletParts), links: linksLine(m, { eventPage, copy, parts: true }), compact: form === "compact", listitem });
+  }
   const bullets = card.bullets.filter(isObj).map(bulletItem);
   const flag = m.marked_wrong === true;
   const posted = etAt(m.submitted_at);
@@ -195,8 +214,14 @@ async function hookRows(vctx, sql, binds, what) {
 }
 
 // The band: newest first, at most cap compact cards, the count of every match and "All results".
-function band(models, { cap, heading, pipeline, copy }) {
+function band(models, { cap, heading, pipeline, copy, look = false }) {
   if (!models.length) return "";
+  if (look === true) {
+    const see = html`<a class="see" href="${`${PATH}?pipeline=${pipeline === "aux" ? "aux" : "coverage"}`}">All results</a>`;
+    return html`<section class="earn-band" aria-label="Earnings">${rowHead(heading, models.length, see)}
+<div class="earn-row" role="list">${models.slice(0, cap).map((m) => earningsCard(m, { form: "compact", listitem: true, copy, look }))}</div></section>
+`;
+  }
   return html`<section class="earn-band" aria-label="Earnings"><div class="nus-hd"><h3>${heading}</h3><span class="nu-ct">${models.length}</span><a class="see" href="${
     `${PATH}?pipeline=${pipeline === "aux" ? "aux" : "coverage"}`}">All results</a></div>
 <div class="earn-row" role="list">${models.slice(0, cap).map((m) => earningsCard(m, { form: "compact", listitem: true, copy }))}</div></section>
@@ -212,7 +237,7 @@ export async function earningsBand(vctx, { pipeline }) {
   const rows = await hookRows(vctx, BAND_SQL, [iso(now - BAND_HOURS * HOUR), iso(now + 60_000), kind], "earnings band");
   if (!rows) return "";
   const tickers = kind === "coverage" ? (Array.isArray(vctx.tickers) ? vctx.tickers : []) : null;
-  return band(cardsOf(rows, tickers), { cap: TAB_CAP, heading: `Earnings · ${BAND_HOURS} h`, pipeline: kind, copy: inCopy(vctx) });
+  return band(cardsOf(rows, tickers), { cap: TAB_CAP, heading: `Earnings · ${BAND_HOURS} h`, pipeline: kind, copy: inCopy(vctx), look: vctx.look });
 }
 
 // Today: the page's range; a preset range (the default Today included) reaches back at least 36 hours, so last
@@ -226,7 +251,7 @@ export async function todayEarnings(vctx, { range, tickers }) {
   if (range.key !== "custom" && back < Date.parse(range.fromIso)) { from = iso(back); heading = `Earnings · last ${BAND_HOURS} h`; }
   const rows = await hookRows(vctx, BAND_SQL, [from, range.toIso, "coverage"], "earnings band");
   if (!rows) return "";
-  return band(cardsOf(rows, Array.isArray(tickers) ? tickers : []), { cap: TODAY_CAP, heading, pipeline: "coverage", copy: inCopy(vctx) });
+  return band(cardsOf(rows, Array.isArray(tickers) ? tickers : []), { cap: TODAY_CAP, heading, pipeline: "coverage", copy: inCopy(vctx), look: vctx.look });
 }
 
 // The company page: the newest summarised event's full card, then the other events as "Past quarters".
@@ -245,7 +270,7 @@ export async function companyEarnings(vctx, ticker) {
     return html`<li>${href ? html`<a href="${href}">${t}</a>` : t} · ${m.summary_id != null ? stageWord(m.stage) : stateWord(m.state)}${day ? ` · ${fmtDay(day)}` : ""}</li>`;
   };
   return html`<h2>Latest results</h2>
-${earningsCard(top, { form: "full", copy: inCopy(vctx) })}${past.length ? html`<p class="meta">Past quarters</p><ul class="earn-past">${past.map(line)}</ul>` : ""}
+${earningsCard(top, { form: "full", copy: inCopy(vctx), look: vctx.look })}${past.length ? html`<p class="meta">Past quarters</p><ul class="earn-past">${past.map(line)}</ul>` : ""}
 `;
 }
 
@@ -257,7 +282,7 @@ export async function itemEarnings(vctx, { kind, id }) {
   if (!m?.card) return "";
   return html`
 <h2>Results summary</h2>
-${earningsCard(m, { form: "compact", copy: inCopy(vctx) })}`;
+${earningsCard(m, { form: "compact", copy: inCopy(vctx), look: vctx.look })}`;
 }
 
 // --- /p/earnings ---------------------------------------------------------------------------------------------------
@@ -300,12 +325,12 @@ function stateLine(ev) {
 }
 
 // One list row: an index entry (the event page carries the card), never a nested link.
-function listRow(ev) {
+function listRow(ev, look) {
   const m = modelOfEvent(ev);
   const href = eventHref(m.id);
   const b1 = m.card ? m.card.bullets.find(isObj) : null;
   const lead = b1 ? bulletLead(b1) : null;
-  const t = lead ? html`<b>${lead.title}</b>${lead.text ? ` ${lead.text}` : ""}` : stateLine(ev);
+  const t = lead ? html`<b>${lead.title}</b>${lead.text ? look === true ? html` ${fig(lead.text)}` : ` ${lead.text}` : ""}` : stateLine(ev);
   const tick = tickText(m);
   const chips = [chip("t-grey", stateWord(ev.state)), m.summary_id != null ? chip(m.stage === "full" ? "t-gold" : "t-blue", stageWord(m.stage)) : "",
     m.marked_wrong ? chip("earn-bad", "Marked wrong") : ""];
@@ -314,7 +339,7 @@ function listRow(ev) {
   return href ? html`<a class="nu-row" href="${href}" role="listitem">${inner}</a>` : html`<div class="nu-row" role="listitem">${inner}</div>`;
 }
 
-function listRows(events) {
+function listRows(events, look) {
   const out = [];
   let day = undefined;
   for (const ev of events) {
@@ -323,7 +348,7 @@ function listRows(events) {
       day = d;
       out.push(html`<div class="nu-day" role="presentation">${d ? fmtDay(d) : "Undated"}</div>`);
     }
-    out.push(listRow(ev));
+    out.push(listRow(ev, look));
   }
   return out;
 }
@@ -348,8 +373,9 @@ async function listPage(vctx) {
 ${UNAVAILABLE}` };
   }
   const events = r.json.events.filter(isObj);
-  const listPanel = html`<section class="panel nu" aria-label="Results"><div class="nu-hd"><h3>Results · ${days} days</h3><span class="nu-ct">${events.length}</span></div>
-${events.length ? html`<div class="nu-body" role="list">${listRows(events)}</div>` : html`<div class="nu-empty">No results events in this window.</div>`}</section>`;
+  const look = vctx.look === true;
+  const listPanel = html`<section class="panel nu${look ? " earn-list" : ""}" aria-label="Results"><div class="nu-hd"><h3>Results${look ? html` <span>${days} days</span>` : ` · ${days} days`}</h3><span class="nu-ct">${events.length}</span></div>
+${events.length ? html`<div class="nu-body" role="list">${listRows(events, look)}</div>` : html`<div class="nu-empty">No results events in this window.</div>`}</section>`;
   const tile = await read(vctx, "view=tile");
   if (!tile.json) failed();
   const t = tile.json || null;
@@ -457,7 +483,7 @@ async function eventPage(vctx, id, mode) {
   const released = etAt(ev.release_at);
   const meta = html`<p class="meta">${[tickText(m), wordOf(PIPE_WORD, kind), stateWord(ev.state), released ? `Released ${released}` : ""].filter(Boolean).join(" · ")}${
     itemLink("Release item", ev.release_item_id)}${itemLink("Notice item", ev.notice_item_id)}</p>`;
-  const card = m.card ? earningsCard(m, { form: "full", eventPage: true, copy }) : html`<p class="empty">${stateLine(ev)}</p>`;
+  const card = m.card ? earningsCard(m, { form: "full", eventPage: true, copy, look: vctx.look }) : html`<p class="empty">${stateLine(ev)}</p>`;
   const jump = html`<nav class="earn-jump" aria-label="On this page"><a href="#earn-sources">Sources</a><a href="#earn-withheld">Withheld</a><a href="#earn-actions">Actions</a></nav>`;
   const facts = list(ev.facts);
   const sources = html`<h2 id="earn-sources">Sources</h2>

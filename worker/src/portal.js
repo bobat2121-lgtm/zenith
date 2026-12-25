@@ -17,7 +17,9 @@ import { tokenMatches } from "./lib.js";
 import { labelFor } from "./score-bands.js";
 import { fmtEt, etToUtc } from "./et.js";
 import { html, safeReturn, TICKER_RE } from "./portal-html.js";
-import { page, htmlResponse, messagePage, errorPage, newNonce, portalHeaders } from "./portal-shell.js";
+import { htmlResponse, messagePage, errorPage, newNonce, portalHeaders } from "./portal-shell.js";
+import { pageFor } from "./portal-look.js"; // the page template of the look in force (switch LOOK)
+import { lookOn } from "./look-mode.js";
 import { staticResponse } from "./portal-static.js";
 import { stub } from "./portal-stub.js";
 import { companiesView } from "./portal-segment.js"; // the company index with the segment filter
@@ -128,8 +130,9 @@ const jsonP = (body, status = 200, extra = {}) =>
   new Response(JSON.stringify(body), { status, headers: portalHeaders(null, { "content-type": "application/json; charset=utf-8", ...extra }) });
 const forbiddenJson = () => jsonP({ error: "forbidden" }, 403);
 const redirect = (location, status = 303, extra = {}) => new Response(null, { status, headers: portalHeaders(null, { location, ...extra }) });
-const notFound = () => messagePage("Not found", "Not found.", 404);
-const notAllowed = (allow) => messagePage("Not allowed", "Method not allowed.", 405, { extra: { allow } });
+// draw: the page template (pageFor(env)), here and in every page below.
+const notFound = (draw) => messagePage("Not found", "Not found.", 404, { draw });
+const notAllowed = (allow, draw) => messagePage("Not allowed", "Method not allowed.", 405, { extra: { allow }, draw });
 const unsupported = () => jsonP({ error: "content-type must be application/json or application/x-www-form-urlencoded" }, 415);
 
 // A handler's JSON response with the portal headers added.
@@ -189,7 +192,7 @@ function scheduleCount(env, deps, entry) {
 // --- Sign-in, sign-out and pairing ----------------------------------------------------
 // In an analyst's copy (copy is its id) the page takes a one-time code only, and the code field is checked against
 // portal-codes.js; everywhere else it takes the app token or a pairing code.
-function loginPage(status = 200, note = "", { copy = null, extra = {} } = {}) {
+function loginPage(draw, status = 200, note = "", { copy = null, extra = {} } = {}) {
   const nonce = newNonce();
   const body = copy ? html`${note ? html`<p role="alert">${note}</p>` : ""}
 <form class="signin" method="post" action="${LOGIN()}"><label>Enter the one-time code you were given <input type="text" name="code" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" maxlength="20" required></label><button type="submit">Sign in</button></form>`
@@ -198,28 +201,28 @@ function loginPage(status = 200, note = "", { copy = null, extra = {} } = {}) {
 <h2>Or a pairing code</h2>
 <form class="signin" method="post" action="${LOGIN()}"><label>Pairing code <input type="text" name="code" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" maxlength="20" required></label><button type="submit">Sign in</button></form>
 <p class="empty">Make a pairing code on a device that is already signed in (Pair a device).</p>`;
-  return htmlResponse(page({ title: "Sign in", body, nonce, bare: true }), nonce, status, extra);
+  return htmlResponse(draw({ title: "Sign in", body, nonce, bare: true }), nonce, status, extra);
 }
 
 // LOGIN_LIMIT=on: the visitor is over the limit. The page is the same for a right and a wrong answer.
-function tooManyTries(seconds, copy) {
+function tooManyTries(draw, seconds, copy) {
   const min = Math.ceil(seconds / 60);
-  return loginPage(429, `Too many tries. Wait ${min} ${min === 1 ? "minute" : "minutes"}, then try again.`, { copy, extra: { "retry-after": String(seconds) } });
+  return loginPage(draw, 429, `Too many tries. Wait ${min} ${min === 1 ? "minute" : "minutes"}, then try again.`, { copy, extra: { "retry-after": String(seconds) } });
 }
 
-async function login(request, env, url, mode, now, copy) {
-  if (mode !== "session") return notFound();
-  if (request.method === "GET" || request.method === "HEAD") return loginPage(200, "", { copy });
-  if (request.method !== "POST") return notAllowed("GET, HEAD, POST");
-  if (!sameOrigin(request, url)) return loginPage(403, "Not signed in.", { copy });
-  if (contentType(request) !== "form") return messagePage("Sign in", "Not signed in: send the sign-in form.", 415);
+async function login(request, env, url, mode, now, copy, draw) {
+  if (mode !== "session") return notFound(draw);
+  if (request.method === "GET" || request.method === "HEAD") return loginPage(draw, 200, "", { copy });
+  if (request.method !== "POST") return notAllowed("GET, HEAD, POST", draw);
+  if (!sameOrigin(request, url)) return loginPage(draw, 403, "Not signed in.", { copy });
+  if (contentType(request) !== "form") return messagePage("Sign in", "Not signed in: send the sign-in form.", 415, { draw });
   const form = await readBody(request, "form");
   const token = typeof form?.token === "string" ? form.token : "";
   const code = typeof form?.code === "string" ? form.code : "";
   // LOGIN_LIMIT=on: a try is reserved before anything is compared; an empty form is not a try. If the limit's tables
   // cannot be reached, a copy refuses and any other Worker signs in as it does without the limit.
   const limited = loginLimitOn(env);
-  const unavailable = () => messagePage("Sign in", "Sign-in is not available right now. Try again in a few minutes.", 503);
+  const unavailable = () => messagePage("Sign in", "Sign-in is not available right now. Try again in a few minutes.", 503, { draw });
   let held = null;
   if (limited && (token || cleanCode(code))) {
     try {
@@ -228,7 +231,7 @@ async function login(request, env, url, mode, now, copy) {
       console.warn("portal sign-in limit unavailable");
       if (copy) return unavailable();
     }
-    if (held && !held.ok) return tooManyTries(held.retry_after, copy);
+    if (held && !held.ok) return tooManyTries(draw, held.retry_after, copy);
   }
   let ok;
   if (token) ok = tokenMatches(token, env.APP_TOKEN);
@@ -238,23 +241,24 @@ async function login(request, env, url, mode, now, copy) {
     // A copy takes a code only while its tries are limited.
     try { ok = limited && (await redeemCode(env, code, now)); } catch { console.warn("portal codes unavailable"); return unavailable(); }
   }
-  if (!ok) return loginPage(403, "Not signed in.", { copy });
+  if (!ok) return loginPage(draw, 403, "Not signed in.", { copy });
   if (held) await giveBackTry(env, held);
   return redirect(LANDING(), 303, { "set-cookie": sessionSetCookie(await mintSession(env, now)) });
 }
 
-function logout(request, url, mode) {
-  if (request.method !== "POST") return notAllowed("POST");
+function logout(request, url, mode, draw) {
+  if (request.method !== "POST") return notAllowed("POST", draw);
   if (mode === "off" || !sameOrigin(request, url)) return forbiddenJson();
   if (mode === "access") return redirect(ACCESS_LOGOUT, 303);
   return redirect(LOGIN(), 303, { "set-cookie": sessionClearCookie() });
 }
 
 async function pair(request, env, url, auth, deps, now) {
-  if (auth.mode !== "session") return notFound();
+  const { draw } = deps;
+  if (auth.mode !== "session") return notFound(draw);
   const nonce = newNonce();
-  const done = (body) => htmlResponse(page({ title: "Pair a device", active: "", body, nonce, mode: auth.mode, recs: deps.recsOn === true,
-    earnings: earningsOn(env), ...(askOn(env) ? { ask: true } : {}) }), nonce);
+  const done = (body) => htmlResponse(draw({ title: "Pair a device", active: "", body, nonce, mode: auth.mode, recs: deps.recsOn === true,
+    earnings: earningsOn(env), ...(askOn(env) ? { ask: true } : {}), ...(lookOn(env) && pushOn(env) ? { alerts: true } : {}) }), nonce);
   if (request.method !== "POST") {
     const res = done(html`<p>A pairing code signs in one more device (for example this phone's home-screen app). It works once, for 10 minutes.</p>
 <form class="pair" method="post" action="${ROUTES.find((x) => x.pair).path}"><button type="submit">Make a pairing code</button></form>`);
@@ -270,7 +274,7 @@ async function pair(request, env, url, auth, deps, now) {
 <p>Valid until ${fmtEt(expires_at, { day: false })}, one use.</p>`);
   } catch {
     console.error("portal view failed", "pair");
-    return errorPage();
+    return errorPage(undefined, draw);
   }
 }
 
@@ -299,16 +303,17 @@ function offFormLabel(raw, type, ownerOn) {
 }
 
 async function label(kind, request, url, auth, deps) {
+  const { draw } = deps;
   if (!sameOrigin(request, url)) return forbiddenJson();
   const type = contentType(request);
   if (!type) return unsupported();
   const read = await readBody(request, type);
-  if (!read) return type === "form" ? messagePage("Not saved", "Not saved: unreadable form.", 400) : jsonP({ error: "body must be JSON" }, 400);
+  if (!read) return type === "form" ? messagePage("Not saved", "Not saved: unreadable form.", 400, { draw }) : jsonP({ error: "body must be JSON" }, 400);
   const raw = offFormLabel(read, type, deps.ownerOn);
   let body;
   if (kind === "coverage") {
     const parsed = parseLabelBody(raw, { owner: deps.ownerOn === true });
-    if (parsed.error) return type === "form" ? messagePage("Not saved", `Not saved: ${parsed.error}.`, 400) : jsonP({ error: parsed.error }, 400);
+    if (parsed.error) return type === "form" ? messagePage("Not saved", `Not saved: ${parsed.error}.`, 400, { draw }) : jsonP({ error: parsed.error }, 400);
     body = parsed.body;
   } else {
     body = auxLabelBody(raw, deps.ownerOn === true);
@@ -320,13 +325,13 @@ async function label(kind, request, url, auth, deps) {
     res = await handler(body, await whoForPortal(auth, request));
   } catch {
     console.error("portal view failed", kind === "coverage" ? "feedback" : "aux-feedback");
-    return type === "form" ? errorPage() : jsonP({ error: "not saved" }, 500);
+    return type === "form" ? errorPage(undefined, draw) : jsonP({ error: "not saved" }, 500);
   }
   if (type === "json") return withPortalHeaders(res);
   if (res.ok) return redirect(safeReturn(raw.return), 303);
   let err = `HTTP ${res.status}`;
   try { err = (await res.json()).error || err; } catch { /* keep */ }
-  return messagePage("Not saved", `Not saved: ${err}`, res.status, { link: [safeReturn(raw.return), "Back"] });
+  return messagePage("Not saved", `Not saved: ${err}`, res.status, { link: [safeReturn(raw.return), "Back"], draw });
 }
 
 // --- Remove label (LABEL_REMOVE, on unless "off") ------------------------------------
@@ -339,15 +344,16 @@ export const REMOVE_VIEWS = Object.freeze(new Set(["coverage", "aux", "today", "
 // label?, shown_at?, return? } (shown_at: when the page was drawn; a second submit of one control is refused). The handler (label-remove.js removeLabel) arrives as deps.removeLabel; the portal never sends a
 // feedback_id (its pages carry no label ids). A form gets 303 to its return place on success, else a short message page.
 async function labelRemove(request, url, auth, deps) {
+  const { draw } = deps;
   if (!sameOrigin(request, url)) return forbiddenJson();
   if (deps.removeOn !== true) return jsonP({ error: "label removal is off" }, 409);
   const type = contentType(request);
   if (!type) return unsupported();
   const raw = await readBody(request, type);
-  if (!raw) return type === "form" ? messagePage("Not removed", "Not removed: unreadable form.", 400) : jsonP({ error: "body must be JSON" }, 400);
+  if (!raw) return type === "form" ? messagePage("Not removed", "Not removed: unreadable form.", 400, { draw }) : jsonP({ error: "body must be JSON" }, 400);
   const back = safeReturn(raw.return);
   const kind = raw.kind === "aux" ? "aux" : raw.kind === "coverage" ? "coverage" : null;
-  if (!kind) return type === "form" ? messagePage("Not removed", "Not removed: kind must be coverage or aux.", 400, { link: [back, "Back"] }) : jsonP({ error: "kind must be coverage or aux" }, 400);
+  if (!kind) return type === "form" ? messagePage("Not removed", "Not removed: kind must be coverage or aux.", 400, { link: [back, "Back"], draw }) : jsonP({ error: "kind must be coverage or aux" }, 400);
   if (typeof deps.removeLabel !== "function") return jsonP({ error: "label removal unavailable" }, 500);
   const body = { item_id: raw.item_id };
   if (kind === "coverage" && raw.ticker !== undefined && raw.ticker !== null && raw.ticker !== "") body.ticker = raw.ticker;
@@ -358,13 +364,13 @@ async function labelRemove(request, url, auth, deps) {
     res = await deps.removeLabel(kind, body, await whoForPortal(auth, request));
   } catch {
     console.error("portal view failed", "label-remove");
-    return type === "form" ? errorPage() : jsonP({ error: "not removed" }, 500);
+    return type === "form" ? errorPage(undefined, draw) : jsonP({ error: "not removed" }, 500);
   }
   if (type === "json") return withPortalHeaders(res);
   if (res.ok) return redirect(back, 303);
   let err = `HTTP ${res.status}`;
   try { err = (await res.json()).error || err; } catch { /* keep */ }
-  return messagePage("Not removed", `Not removed: ${err}`, res.status, { link: [back, "Back"] });
+  return messagePage("Not removed", `Not removed: ${err}`, res.status, { link: [back, "Back"], draw });
 }
 
 // --- Recommendation decisions (phase 4; dark: RECS=on) -------------------------------
@@ -443,15 +449,16 @@ async function readEarningsBody(request, kind, max = EARN_BODY_MAX) {
 }
 
 async function earningsPost(request, url, auth, deps) {
+  const { draw } = deps;
   if (!sameOrigin(request, url)) return forbiddenJson();
   const type = contentType(request);
   if (!type) return unsupported();
   const { raw: read, tooLarge } = await readEarningsBody(request, type);
   if (tooLarge) {
-    return type === "form" ? messagePage("Not saved", "Not saved: body over 8 KB.", 413, { link: [pathOf("earnings"), "Back"] })
+    return type === "form" ? messagePage("Not saved", "Not saved: body over 8 KB.", 413, { link: [pathOf("earnings"), "Back"], draw })
       : jsonP({ error: "body over 8 KB" }, 413);
   }
-  if (!read) return type === "form" ? messagePage("Not saved", "Not saved: unreadable form.", 400) : jsonP({ error: "body must be JSON" }, 400);
+  if (!read) return type === "form" ? messagePage("Not saved", "Not saved: unreadable form.", 400, { draw }) : jsonP({ error: "body must be JSON" }, 400);
   const handler = deps.earnings && typeof deps.earnings.action === "function" ? deps.earnings.action : null;
   if (!handler) return jsonP({ error: "earnings unavailable" }, 500);
   const body = earningsBody(read, type);
@@ -462,13 +469,13 @@ async function earningsPost(request, url, auth, deps) {
     res = await handler(body, await whoForPortal(auth, request));
   } catch {
     console.error("portal view failed", "earnings-action");
-    return type === "form" ? errorPage() : jsonP({ error: "not saved" }, 500);
+    return type === "form" ? errorPage(undefined, draw) : jsonP({ error: "not saved" }, 500);
   }
   if (type === "json") return withPortalHeaders(res);
   if (res.status >= 200 && res.status < 300) return redirect(back, 303);
   let err = `HTTP ${res.status}`;
   try { err = (await res.json()).error || err; } catch { /* keep */ }
-  return messagePage("Not saved", `Not saved: ${err}`, res.status, { link: [back, "Back"] });
+  return messagePage("Not saved", `Not saved: ${err}`, res.status, { link: [back, "Back"], draw });
 }
 
 // --- Ask (switch ASK; the router answers an unknown path while it is off) ---------------------------------------
@@ -478,7 +485,7 @@ async function earningsPost(request, url, auth, deps) {
 // after, so that refusal can draw the form again with everything typed in it. Only the keys below are passed on.
 export const ASK_BODY_MAX = 25 * 1024 * 1024;
 const ASK_KEYS = {
-  submit: ["kind", "send_id", "input", "link", "pdf", "request_id", "ticker", "entity", "title", "why", "want_score", "grade_why", "keep_finding"],
+  submit: ["kind", "send_id", "message", "input", "link", "pdf", "request_id", "ticker", "entity", "title", "why", "want_score", "grade_why", "keep_finding"],
   change: ["request_id", "do", "title", "text", "pdf", "link", "ticker", "why", "want_score", "grade_why", "word", "place"],
 };
 const ASK_LISTS = new Set(["word"]); // a name that may stand more than once: always a list
@@ -490,13 +497,14 @@ async function readAsk(request, type) {
   try { const pairs = await request.formData(); return { raw: Object.fromEntries(pairs), pairs }; } catch { return {}; }
 }
 async function askPost(what, request, env, url, auth, deps, now) {
+  const { draw } = deps;
   if (!sameOrigin(request, url)) return forbiddenJson();
   const type = isMultipart(request) ? "multipart" : contentType(request);
   if (!type) return unsupported();
   let { raw, pairs, tooLarge } = await readAsk(request, type);
   if (tooLarge || !raw) {
     const [why, status] = tooLarge ? ["body over 25 MB", 413] : [type === "json" ? "body must be JSON" : "unreadable form", 400];
-    return type === "json" ? jsonP({ error: why }, status) : messagePage("Not sent", tooLarge ? "Not sent: this is over 25 MB. A PDF can be up to 10 MB. Paste the text or the link instead." : `Not sent: ${why}.`, status, { link: [pathOf("ask"), "Back"] });
+    return type === "json" ? jsonP({ error: why }, status) : messagePage("Not sent", tooLarge ? "Not sent: this is over 25 MB. A PDF can be up to 10 MB. Paste the text or the link instead." : `Not sent: ${why}.`, status, { link: [pathOf("ask"), "Back"], draw });
   }
   if (typeof deps.ask?.[what] !== "function") return jsonP({ error: "ask unavailable" }, 500);
   const body = Object.fromEntries(ASK_KEYS[what].filter((k) => raw[k] !== undefined).map((k) => [k, ASK_LISTS.has(k) ? (pairs ? pairs.getAll(k) : [raw[k]].flat()) : raw[k]]));
@@ -511,18 +519,19 @@ async function askPost(what, request, env, url, auth, deps, now) {
     out = await res.json();
   } catch {
     console.error("portal view failed", `ask-${what}`);
-    return type === "json" ? jsonP({ error: "not sent" }, 500) : errorPage();
+    return type === "json" ? jsonP({ error: "not sent" }, 500) : errorPage(undefined, draw);
   }
   if (res.status >= 200 && res.status < 300) return redirect(`${pathOf("ask")}?r=${out.request.id}`, 303);
   // Refused: the same form again, with everything typed. A page cannot put a chosen file back.
   const said = String(out.error || `HTTP ${res.status}`).replace(/^./, (c) => c.toUpperCase()).replace(/([^.?!])$/, "$1.");
   const id = what === "change" && /^\d{1,15}$/.test(String(body.request_id ?? "")) ? String(body.request_id) : null;
-  return renderView("ask", request, env, url, auth, deps, now, { body, request: id, status: res.status, error: file && res.status !== 413 ? `${said} Attach the PDF again.` : said });
+  return renderView("ask", request, env, url, auth, deps, now, { body, request: id, status: res.status, pdf: file, error: file && res.status !== 413 ? `${said} Attach the PDF again.` : said });
 }
 
 // --- Views --------------------------------------------------------------------------
 // form: a refused Ask form, drawn again (askPost).
 async function renderView(name, request, env, url, auth, deps, now, form = null) {
+  const { draw } = deps;
   const view = VIEWS[name];
   const nonce = newNonce();
   const removeHere = deps.removeOn === true && REMOVE_VIEWS.has(name);
@@ -532,11 +541,13 @@ async function renderView(name, request, env, url, auth, deps, now, form = null)
       recsOn: deps.recsOn === true, grade: deps.ownerOn === true ? ownerScale() : null, feeds: deps.feeds || null, earnings: deps.earnings || null, ask: deps.ask || null,
       pushReady: typeof deps.pushReady === "function" ? deps.pushReady : null, ...(form ? { form } : {}),
       // LABEL_REMOVE: only the REMOVE_VIEWS get the control (and the page its style and script); absent elsewhere.
-      ...(removeHere ? { remove: true } : {}) };
+      ...(removeHere ? { remove: true } : {}),
+      // LOOK on: the views draw their cards and lists in the newer look; absent while it is off.
+      ...(lookOn(env) ? { look: true } : {}) };
     const out = await view(vctx);
     const status = out?.status || 200;
     // head and rail: the feed tabs' For You / Latest switch and their right rail (counts and Next up).
-    const doc = page({ title: out?.title, active: out?.active ?? name, body: out?.body, nonce, mode: auth.mode,
+    const doc = draw({ title: out?.title, active: out?.active ?? name, body: out?.body, nonce, mode: auth.mode,
       recs: deps.recsOn === true, head: out?.head || "", rail: out?.rail || "", now, earnings: earningsOn(env), copy: deps.copy || null, ...(removeHere ? { remove: true } : {}),
       // ASK on: the Ask tab, and its style on the Ask page.
       ...(askOn(env) ? { ask: true } : {}),
@@ -545,7 +556,7 @@ async function renderView(name, request, env, url, auth, deps, now, form = null)
     res = htmlResponse(request.method === "HEAD" ? null : doc, nonce, status);
   } catch {
     console.error("portal view failed", name);
-    return errorPage();
+    return errorPage(undefined, draw);
   }
   if (res.status === 200) {
     const p = scheduleCount(env, deps, { view: name, client: clientClass(request.headers.get("user-agent"), url), via: auth.via, now });
@@ -565,8 +576,11 @@ async function renderView(name, request, env, url, auth, deps, now, form = null)
 //         pushReady()? (phone alerts: whether the sending keys are complete, push.js pushReady; the settings page says so),
 //         copy? (the id of the analyst's copy this Worker is; null or absent: not a copy),
 //         gate? (the checked principal, when the request came through the sign-in gate: portal-gate.js) }
-export async function portal(request, env, url, deps = {}) {
+export async function portal(request, env, url, given = {}) {
   if (url.pathname.startsWith("/s/")) return staticResponse(request, url, env);
+  // The page template of the look in force, for every page of this request (the handlers read it as deps.draw).
+  const draw = pageFor(env);
+  const deps = { ...given, draw };
   const now = typeof deps.now === "function" ? deps.now() : Date.now();
   let path = url.pathname.replace(/\/{2,}/g, "/");
   if (path.length > 2) path = path.replace(/\/+$/, "");
@@ -577,12 +591,12 @@ export async function portal(request, env, url, deps = {}) {
   const hits = matchRoutes(path);
 
   const open = hits.find((h) => h.r.open)?.r.open;
-  if (gate && (open || hits.some((h) => h.r.pair))) return notFound();
+  if (gate && (open || hits.some((h) => h.r.pair))) return notFound(draw);
   // Only an administrator makes codes for a copy, so nobody pairs a device there, signed in or not.
   const copy = deps.copy || null;
-  if (copy && hits.some((h) => h.r.pair)) return notFound();
-  if (open === "login") return login(request, env, url, mode, now, copy);
-  if (open === "logout") return logout(request, url, mode);
+  if (copy && hits.some((h) => h.r.pair)) return notFound(draw);
+  if (open === "login") return login(request, env, url, mode, now, copy, draw);
+  if (open === "logout") return logout(request, url, mode, draw);
 
   const isGet = request.method === "GET" || request.method === "HEAD";
   const auth = gate ? { ok: true, mode: "gate", via: "gate", principal: gate }
@@ -590,21 +604,21 @@ export async function portal(request, env, url, deps = {}) {
   if (!auth.ok) {
     if (!isGet || hits.some((h) => h.r.push)) return forbiddenJson();
     if (auth.mode === "session") return redirect(LOGIN(), 303);
-    return messagePage("Not signed in", auth.mode === "access" ? "This portal needs an Access sign-in." : "The portal is off.", 403);
+    return messagePage("Not signed in", auth.mode === "access" ? "This portal needs an Access sign-in." : "The portal is off.", 403, { draw });
   }
 
-  if (!hits.length) return notFound();
+  if (!hits.length) return notFound(draw);
   // EARNINGS off: the earnings paths answer as an unknown path, for every method, with no statement.
-  if (hits.some((h) => h.r.earnings) && !earningsOn(env)) return notFound();
+  if (hits.some((h) => h.r.earnings) && !earningsOn(env)) return notFound(draw);
   // ASK not on: the Ask paths answer as an unknown path, for every method, with no statement.
-  if (hits.some((h) => h.r.ask) && !askOn(env)) return notFound();
+  if (hits.some((h) => h.r.ask) && !askOn(env)) return notFound(draw);
   // Push off: /p/alerts answers as an unknown path, for every method, with no statement.
-  if (hits.some((h) => h.r.alerts) && !pushOn(env)) return notFound();
+  if (hits.some((h) => h.r.alerts) && !pushOn(env)) return notFound(draw);
   const method = request.method === "HEAD" ? "GET" : request.method;
   const hit = hits.find((h) => h.r.method === method);
   if (!hit) {
     const allow = [...new Set(hits.flatMap((h) => (h.r.method === "GET" ? ["GET", "HEAD"] : [h.r.method])))].join(", ");
-    return notAllowed(allow);
+    return notAllowed(allow, draw);
   }
   const { r, param } = hit;
 
@@ -629,9 +643,9 @@ export async function portal(request, env, url, deps = {}) {
   }
   if (r.view === "companies" && url.searchParams.has("t")) {
     const t = String(url.searchParams.get("t") || "").trim().toUpperCase();
-    if (!TICKER_RE.test(t) || !(deps.tickers || []).includes(t)) return notFound();
+    if (!TICKER_RE.test(t) || !(deps.tickers || []).includes(t)) return notFound(draw);
     return redirect(`${pathOf("company").slice(0, -":ticker".length)}${encodeURIComponent(t)}`, 302);
   }
-  if (r.view === "company" && (!TICKER_RE.test(param || "") || !(deps.tickers || []).includes(param))) return notFound();
+  if (r.view === "company" && (!TICKER_RE.test(param || "") || !(deps.tickers || []).includes(param))) return notFound(draw);
   return renderView(r.view, request, env, url, auth, deps, now);
 }

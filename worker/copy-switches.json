@@ -67,6 +67,7 @@
   {"name": "LEDGER_RECORD", "kind": "var", "owner_default": "on", "copy_value": null},
   {"name": "LEDGER_TODAY", "kind": "var", "owner_default": "off", "copy_value": null},
   {"name": "LOGIN_LIMIT", "kind": "var", "owner_default": "off", "copy_value": "on"},
+  {"name": "LOOK", "kind": "var", "owner_default": "off", "copy_value": "on"},
   {"name": "MINUTE_TICK", "kind": "var", "owner_default": "off", "copy_value": "on"},
   {"name": "MORE_READS", "kind": "var", "owner_default": "off", "copy_value": null},
   {"name": "MORE_VIEW", "kind": "var", "owner_default": "off", "copy_value": null},

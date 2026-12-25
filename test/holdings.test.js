@@ -322,6 +322,11 @@ test("HL-10 Company page: the Holdings heading, labelled cards, the held-copy ma
   assert.match(sec, /held as a copy, not graded/);
   assert.match(sec, new RegExp(`Auxiliary grade \\(Synthetic peer\\): 64 Borderline · <a href="/p/item\\?kind=aux&amp;id=${ids.aux}">open</a>`));
   assert.doesNotMatch(sec, /not filled/);
+  // The newer look: the same copies and the same line, inside their cards.
+  const look = (await pfetch(worker, { ...env, LOOK: "on" }, `/p/c/${T}`, { cookie })).text;
+  const cardOf = (id) => (look.match(/<article class="card[\s\S]*?<\/article>/g) || []).find((c) => c.includes(`id="i${id}"`)) || "";
+  assert.match(cardOf(ids.own), /<details class="copies"><summary>1 copy<\/summary>[\s\S]*held as a copy, not graded/);
+  assert.match(cardOf(ids.key), /Auxiliary grade \(Synthetic peer\): 64 Borderline/);
   const o = await pfetch(worker, env, `/p/c/${OTHER}`, { cookie });
   assert.equal(o.status, 200);
   assert.doesNotMatch(o.text, /<section id="holdings"/);

@@ -15,7 +15,8 @@
 // vctx.auth?.ok === true, and sets no headers.
 // Imports portal-html.js, portal-stub.js, company.js, not-shown.js, et.js and portal-earnings.js only (the portal
 // import rule, S18: company.js is the one module that may read news-monitor-db).
-import { html, itemCard, safeHref, tickerHref, TICKER_RE } from "./portal-html.js";
+import { html, safeHref, tickerHref, TICKER_RE } from "./portal-html.js";
+import { cardFor } from "./portal-look-cards.js";
 import { denied } from "./portal-stub.js";
 import { companyData, redactError, SECTIONS, SECTION_ROWS, MAX_DAYS, DEFAULT_DAYS, NOT_SHOWN_CAP, sectionsOf, HOLDINGS_SECTION } from "./company.js";
 import { etParts, addDays, fmtDay, fmtEt } from "./et.js";
@@ -108,7 +109,9 @@ function rowCard(r, ctx) {
   const meta = [r.undated ? `first seen ${etDay(r.nm_first_seen)}` : `published ${etDay(r.published)}`];
   if (r.kind === "aux" && r.channel) meta.push(r.channel);
   const kind = r.kind === "aux" ? "aux" : "coverage";
-  return html`${itemCard(r, { kind, now: ctx.now, returnTo: ctx.returnTo, extra: { badges, meta }, grade: ctx.grade })}${auxCopies(r.aux_copies)}${copiesList(r.copies)}`;
+  const options = { kind, now: ctx.now, returnTo: ctx.returnTo, extra: { badges, meta }, grade: ctx.grade };
+  if (ctx.look) return ctx.card(r, { ...options, under: auxCopies(r.aux_copies), copies: copiesList(r.copies) });
+  return html`${ctx.card(r, options)}${auxCopies(r.aux_copies)}${copiesList(r.copies)}`;
 }
 
 // A Holdings row's auxiliary copies (company.js: the same URL from a rival channel), each grade on its own line.
@@ -295,7 +298,7 @@ export async function companyView(vctx) {
   // A ticker the portal lists but company.js does not cover (a stale deploy) reads nothing.
   if (data?.error) return { title: T, active: "companies", body: html`<p class="empty">No company data for ${T}.</p>` };
   const panel = await companyEarnings(vctx, T);
-  const ctx ={ T, days, section: only, now, today: etParts(now).date, returnTo: pageHref(T, { days, section: only }), grade: vctx.grade ?? null };
+  const ctx ={ T, days, section: only, now, today: etParts(now).date, returnTo: pageHref(T, { days, section: only }), grade: vctx.grade ?? null, card: cardFor(vctx.look), look: vctx.look === true };
   const dayLinks = DAY_LINKS.map((d) => html`<a href="${pageHref(T, { days: d, section: only })}"${d === days ? html` aria-current="true"` : ""}>${d} days</a>`);
   const counts = html`<p class="meta filled" data-filled="${data.filled_count}" data-filled-no-reject="${data.filled_excluding_reject_count}" data-filled-lenient="${
     data.filled_lenient_count}">${data.filled_count} of ${SECTIONS.length - 1} sections filled (${data.filled_excluding_reject_count} without rejects, ${
