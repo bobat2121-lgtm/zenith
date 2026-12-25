@@ -4,16 +4,16 @@
 import { html } from "./portal-html.js";
 import { ARROW } from "./portal-look-cards.js";
 
-const DOTS = html`<svg viewBox="0 0 22 22" fill="currentColor" aria-hidden="true"><circle cx="4.5" cy="11" r="1.6"/><circle cx="11" cy="11" r="1.6"/><circle cx="17.5" cy="11" r="1.6"/></svg>`;
+const TILES = html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.35" y="3.35" width="7" height="7" rx="2.3"/><rect x="3.35" y="13.65" width="7" height="7" rx="2.3"/><rect x="13.65" y="13.65" width="7" height="7" rx="2.3"/><circle class="ac" cx="17.15" cy="6.85" r="4.1" fill="currentColor" stroke="none"/></svg>`;
 
 // More, twice in the page, one of them shown: on a phone the fourth place of the bar, a sheet that works without script
 // (<details>); on a laptop a plain list under the word. links: [[key, label, href]], the shell's three.
 export function moreMenu({ links, active }) {
   const here = links.some(([k]) => k === active);
   const cur = (k) => (k === active ? html` aria-current="page"` : "");
-  return html`<details class="more"><summary${here ? html` aria-current="page"` : ""}>${DOTS}More</summary><div class="more-bd"><div class="more-in"><h2>More</h2>${
+  return html`<details class="more"><summary${here ? html` aria-current="page"` : ""}>${TILES}More</summary><div class="more-bd"><div class="more-in"><h2>More</h2>${
     links.map(([k, label, href]) => html`<a href="${href}"${cur(k)}>${label}${ARROW}</a>`)}<button type="button" class="more-x" hidden>Close</button></div></div></details>
-<div class="more-list"><p>${DOTS}More</p>${links.map(([k, label, href]) => html`<a href="${href}"${cur(k)}>${label}</a>`)}</div>`;
+<div class="more-list"><p>${TILES}More</p>${links.map(([k, label, href]) => html`<a href="${href}"${cur(k)}>${label}</a>`)}</div>`;
 }
 
 // Who is signed in, the way out and Pair a device: at the foot of Phone alerts. While phone alerts are off that page does not

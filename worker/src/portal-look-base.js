@@ -6,6 +6,7 @@
 //   words     --text titles and figures, --body long text, --text2 second line, --text3 quiet notes
 //   red       --red an action, --red-hi under the pointer, --red-off not ready yet, --on-red(-off) the words on it, --red-text
 //   ember     --ember new within the hour, due today, and the mark of the current tab; nothing else
+//   tab       --tab the lit part of the current tab's icon
 //   grades    --c-lead --c-digest --c-border --c-reject --c-data --c-wait, as the zones; .z-* sets --zc from them. A story card
 //             takes its grade's colour: --*-n1 to --*-n2 the number, light to deep, --*-w1 to --*-w2 the wash from its corner,
 //             --edge-1 to --edge-3 a Lead's fine edge
@@ -17,7 +18,7 @@ import { FONT_CSS } from "./portal-icons.generated.js";
 export const LOOK_BG = "#181716"; // the same colour as --bg, for the phone's status bar
 export const COLORS = `:root{--bg:${LOOK_BG};--card:#222120;--raised:#2b2a29;--inset:#1c1b1a;--field:#181716;--hover:#302f2e;
 --line:#2e2d2c;--line2:#464442;--under:#6e6b68;--text:#e0deda;--body:#d0ceca;--text2:#afada9;--text3:#9c9a96;
---red:#c43a32;--red-hi:#cc433b;--red-off:#432a27;--on-red:#f8f4f2;--on-red-off:#b39f9b;--red-text:#e39a91;--ember:#e0915a;
+--red:#c43a32;--red-hi:#cc433b;--red-off:#432a27;--on-red:#f8f4f2;--on-red-off:#b39f9b;--red-text:#e39a91;--ember:#e0915a;--tab:#dc6b45;
 --c-lead:#efc266;--c-digest:#83b4f7;--c-border:#a8c4b2;--c-reject:#a19c98;--c-data:#cb9d8c;--c-wait:#9c9a96;--good:#a9c7a4;
 --sel:#c6c4c0;--on-sel:#222120;--focus:#e0deda;--scrim:rgba(12,12,11,.66);--logo-line:rgba(224,223,219,.14);
 --dot:#d9d3ca;--dot-red:#d5493d;--dot-veil:rgba(0,0,0,.35);
@@ -155,6 +156,7 @@ label{color:var(--text2);font-size:13.5px;font-weight:560}
 .tabs::before{content:"";position:absolute;inset:0;background:var(--bg);box-shadow:inset 0 1px 0 var(--line)}
 .tabs>a,.tabs summary{position:relative;min-height:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;height:72px;padding-bottom:4px;font-size:12px;font-weight:560;color:var(--text3);text-decoration:none;touch-action:manipulation;transition:color .15s}
 .tabs svg{width:22px;height:22px}.tabs>a:hover,.tabs>[aria-current],.tabs summary:hover,.tabs summary[aria-current],.tabs [open]>summary{color:var(--text)}
+.tabs [aria-current] .ac{color:var(--tab)}
 .tabs>a::after,.tabs summary::after{content:"";position:absolute;top:1px;left:50%;width:26px;height:2.5px;margin-left:-13px;background:linear-gradient(90deg,var(--red),var(--ember));opacity:0}
 .tabs>[aria-current]::after,.tabs summary[aria-current]::after{opacity:1}
 .toast{position:fixed;z-index:12;left:50%;bottom:calc(var(--dock) + 14px);width:max-content;max-width:calc(100vw - 32px);padding:12px 17px;border-radius:9px;background:var(--raised);box-shadow:0 0 0 1px var(--line2);font-weight:560;font-size:14px;line-height:1.35;opacity:0;transform:translate(-50%,8px);pointer-events:none;transition:.2s}

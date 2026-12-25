@@ -239,6 +239,16 @@ test("Load more: the rail's numbers are counted again from the cards, and the li
   assert.deepEqual(run({}, {}), ["counted"], "a page without either");
 });
 
+frozen("each place in the bar has its own icon, with one part that is lit on the current one", async () => {
+  const bar = /<nav class="tabs"[^]*?<\/nav>/.exec((await lookSite(worker, { LOOK: "on" }).get("/p/coverage")).text)[0];
+  const icons = [...bar.matchAll(/<svg [^]*?<\/svg>(?=Coverage<|Auxiliary<|Add news<|More<)/g)].map((m) => m[0].slice(m[0].lastIndexOf("<svg ")));
+  assert.equal(icons.length, 5, "three places, and More on the phone and on the laptop");
+  assert.equal(new Set(icons).size, 4);
+  for (const i of icons) assert.deepEqual([i.split('class="ac"').length - 1, i.includes('aria-hidden="true"')], [1, true], i);
+  assert.match(bar, /aria-current="page"><svg [^]*?<\/svg>Coverage</);
+  assert.ok(BASE_STYLE.includes(".tabs [aria-current] .ac{color:var(--tab)}"));
+});
+
 test("a jump to a card stops clear of the bar that stays over it", () => {
   assert.match(BASE_STYLE, /html:has\(\.modes\)\{scroll-padding:calc\(var\(--safe\) \+ var\(--bar\)/);
 });
