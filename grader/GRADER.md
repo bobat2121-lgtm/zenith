@@ -395,6 +395,7 @@ above ends the whole run.
      Fix any REJECTED objects and resubmit the same file, at most twice. If it prints
      `REPLAY CLOSED`, the replay pass is over.
    - Replay grades are never shown to the analyst and never change a live grade.
+7b. **Last check.** When every batch of this run is sent, the test items included, run `node grader/zenith.mjs last-check` once and do what it prints. Then only the report is left. An error here never stops the run.
 8. **Report.** End with one line: items graded, how many Lead/Digest, the highest
    item, and anything that looked broken (e.g. many items with no excerpt from one
    source, or sheets flagged `sheet_stale`); then the auxiliary counts: auxiliary

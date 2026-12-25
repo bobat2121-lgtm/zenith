@@ -11,6 +11,7 @@
 //           POST /v1/headlines/claim, POST /v1/headlines (headline-only pass; headlines.js),
 //           POST /v1/lines/claim, POST /v1/lines (the line under a headline; CARD_LINES; card-lines.js)
 //           POST /v1/again/claim, POST /v1/again/grades (the second grading without past grades; again-grades.js)
+//           POST /v1/last/claim, POST /v1/last/answers (the last check of a run; act-raise.js)
 //   app   : GET /v1/feed, POST /v1/feedback, GET /v1/stats, GET /v1/aux/feed, POST /v1/aux/feedback,
 //           GET /v1/site-changes, GET /v1/source-health (news-monitor ops signals; source-signals.js)
 //   app   : GET /v1/ops, GET|POST /v1/source-prefs, GET /v1/source-yield, GET /v1/left-out, POST /v1/left-out/grade
@@ -94,6 +95,7 @@ import { mobile } from "./mobile.js";
 import { siteChanges, sourceHealth } from "./source-signals.js";
 import { headlineClaim, submitHeadlines } from "./headlines.js";
 import { claimLines, submitLines, linesCounts } from "./card-lines.js";
+import { lastClaim, lastAnswers } from "./act-raise.js";
 import { expansionCandidates, expansionDecide, expansionCompiled, expansionBackfill, upsertAfterGrades, relationSightings } from "./expansion.js";
 import { secParties } from "./sec-parties.js";
 import { billLinesPass, HOLD_MINUTES, blockText, parseStored } from "./bill-lines.js";
@@ -255,6 +257,9 @@ export const ALLOW = {
   // PAST_GRADES: grades given at 40-59 with past grades in play, graded once more without them (again-grades.js).
   "POST /v1/again/claim": ["grader", "admin"],
   "POST /v1/again/grades": ["grader", "admin"],
+  // The last check of a run (act-raise.js; ACT_RAISE).
+  "POST /v1/last/claim": ["grader", "admin"],
+  "POST /v1/last/answers": ["grader", "admin"],
   // Grader health and source tuning for the app's Tuning page (tuning.js).
   "GET /v1/ops": ["app", "admin"],
   "GET /v1/source-prefs": ["app", "admin"],
@@ -1394,6 +1399,20 @@ export default {
       case "POST /v1/lines/claim": return json(await claimLines(env, await readJson(request)));
       case "POST /v1/lines": return submitLines(env, await readJson(request));
       case "GET /v1/admin/lines": return json(await linesCounts(env));
+      case "POST /v1/last/claim": { // ACT_RAISE: off = nothing to check, before any statement
+        const body = await readJson(request);
+        const { body: out, claims, status = 200 } = await lastClaim(env, body, { inUniverse: IN_UNIVERSE });
+        for (const [pipeline, served] of claims) ledgerClaim(env, ctx, pipeline, { model: body?.model }, served, who); // Grade ledger: after the response, never throws
+        return json(out, status);
+      }
+      case "POST /v1/last/answers": {
+        const { body: out, parts, status = 200 } = await lastAnswers(env, await readJson(request), { covered: COVERED, inUniverse: IN_UNIVERSE });
+        for (const [pipeline, sent, answer] of parts) {
+          ledgerSubmit(env, ctx, pipeline, sent, json(answer), who); // Grade ledger: never throws
+          wakeGraded(env, ctx, pipeline); // phone alerts, as after any grade
+        }
+        return json(out, status);
+      }
       case "GET /v1/ops": return ops(env, { pushReady: () => pushReady(env) }); // phone alerts: the push block only while on
       case "GET /v1/source-prefs": return getSourcePrefs(env);
       case "POST /v1/source-prefs": return postSourcePrefs(env, await readJson(request), who);

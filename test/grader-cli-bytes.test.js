@@ -186,23 +186,9 @@ async function runCase(c) {
   return { title: c.title, steps };
 }
 
-// Two things the CLI does since the record was made (past grades, GRADER.md): both claims end their body with past_grades: 1, and
-// the usage names the commands of step 0. Each must be there; it is taken off, and every other byte must equal the record.
-const ASKS = ',"past_grades":1}', USAGE = "       zenith.mjs again-claim | again-submit <grades.json>\n";
-function sinceRecord(g) {
-  const requests = g.requests.map((r) => {
-    if (r.method !== "POST" || !["/v1/queue/claim", "/v1/aux/claim"].includes(r.path)) return r;
-    assert.ok(r.body.endsWith(ASKS), r.path);
-    return { ...r, body: `${r.body.slice(0, -ASKS.length)}}`, headers: r.headers.map(([k, v]) => [k, k === "content-length" ? String(Number(v) - ASKS.length + 1) : v]) };
-  });
-  if (g.stdout.startsWith("usage:")) assert.ok(g.stdout.endsWith(USAGE));
-  return { ...g, requests, stdout: g.stdout.startsWith("usage:") ? g.stdout.slice(0, -USAGE.length) : g.stdout };
-}
-
 for (const c of CASES) {
   test(`${c.id} ${c.title}: output, requests and state files equal the record`, async () => {
     const got = await runCase(c);
-    if (!RECORD) got.steps = got.steps.map(sinceRecord);
     if (RECORD) { recorded.cases[c.id] = got; return; }
     const want = recorded.cases[c.id];
     assert.ok(want, `${c.id} is in the record`);

@@ -40,6 +40,9 @@
 //   node grader/zenith.mjs replay-submit <grades.json>  -> posts replay grades for the current replay claim (safe to resubmit),
 //                                                          with the fingerprint parts zenith-core records on each test grade
 //                                                          (hashes of GRADER.md steps 4 and 7 and of this CLI)
+// The last check (once, when every batch of the run is sent; no failure of it ends the run):
+//   node grader/zenith.mjs last-check         -> prints what to do, or "NOTHING TO CHECK (<reason>)"
+//   node grader/zenith.mjs last-send <file>   -> sends the answers it asked for (safe to resend)
 // claim, aux-claim, headlines-claim, lines-claim, rubric and aux-rubric record what this run did in .zenith/run-state.json.
 // claim and aux-claim ask for the analyst's past grades that fit the batch (zenith-core's PAST_GRADES) and write them to
 // .zenith/past-grades.md or .zenith/aux-past-grades.md (GRADER.md, "Past grades"); without them in the answer nothing changes.
@@ -115,7 +118,7 @@ function printTrimmed(c, maxChars) {
   const n = Number(c.trimmed) || 0;
   if (n > 0) console.log(`Claim limited to about ${maxChars.toLocaleString("en-US")} characters of source text: ${n} item(s) left for the next claim.`);
 }
-if (!API || !TOKEN) die("set ZENITH_API and ZENITH_GRADER_TOKEN");
+if ((!API || !TOKEN) && !/^last-/.test(process.argv[2] ?? "")) die("set ZENITH_API and ZENITH_GRADER_TOKEN");
 
 // allow404: return null on 404 instead of stopping (optional resources).
 // allow409: return { conflict: true, ...body } on 409 instead of stopping.
@@ -370,9 +373,56 @@ const isLesson = (numbers, l) => Boolean(l.gap) && !(numbers && l.owner_score !=
 const REASON_HELP = "reason= is why the analyst labelled it (GRADER.md step 3): not_material, duplicate, wrong_company, stale, marketing, not_my_focus, missed_detail.";
 const BANDS = "Lead 90-100 | Digest 70-89 | Borderline 40-69 | Reject <40";
 const [cmd, ...args] = process.argv.slice(2);
-mkdirSync(join(OUT, "rubric"), { recursive: true });
+const LAST = cmd === "last-check" || cmd === "last-send";
+try { mkdirSync(join(OUT, "rubric"), { recursive: true }); } catch (e) { if (!LAST) throw e; }
 
-if (cmd === "stats") {
+// The last check: its own requests, because call() ends the run on a failure and nothing here may.
+const LAST_FILE = join(OUT, "last-claim.json");
+const LAST_MS = 60_000;
+const LAST_FOR_MS = 45 * 60_000; // a run id is reused for two hours: a run that starts in this folder an hour later must still grade
+async function lastPost(path, body) {
+  if (!API || !TOKEN) throw new Error("ZENITH_API and ZENITH_GRADER_TOKEN are not set");
+  const r = await fetch(API + path, { method: "POST", headers: { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(LAST_MS) });
+  const text = await r.text();
+  if (!r.ok) throw new Error(`HTTP ${r.status}: ${text.slice(0, 200)}`);
+  return JSON.parse(text);
+}
+const errorLine = (e) => String(e?.message ?? e).replace(/\s+/g, " ").slice(0, 240);
+const lastRead = () => { const st = readRunState(); return typeof st?.last_check === "string" && Date.now() - Date.parse(st.last_check) < LAST_FOR_MS && st.run_id === runId(); };
+
+if (/(?:^|-)(?:claim|submit)$/.test(cmd ?? "") && cmd !== "headlines-submit" && cmd !== "lines-submit" && lastRead()) {
+  // Nothing more is graded in this run once its last check was read.
+  console.log("The last check has been read: finish with the report");
+  process.exit(0);
+}
+
+if (cmd === "last-check") {
+  let before = false, shown = false;
+  try {
+    before = lastRead();
+    markRun({ last_check: new Date().toISOString() }); // before the request, so no batch can follow what it prints
+    const c = await lastPost("/v1/last/claim", { run_id: runId(), model: MODEL });
+    if (c?.claim_id && typeof c.text === "string" && Array.isArray(c.items) && c.items.length) {
+      writeFileSync(LAST_FILE, JSON.stringify({ claim_id: c.claim_id, run_id: c.run_id, keys: c.items.map((i) => i.key) }));
+      shown = true;
+      console.log(c.text);
+    } else console.log(c?.reason === "open_batch" ? "NOT YET: a batch of this run is still open. Send it first, then run last-check again. If it cannot be sent, go on to the report." : "NOTHING TO CHECK (none). Go on to the report.");
+  } catch (e) { console.log(`NOTHING TO CHECK (${errorLine(e)}). Go on to the report.`); }
+  if (!shown && !before) try { markRun({ last_check: false }); } catch { /* the run then only has its report left */ }
+} else if (cmd === "last-send") {
+  try {
+    const claim = JSON.parse(readFileSync(LAST_FILE, "utf8"));
+    const data = JSON.parse(readFileSync(args[0], "utf8"));
+    const answers = Array.isArray(data) ? data : data?.answers;
+    if (!Array.isArray(answers)) throw new Error("the file must hold a JSON array");
+    const r = await lastPost("/v1/last/answers", { claim_id: claim.claim_id, run_id: claim.run_id, model: MODEL, answers });
+    const refused = Array.isArray(r.refused) ? r.refused : [], open = Array.isArray(r.open) ? r.open : [];
+    console.log(`taken ${r.taken}, refused ${refused.length}`);
+    for (const x of refused) console.log(`  REFUSED ${x.key ?? "?"}: ${x.error}`);
+    if (open.length) console.log(`  NO ANSWER YET: ${open.join(", ")}`);
+    if (refused.length || open.length) console.log("Fix these in the file and send it once more, then go on to the report.");
+  } catch (e) { console.log(`NOTHING TO CHECK (${errorLine(e)}). Go on to the report.`); }
+} else if (cmd === "stats") {
   const s = await call("GET", "/v1/stats");
   console.log(JSON.stringify({ rubric_version: s.rubric_version, by_state: s.by_state, by_band: s.by_band, labels: s.labels,
     oldest_pending: s.oldest_pending_first_seen, sec_excerpts: s.sec_excerpts, last_run: s.last_run }, null, 1));
@@ -886,4 +936,5 @@ if (cmd === "stats") {
   console.log("       zenith.mjs lines-claim [limit] | lines-submit <lines.json>");
   console.log("       zenith.mjs replay-claim [limit] | replay-submit <grades.json>");
   console.log("       zenith.mjs again-claim | again-submit <grades.json>");
+  console.log("       zenith.mjs last-check | last-send <file>");
 }
