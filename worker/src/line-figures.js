@@ -142,9 +142,13 @@ const NOT = "(?:\\bno |(?:\\b(?:not|never|cannot)|n't) (?:(?!(?:only|just)\\b)[a
 const LEAST_RE = new RegExp(`(?:${NOT}(?:less than|fewer than|under|below)|\\b(?:over|more than|at least|above))\\s+[^\\s\\d]{0,4}$`);
 const MOST_RE = new RegExp(`(?:${NOT}(?:more than|over|above)|\\b(?:(?<!${NOT})(?:under|less than|fewer than|below)|nearly|almost|at most))\\s+[^\\s\\d]{0,4}$`);
 const boundOf = (before) => (MOST_RE.test(before) ? "most" : LEAST_RE.test(before) ? "least" : null);
-// "Over 2027 and 2028", "below 2025 levels", "above 2025.": a year there is a time. Before anything else it may be a count
-// ("over 2000 homes"), and after "more than", "at least" or "nearly" it always may.
-const YEAR_TIME_RE = /\b(?:over|above|below|under) (?:\d{4}(?:'s\b| (?:[a-z-]+ )?levels?\b| (?:revenue|guidance|output)\b|,? (?:and |to |or |through |until )?(?:into )?20\d\d(?!\d))|(?!2000)\d{4}(?=[.,;:)]|$))/;
+// "Over 2027 and 2028", "below 2025 levels", "spread over 2027.": a year there is a time. Before anything else it may be a
+// count ("over 2000 homes", "over 2025 to 2030 units", "over 2025 level sensors", "staff is over 2025."), and after "more
+// than", "at least" or "nearly" it always may.
+const NO_PLURAL = "(?! [a-z-]{3,}s\\b)", LEVEL = `(?:'s\\b| (?:[a-z-]+ )?(?:levels|level${NO_PLURAL})\\b| (?:revenue|guidance|output${NO_PLURAL})\\b)`;
+const YEAR_TIME_RE = new RegExp(`\\b(?:over|above|below|under) \\d{4}(?:${LEVEL}|,? (?:and |to |or |through |until )?(?:into )?20\\d\\d(?!\\d)${NO_PLURAL})|(?<!\\b(?:is|are|was|were) )\\bover (?!2000)\\d{4}(?=[.,;:)]|$)`);
+// The side a text names a year on: "above 2025", "under the 2025 level". Not "over 2027" (during), "under the 2027 bill".
+const LEVEL_RE = new RegExp(`^${LEVEL}`), sideOf = (before, after) => (LEVEL_RE.test(after) || /\b(?:above|below) $/.test(before) ? boundOf(before.replace(/\b(?:(?:the|its|their) )?(?:fiscal |fy ?)?$/, "")) : null);
 const CAP_RE = /\bmarket (?:cap\w*|value)\b/;
 // Quarters, halves and "mid 2027". The year may stand before or after.
 const PERIOD_RE = /\b(?:(20\d\d)(?:'s)? )?(?:(?:fiscal )?(?:q([1-4])|h([12])|(first|second|third|fourth|1st|2nd|3rd|4th)[- ](quarter|half))(?:,? ?(?:of |in )?(?:the )?(?:(?:fiscal|calendar|fy) ?)?(?:year )?(20\d\d)\b)?|(early|mid|middle of|late|spring|summer|fall|autumn|winter) (?:in |of )?(20\d\d)\b)/g;
@@ -230,7 +234,7 @@ export function figuresOf(s) {
     if (inPeriod(e)) continue;
     // A year that dates a figure beside it ("the $48M 2026 revenue guide") is no news of its own.
     if (isYear(e) && /^\d{4}$/.test(raw)) {
-      out.push({ ...f, kind: "year", values: [e.value], time: YEAR_TIME_RE.test(before.slice(-6) + raw + after), side: boundOf(before.replace(/\b(?:the|its|their) $/, "")), names: namesFigure(t, e.start, e.end), label: /(?:\bfy|\bfiscal)\s$/.test(before) || /^\s(?:[a-z-]+\s){0,2}(?:revenue|sales|guid\w*|base|earnings|results|budget|nav)\b/.test(after) });
+      out.push({ ...f, kind: "year", values: [e.value], time: YEAR_TIME_RE.test(before.slice(-12) + raw + after), side: sideOf(before, after), names: namesFigure(t, e.start, e.end), label: /(?:\bfy|\bfiscal)\s$/.test(before) || /^\s(?:[a-z-]+\s){0,2}(?:revenue|sales|guid\w*|base|earnings|results|budget|nav)\b/.test(after) });
       continue;
     }
     const digits = /\d[\d,]*(?:\.(\d+))?/.exec(raw), decimals = digits?.[1]?.length ?? 0;
@@ -404,21 +408,22 @@ function boundStands(f, all, given, inText) {
   if (stands(against, all.filter((p) => f.span || !p.span)) || asPrinted(all.filter((p) => p.bound && p.bound !== f.bound))) return false;
   return asPrinted(all.filter((p) => p.bound === f.bound)) || stands(f, all) || (derived(f, given, inText) && !derived(against, given, inText));
 }
-// A year with a bound passes only as a time (YEAR_TIME_RE), and never on the side the sources do not name it on.
+// A year with a bound passes only as a time (YEAR_TIME_RE) or on the side a source names it on, and never on the other side.
 function yearStands(f, all) {
   const sides = all.filter((p) => p.kind === "year" && p.side && p.values[0] === f.values[0]).map((p) => p.side);
-  return (!f.bound || f.time) && (!f.side || !sides.length || sides.includes(f.side)) && stands(f, all);
+  return (!f.bound || f.time || sides.includes(f.side)) && (!f.side || !sides.length || sides.includes(f.side)) && stands(f, all);
 }
 // The one bound that passes at any distance: "less than 1%" of the market cap or the revenue base, its figure named, when
 // every amount of the headline and of the line is below it. Refused when one may be a price or a rate, not a size: a count
 // of anything in the headline or the line, an amount under 1,000, or words such as "at", "each", "a share", "a month".
 // A rate word ("monthly", "dayrate") or a loose count ("dozens of") must belong to the amount: right before or after it, or
-// joined to it ("a daily rate of $500,000"). "Cuts false alarm rates", "Daily Robotics", "to train hundreds of pilots" do not.
+// joined to it ("a daily rate of $500,000", "monthly lease with a port, $500,000"). "Cuts false alarm rates", "Daily
+// Robotics", "to train hundreds of pilots" do not.
 const RATE_RE = /\b(?:each|every|apiece|per|average|pric\w*)\b|\//;
-const OFTEN = "[a-z-]*(?:(?:hour|dai|night|week|month|quarter|year)ly|annual[a-z]*)", DOZENS = "(?:scores|dozens?|hundreds?|thousands?)", MANY = `(?:several|many|few|numerous|multiple|various|pairs?|${DOZENS})`;
-const RATE_BEFORE_RE = new RegExp(`\\b(?:${OFTEN}|(?:day)?rates?)(?:(?: [a-z'-]+){0,2}(?::| (?:of|at|to|is|for|by|now|worth|hits?|tops?|above|over|under)(?: (?:about|around|roughly|nearly|almost|over|up to|more than))?))? $`
-  + `|\\b${MANY} (?:of )?(?:[a-z-]+ )?$|\\b${DOZENS} (?:[a-z-]+ ){0,3}for $`);
-const RATE_AFTER_RE = new RegExp(`^[\\s-]?(?:(?:in |of |as |for )?(?:an? )?${OFTEN}|an?|(?:day-?)?rates|(?:[a-z-]+ ){0,2}(?:day-?)?rate)\\b|^[^.,;]{0,30}\\b${OFTEN}(?=$|[.,;:)]| (?:for|to|from|under|until|through|over)\\b)|^ (?:[a-z-]+ )?(?:drones|robots|units|vehicles|systems|trucks|planes|homes) (?:[a-z]+ ){0,3}${DOZENS}\\b`);
+const OFTEN = "[a-z-]*(?:(?:hour|dai|night|week|month|quarter|year)ly|annual[a-z]*)", DOZENS = "(?:scores|dozens?|hundreds?|thousands?)", MANY = `(?:several|many|few|numerous|multiple|various|pairs?|couple|handful|tens|countless|${DOZENS})`;
+const RATE_BEFORE_RE = new RegExp(`\\b(?:${OFTEN}|(?:day)?rates?)(?: [a-z'-]+|(?: [a-z'-]+){0,2}(?::| (?:of|at|to|is|for|by|now|worth|hits?|tops?|reach(?:es|ed)?|above|over|under)(?: (?:about|around|roughly|nearly|almost|over|up to|more than))?))? $`
+  + `|\\b${OFTEN} (?:basis|fees?|rent|leases?|contracts?|payments?|charges?)\\b[^;]*$|\\b(?:${MANY} (?:of )?|fleets? of )(?:[a-z-]+ )?$|\\b${DOZENS} (?:[a-z-]+ ){0,3}for $`);
+const RATE_AFTER_RE = new RegExp(`^[\\s-]?(?:(?:in |of |as |for )?(?:an? )?${OFTEN}|an?|(?:day-?)?rates|(?:[a-z-]+ ){0,2}(?:day-?)?rate)\\b|^[^.,;]{0,30}\\b${OFTEN}(?= basis\\b|$|[.,;:)]| (?:for|to|from|under|until|through|over)\\b)|^[,;]? ${DOZENS}\\b|^ (?:[a-z-]{2,}s|(?:[a-z-]+ )?(?:drones|robots|units|vehicles|systems|trucks|planes|homes)) (?:[a-z]+ ){0,3}${DOZENS}\\b`);
 const A_YEAR_RE = /^\s?(?:an?|per|each|every) year\b/;
 function underOnePercent(f, given, head, own) {
   if (f.kind !== "pct" || f.bound !== "most" || f.values.length !== 1 || f.values[0] !== 1 || !/\b(?:less than|under) $/.test(f.before) || !f.of?.figure || !(f.of.cap || f.of.base)) return false;
@@ -446,7 +451,7 @@ export function missingFigure(s, printed) {
     const ofSize = f.kind === "pct" && f.of?.figure && size.some((p) => holds(f.of.figure, p)) && !body.some((p) => holds(f.of.figure, p));
     const printedOf = ofSize ? [] : all;
     if (f.kind === "year") {
-      if (!yearStands(f, printedOf)) return { ...f, bound: stands(f, printedOf) ? f.side : null };
+      if (!yearStands(f, printedOf)) return { ...f, bound: stands(f, printedOf) ? f.side ?? f.bound : null };
       continue;
     }
     if (f.bound && f.values ? !boundStands(f, printedOf, given, inText) && !underOnePercent(f, given, head, own) : !stands(f, printedOf) && !derived(f, given, inText)) return f;

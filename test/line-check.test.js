@@ -346,12 +346,18 @@ test("a count that looks like a year keeps its bound check", () => {
   const from = (text) => ({ printed: { headline: "TST has news", text } });
   for (const [line, text] of [["It ships more than 2025 drones.", "It ships 2025 drones."], ["It ships fewer than 2050 units.", "It ships 2050 units."], ["It needs at least 2025 drones.", "It ships 2025 drones."], ["It ships nearly 2025 drones.", "It was founded in 2025."],
     ...["It powers over 2000 homes.", "It powers over 2000 rural homes.", "It holds above 2000 patents.", "It has over 2000 in stock.", "Its staff is over 2000."].map((line) => [line, "The company was founded in 2000."])]) no(line, BOUND, from(text));
-  for (const line of ["The work is spread over 2027.", "The work is spread over 2027 through 2028.", "Prices stay above 2025's level."]) ok(line, from("Work runs from 2027 to 2028. Prices rose from 2025."));
+  for (const line of ["Its staff is over 2025.", "Orders are above 2050, a record.", "It ships over 2025 to 2030 units.", "It makes over 2025 and 2030 units.", "It makes over 2025 level sensors.", "It makes over 2025 output valves."]) no(line, BOUND, from("The plan began in 2025 and runs to 2030 and 2050."));
+  for (const line of ["The work is spread over 2027.", "The work is spread over 2027 through 2028.", "Prices stay above 2025's level.", "Prices stay above the 2025 level this year."]) ok(line, from("Work runs from 2027 to 2028. Prices rose from 2025."));
 });
 
 test("a year is not named on the side the sources do not name it on", () => {
   const from = (text) => ({ printed: { headline: "TST has news", text } });
-  for (const [line, text] of [["Prices sit below 2025 levels.", "Prices stay above 2025 levels."], ["Prices sit above 2025 levels.", "Prices are below the 2025 level."], ["Prices sit under the 2025 level.", "Prices are over 2025 levels."], ["Prices are not above 2025 levels.", "Prices stay above 2025 levels."]]) no(line, BOUND, from(text));
+  for (const [line, text] of [["Prices sit below 2025 levels.", "Prices stay above 2025 levels."], ["Prices sit above 2025 levels.", "Prices are below the 2025 level."], ["Prices sit under the 2025 level.", "Prices are over 2025 levels."], ["Prices are not above 2025 levels.", "Prices stay above 2025 levels."],
+    ["Prices sit below 2025 levels.", "Prices stay above fiscal 2025 levels."], ["Prices fell below 2025.", "Prices stay above 2025."]]) no(line, BOUND, from(text));
+  ok("Prices stay above 2025.", from("Prices stay above 2025."));
+  // "Over 2027" is during it, and "under the 2027 bill" is by it: no side.
+  ok("Work is paid under the 2027 defense bill.", from("Work runs over 2027. The 2027 defense bill pays."));
+  ok("The work is spread over 2027.", from("Prices fall below 2027 levels."));
   for (const text of ["Prices are below 2025 levels.", "Prices are lower than in 2025."]) ok("Prices sit below 2025 levels.", from(text));
 });
 
@@ -360,7 +366,11 @@ test("less than 1%: a rate word or a loose count matters only where it belongs t
   for (const h of ["TST wins $500,000 order to cut false alarm rates", "TST cuts false alarm rates, wins $500,000 order", "Daily Robotics gives TST $500,000 order", "TST wins $500,000 order from Daily Robotics", "TST wins $500,000 order to train hundreds of pilots", "TST trains hundreds of pilots under $500,000 deal",
     "TST wins $500,000 order after quarterly reviews", "TST passes quarterly reviews and wins $500,000 order", "TST beats several rivals for $500,000 order"]) ok(line, head(h));
   for (const h of ["TST sells several $400,000 drones", "TST sells many $400,000 drones", "TST sells scores of $400,000 drones", "TST sells hundreds of new $400,000 drones", "TST sells $400,000 drones to dozens of buyers", "TST wins biweekly $500,000 contract", "TST wins $500,000 biweekly contract", "TST signs $500,000 dayrate for rig", "TST rig dayrates hit $500,000",
-    "TST signs rig for a daily rate of about $500,000", "TST monthly fee rises to $500,000", "TST wins $500,000 in monthly fees", "TST wins $500,000 contract paid monthly"]) no(line, BOUND, head(h));
+    "TST signs rig for a daily rate of about $500,000", "TST monthly fee rises to $500,000", "TST wins $500,000 in monthly fees", "TST wins $500,000 contract paid monthly",
+    "TST bills $500,000 on a monthly basis", "TST annualized fee $500,000", "TST monthly sales $500,000", "TST monthly sales reach $500,000", "TST monthly lease with Example Port, $500,000", "TST wins monthly contract from Navy, $500,000",
+    "TST sells $400,000 boats to dozens of buyers", "TST drones cost $400,000; hundreds sold", "TST sells a couple of $400,000 drones", "TST sells tens of $400,000 drones", "TST sells countless $400,000 drones", "TST sells a fleet of $400,000 drones"]) no(line, BOUND, head(h));
+  no("The $500,000 is paid on a monthly basis, less than 1% of the $240M market cap.", BOUND, { printed: { headline: "TST wins contract", text: "It pays $500,000." } });
+  for (const h of ["TST wins $500,000 fleet order", "TST lifts annual sales guide, wins $500,000 order"]) ok(line, head(h));
 });
 
 test("dated line: a past verb that only describes the thing to come is no opening", () => {
