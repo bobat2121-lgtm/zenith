@@ -44,13 +44,20 @@ const BARE_SCRIPT = `
   D.documentElement.classList.add("js");${DOTS_JS}})();
 `;
 
-// The Ember mark: beside the name, and nowhere else. The page carries the picture itself (scripts/gen-portal-icons.mjs), so it
-// stands in the first paint of every page with no request, and its size is fixed. It says nothing the name does not: no alt text.
-const LOGO = html`<img class="mark" src="data:${MARK.type};base64,${MARK.b64}" width="40" height="40" alt="" decoding="sync">`;
+// The Ember mark: beside the name, and nowhere else, turning (scripts/gen-portal-icons.mjs). The box is fixed and shows one of
+// two pictures, never both. The page carries one, the loop's first picture (4 KB), so the mark stands in the first paint with no
+// request. The other is the loop, linked, so it loads once: from when its size is known it is 40 px high, and only at that height
+// does it take the still one's place (.mark, portal-look-base.js), with no script. So the loop must never say its width and
+// height here. If it cannot load, the still mark stays. Whoever asked for less motion gets the still picture in the loop's
+// place, and no loop is fetched. It says nothing the name does not: no alt text.
+const markUrl = (m) => `/s/${m.name}?v=${m.sha8}`;
+const LOGO = html`<span class="mark"><span><picture><source media="(prefers-reduced-motion: reduce)" srcset="${markUrl(MARK.still)}"><img src="${markUrl(MARK.turn)}" alt="" decoding="async" fetchpriority="low"></picture><img src="data:${MARK.still.type};base64,${MARK.still.b64}" alt="" decoding="sync"></span></span>`;
+// The bar: a rocket, a satellite, a dish and (More, portal-look-add.js) tiles. Each has one part of class ac, which takes
+// --tab while its place is the current one and is grey with the rest otherwise.
 const ICON = {
-  coverage: html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4.5" y="3.5" width="15" height="17" rx="2.5"/><path d="M8 8h8M8 12h8M8 16h4.5"/></svg>`,
-  aux: html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5 20.5 8 12 12.5 3.5 8z"/><path d="M3.5 12.2 12 16.7l8.5-4.5M3.5 16.4 12 20.9l8.5-4.5"/></svg>`,
-  ask: html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v11.5h-8L8 20v-3.500H4z"/><path d="M12 8v5.500M9.250 10.750h5.500"/></svg>`,
+  coverage: html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><g transform="rotate(45 12 12)"><path d="M12 -.6C14.7 1.9 16 4.9 16 8.2C16 10.6 15.6 12.8 14.9 14.8H9.1C8.4 12.8 8 10.6 8 8.2C8 4.9 9.3 1.9 12 -.6Z"/><circle cx="12" cy="7.8" r="1.75" fill="currentColor" stroke="none"/><path fill="currentColor" d="M8.1 10.6L5 13.4V17.3L9.1 14.8ZM15.9 10.6L19 13.4V17.3L14.9 14.8Z"/><path class="ac" fill="currentColor" stroke-width="1.2" d="M10.4 18.6H13.6C13.5 20.2 12.9 21.6 12 22.8C11.1 21.6 10.5 20.2 10.4 18.6Z"/></g></svg>`,
+  aux: html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><g transform="rotate(45 11 11)"><rect x="8.4" y="7.4" width="5.2" height="7.2" rx="1"/><path d="M8.4 11H6.2M13.6 11h2.2"/><rect x="1.2" y="8.7" width="5" height="4.6" rx=".6" fill="currentColor"/><rect x="15.8" y="8.7" width="5" height="4.6" rx=".6" fill="currentColor"/></g><path class="ac" d="M3 15.4A5.6 5.6 0 0 0 8.6 21"/></svg>`,
+  ask: html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5.5A8.6 8.6 0 0 0 15.5 17zM9.75 11.25l2.2-2.2M7.1 16.6V21M3.9 21h6.4"/><path class="ac" d="M17.6 2.9v7M14.1 6.4h7"/></svg>`,
   search: html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>`,
 };
 const SEARCH = ["search", "Search", "/p/search"];

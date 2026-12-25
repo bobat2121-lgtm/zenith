@@ -4,16 +4,16 @@
 import { html } from "./portal-html.js";
 import { ARROW } from "./portal-look-cards.js";
 
-const DOTS = html`<svg viewBox="0 0 22 22" fill="currentColor" aria-hidden="true"><circle cx="4.5" cy="11" r="1.6"/><circle cx="11" cy="11" r="1.6"/><circle cx="17.5" cy="11" r="1.6"/></svg>`;
+const TILES = html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.35" y="3.35" width="7" height="7" rx="2.3"/><rect x="3.35" y="13.65" width="7" height="7" rx="2.3"/><rect x="13.65" y="13.65" width="7" height="7" rx="2.3"/><circle class="ac" cx="17.15" cy="6.85" r="4.1" fill="currentColor" stroke="none"/></svg>`;
 
 // More, twice in the page, one of them shown: on a phone the fourth place of the bar, a sheet that works without script
 // (<details>); on a laptop a plain list under the word. links: [[key, label, href]], the shell's three.
 export function moreMenu({ links, active }) {
   const here = links.some(([k]) => k === active);
   const cur = (k) => (k === active ? html` aria-current="page"` : "");
-  return html`<details class="more"><summary${here ? html` aria-current="page"` : ""}>${DOTS}More</summary><div class="more-bd"><div class="more-in"><h2>More</h2>${
+  return html`<details class="more"><summary${here ? html` aria-current="page"` : ""}>${TILES}More</summary><div class="more-bd"><div class="more-in"><h2>More</h2>${
     links.map(([k, label, href]) => html`<a href="${href}"${cur(k)}>${label}${ARROW}</a>`)}<button type="button" class="more-x" hidden>Close</button></div></div></details>
-<div class="more-list"><p>${DOTS}More</p>${links.map(([k, label, href]) => html`<a href="${href}"${cur(k)}>${label}</a>`)}</div>`;
+<div class="more-list"><p>${TILES}More</p>${links.map(([k, label, href]) => html`<a href="${href}"${cur(k)}>${label}</a>`)}</div>`;
 }
 
 // Who is signed in, the way out and Pair a device: at the foot of Phone alerts. While phone alerts are off that page does not
@@ -47,7 +47,7 @@ export function addBox({ action, v, sendId, keep, pdf, reads, notRead, readBy, e
 ${lookScale(v.want_score)}<p class="say" role="status"></p><p class="er" role="alert">${error}</p>
 <details class="plus"><summary aria-label="Other ways to add">${PLUS}</summary><div class="menu"><button type="button" data-do="text">${TEXT}${text}</button><button type="button" data-do="pdf">${PDF}<span>Attach a PDF<small>Up to 10 MB</small></span></button><button type="button" data-do="company">${LIST}Add a company to my list</button></div></details>
 ${keep === null ? "" : html`<label class="find-more"><input type="checkbox" name="keep_finding" value="1"${keep ? html` checked` : ""}><span>Find more like this</span></label>`}<button type="submit" class="send" aria-label="Send">${UP}</button>
-<p class="fine">Published news only. Nothing private from a company, a client or your firm.${readBy}</p></form>`;
+${readBy ? html`<p class="fine">Published news only. Nothing private from a company, a client or your firm.${readBy}</p>` : ""}</form>`;
 }
 // Asking for a whole company: its own small form, behind the plus on a phone and beside the talk on a laptop.
 export const companyBox = ({ action, max, when, typed = "", error = "" }) => html`<details class="co"${error ? html` open` : ""}><summary>${LIST}Add a company to my list</summary><form method="post" action="${action}"><input type="hidden" name="kind" value="list"><label>Which company?<textarea name="input" rows="2" maxlength="${max}" required>${typed}</textarea></label>${error ? html`<p class="er" role="alert">${error}</p>` : ""}<p class="hint">${when}</p><div class="btns"><button type="button" class="pill" data-do="noco" hidden>Cancel</button><button type="submit" class="go">Send</button></div></form></details>`;

@@ -48,6 +48,9 @@ frozen("LA-2: Find more like this only while Zenith does it, and the text box sa
   assert.match(on, /name="keep_finding" value="1" checked/);
   assert.ok(!off.includes("keep_finding") && !off.includes("Find more like this"));
   assert.ok(!off.includes("The owner can read"), "the owner's own Zenith has no other reader");
+  assert.ok(!off.includes('class="fine"') && !off.includes("Nothing private"), "no small print in the owner's own box");
+  const copy = main((await site({ ASK_EXTEND: "off", COPY_ID: "a00" }).get("/p/ask")).text);
+  assert.match(copy, /<p class="fine">Published news only\. Nothing private from a company, a client or your firm\. The owner can read what you send\.<\/p>/);
   assert.match(older, /<small>[^<]+<\/small>/);
   assert.match(older, /Type its headline, or paste its text/);
   const mine = main((await site({ ASK_EXTEND: "off" }, (db) => db.prepare("UPDATE ask_requests SET kind = 'miss'").run()).get("/p/ask?r=1")).text);

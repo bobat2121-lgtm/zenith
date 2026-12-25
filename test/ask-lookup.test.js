@@ -294,7 +294,7 @@ test("AL-9: through the Worker, GET /v1/ask numbers a copy's requests with its i
     for (const path of ["/p/ask", "/p/ask?r=1"]) pages.push((await pfetch(worker, env, path, { cookie })).text);
     assert.ok(pages[0].includes(`<span class="no">${shown}</span>`));
     assert.match(pages[1], new RegExp(`Saved as ${shown}\\.`));
-    if (COPY_ID) for (const text of [sent.text, ...pages]) assert.ok(!text.includes(COPY_ID), "no page or answer of a copy names it");
+    if (COPY_ID) for (const text of [sent.text, ...pages]) assert.ok(!text.replace(/(name="send_id" value=")[0-9a-f-]+/g, "$1").includes(COPY_ID), "no page or answer of a copy names it"); // the send id is random and can hold the same three characters
     const list = await (await worker.fetch(new Request("https://zenith.test/v1/ask", { headers: { authorization: `Bearer ${TOKENS.APP_TOKEN}` } }), env)).json();
     assert.deepEqual(list.requests.map((r) => r.number), [want]);
   }
