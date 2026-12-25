@@ -28,7 +28,7 @@ import { loadNextUp, nextUpRail, nextUpStrip } from "./portal-nextup.js";
 // Earnings summaries (EARNINGS=summarize only): the band of recent results after the Next up strip, the view's last read.
 import { earningsBand } from "./portal-earnings.js";
 import { cardFor } from "./portal-look-cards.js";
-import { topBlock, groupHead, railBlock } from "./portal-look-top.js";
+import { topBlock, groupHead, railBlock, nextUpParts } from "./portal-look-top.js";
 
 export const MODES = [["foryou", "For You"], ["latest", "Latest"]];
 // For You's one line on both tabs, and the name the page gives it.
@@ -284,10 +284,10 @@ function feedView(key) {
     }
     // Next up (fail-open inside: a failed read leaves that part out).
     const nu = await loadNextUp(vctx, page.kind).catch(() => null);
-    const strip = nu ? nextUpStrip(nu, { now }) : null;
+    const look = vctx.look === true;
+    const strip = nu ? (look ? nextUpParts : nextUpStrip)(nu, { now }) : null;
     const band = await earningsBand(vctx, { pipeline: page.kind });
     // The newer look (portal-look-top.js, portal-look-cards.js) draws the same parts; what is shown and its order stay here.
-    const look = vctx.look === true;
     const top = look ? topBlock({ kind: page.kind, nu, now, strip, band }) : html`${strip ? strip.strip : ""}${band}`;
     const rail = (items) => look ? railBlock({ kind: page.kind, items: st.mode === "foryou" ? items : null, nu, now }) : html`${items && st.mode === "foryou" ? countsTile(items) : ""}${nu ? nextUpRail(nu, { now }) : ""}`;
     if (!data) {
