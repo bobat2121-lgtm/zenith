@@ -62,7 +62,7 @@ export const sentMessage = ({ article, words, more, grade, find }) => html`<div 
 <p class="mg">${grade ? html`<span class="z-${grade.zone.band}"><b>${grade.v}</b> ${grade.zone.label}</span>` : html`<span>No grade</span>`}${find === null ? "" : html`<span>${find ? "Find more like this" : "Only this one"}</span>`}</p></div>`;
 
 // One earlier message: { href, z, you (a number, or null), zone, status, me (it needs the reader), title, detail, day, here }.
-const row = (r) => html`<li${r.here ? html` class="here"` : ""}><a href="${r.href}"${r.here ? html` aria-current="true"` : ""}>${r.status ? html`<span class="st${r.me ? " me" : ""}">${r.status}</span>` : html`<b class="z${r.zone ? ` z-${r.zone.band}` : ""}">${r.z ?? "·"}</b><b>${r.you ?? "·"}</b>`}<span class="t">${r.title}${r.detail ? html`<small>${r.detail}</small>` : ""}</span><span class="day">${r.day}</span></a></li>`;
+const row = (r) => html`<li${r.here ? html` class="here"` : ""}><a href="${r.href}"${r.here ? html` aria-current="true"` : ""}><span class="gr">${r.status ? html`<span class="st${r.me ? " me" : ""}">${r.status}</span>` : html`<b class="z${r.zone ? ` z-${r.zone.band}` : ""}">${r.z ?? "·"}</b><b>${r.you ?? "·"}</b>`}</span><span class="t">${r.title}${r.detail ? html`<small>${r.detail}</small>` : ""}</span><span class="day">${r.day}</span></a></li>`;
 const needsLine = ({ href, what, title }, head) => html`<a href="${href}">${head}<span>${what}: ${title}</span></a>`;
 function needsBar(list) {
   if (!list.length) return "";
@@ -75,7 +75,7 @@ function needsBar(list) {
 export function addPage({ needs, questions, day, talk, box, company, sources, rows }) {
   const empty = !rows.length && !talk;
   return html`<div class="ask${empty ? " first" : ""}">${needsBar(needs)}${questions}${talk ? html`<section class="talk" aria-label="Your message and its answer">${day ? html`<p class="day">${day}</p>` : ""}${talk}</section>` : ""}${box}
-${empty ? html`<div class="eg"><p>For example</p><div class="sent">${chip({ host: "example.com", title: "A port orders its first robots" })}<p>The port’s first robot order, with its size stated. I would rate this 75.</p></div></div>` : ""}<div class="side">${rows.length ? html`<section class="past" aria-label="Sent before"><div class="hd" aria-hidden="true"><span>Claude</span><span>You</span></div><ol>${rows.map(row)}</ol></section>` : ""}${company}${sources}</div></div>`;
+${empty ? html`<div class="eg"><p>For example</p><div class="sent">${chip({ host: "example.com", title: "A port orders its first robots" })}<p>The port’s first robot order, with its size stated. I would rate this 75.</p></div></div>` : ""}<div class="side">${rows.length ? html`<section class="past" aria-label="Sent before"><div class="hd gr" aria-hidden="true"><span>Claude</span><span>You</span></div><ol>${rows.map(row)}</ol></section>` : ""}${company}${sources}</div></div>`;
 }
 
 // On every page.
@@ -106,11 +106,13 @@ html:has(.ask){--kb:0px;scroll-padding:128px 0 calc(var(--dock) + 84px)}main:has
 
 /* the messages sent before, a line each: the newest stands next to the box */
 .side{display:contents}.past{order:-2}.ask>.needs{order:-4}.ask>.ans{order:-1}.co{order:1}.ask .box{order:2}.sources{order:-3}
-.past .hd{display:grid;grid-template-columns:minmax(34px,max-content) 34px;gap:0 8px;padding:6px 8px 5px;font-size:12px;line-height:1.3;color:var(--text3)}.past .hd span:first-child{margin:0 -4px 0 -2px}
+/* the two grades, .gr in the heading and in every row: an unseen "Claude" and "100" hold both columns open, so they stand under each other and apart at any text size */
+.past .gr{flex:none;display:grid;grid-template-columns:max-content max-content;align-items:baseline}.past .gr::before,.past .gr::after{grid-row:1;align-self:start;height:0;overflow:hidden;visibility:hidden}.past .gr::before{content:"Claude";grid-column:1;padding-right:1.5em;font:400 12px/1.3 var(--f-ui)}.past .gr::after{content:"100";grid-column:2;font:640 19px/1 var(--f-head);letter-spacing:-.03em;font-variant-numeric:tabular-nums lining-nums}
+.past .gr>*{grid-row:1;white-space:nowrap}.past .gr>:first-child{grid-column:1}.past .gr>:last-child{grid-column:2}.past .hd{padding:6px 8px 5px;font-size:12px;line-height:1.3;color:var(--text3)}
 .past ol{display:flex;flex-direction:column-reverse;list-style:none;margin:0;padding:0}.past li{margin:0;border-top:1px solid var(--line)}.past li.here,.past:not(:has(li:not(.here))){display:none}
-.past a{position:relative;display:grid;grid-template-columns:34px 34px minmax(0,1fr) auto;gap:0 8px;align-items:baseline;min-height:46px;padding:11px 8px;font-size:14.5px;line-height:1.36;text-decoration:none}
-.past b{font:640 19px/1 var(--f-head);letter-spacing:-.03em;font-variant-numeric:tabular-nums lining-nums}.past .z{color:var(--zc,var(--text3))}.past .st{grid-column:span 2;font-size:12.5px;font-weight:600;color:var(--text2)}.past .st.me{color:var(--red-text)}
-.past .t{color:var(--body);text-wrap:pretty;overflow-wrap:anywhere}.past .t small{display:block}.past a:hover .t{color:var(--text)}.past .day{font-size:12.5px;color:var(--text3);white-space:nowrap}
+.past a{position:relative;display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline;min-height:46px;padding:11px 8px;font-size:14.5px;line-height:1.36;text-decoration:none}
+.past b{font:640 19px/1 var(--f-head);letter-spacing:-.03em;font-variant-numeric:tabular-nums lining-nums}.past .z{color:var(--zc,var(--text3))}.past .gr>.st{grid-column:1/-1;width:0;min-width:100%;white-space:normal;font-size:12.5px;font-weight:600;color:var(--text2)}.past .st.me{color:var(--red-text)}
+.past .t{flex:1 1 8em;min-width:0;color:var(--body);text-wrap:pretty;overflow-wrap:anywhere}.past .t small{display:block}.past a:hover .t{color:var(--text)}.past .day{margin-left:auto;font-size:12.5px;color:var(--text3);white-space:nowrap}
 
 /* one message and its answer: a small flat dot before each part of the answer */
 .talk{padding:0 0 14px;border-top:1px solid var(--line)}.past~.talk,.talk:first-child{border-top:0}.talk>.day{margin:12px 0 10px;font-size:12.5px;text-align:center;color:var(--text3)}.talk>:not(.day,.sent){margin-left:var(--in)}
