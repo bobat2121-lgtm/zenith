@@ -9,7 +9,7 @@ import { NOW as SITE_NOW, lookSite } from "./helpers/look-site.js";
 
 hookJsonImports();
 const T = await import("../worker/src/portal-look-top.js");
-const { figures, lookEarningsCard, rowHead, EARN_LOOK_STYLE } = await import("../worker/src/portal-look-earnings.js");
+const { lookEarningsCard, rowHead, EARN_LOOK_STYLE } = await import("../worker/src/portal-look-earnings.js");
 const { html } = await import("../worker/src/portal-html.js");
 
 const NOW = Date.UTC(2026, 2, 18, 14, 0, 0), TODAY = "2026-03-18";
@@ -20,18 +20,6 @@ const count = (t, re) => (t.match(re) || []).length;
 const cards = (t) => count(t, /<a class="ec s\d/g);
 const text = (parts) => String(html`${parts}`);
 const nine = Array.from({ length: 9 }, (_, i) => ev(`2026-03-${20 + i}`, `Synthetic ${i}`, "Conference", `Made-up talk ${i}`, { href: `/p/item?kind=coverage&id=${i}` }));
-
-test("figures: money, percentages and large numbers in bold; years, small counts and digits in words left alone", () => {
-  const bold = (s) => [...text(figures(s)).matchAll(/<b class="fig">([^<]*)<\/b>/g)].map((m) => m[1]);
-  assert.deepEqual(bold("Revenue $39.2M (+16% y/y); EBITDA -$2.6M vs $1.1 million; margin up 150 bps to 64%"), ["$39.2M", "+16%", "−$2.6M", "$1.1 million", "150 bps", "64%"]);
-  assert.deepEqual(bold("11 boats against 7 in 2025, Q3, an 8-K, TST-2"), []);
-  assert.deepEqual(bold("1,500 units and 190 a month"), ["1,500", "190"]);
-  for (const s of ["", "no digits", "a $5M <b>order</b> & 3x"]) {
-    const plain = text(figures(s)).replace(/<b class="fig">([^<]*)<\/b>/g, "$1");
-    assert.equal(plain, text([s]), "no word is lost and none becomes markup");
-  }
-  assert.deepEqual(bold(null), []);
-});
 
 test("Next up: none, one and many", () => {
   const none = parts([]);

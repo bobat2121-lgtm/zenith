@@ -25,13 +25,13 @@ export function seedLook(DB) {
   const db = DB.db;
   const run = (sql, ...a) => Number(db.prepare(sql).run(...a).lastInsertRowid);
   let n = 0;
-  const cov = (ticker, title, score, { age = HOUR, key = "syn_press", why = "Synthetic: the order is worth 2.3 times the made-up yearly revenue, and the buyer paid a part of it now.", type = "order", role = null, dup = null, headline = null, tag = null, read = 1, flags = "[]" } = {}) => {
+  const cov = (ticker, title, score, { age = HOUR, key = "syn_press", why = "Synthetic: the order is worth 2.3 times the made-up yearly revenue, and the buyer paid a part of it now.", type = "order", role = null, dup = null, read = 1, flags = "[]" } = {}) => {
     n++;
     const id = run(`INSERT INTO items (nm_rowid, source_key, ticker, role, url, title, published, category, nm_first_seen, nm_notified, ingested_at, state, attempts)
       VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, 1, ?, 'pending', 0)`, 700_000 + n, key, ticker, role, `https://news.example.com/c/${n}`, title, at(age), at(age), at(age));
     if (score === undefined) return id;
-    const g = run(`INSERT INTO grades (item_id, ticker, run_id, rubric_version, model, score, band, why, note_hook, event_type, read_source, confidence, flags, dup_of, graded_at${headline ? ", headline, headline_tag" : ""})
-      VALUES (?, ?, 'syn-run', 'r-test', 'm', ?, ?, ?, NULL, ?, ?, 0.8, ?, ?, ?${headline ? ", ?, ?" : ""})`, id, ticker, score, bandOf(score), why, type, read, flags, dup === null ? null : String(dup), at(age - 5 * MIN), ...(headline ? [headline, tag] : []));
+    const g = run(`INSERT INTO grades (item_id, ticker, run_id, rubric_version, model, score, band, why, note_hook, event_type, read_source, confidence, flags, dup_of, graded_at)
+      VALUES (?, ?, 'syn-run', 'r-test', 'm', ?, ?, ?, NULL, ?, ?, 0.8, ?, ?, ?)`, id, ticker, score, bandOf(score), why, type, read, flags, dup === null ? null : String(dup), at(age - 5 * MIN));
     db.prepare("UPDATE items SET state = 'graded', grade_id = ? WHERE id = ?").run(g, id);
     return id;
   };

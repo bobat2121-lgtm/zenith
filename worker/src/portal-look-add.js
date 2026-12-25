@@ -2,8 +2,8 @@
 // is portal-look-base.js; the colours are its variables. What a request holds and says is portal-ask.js, which hands it to the drawing
 // functions here (addPage, addBox, companyBox, sentMessage, lookScale); the Phone alerts markup is portal-alerts.js.
 import { html } from "./portal-html.js";
+import { ARROW } from "./portal-look-cards.js";
 
-const ARROW = html`<svg viewBox="0 0 13 10" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M0 5h11M7.5 1 11.5 5l-4 4"/></svg>`;
 const DOTS = html`<svg viewBox="0 0 22 22" fill="currentColor" aria-hidden="true"><circle cx="4.5" cy="11" r="1.6"/><circle cx="11" cy="11" r="1.6"/><circle cx="17.5" cy="11" r="1.6"/></svg>`;
 
 // More, twice in the page, one of them shown: on a phone the fourth place of the bar, a sheet that works without script
@@ -86,20 +86,20 @@ export const MORE_STYLE = `
 .more-in a svg{width:13px;height:10px;color:var(--text2)}.more-in a[aria-current]{color:var(--text2)}.more-x{min-height:44px;margin:4px 0 0 -8px;padding:0 8px;border:0;background:none;font-weight:600;font-size:14.5px;color:var(--text2)}.more-x:hover{color:var(--text)}
 .more-list{display:none}
 .acct{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;margin:26px 14px 0;padding:14px 0 6px;border-top:1px solid var(--line);font-size:13.5px;color:var(--text3)}.acct p{width:100%;margin:0}.acct form{margin:0}.acct a{display:inline-flex;align-items:center;min-height:44px;padding:0 4px;font-weight:560;color:var(--text2)}
-@media (min-width:1120px){.tabs .more{display:none}.more-list{display:block}.more-list p{display:flex;align-items:center;gap:12px;height:44px;margin:0;font-size:15px;font-weight:560;color:var(--text2)}.more-list a{position:relative;display:flex;align-items:center;height:34px;padding-left:31px;font-size:14px;font-weight:500;color:var(--text2);text-decoration:none}
+@media (min-width:1120px){.tabs .more{display:none}.more-list{display:block}.more-list p{display:flex;align-items:center;gap:12px;height:44px;margin:0 0 4px;font-size:15px;font-weight:560;color:var(--text2)}.more-list a{position:relative;display:flex;align-items:center;height:34px;padding-left:31px;font-size:14px;font-weight:500;color:var(--text2);text-decoration:none}
 .more-list a:hover,.more-list a[aria-current]{color:var(--text)}.more-list a[aria-current]::after{content:"";position:absolute;left:-26px;top:8px;width:3px;height:18px;background:linear-gradient(var(--red),var(--ember))}.tabs>a:nth-child(3){margin-top:20px}.acct{margin-left:22px;margin-right:22px}}
 @media (min-width:1600px){.more-list a[aria-current]::after{left:-40px}}
 `;
 
 // On /p/ask and /p/alerts only. --in: how far an answer stands in from its dot; --kb: the height of a phone's keyboard (ADD_JS).
 export const ADD_STYLE = `
-html:has(.ask){--kb:0px;scroll-padding:120px 0 calc(var(--dock) + 84px)}main:has(.ask){padding-bottom:calc(max(var(--dock),var(--kb,0px)) + 8px)}
-.ask{--in:26px;display:flex;flex-direction:column;justify-content:flex-end;min-height:calc(100vh - 170px);min-height:calc(100dvh - var(--safe) - 108px - var(--dock))}
-.col:has(>.ask)>.phead h1{position:sticky;top:var(--safe);z-index:6;margin-bottom:6px;padding:4px 0}.col:has(>.ask) h1::before{content:"";position:absolute;z-index:-1;inset:0 -22px;background:var(--bg);box-shadow:inset 0 -1px 0 var(--line);opacity:0}.stuck .col:has(>.ask) h1::before,html:not(.js) .col:has(>.ask) h1::before{opacity:1}
-.vh,.ask .say{position:absolute;width:1px;height:1px;margin:0;overflow:hidden;clip-path:inset(50%)}.ask .hint,.ask small{font-size:13px;line-height:1.42;font-weight:400;color:var(--text3)}.ask .hint{margin:0;overflow-wrap:anywhere}.ask .er{margin:0;font-size:14px;line-height:1.4;font-weight:560;color:var(--red-text)}.ask .er:empty{display:none}
+html:has(.ask){--kb:0px;scroll-padding:128px 0 calc(var(--dock) + 84px)}main:has(.ask){padding-bottom:calc(max(var(--dock),var(--kb,0px)) + 8px)}
+.ask{--in:26px;display:flex;flex-direction:column;justify-content:flex-end;min-height:calc(100vh - 170px);min-height:calc(100dvh - var(--safe) - 118px - var(--dock))}
+.col:has(>.ask)>.phead h1{position:sticky;top:var(--safe);z-index:6;margin:0 14px 2px;padding:5px 0;font-size:27px;line-height:52px}.col:has(>.ask) h1::before{content:"";position:absolute;z-index:-1;inset:0 -22px;background:var(--bg);box-shadow:inset 0 -1px 0 var(--line);opacity:0}.stuck .col:has(>.ask) h1::before,html:not(.js) .col:has(>.ask) h1::before{opacity:1}
+.ask .say{position:absolute;width:1px;height:1px;margin:0;overflow:hidden;clip-path:inset(50%)}.ask .hint,.ask small{font-size:13px;line-height:1.42;font-weight:400;color:var(--text3)}.ask .hint{margin:0;overflow-wrap:anywhere}.ask .er{margin:0;font-size:14px;line-height:1.4;font-weight:560;color:var(--red-text)}.ask .er:empty{display:none}
 
 /* what waits for the reader */
-.needs{position:sticky;top:calc(var(--safe) + 56px);z-index:5;margin:0 0 auto;border-radius:12px;background:var(--raised);box-shadow:inset 0 0 0 1px var(--line2),0 -14px 0 var(--bg)}
+.needs{position:sticky;top:calc(var(--safe) + 72px);z-index:5;margin:0 0 auto;border-radius:12px;background:var(--raised);box-shadow:inset 0 0 0 1px var(--line2),0 -10px 0 var(--bg)}
 .needs>summary,.needs>a{display:flex;align-items:center;gap:9px;min-height:44px;padding:0 13px;font-size:14px;font-weight:400;color:var(--text2);text-decoration:none}.needs>summary~a{border-top:1px solid var(--line)}
 .needs b{flex:none;font-weight:650;color:var(--red-text)}.needs em{flex:none;min-width:20px;padding:0 6px;border-radius:10px;background:var(--red);color:var(--on-red);font:700 12.5px/20px var(--f-ui);text-align:center}.needs span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .needs svg{flex:none}.needs[open] svg{transform:rotate(180deg)}.needs[open]>summary>span{visibility:hidden}.needs>:hover span{color:var(--text)}
@@ -116,7 +116,7 @@ html:has(.ask){--kb:0px;scroll-padding:120px 0 calc(var(--dock) + 84px)}main:has
 .talk{padding:0 0 14px;border-top:1px solid var(--line)}.past~.talk,.talk:first-child{border-top:0}.talk>.day{margin:12px 0 10px;font-size:12.5px;text-align:center;color:var(--text3)}.talk>:not(.day,.sent){margin-left:var(--in)}
 .sent{width:fit-content;max-width:min(92%,540px);margin:0 0 16px auto;padding:8px 14px 11px;border-radius:18px 18px 5px 18px;background:var(--raised);box-shadow:inset 0 0 0 1px var(--line);font-size:15.5px;line-height:1.46;color:var(--body);overflow-wrap:anywhere}
 .sent p{margin:7px 0 0;white-space:pre-wrap;text-wrap:pretty}.sent>p:first-child{margin-top:0}.sent>small{display:block;margin-top:5px}.sent .mg{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 14px;margin-top:9px;font-size:13px;white-space:normal;color:var(--text2)}.mg b{margin-right:2px;font:660 18px/1 var(--f-head);letter-spacing:-.03em;color:var(--zc);font-variant-numeric:tabular-nums}
-.chip{display:flex;align-items:center;gap:10px;min-width:0;min-height:52px;padding:7px 10px 7px 8px;border-radius:11px;background:var(--card);box-shadow:inset 0 0 0 1px var(--line);text-decoration:none}.sent .chip{margin:0 -6px}a.chip:hover b{text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:3px}
+.chip{display:flex;align-items:center;gap:10px;min-width:0;max-width:100%;min-height:52px;padding:7px 10px 7px 8px;border-radius:11px;background:var(--card);box-shadow:inset 0 0 0 1px var(--line);text-decoration:none}.sent .chip{margin:0 -6px}a.chip:hover b{text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:3px}
 .chip i{flex:none;display:grid;place-items:center;width:34px;height:34px;border-radius:8px;background:var(--raised);font:680 15px/1 var(--f-head);color:var(--text)}.chip>span{flex:1;min-width:0;display:flex;flex-direction:column;font-size:14.5px;line-height:1.3;color:var(--text)}.chip b{font-weight:600;text-wrap:pretty;overflow-wrap:anywhere}.chip small{font-size:12.5px;line-height:1.3;color:var(--text2)}
 .ask .ans{position:relative;margin-top:0;margin-bottom:14px}.ask>.ans{margin-left:var(--in)}.ans::before,.talk .lines::before{content:"";position:absolute;left:calc(6px - var(--in));top:8px;width:8px;height:8px;border-radius:50%;background:var(--text3)}.ans.me::before{background:var(--red)}
 .ans>b{display:block;font:660 17.5px/1.28 var(--f-head);letter-spacing:-.012em;overflow-wrap:anywhere;text-wrap:balance}.ans p{margin:2px 0 0;font-size:14.5px;line-height:1.42;color:var(--text2);overflow-wrap:anywhere;text-wrap:pretty}
@@ -171,7 +171,7 @@ html:not(.js) .box{position:relative;bottom:auto}
 @media (max-width:374px){.ask{--in:22px}.lines>li{grid-template-columns:68px minmax(0,1fr)}.lines .btns details[open]>form{margin-left:-76px}.grade .ro{gap:9px}.grade .ro .v{min-width:38px}}
 @media (min-width:1120px){
 main:has(.ask){display:block;padding-bottom:0}.ask{--in:34px;display:grid;grid-template-columns:minmax(0,700px) minmax(290px,1fr);grid-template-rows:auto 1fr;gap:0 48px;min-height:calc(100vh - 68px);padding-right:28px}
-.col:has(>.ask)>.phead{max-width:min(700px,calc(100% - 366px))}.col:has(>.ask)>.phead h1{position:relative;top:0;margin:0;padding:0}.col:has(>.ask) h1::before{display:none}
+.col:has(>.ask)>.phead{max-width:min(700px,calc(100% - 366px))}.col:has(>.ask)>.phead h1{position:relative;top:0;margin:0;padding:0;font-size:35px;line-height:42px}.col:has(>.ask) h1::before{display:none}
 .ask>*{grid-column:1}.needs{top:78px;margin:0 0 8px}.ask .side{display:block;grid-column:2;grid-row:1/span 9;align-self:start;position:sticky;top:0;z-index:6;margin-top:-64px;max-height:100vh;overflow-y:auto;scrollbar-width:none;padding:0 0 20px}.ask .side::-webkit-scrollbar{display:none}
 .talk,.ask>.ans{align-self:end}.talk{border:0}.talk>.day{margin:8px 0 12px}.ans>b{font-size:19px}.ans p{font-size:15px}.ans::before{top:9px}.lines>li{grid-template-columns:92px minmax(0,1fr)}.lines .btns details[open]>form{margin-left:0}.ask .w{font-size:15px}.talk .btns{gap:0 26px}.sent{max-width:520px}
 .box:first-child{grid-row:2}.box{align-self:end;bottom:18px;margin-bottom:18px;padding:8px 10px 10px;box-shadow:inset 0 0 0 1px var(--line2),0 -10px 14px 2px var(--bg),0 22px 0 4px var(--bg)}.box:focus-within{box-shadow:inset 0 0 0 1px var(--under),0 -10px 14px 2px var(--bg),0 22px 0 4px var(--bg)}.box .grade{margin:0 8px}.box .fine{text-wrap:wrap}

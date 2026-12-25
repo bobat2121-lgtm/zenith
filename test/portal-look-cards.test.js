@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { hookJsonImports } from "./helpers/worker-env.js";
 
 hookJsonImports();
-const { lookCard, cardFor, figures, CARDS_STYLE, CARDS_JS } = await import("../worker/src/portal-look-cards.js");
+const { lookCard, cardFor, CARDS_STYLE, CARDS_JS } = await import("../worker/src/portal-look-cards.js");
 const { html, itemCard } = await import("../worker/src/portal-html.js");
 const { PAGE_JS } = await import("../worker/src/portal-shell.js");
 
@@ -78,7 +78,7 @@ test("tags, names it reaches, copies and the lines of the card stand in their pl
 
 test("a line of its own replaces the note, and the dated line is bold beside the tags; absent, neither leaves a trace", () => {
   const c = card({ card_line: "The size is 2.3 times the year.", card_watch: "First report due July 15" });
-  assert.match(c, /<p class="why">The size is <b>2\.3 times<\/b> the year\.<\/p>/);
+  assert.match(c, /<p class="why">The size is <b class="fig">2\.3 times<\/b> the year\.<\/p>/);
   assert.doesNotMatch(c, /210/);
   assert.match(c, /<p class="wt">First report due July 15<\/p><div class="foot">/);
   assert.doesNotMatch(card(), /class="wt"/);
@@ -94,19 +94,6 @@ test("Remove stands inside the opened card, and only when it is on", () => {
   const c = card({ owner_score: 80 }, { remove: true });
   assert.ok(c.indexOf('class="status"') < c.indexOf('class="rm"') && c.indexOf('class="rm"') < c.indexOf('class="shut"'));
   assert.match(card({ label: "too_high" }), /<p class="status" aria-live="polite">Labelled too high<\/p>/);
-});
-
-test("figures: amounts are bold, years, dates, times and names are not, and the text is unchanged", () => {
-  const bold = (s) => figures(s).filter((x) => typeof x !== "string").map((x) => String(x).replace(/<\/?b>/g, ""));
-  for (const [s, want] of [
-    ["2.3 times 2026 revenue of $179M; 1,500 robots at $62 million", ["2.3 times", "$179M", "1,500", "$62 million"]],
-    ["up 5% to 7%, +16% and −$5.1M vs -$2.6M, 150 bps, 3x", ["5%", "7%", "+16%", "−$5.1M", "-$2.6M", "150 bps", "3x"]],
-    ["An 8-K on March 22, 2026 at 17:10; 4 April; Q3; an F-35; 400MW; a 100-day test; v1.2.3", []],
-    ["", []], [null, []],
-  ]) {
-    assert.deepEqual(bold(s), want, String(s));
-    assert.equal(figures(s).map((x) => (typeof x === "string" ? x : String(x).replace(/<\/?b>/g, ""))).join(""), s ?? "");
-  }
 });
 
 test("the script parses with the parts it stands on, and finds what the card has", () => {

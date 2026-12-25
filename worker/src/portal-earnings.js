@@ -19,7 +19,7 @@ import { denied } from "./portal-stub.js";
 import { fmtEt, fmtDay, fmtAge, etParts } from "./et.js";
 import { earningsMode, summarizeOn } from "./earnings-mode.js";
 import { bulletMarkdown, linksMarkdown, capitalise, CALL_PENDING } from "./earnings-format.js";
-import { lookEarningsCard, rowHead, figures } from "./portal-look-earnings.js"; // how the newer look (LOOK) draws the card
+import { lookEarningsCard, rowHead, fig } from "./portal-look-earnings.js"; // how the newer look (LOOK) draws the card
 
 const HOUR = 3_600_000;
 export const BAND_HOURS = 36;
@@ -330,7 +330,7 @@ function listRow(ev, look) {
   const href = eventHref(m.id);
   const b1 = m.card ? m.card.bullets.find(isObj) : null;
   const lead = b1 ? bulletLead(b1) : null;
-  const t = lead ? html`<b>${lead.title}</b>${lead.text ? look === true ? html` ${figures(lead.text)}` : ` ${lead.text}` : ""}` : stateLine(ev);
+  const t = lead ? html`<b>${lead.title}</b>${lead.text ? look === true ? html` ${fig(lead.text)}` : ` ${lead.text}` : ""}` : stateLine(ev);
   const tick = tickText(m);
   const chips = [chip("t-grey", stateWord(ev.state)), m.summary_id != null ? chip(m.stage === "full" ? "t-gold" : "t-blue", stageWord(m.stage)) : "",
     m.marked_wrong ? chip("earn-bad", "Marked wrong") : ""];

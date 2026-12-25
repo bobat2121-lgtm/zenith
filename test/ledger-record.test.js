@@ -696,7 +696,7 @@ test("LR-13: fail-open frame: a throwing waitUntil, a Response whose clone throw
 
 // --- LR-14 to LR-17 ----------------------------------------------------------------------------
 
-test("LR-14: the brief's import closure is the frozen list of 27 files and holds no ledger file and not index.js", () => {
+test("LR-14: the brief's import closure is the frozen list of 28 files and holds no ledger file and not index.js", () => {
   const SRC = new URL("../worker/src/", import.meta.url);
   const seen = new Set();
   const stack = ["brief.js", "brief-sections.js", "brief-store.js", "portal-brief.js"];
@@ -710,7 +710,7 @@ test("LR-14: the brief's import closure is the frozen list of 27 files and holds
   }
   assert.deepEqual([...seen].sort(), [
     "aux-sources.json", "brief-sections.js", "brief-store.js", "brief.js", "calendar.generated.js", "calendar.js", "copy-id.generated.js", "covered.json", "discord.js", "et.js",
-    "floors.js", "holdings.js", "lib.js", "mobile.js", "portal-brief.js", "portal-html.js", "portal-icons.generated.js", "portal-look-cards.js", "portal-shell.js", "portal-stub.js",
+    "floors.js", "holdings.js", "lib.js", "mobile.js", "portal-brief.js", "portal-html.js", "portal-icons.generated.js", "portal-look-cards.js", "portal-look-figures.js", "portal-shell.js", "portal-stub.js",
     "push-routes.js", "records.js", "relations.generated.js", "relations.js", "rubric.generated.js", "source-lists.js", "terms.js",
   ]);
   for (const f of ["ledger.js", "ledger-admin.js", "ledger-backfill.js", "ledger-checks.js", "index.js"]) assert.ok(!seen.has(f), f);

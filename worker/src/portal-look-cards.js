@@ -9,9 +9,10 @@
 // card_line, shown in place of the grader's note, and card_watch, the one dated line, bold with a dot of the grade's colour.
 // The headline is the only link to the article on a card. The arrow, or a tap on the card, opens the grade scale.
 import { html, itemCard, zoneFor } from "./portal-html.js";
+import { figures } from "./portal-look-figures.js";
 
 const CHEVRON = html`<svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M1.5 4 6 8.5 10.5 4"/></svg>`;
-const ARROW = html`<svg viewBox="0 0 13 10" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M0 5h11M7.5 1 11.5 5l-4 4"/></svg>`;
+export const ARROW = html`<svg viewBox="0 0 13 10" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M0 5h11M7.5 1 11.5 5l-4 4"/></svg>`;
 const KNOB = html`<svg viewBox="0 0 15 8" aria-hidden="true"><path d="M0 4h15" stroke="currentColor" stroke-width="1.4"/><circle cx="9.500" cy="4" r="3" fill="currentColor"/></svg>`;
 
 const HOUR = 3_600_000;
@@ -21,25 +22,6 @@ function ageWords(ms) {
   if (m < 60) return `${m} min ago`;
   const h = Math.floor(m / 60), d = Math.floor(h / 24);
   return h < 24 ? `${h} h ago` : `${d} ${d === 1 ? "day" : "days"} ago`;
-}
-
-// The figures of a text in bold: money, percentages, multiples and plain amounts. A year, a day of a month, a clock time,
-// a quarter and the number inside a name or a form ("8-K", "F-35") are left as they are. The text itself never changes.
-const UNIT = "(?:\\s?(?:%|percent\\b|bps\\b|times\\b|million\\b|billion\\b|trillion\\b)|(?:x|[KMBT]|bn|mn)\\b)";
-const FIGURE = new RegExp(`(?<![\\w.,:/$-])(?:[~+−]|-(?=\\$))?\\$?\\d+(?:,\\d{3})*(?:\\.\\d+)?${UNIT}?(?![\\w$%]|-[A-Za-z]|[.,:/]\\d)`, "g");
-const MONTH_BEFORE = /(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.? $/;
-const MONTH_AFTER = /^ (?:January|February|March|April|May|June|July|August|September|October|November|December)\b/;
-export function figures(text) {
-  const s = String(text ?? ""), out = [];
-  let from = 0;
-  for (const m of s.matchAll(FIGURE)) {
-    const plain = /^\d+$/.test(m[0]), end = m.index + m[0].length;
-    if (plain && (/^(?:19|20)\d\d$/.test(m[0]) || MONTH_BEFORE.test(s.slice(Math.max(0, m.index - 12), m.index)) || MONTH_AFTER.test(s.slice(end, end + 12)))) continue;
-    out.push(s.slice(from, m.index), html`<b>${m[0]}</b>`);
-    from = end;
-  }
-  out.push(s.slice(from));
-  return out;
 }
 
 const TOUCH = /^→ /; // a badge that names a company the news also reaches ("→ TST +")
@@ -91,7 +73,7 @@ export const CARDS_STYLE = `
 .score .n{font:var(--nw) var(--ns)/.86 var(--f-head);letter-spacing:-.04em;margin-right:-.02em;padding-top:2px;font-variant-numeric:tabular-nums lining-nums}.score .n:empty{display:none}
 .score .b{display:flex;align-items:center;gap:5px;margin-top:3px;font-size:12.5px;line-height:1.25;font-weight:600;white-space:nowrap}.score .b svg{width:15px;height:8px;opacity:.75}
 .card .ic .hl{margin:7px 0 0;font:var(--hw) var(--hs)/1.17 var(--f-head);letter-spacing:-.011em;text-wrap:balance}
-.ic>.why{line-height:1.42;letter-spacing:-.004em}.why b{font-weight:560;color:var(--text);white-space:nowrap}
+.ic>.why{line-height:1.42;letter-spacing:-.004em}
 .both{margin:7px 0 0;font-size:14px;font-weight:500;color:var(--text2)}.both b{font-weight:600;color:var(--zc)}
 .ic>.meta{margin:7px 0 0}.ic>.meta a{display:inline-block;padding:6px 0;margin:-6px 0}
 .btm{position:relative}.wt{position:relative;margin:7px 0 0;padding-left:18px;font-size:14px;line-height:1.35;font-weight:500;color:var(--text)}.wt::before{content:"";position:absolute;left:2px;top:6px;width:7px;height:7px;border-radius:50%;background:var(--zc)}
@@ -128,8 +110,7 @@ export const CARDS_STYLE = `
 .ic>.status{margin:2px 0 7px}.ic.open>.status{margin-top:9px}
 .rm summary{display:inline-flex;font-size:13.5px;font-weight:400;text-decoration:underline;text-decoration-color:var(--under);text-underline-offset:3px}.rm{margin:4px 0 0 2px}.rmq{margin:0 0 10px;font-size:14px;color:var(--text2)}.rm[open]{margin-bottom:12px}.js .ic:not(.open)>.rm{display:none}
 .shut{display:none;align-items:center;justify-content:center;gap:9px;width:100%;height:48px;margin:0;padding:0;border:0;border-top:1px solid var(--line);background:none;font-weight:600;font-size:14.5px;color:var(--text2)}.ic.open>.shut{display:flex;margin-top:12px}.ic.open>:is(.status:not(:empty),.rm)+.shut{margin-top:4px}.shut:hover{color:var(--text)}
-/* Latest: the wide net is a quiet line; a short list of its own keeps the cards' gaps */
-.line-note{padding:0 0 2px}.line-note a.loadmore{min-height:44px;padding:0;background:none;box-shadow:none;font-size:13.5px;color:var(--text);text-decoration:underline;text-decoration-color:var(--under);text-underline-offset:3px}.line-note a.loadmore:hover{box-shadow:none;text-decoration-color:var(--text)}.line-note span{line-height:1.42}
+/* a short list of its own keeps the cards' gaps */
 .second>.dups{margin:0 0 9px;padding:2px 14px;border-radius:11px;background:var(--card);box-shadow:inset 0 0 0 1px var(--line)}.second>.dups ul{margin:0}.second>.dups li:first-child{border-top:0}.second>.dups b{font:640 15px/1 var(--f-head);color:var(--text)}
 @media (max-width:1119px){.sl .zn.sm,.sl .num.near{visibility:hidden}.act .lnk.rs{display:none}}
 @media (max-width:374px){.gpi .ro{gap:9px}.ro .v{min-width:48px}.zone{padding:0 9px}.sl .zn{letter-spacing:.02em}}
