@@ -342,6 +342,33 @@ test("dated line: more openings with a past verb", () => {
   for (const watch of ["Combined fleet flies in March 2027", "Consolidated results due February 18, 2027"]) assert.equal(see(watch), null, watch);
 });
 
+test("a count that looks like a year keeps its bound check", () => {
+  const from = (text) => ({ printed: { headline: "TST has news", text } });
+  for (const [line, text] of [["It ships more than 2025 drones.", "It ships 2025 drones."], ["It ships fewer than 2050 units.", "It ships 2050 units."], ["It needs at least 2025 drones.", "It ships 2025 drones."], ["It ships nearly 2025 drones.", "It was founded in 2025."],
+    ...["It powers over 2000 homes.", "It powers over 2000 rural homes.", "It holds above 2000 patents.", "It has over 2000 in stock.", "Its staff is over 2000."].map((line) => [line, "The company was founded in 2000."])]) no(line, BOUND, from(text));
+  for (const line of ["The work is spread over 2027.", "The work is spread over 2027 through 2028.", "Prices stay above 2025's level."]) ok(line, from("Work runs from 2027 to 2028. Prices rose from 2025."));
+});
+
+test("a year is not named on the side the sources do not name it on", () => {
+  const from = (text) => ({ printed: { headline: "TST has news", text } });
+  for (const [line, text] of [["Prices sit below 2025 levels.", "Prices stay above 2025 levels."], ["Prices sit above 2025 levels.", "Prices are below the 2025 level."], ["Prices sit under the 2025 level.", "Prices are over 2025 levels."], ["Prices are not above 2025 levels.", "Prices stay above 2025 levels."]]) no(line, BOUND, from(text));
+  for (const text of ["Prices are below 2025 levels.", "Prices are lower than in 2025."]) ok("Prices sit below 2025 levels.", from(text));
+});
+
+test("less than 1%: a rate word or a loose count matters only where it belongs to the amount", () => {
+  const head = (headline) => ({ printed: { headline, text: "Made-up news." } }), line = "Less than 1% of the $240M market cap.";
+  for (const h of ["TST wins $500,000 order to cut false alarm rates", "TST cuts false alarm rates, wins $500,000 order", "Daily Robotics gives TST $500,000 order", "TST wins $500,000 order from Daily Robotics", "TST wins $500,000 order to train hundreds of pilots", "TST trains hundreds of pilots under $500,000 deal",
+    "TST wins $500,000 order after quarterly reviews", "TST passes quarterly reviews and wins $500,000 order", "TST beats several rivals for $500,000 order"]) ok(line, head(h));
+  for (const h of ["TST sells several $400,000 drones", "TST sells many $400,000 drones", "TST sells scores of $400,000 drones", "TST sells hundreds of new $400,000 drones", "TST sells $400,000 drones to dozens of buyers", "TST wins biweekly $500,000 contract", "TST wins $500,000 biweekly contract", "TST signs $500,000 dayrate for rig", "TST rig dayrates hit $500,000",
+    "TST signs rig for a daily rate of about $500,000", "TST monthly fee rises to $500,000", "TST wins $500,000 in monthly fees", "TST wins $500,000 contract paid monthly"]) no(line, BOUND, head(h));
+});
+
+test("dated line: a past verb that only describes the thing to come is no opening", () => {
+  const see = (watch) => checkWatch({ watch, printed: { headline: "TST has news", text: `${watch}.`, size: "", dates: ["2026-12-05"] } });
+  for (const watch of ["Co-developed drone ships in March 2027", "Jointly owned plant opens in March 2027", "Finally approved rule takes effect in March 2027", "Jointly built plant opens in Q1 2027", "Co-developed drone due March 2027"]) assert.equal(see(watch), null, watch);
+  for (const watch of ["Officially launched the drone in December 2026", "Co-founded the unit in December 2026", "Officially launched drone ships in December 2026", "Officially launched the drone, due in March 2027", "Officially launched drone that ships in March 2027", "Recently signed $5M order ships in March 2027", "Officially launched drone ships; next due March 2027"]) assert.match(String(see(watch)), /past verb|not still to come/, watch);
+});
+
 test("dated line: a fiscal year, \"year-end\" and \"next quarter\" are dates like any other", () => {
   const w = (headline, watch, text = watch) => String(watchOf(text, watch, { headline }));
   for (const [headline, watch] of [["TST to start service in fiscal 2028", "Service starts in fiscal 2028"], ["TST to close pump sale by year-end", "Closing expected by December 31, 2026"], ["TST to close pump sale by the end of the year", "Closing expected by December 31, 2026"],

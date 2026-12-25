@@ -115,6 +115,9 @@ const SAME = "cut|set|put|hit|shut|split|beat|quit|let|reset|cost|cast|recast|br
 const OPENS_PAST_RE = new RegExp(`^${EARLIER}(?:(?:${PAST}|held|upheld|kept|left|chose|wrote|flew|struck|found|brought|caught|told|said|heard|fought|spun|swung|slid|sank|spent|lent|threw|drove|stood|withdrew|withheld|laid|rebuilt|resold|sought|dealt|shrank|undertook|underwent|overtook|overcame|oversaw|froze|repaid|prepaid|overpaid|rode|rang|shook|stole|swore|swept|taught|thought|meant|tore|woke|wore|wove|knew|blew|hid|hung|dug|fled|slept|forgot|forgave|forbade|foresaw|forwent|mistook|misled|outgrew|outsold|outspent|outran|overran|oversold|undersold|underwrote|unwound|understood|withstood|rewrote|retook|remade|redid|undid|reran|resent)${END}`
   + `|(?:combined|consolidated|integrated)(?= (?:two|three|four|five|six|seven|eight|nine|ten) )|(?!(?:${NOT_VERB}|${EITHER})${END})[a-z]{2,}ed${END}|(?:[a-z]{2,}ed|${SAME})(?= (?:the|an?|its|their|his|her|all|both|another) )|(?:${SAME})(?= [$€£¥]?\\d[\\d.,]*(?![\\d.,-])))`, "u");
 const EITHER_RE = new RegExp(`^${EARLIER}(?:${EITHER}|${SAME.replace("|bid", "")})${END}`, "u");
+// "Co-developed drone ships in", "Finally approved rule takes effect in": there the past verb only describes the thing.
+const DESCRIBES_RE = /^(?:co-|(?:already|also|just|[a-z]+ly) )/;
+const COMES_RE = /^ (?:(?!(?:the|an?|its|their|his|her|all|both|another|that|which|who|and|to|for|of|in|on|at|with|by|from)\b)[a-z-]+ ){1,3}(?:ships?|opens?|reopens?|starts?|begins?|closes?|ends?|expires?|flies|fly|launch(?:es)?|arrives?|enters?|takes? effect|goes? live|due)(?= )/;
 // The line from its first letter, in small letters. "LED lamps" and "BID vote" open with a name.
 const opening = (s) => { const t = s.replace(/^[^\p{L}\p{N}]+/u, ""); return /^\p{Lu}{2,4}(?!\p{L})/u.test(t) ? "" : t.toLowerCase(); };
 // "11/12/2026" can be two days: both must be to come.
@@ -140,8 +143,10 @@ export function checkWatch({ watch, printed }) {
   if (missing) return missing.bad || missing.bound ? NO_FIGURE(missing) : `${missing.raw.trim()} is not in the printed sources`;
   const past = readsPast(s), coming = dated.filter((f) => isComing(f, past, day, found)), gone = dated.find((f) => !coming.includes(f) && (f.kind === "date" || !coming.length));
   if (gone) return notComing(gone, past, day, found);
-  const verb = OPENS_PAST_RE.exec(opening(s))?.[0];
-  if (verb) return `the dated line opens with a past verb ("${verb}"): write what is still to come, or send no dated line`;
+  const open = opening(s), verb = OPENS_PAST_RE.exec(open)?.[0];
+  // Only when every date is wholly ahead: "Officially launched drone ships in December 2026" may be past.
+  const describes = verb && DESCRIBES_RE.test(verb) && COMES_RE.test(open.slice(verb.length)) && coming.every((f) => daysOf(f, found).every(([first]) => first > day));
+  if (verb && !describes) return `the dated line opens with a past verb ("${verb}"): write what is still to come, or send no dated line`;
   // "Q4 results on February 18, 2027": the day is the date, the quarter a name.
   const next = coming.some((f) => f.kind === "date") ? coming.filter((f) => f.kind === "date") : coming;
   // The headline's own date, or one inside the month, quarter or year named here.
