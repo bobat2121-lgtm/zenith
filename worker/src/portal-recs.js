@@ -16,9 +16,19 @@
 // interpolation and every URL through safeHref. Reads: recommendations and feed_probes of the
 // caller's universe (universeOf); no news-monitor-db read, no fetch. Fails closed (403, no statement) unless
 // vctx.auth?.ok === true.
-// Imports ./lib.js and ./portal-html.js only (S18).
-import { universeOf } from "./lib.js";
-import { html, raw, safeHref, tickerHref } from "./portal-html.js";
+// RECS_GATE on (rec-gate.js; off, unset or anything else: every byte as above): the Open tab shows the strong names only, each
+// with why it is here, its best story and Save, Not for me and Later; every other open row waits, with its own best story and
+// buttons, in one closed list at the foot ("Not shown yet"), in groups. One page, so no paging and no kind filter; the other
+// tabs stay as they are. The rule is worked out on each opening from stored rows: SELECTs only, each bound to the caller's
+// universe (entities and entity_ids are shared facts and carry none).
+// Imports ./lib.js, ./portal-html.js, ./rec-gate.js, ./label-live.js and ./grade-current.js, and the two source lists (data) only (S18).
+import COVERED from "./covered.json";
+import AUX from "./aux-sources.json";
+import { universeOf, dedupeKey } from "./lib.js";
+import { html, raw, safeHref, tickerHref, coName, decoded, eventWord, sourceLabel } from "./portal-html.js";
+import { gateOn, gateList, followedKeys, GROUPS, STRONG, YOURS } from "./rec-gate.js";
+import { labelRemoveOn, andLive } from "./label-live.js";
+import { coverageCurrentSql } from "./grade-current.js";
 
 const PATH = "/p/recs";
 export const PAGE = 30;
@@ -53,9 +63,38 @@ export const SQL = {
   AND (origin = 'auto' OR origin = ?2) AND kind <> 'robots' ORDER BY id LIMIT 500`,
 };
 
+// What the gate reads. First: the open rows, the graded names with a strong story of their own, and what is already followed.
+// Then: the stories themselves, by id. live: LABEL_REMOVE on, so a removed label counts for nothing.
+export const GATE_SQL = {
+  rows: `SELECT r.id, r.kind, r.subject, r.name, r.triggers, r.proposal, r.evidence, r.seen, r.created_at, c.relation, c.known, c.about
+  FROM recommendations r LEFT JOIN expansion_candidates c ON c.id = r.candidate_id AND c.universe_id = r.universe_id
+  WHERE r.universe_id = ?1 AND r.status = 'open' ORDER BY r.id`,
+  strong: `SELECT g.item_id, g.entity FROM aux_grades g WHERE g.universe_id = ?1
+  AND (g.score >= ${STRONG} OR g.item_id IN (SELECT item_id FROM aux_feedback WHERE universe_id = ?1 AND owner_score >= ${YOURS}))`,
+  // Companies with a source of their own (never an outlet or a covered company's channel). told: whom a source added in news-monitor writes about.
+  // last: a source that left the build's list and sent nothing for OWN_FOR is dropped, and no longer makes a name followed.
+  own: `SELECT a.source_key, a.entity_key, a.entity_name, CASE WHEN a.source_key GLOB 'managed_*' OR a.source_key GLOB 'ia_*'
+  THEN (SELECT g.entity FROM aux_grades g WHERE g.id = a.grade_id) END AS told, MAX(a.nm_first_seen) AS last FROM aux_items a
+  WHERE a.universe_id = ?1 AND a.status <> 'media' AND a.coverage_subject = 0 GROUP BY 1, 2, 3, 4`,
+  entities: "SELECT key, kind, name FROM entities WHERE retired_at IS NULL",
+  ids: `SELECT entity_key, kind, scope, value FROM entity_ids WHERE retired_at IS NULL AND lens IN ('shared', ?1)
+  AND kind IN ('display_name', 'legal_name', 'alias', 'register_name', 'term')`,
+  edges: "SELECT from_key, to_key FROM entity_edges WHERE universe_id = ?1 AND retired_at IS NULL",
+  // One row for each covered name a story is graded for now; typed: the owner's newest number for each name of the story.
+  coverage: (live) => `SELECT i.id, i.ticker, i.url, i.title, i.headline, i.role, i.source_key, i.nm_first_seen AS at, i.named, g.ticker AS grade_ticker, g.score, g.event_type,
+  (SELECT json_group_object(COALESCE(f.ticker, i.ticker, ''), f.owner_score) FROM feedback f WHERE f.universe_id = ?1 AND f.owner_score IS NOT NULL AND f.id IN (SELECT MAX(l.id) FROM feedback l
+    WHERE l.item_id = i.id${andLive(live, "l", "coverage")} GROUP BY COALESCE(l.ticker, i.ticker, ''))) AS typed
+  FROM json_each(?2) w JOIN items i ON i.id = w.value AND i.universe_id = ?1
+  LEFT JOIN grades g ON g.item_id = i.id AND ${coverageCurrentSql("g", "i")}`,
+  aux: (live) => `SELECT i.id, i.url, i.title, i.headline, i.status, i.source_key, i.nm_first_seen AS at, i.affects, g.entity, g.score, g.event_type, g.why, g.reads_through,
+  (SELECT f.owner_score FROM aux_feedback f WHERE f.universe_id = ?1 AND f.id = (SELECT MAX(l.id) FROM aux_feedback l WHERE l.item_id = i.id${andLive(live, "l", "aux")})) AS typed
+  FROM json_each(?2) w JOIN aux_items i ON i.id = w.value AND i.universe_id = ?1 LEFT JOIN aux_grades g ON g.id = i.grade_id`,
+};
+
 // Decisions without a page reload: a JSON POST per tap, same origin. Without JavaScript the panel
 // reads as a list (a noscript line says so).
-const SCRIPT = `
+// said: how a saved decision is told, refused: how one that was not is, wait: what stops a second tap (browser source text).
+const script = (said, refused = 'j.error || ("HTTP " + x.status)', wait = "") => `
 (function () {
   var post = function (form, body) {
     var status = form.querySelector(".status");
@@ -66,7 +105,7 @@ const SCRIPT = `
     x.onload = function () {
       var j = {};
       try { j = JSON.parse(x.responseText); } catch (_) {}
-      if (status) status.textContent = x.status >= 200 && x.status < 300 ? "Saved: " + body.action.replace("_", " ") : "Not saved: " + (j.error || ("HTTP " + x.status));
+      if (status) status.textContent = x.status >= 200 && x.status < 300 ? ${said} : "Not saved: " + (${refused});
       form.classList.remove("busy");
     };
     x.onerror = function () { if (status) status.textContent = "Not saved: network error"; form.classList.remove("busy"); };
@@ -84,7 +123,7 @@ const SCRIPT = `
       post(form, { ids: ids, action: "approve" });
       return;
     }
-    if (!btn || !btn.value) return;
+    if (!btn || !btn.value) return;${wait}
     var body = { id: Number(form.dataset.id), action: btn.value };
     var pick = function (name) { var el = form.querySelector("[name=" + name + "]"); return el && el.value ? el.value : null; };
     if (body.action === "approve" || body.action === "apply") {
@@ -96,6 +135,19 @@ const SCRIPT = `
     post(form, body);
   });
 })();`;
+const SCRIPT = script('"Saved: " + body.action.replace("_", " ")');
+// The gate's page: the route's refusals in plain words, and a second tap on a row sends nothing while the first is on its way or
+// saved (its refusal would stand in place of the good answer).
+const GATE_REFUSED = `(x.status === 401 || x.status === 403) ? "you are signed out. Sign in again, then try once more."
+        : (function (t) {
+          if (/ is (approved|rejected|snoozed|known)\\b|already applied|changed while/.test(t)) return "this one was already decided. Reload the page.";
+          if (/Legistar/.test(t)) return "no meeting feed was found for this place.";
+          if (/live name of another|is live with kind|exists retired|known trap/.test(t)) return "Zenith already has another entry under this name.";
+          if (/person-name|no usable entity name|name must be|stopword/.test(t)) return "Zenith cannot record this name.";
+          return "something went wrong in Zenith (" + x.status + "). Try again later.";
+        })(String(j.error || ""))`;
+const GATE_SCRIPT = script('(form.classList.add("said"), { approve: "Saved. It is under Approved now.", reject: "Moved to Rejected.", snooze: "Away for 30 days, under Snoozed." }[body.action])',
+  GATE_REFUSED, ' if (form.classList.contains("busy") || form.classList.contains("said")) return;');
 
 const parse = (text, fallback) => { try { const v = JSON.parse(text); return v ?? fallback; } catch { return fallback; } };
 const isMissingTable = (e) => /no such table/i.test(String(e?.message || e));
@@ -236,14 +288,176 @@ ${decideForm(r, p)}
 </article>`;
 }
 
-function controls(q, counts) {
+function controls(q, counts, gate) {
   const tabs = TABS.map(([s, label]) => {
     const n = s === "history" ? counts.history : counts[s] ?? 0;
-    return html`<a href="${recsHref({ status: s, kind: q.kind })}"${q.status === s ? html` aria-current="true"` : ""}>${label} (${n})</a>`;
+    return html`<a href="${recsHref({ status: s, kind: gate && s === "open" ? null : q.kind })}"${q.status === s ? html` aria-current="true"` : ""}>${label} (${n})</a>`;
   });
   const kinds = [html`<a href="${recsHref({ status: q.status })}"${q.kind ? "" : html` aria-current="true"`}>Every kind</a>`,
     ...KINDS.map((k) => html`<a href="${recsHref({ status: q.status, kind: k })}"${q.kind === k ? html` aria-current="true"` : ""}>${KIND_WORDS[k]}</a>`)];
+  if (gate && q.status === "open") return html`<nav class="presets" aria-label="Status">${tabs}</nav>`;
   return html`<nav class="presets" aria-label="Status">${tabs}</nav><nav class="presets" aria-label="Kind">${kinds}</nav>`;
+}
+
+// --- RECS_GATE: the Open tab with the strong names only -------------------------------------------------------
+const EDGE_WORDS = { watch: "Watch", relationship: "Relationship", customer: "Customer", supplier: "Supplier", partner: "Partner", program: "Program", peer: "Peer",
+  channel_partner: "Channel partner", rival: "Rival" };
+const day = (at) => { const t = Date.parse(at ?? ""); return Number.isFinite(t) ? new Date(t).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "America/New_York" }) : ""; };
+const company = (t) => (tickerHref(t) && coName(t) !== t ? `${coName(t)} (${t})` : t);
+const listOf = (a) => (a.length > 1 ? `${a.slice(0, -1).join(", ")} and ${a.at(-1)}` : a.join(""));
+
+function storyOf(kind, r) {
+  const covered = kind === "coverage";
+  const less = covered ? [] : (parse(r.reads_through, []) || []).filter((x) => x?.direction === "-").map((x) => x.ticker);
+  const tagged = covered ? [] : String(r.affects ?? "").split(",");
+  const [a, b] = [less, tagged].map((l) => [...new Set(l)].filter((t) => COVERED.tickers.includes(t)));
+  return { ref: `${kind}:${r.id}`, covered, id: r.id, at: r.at, grade: r.score, typed: r.typed ?? null, event: r.event_type, ticker: r.grade_ticker || r.ticker || null,
+    named: !(covered && r.named === ""), key: covered ? "" : dedupeKey(r.entity), touches: a.length > b.length ? a : b, text: [r.title, r.headline, r.why].join(" | "),
+    title: decoded(r.headline || r.title), url: r.url, source: sourceLabel(r.source_key, { status: r.status ?? null, role: r.role ?? null }) };
+}
+
+// A coverage item as one story for each covered name it is graded for or the owner gave a number for; one without either when none is.
+function coverageStories(rows) {
+  const items = new Map();
+  for (const r of rows) items.set(r.id, [...(items.get(r.id) || []), r]);
+  return [...items.values()].flatMap((list) => {
+    const typed = parse(list[0].typed, {}), graded = new Map(list.filter((r) => r.grade_ticker).map((r) => [r.grade_ticker, r]));
+    const tickers = [...new Set([...graded.keys(), ...Object.keys(typed)])];
+    return (tickers.length ? tickers : [list[0].ticker]).map((t) => storyOf("coverage",
+      { ...(graded.get(t) || { ...list[0], score: null, event_type: null }), grade_ticker: t || null, typed: typed[t] ?? null }));
+  });
+}
+
+// Every open row with what the gate decides on. Two rounds of reads, no write.
+const OWN_FOR = 90 * 86_400_000;
+async function readGate(env, u, now) {
+  const db = env.DB, live = labelRemoveOn(env), q = GATE_SQL;
+  const res = await db.batch([db.prepare(q.rows).bind(u), db.prepare(q.strong).bind(u), db.prepare(q.own).bind(u), db.prepare(q.entities), db.prepare(q.ids).bind(u),
+    db.prepare(q.edges).bind(u), db.prepare(SQL.counts).bind(u)]);
+  const [open, strong, own, entities, ids, edges, counts] = res.map((r) => r?.results || []);
+  const rows = open.map((r) => ({ ...r, triggers: parse(r.triggers, []), proposal: parse(r.proposal, {}) || {}, evidence: parse(r.evidence, []), seen: parse(r.seen, []) }));
+  const want = { coverage: new Set(), aux: new Set() }, keys = new Map(rows.map((r) => [dedupeKey(r.name), new Set()]));
+  for (const ref of rows.flatMap((r) => r.seen)) { const [kind, id] = String(ref).split(":"); if (Object.hasOwn(want, kind) && /^\d+$/.test(id)) want[kind].add(Number(id)); }
+  for (const g of strong) if (keys.has(dedupeKey(g.entity))) want.aux.add(g.item_id);
+  const [cov, aux] = (await db.batch(["coverage", "aux"].map((k) => db.prepare(q[k](live)).bind(u, JSON.stringify([...want[k]]))))).map((r) => r?.results || []);
+  const stories = new Map();
+  for (const s of [...coverageStories(cov), ...aux.map((r) => storyOf("aux", r))]) { stories.set(s.ref, [...(stories.get(s.ref) || []), s]); keys.get(s.key)?.add(s.ref); }
+  const spelled = new Map(entities.map((e) => [e.key, [e.name]]));
+  for (const i of ids) if (["display_name", "alias", "legal_name", "term"].includes(i.kind)) spelled.get(i.entity_key)?.push(i.value);
+  const linked = new Map();
+  for (const e of edges) if (COVERED.tickers.includes(e.from_key)) linked.set(e.from_key, [...(linked.get(e.from_key) || []), ...(spelled.get(e.to_key) || []).map(dedupeKey)]);
+  const facts = { covered: new Set(COVERED.tickers), sourceKeys: Object.keys({ ...COVERED.sources, ...COVERED.counterparty }), linked,
+    agencies: new Set(entities.filter((e) => e.kind === "agency").map((e) => dedupeKey(e.name))),
+    followed: followedKeys([...Object.values(AUX.sources).filter((s) => !s.coverage_subject).flatMap((s) => [s.name, s.entity]),
+      ...entities.filter((e) => e.kind !== "media" && e.kind !== "feed").map((e) => e.name),
+      ...ids.filter((i) => i.kind !== "term" && i.scope !== "title").map((i) => i.value),
+      ...own.filter((a) => Object.hasOwn(AUX.sources, a.source_key) || now - Date.parse(a.last) < OWN_FOR).flatMap((a) => [...(["Other company", "Industry media"].includes(a.entity_name) ? [] : [a.entity_name, String(a.entity_key).replace(/_/g, " ")]), a.told])]) };
+  const storiesOf = (row) => {
+    const key = dedupeKey(row.name);
+    return [...new Set([...row.seen, ...keys.get(key)])].flatMap((ref) => stories.get(ref) || []).map((s) => ({ ...s, own: s.key === key }));
+  };
+  return { rows, facts, storiesOf, counts, keys: new Set(entities.map((e) => e.key)) };
+}
+
+// The story the reason speaks of: the one shown, which opens the door too; for two strong stories, the covered one of them.
+const toldOf = ({ best, open: { story, two } }) => (two ? story : best ?? story);
+
+// Why a name is on the page. A purchase is claimed only as far as the stored relation or a filing says so.
+function whyLine(entry) {
+  const { row, open: { door, claim, two, by } } = entry, story = toldOf(entry), subject = company(row.subject);
+  const namedIn = (what) => `Named in ${/^[aeiou]/i.test(company(story.ticker)) ? "an" : "a"} ${company(story.ticker)} ${what}`;
+  if (door === "owned") {
+    return { filing: `${subject} bought it or is buying it, by an SEC filing`, bought: `${subject} bought it or is buying it`, part: `Part of ${subject}`,
+      buyer: `It bought ${subject} or is buying it` }[claim] ?? namedIn("deal story");
+  }
+  if (door === "covered") return namedIn(two ? `story, one of ${new Set(by.map((s) => s.ref)).size} strong stories over more than a week` : "story");
+  if (door === "yours") return `In a story you graded ${story.typed}`;
+  if (door === "big") return `Big news of its own: ${eventWord(story.event).toLowerCase() || "a story"}, amount stated`;
+  return `Its own ${{ financing: "funding", ipo: "listing", program_award: "program win" }[story.event] || "contract"}, in the same field as ${listOf(story.touches)}`;
+}
+
+// The other story a card shows: the covered one its reason names, when the best one is another.
+const alsoOf = (entry) => (entry.open?.two && entry.best && entry.open.story.ref !== entry.best.ref ? entry.open.story : null);
+
+// Where a row with no story comes from.
+const REGISTERS = [[/^nm:txdmv/, "the Texas vehicle register"], [/^nm:fmcsa/, "the U.S. truck safety register"]];
+const originOf = (row) => (row.triggers.some((t) => t?.trigger === "register_nominee")
+  ? `From ${REGISTERS.find(([re]) => row.triggers.some((t) => re.test(t?.ref ?? "")))?.[1] ?? "a government register"}; no story yet` : "No story is stored for it");
+
+function storyLines(entry, s = entry.best) {
+  const e = s ? null : entry.row.evidence.find((x) => x?.title || x?.url);
+  if (!s && !e) return html`<p class="meta">${originOf(entry.row)}</p>`;
+  const href = safeHref(s ? s.url : e.url), title = (s ? s.title : decoded(e.title || "")) || hostOf(s ? s.url : e.url) || "Evidence";
+  const grade = !s ? "" : s.typed !== null ? `You graded it ${s.typed}` : s.grade != null ? `Graded ${s.grade}` : "Not graded";
+  return html`<p class="why">${href ? html`<a href="${href}" target="_blank" rel="noopener noreferrer">${title}</a>` : title}</p>
+<p class="meta">${[grade, s ? s.source : hostOf(e.url), day(s ? s.at : e.at)].filter(Boolean).join(" · ")}</p>`;
+}
+
+// keys: the registry's entries. A link can only start at one, so the choice is offered only then (Save records the name either way).
+function buttons({ id, kind, subject, proposal: p }, keys) {
+  const def = PREFILL.includes(p.edge?.kind) ? p.edge.kind : "relationship";
+  const link = !["legistar", "alias", "source_class"].includes(kind) && keys.has(subject)
+    ? html`<label>Link to ${subject}<select name="edge_kind">${EDGE_CHOICES.map((k) => html`<option value="${k}"${k === def ? html` selected` : ""}>${EDGE_WORDS[k]}</option>`)}</select></label>` : "";
+  const which = Array.isArray(p.ambiguous) && p.ambiguous.length
+    ? html`<label>Which one<select name="entity_key">${p.ambiguous.map((k) => html`<option value="${k}">${k}</option>`)}</select></label>` : "";
+  return html`<form class="rec" method="post" action="/p/api/recs/decide" data-id="${Number(id)}"><div class="btns"><button type="submit" value="approve">Save</button><button type="submit" value="reject">Not for me</button><button type="submit" value="snooze">Later (30 days)</button>
+<details><summary>Change</summary><div class="dates">${link}${which}<label>Why not for me<select name="reason">${REASONS.map(([v, t]) => html`<option value="${v}"${v === "not_relevant" ? html` selected` : ""}>${t}</option>`)}</select></label></div></details></div><p class="status" aria-live="polite"></p></form>`;
+}
+
+// One card: its first name, then any other name of the same deal with its own buttons (its reason and story when they differ).
+const gateCard = (card, keys) => html`<article class="card">${card.map((e, i) => {
+  const { row } = e, why = e.open ? whyLine(e) : "", first = i ? card[0] : null;
+  const subject = row.subject ? company(row.subject) : "";
+  return html`<div class="rec-n" id="r${Number(row.id)}"><h3>${row.name}${e.fresh ? html` <span class="badge">New</span>` : ""}</h3>
+${row.about ? html`<p class="meta">${row.about}</p>` : ""}${why && !(first && whyLine(first) === why) ? html`<p class="rec-w">${why}</p>` : ""}${
+    !e.open && subject ? html`<p class="meta">${row.kind === "edge" ? "Link with" : "Seen with"} ${subject}</p>`
+      : row.kind === "edge" ? html`<p class="meta">Already in Zenith; which name it is linked with is not recorded</p>` : ""}${
+    first?.best && first.best.ref === e.best?.ref ? "" : html`${storyLines(e)}${alsoOf(e) ? storyLines(e, alsoOf(e)) : ""}`}${buttons(row, keys)}</div>`;
+})}</article>`;
+
+// Layout only; the colours are the look's. An open group keeps its title at the top of the screen, so a long one is closed from
+// anywhere in it.
+const GATE_STYLE = `.rec-n+.rec-n{margin-top:14px;padding-top:14px;border-top:1px solid var(--line)}.rec-n h3{margin:0}.rec-n h3 .badge{margin-left:6px;vertical-align:2px}.rec-n .rec-w{margin:5px 0 0;font-weight:600}
+.rec-n .why{margin:8px 0 0}.rec-n form{margin-top:10px}.rec-n .btns{align-items:center}.rec-n .btns details[open]{flex:1 0 100%}.rec-n .dates{padding:2px 0 6px}.rec-n .dates label{display:grid;gap:4px}.said .btns{display:none}
+.rec-n summary,.rec-off summary{display:flex;align-items:center;min-height:44px;cursor:pointer;font-weight:600}.rec-n summary{padding:0 6px;font-weight:560}.rec-off{margin-top:18px}
+.rec-off>details>details[open]>summary{position:sticky;top:var(--safe,0px);z-index:4;background:var(--bg,var(--bg0))}`;
+// The newer look marks a line that opens by itself and sets text in from the edge of the cards; the older one does neither.
+// (An open group's title is set in by padding, so nothing shows beside it while it stands on the cards.)
+const GATE_OLDER = `:is(.rec-n,.rec-off) summary::after{content:"\\25BE";margin-left:7px}`;
+const GATE_LOOK = `.rec-off>details>:is(summary,.meta),.rec-off>details>details:not([open])>summary{margin-left:14px;margin-right:14px}.rec-off>details>details[open]>summary{padding:0 14px}@media (min-width:1120px){.rec-off>details>:is(summary,.meta),.rec-off>details>details:not([open])>summary{margin-left:22px;margin-right:22px}.rec-off>details>details[open]>summary{padding:0 22px}}`;
+
+async function gateView(vctx, u) {
+  const now = vctx.now ?? Date.now();
+  let read;
+  try {
+    read = await readGate(vctx.env, u, now);
+  } catch (e) {
+    if (isMissingTable(e)) return { status: 404, title: "Recommendations", active: "recs", body: html`<p class="empty">Recommendations are not available yet.</p>` };
+    throw e;
+  }
+  const { cards, groups } = gateList(read.rows, read.facts, read.storiesOf, now);
+  const away = [...groups.values()].reduce((n, l) => n + l.length, 0);
+  const body = html`<style nonce="${vctx.nonce}">${raw(GATE_STYLE)}${vctx.look ? raw(GATE_LOOK) : raw(GATE_OLDER)}</style>${controls({ status: "open", kind: null }, countsOf(read.counts, null, true), true)}
+<p class="meta">${cards.length === 1 ? "1 name is" : `${cards.length} names are`} strong enough to show. Save records the name; it starts no news source yet.</p>
+<noscript><p class="empty">Decisions need JavaScript.</p></noscript>
+${cards.length ? cards.map((c) => gateCard(c, read.keys)) : html`<p class="empty">No name is strong enough right now.</p>`}
+${away ? html`<div class="rec-off"><details><summary>Not shown yet (${away})</summary>
+<p class="meta">Nothing here is deleted. A new story, a purchase by one of your companies or a grade from you moves a name up by itself.</p>
+${GROUPS.map(([g, name]) => (groups.get(g).length ? html`<details><summary>${name} (${groups.get(g).length})</summary>${groups.get(g).map((e) => gateCard([e], read.keys))}</details>` : ""))}</details></div>` : ""}
+<script nonce="${vctx.nonce}">${raw(GATE_SCRIPT)}</script>`;
+  return { title: "Recommendations", active: "recs", body };
+}
+
+// The counts by status follow the kind filter, so each tab and the footer count the rows their list holds (with the gate on,
+// the Open tab always holds every kind).
+function countsOf(rows, kind, gate) {
+  const counts = { history: 0 };
+  for (const c of rows) {
+    const other = kind && c.kind !== kind;
+    if (!other || (gate && c.status === "open")) counts[c.status] = (counts[c.status] ?? 0) + (Number(c.n) || 0);
+    if (!other) counts.history += Number(c.h) || 0;
+  }
+  return counts;
 }
 
 export async function recsView(vctx) {
@@ -252,6 +466,8 @@ export async function recsView(vctx) {
   const q = parseQuery(vctx.url);
   if (!q) return { status: 400, title: "Recommendations", active: "recs", body: html`<p class="empty">${BAD_FILTER}</p><p><a href="${PATH}">All open recommendations</a></p>` };
   const u = universeOf(vctx.who);
+  const gate = gateOn(vctx.env);
+  if (gate && q.status === "open") return gateView(vctx, u);
   const db = vctx.env.DB;
   let rows, countRows;
   try {
@@ -262,13 +478,7 @@ export async function recsView(vctx) {
     if (isMissingTable(e)) return { status: 404, title: "Recommendations", active: "recs", body: html`<p class="empty">Recommendations are not available yet.</p>` };
     throw e;
   }
-  // The counts follow the kind filter, so each tab and the footer count the rows their list holds.
-  const counts = { history: 0 };
-  for (const c of countRows) {
-    if (q.kind && c.kind !== q.kind) continue;
-    counts[c.status] = (counts[c.status] ?? 0) + (Number(c.n) || 0);
-    counts.history += Number(c.h) || 0;
-  }
+  const counts = countsOf(countRows, q.kind, gate);
   const more = rows.length > PAGE;
   const page = rows.slice(0, PAGE).map((r) => ({ ...r, triggers: parse(r.triggers, []), proposal: parse(r.proposal, {}) || {}, evidence: parse(r.evidence, []),
     decisions: parse(r.decisions, []), applied: r.applied == null ? null : parse(r.applied, null) }));
@@ -288,7 +498,7 @@ export async function recsView(vctx) {
   if (more) links.push(html`<a href="${recsHref({ ...q, more: q.more + PAGE })}">More</a>`);
   if (q.more > 0) links.push(html`<a href="${recsHref({ status: q.status, kind: q.kind })}">First page</a>`);
   const selectable = page.some((r) => r.status === "open");
-  const body = html`${controls(q, counts)}
+  const body = html`${controls(q, counts, gate)}
 <p class="meta">Strength orders the list (act now 80+, worth a look 50-79, background under 50); it hides nothing. Approve adds registry rows; nothing is removed.</p>
 <noscript><p class="empty">Decisions need JavaScript.</p></noscript>
 ${page.length ? page.map((r) => card(r, feeds.filter((f) => f.target_key === r.target_key))) : html`<p class="empty">No recommendations here.</p>`}

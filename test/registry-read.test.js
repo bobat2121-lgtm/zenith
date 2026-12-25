@@ -114,12 +114,19 @@ test("W-RA2-2: fail-open: a failing DB is null, logged once", async () => {
   assert.deepEqual(warns, ["registry unavailable Error"]);
 });
 
-test("W-RA2-3: registry data reaches no view, gate or route module", () => {
+test("W-RA2-3: registry data reaches no view, gate or route module, the Recommendations page's gate apart", () => {
   const banned = /item_entities|entity_edges|entity_ids|universe_entities|registry_/;
   const files = readdirSync(SRC).filter((f) => /^(portal.*|views.*|brief.*|raise.*)\.js$/.test(f)
     || ["auxiliary.js", "company.js", "search.js", "near-miss.js", "lift.js", "item-record.js", "ingest.js", "records.js", "relations.js", "aux-route.js"].includes(f));
   for (const f of ["portal.js", "views.js", "brief.js", "raise.js", "auxiliary.js", "lift.js", "ingest.js", "relations.js"]) assert.ok(files.includes(f), f);
-  for (const f of files) assert.doesNotMatch(readFileSync(new URL(f, SRC), "utf8"), banned, f);
+  // One stated exception: the gate of the Recommendations page (RECS_GATE) asks which names are already followed. Two statements,
+  // read by that page alone, which only say in which of its groups a name stands; no other statement or line of it names them.
+  const RECS = "portal-recs.js", recs = readFileSync(new URL(RECS, SRC), "utf8");
+  assert.ok(files.includes(RECS));
+  assert.deepEqual([...recs.matchAll(new RegExp(banned.source, "g"))].map((m) => m[0]).sort(), ["entity_edges", "entity_ids", "entity_ids"]);
+  assert.match(recs, /\n  ids: `SELECT entity_key, kind, scope, value FROM entity_ids WHERE retired_at IS NULL AND lens IN \('shared', \?1\)/);
+  assert.match(recs, /\n  edges: "SELECT from_key, to_key FROM entity_edges WHERE universe_id = \?1 AND retired_at IS NULL",/);
+  for (const f of files.filter((x) => x !== RECS)) assert.doesNotMatch(readFileSync(new URL(f, SRC), "utf8"), banned, f);
   const index = readFileSync(new URL("index.js", SRC), "utf8");
   const start = index.indexOf("\nasync function feed(env, url");
   const end = index.indexOf("\nasync function ", start + 10);
