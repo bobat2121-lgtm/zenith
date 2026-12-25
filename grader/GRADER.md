@@ -287,7 +287,8 @@ above ends the whole run.
      in the headline, the `SIZE` line or your line: with $6M only in the text, write "Worth
      $6M, about 12% of the $50M 2026 revenue guide".
      Give the figure ("about 0.5%"), not a bound ("less than", "more than", "over"); only
-     "less than 1%" of the market cap or the revenue base is always fine when it is true.
+     "less than 1% of the $240M market cap" (or of the revenue base) is fine when it is
+     true, unless the headline or your line holds a count, a price or a larger amount.
    - **Join facts only as the text joins them.** "Despite", "because", "after" and
      "ending" claim a cause or an order. Two facts side by side need no joining word.
    - **Money and comparisons:** say who pays whom, and compare a figure with the same
