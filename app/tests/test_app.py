@@ -2074,6 +2074,7 @@ class BillLinesUnit(unittest.TestCase):
         self.assertEqual(zf.bill_lines_summary(BILL_LINES),
                          "Autonomy lines: H.R. 3838 RH (reported in House): 3 lines, $808.9M (request $780.9M)")
         self.assertEqual(zf.bill_lines_summary({"status": "retry"}), "Autonomy lines: reading the bill text")
+        self.assertEqual(zf.bill_lines_summary({"status": "retry", "error": "not_bill_xml"}), "Autonomy lines: the bill text is not published yet")
         self.assertEqual(zf.bill_lines_summary({"status": "failed", "error": "http_404"}),
                          "Autonomy lines: the bill text could not be read (http_404)")
         self.assertIsNone(zf.bill_lines_summary(None))

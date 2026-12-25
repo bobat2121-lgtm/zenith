@@ -143,6 +143,14 @@ export function truncatedNote(name, data) {
     : html`<p class="meta">More rows are stored than one read returns; some are not shown.</p>`;
 }
 
+// How many register sources were read, from their poll state: a source in the list may not have been polled yet.
+function registersChecked(g, available) {
+  const all = Number(g?.keys) || 0, read = all - list(g?.never).length;
+  if (!available) return "source health unavailable, checks not confirmed";
+  if (!read) return `${all === 1 ? "its register source has" : `its ${all} register sources have`} not been checked yet`;
+  return `${read < all ? `${read} of ` : ""}${plural(all, "register source")} checked`;
+}
+
 function emptyText(name, data, ctx) {
   const { T, days } = ctx;
   const g = data.quiet?.groups || {};
@@ -157,7 +165,7 @@ function emptyText(name, data, ctx) {
       return `No ownership filing stored for ${T} in the last ${days} days. Zenith keeps only open-market Form 4 buys at small caps and 13D filings; the full strip (Forms 3, 4, 5, 144, 13G, D) waits on decision 3.`;
     case "registers":
       return keys("registers")
-        ? `No register record (contracts, council items, federal notices) for ${T} in the last ${days} days; ${plural(keys("registers"), "register source")} checked.`
+        ? `No register record (contracts, council items, federal notices) for ${T} in the last ${days} days; ${registersChecked(g.registers, data.quiet?.available === true)}.`
         : `No register source follows ${T} yet.`;
     case "series":
       return `No number series for ${T}. Series come from registers such as the Texas DMV automated-vehicle report.`;

@@ -39,7 +39,7 @@ const out = {};
 for (const copy of ["a00", "a99"]) { const b = await builtCopy(copy, { edit: (d) => { const f = join(d, "rubric/companies/TST.md"), s = readFileSync(f, "utf8"); appendFileSync(f, "\\n- own" + copy + "sheet\\n"); } });
   const files = listFiles(b.dir); out[copy] = { files: Object.keys(files).length, main: Object.keys(files).filter((f) => readFileSync(files[f], "latin1").includes("${MARK}")), own: Object.keys(files).filter((f) => readFileSync(files[f], "latin1").includes("own" + copy + "sheet")) }; }
 console.log("LOOK" + JSON.stringify(out)); dropTemp();`);
-  const r = spawnSync(process.execPath, ["look.mjs"], { cwd: dir, encoding: "utf8", timeout: 40_000 });
+  const r = spawnSync(process.execPath, ["look.mjs"], { cwd: dir, encoding: "utf8", timeout: 180_000 }); // two whole builds: half a minute alone, longer on a busy PC
   const said = /^LOOK(.*)$/m.exec(r.stdout);
   assert.ok(said, `the build did not finish: ${r.stderr.slice(-600)}`);
   for (const [copy, x] of Object.entries(JSON.parse(said[1]))) {

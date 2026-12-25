@@ -714,6 +714,8 @@ def bill_lines_summary(bl) -> str | None:
         return None
     status = bl.get("status")
     if status == "retry":
+        if bl.get("error") == "not_bill_xml":
+            return "Autonomy lines: the bill text is not published yet"
         return "Autonomy lines: reading the bill text"
     if status == "failed":
         return f"Autonomy lines: the bill text could not be read ({one_line(bl.get('error')) or 'error'})"

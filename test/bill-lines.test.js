@@ -319,6 +319,50 @@ test("passed bills: the passed, outcome and override cards of one bill each get 
   for (const i of items) assert.match(i.autonomy_lines, /^AUTONOMY LINES \(from the official bill text\): H\.R\. 9901 ENR \(enrolled, passed both chambers\): 7 lines/);
 });
 
+test("passed bills: an XML that is not up yet holds no grading, is looked for every hour for a week, and is no failed try", async () => {
+  const env = newEnv();
+  const DAY = 86_400_000;
+  const bill = (n, over = {}) => addItem(env, { source_key: "govinfo_passed_bills", url: `https://www.govinfo.gov/app/details/BILLS-119hr${n}enr#step=passed`, title: `H.R. ${n} passed both chambers - Example Act`, ...over });
+  const id = bill(9904), other = addItem(env, { url: "https://www.govinfo.gov/app/details/BILLS-119hr9905ih" });
+  const due = (x) => env.DB.db.prepare("UPDATE items SET bill_lines = json_set(bill_lines, '$.next_at', ?) WHERE id = ?").run(iso(1000), x);
+  let answer = () => new Response("<!DOCTYPE html><html><head><title>Page Not Found</title></head></html>", { status: 200 });
+  await withFetch(async () => answer(), async () => {
+    await BL.billLinesPass(env, { limit: 5 });
+    assert.deepEqual([stored(env, id).status, stored(env, id).error, stored(env, id).tries], ["retry", "not_bill_xml", 0]);
+    assert.ok(Math.abs(Date.parse(stored(env, id).next_at) - Date.now() - 3_600_000) < 60_000);
+    assert.deepEqual([stored(env, other).status, stored(env, other).error], ["failed", "not_bill_xml"], "another bill source: final, as before");
+    // It is claimed inside HOLD_MINUTES, and the grader is told why it has no lines.
+    const { items } = (await request(worker, env, "POST", "/v1/queue/claim", { role: "grader", body: { limit: 10, run_id: "run-not-up" } })).body;
+    const it = items.find((i) => i.item_id === id);
+    assert.deepEqual([it?.autonomy_lines, it?.autonomy_lines_status], [null, "not published yet"]);
+    // Graded, five days on, after many looks: the lines still reach the card.
+    env.DB.db.prepare("UPDATE items SET state = 'graded', ingested_at = ? WHERE id = ?").run(iso(5 * DAY), id);
+    for (let i = 0; i < 4; i++) { due(id); assert.equal((await BL.billLinesPass(env)).tried, 1); }
+    assert.equal(stored(env, id).status, "retry");
+    answer = () => new Response("busy", { status: 503 });
+    due(id);
+    await BL.billLinesPass(env);
+    assert.deepEqual([stored(env, id).status, stored(env, id).error, stored(env, id).tries], ["retry", "http_503", 1], "the looks before were no failed tries");
+    answer = () => new Response(fixture("ndaa-house-tables.xml"), { status: 200 });
+    due(id);
+    await BL.billLinesPass(env);
+    assert.deepEqual([stored(env, id).status, stored(env, id).totals.lines], ["ok", 7]);
+    // The last look of the week ends it, so no card says "not published yet" for ever.
+    answer = () => new Response("<html>Page Not Found</html>", { status: 200 });
+    const last = bill(9906, { state: "graded", ingested_at: iso(7 * DAY - 30 * 60_000) });
+    const past = bill(9907, { state: "graded", ingested_at: iso(8 * DAY) });
+    assert.equal((await BL.billLinesPass(env, { limit: 5 })).tried, 1);
+    assert.deepEqual([stored(env, last).status, stored(env, last).error], ["failed", "not_bill_xml"]);
+    assert.equal(env.DB.db.prepare("SELECT bill_lines FROM items WHERE id = ?").get(past).bill_lines, null);
+  });
+});
+
+test("passed bills: the card names the source for what it is, not as defense budget news", async () => {
+  const { sourceLabel, glyphKind } = await import("../worker/src/portal-html.js");
+  assert.deepEqual([sourceLabel("govinfo_passed_bills", { role: "program" }), glyphKind("govinfo_passed_bills")], ["Bills passed by Congress", "government"]);
+  assert.deepEqual([sourceLabel("drv_govinfo_defense_bills", { role: "program" }), glyphKind("drv_govinfo_defense_bills")], ["Defense budget news", "budget"]);
+});
+
 test("cron pass: transient failures retry with backoff, then the failure is recorded; a 404 is final at once", async () => {
   const env = newEnv();
   const id = addItem(env);
