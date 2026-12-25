@@ -24,6 +24,11 @@ function ageWords(ms) {
   return h < 24 ? `${h} h ago` : `${d} ${d === 1 ? "day" : "days"} ago`;
 }
 
+// The reader's own label where there is no grade of theirs: the app's and the phone page's buttons still give one. It is the
+// only sign on the card that the reader judged it, and what "Remove label" takes away. "Too high" and "too low" speak of the
+// grade, the others of the story. The page's script writes its messages in the same paragraph, in place of this.
+const markedLine = (word) => (!word ? "" : /^too /.test(word) ? `You marked the grade ${word}` : `You marked this ${word}`);
+
 const TOUCH = /^→ /; // a badge that names a company the news also reaches ("→ TST +")
 
 export function lookCard(row, { copies = "", under = "", idPrefix = "", ...options } = {}) {
@@ -49,7 +54,7 @@ ${under}
 <div class="btm">${row.card_watch ? html`<p class="wt">${row.card_watch}</p>` : ""}<div class="foot">${c.tags}${
   touches.map((t) => html`<span class="to">${ARROW}${t.replace(TOUCH, "")}</span>`)}${copies}</div><button type="button" class="gbtn" aria-expanded="false" hidden>${CHEVRON}<span class="vh">${graded ? "Edit grade" : "Grade"}</span></button></div>
 ${c.panel}
-<p class="status" aria-live="polite">${c.labelled ? `Labelled ${c.labelled}` : ""}</p>
+<p class="status" aria-live="polite">${markedLine(c.labelled)}</p>
 ${c.remover}<button type="button" class="shut" hidden>Close${CHEVRON}</button></div></article>`;
   };
   return itemCard(row, { ...options, extra: { ...extra, badges: badges.filter((b) => !touches.includes(b)) }, draw });
