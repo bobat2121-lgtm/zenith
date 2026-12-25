@@ -29,7 +29,7 @@ export const READS = ["/v1/labels", "/v1/recent?ticker={ticker}", "/v1/rubric", 
   "/v1/company?ticker={ticker}", "/v1/registry", "/v1/entity?id=testco", "/v1/registry/copy", "/v1/aux/recent", "/v1/aux/labels", "/v1/aux/feed", "/v1/site-changes", "/v1/source-health",
   "/v1/ops", "/v1/source-prefs", "/v1/source-yield", "/v1/left-out", "/v1/near-miss", "/v1/admin/lift-preview", "/v1/scale", "/v1/tune/state", "/v1/expansion/candidates", "/v1/recs",
   "/v1/news-ops", "/v1/recall", "/v1/ledger", "/v1/replay", "/v1/replay/pack", "/v1/admin/packs", "/v1/compare", "/v1/admin/replay-ground", "/v1/rare", "/v1/search?q={word}", "/v1/search?q={title}",
-  "/v1/item?kind=coverage&id={id}", "/v1/admin/raise-examples", "/v1/archive", "/v1/archive?pipeline=aux", "/v1/admin/doc", "/v1/admin/trust?grade_id=1", "/v1/admin/earnings", "/v1/earnings", "/v1/ask"];
+  "/v1/item?kind=coverage&id={id}", "/v1/admin/raise-examples", "/v1/admin/lines", "/v1/archive", "/v1/archive?pipeline=aux", "/v1/admin/doc", "/v1/admin/trust?grade_id=1", "/v1/admin/earnings", "/v1/earnings", "/v1/ask"];
 export const PAGES = ["/p/coverage", "/p/aux", "/p/today", "/p/c", "/p/c/{ticker}", "/p/competitors", "/p/industry", "/p/rare", "/p/search?q={word}", "/p/search?q={title}", "/p/brief", "/p/item?kind=coverage&id={id}",
   "/p/archive", "/p/archive?pipeline=aux", "/p/alerts", "/p/ask"];
 

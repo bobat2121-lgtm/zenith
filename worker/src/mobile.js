@@ -150,8 +150,9 @@ async function pageRows(db, { days, ticker, unlabeled, now, universe, live = fal
 }
 
 function card(r, now) {
+  const words = (r.card_line && r.card_headline) || r.title; // a line stands under the headline it was written for
   const title = isHttpUrl(r.url)
-    ? `<a href="${esc(r.url)}" target="_blank" rel="noopener noreferrer">${esc(decoded(r.title))}</a>` : esc(decoded(r.title));
+    ? `<a href="${esc(r.url)}" target="_blank" rel="noopener noreferrer">${esc(decoded(words))}</a>` : esc(decoded(words));
   const score = r.score == null ? "" : `<span class="score">${esc(r.score)}</span>`;
   const meta = [r.role ? `${esc(r.role)} source` : "", esc(r.source_key), `${esc(fmtAge(now - Date.parse(r.nm_first_seen)))} ago`,
     r.read_source === 0 ? "source not read" : ""].filter(Boolean).join(" · ");
@@ -159,7 +160,7 @@ function card(r, now) {
   return `<article class="card" id="i${esc(r.item_id)}">
 <div class="top"><span class="tk">${esc(r.ticker)}</span>${score}${r.event_type ? `<span class="ev">${esc(r.event_type)}</span>` : ""}</div>
 <h3>${title}</h3>
-${r.why ? `<p class="why">${esc(r.why)}</p>` : ""}
+${r.card_line || r.why ? `<p class="why">${esc(r.card_line || r.why)}</p>` : ""}${r.card_watch ? `<p class="why"><b>${esc(r.card_watch)}</b></p>` : ""}
 <p class="meta">${meta}</p>
 <form class="lbl" method="post" action="/m/feedback" data-item="${esc(r.item_id)}" data-ticker="${esc(r.grade_ticker || r.ticker)}">
 <button type="submit" class="nodefault" disabled hidden tabindex="-1" aria-hidden="true"></button>
@@ -301,6 +302,7 @@ export async function mobile(request, env, url, deps = {}) {
     const ticker = /^[A-Z.]{1,8}$/.test((q.get("ticker") || "").toUpperCase()) ? q.get("ticker").toUpperCase() : "";
     const unlabeled = q.get("unlabeled") === "1";
     const rows = await pageRows(env.DB, { days, ticker, unlabeled, now, universe: deps.tickers, live: mobileRemovalsOn(env) });
+    if (typeof deps.addLines === "function") await deps.addLines(env, rows, "coverage"); // CARD_LINES (current-lines.js)
     const n = nonce();
     return htmlResponse(renderPage(rows, { days, ticker, unlabeled, now, nonce: n, tickers: deps.tickers || [] }), n);
   }

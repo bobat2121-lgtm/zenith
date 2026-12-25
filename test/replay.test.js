@@ -327,6 +327,20 @@ test("T8: through the API a missed pair gets exactly one confirm re-grade, and t
   assert.deepEqual([s.verdict, s.misses, s.live_agreement.confirm], ["done", [], [{ pair: g.code, delta: 50 }]], "80 then 30: mean 55 hits");
 });
 
+test("T8: live agreement compares with what the rubric gave, not with a grade of a run's last check or its copy under a later run; that check waits for this run's test items alone", async () => {
+  const env = newEnv({ ACT_RAISE: "on" }), id = addLiveItem(env, { state: "graded" });
+  idleRun(env);
+  for (const [run, score, flags] of [["run-live", 52, "[]"], ["run-live:last", 74, '["raised_from_52"]'], ["run-next", 74, '["raised_from_52","copied_from:2"]']]) env.DB.db.prepare("INSERT INTO grades (item_id, ticker, run_id, rubric_version, model, score, band, why, flags, graded_at) VALUES (?, 'RCAT', ?, ?, 'm', ?, 'digest', 'w', ?, ?)").run(id, run, RUBRIC_VERSION, score, flags, iso());
+  const g = addGolden(env, { ref: `item:${id}` });
+  await arm(env);
+  const c = await rclaim(env), last = async (run_id) => (await request(worker, env, "POST", "/v1/last/claim", { role: "grader", body: { run_id } })).body.reason;
+  env.DB.db.prepare("INSERT INTO replay_runs (run_id, claims, live_first, first_at, last_at) VALUES ('run-two', 1, 0, ?, ?)").run(iso(30 * MIN), iso(20 * MIN));
+  assert.deepEqual([await last("run-idle"), await last("run-two")], ["open_batch", undefined]);
+  assert.equal((await rsubmit(env, c, [gr(g.id, 50)])).body.status, "done");
+  assert.equal(await last("run-idle"), undefined);
+  assert.deepEqual(JSON.parse(env.DB.rows("SELECT summary FROM replays")[0].summary).live_agreement.live, [{ pair: g.code, delta: 2 }]);
+});
+
 test("T8: a rejected grade keeps its row open: a fixed resubmit is judged, and an unfixed row closes at lease end", async () => {
   const env = newEnv();
   idleRun(env);

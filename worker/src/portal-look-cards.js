@@ -99,9 +99,9 @@ export const CARDS_STYLE = `
 .dups,.copies{color:var(--text2);font-size:13px}.foot :is(.dups,.copies)>summary{position:relative;display:inline;min-height:0;font-weight:400;color:var(--text2)}.foot :is(.dups,.copies)>summary::before{content:"";position:absolute;inset:-13px -8px}.foot :is(.dups,.copies)>summary:hover{color:var(--text);text-decoration:underline;text-decoration-color:var(--under);text-underline-offset:3px}.foot :is(.dups,.copies)>summary::after{display:none}
 .foot :is(.dups,.copies)[open]{flex:1 0 100%;margin-right:-40px}.foot:has(>[open])~.gbtn{bottom:auto;top:-6px}
 .dups ul,.copies ul{list-style:none;margin:5px 0 4px;padding:0}.col .dups li,.col .copies li{margin:0;padding:8px 0;border-top:1px solid var(--line);font-size:13.5px;line-height:1.42;color:var(--text3)}.dups li a,.copies li a{position:relative;padding:8px 0;color:var(--body)}.dups .meta,.copies .meta{margin:0 0 4px}
-/* a duplicate is short until it is opened: the top row and the headline as ever, the note and the tags wait. The arrow stands at the
-   card's corner, beside the headline. Without script the whole card shows. A grade of the reader's gives it that grade's class, so it
-   is a card like the others */
+/* a duplicate is short until it is opened: the top row and the headline as ever; the note (or its line), the dated line and
+   the tags wait. The arrow stands at the card's corner, beside the headline. Without script the whole card shows. A grade of the
+   reader's gives it that grade's class, so it is a card like the others */
 .js .card:has(>.ic.z-duplicate:not(.open)){padding-bottom:13px}.js .ic.z-duplicate:not(.open)>:is(.why,.both,.meta),.js .ic.z-duplicate:not(.open) :is(.wt,.foot){display:none}
 .js .card .ic.z-duplicate:not(.open)>.hl{padding-right:34px}.js .ic.z-duplicate:not(.open)>.btm{position:static;margin:0}.js .ic.z-duplicate:not(.open) .gbtn{right:0;bottom:0}
 /* the opened story: today's scale, part for part. --zc is the zone's colour */

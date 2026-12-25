@@ -177,6 +177,9 @@ test("a duplicate is short until opened: the note, the tags and the rest wait; t
   const hidden = rules.filter((r) => r[2] === "display:none").map((r) => r[1]).join(" ");
   for (const cls of [".why", ".both", ".meta", ".wt", ".foot"]) assert.ok(hidden.includes(cls), cls);
   for (const cls of [".ct", ".hl", ".gbtn", ".score", ".status"]) assert.ok(!hidden.includes(cls), cls);
+  // The line under the headline stands in the note's place, and the dated line in the arrow's block: both wait too.
+  const l = card({ band: "duplicate", score: null, dup_of: "3", card_line: "A made-up line.", card_watch: "Made-up vote on April 9, 2026" });
+  assert.match(l, /<p class="why">A made-up line\.<\/p>[^]*<div class="btm"><p class="wt">Made-up vote on April 9, 2026<\/p><div class="foot">/);
   // Another band, and a duplicate the reader has graded, are cards like the others.
   assert.match(card({ band: "duplicate", score: null, dup_of: "3", owner_score: 82 }), /class="ic z-digest graded"/);
   assert.match(card({ band: "covered", score: null }), /class="ic z-covered"/);

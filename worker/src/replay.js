@@ -754,11 +754,13 @@ async function finish(env, replay, { now }) {
     reference = parse(ref?.summary, null);
   }
   // R7: pass 1 against a live grade of the same item and ticker under the
-  // replay's version (golden ref item:<id>). A SELECT only.
+  // replay's version (golden ref item:<id>). A SELECT only. A grade of a run's last check ("<run>:last", act-raise.js) is
+  // left out, and so is its copy under a later run (again-grades.js): it carries the version of the first grade, and that rubric
+  // did not give it.
   const live = [];
   const refs = golden.map((g) => ({ g, m: /^item:(\d+)$/.exec(String(g.ref || "")) })).filter((x) => x.m);
   for (const part of chunk(refs)) {
-    const rows = (await db.prepare(`SELECT item_id, ticker, score FROM grades WHERE rubric_version = ? AND item_id IN (${part.map(() => "?").join(",")}) ORDER BY id`)
+    const rows = (await db.prepare(`SELECT item_id, ticker, score FROM grades WHERE rubric_version = ? AND item_id IN (${part.map(() => "?").join(",")}) AND COALESCE(run_id, '') NOT LIKE '%:last' AND instr(COALESCE(flags, ''), '"raised_from_') = 0 ORDER BY id`)
       .bind(replay.rubric_version, ...part.map((x) => Number(x.m[1]))).all()).results || [];
     for (const { g, m } of part) {
       for (const p of list.filter((x) => x.golden_id === g.id && x.p1 != null)) {

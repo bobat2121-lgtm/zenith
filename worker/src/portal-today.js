@@ -41,6 +41,7 @@ import { ledgerMode, recordLink, archiveItem, loadNotShown, notShownLine, shownF
 import { liftOn, loadLift } from "./lift.js";
 // DUP_FOLD: duplicates under their original (dup-fold.js).
 import { dupFoldOn } from "./view-switches.js";
+import { addLines } from "./current-lines.js"; // CARD_LINES=on: one read, the lines of the cards shown
 import { dupGuardSql, shownDupSql, groupFolds, foldOf, readRows, DUP_CHECK_TEXT } from "./dup-fold.js";
 import { viewSegment, segmentChips, segmentParam } from "./portal-segment.js";
 import { ALL, SEGMENT_LABEL, segmentShownGradeSql } from "./segments.js";
@@ -268,6 +269,7 @@ export async function todayView(vctx) {
   // DUP_FOLD: T6 after the others (it needs the page's cards); null (off, or any error) leaves the page as it was.
   const shownCards = [...Object.values(placed.sections).flat(), ...(showRejects ? split.rejectCards : [])];
   const dups = dupFoldOn(env) ? await loadDups(db, tickers, muted, range, shownCards.map((r) => r.id), wide, live) : null;
+  await addLines(env, [...shownCards, ...(dups?.alone ?? [])], "coverage");
   // The newer look: the record link and the copies stand inside the card.
   const cardIn = (r) => { const f = dups ? foldOf(dups.folds, r.id) : null; return card(r, { under: ledger ? recordLink(r) : "", copies: f ? dupsBlock(f, r.id, now) : "" }); };
   const cardF = vctx.look === true ? cardIn : dups ? (r) => { const f = foldOf(dups.folds, r.id); return html`${cardL(r)}${f ? dupsBlock(f, r.id, now) : ""}`; } : cardL;

@@ -8,7 +8,10 @@
 //           (on), aux ingest and the grader fire check; off: nothing
 //   grader: POST /v1/queue/claim, POST /v1/grades, GET /v1/rubric[/TICKER|/peers|/aux], GET /v1/labels, GET /v1/recent,
 //           POST /v1/aux/claim, POST /v1/aux/grades, GET /v1/aux/recent, GET /v1/aux/labels,
-//           POST /v1/headlines/claim, POST /v1/headlines (headline-only pass; headlines.js)
+//           POST /v1/headlines/claim, POST /v1/headlines (headline-only pass; headlines.js),
+//           POST /v1/lines/claim, POST /v1/lines (the line under a headline; CARD_LINES; card-lines.js)
+//           POST /v1/again/claim, POST /v1/again/grades (the second grading without past grades; again-grades.js)
+//           POST /v1/last/claim, POST /v1/last/answers (the last check of a run; act-raise.js)
 //   app   : GET /v1/feed, POST /v1/feedback, GET /v1/stats, GET /v1/aux/feed, POST /v1/aux/feedback,
 //           GET /v1/site-changes, GET /v1/source-health (news-monitor ops signals; source-signals.js)
 //   app   : GET /v1/ops, GET|POST /v1/source-prefs, GET /v1/source-yield, GET /v1/left-out, POST /v1/left-out/grade
@@ -71,7 +74,7 @@
 import COVERED from "./covered.json";
 import { RUBRIC_VERSION, CORE, COMPANIES, PEERS, AUX_RUBRIC, AUX_RUBRIC_VERSION, INDUSTRY } from "./rubric.generated.js";
 import { ingest } from "./ingest.js";
-import { ingestAux, auxClaim, submitAuxGrades, auxRecent, auxLabels, auxFeed, auxFeedback, auxStats } from "./auxiliary.js";
+import { ingestAux, auxClaim, submitAuxGrades, auxRecent, auxLabels, auxFeed, auxFeedback, auxStats, auxAgainItems, auxAgainCheck } from "./auxiliary.js";
 import { enrich, enrichFresh, refreshSecExcerpts } from "./excerpt.js";
 import { json, roleFor, nowIso, universeSql, normalizeGrade, parseItemRef, chunk, parseFloors, sightingAgeDays, olderEventDate, labelReason, ownerRank, ownerPick, TO_LABEL_DAYS, TO_LABEL_ORDER, LABELS, MAX_CLAIM, LEASE_MINUTES, MAX_ATTEMPTS, HELD_SQL, onlyIdsJson } from "./lib.js";
 // Phase 1: the audit log (migration 0017): who did what, for every human or token action that changes state.
@@ -91,6 +94,8 @@ import { isReportCron, runReportSlots, briefRoute, calendarRoute, calibrationRou
 import { mobile } from "./mobile.js";
 import { siteChanges, sourceHealth } from "./source-signals.js";
 import { headlineClaim, submitHeadlines } from "./headlines.js";
+import { claimLines, submitLines, linesCounts } from "./card-lines.js";
+import { lastClaim, lastAnswers } from "./act-raise.js";
 import { expansionCandidates, expansionDecide, expansionCompiled, expansionBackfill, upsertAfterGrades, relationSightings } from "./expansion.js";
 import { secParties } from "./sec-parties.js";
 import { billLinesPass, HOLD_MINUTES, blockText, parseStored } from "./bill-lines.js";
@@ -116,6 +121,7 @@ import { liftOn, loadLift, liftSql, cardLift, liftPreview } from "./lift.js"; //
 // DUP_FOLD: duplicates under their original in the feeds (dup-fold.js; on unless "off").
 import { dupGuardSql, guardRowsSql, readRows, mergeGuardRows, loadFolds, foldOf, DUP_HIDE_SQL, latestAsked, latestCardSql, latestRowsSql, latestWithSql, loadLatestFolds, latestKeepSql } from "./dup-fold.js";
 import { dupFoldOn, segmentFilterOn, wideCollapseOn } from "./view-switches.js";
+import { addLines, addBriefLines } from "./current-lines.js"; // CARD_LINES: the line under a card's headline
 // Latest's wide-net collapse (wide-collapse.js): the portal's Latest asks wide=split or wide=low.
 import { wideAsked, wideLowSql, wideGradeLowSql, wideCountSql, wideCountOf, WIDE_COUNT_HOURS } from "./wide-collapse.js";
 // The segment filter (segments.js): GET /v1/feed?segment=physical_ai|ai_apps narrows the feed to that segment.
@@ -198,6 +204,9 @@ import { pickTick } from "./ask-apply.js"; // ASK_EXTEND: what was picked is swi
 import { lockRefusal } from "./ask-lock.js"; // ASK_LOCK: no grading call while a session picks (off by default)
 import { fileGrades } from "./ask-file.js"; // ASK_EXAMPLES: the analyst's grade on a sent article, filed as a correction
 import { withExamples } from "./ask-examples.js"; // ASK_EXAMPLES: examples and rules in the label routes
+import { pastGradesOn, attachPastGrades, servedOf, lockRaw, checkLocked, flagLock, againRow, emptyLabels, MISSING_NUMBER } from "./past-grades.js"; // PAST_GRADES: learning from all past grades
+import { againClaim, againSubmit } from "./again-grades.js"; // PAST_GRADES: the second grading without them
+import { auxDropped } from "./aux-route.js";
 import { removeLabel } from "./label-remove.js"; // LABEL_REMOVE: POST /v1/feedback/remove, /v1/aux/feedback/remove
 import { ownerGradesOn, hasOwnerScore, parseOwnerScore, storedOwnerLabel, ownerLiftOf, scaleRoute, tuneStateRoute, overOwnerBudget, ownerFloorSql } from "./owner-grades.js"; // Owner grades 1-100, upward only (dark: OWNER_GRADES=on)
 
@@ -241,6 +250,16 @@ export const ALLOW = {
   // Headline-only pass for graded items without a headline (headlines.js).
   "POST /v1/headlines/claim": ["grader", "admin"],
   "POST /v1/headlines": ["grader", "admin"],
+  // The line under a card's headline (card-lines.js): CARD_LINES off | write | on; off reads and writes nothing.
+  "POST /v1/lines/claim": ["grader", "admin"],
+  "POST /v1/lines": ["grader", "admin"],
+  "GET /v1/admin/lines": ["admin"], // counts only
+  // PAST_GRADES: grades given at 40-59 with past grades in play, graded once more without them (again-grades.js).
+  "POST /v1/again/claim": ["grader", "admin"],
+  "POST /v1/again/grades": ["grader", "admin"],
+  // The last check of a run (act-raise.js; ACT_RAISE).
+  "POST /v1/last/claim": ["grader", "admin"],
+  "POST /v1/last/answers": ["grader", "admin"],
   // Grader health and source tuning for the app's Tuning page (tuning.js).
   "GET /v1/ops": ["app", "admin"],
   "GET /v1/source-prefs": ["app", "admin"],
@@ -404,6 +423,18 @@ async function claim(env, body) {
     trimmed = left.length;
     items = items.filter((it) => keep.has(it.item_id));
   }
+  await dressItems(env, items, now);
+  await env.DB.prepare(RUN_CLAIM_SQL).bind(runId, now, now, items.length, String(body?.rubric_version || ""), String(body?.model || "")).run();
+  // Phase 0 gates: held rows are not waiting.
+  const pending = await env.DB.prepare(`SELECT COUNT(*) AS n FROM items WHERE state IN ('pending','claimed') AND NOT ${HELD_SQL()}`).first();
+  return { claim_id: claimId, run_id: runId, lease_minutes: LEASE_MINUTES, rubric_version: RUBRIC_VERSION, items, remaining: Math.max(0, (pending?.n || 0) - items.length), trimmed };
+}
+
+const RUN_CLAIM_SQL = `INSERT INTO runs (id, started_at, last_seen_at, claimed, rubric_version, model) VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET last_seen_at=excluded.last_seen_at, claimed=runs.claimed+excluded.claimed`;
+
+// What every claimed item carries beside its row (also for a second grading, coverageAgainItems).
+async function dressItems(env, items, now) {
   for (const it of items) {
     // Timeliness is measured from first sighting, never from grading time.
     it.seen_after_days = sightingAgeDays(it.published, it.first_seen);
@@ -421,15 +452,18 @@ async function claim(env, body) {
   }
   // ROUTE_NAMED (switch on): named only when the gate tested the row; a copy an aux grade promoted also carries that
   // aux grade (prior_aux_grade: entity, score), so the grader sees it and the server floors the regrade (submitGrades).
-  if (named) await namedFields(env, items);
+  if (routeNamedOn(env)) await namedFields(env, items);
   if (cutOn(env, "coverage")) await attachCut(env, "coverage", items, { now }); // CLAIM_CUT: what the excerpt left out
-  await env.DB.prepare(
-    `INSERT INTO runs (id, started_at, last_seen_at, claimed, rubric_version, model) VALUES (?, ?, ?, ?, ?, ?)
-     ON CONFLICT(id) DO UPDATE SET last_seen_at=excluded.last_seen_at, claimed=runs.claimed+excluded.claimed`,
-  ).bind(runId, now, now, items.length, String(body?.rubric_version || ""), String(body?.model || "")).run();
-  // Phase 0 gates: held rows are not waiting.
-  const pending = await env.DB.prepare(`SELECT COUNT(*) AS n FROM items WHERE state IN ('pending','claimed') AND NOT ${HELD_SQL()}`).first();
-  return { claim_id: claimId, run_id: runId, lease_minutes: LEASE_MINUTES, rubric_version: RUBRIC_VERSION, items, remaining: Math.max(0, (pending?.n || 0) - items.length), trimmed };
+}
+
+// The stories of a second grading (again-grades.js), each as a claim prints it, but never with an earlier grade.
+async function coverageAgainItems(env, ids, now = nowIso()) {
+  const items = (await env.DB.prepare(
+    `SELECT ${ITEM_COLS}, i.excerpt, i.excerpt_status, i.bill_lines, i.admit${routeNamedOn(env) ? ", i.named, i.named_via" : ""} FROM items i WHERE i.id IN (SELECT value FROM json_each(?1))`,
+  ).bind(JSON.stringify(ids)).all()).results || [];
+  await dressItems(env, items, now);
+  for (const it of items) delete it.prior_aux_grade;
+  return items;
 }
 
 // ROUTE_NAMED: the claim's named fields (see claim). Items keep `named` (when not NULL) and `named_by: "aux"` with
@@ -457,6 +491,59 @@ async function namedFields(env, items) {
   }
 }
 
+// The item columns, and the aux grades of promoted copies, that the checks below need (submitGrades and the second grading).
+const CHECK_SQL = `SELECT i.id, i.ticker, i.state, i.claim_id, i.title, i.excerpt, i.source_key, i.url, i.published, i.nm_first_seen AS first_seen, g.run_id AS primary_run,
+              i.role, i.named, i.named_via, i.affects
+         FROM items i LEFT JOIN grades g ON g.id = i.grade_id WHERE i.id IN`;
+// ROUTE_NAMED: a promoted copy's aux grade (named_via 'aux:<id>'), read once: its regrade is floored at that score
+// (raise-first), switch on or off, so the move never lowers a grade.
+async function auxPriorOf(env, items) {
+  const auxPrior = new Map();
+  const auxIds = [...new Set([...items.values()].map((it) => auxGradeIdOf(it.named_via)).filter((x) => x != null))];
+  for (const part of chunk(auxIds)) {
+    for (const r of (await env.DB.prepare(`SELECT id, score, band FROM aux_grades WHERE id IN (${part.map(() => "?").join(",")})`).bind(...part).all()).results || []) {
+      auxPrior.set(r.id, r);
+    }
+  }
+  return auxPrior;
+}
+function checkGrade(raw, item, ref, named, progAffects) {
+  // ROUTE_NAMED (switch on): "<id>#T" only for a ticker the item names: its named column, its title or lead, or a
+  // named_in_body flag (the grader read T's full name in the body as a party).
+  const alsoNamed = named && item ? (t, flags) => flags.includes("named_in_body") || String(item.named ?? "").split(",").includes(t)
+    || namedTickers(nameText({ title: item.title, body: item.excerpt }), [t]).length > 0 : null;
+  // Phase 2: the bundled industry_links (INDUSTRY, {} until the ladder is promoted): any
+  // industry:<id> flag the ticker's sheet does not declare is rejected (core.md section 9A).
+  return normalizeGrade(raw, item, ref?.alsoTicker || null, COVERED.tickers, FLOORS, { industry: INDUSTRY, alsoNamed, programAffects: progAffects });
+}
+// ROUTE_NAMED: raise-first. A promoted copy's own-ticker grade scored below the aux grade that promoted it keeps
+// the aux score and band, flagged floor:aux_prior.
+function floorAtPrior(g, item, auxPrior) {
+  const prior = g.primary ? auxPrior.get(auxGradeIdOf(item.named_via)) : null;
+  if (prior && prior.score != null && prior.band !== "duplicate" && g.score != null && g.band !== "duplicate" && g.score < prior.score) {
+    Object.assign(g, { score: prior.score, band: bandFor(prior.score), flags: JSON.stringify([...new Set([...JSON.parse(g.flags), "floor:aux_prior"])]) });
+  }
+}
+// One second grade (again-grades.js) through the same checks, floors and caps, without the lock.
+async function coverageAgainCheck(env, raws) {
+  const ids = [...new Set(raws.map((g) => parseItemRef(g?.item_id)?.id).filter(Number.isInteger))];
+  const items = new Map(((await env.DB.prepare(`${CHECK_SQL} (SELECT value FROM json_each(?1))`).bind(JSON.stringify(ids)).all()).results || []).map((r) => [r.id, r]));
+  const auxPrior = await auxPriorOf(env, items), named = routeNamedOn(env);
+  return (raw) => {
+    const ref = parseItemRef(raw?.item_id), item = ref ? items.get(ref.id) : undefined;
+    const res = checkGrade(raw, item, ref, named, programAffects(item, COVERED));
+    if (res.ok) floorAtPrior(res.grade, item, auxPrior);
+    return res;
+  };
+}
+const GRADE_COLS = `item_id, ticker, run_id, rubric_version, model, score, band, rung, event_type, status_label, magnitude_usd, magnitude_pct,
+         thesis_drivers, why, note_hook, confidence, read_source, flags, dup_of, graded_at`;
+// What the second grading needs from this file (again-grades.js).
+const AGAIN_DEPS = {
+  tickers: COVERED.tickers, runClaimSql: RUN_CLAIM_SQL, coverageItems: coverageAgainItems, auxItems: auxAgainItems, coverageCheck: coverageAgainCheck, auxCheck: auxAgainCheck,
+  gradeCols: GRADE_COLS, isProgram: (item) => Boolean(programAffects(item, COVERED)), repoint: (db, id) => programRepointStatement(db, id, IN_UNIVERSE),
+};
+
 async function submitGrades(env, body, role) {
   if (!body || !Array.isArray(body.grades)) return json({ error: "body.grades must be an array" }, 400);
   if (body.grades.length > MAX_CLAIM * 2) return json({ error: "too many grades in one request" }, 400);
@@ -469,9 +556,7 @@ async function submitGrades(env, body, role) {
   for (const part of chunk(ids)) {
     const ph = part.map(() => "?").join(",");
     for (const r of (await env.DB.prepare(
-      `SELECT i.id, i.ticker, i.state, i.claim_id, i.title, i.excerpt, i.source_key, i.url, i.published, i.nm_first_seen AS first_seen, g.run_id AS primary_run,
-              i.role, i.named, i.named_via, i.affects
-         FROM items i LEFT JOIN grades g ON g.id = i.grade_id WHERE i.id IN (${ph})`,
+      `${CHECK_SQL} (${ph})`,
     ).bind(...part).all()).results || []) items.set(r.id, r);
     if (runId) {
       for (const r of (await env.DB.prepare(`SELECT item_id, ticker FROM grades WHERE run_id = ? AND item_id IN (${ph})`).bind(runId, ...part).all()).results || []) {
@@ -485,24 +570,13 @@ async function submitGrades(env, body, role) {
   const accepted = [], rejected = [], skipped = [];
   const stmts = [];
   const warnings = [], sightings = [];
-  // ROUTE_NAMED: a promoted copy's aux grade (named_via 'aux:<id>'), read once: its regrade is floored at that score
-  // (raise-first), switch on or off, so the move never lowers a grade.
-  const auxPrior = new Map();
-  const auxIds = [...new Set([...items.values()].map((it) => auxGradeIdOf(it.named_via)).filter((x) => x != null))];
-  for (const part of chunk(auxIds)) {
-    for (const r of (await env.DB.prepare(`SELECT id, score, band FROM aux_grades WHERE id IN (${part.map(() => "?").join(",")})`).bind(...part).all()).results || []) {
-      auxPrior.set(r.id, r);
-    }
-  }
+  const auxPrior = await auxPriorOf(env, items);
   const named = routeNamedOn(env);
+  const served = await servedOf(env, "coverage", body); // PAST_GRADES: null, and no statement, unless this claim carried past grades
   const programItems = new Set(); // Program news: coverage_program rows that got a grade in this request
   for (const raw of body.grades) {
     const ref = parseItemRef(raw?.item_id);
     const item = ref ? items.get(ref.id) : undefined;
-    // ROUTE_NAMED (switch on): "<id>#T" only for a ticker the item names: its named column, its title or lead, or a
-    // named_in_body flag (the grader read T's full name in the body as a party).
-    const alsoNamed = named && item ? (t, flags) => flags.includes("named_in_body") || String(item.named ?? "").split(",").includes(t)
-      || namedTickers(nameText({ title: item.title, body: item.excerpt }), [t]).length > 0 : null;
     // Program news: on a coverage_program row, "<id>#T" for any T in its affects, named or not (program-news.js).
     const progAffects = programAffects(item, COVERED);
     // Program news: once a row's primary moved to another ticker (programRepointSql), a resubmitted bare "<id>" grade
@@ -512,17 +586,12 @@ async function submitGrades(env, body, role) {
       skipped.push({ item_id: raw.item_id, note: "already accepted in this run" });
       continue;
     }
-    // Phase 2: the bundled industry_links (INDUSTRY, {} until the ladder is promoted): any
-    // industry:<id> flag the ticker's sheet does not declare is rejected (core.md section 9A).
-    const res = normalizeGrade(raw, item, ref?.alsoTicker || null, COVERED.tickers, FLOORS, { industry: INDUSTRY, alsoNamed, programAffects: progAffects });
+    const lock = served && lockRaw(raw, served, ref?.id);
+    const res = checkLocked(lock, raw, (r) => checkGrade(r, item, ref, named, progAffects));
     if (!res.ok) { rejected.push({ item_id: raw?.item_id ?? null, error: res.error }); continue; }
     const g = res.grade;
-    // ROUTE_NAMED: raise-first. A promoted copy's own-ticker grade scored below the aux grade that promoted it keeps
-    // the aux score and band, flagged floor:aux_prior.
-    const prior = g.primary ? auxPrior.get(auxGradeIdOf(item.named_via)) : null;
-    if (prior && prior.score != null && prior.band !== "duplicate" && g.score != null && g.band !== "duplicate" && g.score < prior.score) {
-      Object.assign(g, { score: prior.score, band: bandFor(prior.score), flags: JSON.stringify([...new Set([...JSON.parse(g.flags), "floor:aux_prior"])]) });
-    }
+    floorAtPrior(g, item, auxPrior);
+    flagLock(lock, g);
     const key = `${item.id}|${g.ticker}`;
     // Idempotent: a resubmitted file never stores the same grade twice.
     if (already.has(key)) { skipped.push({ item_id: raw.item_id, note: "already accepted in this run" }); continue; }
@@ -535,8 +604,7 @@ async function submitGrades(env, body, role) {
     }
     already.add(key);
     stmts.push(env.DB.prepare(
-      `INSERT INTO grades (item_id, ticker, run_id, rubric_version, model, score, band, rung, event_type, status_label, magnitude_usd, magnitude_pct,
-         thesis_drivers, why, note_hook, confidence, read_source, flags, dup_of, graded_at)
+      `INSERT INTO grades (${GRADE_COLS})
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).bind(item.id, g.ticker, runId, rubricVersion, model, g.score, g.band, g.rung, g.event_type, g.status_label, g.magnitude_usd, g.magnitude_pct,
       g.thesis_drivers, g.why, g.note_hook, g.confidence, g.read_source, g.flags, g.dup_of, now));
@@ -557,6 +625,11 @@ async function submitGrades(env, body, role) {
       ).bind(g.headline, g.headline_tag, now, item.id));
     }
     accepted.push({ item_id: raw.item_id, ticker: g.ticker, score: g.score, band: g.band });
+    if (lock) {
+      if (lock.missing) warnings.push({ item_id: raw.item_id, warning: MISSING_NUMBER });
+      const again = againRow(env, "coverage", lock, { itemId: item.id, ticker: g.ticker, runId, claimId, stored: g.score, now });
+      if (again) stmts.push(again);
+    }
     if (progAffects) programItems.add(item.id);
     // Relations (plans/round5-expansion-approve-queue.md, A2-A3): dropped
     // entries are warnings; kept ones become expansion candidates below.
@@ -788,7 +861,8 @@ async function feed(env, url, opts = {}) {
   }
   const seg = segment === SEGMENT_ALL ? {} : { segment };
   const rm = removeOn ? { label_remove: "on" } : {};
-  if (!fold) return json({ items: rows, next_before_id: next, raise_on: tuned, ...rm, ...seg, ...await wideOut() });
+  const lined = (list) => (only ? list : addLines(env, list, "coverage")); // CARD_LINES: phone alerts need no line
+  if (!fold) return json({ items: await lined(rows), next_before_id: next, raise_on: tuned, ...rm, ...seg, ...await wideOut() });
   // DUP_FOLD: guard rows in the base order (not counted in limit; the cursor is the base rows'), then the fold.
   // dups_alone_cut: the guard-rows read hit its cap with more of them due on this page.
   const merged = alone?.length ? mergeGuardRows(rows, alone, { full: rows.length === limit, key: (r) => r.item_id }) : { items: rows, cut: false };
@@ -801,7 +875,7 @@ async function feed(env, url, opts = {}) {
     const dups = foldOf(folds, r.item_id, "coverage", { latest });
     if (dups) r.dups = dups;
   }
-  return json({ items, next_before_id: next, raise_on: tuned, ...rm, ...(folds?.cut ? { dups_cut: true } : {}), ...(merged.cut ? { dups_alone_cut: true } : {}), ...seg,
+  return json({ items: await lined(items), next_before_id: next, raise_on: tuned, ...rm, ...(folds?.cut ? { dups_cut: true } : {}), ...(merged.cut ? { dups_alone_cut: true } : {}), ...seg,
     ...(latest ? { fold: "latest" } : {}), ...await wideOut() });
 }
 
@@ -904,9 +978,12 @@ async function labels(env, url, arm = null, who = null) {
       WHERE f.id IN (${inForceIds(labelRemoveOn(env), "coverage")}) AND f.created_at >= ?
       ORDER BY f.id DESC LIMIT ?`,
   ).bind(since, limit).all()).results || [];
-  return json(await withExamples(env, "coverage", arm ? { labels: rows, lessons: lessonsBlock(arm) } : { labels: rows },
-    { arm, rows, runId: url.searchParams.get("run_id"), who }));
+  return json(emptyLabels(env, url, await withExamples(env, "coverage", arm ? { labels: rows, lessons: lessonsBlock(arm) } : { labels: rows },
+    { arm, rows, runId: url.searchParams.get("run_id"), who })));
 }
+
+// PAST_GRADES: a past grade on a company that is no longer covered.
+const notCovered = (r) => !COVERED.tickers.includes(r.who);
 
 const PROGRAM_RECENT = programRecentSql(coverageProgramKeys(COVERED));
 const PROGRAM_RECENT_TICKERS = programRecentTickers(COVERED);
@@ -1204,7 +1281,7 @@ export default {
       return publicPortalAnswer(request, url, env) || portalRequest(request, env, ctx);
     }
     if (url.pathname === "/m" || url.pathname.startsWith("/m/")) {
-      return mobile(request, env, url, { feedback: (body, w) => feedback(env, body, w), tickers: COVERED.tickers });
+      return mobile(request, env, url, { feedback: (body, w) => feedback(env, body, w), tickers: COVERED.tickers, addLines });
     }
     const routeKey = `${request.method} ${url.pathname.startsWith("/v1/rubric") ? "/v1/rubric" : url.pathname}`;
     const allowed = ALLOW[routeKey];
@@ -1223,7 +1300,8 @@ export default {
       case "POST /v1/queue/claim": {
         const body = await readJson(request);
         const out = await claim(env, body);
-        await attachRaises(env, "coverage", out); // RAISE_EXAMPLES=on: the owner's standing raises for the claimed items; never throws
+        if (pastGradesOn(env) && body?.past_grades === 1) await attachPastGrades(env, "coverage", out, { dropped: notCovered }); // PAST_GRADES=on: the past grades that fit; never throws
+        else await attachRaises(env, "coverage", out); // RAISE_EXAMPLES=on: the owner's standing raises for the claimed items; never throws
         ledgerClaim(env, ctx, "coverage", body, out, who); // Grade ledger: after the response, never throws
         return json(withBanner(env, "coverage", out)); // grounding banner: only when a part is in force
       }
@@ -1235,6 +1313,24 @@ export default {
         gradeChecks(env, ctx, "coverage", body, res, who); // GRADE_CHECKS: after the response, reads a clone, never throws
         if (res?.ok !== false) wakeGraded(env, ctx, "coverage"); // phone alerts: For You right after the grade (GRADED); off: nothing
         return role === "admin" ? auditGradeOverride(env, who, "coverage_grades", res) : res;
+      }
+      // The second grading of grades given with past grades in play (again-grades.js). Works with the switch off too: what is due is finished.
+      case "POST /v1/again/claim": {
+        const body = await readJson(request);
+        const out = await againClaim(env, body, AGAIN_DEPS);
+        for (const [pipeline, part] of out.claims || []) ledgerClaim(env, ctx, pipeline, body, part, who); // Grade ledger: one per page, never throws
+        return json(out.body, out.status || 200);
+      }
+      case "POST /v1/again/grades": {
+        const out = await againSubmit(env, await readJson(request), AGAIN_DEPS);
+        for (const [pipeline, sent, answer] of out.parts || []) {
+          const res = json(answer);
+          ledgerSubmit(env, ctx, pipeline, sent, res, who); // Grade ledger: reads a clone, never throws
+          gradeChecks(env, ctx, pipeline, sent, res, who); // GRADE_CHECKS: after the response, never throws
+          if (answer.accepted > 0) wakeGraded(env, ctx, pipeline); // phone alerts: one row a category and item, so none goes out twice
+          if (role === "admin") await auditGradeOverride(env, who, pipeline === "aux" ? "aux_grades" : "coverage_grades", res);
+        }
+        return json(out.body, out.status || 200);
       }
       case "GET /v1/labels": { // OWNER_NUMBER: off = today's route (no arm, no log)
         const arm = lessonArm(env);
@@ -1248,7 +1344,7 @@ export default {
       case "POST /v1/feedback": return feedback(env, await readJson(request), who);
       case "POST /v1/feedback/remove": return removeLabel(env, "coverage", await readJson(request), who);
       case "GET /v1/stats": return stats(env);
-      case "GET /v1/brief": return briefRoute(env, COVERED, url);
+      case "GET /v1/brief": return briefRoute(env, COVERED, url, addBriefLines);
       case "GET /v1/calendar": {
         const res = await calendarRoute(env, COVERED, url);
         if (role === "grader" || !earningsOn(env) || res.status !== 200) return res; // EARNINGS: grader bytes identical; off: not entered
@@ -1271,7 +1367,8 @@ export default {
       case "POST /v1/aux/claim": {
         const body = await readJson(request);
         const out = await auxClaim(env, body);
-        await attachRaises(env, "aux", out); // RAISE_EXAMPLES_AUX=on (with RAISE_EXAMPLES record or on): the same for the aux claim; never throws
+        if (pastGradesOn(env) && body?.past_grades === 1) await attachPastGrades(env, "aux", out, { dropped: auxDropped() }); // PAST_GRADES=on: the same for the aux claim; never throws
+        else await attachRaises(env, "aux", out); // RAISE_EXAMPLES_AUX=on (with RAISE_EXAMPLES record or on): the same for the aux claim; never throws
         ledgerClaim(env, ctx, "aux", body, out, who); // Grade ledger: after the response, never throws
         return json(withBanner(env, "aux", out)); // grounding banner: only when a part is in force
       }
@@ -1299,6 +1396,23 @@ export default {
       case "GET /v1/source-health": return sourceHealth(env);
       case "POST /v1/headlines/claim": return json(await headlineClaim(env, await readJson(request)));
       case "POST /v1/headlines": return submitHeadlines(env, await readJson(request), role);
+      case "POST /v1/lines/claim": return json(await claimLines(env, await readJson(request)));
+      case "POST /v1/lines": return submitLines(env, await readJson(request));
+      case "GET /v1/admin/lines": return json(await linesCounts(env));
+      case "POST /v1/last/claim": { // ACT_RAISE: off = nothing to check, before any statement
+        const body = await readJson(request);
+        const { body: out, claims, status = 200 } = await lastClaim(env, body, { inUniverse: IN_UNIVERSE });
+        for (const [pipeline, served] of claims) ledgerClaim(env, ctx, pipeline, { model: body?.model }, served, who); // Grade ledger: after the response, never throws
+        return json(out, status);
+      }
+      case "POST /v1/last/answers": {
+        const { body: out, parts, status = 200 } = await lastAnswers(env, await readJson(request), { covered: COVERED, inUniverse: IN_UNIVERSE });
+        for (const [pipeline, sent, answer] of parts) {
+          ledgerSubmit(env, ctx, pipeline, sent, json(answer), who); // Grade ledger: never throws
+          wakeGraded(env, ctx, pipeline); // phone alerts, as after any grade
+        }
+        return json(out, status);
+      }
       case "GET /v1/ops": return ops(env, { pushReady: () => pushReady(env) }); // phone alerts: the push block only while on
       case "GET /v1/source-prefs": return getSourcePrefs(env);
       case "POST /v1/source-prefs": return postSourcePrefs(env, await readJson(request), who);

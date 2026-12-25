@@ -97,8 +97,8 @@ LABEL_GUIDE = [
     ("Too high", "the score should be lower. Teaches the grader. Where the card shows doesn't change."),
     ("Reason (optional)", "tells the grader why, e.g. stale, wrong company or marketing."),
 ]
-LABEL_GUIDE_FOOTER = ("A label never rewrites this card's score. Every hourly grader run reads your labels from the last "
-                      "30 days and applies them to similar new items. You can change a label any time; the latest one counts.")
+LABEL_GUIDE_FOOTER = ("A label never rewrites this card's score. Every hourly grader run reads your labels and applies "
+                      "them to similar new items. You can change a label any time; the latest one counts.")
 # The footer's last sentence, shown only while the feed answers raise_on.
 LABEL_GUIDE_RAISE_NOTE = "A raise moves only its own card."
 # The label control's tooltip: the guide, shortened.
@@ -642,7 +642,8 @@ def link_text(it: dict) -> str:
     """Plain (unescaped) text of the card's title link: "<headline> - <tag>" once the
     grader wrote a headline; until then the original title, with " - <form>" when the
     title says which SEC form was filed."""
-    headline, tag = one_line(it.get("headline")), one_line(it.get("headline_tag"))
+    # card_headline: the headline a card_line was written for, on a row that does not carry its headline.
+    headline, tag = one_line(it.get("card_headline") or it.get("headline")), one_line(it.get("headline_tag"))
     if headline:
         return f"{headline} - {tag}" if tag else headline
     title = one_line(it.get("title"))
@@ -797,10 +798,19 @@ DUP_CHECK_TIP = {
 }
 
 
+def why_html(it: dict, why: str) -> str:
+    """The line under a card's title: zenith-core's card_line in place of the grader's why when the row has
+    one (CARD_LINES=on), shown whole where feed.css cuts why at two lines; then card_watch, its dated line, in bold."""
+    line, watch = one_line(it.get("card_line")), one_line(it.get("card_watch"))
+    out = (f'<div class="z-why" style="-webkit-line-clamp:none">{html.escape(line)}</div>' if line
+           else f'<div class="z-why">{html.escape(why)}</div>' if why else "")
+    return out + (f'<div class="z-why"><b>{html.escape(watch)}</b></div>' if watch else "")
+
+
 def card_html(page: FeedPage, it: dict) -> str:
     """Line 1: name, source/status tag, score · band, age. Line 2: the link text
     (headline - tag, else the original title; see link_text).
-    Line 3: the grader's one-line why (clamped by CSS); read-through chips."""
+    Line 3: the card's line, else the grader's one-line why (clamped by CSS; why_html); read-through chips."""
     name = html.escape(shown_name(page, it))
     if page.kind == "aux":
         tag = status_tag(it.get("status"))
@@ -834,7 +844,7 @@ def card_html(page: FeedPage, it: dict) -> str:
     title_text = html.escape(link_text(it))
     title = (f'<a href="{html.escape(str(it["url"]), quote=True)}" target="_blank" rel="noopener noreferrer">{title_text}</a>'
              if safe_url(it.get("url")) else title_text)
-    why = f'<div class="z-why">{html.escape(one_line(it["why"]))}</div>' if it.get("why") else ""
+    why = why_html(it, one_line(it.get("why")))
     # Read-through chips: an auxiliary row's grade, or a covered peer's own Coverage row (zenith-core
     # relations.js readThrough; other Coverage rows carry no reads_through).
     chips = read_through_chips(it.get("reads_through"))
@@ -1483,7 +1493,7 @@ def brief_item_html(r: dict) -> str:
            if item_ticker and item_ticker != ticker else "")
     when = r.get("graded_at")
     age = f'<span class="z-age">{html.escape(ago(when))}</span>' if when else ""
-    why = f'<div class="z-why">{html.escape(_clip(r.get("why"), 240))}</div>' if r.get("why") else ""
+    why = why_html(r, _clip(r.get("why"), 240))
     lead = " lead" if r.get("band") == "lead" else ""
     return (f'<div class="z-card{lead}"><div class="z-head"><b class="z-name">{html.escape(ticker)}</b>{band_badge(r)}{src}{age}</div>'
             f'<div class="z-title">{_link(r.get("url"), link_text(r))}</div>{why}</div>')
@@ -1491,7 +1501,9 @@ def brief_item_html(r: dict) -> str:
 
 def brief_counterparty_html(r: dict) -> str:
     """TICKER ← role · score · link text — why (180)."""
-    why = f" — {html.escape(_clip(r.get('why'), 180))}" if r.get("why") else ""
+    text = one_line(r.get("card_line")) or _clip(r.get("why"), 180)
+    why = f" — {html.escape(text)}" if text else ""
+    why += f"<br><b>{html.escape(one_line(r['card_watch']))}</b>" if r.get("card_watch") else ""
     return (f'<div class="z-cal"><b>{html.escape(str(r.get("ticker") or ""))}</b> ← {html.escape(str(r.get("role") or ""))}'
             f' · {html.escape(str(r.get("score") if r.get("score") is not None else "?"))} · {_link(r.get("url"), link_text(r))}{why}</div>')
 

@@ -48,6 +48,7 @@ import { COVERED_NAMES } from "./rubric.generated.js";
 import { json, universeSql } from "./lib.js";
 import { parseRange } from "./portal-html.js";
 import { notShownOn, fullWhyOn } from "./view-switches.js"; // NOT_SHOWN, FULL_WHY
+import { addLines } from "./current-lines.js"; // CARD_LINES
 import { andLive, labelRemoveOn } from "./label-live.js"; // LABEL_REMOVE: a removed label is skipped
 
 export const SEARCH_DEFAULT_RANGE = "30d";
@@ -584,7 +585,7 @@ export async function searchRows(env, params, deps = {}) {
   return {
     q: q.q, terms: q.terms, ignored_terms: q.ignored_terms, range: q.range, pipeline: q.pipeline, sort: q.sort, status: q.status,
     ticker: q.ticker, entity: q.entity, source: q.source, companies, names, sources,
-    results: shown.map((r) => shape(r, q, labels)), truncated, cursors, cost,
+    results: await addLines(env, shown.map((r) => shape(r, q, labels)), (r) => r.pipeline), truncated, cursors, cost,
     ...(notShown === undefined ? {} : { not_shown: notShown }), // NOT_SHOWN
   };
 }

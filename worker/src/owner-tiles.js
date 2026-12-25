@@ -41,10 +41,10 @@ export const TILE_SQL = Object.freeze({
   armed: "SELECT COUNT(*) AS n FROM replays WHERE status = 'armed'",
   // ?1 from, ?2 to: test grades per UTC day.
   testGrades: "SELECT substr(graded_at, 1, 10) AS day, COUNT(*) AS n FROM replay_grades WHERE graded_at >= ?1 AND graded_at < ?2 GROUP BY day",
-  // ?1 from, ?2 to, ?3 universe: one row per run first seen in the window.
+  // ?1 from, ?2 to, ?3 universe: one row per run first seen in the window (the last check of a run, "<run>:last", is no run).
   runs: `SELECT run_id, MIN(first_at) AS first_at, TOTAL(items) AS items,
        TOTAL(pipeline = 'coverage' AND empty_claims > 0) AS coverage_empty, TOTAL(pipeline = 'aux' AND empty_claims > 0) AS aux_empty
-  FROM run_facts WHERE universe_id = ?3 AND first_at >= ?1 AND first_at < ?2 GROUP BY run_id`,
+  FROM run_facts WHERE universe_id = ?3 AND first_at >= ?1 AND first_at < ?2 AND run_id NOT LIKE '%:last' GROUP BY run_id`,
 });
 
 const dayStart = (day) => `${day}T00:00:00.000Z`;

@@ -4,6 +4,7 @@
     "aux-route.js",
     "auxiliary.js",
     "budget.js",
+    "card-lines.js",
     "company.js",
     "expansion-decide.js",
     "expansion.js",

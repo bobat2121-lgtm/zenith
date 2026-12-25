@@ -13,6 +13,7 @@
 import { portalAuth, portalMode, whoForPortal, principalFor, mintSession, sessionSetCookie, sessionClearCookie, createPairing, redeemPairing, cleanCode } from "./portal-auth.js";
 import { loginLimitOn, reserveTry, giveBackTry, redeemCode } from "./portal-codes.js";
 import { sameOrigin, parseLabelBody } from "./mobile.js";
+import { addBriefLines } from "./current-lines.js";
 import { tokenMatches } from "./lib.js";
 import { labelFor } from "./score-bands.js";
 import { fmtEt, etToUtc } from "./et.js";
@@ -539,6 +540,7 @@ async function renderView(name, request, env, url, auth, deps, now, form = null)
   try {
     const vctx = { env, url, request, auth, who: await whoForPortal(auth, request), tickers: deps.tickers || [], muted: deps.muted, wide: deps.wide, now, nonce,
       recsOn: deps.recsOn === true, grade: deps.ownerOn === true ? ownerScale() : null, feeds: deps.feeds || null, earnings: deps.earnings || null, ask: deps.ask || null,
+      addBriefLines, // CARD_LINES: the Brief's lines (portal-brief.js import closure is pinned)
       pushReady: typeof deps.pushReady === "function" ? deps.pushReady : null, ...(form ? { form } : {}),
       // LABEL_REMOVE: only the REMOVE_VIEWS get the control (and the page its style and script); absent elsewhere.
       ...(removeHere ? { remove: true } : {}),

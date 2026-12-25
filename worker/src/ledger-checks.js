@@ -23,6 +23,7 @@ import { triageCheck } from "./triage.js"; // TRIAGE: the triage tile
 import { figuresQuotedCheck, tileMode } from "./grounding-tile.js"; // GRADE_CHECKS: the figures_quoted tile
 import { LEDGER_CURRENT_SQL } from "./ledger-backfill.js";
 import { textKeptCheck, textCutsCheck } from "./text-checks.js"; // document store (DOC_STORE), cut record (CUT_MANIFEST): text tiles
+import { pastGradesCheck, pastGradesOn } from "./past-grades.js"; // PAST_GRADES: raise_shown checks the past grades given instead
 import { raiseKeptCheck, raiseShownCheck, raiseMode } from "./raise-examples.js"; // RAISE_EXAMPLES: the raise_kept and raise_shown tiles
 import { json, nowIso, universeSql, HELD_SQL, rivalDroppedSql, rivalOnCoverageSql } from "./lib.js";
 import { whyKeptCheck } from "./why-kept.js"; // FULL_WHY: the why_kept tile
@@ -44,6 +45,7 @@ const WEEKLY_STALE_MS = 9 * 86_400_000;
 export const WEEKLY_READ_DAYS = 60;
 export const WEEKLY_NEWEST_SQL = `SELECT day, check_id, status, value, expect, detail_json, ran_at FROM ledger_checks
  WHERE universe_id = ?1 AND day >= ?2 AND check_id IN (${WEEKLY.map((id) => `'${id}'`).join(", ")}) ORDER BY day DESC LIMIT 200`;
+const PAST_LABEL = "Past grades shown to the grader are on record, second gradings done in a day"; // raise_shown on a day with PAST_GRADES on
 const LABEL = Object.freeze({
   seal: "Grades and labels are sealed",
   evidence_seal: "Evidence tables sealed (applied after 3 clean days)",
@@ -644,7 +646,7 @@ const RUNNERS = {
   more_reads: moreReadsCheck, // MORE_VIEW (more-route.js)
   triage: triageCheck,
   raise_kept: raiseKeptCheck, // RAISE_EXAMPLES (raise-examples.js)
-  raise_shown: raiseShownCheck, // RAISE_EXAMPLES (raise-examples.js)
+  raise_shown: (c) => (c.pastGrades ? pastGradesCheck(c) : raiseShownCheck(c)), // PAST_GRADES (past-grades.js), else RAISE_EXAMPLES (raise-examples.js)
   claude_vs_you: claudeVsYouCheck, // owner-tiles.js
   test_capacity: testCapacityCheck, // owner-tiles.js
   named_valve: namedValveCheck, // ROUTE_NAMED
@@ -669,6 +671,7 @@ export async function runChecks(env, { now = Date.now(), day, dry = true, deps =
   c.labelLive = labelRemoveOn(env); // LABEL_REMOVE: the claude_vs_you, raise_kept and raise_shown tiles skip a removed label
   const start = Date.now();
   const rows = [];
+  c.pastGrades = pastGradesOn(env);
   c.moreView = moreViewOn(env); // MORE_VIEW: the more_reads tile reads only when on
   for (const id of CHECKS) {
     const t0 = Date.now();
@@ -713,7 +716,8 @@ function view(rows, { now, detail = false, stale: staleAllowed = true, older = [
   // The tiles' day: the newest day with a 'ran' row; with none in the read (a tick that stopped part way),
   // the newest day with a check row.
   const day = ran ? ran.day : rows.find((r) => CHECKS.includes(r.check_id))?.day ?? lastRan?.day ?? null;
-  const tile = (r, status = r.status) => ({ id: r.check_id, label: LABEL[r.check_id], status, value: intOrNull(r.value), expect: intOrNull(r.expect),
+  const labelOf = (r) => (r.check_id === "raise_shown" && detailOf(r)?.past_grades ? PAST_LABEL : LABEL[r.check_id]);
+  const tile = (r, status = r.status) => ({ id: r.check_id, label: labelOf(r), status, value: intOrNull(r.value), expect: intOrNull(r.expect),
     ...(detail ? { detail: detailOf(r) } : {}) });
   const tiles = [];
   if (day) for (const id of CHECKS) { const r = rows.find((x) => x.day === day && x.check_id === id); if (r) tiles.push(tile(r)); }

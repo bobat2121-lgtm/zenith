@@ -12,7 +12,7 @@
 // cross-ticker grade at 40-69 are not on the shelf). The feed's hides apply: skipped,
 // held, muted source, outside the universe; on aux also the duplicate, covered and
 // rival-twin bands. The mute fragment and the universe are passed in (the views.js
-// pattern), so this module imports lib.js, lift.js and label-live.js only and portal modules may import it.
+// pattern), so this module imports lib.js, lift.js, label-live.js and current-lines.js only and portal modules may import it.
 // Label removal (LABEL_REMOVE, on unless "off"; label-live.js): a card whose labels were all removed is unlabelled again.
 // Phase 5 (wide net): rows of the wide-net drains (records.js isWideNetSource; their keys arrive as
 // deps.wide, an SQL list, as the mute fragment does) are left out of both shelves, so third-party
@@ -22,6 +22,7 @@
 // The statement, the cards and their order are the same: the lift never removes a shelf card.
 import { json, nowIso, universeSql, HELD_SQL, auxBandShownSql, olderEventDate } from "./lib.js";
 import { liftOn, loadLift, cardLift } from "./lift.js";
+import { addLines } from "./current-lines.js";
 import { andLive, labelRemoveOn } from "./label-live.js";
 
 export const NEAR_MIN = 40;           // the borderline line (lib.js BANDS)
@@ -121,5 +122,6 @@ export async function nearMissRoute(env, url, deps = {}) {
     r.event_date = olderEventDate(r.published, r.first_seen);
     if (liftOn(env)) r.lifted = lift ? cardLift({ pipeline: p.kind, score: r.score, source_key: r.source_key, ticker: r.grade_ticker ?? r.ticker, entity_key: r.entity_key }, lift) : 0;
   }
+  await addLines(env, items, p.kind);
   return json({ ...head, items, more: rows.length > p.limit });
 }

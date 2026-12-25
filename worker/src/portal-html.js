@@ -311,7 +311,8 @@ export function itemCard(row, { kind = "coverage", now = Date.now(), extra = {},
   // The holding label (holdings.js): never on an aux card; from the caller's holding, else from the stored original title.
   const holding = aux ? null : Object.prototype.hasOwnProperty.call(row, "holding") ? (typeof row.holding === "string" && row.holding ? row.holding : null)
     : holdingFor({ ticker: row.ticker, grade_ticker: row.grade_ticker, source_key: row.source_key, title: Object.prototype.hasOwnProperty.call(row, "orig_title") ? row.orig_title : row.title });
-  const plainTitle = decoded(row.title || row.headline || "(untitled)");
+  // A line is written under the graded headline (current-lines.js): the two are drawn together.
+  const plainTitle = decoded((row.card_line && (row.card_headline || row.headline)) || row.title || row.headline || "(untitled)");
   const title = holding ? labelText(plainTitle, holding, shownTicker) : plainTitle;
   const role = !aux && row.role && holdingKeyOf(row.source_key, shownTicker) ? "holding" : row.role;
   const tHref = aux ? null : tickerHref(shownTicker);
@@ -364,7 +365,7 @@ ${avatar}<div class="who"><div class="name"><b>${name || "(unnamed)"}</b>${
 <div class="src">${srcLine}</div></div>
 <div class="score"><span class="n">${score === null ? "–" : score}</span><span class="b">${bandWord}</span><span class="you">${you}</span></div>
 <h3 class="hl">${href ? html`<a href="${href}" target="_blank" rel="noopener noreferrer">${title}</a>` : title}</h3>
-${row.why ? html`<p class="why">${row.why}</p>` : ""}${row.full_title ? html`<div class="why"><details class="dups"><summary>Full title</summary>${row.full_title}</details></div>` : ""}
+${row.card_line || row.why ? html`<p class="why">${row.card_line || row.why}</p>` : ""}${row.card_watch ? html`<p class="why"><b>${row.card_watch}</b></p>` : ""}${row.full_title ? html`<div class="why"><details class="dups"><summary>Full title</summary>${row.full_title}</details></div>` : ""}
 <div class="foot">${tags}<button type="button" class="gbtn" aria-expanded="false" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 12h16"/><circle cx="14" cy="12" r="3" fill="currentColor" stroke="none"/></svg><span>${graded ? "Edit grade" : "Grade"}</span></button></div>
 ${gradePanel({ aux, itemId, shownTicker, endpoint, returnTo, score, ownerScore, name: aux ? entity : shownTicker })}
 <p class="status" aria-live="polite">${label && !graded ? `Labelled ${LABEL_WORD[label] || label.replace("_", " ")}` : ""}</p>

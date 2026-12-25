@@ -42,6 +42,7 @@ import { loadRelations } from "./relations.js";
 import { isMediaSource, onList } from "./source-lists.js";
 import { addDays, etParts } from "./et.js";
 import { notShownOn } from "./view-switches.js"; // NOT_SHOWN
+import { addLines } from "./current-lines.js"; // CARD_LINES
 import { coverageCurrentSql } from "./grade-current.js";
 import { holdingFor, holdingTickers } from "./holdings.js"; // a covered fund's Holdings section
 import { canonUrl } from "./story.js";
@@ -657,6 +658,8 @@ export async function companyData(env, ticker, { days = DEFAULT_DAYS, now = Date
     sections[name].fill = { ...fill[name] };
     filled[name] = fill[name].strict;
   }
+  // CARD_LINES: the line of each row the page draws as a card.
+  await addLines(env, [...Object.keys(sections).filter((n) => ROW_SECTIONS.includes(n) || n === HOLDINGS_SECTION).flatMap((n) => sections[n].rows), ...alsoGraded], (r) => r.kind);
   const countOf = (rule) => FILL_SECTIONS.filter((n) => fill[n][rule]).length;
   const competitors = [...relations.competitorsOf(T)].map(([entity_key, e]) => ({ entity_key, name: e.name, direction: e.direction, via: e.via,
     watched: e.watched }));
