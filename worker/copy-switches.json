@@ -2,6 +2,7 @@
   {"name": "ACCESS_AUD", "kind": "secret", "owner_default": null, "copy_value": null},
   {"name": "ACCESS_EMAIL_SHA256", "kind": "secret", "owner_default": null, "copy_value": null},
   {"name": "ACCESS_TEAM_DOMAIN", "kind": "secret", "owner_default": null, "copy_value": null},
+  {"name": "ACT_RAISE", "kind": "var", "owner_default": "off", "copy_value": "off"},
   {"name": "ADMIN_TOKEN", "kind": "secret", "owner_default": null, "copy_value": "made"},
   {"name": "ANSWER_KEY", "kind": "var", "owner_default": "on", "copy_value": null},
   {"name": "APP_TOKEN", "kind": "secret", "owner_default": null, "copy_value": "made"},

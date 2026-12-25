@@ -68,6 +68,8 @@ database_id = "d9217220-a23b-4715-b4ab-c7ddd057415c"
 # LOGIN_LIMIT (var or secret, optional): on limits wrong portal sign-ins to 10 in 15 minutes per visitor, then 429
 # (portal-codes.js, migration 0060). Unset or anything else: no limit and no statement. An analyst's copy needs on: it
 # refuses every one-time code without it.
+# Optional setting ACT_RAISE (on | off; unset = off): the last check of a grading run (worker/src/act-raise.js; migration 0066).
+# Off: the run is told there is nothing to check, before any statement, and every grade stands as it was given.
 # Optional setting ASK (on | off; unset = off): the portal's "Add news" tab and GET /v1/ask (worker/src/ask.js, ask-send.js,
 # ask-change.js). Needs migrations 0061 and 0062. Turn it off only once no request in ask_requests is still 'queued'.
 # Optional setting ASK_EXAMPLES (on | off; unset = off): the analyst's grade on an article sent on that tab is filed as a
