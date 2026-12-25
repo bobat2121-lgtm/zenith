@@ -20,7 +20,7 @@ export const COLORS = `:root{--bg:${LOOK_BG};--card:#222120;--raised:#2b2a29;--i
 --red:#c43a32;--red-hi:#cc433b;--red-off:#432a27;--on-red:#f8f4f2;--on-red-off:#b39f9b;--red-text:#e39a91;--ember:#e0915a;
 --c-lead:#efc266;--c-digest:#83b4f7;--c-border:#a8c4b2;--c-reject:#a19c98;--c-data:#cb9d8c;--c-wait:#9c9a96;--good:#a9c7a4;
 --sel:#c6c4c0;--on-sel:#222120;--focus:#e0deda;--scrim:rgba(12,12,11,.66);--logo-line:rgba(224,223,219,.14);
---sun:#000;--sun-line:#fff3dc;--sun-in:#ffe9c8;--sun-out:#ffdca0;--dot:#d9d3ca;--dot-red:#d5493d;
+--dot:#d9d3ca;--dot-red:#d5493d;--dot-veil:rgba(0,0,0,.35);
 --lead-n1:#f6dda6;--lead-n2:#e2ae58;--lead-w1:rgba(226,172,78,.2);--lead-w2:rgba(226,172,78,.072);--edge-1:rgba(240,198,112,.62);--edge-2:rgba(232,186,98,.26);--edge-3:rgba(232,186,98,.07);
 --digest-n1:#b9d7ff;--digest-n2:#669ff0;--digest-w1:rgba(84,146,240,.25);--digest-w2:rgba(84,146,240,.09);--border-n1:#c6dccd;--border-n2:#93b5a0;--border-w1:rgba(130,180,150,.13);--border-w2:rgba(130,180,150,.045);
 --gold:#e8c77b;--gold-line:rgba(232,199,123,.55);--gold-soft:rgba(232,199,123,.13);--on-gold:#241c08;--on-gold-2:#4a3a14;--sky:#a5c8f5;--sky-soft:rgba(110,165,240,.15);--sky-line:rgba(130,178,245,.42);
@@ -47,15 +47,17 @@ a{color:inherit;text-decoration:underline;text-decoration-thickness:1px;text-dec
 button,input,select,textarea{font:inherit;color:inherit}button{cursor:pointer}[hidden]{display:none!important}
 :focus{outline:none}:focus-visible{outline:2px solid var(--focus);outline-offset:2px;border-radius:6px}
 .dots{position:fixed;left:0;top:0;width:100%;height:100%;z-index:0;pointer-events:none}
+/* on a phone the dots fade in below its top strip, which has none, so the strip and the page meet without an edge */
+@media (max-width:1119px){.dots{--fade:linear-gradient(to bottom,transparent var(--safe),var(--dot-veil) calc(var(--safe) + 40px),black calc(var(--safe) + 120px));-webkit-mask-image:var(--fade);mask-image:var(--fade)}}
 .app{position:relative}
 /* the phone's own top strip, solid once the page is scrolled */
 .app::before{content:"";position:fixed;z-index:6;top:0;left:0;right:0;height:var(--safe);background:var(--bg);opacity:0;pointer-events:none}.stuck .app::before{opacity:1}
 
-/* logo, name, date, search */
+/* mark, name, date, search. The mark reaches 5 px over its row above and below, and takes no height from the page for it (its margin,
+and the row lowered by as much on its line); on a phone its tip stands a little left of the words below */
 .mhead{position:relative;min-height:calc(46px + var(--safe));padding:calc(var(--safe) + 8px) 22px 0}
-.brand{display:inline-grid;grid-template-columns:30px auto;gap:0 11px;color:var(--text);text-decoration:none}
-.brand svg{width:30px;height:30px;grid-row:span 2;align-self:center}
-.brand circle:last-child{fill:var(--sun);stroke:var(--sun-line)}.brand stop:first-child{stop-color:var(--sun-in)}.brand stop:last-child{stop-color:var(--sun-out)}
+.brand{display:inline-grid;grid-template-columns:40px auto;gap:0 8px;margin-left:-5px;vertical-align:-5px;color:var(--text);text-decoration:none}
+.mark{width:40px;height:40px;margin:-5px 0;grid-row:span 2;align-self:center}
 .brand b{align-self:end;font:660 18px/1.1 var(--f-head);letter-spacing:-.01em}.brand .eyebrow{grid-column:2;margin-top:1px;font-size:13px;line-height:1.25;color:var(--text2)}
 .find{position:absolute;right:8px;top:calc(var(--safe) + 6px);width:44px;height:44px;border-radius:50%;display:grid;place-items:center;color:var(--text);background:var(--card);box-shadow:inset 0 0 0 1px var(--line2)}
 .find:hover{box-shadow:inset 0 0 0 1px var(--text2)}.find svg{width:22px;height:22px}
@@ -160,7 +162,7 @@ label{color:var(--text2);font-size:13.5px;font-weight:560}
 @media (min-width:1120px){
 :root{--rail:200px;--gut:0px;--pad:22px;--dock:0px}
 .app{padding-left:calc(var(--rail) + 24px)}.bare .app{padding-left:0}
-.mhead{position:fixed;z-index:8;left:26px;top:24px;padding:0;min-height:0}.bare .mhead{position:relative;left:0;top:0;padding:40px 22px 14px}.brand b{font-size:19px}.brand .eyebrow{margin-top:2px}.find{display:none}
+.mhead{position:fixed;z-index:8;left:26px;top:24px;padding:0;min-height:0}.bare .mhead{position:relative;left:0;top:0;padding:40px 22px 14px}.brand{margin-left:0}.brand b{font-size:19px}.brand .eyebrow{margin-top:2px}.find{display:none}
 main{display:grid;grid-template-columns:min(880px,66.5%) minmax(0,1fr);padding-bottom:32px}.bare main{display:block}
 .phead{position:sticky;top:0;z-index:5;display:flex;align-items:center;min-height:68px;padding-left:22px}
 .phead::before{content:"";position:absolute;inset:0;background:var(--bg);opacity:0}.stuck .phead::before{opacity:1;box-shadow:inset 0 -1px 0 var(--line)}.phead.plain{position:relative;padding-top:12px;padding-bottom:12px}.phead.plain::before{display:none}

@@ -9,7 +9,7 @@ import { hookJsonImports } from "./helpers/worker-env.js";
 
 // portal-html.js's holding label reads covered.json: direct imports of the portal modules need the hook.
 hookJsonImports();
-import { ICONS } from "../worker/src/portal-icons.generated.js";
+import { ICONS, ICON_COLOR } from "../worker/src/portal-icons.generated.js";
 
 const { worker } = await loadWorkerModule();
 
@@ -29,6 +29,8 @@ test("S15: the manifest and icons are public, typed, cached and cookie-free; any
   assert.equal(man.name, "Zenith");
   assert.deepEqual(man.icons.map((i) => i.sizes), ["192x192", "512x512", "512x512"]);
   assert.equal(man.icons[2].purpose, "maskable");
+  const { LOOK_BG } = await import("../worker/src/portal-look-base.js");
+  assert.deepEqual([man.background_color, man.theme_color, ICON_COLOR], [LOOK_BG, LOOK_BG, LOOK_BG], "the app opens on the newer look's page colour");
   const urls = [...man.icons.map((i) => i.src), "/s/icon-180.png"];
   for (const u of urls) {
     const name = /^\/s\/(icon-[a-z0-9-]+\.png)/.exec(u)[1];
@@ -93,5 +95,14 @@ test("S17: every page head links the 32 px favicon once, after the home-screen i
   for (const [name, icon] of Object.entries(ICONS)) {
     const b = Buffer.from(icon.b64, "base64");
     assert.deepEqual([b.readUInt32BE(16), b.readUInt32BE(20)], [icon.size, icon.size], name);
+  }
+});
+
+test("the icon files hold a picture and nothing else: no text, date or other metadata, and no see-through part (a phone fills one with a colour of its own)", () => {
+  for (const [name, icon] of Object.entries(ICONS)) {
+    const b = Buffer.from(icon.b64, "base64"), kinds = new Set();
+    for (let at = 8; at < b.length; at += 12 + b.readUInt32BE(at)) kinds.add(b.toString("latin1", at + 4, at + 8));
+    assert.deepEqual([...kinds], ["IHDR", "IDAT", "IEND"], name);
+    assert.equal(b[25], 2, `${name}: colour without transparency`);
   }
 });

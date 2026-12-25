@@ -656,6 +656,14 @@ export async function registryEdit(env, { op, entities = [], ids = [], edges = [
   return { ok: true, version, applied };
 }
 
+// Which of these keys are live entries (as planAdd sees them): an edge can start or end at no other. -> Set
+export async function liveEntityKeys(db, keys) {
+  const { results: rows = [] } = await db.prepare(SQL.liveEntities).bind(JSON.stringify([...new Set(keys)])).all();
+  const { results: hidden = [] } = await db.prepare(SQL.retiredOverrides).all();
+  const gone = new Set(hidden.filter(truthy).filter((o) => o.target_kind === "entity").map((o) => o.target_key));
+  return new Set(rows.filter((e) => !e.retired_at && !gone.has(e.key)).map((e) => e.key));
+}
+
 // add: validation, then the rows that are new or retired. A row a sync retired is written again
 // (addEntities/addIds/addEdges bring it back); a row an admin or approve retire hides gets a
 // cancelling retired override (value "0"), so a removed name, edge or entity can be added back.

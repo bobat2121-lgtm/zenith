@@ -90,6 +90,7 @@
   {"name": "RAISE_OWN_CARD", "kind": "var", "owner_default": "on", "copy_value": null},
   {"name": "RECALL_CHECK", "kind": "var", "owner_default": "on", "copy_value": null},
   {"name": "RECS", "kind": "var", "owner_default": "off", "copy_value": "off"},
+  {"name": "RECS_GATE", "kind": "var", "owner_default": "off", "copy_value": null},
   {"name": "REC_PROBE_DAILY", "kind": "var", "owner_default": "300", "copy_value": null},
   {"name": "REGISTRY_TOKEN", "kind": "secret", "owner_default": null, "copy_value": null},
   {"name": "REPLAY_BATCH", "kind": "var", "owner_default": "20", "copy_value": null},

@@ -211,7 +211,8 @@ test("LG-5: cards name the logo key over a monogram or a type glyph; no logo fil
     : d.isDirectory() ? walk(`${dir}${d.name}/`) : [`${dir}${d.name}`]));
   const files = walk("");
   assert.ok(!files.some((f) => /(^|\/)logos\//.test(f) || /manifest\.json$/.test(f) || /^plans\//.test(f)), "no logo folder, manifest or plans file in the repository");
-  assert.ok(!files.some((f) => /\.(png|svg|jpe?g|webp)$/i.test(f) && !/^worker\/assets\/icons\/icon-/.test(f) && !/^app\//.test(f)), "no image besides the app icons");
+  assert.ok(!files.some((f) => /\.(png|svg|jpe?g|webp)$/i.test(f) && !/^worker\/assets\/icons\/(?:icon|mark)-/.test(f) && !/^app\//.test(f)),
+    "no image besides the app icons and Zenith's own mark");
   assert.ok(existsSync(new URL("worker/migrations/0047_logos.sql", ROOT)));
   assert.doesNotMatch(readFileSync(new URL("worker/migrations/0047_logos.sql", ROOT), "utf8"), /INSERT/i, "schema only, nothing seeded");
 });

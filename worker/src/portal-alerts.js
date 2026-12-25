@@ -9,8 +9,9 @@
 // /p/api/push/prefs. Without JavaScript the page says so. Every string goes through `html` interpolation.
 // Estimates: one read of each tab's own list (portal-feed.js feedQuery, the same lists the alerts follow, at most
 // MAX_LIMIT cards each) through vctx.feeds; a failed read says "estimate unavailable", nothing else changes.
+// RECS on: one quiet link to Recommendations at the foot, its only link in the newer look (More does not hold it there).
 // Imports no sender: push.js and webpush.js are imported only by index.js.
-import { html } from "./portal-html.js";
+import { html, raw } from "./portal-html.js";
 import { feedQuery, MAX_LIMIT } from "./portal-feed.js";
 import { CATEGORIES, SHOW_SCORE, OPS_ALARM, opsOn, prefKeysOf, pushDefaultsOf } from "./push-routes.js";
 import { PUSH_MAX_LAG_HOURS } from "./push-rules.js";
@@ -90,6 +91,8 @@ const toggle = (defaults, key, title, meaning, est) => html`<li><label class="al
   defaults[key] === 1 ? html` checked` : ""} disabled><span class="al-txt"><b>${title}</b><span class="meta">${meaning}</span>${
   est === null ? "" : html`<span class="meta al-est">${est}</span>`}</span></label></li>`;
 
+const RECS_STYLE = ".al-recs{margin:0}.al-recs a{display:inline-flex;align-items:center;min-height:44px;font-size:13.5px;color:var(--text2)}";
+
 // alertsView(vctx) -> { title, active, body }. vctx.pushReady (index.js) says whether the sending keys are complete.
 export async function alertsView(vctx) {
   if (vctx?.auth?.ok !== true) return { title: "Phone alerts", active: "alerts", status: 403, body: html`<p>Not signed in.</p>` };
@@ -110,7 +113,9 @@ ${ready ? "" : html`<p class="meta al-warn">Alerts cannot be sent yet: the sendi
 ${groups}${opsOn(env) ? html`
 <h2>Operations</h2><ul class="al-list">${toggle(on, OPS_ALARM, "Operations", OPS_MEANING[env.COPY_ID ? "copy" : "main"], null)}</ul>` : ""}
 <h2>Lock screen</h2><ul class="al-list">${toggle(on, SHOW_SCORE, "Show the score", "For You alerts show the score next to the band word. Turn it off to show the band word only, since anyone near the phone can read the lock screen.", null)}</ul>
-<p class="meta al-note">One alert per story: a copy of a story already alerted never alerts again, and an item that moves from Latest to For You alerts once more only if both are on. Items first seen more than 3 days ago, or found more than 3 days after they were published, never alert.</p>
+<p class="meta al-note">One alert per story: a copy of a story already alerted never alerts again, and an item that moves from Latest to For You alerts once more only if both are on. Items first seen more than 3 days ago, or found more than 3 days after they were published, never alert.</p>${
+    vctx.recsOn === true ? html`
+<style nonce="${vctx.nonce}">${raw(RECS_STYLE)}</style><p class="al-recs"><a href="/p/recs">Recommendations</a></p>` : ""}
 </section>`;
   return { title: "Phone alerts", active: "alerts", body };
 }
