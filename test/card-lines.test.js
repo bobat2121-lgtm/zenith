@@ -238,12 +238,29 @@ test("submit: a line that repeats the date of its dated line is refused, and the
   assert.deepEqual([row().state, row().tries], ["claimed", 1]);
   assert.equal((await send(both)).accepted, 1);
   assert.deepEqual([row().line, row().watch], [both, null]);
-  // A dated line that is refused costs only itself, so the date may stay in the line; with a refused line both reasons are told.
+  // With a refused line both reasons are told, and the second time a refused dated line costs only itself.
   const env2 = newEnv(), id2 = addItem(env2);
   addDoc(env2, id2, `${NEWS} It was signed on March 2, 2020.`);
   const c2 = await claim(env2), send2 = async (line) => submit(env2, c2.claim_id, [{ kind: "coverage", item_id: id2, ticker: T1, line, watch: "Signed March 2, 2020" }]);
   assert.match((await send2("Worth $9.9M, signed March 2, 2020.")).rejected[0].error, /\$9\.9 million.*; and its dated line: march 2, 2020 is not still to come.*Rewrite it once$/);
   assert.match((await send2("Worth $4.5M, signed March 2, 2020.")).results[0].watch_left_out, /not still to come/);
+});
+
+test("submit: a good line whose dated line is refused comes back once, and is never lost for it", async () => {
+  const setup = async () => {
+    const env = newEnv(), id = addItem(env);
+    addDoc(env, id, `${NEWS} The order was signed in March 2026.`);
+    const c = await claim(env), row = () => lines(env)[0];
+    return { row, send: async (line, watch) => submit(env, c.claim_id, [{ kind: "coverage", item_id: id, ticker: T1, line, watch }]) };
+  };
+  const BAD = "Deliveries start May 2031", WHY = /^the line is good, but not its dated line: may 2031 is not in the printed sources\. Put the dated line right, or send none and keep the date in the line\. Rewrite it once$/;
+  for (const [line, watch, want] of [[GOOD, DATED, [GOOD, DATED]], ["Worth $4.5M over 18 months from March 2027.", undefined, ["Worth $4.5M over 18 months from March 2027.", null]], [GOOD, "Deliveries start June 2031", [GOOD, null]], ["Worth $9.9M from March 2027.", undefined, [GOOD, null]]]) {
+    const { row, send } = await setup();
+    for (let k = 0; k < 2; k++) { const r = await send(GOOD, BAD); assert.match(r.rejected[0].error, WHY); assert.deepEqual([r.accepted, r.rejected[0].final, row().state, row().tries], [0, false, "claimed", 1]); }
+    const r = await send(line, watch);
+    assert.deepEqual([r.accepted, r.results[0].state, row().state, row().line, row().watch, row().source, row().printed_json], [1, "line", "line", ...want, "text", null]);
+    assert.equal(Boolean(r.results[0].watch_left_out), want[0] === GOOD && want[1] === null);
+  }
 });
 
 test("submit: an answer with words added is no line, and is refused", async () => {
@@ -253,7 +270,7 @@ test("submit: an answer with words added is no line, and is refused", async () =
   assert.equal((await send("No text on file!")).results[0].state, "no_text");
 });
 
-test("submit: malformed and foreign entries are told apart, and a bad next step costs only itself", async () => {
+test("submit: malformed and foreign entries are told apart, and a bad dated line counts one try", async () => {
   const env = newEnv();
   const id = addItem(env), other = addItem(env, { kind: "aux" });
   addDoc(env, id, NEWS);
@@ -262,10 +279,8 @@ test("submit: malformed and foreign entries are told apart, and a bad next step 
   assert.equal((await call(env, "POST", "/v1/lines", { lines: [] })).status, 400);
   const r = await submit(env, c.claim_id, [null, { kind: "coverage", item_id: id, ticker: T1 }, { kind: "coverage", item_id: 999, ticker: T1, line: GOOD }, { kind: "coverage", item_id: id, ticker: T2, line: GOOD },
     { kind: "coverage", item_id: id, line: GOOD, watch: "deliveries start May 2031" }, { kind: "coverage", item_id: id, ticker: T1, line: GOOD }]);
-  assert.deepEqual(r.rejected.map((x) => /must be an object|not in lines claim|listed twice/.exec(x.error)[0]), ["must be an object", "must be an object", "not in lines claim", "not in lines claim", "listed twice"]);
-  assert.deepEqual(r.results.map((x) => [x.ticker, x.state]), [[T1, "line"]]);
-  assert.match(r.results[0].watch_left_out, /not in the printed sources/);
-  assert.equal(lines(env).find((x) => x.kind === "coverage").tries, 0);
+  assert.deepEqual(r.rejected.map((x) => /must be an object|not in lines claim|listed twice|not its dated line/.exec(x.error)[0]).sort(), ["listed twice", "must be an object", "must be an object", "not in lines claim", "not in lines claim", "not its dated line"]);
+  assert.deepEqual([r.results, lines(env).find((x) => x.kind === "coverage").tries], [[], 1]);
   assert.equal((await submit(env, "another-claim", [{ kind: "aux", item_id: other, line: GOOD }])).accepted, 0);
   // Which sources a line stands on is worked out here, never taken from the writer.
   const env2 = newEnv(), bare = addItem(env2, { published: "2026-03-02" });

@@ -286,8 +286,10 @@ above ends the whole run.
      difference or share of two printed figures is allowed, marked "about", when both stand
      in the headline, the `SIZE` line or your line: with $6M only in the text, write "Worth
      $6M, about 12% of the $50M 2026 revenue guide".
-     "Less than", "under", "more than" and "over" must be true of such a figure, however
-     far from it: "less than 1% of the $200M market cap" is right for a $1M order. Name
+     "Less than", "under", "more than" and "over" must be true of the figure
+     printed for that very thing, however far from it: "less than 1% of the $200M market
+     cap" is right for a $1M order, and so is "about $1M a year, less than 3% of the $50M
+     2026 revenue guide" for $6M over six years. Name
      what the bound is a share of, and prefer the figure itself ("about 0.5%"). "Nearly"
      and "almost" are for a figure just above.
    - **Join facts only as the text joins them.** "Despite", "because", "after" and
@@ -312,8 +314,12 @@ above ends the whole run.
      than one, the next one that matters to the company. The day of the item, a past date
      and a date of the headline are refused. No such date, no dated line.
      The date stands there or in the line, never in both: take it out of the line, in
-     every spelling. When the date is all the text adds, put it in the line and send no
-     `watch`.
+     every spelling ("by year-end" and "next quarter" are dates too). When the date is all
+     the text adds, put it in the line and send no `watch`.
+     Write the month as a word. A month, quarter or year that has begun must not read as
+     past: "Vote in December 2026", never "Signed in December 2026".
+     A refused dated line comes back once, like a line: put it right, or send none and
+     put the date back in the line. The second time the line is stored without it.
    - **Before you send,** cover the headline: cut every clause that teaches nothing to a
      reader who has just read it.
 

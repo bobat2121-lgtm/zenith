@@ -230,20 +230,49 @@ test("figures: a true bound passes however far the figure lies from it, and a re
   ok("It is under 5% of the $48M 2026 revenue guide.", order("$150,000"));
   ok("More than 10% of the $240M market cap.", order("$90M"));
   ok("It is more than three times the $48M base.", order("$700M"));
-  no("Less than 1% of the $240M market cap.", /"less than 1%" is true of no printed figure.*turn the bound round.*name the figure.*write the figure itself/, order("$12M"));
-  no("More than 10% of the $240M market cap.", /"more than 10%" is true of no/, order("$12M"));
+  no("Less than 1% of the $240M market cap.", /"less than 1%" is not true of the printed figure.*turn the bound round.*name the figure.*write the figure itself/, order("$12M"));
+  no("More than 10% of the $240M market cap.", /"more than 10%" is not true of/, order("$12M"));
   no("Less than 1% of the $240M market cap.", /name the figure it is worked out from/, { printed: { headline: "TST has news" } });
   ok("The fee is under $5M.", withText("It pays a fee of $2 million."));
   ok("It costs less than $5M.", withText("It pays a charge of $2 million."));
   ok("It has fewer than 100 employees.", withText("It has 12 employees."));
   ok("The work takes less than 24 months.", withText("The work takes 9 months."));
-  no("The fee is under $5M.", /"less than \$5 million" is true of no/, withText("It pays a fee of $7 million."));
+  no("The fee is under $5M.", /"less than \$5 million" is not true of/, withText("It pays a fee of $7 million."));
   // The figure of the same thing decides, whatever else the text holds.
   no("Revenue rose less than 10%.", /"less than 10%"/, withText("Revenue rose 23.4 percent. The margin was 3 percent."));
   no("It has fewer than 50 employees.", /"less than 50"/, withText("It has 1,250 employees. It beat 12 rivals."));
   // "Nearly" and an "over" of time are no such bounds.
   no("It pays nearly $100M.", /\$100 million/, withText("It pays $20 million."));
   no("It ships over 6 months.", /6/, withText("It ships over 18 months."));
+});
+
+test("figures: a bound is held against the figure printed for that very thing", () => {
+  for (const [line, text] of [["It has fewer than 100 employees.", "It has 1,250 employees and 12 board members."], ["It has fewer than 100 employees.", "It has 1,250 employees and 95 drones."], ["The fee is more than $10M.", "It pays a fee of $1.2 million. The plant costs $140 million."],
+    ["The fee is under $5M.", "It pays a fee of $7 million. A clerk earned $40,000."], ["The deal is worth more than $100M.", "The deal is worth $20 million. The market is worth $3 billion."], ["Revenue was more than $1B.", "Revenue was $31 million. Rival revenue was $4 billion."],
+    ["The work costs less than $5M.", "It pays $2 million. The hall is $40 million."]]) no(line, /is not true of the printed figure whose words are closest/, withText(text));
+  for (const [line, text] of [["It has fewer than 100 employees.", "It has 12 employees and 400 drones."], ["The fee is under $5M.", "It pays a fee of $2 million. The plant costs $140 million."], ["Revenue was more than $30M.", "Revenue was $31 million, up from $12 million."]]) ok(line, withText(text));
+  // A "not" turns the bound round.
+  for (const line of ["Not less than $5M is due.", "It is not worth less than $5M.", "It isn't less than $5M."]) { no(line, /"more than \$5 million"/, withText("It pays $2 million.")); ok(line, withText("It pays $20 million.")); }
+  for (const line of ["Not more than $5M is due.", "It pays not over $5M."]) { no(line, /"less than \$5 million"/, withText("It pays $20 million.")); ok(line, withText("It pays $2 million.")); }
+});
+
+test("figures: a bound on one year's value of a contract, on a holding, and on one of two headline figures", () => {
+  const years = { printed: { headline: "TST wins $6M order over six years", text: "Made-up news." } };
+  ok("About $1M a year, less than 3% of the $48M 2026 revenue guide.", years); // 2.1%
+  ok("About $1M a year, less than 1% of the $240M market cap.", years);
+  no("About $1M a year, less than 2% of the $48M 2026 revenue guide.", /"less than 2%"/, years);
+  no("About $1M a year, more than 5% of the $48M 2026 revenue guide.", /"more than 5%"/, years);
+  no("Less than 3% of the $48M 2026 revenue guide.", /"less than 3%"/, years); // the whole order is 12.5%
+  const trade = (headline, text) => ({ printed: { headline, text } });
+  const sold = trade("TST chair sells 5,000 shares", "Owned after: 2,500,000 shares.");
+  ok("Cuts the holding by less than 1%, to 2,500,000 shares.", sold); // 0.2%
+  no("Cuts the holding by less than 0.1%, to 2,500,000 shares.", /"less than 0\.1%"/, sold);
+  for (const pct of [1, 50]) no(`Cuts the holding by more than ${pct}%, to 2,500,000 shares.`, /"more than/, sold);
+  ok("Cuts the holding by more than 90%, to 5,000 shares.", trade("TST chair sells 2,500,000 shares", "Shares owned after the sale: 5,000."));
+  ok("Adds less than 1% to the holding, now 2,500,000 shares.", trade("TST chair buys 5,000 shares", "Shares held after the trade: 2,500,000."));
+  const two = { printed: { headline: "TST wins $12M order", text: "It pays a fee of $1 million." } };
+  no("Less than 1% of the $240M market cap.", /"less than 1%"/, two);
+  ok("The $1M fee is less than 1% of the $240M market cap.", two);
 });
 
 const DAY = "2026-12-04";
@@ -271,6 +300,33 @@ test("dated line: the item's own day and the past are refused; a past quarter ma
   assert.match(String(watchOf("", "News of Dec. 4")), /not still to come/);
   assert.equal(watchOf("The vote is due in December 2026.", "Vote due in December 2026"), null);
   assert.equal(watchOf("Q3 2026 results come on December 9, 2026.", "Q3 2026 results on December 9, 2026"), null);
+});
+
+test("dated line: a month, quarter or year that has begun counts as coming unless the words say it is past", () => {
+  for (const watch of ["Vote in December 2026", "Shareholder meeting in December 2026", "Launch in December 2026", "First flight in Q4 2026", "Hearing this December", "Trial ruling in December", "Launch in late 2026", "Vote delayed to December 2026", "Limited sale in December 2026"]) assert.equal(watchOf(`${watch} 2026.`, watch), null, watch);
+  for (const [watch, text = watch] of [["Launched in late 2026", "TST launched it in late 2026, on October 2, 2026."], ["Sales fell in late 2026"], ["Sales fell by 3% in Q4 2026"], ["Contract awarded December 2026"]]) assert.match(String(watchOf(text, watch)), /is not still to come: the item is from 2026-12-04; if it is, say so/, watch);
+  // A numeric date with two readings is coming only when both are.
+  assert.match(String(watchOf("Signed 11/12/2026", "Signed 11/12/2026")), /can be read as two days, so write the month as a word/);
+  assert.equal(watchOf("Vote on 1/18/2027", "Vote on 1/18/2027"), null);
+  // Nothing happens in the year of a guide.
+  for (const watch of ["FY2027 guide is $50M", "2027 revenue guide of $50M", "Guidance for 2027 is $50M"]) assert.match(String(watchOf(watch, watch)), /names a figure there/, watch);
+});
+
+test("dated line: a fiscal year, \"year-end\" and \"next quarter\" are dates like any other", () => {
+  const w = (headline, watch, text = watch) => String(watchOf(text, watch, { headline }));
+  for (const [headline, watch] of [["TST to start service in fiscal 2028", "Service starts in fiscal 2028"], ["TST to close pump sale by year-end", "Closing expected by December 31, 2026"], ["TST to close pump sale by the end of the year", "Closing expected by December 31, 2026"],
+    ["TST to close pump sale next year", "Closing expected in 2027"], ["TST to close pump sale next quarter", "Closing expected in Q1 2027"], ["TST to close pump sale next month", "Closing expected in January 2027"], ["TST faces March hearing", "Hearing in March 2027"]]) assert.match(w(headline, watch), /headline already gives the date/, headline);
+  for (const headline of ["TST raises fiscal 2027 guide", "TST guides to $50M for fiscal 2027", "TST shares fall 20% this year"]) assert.equal(w(headline, "Plant opens in 2027"), "null", headline);
+  for (const text of ["It should close by December 31, 2026.", "It should close by the end of 2026.", "It should close before year-end."]) assert.equal(w("News", "Closing expected by year-end", text), "null", text);
+  assert.match(w("News", "Closing expected by year-end", "It should close soon."), /by year-end is not in the printed sources/);
+  assert.equal(w("News", "Opens next quarter", "It opens in Q1 2027."), "null");
+  for (const [line, watch] of [["Service starts in fiscal 2028.", "Service starts in fiscal 2028"], ["The deal should close by year-end.", "Closing expected by December 31, 2026"], ["It closes by December 31, 2026.", "Closing expected by year-end"], ["The March hearing decides it.", "Hearing in March 2027"], ["It ships next year.", "Ships in 2027"], ["The May vote counts.", "Vote in May 2027"]]) {
+    const printed = { text: `${line} ${watch}.`, headline: "News", size: "", dates: [DAY] };
+    assert.equal(checkWatch({ watch, printed }), null, watch);
+    assert.match(String(checkLine({ line, printed, watch })), /your dated line already gives/, line);
+  }
+  // In a line of its own such words are no figure to look up, and "may" and "march" stay verbs.
+  ok("Sales may march on next year, or by year-end.");
 });
 
 test("dated line: a date the headline holds is refused in any spelling, and a more exact one is not", () => {
@@ -364,6 +420,30 @@ test("text: a title that comes back only in the footer does not start the text t
   assert.equal(of(`A new hall for port crews ${article.replace(/\n/g, " ")} ${footer.replace(/\n/g, " ")}`).text.includes("hall 1 "), true, "on one line too");
   // The title above its article still drops what stands before it.
   assert.equal(of(`Another story in short: a made-up port buys two cranes and will use them from next year on.\n${title}\n${article}`).text, `${title}\n${article}`);
+});
+
+test("text: a title among other stories, before or after the article, and a short article under a long list", () => {
+  const title = "Test Drones opens second plant in Ohio", of = (parts, sep) => documentText({ source_kind: "page", body: parts.join(sep), parts_json: "{}", truncated: 0 }, title);
+  const article = (n) => Array.from({ length: n }, (_, k) => `The maker said on Friday that hall ${k + 1} will build small drones for port crews and hire local staff.`);
+  const others = (n) => Array.from({ length: n }, (_, k) => `Another made-up story number ${k + 1} tells of a port that buys two cranes and will use them from next year on.`);
+  for (const sep of ["\n", " "]) for (const [a, b] of [[4, 6], [8, 9]]) {
+    for (const head of [["Most read"], ["Related stories"], []]) {
+      const got = of(["A new hall for port crews", ...article(a), ...head, title, ...others(b)], sep);
+      assert.ok(got.text.startsWith("A new hall for port crews") && got.text.includes(`hall ${a} `), `${head} ${a}`);
+    }
+    for (const head of [["Latest news"], []]) assert.equal(of([...head, ...others(b), title, ...article(3)], sep).text, [title, ...article(3)].join(sep));
+  }
+});
+
+test("text: news that uses a legal page's phrase stays, and the legal sentence goes", () => {
+  const news = "Test Drones opens a second plant in Ohio with 120 jobs. ".repeat(6).trim();
+  const of = (s, kind) => documentText({ source_kind: kind, body: `${news}\n${s}\n${news}`, parts_json: "{}", truncated: 0 }, "Another title entirely").text;
+  for (const kind of ["page", "sec"]) {
+    for (const s of ["The memorandum does not constitute an offer and lapses on May 1, 2027.", "The maker undertakes no obligation to buy the 40 drones until the port signs.", "The words such as \"drone\" are banned in ads from May 2027.", "Test results differ materially from the first flight in March.",
+      "The report, discussed in the Risk Factors section, says demand fell.", "The port faces risks and uncertainties over tariffs from May 2027.", "The seller gave no representations or warranties on the 40 drones."]) assert.equal(of(s, kind), `${news}\n${s}\n${news}`, s);
+    for (const s of ["This press release does not constitute an offer to sell or the solicitation of an offer to buy any securities.", "The Company undertakes no obligation to publicly update or revise any statement.", "Actual results may differ materially from those we expect.", "These statements involve known and unknown risks and uncertainties.",
+      "Words such as \u201cexpects\u201d and \u201cbelieves\u201d identify them.", "They can be identified by words such as", "These and other risks are described in the \u201cRisk Factors\u201d section of our annual report.", "We make no representation or warranty as to accuracy."]) assert.equal(of(s, kind), `${news}\n${news}`, s);
+  }
 });
 
 const sheet = (body) => ({ TST: `---\nticker: TST\nas_of: 2026-11-18\n${body}\n---\n\n# TST\n` });

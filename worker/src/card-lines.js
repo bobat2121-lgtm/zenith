@@ -233,16 +233,24 @@ export async function submitLines(env, body, { now = Date.now() } = {}) {
     if (printed.refused?.line === line && (printed.refused.watch ?? null) === watch) { no(`${printed.refused.why}. Rewrite it once`); continue; }
     const badWatch = watch ? checkWatch({ watch, printed }) : null;
     const bad = fixed ? null : checkLine({ line, printed, names: printed.names, cut: printed.cut, watch: badWatch ? null : watch });
-    if (bad) {
-      const why = badWatch ? `${bad}; and its dated line: ${badWatch}` : bad;
-      const final = row.tries + 1 >= MAX_TRIES;
-      writes.push({ row, state: final ? "refused" : "claimed", tries: row.tries + 1, printed: JSON.stringify({ ...JSON.parse(row.printed_json), refused: { line, watch, why } }), out: () => no(final ? `${why}. Refused twice: the card keeps today's line` : `${why}. Rewrite it once`, final) });
+    // The writer took the date out of the line for the dated line, so a refused dated line gets the one rewrite too. The
+    // line itself is kept: the second time it is stored without a dated line, also when what came instead is refused.
+    const final = row.tries + 1 >= MAX_TRIES, before = printed.refused;
+    const lost = () => no("left this claim before the write; nothing was changed", true);
+    if (bad && final && before?.good) {
+      const left = `${bad}. The line sent before it is kept, without a dated line`;
+      writes.push({ row, state: "line", tries: row.tries + 1, line: before.line, source: sourceOf(before.line, printed), out: () => results.push({ ...at, state: "line", watch_left_out: left }), lost });
+      continue;
+    }
+    if (bad || (badWatch && !final)) {
+      const why = !bad ? `the line is good, but not its dated line: ${badWatch}. Put the dated line right, or send none and keep the date in the line` : badWatch ? `${bad}; and its dated line: ${badWatch}` : bad;
+      writes.push({ row, state: final ? "refused" : "claimed", tries: row.tries + 1, printed: JSON.stringify({ ...JSON.parse(row.printed_json), refused: { line, watch, why, ...(bad ? {} : { good: true }) } }), out: () => no(final ? `${why}. Refused twice: the card keeps today's line` : `${why}. Rewrite it once`, final) });
       continue;
     }
     // The state is what was on file, whichever of the two answers came.
     const state = !fixed ? "line" : printed.text ? "nothing" : "no_text";
     writes.push({ row, state, tries: row.tries, line: fixed ? null : line, watch: badWatch ? null : watch, source: fixed ? null : sourceOf(line, printed),
-      out: () => results.push({ ...at, state, ...(badWatch ? { watch_left_out: badWatch } : {}) }), lost: () => no("left this claim before the write; nothing was changed", true) });
+      out: () => results.push({ ...at, state, ...(badWatch ? { watch_left_out: badWatch } : {}) }), lost });
   }
   const stmts = writes.map(({ row, state, tries, line, watch, source, printed }) => env.DB.prepare(`UPDATE card_lines SET state = ?1, tries = ?2, line = ?3, watch = ?4, source = ?5, written_at = ?6,
       printed_json = CASE WHEN ?1 = 'claimed' THEN ?11 END
