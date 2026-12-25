@@ -753,6 +753,11 @@ test("LC-8: GET /v1/ledger: shape and fixed labels; worst status of the newest d
   assert.deepEqual(b.tiles.map((t) => t.id), C.CHECKS);
   for (const t of b.tiles) assert.deepEqual(Object.keys(t), ["id", "label", "status", "value", "expect"], "no detail for the app token");
   assert.equal(b.tiles.find((t) => t.id === "seal").label, "Grades and labels are sealed");
+  // PAST_GRADES: the tile that checks the past grades on such a day is named after them.
+  const raiseTile = async () => (await send(env, "GET", "/v1/ledger", { role: "app" })).json.tiles.find((t) => t.id === "raise_shown").label;
+  assert.match(await raiseTile(), /^Raises shown/);
+  putRow(env, today, "raise_shown", "ok", { value: 0, expect: 0, detail: { past_grades: 1 } });
+  assert.match(await raiseTile(), /^Past grades shown/);
   assert.deepEqual(b.valve.coverage, { floor: 70, untuned: 3, shown: 2, removed_other: 0, base: { shown_expected: 3, held: 1 } }, "counts only");
   assert.deepEqual(b.runs, { coverage: { runs: 1, accepted: 3 }, aux: {}, reads: { recent: { n: 2, chars: 40 } }, chars_per_grade: 900 });
   assert.deepEqual(b.history, [{ day: today, status: "warn" }, { day: before, status: "ok" }]);

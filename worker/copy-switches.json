@@ -78,6 +78,7 @@
   {"name": "OPS_TOKEN", "kind": "secret", "owner_default": null, "copy_value": "made"},
   {"name": "OWNER_GRADES", "kind": "var", "owner_default": "off", "copy_value": null},
   {"name": "OWNER_NUMBER", "kind": "var", "owner_default": "off", "copy_value": "reach"},
+  {"name": "PAST_GRADES", "kind": "var", "owner_default": "off", "copy_value": "off"},
   {"name": "PORTAL_MODE", "kind": "var", "owner_default": null, "copy_value": null},
   {"name": "PORTAL_PUBLIC", "kind": "var", "owner_default": "on", "copy_value": null},
   {"name": "PORTAL_SESSION_EPOCH", "kind": "secret", "owner_default": null, "copy_value": null},

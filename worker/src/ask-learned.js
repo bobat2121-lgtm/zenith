@@ -8,7 +8,7 @@
 //   headline   the grader read its headline only
 //   filing     to be filed by the next tick              card       changed or removed on the article's card since
 //   used       filed, and the label route lists it       range      filed, and the route does not list it: the two agree
-//   over       filed more than 30 days ago, so the route lists it no more
+//   over       filed more than 30 days ago, so the route lists it no more (never with PAST_GRADES on: every grade counts)
 // With ASK_EXAMPLES at file the codes are the same, but what is not filed is no example either: portal-ask.js words it so.
 // With ASK_EXAMPLES off only newer, card and what became of a filed grade are said, because they stay true; the rest is later.
 // copy: the grade counts on the earlier article this one is a copy of. trial: the grade-number trial (OWNER_NUMBER alternate) is
@@ -19,6 +19,7 @@ import { ownerNumberMode } from "./owner-number.js";
 import { labelFor, ownerGradesOn, storedOwnerLabel } from "./owner-grades.js";
 import { andLive, inForceIds, labelRemoveOn } from "./label-live.js";
 import { examplesOn, filesOn } from "./ask-mode.js";
+import { pastGradesOn, lessonGapOf } from "./past-grades.js"; // PAST_GRADES: a filed grade counts with no end date, from the score the analyst saw
 
 const DAY = 86_400_000;
 export const OLD_DAYS = 21, USED_DAYS = 30;
@@ -80,7 +81,7 @@ export const speaker = (about) => about.find((x) => !x.cancelled_at && x.want_sc
 export async function learnedOf(env, r, on, now, about) {
   const db = env.DB, mine = r.want_score ?? null, copy = Boolean(on) && on.item_id !== r.item_id;
   if (mine === null && !r.why && !r.grade_why) return { code: "none" };
-  const mode = ownerNumberMode(env), files = filesOn(env), saved = (code) => ({ code: files ? code : "later" });
+  const past = pastGradesOn(env), mode = past ? "on" : ownerNumberMode(env), files = filesOn(env), saved = (code) => ({ code: files ? code : "later" });
   if (mine === null) return { code: examplesOn(env) ? "reasons" : "later" };
   if (!ownerGradesOn(env)) return saved("off");
   if (!on) return saved("wait");
@@ -89,10 +90,11 @@ export async function learnedOf(env, r, on, now, about) {
   if (r.label_id) {
     const l = await db.prepare(LABEL_SQL[r.pipeline](labelRemoveOn(env))).bind(r.label_id).first();
     if (l) {
-      const at = { score: l.current_score, copy: l.item_id !== r.item_id };
+      const score = past ? l.graded_score ?? l.current_score : l.current_score, at = { score, copy: l.item_id !== r.item_id };
+      const listed = past ? lessonGapOf({ label: l.label, owner_score: l.owner_score, seen: l.graded_score, now_score: l.current_score }) != null : isListed(l, mode);
       if (!l.live) return { code: "card", ...at };
-      if (now - Date.parse(l.created_at) > USED_DAYS * DAY) return { code: "over", ...at };
-      return { code: l.current_score == null ? "no_score" : isListed(l, mode) ? "used" : "range", ...at, near: mode === "on" };
+      if (!past && now - Date.parse(l.created_at) > USED_DAYS * DAY) return { code: "over", ...at };
+      return { code: score == null ? "no_score" : listed ? "used" : "range", ...at, near: mode === "on" };
     }
   }
   if (on.band === "covered" && r.state === "queued") return saved("wait"); // on its way to that company's page, and graded there

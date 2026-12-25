@@ -53,6 +53,7 @@ import { settleAsk } from "./ask.js"; // ASK
 import { withExamples } from "./ask-examples.js"; // ASK_EXAMPLES
 import { ownerGradesOn, hasOwnerScore, parseOwnerScore, storedOwnerLabel, ownerLiftOf, overOwnerBudget, ownerFloorSql } from "./owner-grades.js";
 import { lessonsBlock, numberGap, isNumberLesson } from "./owner-number.js"; // OWNER_NUMBER: the owner's number on the auxiliary lessons
+import { servedOf, lockRaw, checkLocked, flagLock, againRow, emptyLabels, MISSING_NUMBER } from "./past-grades.js"; // PAST_GRADES: the lock and the second grading
 
 export const AUX_BACKFILL_DAYS = 14;
 export const AUX_MAX_CLAIM = 40;
@@ -483,6 +484,7 @@ export const AUX_CLAIM_COVERAGE_SQL = `SELECT a.id AS item_id, c.state, c.skip_r
        (c.state = 'skipped' AND c.skip_reason = 'not_named' AND COALESCE(ag.flags, '') LIKE '%"carried:%') AS moved
   FROM aux_items a JOIN items c ON c.nm_rowid = a.nm_rowid LEFT JOIN grades g ON g.id = c.grade_id LEFT JOIN aux_grades ag ON ag.id = a.grade_id
  WHERE a.claim_id = ?1`;
+const AUX_AGAIN_COVERAGE_SQL = AUX_CLAIM_COVERAGE_SQL.replace("a.claim_id = ?1", "a.id IN (SELECT value FROM json_each(?1))");
 // Phase 5 (wide net): claimable rows of wide-net sources (records.js
 // isWideNetSource, keyed on the catalog flags) come after every other claimable
 // row, in the claim and in the answer. Only when the probe finds one: a queue
@@ -567,16 +569,7 @@ export async function auxClaim(env, body) {
     .bind(old, claimId).all()).results || [];
   // AUX_TEXT_SHOW=1: a row without feed text shows its page text (cut to 2,500
   // while TEXT_BUDGETS is legacy); the page_* keys never reach the payload.
-  if (show) {
-    for (const it of items) {
-      if (it.excerpt == null && it.page_excerpt) {
-        it.excerpt = classBudgets(env) ? it.page_excerpt : pickText(it.page_excerpt, EXCERPT_CHARS, LEAD_CHARS);
-        it.excerpt_status = it.page_status;
-      }
-      delete it.page_excerpt;
-      delete it.page_status;
-    }
-  }
+  if (show) showPageText(env, items);
   // Phase 2 (claim text budget): with max_chars, keep items in CLAIM_ORDER (the
   // SELECT's order) while their excerpts (+200 a frame) fit, always at least one;
   // the rest go back to the queue with the attempt refunded. No added read.
@@ -601,6 +594,39 @@ export async function auxClaim(env, body) {
     trimmed = left.length;
     items = items.slice(0, kept);
   }
+  await dressAux(env, items, now, claimId);
+  const pending = show
+    ? await env.DB.prepare(`SELECT COUNT(*) AS n FROM aux_items WHERE state IN ('pending','claimed') AND NOT ${HELD_SQL()} AND NOT ${textHoldSql("", "?1")}`).bind(holdFrom).first()
+    : await env.DB.prepare(`SELECT COUNT(*) AS n FROM aux_items WHERE state IN ('pending','claimed') AND NOT ${HELD_SQL()}`).first();
+  return { claim_id: claimId, run_id: runId, lease_minutes: LEASE_MINUTES, rubric_version: AUX_RUBRIC_VERSION, items,
+    remaining: Math.max(0, (pending?.n || 0) - items.length), trimmed };
+}
+
+function showPageText(env, items) {
+  for (const it of items) {
+    if (it.excerpt == null && it.page_excerpt) {
+      it.excerpt = classBudgets(env) ? it.page_excerpt : pickText(it.page_excerpt, EXCERPT_CHARS, LEAD_CHARS);
+      it.excerpt_status = it.page_status;
+    }
+    delete it.page_excerpt;
+    delete it.page_status;
+  }
+}
+
+// The stories of a second grading (again-grades.js), each as a claim prints it, but never with an earlier grade.
+export async function auxAgainItems(env, ids, now = nowIso()) {
+  const show = auxTextShown(env);
+  const items = (await env.DB.prepare(`SELECT ${CLAIM_COLS}${show ? ", i.page_excerpt, i.page_status" : ""} FROM aux_items i WHERE i.id IN (SELECT value FROM json_each(?1))`)
+    .bind(JSON.stringify(ids)).all()).results || [];
+  if (show) showPageText(env, items);
+  await dressAux(env, items, now, null);
+  for (const it of items) delete it.prior_grade;
+  return items;
+}
+
+// What every claimed item carries beside its row. claimId null: the items are not of a claim, so they are named.
+async function dressAux(env, items, now, claimId) {
+  const named = routeNamedOn(env);
   // Timeliness is measured from first sighting, never from grading time.
   for (const it of items) {
     it.seen_after_days = sightingAgeDays(it.published, it.first_seen);
@@ -614,7 +640,8 @@ export async function auxClaim(env, body) {
   // ROLE, the Coverage grade a moved row carried (prior_grade), and, with no Coverage copy, the covered companies the
   // whole text names (body_names: a candidate for names:<T>, never a promotion by itself). Off: no field, no read.
   if (named && items.length) {
-    const cov = new Map(((await env.DB.prepare(AUX_CLAIM_COVERAGE_SQL).bind(claimId).all()).results || []).map((r) => [r.item_id, r]));
+    const cov = new Map(((await (claimId ? env.DB.prepare(AUX_CLAIM_COVERAGE_SQL).bind(claimId)
+      : env.DB.prepare(AUX_AGAIN_COVERAGE_SQL).bind(JSON.stringify(items.map((it) => it.item_id)))).all()).results || []).map((r) => [r.item_id, r]));
     const sheeted = Object.keys(MATCH);
     for (const it of items) {
       const c = cov.get(it.item_id);
@@ -626,11 +653,6 @@ export async function auxClaim(env, body) {
     }
   }
   if (cutOn(env, "aux")) await attachCut(env, "aux", items, { now }); // CLAIM_CUT: what the excerpt left out
-  const pending = show
-    ? await env.DB.prepare(`SELECT COUNT(*) AS n FROM aux_items WHERE state IN ('pending','claimed') AND NOT ${HELD_SQL()} AND NOT ${textHoldSql("", "?1")}`).bind(holdFrom).first()
-    : await env.DB.prepare(`SELECT COUNT(*) AS n FROM aux_items WHERE state IN ('pending','claimed') AND NOT ${HELD_SQL()}`).first();
-  return { claim_id: claimId, run_id: runId, lease_minutes: LEASE_MINUTES, rubric_version: AUX_RUBRIC_VERSION, items,
-    remaining: Math.max(0, (pending?.n || 0) - items.length), trimmed };
 }
 
 // --- Grades -----------------------------------------------------------------
@@ -767,6 +789,45 @@ export function normalizeAuxGrade(raw, { covered = COVERED.tickers, dupExists = 
   };
 }
 
+// The item columns the checks below need (submitAuxGrades and the second grading).
+const AUX_CHECK_SQL = `SELECT i.id, i.state, i.claim_id, i.url, i.title, i.published, i.nm_first_seen, i.nm_rowid, i.grade_id AS cur_grade_id, cg.score AS cur_score, cg.band AS cur_band, cg.flags AS cur_flags
+         FROM aux_items i LEFT JOIN aux_grades cg ON cg.id = i.grade_id WHERE i.id IN`;
+// One second grade (again-grades.js) through the same checks, floors and caps, without the lock.
+export async function auxAgainCheck(env, raws) {
+  const ids = [...new Set(raws.flatMap((g) => [auxItemId(g?.item_id), auxItemId(g?.dup_of)]).filter((x) => x != null))];
+  const items = new Map(((await env.DB.prepare(`${AUX_CHECK_SQL} (SELECT value FROM json_each(?1))`).bind(JSON.stringify(ids)).all()).results || []).map((r) => [r.id, r]));
+  const named = routeNamedOn(env);
+  return (raw) => {
+    const item = items.get(auxItemId(raw?.item_id));
+    const res = normalizeAuxGrade(raw, { covered: COVERED.tickers, dupExists: (id) => items.has(id), named, item });
+    if (res.ok && item) auxStoredScore(res.grade, item);
+    return res;
+  };
+}
+// The floor and the cap after the checks, on the grade itself. Returns whether the item's current grade carries its Coverage grade.
+function auxStoredScore(g, item) {
+  // ROUTE_NAMED: raise-only on a moved row. An item whose current grade carries its Coverage grade (flag carried:<id>)
+  // keeps that score and band when the regrade scores it lower, flagged floor:carried; entity, why and reads_through
+  // are the regrade's. A duplicate or covered regrade (no score) is left as graded.
+  const curFlags = (() => { try { return JSON.parse(item.cur_flags || "[]"); } catch { return []; } })();
+  const carriedCur = curFlags.some((f) => String(f).startsWith("carried:")) && item.cur_score != null;
+  if (carriedCur && g.score != null && g.score < item.cur_score) {
+    Object.assign(g, { score: item.cur_score, band: item.cur_band, flags: JSON.stringify([...new Set([...JSON.parse(g.flags), "floor:carried"])]) });
+  }
+  // Phase 0 gates (e): an undated item is never a Lead. The grader's band is
+  // accepted as written and stored capped (89, digest) with the flag.
+  if (g.score != null) {
+    const flags = JSON.parse(g.flags);
+    const capped = capUndated(g.score, item.published, flags);
+    if (capped !== g.score) Object.assign(g, { score: capped, band: bandFor(capped), flags: JSON.stringify([...new Set(flags)]) });
+  }
+  return carriedCur;
+}
+export const AUX_GRADE_COLS = `item_id, run_id, entity, covered_ticker, score, band, event_type, why, reads_through, flags, confidence, read_source,
+         dup_of, rubric_version, model, graded_at`;
+export const auxGradeValues = (id, runId, g, version, model, now) => [id, runId, g.entity, g.covered_ticker, g.score, g.band, g.event_type, g.why, g.reads_through, g.flags,
+  g.confidence, g.read_source, g.dup_of, version, model, now];
+
 // Stores grades for claimed items. A grade is kept once per (item, run): a
 // resubmitted file reports it as already accepted. The grader may grade only
 // items its claim holds; admin may grade any item without a claim.
@@ -784,8 +845,7 @@ export async function submitAuxGrades(env, body, role) {
   for (const part of chunk(ids)) {
     const ph = part.map(() => "?").join(",");
     for (const r of (await env.DB.prepare(
-      `SELECT i.id, i.state, i.claim_id, i.url, i.title, i.published, i.nm_first_seen, i.nm_rowid, i.grade_id AS cur_grade_id, cg.score AS cur_score, cg.band AS cur_band, cg.flags AS cur_flags
-         FROM aux_items i LEFT JOIN aux_grades cg ON cg.id = i.grade_id WHERE i.id IN (${ph})`,
+      `${AUX_CHECK_SQL} (${ph})`,
     ).bind(...part).all()).results || []) items.set(r.id, r);
     for (const r of (await env.DB.prepare(`SELECT item_id FROM aux_grades WHERE run_id = ? AND item_id IN (${ph})`).bind(runId, ...part).all()).results || []) {
       already.add(r.item_id);
@@ -800,27 +860,16 @@ export async function submitAuxGrades(env, body, role) {
   // ROUTE_NAMED (switch on): a grade naming a covered company promotes its Coverage stub (promoteStatement).
   const named = routeNamedOn(env);
   const promotions = [];
+  const served = await servedOf(env, "aux", body); // PAST_GRADES: null, and no statement, unless this claim carried past grades
   for (const raw of body.grades) {
-    const res = normalizeAuxGrade(raw, { covered: COVERED.tickers, dupExists: (id) => items.has(id), named, item: items.get(auxItemId(raw?.item_id)) });
+    const lock = served && lockRaw(raw, served, auxItemId(raw?.item_id));
+    const res = checkLocked(lock, raw, (r) => normalizeAuxGrade(r, { covered: COVERED.tickers, dupExists: (id) => items.has(id), named, item: items.get(auxItemId(r?.item_id)) }));
     if (!res.ok) { rejected.push({ item_id: raw?.item_id ?? null, error: res.error }); continue; }
     const g = res.grade;
     const item = items.get(g.item_id);
     if (!item) { rejected.push({ item_id: raw.item_id, error: `unknown item_id ${g.item_id}: not an auxiliary item` }); continue; }
-    // ROUTE_NAMED: raise-only on a moved row. An item whose current grade carries its Coverage grade (flag carried:<id>)
-    // keeps that score and band when the regrade scores it lower, flagged floor:carried; entity, why and reads_through
-    // are the regrade's. A duplicate or covered regrade (no score) is left as graded.
-    const curFlags = (() => { try { return JSON.parse(item.cur_flags || "[]"); } catch { return []; } })();
-    const carriedCur = curFlags.some((f) => String(f).startsWith("carried:")) && item.cur_score != null;
-    if (carriedCur && g.score != null && g.score < item.cur_score) {
-      Object.assign(g, { score: item.cur_score, band: item.cur_band, flags: JSON.stringify([...new Set([...JSON.parse(g.flags), "floor:carried"])]) });
-    }
-    // Phase 0 gates (e): an undated item is never a Lead. The grader's band is
-    // accepted as written and stored capped (89, digest) with the flag.
-    if (g.score != null) {
-      const flags = JSON.parse(g.flags);
-      const capped = capUndated(g.score, item.published, flags);
-      if (capped !== g.score) Object.assign(g, { score: capped, band: bandFor(capped), flags: JSON.stringify([...new Set(flags)]) });
-    }
+    const carriedCur = auxStoredScore(g, item);
+    flagLock(lock, g);
     // Idempotent: a resubmitted file never stores the same grade twice.
     if (already.has(item.id)) { skipped.push({ item_id: raw.item_id, note: "already accepted in this run" }); continue; }
     if (role !== "admin" && !(claimId && item.claim_id === claimId)) {
@@ -829,11 +878,9 @@ export async function submitAuxGrades(env, body, role) {
     }
     already.add(item.id);
     stmts.push(env.DB.prepare(
-      `INSERT INTO aux_grades (item_id, run_id, entity, covered_ticker, score, band, event_type, why, reads_through, flags, confidence, read_source,
-         dup_of, rubric_version, model, graded_at)
+      `INSERT INTO aux_grades (${AUX_GRADE_COLS})
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (item_id, run_id) DO NOTHING`,
-    ).bind(item.id, runId, g.entity, g.covered_ticker, g.score, g.band, g.event_type, g.why, g.reads_through, g.flags, g.confidence, g.read_source,
-      g.dup_of, rubricVersion, model, now));
+    ).bind(...auxGradeValues(item.id, runId, g, rubricVersion, model, now)));
     stmts.push(env.DB.prepare(
       "UPDATE aux_items SET state='graded', grade_id=(SELECT id FROM aux_grades WHERE item_id=?1 AND run_id=?2), claim_id=NULL, claimed_until=NULL WHERE id=?1",
     ).bind(item.id, runId));
@@ -845,6 +892,11 @@ export async function submitAuxGrades(env, body, role) {
       ).bind(g.headline, g.headline_tag, now, item.id));
     }
     accepted.push({ item_id: raw.item_id, entity: g.entity, score: g.score, band: g.band });
+    if (lock) {
+      if (lock.missing) warnings.push({ item_id: raw.item_id, warning: MISSING_NUMBER });
+      const again = againRow(env, "aux", lock, { itemId: item.id, runId, claimId, stored: g.score, now });
+      if (again) stmts.push(again);
+    }
     if (named) {
       const promote = g.covered_ticker ? [g.covered_ticker]
         : JSON.parse(g.flags).filter((f) => f.startsWith("names:")).map((f) => f.slice(6).trim().toUpperCase());
@@ -996,7 +1048,7 @@ export async function auxLabels(env, url, arm = null, who = null) {
   }
   out.sort((a, b) => Math.abs(b.gap) - Math.abs(a.gap) || b.feedback_id - a.feedback_id);
   const shown = out.slice(0, limit), body = { days, total: out.length, labels: shown };
-  return json(await withExamples(env, "aux", arm ? { ...body, lessons: lessonsBlock(arm) } : body, { arm, rows: shown, runId: q.get("run_id"), who }));
+  return json(emptyLabels(env, url, await withExamples(env, "aux", arm ? { ...body, lessons: lessonsBlock(arm) } : body, { arm, rows: shown, runId: q.get("run_id"), who })));
 }
 
 // --- App --------------------------------------------------------------------
