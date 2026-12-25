@@ -56,6 +56,8 @@ test("MS-1: the address and the reason", () => {
     // Two sentences without the space between them are none.
     [`Forty robots.And/or cranes ${A}`, A, "Forty robots.And/or cranes"],
     [`Forty robots.and/or cranes ${A}`, A, "Forty robots.and/or cranes"],
+    [`Theirs vs.it/that ${A}`, A, "Theirs vs.it/that"],
+    [`example.com/story or ${B}/x`, `${B}/x`, "example.com/story or"],
     [`See https://example.com/wiki/Crane_(machine), a first`, "https://example.com/wiki/Crane_(machine)", "See, a first"],
     [`From https://example.com, see ${B}`, B, "From https://example.com, see"],
     ["From https://example.com", "https://example.com", "From"],
@@ -129,6 +131,12 @@ test("MS-5: under the plus", async () => {
   const para = "The made-up port said on Tuesday that it will take the first ten cranes in the spring.", p = world();
   await miss(p, { message: `${WHY} ${LINK}`, input: para });
   assert.deepEqual([rows(p)[0].title, added(p)[0].title, rows(p)[0].why], [TITLE, TITLE, WHY]);
+  // Also when a short link leads on to it: the page is dated, as an article is. One that is not dated is no article (a removed story's list).
+  const SHORT = "https://go.example.org/s/9";
+  for (const [published, title] of [["2026-03-17T10:00:00Z", TITLE], ["", para]]) {
+    const w = world(); await miss(w, { message: `${WHY} ${SHORT}`, input: para }, { net: web({ [SHORT]: { to: LINK }, [LINK]: page({ og: TITLE, published, body: `<p>${WORDS.repeat(8)}</p>` }) }) });
+    assert.deepEqual([added(w)[0].title, rows(w)[0].text_origin], [title, title === TITLE ? "page" : "headline"], published);
+  }
   // Nothing there is lost: a second link, a word or two, the link of a text. No event holds any of it.
   const OTHER = "https://other.example.org/older-story";
   for (const [input, kept, more] of [[OTHER, OTHER, {}], ["Crane deal", "Crane deal", {}], [`${TEXT}\n${OTHER}`, OTHER, { text: true }]]) {

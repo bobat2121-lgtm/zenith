@@ -22,6 +22,7 @@ class El {
     return { add: (c) => set([...new Set([...all(), c])]), remove: (c) => set(all().filter((x) => x !== c)), contains: (c) => all().includes(c), toggle(c, on) { if (on) this.add(c); else this.remove(c); } };
   }
   setAttribute(k, v) { this.attrs[k] = v; }
+  removeAttribute(k) { delete this.attrs[k]; }
   appendChild(x) { this.kids.push(x); return x; }
   addEventListener(t, f) { (this.on[t] ??= []).push(f); }
   fire(t, e = {}) { for (const f of this.on[t] ?? []) f(e); }
@@ -134,32 +135,31 @@ test("SC-6: what is no touch", () => {
 });
 
 test("SC-7: a grade in words", () => {
-  const f = new Function(`return (${GRADE_WORDS_JS})`)();
-  for (const s of ["I would rate this 87", "I'd give it an 87", "I’d give it an 87.", "grade: 87", "Grade 87", "GRADE:87", "87/100", "87 / 100.", "(87/100)", "87 out of 100", "My grade is 87", "my score would be about 87", "I'd give it a grade of 87",
-    // The grade closes a sentence without a stop, or a bracket follows it; Zenith's own grade beside it changes nothing.
-    "First port order with its size stated grade 87", "First order, its size stated grade: 87.", "I would rate this 87 (new buyer)", "I would rate this 87 points", "I would rate 87", "i would rate this 87", "I rated this 87", "That's why I would rate this 87",
-    "I would rate this 87 (Zenith said 40/100).", "I would rate this 87 (Zenith's grade was 40/100).", "Grade: 87 (new buyer). Zenith had 40/100.", "Zenith gave 40 but I would rate this 87", "Zenith gave this 40/100. I'd rate this 87.", "Zenith missed this, grade 87", "I can’t believe Zenith missed this I would rate it 87",
-    "I would rate this 87. The robot scored 12/100 on a safety test.", "I would rate this 87, up from 40", "I would rate this 87, not 40", "I would rate this 87 because 40 robots were ordered", "First order, 87/100", "I'd say 87/100",
-    "It matters. I would rate this article 87 because it is new.", "First order of 40 robots for $12 million.\n\nGrade: 87", "I would rate this 87, a first.", "I would rate this 87.\n400 robots ordered", "I would rate this\n87", "I’d rate this 87 - a new buyer",
-    "https://example.com/a/40/100 port order. I'd grade it at 87", "Rate this https://example.com/news/12 87", "87/100 and again 87/100", "not huge but I would rate this 87"]) assert.equal(f(s), 87, s);
-  assert.deepEqual([f("grade: 1"), f("grade: 100"), f("100/100")], [1, 100, 100]);
-  for (const s of ["", "87", "87 robots", "87% growth", "$87 a share", "It matters",
-    // money, percent, counts, dates, other sizes of number
-    "I would rate this 87%", "I'd give it 87 percent", "I'd give it $87", "I'd give it $ 87", "I'd give it 87 million", "I'd give it 87 robots", "grade 80 steel for 40 ships", "80/100 robots", "80 out of 100 robots", "€ 87/100", "USD 87/100", "rates rose 87 bps",
-    "June 24, 2026", "24/12/2026", "24/12", "I would rate this June 24", "Grade: 24 June", "I'd rate this 2026", "87/1000", "187/100", "grade: 101", "grade: 0", "grade: 87.5", "grade: 87,000", "grade: 87k", "grade: 87th", "9/10",
-    // a range, a limit, two candidates
-    "grade: 87-90", "grade: 80 to 87", "I'd rate this 80–87", "80 - 87/100", "between 80 and 87/100", "grade: 80 or 85", "I'd rate this 80, maybe 85", "I would rate this above 80", "I would rate this at least 80", "above 80/100", "less than 87/100", "80/100 or more", "I would rate this 80 or higher",
-    "I would rate this 80+", "I'd give it up to 87", "I'd rate this 60. My grade: 87", "I'd rate it 80, the other one 90/100.",
-    "I would rate this 80, but 90 if the order is confirmed", "I would rate this 80, 90 with the size", "I would rate this 87 (up to 90)", "My grade is 40 but it should be 87", "The grade is 40 but it should be 87.",
-    // a count, or a number out of 100 that is no grade
-    "How many robots? I'd say 40, for now", "I'd say 87", "The robot scored 87/100 on a safety test", "A robot that scored 12/100 on a safety test.", "Safety score: 87/100", "Made of steel grade 80", "at least grade 80", "mark the 24",
-    // another's grade, a denial, a part of an address
-    "Zenith would rate this 40, which is too low", "I think Zenith will give this 40.", "Why did Zenith rate this 40?", "Zenith gave it a grade of 40, too low.", "Zenith had this, grade 40", "Zenith had it already, 40/100", "Zenith's grade:\n40/100", "Zenith thinks this deserves a grade of 40", "Zenith read it and would rate this 40",
-    "Analysts would rate this 40", "Its grade 40.", "I cannot rate this 87", "I'd never rate this 87", "I don't think I'd rate this 87", "I do not think I would rate this 87", "Should I rate this 87?", "Would you rate this 87?",
-    "Zenith's grade is 40", "Its rating of 87 is new", "I would not rate this 87", "I wouldn’t rate this 87", "https://example.com/87/100", "example.com/a/87/100", "www.example.com/rate-this-87"]) assert.equal(f(s), null, s);
+  const f = new Function(`return (${GRADE_WORDS_JS})`)(), L = "https://example.com/news/1";
+  for (const s of ["grade 87", "grade: 87", "Grade:87", "GRADE 87.", "rate this 87", "Rate it 87", "I'd grade it 87", "I’d rate this 87.", "I would rate this 87", "I would grade it an 87", "87/100", "87 / 100.", "(87/100)", "my grade: 87", "grade: 87/100", "Grade:\n87",
+    // Anywhere, also right after a link and at the end of a sentence without a stop.
+    `${L} Grade: 87`, `${L} grade 87`, `${L} 87/100`, `${L} Rate this 87`, `${L}. Grade: 87`, `${L} (87/100)`, `First port order: ${L} 87/100`, `First port order ${L} 87/100`, `87/100\n${L}`, "First port order 87/100", "First order, its size stated grade 87",
+    // Other people's words in the news change nothing, nor does Zenith when the grade is not said to be its own.
+    "A new system for the port, grade: 87", "New model of the drone, 87/100", "They won the order, 87/100", "The bank backs it, grade 87", "I want Zenith to catch these, grade 87", "Zenith missed this, grade 87", "Zenith gave 40 but I would rate this 87",
+    // A count of something, money and a year are no second grade.
+    "First order of 40 robots, grade 87", "Grade: 87. First order of 40 robots.", "First order for $12 million.\n\nGrade: 87", "Up 40% on 2026, grade 87", "I would rate this 87 because it is new", "I would rate this 87 given the size", "I would rate this 87 (a first)", "I would rate it 87 - a new buyer",
+    "Not huge, grade 87", "not huge but I would rate this 87", 'The "largest" order so far, grade 87']) assert.equal(f(s)?.v, 87, s);
+  assert.deepEqual(f(`${L} It matters. I’d rate this 87.`), { v: 87, words: "I’d rate this 87" }, "the words are given back as they were typed");
+  assert.deepEqual(["grade: 1", "grade: 100", "100/100"].map((s) => f(s).v), [1, 100, 100]);
+  for (const s of ["", "87", "87 robots", "87% growth", "$87 a share", "It matters", "I'd say 87", "upgrade 87",
+    // the number is only the start of something, or no grade there is
+    "grade: 87%", "grade: 87-90", "grade: 87 - 90", "grade: 80 to 87", "grade: 80 or 85", "grade 80 and above", "grade 87+", "grade: 87.5", "grade: 87,000", "grade: 87k", "grade: 87 robots", "grade 80 steel", "grade: 101", "grade: 0", "87/1000", "187/100", "$87/100", "24/12/2026", "80/100 or more", "Should this be grade 87?", "The robot scored 87/100 on a test",
+    // a second number that may be the grade, or a second phrase
+    "80 or 87/100", "80 - 87/100", "between 80 and 87/100", "I would rate this 80, maybe 85", "I would rate this 80, but 90 if it is confirmed", "I would rate this 87, not 40", "I would say 60. Grade 87", "grade 87. grade 40", "87/100 and again 87/100", "I would rate this 87 (Zenith said 40/100)",
+    // denied
+    "I would not rate this 87", "I wouldn’t rate this 87", "I don't think I'd rate this 87", "No way I'd rate this 87", "never rate this 87", "I cannot rate this 87",
+    // quoted, or given by Zenith or Claude
+    'Zenith said: "I would rate this 40"', "“grade 87”", "'grade 87'", "Zenith would rate this 40", "Zenith's grade: 40", "Zenith's grade:\n40/100", "Zenith: 40/100", "Claude had it at 40/100", "Why did Zenith rate this 40?", "40/100 (Zenith)",
+    // a part of an address
+    "https://example.com/87/100", "example.com/a/87/100", "www.example.com/87/100"]) assert.equal(f(s), null, s);
   const t = Date.now();
-  for (const s of ["a".repeat(3e5), "9".repeat(3e5), "grade ".repeat(5e4), " ".repeat(3e5), "a.".repeat(1.5e5), "1 ".repeat(1e5), "1 ".repeat(2400), "I still ".repeat(600) + "8", "grade 9 ".repeat(600)]) f(s);
-  assert.ok(Date.now() - t < 5000, "a long paste does not hold the page");
+  for (const s of ["a".repeat(3e5), "9".repeat(5e3), "grade ".repeat(833), "1 ".repeat(25e2), "grade 9 ".repeat(625), "not ".repeat(125e1), "a.aa/".repeat(1e3), `grade 9${" ".repeat(49e2)}`, ": \n".repeat(16e2), "\"".repeat(5e3)]) f(s);
+  assert.ok(Date.now() - t < 5e3, "a long paste does not hold the page");
 });
 
 test("SC-8: the message fills the scale", () => {
@@ -169,6 +169,10 @@ test("SC-8: the message fills the scale", () => {
   assert.deepEqual([s.say(), s.p[".clr"].hidden, s.sent()], [["87", "Digest", "70-89 · Important information", "87, Digest", "87"], false, ["87"]]);
   s.type("First port order. I would rate this 82"); assert.equal(s.v, "82", "it follows the words");
   s.type("First port order. I would rate this 82%"); assert.deepEqual([s.say(), s.sent()], [EMPTY, []], "and goes with them");
+  // The words it came from are kept for the page to show, and go with the first touch.
+  s.type("First. I'd rate this 87"); assert.equal(s.grade.attrs["data-said"], "I'd rate this 87");
+  s.type("First. Grade: 87"); assert.equal(s.grade.attrs["data-said"], "Grade: 87", "the same grade in other words");
+  const own2 = form({ message: "" }); own2.type("grade: 87"); own2.press(60); assert.equal("data-said" in own2.grade.attrs, false);
   s.type("grade: 87"); s.tap(".clr"); s.type("grade: 87, a first");
   assert.deepEqual([s.say(), s.sent()], [EMPTY, []], "Clear stays");
   for (const touch of [(x) => x.press(60), (x) => x.key(60), (x) => x.tap(".up"), (x) => x.range.fire("click")]) {

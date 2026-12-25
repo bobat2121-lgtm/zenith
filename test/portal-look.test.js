@@ -56,7 +56,7 @@ test("off: the older page template keeps its bytes", () => {
   const sha = (args) => createHash("sha256").update(page({ title: "T", body: html`<p>x</p>`, nonce: "N", now: NOW, ...args })).digest("hex").slice(0, 16);
   assert.deepEqual([sha({ active: "coverage", mode: "session" }), sha({ bare: true }),
     sha({ active: "ask", mode: "session", earnings: true, remove: true, alerts: true, ask: true, recs: true }), sha({ active: "alerts", mode: "gate", alerts: true, alertsPage: true, ask: true, copy: "a99" })],
-  ["10bed44d523eb3be", "424fcf3e7f39cf2b", "2308cc4a2880283c", "87589f729309853a"]);
+  ["10bed44d523eb3be", "424fcf3e7f39cf2b", "7050474ab1aeb216", "87589f729309853a"]);
 });
 
 frozen("off: unset, off and anything else draw the same bytes on every page", async () => {

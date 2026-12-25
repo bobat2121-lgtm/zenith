@@ -47,7 +47,9 @@ export function readMessage(message) {
   const text = String(message ?? "").replace(/\r\n?/g, "\n").trim();
   const all = [...text.matchAll(IN_WORDS)].map((m) => ({ at: m.index, typed: bareLink(m[0]) })).filter(({ typed }) => /^https?:/i.test(typed) || !isName(typed))
     .map((x) => ({ ...x, link: /^https?:/i.test(x.typed) ? x.typed : `https://${x.typed}` }));
-  const its = all.find(({ link }) => { try { return !isSite(link); } catch { return false; } }) ?? all[0];
+  const pages = all.filter(({ link }) => { try { return !isSite(link); } catch { return false; } });
+  // One without http whose path is a single word may be two sentences that run together ("vs.it/that"): a surer one comes first.
+  const its = pages.find(({ typed }) => /^(?:https?:|www\.)/i.test(typed) || !/^[^/]*\/[a-z]*$/i.test(typed)) ?? pages[0] ?? all[0];
   return its ? { text, link: its.link, reason: without(text, its.at, its.typed.length) } : { text, link: null, reason: text };
 }
 // A text without the part at that place, and without what only stood there for it: a space, a pair of brackets, the punctuation of an
@@ -245,6 +247,9 @@ async function step(ctx, id, file = null) {
   const typed = sent || (r.text_origin === "pdf" && (link || !textsOn(env))) ? "" : input;
   const beside = link ? readPaste(typed).headline : "", alone = link ? "" : typed;
   const said = [r.title, sent?.title, beside, alone].map(squash).find(headlineOk) || "";
+  // A short text under + beside a message may be the first words of the article and not its headline: a page the link led to elsewhere
+  // then counts too when it is dated, as an article is.
+  const loose = Boolean(message) && said !== "" && said === squash(beside);
   if (link && isX(link) && !said) { await needs(ctx, r, "x_post"); return true; }
 
   // Look it up: the same text or file sent before, else the address and the headline.
@@ -252,14 +257,14 @@ async function step(ctx, id, file = null) {
   const before = !link && r.url_key ? await knownAdd(db, r.url_key, id) : null;
   const had = before ? await byId(db, before.pipeline, before.item_id) : null;
   const a = had ? { outcome: outcomeOf(had), by: "text", row: had, reason: reasonOf(had), title: had.title }
-    : await lookUp(env, { link, headline: said }, { ...deps, exact: events.length > 0 }, now);
+    : await lookUp(env, { link, headline: said }, { ...deps, exact: events.length > 0, loose }, now);
   if (a.row && (a.outcome !== "filtered" || hiddenAdd(a.row))) return attach(ctx, r, a, sent);
   if (!a.row && a.outcome === "waiting") { await settle(ctx, r, a, sent); return true; }
 
   // Zenith does not have it, or left it out: add it.
   let page = a.page ?? (link ? await openPage(env, link, said, deps) : null);
   const why = page?.why;
-  if (page && (!page.read || (!page.pages && !isArticle(link, said, page, now)))) page = null;
+  if (page && (!page.read || (!page.pages && !isArticle(link, said, page, now) && !(loose && dateOf(page.html, now) !== null)))) page = null;
   const mine = !sent || !textsOn(env) ? [] : [sent.title, sent.origin === "pdf" ? (message ? message.file ?? "" : input) : ""]; // the first line and the file's name are sent text too
   const collected = a.by === "url" || a.by === "news" ? a.found : ""; // left out, and at this very address
   const title = ([r.title, mine[0], page?.title, beside, alone, collected].map(squash).find(headlineOk) || [r.title, mine[0], page?.title, mine[1], collected].map(squash).find(Boolean) || "").slice(0, ASK_MAX.title);
