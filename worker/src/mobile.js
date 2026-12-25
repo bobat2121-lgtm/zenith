@@ -6,7 +6,7 @@
 // else gets 403, so the page is inert until one of them is configured.
 // Strict CSP: one nonce'd inline script and style, no external resources, no
 // inline event handlers. Titles and grader text are escaped as untrusted.
-import { json, tokenMatches, isHttpUrl, universeSql, HELD_SQL, whoForMobile } from "./lib.js";
+import { json, tokenMatches, isHttpUrl, decoded, universeSql, HELD_SQL, whoForMobile } from "./lib.js";
 import { fmtEt, fmtAge } from "./et.js";
 
 export const MOBILE_LABELS = [
@@ -152,7 +152,7 @@ async function pageRows(db, { days, ticker, unlabeled, now, universe, live = fal
 function card(r, now) {
   const words = (r.card_line && r.card_headline) || r.title; // a line stands under the headline it was written for
   const title = isHttpUrl(r.url)
-    ? `<a href="${esc(r.url)}" target="_blank" rel="noopener noreferrer">${esc(words)}</a>` : esc(words);
+    ? `<a href="${esc(r.url)}" target="_blank" rel="noopener noreferrer">${esc(decoded(words))}</a>` : esc(decoded(words));
   const score = r.score == null ? "" : `<span class="score">${esc(r.score)}</span>`;
   const meta = [r.role ? `${esc(r.role)} source` : "", esc(r.source_key), `${esc(fmtAge(now - Date.parse(r.nm_first_seen)))} ago`,
     r.read_source === 0 ? "source not read" : ""].filter(Boolean).join(" · ");

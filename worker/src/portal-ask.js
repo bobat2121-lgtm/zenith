@@ -12,7 +12,7 @@
 // as itself.
 // With the newer look on (vctx.look, LOOK) the same data, words, forms and fields are drawn as one talk: the parts are
 // portal-look-add.js, and lookView below hands them what they show.
-import { html, coName, safeHref, TICKER_RE, BARE_SCALE, zoneFor } from "./portal-html.js";
+import { html, coName, safeHref, decoded, TICKER_RE, BARE_SCALE, zoneFor } from "./portal-html.js";
 import { cardFor } from "./portal-look-cards.js";
 import { addPage, addBox, companyBox as lookCompany, sentMessage, lookScale } from "./portal-look-add.js";
 import { denied } from "./portal-stub.js";
@@ -116,7 +116,7 @@ function requestList(title, rows, now) {
   if (!rows?.length) return "";
   return html`<h2>${title}</h2><ul class="reqs">${rows.map((r) => {
     const [status, detail, me] = rowWords(r, now);
-    return html`<li><a href="${here(r.id)}"><span class="no">${r.number}</span><span class="t">${r.title || r.item_title || (hostOf(r.url) ? `A page on ${hostOf(r.url)}` : firstLine(r.input))}</span><span class="s${me ? " me" : ""}">${status}</span><span class="d">${detail}</span></a></li>`;
+    return html`<li><a href="${here(r.id)}"><span class="no">${r.number}</span><span class="t">${r.title || decoded(r.item_title) || (hostOf(r.url) ? `A page on ${hostOf(r.url)}` : firstLine(r.input))}</span><span class="s${me ? " me" : ""}">${status}</span><span class="d">${detail}</span></a></li>`;
   })}</ul>`;
 }
 
@@ -273,7 +273,7 @@ function followed(s, now, b, one) {
   const head = one ? "" : html`<b>${s.name}:</b> `;
   const source = line("Source", sourceWords(s, now), [s.stoppable ? b.on(s.on ? "stop_source" : "resume_source", s.on ? "Stop following" : "Follow again", s.n) : "", s.ask ? b.on("keep_source", "Keep", s.n) : ""]);
   if (!s.on) return source;
-  const left = s.left_out ? html` <details class="small"><summary><u>${many(s.left_out, "article")} left out by the words</u></summary><p class="hint">${s.titles.map((t, i) => html`${i ? html`<br>` : ""}${t.title}`)}</p></details>` : "";
+  const left = s.left_out ? html` <details class="small"><summary><u>${many(s.left_out, "article")} left out by the words</u></summary><p class="hint">${s.titles.map((t, i) => html`${i ? html`<br>` : ""}${decoded(t.title)}`)}</p></details>` : "";
   const undated = s.undated ? ` ${many(s.undated, "article")} without a date ${s.undated === 1 ? "is" : "are"} not shown.` : "";
   const words = !s.takes_words ? "Everything from this page." : !s.words.length ? `Everything from this site. ${aDay(s.a_day)}` : s.whole ? `You already get everything from this site, also without: ${s.words.join(", ")}.` : `Now looking for: ${s.words.join(", ")}. ${aDay(s.a_day)}`;
   return html`${source}${line("Words", html`${head}${words}${undated}${left}`, s.takes_words ? [b.narrow(s), s.words.length ? b.on("take_everything", "Take everything from this site", s.n) : ""] : [])}`;
@@ -369,7 +369,7 @@ function sentBox(cur, vctx) {
   const more = [m?.text ? "the article’s text" : "", m?.file ? `the PDF ${m.file}` : ""].filter(Boolean);
   if (vctx.look) {
     // The article stands above the words, with its headline once that is known; the first place of its address in the words is left out.
-    const href = r.url && safeHref(r.url), title = cur.card?.headline || cur.card?.title || r.title || r.item_title || "", own = !href ? null : [r.url, r.url.replace(/^https:\/\//, "")].find((u) => words.includes(u));
+    const href = r.url && safeHref(r.url), title = decoded(cur.card?.headline || cur.card?.title || r.title || r.item_title), own = !href ? null : [r.url, r.url.replace(/^https:\/\//, "")].find((u) => words.includes(u));
     const rest = own ? words.replace(own, "").replace(/[^\S\n]{2,}/g, " ").split("\n").map((l) => l.trim()).join("\n").trim() : words;
     return sentMessage({ article: href ? { href, host: hostOf(r.url), title } : null, words: rest ? linked(rest) : "", grade: isNum(r.want_score) ? { v: r.want_score, zone: zoneFor(Number(r.want_score)) } : null,
       find: extendMode(vctx.env) === "off" ? null : Boolean(r.keep_finding), more: html`${m?.beside ? html`<small>Under +: ${linked(m.beside)}</small>` : ""}${more.length ? html`<small>With ${more.join(" and ")}</small>` : ""}` });
@@ -439,7 +439,7 @@ const DAY = 24 * HOUR;
 const daysAgo = (ms, now) => Math.round((Date.parse(etParts(now).date) - Date.parse(etParts(ms).date)) / DAY);
 // "Today", "Tue" within the week, else "3 Mar".
 const shortDay = (ms, now) => { const n = daysAgo(ms, now), day = fmtDay(etParts(ms).date); return n < 1 ? "Today" : n < 7 ? day.split(" ")[0] : day.split(" ").slice(1).join(" "); };
-const titleOf = (r) => r.title || r.item_title || (hostOf(r.url) ? `A page on ${hostOf(r.url)}` : firstLine(r.input));
+const titleOf = (r) => r.title || decoded(r.item_title) || (hostOf(r.url) ? `A page on ${hostOf(r.url)}` : firstLine(r.input));
 // One earlier message: its grades once it has one (Claude's or the reader's), else how it stands and what is said of that.
 function lookRow(r, now, open) {
   const [status, detail, me] = rowWords(r, now), at = standing(r), sent = sentWhen(r, now), graded = isNum(r.score) && (at === "graded" || at === "waiting");

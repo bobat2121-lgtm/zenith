@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { bandFor, normalizeGrade, parseItemRef, skipReason, tokenMatches, roleFor, chunk, isHttpUrl, normalizeRelations, candidateName, coveredTicker,
+import { decoded, bandFor, normalizeGrade, parseItemRef, skipReason, tokenMatches, roleFor, chunk, isHttpUrl, normalizeRelations, candidateName, coveredTicker,
   RELATION_TYPES, normalizeAbout, ABOUT_MAX } from "../worker/src/lib.js";
 
 const COVERED = ["RCAT", "UMAC", "ONDS"];
@@ -235,4 +235,9 @@ test("relations: only the item's own grade carries them, never a #TICKER grade",
   assert.deepEqual(rel([], { ticker: "UMAC", flags: ["reason:material", "also:UMAC"] }, item, "UMAC").warnings, [], "an empty list is no warning");
   // A rejected grade is still rejected for its own reasons, relations or not.
   assert.equal(normalizeGrade({ ...base, why: "", relations: [R("Stemme")] }, item, null, COVERED).ok, false);
+});
+
+test("decoded: HTML codes become their characters once; unknown names stay, and hidden characters go", () => {
+  for (const [s, want] of [["Testco&rsquo;s &#8220;first&#x201D; caf&eacute; &amp; bar", "Testco’s “first” café & bar"], ["A&nbsp;B&thinsp;C", "A B C"], ["Testco&#146;s", "Testco’s"],
+    ["&amp;lt;b&amp;gt;", "&lt;b&gt;"], ["&zwnj;a&#0;&#x202E;b&#xD800;&#99999999;", "ab&#99999999;"], ["R&D; AT&T &nosuch; &constructor;", "R&D; AT&T &nosuch; &constructor;"], [null, ""], ["plain", "plain"]]) assert.equal(decoded(s), want);
 });

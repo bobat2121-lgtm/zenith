@@ -719,6 +719,30 @@ export function isHttpUrl(u) {
   try { return /^https?:$/.test(new URL(u).protocol); } catch { return false; }
 }
 
+// decoded(s): a stored title or excerpt with its HTML codes ("&rsquo;", "&#8217;") as the characters they stand for, once, as
+// plain text: what comes out is still untrusted and must be escaped where it is printed. A name not listed stays as it is; a
+// code for a character nobody can see goes away.
+const LATIN1 = (`nbsp iexcl cent pound curren yen brvbar sect uml copy ordf laquo not shy reg macr deg plusmn sup2 sup3 acute micro para
+  middot cedil sup1 ordm raquo frac14 frac12 frac34 iquest Agrave Aacute Acirc Atilde Auml Aring AElig Ccedil Egrave
+  Eacute Ecirc Euml Igrave Iacute Icirc Iuml ETH Ntilde Ograve Oacute Ocirc Otilde Ouml times Oslash Ugrave Uacute Ucirc
+  Uuml Yacute THORN szlig agrave aacute acirc atilde auml aring aelig ccedil egrave eacute ecirc euml igrave iacute icirc
+  iuml eth ntilde ograve oacute ocirc otilde ouml divide oslash ugrave uacute ucirc uuml yacute thorn yuml`).split(/\s+/);
+const CODES = Object.assign(Object.create(null), Object.fromEntries(LATIN1.map((k, i) => [k, String.fromCharCode(160 + i)])), {
+  amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", dollar: "$", lsquo: "\u2018", rsquo: "\u2019", sbquo: "\u201a", ldquo: "\u201c", rdquo: "\u201d", bdquo: "\u201e",
+  lsaquo: "\u2039", rsaquo: "\u203a", ndash: "\u2013", mdash: "\u2014", minus: "\u2212", hellip: "\u2026", mldr: "\u2026", bull: "\u2022", bullet: "\u2022", dagger: "\u2020", Dagger: "\u2021", trade: "\u2122", euro: "\u20ac",
+  larr: "\u2190", uarr: "\u2191", rarr: "\u2192", darr: "\u2193", rArr: "\u21d2", ne: "\u2260", le: "\u2264", ge: "\u2265", asymp: "\u2248", Delta: "\u0394", OElig: "\u0152", oelig: "\u0153", Scaron: "\u0160", scaron: "\u0161",
+  ensp: " ", emsp: " ", thinsp: " ", zwnj: "", zwj: "", lrm: "", rlm: "" });
+// 128 to 159 are the Windows characters old pages mean by them ("&#146;"), as browsers read them.
+const code = (n) => n >= 128 && n < 160 ? new TextDecoder("windows-1252").decode(new Uint8Array([n])) : (n > 0 && n <= 0x10ffff && !(n >= 0xd800 && n <= 0xdfff) ? String.fromCodePoint(n) : "");
+export function decoded(s) {
+  const text = String(s ?? "");
+  if (!text.includes("&")) return text;
+  return text.replace(/&(?:#[xX]([0-9a-fA-F]{1,6})|#(\d{1,7})|([A-Za-z][A-Za-z0-9]{1,9}));/g, (all, hex, dec, name) => {
+    const c = name ? CODES[name] : code(hex ? parseInt(hex, 16) : Number(dec));
+    return c === undefined ? all : /^\s$/.test(c) ? " " : c.replace(/[\p{Cc}\p{Cf}]/gu, "");
+  });
+}
+
 // An item whose publication date is far older than when news-monitor first
 // saw it is a seed/backfill of an old post: store it, but do not queue it.
 export function skipReason(row) {

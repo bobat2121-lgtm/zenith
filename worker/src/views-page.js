@@ -16,7 +16,7 @@
 // Parameters are parsed once against allow-lists; anything invalid falls back to
 // its default. Every link is built from the parsed values with URLSearchParams
 // and escaped by `html`; the raw query string is never echoed.
-import { html, parseRange, rangeControl, tickerHref, TICKER_RE } from "./portal-html.js";
+import { html, parseRange, rangeControl, tickerHref, headlined, TICKER_RE } from "./portal-html.js";
 import { cardFor } from "./portal-look-cards.js";
 import { denied } from "./portal-stub.js";
 import { universeSql } from "./lib.js";
@@ -260,7 +260,7 @@ export async function rarePage(vctx, opts = {}) {
     const list = rows.filter((r) => r.rarity === cls).sort(byScore);
     const items = list.slice(0, take(list.length));
     return html`<section data-shelf="${cls}"><h2>${title}</h2>
-${items.length ? items.map((r) => card(r, { now, returnTo, grade: vctx.grade ?? null, look: vctx.look, badges: [rarityBadge(r)] })) : html`<p class="empty">Nothing at or above ${floor} in this range.</p>`}
+${items.length ? items.map((r) => card(headlined(r), { now, returnTo, grade: vctx.grade ?? null, look: vctx.look, badges: [rarityBadge(r)] })) : html`<p class="empty">Nothing at or above ${floor} in this range.</p>`}
 </section>`;
   });
   const names = [["All names", null], ...st.tickers.map((t) => [t, t])];

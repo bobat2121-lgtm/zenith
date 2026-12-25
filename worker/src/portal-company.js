@@ -15,10 +15,10 @@
 // vctx.auth?.ok === true, and sets no headers.
 // Imports portal-html.js, portal-stub.js, company.js, not-shown.js, et.js and portal-earnings.js only (the portal
 // import rule, S18: company.js is the one module that may read news-monitor-db).
-import { html, safeHref, tickerHref, TICKER_RE } from "./portal-html.js";
+import { html, safeHref, tickerHref, decoded, headlined, TICKER_RE } from "./portal-html.js";
 import { cardFor } from "./portal-look-cards.js";
 import { denied } from "./portal-stub.js";
-import { companyData, redactError, SECTIONS, SECTION_ROWS, MAX_DAYS, DEFAULT_DAYS, NOT_SHOWN_CAP, sectionsOf, HOLDINGS_SECTION } from "./company.js";
+import { companyData, redactError, SECTION_ROWS, MAX_DAYS, DEFAULT_DAYS, NOT_SHOWN_CAP, sectionsOf } from "./company.js";
 import { etParts, addDays, fmtDay, fmtEt } from "./et.js";
 import { companyLine } from "./not-shown.js"; // NOT_SHOWN
 import { companyEarnings } from "./portal-earnings.js"; // EARNINGS=summarize only: "Latest results" before the sections
@@ -89,7 +89,7 @@ function copiesList(copies) {
   if (!copies?.length) return "";
   return html`<details class="copies"><summary>${plural(copies.length, "copy", "copies")}</summary><ul>${copies.map((c) => {
     const href = safeHref(c.url);
-    const title = c.title || c.headline || "(untitled)";
+    const title = decoded(c.title || c.headline || "(untitled)");
     const meta = [c.source_key || "", c.held_copy ? "held as a copy, not graded" : ""].filter(Boolean).join(" · ");
     return html`<li>${href ? html`<a href="${href}" target="_blank" rel="noopener noreferrer">${title}</a>` : title} <span class="meta">${meta}</span></li>`;
   })}</ul></details>`;
@@ -110,8 +110,9 @@ function rowCard(r, ctx) {
   if (r.kind === "aux" && r.channel) meta.push(r.channel);
   const kind = r.kind === "aux" ? "aux" : "coverage";
   const options = { kind, now: ctx.now, returnTo: ctx.returnTo, extra: { badges, meta }, grade: ctx.grade };
-  if (ctx.look) return ctx.card(r, { ...options, under: auxCopies(r.aux_copies), copies: copiesList(r.copies) });
-  return html`${ctx.card(r, options)}${auxCopies(r.aux_copies)}${copiesList(r.copies)}`;
+  const row = headlined(r);
+  if (ctx.look) return ctx.card(row, { ...options, under: auxCopies(r.aux_copies), copies: copiesList(r.copies) });
+  return html`${ctx.card(row, options)}${auxCopies(r.aux_copies)}${copiesList(r.copies)}`;
 }
 
 // A Holdings row's auxiliary copies (company.js: the same URL from a rival channel), each grade on its own line.
@@ -219,7 +220,7 @@ function alsoGraded(data, ctx) {
   if (!rows.length) return "";
   const total = Number(data.also_graded_total) || rows.length;
   return html`<h3 class="sub">Also graded for ${ctx.T} (${total})</h3>
-<p class="meta">Other names' items the grader also scored for ${ctx.T}; they do not fill this section.</p>${rows.map((r) => rowCard(r, ctx))}${
+<p class="meta">Other names' items the grader also scored for ${ctx.T}.</p>${rows.map((r) => rowCard(r, ctx))}${
     total > rows.length && ctx.section !== "key_accounts" ? html`<p><a href="${pageHref(ctx.T, { days: ctx.days, section: "key_accounts", anchor: "#key_accounts" })}">Show all ${total}</a></p>` : ""}`;
 }
 
@@ -248,7 +249,7 @@ function calendarSection(data, ctx) {
   const rows = list(s.rows);
   const items = rows.map((e) => {
     const href = safeHref(e.url);
-    const tags = [...list(e.tags), e.closed ? "closed" : "", e.deferred ? "deferred" : "", e.outcome ? `outcome: ${e.outcome}` : "", e.counted ? "" : "not counted"]
+    const tags = [...list(e.tags), e.closed ? "closed" : "", e.deferred ? "deferred" : "", e.outcome ? `outcome: ${e.outcome}` : ""]
       .filter(Boolean);
     return html`<li><span class="when">${whenText(e)}</span> ${e.text || ""}${tags.length ? html` <span class="meta">${tags.join(" · ")}</span>` : ""}${
       href ? html` <a href="${href}" target="_blank" rel="noopener noreferrer">source</a>` : ""}</li>`;
@@ -288,10 +289,7 @@ function section(name, data, ctx) {
   else if (name === "source_health") inner = healthSection(data);
   else inner = rowSection(name, data, ctx);
   const n = name === "source_health" ? list(s.rows).length : Number(s.total ?? s.shown) || 0;
-  // Holdings never counts as filled (its rows count toward the sections they would have taken, company.js).
-  const filled = name === "source_health" || name === HOLDINGS_SECTION ? "" : `${s.filled ? "filled" : "not filled"}${name === "calendar" ? ` · ${Number(s.counted) || 0} counted` : ""}`;
-  return html`<section id="${name}" data-filled="${s.filled ? "1" : "0"}"><h2>${SECTION_TITLES[name]} (${n})</h2>${
-    filled ? html`<p class="meta">${filled}</p>` : ""}${truncatedNote(name, data)}${inner}</section>`;
+  return html`<section id="${name}" data-filled="${s.filled ? "1" : "0"}"><h2>${SECTION_TITLES[name]} (${n})</h2>${truncatedNote(name, data)}${inner}</section>`;
 }
 
 // The "Not shown here" line (NOT_SHOWN): only when the data carries not_shown (absent when off).
@@ -310,14 +308,11 @@ export async function companyView(vctx) {
   const panel = await companyEarnings(vctx, T);
   const ctx ={ T, days, section: only, now, today: etParts(now).date, returnTo: pageHref(T, { days, section: only }), grade: vctx.grade ?? null, card: cardFor(vctx.look), look: vctx.look === true };
   const dayLinks = DAY_LINKS.map((d) => html`<a href="${pageHref(T, { days: d, section: only })}"${d === days ? html` aria-current="true"` : ""}>${d} days</a>`);
-  const counts = html`<p class="meta filled" data-filled="${data.filled_count}" data-filled-no-reject="${data.filled_excluding_reject_count}" data-filled-lenient="${
-    data.filled_lenient_count}">${data.filled_count} of ${SECTIONS.length - 1} sections filled (${data.filled_excluding_reject_count} without rejects, ${
-    data.filled_lenient_count} under the lenient rule).</p>`;
   const body = html`<p class="meta">${data.name && data.name !== T ? html`${data.name} · ` : ""}${T} · last ${days} days · Updated ${fmtEt(now, { day: false })}</p>
 <nav class="presets" aria-label="Window">${dayLinks}</nav>
 <p><a href="${BRIEF_PATH}">Full calendar</a> · <a href="${searchHref(T)}">Search this company</a></p>
-<p class="quiet" data-new="${data.quiet?.new_24h ?? 0}">${data.quiet?.text || ""}</p>
-${counts}${notShownLine(data, T)}
+<p class="quiet" data-new="${data.quiet?.new_24h ?? 0}" data-filled="${data.filled_count}" data-filled-no-reject="${data.filled_excluding_reject_count}" data-filled-lenient="${data.filled_lenient_count}">${data.quiet?.text || ""}</p>
+${notShownLine(data, T)}
 ${panel}${sectionsOf(T).filter((name) => data.sections?.[name]).map((name) => section(name, data, ctx))}`;
   return { title: T, active: "companies", body };
 }

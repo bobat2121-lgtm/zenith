@@ -9,7 +9,7 @@
 // A date is a card with its day in a box, always open: a row to swipe on the phone, one above the other in the rail. A tap on
 // a card, or See all, opens the full list at that date; the list needs no script (its address is #nu-sheet), and its rows
 // open what they always did.
-import { html } from "./portal-html.js";
+import { html, zoneFor } from "./portal-html.js";
 import { RAIL_ROWS, EMPTY, TONE, countdown, dayN, dayParts, dayHead, dateBox, evPic, hot, notes } from "./portal-nextup.js";
 import { rowHead, IC_RIGHT } from "./portal-look-earnings.js";
 export { EARN_LOOK_STYLE } from "./portal-look-earnings.js";
@@ -21,7 +21,7 @@ export function topBlock({ strip, band }) {
 // Due today: a certain date of today. An estimated one is not called due.
 const dueNow = (e, today) => !e.approx && !e.part && dayN(today, e.date) === 0;
 // A results row is named by its period ("first quarter of 2027 results"): it opens with a capital like every other title.
-const titleOf = (e) => e.title.replace(/^(?:first|second|third|fourth|fiscal|full|quarterly)\b/, (w) => w[0].toUpperCase() + w.slice(1));
+const titleOf = (e, whole = false) => ((whole && e.full) || e.title).replace(/^(?:first|second|third|fourth|fiscal|full|quarterly)\b/, (w) => w[0].toUpperCase() + w.slice(1));
 const LABEL = { gold: " gold", grey: " soft", quiet: " dash" };
 const kindLabel = (e) => html`<span class="ev2${LABEL[TONE[e.type] ?? "grey"] ?? ""}">${e.type}</span>`;
 const leftOf = (e, now, today) => html`<span class="nu-in${dueNow(e, today) ? " now" : ""}">${countdown(e, now, today)}</span>`;
@@ -72,7 +72,7 @@ const IC_X = html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" str
 function sheetRow(e, n, { now, today }) {
   const go = e.href ? html`<span class="nu-go">${e.href.startsWith("/p/earnings") ? "Open earnings" : "Open story"}${IC_ARROW}</span>` : "";
   const inner = html`<span class="nu-av">${evPic(e)}</span><span class="nu-who"><b>${e.name}</b>${e.ticker ? html`<span class="tick">${e.ticker}</span>` : ""}</span>
-${leftOf(e, now, today)}<span class="nu-t">${titleOf(e)}</span><span class="nu-m">${kindLabel(e)}${e.time ? html`<span>${e.time}</span>` : ""}${go}</span>`;
+${leftOf(e, now, today)}<span class="nu-t">${titleOf(e, true)}</span><span class="nu-m">${kindLabel(e)}${e.time ? html`<span>${e.time}</span>` : ""}${go}</span>`;
   return e.href ? html`<a class="nu-row" href="${e.href}" role="listitem" data-n="${n}">${inner}</a>` : html`<div class="nu-row" role="listitem" data-n="${n}">${inner}</div>`;
 }
 
@@ -97,11 +97,13 @@ export function groupHead(key) {
   return html`<div class="group${key === "lead" ? " z-lead" : ""}">${key === "lead" ? html`<span class="sw"></span>` : ""}<b>${name}</b>${note ? html` <span>${note}</span>` : ""}</div>`;
 }
 
-// The For You cards by band: one quiet line at the top of the rail, a band with no card left out. The line keeps its height
+// The For You cards by band, each under the grade it shows (the reader's own once there is one, as portal-look-cards.js): one quiet line at the top of the rail, a band with no card left out. The line keeps its height
 // on Latest too, so Next up stands level with the page title on both lists.
 export function railBlock({ items, nu, now }) {
-  const n = (b) => (items || []).filter((it) => it?.band === b).length;
-  const bands = [["lead", "Lead"], ["digest", "Digest"], ["borderline", "Borderline"]].filter(([b]) => n(b) > 0);
+  const own = (it) => (it.owner_score === null || it.owner_score === undefined || it.owner_score === "" ? null : zoneFor(Number(it.owner_score)));
+  const shown = (items || []).filter(Boolean).map((it) => (own(it) ?? it).band);
+  const n = (b) => shown.filter((s) => (s === "data" ? "reject" : s) === b).length;
+  const bands = [["lead", "Lead"], ["digest", "Digest"], ["borderline", "Borderline"], ["reject", "Reject"]].filter(([b]) => n(b) > 0);
   const sum = html`<div class="sum"${bands.length ? html` role="group" aria-label="In For You"` : ""}>${bands.map(([b, w]) => html`<span class="z-${b}"><b>${n(b)}</b> ${w}</span>`)}</div>`;
   return html`${sum}${nu ? dates(nu, { now, cls: "nus up" }) : ""}`;
 }

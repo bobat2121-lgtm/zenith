@@ -7,7 +7,7 @@ import { hookJsonImports } from "./helpers/worker-env.js";
 
 hookJsonImports();
 const { lookCard, cardFor, CARDS_STYLE, CARDS_JS } = await import("../worker/src/portal-look-cards.js");
-const { html, itemCard } = await import("../worker/src/portal-html.js");
+const { html, itemCard, headlined } = await import("../worker/src/portal-html.js");
 const { PAGE_JS } = await import("../worker/src/portal-shell.js");
 
 const NOW = Date.parse("2026-03-18T14:00:00.000Z");
@@ -128,4 +128,33 @@ test("the script parses with the parts it stands on, and finds what the card has
   // A finger that goes up or down over the scale scrolls the page, on every scale.
   assert.match(CARDS_STYLE, /\.sl\.on\{[^}]*touch-action:pan-y/);
   assert.doesNotMatch(CARDS_STYLE, /touch-action:none/);
+});
+
+test("the graded headline leads and the title as published stands in the opened card, in both looks; codes are characters", () => {
+  const raw = "TESTCO&rsquo;S FORM 8-K <b>&lt;i&gt;</b>", row = headlined({ ...ROW, title: raw, headline: "Testco wins a permit", headline_tag: "8-K" });
+  const c = card(row), old = String(itemCard(row, { now: NOW }));
+  const shown = "TESTCO’S FORM 8-K &lt;b&gt;&lt;i&gt;&lt;/b&gt;";
+  for (const t of [c, old]) assert.match(t, /<h3 class="hl"><a [^>]*>Testco wins a permit<\/a><\/h3>/);
+  assert.ok(c.includes(`<p class="ft">Full title: ${shown}</p>`) && c.indexOf('class="ft"') < c.indexOf("<form"));
+  assert.match(CARDS_STYLE, /\.js \.ic:not\(\.open\)>\.ft\{display:none\}/);
+  assert.ok(old.includes(`<details class="dups"><summary>Full title</summary>${shown}</details>`), "a line 44 px high to tap (portal-shell.js .dups)");
+  assert.equal(row.orig_title, raw, "the holding label reads the title as stored");
+  for (const r of [{ ...ROW }, { ...ROW, headline: ROW.title }, { ...ROW, headline: " " }]) assert.equal(headlined(r), r);
+  assert.ok(!card().includes("Full title"));
+  assert.ok(card({ title: raw }).includes(`>${shown}</a>`));
+});
+
+test("a grade given on the page, or more cards loaded, moves the rail's numbers", () => {
+  const src = /var sums = function \(\) \{[\s\S]*?\n  \};/.exec(CARDS_JS)[0];
+  const node = (cls, text = "") => ({ cls, kids: [], textContent: text, appendChild(k) { this.kids.push(k); }, get firstChild() { return this.first ?? this.kids[0]; } });
+  const run = (first, more = []) => {
+    const sum = Object.assign(node("sum"), { first });
+    const cards = ["ic z-lead graded", "ic z-digest", "ic z-digest open", "ic z-data graded", "ic z-waiting", ...more].map((className) => ({ className }));
+    const D = { querySelector: () => sum, querySelectorAll: () => cards, createTextNode: (t) => t };
+    new Function("D", "el", `${src} sums();`)(D, (tag, cls, text) => node(cls, text));
+    return sum.kids.map((k) => `${k.cls} ${k.kids[0].textContent}${k.kids[1]}`);
+  };
+  assert.deepEqual(run({}), ["z-lead 1 Lead", "z-digest 2 Digest", "z-reject 1 Reject"]);
+  assert.deepEqual(run({}, ["ic z-digest", "ic z-borderline"]), ["z-lead 1 Lead", "z-digest 3 Digest", "z-borderline 1 Borderline", "z-reject 1 Reject"], "a card graded down stays counted");
+  assert.deepEqual(run(null), [], "Latest has no numbers");
 });

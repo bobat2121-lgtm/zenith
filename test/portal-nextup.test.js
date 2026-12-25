@@ -825,3 +825,79 @@ test("NU-13: a sheet day is unannounced by its own words about the day, never by
     assert.equal(N.unannouncedDay(raw), want, raw);
   }
 });
+
+const notice = (over) => ({ item_id: 1, entity_key: "testco", entity: "Testco", status: "public", source_key: "testco", published: "2026-11-23T00:00:00Z",
+  nm_first_seen: "2026-11-23T23:00:00Z", why: null, excerpt: null, ...over });
+
+test("NU-14: the results of a shareholders' meeting are no coming event, on either tab; a meeting to come, or something announced with them, is", () => {
+  const past = ["Testco Announces Results of 2026 Annual Meeting of Stockholders", "Testco Announces Voting Results from the Special Meeting", "Testco: Annual General Meeting voting results",
+    "Testco Reports Results of the Shareholder Vote at Its Special Meeting"];
+  const why = "The next step is dated December 15, 2026.";
+  for (const title of past) {
+    assert.deepEqual(N.auxEvents([notice({ title, why })], { today: TODAY }), [], title);
+    assert.deepEqual(ev3([n({ start: "2026-12-15", end: "2026-12-15", item_id: 5, text: title })]).events, [], title);
+  }
+  for (const [title, type] of [["Testco to Hold Its Annual Meeting of Stockholders on December 15, 2026", "Meeting"], ["Testco Adjourns Special Meeting to December 15, 2026", "Meeting"],
+    ["Testco Announces Results of Annual Meeting and Schedules Investor Day for December 15, 2026", "Investor day"],
+    ["Testco to Report Second Quarter Results on December 15, 2026", "Earnings"], ["Testco to Announce Results of Special Meeting on December 15, 2026", "Earnings"],
+    // Results still to be given, or given at a meeting that is somebody else's.
+    ...["Results from Testco's Trial to Be Presented at Example Society Annual Meeting on December 15, 2026", "Testco Will Share Results of Field Trial at Example Industry Annual Meeting December 15",
+      "Testco Will Publish Results of Annual Meeting on December 15, 2026", "Testco to Give Annual Meeting Results on December 15, 2026", "Results of Testco Annual Meeting to Be Announced December 15, 2026",
+      "Testco Holders to Weigh Results of Strategic Review at Special Meeting on December 15", "Testco to Report Fourth Quarter Results of Operations at Annual Meeting on December 15, 2026"].map((t) => [t, "Earnings"])]) {
+    assert.deepEqual(N.auxEvents([notice({ title })], { today: TODAY }).map((x) => [x.date, x.type]), [["2026-12-15", type]], title);
+  }
+});
+
+test("NU-14: one company under its wide-net key and its own stands once, under its own key", () => {
+  const title = "Testco to Hold Its Investor Day on December 11, 2026";
+  const twice = [notice({ item_id: 1, entity_key: "wn:testco holdings", entity: "Testco Holdings, Inc.", title }), notice({ item_id: 2, entity: "Testco Holdings", title })];
+  for (const rows of [twice, [...twice].reverse()]) assert.deepEqual(N.auxEvents(rows, { today: TODAY }).map((x) => x.key), ["testco"]);
+  assert.deepEqual(N.auxEvents([twice[0], notice({ item_id: 3, entity_key: "otherco", entity: "Otherco", title })], { today: TODAY }).map((x) => x.key).sort(), ["otherco", "wn:testco holdings"], "another company stays");
+});
+
+test("NU-14: a key that carries many companies is never taken, so no company's event merges into another's", () => {
+  const at = (who, day) => `${who} to Present at the Example Expo on December ${day}, 2026`;
+  const rows = [notice({ entity_key: "trade_site", entity: "Samplebot", title: at("Samplebot", 11) }), notice({ item_id: 2, entity_key: "trade_site", title: at("Testco", 18) }),
+    notice({ item_id: 3, entity_key: "wn:testco", title: at("Testco", 11) })];
+  const names = (list) => N.auxEvents(list, { today: TODAY }).map((x) => `${x.name} ${x.date.slice(8)}`).sort();
+  assert.deepEqual(names(rows), ["Samplebot 11", "Testco 11", "Testco 18"]);
+  assert.deepEqual(names([...rows, notice({ item_id: 4, entity_key: "testco", title: at("Testco", 11) })]), ["Samplebot 11", "Testco 11", "Testco 18"], "its own key is");
+  // Names in another script are names too.
+  assert.deepEqual(names([notice({ entity_key: "one", entity: "例一", title: at("A", 11) }), notice({ item_id: 2, entity_key: "wn:例二", entity: "例二", title: at("B", 11) })]), ["例一 11", "例二 11"]);
+});
+
+test("NU-14: results seen out through the wide net take the row that moved to the company's own key", () => {
+  const list = N.auxEvents([notice({ title: "Testco to Present at the Example Conference on December 15, 2026" }),
+    notice({ item_id: 2, entity_key: "wn:testco", title: "Testco to Report Third Quarter 2026 Results on December 11, 2026" })], { today: TODAY });
+  assert.deepEqual(list.map((x) => [x.key, x.type]), [["testco", "Earnings"], ["testco", "Conference"]]);
+  const out = [{ key: "wn:testco", date: TODAY, period: { q: 3, fy: 2026 }, strong: true }];
+  assert.deepEqual(N.withoutReported(N.dedupe(list), out).map((x) => x.type), ["Conference"]);
+});
+
+test("NU-14: a results call is Earnings, and a title leaves no broken end where its date and time stood", () => {
+  for (const [t, title] of [
+    ["Testco Plans Its Second Fiscal Quarter Webcast and Call for Monday, December 14, 2026, at 8:15 a.m. Eastern Time", "Testco Plans Its Second Fiscal Quarter Webcast and Call"],
+    ["Testco Third Quarter Conference Call (January 7, 2027, 9:00 a.m. PT)", "Testco Third Quarter Conference Call"],
+    ["Testco to Host Full-Year Call at 9 a.m. ET on January 7 to Discuss Outlook", "Testco to Host Full-Year Call to Discuss Outlook"],
+    ["Testco Moves Its Third Quarter Call to January 14, 2027, 5:00 PM EST", "Testco Moves Its Third Quarter Call"],
+    ["Testco Third Quarter Call January 14, 2027, 5:00 PM EST, Slides to Follow", "Testco Third Quarter Call, Slides to Follow"],
+  ]) {
+    assert.equal(N.eventType(t), "Earnings", t);
+    assert.equal(N.noticeTitle(t).title, title);
+  }
+  assert.equal(N.eventType("Testco to present at the Synth Conference"), "Conference");
+  assert.equal(N.noticeTitle("Testco to Report Results for the Quarter Ended December 31, 2026 on February 5, 2027").title, "Testco to Report Results for the Quarter Ended December 31, 2026");
+  assert.equal(N.noticeTitle("A shelf that Testco robots are built for").title, "A shelf that Testco robots are built for", "nothing cut, nothing trimmed");
+});
+
+test("NU-14: a text cut at 90 characters is whole in the See all list, and only there", () => {
+  const text = "Testco opens a first plant whose made-up second line starts with four robots, nine people and one very long list of parts";
+  const list = events([e({ text }), e({ start: "2026-12-11", end: "2026-12-11", text: "Investor day" })]).events;
+  const cut = list.find((x) => x.full);
+  assert.ok(cut.title.endsWith("…") && cut.title.length <= 90 && cut.full.startsWith(cut.title.slice(0, -1)));
+  assert.ok(!("full" in list.find((x) => x !== cut)));
+  const nu = { kind: "coverage", today: TODAY, events: list, recurring: [] };
+  const { sheet } = N.nextUpStrip(nu, { now: NOW });
+  assert.ok(String(sheet).includes(cut.full));
+  assert.ok(String(N.nextUpRail(nu, { now: NOW })).includes(cut.title));
+});

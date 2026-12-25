@@ -13,7 +13,8 @@
 // Imports only mobile.js, lib.js, et.js, rubric.generated.js (the covered names; already in the brief's import
 // closure) and holdings.js (the display-time holding label; covered.json only), the portal import rule, S18.
 import { esc as mobileEsc } from "./mobile.js";
-import { isHttpUrl } from "./lib.js";
+import { isHttpUrl, decoded } from "./lib.js";
+export { decoded };
 import { etParts, etToUtc, addDays, fmtDay } from "./et.js";
 import { COVERED_NAMES } from "./rubric.generated.js";
 import { holdingFor, holdingKeyOf, labelText } from "./holdings.js";
@@ -293,6 +294,14 @@ const isInt100 = (v) => Number.isInteger(v) && v >= 1 && v <= 100;
 // remove (LABEL_REMOVE on, portal.js REMOVE_VIEWS only): a labelled or graded card gets the Remove label control
 // (removeControl). Absent or anything but true: the card as before, byte for byte.
 // draw (portal-look-cards.js only): draws the card itself from the words worked out here, so both looks say the same.
+// headlined(row): a stored row with the grader's short headline as the card's headline, as on For You. The title as published
+// is kept: the holding label reads it (orig_title) and the opened card shows it (full_title). No headline: the row as it is.
+export function headlined(row) {
+  const title = decoded(row.title).trim(), headline = String(row.headline || "").replace(/\s+/g, " ").trim();
+  if (!headline || headline === title) return row;
+  return { ...row, title: headline, orig_title: row.title ?? null, ...(title ? { full_title: title } : {}) };
+}
+
 export function itemCard(row, { kind = "coverage", now = Date.now(), extra = {}, returnTo = "/p/today", grade = null, remove = false, draw = null } = {}) {
   const aux = kind === "aux";
   const id = Number(row.item_id ?? row.id);
@@ -303,7 +312,7 @@ export function itemCard(row, { kind = "coverage", now = Date.now(), extra = {},
   const holding = aux ? null : Object.prototype.hasOwnProperty.call(row, "holding") ? (typeof row.holding === "string" && row.holding ? row.holding : null)
     : holdingFor({ ticker: row.ticker, grade_ticker: row.grade_ticker, source_key: row.source_key, title: Object.prototype.hasOwnProperty.call(row, "orig_title") ? row.orig_title : row.title });
   // A line is written under the graded headline (current-lines.js): the two are drawn together.
-  const plainTitle = (row.card_line && (row.card_headline || row.headline)) || row.title || row.headline || "(untitled)";
+  const plainTitle = decoded((row.card_line && (row.card_headline || row.headline)) || row.title || row.headline || "(untitled)");
   const title = holding ? labelText(plainTitle, holding, shownTicker) : plainTitle;
   const role = !aux && row.role && holdingKeyOf(row.source_key, shownTicker) ? "holding" : row.role;
   const tHref = aux ? null : tickerHref(shownTicker);
@@ -356,7 +365,7 @@ ${avatar}<div class="who"><div class="name"><b>${name || "(unnamed)"}</b>${
 <div class="src">${srcLine}</div></div>
 <div class="score"><span class="n">${score === null ? "–" : score}</span><span class="b">${bandWord}</span><span class="you">${you}</span></div>
 <h3 class="hl">${href ? html`<a href="${href}" target="_blank" rel="noopener noreferrer">${title}</a>` : title}</h3>
-${row.card_line || row.why ? html`<p class="why">${row.card_line || row.why}</p>` : ""}${row.card_watch ? html`<p class="why"><b>${row.card_watch}</b></p>` : ""}
+${row.card_line || row.why ? html`<p class="why">${row.card_line || row.why}</p>` : ""}${row.card_watch ? html`<p class="why"><b>${row.card_watch}</b></p>` : ""}${row.full_title ? html`<div class="why"><details class="dups"><summary>Full title</summary>${row.full_title}</details></div>` : ""}
 <div class="foot">${tags}<button type="button" class="gbtn" aria-expanded="false" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 12h16"/><circle cx="14" cy="12" r="3" fill="currentColor" stroke="none"/></svg><span>${graded ? "Edit grade" : "Grade"}</span></button></div>
 ${gradePanel({ aux, itemId, shownTicker, endpoint, returnTo, score, ownerScore, name: aux ? entity : shownTicker })}
 <p class="status" aria-live="polite">${label && !graded ? `Labelled ${LABEL_WORD[label] || label.replace("_", " ")}` : ""}</p>

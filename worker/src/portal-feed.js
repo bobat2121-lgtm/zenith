@@ -19,7 +19,7 @@
 // and the app show the same cards in the same order for the same filter. Each card is portal-html.js
 // itemCard with its label form (and the owner's grade while OWNER_GRADES=on). Reads only; nothing is
 // written here (the shell counts the open). Fails closed (403, no statement) unless vctx.auth?.ok === true.
-import { html, itemCard, sourceLabel } from "./portal-html.js";
+import { html, itemCard, sourceLabel, decoded } from "./portal-html.js";
 import { denied } from "./portal-stub.js";
 import { holdingKeyOf } from "./holdings.js";
 import { fmtAge, etParts } from "./et.js";
@@ -154,7 +154,7 @@ function dupsBlock(it, kind, now) {
     const source = x.wide === true ? "Wide net" : named ? sourceLabel(x.source_key, { status: aux ? x.status ?? null : null, role: aux ? null : x.role ?? null }) : "";
     const facts = [source, hostOf(x.url),
       Number.isFinite(seen) ? `${fmtAge(now - seen)} ago` : "", x.alone ? "also shown on its own" : ""].filter(Boolean);
-    return html`<li><a href="${page(x.item_id)}">${oneLine(x.title) || "(untitled)"}</a>${facts.length ? ` · ${facts.join(" · ")}` : ""}</li>`;
+    return html`<li><a href="${page(x.item_id)}">${oneLine(decoded(x.title)) || "(untitled)"}</a>${facts.length ? ` · ${facts.join(" · ")}` : ""}</li>`;
   });
   const rest = n - items.length;
   return html`<details class="dups"><summary>+${n} ${n === 1 ? "copy" : "copies"}</summary><ul>${lines}</ul>${
