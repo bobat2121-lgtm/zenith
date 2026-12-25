@@ -14,7 +14,7 @@ const YEAR_REACH = 200 * DAY_MS; // "March 15" printed without a year is the Mar
 const ROUND_MOST = 0.05;         // a rounded figure is at most this far from the printed one, whatever its last digit;
 const ABOUT_MOST = 0.1;          // with "about"
 const DERIVED_MOST = 0.15;       // a share worked out and rounded to a whole percent
-const BOUND_MOST = 0.25;         // "nearly" and an "over" that may be no bound: how far beyond it the printed figure may lie
+const BOUND_MOST = 0.25;         // "more than", "nearly": how far beyond the bound the printed figure may lie
 
 // --- Words the scanner does not read ------------------------------------------------------------------------------------
 const NUM = "\\d(?:[\\d,.]*\\d)?";
@@ -139,8 +139,8 @@ const NOUN_RE = /^\s*(?:[a-z-]+\s)?(?:shares?|units?|warrants?|options?|employee
 const HEDGE_RE = /(?:\b(?:about|around|roughly|approximately|approx\.?|some)|~)\s*(?:an?\s+|only\s+)?[^\s\d]{0,4}$/;
 // "Not less than" and "isn't worth less than" are lower bounds, "not more than" and "not over" upper ones.
 const NOT = "(?:\\bno |(?:\\b(?:not|never|cannot)|n't) (?:(?!(?:only|just)\\b)[a-z]+ )?)";
-const LEAST_RE = new RegExp(`(${NOT}(?:less than|fewer than|under|below)|\\b(?:over|more than|at least|above))\\s+[^\\s\\d]{0,4}$`);
-const MOST_RE = new RegExp(`(${NOT}(?:more than|over|above)|\\b(?:(?<!${NOT})(?:under|less than|fewer than|below)|nearly|almost|at most))\\s+[^\\s\\d]{0,4}$`);
+const LEAST_RE = new RegExp(`(?:${NOT}(?:less than|fewer than|under|below)|\\b(?:over|more than|at least|above))\\s+[^\\s\\d]{0,4}$`);
+const MOST_RE = new RegExp(`(?:${NOT}(?:more than|over|above)|\\b(?:(?<!${NOT})(?:under|less than|fewer than|below)|nearly|almost|at most))\\s+[^\\s\\d]{0,4}$`);
 const CAP_RE = /\bmarket (?:cap\w*|value)\b/;
 // Quarters, halves and "mid 2027". The year may stand before or after.
 const PERIOD_RE = /\b(?:(20\d\d)(?:'s)? )?(?:(?:fiscal )?(?:q([1-4])|h([12])|(first|second|third|fourth|1st|2nd|3rd|4th)[- ](quarter|half))(?:,? ?(?:of |in )?(?:the )?(?:(?:fiscal|calendar|fy) ?)?(?:year )?(20\d\d)\b)?|(early|mid|middle of|late|spring|summer|fall|autumn|winter) (?:in |of )?(20\d\d)\b)/g;
@@ -205,8 +205,7 @@ function badDays(t) {
 }
 // The figures of a text, in order: { kind: money|pct|num|year|date|period|rel, values | y, m, d | p, y, raw, start, end, ... }.
 //   about, bound     how the text hedges it ("about"; "least" for more than, "most" for nearly)
-//   loose            the bound may lie at any distance: "less than 1%" is true of 0.2%. Not "nearly", nor "over 18 months"
-//   pre, post        the words before and after it in its sentence; sentence: which one it is, counted from 0
+//   before, sentence the words before it; which sentence of the text it is in, counted from 0
 //   names            the year or quarter names a figure ("the 2027 guide"); nothing happens then
 //   bad, ends        a day no calendar has; the end of that year, quarter or month
 //   unit             half its last written digit, 0 for a number word
@@ -219,8 +218,7 @@ export function figuresOf(s) {
   for (const e of textExpressions(t)) {
     while (stops[sentence] < e.start) sentence++;
     const raw = t.slice(e.start, e.end), before = t.slice(Math.max(0, e.start - 40), e.start), after = t.slice(e.end, e.end + 40);
-    const most = MOST_RE.exec(before)?.[1], least = most ? null : LEAST_RE.exec(before)?.[1], bound = most ? "most" : least ? "least" : null;
-    const f = { raw, start: e.start, end: e.end, about: HEDGE_RE.test(before), bound, ends: ENDS_RE.test(before) };
+    const f = { raw, start: e.start, end: e.end, about: HEDGE_RE.test(before), bound: MOST_RE.test(before) ? "most" : LEAST_RE.test(before) ? "least" : null, ends: ENDS_RE.test(before) };
     if (e.kind === "date") {
       out.push({ ...f, kind: "date", y: e.y, m: e.m, d: e.d, d2: e.d2, alt: e.alt });
       if (e.m % 3 === 0 && QUARTER_END_RE.test(t.slice(Math.max(0, e.start - 45), e.start))) out.push({ ...f, kind: "period", p: `q${e.m / 3}`, y: e.y });
@@ -234,12 +232,10 @@ export function figuresOf(s) {
     }
     const digits = /\d[\d,]*(?:\.(\d+))?/.exec(raw), decimals = digits?.[1]?.length ?? 0;
     const scale = /thousand|\bk\b/.test(raw) ? 1e3 : /million/.test(raw) ? 1e6 : /billion/.test(raw) ? 1e9 : /trillion/.test(raw) ? 1e12 : 1;
-    const fraction = e.kind === "pct" && decimals === 4, span = e.kind === "num" ? SPAN_RE.exec(after)?.[1] ?? null : null;
+    const fraction = e.kind === "pct" && decimals === 4;
     out.push({ ...f, kind: e.kind === "money" && !e.marked ? "num" : e.kind, values: (e.range ? [e.lo, e.hi] : [e.value]).map(Math.abs), cur: e.marked ? e.cur : null, word: e.word === true, scaled: scale !== 1,
       unit: e.word ? 0 : fraction ? 2 : (0.5 * scale) / 10 ** decimals, whole: e.kind === "num" && decimals === 0, zeros: e.word || decimals ? 0 : 0.5 * scale * 10 ** (/0*$/.exec(digits?.[0].replace(/,/g, "") ?? "")[0].length),
-      loose: bound !== null && !/^(?:nearly|almost)$/.test(most) && !(/^(?:over|under)$/.test(most ?? least) && (span || e.word)),
-      pre: before.split(/[.;:]\s/).pop(), post: after.split(/[.;:](?:\s|$)/)[0], before, sentence,
-      span, noun: NOUN_RE.test(after), tail: after, around: before + after.slice(0, 30),
+      span: e.kind === "num" ? SPAN_RE.exec(after)?.[1] ?? null : null, noun: NOUN_RE.test(after), tail: after, before, sentence, around: before + after.slice(0, 30),
       cap: /\bmarket (?:cap\w*|value)\b(?:[^.;]|\.(?=\d))*$/.test(before) || /^\s?(?:market cap\w*|market value)\b/.test(after) });
   }
   out.push(...badDays(t));
@@ -273,8 +269,10 @@ const samePeriod = (a, b) => (a.p === b.p || (ALSO[a.p] || []).includes(b.p)) &&
 
 // v as the line writes it stands for the printed x.
 function fits(f, v, x, most = f.about ? ABOUT_MOST : ROUND_MOST, slack = 1e-6) {
-  if (f.bound === "least") return x >= v * 0.9999 && x <= v * (1 + BOUND_MOST);
-  if (f.bound === "most") return x <= v * 1.0001 && x >= v * (1 - BOUND_MOST);
+  if (f.bound) {
+    if (f.against && Math.abs(x - v) <= 1e-4 * v) return false;
+    return (f.bound === "least") !== Boolean(f.against) ? x >= v * 0.9999 && x <= v * (1 + BOUND_MOST) : x <= v * 1.0001 && x >= v * (1 - BOUND_MOST);
+  }
   // A plain whole number is not rounded: 41 is not 41.4 of something else, 1,250 is not 1,245.
   // "About 1,200" and "about $30M" are rounded to their zeros too.
   const round = Math.max(f.whole && f.unit === 0.5 && !f.about ? 0 : Math.min(f.unit * 1.0001, most * x), f.about ? Math.min(f.zeros, ROUND_MOST * x) : 0);
@@ -290,45 +288,16 @@ export function holds(f, p) {
   if (f.kind === "date") return !f.bad && p.kind === "date" && sameDay(f, p);
   if (f.kind === "period") return p.kind === "period" && samePeriod(f, p);
   if (f.kind === "year") return p.y === f.values[0] || (p.y === undefined && (p.years || []).includes(f.values[0])) || ((p.kind === "year" || p.kind === "num") && p.values.includes(f.values[0]));
-  const k = unitOf(f, p);
-  return k > 0 && p.values.some((x) => fits(f, f.values[0], x * k));
-}
-// What turns the printed p into the unit of f; 0 when they are not the same kind of figure.
-function unitOf(f, p) {
-  if (!p.values || p.kind === "year" || (f.kind === "pct") !== (p.kind === "pct")) return 0;
-  if (f.kind === "money" && p.kind === "money" && !curInSource(f.cur, p.cur)) return 0;
+  if (!p.values || p.kind === "year" || (f.kind === "pct") !== (p.kind === "pct")) return false;
+  if (f.kind === "money" && p.kind === "money" && !curInSource(f.cur, p.cur)) return false;
   // Shares and people are no dollars, whichever side counts them.
-  if ((f.kind === "money" && p.kind === "num" && (p.noun || p.span)) || (f.kind === "num" && p.kind === "money" && (f.noun || f.span))) return 0;
+  if ((f.kind === "money" && p.kind === "num" && (p.noun || p.span)) || (f.kind === "num" && p.kind === "money" && (f.noun || f.span))) return false;
   // "5% of the market cap" is not any 5% of the text.
-  if (f.of?.cap && !p.of?.cap) return 0;
-  return f.kind === "num" ? sameSpan(f, p) : 1;
-}
-// A bound that is true at any distance ("under $5M" for a printed $2M fee). The printed figures that share the most words
-// with it decide, the nearest word first when that is even: with "It has 1,250 employees and 12 board members", "fewer than
-// 100 employees" is false. All of them must keep it, or one lie close beyond it; with no shared word, every figure of that
-// kind in the text. A share whose base is named is worked out instead (derived).
-const beyond = (f, x) => x > 0 && (f.bound === "least" ? x >= f.values[0] * 0.9999 : x <= f.values[0] * 1.0001);
-const baseNamed = (f) => Boolean(f.of && (f.of.figure || f.of.cap || f.of.base));
-const isBound = (f) => Boolean(f.loose && f.values?.length === 1 && !baseNamed(f));
-const COMMON = new Set(("the and for are was were has had have its his her not but all any per out one two new now may can who will been this that these those they their then than with from into "
-  + "less more over under fewer about above below least most only also some each year years month months week weeks day days million billion thousand trillion").split(" "));
-const wordsOf = (s) => s.match(/\p{L}+/gu) || [];
-const topic = (w) => (w.length > 2 && !COMMON.has(w) ? w.replace(/(?<=\p{L}{3})s$/u, "").slice(0, 5) : null);
-// How well the printed p fits the words around f: [shared words, minus the distance of the nearest one].
-function closeness(words, p) {
-  const shared = new Set();
-  let nearest = Infinity;
-  for (const list of [wordsOf(p.pre).reverse(), wordsOf(p.post)]) list.forEach((w, k) => { const x = topic(w); if (words.has(x)) { shared.add(x); nearest = Math.min(nearest, k); } });
-  return [shared.size, -nearest];
-}
-function trueBound(f, all) {
-  const words = new Set([...wordsOf(f.pre), ...wordsOf(f.post)].map(topic).filter(Boolean));
-  const like = all.filter((p) => p.kind === f.kind && p.values && !p.span === !f.span && (!p.cap || f.cap) && unitOf(f, p) > 0).map((p) => ({ p, at: closeness(words, p) }));
-  const best = like.map((x) => x.at).sort((x, y) => y[0] - x[0] || y[1] - x[1])[0];
-  const keeps = (list) => list.length > 0 && list.every(({ p }) => p.values.every((x) => beyond(f, x * unitOf(f, p))));
-  if (!best?.[0]) return stands(f, all) || keeps(like.filter(({ p }) => p.inText));
-  const top = like.filter(({ at }) => at[0] === best[0] && at[1] === best[1]);
-  return keeps(top) || top.some(({ p }) => holds(f, p));
+  if (f.of?.cap && !p.of?.cap) return false;
+  // "Less than $5M" in a source does not make "more than $5M" true.
+  if (f.bound && p.bound && f.bound !== p.bound && !f.against) return false;
+  const k = f.kind === "num" ? sameSpan(f, p) : 1;
+  return k > 0 && p.values.some((x) => fits(f, f.values[0], x * k));
 }
 // A range ("6,000-7,000") stands when both its ends do.
 const stands = (f, all) => (f.values?.length === 2 ? f.values.every((v) => all.some((p) => holds({ ...f, values: [v] }, p))) : all.some((p) => holds(f, p)));
@@ -377,55 +346,21 @@ export function daysOf(f, found) {
   return years.flatMap(spans);
 }
 
-// --- Is a bound on a share true? ---------------------------------------------------------------------------------------
-const TIMES_RE = /^\s?(?:times|x\b|-?fold)/;
+// --- Is it worked out? ----------------------------------------------------------------------------------------------------
 // b, a value of q: the figure f is a share of, where the line says which one it is.
 const isBase = (f, q, b) => !f.of || (f.of.figure ? holds({ ...f.of.figure, values: [f.of.figure.values[0]] }, { ...q, values: [b] }) : true) && (f.of.cap ? q.cap : !(f.of.base && q.cap));
-const A_YEAR_RE = /\b(?:a|per|each|every|one)[ -]year\b|\/ ?ye?a?r\b|\byearly\b|\bannual/i;
-const HOLDING_RE = /\b(?:holdings?|stake|position|ownership|(?:shares|stock) (?:held|owned|he|she))\b/i;
-const KEPT_RE = /\b(?:own(?:s|ed)?|holds?|holding|held|remain\w*|left|keeps?|following|after the (?:sale|trade|transaction|purchase))\b/;
-const LESS_RE = /\b(?:cuts?|sells?|sold|reduc\w*|trims?|trimmed|lowers?|lowered|shrinks?|gave|gives?)\b/i, GAIN_RE = /\b(?:adds?|added|rais\w*|lifts?|lifted|grows?|grew|buys?|bought|increas\w*|bigger|larger)\b/i;
-const kept = (p) => KEPT_RE.test(p.before.split(/\d/).pop()) || KEPT_RE.test(p.tail.split(/[.;]\s|\d/)[0]);
-// "Less than 1% of the $240M market cap" for a $1.2M order, "about $1M a year, less than 3% of the $48M guide" for $6M over
-// six years, "cuts the holding by less than 1%" for 5,000 of 2,505,000 shares. The money is what the line's own sentence
-// names, else what the headline names; where that is more than one figure, the bound is true of each.
-function boundOnShare(f, given, line, own) {
-  const is = (x) => Number.isFinite(x) && beyond(f, x);
-  if (baseNamed(f)) {
-    const k = TIMES_RE.test(f.tail) ? 1 : f.kind === "pct" ? 100 : 0;
-    const near = own.filter((g) => g !== f && g !== f.of.figure && g.values && g.sentence === f.sentence);
-    const years = A_YEAR_RE.test(line) ? given.filter((p) => p.span === "year" || p.span === "yr").flatMap((p) => p.values) : [];
-    const trueOf = (q, b) => {
-      const amounts = given.filter((p) => p !== q && p.kind === q.kind && !p.size && !p.cap && !p.span && !p.values.includes(b) && sameCur(p.cur, q.cur));
-      const named = amounts.filter((p) => near.some((g) => holds(g, p))), head = amounts.filter((p) => !p.inText);
-      const those = named.length ? named : head.length ? head : amounts;
-      return those.length > 0 && those.every((p) => p.values.every((a) => a && (years.length && p.kind === "money" ? years.some((n) => is((a / n / b) * k)) : is((a / b) * k))));
-    };
-    return k > 0 && given.some((q) => (q.kind === "money" || (q.kind === "num" && !q.span)) && (f.of.figure || f.of.cap || q.size) && q.values.some((b) => b && isBase(f, q, b) && trueOf(q, b)));
-  }
-  if (f.kind !== "pct" || !HOLDING_RE.test(line)) return false;
-  const counts = given.filter((p) => p.kind === "num" && !p.span && p.values.length === 1 && p.values[0] > 0), less = LESS_RE.test(line), gain = GAIN_RE.test(line);
-  const after = counts.filter(kept), traded = counts.filter((p) => !kept(p));
-  return after.length > 0 && traded.length > 0 && traded.every((p) => after.every((q) => {
-    const a = p.values[0], b = q.values[0];
-    return ((gain && !less) || is((a / (b + a)) * 100)) && ((less && !gain) || is((a / (b - a)) * 100));
-  }));
-}
-
-// --- Is it worked out? ----------------------------------------------------------------------------------------------------
 // One sum, difference, share or multiple of two printed figures, marked "about" (or "more than", "nearly"). Both figures
 // are in the headline, the SIZE line or the line itself, so that a reader can redo the sum and a long text cannot supply
 // two by chance. A change needs only one of them there, with the other close to it in the text ("up about $3.3M from
 // $1.2M"). Also the two shares step 6b of grader/GRADER.md asks for: one year's value of a contract of several
 // years over the base, and what a trade added to the holding before it.
-function derived(f, given, inText, line, own) {
+function derived(f, given, inText) {
   if (!(f.about || f.bound) || !f.values || f.kind === "year" || f.values.length !== 1) return false;
   const ok = (x) => Number.isFinite(x) && x > 0 && fits(f, f.values[0], x, DERIVED_MOST, 0.01);
-  if (f.loose && boundOnShare(f, given, line, own)) return true;
   const one = given.filter((p) => p.values?.length && p.kind !== "year");
   const years = one.filter((p) => p.span === "year" || p.span === "yr").flatMap((p) => p.values);
   const per = /^\s?(?:\/ ?|a |per |each )(year|yr|quarter|month|week|day)\b/.exec(f.tail)?.[1];
-  const times = TIMES_RE.test(f.tail);
+  const times = /^\s?(?:times|x\b|-?fold)/.test(f.tail);
   if (!f.of && one.some((p) => p.inText && inText.some((q) => q.kind === p.kind && q.span === p.span && sameCur(p.cur, q.cur) && !q.cap && Math.abs(p.start - q.start) <= NEAR_CHARS
     && (f.kind === "pct" ? p.kind !== "pct" : f.kind === p.kind && f.span === p.span)
     && p.values.some((a) => q.values.some((b) => a && b && Math.abs(a - b) > 0.005 * Math.max(a, b) && (f.kind === "pct" ? ok((Math.abs(a - b) / a) * 100) || ok((Math.abs(a - b) / b) * 100) : ok(Math.abs(a - b)))))))) return true;
@@ -455,6 +390,34 @@ function derived(f, given, inText, line, own) {
   return false;
 }
 
+// --- Bounds -----------------------------------------------------------------------------------------------------------
+// "More than", "less than", "nearly" pass only close to a printed or a worked out figure, on the true side of it (fits()).
+// Which figure the writer means is not guessed: one that such a figure as close would make false is refused.
+function boundStands(f, all, given, inText) {
+  const against = { ...f, against: true };
+  // The source's own words ("more than 400 drones"), and "over 18 months" for a time it takes.
+  const during = f.span && /\bover $/.test(f.before);
+  if (stands({ ...f, bound: null, about: false, unit: 0 }, all.filter((p) => p.bound === f.bound || (during && !p.bound)))) return true;
+  if (stands(against, all.filter((p) => f.span || !p.span))) return false;
+  return stands(f, all) || (derived(f, given, inText) && !derived(against, given, inText));
+}
+// The one bound that passes at any distance: "less than 1%" of the market cap or the revenue base, for amounts that are all
+// below it. The amounts are those of its own sentence and of the headline, without a price per share.
+const PRICE_RE = /^\s?(?:each\b|(?:an?|per|\/)\s?(?:share|unit|warrant|ads)\b)/;
+function underOnePercent(f, given, head, size, own) {
+  if (f.kind !== "pct" || f.bound !== "most" || f.values.length !== 1 || f.values[0] !== 1 || !/\b(?:less than|under) $/.test(f.before) || !(f.of?.cap || f.of?.base)) return false;
+  const bases = given.filter((q) => q.kind === "money" && (f.of.figure || f.of.cap || q.size) && q.values.every((b) => isBase(f, q, b)));
+  const isPrice = (p) => PRICE_RE.test(p.tail) || /\bat $/.test(p.before);
+  const mine = own.filter((g) => g !== f.of.figure && g.sentence === f.sentence && !size.some((q) => q.values && holds(g, q)));
+  const amounts = [...mine, ...head].filter((p) => p.kind === "money" && !p.cap && !isPrice(p) && !bases.some((q) => holds(p, q)));
+  // "About $1M a year, less than 1% of the market cap" for a contract of several years.
+  const years = /\b(?:a|per|each|every) year\b|\byearly\b|\bannual/.test(f.before) ? head.filter((p) => /^ye?a?r$/.test(p.span ?? "")).map((p) => p.values[0]) : [];
+  return amounts.length > 0 && amounts.every((p) => {
+    const same = bases.filter((q) => sameCur(p.cur, q.cur)), n = head.includes(p) && years.length ? Math.min(...years) : 1;
+    return same.length > 0 && same.every((q) => p.values.every((a) => q.values.every((b) => a / n < b / 100)));
+  });
+}
+
 export function missingFigure(s, printed) {
   const { head, size, body, all } = printed;
   const own = figuresOf(s);
@@ -464,7 +427,8 @@ export function missingFigure(s, printed) {
     if (f.kind === "rel" || (f.word && f.values[0] === 1)) continue; // "next year"; "one of", "one-time"
     // A share of a figure of the SIZE line is worked out, never some percent of the text.
     const ofSize = f.kind === "pct" && f.of?.figure && size.some((p) => holds(f.of.figure, p)) && !body.some((p) => holds(f.of.figure, p));
-    if ((ofSize || !(isBound(f) ? trueBound(f, all) : stands(f, all))) && !derived(f, given, inText, s, own)) return f;
+    const printedOf = ofSize ? [] : all;
+    if (f.bound && f.values ? !boundStands(f, printedOf, given, inText) && !underOnePercent(f, given, head, size, own) : !stands(f, printedOf) && !derived(f, given, inText)) return f;
   }
   return null;
 }

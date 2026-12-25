@@ -9,7 +9,7 @@
 //             difference or share of two printed figures (line-figures.js)
 //   dates     no date of its own dated line, in whatever spelling
 // checkWatch() does the same for the dated line under it: every date in the printed sources, and one of them still to come
-// that the headline does not hold.
+// that the headline does not hold. It may not open with a past verb.
 import { figuresOf, printedFigures, missingFigure, repeatedFigure, relativeDate, holds, daysOf } from "./line-figures.js";
 import { URL_RE, CONTROL_RE } from "./lib.js";
 
@@ -56,8 +56,8 @@ function shape(s, max, what) {
 }
 
 const NO_FIGURE = (f) => (f.bad ? `${f.raw.trim()} is no day of the calendar`
-  : f.loose ? `"${f.bound === "least" ? "more" : "less"} than ${f.raw.trim()}" is not true of the printed figure whose words are closest to it, nor of a sum or share of two figures that the headline, the SIZE line or your line gives: turn the bound round if it points the wrong way, name the figure it is worked out from, or write the figure itself`
-  : f.about || f.bound ? `${f.raw.trim()} is not in the printed sources, and no sum or share of two figures that the headline, the SIZE line or your line gives comes to it: name the figure it is worked out from`
+  : f.bound ? `the bound on ${f.raw.trim()} cannot be checked: write the figure itself, or "about" it`
+  : f.about ? `${f.raw.trim()} is not in the printed sources, and no sum or share of two figures that the headline, the SIZE line or your line gives comes to it: name the figure it is worked out from`
   : `${f.raw.trim()} is not in the printed sources; if it is a sum or share of two printed figures, mark it "about"`);
 // Whether a line needs the size line for one of its figures.
 export const usesSize = (line, printed) => missingFigure(line, printedFigures({ ...printed, size: "" })) !== null;
@@ -101,8 +101,22 @@ const itemDay = (printed) => (printed.dates || []).map((d) => String(d).slice(0,
 // past ("Signed in December 2026", "Sales fell in late 2026") and has no word that puts the date ahead.
 const TIME = "(?:the |about |around )?(?:(?:early|mid|late|end|year|spring|summer|fall|autumn|winter|next|this|then|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)(?![a-z])|[qh][1-4]|\\d{1,2}(?:st|nd|rd|th)? [a-z]|20\\d\\d)";
 const AHEAD_RE = new RegExp(`\\bby ${TIME}|\\b(?:before|until|till|later|due(?! to (?:an?|the|its|their) )|(?<!than )expected|planned|scheduled|slated|targeted|will|to be|rest of|starts?|begins?|opens?|closes?|ends?|expires?)\\b|\\b(?:set|delayed|moved|postponed|pushed|extended|adjourned) (?:for|to|until)\\b`, "i");
-const PAST_RE = new RegExp(`\\b(?:was|were|had|did|fell|rose|grew|sold|bought|won|lost|made|began|took|went|came|gave|got|hit|met|paid|built|sent|led|broke|ran|became|saw|drew|ago|since)\\b|\\b(?!(?:need|speed|feed|seed|shed|embed|proceed|exceed)\\b)[a-z]{2,}ed(?: [a-z]+ly)?(?=$|[.,;]| (?:in|on|at|an?|its|from|for|to|with|during|over|up|off|out|by|${TIME}))`, "i");
-const readsPast = (s) => PAST_RE.test(s) && !AHEAD_RE.test(s);
+const PAST = "was|were|had|did|fell|rose|grew|sold|bought|won|lost|made|began|took|went|came|gave|got|met|paid|built|sent|led|broke|ran|became|saw|drew";
+const PAST_RE = new RegExp(`\\b(?:${PAST}|hit|ago|since)\\b|\\b(?!(?:need|speed|feed|seed|shed|embed|proceed|exceed)\\b)[a-z]{2,}ed(?: [a-z]+ly)?(?=$|[.,;]| (?:in|on|at|an?|its|from|for|to|with|during|over|up|off|out|by|${TIME}))`, "i");
+// "LED" is a lamp, not "led".
+const readsPast = (s) => (PAST_RE.test(s.replace(/\bLED\b/g, "")) || EITHER_RE.test(opening(s))) && !AHEAD_RE.test(s);
+// A dated line that opens with a past verb ("Raised $5M in December 2026") tells what is done, whatever its date.
+//   NOT_VERB  open a line as an adjective or a plan ("Expected in", "Limited sale"): no verb unless "the", "a", "its" follows
+//   EITHER    may be both ("Delayed trial starts", "Cut jobs"): the same, and past in a time that has begun with no word ahead
+//   SAME      past and present written alike ("Set for", "Cut 40 jobs"): a verb with a figure after it too
+const NOT_VERB = "expected|planned|scheduled|slated|targeted|estimated|projected|anticipated|proposed|combined|limited|unmanned|uncrewed|crewed|unnamed|united|allied|applied|advanced|automated|integrated|audited|consolidated|unsecured|detailed|required|hundred|infrared|(?!agreed|freed|guaranteed)[a-z]*eed";
+const EITHER = "revised|amended|updated|restated|renewed|delayed|postponed|extended|adjourned|rescheduled|moved|pushed|reduced|increased|expanded|merged|continued|registered|accelerated|upgraded|improved";
+const SAME = "cut|set|put|hit|shut|split|beat|bid", END = "(?![\\p{L}\\p{N}'’-])", EARLIER = "(?:(?:already|also|just|recently|successfully) )?";
+const OPENS_PAST_RE = new RegExp(`^${EARLIER}(?:(?:${PAST}|held|upheld|kept|left|chose|wrote|flew|struck|found|brought|caught|told|said|heard|fought|spun|swung|slid|sank|spent|lent|threw|drove|stood|withdrew|withheld|laid|rebuilt|resold|sought|dealt|shrank|undertook|underwent|overtook|overcame|oversaw)${END}`
+  + `|(?!(?:${NOT_VERB}|${EITHER})${END})[a-z]{2,}ed${END}|(?:[a-z]{2,}ed|${SAME})(?= (?:the|an?|its|their|his|her|all|both|another) )|(?:${SAME})(?= [$€£¥]?\\d[\\d.,]*(?![\\d.,-])))`, "u");
+const EITHER_RE = new RegExp(`^${EARLIER}(?:${EITHER}|${SAME.replace("|bid", "")})${END}`, "u");
+// The line from its first letter, in small letters. "LED lamps" and "BID vote" open with a name.
+const opening = (s) => { const t = s.replace(/^[^\p{L}\p{N}]+/u, ""); return /^\p{Lu}{2,4}(?!\p{L})/u.test(t) ? "" : t.toLowerCase(); };
 // "11/12/2026" can be two days: both must be to come.
 const isComing = (f, past, day, found) => !f.names && daysOf(f, found)[f.alt ? "every" : "some"](([first, last]) => last > day && (first > day || !past));
 function notComing(f, past, day, found) {
@@ -123,9 +137,11 @@ export function checkWatch({ watch, printed }) {
   const found = printedFigures(printed);
   const same = (f, p) => holds(f, p) || (/^(?:date|year|period)$/.test(p.kind) && daysOf(p, found).some(([a, b]) => daysOf(f, found).some(([c, d]) => a === c && b === d)));
   const missing = missingFigure(s, found) ?? dated.find((f) => f.rel && !found.all.some((p) => same(f, p)));
-  if (missing) return missing.bad ? NO_FIGURE(missing) : `${missing.raw.trim()} is not in the printed sources`;
+  if (missing) return missing.bad || missing.bound ? NO_FIGURE(missing) : `${missing.raw.trim()} is not in the printed sources`;
   const past = readsPast(s), coming = dated.filter((f) => isComing(f, past, day, found)), gone = dated.find((f) => !coming.includes(f) && (f.kind === "date" || !coming.length));
   if (gone) return notComing(gone, past, day, found);
+  const verb = OPENS_PAST_RE.exec(opening(s))?.[0];
+  if (verb) return `the dated line opens with a past verb ("${verb}"): write what is still to come, or send no dated line`;
   // "Q4 results on February 18, 2027": the day is the date, the quarter a name.
   const next = coming.some((f) => f.kind === "date") ? coming.filter((f) => f.kind === "date") : coming;
   // The headline's own date, or one inside the month, quarter or year named here.

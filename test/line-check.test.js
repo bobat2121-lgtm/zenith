@@ -223,56 +223,47 @@ test("figures: years joined to a word are read, and a day no calendar has is ref
   ok("The 48 may be sent back.", withText("All 48 robots may go back."));
 });
 
-test("figures: a true bound passes however far the figure lies from it, and a refused one says what to change", () => {
+const BOUND = /^the bound on .* cannot be checked: write the figure itself, or "about" it$/;
+test("figures: a bound passes only close to a printed or a worked out figure, on its true side", () => {
   const order = (n) => ({ printed: { headline: `TST wins ${n} order`, text: "The order is for pumps." } });
-  ok("Less than 1% of the $240M market cap.", order("$1.2M")); // 0.5%
-  ok("Less than 1% of the market cap.", order("$40,000"));
-  ok("It is under 5% of the $48M 2026 revenue guide.", order("$150,000"));
-  ok("More than 10% of the $240M market cap.", order("$90M"));
-  ok("It is more than three times the $48M base.", order("$700M"));
-  no("Less than 1% of the $240M market cap.", /"less than 1%" is not true of the printed figure.*turn the bound round.*name the figure.*write the figure itself/, order("$12M"));
-  no("More than 10% of the $240M market cap.", /"more than 10%" is not true of/, order("$12M"));
-  no("Less than 1% of the $240M market cap.", /name the figure it is worked out from/, { printed: { headline: "TST has news" } });
-  ok("The fee is under $5M.", withText("It pays a fee of $2 million."));
-  ok("It costs less than $5M.", withText("It pays a charge of $2 million."));
-  ok("It has fewer than 100 employees.", withText("It has 12 employees."));
-  ok("The work takes less than 24 months.", withText("The work takes 9 months."));
-  no("The fee is under $5M.", /"less than \$5 million" is not true of/, withText("It pays a fee of $7 million."));
-  // The figure of the same thing decides, whatever else the text holds.
-  no("Revenue rose less than 10%.", /"less than 10%"/, withText("Revenue rose 23.4 percent. The margin was 3 percent."));
-  no("It has fewer than 50 employees.", /"less than 50"/, withText("It has 1,250 employees. It beat 12 rivals."));
-  // "Nearly" and an "over" of time are no such bounds.
-  no("It pays nearly $100M.", /\$100 million/, withText("It pays $20 million."));
-  no("It ships over 6 months.", /6/, withText("It ships over 18 months."));
-});
-
-test("figures: a bound is held against the figure printed for that very thing", () => {
-  for (const [line, text] of [["It has fewer than 100 employees.", "It has 1,250 employees and 12 board members."], ["It has fewer than 100 employees.", "It has 1,250 employees and 95 drones."], ["The fee is more than $10M.", "It pays a fee of $1.2 million. The plant costs $140 million."],
-    ["The fee is under $5M.", "It pays a fee of $7 million. A clerk earned $40,000."], ["The deal is worth more than $100M.", "The deal is worth $20 million. The market is worth $3 billion."], ["Revenue was more than $1B.", "Revenue was $31 million. Rival revenue was $4 billion."],
-    ["The work costs less than $5M.", "It pays $2 million. The hall is $40 million."]]) no(line, /is not true of the printed figure whose words are closest/, withText(text));
-  for (const [line, text] of [["It has fewer than 100 employees.", "It has 12 employees and 400 drones."], ["The fee is under $5M.", "It pays a fee of $2 million. The plant costs $140 million."], ["Revenue was more than $30M.", "Revenue was $31 million, up from $12 million."]]) ok(line, withText(text));
+  for (const [line, text] of [["It has fewer than 100 employees.", "It has 90 employees."], ["The fee is under $5M.", "It pays a fee of $4.2 million."], ["Revenue was more than $30M.", "Revenue was $31 million, up from $12 million."], ["It costs at least $4M.", "It costs $4.5 million."],
+    ["It needs over 500 sites.", "It needs over 500 sites, or 480 with luck."], ["It ships over 18 months.", "It ships in 18 months, with an option for 14 months."], ["It has more than 10 sites.", "It has 12 sites and 9 months of work."]]) ok(line, withText(text));
+  for (const [line, text] of [["The fee is under $5M.", "It pays a fee of $2 million."], ["The fee is under $5M.", "It pays a fee of $5.5 million."], ["It has fewer than 100 employees.", "It has 12 employees."], ["It has fewer than 100 employees.", "It has 1,250 employees and 12 board members."],
+    ["The work takes less than 24 months.", "The work takes 9 months."], ["It ships over 6 months.", "It ships over 18 months."], ["It pays nearly $100M.", "It pays $20 million."], ["Revenue rose more than 10%.", "Revenue rose 23.4 percent."],
+    // Two figures of a kind: the check does not guess which one is meant.
+    ["The deal is worth more than $100M.", "The deal is worth $96 million. The market is worth $110 million."], ["It has fewer than 100 employees.", "It has 90 drones and 110 employees."],
+    // The source gives only a limit on the other side.
+    ["The fee is more than $5M.", "The fee is less than $5 million."]]) no(line, BOUND, withText(text));
+  ok("More than 20% of the $48M 2026 revenue guide."); // 25%
+  ok("It is less than 6% of the $240M market cap.");
+  no("More than 10% of the $48M 2026 revenue guide.", BOUND);
+  no("Less than 20% of the $48M 2026 revenue guide.", BOUND);
+  // $12M and $14M are 5% and 5.8% of it.
+  no("More than 5.4% of the $240M market cap.", BOUND, { printed: { headline: "TST wins $12M order and a $14M option" } });
+  no("Less than 3% of the $48M 2026 revenue guide.", BOUND, order("$1M"));
+  no("Cuts the holding by less than 1%, to 2,500,000 shares.", BOUND, { printed: { headline: "TST chair sells 5,000 shares", text: "Owned after: 2,500,000 shares." } });
   // A "not" turns the bound round.
-  for (const line of ["Not less than $5M is due.", "It is not worth less than $5M.", "It isn't less than $5M."]) { no(line, /"more than \$5 million"/, withText("It pays $2 million.")); ok(line, withText("It pays $20 million.")); }
-  for (const line of ["Not more than $5M is due.", "It pays not over $5M."]) { no(line, /"less than \$5 million"/, withText("It pays $20 million.")); ok(line, withText("It pays $2 million.")); }
+  for (const line of ["No less than $5M is due.", "Not less than $5M is due.", "It isn't worth less than $5M."]) { no(line, BOUND, withText("It pays $4.5 million.")); ok(line, withText("It pays $5.5 million.")); }
+  for (const line of ["Not more than $5M is due.", "It pays not over $5M."]) { no(line, BOUND, withText("It pays $5.5 million.")); ok(line, withText("It pays $4.5 million.")); }
 });
 
-test("figures: a bound on one year's value of a contract, on a holding, and on one of two headline figures", () => {
-  const years = { printed: { headline: "TST wins $6M order over six years", text: "Made-up news." } };
-  ok("About $1M a year, less than 3% of the $48M 2026 revenue guide.", years); // 2.1%
+test("figures: \"less than 1%\" of the market cap or the revenue base passes at any distance when it is true", () => {
+  const head = (headline) => ({ printed: { headline, text: "Made-up news. It pays a fee of $1 million." } });
+  for (const n of ["$1.2M", "$40,000", "$2.3M"]) ok("Less than 1% of the $240M market cap.", head(`TST wins ${n} order`));
+  ok("Under 1% of the market cap.", head("TST wins $40,000 order"));
+  ok("Less than one percent of the $48M 2026 revenue guide.", head("TST wins $40,000 order"));
+  ok("Less than 1% of the $240M market cap. Revenue was $31.25M.", { printed: { headline: "TST wins $40,000 order" } });
+  for (const n of ["$12M", "$2.5M"]) no("Less than 1% of the $240M market cap.", BOUND, head(`TST wins ${n} order`));
+  no("Less than 1% of the $240M market cap.", BOUND, head("TST has news"));
+  no("Less than 1% of the $240M market cap.", BOUND, head("TST wins \u20ac40,000 order"));
+  no("Less than 1% of the $240M market cap.", BOUND, head("TST chair sells 2,500,000 shares at $12.40")); // a price is no size
+  no("More than 1% of the $240M market cap.", BOUND, head("TST wins $40M order"));
+  no("Less than 1% of the staff.", BOUND, head("TST wins $40,000 order"));
+  // Each amount that could be meant.
+  no("The $1M fee is less than 1% of the $240M market cap.", BOUND, head("TST wins $12M order"));
+  const years = head("TST wins $6M order over six years");
   ok("About $1M a year, less than 1% of the $240M market cap.", years);
-  no("About $1M a year, less than 2% of the $48M 2026 revenue guide.", /"less than 2%"/, years);
-  no("About $1M a year, more than 5% of the $48M 2026 revenue guide.", /"more than 5%"/, years);
-  no("Less than 3% of the $48M 2026 revenue guide.", /"less than 3%"/, years); // the whole order is 12.5%
-  const trade = (headline, text) => ({ printed: { headline, text } });
-  const sold = trade("TST chair sells 5,000 shares", "Owned after: 2,500,000 shares.");
-  ok("Cuts the holding by less than 1%, to 2,500,000 shares.", sold); // 0.2%
-  no("Cuts the holding by less than 0.1%, to 2,500,000 shares.", /"less than 0\.1%"/, sold);
-  for (const pct of [1, 50]) no(`Cuts the holding by more than ${pct}%, to 2,500,000 shares.`, /"more than/, sold);
-  ok("Cuts the holding by more than 90%, to 5,000 shares.", trade("TST chair sells 2,500,000 shares", "Shares owned after the sale: 5,000."));
-  ok("Adds less than 1% to the holding, now 2,500,000 shares.", trade("TST chair buys 5,000 shares", "Shares held after the trade: 2,500,000."));
-  const two = { printed: { headline: "TST wins $12M order", text: "It pays a fee of $1 million." } };
-  no("Less than 1% of the $240M market cap.", /"less than 1%"/, two);
-  ok("The $1M fee is less than 1% of the $240M market cap.", two);
+  no("Less than 1% of the $240M market cap.", BOUND, years);
 });
 
 const DAY = "2026-12-04";
@@ -310,6 +301,15 @@ test("dated line: a month, quarter or year that has begun counts as coming unles
   assert.equal(watchOf("Vote on 1/18/2027", "Vote on 1/18/2027"), null);
   // Nothing happens in the year of a guide.
   for (const watch of ["FY2027 guide is $50M", "2027 revenue guide of $50M", "Guidance for 2027 is $50M"]) assert.match(String(watchOf(watch, watch)), /names a figure there/, watch);
+});
+
+test("dated line: one that opens with a past verb is refused, whatever its date", () => {
+  for (const watch of ["Completed the sale in December 2026", "Raised $5M in December 2026", "Cut 40 jobs in December 2026", "Held a vote in December 2026", "Launched the drone in late 2026", "Sold the unit in Q4 2026", "Extended the lease in December 2026", "Set a record in December 2026", "Already raised $5M in December 2026",
+    "\"Completed\" the sale in December 2026", "Cut $5M of costs in December 2026", "Signed a lease to March 2029", "Raised $5M due March 2027", "Agreed sale closes January 5, 2027"]) assert.match(String(watchOf(`${watch}.`, watch)), /opens with a past verb|is not still to come/, watch);
+  assert.equal(watchOf("Raised $5M in December 2026.", "Raised $5M in December 2026"), "the dated line opens with a past verb (\"raised\"): write what is still to come, or send no dated line");
+  for (const watch of ["Cut jobs in December 2026", "Reduced staff in December 2026"]) assert.match(String(watchOf(watch, watch)), /if it is, say so/, watch);
+  for (const watch of ["Expected in December 2026", "Planned for March 2027", "Set for December 2026", "Set to open in March 2027", "Delayed to March 2027", "Delayed trial starts in December 2026", "Cut in fees due March 2027", "Split takes effect January 5, 2027", "Bid deadline January 22, 2027", "LED lamp launch in December 2026",
+    "Fed vote in December 2026", "United Example vote in December 2026", "Seed round closes January 2027", "Proposed 40-unit plant opens in March 2027", "Registered offering closes December 18, 2026", "Need for a vote ends March 2027", "Combined company vote in December 2026"]) assert.equal(watchOf(`${watch}.`, watch), null, watch);
 });
 
 test("dated line: a fiscal year, \"year-end\" and \"next quarter\" are dates like any other", () => {
@@ -372,7 +372,7 @@ test("the guide's own examples pass the check", () => {
     assert.equal(checkLine({ line, names: ["TST"], cut: false, printed, watch: dated }), null, line);
   }
   // The rules the check holds a writer to are said in the step.
-  for (const say of [/one date still to come/, /never in both/, /No such date, no dated line/, /mid-June\s+2027/, /"Less than", "under", "more than" and "over" must be true/]) assert.match(step, say);
+  for (const say of [/one date still to come/, /never in both/, /No such date, no dated line/, /mid-June\s+2027/, /Give the figure \("about 0\.5%"\), not a bound/, /Never open with a past verb/]) assert.match(step, say);
 });
 
 test("text: what stands beside a legal phrase or inside the article stays, and a legal page goes whatever the length of the news", () => {

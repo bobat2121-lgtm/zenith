@@ -286,12 +286,8 @@ above ends the whole run.
      difference or share of two printed figures is allowed, marked "about", when both stand
      in the headline, the `SIZE` line or your line: with $6M only in the text, write "Worth
      $6M, about 12% of the $50M 2026 revenue guide".
-     "Less than", "under", "more than" and "over" must be true of the figure
-     printed for that very thing, however far from it: "less than 1% of the $200M market
-     cap" is right for a $1M order, and so is "about $1M a year, less than 3% of the $50M
-     2026 revenue guide" for $6M over six years. Name
-     what the bound is a share of, and prefer the figure itself ("about 0.5%"). "Nearly"
-     and "almost" are for a figure just above.
+     Give the figure ("about 0.5%"), not a bound ("less than", "more than", "over"); only
+     "less than 1%" of the market cap or the revenue base is always fine when it is true.
    - **Join facts only as the text joins them.** "Despite", "because", "after" and
      "ending" claim a cause or an order. Two facts side by side need no joining word.
    - **Money and comparisons:** say who pays whom, and compare a figure with the same
@@ -318,6 +314,7 @@ above ends the whole run.
      the text adds, put it in the line and send no `watch`.
      Write the month as a word. A month, quarter or year that has begun must not read as
      past: "Vote in December 2026", never "Signed in December 2026".
+     Never open with a past verb ("Raised $5M in December 2026").
      A refused dated line comes back once, like a line: put it right, or send none and
      put the date back in the line. The second time the line is stored without it.
    - **Before you send,** cover the headline: cut every clause that teaches nothing to a
