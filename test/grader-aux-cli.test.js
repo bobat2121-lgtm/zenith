@@ -101,7 +101,7 @@ test("aux-claim posts limit, the shared run id and model with the grader token, 
   assert.equal(q.path, "/v1/aux/claim");
   assert.equal(q.auth, `Bearer ${TOKEN}`);
   assert.equal(q.type, "application/json");
-  assert.deepEqual(q.body, { limit: 30, run_id: "run-cov-1", model: "claude-routine", rubric_version: "", max_chars: 30000 });
+  assert.deepEqual(q.body, { limit: 30, run_id: "run-cov-1", model: "claude-routine", rubric_version: "", max_chars: 30000, past_grades: 1 });
   assert.deepEqual(readJson(zen(cwd, "aux-claim.json")), CLAIM);
   assert.equal(existsSync(zen(cwd, "claim.json")), false, "the coverage claim file is untouched");
   assert.match(r.stdout, /^aux claim aux-claim-1 \(run run-cov-1\): 2 item\(s\), 7 more waiting\. Rubric a-0123456789ab\./);
