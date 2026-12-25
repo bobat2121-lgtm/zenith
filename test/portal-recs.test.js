@@ -247,17 +247,17 @@ test("R20: every rendered field is escaped and every URL goes through safeHref; 
   assert.ok(main.includes("JaVaScRiPt:alert(1)"), "a bad URL shows as text");
   const code = readFileSync(new URL("../worker/src/portal-recs.js", import.meta.url), "utf8");
   const imports = [...code.matchAll(/^\s*(?:import|export)\s[^;]*?from\s+"\.\/([^"]+)"/gm)].map((m) => m[1]).sort();
-  assert.deepEqual(imports, ["lib.js", "portal-html.js"], "S18: lib.js and portal-html.js only");
+  assert.deepEqual(imports, ["aux-sources.json", "covered.json", "grade-current.js", "label-live.js", "lib.js", "portal-html.js", "rec-gate.js"], "S18: stored lists, the shared SQL pieces, the gate's rule and the page helpers only");
   assert.doesNotMatch(code, /\bfetch\(|\benv\.NEWS\b/);
 });
 
 test("R10: every recommendations statement of the panel binds universe_id, and the owner probes shown are the caller's", () => {
-  const own = Object.values(R.SQL).filter((s) => /\bFROM recommendations\b/.test(s));
-  assert.equal(own.length, 3);
+  const own = [...Object.values(R.SQL), R.GATE_SQL.rows].filter((s) => /\bFROM recommendations\b/.test(s));
+  assert.equal(own.length, 4);
   for (const s of own) assert.match(s, /universe_id = \?/);
   assert.match(R.SQL.feeds, /origin = 'auto' OR origin = \?2/);
   const code = readFileSync(new URL("../worker/src/portal-recs.js", import.meta.url), "utf8");
-  assert.equal((code.match(/\bFROM recommendations\b/g) || []).length, 3, "every statement is in SQL");
+  assert.equal((code.match(/\bFROM recommendations\b/g) || []).length, 4, "every statement is in SQL or GATE_SQL");
   assert.doesNotMatch(code, /searchParams\.get\("universe/);
 });
 

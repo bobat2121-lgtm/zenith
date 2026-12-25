@@ -13,6 +13,8 @@
 //   reject       open or snoozed -> rejected (reason required); anything else answers 409.
 //   snooze       open -> snoozed for SNOOZE_DAYS; reopen: rejected or snoozed -> open.
 //   set_website  the owner's https host for the feed probes (probe due now); the status is kept.
+// A row whose subject is no live registry entry is approved without its link (and parent), which goes to applied.skipped; the
+// registry would refuse the whole save for it. A Legistar agency keeps its link or is refused: without one nothing watches it.
 // Edge kinds default to watch, relationship, customer, supplier, partner or program; rival is written
 // only when the body's edge_kind says rival. Shared facts (entities, ids, parents) are written for
 // universe u1 only; another universe writes its edge and gets the rest back in applied.proposed.
@@ -23,7 +25,7 @@
 // Every recommendations statement binds universe_id from universeOf(who), never from the body.
 // Imports ./lib.js, ./registry-admin.js, ./expansion-decide.js and ./rec-meta.js only.
 import { json, nowIso, audit, universeOf, dedupeKey, candidateName } from "./lib.js";
-import { registryEdit, EDGE_KINDS, ID_KINDS } from "./registry-admin.js";
+import { registryEdit, liveEntityKeys, EDGE_KINDS, ID_KINDS } from "./registry-admin.js";
 import { decideCandidate, REJECT_REASONS } from "./expansion-decide.js";
 import { getMeta, recsOff, safeHttpsUrl } from "./rec-meta.js";
 
@@ -310,6 +312,18 @@ async function approve(env, list, v, who, u, at, role, deps) {
     const plan = buildOps(r, { edgeKind: v.edgeKind, entityKey: v.entityKey, legistar, universe: u });
     if (!plan.ok) return json({ error: plan.error }, plan.code);
     plans.push({ r, plan });
+  }
+  const linked = plans.filter(({ r, plan }) => r.kind !== "legistar" && plan.ops.edges.length);
+  if (linked.length) {
+    const live = await liveEntityKeys(db, linked.flatMap(({ plan }) => plan.ops.edges.map((e) => e.from_key)));
+    for (const { plan } of plans) for (const e of plan.ops.entities) live.add(e.key); // written by this same call
+    for (const { plan } of linked) {
+      const gone = plan.ops.edges.filter((e) => !live.has(e.from_key));
+      if (!gone.length) continue;
+      plan.ops.edges = plan.ops.edges.filter((e) => live.has(e.from_key));
+      plan.ops.parents = plan.ops.parents.filter((p) => live.has(p.parent_key));
+      plan.skipped.push(...gone.map((e) => ({ kind: "edge", value: `${e.from_key} ${e.kind}`, why: "no registry entry" })));
+    }
   }
   const ops = { entities: [], ids: [], edges: [], parents: [] };
   for (const { plan } of plans) for (const k of Object.keys(ops)) ops[k].push(...plan.ops[k]);

@@ -79,7 +79,8 @@ test("S12: hostile row text renders as entities in both card kinds, with no java
 test("S12: raw( in portal modules takes only allow-listed shell constants", () => {
   const SRC = new URL("../worker/src/", import.meta.url);
   const ALLOWED = new Set(["STYLE", "SCRIPT", "EARN_STYLE", "REMOVE_STYLE", "REMOVE_SCRIPT", "ALERTS_STYLE", "ALERTS_SCRIPT", "ASK_STYLE", "ASK_SCRIPT",
-    "LOOK_STYLE", "EARN_LOOK_STYLE", "LOOK_SCRIPT", "BARE_SCRIPT", "ADD_STYLE", "ADD_SCRIPT"]);
+    "LOOK_STYLE", "EARN_LOOK_STYLE", "LOOK_SCRIPT", "BARE_SCRIPT", "ADD_STYLE", "ADD_SCRIPT",
+    "RECS_STYLE", "GATE_STYLE", "GATE_LOOK", "GATE_OLDER", "GATE_SCRIPT"]);
   const files = readdirSync(SRC).filter((f) => /^portal.*\.js$/.test(f));
   assert.ok(files.includes("portal-html.js") && files.includes("portal-shell.js"));
   const calls = [];
