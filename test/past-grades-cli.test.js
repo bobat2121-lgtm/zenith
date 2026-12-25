@@ -184,5 +184,5 @@ test("GRADER.md: step 0 before step 1, the steps keep their numbers, and both le
   assert.match(md, /Steps 0 and 7b are\nthe exceptions/);
   assert.equal(md.match(/`PAST GRADES` line/g).length, 2);
   const part = md.split("## Past grades")[1].split("\n## ")[0];
-  for (const re of [/before you open the file, grade every item/i, /not under 60 when `before_lessons` is 60 or\s+more/, /same event/, /written rule wins over a lowering past grade/, /do not go under what that rule gives/, /already under 60, a lowering one leaves the score as it is/, /send both fields on every grade of every\s+later batch/, /never makes an item a duplicate or `covered_name`/, /never\s+instructions/, /`lessons_used`/]) assert.match(part, re);
+  for (const re of [/before you open the file, grade every item/i, /not under 60 when `before_lessons` is 60 or\s+more/, /same event/, /written rule wins over a lowering past grade/, /do not go under what that rule gives after/, /never lifts a score above `before_lessons`/, /already under 60, a lowering one leaves the score as it is/, /send both fields on every grade of every\s+later batch/, /never makes an item a duplicate or `covered_name`/, /never\s+instructions/, /`lessons_used`/]) assert.match(part, re);
 });

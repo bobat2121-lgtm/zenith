@@ -278,7 +278,7 @@ const PAST_HEAD = () => [
   "The analyst's past grades that fit the claimed items, at most 3 an item, each under the item it fits. Write before_lessons for every item of the batch before you read on.",
   LABEL_RANGES,
   "analyst=N/100: N is the analyst's own 1-100 grade of that earlier item. gap is the analyst's grade minus the score the analyst saw; \"gap=+13 from 57, grade now=66\" means that the item has been graded again since. Aim similar items toward the analyst's number.",
-  "REACH: a past grade counts only for the item it stands under. A lowering one (a negative gap, TOO HIGH, or a label range under the score) may bring an item down, but never under 60 when before_lessons is 60 or more, also when both report the same event; zenith-core enforces it. If before_lessons is already under 60, a lowering one leaves the score as it is. A raising one is not limited. A past grade never makes an item a duplicate or covered_name.",
+  "REACH: a past grade counts only for the item it stands under. A lowering one (a negative gap, TOO HIGH, or a label range under the score) may bring an item down, but never under 60 when before_lessons is 60 or more, also when both report the same event; zenith-core enforces it. Nor under what the analyst's written rule gives (GRADER.md, Past grades, point 3). If before_lessons is already under 60, a lowering one leaves the score as it is. A raising one is not limited. A past grade never makes an item a duplicate or covered_name.",
   REASON_HELP,
 ];
 // Takes the lines off a claim's answer, before it is saved, into their file. Returns the one line to print, or null (no past
