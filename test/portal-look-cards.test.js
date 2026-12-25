@@ -98,7 +98,27 @@ test("Remove stands inside the opened card, and only when it is on", () => {
   assert.doesNotMatch(card({ owner_score: 80 }), /class="rm"/);
   const c = card({ owner_score: 80 }, { remove: true });
   assert.ok(c.indexOf('class="status"') < c.indexOf('class="rm"') && c.indexOf('class="rm"') < c.indexOf('class="shut"'));
-  assert.match(card({ label: "too_high" }), /<p class="status" aria-live="polite">Labelled too high<\/p>/);
+});
+
+test("a label of the reader's without a grade is said in plain words; a grade of theirs, or no label, leaves the paragraph empty for the script", () => {
+  const said = (row, options) => { const all = [...card(row, options).matchAll(/<p class="status" aria-live="polite">([^<]*)<\/p>/g)]; assert.equal(all.length, 1); return all[0][1]; };
+  for (const [label, words] of [["high", "You marked this high"], ["medium", "You marked this medium"], ["low", "You marked this low"], ["noise", "You marked this noise"], ["too_high", "You marked the grade too high"], ["too_low", "You marked the grade too low"]]) {
+    assert.equal(said({ label }), words);
+    assert.equal(said({ label, entity_name: "Synthco", status: "private" }, { kind: "aux" }), words);
+    assert.equal(said({ label, owner_score: 80 }), "", "the number says it already");
+  }
+  for (const label of [undefined, null, ""]) assert.equal(said({ label }), "");
+  assert.match(CARDS_STYLE, /\.ic>\.status\{/);
+  assert.match(PAGE_JS.grade, /card\.querySelector\("\.status"\)[\s\S]*status\.textContent = "Not saved: "[\s\S]*status\.textContent = text/, "the script's messages go there");
+  // The older look keeps its own words.
+  assert.match(String(itemCard({ ...ROW, label: "medium" }, { now: NOW })), /<p class="status" aria-live="polite">Labelled medium<\/p>/);
+});
+
+test("on a laptop a card is a little narrower the lower its band, a Lead as wide as the list; below that every card is as wide", () => {
+  const [below, laptop] = CARDS_STYLE.split("@media (min-width:1120px){");
+  const width = (sel) => Number(new RegExp(`\\.card:has\\(>\\.ic${sel}\\)\\{width:(\\d+)%`).exec(laptop)[1]);
+  assert.deepEqual([width("\\.z-lead"), width("\\.z-digest"), width(""), width(":is\\(\\.z-reject,[^)]*\\)")], [100, 96, 91, 86]);
+  assert.doesNotMatch(below, /\.card:has\(>\.ic[^{]*\{[^}]*(?<!-)width:/);
 });
 
 test("the script parses with the parts it stands on, and finds what the card has", () => {
