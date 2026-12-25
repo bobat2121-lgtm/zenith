@@ -56,6 +56,15 @@ test("Next up: orange only for a certain date of today", () => {
   assert.equal(now(ev(TODAY, "Testco", "Deal", "Closes", { part: ["2026-03-11", "2026-03-20"], approx: "Mid-March" })), false);
 });
 
+test("Next up: earnings and investor days are gold in the strip and the list, talks and meetings blue, the rest plain", () => {
+  for (const [type, cls, hot] of [["Earnings", " gold", true], ["Investor day", " gold", true], ["Conference", " sky", false], ["Event", " sky", false], ["Meeting", " sky", false], ["Deal", "", false], ["Management", "", false], ["Dividend", " soft", false], ["Deadline", " dash", false]]) {
+    const p = parts([ev("2026-03-26", "Testco", type, "A made-up date")]);
+    for (const t of [p.strip, p.sheet]) assert.ok(t.includes(`<span class="ev2${cls}">${type}</span>`), type);
+    assert.equal(/class="ec s\d hot"/.test(p.strip), hot, type);
+    assert.equal(/class="nu-row hot"/.test(p.sheet), hot, type);
+  }
+});
+
 test("Next up: an estimated day carries its sign, and a certain one does not", () => {
   assert.match(parts([ev("2026-03-26", "Testco", "Shares", "Lock-up ends", { approx: "about" })]).strip, /class="d est"><i>~<\/i>26</);
   assert.ok(!parts([ev("2026-03-26", "Testco", "Shares", "Lock-up ends")]).strip.includes("~"));

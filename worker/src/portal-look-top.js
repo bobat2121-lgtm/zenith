@@ -12,6 +12,7 @@
 import { html, zoneFor } from "./portal-html.js";
 import { RAIL_ROWS, EMPTY, TONE, countdown, dayN, dayParts, dayHead, dateBox, evPic, hot, notes } from "./portal-nextup.js";
 import { rowHead, IC_RIGHT } from "./portal-look-earnings.js";
+import { logoTries } from "./portal-look-ring.js";
 export { EARN_LOOK_STYLE } from "./portal-look-earnings.js";
 
 export function topBlock({ strip, band }) {
@@ -22,8 +23,11 @@ export function topBlock({ strip, band }) {
 const dueNow = (e, today) => !e.approx && !e.part && dayN(today, e.date) === 0;
 // A results row is named by its period ("first quarter of 2027 results"): it opens with a capital like every other title.
 const titleOf = (e, whole = false) => ((whole && e.full) || e.title).replace(/^(?:first|second|third|fourth|fiscal|full|quarterly)\b/, (w) => w[0].toUpperCase() + w.slice(1));
+// Gold: earnings and investor days. Blue: a day to listen in on; a deal or a change of management is news and stays plain.
 const LABEL = { gold: " gold", grey: " soft", quiet: " dash" };
-const kindLabel = (e) => html`<span class="ev2${LABEL[TONE[e.type] ?? "grey"] ?? ""}">${e.type}</span>`;
+const TALKS = new Set(["Conference", "Event", "Meeting"]);
+const kindLabel = (e) => html`<span class="ev2${TALKS.has(e.type) ? " sky" : LABEL[TONE[e.type] ?? "grey"] ?? ""}">${e.type}</span>`;
+const evAv = (e) => html`<span class="nu-av"${logoTries(e.name, { ticker: e.ticker, picture: evPic(e) })}>${evPic(e)}</span>`;
 const leftOf = (e, now, today) => html`<span class="nu-in${dueNow(e, today) ? " now" : ""}">${countdown(e, now, today)}</span>`;
 
 // The phone card's width, by its words: wide enough for a title on two lines (the longest take three), and never so wide
@@ -32,7 +36,7 @@ const leftOf = (e, now, today) => html`<span class="nu-in${dueNow(e, today) ? " 
 const STEPS = [268, 287, 306, 325, 344];
 export function cardStep(e, left) {
   const box = 88;
-  const name = e.name.length * 8 + (e.ticker ? e.ticker.length * 9 + 7 : 0) + 34;
+  const name = e.name.length * 8 + (e.ticker ? e.ticker.length * 9 + 7 : 0) + 41;
   const title = e.title.length * 7.3;
   const foot = e.type.length * 7.2 + left.length * 7.4 + 30;
   let w = Math.max(STEPS[0], box + name, box + foot);
@@ -50,7 +54,7 @@ function dayBox(e, today) {
 
 function dateCard(e, n, { now, today }) {
   return html`<a class="ec s${cardStep(e, countdown(e, now, today))}${hot(e) ? " hot" : ""}" href="#nu-sheet" data-sheet="${n}" role="listitem">
-<span class="db">${dayBox(e, today)}</span><span class="ec-b"><span class="ec-who"><span class="nu-av">${evPic(e)}</span><b>${e.name}</b>${
+<span class="db">${dayBox(e, today)}</span><span class="ec-b"><span class="ec-who">${evAv(e)}<b>${e.name}</b>${
   e.ticker ? html`<span class="tick">${e.ticker}</span>` : ""}</span><span class="ec-t">${titleOf(e)}</span>
 <span class="ec-m">${kindLabel(e)}${leftOf(e, now, today)}</span></span></a>`;
 }
@@ -71,9 +75,10 @@ const IC_ARROW = html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"
 const IC_X = html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M5 5l14 14M19 5 5 19"/></svg>`;
 function sheetRow(e, n, { now, today }) {
   const go = e.href ? html`<span class="nu-go">${e.href.startsWith("/p/earnings") ? "Open earnings" : "Open story"}${IC_ARROW}</span>` : "";
-  const inner = html`<span class="nu-av">${evPic(e)}</span><span class="nu-who"><b>${e.name}</b>${e.ticker ? html`<span class="tick">${e.ticker}</span>` : ""}</span>
+  const cls = `nu-row${hot(e) ? " hot" : ""}`;
+  const inner = html`${evAv(e)}<span class="nu-who"><b>${e.name}</b>${e.ticker ? html`<span class="tick">${e.ticker}</span>` : ""}</span>
 ${leftOf(e, now, today)}<span class="nu-t">${titleOf(e, true)}</span><span class="nu-m">${kindLabel(e)}${e.time ? html`<span>${e.time}</span>` : ""}${go}</span>`;
-  return e.href ? html`<a class="nu-row" href="${e.href}" role="listitem" data-n="${n}">${inner}</a>` : html`<div class="nu-row" role="listitem" data-n="${n}">${inner}</div>`;
+  return e.href ? html`<a class="${cls}" href="${e.href}" role="listitem" data-n="${n}">${inner}</a>` : html`<div class="${cls}" role="listitem" data-n="${n}">${inner}</div>`;
 }
 
 export function nextUpParts(nu, { now }) {
@@ -111,7 +116,7 @@ export function railBlock({ items, nu, now }) {
 export const TOP_STYLE = `
 .group{display:flex;align-items:center;gap:7px;height:20px;margin:7px 6px 10px 14px;font-size:14px;color:var(--text2);white-space:nowrap}
 .group b{font:660 16px/1 var(--f-head);letter-spacing:-.008em;color:var(--text)}.group::after{content:"";flex:1;height:1px;margin-left:8px;background:var(--line)}
-.group .sw{width:8px;height:8px;border-radius:50%;background:var(--c-lead)}.group.z-lead::after{background:linear-gradient(90deg,var(--ember),var(--line) 34%);opacity:.8}
+.group .sw{width:8px;height:8px;border-radius:50%;background:var(--c-lead)}.group.z-lead::after{background:linear-gradient(90deg,var(--c-lead),var(--line) 40%)}
 .col>.line-note{display:flex;flex-wrap:wrap;align-items:center;gap:0 14px;margin-top:0;margin-bottom:0;font-size:13.5px;color:var(--text2)}.line-note a.loadmore{padding:0;background:none;box-shadow:none;font-size:13.5px;font-weight:500;color:var(--text2);text-decoration:underline;text-decoration-color:var(--under)}.line-note a.loadmore:hover{box-shadow:none;color:var(--text)}.line-note span{margin-top:-9px;padding-bottom:9px}
 .nus-hd,.nu-hd{display:flex;flex-wrap:wrap;align-items:center;gap:0 9px;min-height:42px;margin:0 0 0 14px;white-space:nowrap}.nus-hd h3,.panel .nu-hd h3{display:flex;align-items:baseline;gap:7px;margin:0;font:660 17px/1 var(--f-head);letter-spacing:-.01em}.nus-hd h3 span,.panel .nu-hd h3 span{font:400 14px/1 var(--f-ui);letter-spacing:0;color:var(--text2)}
 .nu-ct{min-width:22px;padding:0 6px;border-radius:6px;box-shadow:inset 0 0 0 1px var(--line2);background:var(--card);text-align:center;font:600 13px/21px var(--f-ui);letter-spacing:0;color:var(--text);font-variant-numeric:tabular-nums}
@@ -121,12 +126,13 @@ export const TOP_STYLE = `
 .ec{flex:none;scroll-snap-align:start;display:flex;gap:12px;width:268px;max-width:calc(100vw - 46px);padding:10px 13px 10px 10px;border-radius:11px;background:var(--card);box-shadow:inset 0 0 0 1px var(--line);text-decoration:none}.ec:hover{box-shadow:inset 0 0 0 1px var(--line2)}.ec:focus-visible{outline-offset:-2px;border-radius:11px}
 .ec.s1{width:287px}.ec.s2{width:306px}.ec.s3{width:325px}.ec.s4{width:344px}.ec:first-child:has(+.more[hidden]){width:100%;max-width:none}
 .db{flex:none;min-width:52px;display:flex;flex-direction:column;align-items:center;justify-content:center;border-radius:7px;background:var(--raised);font-size:12.5px;font-weight:500;line-height:1.2;color:var(--text2)}.db .d{font:700 25px/27px var(--f-head);letter-spacing:-.03em;color:var(--text);font-variant-numeric:tabular-nums lining-nums}.db .d.est{font-size:23px}.db .d i{margin:0 1px 0 -2px;font-size:14px;font-weight:600;font-style:normal;color:var(--text2);vertical-align:2px}.db .d.sm{font-size:15px;line-height:19px;letter-spacing:-.02em;text-align:center}.db .d.xs{font-size:12.5px;line-height:15px;margin:2px 0}.db .w.now,.nu-in.now{color:var(--ember)}
-.ec.hot .db{background:var(--sel);color:var(--on-sel)}.ec.hot .db .d{color:var(--on-sel)}.ec.hot .db .w.now{color:var(--on-sel);font-weight:700}
+.ec.hot{background:linear-gradient(90deg,var(--gold-soft),transparent 78%),var(--card)}.ec.hot,.ec.hot:hover{box-shadow:inset 0 0 0 1px var(--gold-line)}.ec.hot .db{background:var(--gold);color:var(--on-gold-2)}.ec.hot .db :is(.d,.d i){color:var(--on-gold)}.ec.hot .db .w.now{color:var(--on-gold);font-weight:700}.hot .nu-in{color:var(--gold)}
+.nu-row.hot{background:linear-gradient(90deg,var(--gold-soft),transparent 78%)}.nu-row.hot::after{content:"";position:absolute;left:0;top:0;bottom:0;width:2.5px;background:var(--gold)}
 .ec-b{flex:1;min-width:0;display:flex;flex-direction:column}.ec-who,.nu-who{display:flex;align-items:center;gap:0 7px;min-width:0}.ec-who{min-height:24px}.ec-who b,.nu-who b{font-weight:600;font-size:15px;line-height:19px;color:var(--text);overflow-wrap:anywhere}.nu-who{flex-wrap:wrap}.nu-who b{font-size:15.5px;line-height:21px}
 .nu-av{position:relative;flex:none;width:24px;height:24px}.nu-av .pic{position:absolute;inset:0}.nu-av .pic.mono{font-size:8.5px}.nu-av .pic.mono.long{font-size:7.5px}
 .ec-t{margin:3px 0 7px;font-size:15px;line-height:20px;color:var(--body);overflow-wrap:anywhere;text-wrap:pretty}.ec-m{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:auto}.nu-in{font-size:13.5px;font-weight:600;color:var(--text);white-space:nowrap}
 .ec.more{width:112px;flex-direction:column;align-items:center;justify-content:center;gap:9px;font-weight:600;text-align:center}.ec.more svg{width:18px;height:18px}
-.ev2{display:inline-block;padding:0 7px;border-radius:6px;box-shadow:inset 0 0 0 1px var(--line2);font-size:12.5px;line-height:21px;font-weight:600;color:var(--text);white-space:nowrap}.ev2.gold{background:var(--sel);color:var(--on-sel);box-shadow:none}.ev2.soft,.ev2.t-grey{color:var(--text2)}.ev2.dash{box-shadow:none;border:1px dashed var(--line2);line-height:19px;padding:0 6px}
+.ev2{display:inline-block;padding:0 7px;border-radius:6px;box-shadow:inset 0 0 0 1px var(--line2);font-size:12.5px;line-height:21px;font-weight:600;color:var(--text);white-space:nowrap}.ev2.gold{background:var(--gold);color:var(--on-gold);box-shadow:none}.ev2.sky{color:var(--sky);background:var(--sky-soft);box-shadow:inset 0 0 0 1px var(--sky-line)}.ev2.soft,.ev2.t-grey{color:var(--text2)}.ev2.dash{box-shadow:none;border:1px dashed var(--line2);line-height:19px;padding:0 6px}
 .nu-note{display:flex;gap:9px;align-items:flex-start;padding:9px 14px 0;font-size:13.5px;line-height:1.42;color:var(--text2);text-wrap:pretty}.nu-note svg{flex:none;width:15px;height:15px;margin-top:2px}.nu-empty{padding:2px 0 8px;color:var(--text2)}.nus>.nus-empty{margin:0 14px 6px;color:var(--text2)}.nus+.group{margin-top:12px}
 .nu-day{padding:12px 0 5px;font:640 15px/20px var(--f-head)}.nu-day em{margin-left:6px;font:400 13.5px/1 var(--f-ui);font-style:normal;color:var(--text2)}
 .nu-row{position:relative;display:grid;grid-template-columns:36px minmax(0,1fr) auto;gap:0 12px;padding:9px 0 12px;color:var(--text2);text-decoration:none}.nu-row+.nu-row::before{content:"";position:absolute;left:calc(var(--rp,0px) + 48px);right:var(--rp,0px);top:0;height:1px;background:var(--line)}.nu-row .nu-av{width:36px;height:36px;margin-top:1px;grid-row:1/span 3}.nu-row .nu-av .pic.mono{font-size:12px}.nu-row .nu-av .pic.mono.long{font-size:10.5px}
