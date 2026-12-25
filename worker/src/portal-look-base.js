@@ -16,7 +16,7 @@ export const COLORS = `:root{--bg:${LOOK_BG};--card:#222120;--raised:#2b2a29;--i
 --red:#c43a32;--red-hi:#cc433b;--red-off:#432a27;--on-red:#f8f4f2;--on-red-off:#b39f9b;--red-text:#e39a91;--ember:#e0915a;
 --c-lead:#d8ba7e;--c-digest:#9ab3da;--c-border:#b9b6b0;--c-reject:#969490;--c-data:#cb9d8c;--c-wait:#9c9a96;--good:#a9c7a4;
 --sel:#c6c4c0;--on-sel:#222120;--focus:#e0deda;--scrim:rgba(12,12,11,.66);--logo-line:rgba(224,223,219,.14);
---sun:#000;--sun-line:#fff3dc;--sun-in:#ffe9c8;--sun-out:#ffdca0;--dot:#d9d3ca;--dot-red:#d5493d;
+--sun:#000;--sun-line:#fff3dc;--sun-in:#ffe9c8;--sun-out:#ffdca0;--dot:#d9d3ca;--dot-red:#d5493d;--dot-veil:rgba(0,0,0,.35);
 --on-logo:#fff;--logo-light:#f4f6fa;--logo-dark:#17191d;--logo-self:#fff;
 --t0:#1f4f8f;--t1:#6b2e7a;--t2:#8a3b1e;--t3:#1e6b5c;--t4:#5a4a9e;--t5:#9a2f45;--t6:#2f5e8a;--t7:#6a5212;--t8:#3b6b1f;--t9:#4a4f63}
 `;
@@ -38,6 +38,8 @@ a{color:inherit;text-decoration:underline;text-decoration-thickness:1px;text-dec
 button,input,select,textarea{font:inherit;color:inherit}button{cursor:pointer}[hidden]{display:none!important}
 :focus{outline:none}:focus-visible{outline:2px solid var(--focus);outline-offset:2px;border-radius:6px}
 .dots{position:fixed;left:0;top:0;width:100%;height:100%;z-index:0;pointer-events:none}
+/* on a phone the dots fade in below its top strip, which has none, so the strip and the page meet without an edge */
+@media (max-width:1119px){.dots{--fade:linear-gradient(to bottom,transparent var(--safe),var(--dot-veil) calc(var(--safe) + 40px),black calc(var(--safe) + 120px));-webkit-mask-image:var(--fade);mask-image:var(--fade)}}
 .app{position:relative}
 /* the phone's own top strip, solid once the page is scrolled */
 .app::before{content:"";position:fixed;z-index:6;top:0;left:0;right:0;height:var(--safe);background:var(--bg);opacity:0;pointer-events:none}.stuck .app::before{opacity:1}

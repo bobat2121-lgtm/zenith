@@ -274,6 +274,17 @@ test("colours stand in one place, and every variable a part uses is defined", ()
   assert.match(style, /@media \(prefers-reduced-motion:reduce\)/);
 });
 
+test("the ground fades in below the phone's top strip: on a phone only, from the safe edge down, and nowhere in the older look", () => {
+  const rule = /@media \(max-width:1119px\)\{\.dots\{--fade:([^;]*);-webkit-mask-image:var\(--fade\);mask-image:var\(--fade\)\}\}/.exec(BASE_STYLE);
+  assert.equal(rule?.[1], "linear-gradient(to bottom,transparent var(--safe),var(--dot-veil) calc(var(--safe) + 40px),black calc(var(--safe) + 120px))");
+  assert.match(COLORS, /--dot-veil:rgba\(0,0,0,\.35\)/);
+  assert.match(BASE_STYLE, /--safe:env\(safe-area-inset-top,0px\)/, "0 where the phone has no such edge");
+  assert.equal(BASE_STYLE.split("mask-image").length, 3, "the one rule: a laptop has no mask");
+  const old = page({ title: "T", body: "", nonce: "N", now: NOW }), on = lookPage({ title: "T", body: "", nonce: "N", now: NOW });
+  assert.ok(!old.includes("--fade"));
+  for (const t of [old, on]) assert.ok(!t.includes("apple-mobile-web-app-status-bar-style"), "the phone draws its own strip");
+});
+
 // The ground, run against a stand-in page.
 function ground({ hidden = false, calm = false, w = 390, h = 844, ratio = 3 } = {}) {
   const on = {}, timers = [];
