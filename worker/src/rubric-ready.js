@@ -6,7 +6,7 @@ import { RUBRIC_VERSION, CORE } from "./rubric.generated.js";
 import { json } from "./lib.js";
 
 export const RUBRIC_ROUTES = new Set(["GET /v1/rubric", "POST /v1/queue/claim", "POST /v1/grades", "POST /v1/aux/claim", "POST /v1/aux/grades",
-  "POST /v1/headlines/claim", "POST /v1/headlines"]); // "GET /v1/rubric" is every path under it (index.js routeKey)
+  "POST /v1/headlines/claim", "POST /v1/headlines", "POST /v1/again/claim", "POST /v1/again/grades"]); // "GET /v1/rubric" is every path under it (index.js routeKey)
 
 export const hasRubric = ({ version = RUBRIC_VERSION, core = CORE } = {}) => Boolean(core) && version !== "none" && version !== "r-none";
 

@@ -23,6 +23,7 @@ import { triageCheck } from "./triage.js"; // TRIAGE: the triage tile
 import { figuresQuotedCheck, tileMode } from "./grounding-tile.js"; // GRADE_CHECKS: the figures_quoted tile
 import { LEDGER_CURRENT_SQL } from "./ledger-backfill.js";
 import { textKeptCheck, textCutsCheck } from "./text-checks.js"; // document store (DOC_STORE), cut record (CUT_MANIFEST): text tiles
+import { pastGradesCheck, pastGradesOn } from "./past-grades.js"; // PAST_GRADES: raise_shown checks the past grades given instead
 import { raiseKeptCheck, raiseShownCheck, raiseMode } from "./raise-examples.js"; // RAISE_EXAMPLES: the raise_kept and raise_shown tiles
 import { json, nowIso, universeSql, HELD_SQL, rivalDroppedSql, rivalOnCoverageSql } from "./lib.js";
 import { whyKeptCheck } from "./why-kept.js"; // FULL_WHY: the why_kept tile
@@ -644,7 +645,7 @@ const RUNNERS = {
   more_reads: moreReadsCheck, // MORE_VIEW (more-route.js)
   triage: triageCheck,
   raise_kept: raiseKeptCheck, // RAISE_EXAMPLES (raise-examples.js)
-  raise_shown: raiseShownCheck, // RAISE_EXAMPLES (raise-examples.js)
+  raise_shown: (c) => (c.pastGrades ? pastGradesCheck(c) : raiseShownCheck(c)), // PAST_GRADES (past-grades.js), else RAISE_EXAMPLES (raise-examples.js)
   claude_vs_you: claudeVsYouCheck, // owner-tiles.js
   test_capacity: testCapacityCheck, // owner-tiles.js
   named_valve: namedValveCheck, // ROUTE_NAMED
@@ -669,6 +670,7 @@ export async function runChecks(env, { now = Date.now(), day, dry = true, deps =
   c.labelLive = labelRemoveOn(env); // LABEL_REMOVE: the claude_vs_you, raise_kept and raise_shown tiles skip a removed label
   const start = Date.now();
   const rows = [];
+  c.pastGrades = pastGradesOn(env);
   c.moreView = moreViewOn(env); // MORE_VIEW: the more_reads tile reads only when on
   for (const id of CHECKS) {
     const t0 = Date.now();

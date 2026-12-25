@@ -109,6 +109,14 @@ test("FI-4: 85 against 62, 78, 72 and 85: only 72 is a lesson, and the page says
   }
 });
 
+test("FI-4b: with PAST_GRADES on a filed grade counts by its number and with no end date; off, for 30 days", async () => {
+  for (const PAST_GRADES of [undefined, "on"]) {
+    const w = on({ PAST_GRADES }), far = await sent(w, { zenith: 62 });
+    assert.deepEqual(await fileTick(w.env, { now: LATER }), { filed: 1 });
+    assert.deepEqual([await learned(w, far.id), await learned(w, far.id, LATER + 40 * DAY)], PAST_GRADES ? ["used", "used"] : ["range", "over"]);
+  }
+});
+
 test("FI-5: a copy counts on its first article", async () => {
   const w = on(), first = await sent(w, { mine: null, form: { why: "", grade_why: "" }, zenith: 50 }), copy = await sent(w, { zenith: null }), twice = await sent(w, { mine: 90, zenith: null });
   w.grade("coverage", copy.item.item_id, null, { dup_of: first.item.item_id });

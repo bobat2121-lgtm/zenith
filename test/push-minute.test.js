@@ -260,3 +260,33 @@ test("PM-6 an arrival stage stops at PUSH_ARRIVALS_SENDS sends, and the sweep th
   assert.deepEqual(idle.filter((l) => /^(warn |error )?push/.test(l)), []);
   assert.equal(f.pushes().length, n);
 });
+
+test("PM-6 a card that rises in the second grading (again-grades.js) alerts at once, and once", async () => {
+  clearVapidCache();
+  const env = pushOnEnv();
+  addSub(env, 1, { coverage_latest: 0 });
+  const id = covItem(env);
+  prime(env);
+  const f = stubFetch();
+  await harness(f, () => gradeSubmit(env, id, 50));
+  assert.equal(f.pushes().length, 0);
+  env.DB.db.exec(`INSERT INTO again_grades (pipeline, item_id, ticker, first_grade_id, stands_grade_id, first_run_id, first_score, state, made_at, tries)
+    SELECT 'coverage', item_id, ticker, id, id, 'syn-run-first', score, 'due', graded_at, 0 FROM grades`);
+  const post = async (path, body) => {
+    const waits = [];
+    const res = await worker.fetch(new Request(`https://zenith.test${path}`, { method: "POST", headers: { authorization: `Bearer ${TOKENS.GRADER_TOKEN}`, "content-type": "application/json" }, body: JSON.stringify(body) }),
+      env, { waitUntil: (p) => waits.push(p) });
+    const out = await res.json();
+    await Promise.all(waits);
+    return out;
+  };
+  const grades = [{ item_id: id, score: 85, why: "Synthetic why", read_source: true, confidence: 0.7, flags: ["reason:material"] }];
+  await harness(f, async () => {
+    const c = await post("/v1/again/claim", { run_id: "syn-run-second" });
+    for (const want of [1, 0]) assert.equal((await post("/v1/again/grades", { claim_id: c.claim_id, run_id: "syn-run-second", grades })).accepted, want);
+  });
+  assert.deepEqual(f.pushes(), [EP(1)]);
+  assert.deepEqual(alerts(env), [{ category: "coverage_foryou", item_id: id, status: "sent" }]);
+  await harness(f, () => scheduled(env, "*/5 * * * *", fullAt()));
+  assert.equal(f.pushes().length, 1);
+});

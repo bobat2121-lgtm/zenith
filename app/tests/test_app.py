@@ -1685,7 +1685,7 @@ class AddendumPages(AppBase):
             self.assertIn("**Too high / Too low:** the score is off in that direction. Teaches the grader. "
                           "Where the card shows doesn't change.", text)
             self.assertIn("**Reason (optional):** tells the grader why, e.g. stale, wrong company or marketing.", text)
-            self.assertIn("A label never rewrites this card's score. Every hourly grader run reads your labels from the last 30 days "
+            self.assertIn("A label never rewrites this card's score. Every hourly grader run reads your labels "
                           "and applies them to similar new items. You can change a label any time; the latest one counts.", text)
 
     def test_label_control_has_the_short_help(self):

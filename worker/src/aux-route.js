@@ -84,3 +84,13 @@ export function makeAuxRoute(aux, covered) {
 }
 
 export const auxRoute = makeAuxRoute(AUX, COVERED);
+
+// Whether the company of a stored auxiliary card is no longer followed: it was in the list when the card came in (status public
+// or private), and today neither its source nor its company is, on either page. In doubt it is still followed: a feed of a
+// program or of the press, and a key the list never had. Read once a claim, so a company taken back counts again at once.
+export function makeAuxDropped(aux, covered) {
+  const sources = aux?.sources || {}, entities = new Set(Object.values(sources).map((s) => s.entity));
+  return ({ status, source_key: key, who }) => (status === "public" || status === "private")
+    && !has(sources, key) && !entities.has(who) && !has(covered?.sources || {}, key);
+}
+export const auxDropped = () => makeAuxDropped(AUX, COVERED);

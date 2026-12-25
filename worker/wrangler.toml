@@ -73,6 +73,9 @@ database_id = "d9217220-a23b-4715-b4ab-c7ddd057415c"
 # Optional setting ASK_EXAMPLES (on | off; unset = off): the analyst's grade on an article sent on that tab is filed as a
 # correction (ask-file.js; it needs OWNER_GRADES on), and both label routes carry examples and kept rules (ask-examples.js).
 # Off: grades and reasons are saved, and are filed by the first tick after it goes on.
+# Optional setting PAST_GRADES (on | off; unset = off): each claimed story comes with at most three of the analyst's past grades
+# that fit it, from every grade ever given, instead of the last 30 days' list (past-grades.js). Needs migration 0065 and a grader
+# CLI that asks for them (past_grades: 1). Off: no statement; second gradings that are already due are still finished.
 # Optional setting ASK_TEXT (on | off; unset = off): the grader may read the text of an article sent on that tab. Off:
 # the text is kept with the request and never reaches the grader, which gets the page behind the link, or a headline alone.
 # Optional setting ASK_EXTEND (off | soon | on; unset = off): looking for more articles like a sent one. soon: the form
