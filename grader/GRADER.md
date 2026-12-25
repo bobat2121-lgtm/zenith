@@ -434,6 +434,10 @@ come from every grade the analyst ever gave, up and down. For every batch that p
    more,** also when both report the same event. zenith-core enforces it. When
    `before_lessons` is already under 60, a lowering one leaves the score as it is. A raising
    one is not limited.
+   **The analyst's written rule wins over a lowering past grade.** Where the rubric gives this
+   kind of item a floor, a fixed score or a band by a rule of its own (a `floor:` flag, a line
+   marked `owner:<date>`, a company's **Matters** line), do not go under what that rule gives.
+   Inside a band the past grade may still choose the lower end.
 4. A past grade never makes an item a duplicate or `covered_name`: decide that from the item,
    as steps 4 and 5 say.
 5. **Send both fields on every grade of the batch,** `<id>#TICKER` grades too, beside the
