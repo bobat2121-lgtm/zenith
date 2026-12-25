@@ -411,6 +411,7 @@ test("final and in force are one step: one card, in one run or two, in either or
 test("the question's own limits: named companies or brands, and a law firm's note, are a no", () => {
   const noes = M.QUESTION.split("\n").find((l) => l.startsWith("Answer no for:"));
   assert.match(noes, /only the companies or brands it names, such as an addition to a blacklist or a ban on named makers' products/);
+  assert.match(noes, /nobody must meet; a rule that changes only how products are tested, certified, inspected or maintained, who may do that work, or technical reference data, and not who may make, sell, buy, import, export or operate the products; a law firm's/);
   assert.match(noes, /a law firm's or consultant's note on an act, even when it presents the act as new/);
   assert.match(M.QUESTION, /one line of the TEXT, without the bar in front and never from the HEADLINE/);
 });
@@ -454,6 +455,41 @@ test("a story that is over the line already is the one that is raised; a card ov
       label(own, y, make === auxStory);
       await answer(own, d, [yes(K(x)), yes(K(y))]);
       assert.deepEqual([shown(own, x).score, check(own, K(x)).state, shown(own, y).score], [12, "repeat", 65]);
+    }
+  }
+});
+test("a refused answer of a story over the line: the other yes answers of its step wait for the next file, no longer than the lease", async () => {
+  const bad = { quote: "not in the text of this story at all" };
+  for (const [make, K, shown] of [[story, C, cov], [auxStory, A, aux]]) {
+    const setup = async () => { const env = newEnv(), low = make(env, { seen: 2 * HOUR }), high = make(env, { score: 65, seen: HOUR }), c = await claim(env); return { env, low, high, c, scores: () => [low, high].map((x) => shown(env, x).score) }; };
+    // By act and step, by either pointer, or when the refused answer's act or step cannot be read.
+    for (const [l, h] of [[{}, {}], [{ step: "in_force" }, { step: "final" }], [{ act: "Another name" }, { same: true }], [{ act: "Another name", same: true }, {}], [{}, { act: "" }], [{}, { step: "signed" }]]) {
+      const { env, low, high, c, scores } = await setup(), of = ({ same, ...o }, key) => ({ ...o, same_as: same ? key : null });
+      const first = yes(K(low), of(l, K(high))), r = await answer(env, c, [first, yes(K(high), { ...of(h, K(low)), ...bad })]);
+      assert.deepEqual([r.body.taken, r.body.refused.map((x) => x.key), r.body.open, scores()], [0, [K(high)], [K(low), K(high)], [12, 65]], JSON.stringify([l, h]));
+      const again = await answer(env, c, [first, yes(K(high), { ...of(h, K(low)), act: h.act || "TST Act", step: h.step === "signed" ? "one_chamber" : h.step ?? "one_chamber" })]);
+      assert.deepEqual([again.body.taken, again.body.open, scores()], [2, [], [12, 74]]);
+      assert.deepEqual([check(env, K(low)).state, check(env, K(high)).state], ["repeat", "raised"]);
+    }
+    { // Never sent again: both are free when the lease ends.
+      const { env, low, high, c, scores } = await setup();
+      const until = check(env, K(low)).claimed_until;
+      await answer(env, c, [yes(K(low)), yes(K(high), bad)]);
+      assert.equal(check(env, K(low)).claimed_until, until);
+      run(env, "UPDATE act_checks SET claimed_until = ?", ago(MIN));
+      const d = await claim(env, "run-2");
+      assert.deepEqual(keysOf(d), [K(low), K(high)]);
+      await answer(env, d, [yes(K(low)), yes(K(high))]);
+      assert.deepEqual(scores(), [12, 74]);
+    }
+    { // Another act or step, a story under the line, and an answer that is there twice hold nothing back.
+      for (const o of [{ act: "Another act" }, { step: "final" }]) { const { env, low, high, c, scores } = await setup(); await answer(env, c, [yes(K(low)), yes(K(high), { ...bad, ...o })]); assert.deepEqual(scores(), [74, 65]); }
+      const env = newEnv(), a = make(env, { seen: HOUR }), b = make(env, { score: 59 });
+      await answer(env, await claim(env), [yes(K(a)), yes(K(b), bad)]);
+      assert.deepEqual([shown(env, a).score, shown(env, b).score], [74, 59]);
+      const two = await setup();
+      await answer(two.env, two.c, [yes(K(two.low)), yes(K(two.high), bad), yes(K(two.high))]);
+      assert.deepEqual(two.scores(), [12, 74]);
     }
   }
 });

@@ -14,6 +14,7 @@
 // with the same act and step counts too while its card stands (hadSql, asked again in the write itself), and only one run at a
 // time holds a lease. "final" and "in_force" are one step here (sameStep): readers use either name for a rule that is out.
 // Of several stories of a step the one that is over LINE already is raised, because it has rung; else the first seen.
+// While the answer of a story over LINE is refused, the other yes answers of its step stay open until the file is sent again.
 // A story that nobody answers is free again when the lease ends, and so is one that could not be raised, or that got another
 // grade since. act_checks (migration 0066) keeps what was asked.
 import { bandFor, HELD_SQL, LEASE_MINUTES, nowIso, rivalOnCoverageSql } from "./lib.js";
@@ -46,7 +47,7 @@ An act is a law, rule, order, ban or licence requirement of a nation or a state,
 
 The step must have happened: one_chamber (one chamber passed it), both_chambers, final (signed, or a final or interim final rule or order published or announced with its date), in_force. Use final while the start date is still ahead, and in_force only when the text says it has started. Both count as one step: if the page's list, or another story here, already has that act as final or in force, give its key in same_as, whatever name it uses.
 
-Answer no for: a draft, proposal, committee vote, review, failed vote, veto talk, plan or speech; a city or county measure; a contract, award or approval for one company; an act that reaches only the companies or brands it names, such as an addition to a blacklist or a ban on named makers' products; a technical or product standard nobody must meet; a law firm's or consultant's note on an act, even when it presents the act as new; an article that explains, argues, advises, sums up the week or looks back at an act that is already known.
+Answer no for: a draft, proposal, committee vote, review, failed vote, veto talk, plan or speech; a city or county measure; a contract, award or approval for one company; an act that reaches only the companies or brands it names, such as an addition to a blacklist or a ban on named makers' products; a technical or product standard nobody must meet; a rule that changes only how products are tested, certified, inspected or maintained, who may do that work, or technical reference data, and not who may make, sell, buy, import, export or operate the products; a law firm's or consultant's note on an act, even when it presents the act as new; an article that explains, argues, advises, sums up the week or looks back at an act that is already known.
 
 For a yes give: act (its usual short name or number), place, step, whole_market (true only if it opens or closes a whole country's market for a kind of product: a sales or import ban, an export licence, permission to operate), score (80-89 if whole_market and the step is final or in_force; else 70-79), quote (copied exactly from the TITLE or one line of the TEXT, without the bar in front and never from the HEADLINE, showing the act and the step, at least ${QUOTE_MIN} characters), fact (one plain sentence, at most 160 characters: who did what, to which product, from when), same_as (the key of a card in the same page's list, or of another story of the same page here, that reports the same step of the same act; else null). When in doubt, answer no.
 
@@ -266,6 +267,10 @@ function groupsOf(rows) {
   return [...Map.groupBy(rows, (r) => top(r.key)).values()];
 }
 
+// Whether a refused yes (a) may be of the step of a taken one (m): tied by same_as, or by act and step, where what cannot be read may be any.
+const mayBeStep = (a, key, m) => String(a.same_as ?? "").trim().toUpperCase() === m.key || m.same === key
+  || ((!fold(a.act) || !fold(a.place) || actKey(a) === m.act_key) && (!STEPS.includes(a.step) || sameStep(a.step) === sameStep(m.step)));
+
 // { status?, body, parts: [[pipeline, a submit body, a submit answer]] }: parts names every grade written, for the ledger.
 export async function lastAnswers(env, body, { covered, inUniverse }) {
   const refuse = (error, status = 409) => ({ status, body: { error }, parts: [] });
@@ -284,7 +289,7 @@ export async function lastAnswers(env, body, { covered, inUniverse }) {
   for (const k of checks) { const r = rows.get(`${PAGES[k.pipeline].letter}${k.item_id}`); if (r) r.check = k; }
   const listed = new Set(checks.flatMap((k) => flagsOf(k.listed))), keys = new Set([...listed, ...rows.keys()]);
 
-  const refused = [], already = [], taken = new Map();
+  const refused = [], already = [], taken = new Map(), unread = new Map();
   for (const a of body.answers) {
     const key = String(a?.key ?? "").trim().toUpperCase(), row = rows.get(key);
     const no = (error) => refused.push({ key: key.slice(0, 40) || null, error });
@@ -293,7 +298,7 @@ export async function lastAnswers(env, body, { covered, inUniverse }) {
     if (row.check.state !== "asked") { already.push(key); continue; }
     if (!(row.check.claimed_until > now)) { no("the time for this check is over: a later run asks again"); continue; }
     const answer = readAnswer(a, row, keys);
-    if (answer.error) { no(answer.error); continue; }
+    if (answer.error) { no(answer.error); unread.set(key, a); continue; }
     taken.set(key, answer);
   }
 
@@ -313,8 +318,10 @@ export async function lastAnswers(env, body, { covered, inUniverse }) {
     // A card of the page that same_as names: one of the list, or a story of this check from LINE up that is no yes itself.
     const named = (key) => key?.startsWith(page) && (listed.has(key) || (!sent.has(key) && rows.get(key)?.has_card));
     const rang = (m) => (m.row.has_card ? m.row.score : 0); // over LINE it has rung: raised, it does not ring again
+    const waits = [...unread].filter(([key]) => !taken.has(key) && rows.get(key).p === p && rows.get(key).has_card);
     for (const group of groupsOf([...mine, ...before])) {
       const fresh = group.filter((m) => !m.done).sort((a, b) => rang(b) - rang(a) || (a.row.first_seen < b.row.first_seen ? -1 : a.row.first_seen > b.row.first_seen ? 1 : a.row.id - b.row.id));
+      if (fresh.some((m) => waits.some(([key, a]) => mayBeStep(a, key, m)))) { for (const m of fresh) taken.delete(m.key); continue; }
       const cards = fresh.filter((m) => m.row.has_card && !stands(m.row)); // placed by the owner, or graded again, since the question
       const hasCard = group.some((m) => m.done || had.has(stepKey(m)) || named(m.same));
       const winner = hasCard || cards.length ? null : fresh.find((m) => stands(m.row) && m.row.score < m.score);
