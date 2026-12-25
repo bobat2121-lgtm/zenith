@@ -1143,68 +1143,33 @@ export const ASK_STYLE = `.ask{max-width:760px}.ask form:not(.gp){display:grid;g
 .ask .no{min-width:20px;font-weight:700;color:var(--text3);font-size:12.5px;white-space:nowrap}.ask .t{overflow-wrap:anywhere;font-size:14.5px;color:var(--text)}.ask .s{font-size:12.5px;font-weight:700;color:var(--text2);white-space:nowrap}.ask .s.me{color:var(--gold)}.ask .d{grid-column:2/-1;font-size:12.5px;color:var(--text3);overflow-wrap:anywhere}
 @media (max-width:899px){.ask form:not(.gp) .go{width:100%}.ask .lines>li{grid-template-columns:minmax(0,1fr)}.ask .panel{padding:2px 14px;border-radius:16px}.ask .reqs a{grid-template-columns:auto minmax(0,1fr)}.ask .s{grid-column:2}}
 `;
-// The grade the reader states in a message ("I would rate this 87", "grade: 87", "87/100"), or null. Kept as source text like SCALE_JS.
-// Only the reader's own grade counts: a number after "I would rate this" and the like, after such words that open a part of a sentence,
-// after "my grade" or "grade", or an "87/100" that stands by itself. A denied one, one said of Zenith or of somebody else, and any other
-// number out of 100 do not. When what follows makes it money, a percentage, a date, a count, a range or a limit, or when the same sentence
-// or another one holds a second grade, there is none: what is unclear is left to the reader. The words are only ever read here, on the page:
-// the reader sees the number on the scale before Send, and the server takes the grade from its own field.
+// The grade the reader states in a message, or null: { v, words }, words as they were typed. Kept as source text like SCALE_JS.
+// Kept short on purpose. It counts only when the message holds exactly one phrase of these, wherever it stands: "grade 87", "grade: 87",
+// "rate this 87", "I'd grade it 87", "87/100". None when
+//   the number is only the start of something ("87%", "87-90", "87 or 90", "87 robots");
+//   another number of 1 to 100 may be the grade: it stands after the phrase in the same sentence, or anywhere as no count of
+//   something ("40 robots" is a count, "80 or 87/100" is not);
+//   one of the two words before it denies it, or it stands between quotation marks;
+//   Zenith or Claude is the one who gives it: the name stands before it in the same part of the sentence, or in brackets after it.
+// What is unclear is left to the reader. The words are only ever read here, on the page: the number is on the scale before Send, and
+// the server takes the grade from its own field.
 export const GRADE_WORDS_JS = String.raw`function gradeInWords(message) {
     if (message.length > 5000) return null;
-    var ABOUT = "(?:(?:about|around|roughly|maybe|probably|perhaps|solid|strong|an?|as|at) ){0,3}$";
-    var THING = "(?:it|(?:this|that)(?: (?:one|article|story|news|piece|item|link))?|the (?:article|story|news|piece|item|link))";
-    var IS = " ?(?:(?:is|of|would be|should be|:|=|-|–|—) ?){0,2}";
-    var OPENS = "(?:^|[\\n.,;:!?()] ?|(?:^| )[-–—] ?|\\b(?:and|but|so|then) )(?:please )?";
-    var I = "\\bI(?:['’](?:d|ll)| would| will| might| could| want to)?(?: (?:personally|still|also|probably|only|just|rather|definitely|easily|now|then|say|think)){0,3} ";
-    var OWN = [
-      I + "(?:rated?|graded?|scored?|mark(?:ed)?|rank(?:ed)?|give|gave|put) " + THING + ",?:?\\s" + ABOUT,
-      I + "(?:rate|grade|score) " + ABOUT,
-      "\\bI(?:['’]m| am) (?:giving|rating|grading) " + THING + ",?:?\\s" + ABOUT,
-      OPENS + "(?:would |will )?(?:rate|grade|score|mark|rank|give|giving|put) " + THING + ",?:?\\s" + ABOUT,
-      OPENS + "(?:an? |overall )*grade" + IS + ABOUT,
-      "(?:^|[\\n.!?] ?)(?:overall )?(?:score|rating)" + IS + ABOUT,
-      "\\bmy (?:own |overall )?(?:grade|score|rating)(?: (?:here|for (?:it|this)))?" + IS + ABOUT,
-      "(?:" + I + "(?:give|gave) " + THING + "|\\b(?:deserves|merits|worth)) (?:an? )?(?:grade|score|rating)" + IS + ABOUT
-    ].map(function (x) { return new RegExp(x, "i"); });
-    // "... its size stated grade 87", at the end of a line; not "steel grade 80" or "its grade 40".
-    var LAST = /(\S+) grade ?:? ?$/i, NO_LAST = /(?:['’]s|\b(?:the|its|their|his|her|your|of|in|a|no|above|over|below|under|least|most|than|to|high|low|top|investment|credit|safety|steel|alloy|metal|alumini?um|titanium|stainless|iron|copper|material|armou?r|fuel))$/i;
-    // "87/100" with nothing before it in its part of the sentence, or after "I'd say".
-    var ALONE = /(?:(?:^|[\n.,;!?] ?| [-–—] ?)\(?|\bI(?:['’]d| would) (?:say|go with) )(?:(?:about|around|an?|solid|strong) ){0,2}$/i;
-    var DENIED = /(?:\b(?:not|never|cannot|how|should|would|could|do|did|does|can|will|may)|n['’]t) $/i;
-    var DOUBT = /(?:\b(?:not|never|cannot)|n['’]t) (?:\S+ )?(?:think|believe I|say|mean|agree|expect|sure|feel)\b|\b(?:if|unless|whether|doubt)\b/i;
-    var OTHERS = /\b(?:zenith|claude|grader|model|system|machine|they|he|she|you|analysts?|broker|bank|consensus|street|boss|colleague)\b/i;
-    var MISSED = /\bzenith (?:(?:has|had) )?(?:missed|misses|should|must|needs|did ?n|does ?n|never|overlooked|skipped|left)\b/ig;
-    var RANGE = /\d ?(?:[-–—:\/]|to|or|and|through) ?$/i;
-    var NEXT = /^(?: ?$|[.,;:!?)"”'’]+(?:\s|$)| ?\n| \(| [-–—] (?!\d)| (?:points?|pts)\b| (?:because|since|as|given|due|for|but|and|so|if|with|though|although|please|thanks|overall|personally|here|it|this|that|in my)\b)/i;
-    var MORE = /^ ?[,;(]? ?(?:(?:and|or|maybe|perhaps|even|an?|[-–—]) )*(?:(?:up(?! from)|above|over|higher|more|below|under|lower|less|plus|minimum|maximum|min|max|at (?:least|most))\b|\d)/i;
-    var ASIDE = /(?:\b(?:of|from|not|than|top|first|last|next|phase|page|on|in|by|since|until|for|the|january|february|march|april|may|june|july|august|september|october|november|december)|[$€£¥#]) ?$/i;
-    // An address is no words: a part of one that looks like a grade is not read.
-    var text = message.replace(/\r/g, "").split(/(\s+)/).map(function (w) { return /:\/\/|^www\.|[a-z0-9]\.[a-z]{2,}\//i.test(w) ? " " : w; }).join("").replace(/[^\S\n]+/g, " ").replace(/ ?\n ?/g, "\n");
-    var number = /\d+/g, found = null, at = -1, others = [], start = 0, stop = /[.!?;](?=\s)|[^:\n]\n/g, m, b;
-    // The part of a text after the last match.
-    var after = function (s, r) { var x, i = 0; r.lastIndex = 0; while ((x = r.exec(s))) i = x.index + x[0].length; return s.slice(i); };
-    while ((m = number.exec(text))) {
-      while ((b = stop.exec(text)) && b.index < m.index) start = b.index + b[0].length;
-      stop.lastIndex = b ? b.index : text.length;
-      var from = Math.max(0, m.index - 200), before = (from ? "x" : "") + text.slice(from, m.index), next = text.slice(m.index + m[0].length, m.index + m[0].length + 60);
-      if (/[^\s(:="“'‘]$/.test(before) || RANGE.test(before)) continue;
-      var valid = /^(?:[1-9]\d?|100)$/.test(m[0]), hundred = /^ ?(?:\/|out of\b) ?100(?!\d)/i.exec(next);
-      if (hundred) next = next.slice(hundred[0].length);
-      var clear = valid && NEXT.test(next) && !MORE.test(next), said = false, sentence = text.slice(Math.max(from, start), m.index);
-      var denied = function (s) { return DENIED.test(s) || DOUBT.test(after(s, /[.,;:!?\n()–—]|\b(?:but|so|because|and)\b/ig)); };
-      OWN.forEach(function (r) { var x = r.exec(before); if (x && !denied(before.slice(0, x.index))) said = true; });
-      var last = LAST.exec(before);
-      if (last && !NO_LAST.test(last[1]) && !denied(before.slice(0, last.index)) && /^[.!]?(?:\n|$)/.test(next)) said = true;
-      if (hundred && clear && ALONE.test(before)) said = true;
-      if (said && OTHERS.test(after(sentence, /\b(?:I|my)\b/ig).replace(MISSED, ""))) said = false;
-      if (!said) {
-        if (clear && !ASIDE.test(before) && !OTHERS.test(after(sentence, /[,;:()–—]|\bI\b/ig))) others.push([Number(m[0]), start]);
-        continue;
-      }
-      if (!clear || (found !== null && found !== Number(m[0]))) return null;
-      found = Number(m[0]); at = start;
-    }
-    return others.some(function (o) { return o[1] === at && o[0] !== found; }) ? null : found;
+    // An address is no words: it ends the part before it.
+    var text = message.replace(/(?:https?:\/\/|\bwww\.)\S+|\S+\.[a-z]{2,}\/\S*/gi, "\n").replace(/[^\S\n]+/g, " ").replace(/:\s*\n\s*/g, ": ");
+    var PHRASE = /(?:\bI(?:['’]d| would) )?\b(?:rate|grade) (?:this|it) (?:an? )?(\d+)(?: ?\/ ?100)?(?!\d)|\bgrade ?:? ?(\d+)(?: ?\/ ?100)?(?!\d)|(\d+) ?\/ ?100(?!\d)/gi;
+    var found = [], m;
+    while ((m = PHRASE.exec(text))) found.push(m);
+    if (found.length !== 1) return null;
+    m = found[0];
+    var v = Number(m[1] || m[2] || m[3]), before = text.slice(0, m.index), after = text.slice(m.index + m[0].length), part = before.split(/[.,;!?\n]|\bbut\b/i).pop();
+    if (v < 1 || v > 100 || /[\w.,\/$€£%+#–—-]$/.test(before) || !/^(?:$|[.,;:!)](?!\d)| ?\n| [(–—-] ?(?!\d)| (?:because|since|as|for|given|but)\b)/i.test(after)) return null;
+    if (/(?:\b(?:not?|never|cannot)|n['’]t)(?: \S+){0,2} $/i.test(part)) return null;
+    if ((before.match(/["“”]/g) || []).length % 2 || /['‘]$/.test(before)) return null;
+    if ((/\b(?:zenith|claude)\b/i.test(part) && !/^I\b/.test(m[0])) || /^ ?\((?:zenith|claude)\b[^\d]{0,3}\)/i.test(after)) return null;
+    var other = function (s, counts) { return s.replace(counts ? / (?:100|[1-9]\d?) (?!(?:or|and|to)\b)[a-z]+/gi : /$^/, " ").search(/(?:^|[\s(:,;–—-])(?:100|[1-9]\d?)(?=$|[\s);:!?–—-]|[.,](?!\d))/) >= 0; };
+    var end = after.search(/[.!?;](?!\d)|\n/);
+    return other(end < 0 ? after : after.slice(0, end), false) || other(" " + before, true) || other(end < 0 ? "" : after.slice(end + 1), true) ? null : { v: v, words: m[0] };
   }`;
 // The grade is given on the card's own scale (SCALE_JS). The number box of the page without script stays the form's field, out of
 // sight, so the browser itself brings a grade back with the rest of the form (also after its back button: pageshow). The scale
@@ -1221,8 +1186,8 @@ export const ASK_SCRIPT = `
   ${GRADE_WORDS_JS}
   var S = gradeScale(document, ${ZONE_DATA}, window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
   document.querySelectorAll(".grade").forEach(function (g) {
-    var box = g.querySelector(".num"), num = box.querySelector("input"), clear = g.querySelector(".clr"), range;
-    var message = num.form.elements.message, touched = false, filling = false, say = message && num.form.querySelector(".say"), later;
+    var box = g.querySelector(".num"), num = box.querySelector("input"), clear = g.querySelector(".clr"), mean = g.querySelector(".mean"), range;
+    var message = num.form.elements.message, touched = false, filling = false, said = null, say = message && num.form.querySelector(".say"), later;
     box.hidden = true;
     g.querySelector(".scale").hidden = false;
     var s = S.scale({ root: g, sl: g.querySelector(".sl"), label: "Your grade, 1 to 100", empty: "Slide to grade", claude: null, change: function (v, r) {
@@ -1233,16 +1198,25 @@ export const ASK_SCRIPT = `
       g.classList.toggle("none", v === null);
       clear.hidden = v === null;
       if (!filling) { touched = true; clearTimeout(later); }
+      // The words it was read from, for the newer look: they stand in the place of the zone's line.
+      if (v !== null && filling && !touched && said) mean.setAttribute("data-said", said.words); else mean.removeAttribute("data-said");
     } });
     // Told to a screen reader once the typing rests: the reader is in the message then, not on the scale.
     var tell = function (v) { clearTimeout(later); if (say) later = setTimeout(function () { say.textContent = v === null ? "No grade on the scale" : "Your grade: " + v + ", from your message"; }, 700); };
     var fill = function (v) { filling = true; s.set(v); filling = false; };
     var sync = function () {
       var v = Number(num.value); v = v >= 1 && v <= 100 && v % 1 === 0 ? v : null;
-      touched = Boolean(message) && v !== gradeInWords(message.value);
+      said = message ? gradeInWords(message.value) : null;
+      touched = Boolean(message) && v !== (said && said.v);
       fill(v);
     };
-    if (message) message.addEventListener("input", function () { var v = touched ? null : gradeInWords(message.value); if (!touched && v !== s.get()) { fill(v); tell(v); } });
+    if (message) message.addEventListener("input", function () {
+      if (touched) return;
+      var had = s.get(), v;
+      said = gradeInWords(message.value); v = said && said.v;
+      if (v !== had || v !== null) fill(v);
+      if (v !== had) tell(v);
+    });
     clear.addEventListener("click", function () { s.set(null); range.focus(); });
     sync();
     range.addEventListener("click", function () { touched = true; });

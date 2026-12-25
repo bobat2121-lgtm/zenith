@@ -1,0 +1,183 @@
+// The newer look's Add news page, Phone alerts foot and More (worker/src/portal-look-add.js, portal-ask.js lookView). Made-up data only
+// (helpers/look-site.js, example.com).
+//   LA-1  the page: what needs the reader, the talk, the box, the earlier messages, each once
+//   LA-2  a switch that is off leaves no control, and "Find more like this" is ticked only while it is on
+//   LA-3  a refusal stands where it was typed, with everything typed
+//   LA-4  the opened request: the article as a link above the words, the answer, no way out of the page that the box already is
+//   LA-5  the first visit: one example and no empty list
+//   LA-6  the browser's part: the link as a chip, and one whole message again before it is sent; the plus; nothing without an article
+//   LA-7  what is typed by others is text
+//   LA-8  Phone alerts ends with sign out and pairing, and More holds three pages
+import test, { mock } from "node:test";
+import assert from "node:assert/strict";
+import { hookJsonImports } from "./helpers/worker-env.js";
+import { loadWorkerModule } from "./helpers/portal.js";
+import { NOW, lookSite } from "./helpers/look-site.js";
+
+hookJsonImports();
+const { worker } = await loadWorkerModule();
+const { ADD_JS, addBox, sentMessage } = await import("../worker/src/portal-look-add.js");
+
+const frozen = (name, fn) => test(name, async () => {
+  mock.timers.enable({ apis: ["Date"], now: NOW });
+  try { await fn(); } finally { mock.timers.reset(); }
+});
+const main = (t) => /<main[^]*<\/main>/.exec(t)[0].replace(/<style[^]*?<\/style>|<script[^]*?<\/script>/g, "");
+const plain = (s) => s.replace(/<[^>]*>/g, " ").replace(/&#39;/g, "'").replace(/\s+/g, " ").trim();
+const site = (extra = {}, change = () => {}) => { const s = lookSite(worker, { LOOK: "on", ...extra }); change(s.env.DB.db, s.ids); return s; };
+const needsText = (db, id) => db.prepare("UPDATE ask_requests SET state = 'answered', outcome = NULL, read_state = 'needs_text' WHERE id = ?").run(id);
+
+frozen("LA-1: the page in its order, each earlier message once", async () => {
+  const s = site({}, (db, ids) => needsText(db, ids.ask2)), t = main((await s.get("/p/ask")).text);
+  const places = ['class="needs"', 'class="box"', 'class="past"', 'class="co"'].map((x) => t.indexOf(x));
+  assert.ok(places.every((x) => x > 0) && places.join() === [...places].sort((a, b) => a - b).join(), places.join());
+  const rows = [...t.matchAll(/<li><a href="\/p\/ask\?r=(\d+)">/g)].map((m) => Number(m[1]));
+  assert.deepEqual(rows, [s.ids.ask2, s.ids.ask1], "newest first, the one that needs the reader among them");
+  assert.match(t, /<span class="st me">Needs you<\/span>/);
+  assert.match(t, /<b class="z z-lead">94<\/b><b>85<\/b>/);
+  assert.match(plain(/<section class="needs"[^]*?<\/section>/.exec(t)[0]), /^Needs you Add what is missing: /);
+  assert.ok(!t.includes('class="talk"') && !t.includes("For example"));
+  // Its fields and their order are the older form's.
+  assert.deepEqual([.../<form[^>]*class="box"[^]*?<\/form>/.exec(t)[0].matchAll(/ name="(\w+)"/g)].map((m) => m[1]), ["kind", "send_id", "message", "input", "pdf", "want_score"]);
+  assert.doesNotMatch(t, /\sstyle="/, "the page's rule blocks it");
+});
+
+frozen("LA-2: Find more like this only while Zenith does it, and the text box says what is not read", async () => {
+  const on = main((await site({ ASK_EXTEND: "on" }).get("/p/ask")).text), off = main((await site({ ASK_EXTEND: "off" }).get("/p/ask")).text), older = main((await site({ ASK_TEXT: "" }).get("/p/ask")).text);
+  assert.match(on, /name="keep_finding" value="1" checked/);
+  assert.ok(!off.includes("keep_finding") && !off.includes("Find more like this"));
+  assert.ok(!off.includes("The owner can read"), "the owner's own Zenith has no other reader");
+  assert.match(older, /<small>[^<]+<\/small>/);
+  assert.match(older, /Type its headline, or paste its text/);
+  const mine = main((await site({ ASK_EXTEND: "off" }, (db) => db.prepare("UPDATE ask_requests SET kind = 'miss'").run()).get("/p/ask?r=1")).text);
+  assert.ok(!mine.includes("Only this one"));
+});
+
+frozen("LA-3: refused: said in the box, with what was typed; a company's in its own form, open", async () => {
+  const s = site({ ASK_EXTEND: "on" });
+  const bad = await s.post("/p/api/ask", { form: { kind: "miss", send_id: "made-up", message: "https://127.0.0.1/a/b\nGood news. Rate this 60.", input: "", want_score: "60" } });
+  assert.equal(bad.status, 400);
+  const t = main(bad.text);
+  assert.match(t, /<p class="er" role="alert">Not saved\. [^<]+<\/p>/);
+  assert.match(t, />https:\/\/127\.0\.0\.1\/a\/b\nGood news\. Rate this 60\.<\/textarea>/);
+  assert.match(t, /name="send_id" value="made-up"/);
+  assert.match(t, /name="want_score"[^>]*value="60"/);
+  assert.doesNotMatch(t, /name="keep_finding" value="1" checked/, "an unticked box stays so");
+  const long = "x".repeat(20_000), list = main((await s.post("/p/api/ask", { form: { kind: "list", input: long } })).text);
+  assert.match(list, /<details class="co" open>/);
+  assert.ok(list.includes(`>${long}</textarea>`) && /<details class="co" open>[^]*role="alert">Not saved\. /.test(list));
+  assert.match(list, /class="box" [^]*?<p class="er" role="alert"><\/p>/, "and not in the box");
+});
+
+frozen("LA-4: an opened request", async () => {
+  const s = site({ ASK_EXTEND: "on" }), t = main((await s.get(`/p/ask?r=${s.ids.ask1}`)).text), talk = /<section class="talk"[^]*?<\/section>/.exec(t)[0];
+  assert.match(talk, /^<section class="talk"[^>]*><p class="day">Today \d+:\d\d AM<\/p>/);
+  assert.match(talk, /<a class="chip" href="https:\/\/[^"]+" target="_blank" rel="noopener noreferrer">/);
+  assert.match(talk, /<span class="z-digest"><b>85<\/b> Digest<\/span>/);
+  assert.match(plain(talk), /Zenith 94/);
+  assert.ok(!t.includes("Add another article"), "the box stands under it");
+  assert.match(t, new RegExp(`<li class="here"><a href="/p/ask\\?r=${s.ids.ask1}" aria-current="true">`));
+  assert.equal((await s.get("/p/ask?r=999")).status, 404);
+  assert.match(plain(main((await s.get("/p/ask?r=999")).text)), /No such request\./);
+});
+
+frozen("LA-5: the first visit", async () => {
+  const s = site({}, (db) => { db.exec("DELETE FROM ask_events"); db.exec("DELETE FROM ask_requests"); }), t = main((await s.get("/p/ask")).text);
+  assert.match(t, /<div class="ask first">/);
+  assert.match(plain(t), /For example E example\.com /);
+  assert.ok(!t.includes('class="past"') && !t.includes('class="needs"'));
+});
+
+// The box as ADD_JS finds it: only what the script touches.
+class El {
+  constructor(over = {}) { Object.assign(this, { value: "", textContent: "", hidden: false, open: false, kids: [], on: {}, dataset: {}, style: { setProperty() {} }, cls: new Set(), selectionStart: 0, scrollHeight: 44, attrs: {} }, over); }
+  get classList() { const c = this.cls; return { add: (x) => c.add(x), remove: (x) => c.delete(x), contains: (x) => c.has(x), toggle: (x, on) => (on ? c.add(x) : c.delete(x)) }; }
+  addEventListener(t, f) { (this.on[t] ??= []).push(f); }
+  fire(t, e = {}) { const ev = { target: this, preventDefault() { this.stopped = true; }, ...e }; for (const f of this.on[t] ?? []) f(ev); return ev; }
+  appendChild(x) { this.kids.push(x); return x; }
+  setAttribute(k, v) { this.attrs[k] = v; }
+  removeAttribute(k) { delete this.attrs[k]; }
+  cloneNode() { return new El(); }
+  contains(x) { return x === this; }
+  querySelector(s) { return this.parts?.[s] ?? null; }
+  setSelectionRange(a) { this.selectionStart = a; }
+  getBoundingClientRect() { return { top: 0, bottom: 0 }; }
+  focus() {} scrollIntoView() {} click() { this.clicked = true; }
+}
+function box({ message = "", input = "", error = "", first = false } = {}) {
+  const chips = new El(), words = new El({ value: message }), text = new El({ value: input }), pdf = new El({ files: [] }), er = new El({ textContent: error }), send = new El(), plus = new El({ firstElementChild: new El() });
+  Object.defineProperty(chips, "textContent", { get: () => "", set() { chips.kids = []; } });
+  const form = new El({ elements: { message: words, input: text, pdf, want_score: new El() }, parts: { ".chips": chips, ".er": er, ".send": send, ".plus": plus, ".gt span": new El({ textContent: "Slide it" }), "[data-do=notext]": new El() } });
+  const co = new El({ parts: { "[data-do=noco]": new El({ hidden: true }), textarea: new El() }, firstElementChild: new El() }), ask = new El({ cls: new Set(first ? ["first"] : []) });
+  const D = new El({ documentElement: new El({ scrollHeight: 800 }), parts: { ".box": form, ".ask": ask, ".co": co } });
+  D.createElement = (tag) => new El({ tag });
+  const window = new El({ innerHeight: 800, pageYOffset: 0, scrollTo() {}, scrollBy() {}, matchMedia: () => new El({ matches: false }) });
+  new Function("document", "window", "performance", "URL", "setTimeout", ADD_JS)(D, window, { getEntriesByType: () => [] }, URL, (f) => f());
+  const said = (c) => c.kids[1].kids.map((k) => k.textContent);
+  return { form, words, text, pdf, er, co, plus, window, chips: () => chips.kids.map(said), off: (i) => chips.kids[i].kids[2].fire("click"),
+    type(t, how = "insertText") { words.value = t; words.selectionStart = t.length; words.fire("input", { inputType: how }); },
+    press: (what) => ask.fire("click", { target: { closest: () => ({ dataset: { do: what } }) } }), send: () => form.fire("submit").stopped !== true };
+}
+const LINK = "https://wire.example.com/ports/first-order";
+
+test("LA-6: a link becomes a chip and the message is whole again when it goes", () => {
+  const b = box();
+  b.type(LINK);
+  assert.deepEqual([b.chips(), b.words.value], [[], LINK], "still being typed");
+  b.type(`${LINK} `);
+  assert.deepEqual([b.chips(), b.words.value], [[["wire.example.com", "first-order"]], ""]);
+  b.type("First order. I would rate this 87.");
+  assert.equal(b.send(), true);
+  assert.equal(b.words.value, `${LINK}\nFirst order. I would rate this 87.`);
+  assert.equal(b.send(), false, "a second tap sends nothing");
+  // Back in the browser: the message is taken apart again.
+  b.window.fire("pageshow");
+  assert.deepEqual([b.chips().length, b.words.value], [1, "First order. I would rate this 87."]);
+  // In the middle of a sentence, in brackets, with a full stop, and with brackets of its own.
+  for (const [typed, left, sent] of [[`See ${LINK}. It matters.`, "See. It matters.", `${LINK}\nSee. It matters.`], [`${LINK}_(two) is new`, "is new", `${LINK}_(two)\nis new`]]) {
+    const c = box(); c.type(typed, "insertFromPaste");
+    assert.deepEqual([c.words.value, c.send() && c.words.value], [left, sent], typed);
+  }
+  // What the server reads another way stays where it is: a front page, and an address without http that stands first.
+  for (const typed of ["https://example.com has news", `www.example.com/a/b-c and ${LINK} `]) { const c = box(); c.type(typed, "insertFromPaste"); assert.deepEqual([c.chips(), c.words.value], [[], typed]); }
+  const x = box(); x.type(`${LINK} Good.`, "insertFromPaste"); x.off(0);
+  assert.deepEqual([x.chips(), x.words.value, x.send(), x.er.textContent], [[], "Good.", false, "Add the article first: its link, its text or a PDF."]);
+  x.type(`${LINK} Good.`, "insertFromPaste");
+  assert.equal(x.er.textContent, "");
+});
+
+test("LA-6: the plus, a long paste, a PDF, and a refusal that stays until something is changed", () => {
+  const b = box();
+  assert.ok(b.form.cls.has("rest"), "one line until it is used");
+  b.words.fire("focus");
+  assert.ok(!b.form.cls.has("rest"));
+  const paste = (t) => b.words.fire("paste", { clipboardData: { getData: () => t } }).stopped === true;
+  assert.equal(paste("a few words"), false);
+  assert.equal(paste("word ".repeat(130)), true);
+  assert.ok(b.text.value.length > 600 && b.form.cls.has("with-text") && b.send());
+  const p = box(); p.press("pdf"); assert.ok(p.pdf.clicked);
+  p.pdf.files = [{ name: "made-up.pdf", size: 220_000 }]; p.pdf.fire("change");
+  assert.deepEqual(p.chips(), [["215 KB", "made-up.pdf"]]);
+  assert.equal(p.send(), true, "a PDF alone goes");
+  const c = box(); c.press("company"); assert.equal(c.co.open, true); c.press("noco"); assert.equal(c.co.open, false);
+  const r = box({ message: `${LINK}\nGood.`, error: "Not saved. Made up." });
+  assert.deepEqual([r.er.textContent, r.form.cls.has("rest"), r.chips().length], ["Not saved. Made up.", false, 1]);
+  r.type("Better."); assert.equal(r.er.textContent, "");
+  assert.ok(!box({ first: true }).form.cls.has("rest"), "nothing to read beside it");
+});
+
+test("LA-7: typed text is text", () => {
+  const bad = '"><b>x</b>', args = { action: "/p/api/ask", v: { message: bad, input: bad, want_score: bad }, sendId: bad, keep: true, pdf: "", reads: true, notRead: "", readBy: "", error: bad };
+  for (const t of [String(addBox(args)), String(sentMessage({ article: { href: `https://example.com/${bad}`, host: bad, title: bad }, words: bad, more: "", grade: null, find: null }))]) assert.ok(!t.includes(bad) && !t.includes("<b>x"), t);
+  assert.doesNotMatch(ADD_JS, /innerHTML|insertAdjacent|fetch\(|XMLHttp|localStorage/);
+});
+
+frozen("LA-8: Phone alerts and More", async () => {
+  const s = site(), t = (await s.get("/p/alerts")).text, foot = /<(\w+) class="acct"[^]*?<\/\1>/.exec(t)[0];
+  assert.match(foot, /action="\/p\/logout"/);
+  assert.match(foot, /href="\/p\/pair"/);
+  assert.ok(t.indexOf('class="acct"') > t.indexOf("data-push-settings"));
+  assert.ok(!(await s.get("/p/coverage")).text.includes('class="acct"'));
+  const more = /<div class="more-in"[^]*?<\/div>/.exec(t)[0];
+  assert.deepEqual([...more.matchAll(/<a href="([^"]+)"/g)].map((m) => m[1]), ["/p/search", "/p/earnings", "/p/alerts"]);
+});

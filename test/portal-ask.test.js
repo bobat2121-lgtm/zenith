@@ -281,7 +281,7 @@ test("PA-7: GET /v1/ask", async () => {
 
 test("PA-8: what the view reaches", async () => {
   const importsOf = (f) => [...readFileSync(new URL(f, SRC), "utf8").matchAll(/from\s+"\.\/([^"]+\.js)"/g)].map((m) => m[1]);
-  assert.deepEqual(importsOf("portal-ask.js").sort(), ["ask-mode.js", "ask-paste.js", "et.js", "portal-html.js", "portal-look-cards.js", "portal-stub.js"]);
+  assert.deepEqual(importsOf("portal-ask.js").sort(), ["ask-mode.js", "ask-paste.js", "et.js", "portal-html.js", "portal-look-add.js", "portal-look-cards.js", "portal-stub.js"]);
   for (const f of ["ask-mode.js", "ask-paste.js"]) assert.deepEqual(importsOf(f), [], f);
   for (const f of readdirSync(SRC).filter((x) => /^portal.*\.js$/.test(x))) assert.ok(!importsOf(f).includes("ask.js"), f);
   assert.equal((await askView({ auth: { ok: false } })).status, 403);

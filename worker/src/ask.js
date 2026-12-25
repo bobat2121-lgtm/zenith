@@ -399,7 +399,7 @@ export async function lookUp(env, { link, headline }, deps, now) {
   let site = false;
   for (const clean of [first, ...more]) site = site || await siteRead(env.NEWS, clean);
   // A page that is not the article offers no headline: the form asks for it.
-  const its = page.read && isArticle(link, headline, page, now);
+  const its = page.read && (isArticle(link, headline, page, now) || (deps.loose && dateOf(page.html, now) !== null));
   return { outcome: "not_collected", by: null, site, read: its, title: headline || (its ? page.title : ""), page };
 }
 
