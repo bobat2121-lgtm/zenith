@@ -18,6 +18,7 @@ const { lookPage, pageFor, COUNTS_JS } = await import("../worker/src/portal-look
 const { html } = await import("../worker/src/portal-html.js");
 const { COLORS, BASE_STYLE, LOOK_BG } = await import("../worker/src/portal-look-base.js");
 const { DOTS_JS } = await import("../worker/src/portal-look-dots.js");
+const { wideNetKeys } = await import("../worker/src/records.js");
 
 const SRC = new URL("../worker/src/", import.meta.url);
 const LOOK_FILES = readdirSync(SRC).filter((f) => /^portal-look.*\.js$/.test(f));
@@ -40,6 +41,8 @@ async function drawn(extra = {}) {
   await put("not-allowed", s.post("/p/coverage", { form: {} }));
   await put("not-saved", s.post("/p/api/feedback", { form: { item_id: "x", owner_score: "50", return: "/p/coverage" } }));
   await put("wide", s.get("/p/coverage?mode=latest&wide=low"));
+  s.env.DB.db.exec("DROP TABLE portal_pairings");
+  await put("error", s.post("/p/pair", { form: {} }));
   return out;
 }
 const markup = (t) => t.replace(/<style[\s\S]*?<\/style>/g, "").replace(/<script[\s\S]*?<\/script>/g, "");
@@ -70,6 +73,7 @@ frozen("off: unset, off and anything else draw the same bytes on every page", as
 
 frozen("on: every page is in the new look, and carries only what the page's security rule allows", async () => {
   const on = await drawn({ LOOK: "on" });
+  assert.equal(on.error.status, 500);
   for (const [name, r] of Object.entries(on)) {
     assert.ok(r.text.includes('<canvas class="dots" aria-hidden="true">'), `${name}: the ground`);
     assert.ok(r.text.includes(`content="${LOOK_BG}"`), `${name}: the bar colour`);
@@ -179,6 +183,35 @@ test("the count beside the current list stands only while the whole list is on t
     assert.match(text, new RegExp(`aria-current="page">For You<i>${cards}</i></a>`));
     assert.match(text, />Latest<\/a>/, "the other list's number is not known here");
   } finally { mock.timers.reset(); }
+});
+
+frozen("no count while more may exist: before Load more, at the most cards a page holds, and on the wide net's view", async () => {
+  const s = lookSite(worker, { LOOK: "on" }), db = s.env.DB.db;
+  const item = db.prepare(`INSERT INTO items (nm_rowid, source_key, ticker, role, url, title, published, category, nm_first_seen, nm_notified, ingested_at, state, attempts)
+    VALUES (?, ?, ?, NULL, ?, ?, ?, NULL, ?, 1, ?, 'pending', 0)`);
+  const grade = db.prepare(`INSERT INTO grades (item_id, ticker, run_id, rubric_version, model, score, band, why, note_hook, event_type, read_source, confidence, flags, dup_of, graded_at)
+    VALUES (?, ?, 'syn-run', 'r-test', 'm', 72, 'digest', 'Synthetic.', NULL, 'order', 1, 0.8, '[]', NULL, ?)`);
+  let n = 0;
+  const more = (count, key, graded) => {
+    for (const end = n + count; n < end;) {
+      const at = new Date(NOW - 3_600_000 - ++n * 60_000).toISOString();
+      const id = item.run(970_000 + n, key, T1, `https://news.example.com/n/${n}`, `Made-up story ${n} on ${n * 13} widgets`, at, at, at).lastInsertRowid;
+      if (graded) db.prepare("UPDATE items SET state = 'graded', grade_id = ? WHERE id = ?").run(grade.run(id, T1, at).lastInsertRowid, id);
+    }
+  };
+  const list = async (path) => {
+    const t = markup((await s.get(path)).text), nav = /<nav class="modes"[\s\S]*?<\/nav>/.exec(t)[0];
+    return [all(t, /<article class="card(?! earn-card)[^>]*?id="([^"]*)"/g).length, all(nav, /<i>(\d+)<\/i>/g).map(Number)];
+  };
+  more(50, "syn_press", true);
+  assert.deepEqual(await list("/p/coverage"), [40, []], "more to come");
+  const [cards, shown] = await list("/p/coverage?limit=80");
+  assert.ok(cards > 50 && cards < 80);
+  assert.deepEqual(shown, [cards], "the whole list");
+  more(170, "syn_press", true);
+  assert.deepEqual(await list("/p/coverage?limit=200"), [200, []], "the page holds no more, the list does");
+  more(3, wideNetKeys()[0], false);
+  assert.deepEqual(await list("/p/coverage?mode=latest&wide=low"), [3, []], "the wide net is not all of Latest");
 });
 
 test("Load more: the rail's numbers and the list's own number follow the longer list", async () => {

@@ -314,9 +314,10 @@ function feedView(key) {
       : fetched >= st.limit && older ? html`<p><a class="loadmore" href="${hrefOf(page.path, { mode: "latest", limit: PAGE_SIZE, wide: "low", before: next })}">Older</a></p>` : "";
     const empty = st.wide === "low" && data.wide === "low" ? html`<p class="empty">No low-relevance wide-net articles.</p>`
       : html`<p class="empty">Nothing here yet. The grader routine runs hourly; ungraded items show in Latest.</p>`;
-    // The newer look: how many cards this list holds, only while the whole list is on the page. The other list's number
-    // is not known here, and no statement is run for it.
-    const count = look && cards.length && !more ? html`<i>${items.length}</i>` : "";
+    // The newer look: how many cards this list holds, only while the whole list is on the page: fewer cards came back than
+    // were asked for. Never on the wide net's view, which is not the list the button names. The other list's number is not
+    // known here, and no statement is run for it.
+    const count = look && cards.length && fetched < st.limit && st.wide !== "low" ? html`<i>${items.length}</i>` : "";
     return { title: page.title, active: key, head: headOf(count), rail: rail(items),
       body: html`${top}${wideLine(page, st, data)}${cards.length ? cards : empty}${more}${strip ? strip.sheet : ""}` };
   };

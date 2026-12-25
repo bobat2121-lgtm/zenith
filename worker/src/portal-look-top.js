@@ -146,7 +146,7 @@ a.nu-row:hover{background:var(--hover)}a.nu-row:focus-visible{outline-offset:-2p
 }
 @media (min-width:1120px){
 .line-note span{margin:0;padding:0}.nus{display:none}.nus-hd{min-height:44px;margin-left:22px}.nus-hd h3{font-size:18px}.group{height:22px;margin:8px 6px 12px 22px}.group b{font-size:17px}
-.sum{display:flex;justify-content:center;gap:16px;height:14px;font-size:13.5px;line-height:14px;color:var(--text2);white-space:nowrap}.sum b{margin-right:2px;font:680 16px/1 var(--f-head);color:var(--zc);font-variant-numeric:tabular-nums}
+.sum{display:flex;flex-wrap:wrap;justify-content:center;gap:4px 16px;min-height:14px;font-size:13.5px;line-height:14px;color:var(--text2);white-space:nowrap}.sum b{margin-right:2px;font:680 16px/12px var(--f-head);color:var(--zc);font-variant-numeric:tabular-nums}
 .nus.up{display:block}.up .nus-hd{min-height:42px;margin-left:2px}.nus-hd .see{margin-right:0}.up .ar{display:none!important}.up>.strip{flex-direction:column;gap:8px;margin:0;padding:0;overflow:visible}.up .ec,.up .ec:first-child:has(+.more[hidden]){width:100%;max-width:none;padding:9px 13px 9px 9px}.up .ec.more{flex-direction:row;gap:8px;height:40px;padding:0;font-size:14.5px}.up .ec.more svg{width:15px;height:15px}.up>.nus-empty{margin-left:2px}
 .sheet{top:0;height:fit-content;max-height:min(820px,88vh);max-width:600px;margin:auto;border-radius:16px;box-shadow:0 0 0 1px var(--line2)}.grab{display:none}.sheet-hd{padding-top:16px}.sheet-hd .x{top:10px}.sheet .nu-body{border-radius:0 0 16px 16px}
 }

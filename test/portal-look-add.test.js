@@ -74,6 +74,7 @@ frozen("LA-4: an opened request", async () => {
   assert.match(talk, /^<section class="talk"[^>]*><p class="day">Today \d+:\d\d AM<\/p>/);
   assert.match(talk, /<a class="chip" href="https:\/\/[^"]+" target="_blank" rel="noopener noreferrer">/);
   assert.match(talk, /<span class="z-digest"><b>85<\/b> Digest<\/span>/);
+  assert.match(plain(/<div class="sent"[^]*?<\/div>/.exec(talk)[0]), /First widget orders at ports/, "the words that were sent");
   assert.match(plain(talk), /Zenith 94/);
   assert.ok(!t.includes("Add another article"), "the box stands under it");
   assert.match(t, new RegExp(`<li class="here"><a href="/p/ask\\?r=${s.ids.ask1}" aria-current="true">`));

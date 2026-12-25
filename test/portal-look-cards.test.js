@@ -44,6 +44,11 @@ test("the headline is the link; without a web address it is plain text and nothi
   }
 });
 
+test("the headline's larger target for a finger stays off the grade's word above it and the note under it", () => {
+  const [, right, down] = /\.hl a::before,\.hl a::after\{[^}]*inset:-\d+px (\d+)px 0 0\}\.hl a::after\{inset:0 0 -(\d+)px\}/.exec(CARDS_STYLE);
+  assert.ok(Number(right) >= 100 && Number(down) <= 3);
+});
+
 test("a hostile row comes out as text", () => {
   const x = '<img src=x onerror="a()">';
   const c = card({ title: x, why: `${x} 5%`, headline_tag: x, card_line: null, card_watch: x }, { extra: { badges: [x, `→ ${x}`], meta: [x] } });

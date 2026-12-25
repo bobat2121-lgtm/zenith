@@ -112,8 +112,9 @@ export const CARDS_STYLE = `
 .shut{display:none;align-items:center;justify-content:center;gap:9px;width:100%;height:48px;margin:0;padding:0;border:0;border-top:1px solid var(--line);background:none;font-weight:600;font-size:14.5px;color:var(--text2)}.ic.open>.shut{display:flex;margin-top:12px}.ic.open>:is(.status:not(:empty),.rm)+.shut{margin-top:4px}.shut:hover{color:var(--text)}
 /* a short list of its own keeps the cards' gaps */
 .second>.dups{margin:0 0 9px;padding:2px 14px;border-radius:11px;background:var(--card);box-shadow:inset 0 0 0 1px var(--line)}.second>.dups ul{margin:0}.second>.dups li:first-child{border-top:0}.second>.dups b{font:640 15px/1 var(--f-head);color:var(--text)}
-/* a finger: one line of headline is a full target too, as it is the only way to the article */
-@media (max-width:1119px){.hl a{position:relative}.hl a::after{content:"";position:absolute;inset:-9px 0}.sl .zn.sm,.sl .num.near{visibility:hidden}.act .lnk.rs{display:none}}
+/* a finger: one line of headline is a larger target too, as it is the only way to the article. It grows into free space only: the
+   grade's word above it at the right, and the note under it, open the scale */
+@media (max-width:1119px){.hl a{position:relative}.hl a::before,.hl a::after{content:"";position:absolute;inset:-3px 112px 0 0}.hl a::after{inset:0 0 -3px}.sl .zn.sm,.sl .num.near{visibility:hidden}.act .lnk.rs{display:none}}
 @media (max-width:374px){.gpi .ro{gap:9px}.ro .v{min-width:48px}.zone{padding:0 9px}.sl .zn{letter-spacing:.02em}}
 @media (min-width:1120px){
 .ic{--hs:19px;--ns:34px;position:relative}.ic.z-lead{--hs:28px;--ns:50px}.ic.z-digest{--hs:22px;--ns:41px}.ic:is(.z-reject,.z-data,.z-duplicate,.z-covered){--hs:18px;--ns:29px}
