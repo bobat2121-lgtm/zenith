@@ -204,6 +204,7 @@ export function sourceLabel(key, { status = null, role = null } = {}) {
   if (k === "ask_added") return "Added by you"; // an article added on the Ask tab (ask.js)
   if (k.startsWith("edgar_") || /(^|_)sec(_|$)/.test(k)) return "SEC filing";
   if (k.startsWith("fpds_")) return "Federal contracts";
+  if (k === "contract_notices") return "Federal contract notices"; // openings and plans to buy as well as awards
   if (k.startsWith("fedreg_") || k.startsWith("drv_fedreg")) return "Federal Register";
   if (k.startsWith("wargov_")) return "War.gov contract awards";
   if (k.startsWith("fmcsa_")) return "FMCSA records";
