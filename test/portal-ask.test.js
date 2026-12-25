@@ -110,7 +110,7 @@ test("PA-2: the tab bar, More and the style", async () => {
   assert.match(home.text, /Published news only, paid sites included\. Nothing private from a company, a client or your firm\.<\/p>/);
   // Not said where it would not be true: with no search nothing more is found, and the owner's own Zenith has no other reader.
   assert.doesNotMatch(home.text, /send one article like it|The owner can read/);
-  assert.doesNotMatch(home.text, /Friday|Something else/);
+  assert.doesNotMatch(home.text, /Friday(?! \d)|Something else/); // the page head may say "Friday 25 December"
   assert.match(home.text, /<a href="\/p\/ask" aria-current="page">/);
   assert.ok(!home.text.includes("Your requests"), "no empty list");
 });
