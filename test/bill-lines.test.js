@@ -342,7 +342,7 @@ test("passed bills: an XML that is not up yet holds no grading, is looked for ev
     answer = () => new Response("busy", { status: 503 });
     due(id);
     await BL.billLinesPass(env);
-    assert.deepEqual([stored(env, id).status, stored(env, id).error, stored(env, id).tries], ["retry", "http_503", 1], "the looks before were no failed tries");
+    assert.deepEqual([stored(env, id).status, stored(env, id).error, stored(env, id).tries], ["retry", "not_bill_xml", 0], "an error between the looks changes nothing");
     answer = () => new Response(fixture("ndaa-house-tables.xml"), { status: 200 });
     due(id);
     await BL.billLinesPass(env);
@@ -384,6 +384,38 @@ test("passed bills: many XMLs that never come up all end in failed about day 7, 
       }
     });
   } finally { mock.timers.reset(); }
+});
+
+test("passed bills: errors between the looks of the week, single or in a long outage, do not end the bill; its lines are read when the XML comes up", async () => {
+  const HOUR = 3_600_000, TICK = 5 * 60_000, DAY = 24 * HOUR, T0 = Date.parse("2026-03-02T00:00:00Z");
+  const at = (hour) => (ms) => ms >= hour * HOUR && ms < (hour + 1) * HOUR;
+  const cases = [
+    ["three single 503s", [at(20), at(40), at(60)], 503, ["ok", undefined], 1],
+    ["two single 403s", [at(20), at(40)], 403, ["ok", undefined], 1],
+    ["a 404 at the first look and later", [at(0), at(40)], 404, ["ok", undefined]],
+    ["a six-hour outage", [(ms) => ms >= 30 * HOUR && ms < 36 * HOUR], 503, ["ok", undefined]],
+    ["a lasting refusal", [(ms) => ms >= 30 * HOUR], 403, ["failed", "http_403"]],
+  ];
+  for (const [name, spans, code, want, perSpan = Infinity] of cases) {
+    const env = newEnv();
+    mock.timers.enable({ apis: ["Date"], now: T0 });
+    try {
+      const id = addItem(env, { source_key: "govinfo_passed_bills", state: "graded", ingested_at: iso(0), url: "https://www.govinfo.gov/app/details/BILLS-119hr9910enr#step=passed" });
+      const seen = spans.map(() => 0);
+      let looks = 0;
+      await withFetch(async () => {
+        looks++;
+        const ms = Date.now() - T0, i = spans.findIndex((f) => f(ms));
+        if (i >= 0 && seen[i]++ < perSpan) return new Response("no", { status: code });
+        return new Response(ms < 5 * DAY ? "<html>Page Not Found</html>" : fixture("ndaa-house-tables.xml"), { status: 200 });
+      }, async () => {
+        for (let k = 1; k <= 8 * DAY / TICK; k++) { mock.timers.setTime(T0 + k * TICK); await BL.billLinesPass(env); }
+      });
+      assert.deepEqual([stored(env, id).status, stored(env, id).error], want, name);
+      assert.ok(seen.every((n) => n > 0), `${name}: every error was met`);
+      assert.ok(looks < 160, `${name}: ${looks} looks`);
+    } finally { mock.timers.reset(); }
+  }
 });
 
 test("passed bills: the card names the source for what it is, not as defense budget news", async () => {

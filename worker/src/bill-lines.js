@@ -35,7 +35,8 @@
 // A passed bill's card can come days before govinfo has its XML; until then
 // govinfo answers 200 with an HTML page. For govinfo_passed_bills that is not a
 // failure but "retry" with error "not_bill_xml": read again every hour, and the
-// grading does not wait for it.
+// grading does not wait for it. A 404 says the same. Once it was "not up yet", an
+// error at a later look changes nothing; only two refusals (403) in a row end it early.
 import { nowIso, isHttpUrl } from "./lib.js";
 
 export const BILL_SOURCES = ["drv_govinfo_defense_bills", "govinfo_passed_bills"];
@@ -692,8 +693,9 @@ export async function billLinesPass(env, { limit = PER_TICK } = {}) {
     let stored;
     if (res.status === "ok") stored = { ...res, tries, ms: Date.now() - t0 };
     // Not when the next look would come after the last day: then it is a failure.
-    else if (res.error === NOT_UP && row.source_key === PASSED_BILLS && Date.now() + NOT_UP_MINUTES * 60_000 < Date.parse(row.ingested_at) + NOT_UP_DAYS * 86_400_000) {
-      stored = { v: 1, status: "retry", error: NOT_UP, tries: prev?.tries || 0, next_at: nowIso(Date.now() + NOT_UP_MINUTES * 60_000), at: now };
+    else if (row.source_key === PASSED_BILLS && ([NOT_UP, "http_404"].includes(res.error) || (prev?.error === NOT_UP && res.error !== "http_403"))
+      && Date.now() + NOT_UP_MINUTES * 60_000 < Date.parse(row.ingested_at) + NOT_UP_DAYS * 86_400_000) {
+      stored = { v: 1, status: "retry", error: NOT_UP, tries: 0, next_at: nowIso(Date.now() + NOT_UP_MINUTES * 60_000), at: now };
     }
     else if (!res.final && tries < (res.error === "http_403" ? FORBIDDEN_TRIES : MAX_TRIES)) {
       stored = { v: 1, status: "retry", error: res.error, tries, next_at: nowIso(Date.now() + RETRY_MINUTES[Math.min(tries - 1, RETRY_MINUTES.length - 1)] * 60_000), at: now };
