@@ -16,7 +16,7 @@ import test, { mock } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync, existsSync } from "node:fs";
-import { loadWorkerModule, sessionCookie, TOKENS, ORIGIN, UA } from "./helpers/portal.js";
+import { loadWorkerModule, sessionCookie, iconsAsRecorded, TOKENS, ORIGIN, UA } from "./helpers/portal.js";
 import { seed, CT, CT2, NOW } from "./helpers/label-remove.js";
 
 const { worker, imp } = await loadWorkerModule();
@@ -27,7 +27,7 @@ const FIXTURE = new URL("./fixtures/label-remove-base.json", import.meta.url);
 const RECORD = process.env.LR_RECORD === "1";
 const COVERED = JSON.parse(readFileSync(new URL("../worker/src/covered.json", import.meta.url), "utf8"));
 const UNIVERSE = universeSql(COVERED.tickers);
-const norm = (s) => s.split(UNIVERSE).join("(UNIVERSE)").split(JSON.stringify(COVERED.tickers)).join('"COVERED"')
+const norm = (s) => iconsAsRecorded(s).split(UNIVERSE).join("(UNIVERSE)").split(JSON.stringify(COVERED.tickers)).join('"COVERED"')
   .replace(new RegExp(`\\b${CT}\\b`, "g"), "TST").replace(new RegExp(`\\b${CT2}\\b`, "g"), "TS2");
 
 const sha = (s) => createHash("sha256").update(s).digest("hex");
