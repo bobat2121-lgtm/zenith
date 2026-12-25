@@ -61,6 +61,9 @@ const PASSED_BILLS = "govinfo_passed_bills";
 const NOT_UP = "not_bill_xml";
 const NOT_UP_DAYS = 7;
 const NOT_UP_MINUTES = 60;
+// Read for a day past NOT_UP_DAYS, so the look after the last "not up yet"
+// still comes and ends the item in "failed", also when many are due at once.
+const PASSED_LATE_DAYS = NOT_UP_DAYS + 1;
 const MAX_ROWS = 300;                // rows stored (the rest are counted in "more")
 const MAX_CHANGES = 12;              // sub-rows listed under one line
 const MAX_PROVISIONS = 40;
@@ -662,12 +665,14 @@ export function parseStored(value) {
 }
 
 // The cron pass: bill items waiting for their lines (never read, or a retry
-// that is due), PER_TICK a tick, pending or claimed items first. A failed read
-// is retried with backoff; after MAX_TRIES (or a final error) the failure is
-// recorded and grading goes on. Graded items whose lines are still unread are
-// read for up to LATE_DAYS after ingest (NOT_UP_DAYS for a passed bill), so the
-// app's card gets them; the grade keeps what it saw. An XML that is not up yet
-// is no failed try.
+// that is due), PER_TICK a tick: first the pending or claimed items whose
+// grading waits for them, then the rest, each in the order they came due (an
+// unread item at its ingest), so none is passed over. A failed read is retried
+// with backoff; after MAX_TRIES (or a final error) the failure is recorded and
+// grading goes on. Graded items whose lines are still unread are read for up to
+// LATE_DAYS after ingest (PASSED_LATE_DAYS for a passed bill), so the app's card
+// gets them; the grade keeps what it saw. An XML that is not up yet is no failed
+// try.
 export async function billLinesPass(env, { limit = PER_TICK } = {}) {
   const now = nowIso();
   const rows = (await env.DB.prepare(
@@ -675,8 +680,9 @@ export async function billLinesPass(env, { limit = PER_TICK } = {}) {
       WHERE source_key IN ${BILL_SOURCES_SQL} AND (state IN ('pending','claimed')
           OR (state = 'graded' AND ingested_at > CASE source_key WHEN '${PASSED_BILLS}' THEN ?4 ELSE ?3 END))
         AND (bill_lines IS NULL OR (json_extract(bill_lines, '$.status') = 'retry' AND json_extract(bill_lines, '$.next_at') <= ?1))
-      ORDER BY (state = 'graded'), id DESC LIMIT ?2`,
-  ).bind(now, limit, nowIso(Date.now() - LATE_DAYS * 86_400_000), nowIso(Date.now() - NOT_UP_DAYS * 86_400_000)).all()).results || [];
+      ORDER BY (state = 'graded' OR json_extract(bill_lines, '$.error') IS '${NOT_UP}'),
+               COALESCE(json_extract(bill_lines, '$.next_at'), ingested_at), id LIMIT ?2`,
+  ).bind(now, limit, nowIso(Date.now() - LATE_DAYS * 86_400_000), nowIso(Date.now() - PASSED_LATE_DAYS * 86_400_000)).all()).results || [];
   const done = [];
   for (const row of rows) {
     const prev = parseStored(row.bill_lines);

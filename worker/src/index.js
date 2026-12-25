@@ -414,9 +414,9 @@ async function claim(env, body) {
     delete it.bill_lines;
     if (bl) {
       it.autonomy_lines = blockText(bl);
-      // A retry still under way reads "still reading", never "retry (http_503)"; a passed bill's XML that govinfo
-      // does not have yet reads "not published yet".
-      if (bl.status !== "ok") it.autonomy_lines_status = bl.status === "failed" ? `failed${bl.error ? ` (${bl.error})` : ""}` : bl.error === "not_bill_xml" ? "not published yet" : "still reading";
+      // A retry still under way reads "still reading", never "retry (http_503)"; for a passed bill's XML that
+      // govinfo does not have yet, it says so: the excerpt may already quote the bill's text.
+      if (bl.status !== "ok") it.autonomy_lines_status = bl.status === "failed" ? `failed${bl.error ? ` (${bl.error})` : ""}` : bl.error === "not_bill_xml" ? "the lines file (the bill's XML) is not up yet, so its lines are not read" : "still reading";
     }
   }
   // ROUTE_NAMED (switch on): named only when the gate tested the row; a copy an aux grade promoted also carries that
