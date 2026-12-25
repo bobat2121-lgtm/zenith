@@ -170,9 +170,9 @@ test("SC-8: the message fills the scale", () => {
   s.type("First port order. I would rate this 82"); assert.equal(s.v, "82", "it follows the words");
   s.type("First port order. I would rate this 82%"); assert.deepEqual([s.say(), s.sent()], [EMPTY, []], "and goes with them");
   // The words it came from are kept for the page to show, and go with the first touch.
-  s.type("First. I'd rate this 87"); assert.equal(s.grade.attrs["data-said"], "I'd rate this 87");
-  s.type("First. Grade: 87"); assert.equal(s.grade.attrs["data-said"], "Grade: 87", "the same grade in other words");
-  const own2 = form({ message: "" }); own2.type("grade: 87"); own2.press(60); assert.equal("data-said" in own2.grade.attrs, false);
+  s.type("First. I'd rate this 87"); assert.equal(s.grade.parts[".mean"].attrs["data-said"], "I'd rate this 87");
+  s.type("First. Grade: 87"); assert.equal(s.grade.parts[".mean"].attrs["data-said"], "Grade: 87", "the same grade in other words");
+  const own2 = form({ message: "" }); own2.type("grade: 87"); own2.press(60); assert.equal("data-said" in own2.grade.parts[".mean"].attrs, false);
   s.type("grade: 87"); s.tap(".clr"); s.type("grade: 87, a first");
   assert.deepEqual([s.say(), s.sent()], [EMPTY, []], "Clear stays");
   for (const touch of [(x) => x.press(60), (x) => x.key(60), (x) => x.tap(".up"), (x) => x.range.fire("click")]) {

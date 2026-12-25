@@ -10,8 +10,11 @@
 // that the message states, and checks a chosen PDF's size. A refused form is drawn again with everything typed in it (vctx.form, portal.js). Every read is vctx.ask.page (ask.js askPage, handed in by index.js), so this
 // module reaches no database, no page and no ingest code. Every string goes through `html`, and a code is shown in words, never
 // as itself.
-import { html, coName, safeHref, TICKER_RE, BARE_SCALE } from "./portal-html.js";
+// With the newer look on (vctx.look, LOOK) the same data, words, forms and fields are drawn as one talk: the parts are
+// portal-look-add.js, and lookView below hands them what they show.
+import { html, coName, safeHref, TICKER_RE, BARE_SCALE, zoneFor } from "./portal-html.js";
 import { cardFor } from "./portal-look-cards.js";
+import { addPage, addBox, companyBox as lookCompany, sentMessage, lookScale } from "./portal-look-add.js";
 import { denied } from "./portal-stub.js";
 import { bareLink, readSent } from "./ask-paste.js";
 import { ASK_MAX, countsFrom, examplesOn, textsOn, extendMode } from "./ask-mode.js";
@@ -122,9 +125,9 @@ const NOT_READ = "A pasted text, or a PDF’s text, is saved, but Zenith’s gra
 const PDF_BOX = html`<input type="file" name="pdf" accept="application/pdf,.pdf" data-mb="10">`;
 // The reason and the grade. v: what the boxes hold. kept: the second reason of an older request (grade_why). No box asks for one any
 // more: it is shown, and a change that does not name it leaves it stored. One typed on an older page that was refused joins the box.
-const gradeBoxes = (v, kept = null) => html`<label>Why does it matter?<textarea name="why" rows="2" maxlength="${ASK_MAX.why}" placeholder="For example: a port’s first robot order, with its size stated">${[v.why, v.grade_why === kept ? null : v.grade_why].filter(Boolean).join("\n")}</textarea></label>${kept ? html`
+const gradeBoxes = (v, kept = null, look = false) => html`<label>Why does it matter?<textarea name="why" rows="2" maxlength="${ASK_MAX.why}" placeholder="For example: a port’s first robot order, with its size stated">${[v.why, v.grade_why === kept ? null : v.grade_why].filter(Boolean).join("\n")}</textarea></label>${kept ? html`
 <p class="hint">Also saved, about your grade: “${kept}”</p>` : ""}
-${scaleBox(v)}`;
+${look ? lookScale(v.want_score) : scaleBox(v)}`;
 const scaleBox = (v) => html`<div class="grade"><label class="num">Your grade, 1 to 100<input type="number" name="want_score" min="1" max="100" step="1" inputmode="numeric" value="${v.want_score ?? ""}"></label>${BARE_SCALE}</div>`;
 
 // What an older page sent, for the form of today: its link goes first in the message, before the reasons, so that it stays the article also
@@ -179,7 +182,7 @@ function buttonsOf(cur, vctx) {
   const which = !on("add_to") ? null : v.ticker !== undefined ? "ticker" : v.title !== undefined ? "all" : v.text !== undefined ? "text" : "link";
   const of = (k) => (which === k ? v : {});
   return {
-    grade: opens(r.id, "edit", isNum(r.want_score) ? "Change my grade" : "Add my grade", gradeBoxes(on("edit") ? v : { why: r.why, want_score: r.want_score }, r.grade_why), on("edit")),
+    grade: opens(r.id, "edit", isNum(r.want_score) ? "Change my grade" : "Add my grade", gradeBoxes(on("edit") ? v : { why: r.why, want_score: r.want_score }, r.grade_why, vctx.look), on("edit")),
     text: opens(r.id, "add_to", "Paste the text", html`${box("text", of("text"))}${box("pdf")}`, which === "text"),
     link: opens(r.id, "add_to", "Add the link", box("link", of("link")), which === "link"),
     all: opens(r.id, "add_to", "Correct the article", html`<p class="hint">Fill in only what should change.${vctx.readsTexts ? "" : ` ${NOT_READ}`}</p>${["title", "link", "text", "pdf"].map((k) => box(k, of("all")))}`, which === "all"),
@@ -191,7 +194,8 @@ function buttonsOf(cur, vctx) {
     narrow: (s) => opens(r.id, "narrow", s.words.length ? "Change the words" : "Narrow", wordBoxes(s, on("narrow") && Number(v.place) === s.n ? [v.word ?? []].flat() : null), on("narrow") && Number(v.place) === s.n),
     not_same: tap(r.id, "not_same", "Not the same article? Add it"),
     find: (id, words) => tap(id, "find_more", words),
-    another: html`<a class="pill" href="${PATH}">Add another article</a>`,
+    // In the newer look the box for the next article stands under the answer.
+    another: vctx.look ? "" : html`<a class="pill" href="${PATH}">Add another article</a>`,
   };
 }
 
@@ -359,10 +363,17 @@ function shortLink(u) {
   const parts = s.split("/"), host = cutAt(parts[0], 20);
   return parts.length > 2 ? `${host}/…/${cutAt(parts.at(-1), Math.max(8, 29 - host.length))}` : cutAt(s, 32);
 }
-function sentBox(cur) {
+function sentBox(cur, vctx) {
   const r = cur.request, m = cur.message, words = m ? m.words : [r.input, r.why, r.grade_why].filter(Boolean).join("\n");
   const linked = (s) => s.split(/(https?:\/\/[^\s<>"“”]+)/i).map((p, i) => { const u = i % 2 ? bareLink(p) : ""; return safeHref(u) ? html`<a href="${safeHref(u)}" title="${u}" target="_blank" rel="noopener noreferrer">${shortLink(u)}</a>${p.slice(u.length)}` : p; });
   const more = [m?.text ? "the article’s text" : "", m?.file ? `the PDF ${m.file}` : ""].filter(Boolean);
+  if (vctx.look) {
+    // The article stands above the words, with its headline once that is known; the first place of its address in the words is left out.
+    const href = r.url && safeHref(r.url), title = cur.card?.headline || cur.card?.title || r.title || r.item_title || "", own = !href ? null : [r.url, r.url.replace(/^https:\/\//, "")].find((u) => words.includes(u));
+    const rest = own ? words.replace(own, "").replace(/[^\S\n]{2,}/g, " ").split("\n").map((l) => l.trim()).join("\n").trim() : words;
+    return sentMessage({ article: href ? { href, host: hostOf(r.url), title } : null, words: rest ? linked(rest) : "", grade: isNum(r.want_score) ? { v: r.want_score, zone: zoneFor(Number(r.want_score)) } : null,
+      find: extendMode(vctx.env) === "off" ? null : Boolean(r.keep_finding), more: html`${m?.beside ? html`<small>Under +: ${linked(m.beside)}</small>` : ""}${more.length ? html`<small>With ${more.join(" and ")}</small>` : ""}` });
+  }
   return html`<div class="sent" role="group" aria-label="Your message"><p>${linked(words)}</p>${m?.beside ? html`<small>Under +: ${linked(m.beside)}</small>` : ""}${more.length ? html`<small>With ${more.join(" and ")}</small>` : ""}</div>`;
 }
 // Whether Zenith had the article, as its look-up answered (asked): [the first sentence, more of the same]. [] of a request without one.
@@ -386,7 +397,7 @@ function current(cur, vctx) {
   const card = cur.card ? cardFor(vctx.look)(cur.card, { kind: r.pipeline === "aux" ? "aux" : "coverage", now, returnTo: here(r.id), grade: vctx.grade ?? null }) : "";
   const buttons = (...list) => html`<div class="btns">${list.filter(Boolean)}</div>`;
   if (at === "review") return html`${r.state === "done" ? answer(`${r.number} is done.`, `${LISTED[cur.listed] ?? ""} You asked for: ${firstLine(r.input)}`.trim()) : answer(`Saved as ${r.number}.`, `${companyWhen(vctx.env)} You asked for: ${firstLine(r.input)}`)}${buttons(b.another)}`;
-  const sent = sentBox(cur);
+  const sent = sentBox(cur, vctx);
   if (at === "cancelled") return html`${sent}${cur.undone ? answer(`${r.number} is undone.`, undoneWords(cur.undone)) : answer(`${r.number} is cancelled.`, r.item_id ? "The article stays an ordinary card." : "")}${card}${buttons(b.another)}`;
   if (at === "reading") {
     return html`${sent}${answer("Still reading it.", `Saved as ${r.number}. ${CLOSE}`)}<div class="panel"><ul class="lines">${line("Article", `Being read now, normally done by ${clock(byFive(Math.max(Date.parse(r.updated_at) + 5 * MIN, now)), now)}.`, [b.grade])}</ul></div>${asOf(r, now)}${buttons(b.another, b.cancel)}`;
@@ -423,6 +434,32 @@ ${changeForm(r.id, "add_to", html`${first.map((k) => box(k, v, words))}<details$
 ${buttons(b.another, added(r) ? b.company : "", added(r) ? b.all : headlineOnly(r) || !vctx.readsTexts ? "" : b.text, live ? b.undo : b.cancel)}`;
 }
 
+// --- The newer look ---------------------------------------------------------------------------------
+const DAY = 24 * HOUR;
+const daysAgo = (ms, now) => Math.round((Date.parse(etParts(now).date) - Date.parse(etParts(ms).date)) / DAY);
+// "Today", "Tue" within the week, else "3 Mar".
+const shortDay = (ms, now) => { const n = daysAgo(ms, now), day = fmtDay(etParts(ms).date); return n < 1 ? "Today" : n < 7 ? day.split(" ")[0] : day.split(" ").slice(1).join(" "); };
+const titleOf = (r) => r.title || r.item_title || (hostOf(r.url) ? `A page on ${hostOf(r.url)}` : firstLine(r.input));
+// One earlier message: both grades once it has one, else how it stands and what is said of that.
+function lookRow(r, now, open) {
+  const [status, detail, me] = rowWords(r, now), at = standing(r), sent = sentWhen(r, now), graded = isNum(r.score) && (at === "graded" || at === "waiting");
+  return { href: here(r.id), z: graded ? r.score : null, zone: graded ? zoneFor(Number(r.score)) : null, you: isNum(r.want_score) ? r.want_score : null, status: at === "graded" || at === "waiting" ? null : status, me,
+    title: titleOf(r), detail: me || (at === "graded" && graded) ? "" : detail.replace(sent, "").trim(), day: shortDay(Date.parse(r.created_at), now), here: r.id === open };
+}
+function lookView({ vctx, cur, param, needsYou, recent, mine, find }) {
+  const { env, now } = vctx, form = vctx.form ?? null, copy = String(env?.COPY_ID ?? "").trim(), reads = textsOn(env);
+  // A refusal stands where it was typed: in the box, in the company's form, or over the request it was meant for.
+  const said = form ? `Not saved. ${form.error}` : "", list = form?.body.kind === "list", typed = form && !form.request && !list ? form.body : {}, v = asMessage(typed);
+  const box = addBox({ action: ASK_PATH, v, sendId: v.send_id || crypto.randomUUID(), keep: find ? !(v.send_id && !v.keep_finding) : null, pdf: PDF_BOX, reads, notRead: NOT_READ,
+    readBy: copy ? " The owner can read what you send." : "", error: form && !form.request && !list ? said : "" });
+  const talk = cur ? html`${form ? html`<div class="ans me" role="alert"><b>Not saved.</b><p>${form.error}</p></div>` : ""}${current(cur, { ...vctx, readsTexts: reads })}` : param ? answer("No such request.", form ? form.error : "Send the article again.") : "";
+  const rows = [...needsYou, ...recent].sort((a, b) => b.id - a.id), sent = cur && Date.parse(cur.request.created_at);
+  return addPage({ needs: needsYou.map((r) => ({ href: here(r.id), what: standing(r) === "stuck" ? "Not graded" : "Add what is missing", title: titleOf(r) })), questions: html`${(mine ?? []).filter((s) => s.ask).map((s) => question(s, now))}`,
+    day: cur ? `${daysAgo(sent, now) === 1 ? "Yesterday" : shortDay(sent, now)} ${clock(sent, sent)}` : "", talk, box,
+    company: lookCompany({ action: ASK_PATH, max: ASK_MAX.input, when: `${companyWhen(env)}${find ? " To get more of something, send one article like it." : ""}`, typed: list ? form.body.input ?? "" : "", error: list ? said : "" }),
+    sources: mine?.length ? html`<section class="sources">${mySources(mine, now)}</section>` : "", rows: rows.map((r) => lookRow(r, now, cur?.request.id)) });
+}
+
 export async function askView(vctx) {
   if (vctx?.auth?.ok !== true) return denied("ask");
   const form = vctx.form ?? null, param = form ? form.request : vctx.url.searchParams.get("r");
@@ -431,6 +468,7 @@ export async function askView(vctx) {
   const cur = found && { ...found, ...followed };
   const find = extendMode(vctx.env) !== "off";
   const done = (body, status = 200) => ({ title: "Add news", active: "ask", body: html`<div class="ask">${form ? answer("Not saved.", form.error) : ""}${body}</div>`, status: form?.status ?? status });
+  if (vctx.look) return { title: "Add news", active: "ask", body: lookView({ vctx, cur, param, needsYou, recent, mine, find }), status: form?.status ?? (param && !cur ? 404 : 200) };
   const lists = html`${listForm(find, vctx.env)}${mySources(mine, vctx.now)}${requestList("Your requests", recent, vctx.now)}`, waiting = html`${(mine ?? []).filter((s) => s.ask).map((s) => question(s, vctx.now))}${requestList("Needs you", needsYou, vctx.now)}`;
   if (param && !cur) return done(html`${answer("No such request.", "Send the article again.")}${sendForm(vctx)}${waiting}${lists}`, 404);
   if (cur) return done(current(cur, { ...vctx, readsTexts: textsOn(vctx.env) }));

@@ -1186,7 +1186,7 @@ export const ASK_SCRIPT = `
   ${GRADE_WORDS_JS}
   var S = gradeScale(document, ${ZONE_DATA}, window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
   document.querySelectorAll(".grade").forEach(function (g) {
-    var box = g.querySelector(".num"), num = box.querySelector("input"), clear = g.querySelector(".clr"), range;
+    var box = g.querySelector(".num"), num = box.querySelector("input"), clear = g.querySelector(".clr"), mean = g.querySelector(".mean"), range;
     var message = num.form.elements.message, touched = false, filling = false, said = null, say = message && num.form.querySelector(".say"), later;
     box.hidden = true;
     g.querySelector(".scale").hidden = false;
@@ -1199,7 +1199,7 @@ export const ASK_SCRIPT = `
       clear.hidden = v === null;
       if (!filling) { touched = true; clearTimeout(later); }
       // The words it was read from, for the newer look: they stand in the place of the zone's line.
-      if (v !== null && filling && !touched && said) g.setAttribute("data-said", said.words); else g.removeAttribute("data-said");
+      if (v !== null && filling && !touched && said) mean.setAttribute("data-said", said.words); else mean.removeAttribute("data-said");
     } });
     // Told to a screen reader once the typing rests: the reader is in the message then, not on the scale.
     var tell = function (v) { clearTimeout(later); if (say) later = setTimeout(function () { say.textContent = v === null ? "No grade on the scale" : "Your grade: " + v + ", from your message"; }, 700); };
