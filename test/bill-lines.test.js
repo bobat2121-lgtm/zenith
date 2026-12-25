@@ -9,7 +9,7 @@
 //   report-text.htm             CRPT-119hrpt162: contents lines and recommendation summaries
 //   ndaa-house-text.xml         BILLS-119hr3838rh: SEC. 127, 875, 1045, 1213 and 1723 text
 //   appropriations-no-autonomy.xml BILLS-119hr4016rh: two accounts, no autonomy term
-import test from "node:test";
+import test, { mock } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { hookJsonImports, zenithDb, TOKENS, request } from "./helpers/worker-env.js";
@@ -298,6 +298,132 @@ test("cron pass: reads the official XML once, stores the lines; other sources ar
   assert.equal(env.DB.db.prepare("SELECT bill_lines FROM items WHERE id = ?").get(other).bill_lines, null);
 });
 
+test("passed bills: the passed, outcome and override cards of one bill each get the lines of the enrolled text, and wait for them", async () => {
+  assert.deepEqual(BL.BILL_SOURCES, ["drv_govinfo_defense_bills", "govinfo_passed_bills"]);
+  assert.equal(BL.BILL_SOURCES_SQL, "('drv_govinfo_defense_bills', 'govinfo_passed_bills')");
+  const env = newEnv();
+  const page = "https://www.govinfo.gov/app/details/BILLS-119hr9901enr"; // a made-up bill
+  const steps = ["passed", "outcome", "override"];
+  for (const s of steps) assert.equal(BL.packageOf(`${page}#step=${s}`), "BILLS-119hr9901enr", s);
+  const ids = steps.map((s) => addItem(env, { source_key: "govinfo_passed_bills", url: `${page}#step=${s}`, title: `H.R. 9901 ${s} - Example Drone Act` }));
+  const claim = async (run) => (await request(worker, env, "POST", "/v1/queue/claim", { role: "grader", body: { limit: 10, run_id: run } })).body.items;
+  assert.deepEqual(await claim("run-passed-1"), [], "held while the lines are unread");
+  const xml = fixture("ndaa-house-tables.xml");
+  await withFetch(async () => new Response(xml, { status: 200 }), async (calls) => {
+    assert.equal((await BL.billLinesPass(env, { limit: 5 })).tried, 3);
+    assert.deepEqual([...new Set(calls)], ["https://www.govinfo.gov/content/pkg/BILLS-119hr9901enr/xml/BILLS-119hr9901enr.xml"]);
+  });
+  for (const id of ids) assert.deepEqual([stored(env, id).status, stored(env, id).bill, stored(env, id).stage], ["ok", "H.R. 9901", "enrolled, passed both chambers"]);
+  const items = await claim("run-passed-2");
+  assert.deepEqual(items.map((i) => i.item_id).sort((a, b) => a - b), ids);
+  for (const i of items) assert.match(i.autonomy_lines, /^AUTONOMY LINES \(from the official bill text\): H\.R\. 9901 ENR \(enrolled, passed both chambers\): 7 lines/);
+});
+
+test("passed bills: an XML that is not up yet holds no grading, is looked for every hour for a week, and is no failed try", async () => {
+  const env = newEnv();
+  const DAY = 86_400_000;
+  const bill = (n, over = {}) => addItem(env, { source_key: "govinfo_passed_bills", url: `https://www.govinfo.gov/app/details/BILLS-119hr${n}enr#step=passed`, title: `H.R. ${n} passed both chambers - Example Act`, ...over });
+  const id = bill(9904), other = addItem(env, { url: "https://www.govinfo.gov/app/details/BILLS-119hr9905ih" });
+  const due = (x) => env.DB.db.prepare("UPDATE items SET bill_lines = json_set(bill_lines, '$.next_at', ?) WHERE id = ?").run(iso(1000), x);
+  let answer = () => new Response("<!DOCTYPE html><html><head><title>Page Not Found</title></head></html>", { status: 200 });
+  await withFetch(async () => answer(), async () => {
+    await BL.billLinesPass(env, { limit: 5 });
+    assert.deepEqual([stored(env, id).status, stored(env, id).error, stored(env, id).tries], ["retry", "not_bill_xml", 0]);
+    assert.ok(Math.abs(Date.parse(stored(env, id).next_at) - Date.now() - 3_600_000) < 60_000);
+    assert.deepEqual([stored(env, other).status, stored(env, other).error], ["failed", "not_bill_xml"], "another bill source: final, as before");
+    // It is claimed inside HOLD_MINUTES, and the grader is told why it has no lines.
+    const { items } = (await request(worker, env, "POST", "/v1/queue/claim", { role: "grader", body: { limit: 10, run_id: "run-not-up" } })).body;
+    const it = items.find((i) => i.item_id === id);
+    assert.deepEqual([it?.autonomy_lines, it?.autonomy_lines_status], [null, "the lines file (the bill's XML) is not up yet, so its lines are not read"]);
+    // Graded, five days on, after many looks: the lines still reach the card.
+    env.DB.db.prepare("UPDATE items SET state = 'graded', ingested_at = ? WHERE id = ?").run(iso(5 * DAY), id);
+    for (let i = 0; i < 4; i++) { due(id); assert.equal((await BL.billLinesPass(env)).tried, 1); }
+    assert.equal(stored(env, id).status, "retry");
+    answer = () => new Response("busy", { status: 503 });
+    due(id);
+    await BL.billLinesPass(env);
+    assert.deepEqual([stored(env, id).status, stored(env, id).error, stored(env, id).tries], ["retry", "not_bill_xml", 0], "an error between the looks changes nothing");
+    answer = () => new Response(fixture("ndaa-house-tables.xml"), { status: 200 });
+    due(id);
+    await BL.billLinesPass(env);
+    assert.deepEqual([stored(env, id).status, stored(env, id).totals.lines], ["ok", 7]);
+    // The last look of the week ends it, so no card says "not up yet" for ever.
+    answer = () => new Response("<html>Page Not Found</html>", { status: 200 });
+    const last = bill(9906, { state: "graded", ingested_at: iso(7 * DAY - 30 * 60_000) });
+    const past = bill(9907, { state: "graded", ingested_at: iso(8 * DAY + 60_000) });
+    assert.equal((await BL.billLinesPass(env, { limit: 5 })).tried, 1);
+    assert.deepEqual([stored(env, last).status, stored(env, last).error], ["failed", "not_bill_xml"]);
+    assert.equal(env.DB.db.prepare("SELECT bill_lines FROM items WHERE id = ?").get(past).bill_lines, null);
+  });
+});
+
+test("passed bills: many XMLs that never come up all end in failed about day 7, whatever the minute of ingest, and a new bill is still read at once", async () => {
+  const env = newEnv(), db = env.DB.db;
+  const TICK = 5 * 60_000, DAY = 86_400_000, T0 = Date.parse("2026-03-02T00:00:00Z");
+  // One look a tick is 12 an hour, so of 13 or more bills some always wait. Each batch is seen from day 6.6 to 7.3.
+  mock.timers.enable({ apis: ["Date"], now: T0 });
+  try {
+    await withFetch(async () => { mock.timers.setTime(Date.now() + 700); return new Response("<html>Page Not Found</html>", { status: 200 }); }, async () => {
+      for (const n of [13, 20, 30]) for (let offset = 0; offset < 25; offset++) {
+        mock.timers.setTime(T0);
+        const ingested_at = iso(6.6 * DAY + offset * 12_000), name = `batch of ${n}, offset ${offset * 12} s`;
+        const ids = Array.from({ length: n }, (_, i) => addItem(env, { source_key: "govinfo_passed_bills", state: "graded", ingested_at,
+          url: `https://www.govinfo.gov/app/details/BILLS-119hr${9000 + i}enr#batch=${n}-${offset}` }));
+        for (let k = 1; k <= 200; k++) {
+          mock.timers.setTime(T0 + k * TICK);
+          const fresh = k === 100 ? addItem(env, { url: `${HOUSE_URL}#batch=${n}-${offset}` }) : null;
+          const { items } = await BL.billLinesPass(env);
+          if (fresh) assert.deepEqual(items.map((i) => i.id), [fresh], `${name}: the bill whose grading waits is read first`);
+        }
+        for (const id of ids) {
+          const x = stored(env, id), day = (Date.parse(x.at) - Date.parse(ingested_at)) / DAY;
+          assert.deepEqual([x.status, x.error], ["failed", "not_bill_xml"], name);
+          assert.ok(day > 6.95 && day < 7.1, `${name}: ended on day ${day}`);
+        }
+        db.exec("UPDATE items SET state = 'skipped'");
+      }
+    });
+  } finally { mock.timers.reset(); }
+});
+
+test("passed bills: errors between the looks of the week, single or in a long outage, do not end the bill; its lines are read when the XML comes up", async () => {
+  const HOUR = 3_600_000, TICK = 5 * 60_000, DAY = 24 * HOUR, T0 = Date.parse("2026-03-02T00:00:00Z");
+  const at = (hour) => (ms) => ms >= hour * HOUR && ms < (hour + 1) * HOUR;
+  const cases = [
+    ["three single 503s", [at(20), at(40), at(60)], 503, ["ok", undefined], 1],
+    ["two single 403s", [at(20), at(40)], 403, ["ok", undefined], 1],
+    ["a 404 at the first look and later", [at(0), at(40)], 404, ["ok", undefined]],
+    ["a six-hour outage", [(ms) => ms >= 30 * HOUR && ms < 36 * HOUR], 503, ["ok", undefined]],
+    ["a lasting refusal", [(ms) => ms >= 30 * HOUR], 403, ["failed", "http_403"]],
+  ];
+  for (const [name, spans, code, want, perSpan = Infinity] of cases) {
+    const env = newEnv();
+    mock.timers.enable({ apis: ["Date"], now: T0 });
+    try {
+      const id = addItem(env, { source_key: "govinfo_passed_bills", state: "graded", ingested_at: iso(0), url: "https://www.govinfo.gov/app/details/BILLS-119hr9910enr#step=passed" });
+      const seen = spans.map(() => 0);
+      let looks = 0;
+      await withFetch(async () => {
+        looks++;
+        const ms = Date.now() - T0, i = spans.findIndex((f) => f(ms));
+        if (i >= 0 && seen[i]++ < perSpan) return new Response("no", { status: code });
+        return new Response(ms < 5 * DAY ? "<html>Page Not Found</html>" : fixture("ndaa-house-tables.xml"), { status: 200 });
+      }, async () => {
+        for (let k = 1; k <= 8 * DAY / TICK; k++) { mock.timers.setTime(T0 + k * TICK); await BL.billLinesPass(env); }
+      });
+      assert.deepEqual([stored(env, id).status, stored(env, id).error], want, name);
+      assert.ok(seen.every((n) => n > 0), `${name}: every error was met`);
+      assert.ok(looks < 160, `${name}: ${looks} looks`);
+    } finally { mock.timers.reset(); }
+  }
+});
+
+test("passed bills: the card names the source for what it is, not as defense budget news", async () => {
+  const { sourceLabel, glyphKind } = await import("../worker/src/portal-html.js");
+  assert.deepEqual([sourceLabel("govinfo_passed_bills", { role: "program" }), glyphKind("govinfo_passed_bills")], ["Bills passed by Congress", "government"]);
+  assert.deepEqual([sourceLabel("drv_govinfo_defense_bills", { role: "program" }), glyphKind("drv_govinfo_defense_bills")], ["Defense budget news", "budget"]);
+});
+
 test("cron pass: transient failures retry with backoff, then the failure is recorded; a 404 is final at once", async () => {
   const env = newEnv();
   const id = addItem(env);
@@ -382,6 +508,7 @@ test("GRADER.md: a block with no lines or no counted amount is never headlined a
   assert.match(md, /a topline defense budget move is Digest 70-74/);
   assert.match(md, /`report text only` is a partial read/);
   assert.match(md, /`none \(still reading\)`/);
+  assert.match(md.replace(/\s+/g, " "), /`none \(the lines file \(the bill's XML\) is not up yet, so its lines are not read\)`/);
 });
 
 test("admin bill-lines route runs one pass; the app and grader tokens are refused", async () => {

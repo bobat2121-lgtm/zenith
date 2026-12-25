@@ -1148,6 +1148,35 @@
       ],
       "coverage_program": true
     },
+    "fcc_releases": {
+      "role": "program",
+      "affects": [
+        "RCAT",
+        "PUSA",
+        "UMAC",
+        "DPRO",
+        "ONDS",
+        "AXON",
+        "PDYN",
+        "PL",
+        "SATL",
+        "AGLT",
+        "SYM",
+        "SERV",
+        "KDK",
+        "AUR",
+        "MRLN",
+        "SRFM",
+        "EVLV",
+        "XTRAF",
+        "GRRR",
+        "TWLO",
+        "FIVN",
+        "CXDO",
+        "MCHX",
+        "SOUN"
+      ]
+    },
     "fpds_onds": {
       "role": "customer",
       "affects": [
@@ -1795,6 +1824,163 @@
       ],
       "coverage_program": true
     },
+    "govinfo_passed_bills": {
+      "role": "program",
+      "affects": [
+        "RCAT",
+        "UMAC",
+        "PUSA",
+        "ONDS",
+        "DPRO",
+        "SPAI",
+        "SERV",
+        "SYM",
+        "AGLT",
+        "PDYN",
+        "AUR",
+        "KDK",
+        "GRRR",
+        "EVLV",
+        "XTRAF",
+        "AXON",
+        "SRFM",
+        "MRLN",
+        "PL",
+        "SATL",
+        "PLTR",
+        "BBAI"
+      ],
+      "coverage_program": true
+    },
+    "openai_news": {
+      "role": "rival",
+      "affects": [
+        "PLTR",
+        "AI",
+        "BBAI",
+        "CXDO",
+        "FIVN",
+        "MCHX",
+        "NICE",
+        "RZLV",
+        "SOUN",
+        "TWLO"
+      ]
+    },
+    "anthropic_news": {
+      "role": "rival",
+      "affects": [
+        "PLTR",
+        "AI",
+        "BBAI",
+        "CXDO",
+        "FIVN",
+        "MCHX",
+        "NICE",
+        "RZLV",
+        "SOUN",
+        "TWLO"
+      ]
+    },
+    "google_suncatcher_launches": {
+      "role": "rival",
+      "affects": [
+        "PLTR",
+        "AI",
+        "BBAI",
+        "CXDO",
+        "FIVN",
+        "MCHX",
+        "NICE",
+        "RZLV",
+        "SOUN",
+        "TWLO"
+      ]
+    },
+    "google_suncatcher_cloud_press": {
+      "role": "rival",
+      "affects": [
+        "PLTR",
+        "AI",
+        "BBAI",
+        "CXDO",
+        "FIVN",
+        "MCHX",
+        "NICE",
+        "RZLV",
+        "SOUN",
+        "TWLO"
+      ]
+    },
+    "amazon_humanoid_aws": {
+      "role": "rival",
+      "affects": [
+        "PLTR",
+        "AI",
+        "BBAI",
+        "CXDO",
+        "FIVN",
+        "MCHX",
+        "NICE",
+        "RZLV",
+        "SOUN",
+        "TWLO"
+      ]
+    },
+    "microsoft_dynamics": {
+      "role": "rival",
+      "affects": [
+        "PLTR",
+        "AI",
+        "BBAI",
+        "CXDO",
+        "FIVN",
+        "MCHX",
+        "NICE",
+        "RZLV",
+        "SOUN",
+        "TWLO"
+      ]
+    },
+    "contract_notices": {
+      "role": "program",
+      "affects": [
+        "RCAT",
+        "PUSA",
+        "UMAC",
+        "DPRO",
+        "ONDS",
+        "AXON",
+        "PDYN",
+        "EVLV",
+        "XTRAF",
+        "PL",
+        "SATL",
+        "AGLT",
+        "KDK",
+        "SPAI",
+        "MRLN",
+        "PLTR",
+        "BBAI",
+        "AI",
+        "AUR",
+        "SYM",
+        "SERV",
+        "SOUN",
+        "TWLO",
+        "NICE",
+        "FIVN",
+        "CXDO",
+        "MCHX",
+        "GRRR",
+        "MBAI",
+        "MSTR",
+        "ASST",
+        "SRFM",
+        "RZLV"
+      ],
+      "coverage_program": true
+    },
     "flightbrief_blue_uas": {
       "role": "program",
       "affects": [
@@ -2179,7 +2365,9 @@
     "ai_releases": "c3.ai",
     "airo": "theairogroup.com",
     "allonic": "allonic.co",
+    "amazon_humanoid_aws": "amazon.com",
     "anduril": "anduril.com",
+    "anthropic_news": "anthropic.com",
     "apld": "applieddigital.com",
     "appliedintuition": "appliedintuition.com",
     "apptronik": "apptronik.com",
@@ -2262,6 +2450,8 @@
     "gecko": "geckorobotics.com",
     "geekplus": "geekplus.com",
     "gmicloud_prtimes": "prtimes.jp",
+    "google_suncatcher_cloud_press": "googlecloudpresscorner.com",
+    "google_suncatcher_launches": "blog.google",
     "gorilla": "gorilla-technology.com",
     "gorilla_decks": "b2i.us",
     "greyorange": "greyorange.com",
@@ -2310,6 +2500,7 @@
     "merlin": "merlinlabs.com",
     "merlin_news": "merlinlabs.com",
     "metaplanet": "metaplanet.jp",
+    "microsoft_dynamics": "microsoft.com",
     "mobileye": "mobileye.com",
     "mobilicom": "mobilicom.com",
     "motive": "gomotive.com",
@@ -2338,6 +2529,7 @@
     "ocado": "ocadogroup.com",
     "ondas": "ondas.com",
     "ondas_decks": "ondas.com",
+    "openai_news": "openai.com",
     "opengate": "ceia-usa.com",
     "overland": "overland.ai",
     "paccar_nasdaq": "nasdaq.com",
