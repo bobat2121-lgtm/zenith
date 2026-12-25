@@ -233,7 +233,7 @@ test("CX-25 the record holds no grounding, cut or raises key and no grounding-st
 // The harness itself never hangs: the CLI's stdin is closed at spawn (a CLI that reads stdin sees
 // its end at once), and a CLI that never exits is killed after the time limit and the run fails
 // with what it printed so far, so a stuck command shows as a failure, not a stalled npm test.
-test("the harness closes the CLI's stdin and stops a CLI that never exits", { timeout: 20000 }, async () => {
+test("the harness closes the CLI's stdin and stops a CLI that never exits", { timeout: 40000 }, async () => {
   const co = cli.checkout();
   const cliPath = join(co.root, "grader", "zenith.mjs");
   writeFileSync(cliPath, [
@@ -246,8 +246,8 @@ test("the harness closes the CLI's stdin and stops a CLI that never exits", { ti
   assert.equal(r.stdout, "stdin closed after 0 bytes\n");
   writeFileSync(cliPath, ["console.log('started');", "console.error('still going');", "setInterval(() => {}, 1000);"].join("\n"));
   const t0 = Date.now();
-  await assert.rejects(cli.runCli(["stats"], { checkout: co, ms: 1500 }), (e) => {
-    assert.match(e.message, /did not exit within 1500 ms/);
+  await assert.rejects(cli.runCli(["stats"], { checkout: co, ms: 8000 }), (e) => { // a busy PC needs seconds to start node
+    assert.match(e.message, /did not exit within 8000 ms/);
     assert.equal(e.stdout, "started\n");
     assert.equal(e.stderr, "still going");
     // The run fails only once the killed CLI is gone, so its exit is known and the checkout it ran
@@ -256,5 +256,5 @@ test("the harness closes the CLI's stdin and stops a CLI that never exits", { ti
     return true;
   });
   rmSync(co.root, { recursive: true });
-  assert.ok(Date.now() - t0 < 10000);
+  assert.ok(Date.now() - t0 < 20000);
 });

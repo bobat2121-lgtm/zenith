@@ -66,11 +66,23 @@
         "AGLT"
       ]
     },
+    "amazon_humanoid_aws": {
+      "entity": "amazon_humanoid",
+      "name": "Amazon (AMZN)",
+      "status": "public",
+      "lane": "public_adjacent"
+    },
     "anduril": {
       "entity": "anduril",
       "name": "Anduril (private)",
       "status": "private",
       "lane": "private_adjacent"
+    },
+    "anthropic_news": {
+      "entity": "anthropic",
+      "name": "Anthropic (private)",
+      "status": "private",
+      "lane": "public_adjacent"
     },
     "apld": {
       "entity": "apld",
@@ -460,6 +472,50 @@
       "affects": [
         "SRFM"
       ]
+    },
+    "contract_notices": {
+      "entity": "contract_notices",
+      "name": "Federal contract notices (SAM.gov)",
+      "status": "program",
+      "lane": "strategic_noncompany",
+      "coverage_subject": true,
+      "affects": [
+        "RCAT",
+        "PUSA",
+        "UMAC",
+        "DPRO",
+        "ONDS",
+        "AXON",
+        "PDYN",
+        "EVLV",
+        "XTRAF",
+        "PL",
+        "SATL",
+        "AGLT",
+        "KDK",
+        "SPAI",
+        "MRLN",
+        "PLTR",
+        "BBAI",
+        "AI",
+        "AUR",
+        "SYM",
+        "SERV",
+        "SOUN",
+        "TWLO",
+        "NICE",
+        "FIVN",
+        "CXDO",
+        "MCHX",
+        "GRRR",
+        "MBAI",
+        "MSTR",
+        "ASST",
+        "SRFM",
+        "RZLV"
+      ],
+      "record": true,
+      "coverage_program": true
     },
     "coreweave": {
       "entity": "coreweave",
@@ -863,6 +919,40 @@
       "status": "public",
       "lane": "public_adjacent",
       "sec": true,
+      "record": true
+    },
+    "fcc_releases": {
+      "entity": "fcc_releases",
+      "name": "FCC releases",
+      "status": "program",
+      "lane": "strategic_noncompany",
+      "coverage_subject": true,
+      "affects": [
+        "RCAT",
+        "PUSA",
+        "UMAC",
+        "DPRO",
+        "ONDS",
+        "AXON",
+        "PDYN",
+        "PL",
+        "SATL",
+        "AGLT",
+        "SYM",
+        "SERV",
+        "KDK",
+        "AUR",
+        "MRLN",
+        "SRFM",
+        "EVLV",
+        "XTRAF",
+        "GRRR",
+        "TWLO",
+        "FIVN",
+        "CXDO",
+        "MCHX",
+        "SOUN"
+      ],
       "record": true
     },
     "fedreg_av_trucking": {
@@ -1307,6 +1397,18 @@
         "PL"
       ]
     },
+    "google_suncatcher_cloud_press": {
+      "entity": "google_suncatcher",
+      "name": "Alphabet / Google (GOOGL)",
+      "status": "public",
+      "lane": "public_adjacent"
+    },
+    "google_suncatcher_launches": {
+      "entity": "google_suncatcher",
+      "name": "Alphabet / Google (GOOGL)",
+      "status": "public",
+      "lane": "public_adjacent"
+    },
     "google_suncatcher_research": {
       "entity": "google_suncatcher",
       "name": "Alphabet / Google (GOOGL)",
@@ -1337,6 +1439,39 @@
       "record": true,
       "register": true,
       "group_routed": true
+    },
+    "govinfo_passed_bills": {
+      "entity": "govinfo_passed_bills",
+      "name": "Bills passed by both chambers of Congress, and signed, vetoed or law without signature",
+      "status": "program",
+      "lane": "strategic_noncompany",
+      "coverage_subject": true,
+      "affects": [
+        "RCAT",
+        "UMAC",
+        "PUSA",
+        "ONDS",
+        "DPRO",
+        "SPAI",
+        "SERV",
+        "SYM",
+        "AGLT",
+        "PDYN",
+        "AUR",
+        "KDK",
+        "GRRR",
+        "EVLV",
+        "XTRAF",
+        "AXON",
+        "SRFM",
+        "MRLN",
+        "PL",
+        "SATL",
+        "PLTR",
+        "BBAI"
+      ],
+      "record": true,
+      "coverage_program": true
     },
     "greyorange": {
       "entity": "greyorange",
@@ -1870,6 +2005,12 @@
         "MBAI"
       ]
     },
+    "microsoft_dynamics": {
+      "entity": "microsoft",
+      "name": "Microsoft (MSFT)",
+      "status": "public",
+      "lane": "public_adjacent"
+    },
     "mobileye": {
       "entity": "mobileye",
       "name": "Mobileye (MBLY)",
@@ -2183,6 +2324,12 @@
       "affects": [
         "SATL"
       ]
+    },
+    "openai_news": {
+      "entity": "openai",
+      "name": "OpenAI (private)",
+      "status": "private",
+      "lane": "private_adjacent"
     },
     "opengate": {
       "entity": "opengate",

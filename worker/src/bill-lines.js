@@ -1,10 +1,14 @@
 // Bill autonomy lines (plans/round7-phase1a2-budget.md, B): for a Coverage item
-// from an official bill source (drv_govinfo_defense_bills), the autonomy items
-// in the bill, grouped, with their amounts (owner, 2026-11-24: "any autonomy
-// items in a bill ... grouped together and ... tell me the amount").
+// from an official bill source (BILL_SOURCES: drv_govinfo_defense_bills, a
+// bill's earlier versions, and govinfo_passed_bills, the enrolled text both
+// chambers passed), the autonomy items in the bill, grouped, with their amounts
+// (owner, 2026-11-24: "any autonomy items in a bill ... grouped together and
+// ... tell me the amount").
 //
 // The item URL names a govinfo package (https://www.govinfo.gov/app/details/
-// BILLS-119hr3838rh). A bill is read from its official XML
+// BILLS-119hr3838rh); a fragment after it is not part of the name
+// (govinfo_passed_bills marks a bill's steps #step=passed, #step=outcome and
+// #step=override). A bill is read from its official XML
 // (/content/pkg/<pkg>/xml/<pkg>.xml), a committee report (CRPT-...) from its
 // HTML (/content/pkg/<pkg>/html/<pkg>.htm). Three kinds of lines:
 //   - funding table rows (NDAA sections 4101-4701): the table's caption, its
@@ -27,9 +31,15 @@
 // The result is stored as JSON in items.bill_lines (migration 0014) with a
 // status: "ok", "retry" (tries, next_at) or "failed" (error). The grader sees
 // blockText() in its claim; the app's Coverage card shows the groups.
+//
+// A passed bill's card can come days before govinfo has its XML; until then
+// govinfo answers 200 with an HTML page. For govinfo_passed_bills that is not a
+// failure but "retry" with error "not_bill_xml": read again every hour, and the
+// grading does not wait for it. A 404 says the same. Once it was "not up yet", an
+// error at a later look changes nothing; only two refusals (403) in a row end it early.
 import { nowIso, isHttpUrl } from "./lib.js";
 
-export const BILL_SOURCES = ["drv_govinfo_defense_bills"];
+export const BILL_SOURCES = ["drv_govinfo_defense_bills", "govinfo_passed_bills"];
 export const BILL_SOURCES_SQL = `(${BILL_SOURCES.map((s) => `'${s}'`).join(", ")})`;
 // Grading waits for the lines at most this long after ingest; after that the
 // item is graded with whatever bill_lines holds (nothing, or a failure).
@@ -47,6 +57,14 @@ const RETRYABLE = (e) => e === "http_429" || /^http_5\d\d$/.test(e) || String(e)
 // A graded item whose lines were still unread is read for up to LATE_DAYS after
 // ingest, so the app's card gets them; the grade keeps what it saw.
 const LATE_DAYS = 2;
+// The enrolled XML of a passed bill: looked for this long, this often.
+const PASSED_BILLS = "govinfo_passed_bills";
+const NOT_UP = "not_bill_xml";
+const NOT_UP_DAYS = 7;
+const NOT_UP_MINUTES = 60;
+// Read for a day past NOT_UP_DAYS, so the look after the last "not up yet"
+// still comes and ends the item in "failed", also when many are due at once.
+const PASSED_LATE_DAYS = NOT_UP_DAYS + 1;
 const MAX_ROWS = 300;                // rows stored (the rest are counted in "more")
 const MAX_CHANGES = 12;              // sub-rows listed under one line
 const MAX_PROVISIONS = 40;
@@ -613,7 +631,7 @@ export async function readBillLines(url) {
       return { status: "error", error, final: !RETRYABLE(error) && r.status !== 403 };
     }
     const { text, size, truncated } = await readBounded(r.body, MAX_BYTES);
-    if (pkg.startsWith("BILLS-") && !/<(?:bill|resolution|amendment-doc)\b/.test(text.slice(0, 5000))) return { status: "error", error: "not_bill_xml", final: true };
+    if (pkg.startsWith("BILLS-") && !/<(?:bill|resolution|amendment-doc)\b/.test(text.slice(0, 5000))) return { status: "error", error: NOT_UP, final: true };
     return extract(text, pkg, { url: src, bytes: size, truncated });
   } catch (e) {
     return { status: "error", error: String(e).includes("timeout") ? "error_timeout" : "error", final: false };
@@ -648,19 +666,24 @@ export function parseStored(value) {
 }
 
 // The cron pass: bill items waiting for their lines (never read, or a retry
-// that is due), PER_TICK a tick, pending or claimed items first. A failed read
-// is retried with backoff; after MAX_TRIES (or a final error) the failure is
-// recorded and grading goes on. Graded items whose lines are still unread are
-// read for up to LATE_DAYS after ingest, so the app's card gets them; the grade
-// keeps what it saw.
+// that is due), PER_TICK a tick: first the pending or claimed items whose
+// grading waits for them, then the rest, each in the order they came due (an
+// unread item at its ingest), so none is passed over. A failed read is retried
+// with backoff; after MAX_TRIES (or a final error) the failure is recorded and
+// grading goes on. Graded items whose lines are still unread are read for up to
+// LATE_DAYS after ingest (PASSED_LATE_DAYS for a passed bill), so the app's card
+// gets them; the grade keeps what it saw. An XML that is not up yet is no failed
+// try.
 export async function billLinesPass(env, { limit = PER_TICK } = {}) {
   const now = nowIso();
   const rows = (await env.DB.prepare(
-    `SELECT id, url, bill_lines FROM items
-      WHERE source_key IN ${BILL_SOURCES_SQL} AND (state IN ('pending','claimed') OR (state = 'graded' AND ingested_at > ?3))
+    `SELECT id, url, bill_lines, source_key, ingested_at FROM items
+      WHERE source_key IN ${BILL_SOURCES_SQL} AND (state IN ('pending','claimed')
+          OR (state = 'graded' AND ingested_at > CASE source_key WHEN '${PASSED_BILLS}' THEN ?4 ELSE ?3 END))
         AND (bill_lines IS NULL OR (json_extract(bill_lines, '$.status') = 'retry' AND json_extract(bill_lines, '$.next_at') <= ?1))
-      ORDER BY (state = 'graded'), id DESC LIMIT ?2`,
-  ).bind(now, limit, nowIso(Date.now() - LATE_DAYS * 86_400_000)).all()).results || [];
+      ORDER BY (state = 'graded' OR json_extract(bill_lines, '$.error') IS '${NOT_UP}'),
+               COALESCE(json_extract(bill_lines, '$.next_at'), ingested_at), id LIMIT ?2`,
+  ).bind(now, limit, nowIso(Date.now() - LATE_DAYS * 86_400_000), nowIso(Date.now() - PASSED_LATE_DAYS * 86_400_000)).all()).results || [];
   const done = [];
   for (const row of rows) {
     const prev = parseStored(row.bill_lines);
@@ -669,6 +692,11 @@ export async function billLinesPass(env, { limit = PER_TICK } = {}) {
     const res = await readBillLines(row.url);
     let stored;
     if (res.status === "ok") stored = { ...res, tries, ms: Date.now() - t0 };
+    // Not when the next look would come after the last day: then it is a failure.
+    else if (row.source_key === PASSED_BILLS && ([NOT_UP, "http_404"].includes(res.error) || (prev?.error === NOT_UP && res.error !== "http_403"))
+      && Date.now() + NOT_UP_MINUTES * 60_000 < Date.parse(row.ingested_at) + NOT_UP_DAYS * 86_400_000) {
+      stored = { v: 1, status: "retry", error: NOT_UP, tries: 0, next_at: nowIso(Date.now() + NOT_UP_MINUTES * 60_000), at: now };
+    }
     else if (!res.final && tries < (res.error === "http_403" ? FORBIDDEN_TRIES : MAX_TRIES)) {
       stored = { v: 1, status: "retry", error: res.error, tries, next_at: nowIso(Date.now() + RETRY_MINUTES[Math.min(tries - 1, RETRY_MINUTES.length - 1)] * 60_000), at: now };
     } else stored = { v: 1, status: "failed", error: res.error, tries, at: now };
@@ -679,6 +707,7 @@ export async function billLinesPass(env, { limit = PER_TICK } = {}) {
 }
 
 // The claim's hold: a bill item waits for its lines while they are still being
-// read, at most HOLD_MINUTES after ingest. ?? = the ingest cutoff.
+// read, at most HOLD_MINUTES after ingest. An XML that is not up yet holds
+// nothing: it can take days. ?? = the ingest cutoff.
 export const BILL_HOLD_SQL = (cutoffParam) =>
-  `NOT (source_key IN ${BILL_SOURCES_SQL} AND (bill_lines IS NULL OR json_extract(bill_lines, '$.status') = 'retry') AND ingested_at > ${cutoffParam})`;
+  `NOT (source_key IN ${BILL_SOURCES_SQL} AND (bill_lines IS NULL OR (json_extract(bill_lines, '$.status') = 'retry' AND json_extract(bill_lines, '$.error') IS NOT '${NOT_UP}')) AND ingested_at > ${cutoffParam})`;

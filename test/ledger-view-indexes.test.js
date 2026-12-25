@@ -494,7 +494,7 @@ test("LX-GR: every statement of a cron tick, the grader routes and the app route
   // The two grader-visible reads with no total order (recent, by_band of /v1/stats) were captured and kept their plans.
   // recent: today's statement, or for a ticker a coverage_program source affects the program form (program-news.js programRecentSql).
   const recent = [...all].find((s) => /FROM items i JOIN grades g ON g\.id = i\.grade_id\s+WHERE i\.ticker = \? AND i\.nm_first_seen >= \? AND NOT \(i\.state = 'skipped' AND i\.skip_reason IN \('rival_no_key_account', 'not_named'\)\) ORDER BY i\.nm_first_seen DESC LIMIT \?/.test(s)
-    || /WHERE i\.ticker = \?1 AND i\.nm_first_seen >= \?2 [\s\S]* UNION ALL [\s\S]* FROM items i INDEXED BY idx_items_seen [\s\S]* ORDER BY first_seen DESC LIMIT \?3$/.test(s));
+    || /WHERE i\.ticker = \?1 AND i\.nm_first_seen >= \?2 [\s\S]* UNION ALL\s[\s\S]* FROM items i INDEXED BY idx_items_seen [\s\S]* ORDER BY first_seen DESC LIMIT \?3$/.test(s));
   const byBand = [...all].find((s) => /^SELECT g\.band, COUNT\(\*\) AS n FROM items i JOIN grades g ON g\.id = i\.grade_id WHERE i\.ticker IN .* GROUP BY g\.band$/.test(s));
   for (const [label, s] of [["recent", recent], ["stats by_band", byBand]]) {
     assert.ok(s, `${label} captured`);

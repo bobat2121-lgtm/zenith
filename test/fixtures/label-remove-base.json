@@ -162,7 +162,7 @@
   },
   "GET /p/c/TST": {
    "status": 200,
-   "sha": "6daae60a8b3abb413db4349a36876bd4c1cabb256af0759277f105fc1eb88155"
+   "sha": "8a1a2396c0987c4f02c6425020fec415f2bd94715216d7eff4acd94a0b3dfdf0"
   },
   "GET /p/brief": {
    "status": 200,
@@ -170,7 +170,7 @@
   },
   "GET /p/competitors": {
    "status": 200,
-   "sha": "cec9de9a9da911c75e2824e9dad938ec1b42472bd086413baee3719b34349916"
+   "sha": "62de82f5d9dd0eae571a7856b0c9173cbfff8513d99e7183a1cfeacc351eb404"
   },
   "GET /p/industry": {
    "status": 200,
@@ -352,7 +352,7 @@
   },
   "GET /p/c/TST": {
    "status": 200,
-   "sha": "6daae60a8b3abb413db4349a36876bd4c1cabb256af0759277f105fc1eb88155"
+   "sha": "8a1a2396c0987c4f02c6425020fec415f2bd94715216d7eff4acd94a0b3dfdf0"
   },
   "GET /p/brief": {
    "status": 200,
@@ -360,7 +360,7 @@
   },
   "GET /p/competitors": {
    "status": 200,
-   "sha": "cec9de9a9da911c75e2824e9dad938ec1b42472bd086413baee3719b34349916"
+   "sha": "62de82f5d9dd0eae571a7856b0c9173cbfff8513d99e7183a1cfeacc351eb404"
   },
   "GET /p/industry": {
    "status": 200,

@@ -121,6 +121,7 @@ export const CARDS_STYLE = `
    grade's word above it at the right, and the note under it, open the scale */
 @media (max-width:1119px){.hl a{position:relative}.hl a::before,.hl a::after{content:"";position:absolute;inset:-3px 112px 0 0}.hl a::after{inset:0 0 -3px}.sl .zn.sm,.sl .num.near{visibility:hidden}.act .lnk.rs{display:none}}
 @media (max-width:374px){.gpi .ro{gap:9px}.ro .v{min-width:48px}.zone{padding:0 9px}.sl .zn{letter-spacing:.02em}}
+@media (max-width:339px){.sl .zn{font-size:11px;letter-spacing:0}}
 @media (min-width:1120px){
 .ic{--hs:19px;--ns:34px;position:relative}.ic.z-lead{--hs:28px;--ns:50px}.ic.z-digest{--hs:22px;--ns:41px}.ic:is(.z-reject,.z-data,.z-duplicate,.z-covered){--hs:18px;--ns:29px}
 .card:has(>.ic){width:91%;padding-bottom:6px;transition:width .55s var(--ease)}.card:has(>.ic.z-lead){width:100%}.card:has(>.ic.z-digest){width:96%}.card:has(>.ic:is(.z-reject,.z-data,.z-duplicate,.z-covered)){width:86%}

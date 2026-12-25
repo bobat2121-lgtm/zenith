@@ -271,6 +271,12 @@ test("PN-11 (recent plan): a ticker no program source affects reads main's state
     "        SEARCH gp USING INTEGER PRIMARY KEY (rowid=?)",
   ], "two ordered arms merged with no sort; the program arm is bounded by the date window");
   assert.ok(!plan.some((l) => /TEMP B-TREE|idx_items_source|MULTI-INDEX|^\s*SCAN i\b/.test(l)));
+  // Every ticker of the committed catalog's program sources reads this statement with this plan.
+  for (const t of progTickers) {
+    const st = await recentStatements(env, t);
+    assert.deepEqual(st, prog, t);
+    assert.deepEqual(planTree(env.DB.db, st[0].replaceAll("?1", `'${t}'`)), plan, `${t}: the same plan with the ticker written in`);
+  }
   // The one-statement form this replaces: a multi-index OR read of every program row ever stored, then a sort.
   const old = planTree(env.DB.db, ONE_STATEMENT(PROGRAM)).join("\n");
   assert.match(old, /MULTI-INDEX OR/);

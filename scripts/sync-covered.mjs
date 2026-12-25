@@ -201,7 +201,8 @@ export const isGroupRouted = (s) => GROUP_ROUTED_ADAPTERS.includes(s?.adapter);
 // filtered down to drone items. Official records whatever their lane (the
 // IDEaS index polls on the secondary lane), and filters (FILTER_ADAPTERS below).
 export const CANADA_ADAPTERS = ["canadabuys_awards", "canadabuys_tenders", "dnd_maple_leaf", "dnd_ideas"];
-export const RECORD_ADAPTERS = ["fpds_atom", "legistar_matters", "legistar_fanout", "wargov_contract_paragraphs", "safetyact_awards", "regulations_gov", "federal_register", ...REGISTER_ADAPTERS, ...CANADA_ADAPTERS];
+// contract_notices (Dec 2026): the nightly federal contract notices file, served from a storage host that is no .gov.
+export const RECORD_ADAPTERS = ["fpds_atom", "legistar_matters", "legistar_fanout", "wargov_contract_paragraphs", "contract_notices", "safetyact_awards", "regulations_gov", "federal_register", ...REGISTER_ADAPTERS, ...CANADA_ADAPTERS];
 export const OFFICIAL_HOST_RE = /(^|\.)(gov|mil)$|\.gov\.[a-z]{2}$|(^|\.)legistar\.com$|(^|\.)canada\.ca$|(^|\.)fmv\.se$/i;
 const STRATEGIC_LANES = ["strategic_noncompany", "strategic_fast_noncompany"];
 export function isRecordSource(s) {
@@ -229,6 +230,12 @@ export const FILTER_ADAPTERS = [
   "wp_search",
   // Government of Canada notice files and indexes filtered to drone items (Dec 2026).
   ...CANADA_ADAPTERS,
+  // The FCC's daily papers, kept by their words (Dec 2026).
+  "fcc_releases",
+  // Bills that passed both chambers, kept by their words (Dec 2026).
+  "govinfo_passed_bills",
+  // The nightly federal contract notices file, kept by its words and tagged with the tickers (Dec 2026).
+  "contract_notices",
 ];
 // A source routed by its title's leading tag (phase 5): config.tagAffects === true.
 export const isTagAffects = (s) => s?.config?.tagAffects === true;
