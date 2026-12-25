@@ -540,7 +540,8 @@ export async function catchUpReports(env, covered, { now = Date.now(), fetchImpl
 
 const isIso = (s) => typeof s === "string" && Number.isFinite(Date.parse(s));
 
-export async function briefRoute(env, covered, url) {
+// addBriefLines: current-lines.js, passed in by index.js (this module's import closure stays as it is). The text keeps why.
+export async function briefRoute(env, covered, url, addBriefLines = null) {
   const now = Date.now();
   const since = url.searchParams.get("since");
   let from = isIso(since) ? new Date(Date.parse(since)).toISOString() : await lastBriefEnd(env.DB, now);
@@ -548,6 +549,7 @@ export async function briefRoute(env, covered, url) {
   // ?sections=full adds the competitor and industry sections and the 30-day calendar.
   const sections = url.searchParams.get("sections") === "full" ? "full" : null;
   const brief = await buildBrief(env, covered, { from, to: nowIso(now), now, kind: "brief", sections });
+  if (addBriefLines) await addBriefLines(env, brief);
   // window: whether from came from ?since or from the last brief slot.
   return json({ ...brief, window: isIso(since) ? "since" : "last_brief", text: renderBrief(brief, { publicUrl: env.ZENITH_PUBLIC_URL || "", now }) });
 }

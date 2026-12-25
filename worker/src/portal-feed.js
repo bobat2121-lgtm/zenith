@@ -117,7 +117,7 @@ export function cardOf(it, kind) {
   const row = {
     item_id: it.item_id, title: headline || linkText(it) || "(untitled)", url: it.url, score: it.score, band: it.band, event_type: it.event_type,
     ...(headline && oneLine(it.headline_tag) ? { headline_tag: oneLine(it.headline_tag) } : {}),
-    why: it.why ? oneLine(it.why) : null, role: it.role, source_key: it.source_key, nm_first_seen: it.first_seen,
+    why: it.why ? oneLine(it.why) : null, card_line: it.card_line, card_watch: it.card_watch, role: it.role, source_key: it.source_key, nm_first_seen: it.first_seen,
     read_source: it.read_source, label: it.label ?? null,
     ...(aux ? { entity_name: shortName(it), entity_key: it.entity_key ?? null, status: it.status ?? null } : { ticker: it.ticker, grade_ticker: it.grade_ticker }),
     // The holding label (holdings.js): the feed JSON's holding when it carries one, else from the stored original title.

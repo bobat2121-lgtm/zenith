@@ -144,17 +144,18 @@ function snippetLine(r, terms) {
 }
 
 // FULL_WHY: under a card whose grader note Search cut (search.js why_more), a link to the item page, which shows it whole.
+// Not under a card that shows its own line (card_line): no cut note is on it.
 export const FULL_NOTE_LINK = "Full note on the item page";
-const fullNoteLine = (r) => (r.why_more === 1
+const fullNoteLine = (r) => (r.why_more === 1 && !r.card_line
   ? html`<p class="meta"><a href="${`/p/item?kind=${r.pipeline === "aux" ? "aux" : "coverage"}&id=${Number(r.item_id)}`}">${FULL_NOTE_LINK}</a></p>` : "");
 function card(r, terms, now, returnTo, grade = null, remove = false, look = false) {
   const aux = r.pipeline === "aux";
   const row = aux
     ? { item_id: r.item_id, entity_name: r.entity, title: r.title, headline: r.headline, url: r.url, score: r.score, band: r.band,
-      event_type: r.event_type, why: r.why, source_key: r.source_key, nm_first_seen: r.first_seen, label: r.label }
+      event_type: r.event_type, why: r.why, source_key: r.source_key, nm_first_seen: r.first_seen, label: r.label, card_line: r.card_line, card_headline: r.card_headline, card_watch: r.card_watch }
     : { item_id: r.item_id, ticker: r.ticker, grade_ticker: r.grade_ticker, title: r.title, headline: r.headline, url: r.url, score: r.score,
       band: r.band, event_type: r.event_type, why: r.why, note_hook: r.note_hook, role: r.role, source_key: r.source_key,
-      nm_first_seen: r.first_seen, label: r.label };
+      nm_first_seen: r.first_seen, label: r.label, card_line: r.card_line, card_headline: r.card_headline, card_watch: r.card_watch };
   const meta = [];
   if (aux && r.band === "covered") meta.push("graded as covered company news");
   if (r.also_graded_for) meta.push(`graded for ${r.also_graded_for}`);

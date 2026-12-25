@@ -38,6 +38,7 @@ import { auxEntitySighting, upsertAfterGrades, relationSightings } from "./expan
 // DUP_FOLD: duplicates under their original in the aux feed (dup-fold.js; on unless "off").
 import { dupGuardSql, guardRowsSql, readRows, mergeGuardRows, auxOrderKeys, auxOrderSql, auxAfterSql, auxPlaceMissing, loadFolds, foldOf, DUP_HIDE_SQL, latestAsked, latestCardSql, latestRowsSql, latestWithSql, loadLatestFolds, latestKeepSql } from "./dup-fold.js";
 import { dupFoldOn, wideCollapseOn } from "./view-switches.js";
+import { addLines } from "./current-lines.js"; // CARD_LINES
 // Latest's wide-net collapse (wide-collapse.js): the portal's Latest asks wide=split or wide=low.
 import { wideAsked, wideLowSql, wideGradeLowSql, wideCountSql, wideCountOf, WIDE_COUNT_HOURS } from "./wide-collapse.js";
 // Raise-first tuning: a raise (High, Medium, Too low) moves its own card in For You (raise.js).
@@ -1196,7 +1197,8 @@ export async function auxFeed(env, url, opts = {}) {
     next = last.pinned ? -last.item_id : last.item_id;
   }
   const rm = removeOn ? { label_remove: "on" } : {};
-  if (!fold) return json({ items: rows, next_before_id: next, raise_on: tuned, ...rm, ...await wideOut() });
+  const lined = (list) => (only ? list : addLines(env, list, "aux")); // CARD_LINES, as /v1/feed
+  if (!fold) return json({ items: await lined(rows), next_before_id: next, raise_on: tuned, ...rm, ...await wideOut() });
   // DUP_FOLD: guard rows in the base order (not counted in limit; the cursor is the base rows'), then the fold.
   // dups_alone_cut: the guard-rows read hit its cap with more of them due on this page.
   const merged = alone ? mergeGuardRows(rows, alone, { full: rows.length === limit, key: (r) => order.get(Number(r.item_id)) ?? 0 }) : { items: rows, cut: false };
@@ -1209,7 +1211,7 @@ export async function auxFeed(env, url, opts = {}) {
     const dups = foldOf(folds, r.item_id, "aux", { latest });
     if (dups) r.dups = dups;
   }
-  return json({ items, next_before_id: next, raise_on: tuned, ...rm, ...(folds?.cut ? { dups_cut: true } : {}), ...(merged.cut ? { dups_alone_cut: true } : {}),
+  return json({ items: await lined(items), next_before_id: next, raise_on: tuned, ...rm, ...(folds?.cut ? { dups_cut: true } : {}), ...(merged.cut ? { dups_alone_cut: true } : {}),
     ...(latest ? { fold: "latest" } : {}), ...await wideOut() });
 }
 
