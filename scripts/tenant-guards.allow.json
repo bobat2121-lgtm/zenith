@@ -14,6 +14,7 @@
     "ingest.js",
     "intake-trace.js",
     "ops-health.js",
+    "portal-recs.js",
     "rarity.js",
     "rec-sec-seed.js",
     "recall-standing.js",
