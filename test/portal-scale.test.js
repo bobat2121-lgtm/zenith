@@ -5,6 +5,7 @@
 //   SC-3  what the form sends: no want_score from an empty scale; an empty one when a change takes the grade off
 //   SC-4  a grade that is there (on file, refused, or brought back by the browser) is where it starts
 //   SC-5  the scale without marks on the form, and with Claude's mark on a card
+//   SC-6  no grade from another button of the mouse, nor from a touch the system takes away
 import test from "node:test";
 import assert from "node:assert/strict";
 import { hookJsonImports } from "./helpers/worker-env.js";
@@ -42,6 +43,7 @@ function form({ value = "", change = false } = {}) {
     say: () => [p[".ro .v"].textContent, p[".zone"].textContent, p[".mean"].textContent, range.attrs["aria-valuetext"], num.value],
     // A finger or a mouse: the browser moves the range first (an input event only when that changes it), then lets go.
     press(to) { range.fire("pointerdown"); if (String(to) !== range.value) { range.value = String(to); range.fire("input"); } window.fire("pointerup"); },
+    down(e) { range.fire("pointerdown", e); return p[".sl"].classList.contains("drag"); },
     key(to) { range.value = String(to); range.fire("input"); },
     tap: (sel) => p[sel].fire("click"),
     sent() { const d = new FormData(); d.set("want_score", num.value); f.fire("formdata", { formData: d }); return d.getAll("want_score"); } };
@@ -107,4 +109,22 @@ test("SC-5: the marks", () => {
   const s = S.scale({ root, sl, label: "Your grade", claude: 72, change: (v) => seen.push(v) });
   s.set(72); root.parts[".up"].fire("click");
   assert.deepEqual([words(sl).slice(5), seen, s.get(), root.className], [["1", "10", "40", "100", "Claude 72"], [72, 73], 73, "gp z-digest"]);
+});
+
+test("SC-6: what is no touch", () => {
+  for (const button of [1, 2]) {
+    const s = form();
+    assert.equal(s.down({ button }), false); s.window.fire("pointerup");
+    assert.deepEqual([s.say(), s.sent()], [EMPTY, []], `button ${button}`);
+  }
+  // Taken away on the middle: the next touch elsewhere on the page gives nothing either, and a key does not snap.
+  const s = form();
+  assert.equal(s.down({ button: 0 }), true); s.window.fire("pointercancel");
+  assert.equal(s.p[".sl"].classList.contains("drag"), false);
+  s.window.fire("pointerup");
+  assert.deepEqual([s.say(), s.sent()], [EMPTY, []]);
+  s.key(51); assert.equal(s.v, "51");
+  // One that had moved the thumb keeps the number that is shown.
+  const m = form(); m.down({ button: 0 }); m.key(80); m.window.fire("pointercancel"); m.window.fire("pointerup");
+  assert.deepEqual([m.v, m.sent()], ["80", ["80"]]);
 });

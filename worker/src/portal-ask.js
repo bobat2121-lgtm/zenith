@@ -299,11 +299,13 @@ function searchLines(cur, vctx, b) {
 
 // What became of the grade and the reasons (ask-learned.js): the sentence for each code. shown: the grader is shown examples
 // (ASK_EXAMPLES on). Where grades are only filed, a grade that is no correction is saved and nothing reads it.
-// A lasting rule: suggested, on, or gone because the two grades moved.
+// A lasting rule: suggested, on, or gone because the two grades moved. shown: the grader is shown the rules too; else a kept one is
+// only saved.
 const GONE = { no_grade: "because you took your grade back", ended: "because its request was taken back" };
-function ruleWords(k) {
-  if (k?.state === "draft") return html` Suggested rule: “${k.text.replace(/\.$/, "")}.” It starts only when you tap Keep.`;
-  if (k?.state === "on") return html` Your rule: “${k.text}”`;
+function ruleWords(k, shown) {
+  const unread = "Zenith’s grader does not use rules yet.";
+  if (k?.state === "draft") return html` Suggested rule: “${k.text.replace(/\.$/, "")}.” ${shown ? "It starts only when you tap Keep." : `Keep saves it, but ${unread}`}`;
+  if (k?.state === "on") return html` Your rule: “${k.text}”${shown ? "" : `. It is saved, but ${unread}`}`;
   return k && !k.tap ? html` The rule “${k.text}” is ${k.state === "off" ? "switched off" : "withdrawn"}, ${GONE[k.why] ?? "because your grade and Zenith’s no longer differ that way"}.` : "";
 }
 function learnedWords(cur, now) {
@@ -371,7 +373,8 @@ ${changeForm(r.id, "add_to", html`${first.map((k) => box(k, v, words))}<details$
   const text = [match, other, !mine ? read : "", cur.pdf ? `${needOf(cur.pdf)[0]} Zenith went on without it.` : "", open ? CLOSE : ""].filter(Boolean).join(" ");
   const soon = mode === "soon" && r.keep_finding ? html`<p class="hint">${cur.noise ? "Saved. With a grade under 40, Zenith will not look for more like it." : "Saved. Finding similar news starts in a few days, and this request is included."}</p>` : "";
   const rule = cur.rule?.state, live = cur.search?.state === "live";
-  const learned = line("Learned", html`${learnedWords({ ...cur, readsTexts: vctx.readsTexts, examples: examplesOn(vctx.env) }, now)}${ruleWords(cur.rule)}`, [rule === "draft" ? b.on("keep_rule", "Keep") : "", rule === "draft" ? b.on("rule_off", "No thanks") : rule === "on" ? b.on("rule_off", "Forget this rule") : "", isNum(r.want_score) ? b.forget : ""]);
+  const shown = examplesOn(vctx.env);
+  const learned = line("Learned", html`${learnedWords({ ...cur, readsTexts: vctx.readsTexts, examples: shown }, now)}${ruleWords(cur.rule, shown)}`, [rule === "draft" ? b.on("keep_rule", "Keep") : "", rule === "draft" ? b.on("rule_off", "No thanks") : rule === "on" ? b.on("rule_off", "Forget this rule") : "", isNum(r.want_score) ? b.forget : ""]);
   return html`${answer(head, text, match ? html`<div class="btns">${b.not_same}</div>` : "")}${card}
 <div class="panel"><ul class="lines">${articleLine(cur, vctx, b)}${mode === "on" || live ? searchLines(cur, vctx, b) : ""}${learned}</ul></div>${soon}${asOf(r, now)}
 ${buttons(b.another, added(r) ? b.company : "", added(r) ? b.all : headlineOnly(r) || !vctx.readsTexts ? "" : b.text, live ? b.undo : b.cancel)}`;

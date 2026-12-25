@@ -632,7 +632,8 @@ export const TAB_STATE_JS = `function tabState(store) {
 //   label   what the range is called;  empty: the words in place of the number while there is no grade
 //   change(v, range)  after every change; v is null while there is no grade
 // Returns { set(v), get() }. It draws nothing until the first set. Without a grade any touch gives one: a tap in the middle moves
-// nothing, so the end of a touch (and a screen reader's click) counts too, and plus or minus begins there.
+// nothing, so the end of a touch (and a screen reader's click) counts too, and plus or minus begins there. Another button of the
+// mouse, and a touch the system takes away, are no touch.
 export const SCALE_JS = `function gradeScale(D, ZONES, reduce) {
     var MAJ = [10, 40, 70, 90], MIN = [20, 30, 50, 60, 80, 100], MID = 50;
     var zoneOf = function (v) { for (var i = 0; i < ZONES.length; i++) if (v >= ZONES[i][0] && v <= ZONES[i][1]) return ZONES[i]; return null; };
@@ -689,9 +690,11 @@ export const SCALE_JS = `function gradeScale(D, ZONES, reduce) {
         if (claude !== null && Math.abs(v - claude) <= 1) return claude;
         return v;
       };
-      range.addEventListener("pointerdown", function () { drag = true; sl.classList.add("drag"); });
+      range.addEventListener("pointerdown", function (e) { if (e.button) return; drag = true; sl.classList.add("drag"); });
+      var letGo = function () { var was = drag; drag = false; sl.classList.remove("drag"); return was; };
       var first = function () { if (cur === null) set(snap(Number(range.value))); };
-      window.addEventListener("pointerup", function () { if (drag) { drag = false; sl.classList.remove("drag"); first(); } });
+      window.addEventListener("pointerup", function () { if (letGo()) first(); });
+      window.addEventListener("pointercancel", letGo);
       range.addEventListener("input", function () {
         var v = Number(range.value); if (drag) v = snap(v);
         if (v !== cur && (MAJ.indexOf(v) >= 0 || MIN.indexOf(v) >= 0) && !reduce) {

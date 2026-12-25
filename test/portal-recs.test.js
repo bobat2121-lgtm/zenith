@@ -303,28 +303,28 @@ const shellOf = (text) => text.slice(0, text.indexOf("<main>")) + text.slice(tex
 // and in-place Load more (shell script and two CSS rules only); re-pinned again 2026-12-24 when the Grade panel's scale became one
 // source with the Add news form's (the shell script only, SCALE_JS); the RECS checks below are unchanged.
 const PAGE_BEFORE = {
-  "session/-": "Pk7J_5QOMgMILSp_wpY7iRQf3NulsJkSvXhrs8cs0LA",
-  "session/today": "CuDMObp_4eb0daAZqj9jauIlHn_kvYOesGhuhjyWniY",
-  "session/brief": "uM8ZS-_BKFPJFt0e_-b_OsL-5IU65HmVkjBCfF4buH4",
-  "session/rare": "bK5euPWUVv5O-xGNONiNcyeyUdnoA9WkHKnCqIrCG8s",
-  "-/-": "7e8RfwLweGuYBlVQ1tbdUi905j0X9tN0B_lcnxpvctU",
-  "-/today": "h3e3HrPwO69SdqOGdvP93I_FrZx2mA-likmDWvfsiQw",
-  "-/brief": "VHRfNkqx1rY-6LZStv49urokI9NjemJu6CwXALOQsHY",
-  "-/rare": "SaAPzf-6e1K7onn79VVGk40eYFbWRAZp7SOw6-9LrUo",
-  bare: "KZ46gpUP2FWx1pqkN6SglSWg24n1keUNEkK47ldBW8g",
+  "session/-": "wMijdfkcsyHPm92jIOnjphzsp9fNdLH02z-3ktuBniw",
+  "session/today": "6HiToRc_VnE7KZE4q0-sTVc5OgHbtEc6W_TWMiTfOO8",
+  "session/brief": "-P5BF6prUg5FOUxek-venDuL9e4AbZrScZu8-tu-8fg",
+  "session/rare": "Yxu4icm5q4Q1w5kCTTjrAFOac9usdDcoG6ojrNXIBFA",
+  "-/-": "SYIPX-MI7kFxoUHpTPvBsfcG6Q7o-LBv0-6HXPKZGi8",
+  "-/today": "0UtjRf4O-Rj_XRQeplVdaHI-H4RQDvkxjo_CIrAxDh4",
+  "-/brief": "I65j1Nqt81fsBc_xUH2i79VhrUG4BhaPcbkkpcdPiHI",
+  "-/rare": "0sD75kGJPlxxjXHZEaSeuyd_NorebYQaJdHx4UjjPF4",
+  bare: "67_Qr8YvFBk7IggqqvO2keIgUMnxJ528a_VaO6hD5WM",
 };
 const SHELL_BEFORE = {
-  "/p/today": [200, "BmDPWDAq5h2FNYmVUTL1rUhjs4T0EVkLeO94Qzovy7M"],
-  "/p/c": [200, "Sr2p2ca-wzyk9rZGHQEBfBIRFfOZzJzaDY73H0oFKcs"],
-  "/p/c/TST": [200, "vHoBSRQobc1xJfEqrOADh5xeXCT90sLRPxnDXzsIY6M"],
-  "/p/competitors": [200, "Vd0_CzeviszrELylH22aNaCb53lPs39ERYH8Gg_vUug"],
-  "/p/industry": [200, "yh4ug_LIxDRiC_q7fUG30YDAkA5qOH5iAtT0RO29mn4"],
-  "/p/rare": [200, "HPiymWnbRsuyHY6gW0AFrgoSUELeAOGNAxIW97muUys"],
-  "/p/search": [200, "k3ZHM23gXUiktHkwGLtsrNrgW3fI6uv8xzjChNozKhM"],
-  "/p/brief": [200, "d3UokLrsTPrAoHYjl8LDIxi-Ga5r8iOCovX7Lj3PZ0o"],
-  "/p/item": [404, "y8kILtPMNLoSgTCpPBSLDr-zbCs6qM7IHbcRLNTJ1w4"],
-  "/p/archive": [200, "R4DJsAZ058tcRVXDFLthKl-kgnY3iwqBi2eAnjujYz0"],
-  "/p/pair": [200, "GNXaHMHk6zSLYadOGBwreqWhVCSFG6MSfDbOBRPUXPw"],
+  "/p/today": [200, "vo0dm7YMVj8836xbmc9T2qgmJ6GeDiqW4Z-0dl0ASaE"],
+  "/p/c": [200, "pJuT7zUWO08d7MQx5yZlNq_t3nyiUzCO3mCQL_MZ7As"],
+  "/p/c/TST": [200, "vPiwjkGo_yLqlgDe8OelSp-4Qdvhn6M1kt1Sk16B2vk"],
+  "/p/competitors": [200, "M9l2FNm9YNphnpcacU2T4cCpBozXCSg_rzfaY6n2pO8"],
+  "/p/industry": [200, "dvv_VZtrwCjXZEpizbgf1SH46JGoWpEAVTUkUou24aM"],
+  "/p/rare": [200, "OmaZ_A4QlVe4P1g__D4KUqHde9hfykKbOl3tWLsVZj4"],
+  "/p/search": [200, "EVpcT_67Chy2PvKS0dTI7DxsJ-edQadw9MaScb_6oUE"],
+  "/p/brief": [200, "lbm4kr5sNqaoBliqrmLRleHMKyby32PSEUV9wjJlCkU"],
+  "/p/item": [404, "6SZIisjWhaHuwOFhMv0IPfkqoKXwKV2xEzXcoo1DIVE"],
+  "/p/archive": [200, "xpBhsJXWQBP6W6kzEDAV8twTYXT_Wc2AHXwWXXRxK0g"],
+  "/p/pair": [200, "NagZO6OLynYE2WpW8vIhrBOzgvvQ-oZjIT2tR4ZdgZg"],
 };
 
 test("W-RE3-5: with RECS unset every page is byte-identical to the pinned shell; with RECS=on it differs only by the two Recommendations links", async (t) => {

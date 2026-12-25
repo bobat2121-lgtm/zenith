@@ -223,6 +223,20 @@ test("a rule: suggested, kept by a tap, compared again then, and gone when the g
   assert.match(no.error, /withdrawn/);
 });
 
+test("a rule while the grader is shown none (ASK_EXAMPLES file or off): it does not say that the rule starts", async () => {
+  for (const ASK_EXAMPLES of ["file", "off"]) {
+    const w = pickWorld(), id = await w.follow({}, { rule: "robot cranes at ports" });
+    w.env.ASK_EXAMPLES = ASK_EXAMPLES;
+    const learned = async () => lines(await view(w, id, NOW + HOUR)).Learned;
+    assert.match(await learned(), / Suggested rule: “Grade robot cranes at ports higher\.” Keep saves it, but Zenith’s grader does not use rules yet\.$/);
+    assert.equal((await w.change(id, "keep_rule")).status, 200);
+    assert.match(await learned(), / Your rule: “Grade robot cranes at ports higher”\. It is saved, but Zenith’s grader does not use rules yet\.$/);
+    // Shown again: the kept rule is in force.
+    w.env.ASK_EXAMPLES = "on";
+    assert.match(await learned(), / Your rule: “Grade robot cranes at ports higher”$/);
+  }
+});
+
 test("not the same article: the source found for the wrong one goes, and the search starts again", async () => {
   const w = pickWorld(), old = w.aux(`${HOST}/other/`, TITLE, { nm: 41_000 });
   w.grade("aux", old, 60);
