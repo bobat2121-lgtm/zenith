@@ -275,7 +275,8 @@ above ends the whole run.
         gives a size only when its text does.
      2. The figure it changed from; terms, length, options, conditions; the catch;
         related parties.
-     3. The date it bites; any followed company the text itself names.
+     3. Any followed company the text itself names; the date it bites, unless the dated
+        line gives it.
    - **An insider trade:** the share of the holding it added or cut, whether it is a
      first or only position, open market or plan. Never the empty boxes of the form.
    - **At its true stage:** a memorandum is not an order, a ceiling is not the value. No
@@ -285,6 +286,10 @@ above ends the whole run.
      difference or share of two printed figures is allowed, marked "about", when both stand
      in the headline, the `SIZE` line or your line: with $6M only in the text, write "Worth
      $6M, about 12% of the $50M 2026 revenue guide".
+     "Less than", "under", "more than" and "over" must be true of such a figure, however
+     far from it: "less than 1% of the $200M market cap" is right for a $1M order. Name
+     what the bound is a share of, and prefer the figure itself ("about 0.5%"). "Nearly"
+     and "almost" are for a figure just above.
    - **Join facts only as the text joins them.** "Despite", "because", "after" and
      "ending" claim a cause or an order. Two facts side by side need no joining word.
    - **Money and comparisons:** say who pays whom, and compare a figure with the same
@@ -299,8 +304,16 @@ above ends the whole run.
      general words.
    - **Form:** one or two sentences, aim for 170 characters, never over 200, no line
      break, no URL, no source in brackets.
-   - **`watch`, optional:** the next dated step in at most 70 characters, only when the
-     text gives the date and the headline does not.
+   - **The dated line (`watch`), only when there is such a date:** a short line of its own
+     under the line: one date still to come that the headline does not hold, and what
+     happens then. At most 70 characters, a capital first, no label such as "Watch:"
+     before it. The date as the text gives it: a day, a month, a quarter, "mid-June
+     2027", "around January 2027", "cannot start before late February 2027". With more
+     than one, the next one that matters to the company. The day of the item, a past date
+     and a date of the headline are refused. No such date, no dated line.
+     The date stands there or in the line, never in both: take it out of the line, in
+     every spelling. When the date is all the text adds, put it in the line and send no
+     `watch`.
    - **Before you send,** cover the headline: cut every clause that teaches nothing to a
      reader who has just read it.
 
@@ -312,9 +325,18 @@ above ends the whole run.
    | TST chair sells 25,000 shares at $12.40. | Cuts the holding by about 10%, to 225,000 shares. A first sale, under a plan set in May. |
    | Example Robotics opens a test track in Ohio. | Replaces a rented hall; 35 jobs by 2028. The county pays $2M of the cost if it stays open for ten years. |
 
+   With a dated line (items of December 4, 2026):
+
+   | Headline (unchanged) | Line | Dated line |
+   |---|---|---|
+   | Example Port asks for bids on 40 patrol drones. | Only drones built in the US may bid. The budget is $3M, about 6% of the $50M 2026 revenue guide. | Bids are due January 22, 2027 |
+   | Example County bans foreign-made road sensors. | Sensors already on the road may stay for five years. | Ban cannot start before late February 2027 |
+   | TST sells its pump unit to Example Water Works for $9M. | About 18% of the $50M 2026 revenue guide. The buyer pays a third later, if sales hold. | Closing expected around March 2027 |
+   | Example Robotics hires a new finance chief from January 5, 2027. | He ran the books of a sensor maker for nine years. | none: the headline holds the only date |
+
    - Write `.zenith/lines.json`: a JSON array with one `{"kind": "coverage" | "aux",
      "item_id": <id>, "ticker": "<T>", "line": "...", "watch": "..."}` per claimed item,
-     as printed (`ticker` for coverage only, `watch` only when there is one), then
+     as printed (`ticker` for coverage only, `watch` only when there is a dated line), then
      `node grader/zenith.mjs lines-submit .zenith/lines.json`. zenith-core checks each
      line against the headline and the printed sources. Rewrite each REJECTED line once,
      by its reason, and resubmit the same file; a line refused twice is closed and the

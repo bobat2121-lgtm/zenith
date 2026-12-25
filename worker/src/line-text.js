@@ -9,10 +9,17 @@ export const TEXT_MAX = 8_000;
 const MENU_RUN = 6;       // this many menu lines in a row may be a menu
 const FRONT_LEGAL = 2_000; // a legal mark this near the top of a long text may be a page in front of the news, not its tail
 
-const LEGAL_RE = /forward[- ]looking\s+(?:statements?|information)|\bsafe\s+harbou?r\b|Private\s+Securities\s+Litigation\s+Reform\s+Act|undertakes?\s+no\s+(?:obligation|duty)|(?:does|do|shall)\s+not\s+constitute\s+an\s+offer|not\s+an\s+offer\s+to\s+(?:sell|buy)|no\s+representations?\s+or\s+warrant(?:y|ies)|\ball\s+rights\s+reserved\b/i;
-const RISK_RE = /\bactual\s+results\b.{0,80}\bdiffer|\bdiffer\s+materially\b|\brisks?\s+and\s+uncertaint|\b(?:words|terms|expressions)\s+such\s+as\b|\bspeaks?\s+only\s+as\s+of\b|\brisk\s+factors\b/i;
+const LEGAL_RE = /forward[- ]looking\s+(?:statements?|information)|\bsafe\s+harbou?r\b.{0,80}\bSection\s+(?:27A|21E)\b|Private\s+Securities\s+Litigation\s+Reform\s+Act|undertakes?\s+no\s+(?:obligation|duty)|(?:does|do|shall)\s+not\s+constitute\s+an\s+offer|not\s+an\s+offer\s+to\s+(?:sell|buy)|no\s+representations?\s+or\s+warrant(?:y|ies)|\ball\s+rights\s+reserved\b/i;
+const RISK_RE = /\bactual\s+results\b.{0,80}\bdiffer|\bdiffer\s+materially\b|\brisks?\s+and\s+uncertaint|\b(?:words|terms|expressions)\s+such\s+as\b|\bspeaks?\s+only\s+as\s+of\b/i;
+// "See “Risk Factors” in our annual report". News may speak of risk factors, or of a safe harbor, too.
+const SEE_RISKS_RE = /\b(?:[Ss]ee|[Rr]efer\s+to|(?:described|discussed|set\s+forth|detailed|identified|listed|included|contained)\s+(?:in|under)|heading|caption|section)\b.{0,60}\bR(?:isk\s+F|ISK\s+F)(?:actors|ACTORS)\b/;
+const isLegal = (s) => LEGAL_RE.test(s) || SEE_RISKS_RE.test(s);
+// A headline about a safe harbor rule is no legal heading (excerpt.js HARD_TAIL_RE): its space is another mark while the
+// text is cleaned. Same length, so the parts of a filing stay where they are.
+const HARBOR_NEWS_RE = /^([ \t]*Safe)[ \t\u00a0](?=Harbor\b(?!\s*[:.]?[ \t]*$|\s+(?:Statements?|Notice|Provisions?|Disclosures?|Language|Disclaimers?|(?:and|for)\s+(?:Forward|Cautionary)|Under|Regarding|Concerning)\b))/gm;
+const HARBOR_MARK = "\u0002";
 const AMOUNT_RE = /[$€£¥]\s?\d|\d\s?(?:%|percent\b)/;
-const LEGAL_HEAD_RE = /^(?:(?:legal\s+)?disclaimers?|important\s+(?:notice|information)|(?:use\s+of\s+)?non-gaap\s+(?:financial\s+)?(?:measures?|information))\b.{0,40}$/i;
+const LEGAL_HEAD_RE = /^risk\s+factors\s*:?$|^(?:(?:legal\s+)?disclaimers?|important\s+(?:notice|information)|(?:use\s+of\s+)?non-gaap\s+(?:financial\s+)?(?:measures?|information))\b.{0,40}$/i;
 // A line of a site's menu: a few words, no figure, no end of a sentence.
 const menuLine = (l) => l.length <= 40 && !/\d/.test(l) && !/[.!?:;]$/.test(l);
 const MENU_WORD_RE = /^(?:home|about(?: us)?|contact(?: us)?|careers?|search|log ?in|log ?out|sign ?(?:in|up|out)|register|menu|products?|services|solutions|industries|news(?:room)?|press(?: releases)?|media|blog|events|resources|support|help|company|investors?(?: relations)?|privacy(?: policy)?|terms(?: of (?:use|service))?|cookies?(?: (?:policy|settings))?|sitemap|accessibility|subscribe|newsletter|share|print|email|facebook|twitter|linkedin|instagram|youtube|english|next|previous|back|skip to (?:main )?content)$/i;
@@ -41,8 +48,8 @@ function dropMenus(text) {
 function newsSentences(line) {
   const l = line.trim();
   if (HARD_TAIL_RE.test(l) || LEGAL_HEAD_RE.test(l)) return "";
-  if (!LEGAL_RE.test(l) && !RISK_RE.test(l)) return l;
-  return l.split(/(?<=[.!?]["”')]?)\s+(?=["“(]?\p{Lu})/u).filter((s) => !RISK_RE.test(s) && (!LEGAL_RE.test(s) || (AMOUNT_RE.test(s) && !/forward[- ]looking/i.test(s)))).join(" ");
+  if (!isLegal(l) && !RISK_RE.test(l)) return l;
+  return l.split(/(?<=[.!?]["”')]?)\s+(?=["“(]?\p{Lu})/u).filter((s) => !RISK_RE.test(s) && (!isLegal(s) || (AMOUNT_RE.test(s) && !/forward[- ]looking/i.test(s)))).join(" ");
 }
 const withoutLegal = (text) => text.split("\n").map(newsSentences).filter(Boolean).join("\n");
 
@@ -55,8 +62,13 @@ function dropLegal(text) {
   return (rest.match(new RegExp(AMOUNT_RE, "g")) || []).length > 1 ? { text: withoutLegal(text), short: false } : { text: withoutLegal(cut), short: rest.length > FRONT_LEGAL };
 }
 
-const fromTitle = (text, title) => { const at = anchorStart(text, title); return at > 0 ? text.slice(at) : text; };
 const tidy = (text) => { const t = dropLegal(dropMenus(text)); return { text: t.text.trim(), short: t.short }; };
+const proseChars = (text) => tidy(text).text.split("\n").filter(proseLine).reduce((n, l) => n + l.length, 0);
+// From the title on, unless more of the article stands before it than after: that is a footer that names the title again.
+function fromTitle(text, title) {
+  const at = anchorStart(text, title);
+  return at > 0 && proseChars(text.slice(0, at)) <= proseChars(text.slice(at)) ? text.slice(at) : text;
+}
 const parts = (json) => { try { return JSON.parse(json) || {}; } catch { return {}; } };
 const range = (body, r) => (Array.isArray(r) ? body.slice(r[0], r[1]) : "");
 
@@ -70,7 +82,7 @@ function head(text, max) {
 
 // doc: { source_kind, parts_json, body, truncated } -> { text, cut } or null when nothing readable is left.
 export function documentText(doc, title) {
-  const body = String(doc?.body ?? "").replace(/\r\n?/g, "\n");
+  const body = String(doc?.body ?? "").replace(/\r\n?/g, "\n").replace(HARBOR_NEWS_RE, `$1${HARBOR_MARK}`);
   let text, short = false;
   const clean = (s) => { const t = tidy(s); short ||= t.short; return t.text; };
   if (doc?.source_kind === "pdf") text = pdfExcerpt(body.split("\f"), Number.MAX_SAFE_INTEGER);
@@ -82,7 +94,7 @@ export function documentText(doc, title) {
   } else if (doc?.source_kind === "feed") text = clean(dropFeedChrome(body.replace(WP_FOOTER_RE, ""), title));
   else if (doc?.source_kind === "page") text = clean(fromTitle(body, title));
   else text = body;
-  text = text.trim();
+  text = text.replaceAll(HARBOR_MARK, " ").trim();
   if (text.length < MIN_BODY_CHARS) return null;
   const h = head(text, TEXT_MAX);
   return { text: h.text, cut: h.cut || short || Number(doc.truncated) === 1 || /(?:…|\.\.\.|\bread more)\W*$/i.test(h.text) };

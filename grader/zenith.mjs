@@ -592,7 +592,7 @@ if (cmd === "stats") {
   console.log(`accepted ${r.accepted}, refused ${rejected.length}`);
   const name = (x) => `${x.kind ?? "?"} item ${x.item_id}${x.ticker ? ` ${x.ticker}` : ""}`;
   for (const x of rejected) console.log(`  ${x.final ? "CLOSED" : "REJECTED"} ${name(x)}: ${x.error}`);
-  for (const x of r.results || []) if (x.watch_left_out) console.log(`  watch left out, ${name(x)}: ${x.watch_left_out}`);
+  for (const x of r.results || []) if (x.watch_left_out) console.log(`  dated line left out, ${name(x)}: ${x.watch_left_out}`);
   // Which claimed items are settled across submits of this claim.
   const key = (x) => `${x.kind}:${x.item_id}${x.ticker ? `:${x.ticker}` : ""}`;
   const doneFile = join(OUT, `lines-done-${claim.claim_id}.json`);

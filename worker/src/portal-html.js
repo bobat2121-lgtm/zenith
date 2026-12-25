@@ -347,7 +347,7 @@ ${avatar}<div class="who"><div class="name"><b>${name || "(unnamed)"}</b>${
 <div class="src">${srcLine}</div></div>
 <div class="score"><span class="n">${score === null ? "–" : score}</span><span class="b">${bandWord}</span><span class="you">${you}</span></div>
 <h3 class="hl">${href ? html`<a href="${href}" target="_blank" rel="noopener noreferrer">${title}</a>` : title}</h3>
-${row.card_line || row.why ? html`<p class="why">${row.card_line || row.why}</p>` : ""}${row.card_watch ? html`<p class="why">Watch: ${row.card_watch}</p>` : ""}
+${row.card_line || row.why ? html`<p class="why">${row.card_line || row.why}</p>` : ""}${row.card_watch ? html`<p class="why"><b>${row.card_watch}</b></p>` : ""}
 <div class="foot">${tags}<button type="button" class="gbtn" aria-expanded="false" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 12h16"/><circle cx="14" cy="12" r="3" fill="currentColor" stroke="none"/></svg><span>${graded ? "Edit grade" : "Grade"}</span></button></div>
 ${gradePanel({ aux, itemId, shownTicker, endpoint, returnTo, score, ownerScore, name: aux ? entity : shownTicker })}
 <p class="status" aria-live="polite">${label && !graded ? `Labelled ${LABEL_WORD[label] || label.replace("_", " ")}` : ""}</p>

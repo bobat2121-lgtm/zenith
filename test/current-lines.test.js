@@ -99,7 +99,7 @@ frozen("on: a card with a current line shows it in place of why, escaped, and ev
     // The line goes on from the graded headline, so that is the title above it, on every page.
     for (const n of names) assert.match(t.slice(0, t.indexOf(shown(LINE(n)))).split("<h3").pop(), new RegExp(`Synthetic headline ${n}\\.`), `${p}: the headline of ${n}`);
     for (const n of ["next", "none", "auxnext"]) assert.ok(!t.includes(`Synthetic line ${n}`), `${p}: ${n} has no current line`);
-    assert.doesNotMatch(t, /Watch: hearing/, `${p}: the next step has its own switch`);
+    assert.doesNotMatch(t, /hearing on April 2/, `${p}: the next step has its own switch`);
   }
   const cov = await get(env, "/p/coverage");
   for (const n of ["next", "none"]) assert.ok(cov.includes(`<p class="why">${WHY(n)}</p>`), `${n} keeps why`);
@@ -130,12 +130,13 @@ frozen("on: the API rows carry card_line beside an unchanged why, and card_watch
   }
 });
 
-frozen("CARD_WATCH=on: the next step is its own line under the card's, and shows nowhere without a line", async () => {
+frozen("CARD_WATCH=on: the dated line is its own bold line under the card's, and shows nowhere without a line", async () => {
   const { env } = newEnv({ CARD_LINES: "on", CARD_WATCH: "on" });
   for (const p of ["/p/coverage", "/p/today", "/p/search?q=synthetic", `/p/c/${T}`, "/p/brief", "/m?days=5"]) {
     const t = await get(env, p);
-    assert.ok(t.includes(`<p class="why">${shown(LINE("lead"))}</p><p class="why">Watch: hearing on April 2, 2026</p>`), p);
-    assert.equal(t.split("Watch: ").length - 1, t.split(shown(LINE("lead"))).length - 1, `${p}: once a card`);
+    assert.ok(t.includes(`<p class="why">${shown(LINE("lead"))}</p><p class="why"><b>hearing on April 2, 2026</b></p>`), p);
+    assert.equal(t.split("hearing on April 2, 2026").length - 1, t.split(shown(LINE("lead"))).length - 1, `${p}: once a card`);
+    assert.doesNotMatch(t, /Watch:/, `${p}: no label before it`);
   }
 });
 

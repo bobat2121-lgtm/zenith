@@ -488,7 +488,7 @@ class PureFunctions(unittest.TestCase):
             lined = {**it, "card_line": "Two years,\n <b>cancellable</b>."}
             self.assertEqual(zf.card_html(page, lined), was.replace(why, line))
             self.assertEqual(zf.card_html(page, {**lined, "card_watch": "vote on <i>May 5</i>"}),
-                             was.replace(why, f'{line}<div class="z-why">Watch: vote on &lt;i&gt;May 5&lt;/i&gt;</div>'))
+                             was.replace(why, f'{line}<div class="z-why"><b>vote on &lt;i&gt;May 5&lt;/i&gt;</b></div>'))
 
     def test_card_headline_is_the_title_above_a_line(self):
         # zenith-core sends it on a row that carries only the original title.
@@ -499,11 +499,12 @@ class PureFunctions(unittest.TestCase):
         row = {**BRIEF["leads_digests"][0]["items"][0], "card_line": "x" * 200, "card_watch": "vote on May 5"}
         out = zf.brief_item_html(row)
         self.assertIn("x" * 200, out)
-        self.assertIn("Watch: vote on May 5", out)
+        self.assertIn('<div class="z-why"><b>vote on May 5</b></div>', out)
         self.assertNotIn("Program of record", out)
         cp = BRIEF["counterparty"][0]
         out = zf.brief_counterparty_html({**cp, "card_line": "x" * 200})
         self.assertIn(" — " + "x" * 200, out)
+        self.assertIn("x" * 200 + "<br><b>vote on May 5</b></div>", zf.brief_counterparty_html({**cp, "card_line": "x" * 200, "card_watch": "vote on May 5"}))
         self.assertNotIn(cp["why"], out)
         self.assertIn(f" — {cp['why']}", zf.brief_counterparty_html(cp))
 

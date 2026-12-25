@@ -11,7 +11,7 @@ export const segmentChipsOnAll = (env) => String(env?.SEGMENT_FILTER ?? "").trim
 // Latest's wide-net collapse (wide-collapse.js): wide=split / wide=low honoured on the portal's Latest query unless "off".
 export const wideCollapseOn = (env) => !off(env?.WIDE_COLLAPSE);
 // The line under a card's headline (card-lines.js): CARD_LINES is off (unset or anything else), write (the grader writes
-// lines, nothing shows them) or on. CARD_WATCH=on adds a line's next step where lines show.
+// lines, nothing shows them) or on. CARD_WATCH=on adds a line's dated line where lines show.
 export function cardLinesMode(env) {
   const v = String(env?.CARD_LINES ?? "").trim().toLowerCase();
   return v === "write" || v === "on" ? v : "off";

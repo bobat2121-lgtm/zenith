@@ -4,7 +4,7 @@
 //   admin:  GET /v1/admin/lines (counts only)
 //   pages:  current-lines.js addLines, one read for a set of cards
 // Switch CARD_LINES (view-switches.js): off (the default) answers { mode: "off" } with no statement; write claims and
-// stores, and nothing shows; on also shows. CARD_WATCH=on also shows the stored next step.
+// stores, and nothing shows; on also shows. CARD_WATCH=on also shows the stored dated line.
 //
 // Table card_lines (migration 0064) only: no grade, score, band, headline, tag or why is written or read differently.
 //   due      a card a feed shows with a score of SCORE_MIN or more, first seen in the last DAYS days, whose headline has
@@ -228,16 +228,17 @@ export async function submitLines(env, body, { now = Date.now() } = {}) {
       continue;
     }
     const printed = { ...JSON.parse(row.printed_json), headline: row.headline };
-    // A refused line sent again unchanged (a run that lost the answer) is refused again and costs nothing.
-    if (printed.refused?.line === line) { no(`${printed.refused.why}. Rewrite it once`); continue; }
-    const why = fixed ? null : checkLine({ line, printed, names: printed.names, cut: printed.cut });
-    if (why) {
+    const watch = fixed ? null : squash(squash(raw.watch).replace(/^watch\s*[:\u2013\u2014-]/i, "")) || null;
+    // A refused line sent again with its dated line unchanged (a run that lost the answer) is refused again and costs nothing.
+    if (printed.refused?.line === line && (printed.refused.watch ?? null) === watch) { no(`${printed.refused.why}. Rewrite it once`); continue; }
+    const badWatch = watch ? checkWatch({ watch, printed }) : null;
+    const bad = fixed ? null : checkLine({ line, printed, names: printed.names, cut: printed.cut, watch: badWatch ? null : watch });
+    if (bad) {
+      const why = badWatch ? `${bad}; and its dated line: ${badWatch}` : bad;
       const final = row.tries + 1 >= MAX_TRIES;
-      writes.push({ row, state: final ? "refused" : "claimed", tries: row.tries + 1, printed: JSON.stringify({ ...JSON.parse(row.printed_json), refused: { line, why } }), out: () => no(final ? `${why}. Refused twice: the card keeps today's line` : `${why}. Rewrite it once`, final) });
+      writes.push({ row, state: final ? "refused" : "claimed", tries: row.tries + 1, printed: JSON.stringify({ ...JSON.parse(row.printed_json), refused: { line, watch, why } }), out: () => no(final ? `${why}. Refused twice: the card keeps today's line` : `${why}. Rewrite it once`, final) });
       continue;
     }
-    const watch = fixed ? null : squash(squash(raw.watch).replace(/^watch:/i, "")) || null;
-    const badWatch = watch ? checkWatch({ watch, printed }) : null;
     // The state is what was on file, whichever of the two answers came.
     const state = !fixed ? "line" : printed.text ? "nothing" : "no_text";
     writes.push({ row, state, tries: row.tries, line: fixed ? null : line, watch: badWatch ? null : watch, source: fixed ? null : sourceOf(line, printed),

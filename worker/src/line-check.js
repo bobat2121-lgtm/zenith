@@ -7,7 +7,10 @@
 //             never count
 //   figures   every figure is in the printed sources, whatever their number style, or is marked "about" and is one sum,
 //             difference or share of two printed figures (line-figures.js)
-import { figuresOf, printedFigures, missingFigure, repeatedFigure, holds } from "./line-figures.js";
+//   dates     no date of its own dated line, in whatever spelling
+// checkWatch() does the same for the dated line under it: every date in the printed sources, and one of them still to come
+// that the headline does not hold.
+import { figuresOf, printedFigures, missingFigure, repeatedFigure, holds, daysOf } from "./line-figures.js";
 import { URL_RE, CONTROL_RE } from "./lib.js";
 
 export const LINE_MAX = 200;
@@ -52,13 +55,15 @@ function shape(s, max, what) {
   return s.length > max ? `${what} is ${s.length} characters; the most is ${max}` : null;
 }
 
-const NO_FIGURE = (f) => (f.about || f.bound ? `${f.raw.trim()} is not in the printed sources, and no sum or share of two figures that the headline, the SIZE line or your line gives comes to it: name the figure it is worked out from`
+const NO_FIGURE = (f) => (f.bad ? `${f.raw.trim()} is no day of the calendar`
+  : f.loose ? `"${f.bound === "least" ? "more" : "less"} than ${f.raw.trim()}" is true of no printed figure of that kind, nor of a sum or share of two figures that the headline, the SIZE line or your line gives: turn the bound round if it points the wrong way, name the figure it is worked out from, or write the figure itself`
+  : f.about || f.bound ? `${f.raw.trim()} is not in the printed sources, and no sum or share of two figures that the headline, the SIZE line or your line gives comes to it: name the figure it is worked out from`
   : `${f.raw.trim()} is not in the printed sources; if it is a sum or share of two printed figures, mark it "about"`);
 // Whether a line needs the size line for one of its figures.
 export const usesSize = (line, printed) => missingFigure(line, printedFigures({ ...printed, size: "" })) !== null;
 
-// names: the company's own names and ticker. cut: the text on file is missing or stops short.
-export function checkLine({ line, printed, names = [], cut = false }) {
+// names: the company's own names and ticker. cut: the text on file is missing or stops short. watch: the accepted dated line.
+export function checkLine({ line, printed, names = [], cut = false, watch = null }) {
   const s = String(line ?? "");
   const bad = shape(s, LINE_MAX, "the line");
   if (bad) return bad;
@@ -83,18 +88,42 @@ export function checkLine({ line, printed, names = [], cut = false }) {
   const shared = distinct.filter((w) => inHead.has(w)).length;
   if (shared >= OVERLAP_MIN_WORDS && shared > OVERLAP_MAX * distinct.length) return "most of it is already in the headline: start where the headline stops";
   const missing = missingFigure(s, found);
-  return missing ? NO_FIGURE(missing) : null;
+  if (missing) return NO_FIGURE(missing);
+  const twice = watch ? repeatedDate(s, String(watch), found) : null;
+  return twice ? `your dated line already gives ${twice.raw.trim()}: leave the date out of the line, or send no dated line` : null;
 }
 
-// The optional next step: short, dated, its date in the printed sources and not in the headline.
+// --- The dated line ---------------------------------------------------------------------------------------------------
+const datesOf = (s) => figuresOf(s).filter((f) => f.kind === "date" || f.kind === "year" || f.kind === "period");
+const itemDay = (printed) => (printed.dates || []).map((d) => String(d).slice(0, 10)).sort().pop() ?? "";
+// Words that put a month, a quarter or a year which has begun ahead of the item: "due in December", "by late 2026".
+const AHEAD_RE = /\b(?:by|before|until|till|through|later?|due|expected|planned|scheduled|target(?:ed)?|will|rest of|starts?|begins?|opens?|closes?|ends?|expires?)\b/i;
+const isComing = (f, s, day, found) => daysOf(f, found).some(([first, last]) => last > day && (first > day || AHEAD_RE.test(s)));
+
+// The optional dated line under a line: short, with a date that is still to come on the item's day, in the printed
+// sources and not in the headline. A past quarter or year may stand beside that date ("Q3 2026 results on Nov. 5").
 export function checkWatch({ watch, printed }) {
   const s = String(watch ?? "");
-  const bad = shape(s, WATCH_MAX, "watch");
+  const bad = shape(s, WATCH_MAX, "the dated line");
   if (bad) return bad;
-  const dated = figuresOf(s).filter((f) => f.kind === "date" || f.kind === "year" || f.kind === "period");
-  if (!dated.length) return "watch needs a date";
-  const found = printedFigures(printed);
-  if (dated.some((f) => found.head.some((h) => holds(f, h)))) return "the headline already gives the date";
+  const dated = datesOf(s);
+  if (!dated.length) return "the dated line needs a date";
+  const found = printedFigures(printed), day = itemDay(printed);
   const missing = missingFigure(s, found);
-  return missing ? `${missing.raw.trim()} is not in the printed sources` : null;
+  if (missing) return missing.bad ? NO_FIGURE(missing) : `${missing.raw.trim()} is not in the printed sources`;
+  const coming = dated.filter((f) => isComing(f, s, day, found)), past = dated.find((f) => !coming.includes(f) && (f.kind === "date" || !coming.length));
+  if (past) return `${past.raw.trim()} is not still to come: the item is from ${day}`;
+  // "Q4 results on February 18, 2027": the day is the date, the quarter a name.
+  const next = coming.some((f) => f.kind === "date") ? coming.filter((f) => f.kind === "date") : coming;
+  // The headline's own date, or one inside the month, quarter or year named here.
+  const inside = (f, h) => daysOf(f, found).some(([a, b]) => daysOf(h, found).some(([c, d]) => a <= c && d <= b));
+  const again = next.find((f) => found.head.some((h) => !h.label && (holds(f, h) || (/^(?:date|year|period)$/.test(h.kind) && inside(f, h)))));
+  return again ? `the headline already gives the date ${again.raw.trim()}` : null;
+}
+
+// The date of a line that its dated line gives too, or null: the same days in another spelling, or a day and its month.
+function repeatedDate(line, watch, found) {
+  const theirs = datesOf(watch).flatMap((f) => daysOf(f, found));
+  const within = ([a, b], [c, d]) => a >= c && b <= d && Date.parse(d) - Date.parse(c) <= 31 * 86_400_000;
+  return datesOf(line).find((f) => !f.label && daysOf(f, found).some((x) => theirs.some((y) => (x[0] === y[0] && x[1] === y[1]) || within(x, y) || within(y, x)))) ?? null;
 }

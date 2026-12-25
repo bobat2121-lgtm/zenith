@@ -2,6 +2,7 @@
 //   figuresOf(s)          the figures of a text: money, percents, counts, lengths of time, dates, months, quarters, years
 //   printedFigures(...)   those of everything a claim printed for an item, in whatever number style or language
 //   missingFigure(...)    the first figure of a line that is neither printed nor worked out from printed ones
+//   daysOf(...)           the days a date, a month, a quarter or a year stands for
 // The number scanner is the grade checks' own (grade-figures.js textExpressions); plain() first writes 9.9M, 1.234,5,
 // "5 Mrd.", "two thirds" and "12月24日" the way that scanner reads.
 import { textExpressions } from "./grade-figures.js";
@@ -13,7 +14,7 @@ const YEAR_REACH = 200 * DAY_MS; // "March 15" printed without a year is the Mar
 const ROUND_MOST = 0.05;         // a rounded figure is at most this far from the printed one, whatever its last digit;
 const ABOUT_MOST = 0.1;          // with "about"
 const DERIVED_MOST = 0.15;       // a share worked out and rounded to a whole percent
-const BOUND_MOST = 0.25;         // "more than", "nearly": how far beyond the bound the printed figure may lie
+const BOUND_MOST = 0.25;         // "nearly" and an "over" that may be no bound: how far beyond it the printed figure may lie
 
 // --- Words the scanner does not read ------------------------------------------------------------------------------------
 const NUM = "\\d(?:[\\d,.]*\\d)?";
@@ -86,11 +87,13 @@ const pad = (n) => String(n).padStart(2, "0");
 // Text as the scanner reads it.
 function plain(s) {
   // Digit runs no figure has are dropped first, so no pattern below can backtrack over one. A form's number is no figure.
-  let t = foldText(String(s ?? "").replace(/[\d.,]{41,}/g, " ").replace(/\b(?:\d{1,2}-[KQF]|[SFN]-\d{1,2}|424B\d|13[DGF])(?:\/A)?\b/g, "form").replace(/(\d)\s?(K|M|MM|B)(?![\w])/g, (m, d, u) => `${d} ${{ K: "thousand", M: "million", MM: "million", B: "billion" }[u]}`)
+  // "end-2031", "post-2031", "fiscal-year-2031": a small word joined with a year. "Vision-2031" is a name.
+  let t = foldText(String(s ?? "").replace(/[\d.,]{41,}/g, " ").replace(/(?<![\p{L}\d-])(\p{Ll}[\p{Ll}-]*)[-\u2010-\u2015](?=20\d\d(?!\d))/gu, "$1 ").replace(/\b(?:\d{1,2}-[KQF]|[SFN]-\d{1,2}|424B\d|13[DGF])(?:\/A)?\b/g, "form").replace(/(\d)\s?(K|M|MM|B)(?![\w])/g, (m, d, u) => `${d} ${{ K: "thousand", M: "million", MM: "million", B: "billion" }[u]}`)
     .replace(/(\d)\s?(mn|bn|tn)\b/gi, (m, d, u) => `${d} ${{ m: "million", b: "billion", t: "trillion" }[u[0].toLowerCase()]}`))?.C ?? "";
   // A loss in brackets, and a scale or a percent joined with a dash.
   t = t.replace(new RegExp(`([$€£]) ?\\( ?(${NUM}) ?\\)`, "g"), "$1$2").replace(new RegExp(`\\((${NUM})\\)(?= ?(?:%|(?:${SCALE})\\b))`, "g"), "$1")
-    .replace(new RegExp(`(\\d)-(?=(?:${SCALE}|percent)\\b)`, "g"), "$1 ").replace(new RegExp(`\\b(early|mid|late)-(?=20\\d\\d|(?:${MONTH})\\b)`, "g"), "$1 ").replace(/(?<![\p{L}])(?:mitte|mi|mediados de|metà) ?-?(?=20\d\d)/gu, "mid ");
+    .replace(new RegExp(`(\\d)-(?=(?:${SCALE}|percent)\\b)`, "g"), "$1 ").replace(new RegExp(`\\b(\\d{1,2})-(${MONTH})-(?=20\\d\\d\\b)`, "g"), "$1 $2 ")
+    .replace(new RegExp(`\\b(early|mid|late|end|pre|post|by)-(?=20\\d\\d|(?:${MONTH})\\b)`, "g"), "$1 ").replace(new RegExp(`\\b(${MONTH}|q[1-4]|h[12]|spring|summer|fall|autumn|winter|fiscal|year)-(?=20\\d\\d\\b)`, "g"), "$1 ").replace(/(?<![\p{L}])(?:mitte|mi|mediados de|metà) ?-?(?=20\d\d)/gu, "mid ");
   // "FY2027-28" and "2027/28" are two years; a second part of 12 or less may be a month.
   t = t.replace(/(\bfy\s?|\bfiscal (?:years? )?)?(?<![\d$€£.,/-])20(\d\d)\s?[-/]\s?(\d\d)\b(?![-/.,]?\d)/g, (m, fy = "", a, b) => (Number(a) > 12 && Number(b) > Number(a) ? `${fy}20${a} and ${fy}20${b}` : m))
     .replace(/(?<![\d-])(20\d\d)-(0[1-9]|1[0-2])\b(?!-?\d)/g, (m, y, mo) => `${MONTHS[mo - 1]} ${y}`);
@@ -101,6 +104,8 @@ function plain(s) {
     .replace(/(\d{4})\s?[年년]/g, " $1 ").replace(/\b(\d{1,2})\.\s?(\d{1,2})\.\s?(20\d\d)\b/g, (m, d, mo, y) => (Number(mo) <= 12 ? `${y}-${pad(mo)}-${pad(d)}` : m));
   t = t.replace(FOREIGN_DAY_RE, (m, d, w, y) => `${d} ${FOREIGN_MONTHS.get(w) ?? w}${y ? ` ${y}` : ""}`).replace(FOREIGN_MONTH_RE, (m, w, y) => `${FOREIGN_MONTHS.get(w) ?? w} ${y}`);
   for (const [re, k] of FOREIGN_QUARTER) t = t.replace(re, (m, what, y) => (/^(?:halb|sem)/.test(what) ? (k < 3 ? `h${k}` : m) : `q${k}`) + (y ? ` ${y}` : ""));
+  // "In December 48 people": a count after a month, no day of it.
+  t = t.replace(new RegExp(`\\b((?:${MONTH})\\.?) (?=(?:3[2-9]|[4-9]\\d)(?:[.,]\\d+)?(?: ?%| [a-z]))`, "g"), "$1, ");
   // The year written once for two dates.
   t = t.replace(new RegExp(`\\b((?:${MONTH})\\.?(?: \\d{1,2})?)( ?(?:-|to|and|or|through|until) ?)((?:${MONTH})\\.?(?: \\d{1,2})?),? (20\\d\\d)\\b`, "g"), "$1 $4$2$3 $4").replace(/\bq([1-4])( ?(?:-|to|and|or) ?)q([1-4]) (20\d\d)\b/g, "q$1 $4$2q$3 $4");
   // Thousands written 1 234 567 or 1.234.500, decimals written 12,5. One group after a dot is a thousand in a text that is
@@ -130,26 +135,50 @@ function plain(s) {
 const SPAN_RE = new RegExp(`^[\\s)-]*(${SPAN})s?\\b`);
 const NOUN_RE = /^\s*(?:[a-z-]+\s)?(?:shares?|units?|warrants?|options?|employees|people|workers|jobs|users|customers|clients|subscribers|drones?|robots?|vehicles?|aircraft|homes|sites|acres|miles|tons|tonnes)\b/;
 const HEDGE_RE = /(?:\b(?:about|around|roughly|approximately|approx\.?|some)|~)\s*(?:an?\s+|only\s+)?[^\s\d]{0,4}$/;
-const LEAST_RE = /\b(?:over|more than|at least|above|no less than|no fewer than)\s+[^\s\d]{0,4}$/;
-const MOST_RE = /\b(?:under|less than|fewer than|nearly|almost|below|(?:no|not) more than)\s+[^\s\d]{0,4}$/;
+const LEAST_RE = /\b(over|more than|at least|above|no less than|no fewer than)\s+[^\s\d]{0,4}$/;
+const MOST_RE = /\b(under|(?<!no )less than|(?<!no )fewer than|nearly|almost|below|at most|(?:no|not) more than)\s+[^\s\d]{0,4}$/;
 const CAP_RE = /\bmarket (?:cap\w*|value)\b/;
 // Quarters, halves and "mid 2027". The year may stand before or after.
 const PERIOD_RE = /\b(?:(20\d\d)(?:'s)? )?(?:(?:fiscal )?(?:q([1-4])|h([12])|(first|second|third|fourth|1st|2nd|3rd|4th)[- ](quarter|half))(?:,? ?(?:of |in )?(?:the )?(?:(?:fiscal|calendar|fy) ?)?(?:year )?(20\d\d)\b)?|(early|mid|middle of|late|spring|summer|fall|autumn|winter) (?:in |of )?(20\d\d)\b)/g;
 const NTH = { first: 1, second: 2, third: 3, fourth: 4, "1st": 1, "2nd": 2, "3rd": 3, "4th": 4 };
 const QUARTER_END_RE = /\b(?:quarter|(?:three|3) months|(?:13|thirteen) weeks)[^.;]{0,12} end(?:ed|ing|s)?(?: on)? $/;
-const AFTER_WORD = "in|by|from|since|until|till|through|before|after|early|mid|late|of|to|last|next|this";
+const AFTER_WORD = "end|in|by|from|since|until|till|through|before|after|early|mid|late|of|to|last|next|this";
 const LONE_MONTH_RE = new RegExp(`\\b(?:(?:${AFTER_WORD}) (${MONTH})|(${MONTHS.filter((m) => m !== "may" && m !== "march").join("|")}))\\b(?! ?\\d)`, "g");
+const ENDS_RE = /\b(?:end(?: of)?|year[- ]end)(?: the)?(?: year)? $/; // "the end of 2031", "year-end 2031"
 const isYear = (e) => e.kind === "num" && !e.range && Number.isInteger(e.value) && e.value >= 1900 && e.value <= 2100;
 
 function periodsOf(t) {
   return [...t.matchAll(PERIOD_RE)].map((m) => {
     const word = m[7] === "middle of" ? "mid" : m[7] === "autumn" ? "fall" : m[7];
     const p = m[2] ? `q${m[2]}` : m[3] ? `h${m[3]}` : m[4] ? (m[5] === "half" ? `h${NTH[m[4]]}` : `q${NTH[m[4]]}`) : word;
-    return { kind: "period", p, y: Number(m[6] ?? m[8] ?? m[1]) || undefined, raw: m[0], start: m.index, end: m.index + m[0].length };
+    return { kind: "period", p, y: Number(m[6] ?? m[8] ?? m[1]) || undefined, raw: m[0], start: m.index, end: m.index + m[0].length, ends: ENDS_RE.test(t.slice(Math.max(0, m.index - 20), m.index)) };
   });
+}
+// A day no calendar has ("Dec. 48", "2031-02-30"), which the scanner passes over.
+const lastDay = (y, m) => new Date(Date.UTC(y ?? 2028, m, 0)).getUTCDate();
+const isDay = (y, m, d) => m >= 1 && m <= 12 && d >= 1 && d <= lastDay(y, m);
+const MONTH_DAY_RE = new RegExp(`\\b(${MONTH})\\.? (\\d{1,2})(?:st|nd|rd|th)?(?:-(\\d{1,2})(?:st|nd|rd|th)?)?(?!\\d|[.,:]\\d|-\\d)(?:,? (20\\d\\d)\\b)?`, "g");
+const DAY_MONTH_RE = new RegExp(`(?<![\\d.,/$€£-])(\\d{1,2})(?:st|nd|rd|th)? (${MONTH})\\b\\.?(?:,? (20\\d\\d)\\b)?`, "g");
+function badDays(t) {
+  const out = [], add = (m, mo, d, y) => out.push({ kind: "date", bad: true, m: mo, d, y, raw: m[0], start: m.index, end: m.index + m[0].length });
+  for (const m of t.matchAll(MONTH_DAY_RE)) {
+    const mo = monthNo(m[1]), y = m[4] ? Number(m[4]) : undefined;
+    if (!isDay(y, mo, Number(m[2])) || (m[3] && !isDay(y, mo, Number(m[3])))) add(m, mo, Number(m[2]), y);
+  }
+  // "The 48 may be sent back": a count and a verb.
+  for (const m of t.matchAll(DAY_MONTH_RE)) {
+    const mo = monthNo(m[2]), y = m[3] ? Number(m[3]) : undefined, d = Number(m[1]);
+    if (!isDay(y, mo, d) && (y || !(/^(?:may|march|mar)$/.test(m[2]) || (d > 31 && /^ [a-z]/.test(t.slice(m.index + m[0].length)))))) add(m, mo, d, y);
+  }
+  for (const m of t.matchAll(/(?<![\d-])(20\d\d)-(\d\d)-(\d\d)(?![\d-])/g)) if (!isDay(Number(m[1]), Number(m[2]), Number(m[3]))) add(m, Number(m[2]), Number(m[3]), Number(m[1]));
+  for (const m of t.matchAll(/(?<![\d/])(\d{1,2})\/(\d{1,2})\/(20\d\d)(?![\d/])/g)) if (!isDay(Number(m[3]), Number(m[1]), Number(m[2])) && !isDay(Number(m[3]), Number(m[2]), Number(m[1]))) add(m, Number(m[1]), Number(m[2]), Number(m[3]));
+  return out;
 }
 // The figures of a text, in order: { kind: money|pct|num|year|date|period, values | y, m, d | p, y, raw, start, end, ... }.
 //   about, bound     how the text hedges it ("about"; "least" for more than, "most" for nearly)
+//   loose            the bound may lie at any distance: "less than 1%" is true of 0.2%. Not "nearly", nor "over 18 months"
+//   say              the words around it in its sentence
+//   bad, ends        a day no calendar has; the end of that year, quarter or month
 //   unit             half its last written digit, 0 for a number word
 //   span, noun, cap  the unit of time after it; a thing that is counted; the figure is a market cap
 export function figuresOf(s) {
@@ -158,7 +187,8 @@ export function figuresOf(s) {
   const out = [];
   for (const e of textExpressions(t)) {
     const raw = t.slice(e.start, e.end), before = t.slice(Math.max(0, e.start - 40), e.start), after = t.slice(e.end, e.end + 40);
-    const f = { raw, start: e.start, end: e.end, about: HEDGE_RE.test(before), bound: MOST_RE.test(before) ? "most" : LEAST_RE.test(before) ? "least" : null };
+    const most = MOST_RE.exec(before)?.[1], least = most ? null : LEAST_RE.exec(before)?.[1], bound = most ? "most" : least ? "least" : null;
+    const f = { raw, start: e.start, end: e.end, about: HEDGE_RE.test(before), bound, ends: ENDS_RE.test(before) };
     if (e.kind === "date") {
       out.push({ ...f, kind: "date", y: e.y, m: e.m, d: e.d, d2: e.d2, alt: e.alt });
       if (e.m % 3 === 0 && QUARTER_END_RE.test(t.slice(Math.max(0, e.start - 45), e.start))) out.push({ ...f, kind: "period", p: `q${e.m / 3}`, y: e.y });
@@ -172,21 +202,24 @@ export function figuresOf(s) {
     }
     const digits = /\d[\d,]*(?:\.(\d+))?/.exec(raw), decimals = digits?.[1]?.length ?? 0;
     const scale = /thousand|\bk\b/.test(raw) ? 1e3 : /million/.test(raw) ? 1e6 : /billion/.test(raw) ? 1e9 : /trillion/.test(raw) ? 1e12 : 1;
-    const fraction = e.kind === "pct" && decimals === 4;
+    const fraction = e.kind === "pct" && decimals === 4, span = e.kind === "num" ? SPAN_RE.exec(after)?.[1] ?? null : null;
     out.push({ ...f, kind: e.kind === "money" && !e.marked ? "num" : e.kind, values: (e.range ? [e.lo, e.hi] : [e.value]).map(Math.abs), cur: e.marked ? e.cur : null, word: e.word === true, scaled: scale !== 1,
       unit: e.word ? 0 : fraction ? 2 : (0.5 * scale) / 10 ** decimals, whole: e.kind === "num" && decimals === 0, zeros: e.word || decimals ? 0 : 0.5 * scale * 10 ** (/0*$/.exec(digits?.[0].replace(/,/g, "") ?? "")[0].length),
-      span: e.kind === "num" ? SPAN_RE.exec(after)?.[1] ?? null : null, noun: NOUN_RE.test(after), tail: after, around: before + after.slice(0, 30),
+      loose: bound !== null && !/^(?:nearly|almost)$/.test(most) && !(/^(?:over|under)$/.test(most ?? least) && (span || e.word)),
+      say: `${before.split(/[.;:]\s/).pop()} ${after.split(/[.;:](?:\s|$)/)[0]}`,
+      span, noun: NOUN_RE.test(after), tail: after, around: before + after.slice(0, 30),
       cap: /\bmarket (?:cap\w*|value)\b(?:[^.;]|\.(?=\d))*$/.test(before) || /^\s?(?:market cap\w*|market value)\b/.test(after) });
   }
+  out.push(...badDays(t));
   const dated = (at) => out.some((f) => at >= f.start && at < f.end) || inPeriod({ start: at, end: at + 1 });
   for (const m of t.matchAll(LONE_MONTH_RE)) {
     const w = m[1] ?? m[2], at = m.index + m[0].length - w.length;
-    if (!dated(at)) out.push({ kind: "date", m: monthNo(w), raw: w, start: at, end: at + w.length });
+    if (!dated(at)) out.push({ kind: "date", m: monthNo(w), raw: w, start: at, end: at + w.length, ends: ENDS_RE.test(t.slice(Math.max(0, at - 20), at)) });
   }
   out.push(...periods);
   // The figure a percent is a share of: "about 25% of the $48M guide", "a third of the market cap".
   for (const f of out.filter((x) => x.kind === "pct" || x.kind === "num")) {
-    const of = /^\s?(?:times )?of ((?:[^.;]|\.(?=\d))*?)(?=[.;,]\s|[.;,]?$|\band\b)/.exec(t.slice(f.end, f.end + 90));
+    const of = /^\s?(?:(?:times )?of|times(?= the\b)) ((?:[^.;]|\.(?=\d))*?)(?=[.;,]\s|[.;,]?$|\band\b)/.exec(t.slice(f.end, f.end + 90));
     if (!of) continue;
     const upTo = f.end + of[0].length;
     f.of = { figure: out.find((g) => g.values && g.kind !== "year" && g.start >= f.end && g.end <= upTo) ?? null, cap: CAP_RE.test(of[1]), base: /\b(?:revenue|sales|guid\w*|base)\b/.test(of[1]) };
@@ -222,17 +255,34 @@ function sameSpan(f, p) {
   return FAMILY[f.span][0] === FAMILY[p.span][0] ? FAMILY[p.span][1] / FAMILY[f.span][1] : 0;
 }
 export function holds(f, p) {
-  if (f.kind === "date") return p.kind === "date" && sameDay(f, p);
+  if (f.kind === "date") return !f.bad && p.kind === "date" && sameDay(f, p);
   if (f.kind === "period") return p.kind === "period" && samePeriod(f, p);
   if (f.kind === "year") return p.y === f.values[0] || (p.y === undefined && (p.years || []).includes(f.values[0])) || ((p.kind === "year" || p.kind === "num") && p.values.includes(f.values[0]));
-  if (!p.values || p.kind === "year" || (f.kind === "pct") !== (p.kind === "pct")) return false;
-  if (f.kind === "money" && p.kind === "money" && !curInSource(f.cur, p.cur)) return false;
-  // Shares and people are no dollars, whichever side counts them.
-  if ((f.kind === "money" && p.kind === "num" && (p.noun || p.span)) || (f.kind === "num" && p.kind === "money" && (f.noun || f.span))) return false;
-  // "5% of the market cap" is not any 5% of the text.
-  if (f.of?.cap && !p.of?.cap) return false;
-  const k = f.kind === "num" ? sameSpan(f, p) : 1;
+  const k = unitOf(f, p);
   return k > 0 && p.values.some((x) => fits(f, f.values[0], x * k));
+}
+// What turns the printed p into the unit of f; 0 when they are not the same kind of figure.
+function unitOf(f, p) {
+  if (!p.values || p.kind === "year" || (f.kind === "pct") !== (p.kind === "pct")) return 0;
+  if (f.kind === "money" && p.kind === "money" && !curInSource(f.cur, p.cur)) return 0;
+  // Shares and people are no dollars, whichever side counts them.
+  if ((f.kind === "money" && p.kind === "num" && (p.noun || p.span)) || (f.kind === "num" && p.kind === "money" && (f.noun || f.span))) return 0;
+  // "5% of the market cap" is not any 5% of the text.
+  if (f.of?.cap && !p.of?.cap) return 0;
+  return f.kind === "num" ? sameSpan(f, p) : 1;
+}
+// A bound that is true of a printed figure of its kind at any distance ("under $5M" for a printed $2M fee). When printed
+// figures share a word with it, it must be true of one of those: with "revenue rose 23%", "revenue rose less than 10%" is
+// false whatever else the text holds. A share whose base is named is worked out instead (derived).
+const beyond = (f, x) => x > 0 && (f.bound === "least" ? x >= f.values[0] * 0.9999 : x <= f.values[0] * 1.0001);
+const baseNamed = (f) => Boolean(f.of && (f.of.figure || f.of.cap || f.of.base));
+const COMMON_RE = /^(?:than|less|more|over|under|fewer|about|above|below|least|most|with|from|into|that|this|they|will|were|been|have|only|year|month|week|million|billion|thousand)/;
+const topics = (f) => (f.say.match(/\p{L}{4,}/gu) || []).filter((w) => !COMMON_RE.test(w)).map((w) => w.slice(0, 5));
+function trueBound(f, all) {
+  if (!f.loose || f.values?.length !== 1 || baseNamed(f)) return false;
+  const like = all.filter((p) => p.kind === f.kind && p.values && (!p.size || (f.cap && p.cap)) && !p.span === !f.span && unitOf(f, p) > 0);
+  const words = new Set(topics(f)), same = like.filter((p) => topics(p).some((w) => words.has(w)));
+  return (same.length ? same : like).some((p) => p.values.some((x) => beyond(f, x * unitOf(f, p))));
 }
 // A range ("6,000-7,000") stands when both its ends do.
 const stands = (f, all) => (f.values?.length === 2 ? f.values.every((v) => all.some((p) => holds({ ...f, values: [v] }, p))) : all.some((p) => holds(f, p)));
@@ -258,7 +308,26 @@ export function printedFigures(printed) {
   const read = (s) => withYears(figuresOf(s), days);
   const head = read(printed.headline), size = read(printed.size).map((p) => ({ ...p, size: true }));
   const body = [...head, ...withTableScale(read(text), text).map((p) => ({ ...p, inText: true }))];
-  return { head, size, body, all: [...body, ...size, ...figuresOf((printed.dates || []).join(" ; "))] };
+  return { head, size, body, days, all: [...body, ...size, ...figuresOf((printed.dates || []).join(" ; "))] };
+}
+
+// --- Which days is it? ------------------------------------------------------------------------------------------------
+const PART = { q1: [1, 3], q2: [4, 6], q3: [7, 9], q4: [10, 12], h1: [1, 6], h2: [7, 12], early: [1, 4], mid: [4, 9], late: [9, 12], spring: [3, 6], summer: [6, 9], fall: [9, 12], winter: [1, 12] };
+// The days a date, a month, a quarter or a year of a line stands for: [[first, last], ...] as ISO days. More than one when
+// the year is left out and the printed sources (printedFigures) allow several, or when a day and a month may be swapped.
+export function daysOf(f, found) {
+  if (f.bad) return [];
+  const own = f.kind === "year" ? f.values : f.y !== undefined ? [f.y] : null;
+  const seen = own ? [] : found.all.filter((p) => holds(f, p)).flatMap((p) => (p.y !== undefined ? [p.y] : p.years || []));
+  const years = own ?? (seen.length ? [...new Set(seen)] : withYears([f], found.days)[0].years || []);
+  const iso = (y, m, d) => `${y}-${pad(m)}-${pad(d)}`;
+  const spans = (y) => {
+    if (f.kind === "date" && f.d !== undefined) return [[iso(y, f.m, f.d), iso(y, f.m, f.d2 ?? f.d)], ...(f.alt ? [[iso(y, f.alt.m, f.alt.d), iso(y, f.alt.m, f.alt.d)]] : [])];
+    const [a, b] = f.kind === "year" ? [1, 12] : f.kind === "date" ? [f.m, f.m] : PART[f.p] ?? [1, 12];
+    const last = iso(y, b, lastDay(y, b));
+    return [[f.ends ? last : iso(y, a, 1), last]];
+  };
+  return years.flatMap(spans);
 }
 
 // --- Is it worked out? ----------------------------------------------------------------------------------------------------
@@ -270,6 +339,8 @@ export function printedFigures(printed) {
 function derived(f, given, inText) {
   if (!(f.about || f.bound) || !f.values || f.kind === "year" || f.values.length !== 1) return false;
   const ok = (x) => Number.isFinite(x) && x > 0 && fits(f, f.values[0], x, DERIVED_MOST, 0.01);
+  // A bound on a share of a named base is true at any distance: "less than 1% of the market cap" for 0.2% of it.
+  const under = (p, q, x) => f.loose && baseNamed(f) && !p.size && (f.of.figure || f.of.cap || q.size) && Number.isFinite(x) && beyond(f, x);
   const one = given.filter((p) => p.values?.length && p.kind !== "year");
   const years = one.filter((p) => p.span === "year" || p.span === "yr").flatMap((p) => p.values);
   const per = /^\s?(?:\/ ?|a |per |each )(year|yr|quarter|month|week|day)\b/.exec(f.tail)?.[1];
@@ -287,11 +358,11 @@ function derived(f, given, inText) {
       if (f.kind === "pct") {
         if (!alike) continue;
         if (p.kind === "pct") { if (!f.of && (ok(a - b) || ok(a + b))) return true; continue; }
-        if (isBase(q, b) && (ok((a / b) * 100) || (p.kind === "money" && years.some((n) => ok((a / n / b) * 100))))) return true;
+        if (isBase(q, b) && (ok((a / b) * 100) || under(p, q, (a / b) * 100) || (p.kind === "money" && years.some((n) => ok((a / n / b) * 100))))) return true;
         if (!f.of && ok((Math.abs(a - b) / b) * 100)) return true;
         if (p.kind === "num" && !p.span && (ok((a / (b - a)) * 100) || ok((a / (b + a)) * 100))) return true;
       } else if (times) {
-        if (alike && isBase(q, b) && ok(a / b)) return true;
+        if (alike && isBase(q, b) && (ok(a / b) || under(p, q, a / b))) return true;
       } else if (f.kind === "money") {
         if (alike && p.kind === "money" && !p.cap && !q.cap && (ok(a - b) || ok(a + b))) return true;
         if (p.kind === "money" && q.kind === "num" && !per && (ok(a * b) || (!q.span && ok(a / b)))) return true;
@@ -314,7 +385,7 @@ export function missingFigure(s, printed) {
     if (f.word && f.values[0] === 1) continue; // "one of", "one-time"
     // A share of a figure of the SIZE line is worked out, never some percent of the text.
     const ofSize = f.kind === "pct" && f.of?.figure && size.some((p) => holds(f.of.figure, p)) && !body.some((p) => holds(f.of.figure, p));
-    if ((ofSize || !stands(f, all)) && !derived(f, given, inText)) return f;
+    if ((ofSize || !(stands(f, all) || trueBound(f, all))) && !derived(f, given, inText)) return f;
   }
   return null;
 }

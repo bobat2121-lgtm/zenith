@@ -202,17 +202,97 @@ test("the two answers are no part of a line", () => {
   for (const line of ["No text on file; only the title.", "Nothing more in the text about it.", "Nothing new in the release."]) no(line, /send that answer alone/);
 });
 
-test("watch: short, dated, in the text and not in the headline", () => {
-  const w = (watch, headline = HEADLINE) => checkWatch({ watch, printed: { text: TEXT, headline, size: "", dates: [] } });
-  assert.equal(w("first deliveries March 2027"), null);
-  assert.match(w("first deliveries soon"), /needs a date/);
-  assert.match(w("first deliveries May 2027"), /not in the printed sources/);
-  assert.match(w("first deliveries March 2027", "Test Drones ships from March 2027"), /already gives the date/);
+test("figures: years joined to a word are read, and a day no calendar has is refused", () => {
+  for (const [line, year] of [["Service starts end-2031.", /2031/], ["Work is due by year-end-2031.", /2031/], ["The post-2031 rules are open.", /2031/], ["It covers pre-2031 homes.", /2031/], ["Service starts end\u20132031.", /2031/],
+    ["End-2031 is the goal.", /2031/], ["The fiscal-year-2031 plan stands.", /2031/], ["Work starts in Mar-2031.", /mar 2031/], ["Work starts on 4-Mar-2031.", /4 mar 2031/]]) {
+    no(line, year, withText("The plan has no year."));
+    ok(line, withText("It starts on March 4, 2031."));
+  }
+  no("It starts mid-2031.", /mid 2031/, withText("It starts on March 4, 2031."));
+  ok("Service starts end-2031.", withText("Service starts at the end of 2031."));
+  ok("The end-2031 goal stays.", withText("Das Ziel ist Ende 2031."));
+  ok("The Vision-2031 plan stays.", withText("The plan stays."));
+  for (const [line, day] of [["The vote is on Dec. 48.", /dec\. 48 is no day of the calendar/], ["The vote is on December 48, 2026.", /december 48, 2026 is no day/], ["The vote is on 31 November 2026.", /31 november 2026 is no day/],
+    ["The vote is on Feb. 29, 2027.", /feb\. 29, 2027 is no day/], ["The vote is on 2027-02-30.", /2027-02-30 is no day/], ["The vote is on 13/45/2027.", /is no day/], ["The vote runs Dec. 28-48.", /is no day/]]) {
+    no(line, day);
+    no(line, day, withText(line));
+  }
+  ok("The vote is on Feb. 29, 2028.", withText("The vote is on February 29, 2028."));
+  no("It took on in December 48 people.", /48/, withText("It took on people in December."));
+  ok("It took on in December 48 people.", withText("In December it took on 48 people."));
+  ok("The 48 may be sent back.", withText("All 48 robots may go back."));
+});
+
+test("figures: a true bound passes however far the figure lies from it, and a refused one says what to change", () => {
+  const order = (n) => ({ printed: { headline: `TST wins ${n} order`, text: "The order is for pumps." } });
+  ok("Less than 1% of the $240M market cap.", order("$1.2M")); // 0.5%
+  ok("Less than 1% of the market cap.", order("$40,000"));
+  ok("It is under 5% of the $48M 2026 revenue guide.", order("$150,000"));
+  ok("More than 10% of the $240M market cap.", order("$90M"));
+  ok("It is more than three times the $48M base.", order("$700M"));
+  no("Less than 1% of the $240M market cap.", /"less than 1%" is true of no printed figure.*turn the bound round.*name the figure.*write the figure itself/, order("$12M"));
+  no("More than 10% of the $240M market cap.", /"more than 10%" is true of no/, order("$12M"));
+  no("Less than 1% of the $240M market cap.", /name the figure it is worked out from/, { printed: { headline: "TST has news" } });
+  ok("The fee is under $5M.", withText("It pays a fee of $2 million."));
+  ok("It costs less than $5M.", withText("It pays a charge of $2 million."));
+  ok("It has fewer than 100 employees.", withText("It has 12 employees."));
+  ok("The work takes less than 24 months.", withText("The work takes 9 months."));
+  no("The fee is under $5M.", /"less than \$5 million" is true of no/, withText("It pays a fee of $7 million."));
+  // The figure of the same thing decides, whatever else the text holds.
+  no("Revenue rose less than 10%.", /"less than 10%"/, withText("Revenue rose 23.4 percent. The margin was 3 percent."));
+  no("It has fewer than 50 employees.", /"less than 50"/, withText("It has 1,250 employees. It beat 12 rivals."));
+  // "Nearly" and an "over" of time are no such bounds.
+  no("It pays nearly $100M.", /\$100 million/, withText("It pays $20 million."));
+  no("It ships over 6 months.", /6/, withText("It ships over 18 months."));
+});
+
+const DAY = "2026-12-04";
+const watchOf = (text, watch, over = {}) => checkWatch({ watch, printed: { text, headline: "News", size: "", dates: ["2026-12-03", DAY], ...over } });
+test("dated line: short, one date still to come, in the text and not in the headline", () => {
+  const w = (watch, headline = HEADLINE) => watchOf(TEXT, watch, { headline });
+  assert.equal(w("First deliveries March 2027"), null);
+  assert.match(w("First deliveries soon"), /needs a date/);
+  assert.match(w("First deliveries May 2027"), /not in the printed sources/);
+  assert.match(w("First deliveries March 2027", "Test Drones ships from March 2027"), /headline already gives the date march 2027/);
   assert.match(w(`March 2027 ${"x".repeat(WATCH_MAX)}`), /the most is 70/);
-  const of = (text, watch) => checkWatch({ watch, printed: { text, headline: "News", size: "", dates: [] } });
-  assert.equal(of("Results are due in Q1 2027.", "results in Q1 2027"), null);
-  assert.match(of("Results are due in Q1 2027.", "results in Q4 2027"), /q4 2027 is not in the printed sources/);
-  assert.match(of("The vote is on March 15.", "vote on March 15, 2031"), /march 15, 2031 is not in the printed sources/);
+  assert.equal(watchOf("Results are due in Q1 2027.", "Results in Q1 2027"), null);
+  assert.match(watchOf("Results are due in Q1 2027.", "Results in Q4 2027"), /q4 2027 is not in the printed sources/);
+  assert.match(watchOf("The vote is on March 15.", "Vote on March 15, 2031"), /march 15, 2031 is not in the printed sources/);
+  assert.match(watchOf("The vote is on Dec. 48.", "Vote on Dec. 48"), /no day of the calendar/);
+  assert.equal(watchOf("It starts in the third half of 2027.", "Starts in the third half of 2027"), null, "a slip in the text breaks nothing");
+  // As loosely as the text gives it.
+  for (const [text, watch] of [["Bids are due January 18, 2027.", "Bids are due January 18, 2027"], ["The site is to be ready in mid-June 2027.", "Target: site ready in mid-June 2027"], ["It expects to close in or around January 2027.", "Closing expected around January 2027, if conditions are met"],
+    ["The ban cannot start before late February 2027.", "Ban cannot start before late February 2027"], ["A vote follows in May 2027.", "Nonbinding city vote in May 2027"], ["It opens by the end of 2026.", "Opens by end-2026"], ["It opens in 2027.", "Opens in 2027"], ["The vote is on January 15.", "Vote on January 15"]]) assert.equal(watchOf(text, watch), null, watch);
+});
+
+test("dated line: the item's own day and the past are refused; a past quarter may stand beside a coming date", () => {
+  for (const [text, watch] of [["It was signed December 4, 2026.", "Signed December 4, 2026"], ["It was signed Nov. 30, 2026.", "Signed Nov. 30, 2026"], ["It was signed Nov. 30.", "Signed Nov. 30"], ["Sales ended in Q3 2026.", "Q3 2026 sales"], ["It opened in 2025.", "Opened in 2025"],
+    ["It was signed in December 2026.", "Signed in December 2026"], ["Signed December 2, 2026, it closes January 5, 2027.", "Signed December 2, 2026, closes January 5, 2027"]]) assert.match(String(watchOf(text, watch)), /is not still to come: the item is from 2026-12-04/, watch);
+  assert.match(String(watchOf("", "News of Dec. 4")), /not still to come/);
+  assert.equal(watchOf("The vote is due in December 2026.", "Vote due in December 2026"), null);
+  assert.equal(watchOf("Q3 2026 results come on December 9, 2026.", "Q3 2026 results on December 9, 2026"), null);
+});
+
+test("dated line: a date the headline holds is refused in any spelling, and a more exact one is not", () => {
+  const w = (headline, text, watch) => String(watchOf(text, watch, { headline }));
+  for (const [headline, watch] of [["Vote set for January 18", "Vote on 18 January 2027"], ["Vote set for Jan. 18, 2027", "Vote in January 2027"], ["Vote set for March 2027", "Vote in Q1 2027"], ["Vote set for March 2027", "Vote in 2027"], ["Plant opens by end-2027", "Opens at the end of 2027"]]) {
+    assert.match(w(headline, "The vote is on January 18, 2027, in Q1 2027, or by the end of 2027.", watch), /headline already gives the date/, `${headline} | ${watch}`);
+  }
+  assert.equal(w("Vote set for January 2027", "The vote is on January 18, 2027.", "Vote on January 18, 2027"), "null");
+  assert.equal(w("TST sets date for Q4 results", "Q4 results come on February 18, 2027.", "Q4 results on February 18, 2027"), "null");
+  assert.equal(w("TST raises 2027 revenue guide", "A plant opens in 2027.", "Plant opens in 2027"), "null");
+});
+
+test("a line repeats no date of its own dated line, in whatever spelling", () => {
+  const printed = { text: "Bids are due January 18, 2027. The work runs 18 months from March 2027 and ends by December 31, 2028. The 2027 revenue guide stands.", headline: "News", size: "", dates: [DAY] };
+  const w = (line, watch) => { assert.equal(checkWatch({ watch, printed }), null, watch); return String(checkLine({ line, printed, watch })); };
+  for (const line of ["Bids are due January 18, 2027.", "Bids are due by Jan. 18.", "Bids close 18 January 2027.", "Bids close on 2027-01-18.", "Bids close 1/18/2027.", "Bids close in January 2027."]) assert.match(w(line, "Bids due January 18, 2027"), /your dated line already gives .*: leave the date out/, line);
+  assert.match(w("The work runs 18 months from Mar. 2027.", "Work starts March 2027"), /already gives mar\. 2027/);
+  assert.match(w("The work ends by year-end 2028.", "Work ends by December 31, 2028"), /already gives 2028/);
+  assert.match(w("The work ends December 31, 2028.", "Work ends by end-2028"), /already gives december 31, 2028/);
+  assert.equal(w("The work runs 18 months from March 2027.", "Bids due January 18, 2027"), "null");
+  assert.equal(w("The 2027 revenue guide stands.", "Bids due January 18, 2027"), "null");
+  assert.equal(checkLine({ line: "Bids are due January 18, 2027.", printed }), null, "without a dated line the date may stand in the line");
 });
 
 test("usesSize: a line that leans on the company sheet is told apart from one that does not", () => {
@@ -224,12 +304,19 @@ test("usesSize: a line that leans on the company sheet is told apart from one th
 test("the guide's own examples pass the check", () => {
   const md = readFileSync(new URL("../grader/GRADER.md", import.meta.url), "utf8");
   const step = /^6b\. \*\*[\s\S]*?(?=^7\. \*\*)/m.exec(md)[0];
-  const examples = [...step.matchAll(/^ {3}\| (?!Headline|---)(.+?) \| (.+?) \|$/gm)].map((m) => ({ headline: m[1], line: m[2] }));
-  assert.equal(examples.length, 5);
+  const examples = [...step.matchAll(/^ {3}\| (?!Headline|---)([^|]+) \| ([^|]+) \|(?: ([^|]+) \|)?$/gm)].map((m) => ({ headline: m[1], line: m[2], watch: m[3] }));
+  assert.deepEqual([examples.length, examples.filter((e) => e.watch).length, examples.filter((e) => /^none: /.test(e.watch)).length], [9, 4, 1]);
   const size = "Base $50M: FY2026 revenue guidance midpoint (sheet of 2026-11-18). Market cap $200M (2026-11-13).";
   const text = "The port may return any robot within 90 days of delivery, and pays half at signing. The agent keeps 3 percent of each sale. Two more years are optional. Shares owned after the sale: 225,000, under a plan of May 6, 2026. "
-    + "The track brings 35 jobs by 2028. The county pays $2 million of the cost if the track stays open for 10 years.";
-  for (const { headline, line } of examples) assert.equal(checkLine({ line, names: ["TST"], cut: false, printed: { text, size, headline, dates: [] } }), null, line);
+    + "The track brings 35 jobs by 2028. The county pays $2 million of the cost if the track stays open for 10 years. "
+    + "Bids for a budget of $3 million are due January 22, 2027. Sensors on the road may stay for five years; the ban may not start before late February 2027. The sale should close around March 2027, and a third is paid later. He was at a sensor maker for nine years.";
+  for (const { headline, line, watch } of examples) {
+    const printed = { text, size, headline, dates: ["2026-12-04"] }, dated = watch && !watch.startsWith("none") ? watch : null;
+    if (dated) assert.equal(checkWatch({ watch: dated, printed }), null, dated);
+    assert.equal(checkLine({ line, names: ["TST"], cut: false, printed, watch: dated }), null, line);
+  }
+  // The rules the check holds a writer to are said in the step.
+  for (const say of [/one date still to come/, /never in both/, /No such date, no dated line/, /mid-June\s+2027/, /"Less than", "under", "more than" and "over" must be true/]) assert.match(step, say);
 });
 
 test("text: what stands beside a legal phrase or inside the article stays, and a legal page goes whatever the length of the news", () => {
@@ -253,6 +340,30 @@ test("text: what stands beside a legal phrase or inside the article stays, and a
   assert.equal(of(`${news}\nLead investors\n${names}\n${news}`).text, `${news}\nLead investors\n${names}\n${news}`);
   assert.equal(of(`${news}\nThe investors are:\n${names}`).text, `${news}\nThe investors are:\n${names}`);
   assert.equal(of(`${news}\n${menu}\n${news}`).text, `${news}\n${news}`);
+});
+
+test("text: news about a safe harbor or risk factors stays; the legal sentences that name them go", () => {
+  const of = (body, kind = "page") => documentText({ source_kind: kind, body, parts_json: "{}", truncated: 0 }, "Another title entirely");
+  const news = "Test Drones opens a second plant in Ohio with 120 jobs. ".repeat(6).trim();
+  for (const s of ["The agency adopted a safe harbor for small drone makers.", "The annual report adds new risk factors about tariffs.", "The Safe Harbor for solar projects ends in July."]) {
+    for (const body of [`${news}\n${s}\n${news}`, `${news} ${s} ${news}`]) for (const kind of ["page", "feed", "sec"]) assert.deepEqual(of(body, kind), { text: body, cut: false }, s);
+  }
+  // A title-case headline is news too, and what stands under it stays.
+  for (const h of ["Safe Harbor for Battery Makers Extended", "Safe Harbor Deadline Moves to July"]) for (const kind of ["page", "sec"]) assert.equal(of(`${news}\n${h}\n${news}`, kind).text, `${news}\n${h}\n${news}`, h);
+  for (const h of ["Safe Harbor", "Safe Harbor Statement", "Safe Harbor for Forward-Looking Statements"]) assert.equal(of(`${news}\n${h}\nPlans may change.`).text, news, h);
+  for (const s of ["For more, see \u201cRisk Factors\u201d in our annual report on Form 10-K.", "Other risks are described under the heading Risk Factors in our filings.", "These statements rely on the safe harbor of Section 27A of the Securities Act.", "The Private Securities Litigation Reform Act gives a safe harbor for such statements."]) assert.equal(of(`${news} ${s}`).text, news, s);
+});
+
+test("text: a title that comes back only in the footer does not start the text there", () => {
+  const title = "Test Drones opens second plant in Ohio", of = (body) => documentText({ source_kind: "page", body, parts_json: "{}", truncated: 0 }, title);
+  const article = Array.from({ length: 8 }, (_, k) => `The maker said on Friday that hall ${k + 1} will build small drones for port crews and hire local staff.`).join("\n");
+  const footer = `Most read\nTest Drones opens second plant in Ohio\n${"This site is run by a made-up publisher and shows made-up stories to its readers. ".repeat(3).trim()}`;
+  const got = of(`A new hall for port crews\n${article}\n${footer}`);
+  assert.ok(got.text.startsWith("A new hall for port crews\nThe maker said") && got.text.includes("hall 8"));
+  assert.equal(got.cut, false);
+  assert.equal(of(`A new hall for port crews ${article.replace(/\n/g, " ")} ${footer.replace(/\n/g, " ")}`).text.includes("hall 1 "), true, "on one line too");
+  // The title above its article still drops what stands before it.
+  assert.equal(of(`Another story in short: a made-up port buys two cranes and will use them from next year on.\n${title}\n${article}`).text, `${title}\n${article}`);
 });
 
 const sheet = (body) => ({ TST: `---\nticker: TST\nas_of: 2026-11-18\n${body}\n---\n\n# TST\n` });

@@ -85,7 +85,8 @@ database_id = "d9217220-a23b-4715-b4ab-c7ddd057415c"
 # session (ask-lock.js). Off: no grading call is refused or waits.
 # Optional setting CARD_LINES (off | write | on; unset = off): the line under a card's headline (worker/src/card-lines.js).
 # write: the grader's lines pass writes and stores lines, and no page shows one. on: pages show them. Off: no statement.
-# Needs migration 0064 before it is write or on. CARD_WATCH (on | off; unset = off): the next step stored with a line, where lines show.
+# Needs migration 0064 before it is write or on. CARD_WATCH (on | off; unset = off): also show the dated line stored
+# with a line. Its date is left out of the line itself, so turn both on together.
 # Optional secret OPS_TOKEN (unset = off): the alarm checker zenith-ops (ops/) may ask this Worker for counts and times and
 # send alarms about Zenith itself to its phones, over a private service binding (src/ops-entry.js OpsEntry). Set by
 # scripts/ops/build.mjs --main-token. Unset: no heartbeat, no statement, no choice on /p/alerts, and every call gets null.

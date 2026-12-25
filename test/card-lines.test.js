@@ -25,7 +25,7 @@ const lines = (env) => env.DB.rows("SELECT * FROM card_lines ORDER BY kind, item
 const NEWS = "The order is worth $4.5 million and runs 18 months from March 2027. The buyer can cancel it at any time, and pays a third of it up front. "
   + "A second plant opens in Ohio in 2027 with 120 jobs, and the first one closes. The company did this work for nine other buyers before.";
 const HEAD = "Synthetic maker wins a coast guard order.";
-const GOOD = "Worth $4.5M over 18 months from March 2027. The buyer can cancel it, and pays a third up front.";
+const GOOD = "Worth $4.5M over 18 months. The buyer can cancel it, and pays a third up front.", DATED = "Deliveries start March 2027";
 
 let n = 0;
 function addItem(env, { kind = "coverage", score = 80, band = "digest", entity = "Synthetic Works", ticker = T1, grade = true, ...over } = {}) {
@@ -188,14 +188,14 @@ test("submit: a good line is stored, the two answers are states, a refused line 
   const was = JSON.stringify([env.DB.rows("SELECT * FROM items"), env.DB.rows("SELECT * FROM grades")]);
   const c = await claim(env);
   const line = (item_id, text, extra = {}) => ({ kind: "coverage", item_id, ticker: T1, line: text, ...extra });
-  const file = [line(good, `  ${GOOD} `, { watch: "Watch: deliveries start March 2027" }), line(more, "nothing more in the text"), line(none, "No text on file."), line(bad, "Worth $9.9M over 18 months.")];
+  const file = [line(good, `  ${GOOD} `, { watch: `Watch: ${DATED}` }), line(more, "nothing more in the text"), line(none, "No text on file."), line(bad, "Worth $9.9M over 18 months.")];
   const r = await submit(env, c.claim_id, file);
   assert.equal(r.accepted, 3);
   assert.deepEqual(r.results.map((x) => [x.item_id, x.state]), [[good, "line"], [more, "nothing"], [none, "no_text"]]);
   assert.deepEqual(r.rejected.map((x) => [x.item_id, x.ticker, x.final]), [[bad, T1, false]]);
   assert.match(r.rejected[0].error, /^\$9\.9 million is not in the printed sources.*Rewrite it once$/);
   const row = (id) => lines(env).find((x) => x.item_id === id);
-  assert.deepEqual([row(good).line, row(good).watch, row(good).source, row(good).printed_json], [GOOD, "deliveries start March 2027", "text", null]);
+  assert.deepEqual([row(good).line, row(good).watch, row(good).source, row(good).printed_json], [GOOD, DATED, "text", null]);
   assert.deepEqual([row(bad).state, row(bad).tries, row(bad).line], ["claimed", 1, null]);
   // The same file with the bad line fixed: what was accepted is accepted again, and nothing else is written.
   const again = await submit(env, c.claim_id, [...file.slice(0, 3), line(bad, "Worth $8.8M over 18 months.")]);
@@ -227,6 +227,23 @@ test("submit: a next step that is empty is none, and a line sent again unchanged
     assert.match(again.rejected[0].error, /\$9\.9 million is not in the printed sources.*Rewrite it once$/);
   }
   assert.equal((await submit(env, c.claim_id, [line(ids[3], GOOD)])).accepted, 1);
+});
+
+test("submit: a line that repeats the date of its dated line is refused, and the same line without that dated line is a new answer", async () => {
+  const env = newEnv(), id = addItem(env);
+  addDoc(env, id, NEWS);
+  const c = await claim(env), send = async (line, watch) => submit(env, c.claim_id, [{ kind: "coverage", item_id: id, ticker: T1, line, watch }]);
+  const both = "Worth $4.5M over 18 months from Mar. 2027.", row = () => lines(env)[0];
+  for (let k = 0; k < 2; k++) assert.match((await send(both, DATED)).rejected[0].error, /^your dated line already gives mar\. 2027: leave the date out of the line, or send no dated line\. Rewrite it once$/);
+  assert.deepEqual([row().state, row().tries], ["claimed", 1]);
+  assert.equal((await send(both)).accepted, 1);
+  assert.deepEqual([row().line, row().watch], [both, null]);
+  // A dated line that is refused costs only itself, so the date may stay in the line; with a refused line both reasons are told.
+  const env2 = newEnv(), id2 = addItem(env2);
+  addDoc(env2, id2, `${NEWS} It was signed on March 2, 2020.`);
+  const c2 = await claim(env2), send2 = async (line) => submit(env2, c2.claim_id, [{ kind: "coverage", item_id: id2, ticker: T1, line, watch: "Signed March 2, 2020" }]);
+  assert.match((await send2("Worth $9.9M, signed March 2, 2020.")).rejected[0].error, /\$9\.9 million.*; and its dated line: march 2, 2020 is not still to come.*Rewrite it once$/);
+  assert.match((await send2("Worth $4.5M, signed March 2, 2020.")).results[0].watch_left_out, /not still to come/);
 });
 
 test("submit: an answer with words added is no line, and is refused", async () => {
@@ -262,10 +279,10 @@ test("a new headline makes the card due again, and a lapsed claim too; a line sh
   const id = addItem(env), aux = addItem(env, { kind: "aux" });
   addDoc(env, id, NEWS); addDoc(env, aux, NEWS, { kind: "aux" });
   const c = await claim(env);
-  await submit(env, c.claim_id, [{ kind: "coverage", item_id: id, ticker: T1, line: GOOD, watch: "deliveries start March 2027" }, { kind: "aux", item_id: aux, line: GOOD }]);
+  await submit(env, c.claim_id, [{ kind: "coverage", item_id: id, ticker: T1, line: GOOD, watch: DATED }, { kind: "aux", item_id: aux, line: GOOD }]);
   const now = async (over = {}) => [...await addLines({ ...env, ...over }, [{ item_id: id, ticker: T1 }, { item_id: id, ticker: T2 }], "coverage"), ...await addLines(env, [{ item_id: aux }], "aux")].map((r) => [r.card_line, r.card_watch]);
   assert.deepEqual(await now(), [[GOOD, undefined], [undefined, undefined], [GOOD, undefined]]);
-  assert.deepEqual((await now({ CARD_WATCH: "on" }))[0], [GOOD, "deliveries start March 2027"]);
+  assert.deepEqual((await now({ CARD_WATCH: "on" }))[0], [GOOD, DATED]);
   const NEXT = "Synthetic maker loses the order.";
   env.DB.db.prepare("UPDATE items SET headline = ? WHERE id = ?").run(NEXT, id);
   assert.deepEqual((await now()).map(([l]) => l), [undefined, undefined, GOOD], "the old line does not fit the new headline");

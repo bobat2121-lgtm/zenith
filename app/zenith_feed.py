@@ -798,11 +798,11 @@ DUP_CHECK_TIP = {
 
 def why_html(it: dict, why: str) -> str:
     """The line under a card's title: zenith-core's card_line in place of the grader's why when the row has
-    one (CARD_LINES=on), shown whole where feed.css cuts why at two lines; then card_watch, its next dated step."""
+    one (CARD_LINES=on), shown whole where feed.css cuts why at two lines; then card_watch, its dated line, in bold."""
     line, watch = one_line(it.get("card_line")), one_line(it.get("card_watch"))
     out = (f'<div class="z-why" style="-webkit-line-clamp:none">{html.escape(line)}</div>' if line
            else f'<div class="z-why">{html.escape(why)}</div>' if why else "")
-    return out + (f'<div class="z-why">Watch: {html.escape(watch)}</div>' if watch else "")
+    return out + (f'<div class="z-why"><b>{html.escape(watch)}</b></div>' if watch else "")
 
 
 def card_html(page: FeedPage, it: dict) -> str:
@@ -1500,8 +1500,8 @@ def brief_item_html(r: dict) -> str:
 def brief_counterparty_html(r: dict) -> str:
     """TICKER ← role · score · link text — why (180)."""
     text = one_line(r.get("card_line")) or _clip(r.get("why"), 180)
-    text += f" Watch: {one_line(r['card_watch'])}" if r.get("card_watch") else ""
     why = f" — {html.escape(text)}" if text else ""
+    why += f"<br><b>{html.escape(one_line(r['card_watch']))}</b>" if r.get("card_watch") else ""
     return (f'<div class="z-cal"><b>{html.escape(str(r.get("ticker") or ""))}</b> ← {html.escape(str(r.get("role") or ""))}'
             f' · {html.escape(str(r.get("score") if r.get("score") is not None else "?"))} · {_link(r.get("url"), link_text(r))}{why}</div>')
 
