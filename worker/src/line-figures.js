@@ -402,7 +402,7 @@ function boundStands(f, all, given, inText) {
 // The one bound that passes at any distance: "less than 1%" of the market cap or the revenue base, its figure named, when
 // every amount of the headline and of the line is below it. Refused when one may be a price or a rate, not a size: a count
 // of anything in the headline or the line, an amount under 1,000, or words such as "at", "each", "a share", "a month".
-const RATE_RE = /\b(?:each|every|apiece|per|average|pric\w*)\b|\//, RATE_AFTER_RE = /^\s?(?:an?|(?:hour|dai|week|month|quarter|year)ly|annual\w*)\b/;
+const RATE_RE = /\b(?:each|every|apiece|per|average|pric\w*|rates?|(?:hour|dai|week|month|quarter|year)ly|annual\w*|dozens|hundreds|thousands)\b|\//, RATE_AFTER_RE = /^[\s-]?(?:an?|(?:hour|dai|week|month|quarter|year)ly|annual\w*)\b/;
 const A_YEAR_RE = /^\s?(?:an?|per|each|every) year\b/;
 function underOnePercent(f, given, head, own) {
   if (f.kind !== "pct" || f.bound !== "most" || f.values.length !== 1 || f.values[0] !== 1 || !/\b(?:less than|under) $/.test(f.before) || !f.of?.figure || !(f.of.cap || f.of.base)) return false;
@@ -429,7 +429,8 @@ export function missingFigure(s, printed) {
     // A share of a figure of the SIZE line is worked out, never some percent of the text.
     const ofSize = f.kind === "pct" && f.of?.figure && size.some((p) => holds(f.of.figure, p)) && !body.some((p) => holds(f.of.figure, p));
     const printedOf = ofSize ? [] : all;
-    if (f.bound && f.values ? !boundStands(f, printedOf, given, inText) && !underOnePercent(f, given, head, own) : !stands(f, printedOf) && !derived(f, given, inText)) return f;
+    // "Over 2027 and 2028", "below 2025 levels": a year is a time there, not a figure with a bound.
+    if (f.bound && f.values && f.kind !== "year" ? !boundStands(f, printedOf, given, inText) && !underOnePercent(f, given, head, own) : !stands(f, printedOf) && !derived(f, given, inText)) return f;
   }
   return null;
 }
