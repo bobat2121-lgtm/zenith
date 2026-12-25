@@ -478,7 +478,7 @@ async function earningsPost(request, url, auth, deps) {
 // after, so that refusal can draw the form again with everything typed in it. Only the keys below are passed on.
 export const ASK_BODY_MAX = 25 * 1024 * 1024;
 const ASK_KEYS = {
-  submit: ["kind", "send_id", "input", "link", "pdf", "request_id", "ticker", "entity", "title", "why", "want_score", "grade_why", "keep_finding"],
+  submit: ["kind", "send_id", "message", "input", "link", "pdf", "request_id", "ticker", "entity", "title", "why", "want_score", "grade_why", "keep_finding"],
   change: ["request_id", "do", "title", "text", "pdf", "link", "ticker", "why", "want_score", "grade_why", "word", "place"],
 };
 const ASK_LISTS = new Set(["word"]); // a name that may stand more than once: always a list

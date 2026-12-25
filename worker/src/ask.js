@@ -76,9 +76,14 @@ export function readPaste(text) {
   let link = m ? m[0] : b ? b[1] : null;
   if (!link) return { link: null, headline: squash(s) };
   const headline = squash(s.replace(link, " ")).replace(/^[\s"'“”‘’:|-]+|[\s"'“”‘’:|-]+$/g, "");
-  link = link.replace(/[.,;:!?'’»\]]+$/, "");
-  while (link.endsWith(")") && link.split(")").length > link.split("(").length) link = link.slice(0, -1);
+  link = bareLink(link);
   return { link: m ? link : `https://${link}`, headline };
+}
+// An address without the punctuation of the sentence it stood in.
+export function bareLink(link) {
+  let s = link.replace(/[.,;:!?'’»\]]+$/, "");
+  while (s.endsWith(")") && s.split(")").length > s.split("(").length) s = s.slice(0, -1);
+  return s;
 }
 
 // Share and campaign codes canonUrl (utm_*, fbclid, gclid, mc_*) does not drop. Only names that never pick an article.
@@ -452,6 +457,12 @@ async function asNow(env, list) {
   }
   return out;
 }
+// A request sent as one message (ask-send.js readMessage) keeps the message in input, as it was sent. Its words are the reason, so nothing
+// there is ever read as a headline. Its message event says so: { text: true } when a text came with it, { file: the PDF's name }. Else null.
+export async function messageOf(db, id) {
+  const e = await db.prepare("SELECT detail_json FROM ask_events WHERE request_id = ?1 AND event = 'message' LIMIT 1").bind(id).first();
+  return e ? parse(e.detail_json) : null;
+}
 // Whether "Add it" applies (r from asNow): the paste holds a link, and nothing was found, or it was left out, or the match
 // was only by a headline or a nearly equal address.
 export const canAdd = (r, asked) => r.kind === "find" && r.state === "answered" && Boolean(r.url)
@@ -653,7 +664,7 @@ async function addArticle(ctx, r, asked, f) {
   if (!r.url) return refuse("paste the article's link to add it", 409);
   if (!canAdd(r, asked)) return refuse("Zenith already has this article", 409);
   // What the analyst says the headline is: the form's, else the one pasted with the link.
-  const pasted = readPaste(r.input).headline;
+  const pasted = await messageOf(env.DB, r.id) ? "" : readPaste(r.input).headline;
   const said = f.title || (headlineOk(pasted) ? pasted : "");
   let page = await openPage(env, r.url, said, ctx.deps);
   if (page.read && !isArticle(r.url, said, page, now)) page = { read: false, html: "", title: "" };
@@ -858,7 +869,7 @@ async function queuedAt(db, ids) {
 // What the Add news page draws: { needs_you: [request...], recent: [request...] (the newest others), current | null }. Each request
 // has number, answer and queued_at. current: { request, asked, card, stuck, needs (why it could not be read, while it waits for the
 // analyst), pdf (why the last PDF could not be read, when the read went on with the link), sent (whether a text was sent), search (its article's: { state, request_id, made_at }), noise (the grade in force says
-// that nothing like it is looked for), on (the article its grade is compared with: { score, copy }), learned (ask-learned.js) }.
+// that nothing like it is looked for), message (messageOf), since (when Zenith first saw what it answered the request with), on (the article its grade is compared with: { score, copy }), learned (ask-learned.js) }.
 export async function askPage(env, { id = null, who = null, now = Date.now() } = {}) {
   const universe = universeOf(who), db = env.DB;
   const stored = Number.isSafeInteger(id) && id > 0 ? await getRequest(db, id, universe) : null;
@@ -876,7 +887,10 @@ export async function askPage(env, { id = null, who = null, now = Date.now() } =
     ? await db.prepare(cardSql(r.pipeline, labelRemoveOn(env), ownerGradesOn(env))).bind(r.item_id).first() : null;
   const row = r.item_id && r.item_state ? await byId(db, r.pipeline, r.item_id) : null, on = row && await original(db, row);
   const about = on ? await requestsAbout(db, on) : [], learned = await learnedOf(env, r, on, now, about);
-  out.current = { request: r, asked: detail("asked"), card, stuck: r.state === "stuck" ? detail("stuck").reason || null : null,
+  const asked = detail("asked");
+  // What the look-up found may be another row than the request's article now: one that was left out, and then added.
+  const seen = !asked.item_id ? (r.kind === "miss" ? null : r.item_seen) : asked.item_id === r.item_id && asked.pipeline === r.pipeline ? r.item_seen : (await byId(db, asked.pipeline, asked.item_id))?.nm_first_seen;
+  out.current = { request: r, asked, message: await messageOf(db, id), since: seen ?? null, card, stuck: r.state === "stuck" ? detail("stuck").reason || null : null,
     needs: r.read_state === "needs_text" ? detail("read_text").why || null : null, pdf: noPdf?.event === "read_text" ? parse(noPdf.detail_json).why : null, sent: Boolean(await db.prepare("SELECT 1 AS x FROM ask_texts WHERE request_id = ?1").bind(id).first()),
     search: r.item_id ? await searchOf(db, r) : null, noise: isNoise((speaker(about.filter((x) => x.item_id === r.item_id)) ?? r).want_score), on: on ? { score: on.score ?? null, copy: on.item_id !== r.item_id } : null,
     learned: learned.by ? { ...learned, by: shownNumber(env, learned.by) } : learned, undone: events.some((e) => e.event === "undone") ? detail("undone") : null,

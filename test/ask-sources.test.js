@@ -174,7 +174,7 @@ test("the question: after 14 days, or thirty graded articles of which none reach
   assert.ok(!(await view(w, null, NOW + 13 * DAY)).includes("useful?"));
   const html = await view(w, null, NOW + 14 * DAY);
   assert.match(html, /Is daily\.example\.com useful\?.*It brought nothing since .*Without an answer it stays\./s);
-  assert.ok(html.indexOf("useful?") < html.indexOf("Paste a link"), "at the top");
+  assert.ok(html.indexOf("useful?") < html.indexOf('name="message"'), "at the top");
   await w.change(id, "keep_source", { place: "1" });
   assert.ok(!(await view(w, null, NOW + 20 * DAY)).includes("useful?"));
   const v = pickWorld();

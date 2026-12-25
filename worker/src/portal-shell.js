@@ -1111,6 +1111,10 @@ export const ASK_STYLE = `.ask{max-width:760px}.ask form:not(.gp){display:grid;g
 .ask .ans{padding:14px 16px;border-radius:14px;border:1px solid var(--line2);background:rgba(255,255,255,.03);margin:0 0 14px}.ask .ans b{display:block;font-size:16px;color:var(--text);margin:0 0 3px;overflow-wrap:anywhere}.ask .ans p{margin:0;color:var(--text2);font-size:14px;overflow-wrap:anywhere}
 .ask .ans.me{border-color:rgba(232,199,123,.35);background:rgba(232,199,123,.06)}.ask .ans form{margin:14px 0 0}
 .ask summary u{color:#A9C8FF;text-underline-offset:3px}.ask .small>summary{gap:0 5px;flex-wrap:wrap}.ask .ans summary,.ask .small>summary{min-height:44px;list-style:none;display:flex;align-items:center;cursor:pointer;font-size:13.5px;font-weight:600;color:var(--text2)}.ask .ans details[open]>label{margin-bottom:12px}.ask h2{margin:26px 0 10px}
+.ask .msg{border:1px solid var(--line2);border-radius:18px;background:rgba(0,0,0,.25)}.ask .msg:focus-within{border-color:rgba(232,199,123,.5)}.ask .msg>label{padding:12px 16px 0;gap:2px}.ask .msg>label textarea{min-height:130px;padding:6px 0 8px;border:0;border-radius:0;background:none;outline:none}
+.ask .plus>summary{min-height:44px;margin:0 16px;list-style:none;display:flex;align-items:center;gap:10px;cursor:pointer;font-size:13.5px;font-weight:600;color:var(--text2)}.ask .plus>summary::-webkit-details-marker{display:none}.ask .plus .pl{display:grid;place-items:center;flex:none;width:32px;height:32px;border-radius:50%;border:1px solid var(--line2);font-size:20px;font-weight:400;line-height:1;color:var(--text)}.ask .plus[open] .pl{transform:rotate(45deg)}.ask .more-in{display:grid;gap:14px;padding:8px 16px 14px}
+.ask .msg .grade{margin-top:8px;padding:14px 16px;border-top:1px solid var(--line)}.ask .msg .gpi{padding:0;border:0;background:none}
+.ask .sent{width:fit-content;max-width:min(88%,600px);margin:0 0 14px auto;padding:11px 16px;border-radius:18px 18px 5px 18px;border:1px solid var(--line2);background:rgba(255,255,255,.07);overflow-wrap:anywhere}.ask .sent p{margin:0;white-space:pre-wrap;font-size:14.5px;color:var(--text)}.ask .sent a{color:#A9C8FF;text-underline-offset:3px}.ask .sent small{display:block;margin-top:4px;font-size:12.5px;color:var(--text3)}
 .ask .btns{gap:8px;margin:10px 0 0}.ask>.btns{margin:0 0 22px}.ask .btns form{margin:0}.ask .btns form .go{min-height:44px;padding:0 22px;border:0;border-radius:12px;background:var(--red-fill);color:#fff;font-weight:700}.ask .pill{display:inline-flex;align-items:center;justify-content:center;min-height:40px;padding:0 16px;border-radius:999px;border:1px solid var(--line2);background:rgba(255,255,255,.04);color:var(--text);font:inherit;font-size:13px;font-weight:600;text-decoration:none;cursor:pointer;list-style:none}
 .ask .pill:hover{background:rgba(255,255,255,.08)}.ask .pill::-webkit-details-marker{display:none}.ask .btns details[open]{flex:1 0 100%;min-width:0}.ask .btns details[open]>.pill{border-color:var(--red)}.ask .btns details[open]>form{margin:12px 0 6px}
 .ask .panel{padding:2px 18px;border-radius:18px;border:1px solid var(--line);background:var(--card);margin:0 0 12px}.ask .lines{list-style:none;margin:0;padding:0}.ask .lines>li{display:grid;grid-template-columns:76px minmax(0,1fr);gap:4px 14px;align-items:baseline;padding:13px 0;border-top:1px solid var(--line)}.ask .lines>li:first-child{border-top:0}
@@ -1119,18 +1123,56 @@ export const ASK_STYLE = `.ask{max-width:760px}.ask form:not(.gp){display:grid;g
 .ask .no{min-width:20px;font-weight:700;color:var(--text3);font-size:12.5px;white-space:nowrap}.ask .t{overflow-wrap:anywhere;font-size:14.5px;color:var(--text)}.ask .s{font-size:12.5px;font-weight:700;color:var(--text2);white-space:nowrap}.ask .s.me{color:var(--gold)}.ask .d{grid-column:2/-1;font-size:12.5px;color:var(--text3);overflow-wrap:anywhere}
 @media (max-width:899px){.ask form:not(.gp) .go{width:100%}.ask .lines>li{grid-template-columns:minmax(0,1fr)}.ask .panel{padding:2px 14px;border-radius:16px}.ask .reqs a{grid-template-columns:auto minmax(0,1fr)}.ask .s{grid-column:2}}
 `;
+// The grade a message states in words ("I would rate this 87", "grade: 87", "87/100"), or null: none, or two that differ. Kept as source
+// text like SCALE_JS. A number counts only after such words, or before "/100", and only when what follows it cannot make it money, a
+// percentage, a date, a count, a range or a limit ("above 80", "80 or more"); what is unclear is left to the reader. The words are only
+// ever read here, on the page: the reader sees the number on the scale before Send, and the server takes the grade from its own field.
+export const GRADE_WORDS_JS = String.raw`function gradeInWords(message) {
+    var ABOUT = "(?:(?:about|around|roughly|maybe|probably|perhaps|solid|strong|an?|as|at)\\s+){0,3}$";
+    var THIS = "\\s+(?:it|th(?:is|at|e))(?:\\s+(?:one|article|story|news|piece|item|link))?\\s*[:,]?\\s+";
+    var SAID = [
+      new RegExp("\\b(?:rate|grade|score|mark|rank|give|giving|put)" + THIS + ABOUT, "i"),
+      new RegExp("\\bI(?:['’]d|\\s+would)\\s+(?:say|go(?:\\s+with)?)\\s+" + ABOUT, "i"),
+      new RegExp("(?:(?:^|[\\n.,;:!?()–—-])\\s*|\\b(?:my|the|and|give|deserves|worth|it|this)\\s+)(?:an?\\s+|my\\s+)?(?:overall\\s+)?(?:grade|score|rating)\\s*(?:(?:is|of|would\\s+be|should\\s+be|:|=|-|–|—)\\s*){0,2}" + ABOUT, "i")
+    ];
+    var LIMIT = /(?:\b(?:above|over|below|under|least|most|than|beyond|past|nearly|almost|to|from|until|minimum|maximum|min|max|not|usd|eur|gbp)|[$€£¥])\s+(?:an?\s+)?$/i;
+    var RANGE = /\d\s*(?:[-–—:\/]|to|or|and|through)\s*$/i;
+    var NEXT = /^(?:\s*$|[.,;:!?)"”'’]+(?:\s|$)|[^\S\n]*\n|\s+[-–—]\s+(?!\d)|\s+(?:because|since|as|given|due|for|but|and|so|if|on|when|while|with|though|although|please|thanks|overall|here|it|this|that|in\s+my)\b)/i;
+    var MORE = /^[^\S\n]*[,;(]?[^\S\n]*(?:(?:and|or|maybe|perhaps|even|an?|[-–—])\s+)*(?:(?:up|above|over|higher|more|below|under|lower|less|plus|minimum|maximum|min|max|at\s+(?:least|most))\b|\d)/i;
+    // An address is no words: a part of one that looks like a grade is not read.
+    var text = message.split(/(\s+)/).map(function (w) { return /:\/\/|^www\.|[a-z0-9]\.[a-z]{2,}\//i.test(w) ? " " : w; }).join("");
+    var number = /\d+/g, found = null, m;
+    while ((m = number.exec(text))) {
+      var before = text.slice(Math.max(0, m.index - 80), m.index), after = text.slice(m.index + m[0].length, m.index + 60);
+      if (!/^(?:[1-9]\d?|100)$/.test(m[0]) || /[^\s(:="“'‘]$/.test(before) || RANGE.test(before) || LIMIT.test(before)) continue;
+      var hundred = /^\s*(?:\/|out\s+of\b)\s*100(?!\d)/i.exec(after);
+      if (hundred) after = after.slice(hundred[0].length);
+      if (!NEXT.test(after) || MORE.test(after)) continue;
+      var said = Boolean(hundred);
+      SAID.forEach(function (r) { var x = r.exec(before); if (x && !/(?:\bnot|\bnever|n['’]t)\s+$/i.test(before.slice(0, x.index))) said = true; });
+      if (!said) continue;
+      if (found !== null && found !== Number(m[0])) return null;
+      found = Number(m[0]);
+    }
+    return found;
+  }`;
 // The grade is given on the card's own scale (SCALE_JS). The number box of the page without script stays the form's field, out of
 // sight, so the browser itself brings a grade back with the rest of the form (also after its back button: pageshow). The scale
 // begins without a grade, and then a new article sends no grade at all; a change of a request does send the empty box, because
 // that is how a grade is taken off.
+// On the form with the message, a grade that the message states (GRADE_WORDS_JS) stands on the scale while the reader has not touched it;
+// after a touch, Clear included, the words change nothing. A form that comes back filled (refused, or the browser's back button) counts
+// as touched when its grade is not the one in its words.
 // A chosen PDF that is too large never leaves the device: the reason stands under its box, which is empty again. Without
 // script the server says the same, with everything typed still there (ask-send.js readFile).
 export const ASK_SCRIPT = `
 (function () {
   ${SCALE_JS}
+  ${GRADE_WORDS_JS}
   var S = gradeScale(document, ${ZONE_DATA}, window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
   document.querySelectorAll(".grade").forEach(function (g) {
     var box = g.querySelector(".num"), num = box.querySelector("input"), clear = g.querySelector(".clr"), range;
+    var message = num.form.elements.message, touched = false, filling = false;
     box.hidden = true;
     g.querySelector(".scale").hidden = false;
     var s = S.scale({ root: g, sl: g.querySelector(".sl"), label: "Your grade, 1 to 100", empty: "Slide to grade", claude: null, change: function (v, r) {
@@ -1140,15 +1182,24 @@ export const ASK_SCRIPT = `
       r.setAttribute("aria-valuetext", v === null ? "No grade yet" : v + ", " + S.zoneOf(v)[3]);
       g.classList.toggle("none", v === null);
       clear.hidden = v === null;
+      if (!filling) touched = true;
     } });
-    var sync = function () { var v = Number(num.value); s.set(v >= 1 && v <= 100 && v % 1 === 0 ? v : null); };
+    var fill = function (v) { filling = true; s.set(v); filling = false; };
+    var sync = function () {
+      var v = Number(num.value); v = v >= 1 && v <= 100 && v % 1 === 0 ? v : null;
+      touched = Boolean(message) && v !== gradeInWords(message.value);
+      fill(v);
+    };
+    if (message) message.addEventListener("input", function () { var v = touched ? null : gradeInWords(message.value); if (!touched && v !== s.get()) fill(v); });
     clear.addEventListener("click", function () { s.set(null); range.focus(); });
     sync();
+    range.addEventListener("click", function () { touched = true; });
     window.addEventListener("pageshow", sync);
     num.form.addEventListener("formdata", function (e) { if (s.get() === null && !num.form.elements.request_id) e.formData.delete("want_score"); });
   });
-  // A PDF that the browser brought back with the form is not left behind a closed fold.
+  // A PDF or a text that the browser brought back with the form is not left behind a closed fold.
   window.addEventListener("pageshow", function () {
+    document.querySelectorAll(".plus textarea").forEach(function (t) { if (t.value) t.closest("details").open = true; });
     document.querySelectorAll("details input[type=file]").forEach(function (f) { if (f.files.length) f.closest("details").open = true; });
   });
   document.addEventListener("change", function (e) {

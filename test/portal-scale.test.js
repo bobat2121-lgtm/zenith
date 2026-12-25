@@ -6,11 +6,13 @@
 //   SC-4  a grade that is there (on file, refused, or brought back by the browser) is where it starts
 //   SC-5  the scale without marks on the form, and with Claude's mark on a card
 //   SC-6  no grade from another button of the mouse, nor from a touch the system takes away
+//   SC-7  a grade stated in the message: which words give one, and which numbers never do
+//   SC-8  it stands on the scale while the reader has not touched it, and follows the words; after a touch or Clear it does not
 import test from "node:test";
 import assert from "node:assert/strict";
 import { hookJsonImports } from "./helpers/worker-env.js";
 hookJsonImports();
-const { SCALE_JS, ASK_SCRIPT, ASK_STYLE, page } = await import("../worker/src/portal-shell.js");
+const { SCALE_JS, GRADE_WORDS_JS, ASK_SCRIPT, ASK_STYLE, page } = await import("../worker/src/portal-shell.js");
 const { ZONES, BARE_SCALE } = await import("../worker/src/portal-html.js");
 
 class El {
@@ -27,18 +29,20 @@ class El {
   focus() { this.focused = true; }
 }
 // The form with its grade, as ASK_SCRIPT finds it. value: what the number box holds; change: a change of a sent article.
-function form({ value = "", change = false } = {}) {
+function form({ value = "", change = false, message } = {}) {
   const window = new El(), document = new El(), grade = new El(), num = new El("input"), box = new El("label"), f = new El("form");
   document.createElement = (t) => new El(t);
   document.querySelectorAll = (s) => (s === ".grade" ? [grade] : []);
   box.parts = { input: num };
   num.value = value; num.form = f; f.elements = change ? { request_id: {} } : {};
+  const words = message === undefined ? null : new El("textarea");
+  if (words) { words.value = message; f.elements.message = words; }
   grade.className = "grade";
   grade.parts = Object.fromEntries([".num", ".clr", ".scale", ".sl", ".ro .v", ".zone", ".mean", ".step", ".dn", ".up"].map((s) => [s, new El()]));
   grade.parts[".num"] = box; grade.parts[".scale"].hidden = grade.parts[".step"].hidden = true;
   new Function("document", "window", ASK_SCRIPT)(document, window);
   const p = grade.parts, range = p[".sl"].kids.at(-1);
-  return { window, grade, num, box, p, range,
+  return { window, grade, num, box, p, range, words, type(t) { words.value = t; words.fire("input"); },
     get v() { return p[".ro .v"].textContent; },
     say: () => [p[".ro .v"].textContent, p[".zone"].textContent, p[".mean"].textContent, range.attrs["aria-valuetext"], num.value],
     // A finger or a mouse: the browser moves the range first (an input event only when that changes it), then lets go.
@@ -127,4 +131,45 @@ test("SC-6: what is no touch", () => {
   // One that had moved the thumb keeps the number that is shown.
   const m = form(); m.down({ button: 0 }); m.key(80); m.window.fire("pointercancel"); m.window.fire("pointerup");
   assert.deepEqual([m.v, m.sent()], ["80", ["80"]]);
+});
+
+test("SC-7: a grade in words", () => {
+  const f = new Function(`return (${GRADE_WORDS_JS})`)();
+  for (const s of ["I would rate this 87", "I'd give it an 87", "I’d give it an 87.", "grade: 87", "Grade 87", "GRADE:87", "87/100", "87 / 100.", "(87/100)", "87 out of 100", "My grade is 87", "my score would be about 87", "I'd say 87", "I'd give it a grade of 87",
+    "It matters. I would rate this article 87 because it is new.", "First order of 40 robots for $12 million.\n\nGrade: 87", "I would rate this 87, a first.", "I would rate this 87.\n400 robots ordered", "I would rate this\n87", "I’d rate this 87 - a new buyer",
+    "https://example.com/a/40/100 port order. I'd grade it at 87", "Rate this https://example.com/news/12 87", "87/100 and again 87/100", "not huge but I would rate this 87"]) assert.equal(f(s), 87, s);
+  assert.deepEqual([f("grade: 1"), f("grade: 100"), f("100/100")], [1, 100, 100]);
+  for (const s of ["", "87", "87 robots", "87% growth", "$87 a share", "It matters",
+    // money, percent, counts, dates, other sizes of number
+    "I would rate this 87%", "I'd give it 87 percent", "I'd give it $87", "I'd give it $ 87", "I'd give it 87 million", "I'd give it 87 robots", "grade 80 steel for 40 ships", "80/100 robots", "80 out of 100 robots", "€ 87/100", "USD 87/100", "rates rose 87 bps",
+    "June 24, 2026", "24/12/2026", "24/12", "I would rate this June 24", "Grade: 24 June", "I'd rate this 2026", "87/1000", "187/100", "grade: 101", "grade: 0", "grade: 87.5", "grade: 87,000", "grade: 87k", "grade: 87th", "9/10",
+    // a range, a limit, two candidates
+    "grade: 87-90", "grade: 80 to 87", "I'd rate this 80–87", "80 - 87/100", "between 80 and 87/100", "grade: 80 or 85", "I'd rate this 80, maybe 85", "I would rate this above 80", "I would rate this at least 80", "above 80/100", "less than 87/100", "80/100 or more", "I would rate this 80 or higher",
+    "I would rate this 80+", "I'd give it up to 87", "I'd rate this 60. My grade: 87", "I'd rate it 80, the other one 90/100.",
+    // another's grade, a denial, a part of an address
+    "Zenith's grade is 40", "Its rating of 87 is new", "I would not rate this 87", "I wouldn’t rate this 87", "https://example.com/87/100", "example.com/a/87/100", "www.example.com/rate-this-87"]) assert.equal(f(s), null, s);
+  const t = Date.now();
+  for (const s of ["a".repeat(3e5), "9".repeat(3e5), "grade ".repeat(5e4), " ".repeat(3e5), "a.".repeat(1.5e5), "1 ".repeat(1e5)]) f(s);
+  assert.ok(Date.now() - t < 5000, "a long paste does not hold the page");
+});
+
+test("SC-8: the message fills the scale", () => {
+  const s = form({ message: "" });
+  assert.deepEqual([s.say(), s.sent()], [EMPTY, []]);
+  s.type("First port order. I would rate this 87");
+  assert.deepEqual([s.say(), s.p[".clr"].hidden, s.sent()], [["87", "Digest", "70-89 · Important information", "87, Digest", "87"], false, ["87"]]);
+  s.type("First port order. I would rate this 82"); assert.equal(s.v, "82", "it follows the words");
+  s.type("First port order. I would rate this 82%"); assert.deepEqual([s.say(), s.sent()], [EMPTY, []], "and goes with them");
+  s.type("grade: 87"); s.tap(".clr"); s.type("grade: 87, a first");
+  assert.deepEqual([s.say(), s.sent()], [EMPTY, []], "Clear stays");
+  for (const touch of [(x) => x.press(60), (x) => x.key(60), (x) => x.tap(".up"), (x) => x.range.fire("click")]) {
+    const m = form({ message: "" }); m.type("grade: 87"); touch(m); const v = m.v; m.type("grade: 40"); assert.equal(m.v, v, "a touch counts");
+  }
+  // Back after a refusal, or by the browser's button: the same grade follows its words, another one or none stands as it was left.
+  const same = form({ message: "grade: 87", value: "87" }); same.type("grade: 40"); assert.equal(same.v, "40");
+  const own = form({ message: "grade: 87", value: "60" }); own.type("grade: 40"); assert.equal(own.v, "60");
+  const none = form({ message: "grade: 87" }); assert.deepEqual(none.say(), EMPTY); none.type("grade: 40"); assert.deepEqual(none.say(), EMPTY);
+  const back = form({ message: "" }); back.words.value = "grade: 87"; back.num.value = "87"; back.window.fire("pageshow"); assert.equal(back.v, "87"); back.type("grade: 40"); assert.equal(back.v, "40");
+  // A change of a sent article has no message: its words fill nothing.
+  assert.equal(form({ value: "82", change: true }).v, "82");
 });
