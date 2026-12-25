@@ -5,6 +5,7 @@
 //   portal-look-dots.js   the quiet ground behind the page
 //   portal-look-cards.js  the story cards, the opened story and its grade scale
 //   portal-look-top.js    Next up, Earnings, the group lines and the laptop's right rail
+//   portal-look-ring.js   the ring round a logo, in the logo's own colours, and which logo a company's name finds
 //   portal-look-add.js    Add news, Phone alerts, More and the foot that signs out
 // Each part has its style and its script text, so it can be built without touching this file.
 import { html, raw } from "./portal-html.js";
@@ -13,6 +14,7 @@ import { lookOn } from "./look-mode.js";
 import { BASE_STYLE, LOOK_BG } from "./portal-look-base.js";
 import { DOTS_JS } from "./portal-look-dots.js";
 import { CARDS_STYLE, CARDS_JS } from "./portal-look-cards.js";
+import { RING_STYLE, RING_JS } from "./portal-look-ring.js";
 import { TOP_STYLE, EARN_LOOK_STYLE, TOP_JS } from "./portal-look-top.js";
 import { MORE_STYLE, MORE_JS, ADD_STYLE, ADD_JS, moreMenu, accountFoot } from "./portal-look-add.js";
 
@@ -30,10 +32,10 @@ export const COUNTS_JS = `      var all = nd.querySelector(".modes [aria-current
       sums();
       if (all && mode && !mode.querySelector("i")) mode.appendChild(D.adoptNode(all));
 `;
-const LOOK_STYLE = BASE_STYLE + CARDS_STYLE + TOP_STYLE + MORE_STYLE;
+const LOOK_STYLE = BASE_STYLE + CARDS_STYLE + TOP_STYLE + RING_STYLE + MORE_STYLE;
 // One function, in this order: the page's own parts first (portal-shell.js PAGE_JS), then each part of the look.
 const ADD_SCRIPT = ADD_JS;
-const LOOK_SCRIPT = PAGE_JS.open + PAGE_JS.grade + PAGE_JS.logos + PAGE_JS.nextup + PAGE_JS.tabs + PAGE_JS.pager + COUNTS_JS + PAGE_JS.pagerEnd + EDGE_JS + MORE_JS + CARDS_JS + TOP_JS + DOTS_JS + PAGE_JS.close;
+const LOOK_SCRIPT = PAGE_JS.open + PAGE_JS.grade + PAGE_JS.logos + RING_JS + PAGE_JS.nextup + PAGE_JS.tabs + PAGE_JS.pager + COUNTS_JS + PAGE_JS.pagerEnd + EDGE_JS + MORE_JS + CARDS_JS + TOP_JS + DOTS_JS + PAGE_JS.close;
 // A page with no places (sign in, a message, an error) needs only the ground.
 const BARE_SCRIPT = `
 (function () {

@@ -10,6 +10,7 @@
 // The headline is the only link to the article on a card. The arrow, or a tap on the card, opens the grade scale.
 import { html, itemCard, zoneFor } from "./portal-html.js";
 import { figures } from "./portal-look-figures.js";
+import { logoTries } from "./portal-look-ring.js";
 
 const CHEVRON = html`<svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M1.5 4 6 8.5 10.5 4"/></svg>`;
 export const ARROW = html`<svg viewBox="0 0 13 10" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M0 5h11M7.5 1 11.5 5l-4 4"/></svg>`;
@@ -43,7 +44,7 @@ export function lookCard(row, { copies = "", under = "", idPrefix = "", ...optio
     const when = Number.isFinite(age) ? html`${c.src ? ", " : ""}<span${age < HOUR ? html` class="new"` : ""}>${ageWords(age)}</span>` : "";
     const line = row.card_line || row.why;
     return html`<article class="card${c.aux ? " aux" : ""}" id="${idPrefix}${c.aux ? "a" : "i"}${c.itemId}"><div class="ic z-${own ? own.band : c.bandCls}${graded ? " graded" : ""}">
-<div class="ct"><div class="av">${c.picture}</div><div class="who"><div class="name"><b>${c.name || "(unnamed)"}</b>${
+<div class="ct"><div class="av"${logoTries(c.name, { ticker: c.aux ? "" : c.shownTicker, picture: c.picture })}>${c.picture}</div><div class="who"><div class="name"><b>${c.name || "(unnamed)"}</b>${
   c.chip ? html` <span class="tk">${c.chip}</span>` : c.tHref ? html` <a class="tk" href="${c.tHref}">${c.shownTicker}</a>` : c.shownTicker ? html` <span class="tk">${c.shownTicker}</span>` : ""}</div>
 <div class="src">${c.src}${when}</div></div>
 <div class="score"><span class="n">${graded ? c.ownerScore : c.score === null ? "" : c.score}</span><span class="b"><span class="w">${own ? own.label : c.bandWord}</span>${KNOB}</span><span class="you" hidden>${c.you}</span></div></div>
@@ -76,6 +77,14 @@ export const CARDS_STYLE = `
 .ct .who{flex:1}.ct .name{display:block;line-height:1.3}.ct .name b,.ct .src{white-space:normal;overflow-wrap:anywhere}.ct .tk{position:relative}.ct a.tk::before{content:"";position:absolute;inset:-13px -8px}.src .new{color:var(--ember);font-weight:600}.src span{white-space:nowrap}
 .ct .score{flex:none;display:flex;flex-direction:column;align-items:flex-end;margin-top:-3px;color:var(--zc);text-align:right}
 .score .n{font:var(--nw) var(--ns)/.86 var(--f-head);letter-spacing:-.04em;margin-right:-.02em;padding-top:2px;font-variant-numeric:tabular-nums lining-nums}.score .n:empty{display:none}
+/* the grade's colour: a soft wash from the score's corner, and the number light to deep. A Reject, a duplicate and the rest have the
+   number's flat colour and no wash. It follows the class of the grade, so also a grade given on the page */
+.ic{--n1:var(--zc);--n2:var(--zc)}.ic.z-lead{--n1:var(--lead-n1);--n2:var(--lead-n2)}.ic.z-digest{--n1:var(--digest-n1);--n2:var(--digest-n2)}.ic.z-borderline{--n1:var(--border-n1);--n2:var(--border-n2)}
+.score .n{background:linear-gradient(180deg,var(--n1) 15%,var(--n2) 92%);-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent}
+.card:has(>.ic.z-lead){--w1:var(--lead-w1);--w2:var(--lead-w2)}.card:has(>.ic.z-digest){--w1:var(--digest-w1);--w2:var(--digest-w2)}.card:has(>.ic.z-borderline){--w1:var(--border-w1);--w2:var(--border-w2)}
+.card:has(>.ic:is(.z-lead,.z-digest,.z-borderline)){background:radial-gradient(68% 165px at 100% 0,var(--w1),var(--w2) 45%,transparent 100%),var(--card)}
+/* a Lead's fine gold edge, brightest at the score's corner */
+.card:has(>.ic.z-lead)::before{content:"";position:absolute;inset:0;border-radius:inherit;padding:1px;pointer-events:none;background:linear-gradient(245deg,var(--edge-1),var(--edge-2) 34%,var(--edge-3) 66%,transparent);-webkit-mask:linear-gradient(var(--on-logo) 0 0) content-box exclude,linear-gradient(var(--on-logo) 0 0);mask:linear-gradient(var(--on-logo) 0 0) content-box exclude,linear-gradient(var(--on-logo) 0 0)}
 .score .b{display:flex;align-items:center;gap:5px;margin-top:3px;font-size:12.5px;line-height:1.25;font-weight:600;white-space:nowrap}.score .b svg{width:15px;height:8px;opacity:.75}
 .card .ic .hl{margin:7px 0 0;font:var(--hw) var(--hs)/1.17 var(--f-head);letter-spacing:-.011em;text-wrap:balance}
 .ic>.why{line-height:1.42;letter-spacing:-.004em}
@@ -90,6 +99,11 @@ export const CARDS_STYLE = `
 .dups,.copies{color:var(--text2);font-size:13px}.foot :is(.dups,.copies)>summary{position:relative;display:inline;min-height:0;font-weight:400;color:var(--text2)}.foot :is(.dups,.copies)>summary::before{content:"";position:absolute;inset:-13px -8px}.foot :is(.dups,.copies)>summary:hover{color:var(--text);text-decoration:underline;text-decoration-color:var(--under);text-underline-offset:3px}.foot :is(.dups,.copies)>summary::after{display:none}
 .foot :is(.dups,.copies)[open]{flex:1 0 100%;margin-right:-40px}.foot:has(>[open])~.gbtn{bottom:auto;top:-6px}
 .dups ul,.copies ul{list-style:none;margin:5px 0 4px;padding:0}.col .dups li,.col .copies li{margin:0;padding:8px 0;border-top:1px solid var(--line);font-size:13.5px;line-height:1.42;color:var(--text3)}.dups li a,.copies li a{position:relative;padding:8px 0;color:var(--body)}.dups .meta,.copies .meta{margin:0 0 4px}
+/* a duplicate is short until it is opened: the top row and the headline as ever; the note (or its line), the dated line and
+   the tags wait. The arrow stands at the card's corner, beside the headline. Without script the whole card shows. A grade of the
+   reader's gives it that grade's class, so it is a card like the others */
+.js .card:has(>.ic.z-duplicate:not(.open)){padding-bottom:13px}.js .ic.z-duplicate:not(.open)>:is(.why,.both,.meta),.js .ic.z-duplicate:not(.open) :is(.wt,.foot){display:none}
+.js .card .ic.z-duplicate:not(.open)>.hl{padding-right:34px}.js .ic.z-duplicate:not(.open)>.btm{position:static;margin:0}.js .ic.z-duplicate:not(.open) .gbtn{right:0;bottom:0}
 /* the opened story: today's scale, part for part. --zc is the zone's colour */
 .js .gp{display:grid;grid-template-rows:0fr;transition:grid-template-rows .36s var(--ease)}.js .ic.open .gp{grid-template-rows:1fr}
 .js .gp>.gpi{overflow:hidden;min-height:0;visibility:hidden;padding-top:0;padding-bottom:0;transition:visibility .36s,padding .36s var(--ease)}.js .ic.open .gp>.gpi{visibility:visible;padding:14px 12px 12px}.js .ic.open .gp{margin-top:3px}
@@ -129,6 +143,7 @@ export const CARDS_STYLE = `
 .ct{gap:12px;min-height:38px;padding-right:110px}.ct .score{position:absolute;right:0;top:2px;margin-top:-3px}.name b{font-size:15.5px}.ct .src{font-size:13.5px}.ct .tk{font-size:13.5px}
 .card .ic .hl{margin-top:9px;padding-right:104px;line-height:1.16}.ic>.why{max-width:46em;font-size:15.5px;line-height:1.46}
 .btm{display:flex;flex-wrap:wrap;align-items:center;gap:0 18px;margin-top:7px}.wt{margin:0;font-size:13.5px}.foot{flex:1;min-width:min(100%,240px);min-height:36px;margin:0;font-size:13.5px}.gbtn{right:-20px}
+.js .card:has(>.ic.z-duplicate:not(.open)){padding-bottom:16px}.js .card .ic.z-duplicate:not(.open)>.hl{padding-right:104px}.js .ic.z-duplicate:not(.open) .gbtn{right:-20px;bottom:-13px}
 .js .ic.open .gp>.gpi{padding:16px 16px 14px}.ro .v{font-size:36px}.delta{margin-left:auto}.mean,.gdir,.gdir[hidden]{display:inline-block!important}.mean{margin:8px 14px 0 0}.gdir{font-size:13px}.sl.on{margin-top:14px}.sl .zn{letter-spacing:.09em}.act .go{flex:none;margin-left:auto}
 .shut{margin-bottom:-2px}.dups{font-size:13.5px}.second>.dups{margin-bottom:12px;padding:4px 22px}
 }

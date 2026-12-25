@@ -1,22 +1,31 @@
 // The newer look (switch LOOK, look-mode.js): its colours and the base style every page inherits. Warm grey-black, flat
-// surfaces and one thin border; no glow, no gradient card. Every colour of the look is a named variable in COLORS and is
-// written nowhere else (test/portal-look.test.js reads the other files for a literal one).
+// surfaces and one thin border; a colour only where it says something (a grade, a kind of date, results).
+// Every colour of the look is a named variable in COLORS and is written nowhere else (test/portal-look.test.js reads the other files for a literal one).
 //   surfaces  --bg the page, --card, --raised (a control on the page), --inset (a box inside a card), --field, --hover
 //   lines     --line round a card and between rows, --line2 round a control, --under a quiet underline
 //   words     --text titles and figures, --body long text, --text2 second line, --text3 quiet notes
 //   red       --red an action, --red-hi under the pointer, --red-off not ready yet, --on-red(-off) the words on it, --red-text
 //   ember     --ember new within the hour, due today, and the mark of the current tab; nothing else
-//   grades    --c-lead --c-digest --c-border --c-reject --c-data --c-wait, as the zones; .z-* sets --zc from them
-//   chosen    --sel and --on-sel a chosen filter or a special date
+//   grades    --c-lead --c-digest --c-border --c-reject --c-data --c-wait, as the zones; .z-* sets --zc from them. A story card
+//             takes its grade's colour: --*-n1 to --*-n2 the number, light to deep, --*-w1 to --*-w2 the wash from its corner,
+//             --edge-1 to --edge-3 a Lead's fine edge
+//   gold      --gold earnings and investor days in Next up; --sky talks, conferences and meetings there; --teal earnings cards
+//   chosen    --sel and --on-sel a chosen filter; --go-1 to --go-3 the chosen list, For You or Latest
+//   ring      --ag-1 and --ag-2 the ring round a logo that has no colour of its own (portal-look-ring.js reads the others)
 import { FONT_CSS } from "./portal-icons.generated.js";
 
 export const LOOK_BG = "#181716"; // the same colour as --bg, for the phone's status bar
 export const COLORS = `:root{--bg:${LOOK_BG};--card:#222120;--raised:#2b2a29;--inset:#1c1b1a;--field:#181716;--hover:#302f2e;
 --line:#2e2d2c;--line2:#464442;--under:#6e6b68;--text:#e0deda;--body:#d0ceca;--text2:#afada9;--text3:#9c9a96;
 --red:#c43a32;--red-hi:#cc433b;--red-off:#432a27;--on-red:#f8f4f2;--on-red-off:#b39f9b;--red-text:#e39a91;--ember:#e0915a;
---c-lead:#d8ba7e;--c-digest:#9ab3da;--c-border:#b9b6b0;--c-reject:#969490;--c-data:#cb9d8c;--c-wait:#9c9a96;--good:#a9c7a4;
+--c-lead:#efc266;--c-digest:#83b4f7;--c-border:#a8c4b2;--c-reject:#a19c98;--c-data:#cb9d8c;--c-wait:#9c9a96;--good:#a9c7a4;
 --sel:#c6c4c0;--on-sel:#222120;--focus:#e0deda;--scrim:rgba(12,12,11,.66);--logo-line:rgba(224,223,219,.14);
 --sun:#000;--sun-line:#fff3dc;--sun-in:#ffe9c8;--sun-out:#ffdca0;--dot:#d9d3ca;--dot-red:#d5493d;
+--lead-n1:#f6dda6;--lead-n2:#e2ae58;--lead-w1:rgba(226,172,78,.2);--lead-w2:rgba(226,172,78,.072);--edge-1:rgba(240,198,112,.62);--edge-2:rgba(232,186,98,.26);--edge-3:rgba(232,186,98,.07);
+--digest-n1:#b9d7ff;--digest-n2:#669ff0;--digest-w1:rgba(84,146,240,.25);--digest-w2:rgba(84,146,240,.09);--border-n1:#c6dccd;--border-n2:#93b5a0;--border-w1:rgba(130,180,150,.13);--border-w2:rgba(130,180,150,.045);
+--gold:#e8c77b;--gold-line:rgba(232,199,123,.55);--gold-soft:rgba(232,199,123,.13);--on-gold:#241c08;--on-gold-2:#4a3a14;--sky:#a5c8f5;--sky-soft:rgba(110,165,240,.15);--sky-line:rgba(130,178,245,.42);
+--teal:#8fe0cd;--teal-soft:rgba(95,205,182,.17);--teal-off:rgba(95,205,182,.09);--teal-line:rgba(95,205,182,.5);--teal-wash:rgba(70,190,165,.095);--teal-1:rgba(95,205,182,.75);--teal-2:rgba(95,205,182,.12);
+--go-1:#c02c33;--go-2:#c2452a;--go-3:#de6c30;--ag-1:#96938e;--ag-2:#e0deda;
 --on-logo:#fff;--logo-light:#f4f6fa;--logo-dark:#17191d;--logo-self:#fff;
 --t0:#1f4f8f;--t1:#6b2e7a;--t2:#8a3b1e;--t3:#1e6b5c;--t4:#5a4a9e;--t5:#9a2f45;--t6:#2f5e8a;--t7:#6a5212;--t8:#3b6b1f;--t9:#4a4f63}
 `;
@@ -61,7 +70,7 @@ h1{font:680 33px/38px var(--f-head);letter-spacing:-.026em;margin:2px 14px 0;pad
 .modes::after{content:"";position:absolute;inset:5px var(--gut) 9px;border-radius:13px;background:var(--raised);box-shadow:inset 0 0 0 1px var(--line2);z-index:-1}
 .modes a{position:relative;display:flex;align-items:center;justify-content:center;gap:7px;margin:4px 0;border-radius:9.5px;font:640 17px/1 var(--f-head);letter-spacing:-.006em;color:var(--text2);text-decoration:none;white-space:nowrap;transition:color .18s,background .18s}
 .modes a::after{content:"";position:absolute;inset:-4px 0}.modes a:first-child{margin-left:4px}.modes a:last-child{margin-right:4px}
-.modes a:hover{color:var(--text)}.modes a[aria-current]{color:var(--on-red);font-weight:700;background:var(--red)}
+.modes a:hover{color:var(--text)}.modes a[aria-current]{color:var(--on-red);font-weight:700;background:linear-gradient(100deg,var(--go-1),var(--go-2) 82%,var(--go-3))}
 .modes i{margin-top:2.5px;font:500 13.5px/1 var(--f-ui);font-style:normal;font-variant-numeric:tabular-nums}
 .col{min-width:0}.rail{display:none}
 
