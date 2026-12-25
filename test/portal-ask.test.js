@@ -17,6 +17,8 @@
 //   PA-17 a second request about an added article, what a request needs after an edit, and what is not said when it is not true
 //   PA-18 on the headline only: asked of the article, not of the request
 //   PA-19 with the switches of the main Zenith no page promises what nothing does
+//   PA-20 the form: its order, one reason, the scale beside the number box; an older request keeps its second reason
+//   PA-21 ASK_EXAMPLES at file: the Learned line promises no example
 //   PA-16 the Source and Words lines, only with the search on; what stands first; the PDF check on this page only
 import test, { mock } from "node:test";
 import assert from "node:assert/strict";
@@ -212,7 +214,7 @@ test("PA-5: posts", async () => {
   const empty = await post(w, { kind: "miss", input: "", why: "A reason that was typed", want_score: "77", grade_why: "Another one" });
   assert.equal(empty.status, 400);
   assert.match(empty.text, /Paste a link or the article&#39;s text, or attach its PDF\./);
-  assert.match(empty.text, /A reason that was typed[^]*value="77"[^]*Another one/, "nothing typed is lost");
+  assert.match(empty.text, /A reason that was typed\nAnother one<[^]*value="77"/, "nothing typed is lost, a second reason from an older page neither");
   assert.match((await post(w, { kind: "miss", input: "", want_score: "777" })).text, /The grade must be a whole number from 1 to 100\.[^]*value="777"/);
   assert.equal((await get(w, "/p/api/ask")).status, 405);
   assert.equal(w.rows("SELECT COUNT(*) AS n FROM ask_requests")[0].n, 0);
@@ -323,7 +325,10 @@ test("PA-12: the form's limits", async () => {
   const big = await multi(w, "/p/api/ask", { ...typed, pdf: pdf(14 * MB) });
   assert.equal(big.status, 413);
   assert.match(big.text, /<p>This PDF is 14 MB\. The limit is 10 MB\. Paste the text or the link instead\.<\/p>/);
-  assert.match(big.text, /The first reason typed[^]*value="66"[^]*The second reason typed/);
+  assert.match(big.text, /The first reason typed\nThe second reason typed<[^]*value="66"/);
+  // The PDF's fold is closed, and open again after a PDF was refused.
+  const fold = (t) => /<details class="small"( open)?><summary><u>Attach a PDF/.exec(t)[1] ?? "";
+  assert.deepEqual([big.text, (await multi(w, "/p/api/ask", { ...typed, want_score: "0", pdf: pdf(100) })).text, (await multi(w, "/p/api/ask", typed)).text, (await get(w, "/p/ask")).text].map(fold), [" open", " open", "", ""]);
   const wrong = await multi(w, "/p/api/ask", { ...typed, want_score: "0", pdf: pdf(100) });
   assert.match(wrong.text, /from 1 to 100\. Attach the PDF again\./);
   const long = await multi(w, "/p/api/ask", { ...typed, input: "word ".repeat(40_000) + "x" });
@@ -478,9 +483,10 @@ test("PA-16: the search's lines, what stands first, and the PDF check", async ()
 
   // The script: over the limit, the box is emptied and the reason stands beside it; a second file takes the reason away.
   let change;
+  const window = { addEventListener() {} };
   const kids = [], parent = { appendChild: (x) => kids.push(x), querySelector: () => kids[0] ?? null };
-  const document = { addEventListener: (_, f) => { change = f; }, createElement: () => ({ setAttribute() {}, remove() { kids.splice(kids.indexOf(this), 1); } }) };
-  new Function("document", SHELL.ASK_SCRIPT)(document);
+  const document = { querySelectorAll: () => [], addEventListener: (_, f) => { change = f; }, createElement: () => ({ setAttribute() {}, remove() { kids.splice(kids.indexOf(this), 1); } }) };
+  new Function("document", "window", SHELL.ASK_SCRIPT)(document, window);
   const box = { type: "file", dataset: { mb: "10" }, value: "port.pdf", files: [{ size: 14 * 1024 * 1024 }], parentNode: parent };
   change({ target: box });
   assert.deepEqual([box.value, kids.map((k) => k.textContent)], ["", ["This PDF is 14 MB. The limit is 10 MB. Paste the text or the link instead."]]);
@@ -620,4 +626,42 @@ test("PA-19: the switches of the main Zenith", async () => {
   assert.doesNotMatch((await view(c, (await send(c.env, { kind: "miss", input: U })).request.id)).text, />Paste the text</);
   // In an analyst's copy the texts are read and the company requests are looked after.
   assert.match((await view(world({ COPY_ID: "a00" }))).text, /Paste its text and add the link[^]*Normally within one working day\./);
+});
+
+test("PA-20: the form", async () => {
+  const { change } = await import("./helpers/ask.js");
+  const w = world({ ASK_EXTEND: "soon" }), home = (await view(w)).text, places = ['name="input"', "Paid story?", "<u>Attach a PDF</u>", 'name="pdf"', "Why does it matter?", 'name="why"', 'name="want_score"', 'class="scale" hidden', "Keep finding news like this", "Only the article is needed.", ">Send</button>"].map((s) => home.indexOf(s));
+  assert.ok(places.every((x, i) => x > (places[i - 1] ?? -1)), JSON.stringify(places));
+  assert.doesNotMatch(home, /grade_why|Why that grade|Why do you want|vs Claude|Claude has not graded/);
+  assert.equal(home.split(">Your grade, 1 to 100<").length, 2);
+  // An older request with two reasons: both are shown, and a change of the first or of the grade leaves the second.
+  const a = await send(w.env, { kind: "miss", input: U, ticker: "TST", why: "Ports", grade_why: "A <new> buyer", want_score: "85" }, { net: story() }), id = a.request.id;
+  const old = (await view(w, id)).text;
+  assert.match(old, /name="why"[^>]*>Ports<\/textarea><\/label>\n<p class="hint">Also saved, about your grade: “A &lt;new&gt; buyer”<\/p>/);
+  assert.match(old, /name="want_score"[^>]*value="85"/);
+  assert.doesNotMatch(old, /name="grade_why"/);
+  await change(w.env, id, "edit", { why: "Harbours", want_score: "" });
+  assert.deepEqual(w.rows("SELECT why, want_score, grade_why FROM ask_requests"), [{ why: "Harbours", want_score: null, grade_why: "A <new> buyer" }]);
+});
+
+test("PA-21: grades are filed, and no example is shown", async () => {
+  const say = async (env, form, { net = story(), score, label } = {}) => {
+    const w = world({ OWNER_GRADES: "on", ASK_EXAMPLES: "file", ...env }), a = await send(w.env, { kind: "miss", input: U, ticker: "TST", ...form }, { net }), item = a.item.item_id;
+    if (score !== undefined) w.grade("coverage", item, score);
+    if (label) { w.env.DB.db.prepare("INSERT INTO feedback (item_id, ticker, label, owner_score, grade_id, created_at) VALUES (?1, 'TST', ?2, 85, (SELECT grade_id FROM items WHERE id = ?1), ?3)").run(item, label, new Date(NOW).toISOString()); w.env.DB.exec("UPDATE ask_requests SET label_id = (SELECT MAX(id) FROM feedback)"); }
+    const { text, lines } = await view(w, a.request.id, NOW + 5 * MIN);
+    assert.doesNotMatch(text, /as an example/);
+    return lines.Learned;
+  };
+  const G = { want_score: "85" }, HEAD = { ...G, input: `${STORY} ${U}` };
+  assert.equal(await say({}, {}), "You gave no grade and no reason, so there is nothing to learn from yet.");
+  assert.equal(await say({}, { why: "Ports" }), "Saved. Zenith's grader does not use it yet.");
+  assert.equal(await say({}, G), "Normally by 1:10 PM.");
+  assert.equal(await say({}, G, { score: 60 }), "Normally by 12:10 PM.");
+  assert.equal(await say({}, HEAD, { net: web({}), score: 60 }), "Saved, but not used yet. Paste the text and it counts as a correction.");
+  assert.equal(await say({ ASK_TEXT: "off" }, HEAD, { net: web({}), score: 60 }), "Saved, but not used, because Zenith's grader read only the headline.");
+  assert.equal(await say({}, G, { net: story({ published: new Date(NOW - 30 * 24 * HOUR).toISOString() }), score: 60 }), "Saved, but not used, because the article was over three weeks old.");
+  assert.equal(await say({}, G, { score: 60, label: "too_low" }), "Your 85 is used from the next grading run.");
+  assert.equal(await say({ OWNER_NUMBER: "on" }, G, { score: 83, label: "too_low" }), "Saved. Zenith's 83 is close to your 85, so there is nothing to correct.");
+  assert.equal(await say({}, G, { score: 85, label: "medium" }), "Saved. Zenith's 85 is in the same range as your 85, so there is nothing to correct.");
 });

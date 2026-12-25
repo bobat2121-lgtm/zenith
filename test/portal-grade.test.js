@@ -12,6 +12,8 @@
 //        entries only. Re-recorded again for the taller tap targets of the copies under a card (shell CSS .dups li,
 //        2026-12-03): the same entries only. Re-recorded when the label-only feedback insert named its universe_id (u1,
 //        the value the column default gave): only those INSERT texts changed; every answer, page and stored row is the same.
+//        Re-recorded when the panel's scale became one source with the Add news form's (the shell script only, SCALE_JS,
+//        2026-12-24): page digests and the two HTML "Not saved" bodies only.
 //  PG-1: switch off (unset or not exactly "on"): every recorded entry is equal; every card has the Grade panel and no
 //        label button.
 //  PG-2: itemCard with grade null and page with owner false are byte-equal to the calls without them.

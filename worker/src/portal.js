@@ -517,7 +517,7 @@ async function askPost(what, request, env, url, auth, deps, now) {
   // Refused: the same form again, with everything typed. A page cannot put a chosen file back.
   const said = String(out.error || `HTTP ${res.status}`).replace(/^./, (c) => c.toUpperCase()).replace(/([^.?!])$/, "$1.");
   const id = what === "change" && /^\d{1,15}$/.test(String(body.request_id ?? "")) ? String(body.request_id) : null;
-  return renderView("ask", request, env, url, auth, deps, now, { body, request: id, status: res.status, error: file && res.status !== 413 ? `${said} Attach the PDF again.` : said });
+  return renderView("ask", request, env, url, auth, deps, now, { body, request: id, status: res.status, pdf: file, error: file && res.status !== 413 ? `${said} Attach the PDF again.` : said });
 }
 
 // --- Views --------------------------------------------------------------------------

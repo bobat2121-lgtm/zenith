@@ -5,9 +5,10 @@ export const askOn = (env) => word(env?.ASK) === "on";
 // ASK_EXTEND: off | soon | on; anything else = off. Whether a request may ask for more news like its article. soon: the
 // request keeps the wish and nothing looks yet. Reading, the analyst's grade and the move to Coverage do not ask it.
 export const extendMode = (env) => (["soon", "on"].includes(word(env?.ASK_EXTEND)) ? word(env.ASK_EXTEND) : "off");
-// ASK_EXAMPLES: on | off; anything else = off. On: the analyst's grade on a sent article is filed as a correction once Zenith has
-// graded it (ask-file.js), and the label routes carry the sent articles and the kept rules (ask-examples.js). Off: grades and
-// reasons are saved and go nowhere, and the first tick after it goes on files them.
+// ASK_EXAMPLES: on | file | off; anything else = off. On and file: the analyst's grade on a sent article is filed as a correction once
+// Zenith has graded it (ask-file.js), the same as one given on its card. On only: the label routes also carry the sent articles and
+// the kept rules (ask-examples.js). Off: grades and reasons are saved and go nowhere, and the first tick after it leaves off files them.
+export const filesOn = (env) => ["on", "file"].includes(word(env?.ASK_EXAMPLES));
 export const examplesOn = (env) => word(env?.ASK_EXAMPLES) === "on";
 // ASK_TEXT: on | off; anything else = off. Off: no text the analyst sent, pasted or as a PDF, reaches the grader. It is kept on its
 // request, and the article is graded on its page, or on its headline when Zenith cannot read that. On: a sent text comes before the

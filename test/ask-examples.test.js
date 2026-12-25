@@ -1,5 +1,5 @@
 // What the two label routes add from the Add news tab: examples and rules (ask-examples.js). Everything here is made up.
-//   EX-1  off, or on with nothing to show: the same bytes; off: the same statements
+//   EX-1  off or file, or on with nothing to show: the same bytes; off or file: the same statements
 //   EX-2  an example's fields: the range and not the number, the number where the lessons carry it, and never a text
 //   EX-3  30 articles: the 20 newest, each once and on its own route, and none that is listed as a lesson
 //   EX-4  what is left out: cancelled, waiting for a grade, old requests, a grade the card has overtaken, grades switched off
@@ -41,7 +41,7 @@ test("EX-1: byte for byte the same", async () => {
     const idle = { env: { ...plain.env, ASK: "on", ASK_EXAMPLES: "on" } };
     assert.equal((await read(idle, path)).text, was.text, `${path} idle`);
     // Off, and the tab was used: articles, and a rule that is on.
-    for (const off of [{ ASK_EXAMPLES: "off" }, { ASK_EXAMPLES: undefined }, { ASK_EXAMPLES: "yes" }, { ASK: "off" }]) {
+    for (const off of [{ ASK_EXAMPLES: "off" }, { ASK_EXAMPLES: undefined }, { ASK_EXAMPLES: "yes" }, { ASK_EXAMPLES: "file" }, { ASK: "off" }]) {
       const w = on({ OWNER_NUMBER });
       label(w);
       const s = await sent(w);

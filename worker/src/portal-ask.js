@@ -1,18 +1,18 @@
 // Portal: the Add news tab, /p/ask (switch ASK, ask-mode.js; off = the path is unknown and no page shows the tab). One form for an
-// article: a link, a pasted text, a PDF or a headline, with the reasons and the grade.
+// article: a link, a pasted text, a PDF or a headline, with one reason and the grade.
 //   /p/ask          what needs the analyst, the form, and the analyst's requests
 //   /p/ask?r=<id>   that request as it stands now: what was read, its card, and one line each for its grade, the search for more
 //                   like it (ASK_EXTEND on) and what was learned, with a button for everything that can be changed. A source
 //                   that is on has its lines, its words and its buttons whatever ASK_EXTEND says (data: ask-follow.js)
 // Every open line says by what time it is normally done (New York time). Plain forms that post to /p/api/ask and
 // /p/api/ask/change and come back to ?r=<id>. The page never reloads itself, so a half-typed box is never emptied: Check now
-// opens it again. Its one script (portal-shell.js ASK_SCRIPT) checks a chosen PDF's size. A refused form is drawn again with
-// everything typed in it (vctx.form, portal.js). Every read is vctx.ask.page (ask.js askPage, handed in by index.js), so this
+// opens it again. Its one script (portal-shell.js ASK_SCRIPT) puts the card's scale in place of the grade's number box and checks a
+// chosen PDF's size. A refused form is drawn again with everything typed in it (vctx.form, portal.js). Every read is vctx.ask.page (ask.js askPage, handed in by index.js), so this
 // module reaches no database, no page and no ingest code. Every string goes through `html`, and a code is shown in words, never
 // as itself.
-import { html, itemCard, coName, TICKER_RE } from "./portal-html.js";
+import { html, itemCard, coName, TICKER_RE, BARE_SCALE } from "./portal-html.js";
 import { denied } from "./portal-stub.js";
-import { ASK_MAX, countsFrom, textsOn, extendMode } from "./ask-mode.js";
+import { ASK_MAX, countsFrom, examplesOn, textsOn, extendMode } from "./ask-mode.js";
 import { etParts, addDays, fmtDay } from "./et.js";
 
 const PATH = "/p/ask";
@@ -118,18 +118,19 @@ function requestList(title, rows, now) {
 // --- Forms ------------------------------------------------------------------------------------------
 const NOT_READ = "A pasted text, or a PDF’s text, is saved, but Zenith’s grader does not read it yet."; // ASK_TEXT off
 const PDF_BOX = html`<input type="file" name="pdf" accept="application/pdf,.pdf" data-mb="10">`;
-// The reasons and the grade. v: what the boxes hold.
-const gradeBoxes = (v) => html`<label>Why do you want news like this?<textarea name="why" rows="2" maxlength="${ASK_MAX.why}" placeholder="For example: first robot orders at ports">${v.why || ""}</textarea></label>
-<label class="num">Your grade, 1 to 100<input type="number" name="want_score" min="1" max="100" step="1" inputmode="numeric" value="${v.want_score ?? ""}"></label>
-<label>Why that grade?<textarea name="grade_why" rows="2" maxlength="${ASK_MAX.grade_why}" placeholder="For example: a new kind of customer, size stated">${v.grade_why || ""}</textarea></label>`;
+// The reason and the grade. v: what the boxes hold. kept: the second reason of an older request (grade_why). No box asks for one any
+// more: it is shown, and a change that does not name it leaves it stored. One typed on an older page that was refused joins the box.
+const gradeBoxes = (v, kept = null) => html`<label>Why does it matter?<textarea name="why" rows="2" maxlength="${ASK_MAX.why}" placeholder="For example: a port’s first robot order, with its size stated">${[v.why, v.grade_why === kept ? null : v.grade_why].filter(Boolean).join("\n")}</textarea></label>${kept ? html`
+<p class="hint">Also saved, about your grade: “${kept}”</p>` : ""}
+<div class="grade"><label class="num">Your grade, 1 to 100<input type="number" name="want_score" min="1" max="100" step="1" inputmode="numeric" value="${v.want_score ?? ""}"></label>${BARE_SCALE}</div>`;
 
 // v: what was typed, when the form is drawn again after a refusal. The article's box has no maxlength: a browser would cut a long
-// paste without a word, and the server refuses it with everything still there.
-function sendForm(vctx, v = {}) {
+// paste without a word, and the server refuses it with everything still there. pdf: a PDF was attached, so its box is drawn open.
+function sendForm(vctx, v = {}, pdf = false) {
   const find = extendMode(vctx.env) !== "off", copy = String(vctx.env?.COPY_ID ?? "").trim(), reads = textsOn(vctx.env);
   return html`<form method="post" action="${ASK_PATH}" enctype="multipart/form-data"><input type="hidden" name="kind" value="miss"><input type="hidden" name="send_id" value="${v.send_id || crypto.randomUUID()}">
 <label>The article<textarea name="input" rows="4" placeholder="${reads ? html`Paste a link, or the article&#39;s text` : "Paste a link, a headline, or both"}">${v.input || ""}</textarea><small>${reads ? "Paid story? Paste its text and add the link on the last line." : `Paid story? Paste its link and its headline. ${NOT_READ}`}</small></label>
-<label>Or attach a PDF, up to 10 MB${PDF_BOX}</label>
+<details class="small"${pdf ? html` open` : ""}><summary><u>Attach a PDF</u></summary><label>A PDF, up to 10 MB${PDF_BOX}</label></details>
 ${gradeBoxes(v)}
 ${find ? html`<label class="keep"><input type="checkbox" name="keep_finding" value="1"${v.send_id && !v.keep_finding ? "" : html` checked`}><span>Keep finding news like this</span><small>Zenith looks for places with similar news and follows the best one.</small></label>` : ""}
 <p class="hint">Only the article is needed. Published news only, paid sites included. Nothing private from a company, a client or your firm.${copy ? " The owner can read what you send." : ""}</p>
@@ -167,7 +168,7 @@ function buttonsOf(cur, vctx) {
   const which = !on("add_to") ? null : v.ticker !== undefined ? "ticker" : v.title !== undefined ? "all" : v.text !== undefined ? "text" : "link";
   const of = (k) => (which === k ? v : {});
   return {
-    grade: opens(r.id, "edit", isNum(r.want_score) ? "Change my grade" : "Add my grade", gradeBoxes(on("edit") ? v : r), on("edit")),
+    grade: opens(r.id, "edit", isNum(r.want_score) ? "Change my grade" : "Add my grade", gradeBoxes(on("edit") ? v : { why: r.why, want_score: r.want_score }, r.grade_why), on("edit")),
     text: opens(r.id, "add_to", "Paste the text", html`${box("text", of("text"))}${box("pdf")}`, which === "text"),
     link: opens(r.id, "add_to", "Add the link", box("link", of("link")), which === "link"),
     all: opens(r.id, "add_to", "Correct the article", html`<p class="hint">Fill in only what should change.${vctx.readsTexts ? "" : ` ${NOT_READ}`}</p>${["title", "link", "text", "pdf"].map((k) => box(k, of("all")))}`, which === "all"),
@@ -296,7 +297,8 @@ function searchLines(cur, vctx, b) {
   return html`${line("Source", `${when} It counts from ${clock(Date.parse(counts), now)}, when ${s && counts !== s.created_at ? "this search began" : "you pressed Send"}.`)}${line("Words", now < due ? `Chosen with the source, normally by ${clock(due, now)}.` : "Chosen with the source.")}`;
 }
 
-// What became of the grade and the reasons (ask-learned.js): the sentence for each code.
+// What became of the grade and the reasons (ask-learned.js): the sentence for each code. shown: the grader is shown examples
+// (ASK_EXAMPLES on). Where grades are only filed, a grade that is no correction is saved and nothing reads it.
 // A lasting rule: suggested, on, or gone because the two grades moved.
 const GONE = { no_grade: "because you took your grade back", ended: "because its request was taken back" };
 function ruleWords(k) {
@@ -305,7 +307,7 @@ function ruleWords(k) {
   return k && !k.tap ? html` The rule “${k.text}” is ${k.state === "off" ? "switched off" : "withdrawn"}, ${GONE[k.why] ?? "because your grade and Zenith’s no longer differ that way"}.` : "";
 }
 function learnedWords(cur, now) {
-  const r = cur.request, l = cur.learned, you = r.want_score, had = l.copy ? `Zenith already had this news, graded ${l.score}. ` : "";
+  const r = cur.request, l = cur.learned, shown = cur.examples, you = r.want_score, had = l.copy ? `Zenith already had this news, graded ${l.score}. ` : "";
   switch (l.code) {
     case "none": return "You gave no grade and no reason, so there is nothing to learn from yet.";
     case "reasons": return "Your reasons are kept as an example.";
@@ -313,14 +315,14 @@ function learnedWords(cur, now) {
     case "off": return "Not used yet.";
     case "newer": return `${l.by} is about the same article and newer, so the grade there counts.`;
     case "wait": return standing(r) === "waiting" && now < gradeBy(r) + AFTER ? `Normally by ${clock(gradeBy(r) + AFTER, now)}.` : "After Zenith’s grade.";
-    case "no_score": return "Kept as an example. Zenith has no grade to compare it with.";
-    case "old": return "Kept as an example only, because the article was over three weeks old.";
-    case "headline": return cur.readsTexts ? "Kept as an example. Paste the text and it counts as a correction." : "Kept as an example, because Zenith’s grader read only the headline.";
+    case "no_score": return `${shown ? "Kept as an example." : "Saved, but not used."} Zenith has no grade to compare it with.`;
+    case "old": return `${shown ? "Kept as an example only" : "Saved, but not used"}, because the article was over three weeks old.`;
+    case "headline": return cur.readsTexts ? `${shown ? "Kept as an example" : "Saved, but not used yet"}. Paste the text and it counts as a correction.` : `${shown ? "Kept as an example" : "Saved, but not used"}, because Zenith’s grader read only the headline.`;
     case "filing": return `Normally by ${clock(byFive(now + 5 * MIN), now)}.`;
     case "card": return "You changed or removed this grade on its card, and the card is what counts.";
     case "used": return had ? `${had}Your ${you} is used on that article from the next grading run.` : `Your ${you} is used from the next grading run.`;
     case "over": return `Your ${you} was used for 30 days, and that time is over.`;
-    default: return `Kept as an example. Zenith’s ${l.score} is ${l.near ? "close to" : "in the same range as"} your ${you}.`;
+    default: return `${shown ? "Kept as an example" : "Saved"}. Zenith’s ${l.score} is ${l.near ? "close to" : "in the same range as"} your ${you}${shown ? "" : ", so there is nothing to correct"}.`;
   }
 }
 
@@ -369,7 +371,7 @@ ${changeForm(r.id, "add_to", html`${first.map((k) => box(k, v, words))}<details$
   const text = [match, other, !mine ? read : "", cur.pdf ? `${needOf(cur.pdf)[0]} Zenith went on without it.` : "", open ? CLOSE : ""].filter(Boolean).join(" ");
   const soon = mode === "soon" && r.keep_finding ? html`<p class="hint">${cur.noise ? "Saved. With a grade under 40, Zenith will not look for more like it." : "Saved. Finding similar news starts in a few days, and this request is included."}</p>` : "";
   const rule = cur.rule?.state, live = cur.search?.state === "live";
-  const learned = line("Learned", html`${learnedWords({ ...cur, readsTexts: vctx.readsTexts }, now)}${ruleWords(cur.rule)}`, [rule === "draft" ? b.on("keep_rule", "Keep") : "", rule === "draft" ? b.on("rule_off", "No thanks") : rule === "on" ? b.on("rule_off", "Forget this rule") : "", isNum(r.want_score) ? b.forget : ""]);
+  const learned = line("Learned", html`${learnedWords({ ...cur, readsTexts: vctx.readsTexts, examples: examplesOn(vctx.env) }, now)}${ruleWords(cur.rule)}`, [rule === "draft" ? b.on("keep_rule", "Keep") : "", rule === "draft" ? b.on("rule_off", "No thanks") : rule === "on" ? b.on("rule_off", "Forget this rule") : "", isNum(r.want_score) ? b.forget : ""]);
   return html`${answer(head, text, match ? html`<div class="btns">${b.not_same}</div>` : "")}${card}
 <div class="panel"><ul class="lines">${articleLine(cur, vctx, b)}${mode === "on" || live ? searchLines(cur, vctx, b) : ""}${learned}</ul></div>${soon}${asOf(r, now)}
 ${buttons(b.another, added(r) ? b.company : "", added(r) ? b.all : headlineOnly(r) || !vctx.readsTexts ? "" : b.text, live ? b.undo : b.cancel)}`;
@@ -387,5 +389,5 @@ export async function askView(vctx) {
   if (param && !cur) return done(html`${answer("No such request.", "Send the article again.")}${sendForm(vctx)}${waiting}${lists}`, 404);
   if (cur) return done(current(cur, { ...vctx, readsTexts: textsOn(vctx.env) }));
   // After a refusal the form stands first, with what was typed.
-  return done(form ? html`${sendForm(vctx, form.body.kind === "list" ? {} : form.body)}${waiting}${lists}` : html`${waiting}${sendForm(vctx)}${lists}`);
+  return done(form ? html`${sendForm(vctx, form.body.kind === "list" ? {} : form.body, form.pdf)}${waiting}${lists}` : html`${waiting}${sendForm(vctx)}${lists}`);
 }

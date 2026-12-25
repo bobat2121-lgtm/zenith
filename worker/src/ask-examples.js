@@ -1,4 +1,4 @@
-// What the two label routes add for the grader from the Add news tab (switch ASK_EXAMPLES, ask-mode.js; it needs ASK on):
+// What the two label routes add for the grader from the Add news tab (switch ASK_EXAMPLES on, not file, ask-mode.js; it needs ASK on):
 //   examples  the sent articles of the last 30 days, the 20 newest of the route's own list, also where the two grades agree:
 //             { item_id, title, source_key, range | owner_score, current_score, current_band, why, grade_why }. range is the one of
 //             the analyst's grade; a read whose lessons show the number (owner-number.js arm "number") shows it here too. Never a
