@@ -140,6 +140,29 @@ frozen("CARD_WATCH=on: the dated line is its own bold line under the card's, and
   }
 });
 
+frozen("in the newer look (LOOK=on) too: off and write keep every byte; on draws the line in the place of why and the bold dated line under it", async () => {
+  const { env } = newEnv({ LOOK: "on" }), bare = newEnv({ LOOK: "on" }).env;
+  bare.DB.db.exec("DROP TABLE card_lines");
+  // The look sets figures in bold and may shorten a line by its space; the words are the same.
+  const words = (t) => t.replace(/<b class="fig">|<\/b>/g, ""), DATED = '<p class="wt">hearing on April 2, 2026</p>';
+  for (const p of PAGES) {
+    const was = await get(bare, p);
+    for (const over of [{}, { CARD_LINES: "write", CARD_WATCH: "on" }]) assert.equal(await get({ ...env, ...over }, p), was, `${JSON.stringify(over)} ${p}`);
+    assert.doesNotMatch(was, /Synthetic line|class="wt"/, p);
+  }
+  for (const p of ["/p/coverage", "/p/today", "/p/search?q=synthetic", `/p/c/${T}`, "/p/brief"]) {
+    const one = words(await get({ ...env, CARD_LINES: "on" }, p)), both = words(await get({ ...env, CARD_LINES: "on", CARD_WATCH: "on" }, p)), lead = `<p class="why">${shown(LINE("lead"))}</p>`;
+    assert.ok(one.includes(lead) && !one.includes(`<p class="why">${WHY("lead")}</p>`), `${p}: the line, never both`);
+    assert.doesNotMatch(one, /class="wt"/, `${p}: the dated line has its own switch`);
+    assert.ok(both.includes(DATED), `${p}: the dated line`);
+    assert.equal(both.split(DATED).length, both.split(lead).length, `${p}: once a card`);
+    const card = both.slice(both.indexOf(lead)); // under the line, over the foot of the same card
+    assert.ok(card.indexOf(DATED) > 0 && card.indexOf(DATED) < card.indexOf('class="foot"'), p);
+    assert.match(both.slice(0, both.indexOf(lead)).split("<h3").pop(), /Synthetic headline lead\./, `${p}: under its headline`);
+  }
+  assert.ok(words(await get({ ...env, CARD_LINES: "on" }, "/p/coverage")).includes(`<p class="why">${WHY("none")}</p>`), "a card without a line keeps why");
+});
+
 frozen("a phone alert's read of the feed asks for no line", async () => {
   const { env, ids } = newEnv({ CARD_LINES: "on" });
   const spy = spyDb(env.DB);

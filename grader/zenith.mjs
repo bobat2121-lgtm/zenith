@@ -141,16 +141,23 @@ async function call(method, path, body, { allow404 = false, allow409 = false } =
   return data;
 }
 
-// One run id per routine run: reused while recent, so all batches share it.
+// One run id per routine run: reused while recent, so all batches share it. A longer session gets a new id in its middle; what it
+// has read stays read (hasReadPast). A new run in the same checkout begins with again-claim, so the id made there takes nothing over.
 function runId() {
+  let old = null;
   if (existsSync(RUN_FILE)) {
     try {
       const r = JSON.parse(readFileSync(RUN_FILE, "utf8"));
       if (r.id && Date.now() - Date.parse(r.started_at) < RUN_TTL_MS) return r.id;
+      old = r.id;
     } catch {}
   }
   const r = { id: process.env.ZENITH_RUN_ID || randomUUID(), started_at: new Date().toISOString() };
   writeFileSync(RUN_FILE, JSON.stringify(r));
+  const st = readRunState();
+  if (old && st?.past_grades_read && st.run_id === old && process.argv[2] !== "again-claim") {
+    writeFileSync(RUN_STATE_FILE, JSON.stringify({ ...newRunState(r.id), past_grades_read: true, earlier_runs: [...(st.earlier_runs || []), old] }));
+  }
   return r.id;
 }
 
@@ -162,11 +169,11 @@ const readText = (file) => (existsSync(file) ? readFileSync(file, "utf8").trim()
 function readRunState() {
   try { return JSON.parse(readFileSync(RUN_STATE_FILE, "utf8")); } catch { return null; }
 }
+const newRunState = (id) => ({ run_id: id, coverage_claimed: null, aux_claimed: null, headlines_claimed: null, rubric_loaded: false, aux_rubric_loaded: false });
 function markRun(update) {
   const id = runId();
   const prev = readRunState();
-  const state = prev && prev.run_id === id ? prev
-    : { run_id: id, coverage_claimed: null, aux_claimed: null, headlines_claimed: null, rubric_loaded: false, aux_rubric_loaded: false };
+  const state = prev && prev.run_id === id ? prev : newRunState(id);
   for (const [k, v] of Object.entries(update)) state[k] = typeof v === "number" ? (state[k] || 0) + v : v;
   writeFileSync(RUN_STATE_FILE, JSON.stringify(state));
 }
@@ -311,10 +318,11 @@ function labelsReplaced(claimName, pipeline) {
   return true;
 }
 const wholeScore = (v) => { const n = typeof v === "number" ? v : typeof v === "string" && /^\s*\d{1,3}\s*$/.test(v) ? Number(v) : NaN; return Number.isInteger(n) && n >= 0 && n <= 100; };
-// Whether a claim of this run, on either page, has printed past grades: what was read stays read for all of its later batches.
+// Whether a claim of this run, on either page, has printed past grades: what was read stays read for all of its later batches, also
+// under the next run id of a long session, and for a batch that was claimed under the one before (earlier_runs).
 function hasReadPast(id) {
   const st = readRunState();
-  return Boolean(st && st.past_grades_read && st.run_id === id);
+  return Boolean(st && st.past_grades_read && [st.run_id, ...(st.earlier_runs || [])].includes(id));
 }
 // The field a submit adds once its run has read past grades. The first file of a claim in which some scored grade has no valid
 // before_lessons is not sent: one correction is asked. The next one goes as it is.
@@ -348,8 +356,8 @@ async function callAgain(path, body) {
 // Whether this run has claimed or read the analyst's grades: then it may not grade anything again. A label file names no run, so one
 // that is younger than a run id can get counts as this run's. What an earlier run left in the checkout does not count.
 const hasReadGrades = () => {
-  const st = readRunState();
-  return Boolean(st && st.run_id === runId() && (st.coverage_claimed != null || st.aux_claimed != null))
+  const id = runId(), st = readRunState();
+  return Boolean(st && st.run_id === id && (st.coverage_claimed != null || st.aux_claimed != null || st.past_grades_read))
     || ["labels.json", "aux-labels.json"].some((f) => existsSync(join(OUT, f)) && Date.now() - statSync(join(OUT, f)).mtimeMs < RUN_TTL_MS);
 };
 
@@ -391,7 +399,7 @@ const errorLine = (e) => String(e?.message ?? e).replace(/\s+/g, " ").slice(0, 2
 const lastRead = () => { const st = readRunState(); return typeof st?.last_check === "string" && Date.now() - Date.parse(st.last_check) < LAST_FOR_MS && st.run_id === runId(); };
 
 if (/(?:^|-)(?:claim|submit)$/.test(cmd ?? "") && cmd !== "headlines-submit" && cmd !== "lines-submit" && lastRead()) {
-  // Nothing more is graded in this run once its last check was read.
+  // Nothing more is graded in this run once its last check was read. Headlines and lines change no grade, so theirs may still be sent.
   console.log("The last check has been read: finish with the report");
   process.exit(0);
 }

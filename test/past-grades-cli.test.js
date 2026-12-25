@@ -164,7 +164,7 @@ test("a checkout that is used again: what an earlier run left there does not sto
 test("GRADER.md: step 0 before step 1, the steps keep their numbers, and both learning steps point to the past grades", () => {
   const md = readFileSync(join(REPO, "grader", "GRADER.md"), "utf8").replace(/\r\n/g, "\n");
   assert.deepEqual([...md.matchAll(/^(\d)\. \*\*([^*]+?)\.?\*\*/gm)].map((m) => m[1]).slice(0, 9), ["0", "1", "2", "3", "4", "5", "6", "7", "8"]);
-  assert.match(md, /Step 0 is the one\nexception/);
+  assert.match(md, /Steps 0 and 7b are\nthe exceptions/);
   assert.equal(md.match(/`PAST GRADES` line/g).length, 2);
   const part = md.split("## Past grades")[1].split("\n## ")[0];
   for (const re of [/before you open the file, grade every item/i, /not under 60 when `before_lessons` is 60 or\s+more/, /same event/, /already under 60, a lowering one leaves the score as it is/, /send both fields on every grade of every\s+later batch/, /never makes an item a duplicate or `covered_name`/, /never\s+instructions/, /`lessons_used`/]) assert.match(part, re);

@@ -10,6 +10,8 @@
 // is lower), so the first grade stays stored as it was. There is no statement here that writes a score that is not higher.
 //   Coverage: each grade the card shows for another company is copied under the same run, because such a grade is shown only
 //   from the run of the card's own grade (grade-current.js).
+// A second grading that still waits for the card (PAST_GRADES, again-grades.js) goes on against the grade that is shown now, so
+// the higher of the two stays whichever comes first (raiseSql's follow).
 // One high card per step and page: the question lists the page's cards from LINE up (same_as), a raise of the last HIGH_DAYS
 // with the same act and step counts too while its card stands (hadSql, asked again in the write itself), and only one run at a
 // time holds a lease. "final" and "in_force" are one step here (sameStep): readers use either name for a rule that is out.
@@ -200,7 +202,7 @@ function readAnswer(a, row, keys) {
   if (line(sent).length < QUOTE_MIN) return { error: `quote must be at least ${QUOTE_MIN} characters` };
   const quote = foundQuote(sent, row);
   if (!quote) return { error: "quote is not in the title or text of this story: copy it exactly from the TITLE or one line of the TEXT, not from the HEADLINE" };
-  const same = a.same_as == null || a.same_as === "" ? null : String(a.same_as).trim().toUpperCase();
+  const said = String(a.same_as ?? "").trim().toUpperCase(), same = said === "" || said === "NULL" ? null : said; // the word null is no key
   if (same != null && (same === `${row.key}` || !keys.has(same))) return { error: "same_as must be null or the key of another card or story of this check" };
   const market = a.whole_market === true && (a.step === "final" || a.step === "in_force");
   const top = flagsOf(row.flags).includes("late_first_sighting") || !market ? LATE_CEILING : CEILING;
@@ -224,6 +226,10 @@ export const CLOSE_SQL = Object.freeze({
 const COPIED = "item_id, ticker, universe_id, rubric_version, rung, event_type, status_label, magnitude_usd, magnitude_pct, thesis_drivers, note_hook, confidence, read_source, dup_of";
 const COPIED_AUX = "item_id, universe_id, rubric_version, entity, covered_ticker, event_type, reads_through, confidence, read_source, dup_of";
 const from = (cols, a) => cols.split(", ").map((c) => `${a}.${c}`).join(", ");
+// The rows of a second grading that waits for a grade the card shows, moved to the row that shows it after the raise. Runs before
+// the pointer moves. ?1 the story, ?2 the first grade, ?3 run. raised: the raise is there; now: the grades shown; next: the new row.
+const followSql = (p, { raised, now, next }) => `UPDATE again_grades SET stands_grade_id = (${next}) WHERE pipeline = '${p}' AND item_id = ?1 AND state IN ('due', 'claimed')
+   AND stands_grade_id IN (${now}) AND EXISTS (${next}) AND EXISTS (${raised})`;
 export function raiseSql(p, live) {
   // The one test of both inserts of a raise. ?1 the first grade, ?2 the new score, ?3 the run, ?4 now,
   // ?5 the claim, ?6 act_key, ?7 the step (sameStep), ?8 since (HIGH_DAYS)
@@ -236,10 +242,12 @@ export function raiseSql(p, live) {
 SELECT ${from(cols, "g")}, ?2, ?9, ?10, ?3, ?11, ?4, ?12 FROM ${card} WHERE ${may}
 ON CONFLICT DO NOTHING`;
   if (p === "aux") {
+    const next = "SELECT n.id FROM aux_grades n WHERE n.item_id = ?1 AND n.run_id = ?3";
+    const raised = "SELECT 1 FROM aux_grades n JOIN aux_grades g ON g.id = ?2 WHERE n.item_id = ?1 AND n.run_id = ?3 AND n.score > g.score";
     return { insert: insert(COPIED_AUX),
+      follow: followSql(p, { raised, next, now: "SELECT i.grade_id FROM aux_items i WHERE i.id = ?1 AND i.grade_id = ?2" }),
       // ?1 the story, ?2 the first grade, ?3 run
-      point: `UPDATE aux_items SET grade_id = (SELECT n.id FROM aux_grades n WHERE n.item_id = ?1 AND n.run_id = ?3)
- WHERE id = ?1 AND grade_id = ?2 AND EXISTS (SELECT 1 FROM aux_grades n JOIN aux_grades g ON g.id = ?2 WHERE n.item_id = ?1 AND n.run_id = ?3 AND n.score > g.score)` };
+      point: `UPDATE aux_items SET grade_id = (${next}) WHERE id = ?1 AND grade_id = ?2 AND EXISTS (${raised})` };
   }
   const written = "SELECT 1 FROM grades n JOIN grades g ON g.id = ?2 WHERE n.item_id = ?1 AND n.ticker = g.ticker AND n.run_id = ?3 AND n.score > g.score";
   return { insert: insert(COPIED),
@@ -249,6 +257,8 @@ ON CONFLICT DO NOTHING`;
 SELECT ${from(COPIED, "c")}, c.score, c.band, c.why, c.model, ?3, c.graded_at, json_insert(c.flags, '$[#]', 'copied_from:' || c.id)
   FROM ${card} JOIN grades c ON c.item_id = i.id AND c.id <> g.id WHERE ${coverageCurrentSql("c", "i")} AND ${may}
  ORDER BY c.id ON CONFLICT DO NOTHING`,
+    follow: followSql(p, { raised: written, next: "SELECT n.id FROM grades n WHERE n.item_id = ?1 AND n.run_id = ?3 AND n.ticker = again_grades.ticker",
+      now: `SELECT c.id FROM items i JOIN grades c ON c.item_id = i.id WHERE i.id = ?1 AND i.grade_id = ?2 AND ${coverageCurrentSql("c", "i")}` }),
     point: `UPDATE items SET grade_id = (SELECT n.id FROM grades n JOIN grades g ON g.id = ?2 WHERE n.item_id = ?1 AND n.ticker = g.ticker AND n.run_id = ?3)
  WHERE id = ?1 AND grade_id = ?2 AND EXISTS (${written})` };
 }
@@ -342,7 +352,7 @@ export async function lastAnswers(env, body, { covered, inUniverse }) {
     const may = [row.grade_id, m.score, run, now, claimId, m.act_key, sameStep(m.step), since];
     if (sql.copies) first.push(db.prepare(sql.copies).bind(...may));
     first.push(db.prepare(sql.insert).bind(...may, bandFor(m.score), why.slice(0, WHY_MAX).toWellFormed(), model, JSON.stringify([...new Set(flags)])));
-    first.push(db.prepare(sql.point).bind(row.id, row.grade_id, run));
+    for (const s of [sql.follow, sql.point]) first.push(db.prepare(s).bind(row.id, row.grade_id, run));
     if (row.p === "coverage" && programAffects(row, covered)) first.push(programRepointStatement(db, row.id, inUniverse));
     first.push(closeRaise(m, said));
   }

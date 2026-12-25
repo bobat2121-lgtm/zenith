@@ -10,6 +10,8 @@
 //                      one for every ticker the card shows, each at its higher score, a copy flagged copied_from:<id>, because a
 //                      grade for another ticker is shown only from the primary's own run) and the pointer
 //   the card was graded again meanwhile   state superseded, nothing applied
+//   the last check raised the card meanwhile (act-raise.js)   the row then stands for the raised grade, and only a higher score than
+//                      that one is applied
 //   the card was skipped, or its company dropped, meanwhile   nothing applied, and the row is due again: the card may come back at
 //                      its first score (a regrade out of tries, a company taken back), and is then graded again
 // A row that is never finished stays due and is offered to every later run, those tried least first. Both routes work with the
@@ -45,7 +47,8 @@ export const againSql = (tickers) => Object.freeze({
  ORDER BY COALESCE(a.tries, 0), a.id LIMIT ${AGAIN_ROWS * 4}`,
   lease: `UPDATE again_grades SET state = 'claimed', again_claim_id = ?2, again_run_id = ?3, again_until = ?4, tries = COALESCE(tries, 0) + 1
  WHERE id IN (SELECT value FROM json_each(?5)) AND ${FREE("again_grades")}`,
-  mine: "SELECT * FROM again_grades WHERE again_claim_id = ?1 ORDER BY id",
+  mine: `SELECT a.*, CASE a.pipeline WHEN 'aux' THEN (SELECT g.score FROM aux_grades g WHERE g.id = a.stands_grade_id) ELSE (SELECT g.score FROM grades g WHERE g.id = a.stands_grade_id) END AS stands_score
+  FROM again_grades a WHERE a.again_claim_id = ?1 ORDER BY a.id`,
   waiting: `SELECT COUNT(*) AS n FROM again_grades a WHERE a.state = 'due' AND ${readySql(tickers, "a")}`,
   // What a card shows now, one row a ticker. ?1 item ids.
   shown: `SELECT g.*, i.grade_id AS pointer, i.ticker AS own, i.source_key, i.affects, (SELECT MAX(x.id) FROM grades x WHERE x.item_id = i.id) AS newest
@@ -136,7 +139,7 @@ export async function againSubmit(env, body, deps) {
     if (!res.ok || res.grade.score == null) { no(res.error ?? NUMBER); continue; }
     if (row.pipeline === "coverage" && shown.some((g) => g.item_id === row.item_id && g.run_id === runId)) { no("this run graded the card already; a later run takes it"); continue; }
     seen.add(row.id);
-    taken.push({ raw, row, g: res.grade, wins: res.grade.score > row.first_score });
+    taken.push({ raw, row, g: res.grade, wins: res.grade.score > Math.max(row.first_score, row.stands_score ?? 0) });
   }
 
   const stmts = [], inserts = [];

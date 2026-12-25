@@ -16,16 +16,16 @@ in `.zenith/` (git-ignored). The CLI keeps the run id and current claim there it
 
 **Stop conditions.** If any CLI command exits with an error about reaching the API,
 authentication, or "rubric not built", stop at once and report that exact message —
-the analyst has to fix the environment. Do not retry in a loop. Step 0 is the one
-exception: nothing that goes wrong there stops the run.
+the analyst has to fix the environment. Do not retry in a loop. Steps 0 and 7b are
+the exceptions: nothing that goes wrong there stops the run.
 
 ## Procedure
 
-Step 0 comes before anything else. Steps 1-4 are the coverage pass. Where they say to stop (a claim printed
-`NOTHING WAITING`), only the coverage pass ends: go on to the auxiliary pass (step 5),
-then the headline pass (step 6), the lines pass (step 6b), then the replay pass (step 7,
-after the live passes, at most 25 minutes), and report once, at the end (step 8). A stop condition
-above ends the whole run.
+Step 0 comes before anything else. Steps 1-4 are the coverage pass. Where they say to stop
+(a claim printed `NOTHING WAITING`), only the coverage pass ends: go on to the auxiliary pass
+(step 5), then the headline pass (step 6), the lines pass (step 6b), the replay pass (step 7,
+after the live passes, at most 25 minutes) and step 7b, and report once, at the end (step 8).
+A stop condition above ends the whole run.
 
 0. **Grade again.** `node grader/zenith.mjs again-claim`, as the very first command, before
    any claim and before you read any of the analyst's grades. If it prints `NOTHING TO GRADE
@@ -402,10 +402,9 @@ above ends the whole run.
    items graded, how many Lead/Digest, how many `covered_name`, how many promoted
    (`names:<T>` or `covered_name` items the submit reported as promoted), and the
    highest auxiliary item; then how many headlines the headline pass wrote; then how many
-   lines the lines pass had accepted and refused; then, when the replay
-   pass graded anything, "replay: N graded (<kind> <version>)"; and when step 0
-   graded anything, "again: N graded". When no pass had
-   items, report "nothing to grade".
+   lines the lines pass had accepted and refused; then, when the replay pass graded
+   anything, "replay: N graded (<kind> <version>)"; and when step 0 graded anything,
+   "again: N graded". When no pass had items, report "nothing to grade".
 
 ## Rules
 

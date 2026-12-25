@@ -171,6 +171,12 @@ test("a no closes the story and changes nothing; an answer that cannot be used i
     assert.match(r.body.refused[0].error, re);
     assert.deepEqual(r.body.open, [C(id), C(other)]);
   }
+  // The word null is an empty same_as, however it is written.
+  for (const same_as of ["null", " NULL ", ""]) {
+    const e = newEnv(), n = story(e);
+    assert.equal((await answer(e, await claim(e), [yes(C(n), { same_as })])).body.taken, 1, same_as);
+    assert.deepEqual([cov(e, n).score, check(e, C(n)).same_as], [74, null], same_as);
+  }
   assert.deepEqual((await answer(env, c, [yes("C999999"), null, {}])).body.refused.map((r) => r.error), Array(3).fill("not a story of this check"));
   assert.deepEqual(q(env, "SELECT * FROM grades"), grades);
   assert.deepEqual((await answer(env, c, [no(C(id))])).body, { taken: 1, already: [], refused: [], open: [C(other)] });
