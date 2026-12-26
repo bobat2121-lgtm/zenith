@@ -1,8 +1,8 @@
 // Builds the portal's home-screen icons (and, through gen-portal-fonts.mjs, its self-hosted fonts) into
 // worker/src/portal-icons.generated.js from the
-// committed files in worker/assets/icons/ (Ember: a black hole in its ring of glowing
-// orange gas, on black; the mark is the same on a clear ground). The module holds each file as base64 with the first 8 hex of its
-// SHA-256 (the ?v= cache key), so the output depends only on those files.
+// committed files in worker/assets/icons/. The app icon is Ember seen close up: a black hole that runs off the square, its
+// ring of glowing orange gas sweeping past it on off-gray. The mark is the whole ring, on a clear ground. The module holds
+// each file as base64 with the first 8 hex of its SHA-256 (the ?v= cache key), so the output depends only on those files.
 // Usage: node scripts/gen-portal-icons.mjs [--check]
 //   --check  exits 1 when the committed file differs from a fresh build.
 import { readFileSync, writeFileSync, existsSync } from "node:fs";
@@ -18,7 +18,7 @@ const SRC = join(root, "worker", "assets", "icons");
 // The manifest's background_color and theme_color: the newer look's page colour (LOOK_BG, worker/src/portal-look-base.js).
 const ICON_COLOR = "#181716";
 
-// name -> expected size. A maskable icon keeps the art inside the central safe zone.
+// name -> expected size. A maskable icon fills the square and still looks right cropped to its central circle.
 const ICONS = [
   ["icon-32.png", 32],
   ["icon-180.png", 180],
