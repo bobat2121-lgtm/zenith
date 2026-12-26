@@ -12,12 +12,13 @@ hookJsonImports();
 const { worker } = await loadWorkerModule();
 const { lookOn, openingOn } = await import("../worker/src/look-mode.js");
 const { DUE_JS, OPENING_SCRIPT, SEEN_SCRIPT, AWAY_MS, START_MS, WHOLE_MS, NOTE_MS, FADE_MS } = await import("../worker/src/portal-opening.js");
+const { MANIFEST } = await import("../worker/src/portal-static.js");
 const { FILM_JS, FILM_URL, FILM_PATH, FILM_SECONDS, SLOW_MS } = await import("../worker/src/portal-opening-film.js");
 const { PORTAL_CSP } = await import("../worker/src/portal-shell.js");
 
 const MIN = 60_000;
 const due = new Function(`return (${DUE_JS})`)();
-const first = { visit: null, seen: null, now: NOW, type: "navigate", hidden: false, calm: false };
+const first = { launch: false, visit: null, seen: null, now: NOW, type: "navigate", hidden: false, calm: false };
 
 test("OPENING is on unless it is exactly off, trimmed, in any case, and only in the newer look", () => {
   for (const OPENING of [undefined, null, "", "on", "ON", "yes", "0", "of"]) assert.equal(openingOn({ LOOK: "on", OPENING }), true, String(OPENING));
@@ -25,7 +26,7 @@ test("OPENING is on unless it is exactly off, trimmed, in any case, and only in 
   for (const env of [undefined, null, {}, { LOOK: "off" }, { OPENING: "on" }, { LOOK: "", OPENING: "on" }]) { assert.equal(lookOn(env), false); assert.equal(openingOn(env), false, JSON.stringify(env)); }
 });
 
-test("when it plays: the first page of a visit, and Zenith not on screen for an hour", () => {
+test("when it plays in a browser tab: the first page of a visit, and Zenith not on screen for an hour", () => {
   assert.equal(AWAY_MS, 60 * MIN);
   const seen = (ms) => String(NOW - ms);
   for (const [name, v, want] of [
@@ -49,8 +50,22 @@ test("when it plays: the first page of a visit, and Zenith not on screen for an 
   ]) assert.equal(due({ ...first, ...v }), want, name);
 });
 
+test("when it plays in the app: every start from its icon, however short it was closed and whatever the phone kept", () => {
+  for (const [name, v, want] of [
+    ["the first ever", {}, true],
+    ["closed this very moment", { seen: String(NOW) }, true],
+    ["closed for ten seconds", { seen: String(NOW - 10_000) }, true],
+    ["the last visit's mark is still there", { visit: "1", seen: String(NOW - 10_000) }, true],
+    ["a browser that does not say", { type: "", visit: "1" }, true],
+    ["a reload", { type: "reload" }, false],
+    ["back or forward", { type: "back_forward" }, false],
+    ["a hidden page", { hidden: true }, false],
+    ["reduced motion", { calm: true }, false],
+  ]) assert.equal(due({ ...first, launch: true, ...v }), want, name);
+});
+
 // A stand-in browser: a clock with timers, two stores, a document that takes nodes and listeners.
-function browser({ session = {}, local = {}, type = "navigate", hidden = false, calm = false, blocked = "" } = {}) {
+function browser({ session = {}, local = {}, type = "navigate", hidden = false, calm = false, blocked = "", search = "", referrer = "" } = {}) {
   const b = { now: 0, tick: 0, timers: new Map(), frames: new Map(), every: [], id: 0 };
   const target = (o = {}) => { const on = []; return Object.assign(o, { on,
     addEventListener: (t, f, opt) => on.push([t, f, opt]),
@@ -59,8 +74,8 @@ function browser({ session = {}, local = {}, type = "navigate", hidden = false, 
   const node = (tag) => { const n = target({ tag, style: {}, attrs: {}, kids: [], parent: null, setAttribute: (k, v) => { n.attrs[k] = v; },
     appendChild: (k) => { n.kids.push(k); k.parent = n; }, remove: () => { if (n.parent) n.parent.kids.splice(n.parent.kids.indexOf(n), 1); n.parent = null; } }); return n; };
   const store = (name, data) => ({ getItem: (k) => data[k] ?? null, setItem: (k, v) => { if (blocked === `${name} full`) throw new Error("full"); data[k] = v; }, removeItem: (k) => { delete data[k]; } });
-  const doc = target({ hidden, readyState: "loading", currentScript: { nonce: "N" }, documentElement: node("html"), head: node("head"), createElement: node });
-  const win = target({ document: doc, matchMedia: () => ({ matches: calm }) });
+  const doc = target({ hidden, referrer, readyState: "loading", currentScript: { nonce: "N" }, documentElement: node("html"), head: node("head"), createElement: node });
+  const win = target({ document: doc, location: { search, origin: "https://zenith.example.com" }, matchMedia: () => ({ matches: calm }) });
   for (const [name, data] of [["sessionStorage", session], ["localStorage", local]]) Object.defineProperty(win, name, { get() { if (blocked === name) throw new Error("blocked"); return store(name, data); } });
   const run = (code) => new Function("window", "document", "performance", "localStorage", "sessionStorage", "Date", "setTimeout", "clearTimeout", "setInterval", "requestAnimationFrame", "cancelAnimationFrame", code)(
     win, doc, { now: () => (b.now += b.tick), getEntriesByType: () => (type === null ? [] : [{ type }]) }, { setItem: (...a) => win.localStorage.setItem(...a) }, { setItem: (...a) => win.sessionStorage.setItem(...a) }, { now: () => NOW + b.now },
@@ -178,6 +193,17 @@ test("one visit after the other: a new start after ten seconds or half an hour h
   };
   const a = {}, b = {}, c = {}, d = {};
   assert.deepEqual([plays(a, 0), plays(a, 30 * MIN), plays(b, 30 * MIN + 13_000), plays(b, 95 * MIN), plays(c, 125 * MIN), plays(d, 200 * MIN), plays(d, 201 * MIN)], [true, false, false, false, false, true, false]);
+});
+
+test("the icon's start address plays it again each time, and a page of the app that comes back to that address does not", () => {
+  const used = () => ({ session: { "zt:visit": "1" }, local: { "zt:seen": String(NOW - 5000) } }), here = "https://zenith.example.com/p/coverage?src=home";
+  const plays = (o) => { const w = browser({ ...used(), ...o }); w.run(OPENING_SCRIPT); return !!w.cover(); };
+  assert.equal(plays({ search: "?src=home" }), true);
+  assert.equal(plays({ search: "?src=home", session: {} }), true);
+  assert.equal(plays({ search: "?src=home", referrer: "android-app://com.example.launcher/" }), true, "a phone that names its launcher");
+  for (const [name, o] of [["a form sent from the start page", { search: "?src=home", referrer: here }], ["a tab tap", { referrer: here }], ["another src", { search: "?src=homes" }], ["no src", { search: "?tab=latest" }],
+    ["pulled down to reload", { search: "?src=home", type: "reload" }], ["back", { search: "?src=home", type: "back_forward" }], ["a store that is blocked", { search: "?src=home", blocked: "localStorage" }]]) assert.equal(plays(o), false, name);
+  assert.equal(MANIFEST.start_url, "/p/coverage?src=home", "the address the icon opens");
 });
 
 const frozen = (name, fn) => test(name, async () => {
