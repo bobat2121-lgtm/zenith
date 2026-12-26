@@ -18,7 +18,7 @@ const SRC = join(root, "worker", "assets", "icons");
 // The manifest's background_color and theme_color: the newer look's page colour (LOOK_BG, worker/src/portal-look-base.js).
 const ICON_COLOR = "#181716";
 
-// name -> expected size. A maskable icon keeps the art inside the central safe zone.
+// name -> expected size. A maskable icon fills the square and still looks right cropped to its central circle.
 const ICONS = [
   ["icon-32.png", 32],
   ["icon-180.png", 180],
