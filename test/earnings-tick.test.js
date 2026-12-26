@@ -4,7 +4,7 @@
 import test, { mock } from "node:test";
 import assert from "node:assert/strict";
 import { hookJsonImports, zenithDb, newsDb, TOKENS } from "./helpers/worker-env.js";
-import { insertRow, rows, roundTrips, addItem, addDocText, filing, edgarIndexHtml, releaseHtml, remarksHtml, TESTCO_RELEASE,
+import { insertRow, rows, roundTrips, addItem, addAuxItem, addDocText, filing, edgarIndexHtml, releaseHtml, remarksHtml, TESTCO_RELEASE,
   EARNINGS_TABLES } from "./helpers/earnings-fixtures.js";
 import { ownHost, irHostValid, hostOf } from "../worker/src/earnings-net.js";
 import { PAGE_UA } from "../worker/src/excerpt.js";
@@ -360,6 +360,204 @@ test("ET-8 / ET-8b: a 6-K is a release only when its release exhibit opens as re
   secDoc(env3, secItem(env3, f3, sixK), { cover, exhibit: `Testco Announces Changes to Its Synthetic Board\n${"Synthetic board sentence. ".repeat(100)}` });
   await tick(env3, stub({ [f3.indexUrl]: { body: index(f3) } }));
   assert.equal(cand(env3, 1).status, "not_results");
+});
+
+// --- Half years, nine months and the wider wording ---------------------------------------------------
+const HALF_TITLE = "Testco Reports First Half 2026 Results";
+const halfHtml = (headline = HALF_TITLE) => releaseHtml({ headline }).replaceAll("third quarter of fiscal 2026", "first half of 2026").replaceAll("third quarter of fiscal 2025", "first half of 2025");
+
+test("a half-year release fills the event its notice made, and its label says which half", async () => {
+  const env = newEnv();
+  addItem(env.DB, { source_key: "tst_releases", title: "Testco to Report First Half 2026 Results on November 10, 2026", url: "https://testco.example.com/news/notice",
+    published: "2026-11-09T12:00:00.000Z", nm_first_seen: "2026-11-09T12:05:00.000Z" });
+  await tick(env, stub(), Date.parse("2026-11-09T12:10:00.000Z"));
+  assert.deepEqual(events(env).map((e) => [e.state, e.period_key, e.period_label]), [["expected", "N2026-11-10", "First half 2026"]]);
+  const url = "https://testco.example.com/news/h1-2026";
+  irItem(env, url, { title: "Testco Reports H1 2026 Revenue of $16.0 Million", published: REL });
+  await tick(env, stub({ [url]: { body: halfHtml() } }));
+  assert.deepEqual(events(env).map((e) => [e.state, e.period_key, e.period_label, e.release_at]), [["released", "N2026-11-10", "First half 2026", REL]]);
+});
+
+test("one report is one event, whether a copy names the half year or the quarter, and days apart", async () => {
+  const url = "https://testco.example.com/news/h1-2026", later = "2026-11-16T21:05:00.000Z";
+  const sixK = { title: "Testco Holdings Ltd: 6-K filed 2026-11-16", nm_first_seen: later, ingested_at: later };
+  for (const headline of [HALF_TITLE, "Testco Reports Second Quarter 2026 Results"]) {
+    const env = newEnv();
+    irItem(env, url, { title: "Testco Reports H1 2026 Revenue of $16.0 Million", published: REL });
+    await tick(env, stub({ [url]: { body: halfHtml() } }));
+    assert.deepEqual(events(env).map((e) => [e.period_key, e.period_label]), [["R2026-11-10", "First half 2026"]]);
+    const f = filing(83);
+    secItem(env, f, sixK);
+    await tick(env, stub({ [f.indexUrl]: { body: index(f) }, [`${f.folder}ex991.htm`]: { body: halfHtml(headline).replaceAll("first half of 2026", headline === HALF_TITLE ? "first half of 2026" : "second quarter of 2026") } }), Date.parse(later) + MIN);
+    assert.equal(cand(env, 2).status, "attached", headline);
+    assert.equal(events(env).length, 1, headline);
+  }
+  // The other way round: the quarter first.
+  const env = newEnv();
+  irItem(env, url, { title: "Testco Reports Second Quarter 2026 Results" });
+  await tick(env, stub({ [url]: { body: halfHtml("Testco Reports Second Quarter 2026 Results") } }));
+  const again = "https://testco.example.com/news/interim-2026";
+  irItem(env, again, { title: "Testco Publishes 2026 Interim Results", published: later, nm_first_seen: later, ingested_at: later });
+  await tick(env, stub({ [again]: { body: halfHtml("Testco Publishes 2026 Interim Results") } }), Date.parse(later) + MIN);
+  assert.equal(cand(env, 2).status, "attached");
+  assert.deepEqual(events(env).map((e) => e.period_key), ["FY2026Q2"]);
+});
+
+test("a 6-K with interim statements is a release only when none came since those months ended; an old 6-K in other words is none", async () => {
+  const head = "Testco Holdings Ltd Unaudited Interim Condensed Consolidated Financial Statements as of June 30, 2026 and for the six months ended June 30, 2026";
+  const run = async (env, f, at, title) => {
+    secItem(env, f, { title, nm_first_seen: at, ingested_at: at });
+    await tick(env, stub({ [f.indexUrl]: { body: index(f) }, [`${f.folder}ex991.htm`]: { body: halfHtml(head) } }), Date.parse(at) + MIN);
+    return q(env, "SELECT * FROM earnings_candidates ORDER BY id DESC LIMIT 1")[0];
+  };
+  const alone = newEnv();
+  assert.equal((await run(alone, filing(84), REL, "Testco Holdings Ltd: 6-K filed 2026-11-10")).status, "attached");
+  assert.deepEqual(events(alone).map((e) => [e.period_key, e.period_label]), [["R2026-11-10", "First half 2026"]]);
+  const after = newEnv();
+  const url = "https://testco.example.com/news/results";
+  irItem(after, url, { title: "Testco Announces Financial Results", published: REL });
+  await tick(after, stub({ [url]: { body: releaseHtml({ headline: "Testco Announces Financial Results" }) } }));
+  const c = await run(after, filing(85), "2026-12-15T21:05:00.000Z", "Testco Holdings Ltd: 6-K filed 2026-12-15");
+  assert.deepEqual([c.status, c.last_status], ["not_results", "release_seen"]);
+  assert.equal(events(after).length, 1);
+  const old = newEnv();
+  const o = await run(old, filing(86), REL, "Testco Holdings Ltd: 6-K filed 2026-08-20");
+  assert.deepEqual([o.status, o.last_status, events(old).length], ["not_results", "too_old", 0]);
+});
+
+// A 6-K with this release exhibit on the day "at", read by one tick -> its candidate.
+const HALF_TEXT = "Testco today announced its unaudited results for the six months ended June 30, 2026.";
+async function sixK(env, n, at, headHtml, text = HALF_TEXT) {
+  const f = filing(n);
+  secItem(env, f, { title: `Testco Holdings Ltd: 6-K filed ${at.slice(0, 10)}`, nm_first_seen: at, ingested_at: at });
+  const body = `<html><body>${headHtml}<p>${text}</p>${Array.from({ length: 40 }, (_, i) => `<p>Synthetic paragraph ${i} about Testco widgets.</p>`).join("")}</body></html>`;
+  await tick(env, stub({ [f.indexUrl]: { body: index(f) }, [`${f.folder}ex991.htm`]: { body } }), Date.parse(at) + MIN);
+  return q(env, "SELECT * FROM earnings_candidates ORDER BY id DESC LIMIT 1")[0];
+}
+// A title of the company's own site, read by one tick.
+async function ownTitle(env, title, at, text = "Testco text.") {
+  const url = `https://testco.example.com/news/${at.slice(0, 10)}`;
+  irItem(env, url, { title, published: at, nm_first_seen: at, ingested_at: at });
+  await tick(env, stub({ [url]: { body: `<html><body><h1>${title}</h1><p>${text}</p>${"<p>Synthetic paragraph about Testco widgets.</p>".repeat(40)}</body></html>` } }), Date.parse(at) + MIN);
+}
+const eventList = (env) => events(env).map((e) => [e.period_key, e.period_label, e.state === "expected" ? "expected" : String(e.release_at).slice(0, 10)]);
+
+test("a 6-K whose headline breaks before the period, or names last year first, makes its own event, not last year's", async () => {
+  const at = "2026-09-21T21:05:00.000Z", want = [["FY2025Q4", "full year 2025", "2026-04-15"], ["R2026-09-21", "First half 2026", "2026-09-21"]];
+  const cases = [["<p>Testco Announces Unaudited Financial Results</p><p>for the Six Months Ended June 30, 2026</p>", `${HALF_TEXT} Revenue passed that of full year 2025.`],
+    ["<p>Testco Reports Financial Results</p><p>for the First Half of 2026</p>", "For the third quarter of 2026 Testco expects growth."],
+    ...["2025 AND 2026", "2026 AND 2025"].map((y) => [`<p>Testco</p><p>UNAUDITED INTERIM CONDENSED CONSOLIDATED FINANCIAL STATEMENTS</p><p>FOR THE SIX MONTHS ENDED JUNE 30, ${y}</p>`, HALF_TEXT])];
+  for (const [i, [head, text]] of cases.entries()) {
+    const env = newEnv();
+    insertRow(env.DB, "earnings_events", rows.event({ watch_id: env.tst, period_key: "FY2025Q4", period_label: "full year 2025", state: "transcript_found", release_at: "2026-04-15T12:00:00.000Z" }));
+    assert.equal((await sixK(env, 90 + i, at, head, text)).status, "attached", head);
+    assert.deepEqual(eventList(env), want, head);
+  }
+  // The full year, led by its revenue.
+  const env = newEnv();
+  assert.equal((await sixK(env, 95, "2027-03-02T21:05:00.000Z", "<p>Testco Full Year 2026 Revenue Up 42% to US$16.0 Million</p>", "Outlook for the first quarter of 2027.")).status, "attached");
+  assert.deepEqual(eventList(env), [["FY2026Q4", "Full Year 2026", "2027-03-02"]]);
+});
+
+test("a 6-K that only speaks of statements to come makes no event, and the report later makes its own", async () => {
+  const at = "2026-08-10T21:05:00.000Z", statements = "the unaudited interim condensed consolidated financial statements of the company for the six months ended June 30, 2026";
+  const env = newEnv();
+  let n = 96;
+  for (const [head, text] of [["NOTICE OF BOARD MEETING", `A meeting of the board will be held on August 27, 2026 to consider and approve ${statements}.`],
+    ["Testco to Report First Half 2026 Results on August 27, 2026", `Testco will publish ${statements} on August 27, 2026.`],
+    ["Testco Announces Pricing of Public Offering", `Details are in the prospectus, which includes ${statements}.`],
+    ["Testco Issues 2027 Earnings Guidance", "Testco today gave its guidance."]]) {
+    const c = await sixK(env, n++, at, `<h1>${head}</h1>`, text);
+    assert.deepEqual([c.status, c.last_status], ["not_results", "not_results_6k"], head);
+  }
+  assert.equal(events(env).length, 0);
+  await ownTitle(env, HALF_TITLE, "2026-08-27T12:00:00.000Z");
+  assert.deepEqual(eventList(env), [["R2026-08-27", "First half 2026", "2026-08-27"]]);
+});
+
+test("nine months and a quarterly title do not take the full year's event", async () => {
+  for (const [title, at, text, key, label] of [["Testco Reports 9M 2026 Results", "2026-11-10T12:00:00.000Z", "Testco text.", "R2026-11-10", "Nine months 2026"],
+    ["Testco Announces Record Quarterly 2026 Results", "2026-08-10T12:00:00.000Z", "Results for the second quarter 2026.", "FY2026Q2", "second quarter 2026"]]) {
+    const env = newEnv();
+    await ownTitle(env, title, at, text);
+    await ownTitle(env, "Testco Reports Full Year 2026 Results", "2027-02-20T12:00:00.000Z");
+    assert.deepEqual(eventList(env), [[key, label, at.slice(0, 10)], ["FY2026Q4", "Full Year 2026", "2027-02-20"]], title);
+  }
+  // A title without a period: what the text reports, not its outlook.
+  const env = newEnv();
+  await ownTitle(env, "Testco Announces Financial Results", "2026-08-20T12:00:00.000Z", "Testco today reported results for the first half of 2026. It expects growth in the fourth quarter of 2026.");
+  assert.deepEqual(eventList(env), [["R2026-08-20", "First half 2026", "2026-08-20"]]);
+});
+
+test("a notice's label comes from its words about the results, and a moved date is the new day", async () => {
+  const run = async (notice, noticeAt, release, releaseAt) => { const env = newEnv(); await ownTitle(env, notice, noticeAt); await ownTitle(env, release, releaseAt); return eventList(env); };
+  assert.deepEqual(await run("Testco Interim CEO to Host Earnings Call on November 5, 2026", "2026-11-01T12:00:00.000Z", "Testco Reports Third Quarter 2026 Results", "2026-11-05T12:00:00.000Z"),
+    [["N2026-11-05", "Third Quarter 2026", "2026-11-05"]]);
+  assert.deepEqual(await run("Testco to Report Second Half Results on March 10, 2027", "2027-03-01T12:00:00.000Z", "Testco Reports Second Half 2026 Results", "2027-03-10T12:00:00.000Z"),
+    [["N2027-03-10", "Second half 2026", "2027-03-10"]]);
+  const env = newEnv();
+  await ownTitle(env, "Testco to Report Second Quarter 2026 Results on August 12, 2026", "2026-08-01T12:00:00.000Z");
+  await ownTitle(env, "Testco Changes Date of Second Quarter 2026 Earnings Release from August 12 to August 20, 2026", "2026-08-05T12:00:00.000Z");
+  assert.deepEqual(events(env).map((e) => [e.period_key, e.expected_date]), [["FY2026Q2", "2026-08-20"]]);
+});
+
+test("reminders, preliminary figures, one month and a delay leave the event to the real release", async () => {
+  for (const [title, at] of [["Reminder: Testco Announces Third Quarter 2026 Results", "2026-11-09T12:00:00.000Z"], ["Testco Reports Third Quarter 2026 Revenue of $16 Million (Preliminary)", "2026-10-10T12:00:00.000Z"],
+    ["Testco Provides Third Quarter 2026 Earnings Guidance", "2026-11-08T12:00:00.000Z"], ["Testco Announces October 2026 Financial Results", "2026-11-07T12:00:00.000Z"],
+    ["Testco Announces Delay in Reporting Third-Quarter 2026 Results", "2026-11-06T12:00:00.000Z"]]) {
+    const env = newEnv();
+    insertRow(env.DB, "earnings_events", rows.event({ watch_id: env.tst, period_key: "N2026-11-10", period_label: null, state: "expected", release_at: null, expected_date: "2026-11-10" }));
+    await ownTitle(env, title, at);
+    assert.deepEqual(eventList(env), [["N2026-11-10", null, "expected"]], title);
+    await ownTitle(env, "Testco Reports Third Quarter 2026 Results", "2026-11-10T12:00:00.000Z");
+    assert.deepEqual(eventList(env), [["N2026-11-10", "Third Quarter 2026", "2026-11-10"]], title);
+  }
+});
+
+test("a source that lists years of old titles adds no release by the wider wording, on either pipeline", async () => {
+  const env = newEnv();
+  insertRow(env.DB, "earnings_watch", rows.watch({ pipeline: "aux", subject: "syn_aux", display_name: "Synthco Aux", ticker: null, cik: null, source_keys_json: JSON.stringify(["syn_aux"]),
+    aliases_json: "[]", ir_hosts_json: JSON.stringify(["synthco.example.com"]), transcript_source: null }));
+  let n = 0;
+  const old = (title, over) => irItem(env, `https://testco.example.com/news/old-${++n}`, { title, ...over });
+  for (const y of [2022, 2023, 2024]) for (const quarter of ["First", "Second", "Third"]) old(`Testco Releases ${quarter} Quarter ${y} Results`, { published: null, skip_reason: "archive_seed" });
+  old("Testco Releases Second Quarter Results", { published: null, skip_reason: "undated_burst" });
+  old("Testco Reports First Half 2025 Results", { published: null });
+  old("Testco Releases Second Quarter 2026 Results", { published: "2026-08-10T12:00:00.000Z" });
+  addAuxItem(env.DB, { title: "Synthco Releases Third Quarter Results", published: null, nm_first_seen: REL, ingested_at: REL, skip_reason: "archive_seed" });
+  const r = await tick(env);
+  assert.equal(r.detect.matched, n + 1);
+  assert.equal(r.detect.releases, 0);
+  assert.equal(r.detect.ignored.too_old, n + 1);
+  assert.equal(q(env, "SELECT COUNT(*) n FROM earnings_candidates")[0].n, 0);
+  assert.equal(events(env).length, 0);
+  // Today's own release in the same words is one.
+  irItem(env, "https://testco.example.com/news/new", { title: "Testco Releases Third Quarter 2026 Results", published: REL });
+  assert.equal((await tick(env)).detect.releases, 1);
+});
+
+test("an item the scan has passed is never read again: a wider rule makes no late event of it", async () => {
+  const env = newEnv();
+  const id = irItem(env, "https://testco.example.com/news/h1-2026", { title: HALF_TITLE });
+  env.DB.db.prepare("UPDATE earnings_state SET value = ? WHERE key = 'cursor_cov'").run(String(id));
+  insertRow(env.DB, "earnings_events", rows.event({ watch_id: env.tst, period_key: "N2026-11-10", period_label: null, state: "expected", expected_date: "2026-11-10" }));
+  const fetchImpl = stub();
+  for (const h of [0, 1, 24]) assert.equal((await tick(env, fetchImpl, NOW + h * HOUR)).detect.scanned, 0);
+  assert.equal(q(env, "SELECT COUNT(*) n FROM earnings_candidates")[0].n, 0);
+  assert.deepEqual(events(env).map((e) => [e.state, e.release_at]), [["expected", null]]);
+  assert.equal(fetchImpl.calls.length, 0);
+  // The same for a 6-K once it was judged; only one still waiting for its page is read by the rule of the day, and only for 48 hours.
+  const f = filing(110), routes = { [f.indexUrl]: { body: index(f) }, [`${f.folder}ex991.htm`]: { body: halfHtml() } };
+  for (const [status, hours, want] of [["not_results", 1, "not_results"], ["pending", 1, "attached"], ["pending", 50, "expired"]]) {
+    const e = newEnv();
+    secItem(e, f, { title: "Testco Holdings Ltd: 6-K filed 2026-11-10" });
+    await tick(e, stub());
+    e.DB.db.prepare("UPDATE earnings_candidates SET status = ?").run(status);
+    if (hours > 48) await tick(e, stub(), NOW + 49 * HOUR);
+    await tick(e, stub(routes), NOW + hours * HOUR);
+    assert.equal(cand(e, 1).status, want, `${status} ${hours}`);
+    assert.equal(events(e).length, want === "attached" ? 1 : 0);
+  }
 });
 
 test("ET-9: a 10-Q filed 10 days after a release is not a release (no fetch); with none in 21 days it is", async () => {

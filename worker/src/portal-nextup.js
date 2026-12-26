@@ -28,7 +28,7 @@ import { CALENDAR } from "./calendar.generated.js";
 import { addDays, etParts, etToUtc, weekdayOf } from "./et.js";
 import { earningsOn } from "./earnings-mode.js";
 import { earningsEntry } from "./earnings-calendar.js";
-import { isResultsReleaseTitle } from "./earnings-detect.js";
+import { isResultsReleaseTitle, notNews, releasePeriod } from "./earnings-detect.js";
 
 export const NEXT_DAYS = 30;
 export const RAIL_ROWS = 8;
@@ -236,12 +236,12 @@ const QNUM = { first: 1, second: 2, third: 3, fourth: 4, "1st": 1, "2nd": 2, "3r
 
 // periodOf(text) -> { q, fy } (fy null when no year is named) or null. A date in the text is no period year
 // ("... on December 2, 2026", "quarter ended 2026-10-31", "in December 2026"); full-year or annual results are the
-// fourth quarter.
+// fourth quarter; a half year or nine months has no quarter, whatever full-year outlook stands beside it (null).
 const MONTH_YEAR = new RegExp(`\\b${MONTH_WORD}\\.?,?\\s+20\\d\\d\\b`, "gi");
 export function periodOf(text) {
   const s = plainText(text).replace(DATE_PHRASE, " ").replace(MONTH_YEAR, " ");
-  const qm = /\b(first|second|third|fourth|1st|2nd|3rd|4th)\s+(?:fiscal\s+)?quarter\b|\bQ([1-4])\b/i.exec(s);
-  const q = qm ? (qm[2] ? Number(qm[2]) : QNUM[qm[1].toLowerCase()])
+  const qm = /\b(first|second|third|fourth|1st|2nd|3rd|4th)[\s\-\u2010-\u2013]+(?:fiscal\s+)?quarter\b|\bQ([1-4])\b|\b([1-4])Q(?:\d{2}){0,2}\b/i.exec(s);
+  const q = qm ? (qm[1] ? QNUM[qm[1].toLowerCase()] : Number(qm[2] || qm[3])) : releasePeriod({ title: plainText(text), refDate: "2000-01-01" })?.key === null ? null
     : /\b(?:full[- ]year|annual results|year[- ]end results)\b|\bFY\s?'?(?:20)?\d\d\s+(?:results|earnings)\b/i.test(s) ? 4 : null;
   if (!q) return null;
   const ym = /\bFY\s?'?(20\d\d|\d\d)\b|\bfiscal\s+(?:year\s+)?(20\d\d)\b|\b(20\d\d)\b/i.exec(s);
@@ -274,14 +274,14 @@ export function noticeSignals(entries, today) {
 }
 // Signals of notice or release rows read (auxiliary notices, coverage releases; key entity_key): a results-release
 // title (strong), dated by the item's ET publication day. since (ISO, optional): a release published before it (an old
-// release first seen again) is no signal.
+// release first seen again) is no signal, nor is an undated one that ingest set aside as an old page (notNews).
 export function releaseSignals(rows, since = null) {
   const floor = since ? Date.parse(since) : NaN;
   const out = [];
   for (const r of rows || []) {
     const title = plainText(r.title);
     const ms = Date.parse(r.published || r.nm_first_seen || "");
-    if (!isResultsReleaseTitle(title) || !Number.isFinite(ms) || ms < floor) continue;
+    if (!Number.isFinite(ms) || ms < floor || !isResultsReleaseTitle(title, etParts(ms).date) || (!r.published && notNews({ ...r, title }))) continue;
     out.push({ key: String(r.entity_key || ""), date: etParts(ms).date, period: periodOf(title), strong: true });
   }
   return out;
@@ -513,7 +513,7 @@ const NOTICE_TITLE_SQL = `(i.title LIKE '%host%' OR i.title LIKE '%report%' OR i
      OR i.title LIKE '%meeting%' OR i.title LIKE '%present%' OR i.title LIKE '%participate%' OR i.title LIKE '%announce%')`;
 const wideList = (wide) => (typeof wide === "string" && wide ? wide : null);
 export const auxNoticesSql = (wide) => `SELECT i.id AS item_id, i.entity_key, COALESCE(g.entity, i.entity_name) AS entity, i.status, i.source_key, i.title,
-       i.published, i.nm_first_seen, g.why, substr(i.excerpt, 1, 1200) AS excerpt
+       i.published, i.nm_first_seen, i.skip_reason, g.why, substr(i.excerpt, 1, 1200) AS excerpt
   FROM aux_items i LEFT JOIN aux_grades g ON g.id = i.grade_id
  WHERE i.nm_first_seen >= ?1${wideList(wide) ? ` AND i.source_key NOT IN ${wideList(wide)}` : ""}
    AND ${NOTICE_TITLE_SQL}
@@ -629,14 +629,18 @@ export const NEXT_EARNINGS_SQL = `SELECT e.id, e.subject, e.pipeline, e.state, e
 
 // Coverage items graded for their own ticker whose title may be a results release (REPORTED "release"), first seen
 // from ?1 on: the company's own sources only (role NULL: no rival, program or media source), never a grade marked
-// off_entity or out_of_scope. The title words narrow the read to what isResultsReleaseTitle can pass (a reporting verb
-// with "results" or "revenue", or a shareholder letter). Read only while EARNINGS is not off. Bounded; idx_items_seen.
+// off_entity or out_of_scope. The title words narrow the read to what isResultsReleaseTitle can pass ("results",
+// "revenue" or "earnings" with a reporting verb or a period, or a shareholder letter). Read only while EARNINGS is not off.
+// Bounded; idx_items_seen.
 export const COVERAGE_RELEASES_SQL = `SELECT i.id AS item_id, i.ticker AS entity_key, i.title, i.published, i.nm_first_seen
   FROM items i JOIN grades g ON g.id = i.grade_id
  WHERE i.nm_first_seen >= ?1 AND i.role IS NULL
    AND COALESCE(g.event_type, '') != 'off_entity' AND COALESCE(g.rung, '') != 'out_of_scope'
    AND (((i.title LIKE '%result%' OR i.title LIKE '%revenue%')
      AND (i.title LIKE '%report%' OR i.title LIKE '%announce%' OR i.title LIKE '%post%' OR i.title LIKE '%deliver%'))
+     OR ((i.title LIKE '%result%' OR i.title LIKE '%revenue%' OR i.title LIKE '%earnings%')
+     AND (i.title LIKE '%quarter%' OR i.title LIKE '%half%' OR i.title LIKE '%month%' OR i.title LIKE '%year%' OR i.title LIKE '%annual%' OR i.title LIKE '%interim%'
+       OR i.title GLOB '*[QqHh][1-4]*' OR i.title GLOB '*[1-4][QqHh]*' OR i.title LIKE '% 20__ %' OR i.title LIKE '%releases%'))
      OR i.title LIKE '%letter%')
  ORDER BY i.nm_first_seen DESC, i.id DESC LIMIT 200`;
 

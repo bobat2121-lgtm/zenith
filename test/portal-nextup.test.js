@@ -901,3 +901,24 @@ test("NU-14: a text cut at 90 characters is whole in the See all list, and only 
   assert.ok(String(sheet).includes(cut.full));
   assert.ok(String(N.nextUpRail(nu, { now: NOW })).includes(cut.title));
 });
+
+test("a release in the wider wording is a signal: half years with no quarter, hyphens, 3Q26; an undated old page is none", async () => {
+  assert.deepEqual(N.periodOf("Testco Reports Third-Quarter 2026 Results"), { q: 3, fy: 2026 });
+  assert.deepEqual(N.periodOf("Testco Reports 3Q26 Results")?.q, 3);
+  assert.equal(N.periodOf("Testco Reports First Half 2026 Results and Confirms Full Year 2026 Outlook"), null);
+  assert.equal(N.periodOf("Testco Reports Nine-Month 2026 Results"), null);
+  assert.deepEqual(N.periodOf("Testco Reports Second Quarter and First Half 2026 Results"), { q: 2, fy: 2026 });
+  const seen = "2026-12-03T02:10:00.000Z";
+  const r = (title, over = {}) => N.releaseSignals([{ entity_key: "TST", title, published: seen, nm_first_seen: seen, ...over }]);
+  assert.deepEqual(r("Testco Publishes First Half 2026 Results"), [{ key: "TST", date: "2026-12-02", period: null, strong: true }]);
+  assert.equal(r("Testco Releases Third Quarter Results", { published: null, skip_reason: "archive_seed" }).length, 0);
+  assert.equal(r("Testco Releases Third Quarter Results", { published: null, skip_reason: null }).length, 1);
+  // The graded release of the company's own source, in words the read did not take before.
+  for (const title of ["Testco Publishes First Half 2026 Results", "Testco H1 Revenue Surges 12% to $16.0 Million", "Testco Releases Record Interim Results for 2026", "Testco Shares 3Q26 Earnings",
+    "Testco Achieves Solid Quarterly Revenues and Profits"]) {
+    const env = sessionEnv();
+    await covItem(env, "TST", title, "2026-12-02T21:05:00.000Z");
+    await covNotice(env, "TST", "Testco to Report Results on December 4, 2026");
+    await withSheet([], async () => assert.deepEqual(keys(await load(env, NOW3, "coverage", { EARNINGS: "detect" })), [], title));
+  }
+});

@@ -39,8 +39,8 @@ import { noticeDate } from "./calendar.js";
 import { etParts, addDays } from "./et.js";
 import { nowIso } from "./lib.js";
 import { releaseSecLease, secLeaseHeld, secLeaseUntil, secUserAgent, takeSecLease, filingIndexUrl, primaryFromIndex, PAGE_UA } from "./excerpt.js";
-import { classifyItem, parsePeriod, parseCallTime, callAtOn, watchIndex, matchWatch, parseWatchRow, parseFilingTitleE, PERIODIC_FORMS,
-  opensAsResults } from "./earnings-detect.js";
+import { classifyItem, parsePeriod, noticePeriod, noticeText, releasePeriod, samePeriod, notNews, OLD_DAYS, parseCallTime, callAtOn, watchIndex, matchWatch, parseWatchRow,
+  parseFilingTitleE, PERIODIC_FORMS, readOpening } from "./earnings-detect.js";
 import { HOSTS, fetchCapped, ownHost, hostOf, exhibitsFromIndex, earningsHtmlText, capText, REMARKS_RE, hostOpen, robotsAllowed, releaseHosts,
   hostGet, isBlock, suffixHit, NEVER_AUTO, pasteUrlCheck, pasteHopProblem, ROBOTS_MAX_BYTES, keepStreak } from "./earnings-net.js";
 import { secGap } from "./sec-pace.js";
@@ -143,6 +143,7 @@ async function detectStage(env, ctx) {
       const url = String(row.url || "");
       if (!url || url.length > 2000) { ignore("bad_url"); continue; }
       let firstSeen = row.nm_first_seen || row.ingested_at || ctx.at;
+      if (cls.wider && notNews(row)) { ignore("too_old"); continue; }
       if (cls.role === "release" && copyId(env)) {
         firstSeen = releasedAt(row.published, firstSeen, ctx.now);
         if (!firstSeen) { ignore("too_old"); continue; }
@@ -151,9 +152,9 @@ async function detectStage(env, ctx) {
         cls.form ?? null, String(row.title || "").slice(0, 500), url, firstSeen, row.ingested_at || ctx.at, status, ctx.at, lastStatus ?? null, periodKey ?? null, ctx.at);
       if (cls.role === "release") { out.releases++; writes.push(cand("pending", cls.last_status)); continue; }
       out.notices++;
-      const d = noticeDate(row.title, row.excerpt, row.published || row.nm_first_seen);
+      const d = noticeDate(noticeText(row.title), row.excerpt, row.published || row.nm_first_seen);
       if (!d) { writes.push(cand("gave_up", "no_date")); continue; }
-      const p = parsePeriod(row.title);
+      const p = parsePeriod(row.title) || noticePeriod(row.title, { refDate: etDate(firstSeen) });
       const key = p?.key || `N${d.date}`;
       const callAt = callAtOn(d.date, d.time);
       writes.push(db.prepare(S.NOTICE_EVENT_SQL).bind(w.universe_id || "u1", w.id, pipeline, w.subject, key, p?.label ?? null, d.date,
@@ -231,20 +232,30 @@ async function processCandidate(env, ctx, c) {
   if (got.retry) return setCandidate(env, ctx, c, "pending", got.retry, { nextAt: iso(ctx.now + RETRY_MINUTES[0] * MIN) }).then(() => ({ failed: true }));
   if (got.fail) return failCandidate(env, ctx, c, got.fail);
   const rel = got.release;
+  const firstMs = Date.parse(c.first_seen);
+  const near = (e) => Math.abs(Date.parse(e.release_at) - firstMs) <= 36 * HOUR;
   // A 6-K is a release only when its release exhibit opens as results.
-  if ((c.form === "6-K" || c.form === "6-K/A") && !opensAsResults(rel.text)) return setCandidate(env, ctx, c, "not_results", "not_results_6k");
+  if (c.form === "6-K" || c.form === "6-K/A") {
+    const opening = readOpening(rel.text, undefined, relDate);
+    if (!opening) return setCandidate(env, ctx, c, "not_results", "not_results_6k");
+    if (opening.wider && (parseFilingTitleE(c.title)?.filed ?? relDate) < addDays(relDate, -OLD_DAYS)) return setCandidate(env, ctx, c, "not_results", "too_old");
+    // Interim statements follow the release of the same months, by weeks at times: a release only when none came since those months ended.
+    if (opening.statement) {
+      const since = opening.end && opening.end < relDate ? opening.end : addDays(relDate, -21);
+      if (events.some((e) => e.release_at && !near(e) && etDate(e.release_at) >= since && etDate(e.release_at) <= relDate)) return setCandidate(env, ctx, c, "not_results", "release_seen");
+    }
+  }
 
-  const p = (c.src === "ir" ? parsePeriod(c.title) : null) || parsePeriod(rel.text, { refDate: relDate });
+  const p = releasePeriod({ title: c.src === "ir" ? c.title : null, text: rel.text, refDate: relDate });
   const key = p?.key || `R${relDate}`;
   // The event: (a) linked to the item's canonical copy; (b) released within 36 h; (b2) expected within 3 days
-  // (nearest first; keeps its key); (c) same period key; (d) new.
-  const firstMs = Date.parse(c.first_seen);
+  // (nearest first; keeps its key); (c) same period (samePeriod: a first half is one with the second quarter); (d) new.
   const nearest = (list, dist) => list.sort((a, b) => dist(a) - dist(b) || Number(a.id) - Number(b.id))[0] || null;
   let ev = c.story_of != null ? events.find((e) => Number(e.story) === 1) || null : null;
-  ev ||= nearest(events.filter((e) => e.release_at && Math.abs(Date.parse(e.release_at) - firstMs) <= 36 * HOUR), (e) => Math.abs(Date.parse(e.release_at) - firstMs));
+  ev ||= nearest(events.filter((e) => e.release_at && near(e)), (e) => Math.abs(Date.parse(e.release_at) - firstMs));
   const dayGap = (e) => Math.abs(Date.parse(`${e.expected_date}T00:00:00Z`) - Date.parse(`${relDate}T00:00:00Z`)) / DAY;
   ev ||= nearest(events.filter((e) => e.state === "expected" && !e.release_at && /^\d{4}-\d{2}-\d{2}$/.test(String(e.expected_date || "")) && dayGap(e) <= 3), dayGap);
-  ev ||= events.find((e) => e.period_key === key) || null;
+  ev ||= events.find((e) => e.period_key === key) || events.find((e) => samePeriod(e, p)) || null;
   const evKey = ev ? ev.period_key : key;
   const first = !ev || !ev.release_at;
 

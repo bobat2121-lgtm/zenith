@@ -381,19 +381,21 @@ export function addItem(d, over = {}) {
   const db = d?.db ?? d;
   const n = ++synRow;
   const it = { source_key: "tst_releases", ticker: "TST", url: `https://testco.example.com/news/${n}`, title: `Testco synthetic item ${n}`,
-    published: SEED_NOW, nm_first_seen: SEED_NOW, ingested_at: SEED_NOW, excerpt: null, story_of: null, ...over };
+    published: SEED_NOW, nm_first_seen: SEED_NOW, ingested_at: SEED_NOW, excerpt: null, story_of: null, skip_reason: null, ...over };
   return Number(db.prepare(`INSERT INTO items (nm_rowid, source_key, ticker, url, title, published, category, nm_first_seen, nm_notified, ingested_at, state,
-      attempts, excerpt, story_of) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, 1, ?, 'pending', 0, ?, ?)`)
-    .run(100_000 + n, it.source_key, it.ticker, it.url, it.title, it.published, it.nm_first_seen, it.ingested_at, it.excerpt, it.story_of).lastInsertRowid);
+      attempts, excerpt, story_of, skip_reason) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, 1, ?, ?, 0, ?, ?, ?)`)
+    .run(100_000 + n, it.source_key, it.ticker, it.url, it.title, it.published, it.nm_first_seen, it.ingested_at, it.skip_reason ? "skipped" : "pending", it.excerpt,
+      it.story_of, it.skip_reason).lastInsertRowid);
 }
 export function addAuxItem(d, over = {}) {
   const db = d?.db ?? d;
   const n = ++synRow;
   const it = { source_key: "syn_aux", entity_key: "syn_aux", url: `https://synthco.example.com/news/${n}`, title: `Synthco synthetic item ${n}`,
-    published: SEED_NOW, nm_first_seen: SEED_NOW, ingested_at: SEED_NOW, ...over };
+    published: SEED_NOW, nm_first_seen: SEED_NOW, ingested_at: SEED_NOW, skip_reason: null, ...over };
   return Number(db.prepare(`INSERT INTO aux_items (nm_rowid, source_key, entity_key, entity_name, status, url, title, published, category, nm_first_seen,
-      ingested_at, state, attempts, coverage_subject) VALUES (?, ?, ?, 'Synthco Aux', 'private', ?, ?, ?, NULL, ?, ?, 'pending', 0, 0)`)
-    .run(200_000 + n, it.source_key, it.entity_key, it.url, it.title, it.published, it.nm_first_seen, it.ingested_at).lastInsertRowid);
+      ingested_at, state, attempts, coverage_subject, skip_reason) VALUES (?, ?, ?, 'Synthco Aux', 'private', ?, ?, ?, NULL, ?, ?, ?, 0, 0, ?)`)
+    .run(200_000 + n, it.source_key, it.entity_key, it.url, it.title, it.published, it.nm_first_seen, it.ingested_at, it.skip_reason ? "skipped" : "pending",
+      it.skip_reason).lastInsertRowid);
 }
 // A doc-store row; parts as doc-store.js writes them ({ filing: [a, b], exhibit: [c, d] } for SEC filings).
 export function addDocText(d, { pipeline = "coverage", itemId, kind = "sec", body, parts = {}, truncated = 0, fetchedAt = SEED_NOW }) {
