@@ -24,9 +24,9 @@ export const WATCH_READ_SQL = `SELECT id, universe_id, pipeline, subject, displa
   transcript_source, transcript_status, transcript_checked_at, enabled FROM earnings_watch ORDER BY id`;
 
 export const SCAN_LIMIT = 200;
-export const SCAN_COV_SQL = `SELECT id, source_key, ticker, url, title, published, nm_first_seen, ingested_at, story_of, excerpt
+export const SCAN_COV_SQL = `SELECT id, source_key, ticker, url, title, published, nm_first_seen, ingested_at, story_of, excerpt, skip_reason
   FROM items WHERE id > ? ORDER BY id LIMIT ${SCAN_LIMIT}`;
-export const SCAN_AUX_SQL = `SELECT id, source_key, entity_key, url, title, published, nm_first_seen, ingested_at, story_of, excerpt
+export const SCAN_AUX_SQL = `SELECT id, source_key, entity_key, url, title, published, nm_first_seen, ingested_at, story_of, excerpt, skip_reason
   FROM aux_items WHERE id > ? ORDER BY id LIMIT ${SCAN_LIMIT}`;
 
 // ?1 universe ?2 watch ?3 pipeline ?4 item ?5 role ?6 src ?7 form ?8 title ?9 url ?10 first_seen ?11 ingested_at
