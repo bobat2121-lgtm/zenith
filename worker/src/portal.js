@@ -20,7 +20,7 @@ import { fmtEt, etToUtc } from "./et.js";
 import { html, safeReturn, TICKER_RE } from "./portal-html.js";
 import { htmlResponse, messagePage, errorPage, newNonce, portalHeaders } from "./portal-shell.js";
 import { pageFor } from "./portal-look.js"; // the page template of the look in force (switch LOOK)
-import { lookOn } from "./look-mode.js";
+import { lookOn, openingOn } from "./look-mode.js";
 import { staticResponse } from "./portal-static.js";
 import { stub } from "./portal-stub.js";
 import { companiesView } from "./portal-segment.js"; // the company index with the segment filter
@@ -259,7 +259,7 @@ async function pair(request, env, url, auth, deps, now) {
   if (auth.mode !== "session") return notFound(draw);
   const nonce = newNonce();
   const done = (body) => htmlResponse(draw({ title: "Pair a device", active: "", body, nonce, mode: auth.mode, recs: deps.recsOn === true,
-    earnings: earningsOn(env), ...(askOn(env) ? { ask: true } : {}), ...(lookOn(env) && pushOn(env) ? { alerts: true } : {}) }), nonce);
+    earnings: earningsOn(env), ...(askOn(env) ? { ask: true } : {}), ...(lookOn(env) && pushOn(env) ? { alerts: true } : {}), ...(openingOn(env) ? { opening: "seen" } : {}) }), nonce);
   if (request.method !== "POST") {
     const res = done(html`<p>A pairing code signs in one more device (for example this phone's home-screen app). It works once, for 10 minutes.</p>
 <form class="pair" method="post" action="${ROUTES.find((x) => x.pair).path}"><button type="submit">Make a pairing code</button></form>`);
@@ -554,7 +554,9 @@ async function renderView(name, request, env, url, auth, deps, now, form = null)
       // ASK on: the Ask tab, and its style on the Ask page.
       ...(askOn(env) ? { ask: true } : {}),
       // Phone alerts: the More link while push is on; the settings style and script on /p/alerts only.
-      ...(pushOn(env) ? { alerts: true, ...(name === "alerts" ? { alertsPage: true } : {}) } : {}) });
+      ...(pushOn(env) ? { alerts: true, ...(name === "alerts" ? { alertsPage: true } : {}) } : {}),
+      // OPENING not off, in the newer look: every page notes the visit, and Coverage may open with the film.
+      ...(openingOn(env) ? { opening: name === "coverage" && status === 200 ? "play" : "seen" } : {}) });
     res = htmlResponse(request.method === "HEAD" ? null : doc, nonce, status);
   } catch {
     console.error("portal view failed", name);

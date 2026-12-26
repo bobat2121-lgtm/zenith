@@ -70,6 +70,8 @@ database_id = "d9217220-a23b-4715-b4ab-c7ddd057415c"
 # refuses every one-time code without it.
 # Optional setting LOOK (on; unset or anything else = off): the portal's newer look (worker/src/look-mode.js, portal-look*.js).
 # Off: the older look, byte for byte. The same items, addresses, forms and statements either way.
+# Optional setting OPENING (off; unset or anything else = on): the short film over Coverage when the app starts anew, in the newer
+# look only (worker/src/look-mode.js, portal-opening.js). Off: no page holds anything of it.
 # Optional setting ACT_RAISE (on | off; unset = off): the last check of a grading run (worker/src/act-raise.js; migration 0066).
 # Off: the run is told there is nothing to check, before any statement, and every grade stands as it was given.
 # Optional setting ASK (on | off; unset = off): the portal's "Add news" tab and GET /v1/ask (worker/src/ask.js, ask-send.js,

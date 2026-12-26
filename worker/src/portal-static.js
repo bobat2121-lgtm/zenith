@@ -1,10 +1,11 @@
-// Portal (phase 3): the public install files under /s/ (manifest, icons, the newer look's mark and, once committed, the OFL fonts). A
+// Portal (phase 3): the public install files under /s/ (manifest, icons, the newer look's mark and opening film and, once committed, the OFL fonts). A
 // fixed allow-list: any other /s/ path is 404. No auth, no data, never a cookie.
 // They sit outside /p/ because browsers fetch the manifest without credentials
 // unless the link says use-credentials; they are public code either way.
 // /s/sw.js is the web push service worker (Part E, push-sw.js): 404 while push is
 // off, so it answers 200 only once the owner has turned push on (pushOn).
 import { ICONS, ICON_COLOR, MARK, FONTS } from "./portal-icons.generated.js";
+import { FILM_PATH, FILM_JS } from "./portal-opening-film.js";
 import { pushOn } from "./push-routes.js";
 import { SW_PATH, SW_SCOPE, SW_SOURCE } from "./push-sw.js";
 
@@ -39,6 +40,8 @@ export const STATIC = Object.freeze({
   ...Object.fromEntries(Object.keys(ICONS).map((name) => [`/s/${name}`, Object.freeze({ type: "image/png", body: b64bytes(ICONS[name].b64), cache: IMMUTABLE })])),
   // The mark beside the name in the newer look: the loop and its first picture. A page only links them, so they load once.
   ...Object.fromEntries(Object.values(MARK).map((m) => [`/s/${m.name}`, Object.freeze({ type: m.type, body: b64bytes(m.b64), cache: IMMUTABLE })])),
+  // The opening's film (portal-opening.js): asked for only by a page that is about to play it.
+  [FILM_PATH]: Object.freeze({ type: "text/javascript; charset=utf-8", body: FILM_JS, cache: IMMUTABLE }),
   // The self-hosted fonts (SIL OFL, public): none until their files are committed.
   ...Object.fromEntries(Object.keys(FONTS).map((name) => [`/s/fonts/${name}`, Object.freeze({ type: "font/woff2", body: b64bytes(FONTS[name].b64), cache: IMMUTABLE })])),
 });

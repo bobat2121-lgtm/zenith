@@ -6,6 +6,7 @@
 //   portal-look-cards.js  the story cards, the opened story and its grade scale
 //   portal-look-top.js    Next up, Earnings, the group lines and the laptop's right rail
 //   portal-look-ring.js   the ring round a logo, in the logo's own colours, and which logo a company's name finds
+//   portal-opening.js     the film over Coverage when the app starts anew (setting OPENING)
 //   portal-look-add.js    Add news, Phone alerts, More and the foot that signs out
 // Each part has its style and its script text, so it can be built without touching this file.
 import { html, raw } from "./portal-html.js";
@@ -17,6 +18,7 @@ import { DOTS_JS } from "./portal-look-dots.js";
 import { CARDS_STYLE, CARDS_JS } from "./portal-look-cards.js";
 import { RING_STYLE, RING_JS } from "./portal-look-ring.js";
 import { TOP_STYLE, EARN_LOOK_STYLE, TOP_JS } from "./portal-look-top.js";
+import { openingHead, SEEN_SCRIPT } from "./portal-opening.js";
 import { MORE_STYLE, MORE_JS, ADD_STYLE, ADD_JS, moreMenu, accountFoot } from "./portal-look-add.js";
 
 export const pageFor = (env) => (lookOn(env) ? lookPage : page);
@@ -65,16 +67,17 @@ const PLACES = [["coverage", "Coverage", "/p/coverage"], ["aux", "Auxiliary", "/
 
 // lookPage(...) -> the full HTML document. The arguments are portal-shell.js page()'s, and mean the same. More holds Search,
 // Earnings (EARNINGS not off) and Phone alerts (push on) and nothing else; the other pages keep their addresses. Without the
-// Add news tab (ASK off) the bar has three places.
+// Add news tab (ASK off) the bar has three places. opening (OPENING on, portal-opening.js): "seen" on a signed-in page, "play" on
+// Coverage, which may show the film.
 export function lookPage({ title, active = "", body, nonce, mode = "", bare = false, head = "", rail = "", now = Date.now(), earnings = false, remove = false,
-  alerts = false, alertsPage = false, ask = false, copy = null }) {
+  alerts = false, alertsPage = false, ask = false, copy = null, opening = "" }) {
   const places = ask === true ? [...PLACES, ASK_LINK] : PLACES;
   const more = [SEARCH, ...(earnings === true ? [EARN_LINK] : []), ...(alerts === true ? [ALERTS_LINK] : [])];
   const add = !bare && (alertsPage === true || (ask === true && active === "ask"));
   const name = html`${LOGO}<b>Zenith</b>${bare ? "" : html`<span class="eyebrow">${eyebrowDate(now)}</span>`}`;
   // While phone alerts are off no page is the home of the foot, so every page carries it.
   const foot = !bare && (alerts !== true || alertsPage === true) ? accountFoot({ mode, copy }) : "";
-  return `<!doctype html>${html`<html lang="en"><head>${headTags(title, LOOK_BG)}
+  return `<!doctype html>${html`<html lang="en"><head>${headTags(title, LOOK_BG)}${opening === "play" && !bare ? openingHead(nonce) : ""}
 <style nonce="${nonce}">${raw(LOOK_STYLE)}${earnings === true ? raw(EARN_LOOK_STYLE) : ""}${add ? raw(ADD_STYLE) : ""}</style></head>
 <body${bare ? html` class="bare"` : ""}${remove === true && !bare ? html` data-rm-at="${new Date(now).toISOString()}"` : ""}><canvas class="dots" aria-hidden="true"></canvas>
 <div class="app"><div class="mhead">${bare ? html`<span class="brand">${name}</span>` : html`<a class="brand" href="${HOME}">${name}</a><a class="find" href="/p/search" aria-label="Search">${ICON.search}</a>`}</div>
@@ -85,6 +88,6 @@ ${foot}</div>${rail ? html`<aside class="rail" aria-label="Summary">${rail}</asi
 ${bare ? "" : html`<nav class="tabs" aria-label="Sections">${places.map(([key, label, href]) =>
     html`<a href="${href}"${key === active ? html` aria-current="page"` : ""}>${ICON[key]}${label}</a>`)}${moreMenu({ links: more, active })}</nav>
 <div class="toast" role="status" aria-live="polite"><span class="msg"></span></div>`}
-<script nonce="${nonce}">${bare ? raw(BARE_SCRIPT) : raw(LOOK_SCRIPT)}${remove === true && !bare ? raw(REMOVE_SCRIPT) : ""}${alertsPage === true && !bare ? raw(ALERTS_SCRIPT) : ""}${
+<script nonce="${nonce}">${opening && !bare ? raw(SEEN_SCRIPT) : ""}${bare ? raw(BARE_SCRIPT) : raw(LOOK_SCRIPT)}${remove === true && !bare ? raw(REMOVE_SCRIPT) : ""}${alertsPage === true && !bare ? raw(ALERTS_SCRIPT) : ""}${
     ask === true && active === "ask" && !bare ? raw(ASK_SCRIPT) : ""}${add ? raw(ADD_SCRIPT) : ""}</script></body></html>`}`;
 }
