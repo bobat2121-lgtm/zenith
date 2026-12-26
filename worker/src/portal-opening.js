@@ -1,9 +1,12 @@
 // The opening (setting OPENING, look-mode.js; the newer look only): a film of 1.08 seconds over Coverage, for an app that was
 // closed and starts anew: the page appears through the middle of a black hole. The film is its own file (portal-opening-film.js);
 // here is when it plays and what keeps it from ever standing between the reader and the page.
-//   When      the first page of a visit (sessionStorage), it is Coverage, and Zenith has not been on screen for AWAY_MS
-//             (localStorage). Never on a reload, on back or forward, in a hidden page, with reduced motion, or where one of the
-//             two stores is blocked. A visit that began on another page has no opening later.
+//   When      every start from the app's icon: Coverage at the manifest's start address (src=home), come to from no page of
+//             Zenith's (by the referrer: a form sent from that page comes back to the same address). How long Zenith was
+//             closed does not matter, nor does what a phone may have kept of the last visit. In a browser tab, which has no such
+//             start: the first page of a visit (sessionStorage), and Zenith not on screen for AWAY_MS (localStorage).
+//             Never on a reload, on back or forward, in a hidden page, with reduced motion, or where one of the two stores is
+//             blocked. A visit that began on another page has no opening later.
 //   Head      openingHead(nonce), in the head of Coverage alone: reads the two marks before the page writes them. Only when the
 //             film will play it puts a black cover over the page, before the first paint, and asks for the film. The cover goes
 //             at once when the film has not begun within START_MS, when anything fails and when the page is hidden, and after
@@ -20,12 +23,13 @@ export const NOTE_MS = 60_000;
 export const FADE_MS = 160;
 
 // The decision alone, kept as source text (as TAB_STATE_JS, portal-shell.js): the tests run the text the page runs.
+//   launch a start from the app's icon: the rest of this list still holds, but not visit and seen
 //   visit  the visit's mark, null on its first page        seen  the stored time, null when there is none
 //   type   the navigation's type                           calm  reduced motion is asked for
 // A time in the future (the clock was changed), or one that is no number, counts as long ago.
 export const DUE_JS = `function (v) {
     var gone = v.now - (v.seen === null ? NaN : Number(v.seen));
-    return v.visit === null && v.type !== "reload" && v.type !== "back_forward" && !v.hidden && !v.calm && !(gone >= 0 && gone < ${AWAY_MS});
+    return v.type !== "reload" && v.type !== "back_forward" && !v.hidden && !v.calm && (v.launch || (v.visit === null && !(gone >= 0 && gone < ${AWAY_MS})));
   }`;
 
 export const OPENING_SCRIPT = `
@@ -33,7 +37,8 @@ export const OPENING_SCRIPT = `
   var W = window, D = document, me = D.currentScript, due = ${DUE_JS};
   try {
     var s = W.sessionStorage, l = W.localStorage, nav = performance.getEntriesByType("navigation")[0];
-    if (!due({ visit: s.getItem("zt:visit"), seen: l.getItem("zt:seen"), now: Date.now(), type: nav ? nav.type : "", hidden: D.hidden,
+    if (!due({ launch: D.referrer.indexOf(W.location.origin + "/") !== 0 && new URLSearchParams(W.location.search).get("src") === "home",
+      visit: s.getItem("zt:visit"), seen: l.getItem("zt:seen"), now: Date.now(), type: nav ? nav.type : "", hidden: D.hidden,
       calm: W.matchMedia("(prefers-reduced-motion: reduce)").matches })) return;
     [s, l].forEach(function (x) { x.setItem("zt:t", "1"); x.removeItem("zt:t"); });
   } catch (_) { return; }
