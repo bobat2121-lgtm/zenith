@@ -560,6 +560,15 @@ test("notNews: only a title of the wider wording can be an old page", () => {
   assert.equal(D.notNews(row("Testco Reports Third Quarter 2022 Results", "2022-11-10T12:00:00.000Z")), false, "the first wording: as before");
 });
 
+test("a long run of figures is read in no time, and a figure is still read whole", () => {
+  const run = Array.from({ length: 240 }, (_, i) => 1000 + i), t0 = Date.now();
+  for (const s of ["Testco reports " + run.join(","), "Testco reports $" + run.join(" $"), "Testco Reports Q3 2026 Revenue of " + run.join(","), "Testco reports " + "1.".repeat(500)]) {
+    D.isResultsReleaseTitle(s); D.isNoticeTitle(s); D.readOpening(s + "\n" + s, 6000);
+  }
+  assert.ok(Date.now() - t0 < 2000, String(Date.now() - t0));
+  for (const m of ["$1.58 Million", "$1,580,000", "€12.5M", "$12"]) assert.equal(D.isResultsReleaseTitle("Testco Reports H1 2026 Revenue of " + m), true, m);
+});
+
 test("a very long title is read in no time", () => {
   const t0 = Date.now();
   for (const s of ["first ", "Reports 1, 2, ", "exceeds revenue in ", "consolidated financial results for the ", "reports first half and ",

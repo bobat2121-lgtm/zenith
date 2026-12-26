@@ -59,7 +59,7 @@ const WEEKDAY = "(?:mon|tues|wednes|thurs|fri|satur|sun)day";
 const MONTH_DAY = `(?:${MONTH}\\s+\\d{1,2}(?:st|nd|rd|th)?(?!\\d)|\\d{1,2}\\s+${MONTH})`;
 const UNTIL = new RegExp(`\\b(months?|year|period)\\s+to\\s+(?=${MONTH_DAY},?\\s+20\\d\\d)`, "gi");   // "for the six months to 30 June 2026"
 const spaced = (s) => String(s || "").replace(INNER_DASH, " ").replace(/\s+/g, " ").trim().replace(UNTIL, "$1 ended ");
-const AMOUNT = "(?:us|c|a|hk|nt|rmb)?[$€£¥]?\\d(?:[\\d.,]*\\d)?(?:\\s?(?:%|percent|million|billion|mm|m|b|k|x)(?!\\w))?";
+const AMOUNT = "(?:us|c|a|hk|nt|rmb)?[$€£¥]?\\d+(?:[.,]\\d+)*(?![.,]?\\d)(?:\\s?(?:%|percent|million|billion|mm|m|b|k|x)(?!\\w))?";
 const SUM = `(?:(?:over|nearly|more\\s+than|a\\s+record|record)\\s+)?(?:rmb\\s*)?${AMOUNT}`;
 const PERIOD_NAME = "first|second|third|fourth|1st|2nd|3rd|4th|quarter|half|semi|semiannual|annual|interim|three|six|nine|twelve|months?|year|full|fiscal"
   + `|q[1-4]|h[12]|[69]m|[1-4]q(?:\\d{2}){0,2}|[12]h(?:\\d{2}){0,2}|[fc]y(?:'?\\d{2}(?:\\d{2})?)?|end|ended|ending|period|${MONTH}`;
