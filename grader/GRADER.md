@@ -133,7 +133,8 @@ A stop condition above ends the whole run.
      official state vehicle authorization report or list change (core.md 4.2.6), every grade of it
      takes `floor:av_authorization` and scores 80 or more, whether or not a covered company
      moved; add a `"<item_id>#<TICKER>"` grade for another covered company it names, unless that
-     company has its own card of the same report. No Driver line is needed for that grade.
+     company has its own card of the same report. The claim's `ALSO GRADE:` line lists these
+     grades. No Driver line is needed for them.
    - **Sources:** each claimed item may carry the text of its release or filing
      (`EXCERPT (ok)`, or `EXCERPT (feed)` when it came from the company's own feed,
      `EXCERPT (pdf)` when it was read from the deck, letter or stats sheet): the lead

@@ -70,6 +70,7 @@ import { auxTextShown } from "./text-class.js";
 import { AUX_TEXT_HOLD_MINUTES } from "./aux-text.js";
 import { isBlockPage } from "./excerpt.js";
 import { isOfficialRecord } from "./records.js";
+import { avFloorDue } from "./av-report.js";
 import { packsOn, loadPack, loadPackSafe, ensureBundlePack } from "./packs.js";
 
 // Today's pacing (before 0056, or REPLAY_MANY=off), and step 3's defaults. Step 3 keeps today's daily and weekly
@@ -263,12 +264,15 @@ async function usedSince(db, sinceMs, now) {
 
 // The claimed fields of a golden item, as the coverage claim prints them;
 // never expect, class, basis, code, ref, note, first_seen_rule or pass.
-function claimItem(g) {
+// floors: those of the test's own rubric, which its grades are checked against (floor_due: av-report.js).
+function claimItem(g, floors) {
+  const due = avFloorDue(g, floors);
   return {
     item_id: g.id, ticker: g.ticker, source_key: g.source_key, role: g.role ?? null, affects: g.affects ?? null,
     title: g.title, url: g.url ?? null, published: g.published ?? null, first_seen: g.first_seen,
     seen_after_days: sightingAgeDays(g.published, g.first_seen), admit: g.admit ?? null,
     record: isOfficialRecord({ source_key: g.source_key, url: g.url }), excerpt: g.excerpt ?? null, excerpt_status: g.excerpt_status ?? null,
+    ...(due ? { floor_due: due } : {}),
   };
 }
 
@@ -386,7 +390,7 @@ export async function replayClaim(env, body, { now = Date.now(), bundle = BUNDLE
     if (many) await bindRun(db, runId, replay, nowS);
     await noteReplayRun(db, runId, liveFirst, nowS);
     return { claim_id: claimId, replay_id: replay.id, rubric_version: replay.rubric_version, kind: replay.kind, lease_minutes: LEASE_MINUTES,
-      items: rows.map(claimItem), remaining: Math.max(0, left - rows.length), ...pacingKey(many, runClaims, boxMinutes) };
+      items: rows.map((r) => claimItem(r, replay.rubric.floors)), remaining: Math.max(0, left - rows.length), ...pacingKey(many, runClaims, boxMinutes) };
   }
   return empty(anyLeft ? "nothing_claimable" : "replay_finished");
 }

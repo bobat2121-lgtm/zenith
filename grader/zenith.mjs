@@ -181,6 +181,10 @@ function markRun(update) {
 // A state vehicle authorization report (core.md 4.2.6; aux.md section 3): the least score zenith-core takes for it.
 function printFloor(i) {
   if (i.floor_due) console.log(`FLOOR: ${i.floor_due.min} or more, flag floor:${i.floor_due.id} (an official state vehicle authorization report or list change: no deduction, never a duplicate, whether or not a covered company moved)`);
+  // One statewide row is stored under one ticker: the other covered companies it names get their cards only from "#T" grades.
+  // Not in a second grading (again-claim), whose items list the grades wanted.
+  const others = i.floor_due && i.ticker && !i.grades ? String(i.named ?? "").split(",").map((t) => t.trim()).filter((t) => t && t !== i.ticker) : [];
+  if (others.length) console.log(`ALSO GRADE: ${others.map((t) => `"${i.item_id}#${t}"`).join(", ")} at the same floor, also when that company did not move (leave one out only when that company has its own card, or already this grade, for the same report)`);
 }
 
 // One claimed coverage item (claim and replay-claim print the same block).

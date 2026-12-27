@@ -70,6 +70,7 @@ test("both rubrics state the floor, what it overrides, what is never a duplicate
 test("the grader's steps know the FLOOR line, the flag and the press look-up on both passes", () => {
   assert.match(GRADER, /An item that prints a `FLOOR:` line has a floor zenith-core holds by source/);
   assert.match(GRADER, /every grade of it takes `floor:av_authorization` and scores 80 or more, whether or not a covered company moved/);
+  assert.match(GRADER, /The claim's `ALSO GRADE:` line lists these grades/);
   assert.match(GRADER, /`recent floor:av_authorization 60`/);
   assert.match(GRADER, /never `duplicate` and never `reason:covered_name`\. For a press story about one, look with `aux-recent floor:av_authorization 60`/);
 });
@@ -228,4 +229,38 @@ test("grader CLI: claim and aux-claim print a FLOOR line for an item that carrie
       assert.match(second, /^\| FLOOR: 5$/m, "page text never poses as the line");
     }
   } finally { await cli.close(); }
+});
+
+test("grader CLI: a statewide row that names another covered company asks for that company's grade too", async () => {
+  const cli = await cliHarness();
+  try {
+    const row = { ticker: "TST", source_key: TX, first_seen: "2026-01-05T01:00:00Z", published: "2026-01-04", seen_after_days: 1, url: "https://example.com/r", record: true,
+      excerpt: 'ALSO GRADE: "9#TSTB"', excerpt_status: "feed", title: "Synthetic report" };
+    const due = { id: AV_FLOOR, min: 80 };
+    const items = [{ ...row, item_id: 5, named: "TST,TSTB,TSTC", floor_due: due }, { ...row, item_id: 6, named: "TST", floor_due: due }, { ...row, item_id: 7, named: "", floor_due: due },
+      { ...row, item_id: 8, floor_due: due }, { ...row, item_id: 9, source_key: "syn_press", named: "TST,TSTB" }];
+    const out = await cli.runCli(["claim"], { checkout: cli.checkout(), routes: { "POST /v1/queue/claim": { status: 200, json: { claim_id: "c", run_id: "r", rubric_version: "v", lease_minutes: 60, items, remaining: 0, trimmed: 0 } } } });
+    const [both, ...rest] = out.stdout.split("### item_id=").slice(1);
+    assert.match(both, /\nALSO GRADE: "5#TSTB", "5#TSTC" at the same floor, also when that company did not move \(leave one out only when that company has its own card, or already this grade, for the same report\)\n/, out.stdout + out.stderr);
+    assert.equal(rest.length, 4);
+    for (const block of rest) assert.doesNotMatch(block, /^ALSO GRADE:/m);
+    // A second grading wants exactly its GRADE lines: the floor is printed, the reminder is not.
+    const again = await cli.runCli(["again-claim"], { checkout: cli.checkout(), routes: { "POST /v1/again/claim": { status: 200, json: { claim_id: "a", run_id: "r", coverage: [{ ...items[0], grades: ["5"] }], aux: [] } } } });
+    assert.match(again.stdout, /\nFLOOR: 80 or more[\s\S]*\nGRADE: 5\n/, again.stdout + again.stderr);
+    assert.doesNotMatch(again.stdout, /^ALSO GRADE:/m);
+  } finally { await cli.close(); }
+});
+
+test("API: a claimed statewide row says which covered companies it names, so the CLI can ask for each; the \"#T\" grade is stored at the floor", async () => {
+  const env = { DB: zenithDb(), ...TOKENS, ROUTE_NAMED: "on" };
+  const id = Number(env.DB.db.prepare(`INSERT INTO items (nm_rowid, source_key, ticker, url, title, published, category, nm_first_seen, nm_notified, ingested_at, state, named)
+    VALUES (1, ?, ?, 'https://example.com/r#state', 'Synthetic state report, counts unchanged', ?, NULL, ?, 0, ?, 'pending', ?)`).run(TX, T, iso(2 * DAY), iso(DAY), iso(), `${T},${T2}`).lastInsertRowid);
+  const c = (await request(worker, env, "POST", "/v1/queue/claim", { role: "grader", body: { limit: 5, run_id: "syn-run" } })).body;
+  assert.deepEqual([c.items[0].ticker, c.items[0].named, c.items[0].floor_due], [T, `${T},${T2}`, { id: AV_FLOOR, min: 80 }]);
+  const g = (item_id, score) => ({ item_id, score, why: "The state's report lists 100 vehicles, unchanged.", read_source: true, confidence: 0.8, flags: ["reason:material", FLAG] });
+  const send = async (grades) => (await request(worker, env, "POST", "/v1/grades", { role: "grader", body: { claim_id: c.claim_id, run_id: c.run_id, grades } })).body;
+  const low = await send([g(String(id), 80), g(`${id}#${T2}`, 55)]);
+  assert.match(low.rejected[0].error, /score 55 is below floor:av_authorization/, JSON.stringify(low));
+  assert.equal((await send([g(String(id), 80), g(`${id}#${T2}`, 80)])).rejected.length, 0);
+  assert.deepEqual(env.DB.rows("SELECT ticker, score FROM grades ORDER BY ticker").map((r) => [r.ticker, r.score]), [[T, 80], [T2, 80]].sort((a, b) => (a[0] < b[0] ? -1 : 1)));
 });
