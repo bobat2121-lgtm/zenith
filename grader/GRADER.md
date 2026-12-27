@@ -180,7 +180,9 @@ A stop condition above ends the whole run.
      counterparties the item itself states, with `evidence` the item_id you are
      grading and an optional `about` (what the counterparty is or does, one sentence
      of at most 160 characters from this item's own text only); the API drops a bad entry, prints it as a `WARN` line and still accepts
-     the grade, so a WARN never needs a resubmit.
+     the grade, so such a WARN never needs a resubmit. One WARN does: a state vehicle
+     authorization report that names a covered company with no grade of its own. Submit the
+     `"<item_id>#<TICKER>"` grades it lists.
    - `node grader/zenith.mjs submit .zenith/grades.json`. The API accepts only items
      from your current claim, checks score, band, ticker, reason flag, duplicate
      fields, floors (a score below a flagged floor is rejected), the investor-day

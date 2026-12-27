@@ -22,15 +22,36 @@ export const avFloorDue = (item, floors) => {
   return min == null ? null : { id: AV_FLOOR, min };
 };
 
-// Why a grade of such a row is refused, or null. mark: null for a scored grade, else the scoreless mark on the item's
-// own grade ("duplicate" or "covered_name"). also: the ticker of a "#TICKER" grade, which the grader may leave out.
+// Why a grade of such a row is refused, or null. mark: null for a scored grade, else its scoreless mark
+// ("duplicate" or "covered_name"). also: the ticker of a "#TICKER" grade, which the grader may leave out.
 export function avRefusal(item, floors, { score = null, mark = null, also = null, rule = "core.md 4.2.6" } = {}) {
   const min = avFloorOf(item, floors);
   if (min == null) return null;
   const what = `item ${item.id} is an official state vehicle authorization report or list change (source ${item.source_key}, ${rule})`;
   const fix = `Score it ${min} or more with floor:${AV_FLOOR}`;
-  if (mark === "duplicate") return `${what}, so it is never a duplicate: the statewide item and each company's card of one report are different cards, and a later report never repeats an earlier one. ${fix}.`;
+  const leave = also ? `. Leave out the #${also} grade if the item does not concern ${also}, or ${also} has its own card of the same report` : "";
+  if (mark === "duplicate") return `${what}, so it is never a duplicate: the statewide item and each company's card of one report are different cards, and a later report never repeats an earlier one. ${fix}${leave}.`;
   if (mark === "covered_name") return `${what}, so it is never reason:covered_name, which would hide it. ${fix}, and add names:<T> for a covered company it names as a party.`;
   if (score == null || score >= min) return null;
-  return `score ${score} is below floor:${AV_FLOOR} (${min}): ${what}. ${fix}, whether or not a covered company moved: no deduction, cap or reason flag takes it lower${also ? `. Leave out the #${also} grade if the item does not concern ${also}` : ""}.`;
+  return `score ${score} is below floor:${AV_FLOOR} (${min}): ${what}. ${fix}, whether or not a covered company moved: no deduction, cap or reason flag takes it lower${leave}.`;
+}
+
+// After a submit: the covered companies such a row names (its named column) that have neither a "#TICKER" grade of it
+// nor their own card of the same report. Their pages would not show the report, so the grader is told. rows: the graded
+// items; graded(id, ticker): whether the grade is there. Never throws: the grades are already stored.
+export async function avMissingGrades(db, floors, rows, graded) {
+  const out = [];
+  for (const it of rows) {
+    if (avFloorOf(it, floors) == null) continue;
+    const missing = String(it.named ?? "").split(",").filter((t) => t && t !== it.ticker && !graded(it.id, t));
+    if (!missing.length) continue;
+    let cards = [];
+    try {
+      cards = ((await db.prepare("SELECT DISTINCT ticker FROM items WHERE source_key = ?1 AND substr(url, 1, instr(url || '#', '#') - 1) = ?2 AND id <> ?3")
+        .bind(it.source_key, String(it.url ?? "").split("#")[0], it.id).all()).results || []).map((r) => r.ticker);
+    } catch { /* ask for each */ }
+    const left = missing.filter((t) => !cards.includes(t));
+    if (left.length) out.push({ item_id: it.id, warning: `this state vehicle authorization report names ${left.join(", ")}, whose page does not show it yet: submit ${left.map((t) => `"${it.id}#${t}"`).join(", ")} too, ${AV_FLOOR} floor, whether or not that company moved` });
+  }
+  return out;
 }

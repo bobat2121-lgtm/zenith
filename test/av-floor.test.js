@@ -108,7 +108,7 @@ test("Coverage: a report first seen late keeps the floor; the flag is written wh
   assert.equal(cov({ score: 95 }, item({ published: null })).grade.score, 89, "an undated row's cap stays above the floor");
 });
 
-test("Coverage: the row's own grade is never a duplicate; a #TICKER grade is held to the floor, and may be left out or be a duplicate", () => {
+test("Coverage: the row's own grade is never a duplicate; a #TICKER grade is held to the floor, may be left out, and is never a duplicate either", () => {
   const dup = { score: null, band: "duplicate", flags: ["reason:duplicate", "dup_of:60"], dup_of: "60" };
   const own = cov(dup);
   assert.equal(own.ok, false);
@@ -116,7 +116,8 @@ test("Coverage: the row's own grade is never a duplicate; a #TICKER grade is hel
   assert.equal(cov(dup, item(), T).ok, false, "<id>#<own ticker> is the own grade");
   assert.match(cov({ score: 50 }, item(), T2).error, new RegExp(`score 50 is below floor:av_authorization.*Leave out the #${T2} grade`));
   assert.equal(cov({ score: 80 }, item(), T2).ok, true);
-  assert.equal(cov(dup, item(), T2).ok, true);
+  assert.match(cov(dup, item(), T2).error, new RegExp(`so it is never a duplicate.*Leave out the #${T2} grade if the item does not concern ${T2}, or ${T2} has its own card of the same report\\.$`));
+  assert.equal(cov(dup, item({ source_key: "syn_press" }), T2).ok, true, "another source keeps the mark");
 });
 
 test("Coverage: another source is held to the floor only when the grade flags it, and scores as before when it does not", () => {
@@ -263,4 +264,26 @@ test("API: a claimed statewide row says which covered companies it names, so the
   assert.match(low.rejected[0].error, /score 55 is below floor:av_authorization/, JSON.stringify(low));
   assert.equal((await send([g(String(id), 80), g(`${id}#${T2}`, 80)])).rejected.length, 0);
   assert.deepEqual(env.DB.rows("SELECT ticker, score FROM grades ORDER BY ticker").map((r) => [r.ticker, r.score]), [[T, 80], [T2, 80]].sort((a, b) => (a[0] < b[0] ? -1 : 1)));
+});
+
+test("API: a report that names a company with no grade of its own gives a warning, and none once it has that grade or its own card", async () => {
+  const env = { DB: zenithDb(), ...TOKENS, ROUTE_NAMED: "on" };
+  let n = 0;
+  const add = (key, ticker, url, named) => Number(env.DB.db.prepare(`INSERT INTO items (nm_rowid, source_key, ticker, url, title, published, category, nm_first_seen, nm_notified, ingested_at, state, named)
+    VALUES (?, ?, ?, ?, 'Synthetic state report, counts unchanged', ?, NULL, ?, 0, ?, 'pending', ?)`).run(++n, key, ticker, url, iso(2 * DAY), iso(DAY), iso(), named).lastInsertRowid);
+  const alone = add(TX, T, "https://example.com/r1.pdf#state", `${T},${T2}`);
+  const withCard = add(TX, T, "https://example.com/r2.pdf#state", `${T},${T2}`);
+  const card = add(TX, T2, "https://example.com/r2.pdf#card", T2);
+  const press = add("syn_press", T, "https://example.com/story", `${T},${T2}`);
+  const c = (await request(worker, env, "POST", "/v1/queue/claim", { role: "grader", body: { limit: 9, run_id: "syn-run" } })).body;
+  const g = (item_id) => ({ item_id: String(item_id), score: 80, why: "The state's report lists 100 vehicles, unchanged.", read_source: true, confidence: 0.8, flags: ["reason:material"] });
+  const send = async (ids) => (await request(worker, env, "POST", "/v1/grades", { role: "grader", body: { claim_id: c.claim_id, run_id: c.run_id, grades: ids.map(g) } })).body;
+  const first = await send([alone, withCard, card, press]);
+  assert.deepEqual([first.accepted, first.rejected], [4, []]);
+  assert.deepEqual(first.warnings.map((w) => w.item_id), [alone]);
+  assert.match(first.warnings[0].warning, new RegExp(`names ${T2}, whose page does not show it yet: submit "${alone}#${T2}" too`));
+  const second = await send([alone, `${alone}#${T2}`]);
+  assert.deepEqual([second.accepted, second.already_accepted, second.warnings], [1, 1, []], "sent after the warning");
+  const feed = (await request(worker, env, "GET", `/v1/feed?ticker=${T2}`, { role: "app" })).body.items;
+  assert.ok(feed.some((i) => (i.item_id ?? i.id) === alone), "the report is on that company's page");
 });

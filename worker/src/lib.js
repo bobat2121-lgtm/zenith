@@ -437,8 +437,8 @@ export function normalizeGrade(raw, item, alsoTicker = null, covered = null, flo
   }
 
   // A state vehicle authorization report (av-report.js) is held to its floor by its source, flagged or not, and its own
-  // grade is never a duplicate. A "#TICKER" duplicate hides nothing, so it stands.
-  const avRefused = avRefusal(item, floors, { score, mark: isDuplicate && !alsoTicker ? "duplicate" : null, also: alsoTicker });
+  // grade is never a duplicate. Nor is a "#TICKER" grade: that company's page would not show the report.
+  const avRefused = avRefusal(item, floors, { score, mark: isDuplicate ? "duplicate" : null, also: alsoTicker });
   if (avRefused) return { ok: false, error: avRefused };
   if (!isDuplicate && avFloorOf(item, floors) != null) flags.push(`floor:${AV_FLOOR}`); // so `recent floor:<id>` lists it
 

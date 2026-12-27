@@ -52,6 +52,21 @@ test("each new source: a title naming a covered company is Coverage's, any other
   }
 });
 
+test("a covered company only the page text names: news-monitor says it in the title, and the item is that company's", async (t) => {
+  const { resolve } = await import("node:path");
+  const { pathToFileURL } = await import("node:url");
+  const { existsSync } = await import("node:fs");
+  const file = resolve(process.env.NEWS_MONITOR_REPO || "../news-monitor-repo", "src/drone-news-names.js");
+  if (!existsSync(file)) return t.skip("no news-monitor checkout with the drone news names");
+  const { DRONE_NAME_MATCHERS } = await import(pathToFileURL(file).href);
+  for (const { ticker, name } of DRONE_NAME_MATCHERS) {
+    const said = { ...row("xtech_announcements", `[${ticker}] Test Contest Winners (text names ${name})`), body: "A test page. ".repeat(200) };
+    const owner = coverageOwner(said, { on: true });
+    assert.deepEqual([routeRow(said, { on: true }).ticker, owner.owns], [ticker, true], ticker);
+    assert.equal(coverageOwner({ ...said, title: `[${ticker}] Test Contest Winners` }, { on: true }).owns, false, "the tag alone leaves it on Auxiliary");
+  }
+});
+
 test("a state permit change found weeks later is still graded on Auxiliary, never dropped as stale", async () => {
   const news = newsDb();
   news.exec("ALTER TABLE items ADD COLUMN body TEXT");
