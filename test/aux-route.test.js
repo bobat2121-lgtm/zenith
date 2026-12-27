@@ -158,7 +158,10 @@ test("the committed aux-sources.json agrees with covered.json and the spec's spo
   // (govinfo_passed_bills), so 174.
   // Contract notices (Dec 25 2026): +contract_notices, the nightly federal contract notices file, kept by its words, so 175. The six
   // AI launch readers (ai_launches) are each company's own channel, plain auxiliary names.
-  assert.equal(Object.values(aux.sources).filter((e) => e.coverage_subject).length, 175);
+  // Drone contracts, drone news and state permit lists (Dec 27 2026): +cadmv_av_permits (a register), fpds_civil_drones, ted_eu_awards,
+  // flightbrief_contracts, ukmod_news and resilience_media (each kept by its words), so 181; eos_news is Electro Optic Systems' own
+  // channel, a plain auxiliary name.
+  assert.equal(Object.values(aux.sources).filter((e) => e.coverage_subject).length, 181);
   for (const key of ["pn_breakingdefense", "pn_defensescoop", "pn_defensenews_unmanned", "pn_wargov_news", "pn_wargov_releases"]) {
     assert.equal(aux.sources[key]?.coverage_program, true, `${key}: coverage_program on the auxiliary entry`);
     assert.equal(covered.counterparty[key]?.coverage_program, true, `${key}: coverage_program on the counterparty entry`);

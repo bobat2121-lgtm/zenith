@@ -203,7 +203,9 @@ export const isGroupRouted = (s) => GROUP_ROUTED_ADAPTERS.includes(s?.adapter);
 // IDEaS index polls on the secondary lane), and filters (FILTER_ADAPTERS below).
 export const CANADA_ADAPTERS = ["canadabuys_awards", "canadabuys_tenders", "dnd_maple_leaf", "dnd_ideas"];
 // contract_notices (Dec 2026): the nightly federal contract notices file, served from a storage host that is no .gov.
-export const RECORD_ADAPTERS = ["fpds_atom", "legistar_matters", "legistar_fanout", "wargov_contract_paragraphs", "contract_notices", "safetyact_awards", "regulations_gov", "federal_register", ...REGISTER_ADAPTERS, ...CANADA_ADAPTERS];
+// fpds_search (Dec 2026): the FPDS feed asked by words and department, any seller; eu_awards: award notices of the EU's
+// contract journal, whose host is no government host here.
+export const RECORD_ADAPTERS = ["fpds_atom", "legistar_matters", "legistar_fanout", "wargov_contract_paragraphs", "contract_notices", "fpds_search", "eu_awards", "safetyact_awards", "regulations_gov", "federal_register", ...REGISTER_ADAPTERS, ...CANADA_ADAPTERS];
 export const OFFICIAL_HOST_RE = /(^|\.)(gov|mil)$|\.gov\.[a-z]{2}$|(^|\.)legistar\.com$|(^|\.)canada\.ca$|(^|\.)fmv\.se$/i;
 const STRATEGIC_LANES = ["strategic_noncompany", "strategic_fast_noncompany"];
 export function isRecordSource(s) {
@@ -237,7 +239,15 @@ export const FILTER_ADAPTERS = [
   "govinfo_passed_bills",
   // The nightly federal contract notices file, kept by its words and tagged with the tickers (Dec 2026).
   "contract_notices",
+  // Contract awards kept by their words, whoever the seller (Dec 2026): FPDS records of civilian agencies, the EU's contract
+  // journal, a trade site's public contract table. Not fpds_atom: each of those feeds follows one covered vendor.
+  "fpds_search", "eu_awards", "contract_table",
+  // A ministry's news on GOV.UK, kept by its words (Dec 2026).
+  "govuk_news",
 ];
+// topic_feed (Dec 2026) reads a news feed kept by its words: an outlet's, which is a filter, or a company's own, which
+// declares companyStatus and stays that company's channel.
+export const isFilterSource = (s) => FILTER_ADAPTERS.includes(s?.adapter) || (s?.adapter === "topic_feed" && !COMPANY_STATUS.includes(s?.companyStatus));
 // A source routed by its title's leading tag (phase 5): config.tagAffects === true.
 export const isTagAffects = (s) => s?.config?.tagAffects === true;
 // A named funding-program source whose rows go to Coverage for each covered name it affects, even when the row
@@ -377,7 +387,7 @@ export function buildAux(sourceList, covered, peers = [], { groups = [], warning
       continue;
     }
     if (counterparty[key]) {                                                       // S3
-      const channel = !FILTER_ADAPTERS.includes(s.adapter);
+      const channel = !isFilterSource(s);
       const namesCovered = key.split("_").some((t) => tickers.has(t));
       if (!channel || namesCovered) subject.set(key, [...counterparty[key].affects]);
     }
@@ -455,7 +465,7 @@ export function buildChannels(sourceList) {
   for (const s of sourceList || []) {
     const key = s?.key;
     if (!key || /^(probe|site)_/.test(key)) continue;
-    if (FILTER_ADAPTERS.includes(s.adapter) || OPS_ADAPTERS.includes(s.adapter)) continue;
+    if (isFilterSource(s) || OPS_ADAPTERS.includes(s.adapter)) continue;
     const domain = regDomain(hostOf(s.endpoint || s.url));
     if (!domain || SEARCH_DOMAINS.includes(domain)) continue;
     out[key] = domain;

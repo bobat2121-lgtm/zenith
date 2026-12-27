@@ -6,7 +6,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { hookJsonImports } from "./helpers/worker-env.js";
-import { buildCovered, buildAux, buildChannels, shortName, humanize, FILTER_ADAPTERS, OPS_ADAPTERS, FPDS, isRecordSource, RECORD_ADAPTERS, OFFICIAL_HOST_RE, REGISTER_ADAPTERS, REGISTERS, GROUP_ROUTED_ADAPTERS, buildRegisterGroups, isCoverageProgram } from "../scripts/sync-covered.mjs";
+import { buildCovered, buildAux, buildChannels, shortName, humanize, FILTER_ADAPTERS, OPS_ADAPTERS, FPDS, isRecordSource, isFilterSource, RECORD_ADAPTERS, OFFICIAL_HOST_RE, REGISTER_ADAPTERS, REGISTERS, GROUP_ROUTED_ADAPTERS, buildRegisterGroups, isCoverageProgram } from "../scripts/sync-covered.mjs";
 
 hookJsonImports();
 const { makeAuxRoute } = await import("../worker/src/aux-route.js");
@@ -594,4 +594,27 @@ test("Z-PN1 coverage_program: coverageProgram === true is copied to the counterp
     assert.equal(covered.counterparty[k].tag_affects, undefined, k);
     assert.equal(aux.sources[k].drain, undefined, k);
   }
+});
+
+test("contract searches and word-kept feeds are filters; an FPDS search is not a covered vendor's feed; a company's own topic_feed is its channel", () => {
+  const list = [
+    { key: "redcat", lane: "covered", coveredTicker: "RCAT", adapter: "rss", name: "Red Cat" },
+    { key: "fpds_words", lane: "strategic_noncompany", adapter: "fpds_search", name: "Agency drone contracts — any seller", endpoint: "https://records.example.com/atom", role: "program", affects: ["RCAT"] },
+    { key: "journal_awards", lane: "strategic_noncompany", adapter: "eu_awards", name: "Test journal: awards", endpoint: "https://journal.example.com/search", role: "program", affects: ["RCAT"] },
+    { key: "table_awards", lane: "strategic_noncompany", adapter: "contract_table", name: "Test table: awards", endpoint: "https://table.example.com/x.csv", role: "program", affects: ["RCAT"] },
+    { key: "ministry_news", lane: "strategic_noncompany", adapter: "govuk_news", name: "Test Ministry — news", endpoint: "https://ministry.example.com/atom", role: "program", affects: ["RCAT"] },
+    { key: "outlet_topics", lane: "strategic_noncompany", adapter: "topic_feed", name: "Test Outlet — drone stories", endpoint: "https://outlet.example.com/feed", role: "relationship", affects: ["RCAT"] },
+    { key: "rival_topics", lane: "public_adjacent", companyStatus: "public", adapter: "topic_feed", name: "Test Rival — company news", endpoint: "https://rival.example.com/feed", role: "rival", affects: ["RCAT"] },
+  ];
+  assert.deepEqual(list.filter(isFilterSource).map((s) => s.key), ["fpds_words", "journal_awards", "table_awards", "ministry_news", "outlet_topics"]);
+  assert.deepEqual(list.filter(isRecordSource).map((s) => s.key), ["fpds_words", "journal_awards"], "a trade site's table and a news feed are no official record");
+  const covered = buildCovered(list);
+  const { sources } = buildAux(list, covered);
+  const program = (entity, name, record) => ({ entity, name, status: "program", lane: "strategic_noncompany", coverage_subject: true, affects: ["RCAT"], ...(record ? { record } : {}) });
+  assert.deepEqual(sources.fpds_words, program("fpds_words", "Agency drone contracts", true), "its own program, never the per-vendor FPDS entity");
+  assert.notEqual(sources.fpds_words.entity, FPDS.entity);
+  assert.deepEqual(sources.journal_awards, program("journal_awards", "Test journal", true));
+  assert.deepEqual(sources.outlet_topics, program("outlet_topics", "Test Outlet"));
+  assert.deepEqual(sources.rival_topics, { entity: "rival_topics", name: "Test Rival", status: "public", lane: "public_adjacent" });
+  assert.deepEqual(buildChannels(list.slice(1)), { rival_topics: "example.com" });
 });

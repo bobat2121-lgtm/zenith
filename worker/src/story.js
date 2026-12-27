@@ -38,7 +38,7 @@ export const REGISTER_KEY = /^(lda_|txdmv|cadmv)/;
 // each other or of the filing's own row (as Legistar #vote- rows keep theirs).
 export const SEC_LINE_SOURCES = new Set(["bot_marks", "bot_sec_commitment"]);
 // Sources whose titles are templates: one title, many different records.
-export const TEMPLATED_KEY = /^(wargov_contracts|fpds_|legistar_)/;
+export const TEMPLATED_KEY = /^(wargov_contracts|fpds_|legistar_|flightbrief_contracts$)/;
 // Titles that name a kind of notice, not a story. Tested against normTitle.
 export const BOILERPLATE = /\b(inside information|article 17|regulation \(?eu\)?|voting rights|transaction in own shares|pdmr|notice of (annual|extraordinary|general)|press release|form 8 k|annual general meeting|monthly update|weekly update)\b/;
 export const TITLE_MIN_CHARS = 12;

@@ -304,6 +304,19 @@
       "status": "private",
       "lane": "private_adjacent"
     },
+    "cadmv_av_permits": {
+      "entity": "cadmv_av",
+      "name": "California DMV AV permits",
+      "status": "program",
+      "lane": "strategic_noncompany",
+      "coverage_subject": true,
+      "affects": [
+        "AUR",
+        "KDK"
+      ],
+      "record": true,
+      "register": true
+    },
     "caesars_mbai": {
       "entity": "caesars_mbai",
       "name": "Caesars Entertainment",
@@ -807,7 +820,9 @@
       "entity": "dxyz",
       "name": "Destiny Tech100 Inc.",
       "status": "public",
-      "lane": "public_adjacent"
+      "lane": "public_adjacent",
+      "sec": true,
+      "record": true
     },
     "dyna": {
       "entity": "dyna",
@@ -867,6 +882,12 @@
       "status": "private",
       "lane": "private_adjacent"
     },
+    "eos_news": {
+      "entity": "eos_news",
+      "name": "Electro Optic Systems (EOS, owner of MARSS)",
+      "status": "public",
+      "lane": "public_adjacent"
+    },
     "epirus": {
       "entity": "epirus",
       "name": "Epirus (private)",
@@ -883,7 +904,9 @@
       "entity": "eve",
       "name": "Eve Air Mobility (EVEX)",
       "status": "public",
-      "lane": "public_adjacent"
+      "lane": "public_adjacent",
+      "sec": true,
+      "record": true
     },
     "evlv_rel": {
       "entity": "evlv_rel",
@@ -1050,6 +1073,20 @@
         "DPRO"
       ]
     },
+    "flightbrief_contracts": {
+      "entity": "flightbrief_contracts",
+      "name": "FlightBrief",
+      "status": "program",
+      "lane": "strategic_noncompany",
+      "coverage_subject": true,
+      "affects": [
+        "ONDS",
+        "RCAT",
+        "AXON",
+        "PUSA",
+        "DPRO"
+      ]
+    },
     "flightbrief_covered": {
       "entity": "flightbrief_covered",
       "name": "FlightBrief",
@@ -1160,6 +1197,21 @@
       "coverage_subject": true,
       "affects": [
         "BBAI"
+      ],
+      "record": true
+    },
+    "fpds_civil_drones": {
+      "entity": "fpds_civil_drones",
+      "name": "Civilian drone contracts",
+      "status": "program",
+      "lane": "strategic_noncompany",
+      "coverage_subject": true,
+      "affects": [
+        "ONDS",
+        "AXON",
+        "RCAT",
+        "PUSA",
+        "DPRO"
       ],
       "record": true
     },
@@ -1670,7 +1722,9 @@
       "entity": "knightscope",
       "name": "Knightscope (KSCP)",
       "status": "public",
-      "lane": "public_adjacent"
+      "lane": "public_adjacent",
+      "sec": true,
+      "record": true
     },
     "kopin": {
       "entity": "kopin",
@@ -1905,7 +1959,9 @@
       "entity": "libertydefense",
       "name": "Liberty Defense Holdings, Ltd. (HEXWAVE)",
       "status": "public",
-      "lane": "public_adjacent"
+      "lane": "public_adjacent",
+      "sec": true,
+      "record": true
     },
     "locus": {
       "entity": "locus",
@@ -2188,7 +2244,9 @@
       "entity": "nslr",
       "name": "Neostellar Capital Corp. (formerly SuRo Capital Corp.)",
       "status": "public",
-      "lane": "public_adjacent"
+      "lane": "public_adjacent",
+      "sec": true,
+      "record": true
     },
     "nstxl_drone_dominance": {
       "entity": "nstxl_drone_dominance",
@@ -2632,6 +2690,20 @@
         "MRLN"
       ]
     },
+    "resilience_media": {
+      "entity": "resilience_media",
+      "name": "Resilience Media",
+      "status": "program",
+      "lane": "strategic_noncompany",
+      "coverage_subject": true,
+      "affects": [
+        "ONDS",
+        "RCAT",
+        "AXON",
+        "PUSA",
+        "DPRO"
+      ]
+    },
     "richtech": {
       "entity": "richtech",
       "name": "Richtech Robotics (RR)",
@@ -2956,6 +3028,21 @@
         "SATL"
       ]
     },
+    "ted_eu_awards": {
+      "entity": "ted_eu_awards",
+      "name": "EU contract journal (TED)",
+      "status": "program",
+      "lane": "strategic_noncompany",
+      "coverage_subject": true,
+      "affects": [
+        "AXON",
+        "ONDS",
+        "RCAT",
+        "PL",
+        "SATL"
+      ],
+      "record": true
+    },
     "teledyne": {
       "entity": "teledyne",
       "name": "Teledyne FLIR Defense (TDY)",
@@ -3031,6 +3118,21 @@
       "name": "UBTech Robotics (9880.HK)",
       "status": "public",
       "lane": "public_adjacent"
+    },
+    "ukmod_news": {
+      "entity": "ukmod_news",
+      "name": "UK Ministry of Defence",
+      "status": "program",
+      "lane": "strategic_noncompany",
+      "coverage_subject": true,
+      "affects": [
+        "ONDS",
+        "RCAT",
+        "AXON",
+        "PUSA",
+        "DPRO"
+      ],
+      "record": true
     },
     "umac_rel": {
       "entity": "umac_rel",

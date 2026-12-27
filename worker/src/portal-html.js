@@ -206,6 +206,8 @@ export function sourceLabel(key, { status = null, role = null } = {}) {
   if (k.startsWith("edgar_") || /(^|_)sec(_|$)/.test(k)) return "SEC filing";
   if (k.startsWith("fpds_")) return "Federal contracts";
   if (k === "contract_notices") return "Federal contract notices"; // openings and plans to buy as well as awards
+  if (k === "ted_eu_awards") return "EU contract awards";
+  if (k === "flightbrief_contracts") return "Contract awards"; // a trade site's table of awards worldwide
   if (k.startsWith("fedreg_") || k.startsWith("drv_fedreg")) return "Federal Register";
   if (k.startsWith("wargov_")) return "War.gov contract awards";
   if (k.startsWith("fmcsa_")) return "FMCSA records";
@@ -218,7 +220,7 @@ export function sourceLabel(key, { status = null, role = null } = {}) {
   if (k === "govinfo_passed_bills") return "Bills passed by Congress"; // any subject, not only defense money
   if (/^(drv_|govinfo_)/.test(k)) return /approps|budget|ndaa|bills|_cr_/.test(k) ? "Defense budget news" : "Government news";
   if (/^(oira_|regulations_|nhtsa_|safetyact_|txdmv_|cadmv_)/.test(k)) return "Regulators";
-  if (k.startsWith("ia_media_") || k.startsWith("media_") || status === "media") return "Industry media";
+  if (k.startsWith("ia_media_") || k.startsWith("media_") || k === "resilience_media" || status === "media") return "Industry media";
   if (status === "program") return "Program news";
   if (role && Object.hasOwn(ROLE_SOURCE, role)) return ROLE_SOURCE[role];
   return "Company newsroom";
@@ -230,7 +232,7 @@ export function glyphKind(key, status = null) {
   if (/^(fedreg_|drv_fedreg|oira_|regulations_|nhtsa_|safetyact_|txdmv_|cadmv_|drv_whitehouse|grrr_policy)/.test(k)) return "regulation";
   if (k === "govinfo_passed_bills") return "government";
   if (/^(drv_|govinfo_)/.test(k)) return "budget";
-  if (/^(ia_media_|media_)/.test(k) || status === "media") return "media";
+  if (/^(ia_media_|media_)/.test(k) || k === "resilience_media" || status === "media") return "media";
   if (status === "program") return "government";
   return null;
 }
