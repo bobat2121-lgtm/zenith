@@ -2,17 +2,17 @@
 // import covered.json without an import attribute (fine for wrangler, an error
 // in Node), so every module is copied to a temp dir with its JSON imports
 // rewritten to `with { type: "json" }` and imported from there.
-import { readFileSync, writeFileSync, mkdtempSync, readdirSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, writeFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { ownTempDir } from "./temp.js";
 
 const SRC = new URL("../../worker/src/", import.meta.url);
 
 // patch(file, code) -> code, optional: rewrites a module before it is loaded
 // (e.g. a test's own rubric.generated.js constants).
 export async function loadWorker({ patch } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), "zenith-worker-"));
+  const dir = ownTempDir("zenith-worker-");
   for (const f of readdirSync(SRC).filter((f) => f.endsWith(".js"))) {
     const code = readFileSync(new URL(f, SRC), "utf8")
       .replace(/from\s+"\.\/([^"]+\.json)"/g, (m, rel) => `from "${new URL(rel, SRC).href}" with { type: "json" }`);

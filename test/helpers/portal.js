@@ -1,11 +1,11 @@
 // Portal test helpers (phase 3 PR-PA2). Synthetic values only: example.com hosts,
 // analyst@example.com, the example-team Access team and the ticker TST.
-import { readFileSync, writeFileSync, mkdtempSync, readdirSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, writeFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { D1 } from "./d1.js";
 import { mintSession } from "../../worker/src/portal-auth.js";
+import { ownTempDir } from "./temp.js";
 
 export const BASE = "https://zenith.example.com";
 export const ORIGIN = BASE;
@@ -33,7 +33,7 @@ export const iconsAsRecorded = (text) => text.replace(/(\/s\/icon-(180|32)\.png\
 // so a test reaches the very portal.js instance the Worker runs.
 export async function loadWorkerModule() {
   const SRC = new URL("../../worker/src/", import.meta.url);
-  const dir = mkdtempSync(join(tmpdir(), "zenith-portal-"));
+  const dir = ownTempDir("zenith-portal-");
   for (const f of readdirSync(SRC).filter((f) => f.endsWith(".js"))) {
     const code = readFileSync(new URL(f, SRC), "utf8")
       .replace(/from\s+"\.\/([^"]+\.json)"/g, (m, rel) => `from "${new URL(rel, SRC).href}" with { type: "json" }`);

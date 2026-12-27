@@ -14,11 +14,11 @@
 // newer items. Synthetic titles.
 import test, { before, after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { rmSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { hookJsonImports, zenithDb, newsDb, TOKENS } from "./helpers/worker-env.js";
 import { serveWorker, runGrader, insertNews } from "./helpers/aux-e2e.js";
+import { ownTempDir } from "./helpers/temp.js";
 
 hookJsonImports();
 const { default: worker } = await import("../worker/src/index.js");
@@ -72,7 +72,7 @@ before(async () => {
     { source_key: "dronedominance_lists", title: "Drone Dominance program office sets Phase 3 evaluation dates", first_seen: iso(0.5 * HOUR) },
   ]);
   server = await serveWorker(worker, env);
-  cwd = mkdtempSync(join(tmpdir(), "zenith-aux-cs-e2e-"));
+  cwd = ownTempDir("zenith-aux-cs-e2e-");
 });
 after(async () => {
   await server?.close();

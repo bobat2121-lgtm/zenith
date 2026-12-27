@@ -8,13 +8,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, writeFileSync, readdirSync, readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
 import { fontModuleLines, MAX_FONT } from "../scripts/gen-portal-fonts.mjs";
 import { loadWorkerModule } from "./helpers/portal.js";
+import { ownTempDir } from "./helpers/temp.js";
 
 const { imp } = await loadWorkerModule();
 const F = await imp("portal-icons.generated.js");
@@ -43,7 +43,7 @@ test("PF-1: the committed font module is a fresh build; empty, it changes nothin
 
 const css = (dir) => fontModuleLines(dir).find((l) => l.startsWith("export const FONT_CSS"));
 test("PF-2: fontModuleLines() writes one @font-face per family and refuses non-WOFF2, oversize and unlicensed files", () => {
-  const dir = mkdtempSync(join(tmpdir(), "zenith-fonts-"));
+  const dir = ownTempDir("zenith-fonts-");
   assert.equal(css(dir), 'export const FONT_CSS = "";', "no file: empty");
   const woff = (n) => Buffer.concat([Buffer.from("wOF2", "ascii"), Buffer.alloc(n, 7)]);
   writeFileSync(join(dir, "inter-latin-var.woff2"), woff(64));

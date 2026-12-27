@@ -6,14 +6,14 @@
 // Tickers are picked from the bundled covered list at run time; titles, sources and URLs are synthetic.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readdirSync, readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync, rmSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { hookJsonImports, zenithDb, FakeD1, TOKENS, request } from "./helpers/worker-env.js";
 import { loadWorker } from "./helpers/worker.js";
 import { versionOfParts as nodeVersionOfParts, loadRubric, versionOf } from "../scripts/rubric-hash.mjs";
 import { packBody } from "../scripts/rubric-pack.mjs";
+import { ownTempDir } from "./helpers/temp.js";
 
 hookJsonImports();
 const { default: worker } = await import("../worker/src/index.js");
@@ -71,7 +71,7 @@ const movedWorker = () => loadWorker({ patch: (f, code) => (f === "rubric.genera
 const SYN_CORE = "# Synthetic core\n\n## 6. Event floors\n\n| Event | Rule | Floor |\n|---|---|---|\n| `syn_award` | a synthetic award | 72 |\n\n## 7. Next\n\nText.\n";
 const synSheet = (extra = "") => `---\nbase_usd: 100000000\ntiny_usd: 100000\nthesis_drivers: [a]\nopen_items: []\nterms: [Synthco]\nindustry_links:\n  - {id: syn_rule, kind: regulator, area: "synthetic area", actors: "Synthetic Agency", core: true}\n---\n# ${T}\n\nA synthetic sheet.${extra}\n`;
 function synRoot(extra = "") {
-  const root = mkdtempSync(join(tmpdir(), "zenith-pack-"));
+  const root = ownTempDir("zenith-pack-");
   mkdirSync(join(root, "rubric", "companies"), { recursive: true });
   mkdirSync(join(root, "worker", "src"), { recursive: true });
   writeFileSync(join(root, "rubric", "core.md"), SYN_CORE);

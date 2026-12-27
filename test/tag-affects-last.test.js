@@ -14,11 +14,11 @@
 // probe and every statement is the pre-change text), loaded from a temp copy.
 import test, { mock } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, writeFileSync, mkdtempSync, readdirSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, writeFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { hookJsonImports, zenithDb, newsDb, TOKENS } from "./helpers/worker-env.js";
+import { ownTempDir } from "./helpers/temp.js";
 
 hookJsonImports();
 const { default: worker } = await import("../worker/src/index.js");
@@ -38,7 +38,7 @@ const { default: AUX } = await import("../worker/src/aux-sources.json", { with: 
 const SRC = new URL("../worker/src/", import.meta.url);
 const FLAG_OFF = ["export const isWideNetSource = (key, covered = COVERED, aux = AUX) => {", "export const isWideNetSource = (key, covered = COVERED, aux = AUX) => {\n  return false;"];
 async function loadToday() {
-  const dir = mkdtempSync(join(tmpdir(), "zenith-tagoff-"));
+  const dir = ownTempDir("zenith-tagoff-");
   let patched = false;
   for (const f of readdirSync(SRC).filter((f) => f.endsWith(".js"))) {
     let code = readFileSync(new URL(f, SRC), "utf8").replace(/from\s+"\.\/([^"]+\.json)"/g, (m, rel) => `from "${new URL(rel, SRC).href}" with { type: "json" }`);

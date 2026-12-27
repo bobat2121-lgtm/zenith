@@ -6,12 +6,12 @@
 // (calendar.generated.js patched in a temp copy of worker/src).
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, writeFileSync, mkdtempSync, readdirSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, writeFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { D1, addItem, addGrade } from "./helpers/d1.js";
 import { OPS_ALERTS_SQL, MANAGED_HEALTH_SQL } from "./helpers/news-ops.js";
+import { ownTempDir } from "./helpers/temp.js";
 
 const SRC = new URL("../worker/src/", import.meta.url);
 const COV = JSON.parse(readFileSync(new URL("covered.json", SRC), "utf8"));
@@ -26,7 +26,7 @@ const KA = new Set(["customer", "program", "relationship", "index_event"]);
 // the modules load from a temp copy with calendar.generated.js replaced.
 // asyncRelations: loadRelations becomes async in the copy (the phase 4 seam, spec I6).
 async function loadModules(calendar, { asyncRelations = false } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), "zenith-company-"));
+  const dir = ownTempDir("zenith-company-");
   for (const f of readdirSync(SRC).filter((f) => f.endsWith(".js"))) {
     let code = readFileSync(new URL(f, SRC), "utf8")
       .replace(/from\s+"\.\/([^"]+\.json)"/g, (m, rel) => `from "${new URL(rel, SRC).href}" with { type: "json" }`);

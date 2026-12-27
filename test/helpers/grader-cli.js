@@ -39,10 +39,10 @@
 import { createServer } from "node:http";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, mkdirSync, rmSync, readFileSync, writeFileSync, readdirSync, copyFileSync, statSync, existsSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, rmSync, readFileSync, writeFileSync, readdirSync, copyFileSync, statSync, existsSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { ownTempDir } from "./temp.js";
 
 export const REPO = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 export const TOKEN = "syn-grader-token-cx";
@@ -81,7 +81,7 @@ export async function cliHarness() {
   const dirs = [];
 
   function checkout({ extra = [] } = {}) {
-    const root = mkdtempSync(join(tmpdir(), "zenith-cli-"));
+    const root = ownTempDir("zenith-cli-");
     dirs.push(root);
     const put = (rel, text) => { mkdirSync(dirname(join(root, rel)), { recursive: true }); writeFileSync(join(root, rel), text); };
     for (const rel of ["grader/zenith.mjs", "grader/aux-lines.mjs", "scripts/rubric-hash.mjs", "worker/src/rubric-text.js", "worker/src/ticker.js", ...extra]) {

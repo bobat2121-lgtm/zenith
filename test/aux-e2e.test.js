@@ -7,11 +7,11 @@
 // feed, stats, tables and cursor are exactly as they were before any auxiliary row.
 import test, { before, after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, readFileSync, writeFileSync, existsSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { rmSync, readFileSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { hookJsonImports, zenithDb, newsDb, TOKENS } from "./helpers/worker-env.js";
 import { serveWorker, runGrader, newsRows, insertNews, gradesFor } from "./helpers/aux-e2e.js";
+import { ownTempDir } from "./helpers/temp.js";
 
 hookJsonImports();
 const { default: worker } = await import("../worker/src/index.js");
@@ -61,7 +61,7 @@ before(async () => {
   insertNews(news, newsRows());
   env = { DB: zenithDb(), NEWS: news, ...TOKENS };
   server = await serveWorker(worker, env);
-  cwd = mkdtempSync(join(tmpdir(), "zenith-aux-e2e-"));
+  cwd = ownTempDir("zenith-aux-e2e-");
   // The coverage pipeline first, with one graded Lead, as a live system has.
   const cov = await http("POST", "/v1/admin/ingest", "admin", {});
   assert.equal(cov.status, 200);

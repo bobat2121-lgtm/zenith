@@ -7,12 +7,12 @@
 // Tickers TST and SYN, example.com URLs; the synthetic repository lives in a temporary folder.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { hookJsonImports } from "./helpers/worker-env.js";
+import { ownTempDir } from "./helpers/temp.js";
 
 hookJsonImports();
 const CC = await import("../scripts/change-class.mjs");
@@ -20,7 +20,7 @@ const RG = await import("../scripts/regrade-offline.mjs");
 
 const sheet = (terms = "[Testco]", body = "") => `---\nbase_usd: 100000000\nterms: ${terms}\n---\n# TST\n\nA synthetic sheet.${body}\n`;
 function repo() {
-  const root = mkdtempSync(join(tmpdir(), "zenith-cc-"));
+  const root = ownTempDir("zenith-cc-");
   const g = (...a) => execFileSync("git", ["-c", "user.name=Syn", "-c", "user.email=syn@example.com", "-c", "commit.gpgsign=false", ...a], { cwd: root, encoding: "utf8" });
   const put = (path, text) => { mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), text); };
   g("init", "-q");

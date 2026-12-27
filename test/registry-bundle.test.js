@@ -6,15 +6,15 @@
 // (a tag_affects counterparty, the wide-net drain shape, is a feed with no edges).
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, readdirSync, statSync, mkdtempSync, cpSync, writeFileSync, existsSync, rmSync } from "node:fs";
+import { readFileSync, readdirSync, statSync, cpSync, writeFileSync, existsSync, rmSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as B from "../scripts/registry-bundle.mjs";
 import { normalizeName, normalizeRegisterName, titleClass, idNorm, NAME_SUFFIXES, TITLE_KINDS } from "../worker/src/entity-names.js";
 import { dedupeKey, LEGAL_SUFFIXES } from "../worker/src/lib.js";
+import { ownTempDir } from "./helpers/temp.js";
 
 const FIX = fileURLToPath(new URL("./fixtures/registry/", import.meta.url));
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
@@ -26,7 +26,7 @@ const edge = (from, kind, to) => bundle.edges.find((e) => e.from_key === from &&
 
 // A git checkout of the synthetic news-monitor tree in a temporary folder (the loader refuses a dirty tree).
 function nmCheckout(edit = null) {
-  const dir = mkdtempSync(join(tmpdir(), "zenith-nm-"));
+  const dir = ownTempDir("zenith-nm-");
   cpSync(join(FIX, "nm"), dir, { recursive: true });
   if (edit) edit(dir);
   const git = (...a) => execFileSync("git", ["-C", dir, "-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", ...a], { stdio: "ignore" });
@@ -107,7 +107,7 @@ test("R-B1: the build is deterministic and counts by table and kind", async () =
 test("R-B2: privacy: --out or --token-file inside the repo, or a dirty --nm tree, exits 2 before any read", async () => {
   const reads = [];
   const io = { readFileSync: (...a) => { reads.push(a[0]); return readFileSync(...a); }, log: () => {}, err: () => {} };
-  const outside = mkdtempSync(join(tmpdir(), "zenith-out-"));
+  const outside = ownTempDir("zenith-out-");
   // Tripwires: any read of the inputs throws (not a Refusal, so main rejects): --root names no
   // folder, and the clean --nm checkout holds a module that does not parse.
   const BROKEN = "export const = ;\n";
@@ -133,7 +133,7 @@ test("R-B2: a name hashing to a person-name hash refuses the build; the token is
   assert.equal(createHash("sha256").update(normalizeRegisterName("Tstperson Synthname").full).digest("hex"), nm.PERSON_NAME_HASHES[0]);
   await assert.rejects(B.buildBundle({ pub: B.readPublic(join(FIX, "public")), nm: tampered }), B.Refusal);
   // The CLI with a fake server: the token reaches the request header only.
-  const dir = mkdtempSync(join(tmpdir(), "zenith-cli-"));
+  const dir = ownTempDir("zenith-cli-");
   const token = "syn-token-" + "x".repeat(30);
   writeFileSync(join(dir, "token.txt"), token);
   const lines = [];

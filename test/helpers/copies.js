@@ -1,8 +1,7 @@
 // Made-up private copies of Zenith for the copy tests: a00 and a99 (test/fixtures/copies/), which share one company.
 // Each test works on a copy of a fixture folder under the system's temporary folder; no test writes into the repo.
 import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { OPS_FOLDER, REPO, openCopy, jsonText } from "../../scripts/copy/common.mjs";
@@ -10,6 +9,7 @@ import { buildSources, keyAccountsOf } from "../../scripts/copy/gen-sources.mjs"
 import { buildCopy } from "../../scripts/copy/build.mjs";
 import { hookJsonImports } from "./worker-env.js";
 import { hookCloudflareWorkers } from "./cloudflare-workers.js";
+import { ownTempDir } from "./temp.js";
 
 export { REPO };
 export * from "./copy-dbs.js";
@@ -20,7 +20,7 @@ const FIXTURES = join(REPO, "test", "fixtures", "copies");
 export const WORKERS = Object.freeze({ a00: "zn-0a0b0c0d0e0f", a99: "zn-1a1b1c1d1e1f" });
 
 const made = [];
-export const tempDir = (name = "zenith-copy-") => { const d = mkdtempSync(join(tmpdir(), name)); made.push(d); return d; };
+export const tempDir = (name = "zenith-copy-") => { const d = ownTempDir(name); made.push(d); return d; };
 // For a test file's own after().
 export const dropTemp = () => { for (const d of made.splice(0)) rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); };
 

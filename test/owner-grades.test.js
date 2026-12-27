@@ -16,6 +16,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { loadWorkerModule, sessionEnv, spyDb, TOKENS, ORIGIN } from "./helpers/portal.js";
 import { D1 } from "./helpers/d1.js";
+import { ownTempDir } from "./helpers/temp.js";
 
 const { worker, imp } = await loadWorkerModule();
 const OG = await imp("owner-grades.js");
@@ -343,7 +344,7 @@ test("a rubric band table that does not parse leaves the modules loadable: label
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
   const { pathToFileURL } = await import("node:url");
-  const dir = mkdtempSync(join(tmpdir(), "zenith-bands-"));
+  const dir = ownTempDir("zenith-bands-");
   try {
     const src = (f) => readFileSync(new URL(`../worker/src/${f}`, import.meta.url), "utf8");
     writeFileSync(join(dir, "score-bands.js"), src("score-bands.js"));

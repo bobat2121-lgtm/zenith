@@ -5,15 +5,15 @@
 // from the input files at run time and never write a name, key or count here.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, writeFileSync, mkdtempSync, mkdirSync, rmSync, readdirSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync, rmSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { hookJsonImports } from "./helpers/worker-env.js";
 import {
   buildRelations, relationsVersion, renderRelations, parseGenerated, generate, COMMAND, DIRECTIONS,
 } from "../scripts/build-relations.mjs";
+import { ownTempDir } from "./helpers/temp.js";
 
 hookJsonImports();
 const { loadRelations } = await import("../worker/src/relations.js");
@@ -89,7 +89,7 @@ const syn = (over = {}) => loadRelations({
 });
 
 function withRoot(files, fn) {
-  const root = mkdtempSync(join(tmpdir(), "zenith-rel-"));
+  const root = ownTempDir("zenith-rel-");
   try {
     for (const [p, text] of Object.entries(files)) {
       mkdirSync(join(root, p, ".."), { recursive: true });

@@ -8,11 +8,11 @@
 // every grade, score and state exactly as it was; both feeds show the result.
 import test, { before, after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { rmSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { hookJsonImports, zenithDb, newsDb, TOKENS } from "./helpers/worker-env.js";
 import { serveWorker, runGrader, insertNews, ANDURIL_RELEASE } from "./helpers/aux-e2e.js";
+import { ownTempDir } from "./helpers/temp.js";
 
 hookJsonImports();
 const { default: worker } = await import("../worker/src/index.js");
@@ -52,7 +52,7 @@ before(async () => {
   ]);
   env = { DB: zenithDb(), NEWS: news, ...TOKENS };
   server = await serveWorker(worker, env);
-  cwd = mkdtempSync(join(tmpdir(), "zenith-headlines-e2e-"));
+  cwd = ownTempDir("zenith-headlines-e2e-");
   assert.equal((await http("POST", "/v1/admin/ingest", "admin", {})).status, 200);
   assert.equal((await http("POST", "/v1/admin/aux-ingest", "admin", {})).status, 200);
 });

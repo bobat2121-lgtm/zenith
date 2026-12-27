@@ -4,13 +4,13 @@
 import test, { after, before, mock } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { A, C, HOUR, T, T2, ago, answer, aux as auxCard, auxStory, check, claim as lastClaim, cov as card, newEnv as lastEnv, no, one, otherGrade, q, run, story, worker, yes } from "./helpers/last-check.js";
 import { COVERED, PG, auxPast, past, send } from "./helpers/past-grades.js";
 import { runGrader, serveWorker } from "./helpers/aux-e2e.js";
 import { REPO, RUN_ID, cliHarness } from "./helpers/grader-cli.js";
 import { TOKENS } from "./helpers/worker-env.js";
+import { ownTempDir } from "./helpers/temp.js";
 
 mock.method(console, "warn", () => {});
 const { runChecks } = await import("../worker/src/ledger-checks.js"), { MUTED_SQL } = await import("../worker/src/tuning.js"), { TILE_SQL } = await import("../worker/src/owner-tiles.js");
@@ -42,7 +42,7 @@ test("GRADER.md: the steps stand in the order a run takes them, the overview nam
 
 // --- Which command answers when -----------------------------------------------------------------
 let cli, dir;
-before(async () => { cli = await cliHarness(); dir = mkdtempSync(join(tmpdir(), "zenith-three-")); });
+before(async () => { cli = await cliHarness(); dir = ownTempDir("zenith-three-"); });
 after(async () => { await cli?.close(); if (dir) rmSync(dir, { recursive: true, force: true }); });
 const ok = (json) => ({ status: 200, json });
 const DONE = "The last check has been read: finish with the report\n";

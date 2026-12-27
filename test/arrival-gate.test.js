@@ -5,11 +5,11 @@
 // everything else. Pure cases first, then through both ingests. Synthetic rows.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { hookJsonImports, zenithDb, newsDb, TOKENS, request } from "./helpers/worker-env.js";
 import { serveWorker, runGrader } from "./helpers/aux-e2e.js";
+import { ownTempDir } from "./helpers/temp.js";
 
 hookJsonImports();
 const { default: worker } = await import("../worker/src/index.js");
@@ -433,7 +433,7 @@ test("grader print: the claim header shows admit and record; GATE lines only for
   await ingestAux(env);
   await releaseHeld(env);
   const server = await serveWorker(worker, env);
-  const cwd = mkdtempSync(join(tmpdir(), "zenith-gate-print-"));
+  const cwd = ownTempDir("zenith-gate-print-");
   try {
     const c = await runGrader(["claim", "20"], { api: server.url, token: TOKENS.GRADER_TOKEN, cwd });
     assert.equal(c.code, 0, c.stderr);
