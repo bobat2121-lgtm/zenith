@@ -27,7 +27,7 @@
   "GET /v1/rubric": "200 ed03dfb304725d4a462eff635fe3ba092719f4cc7157a40171404008bbb3fa3b",
   "GET /v1/rubric/TST": "200 2b3bfc3db17cc1199eb29c724ee298cd92e87a9087ad1ff1f6416faea20baba9",
   "GET /v1/rubric/peers": "200 276fd530dcb05c90fa2422e0eb41551b25fd17a00055a55f3bad45fbd343031b",
-  "GET /v1/rubric/aux": "200 f8593fd8a83fe974b8b5ea4507c060297c67f5a94a35e543d4a87e85b5948c43"
+  "GET /v1/rubric/aux": "200 7fddc734dea244800525a1dd578a81ae0b690859483fb5abb364968aeb3e9ffc"
  },
  "views": {
   "/v1/feed?min_score=70": {

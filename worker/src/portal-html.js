@@ -198,6 +198,8 @@ export function coName(ticker) {
 // The source in plain words: never the raw key. status: an aux row's status; role: a coverage row's source role.
 const ROLE_SOURCE = { relationship: "Partner news", customer: "Customer news", program: "Program news", rival: "Rival news", index_event: "Index news",
   holding: "Holding news" };
+// Outlets the catalog lists as program sources: their stories are press, whatever that status says.
+const MEDIA_KEYS = new Set(["resilience_media", "flightbrief_news"]);
 export function sourceLabel(key, { status = null, role = null } = {}) {
   const raw = String(key ?? "");
   const k = raw.toLowerCase();
@@ -220,7 +222,7 @@ export function sourceLabel(key, { status = null, role = null } = {}) {
   if (k === "govinfo_passed_bills") return "Bills passed by Congress"; // any subject, not only defense money
   if (/^(drv_|govinfo_)/.test(k)) return /approps|budget|ndaa|bills|_cr_/.test(k) ? "Defense budget news" : "Government news";
   if (/^(oira_|regulations_|nhtsa_|safetyact_|txdmv_|cadmv_)/.test(k)) return "Regulators";
-  if (k.startsWith("ia_media_") || k.startsWith("media_") || k === "resilience_media" || status === "media") return "Industry media";
+  if (k.startsWith("ia_media_") || k.startsWith("media_") || MEDIA_KEYS.has(k) || status === "media") return "Industry media";
   if (status === "program") return "Program news";
   if (role && Object.hasOwn(ROLE_SOURCE, role)) return ROLE_SOURCE[role];
   return "Company newsroom";
@@ -232,7 +234,7 @@ export function glyphKind(key, status = null) {
   if (/^(fedreg_|drv_fedreg|oira_|regulations_|nhtsa_|safetyact_|txdmv_|cadmv_|drv_whitehouse|grrr_policy)/.test(k)) return "regulation";
   if (k === "govinfo_passed_bills") return "government";
   if (/^(drv_|govinfo_)/.test(k)) return "budget";
-  if (/^(ia_media_|media_)/.test(k) || k === "resilience_media" || status === "media") return "media";
+  if (/^(ia_media_|media_)/.test(k) || MEDIA_KEYS.has(k) || status === "media") return "media";
   if (status === "program") return "government";
   return null;
 }

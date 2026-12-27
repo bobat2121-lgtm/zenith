@@ -244,6 +244,8 @@ export const FILTER_ADAPTERS = [
   "fpds_search", "eu_awards", "contract_table",
   // A ministry's news on GOV.UK, kept by its words (Dec 2026).
   "govuk_news",
+  // A trade site's articles, kept by the site's own tags (Dec 2026).
+  "flightbrief_articles",
 ];
 // topic_feed (Dec 2026) reads a news feed kept by its words: an outlet's, which is a filter, or a company's own, which
 // declares companyStatus and stays that company's channel.

@@ -2085,6 +2085,16 @@
         "DPRO"
       ]
     },
+    "flightbrief_news": {
+      "role": "program",
+      "affects": [
+        "RCAT",
+        "ONDS",
+        "AXON",
+        "UMAC",
+        "PUSA"
+      ]
+    },
     "xtech_announcements": {
       "role": "program",
       "affects": [

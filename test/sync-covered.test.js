@@ -604,9 +604,10 @@ test("contract searches and word-kept feeds are filters; an FPDS search is not a
     { key: "table_awards", lane: "strategic_noncompany", adapter: "contract_table", name: "Test table: awards", endpoint: "https://table.example.com/x.csv", role: "program", affects: ["RCAT"] },
     { key: "ministry_news", lane: "strategic_noncompany", adapter: "govuk_news", name: "Test Ministry — news", endpoint: "https://ministry.example.com/atom", role: "program", affects: ["RCAT"] },
     { key: "outlet_topics", lane: "strategic_noncompany", adapter: "topic_feed", name: "Test Outlet — drone stories", endpoint: "https://outlet.example.com/feed", role: "relationship", affects: ["RCAT"] },
+    { key: "trade_articles", lane: "strategic_noncompany", adapter: "flightbrief_articles", name: "Test Trade Site: contract stories", endpoint: "https://trade.example.com/rss.xml", role: "program", affects: ["RCAT"] },
     { key: "rival_topics", lane: "public_adjacent", companyStatus: "public", adapter: "topic_feed", name: "Test Rival — company news", endpoint: "https://rival.example.com/feed", role: "rival", affects: ["RCAT"] },
   ];
-  assert.deepEqual(list.filter(isFilterSource).map((s) => s.key), ["fpds_words", "journal_awards", "table_awards", "ministry_news", "outlet_topics"]);
+  assert.deepEqual(list.filter(isFilterSource).map((s) => s.key), ["fpds_words", "journal_awards", "table_awards", "ministry_news", "outlet_topics", "trade_articles"]);
   assert.deepEqual(list.filter(isRecordSource).map((s) => s.key), ["fpds_words", "journal_awards"], "a trade site's table and a news feed are no official record");
   const covered = buildCovered(list);
   const { sources } = buildAux(list, covered);
@@ -615,6 +616,7 @@ test("contract searches and word-kept feeds are filters; an FPDS search is not a
   assert.notEqual(sources.fpds_words.entity, FPDS.entity);
   assert.deepEqual(sources.journal_awards, program("journal_awards", "Test journal", true));
   assert.deepEqual(sources.outlet_topics, program("outlet_topics", "Test Outlet"));
+  assert.deepEqual(sources.trade_articles, program("trade_articles", "Test Trade Site"));
   assert.deepEqual(sources.rival_topics, { entity: "rival_topics", name: "Test Rival", status: "public", lane: "public_adjacent" });
   assert.deepEqual(buildChannels(list.slice(1)), { rival_topics: "example.com" });
 });

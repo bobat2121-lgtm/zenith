@@ -1101,6 +1101,20 @@
         "DPRO"
       ]
     },
+    "flightbrief_news": {
+      "entity": "flightbrief_news",
+      "name": "FlightBrief",
+      "status": "program",
+      "lane": "strategic_noncompany",
+      "coverage_subject": true,
+      "affects": [
+        "RCAT",
+        "ONDS",
+        "AXON",
+        "UMAC",
+        "PUSA"
+      ]
+    },
     "flock": {
       "entity": "flock",
       "name": "Flock Safety (private)",
