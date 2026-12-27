@@ -6,7 +6,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { rmSync } from "node:fs";
-import { join } from "node:path";
 import { hookJsonImports, zenithDb, newsDb, TOKENS, request } from "./helpers/worker-env.js";
 import { serveWorker, runGrader } from "./helpers/aux-e2e.js";
 import { ownTempDir } from "./helpers/temp.js";

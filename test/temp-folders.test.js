@@ -13,19 +13,21 @@ const TEST = fileURLToPath(new URL(".", import.meta.url));
 test("no test makes a folder straight in the system's temp folder", () => {
   const files = readdirSync(TEST, { recursive: true }).map(String).filter((f) => f.endsWith(".js") && !f.startsWith("fixtures"));
   assert.ok(files.length > 100, "the test folder is read");
-  const own = [join("helpers", "temp.js"), "temp-folders.test.js"];
-  const bad = files.filter((f) => !own.includes(f) && /mkdtemp(?:Sync)?\(\s*(?:path\.)?join\(\s*(?:os\.)?tmpdir\(\)/.test(readFileSync(join(TEST, f), "utf8")));
+  // The last two only build a path in it and create nothing.
+  const may = [join("helpers", "temp.js"), "temp-folders.test.js", "copy-code.test.js", "entity-sample.test.js"];
+  const bad = files.filter((f) => !may.includes(f) && /\btmpdir\b/.test(readFileSync(join(TEST, f), "utf8")));
   assert.deepEqual(bad, [], "take the folder from ownTempDir (test/helpers/temp.js)");
 });
 
 test("the folder is gone when the process ends, also after a throw and after process.exit", () => {
   const dir = ownTempDir("zenith-temp-"), temp = JSON.stringify(new URL("./helpers/temp.js", import.meta.url).href);
-  for (const [name, end] of [["ends", ""], ["throws", "throw new Error('made-up');"], ["exits", "process.exit(3);"]]) {
+  for (const [name, end, code] of [["ends", "", 0], ["throws", "throw new Error('made-up');", 1], ["exits", "process.exit(3);", 3]]) {
     const file = join(dir, `${name}.mjs`);
     writeFileSync(file, `import { ownTempDir } from ${temp};\nimport { writeFileSync } from "node:fs";\nconst d = ownTempDir("zenith-temp-child-");\n`
       + `writeFileSync(d + "/a.txt", "x");\nprocess.stdout.write(d);\n${end}\n`);
     const r = spawnSync(process.execPath, [file], { encoding: "utf8" });
     assert.match(r.stdout, /zenith-temp-child-/, name);
     assert.equal(existsSync(r.stdout), false, name);
+    assert.equal(r.status, code, `${name}: the exit code stays`);
   }
 });
