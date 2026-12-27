@@ -1,5 +1,6 @@
 // Pure helpers shared by the router, ingest and tests (no Worker globals).
 import { COVERED_NAMES } from "./rubric.generated.js";
+import { AV_FLOOR, avRefusal, avFloorOf } from "./av-report.js";
 
 export const BANDS = [
   { band: "lead", min: 90 },
@@ -316,8 +317,9 @@ export { parseFloors } from "./floors.js";
 const NO_FLOOR_REASONS = ["stale", "off_entity", "duplicate", "already_covered", "late_repost"];
 const NO_FLOOR_FLAGS = ["late_first_sighting", "archive_burst"];
 // The floors a late_first_sighting keeps (core.md 4.2.5: a challenge still open, or a gauntlet still running, when
-// first seen). Every other floor is unchecked with that flag. auxiliary.js reads the same list.
-export const LATE_KEEPS_FLOOR = ["new_challenge"];
+// first seen; core.md 4.2.6: a state vehicle authorization report takes no late deduction). Every other floor is
+// unchecked with that flag. auxiliary.js reads the same list.
+export const LATE_KEEPS_FLOOR = ["new_challenge", AV_FLOOR];
 export const lateKeepsFloor = (id, flags) => LATE_KEEPS_FLOOR.includes(id) && !flags.includes("archive_burst");
 // floor:investor_day needs the company's own words (core.md section 6).
 export const INVESTOR_DAY_RE = /\b(?:investor|analyst)s?['’]?[\s-]+days?\b/i;
@@ -433,6 +435,12 @@ export function normalizeGrade(raw, item, alsoTicker = null, covered = null, flo
   if (flags.includes("floor:investor_day") && !INVESTOR_DAY_RE.test(String(item.title || "")) && !INVESTOR_DAY_RE.test(String(item.excerpt || ""))) {
     return { ok: false, error: `floor:investor_day applies only when the company calls the event an investor or analyst day, and neither the title nor the captured text of item ${item.id} names one. Grade a webcast, Q&A or presentation notice on its own terms (often reason:promotional) and drop the flag.` };
   }
+
+  // A state vehicle authorization report (av-report.js) is held to its floor by its source, flagged or not, and its own
+  // grade is never a duplicate. Nor is a "#TICKER" grade: that company's page would not show the report.
+  const avRefused = avRefusal(item, floors, { score, mark: isDuplicate ? "duplicate" : null, also: alsoTicker });
+  if (avRefused) return { ok: false, error: avRefused };
+  if (!isDuplicate && avFloorOf(item, floors) != null) flags.push(`floor:${AV_FLOOR}`); // so `recent floor:<id>` lists it
 
   // Flagged floors are minimums (core.md section 6); unknown ids are ignored.
   let floor = null, fixedFloor = false, floorId = null;

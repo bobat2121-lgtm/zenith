@@ -86,7 +86,7 @@ test("switches: AUX_TEXT_PER_TICK 4, AUX_TEXT_SHOW and AUX_TEXT_PRESS 0 by defau
 });
 
 test("no-fetch list: reuters.com and its subdomains, for the aux reader", () => {
-  assert.deepEqual(NO_FETCH_HOSTS, ["reuters.com"]);
+  assert.deepEqual(NO_FETCH_HOSTS, ["reuters.com", "eos-aus.com"]);
   assert.equal(noFetch("https://www.reuters.com/business/x"), true);
   assert.equal(noFetch("https://reuters.com/x"), true);
   assert.equal(noFetch("https://notreuters.com/x"), false);

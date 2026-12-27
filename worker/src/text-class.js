@@ -42,8 +42,9 @@ export { UNANCHORED_CHARS };
 export const LEGACY_BUDGET = Object.freeze({ record: 2500, issuer: 2500, wire: 2500, press: 2500 });
 
 // Hosts the shadow aux reader never fetches. reuters.com: its robots.txt
-// disallows every path for every agent.
-export const NO_FETCH_HOSTS = ["reuters.com"];
+// disallows every path for every agent. eos-aus.com: its site limits reuse, so
+// only the headline and first sentence of its feed are kept.
+export const NO_FETCH_HOSTS = ["reuters.com", "eos-aus.com"];
 
 // A whole non-negative number from a secret, else the default (budget.js reads
 // its own settings the same way).

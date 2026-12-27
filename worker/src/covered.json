@@ -1412,6 +1412,13 @@
         "KDK"
       ]
     },
+    "cadmv_av_permits": {
+      "role": "program",
+      "affects": [
+        "AUR",
+        "KDK"
+      ]
+    },
     "fmcsa_inspections": {
       "role": "program",
       "affects": [
@@ -1981,6 +1988,53 @@
       ],
       "coverage_program": true
     },
+    "fpds_civil_drones": {
+      "role": "program",
+      "affects": [
+        "ONDS",
+        "AXON",
+        "RCAT",
+        "PUSA",
+        "DPRO"
+      ]
+    },
+    "ted_eu_awards": {
+      "role": "program",
+      "affects": [
+        "AXON",
+        "ONDS",
+        "RCAT",
+        "PL",
+        "SATL"
+      ]
+    },
+    "eos_news": {
+      "role": "rival",
+      "affects": [
+        "AXON",
+        "ONDS"
+      ]
+    },
+    "resilience_media": {
+      "role": "relationship",
+      "affects": [
+        "ONDS",
+        "RCAT",
+        "AXON",
+        "PUSA",
+        "DPRO"
+      ]
+    },
+    "ukmod_news": {
+      "role": "program",
+      "affects": [
+        "ONDS",
+        "RCAT",
+        "AXON",
+        "PUSA",
+        "DPRO"
+      ]
+    },
     "flightbrief_blue_uas": {
       "role": "program",
       "affects": [
@@ -2021,10 +2075,36 @@
         "DPRO"
       ]
     },
+    "flightbrief_contracts": {
+      "role": "program",
+      "affects": [
+        "ONDS",
+        "RCAT",
+        "AXON",
+        "PUSA",
+        "DPRO"
+      ]
+    },
+    "flightbrief_news": {
+      "role": "program",
+      "affects": [
+        "RCAT",
+        "ONDS",
+        "AXON",
+        "UMAC",
+        "PUSA"
+      ]
+    },
     "xtech_announcements": {
       "role": "program",
       "affects": [
-        "PDYN"
+        "PDYN",
+        "RCAT",
+        "PUSA",
+        "UMAC",
+        "DPRO",
+        "ONDS",
+        "AXON"
       ]
     },
     "walmart_sym": {
@@ -2353,7 +2433,7 @@
   ],
   "channels": {
     "aevex": "aevex.com",
-    "agco_humanoid": "nasdaq.com",
+    "agco_humanoid": "agcocorp.com",
     "agility": "agilityrobotics.com",
     "aglt_events": "agilityrobotics.com",
     "aglt_gnw": "globenewswire.com",
@@ -2398,13 +2478,13 @@
     "bostondynamics": "bostondynamics.com",
     "bot_gnw": "globenewswire.com",
     "bot_portfolio": "robostrategy.co",
-    "bot_press": "nasdaq.com",
+    "bot_press": "globenewswire.com",
     "botauto": "bot.auto",
     "brinc": "brincdrones.com",
     "coco": "cocodelivery.com",
     "coco_holding": "cocodelivery.com",
     "coreweave": "coreweave.com",
-    "cxdo_press": "nasdaq.com",
+    "cxdo_press": "crexendo.com",
     "daimler_newsroom": "daimlertruck.com",
     "dematic": "elastic-cloud.com",
     "detmar_av": "detmarlogistics.com",
@@ -2415,12 +2495,11 @@
     "dominion_dynamics": "defendthedominion.com",
     "doordash": "doordash.com",
     "dpro_gnw": "globenewswire.com",
-    "draganfly": "nasdaq.com",
+    "draganfly": "globenewswire.com",
     "draganfly_decks": "draganfly.com",
     "draganfly_wp": "draganfly.com",
     "droneshield": "droneshield.com",
     "duos": "duostechnologies.com",
-    "dxyz": "nasdaq.com",
     "dyna": "dyna.co",
     "eaglenxt": "eaglenxt.com",
     "eccentricmachines": "eccentricmachines.com",
@@ -2428,9 +2507,9 @@
     "einride": "einride.tech",
     "electra": "electrabrain.ai",
     "endiatx": "endiatx.com",
+    "eos_news": "eos-aus.com",
     "epirus": "epirusinc.com",
     "equinix": "equinix.com",
-    "eve": "nasdaq.com",
     "evlv_nasdaq": "nasdaq.com",
     "evolv": "evolvtechnology.com",
     "exol_press": "exol.com",
@@ -2456,7 +2535,7 @@
     "gorilla_decks": "b2i.us",
     "greyorange": "greyorange.com",
     "grrr_decks": "gorilla-technology.com",
-    "gxo_humanoid": "nasdaq.com",
+    "gxo_humanoid": "globenewswire.com",
     "havoc": "havocai.com",
     "heo": "heospace.com",
     "hii": "hii.com",
@@ -2471,7 +2550,6 @@
     "kdk_newsroom": "kodiak.ai",
     "kdk_presentations": "kodiak.ai",
     "knapp": "knapp.com",
-    "knightscope": "nasdaq.com",
     "kodiak": "kodiak.ai",
     "kopin": "kopin.com",
     "kratos": "kratosdefense.com",
@@ -2479,7 +2557,6 @@
     "lantronix": "lantronix.com",
     "larsentoubro": "larsentoubro.com",
     "leidos_strike": "nasdaq.com",
-    "libertydefense": "nasdaq.com",
     "locus": "locusrobotics.com",
     "lucid": "lucidmotors.com",
     "mach": "machindustries.com",
@@ -2489,13 +2566,13 @@
     "maymobility_news": "maymobility.com",
     "mbai_b2i": "b2i.us",
     "mbai_gnw": "globenewswire.com",
-    "mbody": "nasdaq.com",
+    "mbody": "globenewswire.com",
     "mbody_decks": "b2i.us",
     "mchx_events": "marchex.com",
     "mchx_gnw": "globenewswire.com",
     "mchx_nasdaq": "nasdaq.com",
     "mchx_releases": "marchex.com",
-    "medline": "nasdaq.com",
+    "medline": "medline.com",
     "meli_robotics": "nasdaq.com",
     "merlin": "merlinlabs.com",
     "merlin_news": "merlinlabs.com",
@@ -2521,7 +2598,6 @@
     "nice_press": "nice.com",
     "northvector": "northvectordynamics.com",
     "noxmetals": "noxmetals.com",
-    "nslr": "nasdaq.com",
     "nstxl_drone_dominance": "nstxl.org",
     "nstxl_opportunities": "nstxl.org",
     "nuro": "nuro.ai",

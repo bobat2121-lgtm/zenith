@@ -26,8 +26,8 @@ const AUX_SEC = between(AUX_RUBRIC, "### New defense challenges", "## 4. Stage")
 test("the floor table carries new_challenge at 60, a plain minimum; the aux check reads the same number; the award floor is unchanged", () => {
   assert.deepEqual(FLOORS.new_challenge, { floor: 60, fixed: false, undisclosed: null });
   assert.deepEqual(FLOORS.unmanned_award, { floor: 65, fixed: false, undisclosed: null });
-  assert.deepEqual(AUX_FLOOR_IDS, ["unmanned_award", "new_challenge"]);
-  assert.deepEqual({ ...AUX_FLOORS }, { unmanned_award: 65, new_challenge: 60 });
+  assert.deepEqual(AUX_FLOOR_IDS, ["unmanned_award", "new_challenge", "av_authorization"]);
+  assert.deepEqual({ ...AUX_FLOORS }, { unmanned_award: 65, new_challenge: 60, av_authorization: 80 });
 });
 
 test("both rubrics state the two levels, the no-company rule, what the floor overrides and what gets none", () => {
@@ -56,7 +56,7 @@ test("both rubrics state the two levels, the no-company rule, what the floor ove
   assert.match(CORE_SEC, /a missing or small prize never holds it below the floor/);
   assert.match(CORE_SEC, /gets no second floor/);
   assert.match(CORE_SEC, /\*\*Once per opening, whatever the source\.\*\*.*`recent floor:new_challenge 60`.*under any ticker/);
-  assert.match(between(CORE, "## 6. ", "## 7. "), /`new_challenge` alone still holds under that cap/);
+  assert.match(between(CORE, "## 6. ", "## 7. "), /`new_challenge` still holds under that cap/);
   assert.match(between(CORE, "- **Freshness:**", "- **Archive bursts"), /still open when first seen is never `stale` for its age, and the -15 never takes it below its floor \(4\.2\.5\)/);
   assert.match(between(AUX_RUBRIC, "- **The clock is first sighting**", "- **One event"), /never for age alone when.*still open when first seen.*never below the floor of a new defense challenge still open/s);
   assert.match(AUX_SEC, /the Programs line's small-solicitation rung.*the big-company rule, a peers\.md Usually noise line/);
@@ -69,8 +69,8 @@ test("both rubrics state the two levels, the no-company rule, what the floor ove
 });
 
 test("both rubrics and the grader's steps give a U.S. unmanned-systems gauntlet 70 at its opening and again at its start, once per milestone, whoever runs it", () => {
-  assert.match(CORE, /^Version 3\.8, 2026-12-22 /m);
-  assert.match(AUX_RUBRIC, /^Version 1\.12, 2026-12-22 /m);
+  assert.match(CORE, /\bVersion 3\.8, 2026-12-22 /);
+  assert.match(AUX_RUBRIC, /\bVersion 1\.12, 2026-12-22 /);
   const parts = [CORE_SEC, AUX_SEC].map((s) => between(s, "- **Gauntlets: 70 at each of two milestones, whoever runs it.**", "\n- **What it overrides"));
   for (const g of parts) {
     assert.match(g, /at 70 when it \*\*opens for entries\*\*, and at 70 again when \*\*the event itself starts\*\*/);

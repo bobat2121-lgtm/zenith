@@ -33,7 +33,8 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 export const GUARD_KEYS = ["requires_context", "require_any", "guard", "needs"];
 // Entities that are a watch list, not a party (besides "<x>_rel" partner-mention searches and the
 // Federal Register feeds). Register catalogs that arrive later are picked up by key at the next sync.
-export const FEED_ENTITIES = ["fpds", "wargov_contracts", "safetyact_awards", "legistar_fanout", "txdmv_av", "fmcsa", "oira", "govinfo_crpt", "lda", "ftc_hsr"];
+export const FEED_ENTITIES = ["fpds", "wargov_contracts", "safetyact_awards", "legistar_fanout", "txdmv_av", "cadmv_av", "fmcsa", "oira", "govinfo_crpt", "lda", "ftc_hsr",
+  "fpds_civil_drones", "ted_eu_awards", "flightbrief_contracts"]; // contract awards kept by their words, any seller (Dec 2026)
 // Entities whose name holds a feed word but that are parties (none today).
 export const NOT_FEED = [];
 export const FEED_WORDS = /partner mentions|federal register|contracts|awards|records|review|reports|authorizations/i;

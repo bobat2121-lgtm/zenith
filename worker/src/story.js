@@ -31,14 +31,14 @@ export const STORY_WINDOW_DAYS = 14;
 const DAY_MS = 86_400_000;
 // Register sources: never a title or URL key, whatever their catalog flags
 // (the URL key also skips every catalog register, records.js isRegisterSource).
-export const REGISTER_KEY = /^(lda_|txdmv)/;
+export const REGISTER_KEY = /^(lda_|txdmv|cadmv)/;
 // Sources whose rows are each one line or passage of a filing, not the filing: a covered fund's holdings-table
 // marks (one row per changed line, "#holding-<slug>") and its keyword scan of its own filings. Their sec key keeps
 // the URL fragment, or adds the source key when there is none, so one filing's lines are not held as copies of
 // each other or of the filing's own row (as Legistar #vote- rows keep theirs).
 export const SEC_LINE_SOURCES = new Set(["bot_marks", "bot_sec_commitment"]);
 // Sources whose titles are templates: one title, many different records.
-export const TEMPLATED_KEY = /^(wargov_contracts|fpds_|legistar_)/;
+export const TEMPLATED_KEY = /^(wargov_contracts|fpds_|legistar_|flightbrief_contracts$)/;
 // Titles that name a kind of notice, not a story. Tested against normTitle.
 export const BOILERPLATE = /\b(inside information|article 17|regulation \(?eu\)?|voting rights|transaction in own shares|pdmr|notice of (annual|extraordinary|general)|press release|form 8 k|annual general meeting|monthly update|weekly update)\b/;
 export const TITLE_MIN_CHARS = 12;

@@ -15,6 +15,7 @@
 import COVERED from "./covered.json";
 import { AUX_RUBRIC_VERSION, MATCH, CORE } from "./rubric.generated.js";
 import { parseFloors } from "./floors.js";
+import { AV_FLOOR, avRefusal, avFloorOf, avFloorDue } from "./av-report.js";
 import { auxRoute } from "./aux-route.js";
 import { loadForIngest, BATCH, MAX_BATCHES, newsRows, newsRowsByIds, feedFields, getMeta, setMeta, initialCursor, storedArchiveCounts, seedMap, isSeedRow, gateContext, parkGroupStatement,
   coverageOwner, storedOwner, decideOnce, NOT_NAMED, markMirror } from "./ingest.js";
@@ -66,6 +67,7 @@ export const DIRECTIONS = ["+", "-", "±"];
 const AUX_FLOOR_TEXT = {
   unmanned_award: ["Unmanned-system awards", "the award is not for an unmanned, uncrewed or autonomous system or its counter"],
   new_challenge: ["New defense challenges", "the item is not the opening of a challenge, prize competition or solicitation by a defense innovation or prize office, or had already closed when first seen, and is not a U.S. gauntlet for unmanned or autonomous systems opening for entries or starting"],
+  [AV_FLOOR]: ["State vehicle authorization reports", "the item is not a state's own report or list, or a change to it, of the companies that may run driverless vehicles"],
 };
 export const AUX_FLOOR_IDS = Object.keys(AUX_FLOOR_TEXT);
 const CORE_FLOORS = parseFloors(CORE);
@@ -635,6 +637,8 @@ async function dressAux(env, items, now, claimId) {
     it.affects = it.affects ? String(it.affects).split(",").filter(Boolean) : [];
     // Phase 0 gates: whether it is an official record (admit says why the gate let it in).
     it.record = isOfficialRecord(it);
+    const due = avFloorDue(it, AUX_FLOORS); // a state vehicle authorization report: the floor its source is held to
+    if (due) it.floor_due = due;
   }
   // ROUTE_NAMED (switch on): each coverage-subject item says whether a Coverage copy is shown (coverage_copy), its
   // ROLE, the Coverage grade a moved row carried (prior_grade), and, with no Coverage copy, the covered companies the
@@ -672,7 +676,7 @@ const given = (v) => v !== null && v !== undefined && v !== "";
 //   dupExists: (id) => whether id is an auxiliary item (dup_of)
 //   named:     ROUTE_NAMED on: names:<T> flags (at most 3, covered tickers, never on a duplicate) are checked, and
 //              late_first_sighting needs item (published, nm_first_seen) more than 21 days apart (as core.md 4.5).
-//   item:      the aux item (published, nm_first_seen), for that check.
+//   item:      the aux item (published, nm_first_seen), for that check; its id and source_key for the floor a source is held to.
 //   floors:    { id: minimum } of the floor:<id> flags checked (AUX_FLOORS): a scored grade flagging one scores at
 //              least its minimum, unless its reason or a flag says the floor does not apply. Unknown ids are ignored.
 export const MAX_NAMES_FLAGS = 3;
@@ -730,6 +734,10 @@ export function normalizeAuxGrade(raw, { covered = COVERED.tickers, dupExists = 
       return bad(`late_first_sighting does not apply: item ${itemId} was first seen ${age} day(s) after its published date; timeliness runs from first sighting (auxiliary.md section 5). Only if the event itself predates this record by more than 21 days, keep the flag, add event_predates_publication and give the event date in why.`);
     }
   }
+  // A state vehicle authorization report (av-report.js) is held to its floor by its source, flagged or not, and never hidden.
+  const avRefused = avRefusal(item, floors, { score, mark: score == null ? reason : null, rule: 'auxiliary.md section 3, "State vehicle authorization reports"' });
+  if (avRefused) return bad(avRefused);
+  if (avFloorOf(item, floors) != null && !flags.includes(`floor:${AV_FLOOR}`)) flags.push(`floor:${AV_FLOOR}`); // so `aux-recent floor:<id>` lists it
   if (score != null && !AUX_NO_FLOOR_REASONS.includes(reason)) {
     const exempt = flags.some((f) => AUX_NO_FLOOR_FLAGS.includes(f));
     for (const f of flags) {
@@ -790,7 +798,7 @@ export function normalizeAuxGrade(raw, { covered = COVERED.tickers, dupExists = 
 }
 
 // The item columns the checks below need (submitAuxGrades and the second grading).
-const AUX_CHECK_SQL = `SELECT i.id, i.state, i.claim_id, i.url, i.title, i.published, i.nm_first_seen, i.nm_rowid, i.grade_id AS cur_grade_id, cg.score AS cur_score, cg.band AS cur_band, cg.flags AS cur_flags
+const AUX_CHECK_SQL = `SELECT i.id, i.source_key, i.state, i.claim_id, i.url, i.title, i.published, i.nm_first_seen, i.nm_rowid, i.grade_id AS cur_grade_id, cg.score AS cur_score, cg.band AS cur_band, cg.flags AS cur_flags
          FROM aux_items i LEFT JOIN aux_grades cg ON cg.id = i.grade_id WHERE i.id IN`;
 // One second grade (again-grades.js) through the same checks, floors and caps, without the lock.
 export async function auxAgainCheck(env, raws) {

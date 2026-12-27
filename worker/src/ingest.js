@@ -436,6 +436,20 @@ export function programRoute(r, cp, match = MATCH) {
   const rest = group ? title.slice(group[0].length) : title;
   return routeCounterparty(rest, tagged.length ? { ...cp, affects: tagged } : cp, match);
 }
+// A row whose leading tag names a covered company outside its source's affects, and whose title (tag stripped) names that
+// same company: routed with it among the affects, so the item is on that company's Coverage page and not on Auxiliary.
+// A source's affects are the few names its unnamed items read through to; news-monitor tags every covered name it finds.
+// Both signs are needed: a tag alone can stand for a program or a rival. Never a media row (the media gate reads its tag)
+// nor a row the name gate exempts (a fund's holdings and a vendor's award feed stay under their own name).
+export function withNamedTags(r, cp, match = MATCH) {
+  if (!cp || cp.role === "media" || nameExempt(r, cp)) return cp;
+  const title = String(r?.title || "");
+  const tag = (title.match(LEAD_TAG) || [])[1];
+  if (!tag) return cp;
+  const affects = cp.affects || [], rest = title.replace(LEAD_GROUP, "");
+  const more = [...new Set(tag.split("/"))].filter((t) => !affects.includes(t) && match?.[t] && namesCompany(match, t, rest));
+  return more.length ? { ...cp, affects: [...affects, ...more] } : cp;
+}
 export function routeFor(r, cp, match = MATCH, media = MEDIA_MATCH, aux) {
   if (cp?.group_routed) {
     const g = groupRoute(r, cp, match, aux);
@@ -444,7 +458,7 @@ export function routeFor(r, cp, match = MATCH, media = MEDIA_MATCH, aux) {
   if (cp?.tag_affects) return tagRoute(r, cp, match);
   if (cp?.coverage_program) return programRoute(r, cp, match);
   if (unsheetedTag(r, cp, match)) return null;
-  return routeCp(r?.title, cp, match, media);
+  return routeCp(r?.title, withNamedTags(r, cp, match), match, media);
 }
 
 // For both ingests: a copy's added sources, and the last article the copy held before that list was read. The ingest stops

@@ -74,7 +74,7 @@
   },
   "GET /v1/stats": {
    "status": 200,
-   "sha": "4212de9d8891dd17e8a610e4829dd1254094fec1ca81bad01c0ac7ac6d837ad2"
+   "sha": "4b3cf21aafb945668a6d46b708010583427cb9f156f58c2c78b6ff73e7419cd8"
   },
   "GET /v1/calibration grader": {
    "status": 200,
@@ -170,7 +170,7 @@
   },
   "GET /p/competitors": {
    "status": 200,
-   "sha": "62de82f5d9dd0eae571a7856b0c9173cbfff8513d99e7183a1cfeacc351eb404"
+   "sha": "73a45d77ca630f4027204062fcf8601981e7caea1a050f5b078ece7149d15ec5"
   },
   "GET /p/industry": {
    "status": 200,
@@ -264,7 +264,7 @@
   },
   "GET /v1/stats": {
    "status": 200,
-   "sha": "4212de9d8891dd17e8a610e4829dd1254094fec1ca81bad01c0ac7ac6d837ad2"
+   "sha": "4b3cf21aafb945668a6d46b708010583427cb9f156f58c2c78b6ff73e7419cd8"
   },
   "GET /v1/calibration grader": {
    "status": 200,
@@ -360,7 +360,7 @@
   },
   "GET /p/competitors": {
    "status": 200,
-   "sha": "62de82f5d9dd0eae571a7856b0c9173cbfff8513d99e7183a1cfeacc351eb404"
+   "sha": "73a45d77ca630f4027204062fcf8601981e7caea1a050f5b078ece7149d15ec5"
   },
   "GET /p/industry": {
    "status": 200,

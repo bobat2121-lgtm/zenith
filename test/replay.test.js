@@ -530,3 +530,16 @@ test("T18: replay.js and claimable.js reach neither delivery.js nor discord.js, 
   }
   assert.ok(readdirSync(SRC).includes("replay.js"));
 });
+
+test("a frozen test row of a state vehicle authorization source prints the floor its grade is checked against; another row prints none", async () => {
+  const env = { DB: zenithDb(), ...TOKENS, ...CAPS };
+  const report = addGolden(env, { source_key: "txdmv_av_authorizations", expect: { RCAT: [80, 90] } });
+  const other = addGolden(env);
+  idleRun(env);
+  assert.equal((await arm(env)).status, 200);
+  const c = await rclaim(env);
+  assert.deepEqual(Object.fromEntries(c.items.map((i) => [i.item_id, i.floor_due])), { [report.id]: { id: "av_authorization", min: 80 }, [other.id]: undefined });
+  const low = (await rsubmit(env, c, [gr(report.id, 60)])).body;
+  assert.match(low.rejected[0].error, /score 60 is below floor:av_authorization/);
+  assert.equal((await rsubmit(env, c, [gr(report.id, 80), gr(other.id, 50)])).body.rejected.length, 0);
+});
