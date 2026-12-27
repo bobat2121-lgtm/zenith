@@ -8,7 +8,7 @@
 //   node grader/zenith.mjs rubric                  -> .zenith/rubric/{core.md,<TICKER>.md,peers.md,VERSION}
 //   node grader/zenith.mjs labels [days=30]        -> analyst labels (incl. too_high / too_low, with reason=<code>) that disagree with the current grade
 //   node grader/zenith.mjs recent <TICKER> [days]  -> recently graded items (duplicate / already-covered checks)
-//   node grader/zenith.mjs recent floor:<id> [days] -> the items graded with that floor, under any ticker (floor:new_challenge)
+//   node grader/zenith.mjs recent floor:<id> [days] -> the items graded with that floor, under any ticker (floor:new_challenge, floor:av_authorization)
 //   node grader/zenith.mjs claim [limit=20]        -> .zenith/claim.json, prints the batch ("NOTHING WAITING" when empty)
 //   node grader/zenith.mjs submit <grades.json>    -> posts grades for the current claim (safe to resubmit)
 // Second grading of what was graded with past grades in play (the very first commands of a run; neither ever ends the run):
@@ -178,10 +178,16 @@ function markRun(update) {
   writeFileSync(RUN_STATE_FILE, JSON.stringify(state));
 }
 
+// A state vehicle authorization report (core.md 4.2.6; aux.md section 3): the least score zenith-core takes for it.
+function printFloor(i) {
+  if (i.floor_due) console.log(`FLOOR: ${i.floor_due.min} or more, flag floor:${i.floor_due.id} (an official state vehicle authorization report or list change: no deduction, never a duplicate, whether or not a covered company moved)`);
+}
+
 // One claimed coverage item (claim and replay-claim print the same block).
 function printItem(i, counterpartySections = "core.md section 9") {
   console.log(`\n### item_id=${i.item_id} ticker=${i.ticker} source=${i.source_key} first_seen=${i.first_seen} published=${i.published ?? "-"} seen_after_days=${i.seen_after_days ?? "unknown"} admit=${i.admit ?? "-"} record=${i.record ? "yes" : "no"}`);
   printGate(i);
+  printFloor(i);
   if (i.role) console.log(`COUNTERPARTY: role=${i.role} affects=${i.affects} (not an own item: grade only through ${counterpartySections})`);
   // ROUTE_NAMED (zenith-core switch): the covered tickers the item names; absent with the switch off.
   if (i.named != null) console.log(`NAMED: ${i.named || "-"}${i.named_by === "aux" ? " (aux grader: body)" : ""}`);
@@ -195,6 +201,7 @@ function printItem(i, counterpartySections = "core.md section 9") {
 function printAuxItem(i) {
   console.log(`\n### item_id=${i.item_id} entity=${i.entity_name} [${i.entity_key}, ${i.status}] source=${i.source_key} first_seen=${i.first_seen} published=${i.published ?? "-"} seen_after_days=${i.seen_after_days ?? "unknown"} admit=${i.admit ?? "-"} record=${i.record ? "yes" : "no"}`);
   printGate(i);
+  printFloor(i);
   // A feed built for covered companies (co-mentions, FPDS, Drone Dominance): aux.md "Coverage-subject items".
   if (i.coverage_subject) {
     const affects = Array.isArray(i.affects) ? i.affects.join(",") : String(i.affects || "");

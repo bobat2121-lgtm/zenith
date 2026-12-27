@@ -76,6 +76,7 @@ import { RUBRIC_VERSION, CORE, COMPANIES, PEERS, AUX_RUBRIC, AUX_RUBRIC_VERSION,
 import { ingest } from "./ingest.js";
 import { ingestAux, auxClaim, submitAuxGrades, auxRecent, auxLabels, auxFeed, auxFeedback, auxStats, auxAgainItems, auxAgainCheck } from "./auxiliary.js";
 import { enrich, enrichFresh, refreshSecExcerpts } from "./excerpt.js";
+import { avFloorDue } from "./av-report.js"; // the floor a state vehicle authorization report is held to
 import { json, roleFor, nowIso, universeSql, normalizeGrade, parseItemRef, chunk, parseFloors, sightingAgeDays, olderEventDate, labelReason, ownerRank, ownerPick, TO_LABEL_DAYS, TO_LABEL_ORDER, LABELS, MAX_CLAIM, LEASE_MINUTES, MAX_ATTEMPTS, HELD_SQL, onlyIdsJson } from "./lib.js";
 // Phase 1: the audit log (migration 0017): who did what, for every human or token action that changes state.
 import { audit, whoFor, universeOf, routeNamedOn, movedOffSql, bandFor } from "./lib.js";
@@ -440,6 +441,8 @@ async function dressItems(env, items, now) {
     it.seen_after_days = sightingAgeDays(it.published, it.first_seen);
     // Phase 0 gates: admit says why the gate let a row in; record whether it is an official record.
     it.record = isOfficialRecord(it);
+    const due = avFloorDue(it, FLOORS); // a state vehicle authorization report: the floor its source is held to (av-report.js)
+    if (due) it.floor_due = due;
     // The grader sees the compact AUTONOMY LINES block, never the stored JSON.
     const bl = parseStored(it.bill_lines);
     delete it.bill_lines;

@@ -368,13 +368,15 @@ const REGISTER_LIST = [
     endpoint: "https://register.example.org/api/filings/", role: "program", affects: ["RCAT", "KDK"] },
   { key: "reg_vehicles", lane: "strategic_noncompany", adapter: "txdmv_av_report", name: "State vehicle authorizations report",
     endpoint: "https://vehicles.example.org/report", role: "program", affects: ["KDK"] },
+  { key: "reg_permits", lane: "strategic_noncompany", adapter: "cadmv_av_permits", name: "State vehicle permit lists",
+    endpoint: "https://permits.example.org/lists", role: "program", affects: ["KDK"] },
   // Controls: a filter adapter and a record adapter that are not registers.
   { key: "fpds_testco", lane: "strategic_noncompany", adapter: "fpds_atom", name: "FPDS — Testco", role: "customer", affects: ["RCAT"] },
   { key: "fedreg_testco", lane: "strategic_noncompany", adapter: "federal_register", name: "Federal Register test", role: "program", affects: ["RCAT"] },
 ];
 
 test("register adapters (Z5): record, register and coverage_subject true, one program entity per register, counterparty program with affects; other adapters carry no register flag", () => {
-  assert.deepEqual(REGISTER_ADAPTERS, ["lda_registrations", "lda_reports", "txdmv_av_report", "fmcsa_inspections", "fmcsa_census", "oira_review", "govinfo_crpt"]);
+  assert.deepEqual(REGISTER_ADAPTERS, ["lda_registrations", "lda_reports", "txdmv_av_report", "cadmv_av_permits", "fmcsa_inspections", "fmcsa_census", "oira_review", "govinfo_crpt"]);
   for (const a of REGISTER_ADAPTERS) assert.ok(RECORD_ADAPTERS.includes(a) && FILTER_ADAPTERS.includes(a), a);
   const covered = buildCovered(REGISTER_LIST);
   assert.deepEqual(covered.counterparty.reg_lobby_new, { role: "program", affects: ["RCAT", "KDK"] }, "an uncovered ticker is dropped");
@@ -386,6 +388,7 @@ test("register adapters (Z5): record, register and coverage_subject true, one pr
     reg_lobby_new: { entity: "lda", name: "LDA lobbying filings", status: "program", lane: "strategic_noncompany", coverage_subject: true, affects: ["RCAT", "KDK"], record: true, register: true },
     reg_lobby_quarterly: { entity: "lda", name: "LDA lobbying filings", status: "program", lane: "strategic_noncompany", coverage_subject: true, affects: ["RCAT", "KDK"], record: true, register: true },
     reg_vehicles: { entity: "txdmv_av", name: "Texas DMV AV authorizations", status: "program", lane: "strategic_noncompany", coverage_subject: true, affects: ["KDK"], record: true, register: true },
+    reg_permits: { entity: "cadmv_av", name: "California DMV AV permits", status: "program", lane: "strategic_noncompany", coverage_subject: true, affects: ["KDK"], record: true, register: true },
   };
   for (const [key, entry] of Object.entries(want)) {
     assert.deepEqual(sources[key], entry, key);

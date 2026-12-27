@@ -31,7 +31,7 @@ export const STORY_WINDOW_DAYS = 14;
 const DAY_MS = 86_400_000;
 // Register sources: never a title or URL key, whatever their catalog flags
 // (the URL key also skips every catalog register, records.js isRegisterSource).
-export const REGISTER_KEY = /^(lda_|txdmv)/;
+export const REGISTER_KEY = /^(lda_|txdmv|cadmv)/;
 // Sources whose rows are each one line or passage of a filing, not the filing: a covered fund's holdings-table
 // marks (one row per changed line, "#holding-<slug>") and its keyword scan of its own filings. Their sec key keeps
 // the URL fragment, or adds the source key when there is none, so one filing's lines are not held as copies of

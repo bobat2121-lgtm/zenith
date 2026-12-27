@@ -179,6 +179,7 @@ Core rungs and bands apply. Below: KDK examples and the places where a thesis dr
 - `small_base`.
 - `lead_order`.
 - `regulator`.
+- `av_authorization` (80: every official Texas DMV report of authorized vehicles and California DMV permit-list change, core 4.2.6, counts unchanged included).
 - `key_loss`.
 - `investor_day`.
 - `open_item`.

@@ -173,11 +173,12 @@ export const SEC_ADAPTERS = ["edgar", "edgar_keyword"];
 // carrier identifiers, share one program entity.
 // Phase 4 (Part B): the OIRA review lists and the congressional committee
 // reports, each its own program entity, both group-routed (below).
-export const REGISTER_ADAPTERS = ["lda_registrations", "lda_reports", "txdmv_av_report", "fmcsa_inspections", "fmcsa_census", "oira_review", "govinfo_crpt"];
+export const REGISTER_ADAPTERS = ["lda_registrations", "lda_reports", "txdmv_av_report", "cadmv_av_permits", "fmcsa_inspections", "fmcsa_census", "oira_review", "govinfo_crpt"];
 export const REGISTERS = {
   lda_registrations: { entity: "lda", name: "LDA lobbying filings" },
   lda_reports: { entity: "lda", name: "LDA lobbying filings" },
   txdmv_av_report: { entity: "txdmv_av", name: "Texas DMV AV authorizations" },
+  cadmv_av_permits: { entity: "cadmv_av", name: "California DMV AV permits" }, // the state permit lists, read whole as the Texas report is
   fmcsa_inspections: { entity: "fmcsa", name: "FMCSA inspection and census records" },
   fmcsa_census: { entity: "fmcsa", name: "FMCSA inspection and census records" },
   oira_review: { entity: "oira", name: "OIRA regulatory review" },

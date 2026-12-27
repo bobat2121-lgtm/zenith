@@ -93,6 +93,9 @@ A stop condition above ends the whole run.
      sources and tickers: `recent floor:new_challenge 60`, then `recent <TICKER> 60`. A gauntlet's
      opening and its start are two milestones: a copy is a copy only of the same one. With no
      start graded yet, the first report that the event is under way is the start.
+     An official state vehicle authorization report or list change (core.md 4.2.6; its claim prints
+     a `FLOOR:` line) is never a duplicate. For a press story about one, look with
+     `recent floor:av_authorization 60`.
    - **Other companies:** when an item names a customer, partner, competitor or
      acquirer, look it up with `grep -i -A5 "<name>" .zenith/rubric/peers.md` (do not
      read the whole file). A peer's own news counts for a covered company only
@@ -126,7 +129,11 @@ A stop condition above ends the whole run.
      covered company sells that product line. When it
      reports a prize-challenge win by outside companies only (core.md 4.2.1, "Outside
      winners"), that bare grade takes `floor:unmanned_award` at 65; first check
-     `recent floor:unmanned_award 60` for a copy under another ticker.
+     `recent floor:unmanned_award 60` for a copy under another ticker. When the item is an
+     official state vehicle authorization report or list change (core.md 4.2.6), every grade of it
+     takes `floor:av_authorization` and scores 80 or more, whether or not a covered company
+     moved; add a `"<item_id>#<TICKER>"` grade for another covered company it names, unless that
+     company has its own card of the same report. No Driver line is needed for that grade.
    - **Sources:** each claimed item may carry the text of its release or filing
      (`EXCERPT (ok)`, or `EXCERPT (feed)` when it came from the company's own feed,
      `EXCERPT (pdf)` when it was read from the deck, letter or stats sheet): the lead
@@ -153,7 +160,8 @@ A stop condition above ends the whole run.
      `floor:calendar`. `floor:investor_day` only when the company calls the event an
      investor day or an analyst day (the title or the excerpt must say so; for an SEC
      filing it is the excerpt): a webcast, live Q&A, shareholder call or "investor
-     presentation" is not one.
+     presentation" is not one. An item that prints a `FLOOR:` line has a floor zenith-core holds
+     by source: score it at least that number and flag the id, whatever else would lower it.
    - Write `.zenith/grades.json`: a JSON array, one object per claimed item,
      following **core.md section 10 exactly**. The item's own grade uses the bare
      `item_id`; a covered-to-covered grade for *another* covered ticker uses
@@ -235,7 +243,10 @@ A stop condition above ends the whole run.
      60 days, across sources and entities: `aux-recent floor:new_challenge 60`, then
      `aux-recent "<office>" 60`. A copy is a copy only of the same gauntlet milestone, its
      opening or its start. With no start graded yet, the first report that the event is
-     under way is the start.
+     under way is the start. An item that prints a `FLOOR:` line is an official state vehicle
+     authorization report or list change (aux.md section 3): score it at least that number with
+     `floor:av_authorization`, never `duplicate` and never `reason:covered_name`. For a press story
+     about one, look with `aux-recent floor:av_authorization 60`.
    - **Sources:** grade from the title and the excerpt. Open a URL only for a would-be
      Lead that lacks its deciding fact (aux.md section 7); do not search the web for
      auxiliary items.

@@ -217,7 +217,7 @@ export function sourceLabel(key, { status = null, role = null } = {}) {
   if (k.startsWith("legistar_")) return "City council";
   if (k === "govinfo_passed_bills") return "Bills passed by Congress"; // any subject, not only defense money
   if (/^(drv_|govinfo_)/.test(k)) return /approps|budget|ndaa|bills|_cr_/.test(k) ? "Defense budget news" : "Government news";
-  if (/^(oira_|regulations_|nhtsa_|safetyact_|txdmv_)/.test(k)) return "Regulators";
+  if (/^(oira_|regulations_|nhtsa_|safetyact_|txdmv_|cadmv_)/.test(k)) return "Regulators";
   if (k.startsWith("ia_media_") || k.startsWith("media_") || status === "media") return "Industry media";
   if (status === "program") return "Program news";
   if (role && Object.hasOwn(ROLE_SOURCE, role)) return ROLE_SOURCE[role];
@@ -227,7 +227,7 @@ export function sourceLabel(key, { status = null, role = null } = {}) {
 // The type glyph for a source that is not a company: regulation, budget, government or media; else null.
 export function glyphKind(key, status = null) {
   const k = String(key ?? "").toLowerCase();
-  if (/^(fedreg_|drv_fedreg|oira_|regulations_|nhtsa_|safetyact_|txdmv_|drv_whitehouse|grrr_policy)/.test(k)) return "regulation";
+  if (/^(fedreg_|drv_fedreg|oira_|regulations_|nhtsa_|safetyact_|txdmv_|cadmv_|drv_whitehouse|grrr_policy)/.test(k)) return "regulation";
   if (k === "govinfo_passed_bills") return "government";
   if (/^(drv_|govinfo_)/.test(k)) return "budget";
   if (/^(ia_media_|media_)/.test(k) || status === "media") return "media";

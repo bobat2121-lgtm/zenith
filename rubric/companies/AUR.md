@@ -162,7 +162,7 @@ Core bands apply. This list gives only AUR examples, the rank_high lifts tied to
   - Third-party safety assessments, e.g. Edge Case (2026-06-25): 45-60.
   - Partner-led operations releases that name Aurora: Volvo/DSV (2026-05-13), AVI-SPL with Volvo (2026-06-18). `proof` 60-69 as named-customer deployments, `group:deployment_wave_AUR`.
   - AUMOVIO line bring-up progress with no production date change: 50-65. An SOP slip moves `aumovio_sop` and ranks as a `ramp` slip.
-  - CA DMV permit-list changes that name Aurora without a new phase: 40-55.
+  - A press or company item on a CA DMV permit-list change that names Aurora without a new phase: 40-55. The state's own list change takes `floor:av_authorization` 80 (core 4.2.6).
   - An FMCSA application or comment notice naming Aurora Operations, e.g. [FR 2026-07288 (2026-04-15)](https://www.federalregister.gov/documents/2026/04/15/2026-07288/parts-and-accessories-necessary-for-safe-operation-application-for-exemption-from-aurora-operations): 55-65 (`pre_award`-like stage; not a decision).
   - A director-only 8-K 5.02, e.g. the 2026-02-27 Hughes Johnson exit and Wehner appointment: 25-45 per core.
 - **Reject (<40)**
@@ -183,7 +183,7 @@ Core §6 floors apply. These are AUR identifiers mapped to them, plus the lifts 
 - SCHEDULE 13D/A by Uber Technologies (Neben Holdings) reporting sales of 1% of outstanding or more: 65-75. Smaller amendments score <30.
 - Federal Register or FMCSA notices naming "Aurora Operations, Inc.": a final disposition takes `floor:regulator` 75 (anchor 85). An application or comment period is 55-65.
 - An NHTSA SGO crash report, investigation or recall involving the Aurora Driver: rank_high (`safety`) 90 or more. A company-disclosed government probe also carries `floor:probe` 80.
-- A California DMV permit-phase change (drivered testing, then driverless testing, then deployment): `floor:regulator` 75.
+- A California DMV permit-phase change (drivered testing, then driverless testing, then deployment): `floor:regulator` 75; the state's own list change takes `floor:av_authorization` 80 (core 4.2.6), as does every Texas DMV report of authorized vehicles.
 - Hirschbach, Charger or Volvo Autonomous Solutions statements about Aurora truck plans, including when the headline says only "leading carrier":
   - A conversion to binding terms is `floor:lead_order` 90, `resolves:daas_conversion`.
   - A delay or cancellation mirrors the MOU at size, 78-85, with `floor:key_loss` 70.
