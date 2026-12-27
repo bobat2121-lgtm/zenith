@@ -12,8 +12,7 @@
 // Synthetic data only: the file's own made-up Testco example (TST, example.com).
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, mkdtempSync, mkdirSync, cpSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, mkdirSync, cpSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
@@ -25,6 +24,7 @@ import {
 } from "../worker/src/earnings-format.js";
 import { loadRubric, versionOf } from "../scripts/rubric-hash.mjs";
 import { earningsCliHarness } from "./helpers/earnings-cli.js";
+import { ownTempDir } from "./helpers/temp.js";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const RAW = readFileSync(join(ROOT, "earnings", "EARNINGS.md"), "utf8");
@@ -207,7 +207,7 @@ test("EI-4: the rubric version is the same with and without earnings/ in the che
   const live = versionOf(loadRubric(ROOT));
   const overlay = versionOf(loadRubric(ROOT, { overlay: true }));
   assert.equal(live, gen.RUBRIC_VERSION);
-  const root = mkdtempSync(join(tmpdir(), "zenith-earnings-rubric-"));
+  const root = ownTempDir("zenith-earnings-rubric-");
   try {
     cpSync(join(ROOT, "rubric"), join(root, "rubric"), { recursive: true });
     mkdirSync(join(root, "worker", "src"), { recursive: true });

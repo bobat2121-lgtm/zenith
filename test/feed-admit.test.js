@@ -2,12 +2,12 @@
 // folders in a temp directory; the stand-in for wrangler runs the SQL on an in-memory feed database.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { main, mainValues } from "../scripts/copy/feed-admit.mjs";
 import { feedDb, feedEnv, seedAt, addRow, ask, binding, quiet, sha, TOKENS } from "./helpers/feed.js";
 import { registry } from "./stubs/pool.js";
+import { ownTempDir } from "./helpers/temp.js";
 
 const AT = "2026-06-15T00:00:00.000Z";
 const sub = (key, over = {}) => ({ copy_id: "a00", source_key: key, lane: "aux_public", start_at: "2026-06-01T00:00:00.000Z", subscribed_at: AT, terms: null,
@@ -35,7 +35,7 @@ function build(dir, keys, { copy = "a00", deployed = true } = {}) {
 }
 
 function folder({ copy = "a00", rows = TWO, secrets = { FEED_TOKEN: TOKENS.a00 }, files = {} } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), "zenith-admit-"));
+  const dir = ownTempDir("zenith-admit-");
   mkdirSync(join(dir, "out"));
   build(dir, rows.map((r) => r.source_key));
   const put = (name, v) => writeFileSync(join(dir, name), typeof v === "string" ? v : JSON.stringify(v));
@@ -46,7 +46,7 @@ function folder({ copy = "a00", rows = TWO, secrets = { FEED_TOKEN: TOKENS.a00 }
   return dir;
 }
 // A config with a made-up database id, as the real one will have once the database exists.
-const CONFIG = join(mkdtempSync(join(tmpdir(), "zenith-admit-cfg-")), "wrangler.toml");
+const CONFIG = join(ownTempDir("zenith-admit-cfg-"), "wrangler.toml");
 writeFileSync(CONFIG, 'name = "zenith-feed"\ndatabase_id = "11111111-2222-3333-4444-555555555555"\n');
 
 function go(dir, { db = feedDb(), args = [], copy = "a00", run, config = CONFIG } = {}) {
@@ -243,14 +243,14 @@ test("it stops, writing no SQL, on a folder or a file that is not this copy's", 
   mkdirSync(join(repo, ".git"));
   stops(/inside a git work tree/, {}, repo);
   for (const v of mainValues()) {
-    const config = join(mkdtempSync(join(tmpdir(), "zenith-admit-cfg-")), "wrangler.toml");
+    const config = join(ownTempDir("zenith-admit-cfg-"), "wrangler.toml");
     writeFileSync(config, `database_id = "${v}"\n`);
     stops(/holds the main Worker's name or a database id/, {}, undefined, { config, args: ["--apply"] });
   }
 });
 
 test("--apply stops on a placeholder database id, on a read that fails and on SQL that fails, and shows no output", () => {
-  const bad = join(mkdtempSync(join(tmpdir(), "zenith-admit-cfg-")), "wrangler.toml");
+  const bad = join(ownTempDir("zenith-admit-cfg-"), "wrangler.toml");
   writeFileSync(bad, 'database_id = "00000000-0000-0000-0000-000000000000"\n');
   const p = go(folder(), { args: ["--apply"], config: bad });
   assert.deepEqual([p.code, p.commands], [1, []]);

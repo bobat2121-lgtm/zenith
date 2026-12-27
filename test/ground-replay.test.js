@@ -17,11 +17,11 @@
 import test, { mock } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readFileSync, writeFileSync, mkdtempSync, readdirSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, writeFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { hookJsonImports, zenithDb, newsDb, TOKENS } from "./helpers/worker-env.js";
+import { ownTempDir } from "./helpers/temp.js";
 
 const SRC = new URL("../worker/src/", import.meta.url);
 const FIXTURE = new URL("./fixtures/ground-replay-bytes.json", import.meta.url);
@@ -38,7 +38,7 @@ const SYN_AUX = { generated_from: "synthetic", sources: {}, exclude: {}, registe
 
 // worker/src copied to a temp dir; covered.json and aux-sources.json point at the synthetic maps.
 async function loadSynthetic() {
-  const dir = mkdtempSync(join(tmpdir(), "zenith-ground-replay-"));
+  const dir = ownTempDir("zenith-ground-replay-");
   writeFileSync(join(dir, "covered.json"), JSON.stringify(SYN_COVERED));
   writeFileSync(join(dir, "aux-sources.json"), JSON.stringify(SYN_AUX));
   const own = new Set(["covered.json", "aux-sources.json"]);

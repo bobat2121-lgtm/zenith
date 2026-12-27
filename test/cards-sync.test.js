@@ -23,12 +23,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { hookJsonImports, zenithDb, newsDb, TOKENS, request } from "./helpers/worker-env.js";
 import * as S from "../scripts/cards-sync.mjs";
+import { ownTempDir } from "./helpers/temp.js";
 
 hookJsonImports();
 const { default: worker } = await import("../worker/src/index.js");
@@ -99,7 +99,7 @@ async function setup({ watch = WATCH, map = [] } = {}) {
 }
 // A private folder outside every repo, with the export and a secrets file.
 function folder(doc) {
-  const dir = mkdtempSync(join(tmpdir(), "zenith-cards-sync-"));
+  const dir = ownTempDir("zenith-cards-sync-");
   const file = join(dir, "cards-zenith-2026-12-08-000000000000.json");
   if (doc !== undefined) writeFileSync(file, typeof doc === "string" ? doc : JSON.stringify(doc, null, 1));
   const secrets = join(dir, "secrets.json");

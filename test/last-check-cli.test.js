@@ -4,17 +4,17 @@
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { A, ACT_TEXT, C, DAY, HOUR, QUOTE, T, ago, answer, aux, auxStory, claim, cov, label, newEnv, no, q, run, send, story, worker, yes } from "./helpers/last-check.js";
 import { REPO, cliHarness } from "./helpers/grader-cli.js";
 import { runGrader, serveWorker } from "./helpers/aux-e2e.js";
 import { TOKENS } from "./helpers/worker-env.js";
+import { ownTempDir } from "./helpers/temp.js";
 
 const { QUESTION, STEPS } = await import("../worker/src/act-raise.js");
 const DONE_LINE = "The last check has been read: finish with the report";
 let cli, dir;
-before(async () => { cli = await cliHarness(); dir = mkdtempSync(join(tmpdir(), "zenith-last-")); });
+before(async () => { cli = await cliHarness(); dir = ownTempDir("zenith-last-"); });
 after(async () => { await cli?.close(); if (dir) rmSync(dir, { recursive: true, force: true }); });
 
 // --- Not a word of it ---------------------------------------------------------------------------

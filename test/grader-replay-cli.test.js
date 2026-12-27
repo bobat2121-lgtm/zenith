@@ -7,12 +7,12 @@ import test, { before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { spawn } from "node:child_process";
-import { mkdtempSync, mkdirSync, rmSync, readFileSync, writeFileSync, existsSync, readdirSync, copyFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, rmSync, readFileSync, writeFileSync, existsSync, readdirSync, copyFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
 import { loadRubric, versionOf, versionOfParts } from "../scripts/rubric-hash.mjs";
+import { ownTempDir } from "./helpers/temp.js";
 
 const repo = join(dirname(fileURLToPath(import.meta.url)), "..");
 const TOKEN = "test-grader-token-7c1d";
@@ -46,7 +46,7 @@ beforeEach(() => { requests.length = 0; routes.clear(); });
 const SHEET = "---\nbase_usd: 100000000\ntiny_usd: 100000\nthesis_drivers: [a]\nopen_items: []\nterms: [Synthco]\n---\n# SYN\n\nA synthetic sheet.\n";
 // A synthetic checkout: grader/zenith.mjs, scripts/rubric-hash.mjs, rubric/ and covered.json.
 function checkout({ candidate = false } = {}) {
-  const root = mkdtempSync(join(tmpdir(), "zenith-replay-cli-"));
+  const root = ownTempDir("zenith-replay-cli-");
   dirs.push(root);
   for (const d of ["grader", "scripts", "rubric/companies", "worker/src", "work"]) mkdirSync(join(root, d), { recursive: true });
   copyFileSync(join(repo, "grader", "zenith.mjs"), join(root, "grader", "zenith.mjs"));

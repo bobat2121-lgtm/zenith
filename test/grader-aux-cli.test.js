@@ -6,12 +6,12 @@ import test, { before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { spawn } from "node:child_process";
-import { mkdtempSync, mkdirSync, rmSync, readFileSync, writeFileSync, existsSync, readdirSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, rmSync, readFileSync, writeFileSync, existsSync, readdirSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { normalizeHeadline } from "../worker/src/lib.js";
 import { readThroughSections } from "../grader/aux-lines.mjs";
+import { ownTempDir } from "./helpers/temp.js";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const CLI = join(root, "grader", "zenith.mjs");
@@ -46,7 +46,7 @@ after(async () => {
 beforeEach(() => { requests.length = 0; routes.clear(); });
 
 function workdir() {
-  const d = mkdtempSync(join(tmpdir(), "zenith-aux-cli-"));
+  const d = ownTempDir("zenith-aux-cli-");
   dirs.push(d);
   return d;
 }

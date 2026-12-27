@@ -2,11 +2,11 @@
 // (tickers TST, TS, TS.B, T2T), built in a temporary tree outside the repo, so no test writes the
 // repo's own generated files (npm test runs test files side by side).
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, cpSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync, readFileSync, rmSync, cpSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { renderTemplate, coveredList } from "../../scripts/rubric-template.mjs";
+import { ownTempDir } from "./temp.js";
 
 export const REPO = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const FIXTURE = join(REPO, "test", "fixtures", "neutral-rubric");
@@ -33,7 +33,7 @@ const put = (root, rel, text) => { mkdirSync(dirname(join(root, rel)), { recursi
 // or with { worker: true } also scripts/, package.json and the whole of worker/src, so the copy's own
 // build scripts run in it and its Worker can be imported. `files` over the default: null leaves one out.
 export function copyRoot({ worker = false, files = {} } = {}) {
-  const root = mkdtempSync(join(tmpdir(), "zenith-neutral-"));
+  const root = ownTempDir("zenith-neutral-");
   mkdirSync(join(root, "worker", "src"), { recursive: true });
   if (worker) {
     for (const p of ["scripts", "grader", "worker/src", "package.json"]) cpSync(join(REPO, p), join(root, p), { recursive: true });

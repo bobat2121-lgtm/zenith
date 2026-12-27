@@ -4,12 +4,12 @@
 // committed allow-list.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, symlinkSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync, readFileSync, symlinkSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { stripComments, stripLiterals, scanSource, scanTree, checkTree } from "../scripts/tenant-guards.mjs";
+import { ownTempDir } from "./helpers/temp.js";
 
 const SCRIPT = fileURLToPath(new URL("../scripts/tenant-guards.mjs", import.meta.url));
 const REPO = fileURLToPath(new URL("../", import.meta.url));
@@ -19,7 +19,7 @@ const EMPTY = { covered_imports: [], news_binding: {} };
 
 // A temp source folder holding `files` ({ path: code }), with an allow-list beside it.
 function tree(files, allow = EMPTY) {
-  const dir = mkdtempSync(join(tmpdir(), "zenith-guards-"));
+  const dir = ownTempDir("zenith-guards-");
   const root = join(dir, "src");
   for (const [name, code] of Object.entries(files)) {
     mkdirSync(dirname(join(root, name)), { recursive: true });
@@ -133,7 +133,7 @@ test("prose in strings never counts as a news use; generated files are not scann
 });
 
 test("the script runs, and says ok or FAILED, when started through a junction or symlink", () => {
-  const link = join(mkdtempSync(join(tmpdir(), "zenith-guards-link-")), "scripts");
+  const link = join(ownTempDir("zenith-guards-link-"), "scripts");
   symlinkSync(dirname(SCRIPT), link, "junction");
   const via = (t) => spawnSync(process.execPath, [join(link, "tenant-guards.mjs"), `--root=${t.root}`, `--allow=${t.allowFile}`], { encoding: "utf8" });
   const ok = via(tree({ "listed.js": LISTED }, { covered_imports: ["listed.js"], news_binding: {} }));

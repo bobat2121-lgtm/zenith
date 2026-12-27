@@ -4,12 +4,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { hookJsonImports, zenithDb } from "./helpers/worker-env.js";
 import { T, FROM, TO, cov, aux, hit, bingFile, laneNewsDb, storeHit, storeZenith } from "./helpers/lane-fixtures.js";
+import { ownTempDir } from "./helpers/temp.js";
 
 hookJsonImports();
 const R = await import("../scripts/lane-report.mjs");
@@ -60,7 +60,7 @@ test("bindSql fills only ISO times, 14-digit stamps, universe ids and key arrays
 
 // --- main() on stand-ins -------------------------------------------------------
 function fixture({ wideNet = true } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), "lane-report-"));
+  const dir = ownTempDir("lane-report-");
   const zen = zenithDb();
   const news = laneNewsDb({ wideNet });
   news.prepare("INSERT INTO source_diagnostics (key, polled_at, ok, request_host) VALUES ('bing_acme', ?, 1, 'www.bing.com')").run(T(0));

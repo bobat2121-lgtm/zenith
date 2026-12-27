@@ -3,11 +3,11 @@
 // Synthetic keys, round lengths and .example hosts only.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { hookJsonImports, zenithDb, newsDb, TOKENS, request } from "./helpers/worker-env.js";
 import { serveWorker, runGrader } from "./helpers/aux-e2e.js";
+import { ownTempDir } from "./helpers/temp.js";
 
 hookJsonImports();
 const { default: worker } = await import("../worker/src/index.js");
@@ -283,7 +283,7 @@ test("A21: shadow (AUX_TEXT_SHOW unset): the page text is stored, the claim carr
   assert.equal(card.snippet, null);
   // The real grader CLI against the Worker.
   const srv = await serveWorker(worker, env);
-  const cwd = mkdtempSync(join(tmpdir(), "zenith-aux-text-"));
+  const cwd = ownTempDir("zenith-aux-text-");
   try {
     const out = await runGrader(["aux-claim", "40"], { api: srv.url, token: TOKENS.GRADER_TOKEN, cwd });
     assert.equal(out.code, 0, out.stderr);

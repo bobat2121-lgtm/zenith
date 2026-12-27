@@ -5,18 +5,18 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, cpSync } from "node:fs";
+import { mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, cpSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadRubric, versionOf } from "../scripts/rubric-hash.mjs";
+import { ownTempDir } from "./helpers/temp.js";
 
 const SCRIPT = fileURLToPath(new URL("../scripts/build-rubric.mjs", import.meta.url));
 const SHEET = "---\nbase_usd: 100000000\ntiny_usd: 100000\nthesis_drivers: [a]\nopen_items: []\nterms: [Symbotic]\n---\n# SYM\n";
 
 function tempRoot() {
-  const root = mkdtempSync(join(tmpdir(), "zenith-rubric-"));
+  const root = ownTempDir("zenith-rubric-");
   mkdirSync(join(root, "rubric", "companies"), { recursive: true });
   mkdirSync(join(root, "worker", "src"), { recursive: true });
   writeFileSync(join(root, "rubric", "core.md"), "# Core rubric\n");
@@ -169,7 +169,7 @@ test("T1: no overlay gives null CANDIDATE_* and INDUSTRY {}; rubric-hash.mjs giv
   assert.deepEqual([none.CANDIDATE_VERSION, none.CANDIDATE_FLOORS, none.CANDIDATE_INDUSTRY, none.CANDIDATE_SCOPE], [null, null, null, null]);
   assert.deepEqual(none.INDUSTRY, {});
   assert.equal(versionOf(loadRubric(root)), none.RUBRIC_VERSION);
-  const crlf = mkdtempSync(join(tmpdir(), "zenith-crlf-"));
+  const crlf = ownTempDir("zenith-crlf-");
   try {
     cpSync(root, crlf, { recursive: true });
     for (const f of ["core.md", "peers.md", join("companies", "SYM.md")]) {

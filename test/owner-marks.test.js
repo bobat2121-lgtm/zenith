@@ -5,11 +5,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseOwnerMarks, checkOwnerMarks, validMark, parseFlowMap, parseFlowList, parseIndustryLinks, ownerSectionsEqual } from "../scripts/owner-marks.mjs";
+import { ownTempDir } from "./helpers/temp.js";
 
 const SCRIPT = fileURLToPath(new URL("../scripts/build-rubric.mjs", import.meta.url));
 const COMPANIES = fileURLToPath(new URL("../rubric/companies/", import.meta.url));
@@ -78,7 +78,7 @@ test("every sheet's owner_marks is in the one format and matches its headings", 
 });
 
 function tempRoot(sheet) {
-  const root = mkdtempSync(join(tmpdir(), "zenith-marks-"));
+  const root = ownTempDir("zenith-marks-");
   mkdirSync(join(root, "rubric", "companies"), { recursive: true });
   mkdirSync(join(root, "worker", "src"), { recursive: true });
   writeFileSync(join(root, "rubric", "core.md"), "# Core rubric\n");

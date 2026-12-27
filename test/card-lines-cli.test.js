@@ -2,11 +2,11 @@
 // step of grader/GRADER.md that tells it what to write. Made-up rows; the ticker is picked from covered.json at run time.
 import test, { before, beforeEach, after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, readFileSync, writeFileSync, existsSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { rmSync, readFileSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { hookJsonImports, zenithDb, newsDb, TOKENS } from "./helpers/worker-env.js";
 import { serveWorker, runGrader } from "./helpers/aux-e2e.js";
+import { ownTempDir } from "./helpers/temp.js";
 
 hookJsonImports();
 const { default: worker } = await import("../worker/src/index.js");
@@ -29,7 +29,7 @@ before(async () => {
 });
 beforeEach(() => {
   if (cwd) rmSync(cwd, { recursive: true, force: true });
-  cwd = mkdtempSync(join(tmpdir(), "zenith-lines-"));
+  cwd = ownTempDir("zenith-lines-");
   env = { DB: zenithDb(), NEWS: newsDb(), ...TOKENS, CARD_LINES: "write" };
   calls = []; gone = false;
 });

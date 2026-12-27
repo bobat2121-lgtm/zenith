@@ -5,12 +5,12 @@
 // or score is written in this file.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, writeFileSync, mkdtempSync, readdirSync, existsSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, writeFileSync, readdirSync, existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { hookJsonImports, zenithDb } from "./helpers/worker-env.js";
 import { buildRelations } from "../scripts/build-relations.mjs";
+import { ownTempDir } from "./helpers/temp.js";
 
 hookJsonImports();
 const views = await import("../worker/src/views.js");
@@ -438,7 +438,7 @@ test("V10: promotion invariance (pure): a flagged row moves from its kind group 
 });
 
 test("V10: with INDUSTRY patched in the bundle (one line), industryView shows the area with no code change", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "zenith-views-"));
+  const dir = ownTempDir("zenith-views-");
   try {
     let replaced = 0;
     for (const f of readdirSync(SRC).filter((f) => f.endsWith(".js"))) {

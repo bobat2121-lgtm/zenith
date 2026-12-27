@@ -30,10 +30,10 @@ import { createServer } from "node:http";
 import { createServer as createNetServer } from "node:net";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, mkdirSync, rmSync, readFileSync, writeFileSync, readdirSync, copyFileSync, statSync, existsSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, rmSync, readFileSync, writeFileSync, readdirSync, copyFileSync, statSync, existsSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { ownTempDir } from "./temp.js";
 
 export const REPO = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 // A synthetic earnings token (at least 32 characters, as the Worker requires).
@@ -79,7 +79,7 @@ export async function earningsCliHarness() {
   const dirs = [];
 
   function checkout({ instructions = null } = {}) {
-    const root = mkdtempSync(join(tmpdir(), "zenith-earnings-cli-"));
+    const root = ownTempDir("zenith-earnings-cli-");
     dirs.push(root);
     for (const rel of CLI_FILES) {
       mkdirSync(dirname(join(root, rel)), { recursive: true });

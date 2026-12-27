@@ -7,15 +7,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
-import { readFileSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
-import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { createServer } from "node:http";
 import { hookJsonImports, zenithDb, newsDb } from "./helpers/worker-env.js";
 import { insertNews, runGrader } from "./helpers/aux-e2e.js";
 import { buildCovered, buildAux, buildChannels, FILTER_ADAPTERS } from "../scripts/sync-covered.mjs";
+import { ownTempDir } from "./helpers/temp.js";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const SRC = join(ROOT, "worker", "src");
@@ -185,7 +185,7 @@ test("Z-W5 untrusted path: the aux claim prints a tag_affects row's title and fe
     res.end(JSON.stringify({ claim_id: "c-1", run_id: "r-1", rubric_version: "a-1", items: [item], remaining: 0, trimmed: 0 }));
   });
   await new Promise((ok) => server.listen(0, "127.0.0.1", ok));
-  const cwd = mkdtempSync(join(tmpdir(), "zenith-wn-cli-"));
+  const cwd = ownTempDir("zenith-wn-cli-");
   try {
     const r = await runGrader(["aux-claim"], { api: `http://127.0.0.1:${server.address().port}`, token: "wn-test-token", cwd });
     assert.equal(r.code, 0, r.stderr);
@@ -261,7 +261,7 @@ test("Z-S3 drift: sync-covered --check against NEWS_MONITOR_REPO reproduces the 
 });
 
 test("sync-covered --check writes nothing and exits 1 on drift", () => {
-  const dir = mkdtempSync(join(tmpdir(), "zenith-sync-check-"));
+  const dir = ownTempDir("zenith-sync-check-");
   try {
     // A minimal news-monitor tree: one covered source, no priority.js work.
     mkdirSync(join(dir, "src"), { recursive: true });

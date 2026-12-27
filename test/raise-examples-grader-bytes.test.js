@@ -15,11 +15,11 @@
 import test, { mock } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readFileSync, writeFileSync, mkdtempSync, readdirSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, writeFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { zenithDb, newsDb, TOKENS } from "./helpers/worker-env.js";
+import { ownTempDir } from "./helpers/temp.js";
 
 const SRC = new URL("../worker/src/", import.meta.url);
 const FIXTURE = new URL("./fixtures/raise-examples-grader-bytes.json", import.meta.url);
@@ -40,7 +40,7 @@ const SYN_AUX = {
 };
 
 async function loadSynthetic() {
-  const dir = mkdtempSync(join(tmpdir(), "zenith-raise-bytes-"));
+  const dir = ownTempDir("zenith-raise-bytes-");
   writeFileSync(join(dir, "covered.json"), JSON.stringify(SYN_COVERED));
   writeFileSync(join(dir, "aux-sources.json"), JSON.stringify(SYN_AUX));
   const own = new Set(["covered.json", "aux-sources.json"]);

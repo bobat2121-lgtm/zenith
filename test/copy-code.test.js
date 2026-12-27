@@ -4,11 +4,12 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { main, newCode, hashCode } from "../scripts/copy/code.mjs";
+import { ownTempDir } from "./helpers/temp.js";
 
 const ADMIN = "made-up-admin-token-of-a-test-copy";
 const REDO = /--revoke-all/;
@@ -17,7 +18,7 @@ const made = [];
 test.after(() => made.forEach((d) => rmSync(d, { recursive: true, force: true })));
 
 function folder({ copy = { copy: "a00", origin: "https://a00.example.com" }, secrets = { ADMIN_TOKEN: ADMIN, APP_TOKEN: "x" }, git = null } = {}) {
-  const root = mkdtempSync(join(tmpdir(), "copy-code-"));
+  const root = ownTempDir("copy-code-");
   made.push(root);
   const dir = join(root, "a00");
   mkdirSync(dir);

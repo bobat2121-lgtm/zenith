@@ -8,8 +8,7 @@
 // is replaced by a synthetic one in a temp copy of worker/src.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, writeFileSync, mkdtempSync, readdirSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, writeFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { D1, addItem, addGrade } from "./helpers/d1.js";
@@ -18,6 +17,7 @@ import {
   loadWorkerModule, pfetch, sessionEnv, accessEnv, sessionCookie, spyDb, keyPair, signJwt, goodClaims, withCerts, stripNonce,
   ORIGIN, APP, EMAIL,
 } from "./helpers/portal.js";
+import { ownTempDir } from "./helpers/temp.js";
 
 const SRC = new URL("../worker/src/", import.meta.url);
 const COV = JSON.parse(readFileSync(new URL("covered.json", SRC), "utf8"));
@@ -32,7 +32,7 @@ const SENTINEL = "SENTINEL-COMPANY-TITLE";
 // Loads worker/src from a temp copy (JSON imports rewritten), with calendar.generated.js
 // replaced when a synthetic calendar is given.
 async function loadPatched(calendar = null) {
-  const dir = mkdtempSync(join(tmpdir(), "zenith-pcompany-"));
+  const dir = ownTempDir("zenith-pcompany-");
   for (const f of readdirSync(SRC).filter((f) => f.endsWith(".js"))) {
     let code = readFileSync(new URL(f, SRC), "utf8")
       .replace(/from\s+"\.\/([^"]+\.json)"/g, (m, rel) => `from "${new URL(rel, SRC).href}" with { type: "json" }`);

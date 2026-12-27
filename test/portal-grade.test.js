@@ -36,12 +36,12 @@
 import test, { mock } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readFileSync, writeFileSync, mkdtempSync, readdirSync, existsSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, writeFileSync, readdirSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { sessionEnv, sessionCookie, ORIGIN, UA, TOKENS } from "./helpers/portal.js";
 import { buildRelations } from "../scripts/build-relations.mjs";
+import { ownTempDir } from "./helpers/temp.js";
 
 const SRC = new URL("../worker/src/", import.meta.url);
 const FIXTURE = new URL("./fixtures/portal-grade-off.json", import.meta.url);
@@ -51,7 +51,7 @@ const SYN_COVERED = { tickers: ["TST", "TS2"], sources: { syn_tst: "TST", syn_ts
 // A temp copy of worker/src (JSON imports rewritten as test/helpers/portal.js does). company.js reads
 // SYN_COVERED; `patch` maps a file name to a function editing its text.
 async function loadPatched(patch = {}) {
-  const dir = mkdtempSync(join(tmpdir(), "zenith-pgrade-"));
+  const dir = ownTempDir("zenith-pgrade-");
   for (const f of readdirSync(SRC).filter((f) => f.endsWith(".js"))) {
     let code = readFileSync(new URL(f, SRC), "utf8");
     if (f === "company.js") {

@@ -30,12 +30,12 @@
 import test, { mock } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readFileSync, writeFileSync, mkdtempSync, readdirSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, writeFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { zenithDb } from "./helpers/worker-env.js";
 import { TOKENS, sessionCookie, spyDb } from "./helpers/portal.js";
+import { ownTempDir } from "./helpers/temp.js";
 
 const SRC = new URL("../worker/src/", import.meta.url);
 const SYN_COVERED = {
@@ -59,7 +59,7 @@ const SYN_AUX = {
 
 // worker/src copied to a temp dir; covered.json and aux-sources.json point at the synthetic maps.
 async function loadSynthetic() {
-  const dir = mkdtempSync(join(tmpdir(), "zenith-notshown-"));
+  const dir = ownTempDir("zenith-notshown-");
   writeFileSync(join(dir, "covered.json"), JSON.stringify(SYN_COVERED));
   writeFileSync(join(dir, "aux-sources.json"), JSON.stringify(SYN_AUX));
   const own = new Set(["covered.json", "aux-sources.json"]);
