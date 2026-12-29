@@ -1,7 +1,8 @@
 // Phase 3 PR-PA2: the portal import boundary (S18) and the unchanged surfaces (S17).
 // S18 is the T18 walk (test/rarity.test.js) from every worker/src/portal*.js and
 // grader-health.js: the transitive import set reaches no Discord, brief, ingest,
-// excerpt, tuning, auxiliary or index module; only company.js may read env.NEWS;
+// excerpt, tuning, auxiliary or index module; only company.js and source-health.js
+// (the collectors' state, for the sources that are out) may read env.NEWS;
 // the only fetch( is mobile.js's JWKS call (plus the /m page's own client script).
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -10,7 +11,7 @@ import { loadWorkerModule, pfetch, sessionEnv } from "./helpers/portal.js";
 
 const SRC = new URL("../worker/src/", import.meta.url);
 const FORBIDDEN = ["delivery.js", "discord.js", "brief.js", "ingest.js", "excerpt.js", "tuning.js", "auxiliary.js", "index.js"];
-const NEWS_ALLOWED = new Set(["company.js"]);
+const NEWS_ALLOWED = new Set(["company.js", "source-health.js"]);
 const FETCH_ALLOWED = new Set(["mobile.js"]);
 
 function walk(start) {

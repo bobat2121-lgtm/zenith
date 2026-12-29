@@ -49,6 +49,7 @@ Some tests read a news-monitor checkout next to this clone. From a worktree else
 **Hard rules**
 - Never merge, apply a migration, deploy, roll back or change a Worker secret without the owner's approval for that kind of step, because each one changes the live service the routines and the app are using.
 - Never hand-edit `worker/src/covered.json`, `aux-sources.json`, `site-sources.json` or a `*.generated.js` file, because their scripts overwrite them. Change the input and run the script.
+- Never put an address into `worker/src/source-places.json`: it stays empty in this public repo, and only a private copy's own build fills it, in that copy's folder.
 - Always run `npm test` before deploying, because it rebuilds the rubric module the deploy bundles, and every grade records the rubric's content hash.
 - Never write to news-monitor-db; read it through the `NEWS` binding with SELECTs only, because that binding is read-only by convention only (`worker/wrangler.toml`).
 - Never add a `covered.json` import, or a new use of the name `news`/`NEWS` in code (the `NEWS` binding, or the binding handed to a helper), in `worker/src` without recording it in `scripts/tenant-guards.allow.json`, because `npm test` first runs `scripts/tenant-guards.mjs` and fails on any unrecorded one. The allow list is hand-kept per-file counts: add only on purpose, and lower or strike what goes away. `'u1'` literals are only listed (`--map`), never failed.

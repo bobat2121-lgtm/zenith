@@ -104,10 +104,10 @@ test("publish: an addition is in the pool, then built and deployed, then in the 
   const live = lines(join(r.a00, "deploys.jsonl")).at(-1);
   assert.deepEqual([line.before, line.version, line.added, line.dropped, line.pack], [before, live.after, ["other name Example Sleds", "source of Example Sleds: https://sleds.example.com/feed"], [], "20261220T000000Z"]);
 
-  // The good set: nine files, and the lists they came from; the one before stays.
+  // The good set: ten files, and the lists they came from; the one before stays.
   assert.equal(lastPack(r.a00), join(r.a00, "packs", line.pack));
   assert.deepEqual(readdirSync(join(r.a00, "packs")), ["20261201T000000Z", "20261220T000000Z"]);
-  assert.deepEqual(readdirSync(lastPack(r.a00)).sort(), ["aux-sources.json", "calendar.generated.js", "copy-id.generated.js", "covered.json", "from", "grader-priority.json", "relations.generated.js", "rubric.generated.js", "segments.json", "site-sources.json"]);
+  assert.deepEqual(readdirSync(lastPack(r.a00)).sort(), ["aux-sources.json", "calendar.generated.js", "copy-id.generated.js", "covered.json", "from", "grader-priority.json", "relations.generated.js", "rubric.generated.js", "segments.json", "site-sources.json", "source-places.json"]);
   assert.deepEqual(readFileSync(join(lastPack(r.a00), "from", "sources.json"), "utf8"), readFileSync(join(r.a00, "sources.json"), "utf8"));
   assert.ok((await r.go([], { apply: false })).includes("nothing differs from the last good set"));
 });

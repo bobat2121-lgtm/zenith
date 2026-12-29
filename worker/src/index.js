@@ -94,6 +94,7 @@ import { deliveryTick } from "./delivery.js";
 import { isReportCron, runReportSlots, briefRoute, calendarRoute, calibrationRoute } from "./brief.js";
 import { mobile } from "./mobile.js";
 import { siteChanges, sourceHealth } from "./source-signals.js";
+import { outageListTick, outagesRoute } from "./outage-list.js"; // OUTAGE_LIST: the news sources that are out, and the list saved once a day
 import { headlineClaim, submitHeadlines } from "./headlines.js";
 import { claimLines, submitLines, linesCounts } from "./card-lines.js";
 import { lastClaim, lastAnswers } from "./act-raise.js";
@@ -248,6 +249,7 @@ export const ALLOW = {
   // Coverage-page signals read from news-monitor-db (SELECT only).
   "GET /v1/site-changes": ["app", "admin"],
   "GET /v1/source-health": ["app", "admin"],
+  "GET /v1/outages": ["app", "admin"],              // OUTAGE_LIST: the sources that are out now, and the lists saved at 17:00 New York time; 409 while off (outage-list.js)
   // Headline-only pass for graded items without a headline (headlines.js).
   "POST /v1/headlines/claim": ["grader", "admin"],
   "POST /v1/headlines": ["grader", "admin"],
@@ -1047,12 +1049,12 @@ async function stats(env) {
   const labelCount = await env.DB.prepare(
     `SELECT COUNT(DISTINCT f.item_id) AS n FROM feedback f JOIN items i ON i.id = f.item_id WHERE COALESCE(f.ticker, i.ticker) IN ${IN_UNIVERSE}${andLive(labelRemoveOn(env), "f", "coverage")}`,
   ).first();
-  const meta = Object.fromEntries(((await env.DB.prepare("SELECT key, value FROM meta").all()).results || []).map((r) => [r.key, r.value]));
+  const lastIngest = await env.DB.prepare("SELECT value FROM meta WHERE key = 'last_ingest_at'").first();
   // The auxiliary block never takes the coverage stats down with it.
   let aux = null;
   try { aux = await auxStats(env); } catch (e) { console.error("aux stats failed", e?.stack || e); }
   return json({ rubric_version: RUBRIC_VERSION, tickers: COVERED.tickers, by_state: byState, by_band: byBand, last_run: lastRun,
-    oldest_pending_first_seen: oldestPending?.t || null, labels: labelCount?.n || 0, last_ingest_at: meta.last_ingest_at || null,
+    oldest_pending_first_seen: oldestPending?.t || null, labels: labelCount?.n || 0, last_ingest_at: lastIngest?.value || null,
     sec_excerpts: Boolean(env.CONTACT_EMAIL), aux });
 }
 
@@ -1400,6 +1402,7 @@ export default {
       case "POST /v1/admin/aux-ingest": return json(await auditRun(env, who, "aux-ingest", await leased(env, LEASE_KEYS.aux, () => ingestAux(env))));
       case "GET /v1/site-changes": return siteChanges(env, url);
       case "GET /v1/source-health": return sourceHealth(env);
+      case "GET /v1/outages": return outagesRoute(env); // OUTAGE_LIST (read-only)
       case "POST /v1/headlines/claim": return json(await headlineClaim(env, await readJson(request)));
       case "POST /v1/headlines": return submitHeadlines(env, await readJson(request), role);
       case "POST /v1/lines/claim": return json(await claimLines(env, await readJson(request)));
@@ -1569,6 +1572,8 @@ export default {
       // EARNINGS: earnings release detection, transcript polling and routine fires (earnings-tick.js): silent, bounded, fail-open; off unless EARNINGS is detect or summarize.
       try { const r = await earningsTick(env, { now: event.scheduledTime }); if (r.ran && r.changed) console.log("earnings", JSON.stringify(r)); }
       catch (e) { console.warn("earnings unavailable", String(e?.message || e).slice(0, 200)); }
+      // OUTAGE_LIST: once a day from 17:00 New York time, the news sources that are out (outage-list.js; never throws). Before 17:00: no statement.
+      await outageListTick(env);
       // GRADER_FIRE: start the grader routine early for priority rows (grader-fire.js); off (the default): no statement and no log.
       try { const r = await graderFireTick(env); if (r.ran && r.changed) console.log("grader fire", JSON.stringify(r)); }
       catch (e) { console.warn("grader fire unavailable", String(e?.message || e).slice(0, 200)); }

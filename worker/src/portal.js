@@ -43,6 +43,8 @@ import { earningsOn } from "./earnings-mode.js";
 // The Ask tab (switch ASK): its reads and its two POST handlers (ask-send.js, ask-change.js) arrive as deps.ask.
 import { askView } from "./portal-ask.js";
 import { askOn } from "./ask-mode.js";
+import { outagesView } from "./portal-outages.js"; // the news sources that are out (switch OUTAGE_LIST)
+import { outageListOn } from "./outage-list.js";
 
 // One line per view; each later part replaces its own line (and adds one import).
 export const VIEWS = {
@@ -62,6 +64,7 @@ export const VIEWS = {
   earnings: earningsView,
   alerts: alertsView,
   ask: askView,
+  outages: outagesView,
 };
 
 // Every path the portal serves: { method, path } plus how it is handled. A path
@@ -84,6 +87,7 @@ export const ROUTES = [
   { method: "GET", path: "/p/earnings", view: "earnings", earnings: "page" },
   { method: "GET", path: "/p/alerts", view: "alerts", alerts: true },
   { method: "GET", path: "/p/ask", view: "ask", ask: "page" },
+  { method: "GET", path: "/p/outages", view: "outages", outages: true },
   { method: "GET", path: "/p/logo", logo: true },
   { method: "GET", path: "/p/logo/:key", logo: true },
   { method: "POST", path: "/p/api/feedback", api: "coverage" },
@@ -618,6 +622,8 @@ export async function portal(request, env, url, given = {}) {
   if (hits.some((h) => h.r.ask) && !askOn(env)) return notFound(draw);
   // Push off: /p/alerts answers as an unknown path, for every method, with no statement.
   if (hits.some((h) => h.r.alerts) && !pushOn(env)) return notFound(draw);
+  // OUTAGE_LIST off: /p/outages answers as an unknown path, with no statement.
+  if (hits.some((h) => h.r.outages) && !outageListOn(env)) return notFound(draw);
   const method = request.method === "HEAD" ? "GET" : request.method;
   const hit = hits.find((h) => h.r.method === method);
   if (!hit) {

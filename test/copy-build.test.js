@@ -25,7 +25,7 @@ test("build: two builds in two folders are the same to the byte; one changed sou
 
   const differ = (m) => [...new Set([...Object.keys(m.files), ...Object.keys(one.manifest.files)])].filter((f) => m.files[f] !== one.manifest.files[f]).sort();
   const source = await builtCopy("a00", { edit: (d) => editJson(join(d, "sources.json"), (s) => { s.rows[8].endpoint += "2"; }) });
-  assert.deepEqual(differ(source.manifest), ["worker/src/aux-sources.json", "worker/src/covered.json"]);
+  assert.deepEqual(differ(source.manifest), ["worker/src/aux-sources.json", "worker/src/covered.json", "worker/src/source-places.json"]);
   assert.equal(source.manifest.rubric_version, one.manifest.rubric_version);
   const sheet = await builtCopy("a00", { edit: (d) => { const f = join(d, "rubric", "companies", "TST.md"); writeFileSync(f, `${readFileSync(f, "utf8")}- One more line.\n`); } });
   assert.notEqual(sheet.manifest.rubric_version, one.manifest.rubric_version);

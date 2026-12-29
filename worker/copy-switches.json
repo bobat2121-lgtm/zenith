@@ -78,6 +78,7 @@
   {"name": "NOT_SHOWN", "kind": "var", "owner_default": "on", "copy_value": null},
   {"name": "OPENING", "kind": "var", "owner_default": "on", "copy_value": null},
   {"name": "OPS_TOKEN", "kind": "secret", "owner_default": null, "copy_value": "made"},
+  {"name": "OUTAGE_LIST", "kind": "var", "owner_default": "on", "copy_value": null},
   {"name": "OWNER_GRADES", "kind": "var", "owner_default": "off", "copy_value": null},
   {"name": "OWNER_NUMBER", "kind": "var", "owner_default": "off", "copy_value": "reach"},
   {"name": "PAST_GRADES", "kind": "var", "owner_default": "off", "copy_value": "off"},

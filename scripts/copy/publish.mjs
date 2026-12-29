@@ -92,7 +92,7 @@ export function compareSets(before, after, { add = [], drop = [] } = {}) {
 }
 
 // --- The good sets ------------------------------------------------------------------------------------------------
-// packs/<time>/ holds the nine files of a build that are the analyst's, and in from/ the lists they were made from.
+// packs/<time>/ holds the ten files of a build that are the analyst's, and in from/ the lists they were made from.
 export function lastPack(folder) {
   const all = join(folder, "packs");
   const name = existsSync(all) ? readdirSync(all).filter((n) => existsSync(join(all, n, "from", "sources.json"))).sort().at(-1) : null;
