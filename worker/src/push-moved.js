@@ -9,9 +9,11 @@
 // an old row keeps sending. A gate row is 'user:usr_...'; every other live row is an old-address row.
 //
 // Body: a JSON object, { dry_run?: boolean, confirm?: { <platform>: <old_live> } } (no body or another shape is 400).
-// dry_run reports the counts and writes nothing; run it first.
+// dry_run reports the counts and writes nothing; run it first. It also answers while PORTAL_PUBLIC is on: old_live 0 on
+// every platform says that each device has turned alerts off at the old address, so none is sent twice.
 // Refuses with 409, writing nothing:
-//   - while PORTAL_PUBLIC is on (the default): the old address still serves the page, where a device turns alerts off itself;
+//   - while PORTAL_PUBLIC is on (the default), unless dry_run: the old address still serves the page, where a device turns
+//     alerts off itself;
 //   - while TENANT_ID is unset: the gate is not wired, so there is no new address to turn alerts on at;
 //   - when confirm names a platform that is not ambiguous (below) or a count that is not its live old_live count.
 // A push row records no device and no person, only its actor and platform (apple | google | mozilla | microsoft, from the
@@ -21,6 +23,9 @@
 //   - ambiguous: it has gate rows, but fewer than old rows (two devices on the old door, one re-subscribed at the gate),
 //     or gate rows from more than one person. Its old rows stay live unless the body confirms that platform with the
 //     old_live count the dry run showed (after turning alerts on at the gate on every device of that platform).
+//     So is every platform once one browser kept its subscription through the move (push-routes.js changedDoor: the address
+//     itself moved behind the gate). Its gate row then replaces no old row, and an old row is a device whose owner has not
+//     opened Phone alerts since: revoked, it would get none at all.
 //   - kept: no live gate row. Its old rows always stay live, even when confirmed.
 // The counts cannot tell whose device a gate row is on: one other person's gate row can balance an old row on a device
 // that never re-subscribed. So run it while the owner is the only person signed in at the gate, or read the dry run's
@@ -51,12 +56,15 @@ WHERE universe_id = 'u1' AND revoked_at IS NULL AND ${OLD} AND platform IS ?2
   AND (SELECT COUNT(*) FROM push_subs g WHERE g.universe_id = 'u1' AND g.revoked_at IS NULL
     AND substr(g.actor, 1, 9) = 'user:usr_' AND g.platform IS ?2) >= ?4`;
 
+// Whether a browser ever kept its one subscription when its address moved behind the gate.
+export const MOVED_KEPT_SQL = "SELECT 1 AS n FROM audit_log WHERE action = 'push_subscribe' AND json_extract(after_json, '$.moved') = 1 LIMIT 1";
+
 const label = (p) => (p == null ? "unknown" : String(p));
 const isObj = (v) => !!v && typeof v === "object" && !Array.isArray(v);
 
 export async function pushMoved(env, body, who, { now = nowIso } = {}) {
   const mode = publicPortalSwitch(env);
-  if (mode === "on") return json({ error: "PORTAL_PUBLIC is on: the old address still serves phone alerts, so each device turns them off there itself" }, 409);
+  if (mode === "on" && body?.dry_run !== true) return json({ error: "PORTAL_PUBLIC is on: the old address still serves phone alerts, so each device turns them off there itself" }, 409);
   if (!tenantId(env)) return json({ error: "TENANT_ID is not set: the sign-in gate is not wired, so there is no new address" }, 409);
   const shape = "body must be a JSON object: {\"dry_run\": true} to report, {} to revoke, {\"confirm\": {\"<platform>\": <old_live>}} for an ambiguous platform";
   if (!isObj(body)) return json({ error: shape }, 400);
@@ -64,9 +72,10 @@ export async function pushMoved(env, body, who, { now = nowIso } = {}) {
     || Object.values(body.confirm).some((n) => !Number.isInteger(n) || n < 1))) return json({ error: shape }, 400);
   const dryRun = body.dry_run === true;
   const confirm = body.confirm || {};
-  let rows;
+  let rows, same;
   try {
     rows = (await env.DB.prepare(MOVED_COUNT_SQL).all()).results || [];
+    same = Boolean(await env.DB.prepare(MOVED_KEPT_SQL).first());
   } catch (e) {
     if (/no such table/i.test(String(e?.message || e))) return json({ error: "the push tables are missing" }, 409);
     throw e;
@@ -74,7 +83,7 @@ export async function pushMoved(env, body, who, { now = nowIso } = {}) {
   const platforms = rows.map((r) => ({ platform: label(r.platform), raw: r.platform ?? null, old_live: Number(r.old_live) || 0,
     gate_live: Number(r.gate_live) || 0, gate_people: Number(r.gate_people) || 0 }));
   const withOld = platforms.filter((p) => p.old_live > 0);
-  const isDue = (p) => p.gate_live >= p.old_live && p.gate_people === 1;
+  const isDue = (p) => !same && p.gate_live >= p.old_live && p.gate_people === 1;
   const due = withOld.filter((p) => p.gate_live > 0 && isDue(p));
   const ambiguous = withOld.filter((p) => p.gate_live > 0 && !isDue(p));
   const kept = withOld.filter((p) => p.gate_live === 0).map((p) => p.platform);

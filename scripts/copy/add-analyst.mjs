@@ -38,7 +38,7 @@
 // the command without --from does nothing in it. --paused is for a copy that the pool does not collect for yet.
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { REPO, Stop, TEST_COPIES, WRANGLER, d1, dbNames, folderOf, freeMinute, graderEnv, jsonOf, jsonText, listFiles, openCopy, openFolder, opsFolderOf, parseArgs, runScript, sha256, workerName, wranglerFor } from "./common.mjs";
+import { REPO, Stop, TEST_COPIES, WRANGLER, alone, d1, dbNames, folderOf, freeMinute, graderEnv, jsonOf, jsonText, listFiles, openCopy, openFolder, opsFolderOf, parseArgs, runScript, sha256, topOf, workerName, wranglerFor } from "./common.mjs";
 import { buildFromCommit } from "./build.mjs";
 import { firstDeploy, prepare, saveConfig } from "./create.mjs";
 import { writeSources } from "./gen-sources.mjs";
@@ -56,6 +56,7 @@ const CHECK_MS = 5 * 60_000;     // zenith-ops checks once in five minutes
 const CLEAN_READS = 3;           // ten minutes from the first to the third
 const ALARM_READS = 13;          // for an hour
 const START_READS = 15;          // a minute apart: a started session claims its card within a few
+const WAITS = ["alarms", "start"]; // steps that only look, for up to an hour: a release or a publish may run beside them
 const FIRE_SECRETS = ["GRADER_FIRE_URL", "GRADER_FIRE_TOKEN"];
 const EARNINGS_SECRETS = ["EARNINGS_FIRE_URL", "EARNINGS_FIRE_TOKEN"];
 
@@ -287,7 +288,7 @@ export async function addAnalyst({ copy, folder, stage, alarms }, io, { newsMoni
       io.log(`${i + 1} of ${steps.length}  ${name}: ${what}`);
       if (!io.apply) continue;
       const lists = listsNow(folder); // what the step works with: an edit while it runs is a later one
-      await run(x);
+      await (WAITS.includes(name) ? run(x) : alone(topOf(folder), () => run(x)));
       appendFileSync(join(folder, "steps.jsonl"), `${JSON.stringify({ at: new Date(now()).toISOString(), stage, step: name, lists })}\n`);
     }
     if (!io.apply) { io.log("nothing ran (--apply)"); return 0; }

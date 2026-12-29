@@ -10,7 +10,7 @@
 // async (vctx) -> { title, active, body, status? }, see portal-stub.js.
 // Handlers that live in index.js, tuning.js or auxiliary.js arrive through deps
 // (feedback, auxFeedback, tickers, muted, ctx), so no portal module imports them.
-import { portalAuth, portalMode, whoForPortal, principalFor, mintSession, sessionSetCookie, sessionClearCookie, createPairing, redeemPairing, cleanCode } from "./portal-auth.js";
+import { WORKSPACE_ROLES, portalAuth, portalMode, whoForPortal, principalFor, mintSession, sessionSetCookie, sessionClearCookie, createPairing, redeemPairing, cleanCode } from "./portal-auth.js";
 import { loginLimitOn, reserveTry, giveBackTry, redeemCode } from "./portal-codes.js";
 import { sameOrigin, parseLabelBody } from "./mobile.js";
 import { addBriefLines } from "./current-lines.js";
@@ -20,6 +20,7 @@ import { fmtEt, etToUtc } from "./et.js";
 import { html, safeReturn, TICKER_RE } from "./portal-html.js";
 import { htmlResponse, messagePage, errorPage, newNonce, portalHeaders } from "./portal-shell.js";
 import { pageFor } from "./portal-look.js"; // the page template of the look in force (switch LOOK)
+import { SUPPORT_ROLE, SUPPORT_REFUSED, withNotices, writeRefused } from "./portal-notice.js"; // the support bar and the setup line
 import { lookOn, openingOn } from "./look-mode.js";
 import { staticResponse } from "./portal-static.js";
 import { stub } from "./portal-stub.js";
@@ -544,6 +545,7 @@ async function renderView(name, request, env, url, auth, deps, now, form = null)
   try {
     const vctx = { env, url, request, auth, who: await whoForPortal(auth, request), tickers: deps.tickers || [], muted: deps.muted, wide: deps.wide, now, nonce,
       recsOn: deps.recsOn === true, grade: deps.ownerOn === true ? ownerScale() : null, feeds: deps.feeds || null, earnings: deps.earnings || null, ask: deps.ask || null,
+      ...(deps.support === true ? { support: true } : {}), ...(deps.setup ? { setup: deps.setup } : {}), ...(deps.idle ? { idle: deps.idle } : {}),
       addBriefLines, // CARD_LINES: the Brief's lines (portal-brief.js import closure is pinned)
       pushReady: typeof deps.pushReady === "function" ? deps.pushReady : null, ...(form ? { form } : {}),
       // LABEL_REMOVE: only the REMOVE_VIEWS get the control (and the page its style and script); absent elsewhere.
@@ -566,7 +568,7 @@ async function renderView(name, request, env, url, auth, deps, now, form = null)
     console.error("portal view failed", name);
     return errorPage(undefined, draw);
   }
-  if (res.status === 200) {
+  if (res.status === 200 && deps.support !== true) {
     const p = scheduleCount(env, deps, { view: name, client: clientClass(request.headers.get("user-agent"), url), via: auth.via, now });
     if (p) await p;
   }
@@ -583,22 +585,32 @@ async function renderView(name, request, env, url, auth, deps, now, form = null)
 //         pushKick()? (phone alerts: sends queued tests now, through ctx.waitUntil),
 //         pushReady()? (phone alerts: whether the sending keys are complete, push.js pushReady; the settings page says so),
 //         copy? (the id of the analyst's copy this Worker is; null or absent: not a copy),
+//         setup? ("list" | "sources": what a copy still waits for, copy-setup.js; null or absent: nothing),
+//         idle? ("list" | "grader": why a copy's grader never ran, copy-setup.js; null or absent: it did, or the main Zenith),
 //         gate? (the checked principal, when the request came through the sign-in gate: portal-gate.js) }
 export async function portal(request, env, url, given = {}) {
   if (url.pathname.startsWith("/s/")) return staticResponse(request, url, env);
   // The page template of the look in force, for every page of this request (the handlers read it as deps.draw).
-  const draw = pageFor(env);
-  const deps = { ...given, draw };
+  // It says first who only looks (support) and what a copy still waits for; with neither it is the template itself.
+  const gate = given.gate && typeof given.gate === "object" ? given.gate : null;
+  const support = gate?.role === SUPPORT_ROLE;
+  const draw = withNotices(pageFor(env), { support, setup: given.setup, copy: given.copy || null });
+  const deps = { ...given, draw, support };
   const now = typeof deps.now === "function" ? deps.now() : Date.now();
   let path = url.pathname.replace(/\/{2,}/g, "/");
   if (path.length > 2) path = path.replace(/\/+$/, "");
   // deps.gate: the principal portal-gate.js checked (a request that came through the sign-in gate). The gate owns
-  // sign-in, sign-out and devices, so /p/login, /p/logout and /p/pair answer as unknown paths here.
-  const gate = deps.gate && typeof deps.gate === "object" ? deps.gate : null;
+  // sign-in, sign-out and devices, so /p/logout and /p/pair answer as unknown paths here, and so does a sign-in sent to
+  // /p/login. A bookmark of the old sign-in page, which the old address may have sent on (PORTAL_PUBLIC), opens Coverage.
+  // Only a role of this workspace may write. portal-gate.js has refused already what this refuses again.
   const mode = gate ? "gate" : portalMode(env);
+  const reads = request.method === "GET" || request.method === "HEAD";
+  if (support && !reads) return writeRefused(request, { error: SUPPORT_REFUSED, status: 403, draw });
+  if (gate && !support && !WORKSPACE_ROLES.includes(gate.role)) return forbiddenJson();
   const hits = matchRoutes(path);
 
   const open = hits.find((h) => h.r.open)?.r.open;
+  if (gate && open === "login" && reads) return redirect(pathOf("coverage"), 302);
   if (gate && (open || hits.some((h) => h.r.pair))) return notFound(draw);
   // Only an administrator makes codes for a copy, so nobody pairs a device there, signed in or not.
   const copy = deps.copy || null;
@@ -606,11 +618,10 @@ export async function portal(request, env, url, given = {}) {
   if (open === "login") return login(request, env, url, mode, now, copy, draw);
   if (open === "logout") return logout(request, url, mode, draw);
 
-  const isGet = request.method === "GET" || request.method === "HEAD";
   const auth = gate ? { ok: true, mode: "gate", via: "gate", principal: gate }
     : await portalAuth(request, env, url, { now, ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}) });
   if (!auth.ok) {
-    if (!isGet || hits.some((h) => h.r.push)) return forbiddenJson();
+    if (!reads || hits.some((h) => h.r.push)) return forbiddenJson();
     if (auth.mode === "session") return redirect(LOGIN(), 303);
     return messagePage("Not signed in", auth.mode === "access" ? "This portal needs an Access sign-in." : "The portal is off.", 403, { draw });
   }
@@ -643,12 +654,15 @@ export async function portal(request, env, url, given = {}) {
   if (r.earnings === "action") return earningsPost(request, url, auth, deps);
   if (r.ask === "submit" || r.ask === "change") return askPost(r.ask, request, env, url, auth, deps, now);
   // Phone alerts: a queued test is sent in this request through ctx.waitUntil (deps.pushKick, index.js).
+  // Support reads none of it: a service worker that got the key would register the visitor's own browser here.
+  if (r.push && support) return writeRefused(request, { error: SUPPORT_REFUSED, status: 403, draw });
   if (r.push) {
     return pushRoute(r.push, request, env, url, auth, { now, kick: typeof deps.pushKick === "function" ? deps.pushKick : null,
       principal: principalFor(auth), who: () => whoForPortal(auth, request) });
   }
   if (r.logo) {
-    const res = await logoRoute(env, url, param, (extra) => portalHeaders(null, extra));
+    // Support goes from one Zenith to the next at one address, so nothing of this one stays in the browser.
+    const res = await logoRoute(env, url, param, (extra) => portalHeaders(null, support ? { ...extra, "cache-control": "no-store" } : extra));
     return request.method === "HEAD" ? new Response(null, { status: res.status, headers: res.headers }) : res;
   }
   if (r.view === "companies" && url.searchParams.has("t")) {

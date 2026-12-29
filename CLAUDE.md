@@ -94,6 +94,7 @@ The same code also runs private copies, one per analyst, each with its own Worke
 - A setting the Worker's code reads is listed in `worker/copy-switches.json` with what a copy gets; `test/copy-settings.test.js` fails without it.
 - Never write a row into `copy_identity` of the main database, and never drop its triggers, because a row there makes the main Worker refuse every request (`worker/src/copy-guard.js`).
 - Run a `scripts/copy/` or `scripts/feed/` script with `--apply` only with the owner's approval for that live step. Without it, nothing runs. Never run Wrangler for a copy in this repo's `worker/` folder, because that config names the main database.
+- A new version of the program goes to the copies with `scripts/copy/release-all.mjs --everyone`, one copy's own lists with `--only=<id>`; neither touches the main Zenith.
 - Never commit a copy's folder, id, address or source list. Test copies are the made-up `a00` and `a99`.
 
 ## Where current state lives

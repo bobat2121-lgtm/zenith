@@ -11,7 +11,7 @@
 //   push-keys.local.json the keys of its phone alerts, likewise (secrets.mjs)
 //   out/                 what the scripts make: pool-rows.json, subscriptions.json, build/, manifest.json,
 //                        lists/ (the lists that the build was made from)
-//   deploys.jsonl        one line a deploy or rollback, which rollback.mjs reads
+//   deploys.jsonl        one line a deploy or rollback, which rollback.mjs reads; a deploy's says which lists it holds (setHash)
 //   steps.jsonl          the finished steps of add-analyst.mjs
 //   packs/<time>/        each good set of lists that went live, the last one being what publish.mjs compares with
 //   publishes.jsonl      one line a publish
@@ -19,7 +19,7 @@
 // print their commands; --apply runs them.
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { stripComments } from "../tenant-guards.mjs";
@@ -181,6 +181,25 @@ export function copiesBeside({ copy, folder }) {
   const own = realpathSync.native(folder), others = copiesUnder(topOf(folder)).filter((c) => c.folder !== own);
   if (others.some((c) => c.copy === copy)) throw twice(copy);
   return others;
+}
+
+// --- One at a time ------------------------------------------------------------------------------------------------
+// What builds and deploys holds this file while it does: release-all.mjs, publish.mjs and the steps of add-analyst.mjs. Two
+// at once would build into the same folder, or put back what the other has just brought live. A lock whose run is gone,
+// after a crash, is taken over. rollback.mjs does not look at it: the way back is never closed.
+export const LOCK = "release.lock";
+const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code !== "ESRCH"; } };
+export async function alone(top, fn) {
+  const file = join(top, OPS_FOLDER, LOCK);
+  for (let again = false; ; again = true) {
+    try { writeFileSync(file, String(process.pid), { flag: "wx" }); break; }
+    catch (e) {
+      if (e.code !== "EEXIST") throw e;
+      if (again || alive(Number(readFileSync(file, "utf8")))) throw new Stop(`another release, publish or setup runs at the moment: wait until it ends. If none does, delete ${OPS_FOLDER}/${LOCK}`);
+      rmSync(file, { force: true });
+    }
+  }
+  try { return await fn(); } finally { rmSync(file, { force: true }); }
 }
 
 // An analyst's folder can bear their name, so nothing that is printed or logged holds its path or the last part of it:
@@ -349,6 +368,15 @@ export function listFiles(dir) {
   };
   walk(dir);
   return out;
+}
+
+// What of copy.json belongs to an analyst's set, in one order.
+export const settingsOf = (config) => ({ tick_offset_min: config.tick_offset_min, transcripts: config.transcripts ?? null, switches: Object.fromEntries(Object.entries(config.switches).sort(([a], [b]) => (a < b ? -1 : 1))) });
+// One hash of the lists, sheets, rules and settings in a folder: a copy's own, its out/lists or a good set's from/.
+export function setHash(dir) {
+  const files = existsSync(join(dir, "rubric")) ? listFiles(join(dir, "rubric")) : {};
+  const rows = existsSync(join(dir, "sources.json")) ? readJson(join(dir, "sources.json"), "sources.json")?.rows ?? null : [];
+  return sha256(JSON.stringify([rows, Object.keys(files).sort().map((f) => [f, sha256(readFileSync(files[f]))]), settingsOf(readCopyJson(dir))]));
 }
 
 // The manifest of out/build, once the build is exactly what it says: this copy's, every file unchanged and none

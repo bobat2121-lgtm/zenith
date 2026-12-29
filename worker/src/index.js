@@ -149,6 +149,7 @@ import { portal } from "./portal.js";
 import { copyId } from "./copy-guard.js"; // which private copy this Worker is; null: the main Zenith
 import { claimLastKeys, isClaimLast, loadAddedForPage, onList } from "./source-lists.js"; // the sources a private copy added by itself
 import { compareWithFeed, undatedBack } from "./added-upkeep.js";
+import { idleState, setupState } from "./copy-setup.js";
 import { feedPull } from "./feed-pull.js"; // FEED_PULL, a private copy only: its news arrives just before ingest reads it; on the main Worker nothing
 import { publicPortalAnswer } from "./portal-gate.js"; // PORTAL_PUBLIC: the portal on this Worker's own address (on | redirect | off)
 import { linkText } from "./portal-feed.js"; // the app's link text, for holding_title
@@ -1263,6 +1264,8 @@ export async function portalRequest(request, env, ctx, gate = null) {
   bindRegistry(env);
   await loadAddedForPage(env);
   const url = new URL(request.url);
+  // What a copy still waits for, and whether its grader ever ran (copy-setup.js); null on the main Zenith, with no read.
+  const setup = await setupState(env, COVERED.tickers), idle = await idleState(env, setup);
   return portal(request, env, url, { feedback: (b, w) => feedback(env, b, w), auxFeedback: (b, w) => auxFeedback(env, b, w),
     tickers: COVERED.tickers, muted: MUTED_SQL, wide: WIDE_LIST, ctx, recDecide: (b, w) => recDecide(env, b, w), recsOn: recsOn(env), ownerOn: ownerGradesOn(env),
     // LABEL_REMOVE: the portal's Remove label control and its POST /p/api/label-remove (label-remove.js).
@@ -1277,6 +1280,7 @@ export async function portalRequest(request, env, ctx, gate = null) {
     // Phone alerts: a queued test goes out in the same request (pushSoon: never with push off or without a ctx).
     pushKick: () => pushSoon(env, ctx, "tests"), pushReady: () => pushReady(env),
     copy: copyId(env), // an analyst's copy: one-time codes and no pairing; null on the main Zenith, where nothing changes
+    setup, idle,
     ...(gate ? { gate } : {}) });
 }
 

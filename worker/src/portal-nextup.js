@@ -803,7 +803,8 @@ export const EMPTY = "Nothing scheduled in the next 30 days.";
 export const AUX_LINE = "More dates show up here as new notices from these companies are read.";
 
 export function notes(nu) {
-  if (nu.kind === "aux") return html`<div class="nu-note">${IC_INFO}<span>${AUX_LINE}</span></div>`;
+  // setup: a copy that is not ready, which reads no notices yet (portal-feed.js sets it).
+  if (nu.kind === "aux") return nu.setup ? "" : html`<div class="nu-note">${IC_INFO}<span>${AUX_LINE}</span></div>`;
   return nu.recurring.map((r) => html`<div class="nu-note">${IC_REPEAT}<span>${r.text}</span></div>`);
 }
 
@@ -838,7 +839,7 @@ export function nextUpStrip(nu, { now }) {
   const tail = N > RAIL_ROWS ? html`<a class="ec more" href="#nu-sheet" data-sheet="-1">${IC_ARROW}See all ${N}</a>` : "";
   const strip = html`<section class="nus" aria-label="Next up"><div class="nus-hd"><h3>Next up · 30 days</h3><span class="nu-ct">${N}</span>${
     N ? html`<a class="see" href="#nu-sheet" data-sheet="-1">See all${IC_RIGHT}</a>` : ""}</div>
-${N ? html`<div class="strip" role="list">${cards}${tail}</div>` : html`<p class="nus-empty">${EMPTY}</p>`}${nu.kind === "aux" ? html`<div class="nu-note">${IC_INFO}<span>${AUX_LINE}</span></div>` : ""}</section>`;
+${N ? html`<div class="strip" role="list">${cards}${tail}</div>` : html`<p class="nus-empty">${EMPTY}</p>`}${nu.kind === "aux" ? notes(nu) : ""}</section>`;
   const sheet = html`<div class="sheet-bd"></div><div class="sheet" id="nu-sheet" role="dialog" aria-modal="true" aria-labelledby="nu-sheet-t" tabindex="-1"><div class="grab" aria-hidden="true"></div>
 <div class="sheet-hd"><div><h2 id="nu-sheet-t">Next up <span class="nu-ct">${N}</span></h2><span class="sub">Next 30 days · ${tab}</span></div><a class="x" href="#" aria-label="Close">${IC_X}</a></div>
 <div class="nu-body" role="list">${N ? list(nu.events, { now, today: nu.today }) : html`<div class="nu-empty">${EMPTY}</div>`}${notes(nu)}</div></div>`;
