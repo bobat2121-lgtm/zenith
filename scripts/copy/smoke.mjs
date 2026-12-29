@@ -4,7 +4,8 @@
 // starts with this copy's own Worker name. It reads the tokens from secrets.local.json, sends none before /health has
 // answered as this copy (else it stops there), and prints one line a check and the counts, never a token. Only its
 // sign-in is a POST that can succeed (the portal counts its page views, as for anyone). The exit code is 1 when a check
-// fails. Of a copy that is paused (copy.json) it wants the opposite in one place: the feed must refuse it.
+// fails. Of a copy that is paused (copy.json) it wants the opposite in one place: the feed must refuse it. A blank copy
+// (build.mjs --empty) follows nothing yet, so there a feed that refuses it is right too.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { REPO, Stop, openCopy, parseArgs, runScript, workerName } from "./common.mjs";
@@ -103,6 +104,7 @@ export async function smoke({ worker, origin, secrets, manifest, tickers, paused
       if (f.feed_last_ok_at) return "the feed answers a copy that is paused: news reaches it";
       return / refused$/.test(f.feed_last_error ?? "") ? null : "the copy has not asked its feed yet: its cron can take 15 minutes to start";
     }
+    if (manifest.rubric_version === "none" && !f.feed_last_ok_at && / refused$/.test(f.feed_last_error ?? "")) return null;
     const error = f.feed_last_error ? ` (last error: ${f.feed_last_error})` : "";
     const last = Date.parse(f.feed_last_ok_at ?? "");
     const age = Number.isFinite(last) ? (now() - last < FEED_FRESH_MS ? "" : `last answered ${agoText(now() - last)}${error}`)

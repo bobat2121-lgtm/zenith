@@ -11,7 +11,7 @@
 //   push-keys.local.json the keys of its phone alerts, likewise (secrets.mjs)
 //   out/                 what the scripts make: pool-rows.json, subscriptions.json, build/, manifest.json,
 //                        lists/ (the lists that the build was made from)
-//   deploys.jsonl        one line a deploy or rollback, which rollback.mjs reads
+//   deploys.jsonl        one line a deploy or rollback, which rollback.mjs reads; a deploy's says which lists it holds (setHash)
 //   steps.jsonl          the finished steps of add-analyst.mjs
 //   packs/<time>/        each good set of lists that went live, the last one being what publish.mjs compares with
 //   publishes.jsonl      one line a publish
@@ -349,6 +349,15 @@ export function listFiles(dir) {
   };
   walk(dir);
   return out;
+}
+
+// What of copy.json belongs to an analyst's set, in one order.
+export const settingsOf = (config) => ({ tick_offset_min: config.tick_offset_min, transcripts: config.transcripts ?? null, switches: Object.fromEntries(Object.entries(config.switches).sort(([a], [b]) => (a < b ? -1 : 1))) });
+// One hash of the lists, sheets, rules and settings in a folder: a copy's own, its out/lists or a good set's from/.
+export function setHash(dir) {
+  const files = existsSync(join(dir, "rubric")) ? listFiles(join(dir, "rubric")) : {};
+  const rows = existsSync(join(dir, "sources.json")) ? readJson(join(dir, "sources.json"), "sources.json")?.rows ?? null : [];
+  return sha256(JSON.stringify([rows, Object.keys(files).sort().map((f) => [f, sha256(readFileSync(files[f]))]), settingsOf(readCopyJson(dir))]));
 }
 
 // The manifest of out/build, once the build is exactly what it says: this copy's, every file unchanged and none

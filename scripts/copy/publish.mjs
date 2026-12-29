@@ -93,11 +93,11 @@ export function compareSets(before, after, { add = [], drop = [] } = {}) {
 
 // --- The good sets ------------------------------------------------------------------------------------------------
 // packs/<time>/ holds the nine files of a build that are the analyst's, and in from/ the lists they were made from.
-export function lastPack(folder) {
+export function packsOf(folder) { // the oldest first
   const all = join(folder, "packs");
-  const name = existsSync(all) ? readdirSync(all).filter((n) => existsSync(join(all, n, "from", "sources.json"))).sort().at(-1) : null;
-  return name ? join(all, name) : null;
+  return existsSync(all) ? readdirSync(all).filter((n) => existsSync(join(all, n, "from", "sources.json"))).sort().map((n) => join(all, n)) : [];
 }
+export const lastPack = (folder) => packsOf(folder).at(-1) ?? null;
 export function savePack({ folder }, now = Date.now()) {
   const name = new Date(now).toISOString().replace(/[-:]|\.\d+/g, ""), at = join(folder, "packs", name), next = join(folder, `packs.${name}.next`);
   rmSync(next, { recursive: true, force: true });

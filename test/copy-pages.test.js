@@ -195,6 +195,14 @@ test("smoke: a feed that refuses the copy, one that stopped, and a source the ru
   assert.equal(await why(), null);
 });
 
+test("smoke: a blank copy passes while the feed refuses it", async () => {
+  const b = await builtCopy("a99", { empty: true }), c = await running(b, { CONTACT_EMAIL: "ops@example.com", FEED_TOKEN: "not-the-copys-own-token-for-the-feed-00000" });
+  const wrong = async () => failed(await smoke({ worker: WORKERS.a99, origin: `https://${WORKERS.a99}.example.workers.dev`, secrets: FAKE_TOKENS, manifest: b.manifest, tickers: [], fetch: c.fetch }));
+  assert.deepEqual(await wrong(), ["feed"], "its cron has not run yet");
+  await c.tick(2);
+  assert.deepEqual(await wrong(), []);
+});
+
 test("smoke: a paused copy whose cron never ran, and early starts that are meant to be on", async () => {
   const c = await running(a00.b, { CONTACT_EMAIL: "ops@example.com" });
   const bad = async (over, env = {}) => (await smokeOf(withEnv(c, env), over)).results.filter((x) => !x.ok).map((x) => [x.name, x.why]);
