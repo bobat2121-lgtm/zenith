@@ -51,7 +51,7 @@ test("support: every page opens with the bar, and neither a page nor its count w
       if (path === "/p?x=1") { assert.equal(r.status, 302); continue; }
       assert.equal(r.status, /nothing-here|999999/.test(path) ? 404 : 200, `${z.name} ${path}`);
       assert.equal(text.match(/data-view-only="support"/g)?.length, 1, `${z.name} ${path}`);
-      assert.match(text, /<b>View only: support<\/b><span>(Main Zenith|Zenith a00)<\/span><a href="\/support">/, `${z.name} ${path}`);
+      assert.match(text, /<b>View only: support<\/b><span>(Main Zenith|Zenith a00)<\/span><div><a href="\/support">Choose a Zenith<\/a><form method="post" action="\/logout"><button type="submit">Sign out<\/button><\/form><\/div>/, `${z.name} ${path}`);
       assert.equal((await z.call(ask(path, { method: "HEAD" }), as(z, SUPPORT))).status, r.status);
     }
     assert.deepEqual(changedTables(was, snapshot(z.dbs)), [], z.name);

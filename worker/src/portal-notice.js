@@ -7,6 +7,8 @@ import { messagePage, portalHeaders } from "./portal-shell.js";
 export const SUPPORT_ROLE = "support";
 // The gate's own page where the administrator picks a Zenith (never a path of this Worker).
 export const SUPPORT_PATH = "/support";
+// The gate's own sign-out. This Worker never sees it, so the bar's one form is no write here.
+const LOGOUT_PATH = "/logout";
 export const SUPPORT_REFUSED = "View only: support. Nothing was saved, sent or changed.";
 export const OUTAGE_REFUSED = "read only for now: the sign-in store cannot be reached";
 
@@ -17,13 +19,18 @@ export const SETUP_LINES = Object.freeze({
 });
 
 const STYLE = `.nt{margin:0 0 14px;padding:10px 14px;border-radius:10px;border:1px solid rgba(232,199,123,.45);background:rgba(232,199,123,.1);color:var(--text);font-size:14px;line-height:1.45}
-.nt.sv{position:sticky;top:calc(var(--safe,0px) + 6px);z-index:4;display:flex;flex-wrap:wrap;align-items:center;gap:2px 12px;background:#3a2f14}.nt.sv span{color:var(--text2)}.nt.sv a{margin-left:auto;display:inline-flex;align-items:center;min-height:44px;margin-block:-8px;color:var(--text)}
+.nt.sv{position:sticky;top:calc(var(--safe,0px) + 6px);z-index:4;display:flex;flex-wrap:wrap;align-items:center;gap:2px 12px;background:#3a2f14}.nt.sv span{color:var(--text2)}.nt.sv div{display:flex;gap:18px;margin:-8px 0 -8px auto}.nt.sv form{margin:0}.nt.sv a,.nt.sv button{display:inline-flex;align-items:center;min-height:44px;color:var(--text)}
+.nt.sv button{padding:0;border:0;background:none;font:inherit;cursor:pointer;text-decoration:underline;text-decoration-thickness:1px;text-decoration-color:var(--under);text-underline-offset:3px}
 /* clear of what stays at the top of a phone: For You and Latest, and the title of Add news, whose page is as high as the screen */
 html:has(.modes) .nt.sv{top:calc(var(--safe,0px) + var(--bar,0px) + 4px)}
 @media (max-width:1119px){.nt~.ask{--nt:0px;min-height:calc(100dvh - var(--safe) - 118px - var(--dock) - var(--nt))}.nt.sv~.ask{--nt:64px}.nt.su~.ask{--nt:118px}.nt.sv~.nt.su~.ask{--nt:182px}
-html:has(.ask) .nt.sv{top:calc(var(--safe,0px) + 66px)}}`;
+html:has(.ask) .nt.sv{top:calc(var(--safe,0px) + 66px)}}
+/* on a phone the two ways out have a line of their own, so the bar is one line higher */
+@media (max-width:479px){.nt.sv div{width:100%;margin-top:0;justify-content:space-between}.nt.sv~.ask{--nt:96px}.nt.sv~.nt.su~.ask{--nt:214px}}
+/* on a laptop Add news has its list at the side, from the top: these lines keep to the page's own column, as its title does */
+@media (min-width:1120px){.col:has(>.ask)>.nt{max-width:min(700px,calc(100% - 366px))}}`;
 
-const supportBar = (copy) => html`<div class="nt sv" data-view-only="support"><b>View only: support</b><span>${copy ? `Zenith ${copy}` : "Main Zenith"}</span><a href="${SUPPORT_PATH}">Choose a Zenith</a></div>`;
+const supportBar = (copy) => html`<div class="nt sv" data-view-only="support"><b>View only: support</b><span>${copy ? `Zenith ${copy}` : "Main Zenith"}</span><div><a href="${SUPPORT_PATH}">Choose a Zenith</a><form method="post" action="${LOGOUT_PATH}"><button type="submit">Sign out</button></form></div></div>`;
 
 // The page template with those lines before the page's own body. The setup line is not said on a bare page (a sign-in, an
 // error). setup: "list" | "sources" | null.
