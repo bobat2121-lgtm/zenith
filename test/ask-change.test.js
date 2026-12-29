@@ -64,7 +64,7 @@ test("CH-1: add a headline, a link, a text", async () => {
     assert.equal(no.status, status);
     assert.match(no.error, error);
   }
-  assert.deepEqual(events(w, id), ["read_text"]);
+  assert.deepEqual(events(w, id), ["asked", "read_text"]); // the look-up's answer is kept also when nothing could be read
   const b = await change(w.env, id, "add_to", { text: TEXT, ticker: "TST" }, { net });
   assert.deepEqual([b.request.read_state, b.outcome, b.item.pipeline, row(w, b.item).ticker, row(w, b.item).excerpt_status], ["ok", "added", "coverage", "TST", "ok"]);
   assert.deepEqual([req(w, id).why, req(w, id).want_score, req(w, id).input], ["Ports", 80, LINK], "what was typed stays");

@@ -160,7 +160,7 @@ test("SN-5: a page that cannot be read", async () => {
   // 403: the request asks. A headline then adds it, graded on the headline alone; a text later is read and graded again.
   for (const status of [401, 402, 403]) {
     const w = world(), net = web({ [LINK]: status }), a = await miss(w, { input: LINK }, { net });
-    assert.deepEqual([a.status, a.request.read_state, a.outcome, last(w, a.request.id, "read_text"), added(w)], [200, "needs_text", null, { state: "needs_text", why: "no_access" }, []], String(status));
+    assert.deepEqual([a.status, a.request.read_state, a.outcome, last(w, a.request.id, "read_text"), added(w)], [200, "needs_text", null, { state: "needs_text", why: "refused" }, []], String(status));
     const b = await change(w.env, a.request.id, "add_to", { title: TITLE }, { net });
     assert.deepEqual([b.request.read_state, b.outcome, req(w, a.request.id).text_origin], ["ok", "added", "headline"]);
     w.grade("aux", b.item.item_id, 44);
@@ -174,7 +174,7 @@ test("SN-5: a page that cannot be read", async () => {
   // A sign-in page that answers 200.
   const wall = page({ title: "Sign in to your account to continue", body: `<p>${"Enter your made-up address to go on. ".repeat(12)}</p>` });
   const w = world(), a = await miss(w, { input: LINK }, { net: web({ [LINK]: wall }) });
-  assert.deepEqual([a.request.read_state, last(w, a.request.id, "read_text").why], ["needs_text", "no_access"]);
+  assert.deepEqual([a.request.read_state, last(w, a.request.id, "read_text").why], ["needs_text", "refused"]);
   // A paid story: its headline is graded, its first lines are not taken for the article.
   for (const body of [`<script type="application/ld+json">{"isAccessibleForFree":false}</script><p>${WORDS.repeat(8)}</p>`, `<p>${WORDS.repeat(4)}</p><p>Subscribe to read the rest.</p>`, "<p>Too short.</p>"]) {
     const v = world(), p = await miss(v, { input: LINK }, { net: web({ [LINK]: page({ og: TITLE, body }) }) });
@@ -506,7 +506,7 @@ test("SN-19: a PDF that cannot be read, beside a link", async () => {
     assert.equal(await pdf(w, id), "pdf_not");
     // Neither can be read: it asks, and the same link is tried again.
     const v = world(o), b = await miss(v, { input: LINK, pdf: bad("SECRETFILE about a paid story.pdf") }, { net: web({ [LINK]: 403 }) });
-    assert.deepEqual([b.request.read_state, last(v, b.request.id, "read_text").why, added(v), await pdf(v, b.request.id)], ["needs_text", "no_access", [], "pdf_not"]);
+    assert.deepEqual([b.request.read_state, last(v, b.request.id, "read_text").why, added(v), await pdf(v, b.request.id)], ["needs_text", "refused", [], "pdf_not"]);
     const again = web({ [LINK]: HTML }), c = await change(v.env, b.request.id, "add_to", { link: LINK }, { net: again });
     assert.deepEqual([c.request.read_state, c.outcome, again.calls, added(v)[0].title, await pdf(v, b.request.id)], ["ok", "added", [LINK], TITLE, null]);
     const n = events(v, b.request.id).length;

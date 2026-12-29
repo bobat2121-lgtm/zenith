@@ -28,6 +28,7 @@ const miss = (w, body, o = {}) => send(w.env, { kind: "miss", send_id: `m${++n}`
 
 test("MS-1: the address and the reason", () => {
   const A = "https://example.com/story/1", B = "https://example.org/other-2";
+  const one = (m) => { const r = readMessage(m); return [r.links[0]?.link ?? null, r.reason]; };
   for (const [message, link, reason] of [
     [A, A, ""],
     [`${A}\nIt matters.`, A, "It matters."],
@@ -40,9 +41,7 @@ test("MS-1: the address and the reason", () => {
     [`- ${A}\r\n- a first`, A, "- a first"],
     [`${A} - a first.`, A, "a first."],
     [`See ${A}. I would rate this 87.`, A, "See. I would rate this 87."],
-    [`${A} is better than ${B}`, A, `is better than ${B}`],
-    [`${A}\n${A}`, A, A],
-    [`example.com/story-1 before ${B}`, "https://example.com/story-1", `before ${B}`],
+    [`${A}\n${A}`, A, ""],
     ["Read example.com/story now", "https://example.com/story", "Read now"],
     ["www.example.com/a", "https://www.example.com/a", ""],
     // Two names with a stroke are no address, and a website's front page is the article only when there is no other.
@@ -50,7 +49,6 @@ test("MS-1: the address and the reason", () => {
     ["Example.com/Testco deal matters", null, "Example.com/Testco deal matters"],
     // One without http may end in a stroke or in one name, when more of a path or www says that it is one.
     ["www.example.com/news/port-orders/ A first order.", "https://www.example.com/news/port-orders/", "A first order."],
-    [`www.example.com/news/port-orders/ A first, unlike ${B}`, "https://www.example.com/news/port-orders/", `A first, unlike ${B}`],
     ["example.com/news/Testco matters", "https://example.com/news/Testco", "matters"],
     ["www.example.com/Testco matters", "https://www.example.com/Testco", "matters"],
     // Two sentences without the space between them are none.
@@ -64,7 +62,7 @@ test("MS-1: the address and the reason", () => {
     ["No address, 24/7 and and/or", null, "No address, 24/7 and and/or"],
     ["https:// and no more", null, "https:// and no more"],
     ["", null, ""], [undefined, null, ""],
-  ]) assert.deepEqual([readMessage(message).link, readMessage(message).reason], [link, reason], JSON.stringify(message));
+  ]) assert.deepEqual(one(message), [link, reason], JSON.stringify(message));
   assert.equal(readMessage(` a\r\nb ${A} `).text, `a\nb ${A}`);
   const t = Date.now();
   for (const s of ["a".repeat(3e5), "a.".repeat(1.5e5), "https://".repeat(4e4), "(".repeat(3e5), `${"- ".repeat(1e5)}${A}`, " ".repeat(3e5) + A]) readMessage(s);
@@ -160,7 +158,7 @@ test("MS-5: under the plus", async () => {
 test("MS-6: refusals", async () => {
   const w = world(), t = Date.now(), NO = "add the article's link, or paste its text under +";
   for (const [body, error] of [
-    [{ message: WHY }, NO], [{ message: "", input: "" }, NO], [{ message: "https://example.com" }, NO],
+    [{ message: WHY }, NO], [{ message: "", input: "" }, NO], [{ message: "Testco Inc.A first order" }, NO],
     [{ message: `${LINK} ${"r".repeat(481)}` }, "the reason is over 480 characters"],
     [{ message: `${WHY} https://localhost/x` }, "that link is not a public web address"],
     [{ message: `${WHY} https://${"a".repeat(10)}.example.com/${"b".repeat(2000)}` }, "this address is over 2,000 characters"],

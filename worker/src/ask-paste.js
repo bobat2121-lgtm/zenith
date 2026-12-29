@@ -25,6 +25,8 @@ export function bareLink(link) {
   return link.slice(0, end);
 }
 
+// Whether an address is a website's front page and names no page of it.
+export const isSite = (url) => { const u = new URL(url); return u.pathname.length <= 1 && !u.search; };
 export const ADDRESS = /^(?:https?:\/\/)?(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,24}(?::\d+)?(?:[/?#]\S*)?$/i;
 const isAddress = (s) => ADDRESS.test(s) && (/^https?:/i.test(s) || /[/?#]/.test(s));
 const LONG = 300, LINES = 2; // over either, a paste is the article's text

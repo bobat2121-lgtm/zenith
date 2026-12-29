@@ -1,6 +1,6 @@
-// The Ask tab's one form (switch ASK, ask-mode.js): one message that holds the article's link and why it matters (readMessage), with
-// a grade, and beside it a pasted text, a headline or a PDF. The fields of older pages (input with the link, why) go on working. One
-// Send looks it up, adds it when Zenith does not have it, and is one request.
+// The Ask tab's one form (switch ASK, ask-mode.js): one message that holds up to five links and why they matter (ask-message.js), with
+// a grade, and beside it a pasted text, a headline or a PDF. Each link is a request of its own: Send looks it up and adds it when Zenith
+// does not have it. The fields of older pages (input with the link, why) go on working.
 //
 // The request is saved first and read afterwards, so a read that fails or is cut off never loses it. read_state says where it is:
 //   reading     saved. askTick takes one that has stood for two minutes: a link or a text goes through the same steps again,
@@ -21,9 +21,11 @@ import { underLease } from "./minute-tick.js";
 import { askOn, textsOn, extendMode, ASK_MAX } from "./ask-mode.js";
 import { gradeChanges, openSearches } from "./ask-article.js";
 import { ASK_SOURCE, OTHER, TABLE, alike, askSubmit, askedDetail, askedOf, best, byId, cleanUrl, contextOf, dateOf, entityFor, fromBoth, getRequest, headlineOk, hiddenAdd, httpsOf,
-  insertArticle, isArticle, keyOf, knownAdd, lookUp, messageOf, openPage, original, outcomeOf, passedBoth, readBody, readPdf, reasonOf, refuse, requestAnswer, siteOf } from "./ask.js";
-import { ADDRESS, bareLink, readPaste, readSent, squash } from "./ask-paste.js";
+  insertArticle, isArticle, keyOf, knownAdd, lookUp, messageOf, openPage, original, outcomeOf, passedBoth, readBody, readPdf, reasonOf, relatedTo, refuse, requestAnswer, siteOf } from "./ask.js";
+import { LINKS_MAX, addressTitle, readMessage } from "./ask-message.js";
+import { ADDRESS, isSite, readPaste, readSent, squash } from "./ask-paste.js";
 export { readSent } from "./ask-paste.js";
+export { addressTitle, readMessage } from "./ask-message.js";
 
 export const TEXT_KEPT = 60_000; // characters of a sent or read text that ask_texts keeps
 const STALE_MS = 2 * 60_000, TRIES = 3, PER_TICK = 5, WAITING_PER_TICK = 20;
@@ -31,40 +33,9 @@ export const READ_LEASE = "tick_lease:ask_read";
 const PDF_MARK = "~"; // ask_texts.sha256 while a PDF is being read
 
 // Why a request needs the analyst, as the read_text event keeps it. The page has the words.
-export const NEEDS = Object.freeze(["no_access", "x_post", "pdf_no_text", "pdf_locked", "pdf_not", "pdf_large", "pdf_stopped", "text_kept", "could_not_read"]);
+export const NEEDS = Object.freeze(["site", "refused", "no_access", "x_post", "pdf_no_text", "pdf_locked", "pdf_not", "pdf_large", "pdf_stopped", "text_kept", "could_not_read"]);
 
 // --- What was sent ----------------------------------------------------------------------------------
-// One message: { text (as it was typed), link, reason }. Its article is the first address in it, wherever that stands, and a website's
-// front page only when there is no other. All the rest is the reason, other addresses included; none of it is a headline or a text of the
-// article. Two things look like an address without http and are none: two names with a stroke ("Example.com/Testco"), and two sentences
-// without the space between them ("robots.And/or").
-const IN_WORDS = /https?:\/\/[^\s<>"“”]+|(?<=^|[\s(])(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,24}\/[^\s<>"“”]+/gi;
-const isName = (s) => {
-  const [host, path] = [s.slice(0, s.indexOf("/")), s.slice(s.indexOf("/") + 1)], end = host.slice(host.lastIndexOf(".") + 1);
-  return !/^www\./i.test(host) && (/^(?:[A-Z][A-Za-z]*)?$/.test(path) || (/[a-z]/.test(end) && /[A-Z]/.test(end)) || (end === "and" && path === "or"));
-};
-export function readMessage(message) {
-  const text = String(message ?? "").replace(/\r\n?/g, "\n").trim();
-  const all = [...text.matchAll(IN_WORDS)].map((m) => ({ at: m.index, typed: bareLink(m[0]) })).filter(({ typed }) => /^https?:/i.test(typed) || !isName(typed))
-    .map((x) => ({ ...x, link: /^https?:/i.test(x.typed) ? x.typed : `https://${x.typed}` }));
-  const pages = all.filter(({ link }) => { try { return !isSite(link); } catch { return false; } });
-  // One without http whose path is a single word may be two sentences that run together ("vs.it/that"): a surer one comes first.
-  const its = pages.find(({ typed }) => /^(?:https?:|www\.)/i.test(typed) || !/^[^/]*\/[a-z]*$/i.test(typed)) ?? pages[0] ?? all[0];
-  return its ? { text, link: its.link, reason: without(text, its.at, its.typed.length) } : { text, link: null, reason: text };
-}
-// A text without the part at that place, and without what only stood there for it: a space, a pair of brackets, the punctuation of an
-// empty half of a line, an empty line.
-function without(text, at, length) {
-  let a = text.slice(0, at), b = text.slice(at + length);
-  if (/[([<"“'‘]$/.test(a) && /^[)\]>"”'’]/.test(b)) { a = a.slice(0, -1); b = b.slice(1); }
-  a = a.replace(/[^\S\n]+$/, ""); b = b.replace(/^[^\S\n]+/, "");
-  if (!a || a.endsWith("\n")) b = b.replace(/^[.,;:!?|–—-]+(?=\s|$)[^\S\n]*/, "");
-  if (!b || b.startsWith("\n")) a = a.replace(/[^\S\n]*[,|:–—-]+$/, "");
-  const first = !a || a.endsWith("\n"), last = !b || b.startsWith("\n");
-  if (first && last) return [a.trim(), b.trim()].filter(Boolean).join("\n");
-  return `${a}${first || last || /^[.,;:!?)]/.test(b) ? "" : " "}${b}`.trim();
-}
-
 // The link field: { link } an article's address, { site } a website alone ("example.com"), or { error }.
 export function readLink(value) {
   const s = String(value ?? "").trim();
@@ -78,7 +49,6 @@ export function readLink(value) {
   return isSite(link) ? { site: link } : { link };
 }
 // A request's url is the article's address, or its website's alone, which names the publisher and is never looked up.
-const isSite = (url) => { const u = new URL(url); return u.pathname.length <= 1 && !u.search; };
 export const articleUrl = (r) => (r.url && !isSite(r.url) ? r.url : null);
 
 const MB = 1024 * 1024;
@@ -111,17 +81,28 @@ export async function askForm(env, body, who, deps = {}) {
   const got = readSend(ctx, body);
   delete body.pdf; // the form's file is let go before it is parsed
   if (got.error) return json({ error: got.error }, got.status ?? 400);
-  const saved = await save(ctx, got);
-  if (saved.fresh) await read(ctx, saved.id, got.file);
-  return requestAnswer(ctx, who, saved.id, saved.fresh ? {} : null);
+  // One request for each link of the message, all saved before the first is read. What is not read in time is read by askTick.
+  const saved = [], from = Date.now();
+  for (const x of got.links.length > 1 ? got.links : [null]) saved.push(await save(ctx, x ? oneOf(got, x) : got));
+  for (const [i, s] of saved.entries()) if (s.fresh && (!i || Date.now() - from < READ_FOR_MS)) await read(ctx, s.id, got.file);
+  const answers = [];
+  for (const s of saved) answers.push(await requestAnswer(ctx, who, s.id, s.fresh ? {} : null));
+  return saved.length === 1 ? answers[0] : json({ ...(await answers[0].json()), requests: saved.map((s) => s.id) });
 }
+const READ_FOR_MS = 25_000; // how long one Send goes on to read its next article
+// The request for one link of several. apart: it stood inside a sentence, so the grade that was sent is not put on it, and its page says so.
+const oneOf = (got, { link, site, graded }) => ({ ...got, link: site ? null : link, url: link, want_score: graded ? got.want_score : null,
+  message: { ...got.message, ...(!site && !graded && got.want_score !== null ? { apart: true } : {}) } });
 
 const MESSAGE_MAX = 5000; // more than the longest address and the longest reason together
 const NO_ARTICLE = "add the article's link, or paste its text under +";
 function readSend(ctx, body) {
   if (body.message && typeof body.message !== "string") return refuse("the message must be text");
   if (body.message?.trim().length > MESSAGE_MAX) return refuse(`the reason is over ${ASK_MAX.why.toLocaleString("en-US")} characters`);
-  const msg = readMessage(body.message);
+  // A text, a headline or a PDF beside it goes with the one article the grade is meant for; the links in its sentences stay in the reason.
+  let msg = readMessage(body.message);
+  if (msg.one && !body.link && (body.pdf?.size || String(body.input ?? "").trim())) msg = { ...msg, links: [msg.one.link], reason: msg.one.reason };
+  if (msg.links.length > LINKS_MAX) return refuse(`this message has ${msg.links.length} links. Send up to ${LINKS_MAX} at a time`);
   // The limit of the reason counts the reason alone, never the address.
   const { fields: f, error } = readBody(msg.text ? { ...body, why: [msg.reason, body.why].filter(Boolean).join("\n") } : body, ctx.deps.tickers || [], { input: ASK_MAX.sent });
   if (error) return refuse(error);
@@ -131,35 +112,48 @@ function readSend(ctx, body) {
   if (sent.text && file) return refuse("send the text or the PDF, not both");
   const more = readLink(body.link);
   if (more.error) return refuse(more.error);
-  const its = msg.link ?? sent.link, at = its ? readLink(its) : more;
+  const bad = msg.links.map((x) => readLink(x.link)).find((x) => x.error);
+  if (bad) return refuse(bad.error);
+  if (msg.links.length > 1 && (file || f.input || body.link)) return refuse("a text, a headline or a PDF goes with one link. Send the other links on their own");
+  const its = msg.links[0]?.link ?? sent.link ?? (f.input && ADDRESS.test(f.input) ? f.input : null);
+  let at = its ? readLink(its) : more;
   if (at.error) return refuse(at.error);
+  if (at.site && more.link) at = more; // a website beside the link of an article names nothing the article does not
+  const headline = headlineOk(sent.headline) ? sent.headline : "", alone = !sent.text && !file && !headline && !headlineOk(f.title ?? "");
+  // A website alone is taken too (step: siteAlone). One that only stands in the words counts when there is nothing else.
+  if (alone && !its && !more.link && !more.site && msg.named) at = readLink(msg.named);
   const { link = null, site = null } = at;
-  const headline = headlineOk(sent.headline) ? sent.headline : "";
-  if (!link && !sent.text && !file && !headline && !headlineOk(f.title ?? "")) return refuse(body.message !== undefined && !f.input ? NO_ARTICLE : f.input ? "paste the article's link or its text, or its whole headline (three words or more)" : "paste a link or the article's text, or attach its PDF");
+  if (alone && !link && !site) return refuse(body.message !== undefined && !f.input ? NO_ARTICLE : f.input ? "paste the article's link or its text, or its whole headline (three words or more)" : "paste a link or the article's text, or attach its PDF");
   // What stands beside a message and is no text (a headline, a link, both, a word; of a text its link) is kept behind it. A headline sent beside a PDF is the
   // request's own; beside a link it gives way to the page's, so that a pasted first paragraph never replaces that.
   const beside = (msg.text && (sent.text ? sent.link : f.input)) || "";
-  return { ...f, title: f.title ?? (file && headline ? headline : null), link, url: link ?? site, text: sent.text, file, keep_finding: extendMode(ctx.env) !== "off" && truthy(body.keep_finding) ? 1 : 0,
+  return { ...f, title: f.title ?? (file && headline ? headline : null), link, links: msg.links, url: link ?? site, text: sent.text, file, keep_finding: extendMode(ctx.env) !== "off" && truthy(body.keep_finding) ? 1 : 0,
     send_id: typeof body.send_id === "string" && body.send_id ? body.send_id.slice(0, 80) : crypto.randomUUID(),
     message: msg.text ? { ...(beside ? { beside: beside.length } : {}), ...(sent.text ? { text: true } : {}), ...(file ? { file: file.name || "PDF" } : {}) } : null,
-    label: msg.text ? [msg.text, beside].filter(Boolean).join("\n") : file ? file.name || "PDF" : sent.text ? firstLine(sent.text) : f.input ?? f.title };
+    label: msg.text ? [msg.text, beside].filter(Boolean).join("\n") : file ? file.name || "PDF" : sent.text ? firstLine(sent.text) : f.input ?? f.title ?? link ?? site };
 }
 
-// The row goes in first; the same form again finds it. { id, fresh }.
-async function save(ctx, f) {
+// The row goes in first; the same form again finds it. { id, fresh }. A request that takes the place of another (ask-change.js otherLink) also has
+// kept (that one's ask_texts row, when no newer text or PDF came), origin (its text_origin), created_at, and more: the statements of the same
+// step, given the send_key of the new row.
+export async function save(ctx, f, more = () => []) {
   const db = ctx.env.DB, at = nowIso(ctx.now);
-  const bytes = f.file ? await f.file.take() : null, fileSha = bytes ? await sha256Hex(bytes) : null, textSha = f.text ? await sha256Hex(f.text) : null;
+  const bytes = f.file ? await f.file.take() : null, fileSha = bytes ? await sha256Hex(bytes) : null, textSha = f.kept?.sha256 ?? (f.text ? await sha256Hex(f.text) : null);
   if (bytes) f.file.bytes = bytes;
   const key = await sha256Hex(JSON.stringify([ctx.universe, f.send_id, f.input, f.url, fileSha, f.title, f.ticker, f.entity, f.why, f.want_score, f.grade_why, f.keep_finding, ...(f.message ? [f.label] : [])]));
   const urlKey = f.link ? await keyOf(cleanUrl(f.link)) : textSha ? `t:${textSha.slice(0, 16)}` : fileSha ? `f:${fileSha.slice(0, 16)}` : null;
   const [made] = await db.batch([
     db.prepare(`INSERT INTO ask_requests (universe_id, kind, input, url, url_key, title, ticker, entity, why, want_score, grade_why, keep_finding, text_origin, state, read_state, read_tries, send_key, created_at, updated_at)
-      VALUES (?1, 'find', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 'answered', 'reading', 1, ?13, ?14, ?14) ON CONFLICT DO NOTHING`)
-      .bind(ctx.universe, f.label, f.url, urlKey, f.title, f.ticker, f.entity, f.why, f.want_score, f.grade_why, f.keep_finding, f.text ? "pasted" : f.file ? "pdf" : null, key, at),
+      VALUES (?1, 'find', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 'answered', 'reading', 1, ?13, ?15, ?14) ON CONFLICT DO NOTHING`)
+      .bind(ctx.universe, f.label, f.url, urlKey, f.title, f.ticker, f.entity, f.why, f.want_score, f.grade_why, f.keep_finding, f.kept ? f.origin : f.text ? "pasted" : f.file ? "pdf" : null, key, at, f.created_at ?? at),
     ...(f.message ? [db.prepare(`INSERT INTO ask_events (request_id, at, actor, event, detail_json) SELECT r.id, ?2, ?3, 'message', ?4 FROM ask_requests r
       WHERE r.send_key = ?1 AND NOT EXISTS (SELECT 1 FROM ask_events e WHERE e.request_id = r.id AND e.event = 'message')`).bind(key, at, ctx.actor, JSON.stringify(f.message))] : []),
+    // A typed headline is the analyst's own, also after the article gave the request one (ask-change.js otherLink).
+    ...(f.title && headlineOk(f.title) ? [db.prepare(`INSERT INTO ask_events (request_id, at, actor, event, detail_json) SELECT r.id, ?2, ?3, 'added_to', '{"title":true}' FROM ask_requests r
+      WHERE r.send_key = ?1 AND NOT EXISTS (SELECT 1 FROM ask_events e WHERE e.request_id = r.id AND e.event = 'added_to')`).bind(key, at, ctx.actor)] : []),
     ...(textSha || fileSha ? [db.prepare("INSERT INTO ask_texts (request_id, text, sha256, cut) SELECT id, ?2, ?3, ?4 FROM ask_requests WHERE send_key = ?1 ON CONFLICT DO NOTHING")
-      .bind(key, f.text.slice(0, TEXT_KEPT), textSha ?? PDF_MARK, f.text.length > TEXT_KEPT ? 1 : 0)] : []),
+      .bind(key, f.text.slice(0, TEXT_KEPT), textSha ?? PDF_MARK, f.kept?.cut || f.text.length > TEXT_KEPT ? 1 : 0)] : []),
+    ...more(key),
   ]);
   return { id: (await db.prepare("SELECT id FROM ask_requests WHERE send_key = ?1").bind(key).first()).id, fresh: made.meta.changes > 0 };
 }
@@ -189,15 +183,24 @@ export async function read(ctx, id, file = null) {
 
 const OPEN = "read_state = 'reading' AND cancelled_at IS NULL";
 // The request waits for the analyst. One whose article is in a list already goes on with what it had.
-const needs = (ctx, r, why) => {
+// a: the look-up's answer, so that the page can say whether Zenith had it also when nothing could be read.
+const needs = (ctx, r, why, a = null) => {
   const db = ctx.env.DB, at = nowIso(ctx.now);
   return db.batch([
+    ...(a && !a.row ? [askedStmt(ctx, r, a)] : []),
     db.prepare(`INSERT INTO ask_events (request_id, at, actor, event, detail_json) SELECT id, ?2, ?3, 'read_text', ?4 FROM ask_requests WHERE id = ?1 AND ${OPEN}`)
       .bind(r.id, at, ctx.actor, JSON.stringify({ state: "needs_text", why })),
     ...unmark(db, r.id),
     db.prepare(`UPDATE ask_requests SET read_state = CASE WHEN item_id IS NULL THEN 'needs_text' ELSE 'ok' END, updated_at = ?2 WHERE id = ?1 AND ${OPEN}`).bind(r.id, at),
   ]);
 };
+
+// A website was sent and no article: it is noted on its request (r.url), which then asks for the link of one article there. This is where
+// following the whole website begins, once Zenith does that. True: settled.
+async function siteAlone(ctx, r) {
+  await needs(ctx, r, "site");
+  return true;
+}
 
 // A PDF gave no text. With a link the read goes on without the file, and the page says so (state "link"); without one the request
 // asks. True: go on.
@@ -244,20 +247,31 @@ async function step(ctx, id, file = null) {
   // first line, a PDF without one its file's name. That name is all there is of a PDF that could not be read: it is sent text too, and
   // beside a link it names a file, not the page.
   const message = await messageOf(db, id), input = message ? message.file ?? message.beside : r.input;
-  const typed = sent || (r.text_origin === "pdf" && (link || !textsOn(env))) ? "" : input;
+  const typed = sent || ((r.text_origin === "pdf" || message?.file) && (link || !textsOn(env))) ? "" : input;
   const beside = link ? readPaste(typed).headline : "", alone = link ? "" : typed;
   const said = [r.title, sent?.title, beside, alone].map(squash).find(headlineOk) || "";
   // A short text under + beside a message may be the first words of the article and not its headline: a page the link led to elsewhere
   // then counts too when it is dated, as an article is.
   const loose = Boolean(message) && said !== "" && said === squash(beside);
   if (link && isX(link) && !said) { await needs(ctx, r, "x_post"); return true; }
+  if (!link && r.url && !sent && !said && !r.title) return siteAlone(ctx, r);
 
   // Look it up: the same text or file sent before, else the address and the headline.
-  const events = (await db.prepare("SELECT event FROM ask_events WHERE request_id = ?1 AND event = 'not_same'").bind(id).all()).results || [];
+  // After "Not the same article" only an address counts. A request that took the place of others (ask-change.js otherLink) is never led back
+  // to their articles by a headline.
+  const [exact, except] = (await db.batch([db.prepare("SELECT 1 AS x FROM ask_events WHERE request_id = ?1 AND event = 'not_same' LIMIT 1").bind(id), db.prepare(LEFT_SQL).bind(id)])).map((x) => x.results || [])
+    .map((list, i) => (i ? list.flatMap((x) => [x.nm_rowid, x.url]) : list.length > 0));
   const before = !link && r.url_key ? await knownAdd(db, r.url_key, id) : null;
   const had = before ? await byId(db, before.pipeline, before.item_id) : null;
-  const a = had ? { outcome: outcomeOf(had), by: "text", row: had, reason: reasonOf(had), title: had.title }
-    : await lookUp(env, { link, headline: said }, { ...deps, exact: events.length > 0, loose }, now);
+  let a = had ? { outcome: outcomeOf(had), by: "text", row: had, reason: reasonOf(had), title: had.title }
+    : await lookUp(env, { link, headline: said }, { ...deps, exact, except, loose }, now);
+  // A page that refused to be read: the words of its address are looked up as its headline.
+  const named = link && !a.row && a.page?.refused ? addressTitle(link) : "";
+  if (named && !said && !exact && a.outcome === "not_collected") {
+    const b = await lookUp(env, { link: null, headline: named }, { ...deps, except }, now);
+    if (b.row) a = { ...b, page: a.page };
+  }
+  if (!a.row && a.outcome === "not_collected") a.near = await relatedTo(env, said || a.page?.title || (link && addressTitle(link)) || "", now);
   if (a.row && (a.outcome !== "filtered" || hiddenAdd(a.row))) return attach(ctx, r, a, sent);
   if (!a.row && a.outcome === "waiting") { await settle(ctx, r, a, sent); return true; }
 
@@ -267,8 +281,9 @@ async function step(ctx, id, file = null) {
   if (page && (!page.read || (!page.pages && !isArticle(link, said, page, now) && !(loose && dateOf(page.html, now) !== null)))) page = null;
   const mine = !sent || !textsOn(env) ? [] : [sent.title, sent.origin === "pdf" ? (message ? message.file ?? "" : input) : ""]; // the first line and the file's name are sent text too
   const collected = a.by === "url" || a.by === "news" ? a.found : ""; // left out, and at this very address
-  const title = ([r.title, mine[0], page?.title, beside, alone, collected].map(squash).find(headlineOk) || [r.title, mine[0], page?.title, mine[1], collected].map(squash).find(Boolean) || "").slice(0, ASK_MAX.title);
-  if (!title) { await needs(ctx, r, sent ? "text_kept" : why || "no_access"); return true; }
+  const title = ([r.title, mine[0], page?.title, beside, alone, collected].map(squash).find(headlineOk) || [r.title, mine[0], page?.title, mine[1], collected].map(squash).find(Boolean) || named).slice(0, ASK_MAX.title);
+  const refused = Boolean(a.page?.refused);
+  if (!title) { await needs(ctx, r, sent ? "text_kept" : why || (refused ? "refused" : "no_access"), a); return true; }
   const url = page?.url ?? link ?? originUrl(id), key = link ? await keyOf(cleanUrl(url)) : r.url_key;
   const known = key ? await knownAdd(db, key, id) : null;
   if (known?.hidden) { const row = await byId(db, known.pipeline, known.item_id); return attach(ctx, r, { ...a, outcome: outcomeOf(row), row, reason: reasonOf(row) }, sent); }
@@ -278,13 +293,19 @@ async function step(ctx, id, file = null) {
   const at = nowIso(now), status = cut.excerpt ? "ok" : "skipped_ask";
   const stmt = (p) => db.prepare(`UPDATE ${TABLE[p]} SET excerpt = ?2, excerpt_status = ?3${p === "coverage" ? ", excerpt_at = ?4" : ""} WHERE state = 'pending' AND source_key = '${ASK_SOURCE}' AND ?2 IS NOT NULL
       AND id = (SELECT item_id FROM ask_requests WHERE id = ?1 AND pipeline = '${p}' AND kind = 'miss')`).bind(id, cut.excerpt, status, ...(p === "coverage" ? [at] : []));
-  const after = await insertArticle(ctx, r, { url, key, title, published: page?.html ? dateOf(page.html, now) : null, excerpt: cut.excerpt, status, ticker, to, known, read: Boolean(page) },
-    { before: [askedStmt(ctx, r, a)], after: [...(known ? [stmt(known.pipeline)] : []),
+  const after = await insertArticle(ctx, r, { url, key, title, published: page?.html ? dateOf(page.html, now) : null, excerpt: cut.excerpt, status, ticker, to, known, read: Boolean(page), guessed: title === named },
+    { before: [askedStmt(ctx, r, a), ...(refused ? [shutStmt(ctx, id, link, true)] : [])], after: [...(known ? [stmt(known.pipeline)] : []),
       db.prepare(`UPDATE ask_requests SET read_state = 'ok', text_origin = ?2, words_read = ?3 WHERE id = ?1 AND ${OPEN} AND kind = 'miss'`).bind(id, cut.excerpt ? body.origin : "headline", cut.excerpt ? wordCount(body.text) : null)] });
   if (!after) return Boolean((await getRequest(db, id, ctx.universe))?.cancelled_at);
   await keepText(env, { pipeline: after.pipeline, item_id: after.item_id, at, title, status }, body, cut, now);
   return true;
 }
+
+// The articles of the requests whose place request ?1 took, wherever they stand now, and those that were not the ones meant.
+const BEFORE = "(SELECT j.value FROM ask_events o, json_each(o.detail_json, '$.from') j WHERE o.request_id = ?1 AND o.event = 'other_link')";
+const LEFT_SQL = `WITH x AS (SELECT pipeline, item_id FROM ask_requests WHERE id IN ${BEFORE} AND item_id IS NOT NULL
+    UNION SELECT json_extract(detail_json, '$.pipeline'), json_extract(detail_json, '$.item_id') FROM ask_events WHERE event = 'not_same' AND request_id IN ${BEFORE})
+  SELECT i.nm_rowid, i.url FROM x JOIN items i ON x.pipeline = 'coverage' AND i.id = x.item_id UNION SELECT a.nm_rowid, a.url FROM x JOIN aux_items a ON x.pipeline = 'aux' AND a.id = x.item_id`;
 
 // Whose article it is when no covered company is named: what was typed, else the publisher, else nobody's yet.
 export const publisherOf = (r, page) => {
@@ -347,18 +368,23 @@ export const textFits = (env, row, text) => lacksText(env, row, { text }, null);
 // --- More for an article that is in a list ----------------------------------------------------------
 export const CLAIMED = "(state = 'claimed' AND claimed_until > ?)";
 // Brings a text, a headline or a link sent later (ask-change.js add_to) to the article itself, and puts it back in the queue once,
-// with its grade meanwhile. While Claude is grading it, it waits for askTick. Always true: there is nothing to look up.
+// with its grade meanwhile. While Claude is grading it, it waits for askTick. Always true: there is nothing to look up, and the request
+// stays with this article. Only "Not the same article" (ask-change.js) takes it off again.
 async function bringTo(ctx, r, sent) {
   const { env, now } = ctx, db = env.DB, T = TABLE[r.pipeline], at = nowIso(now);
   const row = await heldRow(db, r);
   if (row?.state === "claimed" && row.claimed_until > at) return true;
   const added = row?.source_key === ASK_SOURCE, link = articleUrl(r);
-  const title = (added && r.title) || row?.title || "";
-  let page = null;
-  if (row && link && !row.excerpt && added && !isEnough(env, sent, title)) {
-    page = await openPage(env, link, title, { ...ctx.deps, pdf: true });
-    if (page.why || !page.read || (!page.pages && !isArticle(link, title, page, now))) page = null;
+  // A headline that is only the words of the article's address gives way to the one of a text or of the page.
+  const guessed = added && !r.title && row.title === addressTitle(row.url), its = guessed && sent && textsOn(env) ? squash(sent.title) : "";
+  const said = (added && r.title) || (headlineOk(its) ? its : ""), known = said || (guessed ? "" : row?.title) || "";
+  let page = null, shut = null;
+  if (row && link && !row.excerpt && added && !isEnough(env, sent, said || row.title)) {
+    page = await openPage(env, link, known, { ...ctx.deps, pdf: true });
+    shut = shutStmt(ctx, r.id, link, Boolean(page.refused));
+    if (page.why || !page.read || (!page.pages && !isArticle(link, known, page, now))) page = null;
   }
+  const title = (said || (guessed && [page?.title].map(squash).find(headlineOk)) || row?.title || "").slice(0, ASK_MAX.title);
   const body = bodyOf(env, sent, page, title), cut = excerptOf(body, title);
   const newText = cut.excerpt && cut.excerpt !== row?.excerpt, newTitle = row && title !== row.title;
   const url = row && added && link && row.url?.startsWith("zenith://") ? link : null, entity = row && added && r.url && row.entity_key === OTHER.entity_key ? publisherOf(r, page) : null;
@@ -376,12 +402,17 @@ async function bringTo(ctx, r, sent) {
       WHERE id = ?1 AND ${OPEN} AND EXISTS ${back}`).bind(r.id, r.item_id, at)] : []),
   ...(url ? [db.prepare(`UPDATE OR IGNORE ${T} SET url = ?2 WHERE id = ?1 AND url LIKE 'zenith://%'`).bind(r.item_id, url)] : []),
   ...(entity ? [db.prepare("UPDATE aux_items SET entity_key = ?2, entity_name = ?3, status = ?4 WHERE id = ?1 AND entity_key = ?5").bind(r.item_id, entity.entity_key, entity.entity_name, entity.status, OTHER.entity_key)] : []),
+  ...(shut ? [shut] : []),
   db.prepare(`UPDATE ask_requests SET read_state = 'ok', updated_at = ?3, text_origin = COALESCE(?4, text_origin), words_read = COALESCE(?5, words_read) WHERE id = ?1 AND ${OPEN} AND EXISTS ${back}`)
     .bind(r.id, r.item_id, at, cut.excerpt ? body.origin : sent && !textsOn(env) ? (row?.excerpt ? "page" : "headline") : null, cut.excerpt ? wordCount(body.text) : sent && textsOn(env) ? wordCount(sent.text) : null)];
   await db.batch(done);
   if (newText) await keepText(env, { pipeline: r.pipeline, item_id: r.item_id, at, title, status: "ok" }, body, cut, now);
   return true;
 }
+// Whether the page of a request's link refused to be read, for its page: written when it refuses, and when it opens after all.
+const shutStmt = (ctx, id, link, refused) => ctx.env.DB.prepare(`INSERT INTO ask_events (request_id, at, actor, event, detail_json) SELECT r.id, ?2, ?3, 'read_text', json_object('state', ?4, 'link', ?5) FROM ask_requests r
+  WHERE r.id = ?1 AND ${OPEN} AND ?4 != COALESCE((SELECT json_extract(e.detail_json, '$.state') FROM ask_events e WHERE e.request_id = r.id AND e.event = 'read_text' AND json_extract(e.detail_json, '$.link') = ?5 ORDER BY e.id DESC LIMIT 1), 'opened')`)
+  .bind(id, nowIso(ctx.now), ctx.actor, refused ? "refused" : "opened", link);
 
 // What a request may change on an article, each with the columns that go with it; and what follows from the text and the headline.
 const HELD = Object.freeze({ excerpt: ["excerpt", "excerpt_status", "excerpt_at"], title: ["title"], url: ["url"], entity_key: ["entity_key", "entity_name", "status"] });
@@ -398,9 +429,10 @@ function broughtTo(row, pipeline, set) {
   for (const c of [...its.flatMap((k) => HELD[k]), ...(isRead(its) ? READ : [])]) if (c in before.was) was[c] = before.was[c];
   return { pipeline, set: { ...Object.fromEntries(its.map((k) => [k, before.set[k]])), ...set }, was };
 }
-// Takes what this request brought off an article that turns out to be another one (ask-change.js notSame): what stood there before
+// Takes what this request brought off an article that turns out to be another one (ask-change.js notSame, otherLink): what stood there before
 // is back, unless something newer stands there now. An article that was not graded with it gets its grade back at once, any other is
-// graded again. False while Claude is grading it: nothing changed.
+// graded again: the requests that were done with it wait for that grade, and the text of another one takes the empty place with the next tick.
+// False while Claude is grading it: nothing changed.
 export async function takeOff(ctx, r) {
   const db = ctx.env.DB, at = nowIso(ctx.now), row = await heldRow(db, r), brought = row?.brought_json ? JSON.parse(row.brought_json) : null;
   const its = row ? stillIts(row, brought) : [];
@@ -410,7 +442,14 @@ export async function takeOff(ctx, r) {
   const done = await db.prepare(`UPDATE ${TABLE[r.pipeline]} SET ${cols.map((c, i) => `${c} = ?${i + 3}`).join(", ")}${again ? `, skip_reason = NULL, claim_id = NULL, claimed_until = NULL, attempts = 0,
       state = CASE WHEN ${same ? 1 : 0} = 1 AND NOT EXISTS (SELECT 1 FROM ask_requests o WHERE o.pipeline = '${r.pipeline}' AND o.item_id = ?1 AND o.id != ${Number(r.id)} AND o.state = 'queued' AND o.cancelled_at IS NULL) THEN 'graded' ELSE 'pending' END` : ""}
     WHERE id = ?1 AND NOT ${CLAIMED.replace("?", "?2")}`).bind(r.item_id, at, ...cols.map((c) => was[c])).run();
-  return done.meta.changes > 0;
+  if (!done.meta.changes) return false;
+  const others = `q.pipeline = ?1 AND q.item_id = ?2 AND q.id != ?3`, on = `SELECT 1 FROM ${TABLE[r.pipeline]} i WHERE i.id = ?2`;
+  if (again) await db.batch([
+    db.prepare(`UPDATE ask_requests AS q SET state = 'queued' WHERE ${others} AND q.state = 'done' AND EXISTS (${on} AND i.state = 'pending')`).bind(r.pipeline, r.item_id, r.id),
+    db.prepare(`UPDATE ask_requests SET read_state = 'reading', read_tries = 1, updated_at = ?4 WHERE id = (SELECT MAX(q.id) FROM ask_requests q JOIN ask_texts t ON t.request_id = q.id
+        WHERE ${others} AND q.cancelled_at IS NULL AND q.read_state = 'ok') AND EXISTS (${on} AND i.excerpt IS NULL)`).bind(r.pipeline, r.item_id, r.id, at),
+  ]);
+  return true;
 }
 
 // --- The tick ---------------------------------------------------------------------------------------
