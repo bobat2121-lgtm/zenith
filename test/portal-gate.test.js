@@ -100,7 +100,7 @@ test("/s/ install files need no principal", async () => {
   assert.equal(seen, null);
 });
 
-test("the portal under the gate: the feed renders, the footer is the gate's account and sign-out, and the old sign-in paths are 404", async () => {
+test("the portal under the gate: the feed renders, the footer is the gate's account and sign-out, and the old sign-in paths are closed", async () => {
   const env = gateEnv();
   const r = await viaGate(env, gateReq("/p/coverage"), P());
   assert.equal(r.status, 200);
@@ -108,7 +108,9 @@ test("the portal under the gate: the feed renders, the footer is the gate's acco
   assert.match(page, /<a href="\/account">Account<\/a>/);
   assert.match(page, /<form method="post" action="\/logout">/);
   assert.doesNotMatch(page, /\/p\/pair|\/p\/logout/);
-  for (const [path, method] of [["/p/login", "GET"], ["/p/login", "POST"], ["/p/logout", "POST"], ["/p/pair", "GET"], ["/p/pair", "POST"]]) {
+  const old = await viaGate(env, gateReq("/p/login?src=x"), P());
+  assert.deepEqual([old.status, old.headers.get("location")], [302, "/p/coverage"], "a bookmark of the old sign-in page");
+  for (const [path, method] of [["/p/login", "POST"], ["/p/logout", "POST"], ["/p/pair", "GET"], ["/p/pair", "POST"]]) {
     const x = await viaGate(env, gateReq(path, { method, json: method === "POST" ? {} : undefined }), P());
     assert.equal(x.status, 404, `${method} ${path}`);
   }

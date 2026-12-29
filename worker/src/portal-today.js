@@ -185,7 +185,10 @@ function todayHref(range, { rejects = false, segment = null } = {}) {
 
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
-function statusStrip(g, q, now) {
+// setup: the word of a copy that is not ready. It has nothing to grade, so its strip does not call the grader down; one that
+// was seen is told as it is, unless the copy has no rubric.
+function statusStrip(g, q, now, setup) {
+  if (setup === "list" || (setup && g.last_seen_min === null)) return html`<p class="meta strip" data-grader="setup">Not grading yet. Grading starts once news comes in.</p>`;
   const grader = [`Grader ${g.status}`,
     g.last_seen_min === null ? "never seen" : `last seen ${g.last_seen_min} min ago`,
     g.gap ? `gap ${g.gap.minutes} min, about ${plural(g.gap.missed_runs, "run")} missed` : "",
@@ -203,7 +206,7 @@ function rejectLine(split, range, showRejects, segment = null) {
   return html`<p class="meta rejects">${count}${n > 0 || hitLimit ? html` · <a href="${todayHref(range, { rejects: true, segment })}">Show rejects</a>` : ""}</p>`;
 }
 
-function comingUp(tickers, now) {
+function comingUp(tickers, now, setup) {
   const today = etParts(now).date;
   const set = new Set(tickers || []);
   const list = briefCatalysts(CALENDAR, today, COMING_DAYS).filter((e) => set.has(e.ticker));
@@ -213,14 +216,14 @@ function comingUp(tickers, now) {
     return html`<li><span class="when">${fmtDay(e.start)}</span> ${t ? html`<a href="${t}">${e.ticker}</a>` : e.ticker}: ${e.approx ? "about: " : ""}${e.text}</li>`;
   });
   return html`<h2>Coming up (7 days)</h2>
-${shown.length ? html`<ul class="coming">${items}</ul>` : html`<p class="empty">Nothing on the company sheets for the next 7 days.</p>`}${
+${shown.length ? html`<ul class="coming">${items}</ul>` : html`<p class="empty">${setup ? "Nothing yet: the list of companies is not in." : "Nothing on the company sheets for the next 7 days."}</p>`}${
   list.length > shown.length ? html`<p class="meta">${plural(list.length - shown.length, "more entry", "more entries")} in the full calendar.</p>` : ""}
 <p><a href="/p/brief">Full calendar</a></p>`;
 }
 
 export async function todayView(vctx) {
   if (vctx?.auth?.ok !== true) return denied("today");
-  const { env, url, now, muted, wide } = vctx;
+  const { env, url, now, muted, wide } = vctx, setup = vctx.setup === "list";
   // The segment's covered tickers (All: vctx.tickers as given); every read below uses them.
   const seg = viewSegment(vctx);
   const { tickers } = seg;
@@ -292,15 +295,15 @@ export async function todayView(vctx) {
 ` : "";
   const body = html`${band}<p class="meta">${range.label} · Updated ${fmtEt(now, { day: false })}</p>
 ${rangeControl(range, PATH, TODAY_MAX_DAYS, { rejects: showRejects ? "1" : null, segment: segP })}
-${chips}${segEmpty}${statusStrip(g, q, now)}
+${chips}${segEmpty}${statusStrip(g, q, now, vctx.setup)}
 ${shownSections}
 ${capped}${placed.more_raised ? html`<p class="meta">More raised cards may exist in this range: pick a shorter range.</p>` : ""}
 ${rejectLine(split, range, showRejects, segP)}${ledger === "all" ? notShownLine(hidden, shownFromWindow(placed.sections, range, ROW_BAND), range, { fold: Boolean(dups) }) : ""}
 ${showRejects && split.rejectCards.length ? html`<h2>Rejects</h2>${split.rejectCards.map(cardF)}` : ""}
 <h2>Quiet in this range</h2>
 ${quiet.length ? html`<p class="meta">No card at ${QUIET_MIN} or more.</p><ul class="names quiet">${quiet.map(([t, h]) => html`<li><a href="${h}">${t}</a></li>`)}</ul>`
-    : segEmpty ? html`<p class="empty">No covered names in this segment.</p>` : html`<p class="empty">Every covered name has a card at ${QUIET_MIN} or more.</p>`}
-${comingUp(tickers, now)}
+    : segEmpty ? html`<p class="empty">No covered names in this segment.</p>` : setup ? html`<p class="empty">No companies on the list yet.</p>` : html`<p class="empty">Every covered name has a card at ${QUIET_MIN} or more.</p>`}
+${comingUp(tickers, now, setup)}
 <h2>Elsewhere</h2>
 <ul class="names"><li><a href="/p/competitors">Competitors</a></li><li><a href="/p/industry">Industry</a></li><li><a href="/p/rare">Rare finds</a></li>${ledger ? archiveItem() : ""}</ul>`;
   return { title: "Today", active: "today", body };

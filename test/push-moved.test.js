@@ -225,3 +225,86 @@ test("PM-8: confirm revokes an ambiguous platform only with its live old_live co
   const a = JSON.parse(audits(env)[0].after_json);
   assert.deepEqual([a.platforms, a.confirmed, a.ambiguous], [["google"], ["apple"], []]);
 });
+
+// --- The order of a move (README, "From codes to the password") -------------------------------------------------------
+// One phone at two addresses: the browser gives each address its own subscription, and the push stage sends to every live row.
+const { gatePortal } = await import("../worker/src/portal-gate.js");
+const { portalRequest } = await import("../worker/src/index.js");
+const { vapidKeys, phone } = await import("./helpers/isolation.js");
+const { sessionCookie } = await import("./helpers/portal.js");
+const GATE_AT = "https://zenith-gate.example.workers.dev";
+const PERSON = { user_id: USER_ID, workspace_id: WS, role: "analyst", read_only: false };
+async function twoDoors(extra = {}) {
+  const env = sessionEnv({ TENANT_ID: WS, PUSH_ENABLED: "1", ZENITH_PUBLIC_URL: GATE_AT, ...await vapidKeys(), ...extra });
+  const init = (origin, body, headers = {}) => ({ method: "POST", headers: { origin, "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
+  const old = async (name, body) => worker.fetch(new Request(`${ORIGIN}/p/api/push/${name}`, init(ORIGIN, body, { cookie: await sessionCookie(env) })), env);
+  const gate = (name, body, who = PERSON) => gatePortal(new Request(`${GATE_AT}/p/api/push/${name}`, init(GATE_AT, body)), who, { env, props: { client: "zenith-gate" }, run: (r, p) => portalRequest(r, env, null, p) });
+  const live = () => env.DB.db.prepare("SELECT endpoint, actor FROM push_subs WHERE revoked_at IS NULL ORDER BY id").all().map((r) => ({ ...r }));
+  return { env, old, gate, live, moved: (body) => call(env, body) };
+}
+const subOf = async (name) => { const p = await phone(name); return { endpoint: p.endpoint, keys: p.keys }; };
+
+test("PM-9: the move in its order: off at the old address, on at the new one, and the dry run shows it before anything is closed", async () => {
+  const z = await twoDoors(), before = await subOf("before"), after = await subOf("after");
+  assert.equal((await z.old("subscribe", before)).status, 201);
+  // The sign-in page is open and the old address too. Turned on at the new one first, the phone would get each alert twice.
+  assert.equal((await z.gate("subscribe", after)).status, 201);
+  assert.equal(z.live().length, 2, "twice: the reason for the order");
+  assert.deepEqual((await z.moved({ dry_run: true })).body.platforms, [{ platform: "google", old_live: 1, gate_live: 1, gate_people: 1 }]);
+  assert.equal((await z.gate("unsubscribe", after)).status, 200);
+  // 1. off at the old address; 2. on at the new one; 3. the dry run, while the old address still answers.
+  assert.equal((await z.old("unsubscribe", { endpoint: before.endpoint })).status, 200);
+  assert.deepEqual(z.live(), []);
+  assert.equal((await z.gate("subscribe", after)).status, 200);
+  assert.deepEqual(z.live(), [{ endpoint: after.endpoint, actor: USER }]);
+  const dry = await z.moved({ dry_run: true });
+  assert.deepEqual([dry.status, dry.body.portal_public, dry.body.would_revoke, dry.body.platforms], [200, "on", 0, [{ platform: "google", old_live: 0, gate_live: 1, gate_people: 1 }]]);
+  // While the old address is open only the report runs: a device there turns its alerts off itself.
+  assert.equal((await z.moved({})).status, 409);
+  assert.equal((await z.moved({ dry_run: "yes" })).status, 409);
+});
+
+test("PM-10: the wrong order, the old address closed first: the phone cannot end its old alerts any more, and push-moved does", async () => {
+  const z = await twoDoors(), before = await subOf("before"), after = await subOf("after");
+  await z.old("subscribe", before);
+  z.env.PORTAL_PUBLIC = "redirect";
+  assert.equal((await z.old("unsubscribe", { endpoint: before.endpoint })).status, 403);
+  await z.gate("subscribe", after);
+  assert.equal(z.live().length, 2, "each alert twice");
+  assert.equal((await z.moved({ dry_run: true })).body.would_revoke, 1);
+  assert.equal((await z.moved({})).body.revoked, 1);
+  assert.deepEqual(z.live(), [{ endpoint: after.endpoint, actor: USER }]);
+});
+
+test("PM-11: the same address moved behind the gate: a phone keeps its one subscription and its choices", async () => {
+  const z = await twoDoors(), sub = await subOf("same");
+  await z.old("subscribe", sub);
+  await z.old("prefs", { endpoint: sub.endpoint, prefs: { coverage_latest: false } });
+  // The settings page asks for its choices, is told that the device is not this person's, and registers it (ALERTS_SCRIPT load).
+  assert.equal((await (await z.gate("state", { endpoint: sub.endpoint })).json()).subscribed, false);
+  const wrong = await subOf("other");
+  assert.equal((await z.gate("subscribe", { ...sub, keys: wrong.keys })).status, 409, "the address of a subscription alone is not the browser");
+  const r = await z.gate("subscribe", sub), body = await r.json();
+  assert.deepEqual([r.status, body.prefs.coverage_latest, body.prefs.coverage_foryou], [200, false, true]);
+  assert.deepEqual(z.live(), [{ endpoint: sub.endpoint, actor: USER }]);
+  // Never from one store user to another.
+  assert.equal((await z.gate("subscribe", sub, { ...PERSON, user_id: "usr_0000000000000b02" })).status, 409);
+  assert.equal(z.live()[0].actor, USER);
+  // Back at the old door, should the gate be taken away.
+  assert.equal((await z.old("subscribe", sub)).status, 200);
+  assert.deepEqual(z.live(), [{ endpoint: sub.endpoint, actor: OLD }]);
+  assert.deepEqual(z.env.DB.db.prepare("SELECT json_extract(after_json, '$.moved') AS m FROM audit_log WHERE action = 'push_subscribe' ORDER BY id").all().map((x) => x.m), [null, 1, 1]);
+});
+
+test("PM-12: after a browser kept its subscription, an old row is a device that has not opened the page: none goes without a confirm", async () => {
+  const z = await twoDoors(), phoneSub = await subOf("phone"), tablet = await subOf("tablet");
+  await z.old("subscribe", phoneSub);
+  await z.old("subscribe", tablet);
+  await z.gate("subscribe", phoneSub);
+  z.env.PORTAL_PUBLIC = "redirect";
+  const r = await z.moved({});
+  assert.deepEqual([r.status, r.body.revoked, r.body.ambiguous], [200, 0, [{ platform: "google", old_live: 1, gate_live: 1, gate_people: 1 }]]);
+  assert.equal(z.live().length, 2, "the tablet keeps its alerts");
+  await z.gate("subscribe", tablet);
+  assert.deepEqual(z.live().map((x) => x.actor), [USER, USER]);
+});

@@ -7,13 +7,33 @@
 //   1. the binding's props name the gate client ("zenith-gate"); props are set by the binding's config, not the caller;
 //   2. this Worker's TENANT_ID secret is set to a workspace id (unset: every call answers 404, the entrypoint is dark);
 //   3. the path is /p, /p/... or /s/... (anything else 404: /v1, /m and /health are never reachable this way);
-//   4. for /p: the principal is { user_id, workspace_id, role, read_only } with a store user id, workspace_id equal to
-//      TENANT_ID, and a role of this workspace (portal-auth.js WORKSPACE_ROLES); /s/ needs none (public install files);
-//   5. a read_only principal (the gate's answer during a store outage) may only GET or HEAD.
+//   4. for /p: the principal is one of the contract below; /s/ needs none (public install files);
+//   5. a principal that only reads may only GET or HEAD.
 // PORTAL_MODE=off (the portal's kill switch) answers 404 for every /p path here as well; /s/ is unaffected.
-// Then the portal runs with a gate sign-in (portal.js deps.gate), and /p/login, /p/logout and /p/pair answer 404.
+// Then the portal runs with a gate sign-in (portal.js deps.gate). /p/login opens Coverage; /p/logout and /p/pair are 404.
+//
+// THE CONTRACT WITH THE GATE. principal is a plain object with exactly these four fields; the rest is dropped:
+//   user_id       "usr_" + 16 characters of the store's alphabet (USER_ID_RE): the person who signed in
+//   workspace_id  "wsp_" + 16 of them (WORKSPACE_ID_RE), equal to this Worker's TENANT_ID: the Zenith that opens
+//   role          "workspace_admin" | "analyst" (the person's role in that workspace) | "support"
+//   read_only     true | false, always a boolean
+//     an analyst in their own Zenith     { ..., role: "workspace_admin" or "analyst", read_only: false }
+//     the same while the store is down   { ..., role: "workspace_admin" or "analyst", read_only: true }: a write gets 503
+//     the administrator on a visit       { user_id: the administrator's own, workspace_id: the Zenith picked,
+//                                          role: "support", read_only: true }: a write gets 403
+// Anything else is 403 and nothing runs: another role, "support" without read_only true, a missing field, a workspace that
+// is not this one, or a principal of another role that carries a field support, view_only or visit that is not false (a gate
+// that marks a visit that way must not open the Zenith for writing by it).
+// A visit is only this: no field says when it began or ends, and nothing about it is stored here. The gate checks its own
+// session at every request and stops sending the principal when the visit is over.
+// Of a visit the portal draws each page as the analyst has it, with a bar "View only: support" that links to the gate's own
+// page SUPPORT_PATH (portal-notice.js). It counts no page view, and answers no phone-alert address, not even a read.
+// The refusal of a write is JSON { error } for a script and a page for a form.
 import { WORKSPACE_ROLES, USER_ID_RE, WORKSPACE_ID_RE } from "./portal-auth.js";
+import { pageFor } from "./portal-look.js";
+import { OUTAGE_REFUSED, SUPPORT_REFUSED, SUPPORT_ROLE, withNotices, writeRefused } from "./portal-notice.js";
 import { portalHeaders } from "./portal-shell.js";
+import { publicPortalSwitch } from "./portal-public.js";
 
 export const GATE_CLIENT = "zenith-gate";
 
@@ -29,6 +49,7 @@ export function tenantId(env) {
   return WORKSPACE_ID_RE.test(t) ? t : null;
 }
 
+const VISIT_MARKS = ["support", "view_only", "visit"];
 // The principal as this Worker will use it, or null. A fresh frozen copy holding the four keys only.
 export function gatePrincipal(principal, env) {
   const ws = tenantId(env);
@@ -36,8 +57,10 @@ export function gatePrincipal(principal, env) {
   const { user_id, workspace_id, role, read_only } = principal;
   if (typeof user_id !== "string" || !USER_ID_RE.test(user_id)) return null;
   if (workspace_id !== ws) return null;
-  if (!WORKSPACE_ROLES.includes(role)) return null;
   if (typeof read_only !== "boolean") return null;
+  if (role === SUPPORT_ROLE) return read_only ? Object.freeze({ user_id, workspace_id, role, read_only }) : null;
+  if (!WORKSPACE_ROLES.includes(role)) return null;
+  if (VISIT_MARKS.some((k) => principal[k] !== undefined && principal[k] !== false)) return null;
   return Object.freeze({ user_id, workspace_id, role, read_only });
 }
 
@@ -54,7 +77,10 @@ export async function gatePortal(request, principal, { env, props, run }) {
   if (env?.PORTAL_MODE === "off") return notFound();
   const p = gatePrincipal(principal, env);
   if (!p) return jsonG({ error: "forbidden" }, 403);
-  if (p.read_only && request.method !== "GET" && request.method !== "HEAD") return jsonG({ error: "read only for now: the sign-in store cannot be reached" }, 503);
+  if (p.read_only && request.method !== "GET" && request.method !== "HEAD") {
+    const support = p.role === SUPPORT_ROLE, draw = withNotices(pageFor(env), { support, copy: String(env?.COPY_ID ?? "").trim() || null });
+    return writeRefused(request, support ? { error: SUPPORT_REFUSED, status: 403, draw } : { error: OUTAGE_REFUSED, status: 503, draw });
+  }
   return run(request, p);
 }
 
@@ -62,10 +88,7 @@ export async function gatePortal(request, principal, { env, props, run }) {
 // "on" (the default, also when unset or anything else): as today. "redirect": a GET or HEAD under /p goes to the same
 // path and query on ZENITH_PUBLIC_URL (the gate's address once it is live), anything else 403; when ZENITH_PUBLIC_URL is
 // not an https origin, 404. "off": 404. /s/, /m, /v1 and /health are never affected (index.js asks only for /p).
-export function publicPortalSwitch(env) {
-  const v = typeof env?.PORTAL_PUBLIC === "string" ? env.PORTAL_PUBLIC.trim() : "";
-  return v === "redirect" || v === "off" ? v : "on";
-}
+export { publicPortalSwitch };
 
 const ORIGIN_RE = /^https:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
 

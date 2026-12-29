@@ -148,6 +148,7 @@ import { portal } from "./portal.js";
 import { copyId } from "./copy-guard.js"; // which private copy this Worker is; null: the main Zenith
 import { claimLastKeys, isClaimLast, loadAddedForPage, onList } from "./source-lists.js"; // the sources a private copy added by itself
 import { compareWithFeed, undatedBack } from "./added-upkeep.js";
+import { setupState } from "./copy-setup.js";
 import { feedPull } from "./feed-pull.js"; // FEED_PULL, a private copy only: its news arrives just before ingest reads it; on the main Worker nothing
 import { publicPortalAnswer } from "./portal-gate.js"; // PORTAL_PUBLIC: the portal on this Worker's own address (on | redirect | off)
 import { linkText } from "./portal-feed.js"; // the app's link text, for holding_title
@@ -1275,6 +1276,7 @@ export async function portalRequest(request, env, ctx, gate = null) {
     // Phone alerts: a queued test goes out in the same request (pushSoon: never with push off or without a ctx).
     pushKick: () => pushSoon(env, ctx, "tests"), pushReady: () => pushReady(env),
     copy: copyId(env), // an analyst's copy: one-time codes and no pairing; null on the main Zenith, where nothing changes
+    setup: await setupState(env, COVERED.tickers), // what a copy still waits for (copy-setup.js); null on the main Zenith, with no read
     ...(gate ? { gate } : {}) });
 }
 

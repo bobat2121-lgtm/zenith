@@ -306,6 +306,10 @@ export async function briefView(vctx) {
   const panel = pushPanel(vctx);
   const db = env.DB;
   const strip = (await db.prepare(Q3_SQL).bind(today).all())?.results || [];
+  // A copy without its list has nothing to brief on: a brief stored meanwhile opens by its day, below.
+  if (vctx.setup === "list" && asked === null) {
+    return { title: "Brief", active: "brief", body: html`<p class="empty">No brief yet. The morning brief starts once the list is in.</p>${dayStrip(strip, today, null)}${panel}` };
+  }
   const day = asked ?? (strip.some((r) => r.day === today) ? today : strip[0]?.day ?? null);
   if (!day) {
     return { title: "Brief", active: "brief", body: html`<p class="empty">No brief stored yet. The morning brief is stored each weekday from 07:00 ET.</p>${dayStrip(strip, today, null)}${panel}` };

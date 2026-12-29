@@ -92,13 +92,13 @@ const DUP_BADGE = { kept: "Best source of its story", owner: "Copy shown: you gr
   target_earlier: "Copy of an earlier card" };
 
 // One feed row as the itemCard row plus its badges and meta, as the app's card_html draws it.
-export function cardOf(it, kind) {
+export function cardOf(it, kind, setup = false) {
   const aux = kind === "aux";
   // The source itself is the card's source line now (in plain words); a counterparty role stays a tag. An aux
   // name's status is the chip beside its name (itemCard) when it is not Public.
   // A covered fund's holding key (holdings.js) reads Holding, not Partner.
   const badges = aux ? [] : it.role ? [it.role && holdingKeyOf(it.source_key, it.grade_ticker || it.ticker) ? "Holding" : sourceBadge(it.source_key, it.role)] : [];
-  if (!it.band) badges.push("grading…");
+  if (!it.band) badges.push(setup ? "not graded yet" : "grading…");
   if (it.raised) badges.push("Raised by you");
   else if (it.owner_pick) badges.push("Your pick");
   if (isNum(it.lifted) && it.lifted > 0) badges.push(`Lifted by your tuning +${it.lifted}`);
@@ -284,6 +284,7 @@ function feedView(key) {
     }
     // Next up (fail-open inside: a failed read leaves that part out).
     const nu = await loadNextUp(vctx, page.kind).catch(() => null);
+    if (nu && vctx.setup) nu.setup = true; // a copy that is not ready reads no notices
     const look = vctx.look === true;
     const strip = nu ? (look ? nextUpParts : nextUpStrip)(nu, { now }) : null;
     const band = await earningsBand(vctx, { pipeline: page.kind });
@@ -299,7 +300,7 @@ function feedView(key) {
     // Duplicates shown on their own come outside the feed's limit: only the other cards say whether a full page came back.
     const fetched = items.filter((it) => !it?.dup_check).length;
     const cards = grouped(items, st.mode, now, (it) => {
-      const c = cardOf(it, page.kind);
+      const c = cardOf(it, page.kind, vctx.setup === "list");
       const copies = dupsBlock(it, page.kind, now);
       const options = { kind: page.kind, now, extra: c.extra, returnTo, grade: ctx.grade, remove: vctx.remove === true };
       return look ? cardFor(true)(c.row, { ...options, copies }) : html`${itemCard(c.row, options)}${copies}`;
@@ -313,7 +314,7 @@ function feedView(key) {
       ? html`<p class="pager"><a class="loadmore" href="${hrefOf(page.path, { ...st, limit: st.limit + PAGE_SIZE })}">Load more</a></p>`
       : fetched >= st.limit && older ? html`<p><a class="loadmore" href="${hrefOf(page.path, { mode: "latest", limit: PAGE_SIZE, wide: "low", before: next })}">Older</a></p>` : "";
     const empty = st.wide === "low" && data.wide === "low" ? html`<p class="empty">No low-relevance wide-net articles.</p>`
-      : html`<p class="empty">Nothing here yet. The grader routine runs hourly; ungraded items show in Latest.</p>`;
+      : vctx.setup ? html`<p class="empty">Nothing here yet.</p>` : html`<p class="empty">Nothing here yet. The grader routine runs hourly; ungraded items show in Latest.</p>`;
     // The newer look: how many cards this list holds, only while the whole list is on the page: fewer cards came back than
     // were asked for. Never on the wide net's view, which is not the list the button names. The other list's number is not
     // known here, and no statement is run for it.

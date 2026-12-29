@@ -74,6 +74,8 @@ const gradeBy = (r) => byFive(queued(r) + GRADE);
 const isLate = (r, now) => now - queued(r) > LATE;
 const byWords = (due, now) => (now < due ? `normally by ${clock(due, now)}` : `it was due by ${clock(due, now)}, so it is a little late`);
 const RUNNING_LATE = "Grading is running late. Nothing is lost.";
+// A copy without its list (vctx.setup "list"): nothing is graded, so no time is named and nothing is late.
+const NOT_GRADING = "Saved. It is graded once your list is in.";
 function sentWhen(r, now) {
   const at = Date.parse(r.created_at), days = Math.round((Date.parse(etParts(now).date) - Date.parse(etParts(at).date)) / (24 * HOUR));
   return days < 1 ? `Sent ${clock(at, now)}.` : days === 1 ? "Sent yesterday." : `Sent ${days} days ago.`;
@@ -97,7 +99,7 @@ function standing(r) {
 const youWords = (r) => (isNum(r.want_score) ? `, you ${r.want_score}` : "");
 
 // One request as a list row: [status, detail, needs the analyst].
-function rowWords(r, now) {
+function rowWords(r, now, setup = false) {
   const sent = sentWhen(r, now);
   switch (standing(r)) {
     case "review": return [r.state === "done" ? "Done" : r.state === "working" ? "In review" : "Queued", sent];
@@ -106,16 +108,16 @@ function rowWords(r, now) {
     case "reading": return ["Reading", `${sent} Saved. Still reading it.`];
     case "stuck": return ["Not graded", `${sent} Open it to see why.`, true];
     case "graded": return ["Graded", `${sent} ${isNum(r.score) ? `Zenith ${r.score}${youWords(r)}.` : "Zenith already had this news."}`];
-    case "waiting": return ["Waiting", `${sent} ${isLate(r, now) ? RUNNING_LATE : `${isNum(r.score) ? "New grade" : "Grade"}: ${byWords(gradeBy(r), now)}.`}`];
+    case "waiting": return ["Waiting", `${sent} ${setup ? NOT_GRADING : isLate(r, now) ? RUNNING_LATE : `${isNum(r.score) ? "New grade" : "Grade"}: ${byWords(gradeBy(r), now)}.`}`];
     case "moving": return ["Moving", `${sent} It is about a company you cover.`];
     case "left": return ["Left out", `${sent} Zenith left it out: ${reasonOf(r.item_reason)[0]}.`];
     default: return ["Not collected", sent];
   }
 }
-function requestList(title, rows, now) {
+function requestList(title, rows, now, setup = false) {
   if (!rows?.length) return "";
   return html`<h2>${title}</h2><ul class="reqs">${rows.map((r) => {
-    const [status, detail, me] = rowWords(r, now);
+    const [status, detail, me] = rowWords(r, now, setup);
     return html`<li><a href="${here(r.id)}"><span class="no">${r.number}</span><span class="t">${r.title || decoded(r.item_title) || (hostOf(r.url) ? `A page on ${hostOf(r.url)}` : firstLine(r.input))}</span><span class="s${me ? " me" : ""}">${status}</span><span class="d">${detail}</span></a></li>`;
   })}</ul>`;
 }
@@ -225,7 +227,7 @@ function articleLine(cur, vctx, b) {
   } else if (at === "waiting") {
     if (regrade) words.push(html`<b class="z">Zenith ${r.score}</b>${mine ? html`, <b class="y">you ${r.want_score}</b>` : ""} until the new grade is in. `);
     else if (mine) words.push(html`<b class="y">You said ${r.want_score}.</b> `);
-    words.push(isLate(r, now) ? RUNNING_LATE : html`${regrade ? "New grade" : "Zenith’s grade"}: ${byWords(gradeBy(r), now)}.`);
+    words.push(vctx.setup === "list" ? NOT_GRADING : isLate(r, now) ? RUNNING_LATE : html`${regrade ? "New grade" : "Zenith’s grade"}: ${byWords(gradeBy(r), now)}.`);
     if (headlineOnly(r)) words.push(" Zenith has only its headline.");
   } else if (at === "stuck") words.push(html`<b>Not graded.</b> ${stuckWords(cur.stuck)}`);
   else if (at === "moving") words.push(reasonOf("covered")[1]);
@@ -307,9 +309,10 @@ function searchLines(cur, vctx, b) {
   if (on.length) return html`${on.map((x) => followed(x, now, b, on.length === 1))}`;
   if (state === "waiting") return line("Source", "The places with similar news cannot be read just now. The search goes on by itself.");
   const from = Date.parse(s?.made_at ?? r.created_at), due = byFive(Math.max(from, standing(r) === "waiting" ? queued(r) : 0) + GRADE + AFTER), last = byFive(from + 6 * HOUR);
-  const when = now < due ? `Looking now, normally by ${clock(due, now)}.` : now < last ? `Still looking. It starts by ${clock(last, now)} either way.` : "Still looking. Nothing is lost.";
+  const setup = vctx.setup === "list"; // no grading session chooses yet
+  const when = setup ? "It is chosen once your list is in." : now < due ? `Looking now, normally by ${clock(due, now)}.` : now < last ? `Still looking. It starts by ${clock(last, now)} either way.` : "Still looking. Nothing is lost.";
   const counts = s ? countsFrom(s) : r.created_at;
-  return html`${line("Source", `${when} It counts from ${clock(Date.parse(counts), now)}, when ${s && counts !== s.created_at ? "this search began" : "you pressed Send"}.`)}${line("Words", now < due ? `Chosen with the source, normally by ${clock(due, now)}.` : "Chosen with the source.")}`;
+  return html`${line("Source", `${when} It counts from ${clock(Date.parse(counts), now)}, when ${s && counts !== s.created_at ? "this search began" : "you pressed Send"}.`)}${line("Words", !setup && now < due ? `Chosen with the source, normally by ${clock(due, now)}.` : "Chosen with the source.")}`;
 }
 
 // What became of the grade and the reasons (ask-learned.js): the sentence for each code. shown: the grader is shown examples
@@ -323,7 +326,7 @@ function ruleWords(k, shown) {
   if (k?.state === "on") return html` Your rule: “${k.text}”${shown ? "" : `. It is saved, but ${unread}`}`;
   return k && !k.tap ? html` The rule “${k.text}” is ${k.state === "off" ? "switched off" : "withdrawn"}, ${GONE[k.why] ?? "because your grade and Zenith’s no longer differ that way"}.` : "";
 }
-function learnedWords(cur, now) {
+function learnedWords(cur, now, setup = false) {
   const r = cur.request, l = cur.learned, shown = cur.examples, you = r.want_score, had = l.copy ? `Zenith already had this news, graded ${l.score}. ` : "";
   switch (l.code) {
     case "none": return "You gave no grade and no reason, so there is nothing to learn from yet.";
@@ -331,7 +334,7 @@ function learnedWords(cur, now) {
     case "later": return l.trial ? "Saved. Your grader starts using it when your grade-number trial is over." : "Saved. Zenith’s grader does not use it yet.";
     case "off": return "Not used yet.";
     case "newer": return `${l.by} is about the same article and newer, so the grade there counts.`;
-    case "wait": return standing(r) === "waiting" && now < gradeBy(r) + AFTER ? `Normally by ${clock(gradeBy(r) + AFTER, now)}.` : "After Zenith’s grade.";
+    case "wait": return !setup && standing(r) === "waiting" && now < gradeBy(r) + AFTER ? `Normally by ${clock(gradeBy(r) + AFTER, now)}.` : "After Zenith’s grade.";
     case "no_score": return `${shown ? "Kept as an example." : "Saved, but not used."} Zenith has no grade to compare it with.`;
     case "old": return `${shown ? "Kept as an example only" : "Saved, but not used"}, because the article was over three weeks old.`;
     case "headline": return cur.readsTexts ? `${shown ? "Kept as an example" : "Saved, but not used yet"}. Paste the text and it counts as a correction.` : `${shown ? "Kept as an example" : "Saved, but not used"}, because Zenith’s grader read only the headline.`;
@@ -428,7 +431,7 @@ ${changeForm(r.id, "add_to", html`${first.map((k) => box(k, v, words))}<details$
   const soon = mode === "soon" && r.keep_finding ? html`<p class="hint">${cur.noise ? "Saved. With a grade under 40, Zenith will not look for more like it." : "Saved. Finding similar news starts in a few days, and this request is included."}</p>` : "";
   const rule = cur.rule?.state, live = cur.search?.state === "live";
   const shown = examplesOn(vctx.env);
-  const learned = line("Learned", html`${learnedWords({ ...cur, readsTexts: vctx.readsTexts, examples: shown }, now)}${ruleWords(cur.rule, shown)}`, [rule === "draft" ? b.on("keep_rule", "Keep") : "", rule === "draft" ? b.on("rule_off", "No thanks") : rule === "on" ? b.on("rule_off", "Forget this rule") : "", isNum(r.want_score) ? b.forget : ""]);
+  const learned = line("Learned", html`${learnedWords({ ...cur, readsTexts: vctx.readsTexts, examples: shown }, now, vctx.setup === "list")}${ruleWords(cur.rule, shown)}`, [rule === "draft" ? b.on("keep_rule", "Keep") : "", rule === "draft" ? b.on("rule_off", "No thanks") : rule === "on" ? b.on("rule_off", "Forget this rule") : "", isNum(r.want_score) ? b.forget : ""]);
   return html`${sent}${answer(first || its, text, match ? html`<div class="btns">${b.not_same}</div>` : "")}${card}
 <div class="panel"><ul class="lines">${articleLine(cur, vctx, b)}${mode === "on" || live ? searchLines(cur, vctx, b) : ""}${learned}</ul></div>${soon}${asOf(r, now)}
 ${buttons(b.another, added(r) ? b.company : "", added(r) ? b.all : headlineOnly(r) || !vctx.readsTexts ? "" : b.text, live ? b.undo : b.cancel)}`;
@@ -441,8 +444,8 @@ const daysAgo = (ms, now) => Math.round((Date.parse(etParts(now).date) - Date.pa
 const shortDay = (ms, now) => { const n = daysAgo(ms, now), day = fmtDay(etParts(ms).date); return n < 1 ? "Today" : n < 7 ? day.split(" ")[0] : day.split(" ").slice(1).join(" "); };
 const titleOf = (r) => r.title || decoded(r.item_title) || (hostOf(r.url) ? `A page on ${hostOf(r.url)}` : firstLine(r.input));
 // One earlier message: its grades once it has one (Claude's or the reader's), else how it stands and what is said of that.
-function lookRow(r, now, open) {
-  const [status, detail, me] = rowWords(r, now), at = standing(r), sent = sentWhen(r, now), graded = isNum(r.score) && (at === "graded" || at === "waiting");
+function lookRow(r, now, open, setup = false) {
+  const [status, detail, me] = rowWords(r, now, setup), at = standing(r), sent = sentWhen(r, now), graded = isNum(r.score) && (at === "graded" || at === "waiting");
   const word = (at === "graded" || at === "waiting") && (graded || isNum(r.want_score)) ? null : at === "waiting" ? "Pending" : status;
   return { href: here(r.id), z: graded ? r.score : null, zone: graded ? zoneFor(Number(r.score)) : null, you: isNum(r.want_score) ? r.want_score : null, status: word, me,
     title: titleOf(r), detail: me || (at === "graded" && graded) ? "" : detail.replace(sent, "").trim(), day: shortDay(Date.parse(r.created_at), now), here: r.id === open };
@@ -458,7 +461,7 @@ function lookView({ vctx, cur, param, needsYou, recent, mine, find }) {
   return addPage({ needs: needsYou.map((r) => ({ href: here(r.id), what: standing(r) === "stuck" ? "Not graded" : "Add what is missing", title: titleOf(r) })), questions: html`${(mine ?? []).filter((s) => s.ask).map((s) => question(s, now))}`,
     day: cur ? `${daysAgo(sent, now) === 1 ? "Yesterday" : shortDay(sent, now)} ${clock(sent, sent)}` : "", talk, box,
     company: lookCompany({ action: ASK_PATH, max: ASK_MAX.input, when: `${companyWhen(env)}${find ? " To get more of something, send one article like it." : ""}`, typed: list ? form.body.input ?? "" : "", error: list ? said : "" }),
-    sources: mine?.length ? html`<section class="sources">${mySources(mine, now)}</section>` : "", rows: rows.map((r) => lookRow(r, now, cur?.request.id)) });
+    sources: mine?.length ? html`<section class="sources">${mySources(mine, now)}</section>` : "", rows: rows.map((r) => lookRow(r, now, cur?.request.id, vctx.setup === "list")) });
 }
 
 export async function askView(vctx) {
@@ -470,7 +473,7 @@ export async function askView(vctx) {
   const find = extendMode(vctx.env) !== "off";
   const done = (body, status = 200) => ({ title: "Add news", active: "ask", body: html`<div class="ask">${form ? answer("Not saved.", form.error) : ""}${body}</div>`, status: form?.status ?? status });
   if (vctx.look) return { title: "Add news", active: "ask", body: lookView({ vctx, cur, param, needsYou, recent, mine, find }), status: form?.status ?? (param && !cur ? 404 : 200) };
-  const lists = html`${listForm(find, vctx.env)}${mySources(mine, vctx.now)}${requestList("Your requests", recent, vctx.now)}`, waiting = html`${(mine ?? []).filter((s) => s.ask).map((s) => question(s, vctx.now))}${requestList("Needs you", needsYou, vctx.now)}`;
+  const lists = html`${listForm(find, vctx.env)}${mySources(mine, vctx.now)}${requestList("Your requests", recent, vctx.now, vctx.setup === "list")}`, waiting = html`${(mine ?? []).filter((s) => s.ask).map((s) => question(s, vctx.now))}${requestList("Needs you", needsYou, vctx.now, vctx.setup === "list")}`;
   if (param && !cur) return done(html`${answer("No such request.", "Send the article again.")}${sendForm(vctx)}${waiting}${lists}`, 404);
   if (cur) return done(current(cur, { ...vctx, readsTexts: textsOn(vctx.env) }));
   // After a refusal the form stands first, with what was typed.

@@ -381,7 +381,21 @@ export const ALERTS_STYLE = `.alerts .btns{margin:12px 0 4px}.al-list{list-style
 // The settings script: this device's subscription lives in the browser, so the page asks the server for its choices
 // (POST /p/api/push/state) and each toggle posts /p/api/push/prefs, reverting on a refusal. XMLHttpRequest, JSON bodies,
 // same origin only; text is set with textContent only.
-export const ALERTS_SCRIPT = `
+// gate: behind the sign-in gate, where one address holds more than one Zenith, each with its own sending key. A browser has
+// one subscription an address, so one made for another Zenith is named and left alone: registered here, no alert would reach
+// it, and it would no longer be the other's. Only the newer look has it (portal-look.js); the older page keeps its bytes.
+const FOREIGN = `
+  var theirs = null;
+  var foreign = function (sub) {
+    var k = sub && sub.options && sub.options.applicationServerKey;
+    if (!k) return false;
+    var a = new Uint8Array(k), b = keyBytes(root.dataset.key);
+    if (a.length === b.length && a.every(function (x, i) { return x === b[i]; })) return false;
+    theirs = sub; endpoint = null; show(defaults, false);
+    say("Alerts in this browser are on for another Zenith, and a browser can have only one. Turn off ends them there.");
+    return true;
+  };`;
+const alertsScript = (gate) => `
 (function () {
   var root = document.querySelector("[data-push-settings]");
   if (!root) return;
@@ -413,7 +427,7 @@ export const ALERTS_SCRIPT = `
       x.send(JSON.stringify(body));
     });
   };
-  var why = function (res) { return res.body.error || (res.status ? "HTTP " + res.status : "no connection"); };
+  var why = function (res) { return res.body.error || (res.status ? "HTTP " + res.status : "no connection"); };${gate ? FOREIGN : ""}
   var current = function () {
     return navigator.serviceWorker.getRegistration("/p/").then(function (reg) { return reg ? reg.pushManager.getSubscription() : null; });
   };
@@ -424,7 +438,8 @@ export const ALERTS_SCRIPT = `
   };
   var load = function () {
     return current().then(function (sub) {
-      if (!sub) { endpoint = null; show(defaults, false); say("Alerts are off for this device."); return null; }
+      if (!sub) { endpoint = null; show(defaults, false); say("Alerts are off for this device."); return null; }${gate ? `
+      if (foreign(sub)) return null;` : ""}
       endpoint = sub.endpoint;
       return post("/p/api/push/state", { endpoint: endpoint }).then(function (res) {
         if (res.status !== 200) { show(defaults, false); say("Could not read this device's choices: " + why(res)); return null; }
@@ -434,7 +449,8 @@ export const ALERTS_SCRIPT = `
     });
   };
   var actions = {
-    on: function () {
+    on: function () {${gate ? `
+      if (theirs) return foreign(theirs);` : ""}
       return Notification.requestPermission().then(function (p) {
         if (p !== "granted") { say("Notifications are not allowed for Zenith on this device."); return null; }
         return navigator.serviceWorker.register("/s/sw.js", { scope: "/p/" }).then(function () { return navigator.serviceWorker.ready; })
@@ -446,7 +462,8 @@ export const ALERTS_SCRIPT = `
     test: function () {
       return post("/p/api/push/test", {}).then(function (res) { say(res.status === 202 ? "A test is on its way." : "No test sent: " + why(res)); });
     },
-    off: function () {
+    off: function () {${gate ? `
+      theirs = null;` : ""}
       return current().then(function (sub) {
         endpoint = null;
         show(defaults, false);
@@ -481,6 +498,7 @@ export const ALERTS_SCRIPT = `
   say("Checking this device...");
   load().catch(function () { show(defaults, false); say("Could not check this device."); });
 })();`;
+export const ALERTS_SCRIPT = alertsScript(false), ALERTS_GATE_SCRIPT = alertsScript(true);
 
 // LABEL_REMOVE (label-remove.js): the Remove label control's style and script, appended only on the views portal.js
 // lists in REMOVE_VIEWS while the switch is on (page({ remove: true })). The control itself is a native form inside

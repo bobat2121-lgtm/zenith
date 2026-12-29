@@ -187,17 +187,25 @@ const replacedOwn = async (env, actor, endpoint) => {
   return r && r.actor === actor && (r.revoked_at === null || r.revoked_why === "gone_404" || r.revoked_why === "gone_410") ? r : null;
 };
 
+// The same browser after its address moved behind the sign-in gate, or back: the row was made as 'user:owner' and the person
+// is now a store user (portal-gate.js), or the other way. It keeps its row and its choices, so it never gets an alert twice.
+// Only with the subscription's own keys, which only that browser holds, and never from one store user to another.
+const changedDoor = (row, actor, keys) => row.p256dh === keys.p256dh && row.auth === keys.auth
+  && ((row.actor === "user:owner" && actor.startsWith("user:usr_")) || (row.actor.startsWith("user:usr_") && actor === "user:owner"));
+
 async function subscribe(env, whoOf, actor, body, now) {
   const allowed = allowedEndpoint(body.endpoint);
   if (!allowed) return jsonR({ error: "endpoint is not on a known push service" }, 400);
   const keys = await subscriptionKeys(body.keys);
   if (keys.error) return jsonR({ error: keys.error }, 400);
   const t = iso(now);
-  const found = await env.DB.prepare("SELECT id, actor, revoked_at FROM push_subs WHERE endpoint = ?").bind(body.endpoint).first();
+  const found = await env.DB.prepare("SELECT id, actor, revoked_at, p256dh, auth FROM push_subs WHERE endpoint = ?").bind(body.endpoint).first();
   let id;
+  const moved = Boolean(found) && found.actor !== actor && changedDoor(found, actor, keys);
   if (found) {
-    if (found.actor !== actor) return jsonR({ error: "this subscription belongs to another sign-in" }, 409);
+    if (found.actor !== actor && !moved) return jsonR({ error: "this subscription belongs to another sign-in" }, 409);
     id = found.id;
+    if (moved) await env.DB.prepare("UPDATE push_subs SET actor = ? WHERE id = ? AND actor = ?").bind(actor, id, found.actor).run();
     await env.DB.prepare(`UPDATE push_subs SET p256dh = ?, auth = ?, platform = ?, revoked_at = NULL, revoked_why = NULL, fail_count = 0
       WHERE id = ?`).bind(keys.p256dh, keys.auth, allowed.platform, id).run();
   } else {
@@ -225,7 +233,7 @@ async function subscribe(env, whoOf, actor, body, now) {
   }
   const who = await whoOf();
   await audit(env.DB, who, { action: "push_subscribe", target_kind: "push_sub", target_id: String(id),
-    after: { platform: allowed.platform, ...(old ? { replaced: true } : {}) } });
+    after: { platform: allowed.platform, ...(old ? { replaced: true } : {}), ...(moved ? { moved: true } : {}) } });
   return jsonR({ subscribed: true, platform: allowed.platform, prefs: prefsBooleans(prefsOf(await prefRows(env, id), env), env) }, found ? 200 : 201);
 }
 
