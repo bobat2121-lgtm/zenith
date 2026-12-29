@@ -127,3 +127,37 @@ test("alerts page: the settings script posts only state, prefs, subscribe, test 
   assert.doesNotMatch(ALERTS_SCRIPT, /https?:\/\//);
   assert.match(ALERTS_SCRIPT, /register\("\/s\/sw\.js", \{ scope: "\/p\/" \}\)/);
 });
+
+// The settings script in a made-up browser: what it says and what it asks the server. had: the browser's subscription.
+async function runAlerts(script, { key, had = null, tap = null }) {
+  const posts = [], el = (more = {}) => ({ textContent: "", hidden: true, dataset: {}, ...more });
+  const status = el(), sub = had && { endpoint: "https://fcm.googleapis.com/fcm/send/made-up", options: { applicationServerKey: had }, toJSON: () => ({}), unsubscribe: async () => { posts.push("browser unsubscribe"); return true; } };
+  const on = {}, root = { dataset: { key, defaults: "{}" }, querySelector: () => status, querySelectorAll: () => [], addEventListener: (n, f) => { on[n] = f; } };
+  const reg = { pushManager: { getSubscription: async () => sub, subscribe: async () => { posts.push("browser subscribe"); return sub ?? { endpoint: "https://fcm.googleapis.com/fcm/send/new", toJSON: () => ({}) }; } } };
+  class XHR { open(_m, path) { this.path = path; } setRequestHeader() {} send() { posts.push(this.path); this.status = 200; this.responseText = JSON.stringify(this.path.endsWith("state") ? { subscribed: true, prefs: {} } : { prefs: {} }); setImmediate(() => this.onload()); } }
+  const w = { PushManager: 1, Notification: { requestPermission: async () => "granted" } }, nav = { userAgent: "x", serviceWorker: { getRegistration: async () => reg, register: async () => reg, ready: Promise.resolve(reg) } };
+  const rest = async () => { for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r)); };
+  new Function("document", "navigator", "window", "Notification", "XMLHttpRequest", "atob", script)({ querySelector: () => root }, nav, w, w.Notification, XHR, atob);
+  await rest();
+  if (tap) { const b = { dataset: { push: tap }, disabled: false }; on.click({ target: { closest: () => b } }); await rest(); }
+  return { said: status.textContent, posts };
+}
+test("behind the gate a browser whose alerts belong to another Zenith is left alone; its own work as ever, and the old door's script is the same", async () => {
+  const { ALERTS_SCRIPT, ALERTS_GATE_SCRIPT } = await import("../worker/src/portal-shell.js");
+  const mine = new Uint8Array(65).fill(7), theirs = new Uint8Array(65).fill(9), key = Buffer.from(mine).toString("base64url");
+  const other = /^Alerts in this browser are on for another Zenith, and a browser can have only one\. Turn off ends them there\.$/;
+  const seen = await runAlerts(ALERTS_GATE_SCRIPT, { key, had: theirs.buffer });
+  assert.match(seen.said, other);
+  assert.deepEqual(seen.posts, [], "nothing is asked of the server or the browser");
+  const on = await runAlerts(ALERTS_GATE_SCRIPT, { key, had: theirs.buffer, tap: "on" });
+  assert.match(on.said, other);
+  assert.deepEqual(on.posts, []);
+  assert.ok((await runAlerts(ALERTS_GATE_SCRIPT, { key, had: theirs.buffer, tap: "off" })).posts.includes("browser unsubscribe"));
+  for (const script of [ALERTS_SCRIPT, ALERTS_GATE_SCRIPT]) {
+    assert.deepEqual(await runAlerts(script, { key, had: mine.buffer }), { said: "Alerts are on for this device.", posts: ["/p/api/push/state"] });
+    assert.deepEqual(await runAlerts(script, { key }), { said: "Alerts are off for this device.", posts: [] });
+    assert.deepEqual((await runAlerts(script, { key, tap: "on" })).posts, ["browser subscribe", "/p/api/push/subscribe"]);
+  }
+  assert.doesNotMatch(ALERTS_SCRIPT, /another Zenith/);
+  assert.doesNotMatch(ALERTS_GATE_SCRIPT, /innerHTML|fetch\(|https?:\/\//);
+});

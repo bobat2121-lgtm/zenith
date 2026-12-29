@@ -90,7 +90,7 @@ export function cloud({ faults = {} } = {}) {
       return ok("started");
     },
     "triggers deploy": () => { c.triggers++; return ok(`  https://${c.versions.at(-1).worker}.example.workers.dev\n  schedule: * * * * *`); },
-    "rollback": (args) => { c.live = args[1]; return ok("rolled back"); },
+    "rollback": (args) => { c.lives[opt(args, "--name")] = args[1]; return ok("rolled back"); },
   };
   const nameOf = (args) => Object.keys(c.handlers).filter((h) => h === args.slice(0, h.split(" ").length).join(" ")).sort((a, b) => b.length - a.length)[0];
   c.run = (args, { cwd }) => {

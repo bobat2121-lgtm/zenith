@@ -96,6 +96,10 @@ const RECS_STYLE = ".al-recs{margin:0}.al-recs a{display:inline-flex;align-items
 // alertsView(vctx) -> { title, active, body }. vctx.pushReady (index.js) says whether the sending keys are complete.
 export async function alertsView(vctx) {
   if (vctx?.auth?.ok !== true) return { title: "Phone alerts", active: "alerts", status: 403, body: html`<p>Not signed in.</p>` };
+  // A support visit: a device belongs to the analyst, and "Turn off" would end the visitor's own alerts in this browser.
+  if (vctx.support === true) {
+    return { title: "Phone alerts", active: "alerts", body: html`<p>Alerts are turned on, turned off and chosen on the analyst’s own phone or browser. This visit cannot change them.</p>` };
+  }
   const { env, now, feeds } = vctx;
   const est = await Promise.all(CATEGORIES.map((c) => estimate(feeds, c, now)));
   let ready = true;

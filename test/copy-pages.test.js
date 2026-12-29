@@ -195,6 +195,14 @@ test("smoke: a feed that refuses the copy, one that stopped, and a source the ru
   assert.equal(await why(), null);
 });
 
+test("smoke: a blank copy passes while the feed refuses it", async () => {
+  const b = await builtCopy("a99", { empty: true }), c = await running(b, { CONTACT_EMAIL: "ops@example.com", FEED_TOKEN: "not-the-copys-own-token-for-the-feed-00000" });
+  const wrong = async () => failed(await smoke({ worker: WORKERS.a99, origin: `https://${WORKERS.a99}.example.workers.dev`, secrets: FAKE_TOKENS, manifest: b.manifest, tickers: [], fetch: c.fetch }));
+  assert.deepEqual(await wrong(), ["feed"], "its cron has not run yet");
+  await c.tick(2);
+  assert.deepEqual(await wrong(), []);
+});
+
 test("smoke: a paused copy whose cron never ran, and early starts that are meant to be on", async () => {
   const c = await running(a00.b, { CONTACT_EMAIL: "ops@example.com" });
   const bad = async (over, env = {}) => (await smokeOf(withEnv(c, env), over)).results.filter((x) => !x.ok).map((x) => [x.name, x.why]);
@@ -245,14 +253,60 @@ test("smoke.mjs: prints checks and counts, never a token, and sends tokens over 
   for (const t of Object.values(FAKE_TOKENS)) assert.ok(!lines.join("\n").includes(t));
 });
 
-test("an empty copy starts: its ticks run, its pages open, and smoke knows it has no news", async () => {
+test("an empty copy that the feed knows: its ticks run, its pages open, and smoke passes", async () => {
   const c = await running(await builtCopy("a00", { empty: true }), { CONTACT_EMAIL: "ops@example.com" });
   const before = await smokeOf(c, { tickers: [] });
-  assert.deepEqual(before.results.filter((x) => !x.ok).map((x) => [x.name, x.why]), [["feed", "has never answered: run feed-admit.mjs, wait two minutes and run this again"]]);
+  assert.deepEqual(before.results.filter((x) => !x.ok).map((x) => [x.name, x.why]), [["feed", "the copy has not asked its feed yet: its cron can take 15 minutes to start"]]);
   for (const offset of [1, 2]) {
     const { lines } = await c.tick(offset);
     assert.deepEqual(lines.filter((l) => /failed|refused/.test(l) && !/brief section failed/.test(l)), []);
   }
   const r = await smokeOf(c, { tickers: [] });
   assert.deepEqual(r.results.filter((x) => !x.ok), []);
+});
+
+test("smoke: an empty copy passes while the feed refuses it, and fails when its cron, its feed or its pages are broken", async () => {
+  const c = await running(await builtCopy("a00", { empty: true }), { CONTACT_EMAIL: "ops@example.com", FEED_TOKEN: "not-the-copys-own-token-for-the-feed-00000" });
+  const bad = async (over = {}, env = {}) => (await smokeOf(withEnv(c, env), { tickers: [], ...over })).results.filter((x) => !x.ok).map((x) => [x.name, x.why]);
+  await c.tick(2);
+  assert.deepEqual(await bad(), []);
+  const r = await smokeOf(c, { tickers: [] });
+  assert.match(r.results.find((x) => x.name === "feed").note, /^refuses this empty copy, as it does every copy that is not admitted\. A wrong FEED_TOKEN looks the same/);
+  assert.deepEqual((await bad({ now: () => Date.now() + 6 * MIN })).map(([n]) => n), ["feed"], "a cron that stopped");
+  for (const word of ["no_feed", "no_token", "timeout", "bad_answer", "feed_error"]) {
+    c.dbs.NEWS.exec(`UPDATE mirror_meta SET value = '${new Date().toISOString()} ${word}' WHERE key = 'feed_last_error'`);
+    const [[name, why], ...more] = await bad();
+    assert.deepEqual([name, more], ["feed", []], word);
+    assert.ok(why.startsWith("the empty copy did not reach its feed") && why.includes(word), why);
+  }
+  await c.tick(2);
+  assert.deepEqual((await bad({}, { PUSH_ENABLED: "" })).map(([n]) => n), ["phone alerts"]);
+  assert.deepEqual((await bad({}, { CONTACT_EMAIL: "" })).map(([n]) => n), ["SEC text"]);
+  assert.ok((await bad({}, { PORTAL_MODE: "off" })).some(([n]) => n === "page /p/today"));
+  assert.ok((await bad({ manifest: { ...c.b.manifest, rubric_version: "r-000000000000" } })).some(([n]) => n === "health"), "a filled build is meant to run, and an empty one does");
+  // Pages that do not say what the copy is, and a filled copy whose pages say it.
+  const other = (from, to) => ({ ...c, fetch: async (url, init) => { const res = await c.fetch(url, init); return res.headers.get("content-type")?.includes("text/html") ? new Response((await res.text()).replaceAll(from, to), res) : res; } });
+  const silent = (await smokeOf(other('data-setup="list"', ""), { tickers: [] })).results.filter((x) => !x.ok);
+  assert.deepEqual(silent.map((x) => [x.name, x.why]), ["/p/today", "/p/c", "/p/aux", "/p/coverage"].map((p) => [`page ${p}`, "does not say that this Zenith is being set up"]));
+  const says = await smokeOf({ ...a00, fetch: async (url, init) => { const res = await a00.fetch(url, init); return res.headers.get("content-type")?.includes("text/html") ? new Response((await res.text()).replace("</h1>", '</h1><p data-setup="list">'), res) : res; } });
+  assert.ok(says.results.find((x) => x.name === "page /p/today").why.includes("says that its list is not in"));
+});
+
+test("smoke: a copy whose own address sends its pages on, or closes them", async () => {
+  const to = "https://zenith.example.com", ok = { CONTACT_EMAIL: "ops@example.com", ZENITH_PUBLIC_URL: to };
+  const at = async (PORTAL_PUBLIC, moved, env = {}) => (await smokeOf(withEnv(a00, { ...ok, PORTAL_PUBLIC, ...env }), { moved, now: () => Date.parse(a00.dbs.NEWS.rows("SELECT value FROM mirror_meta WHERE key = 'feed_last_ok_at'")[0].value) + MIN })).results;
+  const why = (rs) => rs.filter((x) => !x.ok).map((x) => [x.name, x.why]);
+  const redirect = await at("redirect", { mode: "redirect", to: `${to}/` });
+  assert.deepEqual(why(redirect), []);
+  assert.ok(!redirect.some((x) => x.name === "sign-in" || x.name.startsWith("page ")), "its pages need a sign-in at the gate's address");
+  assert.deepEqual(why(await at("off", { mode: "off" })), []);
+  assert.deepEqual(why(await at("on", { mode: "redirect", to })), [["old address", "PORTAL_PUBLIC is redirect, and /p/today gave 303"]]);
+  assert.deepEqual(why(await at("redirect", { mode: "redirect", to: "https://other.example.com" })), [["old address", "PORTAL_PUBLIC is redirect, and /p/today goes to another address than ZENITH_PUBLIC_URL"]]);
+  assert.deepEqual(why(await at("redirect", { mode: "redirect", to }, { ZENITH_PUBLIC_URL: "" })), [["old address", "PORTAL_PUBLIC is redirect, and /p/today gave 404"]]);
+  // From copy.json, by the script itself.
+  editJson(join(a00.b.folder, "copy.json"), (c) => { c.switches.PORTAL_PUBLIC = "redirect"; c.switches.ZENITH_PUBLIC_URL = to; });
+  writeFileSync(join(a00.b.folder, "secrets.local.json"), JSON.stringify(FAKE_TOKENS));
+  const lines = [];
+  await smokeMain(["--copy=a00", `--folder=${a00.b.folder}`, `--url=${ORIGIN}`], { log: (l) => lines.push(l), fetch: withEnv(a00, { ...ok, PORTAL_PUBLIC: "redirect" }).fetch });
+  assert.ok(lines.some((l) => l.startsWith("pass  old address: sends its pages to the gate's address")), lines.join("\n"));
 });

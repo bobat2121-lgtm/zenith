@@ -315,3 +315,13 @@ test("deliveryTick runs each part and keeps going when one fails", async () => {
   assert.match(broken.lead.error, /db down/);
   assert.match(broken.heartbeat.error, /db down/);
 });
+
+test("label links: the phone page, or the item's portal page once the sign-in gate answers at ZENITH_PUBLIC_URL", async () => {
+  const { labelLink, linkBase } = await import("../worker/src/brief.js");
+  const to = (env) => { const { publicUrl, gated } = linkBase(env); return labelLink(publicUrl, 7, gated); };
+  const ZENITH_PUBLIC_URL = "https://zenith.example.com";
+  for (const PORTAL_PUBLIC of [undefined, "", "on", "yes"]) assert.equal(to({ ZENITH_PUBLIC_URL, PORTAL_PUBLIC }), "<https://zenith.example.com/m#i7>");
+  for (const PORTAL_PUBLIC of ["redirect", "off", " redirect "]) assert.equal(to({ ZENITH_PUBLIC_URL, PORTAL_PUBLIC }), "<https://zenith.example.com/p/item?kind=coverage&id=7>");
+  assert.equal(to({ PORTAL_PUBLIC: "redirect" }), "");
+  assert.equal(to({ ZENITH_PUBLIC_URL: "http://zenith.example.com" }), "");
+});

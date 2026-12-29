@@ -5,6 +5,10 @@
 // answered as this copy (else it stops there), and prints one line a check and the counts, never a token. Only its
 // sign-in is a POST that can succeed (the portal counts its page views, as for anyone). The exit code is 1 when a check
 // fails. Of a copy that is paused (copy.json) it wants the opposite in one place: the feed must refuse it.
+// Of an empty copy (create.mjs --empty: no rubric, no list) it wants that the feed was asked and refuses it or answers, and
+// that each page says that the Zenith is being set up; of any other copy, that no page says so.
+// Of a copy whose own address sends its pages on, or closes them (PORTAL_PUBLIC in copy.json), it checks exactly that: its
+// pages then need a sign-in at the gate's address, which this script does not have.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { REPO, Stop, openCopy, parseArgs, runScript, workerName } from "./common.mjs";
@@ -48,8 +52,9 @@ export function isOwnAddress(origin, worker) {
 const agoText = (ms) => (ms < 2 * 3_600_000 ? `${Math.max(0, Math.round(ms / 60_000))} minutes ago` : `${Math.round(ms / 3_600_000)} hours ago`);
 
 // -> { passed, failed, results: [{ name, ok, why, note }] }. note: what a passed check leaves for a person to judge.
-// paused: copy.json's. early: the grader's early starts are meant to be on (GRADER_FIRE).
-export async function smoke({ worker, origin, secrets, manifest, tickers, paused = false, early = false, fetch, now = Date.now }) {
+// paused: copy.json's. moved: { mode, to }, its PORTAL_PUBLIC (redirect | off) and ZENITH_PUBLIC_URL, or null. early: the grader's early starts are meant to be on (GRADER_FIRE).
+export async function smoke({ worker, origin, secrets, manifest, tickers, paused = false, moved = null, early = false, fetch, now = Date.now }) {
+  const empty = manifest.rubric_version === "none";
   const results = [];
   const get = (path, token, init = {}) => fetch(`${origin}${path}`, { redirect: "manual", signal: AbortSignal.timeout(TIMEOUT_MS), ...init,
     headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), ...init.headers } });
@@ -103,6 +108,13 @@ export async function smoke({ worker, origin, secrets, manifest, tickers, paused
       if (f.feed_last_ok_at) return "the feed answers a copy that is paused: news reaches it";
       return / refused$/.test(f.feed_last_error ?? "") ? null : "the copy has not asked its feed yet: its cron can take 15 minutes to start";
     }
+    if (empty) {
+      const fresh = (iso) => now() - (Date.parse(iso ?? "") || 0) < FEED_FRESH_MS;
+      if (fresh(f.feed_last_ok_at)) return null;
+      const [, at, word] = /^(\S+) (.+)$/.exec(f.feed_last_error ?? "") ?? [];
+      if (word === "refused" && fresh(at)) return { note: "refuses this empty copy, as it does every copy that is not admitted. A wrong FEED_TOKEN looks the same: this says nothing of the token, and only a run after feed-admit.mjs does" };
+      return at ? `the empty copy did not reach its feed (last error: ${f.feed_last_error})` : "the copy has not asked its feed yet: its cron can take 15 minutes to start";
+    }
     const error = f.feed_last_error ? ` (last error: ${f.feed_last_error})` : "";
     const last = Date.parse(f.feed_last_ok_at ?? "");
     const age = Number.isFinite(last) ? (now() - last < FEED_FRESH_MS ? "" : `last answered ${agoText(now() - last)}${error}`)
@@ -119,6 +131,17 @@ export async function smoke({ worker, origin, secrets, manifest, tickers, paused
     return g?.mode !== "on" ? "off: GRADER_FIRE is not on" : g.secrets === "set" ? null : "GRADER_FIRE_URL or GRADER_FIRE_TOKEN is missing or wrong";
   });
 
+  if (moved) {
+    await check("old address", async () => {
+      const page = await get("/p/today"), sent = await get("/p/login", null, { method: "POST", headers: { origin, "content-type": "application/x-www-form-urlencoded" }, body: "code=" });
+      if (moved.mode === "off") return page.status === 404 && sent.status === 404 ? null : `PORTAL_PUBLIC is off, and /p/today gave ${page.status}`;
+      const to = page.headers.get("location"), want = `${String(moved.to ?? "").replace(/\/+$/, "")}/p/today`;
+      if (page.status !== 308 || to !== want) return `PORTAL_PUBLIC is redirect, and /p/today ${page.status === 308 ? "goes to another address than ZENITH_PUBLIC_URL" : `gave ${page.status}`}`;
+      return sent.status === 403 ? { note: "sends its pages to the gate's address: sign in there and look" } : `a sign-in sent to the old address gave ${sent.status}, not 403`;
+    });
+    return done();
+  }
+
   let cookie = null;
   await check("sign-in", async () => {
     const r = await get("/p/login", null, { method: "POST", headers: { origin, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ token: APP_TOKEN }).toString() });
@@ -131,12 +154,16 @@ export async function smoke({ worker, origin, secrets, manifest, tickers, paused
       if (!cookie) return "not signed in";
       const r = await get(path, null, { headers: { cookie } });
       const html = await r.text();
-      return r.status === 200 ? pageProblems(html, tickers, main).join("; ") : `gave ${r.status}`;
+      if (r.status !== 200) return `gave ${r.status}`;
+      const says = html.includes('data-setup="list"');
+      return [...pageProblems(html, tickers, main), empty && !says ? "does not say that this Zenith is being set up" : "",
+        !empty && says ? "says that its list is not in" : ""].filter(Boolean).join("; ");
     });
   }
   return done();
 }
 
+const movedOf = (s) => { const mode = String(s.PORTAL_PUBLIC ?? "").trim(); return mode === "redirect" || mode === "off" ? { mode, to: s.ZENITH_PUBLIC_URL } : null; };
 // smoke() of an opened copy, with what its folder holds.
 export async function smokeCopy({ copy, folder, config, sources }, io, { url = null } = {}) {
   const worker = workerName(config), origin = String(url ?? config.origin ?? "").replace(/\/+$/, "");
@@ -147,7 +174,7 @@ export async function smokeCopy({ copy, folder, config, sources }, io, { url = n
   if (TOKENS.some((t) => typeof secrets[t] !== "string")) throw new Stop("secrets.local.json does not hold the copy's six tokens (create.mjs adds a missing one)");
   const manifest = read(join("out", "manifest.json"));
   const tickers = manifest.rubric_version === "none" ? [] : [...new Set((sources ?? []).filter((r) => r.list === "covered").map((r) => r.ticker))].sort();
-  return smoke({ worker, origin, secrets, manifest, tickers, paused: Boolean(config.paused), early: config.switches.GRADER_FIRE === "on", fetch: io.fetch });
+  return smoke({ worker, origin, secrets, manifest, tickers, paused: Boolean(config.paused), moved: movedOf(config.switches), early: config.switches.GRADER_FIRE === "on", fetch: io.fetch });
 }
 function report({ passed, failed, results }, copy, log) {
   for (const r of results) log(`${r.ok ? "pass" : "FAIL"}  ${r.name}${r.why || r.note ? `: ${r.why || r.note}` : ""}`);

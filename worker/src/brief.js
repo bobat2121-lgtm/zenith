@@ -8,7 +8,7 @@
 //     GET /v1/calibration: analyst labels against the grades they were given on.
 // Crons fire at both candidate UTC times (EST and EDT); slotsAt() keeps only the
 // one that is the slot's ET wall time. The 5-minute tick retries missed slots.
-import { json, nowIso, HELD_SQL, movedOffSql } from "./lib.js";
+import { json, nowIso, HELD_SQL, movedOffSql, publicPortalSwitch } from "./lib.js";
 import { etParts, etToUtc, addDays, fmtEt, fmtAge, fmtDay, DAY_MS } from "./et.js";
 import { discordSendAll, escapeMd, clip, link, figures, bandName, splitMessages } from "./discord.js";
 import { CALENDAR, CALENDAR_VERSION } from "./calendar.generated.js";
@@ -234,12 +234,21 @@ function section(L, header, lines, empty) {
   L.push("", `${header}\n${body[0]}`, ...body.slice(1));
 }
 
-function labelUrl(publicUrl, itemId) {
+// The address of a post's label links: ZENITH_PUBLIC_URL, and whether the sign-in gate answers there (PORTAL_PUBLIC sends
+// the portal's own address on, or closes it). The gate serves no /m, so a link then opens the item's page in the portal.
+export const linkBase = (env) => ({ publicUrl: env.ZENITH_PUBLIC_URL || "", gated: publicPortalSwitch(env) !== "on" });
+// Link to the item on the phone page, or behind the gate on its portal page (labels are POST-only on both, so a link
+// preview cannot label anything).
+export function labelLink(publicUrl, itemId, gated = false) {
   if (!publicUrl) return "";
-  try { const u = new URL("/m", publicUrl); u.hash = `i${itemId}`; return u.protocol === "https:" ? `<${u}>` : ""; } catch { return ""; }
+  try {
+    const u = new URL(gated ? `/p/item?kind=coverage&id=${encodeURIComponent(itemId)}` : "/m", publicUrl);
+    if (!gated) u.hash = `i${itemId}`;
+    return u.protocol === "https:" ? `<${u}>` : "";
+  } catch { return ""; }
 }
 
-export function renderBrief(b, { publicUrl = "", now = Date.parse(b.generated_at) } = {}) {
+export function renderBrief(b, { publicUrl = "", gated = false, now = Date.parse(b.generated_at) } = {}) {
   const L = [];
   const name = b.kind === "brief_am" ? "morning brief" : b.kind === "brief_pm" ? "evening brief" : "brief";
   L.push(`**Zenith ${name} · ${fmtEt(Date.parse(b.to))}**`);
@@ -323,7 +332,7 @@ export function renderBrief(b, { publicUrl = "", now = Date.parse(b.generated_at
   L.push("", `**Health** · ${grader}; ${h.graded_in_window} grades in this window · ${nmText}`);
 
   section(L, "**Label these**", b.to_label.map((r) => {
-    const u = labelUrl(publicUrl, r.item_id);
+    const u = labelLink(publicUrl, r.item_id, gated);
     return `• item ${r.item_id} · **${r.ticker} ${r.score}** · ${escapeMd(clip(r.title, 130))} · _${r.why}_${u ? ` · ${u}` : ""}`;
   }), "Nothing unlabelled this week.");
   return splitMessages(L);
@@ -486,7 +495,7 @@ export async function runSlot(env, covered, slot, { now = Date.now(), fetchImpl 
       } else {
         windowFrom = await lastBriefEnd(db, now, { slotAt: slot.at ?? now });
         contents = renderBrief(await buildBrief(env, covered, { from: windowFrom, to: windowTo, now, kind: slot.kind }),
-          { publicUrl: env.ZENITH_PUBLIC_URL || "", now });
+          { ...linkBase(env), now });
       }
       await db.prepare("UPDATE reports SET contents=?, message_ids='[]', window_from=?, window_to=?, updated_at=? WHERE slot=?")
         .bind(JSON.stringify(contents), windowFrom, windowTo, nowIso(), slot.key).run();
@@ -551,7 +560,7 @@ export async function briefRoute(env, covered, url, addBriefLines = null) {
   const brief = await buildBrief(env, covered, { from, to: nowIso(now), now, kind: "brief", sections });
   if (addBriefLines) await addBriefLines(env, brief);
   // window: whether from came from ?since or from the last brief slot.
-  return json({ ...brief, window: isIso(since) ? "since" : "last_brief", text: renderBrief(brief, { publicUrl: env.ZENITH_PUBLIC_URL || "", now }) });
+  return json({ ...brief, window: isIso(since) ? "since" : "last_brief", text: renderBrief(brief, { ...linkBase(env), now }) });
 }
 
 // Covered tickers only: a dropped name's graded notice stays out.

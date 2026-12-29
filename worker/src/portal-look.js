@@ -10,7 +10,7 @@
 //   portal-look-add.js    Add news, Phone alerts, More and the foot that signs out
 // Each part has its style and its script text, so it can be built without touching this file.
 import { html, raw } from "./portal-html.js";
-import { page, headTags, eyebrowDate, HOME, ALERTS_LINK, EARN_LINK, ASK_LINK, PAGE_JS, REMOVE_SCRIPT, ALERTS_SCRIPT, ASK_SCRIPT } from "./portal-shell.js";
+import { page, headTags, eyebrowDate, HOME, ALERTS_LINK, EARN_LINK, ASK_LINK, PAGE_JS, REMOVE_SCRIPT, ALERTS_SCRIPT, ALERTS_GATE_SCRIPT, ASK_SCRIPT } from "./portal-shell.js";
 import { lookOn } from "./look-mode.js";
 import { MARK } from "./portal-icons.generated.js";
 import { BASE_STYLE, LOOK_BG } from "./portal-look-base.js";
@@ -88,6 +88,6 @@ ${foot}</div>${rail ? html`<aside class="rail" aria-label="Summary">${rail}</asi
 ${bare ? "" : html`<nav class="tabs" aria-label="Sections">${places.map(([key, label, href]) =>
     html`<a href="${href}"${key === active ? html` aria-current="page"` : ""}>${ICON[key]}${label}</a>`)}${moreMenu({ links: more, active })}</nav>
 <div class="toast" role="status" aria-live="polite"><span class="msg"></span></div>`}
-<script nonce="${nonce}">${opening && !bare ? raw(SEEN_SCRIPT) : ""}${bare ? raw(BARE_SCRIPT) : raw(LOOK_SCRIPT)}${remove === true && !bare ? raw(REMOVE_SCRIPT) : ""}${alertsPage === true && !bare ? raw(ALERTS_SCRIPT) : ""}${
+<script nonce="${nonce}">${opening && !bare ? raw(SEEN_SCRIPT) : ""}${bare ? raw(BARE_SCRIPT) : raw(LOOK_SCRIPT)}${remove === true && !bare ? raw(REMOVE_SCRIPT) : ""}${alertsPage === true && !bare ? (mode === "gate" ? raw(ALERTS_GATE_SCRIPT) : raw(ALERTS_SCRIPT)) : ""}${
     ask === true && active === "ask" && !bare ? raw(ASK_SCRIPT) : ""}${add ? raw(ADD_SCRIPT) : ""}</script></body></html>`}`;
 }

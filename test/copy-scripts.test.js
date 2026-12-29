@@ -75,7 +75,7 @@ test("create: from nothing to a running copy, in order, each command inside the 
   assert.equal(await pushReady({ ...c.versions[0].vars, ...c.secrets }), true, "phone alerts work from the first deploy");
 
   const [line] = deploysOf(folder);
-  assert.deepEqual(Object.keys(line), ["at", "commit", "tag", "before", "after"]);
+  assert.deepEqual(Object.keys(line), ["at", "commit", "tag", "before", "after", "rubric", "set", "settings"]);
   assert.deepEqual([line.commit, line.before, line.after], [COMMIT, null, c.live]);
   assert.ok(line.tag.startsWith(`${COMMIT.slice(0, 12)}-`) && c.versions[0].tag === line.tag);
   assert.doesNotMatch(io.lines.join("\n"), /^note:/m, "nothing waits for the owner");

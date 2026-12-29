@@ -8,7 +8,8 @@
 //   notificationclick       opens or focuses the payload's url only when it is a
 //                           same-origin path under /p/, else /p/today
 //   pushsubscriptionchange  re-subscribes with the key from GET /p/api/push/key and
-//                           POSTs the new subscription with the old endpoint, so
+//                           POSTs the new subscription with the old endpoint and
+//                           the old one's keys (push-routes.js changedDoor), so
 //                           the device keeps its choices (best effort; needs a live
 //                           portal sign-in)
 // It has no fetch handler and never touches Cache Storage, so a /p/ response is
@@ -58,7 +59,10 @@ self.addEventListener("pushsubscriptionchange", function (e) {
     return self.registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(j.public_key) });
   }).then(function (sub) {
     var body = sub.toJSON();
-    if (e.oldSubscription && e.oldSubscription.endpoint) body.old_endpoint = e.oldSubscription.endpoint;
+    if (e.oldSubscription && e.oldSubscription.endpoint) {
+      body.old_endpoint = e.oldSubscription.endpoint;
+      if (e.oldSubscription.toJSON) body.old_keys = e.oldSubscription.toJSON().keys;
+    }
     return http("/p/api/push/subscribe", { method: "POST", credentials: "include", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
   }).catch(function () {}));
 });

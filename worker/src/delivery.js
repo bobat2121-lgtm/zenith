@@ -9,7 +9,8 @@
 import { nowIso, HELD_SQL, movedOffSql } from "./lib.js";
 import { etParts, etToUtc, fmtEt, fmtAge } from "./et.js";
 import { discordSend, escapeMd, clip, link, figures, bandName } from "./discord.js";
-import { catchUpReports, CURRENT_GRADE as CURRENT } from "./brief.js";
+import { catchUpReports, CURRENT_GRADE as CURRENT, labelLink, linkBase } from "./brief.js";
+export { labelLink };
 
 export const LEAD_MIN = 90;
 export const OWN_DIGEST_PUSH_MIN = 85;
@@ -43,7 +44,7 @@ export function isPushable(g, item) {
 }
 
 // The Discord message for one pushed grade. mode: "new" | "regraded" | "withdrawn".
-export function leadMessage(row, { mode = "new", publicUrl = "", now = Date.now() } = {}) {
+export function leadMessage(row, { mode = "new", publicUrl = "", gated = false, now = Date.now() } = {}) {
   const head = `${row.ticker} · ${bandName(row.band)} ${row.score ?? "dup"}`;
   const via = row.role ? ` · ${row.role} source${row.item_ticker !== row.ticker ? `, filed under ${row.item_ticker}` : ""}`
     : row.item_ticker && row.item_ticker !== row.ticker ? ` · from a ${row.item_ticker} item` : "";
@@ -63,23 +64,11 @@ export function leadMessage(row, { mode = "new", publicUrl = "", now = Date.now(
     }
   }
   const links = [link(row.url)];
-  const label = labelLink(publicUrl, row.item_id);
+  const label = labelLink(publicUrl, row.item_id, gated);
   if (label) links.push(`label: ${label}`);
   lines.push(links.filter(Boolean).join(" · "));
   lines.push(`-# item ${row.item_id} · ${row.source_key}`);
   return lines.filter(Boolean).join("\n");
-}
-
-// Link to the item on the phone page (labels there are POST-only, so a link
-// preview cannot label anything).
-export function labelLink(publicUrl, itemId) {
-  if (!publicUrl) return "";
-  try {
-    const u = new URL("/m", publicUrl);
-    if (u.protocol !== "https:") return "";
-    u.hash = `i${itemId}`;
-    return `<${u.toString()}>`;
-  } catch { return ""; }
 }
 
 async function claimNew(db, row, nowS, until) {
@@ -132,7 +121,7 @@ export async function pushLeads(env, { now = Date.now(), fetchImpl = globalThis.
   const editSince = nowIso(now - EDIT_WINDOW_DAYS * 24 * HOUR);
   const out = { posted: 0, edited: 0, withdrawn: 0, failed: 0, skipped: 0 };
   let budget = MAX_SENDS_PER_TICK;
-  const publicUrl = env.ZENITH_PUBLIC_URL || "";
+  const base = linkBase(env);
 
   // New pushes, re-grades still in the push band, and retries. A first post
   // needs fresh news: first seen within LEAD_FRESH_HOURS, and (when the item has
@@ -160,7 +149,7 @@ export async function pushLeads(env, { now = Date.now(), fetchImpl = globalThis.
     if (!id) { out.skipped++; continue; }
     budget--;
     const mode = row.message_id ? "regraded" : "new";
-    const res = await sendOrEdit(hook, leadMessage(row, { mode, publicUrl, now }), row.message_id, fetchImpl);
+    const res = await sendOrEdit(hook, leadMessage(row, { mode, ...base, now }), row.message_id, fetchImpl);
     await settle(db, id, res, { status: "posted", grade: row });
     if (res.ok) out[row.message_id ? "edited" : "posted"]++;
     else { out.failed++; if (res.status === 429) break; }
@@ -186,7 +175,7 @@ export async function pushLeads(env, { now = Date.now(), fetchImpl = globalThis.
     ).bind(editSince, budget, MAX_POST_ATTEMPTS, nowS).all()).results || [];
     for (const row of gone) {
       if (!(await claimExisting(db, row, nowS, until))) { out.skipped++; continue; }
-      const res = await discordSend(hook, { content: leadMessage(row, { mode: "withdrawn", publicUrl, now }) }, { messageId: row.message_id, fetchImpl });
+      const res = await discordSend(hook, { content: leadMessage(row, { mode: "withdrawn", ...base, now }) }, { messageId: row.message_id, fetchImpl });
       // A deleted message needs no edit; any other failure is 'failed' and retries.
       const done = res.ok || res.status === 404;
       await settle(db, row.delivery_id, done ? { ...res, ok: true, id: row.message_id } : res, { status: "retracted", grade: row });
