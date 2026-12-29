@@ -185,17 +185,18 @@ function todayHref(range, { rejects = false, segment = null } = {}) {
 
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
-// setup: the word of a copy that is not ready. It has nothing to grade, so its strip does not call the grader down; one that
-// was seen is told as it is, unless the copy has no rubric.
-function statusStrip(g, q, now, setup) {
-  if (setup === "list" || (setup && g.last_seen_min === null)) return html`<p class="meta strip" data-grader="setup">Not grading yet. Grading starts once news comes in.</p>`;
+// setup, idle: the words of a copy that is not ready, or whose grader never ran (copy-setup.js). Its strip does not call the
+// grader down; one that was seen is told as it is, unless the copy has no rubric.
+function statusStrip(g, q, now, { setup, idle }) {
+  if (idle && setup) return html`<p class="meta strip" data-grader="setup">Not grading yet. Grading starts once news comes in.</p>`;
   const grader = [`Grader ${g.status}`,
     g.last_seen_min === null ? "never seen" : `last seen ${g.last_seen_min} min ago`,
     g.gap ? `gap ${g.gap.minutes} min, about ${plural(g.gap.missed_runs, "run")} missed` : "",
     `runs every ${g.every} min`].filter(Boolean).join(" · ");
   const oldest = Date.parse(q.oldest || "");
-  const queue = [`${q.waiting} waiting for a grade`, `${q.held} held for the daily budget`,
+  const queue = [`${q.waiting} waiting for a grade`, idle ? "" : `${q.held} held for the daily budget`,
     q.waiting > 0 && Number.isFinite(oldest) ? `oldest ${fmtAge(now - oldest)} ago` : ""].filter(Boolean).join(" · ");
+  if (idle) return html`<p class="meta strip" data-grader="setup">Not grading yet: the grader has not run for the first time.<br>${queue}</p>`;
   return html`<p class="meta strip" data-grader="${g.status}" data-last-min="${g.last_seen_min ?? ""}" data-gap-min="${g.gap ? g.gap.minutes : ""}" data-every="${g.every}" data-waiting="${q.waiting}" data-held="${q.held}">${grader}<br>${queue}</p>`;
 }
 
@@ -295,7 +296,7 @@ export async function todayView(vctx) {
 ` : "";
   const body = html`${band}<p class="meta">${range.label} · Updated ${fmtEt(now, { day: false })}</p>
 ${rangeControl(range, PATH, TODAY_MAX_DAYS, { rejects: showRejects ? "1" : null, segment: segP })}
-${chips}${segEmpty}${statusStrip(g, q, now, vctx.setup)}
+${chips}${segEmpty}${statusStrip(g, q, now, vctx)}
 ${shownSections}
 ${capped}${placed.more_raised ? html`<p class="meta">More raised cards may exist in this range: pick a shorter range.</p>` : ""}
 ${rejectLine(split, range, showRejects, segP)}${ledger === "all" ? notShownLine(hidden, shownFromWindow(placed.sections, range, ROW_BAND), range, { fold: Boolean(dups) }) : ""}

@@ -263,7 +263,7 @@ test("smoke: an empty copy passes while the feed refuses it, and fails when its 
   await c.tick(2);
   assert.deepEqual(await bad(), []);
   const r = await smokeOf(c, { tickers: [] });
-  assert.match(r.results.find((x) => x.name === "feed").note, /^refuses this empty copy, as it does every copy that is not admitted/);
+  assert.match(r.results.find((x) => x.name === "feed").note, /^refuses this empty copy, as it does every copy that is not admitted\. A wrong FEED_TOKEN looks the same/);
   assert.deepEqual((await bad({ now: () => Date.now() + 6 * MIN })).map(([n]) => n), ["feed"], "a cron that stopped");
   for (const word of ["no_feed", "no_token", "timeout", "bad_answer", "feed_error"]) {
     c.dbs.NEWS.exec(`UPDATE mirror_meta SET value = '${new Date().toISOString()} ${word}' WHERE key = 'feed_last_error'`);

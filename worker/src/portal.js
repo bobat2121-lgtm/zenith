@@ -541,7 +541,7 @@ async function renderView(name, request, env, url, auth, deps, now, form = null)
   try {
     const vctx = { env, url, request, auth, who: await whoForPortal(auth, request), tickers: deps.tickers || [], muted: deps.muted, wide: deps.wide, now, nonce,
       recsOn: deps.recsOn === true, grade: deps.ownerOn === true ? ownerScale() : null, feeds: deps.feeds || null, earnings: deps.earnings || null, ask: deps.ask || null,
-      ...(deps.support === true ? { support: true } : {}), ...(deps.setup ? { setup: deps.setup } : {}),
+      ...(deps.support === true ? { support: true } : {}), ...(deps.setup ? { setup: deps.setup } : {}), ...(deps.idle ? { idle: deps.idle } : {}),
       addBriefLines, // CARD_LINES: the Brief's lines (portal-brief.js import closure is pinned)
       pushReady: typeof deps.pushReady === "function" ? deps.pushReady : null, ...(form ? { form } : {}),
       // LABEL_REMOVE: only the REMOVE_VIEWS get the control (and the page its style and script); absent elsewhere.
@@ -582,6 +582,7 @@ async function renderView(name, request, env, url, auth, deps, now, form = null)
 //         pushReady()? (phone alerts: whether the sending keys are complete, push.js pushReady; the settings page says so),
 //         copy? (the id of the analyst's copy this Worker is; null or absent: not a copy),
 //         setup? ("list" | "sources": what a copy still waits for, copy-setup.js; null or absent: nothing),
+//         idle? ("list" | "grader": why a copy's grader never ran, copy-setup.js; null or absent: it did, or the main Zenith),
 //         gate? (the checked principal, when the request came through the sign-in gate: portal-gate.js) }
 export async function portal(request, env, url, given = {}) {
   if (url.pathname.startsWith("/s/")) return staticResponse(request, url, env);

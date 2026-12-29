@@ -73,6 +73,31 @@ test("a copy with its list: its pages say only that its sources are not connecte
   assert.doesNotMatch(await (await c.get("/p/today")).text(), /data-setup/, "read once an isolate");
 });
 
+test("a copy whose sources are connected and whose grader never ran: no page calls it down or late or names an hour, until it runs", async (t) => {
+  const at = Date.UTC(2026, 0, 7, 15, 1);
+  t.mock.timers.enable({ apis: ["Date"], now: at });
+  const c = await copy(false);
+  c.env.NEWS.exec("INSERT INTO mirror_sources (source_key, position, lane, status, start_at, subscribed_at) VALUES ('src_000000000001', 0, 'coverage', 'active', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')");
+  assert.equal((await c.post("/p/api/ask", { kind: "miss", message: "https://news.example.com/port-robots The port's first robots. I would rate this 75.", input: "Example port orders robots\n\nThe port bought four robots." })).status, 303);
+  const late = /Grader (?:down|late|ok)|never seen|runs every \d+ min|runs hourly|running late|grading…|normally by|a little late|daily budget/i;
+  for (const hours of [0, 5]) {
+    t.mock.timers.setTime(at + hours * 3_600_000);
+    for (const path of [...PAGES, "/p/ask?r=1"]) {
+      const html = await (await c.get(path)).text(), words = wordsOf(html);
+      assert.doesNotMatch(html, /data-setup/, path);
+      assert.doesNotMatch(words, late, `${hours} ${path}: ${words.match(late)?.[0]}`);
+    }
+  }
+  assert.match(wordsOf(await (await c.get("/p/today")).text()), /Not grading yet: the grader has not run for the first time\. \d+ waiting for a grade/);
+  assert.match(wordsOf(await (await c.get("/p/ask?r=1")).text()), /Saved\. It is graded once grading starts here\./);
+  assert.match(wordsOf(await (await c.get("/p/aux?mode=latest")).text()), /not graded yet/);
+  // Its first run: from here on the grader is told as anywhere, also when it stops.
+  c.env.DB.db.prepare("INSERT INTO runs (id, started_at, last_seen_at) VALUES ('run-1', ?1, ?1)").run(new Date(at).toISOString());
+  assert.match(wordsOf(await (await c.get("/p/today")).text()), /Grader (?:late|down) · last seen 300 min ago/);
+  assert.match(wordsOf(await (await c.get("/p/coverage")).text()), /The grader routine runs hourly/);
+  assert.match(wordsOf(await (await c.get("/p/ask?r=1")).text()), /Grading is running late/);
+});
+
 test("signed out, an empty copy says nothing of its state", async () => {
   const c = await copy(true);
   const { worker } = await loadBuilt((await builtCopy("a00", { empty: true })).dir);
@@ -82,12 +107,15 @@ test("signed out, an empty copy says nothing of its state", async () => {
 });
 
 test("the main Zenith is never asked and never says it, with a rubric or without", async (t) => {
-  const { setupState } = await import("../worker/src/copy-setup.js");
+  const { idleState, setupState } = await import("../worker/src/copy-setup.js");
   const no = { prepare: () => assert.fail("read") };
   assert.equal(await setupState({ NEWS: no, DB: no }, [], false), null);
   assert.equal(await setupState({ COPY_ID: "a00", NEWS: no, DB: no }, ["TST"], false), "list");
   assert.equal(await setupState({ COPY_ID: "a00", NEWS: no, DB: no }, [], true), "list");
   assert.equal(await setupState({ COPY_ID: "a00", NEWS: { prepare: () => { throw new Error("no such table"); } }, DB: no }, ["TST"], true), null, "unknown: nothing is said");
+  assert.equal(await idleState({ NEWS: no, DB: no }, null), null);
+  assert.equal(await idleState({ COPY_ID: "a00", DB: no }, "list"), "list");
+  assert.equal(await idleState({ COPY_ID: "a00", DB: { prepare: () => { throw new Error("no such table"); } } }, null), null, "unknown: the grader is told as anywhere");
   t.mock.timers.enable({ apis: ["Date"], now: NOW });
   const main = lookSite((await import("../worker/src/index.js")).default, { LOOK: "on" });
   for (const path of Object.values(main.pages)) assert.doesNotMatch((await main.get(path)).text, /class="nt|being set up/, path);

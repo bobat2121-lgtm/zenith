@@ -308,3 +308,53 @@ test("PM-12: after a browser kept its subscription, an old row is a device that 
   await z.gate("subscribe", tablet);
   assert.deepEqual(z.live().map((x) => x.actor), [USER, USER]);
 });
+
+// The service worker as a browser runs it when the push service renews the subscription (push-sw.js): its requests go to the gate.
+async function renewed(z, old, next, { toJSON = true } = {}) {
+  const { SW_SOURCE } = await import("../worker/src/push-sw.js");
+  const on = {}, sent = [];
+  const json = (s) => ({ endpoint: s.endpoint, expirationTime: null, keys: s.keys });
+  const self = { addEventListener: (n, fn) => { on[n] = fn; }, location: { origin: GATE_AT }, clients: {},
+    registration: { pushManager: { subscribe: async () => ({ toJSON: () => json(next) }) } },
+    fetch: async (path, init) => {
+      if (path === "/p/api/push/key") return Response.json({ public_key: z.env.VAPID_PUBLIC_KEY });
+      const r = await z.gate("subscribe", JSON.parse(init.body));
+      sent.push({ status: r.status, ...await r.clone().json() });
+      return r;
+    } };
+  new Function("self", SW_SOURCE)(self);
+  let settled;
+  on.pushsubscriptionchange({ oldSubscription: { endpoint: old.endpoint, ...(toJSON ? { toJSON: () => json(old) } : {}) }, waitUntil: (p) => { settled = p; } });
+  await settled;
+  return sent;
+}
+
+test("PM-13: the address moved, and the browser renewed its subscription before anyone opened Phone alerts: the choices pass over and one stays live", async () => {
+  const z = await twoDoors(), old = await subOf("first"), next = await subOf("renewed");
+  await z.old("subscribe", old);
+  await z.old("prefs", { endpoint: old.endpoint, prefs: { coverage_latest: false, aux_latest: true } });
+  const [sent] = await renewed(z, old, next);
+  assert.deepEqual([sent.status, sent.prefs.coverage_latest, sent.prefs.aux_latest], [201, false, true]);
+  assert.deepEqual(z.live(), [{ endpoint: next.endpoint, actor: USER }]);
+  assert.equal(z.env.DB.db.prepare("SELECT revoked_why FROM push_subs WHERE endpoint = ?").get(old.endpoint).revoked_why, "replaced");
+  assert.deepEqual(JSON.parse(z.env.DB.db.prepare("SELECT after_json FROM audit_log WHERE action = 'push_subscribe' ORDER BY id DESC").get().after_json), { platform: "google", replaced: true, moved: true });
+});
+
+test("PM-13b: without the old one's keys, with wrong ones, or from another store user, the old subscription is left alone", async () => {
+  const z = await twoDoors(), old = await subOf("first"), wrong = await subOf("wrong");
+  await z.old("subscribe", old);
+  const tries = [undefined, null, "x", {}, wrong.keys, { p256dh: old.keys.p256dh }];
+  for (const [i, old_keys] of tries.entries()) {
+    const sub = await subOf(`new-${i}`), r = await z.gate("subscribe", { ...sub, old_endpoint: old.endpoint, old_keys });
+    assert.equal(r.status, 201, JSON.stringify(old_keys));
+    await z.gate("unsubscribe", sub);
+    assert.deepEqual(z.live(), [{ endpoint: old.endpoint, actor: OLD }], JSON.stringify(old_keys));
+  }
+  // A browser that hands over the address alone gets the usual choices, and the push service ends the old one.
+  const next = await subOf("renewed"), [sent] = await renewed(z, old, next, { toJSON: false });
+  assert.deepEqual([sent.status, z.live().length], [201, 2]);
+  // From one store user to another nothing passes, not even with the keys.
+  const last = await subOf("last");
+  assert.equal((await z.gate("subscribe", { ...last, old_endpoint: next.endpoint, old_keys: next.keys }, { ...PERSON, user_id: "usr_0000000000000b02" })).status, 201);
+  assert.equal(z.live().length, 3);
+});

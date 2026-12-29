@@ -112,7 +112,7 @@ export async function smoke({ worker, origin, secrets, manifest, tickers, paused
       const fresh = (iso) => now() - (Date.parse(iso ?? "") || 0) < FEED_FRESH_MS;
       if (fresh(f.feed_last_ok_at)) return null;
       const [, at, word] = /^(\S+) (.+)$/.exec(f.feed_last_error ?? "") ?? [];
-      if (word === "refused" && fresh(at)) return { note: "refuses this empty copy, as it does every copy that is not admitted (feed-admit.mjs admits it, with its list)" };
+      if (word === "refused" && fresh(at)) return { note: "refuses this empty copy, as it does every copy that is not admitted. A wrong FEED_TOKEN looks the same: this says nothing of the token, and only a run after feed-admit.mjs does" };
       return at ? `the empty copy did not reach its feed (last error: ${f.feed_last_error})` : "the copy has not asked its feed yet: its cron can take 15 minutes to start";
     }
     const error = f.feed_last_error ? ` (last error: ${f.feed_last_error})` : "";

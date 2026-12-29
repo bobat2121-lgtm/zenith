@@ -87,7 +87,8 @@ export async function gatePortal(request, principal, { env, props, run }) {
 // --- PORTAL_PUBLIC: the portal on this Worker's own address ---------------------------------------------------------
 // "on" (the default, also when unset or anything else): as today. "redirect": a GET or HEAD under /p goes to the same
 // path and query on ZENITH_PUBLIC_URL (the gate's address once it is live), anything else 403; when ZENITH_PUBLIC_URL is
-// not an https origin, 404. "off": 404. /s/, /m, /v1 and /health are never affected (index.js asks only for /p).
+// not an https origin, or this very address, 404: so when the public address itself moves behind the gate, redirect is set
+// only once the gate answers there (README, "From codes to the password"). "off": 404. /s/, /m, /v1 and /health are never affected (index.js asks only for /p).
 export { publicPortalSwitch };
 
 const ORIGIN_RE = /^https:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;

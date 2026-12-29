@@ -181,17 +181,18 @@ const liveOwn = async (env, actor, endpoint) => {
   return r && r.actor === actor && r.revoked_at === null ? r : null;
 };
 
-const replacedOwn = async (env, actor, endpoint) => {
-  if (typeof endpoint !== "string" || !endpoint || endpoint.length > ENDPOINT_MAX) return null;
-  const r = await env.DB.prepare("SELECT id, actor, revoked_at, revoked_why FROM push_subs WHERE endpoint = ?").bind(endpoint).first();
-  return r && r.actor === actor && (r.revoked_at === null || r.revoked_why === "gone_404" || r.revoked_why === "gone_410") ? r : null;
-};
-
 // The same browser after its address moved behind the sign-in gate, or back: the row was made as 'user:owner' and the person
 // is now a store user (portal-gate.js), or the other way. It keeps its row and its choices, so it never gets an alert twice.
 // Only with the subscription's own keys, which only that browser holds, and never from one store user to another.
-const changedDoor = (row, actor, keys) => row.p256dh === keys.p256dh && row.auth === keys.auth
+const changedDoor = (row, actor, keys) => row.p256dh === keys?.p256dh && row.auth === keys?.auth
   && ((row.actor === "user:owner" && actor.startsWith("user:usr_")) || (row.actor.startsWith("user:usr_") && actor === "user:owner"));
+
+// The subscription this browser had before, by its address: the same person's, or with its own keys one made at the other door.
+const replacedOwn = async (env, actor, endpoint, keys) => {
+  if (typeof endpoint !== "string" || !endpoint || endpoint.length > ENDPOINT_MAX) return null;
+  const r = await env.DB.prepare("SELECT id, actor, revoked_at, revoked_why, p256dh, auth FROM push_subs WHERE endpoint = ?").bind(endpoint).first();
+  return r && (r.actor === actor || changedDoor(r, actor, keys)) && (r.revoked_at === null || r.revoked_why === "gone_404" || r.revoked_why === "gone_410") ? r : null;
+};
 
 async function subscribe(env, whoOf, actor, body, now) {
   const allowed = allowedEndpoint(body.endpoint);
@@ -216,7 +217,7 @@ async function subscribe(env, whoOf, actor, body, now) {
   // The browser replaced this device's subscription (the service worker's pushsubscriptionchange): the new one keeps the
   // old one's choices, and the old one is revoked as replaced. Only the same person's subscription, live or already revoked
   // because the push service answered 404 or 410 for it (the browser can learn of the change after a send did).
-  const old = body.old_endpoint !== undefined && body.old_endpoint !== body.endpoint ? await replacedOwn(env, actor, body.old_endpoint) : null;
+  const old = body.old_endpoint !== undefined && body.old_endpoint !== body.endpoint ? await replacedOwn(env, actor, body.old_endpoint, body.old_keys) : null;
   if (old) {
     await env.DB.prepare(`INSERT INTO push_prefs (sub_id, universe_id, category, enabled, updated_at)
       SELECT ?, universe_id, category, enabled, ? FROM push_prefs WHERE sub_id = ?
@@ -233,7 +234,7 @@ async function subscribe(env, whoOf, actor, body, now) {
   }
   const who = await whoOf();
   await audit(env.DB, who, { action: "push_subscribe", target_kind: "push_sub", target_id: String(id),
-    after: { platform: allowed.platform, ...(old ? { replaced: true } : {}), ...(moved ? { moved: true } : {}) } });
+    after: { platform: allowed.platform, ...(old ? { replaced: true } : {}), ...(moved || (old && old.actor !== actor) ? { moved: true } : {}) } });
   return jsonR({ subscribed: true, platform: allowed.platform, prefs: prefsBooleans(prefsOf(await prefRows(env, id), env), env) }, found ? 200 : 201);
 }
 

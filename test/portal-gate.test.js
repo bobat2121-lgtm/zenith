@@ -239,3 +239,25 @@ test("PORTAL_MODE=off (the kill switch) closes /p through the gate as well; /s/ 
   const on = new PortalEntry({ props: PROPS, waitUntil: () => {} }, gateEnv());
   assert.equal((await on.handlePortal(gateReq("/p/coverage"), P())).status, 200);
 });
+
+// README, "When the address itself moves behind the gate". The address is this Worker's until the gate answers there.
+test("the public address itself moves behind the gate: a post's label link opens only after redirect, and redirect only works after the move", async () => {
+  const { labelLink, linkBase } = await import("../worker/src/brief.js");
+  const env = gateEnv({ ZENITH_PUBLIC_URL: GATE });
+  const id = await addItem(env.DB, { ticker: "TST", title: "Example order" });
+  const link = () => { const { publicUrl, gated } = linkBase(env), u = new URL(labelLink(publicUrl, id, gated).slice(1, -1)); return `${u.pathname}${u.search}`; };
+  const own = async (path) => (await worker.fetch(new Request(`${GATE}${path}`, { headers: { cookie: await sessionCookie(env) } }), env)).status;
+  const gate = async (path) => (await viaGate(env, gateReq(path), P())).status;
+  // Too early: the Worker still answers at the address and every page there is gone.
+  assert.equal(await own("/p/coverage"), 200);
+  env.PORTAL_PUBLIC = "redirect";
+  assert.equal(await own("/p/coverage"), 404);
+  // The gate answers there and the setting is not made: the links of the posts are dead.
+  delete env.PORTAL_PUBLIC;
+  assert.equal(link(), "/m");
+  assert.equal(await gate(link()), 404);
+  // In the order: they open the item.
+  env.PORTAL_PUBLIC = "redirect";
+  assert.equal(link(), `/p/item?kind=coverage&id=${id}`);
+  assert.equal(await gate(link()), 200);
+});
