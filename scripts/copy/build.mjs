@@ -113,13 +113,13 @@ function requireOwnParts({ copy, folder, config }, { sheetsToo }) {
   for (const [name, hash] of sheets(folder)) if (theirs.has(hash)) throw new Stop(`rubric/companies/${name} is byte for byte a sheet of another copy: every analyst has their own`);
 }
 
+// What subscriptions ask the feed for. The words a source is filtered by, and its lane, are in no pool row.
+export const asks = (list) => jsonText(list.map((s) => ({ copy_id: s?.copy_id, source_key: s?.source_key, lane: s?.lane, terms: s?.terms ?? null })));
 // What the lists ask for, against out/pool-rows.json and out/subscriptions.json: a refusal, or null when both hold the same.
-export function rowsBehind(out, built) {
+function rowsBehind(out, built) {
   const pool = join(out, "pool-rows.json");
   if (!existsSync(pool)) return "out/pool-rows.json is missing: run gen-sources.mjs";
   if (readFileSync(pool, "utf8") !== jsonText(built.poolRows)) return "sources.json changed after out/pool-rows.json was made: run gen-sources.mjs and admit the new rows first";
-  // The words a source is filtered by, and its lane, are in no pool row.
-  const asks = (list) => jsonText(list.map((s) => ({ copy_id: s?.copy_id, source_key: s?.source_key, lane: s?.lane, terms: s?.terms ?? null })));
   let subscriptions = null;
   try { subscriptions = JSON.parse(readFileSync(join(out, "subscriptions.json"), "utf8")); } catch { /* missing or broken */ }
   if (!Array.isArray(subscriptions)) return "out/subscriptions.json is missing or not a list: run gen-sources.mjs";

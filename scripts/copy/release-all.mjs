@@ -16,23 +16,29 @@
 //      that one put the new name into its copy.json: this command takes such a name from there, and nothing else;
 //   2. the made-up copies first, then the analysts' one at a time: build, the database changes that this copy lacks
 //      (migrate.mjs), deploy.mjs, the checks of smoke.mjs for up to 8 minutes. An analyst's copy gets nothing before a
-//      made-up one has passed;
-//   3. the first failure stops it. It says which copies have the version, and how to go back.
+//      made-up one has passed. A copy in which something else went live since the first look is left out: its lists may
+//      be newer than those that were read;
+//   3. the first failure stops it. Cloudflare is asked what that copy runs now, and it says which copies have the version
+//      and how to go back.
 // After a failure or an interruption, run it again: a copy that has the version is only checked.
 //
 // --only: publish.mjs, with the program's code as it was in the version that this copy runs, whatever this checkout holds.
 // Lists that nobody has looked at are a draft: without --apply it prints what would change and a code, and --apply wants
 // that code as --set. An edit in between gives another code, so it stops.
 //
-// zenith-ops/releases.json holds, for each copy, what it runs: version, commit, rubric, which good set, checked or not. It
-// is written after each step and is a record only: what a copy runs is always read from its own deploys.jsonl.
+// zenith-ops/releases.json holds, for each copy, what it ran when this command last had to do with it: version, commit,
+// rubric, which good set, checked or not, and the last versions that passed. It is written after each step and after a
+// failure, and is a record only: what a copy runs is always read from Cloudflare and its own deploys.jsonl. rollback.mjs,
+// publish.mjs and add-analyst.mjs do not write it.
+//
+// Only one release, publish or setup runs at a time (alone, common.mjs).
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { COPY_RE, OPS_FOLDER, REPO, Stop, TEST_COPIES, checkBuild, checkNeighbours, copiesUnder, hideFolder, jsonOf, jsonText, liveVersion, openCopy, parseArgs, readCopyJson, readDeploys,
+import { COPY_RE, OPS_FOLDER, REPO, Stop, TEST_COPIES, alone, checkBuild, checkNeighbours, copiesUnder, hideFolder, jsonOf, jsonText, liveVersion, openCopy, parseArgs, readCopyJson, readDeploys,
   requireSealed, runScript, scrub, setHash, settingsOf, tagStart, topOf, workerName, wranglerFor } from "./common.mjs";
-import { buildCopy, commitFiles, commitOf, requireOwnCode, rowsBehind } from "./build.mjs";
+import { asks, buildCopy, commitFiles, commitOf, requireOwnCode } from "./build.mjs";
 import { buildSources, keyAccountsOf } from "./gen-sources.mjs";
 import { migrate } from "./migrate.mjs";
 import { deploy, requireOnMain } from "./deploy.mjs";
@@ -41,7 +47,6 @@ import { NEWS_MONITOR } from "./pool.mjs";
 import { smokeCopy, smokeUntil } from "./smoke.mjs";
 
 export const RECORD = "releases.json";
-export const LOCK = "release.lock";
 const MIGRATION = /^worker\/(?:mirror-)?migrations\/[^/]+\.sql$/;
 const SWITCHES = "worker/copy-switches.json";
 const isTest = (copy) => TEST_COPIES.includes(copy);
@@ -50,30 +55,20 @@ const isStop = (e) => e instanceof Stop || e?.constructor?.name === "Stop"; // a
 
 export const NOT_MINE = "--mine is not this command's job: the main Zenith is deployed from worker/ (README, Operate), and no copy gets that. For the copies: --everyone, or --only=<id>";
 
-// --- The record, and one at a time --------------------------------------------------------------------------------
+// --- The record -----------------------------------------------------------------------------------------------------
 const recordFile = (top) => join(top, OPS_FOLDER, RECORD);
 export function readRecord(top) {
   try { return JSON.parse(readFileSync(recordFile(top), "utf8")).copies ?? {}; } catch { return {}; } // a record only: it is made again
 }
-function remember(top, copy, line) {
-  const file = recordFile(top), next = `${file}.next`;
-  writeFileSync(next, jsonText({ copies: { ...readRecord(top), [copy]: line } }));
-  renameSync(next, file);
-}
-
-const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code !== "ESRCH"; } };
-// Two runs at once would build into the same folders. A lock whose run is gone, after a crash, is taken over.
-export async function alone(top, fn) {
-  const file = join(top, OPS_FOLDER, LOCK);
-  for (let again = false; ; again = true) {
-    try { writeFileSync(file, String(process.pid), { flag: "wx" }); break; }
-    catch (e) {
-      if (e.code !== "EEXIST") throw e;
-      if (again || alive(Number(readFileSync(file, "utf8")))) throw new Stop(`another release runs at the moment: wait until it ends. If none does, delete ${OPS_FOLDER}/${LOCK}`);
-      rmSync(file, { force: true });
-    }
-  }
-  try { return await fn(); } finally { rmSync(file, { force: true }); }
+// passed: the last ten versions whose checks this command saw pass, the newest last. A record that cannot be written stops
+// nothing.
+function remember(top, copy, line, log) {
+  const file = recordFile(top), next = `${file}.next`, all = readRecord(top), before = all[copy]?.passed ?? [];
+  const passed = line.checked ? [...before.filter((v) => v !== line.version), line.version].slice(-10) : before;
+  try {
+    writeFileSync(next, jsonText({ copies: { ...all, [copy]: { at: new Date().toISOString(), ...line, passed } } }));
+    renameSync(next, file);
+  } catch (e) { log(`note: ${RECORD} was not written (${e.code}), so what it says of ${copy} is old`); }
 }
 
 // --- What a copy runs ---------------------------------------------------------------------------------------------
@@ -105,6 +100,24 @@ export function runsNow({ copy, folder, config }, version, { wrangler, record } 
 function writeLine(folder, { version, commit, rubric, set, settings, unwritten: { tag, before } }) {
   appendFileSync(join(folder, "deploys.jsonl"), `${JSON.stringify({ at: new Date().toISOString(), commit, tag, before, after: version, rubric, set, settings })}\n`);
 }
+// What a copy runs after a step that failed. Cloudflare is asked, because an upload can be live without a line in
+// deploys.jsonl; such a line is written here, so that rollback.mjs knows the way back. -> as runsNow, without a commit when
+// nothing says which version it is; null when Cloudflare gives no answer.
+async function runsAfter(c, io) {
+  const wrangler = wranglerFor(c, io, { noBuild: true });
+  for (let i = 0; i < 3; i++) {
+    if (i) await io.sleep(5_000);
+    try {
+      const version = liveVersion(wrangler, c.config);
+      if (!version) continue;
+      const now = runsNow(c, version, { wrangler });
+      if (now?.unwritten) writeLine(c.folder, now);
+      return now ?? { ...UNKNOWN, version };
+    } catch { /* asked again */ }
+  }
+  return null;
+}
+const UNKNOWN = { version: null, commit: null, rubric: null, set: null, settings: null };
 const isBlank = (live) => live.rubric === "none";
 const outHolds = (folder, live) => { try { return setHash(join(folder, "out", "lists")) === live.set && JSON.parse(readFileSync(join(folder, "out", "manifest.json"), "utf8")).commit === live.commit; } catch { return false; } };
 
@@ -128,6 +141,8 @@ export function settingsFor(copy, switches, mine, { list, before }) {
   const fresh = [...known].filter((n) => !old.has(n)), stays = lost.filter((n) => Object.hasOwn(mine, n));
   if (stays.length) throw new Stop(`it sets ${stays.map((n) => `${n} to "${switches[n]}"`).join(" and ")}, and this version has no setting of that name any more. ${fresh.length ? `New in this version: ${fresh.join(", ")}` : "This version has no new setting in its place"}. Put the new name into ${copy}'s copy.json, or take the old one out, then run this again`);
   const taken = Object.fromEntries(fresh.filter((n) => Object.hasOwn(mine, n)).map((n) => [n, mine[n]]));
+  // More new names than old ones: one of them is no new name for an old setting but an unpublished change of its own.
+  if (Object.keys(taken).length > lost.length) throw new Stop(`${lost.join(", ")} is gone in this version, and its copy.json sets ${Object.keys(taken).join(" and ")}, which are all new: nobody can say which takes its place. Leave only that one in ${copy}'s copy.json, run this again, and bring the other live with --only=${copy} after that`);
   return { switches: { ...Object.fromEntries(Object.entries(switches).filter(([n]) => known.has(n))), ...taken },
     moved: `${lost.join(", ")} is gone, ${Object.keys(taken).length ? `${Object.entries(taken).map(([n, v]) => `${n}="${v}"`).join(", ")} from its copy.json takes its place` : "and nothing takes its place"}` };
 }
@@ -168,41 +183,47 @@ export async function releaseEveryone(top, io, { ref = "origin/main", repo = REP
     return commits.get(id);
   };
 
+  const codes = new Map(); // of a commit that a copy runs: its own scripts
+  const codeAt = async (id) => { if (!codes.has(id)) codes.set(id, await codeOf(repo, id)); return codes.get(id); };
+
   // 1. Every copy, before anything goes live.
   const ready = [], out = [];
-  for (const c of order) {
-    try {
-      const wrangler = wranglerFor(c, io, { noBuild: true });
-      const live = runsNow(c, io.apply ? liveVersion(wrangler, c.config) ?? undefined : undefined, { wrangler, record: record[c.copy] });
-      if (!live?.commit) throw new Stop("it runs a version that its folder has no record of");
-      const lists = listsOf(c, live), was = known(live.commit);
-      const { switches, moved } = settingsFor(c.copy, lists.settings.switches, c.config.switches, { list, before: was?.[SWITCHES] ? JSON.parse(was[SWITCHES].toString("utf8")) : list });
-      const config = { ...c.config, switches, tick_offset_min: lists.settings.tick_offset_min };
-      const opened = { copy: c.copy, folder: c.folder, config, sources: lists.rows };
-      const step = { c, opened, live, lists, blank: isBlank(live), moved, has: live.commit === commit && outHolds(c.folder, live) };
-      if (!step.has) {
-        checkNeighbours(opened, { deployed: true });
-        if (!step.blank) requireSameRows(c, lists);
-        try { await buildCopy(opened, { files, commit, empty: step.blank, running: lists, out: trialOf(c.folder) }); } finally { if (!io.apply) dropTrial(c.folder); }
+  try {
+    for (const c of order) {
+      try {
+        const wrangler = wranglerFor(c, io, { noBuild: true });
+        const live = runsNow(c, io.apply ? liveVersion(wrangler, c.config) ?? undefined : undefined, { wrangler, record: record[c.copy] });
+        if (!live?.commit) throw new Stop("it runs a version that its folder has no record of");
+        const lists = listsOf(c, live), was = known(live.commit);
+        const { switches, moved } = settingsFor(c.copy, lists.settings.switches, c.config.switches, { list, before: was?.[SWITCHES] ? JSON.parse(was[SWITCHES].toString("utf8")) : list });
+        const config = { ...c.config, ...lists.settings, switches }; // every setting is the running set's, never the folder's
+        const opened = { copy: c.copy, folder: c.folder, config, sources: lists.rows };
+        const step = { c, opened, live, lists, blank: isBlank(live), moved, has: live.commit === commit && outHolds(c.folder, live) };
+        if (!step.has) {
+          checkNeighbours(opened, { deployed: true });
+          if (!step.blank) await requireSameRows(c, live, lists, was && codeAt);
+          try { await buildCopy(opened, { files, commit, empty: step.blank, running: lists, out: trialOf(c.folder) }); } finally { if (!io.apply) dropTrial(c.folder); }
+        }
+        ready.push(step);
+        const what = [isTest(c.copy) ? "test copy" : "analyst's copy", step.blank && "blank", c.config.paused && "paused"].filter(Boolean).join(", ");
+        io.log(`${c.copy}: ${what}; ${step.has ? `runs ${short(commit)} already, so it is only checked` : `${short(live.commit)} -> ${short(commit)}`}`);
+        const waiting = was && Object.keys(files).filter((f) => MIGRATION.test(f) && !Object.hasOwn(was, f)).map((f) => basename(f));
+        if (!was) io.log(`  database changes: not known, because this clone lacks the version it runs (git fetch). A backup first is backup.mjs --copy=${c.copy}`);
+        if (waiting?.length) io.log(`  database changes since its version: ${waiting.join(", ")}. A backup first is backup.mjs --copy=${c.copy}`);
+        if (moved) io.log(`  setting: ${moved}`);
+        const draft = draftIn(c, live, lists);
+        if (draft) io.log(`  stays in its folder, not live: ${draft}`);
+      } catch (e) {
+        if (!isStop(e)) throw e;
+        out.push({ copy: c.copy, why: e.message });
+        io.log(`${c.copy}: LEFT OUT, and it stays as it is: ${e.message}`);
       }
-      ready.push(step);
-      const what = [isTest(c.copy) ? "test copy" : "analyst's copy", step.blank && "blank", c.config.paused && "paused"].filter(Boolean).join(", ");
-      io.log(`${c.copy}: ${what}; ${step.has ? `runs ${short(commit)} already, so it is only checked` : `${short(live.commit)} -> ${short(commit)}`}`);
-      const waiting = was && Object.keys(files).filter((f) => MIGRATION.test(f) && !Object.hasOwn(was, f)).map((f) => basename(f));
-      if (waiting?.length) io.log(`  database changes since its version: ${waiting.join(", ")}. A backup first is backup.mjs --copy=${c.copy}`);
-      if (moved) io.log(`  setting: ${moved}`);
-      const draft = draftIn(c, live, lists);
-      if (draft) io.log(`  stays in its folder, not live: ${draft}`);
-    } catch (e) {
-      if (!isStop(e)) throw e;
-      out.push({ copy: c.copy, why: e.message });
-      io.log(`${c.copy}: LEFT OUT, and it stays as it is: ${e.message}`);
     }
-  }
-  const leftOut = () => { for (const o of out) io.log(`left out, still on its old version: ${o.copy}: ${o.why}`); return out.length ? 1 : 0; };
+  } finally { for (const code of codes.values()) code.done(); }
+  const leftOut = () => { for (const o of out) io.log(`left out, without this version: ${o.copy}: ${o.why}`); return out.length ? 1 : 0; };
   if (!io.apply) { io.log("nothing ran (--apply)"); return out.length ? 1 : 0; }
 
-  try { return await oneByOne(top, io, { ready, leftOut, record, commit, repo, ask, minutes }); }
+  try { return await oneByOne(top, io, { ready, out, leftOut, record, commit, repo, ask, minutes }); }
   finally { for (const { folder } of order) dropTrial(folder); }
 }
 
@@ -219,14 +240,20 @@ function useTrial(folder) {
 }
 
 // 2. One at a time. ready holds the made-up copies first.
-async function oneByOne(top, io, { ready, leftOut, record, commit, repo, ask, minutes }) {
+async function oneByOne(top, io, { ready, out, leftOut, record, commit, repo, ask, minutes }) {
   const done = [];
   for (const [i, step] of ready.entries()) {
     const { c, opened, live, lists } = step, { copy, folder } = c;
     if (!isTest(copy) && !done.some(isTest)) { leftOut(); throw new Stop("no made-up copy (a00, a99) could take this version first, so no analyst's copy was touched"); }
     io.log(`${i + 1} of ${ready.length}  ${copy}`);
-    const note = (now, checked) => remember(top, copy, { at: new Date().toISOString(), ...now, lists: step.blank ? "blank" : basename(dirname(lists.from)), paused: Boolean(c.config.paused), checked });
+    const note = (now, checked) => remember(top, copy, { ...now, lists: step.blank ? "blank" : basename(dirname(lists.from)), paused: Boolean(c.config.paused), checked }, io.log);
     try {
+      // The copies before this one took minutes each. What went live here meanwhile is somebody's own change: never deploy over it.
+      if (liveVersion(wranglerFor(c, io, { noBuild: true }), c.config) !== live.version) {
+        out.push({ copy, why: "something else went live in it while this ran, so its lists may be newer than those this run has read. Run this again" });
+        io.log(`${copy}: LEFT OUT, and it stays as it is: ${out.at(-1).why}`);
+        continue;
+      }
       if (live.unwritten) { writeLine(folder, live); io.log(`${copy}: the last deploy was cut off before it was noted: noted now`); }
       if (!step.has) {
         note(live, record[copy]?.version === live.version ? record[copy].checked : null);
@@ -245,8 +272,18 @@ async function oneByOne(top, io, { ready, leftOut, record, commit, repo, ask, mi
       note(now, true);
       done.push(copy);
     } catch (e) {
-      const changed = step.has || readDeploys(folder).at(-1).after !== live.version;
-      for (const l of wayBack({ copy, why: e.message, changed, done, moved: ready.filter((s) => !s.has).map((s) => s.c.copy), rest: ready.slice(i + 1).map((s) => s.c.copy), commit })) io.log(l);
+      const now = await runsAfter(c, io), changed = step.has || (now && now.version !== live.version);
+      if (changed) note(now ?? live, false); else if (!now) note(UNKNOWN, false);
+      const back = (x) => backLines(x, record[x.copy]);
+      io.log(`STOPPED at ${copy}: ${scrub(e.message)}`);
+      if (changed) for (const l of [`${copy} runs ${short((now ?? live).commit)} now. To put it back:`, ...(now && !now.commit ? [backLine(copy, live.version)] : back(c))]) io.log(l);
+      else if (now) io.log(`${copy} still runs its version from before, so there is nothing to put back. A database change that went in stays, and the old version runs with it`);
+      else for (const l of [`whether ${copy} runs ${short(commit)} now is not known: Cloudflare gives no answer. Running the same command again finds out and goes on from there. To put it back on the version it ran before, whatever it runs now:`, backLine(copy, live.version)]) io.log(l);
+      // Those that came to this version by their last deploy, be it in an earlier run that stopped.
+      const news = ready.slice(0, i).filter((s) => done.includes(s.c.copy) && cameBy(s.c.folder, commit));
+      if (news.length) for (const l of [`${news.map((s) => s.c.copy).join(", ")} ${news.length === 1 ? "has" : "have"} ${short(commit)} and passed. If it should go there too:`, ...news.flatMap((s) => back(s.c))]) io.log(l);
+      if (i + 1 < ready.length) io.log(`not touched: ${ready.slice(i + 1).map((s) => s.c.copy).join(", ")}`);
+      io.log("Once it is put right, run the same command again: a copy that has the version is only checked");
       leftOut();
       throw isStop(e) ? new Stop(`${copy}: ${e.message}. Nothing after it was touched`) : e;
     }
@@ -256,30 +293,39 @@ async function oneByOne(top, io, { ready, leftOut, record, commit, repo, ask, mi
 }
 
 // The same lists can ask the pool and the feed for something else under a new version (a lane, say). A release changes neither,
-// so such a copy needs a publish. Files that a draft has written over do not count.
-function requireSameRows({ copy, folder }, { from, rows }) {
-  const behind = (at, r) => rowsBehind(join(folder, "out"), buildSources({ copy, rows: r, keyAccounts: keyAccountsOf(at), start: "2000-01-01T00:00:00.000Z" }));
-  if (!behind(from, rows)) return;
-  try { if (setHash(from) !== setHash(folder) && !behind(folder, openCopy({ copy, folder }).sources)) return; } catch { /* a folder in the middle of an edit says nothing */ }
-  throw new Stop("this version reads the same sources in another way, so the pool and the feed must hear of it: bring it live with publish.mjs from its folder");
+// so such a copy needs a publish. Both sides are made from the lists it runs: once by the code of the version it runs, once by
+// the new one's. What lies in out/ says nothing here, because a publish that was refused has written over it.
+async function requireSameRows(c, live, { from, rows }, codeAt) {
+  if (!codeAt) throw new Stop("this clone lacks the version it runs, so nothing says whether the new one reads its sources in the same way: git fetch, then run this again");
+  const asked = (build) => { const b = build({ copy: c.copy, rows, keyAccounts: keyAccountsOf(from), start: "2000-01-01T00:00:00.000Z" }); return jsonText([b.poolRows, asks(b.subscriptions)]); };
+  if (asked((await codeAt(live.commit)).buildSources) === asked(buildSources)) return;
+  const draft = draftIn(c, live, { from });
+  throw new Stop(`this version reads the same sources in another way, so the pool and the feed must hear of it: bring it live with publish.mjs from its folder${draft ? `. That takes the lists as they lie there, and there is ${draft}: if it is not to go live too, first put back the lists it runs (packs/${basename(dirname(from))}/from)` : ""}`);
 }
 
-const back = (copy) => `  node scripts/copy/rollback.mjs --copy=${copy} --folder="<${copy}'s folder>" --apply`;
-function wayBack({ copy, why, changed, done, moved, rest, commit }) {
-  const news = done.filter((c) => moved.includes(c));
-  return [`STOPPED at ${copy}: ${scrub(why)}`,
-    changed ? `${copy} runs ${short(commit)} now. To put it back on the version before:` : `${copy} still runs its version from before, so there is nothing to put back. A database change that went in stays, and the old version runs with it`,
-    ...(changed ? [back(copy)] : []),
-    ...(news.length ? [`${news.join(", ")} ${news.length === 1 ? "has" : "have"} ${short(commit)} and passed. If it should go there too:`, ...news.map(back)] : []),
-    ...(rest.length ? [`not touched: ${rest.join(", ")}`] : []),
-    "Once it is put right, run the same command again: a copy that has the version is only checked"];
+// --- The way back -------------------------------------------------------------------------------------------------
+const backLine = (copy, to) => `  node scripts/copy/rollback.mjs --copy=${copy} --folder="<${copy}'s folder>"${to ? ` --to=${to}` : ""} --apply`;
+const cameBy = (folder, commit) => { const lines = readDeploys(folder), last = lines.at(-1); return !last.rollback && lines.findLast((d) => d.after === last.before)?.commit !== commit; };
+// The command that puts a copy back, and what it goes back to. was: the copy's line in the record before this run. When the
+// version just before is known to have failed its checks, it is the last one that passed.
+function backLines({ copy, folder }, was) {
+  const lines = readDeploys(folder), last = lines.at(-1), file = join(folder, "publishes.jsonl");
+  const published = existsSync(file) ? readFileSync(file, "utf8").split("\n").filter((l) => l.trim()).map((l) => JSON.parse(l).version) : [];
+  const passed = (v) => Boolean(was?.passed?.includes(v)) || published.includes(v);
+  const failed = (v) => v === was?.version && was.checked === false && !passed(v);
+  const name = (v) => short(lines.findLast((d) => d.after === v)?.commit);
+  const before = last.rollback ? null : last.before; // after a way back rollback.mjs wants the version by name
+  if (before && !failed(before)) return [backLine(copy), `  (back to ${name(before)}, ${passed(before) ? "which passed its checks" : "and no record says whether that one passed its checks"})`];
+  const good = lines.map((d) => d.after).findLast((v) => v !== last.after && passed(v));
+  if (good) return [backLine(copy, good), `  (back to ${name(good)}, the last one that passed its checks${before ? `; ${name(before)}, just before this one, did not` : ""})`];
+  return before ? [backLine(copy), `  (back to ${name(before)}, which failed its checks too; no record names one that passed)`] : ["  no record names a version that passed its checks. The earlier ones are in its deploys.jsonl, for rollback.mjs --to=<version id>"];
 }
 
 // --- One copy -----------------------------------------------------------------------------------------------------
 // The program's scripts as a commit has them: this checkout's when they are the same, else that commit's own, in a folder of
 // their own that goes away with done(). A build is only right when the code that builds is the commit's.
 export async function codeOf(repo, commit) {
-  try { requireOwnCode(repo, commit); return { publish, buildCopy, done() {} }; } catch (e) { if (!isStop(e)) throw e; }
+  try { requireOwnCode(repo, commit); return { publish, buildCopy, buildSources, done() {} }; } catch (e) { if (!isStop(e)) throw e; }
   const at = mkdtempSync(join(tmpdir(), "zenith-code-"));
   const done = () => rmSync(at, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
   try {
@@ -288,7 +334,7 @@ export async function codeOf(repo, commit) {
       writeFileSync(join(at, path), data);
     }
     const from = (f) => import(pathToFileURL(join(at, "scripts", "copy", f)).href);
-    return { publish: (await from("publish.mjs")).publish, buildCopy: (await from("build.mjs")).buildCopy, done };
+    return { publish: (await from("publish.mjs")).publish, buildCopy: (await from("build.mjs")).buildCopy, buildSources: (await from("gen-sources.mjs")).buildSources, done };
   } catch (e) { done(); throw e; }
 }
 
@@ -307,13 +353,24 @@ export async function releaseOne(top, copy, io, { set, add = [], drop = [], repo
     : `${copy}'s lists are not the ones that were looked at (--set=${set}): run this without --apply again`);
   io.log(`${copy} alone, on the version it runs already (${short(live.commit)}). No other copy and no other version`);
   const files = commitFiles(repo, commitOf(repo, live.commit)), code = await codeOf(repo, live.commit);
+  const note = (runs, lists, checked) => remember(top, copy, { ...runs, lists, paused: Boolean(c.config.paused), checked }, io.log), was = readRecord(top)[copy];
+  if (io.apply && live.unwritten) { writeLine(c.folder, live); io.log(`${copy}: the last deploy was cut off before it was noted: noted now`); }
   try {
     await code.publish(opened, io, { add, drop, repo, newsMonitor, build: () => code.buildCopy(opened, { files, commit: live.commit }),
       ...Object.fromEntries(Object.entries({ feedConfig, ask, now }).filter(([, v]) => v !== undefined)) });
-  } catch (e) { throw isStop(e) ? new Stop(e.message) : e; } finally { code.done(); }
+  } catch (e) {
+    const runs = io.apply ? await runsAfter(c, io) : live;
+    if (!runs) {
+      note(UNKNOWN, null, false);
+      for (const l of [`whether ${copy} runs the new lists now is not known: Cloudflare gives no answer. To put it back on the version it ran before, whatever it runs now:`, backLine(copy, live.version)]) io.log(l);
+    } else if (runs.version !== live.version) {
+      note(runs, null, false);
+      for (const l of [`${copy} runs the new lists now, and they are not checked. To put it back:`, ...(runs.commit ? backLines(c, was) : [backLine(copy, live.version)])]) io.log(l);
+    }
+    throw isStop(e) ? new Stop(e.message) : e;
+  } finally { code.done(); }
   if (!io.apply) { io.log(`to bring exactly this live: the same command with --set=${seen} --apply`); return 0; }
-  const runs = runsNow(c, undefined, {});
-  remember(top, copy, { at: new Date().toISOString(), ...runs, lists: basename(packsOf(c.folder).at(-1)), paused: Boolean(c.config.paused), checked: true });
+  note(runsNow(c), basename(packsOf(c.folder).at(-1)), true);
   return 0;
 }
 

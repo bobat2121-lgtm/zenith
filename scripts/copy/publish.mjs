@@ -15,13 +15,14 @@
 //   5. smoke.mjs's checks, until they pass or eight minutes are over;
 //   6. while EARNINGS is on, the companies whose results are watched (earnings-watch.mjs), when anything changed;
 //   7. the set that was built is kept as the new last good one, and one line goes into publishes.jsonl.
+// With --apply it waits for nobody: while a release or another publish runs, it refuses (zenith-ops/release.lock).
 // After a failure, put it right and run it again with the same words: each step takes up what is there. The way back for the
 // running copy is rollback.mjs; the lists of any earlier set are in packs/<time>/from/.
 // A paused copy (add-analyst.mjs) is built, deployed and checked in the same way. Its sources are only checked against the
 // pool, and neither the pool nor the feed learns of them.
 import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync } from "node:fs";
 import { basename, join } from "node:path";
-import { REPO, Stop, folderOf, listFiles, openCopy, parseArgs, runCommand, runScript, sha256, wranglerFor } from "./common.mjs";
+import { REPO, Stop, alone, folderOf, listFiles, openCopy, parseArgs, runCommand, runScript, sha256, topOf, wranglerFor } from "./common.mjs";
 import { PACK, buildFromCommit } from "./build.mjs";
 import { buildSources, keyAccountsOf, writeSources } from "./gen-sources.mjs";
 import { sourceKey } from "./source-key.mjs";
@@ -173,7 +174,9 @@ export async function main(argv, io) {
   const args = parseArgs(argv, { values: ["add", "drop", "news-monitor", "commit"], flags: ["apply"] });
   const opened = openCopy(args);
   if (realpathSync(io.cwd ?? process.cwd()) !== realpathSync(opened.folder)) throw new Stop(`publish runs only from inside ${folderOf(args.copy)}: go there first`);
-  return publish(opened, { ...io, apply: io.apply ?? Boolean(args.apply) }, { add: wordsOf(args.add), drop: wordsOf(args.drop), ref: args.commit, newsMonitor: args["news-monitor"] });
+  const apply = io.apply ?? Boolean(args.apply);
+  const run = () => publish(opened, { ...io, apply }, { add: wordsOf(args.add), drop: wordsOf(args.drop), ref: args.commit, newsMonitor: args["news-monitor"] });
+  return apply ? alone(topOf(opened.folder), run) : run();
 }
 
 await runScript(import.meta.url, main);

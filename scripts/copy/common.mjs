@@ -19,7 +19,7 @@
 // print their commands; --apply runs them.
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { stripComments } from "../tenant-guards.mjs";
@@ -181,6 +181,25 @@ export function copiesBeside({ copy, folder }) {
   const own = realpathSync.native(folder), others = copiesUnder(topOf(folder)).filter((c) => c.folder !== own);
   if (others.some((c) => c.copy === copy)) throw twice(copy);
   return others;
+}
+
+// --- One at a time ------------------------------------------------------------------------------------------------
+// What builds and deploys holds this file while it does: release-all.mjs, publish.mjs and the steps of add-analyst.mjs. Two
+// at once would build into the same folder, or put back what the other has just brought live. A lock whose run is gone,
+// after a crash, is taken over. rollback.mjs does not look at it: the way back is never closed.
+export const LOCK = "release.lock";
+const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code !== "ESRCH"; } };
+export async function alone(top, fn) {
+  const file = join(top, OPS_FOLDER, LOCK);
+  for (let again = false; ; again = true) {
+    try { writeFileSync(file, String(process.pid), { flag: "wx" }); break; }
+    catch (e) {
+      if (e.code !== "EEXIST") throw e;
+      if (again || alive(Number(readFileSync(file, "utf8")))) throw new Stop(`another release, publish or setup runs at the moment: wait until it ends. If none does, delete ${OPS_FOLDER}/${LOCK}`);
+      rmSync(file, { force: true });
+    }
+  }
+  try { return await fn(); } finally { rmSync(file, { force: true }); }
 }
 
 // An analyst's folder can bear their name, so nothing that is printed or logged holds its path or the last part of it:
