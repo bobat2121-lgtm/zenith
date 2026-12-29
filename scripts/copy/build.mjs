@@ -103,28 +103,45 @@ function runBuilder(tree, script, flags = []) {
 
 // Stops on a database number that another copy's copy.json also has, or a sheet that is byte for byte another copy's. Only
 // hashes of the sheets are compared, and the refusal names this copy's file and never whose the other one is.
-function requireOwnParts({ copy, folder, config }) {
+function requireOwnParts({ copy, folder, config }, { sheetsToo }) {
   const sheets = (dir) => { const at = join(dir, "rubric", "companies"); return existsSync(at) ? Object.entries(listFiles(at)).map(([name, path]) => [name, sha256(readFileSync(path))]) : []; };
   const others = copiesBeside({ copy, folder });
   const ids = new Set(others.flatMap((o) => [o.config.core_db_id, o.config.mirror_db_id]).filter(Boolean));
   for (const k of ["core_db_id", "mirror_db_id"]) if (ids.has(config[k])) throw new Stop(`copy.json: ${k} is a database of another copy: every copy has its own two`);
+  if (!sheetsToo) return;
   const theirs = new Set(others.flatMap((o) => sheets(o.folder)).map(([, hash]) => hash));
   for (const [name, hash] of sheets(folder)) if (theirs.has(hash)) throw new Stop(`rubric/companies/${name} is byte for byte a sheet of another copy: every analyst has their own`);
 }
 
+// What subscriptions ask the feed for. The words a source is filtered by, and its lane, are in no pool row.
+export const asks = (list) => jsonText(list.map((s) => ({ copy_id: s?.copy_id, source_key: s?.source_key, lane: s?.lane, terms: s?.terms ?? null })));
+// What the lists ask for, against out/pool-rows.json and out/subscriptions.json: a refusal, or null when both hold the same.
+function rowsBehind(out, built) {
+  const pool = join(out, "pool-rows.json");
+  if (!existsSync(pool)) return "out/pool-rows.json is missing: run gen-sources.mjs";
+  if (readFileSync(pool, "utf8") !== jsonText(built.poolRows)) return "sources.json changed after out/pool-rows.json was made: run gen-sources.mjs and admit the new rows first";
+  let subscriptions = null;
+  try { subscriptions = JSON.parse(readFileSync(join(out, "subscriptions.json"), "utf8")); } catch { /* missing or broken */ }
+  if (!Array.isArray(subscriptions)) return "out/subscriptions.json is missing or not a list: run gen-sources.mjs";
+  if (asks(subscriptions) !== asks(built.subscriptions)) return "sources.json changed after out/subscriptions.json was made (a lane or the words of a source): run gen-sources.mjs and admit the new list to the feed";
+  return null;
+}
+
 // opened: openCopy's answer. files: { path: Buffer } of the commit (commitFiles), worker/wrangler.toml included.
 // -> { manifest, notes }. Nothing in the result holds a time, a path or a machine name.
-export async function buildCopy(opened, { files, commit, empty = false }) {
-  const { copy, folder, config } = opened;
-  const out = join(folder, "out");
+// running: for release-all.mjs, { from }: the lists this copy runs already, read from that folder (null: a blank copy has
+// none) and never from the working lists, where a draft may lie. They were compared with the pool, the feed and the other
+// copies' sheets when they went live. out: another place for the result than out/, for a trial that is never deployed.
+export async function buildCopy(opened, { files, commit, empty = false, running = null, out = join(opened.folder, "out") }) {
+  const { copy, folder, config } = opened, from = running ? running.from : folder;
   const notes = [];
   const main = mainValues(files["worker/wrangler.toml"].toString("utf8"));
 
-  const hasRubric = existsSync(join(folder, "rubric"));
+  const hasRubric = from !== null && existsSync(join(from, "rubric"));
   if (empty && hasRubric) throw new Stop("--empty, but the folder has a rubric/: leave the flag out, or the copy would lose its rubric");
   if (!empty && !hasRubric) throw new Stop("no rubric/ folder. A copy without a rubric is built only with --empty");
 
-  requireOwnParts(opened);
+  requireOwnParts(opened, { sheetsToo: !running });
 
   const text = (path) => { if (!files[path]) throw new Stop(`this commit has no ${path}`); return files[path].toString("utf8"); };
   const list = JSON.parse(text("worker/copy-switches.json"));
@@ -136,23 +153,14 @@ export async function buildCopy(opened, { files, commit, empty = false }) {
   const lists = join(out, "lists.next");
   rmSync(lists, { recursive: true, force: true });
   mkdirSync(lists, { recursive: true });
-  for (const f of ["sources.json", "rubric"]) if (existsSync(join(folder, f))) cpSync(join(folder, f), join(lists, f), { recursive: true });
+  for (const f of ["sources.json", "rubric"]) if (from !== null && existsSync(join(from, f))) cpSync(join(from, f), join(lists, f), { recursive: true });
   writeFileSync(join(lists, "copy.json"), jsonText(config));
   const sources = existsSync(join(lists, "sources.json")) ? JSON.parse(readFileSync(join(lists, "sources.json"), "utf8")).rows : [];
   if (empty && sources?.length) notes.push(`--empty leaves out the ${sources.length} sources of sources.json`);
   // The start is any time at all: no date of these subscriptions is used, only what they ask for.
   const built = buildSources({ copy, rows: empty ? [] : sources, keyAccounts: empty ? {} : keyAccountsOf(lists), start: "2000-01-01T00:00:00.000Z" });
-  if (!empty) {
-    const pool = join(out, "pool-rows.json");
-    if (!existsSync(pool)) throw new Stop("out/pool-rows.json is missing: run gen-sources.mjs");
-    if (readFileSync(pool, "utf8") !== jsonText(built.poolRows)) throw new Stop("sources.json changed after out/pool-rows.json was made: run gen-sources.mjs and admit the new rows first");
-    // The words a source is filtered by, and its lane, are in no pool row.
-    const asks = (list) => jsonText(list.map((s) => ({ copy_id: s?.copy_id, source_key: s?.source_key, lane: s?.lane, terms: s?.terms ?? null })));
-    let subscriptions = null;
-    try { subscriptions = JSON.parse(readFileSync(join(out, "subscriptions.json"), "utf8")); } catch { /* missing or broken */ }
-    if (!Array.isArray(subscriptions)) throw new Stop("out/subscriptions.json is missing or not a list: run gen-sources.mjs");
-    if (asks(subscriptions) !== asks(built.subscriptions)) throw new Stop("sources.json changed after out/subscriptions.json was made (a lane or the words of a source): run gen-sources.mjs and admit the new list to the feed");
-  }
+  const behind = empty || running ? null : rowsBehind(out, built);
+  if (behind) throw new Stop(behind);
 
   // Without a matching manifest no build is ever deployed, so it goes first and comes back last.
   mkdirSync(out, { recursive: true });

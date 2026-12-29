@@ -11,15 +11,16 @@
 //   4. wrangler deploy, with a tag that names the commit and the build. The first one, by create.mjs, carries every secret
 //      in a file that is deleted right after. When Cloudflare answers with error 10013 the
 //      version is uploaded but not started: it is started by its tag, and the cron and address are set on their own;
-//   5. one line is added to deploys.jsonl (commit, tag, the version before and after), which rollback.mjs reads;
+//   5. one line is added to deploys.jsonl (commit, tag, the version before and after), which rollback.mjs reads, with the
+//      rubric, the hash of the lists and the settings of this build, by which release-all.mjs knows what the copy runs;
 //   6. /health answers as this copy with this rubric, and the live variables, secret names and bindings are the
 //      build's. Before that, a first deploy stops when Cloudflare printed another address than copy.json's.
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { appendFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { REPO, Stop, checkBuild, checkNeighbours, compareLive, jsonOf, jsonText, liveVersion, openCopy, parseArgs, pendingMigrations, readDeploys, requireSealed, runScript,
-  scrub, tagStart, workerName, wranglerFor } from "./common.mjs";
+import { REPO, Stop, checkBuild, checkNeighbours, compareLive, jsonOf, jsonText, liveVersion, openCopy, parseArgs, pendingMigrations, readCopyJson, readDeploys, requireSealed, runScript,
+  scrub, setHash, settingsOf, tagStart, workerName, wranglerFor } from "./common.mjs";
 import { allSecrets } from "./secrets.mjs";
 import { knowsAdded, leftIn, writeLeft } from "./added.mjs";
 
@@ -62,6 +63,12 @@ export function reportCompare(result, log) {
 
 // The address Cloudflare printed for this Worker, if it did.
 const addressIn = (text, worker) => new RegExp(`https://${worker}\\.[a-z0-9-]+\\.workers\\.dev`).exec(text)?.[0] ?? null;
+
+// Of out/lists, the lists that the build was made from.
+function listsOf(folder) {
+  const lists = join(folder, "out", "lists");
+  return existsSync(join(lists, "copy.json")) ? { set: setHash(lists), settings: settingsOf(readCopyJson(lists)) } : {};
+}
 
 // first: create.mjs's first deploy, which carries the copy's secrets.
 export async function deploy(opened, io, { first = false, repo = REPO } = {}) {
@@ -110,7 +117,7 @@ export async function deploy(opened, io, { first = false, repo = REPO } = {}) {
   const after = liveVersion(wrangler, config);
   if (r) {
     if (!after || after === before) throw new Stop("the live version did not change");
-    appendFileSync(join(folder, "deploys.jsonl"), `${JSON.stringify({ at: new Date().toISOString(), commit: manifest.commit, tag, before, after })}\n`);
+    appendFileSync(join(folder, "deploys.jsonl"), `${JSON.stringify({ at: new Date().toISOString(), commit: manifest.commit, tag, before, after, rubric: manifest.rubric_version, ...listsOf(folder) })}\n`);
     const printed = addressIn(said, name);
     if (first && printed && printed !== config.origin) throw new Stop(`${copy} runs at ${printed}, not at copy.json's ${config.origin}: correct workers_dev in shared.local.json and run create.mjs again. The grader's environment needs the right address too`);
     await waitHealthy(io, config, manifest.rubric_version);
