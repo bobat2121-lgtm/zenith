@@ -33,7 +33,7 @@ import { WORKSPACE_ROLES, USER_ID_RE, WORKSPACE_ID_RE } from "./portal-auth.js";
 import { pageFor } from "./portal-look.js";
 import { OUTAGE_REFUSED, SUPPORT_REFUSED, SUPPORT_ROLE, withNotices, writeRefused } from "./portal-notice.js";
 import { portalHeaders } from "./portal-shell.js";
-import { publicPortalSwitch } from "./portal-public.js";
+import { publicPortalSwitch } from "./lib.js";
 
 export const GATE_CLIENT = "zenith-gate";
 

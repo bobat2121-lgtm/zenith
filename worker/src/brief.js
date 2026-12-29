@@ -8,14 +8,13 @@
 //     GET /v1/calibration: analyst labels against the grades they were given on.
 // Crons fire at both candidate UTC times (EST and EDT); slotsAt() keeps only the
 // one that is the slot's ET wall time. The 5-minute tick retries missed slots.
-import { json, nowIso, HELD_SQL, movedOffSql } from "./lib.js";
+import { json, nowIso, HELD_SQL, movedOffSql, publicPortalSwitch } from "./lib.js";
 import { etParts, etToUtc, addDays, fmtEt, fmtAge, fmtDay, DAY_MS } from "./et.js";
 import { discordSendAll, escapeMd, clip, link, figures, bandName, splitMessages } from "./discord.js";
 import { CALENDAR, CALENDAR_VERSION } from "./calendar.generated.js";
 import { briefCatalysts, councilOutcomes, runtimeEntries, upcoming, occurrences } from "./calendar.js";
 // Phase 3 Part E: the competitor and industry sections (sections: "full" only).
 import { briefSections } from "./brief-sections.js";
-import { publicPortalSwitch } from "./portal-public.js";
 
 // Label removal (LABEL_REMOVE, on unless "off"): the brief's label reads skip a removed label row. The switch and the
 // fragment are label-live.js's labelRemoveOn and liveSql, written here as literals so the brief's import closure

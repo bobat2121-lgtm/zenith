@@ -923,3 +923,10 @@ export function routeCounterparty(title, cp, match) {
     skip: cp.role === "rival" && !company.length && !account.length ? "rival_no_key_account" : null,
   };
 }
+
+// PORTAL_PUBLIC as its one word: "redirect", "off", or "on" for anything else (portal-gate.js says what each does; the
+// posts to Discord ask too, brief.js linkBase).
+export function publicPortalSwitch(env) {
+  const v = typeof env?.PORTAL_PUBLIC === "string" ? env.PORTAL_PUBLIC.trim() : "";
+  return v === "redirect" || v === "off" ? v : "on";
+}
