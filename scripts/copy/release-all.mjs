@@ -48,7 +48,7 @@ const isTest = (copy) => TEST_COPIES.includes(copy);
 const short = (commit) => (commit ? commit.slice(0, 7) : "an unknown version");
 const isStop = (e) => e instanceof Stop || e?.constructor?.name === "Stop"; // a Stop of another commit's code too
 
-export const NOT_MINE = "--mine is not this command's job: the main Zenith is deployed from worker/ (README, Deploy), and no copy gets that. For the copies: --everyone, or --only=<id>";
+export const NOT_MINE = "--mine is not this command's job: the main Zenith is deployed from worker/ (README, Operate), and no copy gets that. For the copies: --everyone, or --only=<id>";
 
 // --- The record, and one at a time --------------------------------------------------------------------------------
 const recordFile = (top) => join(top, OPS_FOLDER, RECORD);
