@@ -1,5 +1,5 @@
 // Whether an address that is typed, or that a typed one leads to, is a page that is never opened (no-open.js): Add news and its
-// search for news like an added article, and a link pasted for the earnings watch.
+// search for news like an added article, a link pasted for the earnings watch, and the recommender's test of one address.
 // It imports no list of sources, so a script can load the earnings modules, which stand on it.
 import { NO_OPEN } from "./no-open.generated.js";
 import { urlClosed } from "./no-open.js";
@@ -19,3 +19,5 @@ export async function unopened(env, link) {
 }
 // Whether a typed address, or one it leads to, is a page that is never opened: by its host, or because a closed source brought it.
 export const addressClosed = async (env, url) => urlClosed(url) || await unopened(env, url);
+// The same for a reader that goes on without an answer: an address that cannot be looked up is not opened.
+export const keptShut = (env) => (url) => addressClosed(env, url).catch(() => true);

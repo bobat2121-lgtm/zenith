@@ -143,7 +143,7 @@ async function handOut(env, x, run, { fetchImpl, now }) {
   const db = env.DB;
   try {
     const article = await articleFor(env, x), grades = await gradesOf(db, x), places = (await db.prepare(PICK_SQL.places).bind(x.request_id).all()).results || [];
-    const links = x.state === "live" || article.closed ? [] : await linksOn(articleUrl(x), { fetchImpl }).catch(() => []);
+    const links = x.state === "live" || article.closed ? [] : await linksOn(articleUrl(x), { env, fetchImpl }).catch(() => []);
     await db.prepare(PICK_SQL.links).bind(x.request_id, run, JSON.stringify(links)).run();
     return { request_id: x.request_id, ...(x.state === "live" ? { started_already: true } : {}), grade: { analyst: shownGrade(env, grades.mine, now), zenith: grades.zeniths },
       rule: grades.direction && reasonsOf(x).length ? (grades.direction === "raise" ? "higher" : "lower") : null, tries: links.length ? TRIES_MAX : 0,
@@ -173,7 +173,7 @@ export async function askTry(env, body, { now = Date.now(), fetchImpl = fetch } 
   if (!link) return bad("no_such_link", 422);
   if (!(await db.prepare(PICK_SQL.tried).bind(x.request_id, nowIso(now), JSON.stringify({ link: body.link }), x.made_at).run()).meta.changes) return json({ error: "no_tries_left", left: 0 }, 409);
   const left = TRIES_MAX - Number((await db.prepare(PICK_SQL.triedN).bind(x.request_id, x.made_at).first()).n), article = await articleFor(env, x);
-  const at = await placeAt(link.url, article, { fetchImpl });
+  const at = await placeAt(link.url, article, { env, fetchImpl });
   if (!at.place) return json({ place: null, why: ["robots", "redirect", "other_website"].includes(at.why) ? "closed" : "cannot_be_read", left });
   const got = await tryPlace(env, x.request_id, at.place, article, { now });
   const row = got?.result === "ok" ? (await db.prepare(PICK_SQL.places).bind(x.request_id).all()).results.find((r) => r.n === got.n) : null;
