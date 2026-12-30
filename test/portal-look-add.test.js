@@ -133,13 +133,13 @@ test("LA-6: a link becomes a chip and the message is whole again when it goes", 
   assert.deepEqual([b.chips(), b.words.value], [[["wire.example.com", "first-order"]], ""]);
   b.type("First order. I would rate this 87.");
   assert.equal(b.send(), true);
-  assert.equal(b.words.value, `${LINK}\nFirst order. I would rate this 87.`);
+  assert.equal(b.words.value, `${LINK} First order. I would rate this 87.`);
   assert.equal(b.send(), false, "a second tap sends nothing");
   // Back in the browser: the message is taken apart again.
   b.window.fire("pageshow");
   assert.deepEqual([b.chips().length, b.words.value], [1, "First order. I would rate this 87."]);
   // In the middle of a sentence, in brackets, with a full stop, and with brackets of its own.
-  for (const [typed, left, sent] of [[`See ${LINK}. It matters.`, "See. It matters.", `${LINK}\nSee. It matters.`], [`${LINK}_(two) is new`, "is new", `${LINK}_(two)\nis new`]]) {
+  for (const [typed, left, sent] of [[`See ${LINK}. It matters.`, "See. It matters.", `See ${LINK}. It matters.`], [`${LINK}_(two) is new`, "is new", `${LINK}_(two) is new`]]) {
     const c = box(); c.type(typed, "insertFromPaste");
     assert.deepEqual([c.words.value, c.send() && c.words.value], [left, sent], typed);
   }
@@ -149,6 +149,90 @@ test("LA-6: a link becomes a chip and the message is whole again when it goes", 
   assert.deepEqual([x.chips(), x.words.value, x.send(), x.er.textContent], [[], "Good.", false, "Add the article first: its link, its text or a PDF."]);
   x.type(`${LINK} Good.`, "insertFromPaste");
   assert.equal(x.er.textContent, "");
+});
+
+test("LA-6: several links, each a chip, up to five", () => {
+  const A = "https://wire.example.com/a/one-1", B = "https://wire.example.com/a/two-2", b = box();
+  b.type(`${A}\nAre both in?\n\n${B}\n\nA crane story.`, "insertFromPaste");
+  assert.deepEqual([b.chips().map((c) => c[1]), b.words.value.replace(/\n+/g, "\n")], [["one-1", "two-2"], "Are both in?\nA crane story."]);
+  assert.equal(b.send(), true);
+  assert.equal(b.words.value, `${A}\nAre both in?\n\n${B}\n\nA crane story.`, "sent as it was typed");
+  const c = box(); c.type(`${A} ${B} Good.`, "insertFromPaste"); c.off(0);
+  assert.deepEqual([c.chips().length, c.send() && c.words.value], [1, `${B} Good.`]);
+  const six = box(), all = [1, 2, 3, 4, 5, 6].map((i) => `https://wire.example.com/a/s-${i}`); six.type(`${all.join(" ")} `, "insertFromPaste");
+  assert.deepEqual([six.chips().length, six.words.value.trim()], [5, all[5]]);
+  assert.equal(six.send() && six.words.value.trim(), all.join(" "), "nothing is lost: the server says that it is one too many");
+});
+
+test("LA-6: a link inside a sentence stays there when there are others, as the server reads it", async () => {
+  const { readMessage } = await import("../worker/src/ask-message.js");
+  const A = "https://wire.example.com/a/one-1", B = "https://other.example.org/a/two-2", C = "https://third.example.net/a/three-3";
+  const graded = (m) => readMessage(m).links.filter((x) => x.graded).map((x) => x.link), hint = (b) => b.form.parts[".gt span"].textContent;
+  // [message, the chips, the words]. However it is typed or pasted, what is sent has the same links with the grade.
+  for (const [message, chips, left] of [
+    [`${A} is worth 90, much better than ${B}, which was graded too high`, ["one-1"], `is worth 90, much better than ${B}, which was graded too high`],
+    [`Much better than ${B}:\n${A}`, ["one-1"], `Much better than ${B}:`],
+    [`${A}\n${B}\nBoth beat ${C} by far.`, ["one-1", "two-2"], `Both beat ${C} by far.`],
+    [`${A} and ${B} are both great`, ["one-1", "two-2"], "are both great"],
+    [`The order ${A} beats ${B} by far`, [], `The order ${A} beats ${B} by far`],
+    [`${B} was graded too high.\n${A}`, ["one-1"], `${B} was graded too high.`],
+  ]) {
+    const b = box(); b.type(message, "insertFromPaste");
+    assert.deepEqual([b.chips().map((c) => c[1]), b.words.value.trim()], [chips, left], message);
+    const total = readMessage(message).links.length;
+    assert.match(hint(b), total === chips.length ? /^One grade for all 2/ : chips.length ? /^For the links? above\./ : /^A link in a sentence asks/, message);
+    assert.equal(b.send(), true);
+    assert.deepEqual([graded(b.words.value), readMessage(b.words.value).links.length], [graded(message), total], message);
+  }
+  // Typed a letter at a time, the cursor at the end: a link that was taken out of its sentence goes back once it is not the only one.
+  for (const message of [`Much better than ${B} by far:\n${A}`, `The order ${A} beats ${B} by far`]) {
+    const b = box();
+    for (const c of message) { b.words.value += c; b.words.selectionStart = b.words.value.length; b.words.fire("input", { inputType: "insertText" }); }
+    assert.equal(b.send(), true);
+    assert.deepEqual(graded(b.words.value), graded(message), message);
+    assert.equal(readMessage(b.words.value).reason, readMessage(message).reason, message);
+  }
+  // A link taken away with its chip never comes back.
+  const x = box(); x.type(`Better than ${B} by far`, "insertFromPaste"); x.off(0); x.type(`${x.words.value}\n${A}`, "insertFromPaste");
+  assert.deepEqual([x.chips().map((c) => c[1]), x.words.value.trim()], [["one-1"], "Better than by far"]);
+});
+
+test("LA-6: words typed after a pasted link are read with it", async () => {
+  const { readMessage } = await import("../worker/src/ask-message.js");
+  const A = "https://wire.example.com/a/one-1", B = "https://other.example.org/a/two-2", key = (m) => readMessage(m).links.map((x) => `${x.graded ? "+" : "-"}${x.link}`).join(" ");
+  // Links are pasted at the cursor, the words typed a letter at a time.
+  const put = (b, t, how) => { const w = b.words, p = w.selectionStart; w.value = w.value.slice(0, p) + t + w.value.slice(p); w.selectionStart = p + t.length; w.fire("input", { inputType: how }); };
+  const drive = (parts) => { const b = box(); for (const x of parts) if (x.startsWith("http")) put(b, x, "insertFromPaste"); else for (const c of x) put(b, c, "insertText"); return b; };
+  for (const [parts, chips, left] of [
+    [[A, " is worth 90.\n", B, " is the one graded too high"], ["one-1"], `is worth 90.\n${B} is the one graded too high`], [[A, "\n", B, " is the one graded too high"], ["one-1"], `${B} is the one graded too high`],
+    [["Worth 90: ", A, "\n", B, " was graded too high"], [], `Worth 90: ${A}\n${B} was graded too high`], [[A, "\n", B, "\nBoth matter"], ["one-1", "two-2"], "Both matter"], [["See ", A, ", it is new"], ["one-1"], "See, it is new"],
+  ]) {
+    const b = drive(parts), typed = parts.join("");
+    assert.deepEqual([b.chips().map((c) => c[1]), b.words.value], [chips, left], typed);
+    assert.equal(b.send(), true); assert.equal(b.words.value, typed, "sent as it was typed"); assert.equal(key(b.words.value), key(typed));
+  }
+  // Two pasted one after the other are a row; a pasted list ends its line. Words never grow onto an address.
+  for (const [parts, sent] of [[[A, B, "Both matter"], `${A} ${B} Both matter`], [[`${A}\n${B}`, "Both matter"], `${A}\n${B}\nBoth matter`]]) {
+    const b = drive(parts); assert.deepEqual([b.chips().length, b.words.value, b.send() && b.words.value, key(sent)], [2, "Both matter", sent, `+${A} +${B}`]);
+  }
+  // In the middle, and taken back: the chip stays with its sentence, and an emptied box keeps its chip.
+  const m = drive(["See ", A, " it"]); m.words.selectionStart = 3; put(m, "n", "insertText");
+  assert.deepEqual([m.words.value, m.words.selectionStart, m.send() && m.words.value], ["Seen it", 4, `Seen ${A} it`]);
+  const e = drive([A, " beats ", B, " by far"]); e.type(""); assert.deepEqual([e.chips().map((c) => c[1]), e.words.value, e.send() && e.words.value.trim()], [["one-1"], "", A]);
+  // Backspace in an empty box takes the last chip.
+  const x = drive([A, "\n", B, "\n"]); x.words.fire("keydown", { key: "Backspace" }); assert.deepEqual([x.chips().map((c) => c[1]), x.send() && x.words.value.trim()], [["one-1"], A]);
+  // Any message, typed or pasted, reaches the server as it was written.
+  const U = [A, B, "https://third.example.net/a/three-3", "https://wire.example.com/a/four-4"], G = ["\n", " and ", ", ", " beats ", " ", "\nGood ", "See ", ". It matters. ", " (or ", "\n- ", "\n\n", ": "]; let seed = 7;
+  const pick = (list) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return list[(seed >> 8) % list.length]; };
+  for (let i = 0; i < 150; i++) {
+    let t = pick(["", "", "See ", "Good. "]); for (let j = 0, k = pick([1, 2, 3, 4]); j < k; j++) t += pick(U) + (j < k - 1 ? pick(G) : pick(["", "\nGood", " is good"]));
+    const p = box(); p.type(t, "insertFromPaste"); p.send(); const b = drive([...t]); b.send();
+    assert.deepEqual([p.words.value, b.words.value], [t, t]);
+  }
+});
+
+test("LA-6: a website alone can be sent", () => {
+  for (const typed of ["example.com", "www.example.com/", "https://example.com"]) { const b = box(); b.type(typed); assert.deepEqual([b.chips(), b.send(), b.words.value], [[], true, typed]); }
 });
 
 test("LA-6: the plus, a long paste, a PDF, and a refusal that stays until something is changed", () => {

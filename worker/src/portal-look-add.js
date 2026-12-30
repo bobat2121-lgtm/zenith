@@ -42,7 +42,7 @@ export const lookScale = (value) => html`<div class="grade"><label class="num">Y
 export function addBox({ action, v, sendId, keep, pdf, reads, notRead, readBy, error = "" }) {
   const text = reads ? "Paste the article’s text" : "Type its headline, or paste its text";
   return html`<form method="post" action="${action}" enctype="multipart/form-data" class="box${v.input ? " with-text" : ""}" aria-label="Add news"><input type="hidden" name="kind" value="miss"><input type="hidden" name="send_id" value="${sendId}">
-<div class="chips"></div><label class="words"><span class="vh">The article’s link, and why it matters</span><textarea name="message" rows="1" placeholder="Paste a link and say why it matters">${v.message}</textarea></label>
+<div class="chips"></div><label class="words"><span class="vh">The article’s link, and why it matters</span><textarea name="message" rows="1" placeholder="Paste up to five links and say why they matter">${v.message}</textarea></label>
 <div class="extra"><label class="tx">${reads ? "The article’s text" : "Its headline or its text"}<textarea name="input" rows="4" placeholder="Paste it here">${v.input || ""}</textarea>${reads ? "" : html`<small>${notRead}</small>`}</label><button type="button" class="off" data-do="notext" aria-label="Take the text out" hidden>${CROSS}</button><label class="pd">Attach a PDF, up to 10 MB${pdf}</label></div>
 ${lookScale(v.want_score)}<p class="say" role="status"></p><p class="er" role="alert">${error}</p>
 <details class="plus"><summary aria-label="Other ways to add">${PLUS}</summary><div class="menu"><button type="button" data-do="text">${TEXT}${text}</button><button type="button" data-do="pdf">${PDF}<span>Attach a PDF<small>Up to 10 MB</small></span></button><button type="button" data-do="company">${LIST}Add a company to my list</button></div></details>
@@ -126,6 +126,8 @@ html:has(.ask){--kb:0px;scroll-padding:128px 0 calc(var(--dock) + 84px)}main:has
 .talk .panel{margin-bottom:0;padding:0;background:none;box-shadow:none}.lines{position:relative;list-style:none;margin:0;padding:0}.lines>li{display:grid;grid-template-columns:76px minmax(0,1fr);gap:0 8px;align-items:baseline;margin:0;padding:5px 0}
 .ask .k{font-size:13.5px;color:var(--text3)}.lines .w{min-width:0;font-size:14.5px;line-height:1.46;color:var(--text2);overflow-wrap:anywhere;text-wrap:pretty}.lines .w b{font-weight:600;color:var(--text)}
 
+.near{margin:4px 0 0;padding-left:18px;font-size:14.5px;line-height:1.42;color:var(--text2)}.near li{margin:0 0 4px;overflow-wrap:anywhere}
+
 /* what can be changed: quiet words, their boxes open in place */
 .ans .btns{margin-top:10px}.talk .btns{gap:0 20px;margin-top:0}.talk .btns form{margin:0}.talk .btns .pill{min-height:44px;padding:0;border-radius:4px;background:none;box-shadow:none;font-size:14px;font-weight:560;color:var(--text2)}.talk .btns .pill:hover,.talk details[open]>.pill{color:var(--text);box-shadow:none}.talk details[open]>.pill{text-decoration:underline;text-decoration-color:var(--under);text-underline-offset:5px}
 .talk .btns details[open]{flex:1 0 100%;min-width:0}.lines .btns details[open]>form{margin-left:-84px}.talk details>form,.ans>form{display:grid;gap:12px;margin:4px 0 10px;padding:14px;border-radius:12px;background:var(--inset);box-shadow:inset 0 0 0 1px var(--line)}.ans>form{margin-top:12px}.ans>form details>:not(summary){margin-bottom:12px}
@@ -161,7 +163,7 @@ html:not(.js) .box{position:relative;bottom:auto}
 
 /* a whole company, and the sources */
 .co>summary{gap:10px;padding:0 14px;font-size:14px}.co>summary svg,.co>summary{color:var(--text2)}.co>summary svg{width:16px;height:16px}.js .co:not([open]){display:none}.co[open]{margin:0 0 10px;border-radius:14px;background:var(--card);box-shadow:inset 0 0 0 1px var(--line2)}.co form{display:grid;gap:10px;margin:0;padding:0 14px 14px}.co .btns{justify-content:flex-end}.co .pill{background:none;box-shadow:none;color:var(--text2)}
-.sources{margin:0 0 18px}.sources h2{margin-top:6px}.sources .reqs{list-style:none;margin:0;padding:0}.sources li{margin:0;border-top:1px solid var(--line)}.sources a{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 12px;align-items:baseline;padding:11px 8px;font-size:14.5px;text-decoration:none}.sources .no{display:none}.sources .t{overflow-wrap:anywhere;color:var(--body)}.sources .s{font-size:12.5px;font-weight:600;color:var(--text2)}.sources .s.me{color:var(--red-text)}.sources .d{grid-column:1/-1;font-size:13px;color:var(--text3);overflow-wrap:anywhere}
+.sources{margin:0 0 18px}.sources h2{margin:6px 8px 10px}.sources .reqs{list-style:none;margin:0;padding:0}.sources li{margin:0;border-top:1px solid var(--line)}.sources a{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 12px;align-items:baseline;padding:11px 8px;font-size:14.5px;text-decoration:none}.sources .no{display:none}.sources .t{overflow-wrap:anywhere;color:var(--body)}.sources .s{font-size:12.5px;font-weight:600;color:var(--text2)}.sources .s.me{color:var(--red-text)}.sources .d{grid-column:1/-1;font-size:13px;color:var(--text3);overflow-wrap:anywhere}
 
 /* the first visit: one example */
 .eg{order:-1;padding:0 2px 12px}.eg>p{margin:0 0 7px 6px;font-size:13px;color:var(--text2)}.eg .sent{width:auto;max-width:none;margin:0;border-radius:16px;background:var(--card);font-size:15px;color:var(--text2)}.eg .chip{padding-left:4px;box-shadow:none}
@@ -198,8 +200,9 @@ export const MORE_JS = `
   });
 `;
 // On /p/ask and /p/alerts only, after portal-shell.js ASK_SCRIPT and ALERTS_SCRIPT, which do the grade and the size of a PDF.
-//   - a link in the message stands above it as a chip; before the form goes it is the message's first line again, so the server and the
-//     browser's back button see one whole message
+//   - the links the grade is meant for stand above the message as chips, by the server's own rule (ask-message.js gradedOf). A link inside a
+//     sentence stays there, and one whose line goes on with words is put back in it. The script keeps the message as it was typed (full) and
+//     only shows it without its chips (view): what goes to the server, and what the browser's back button brings, is the whole message, word for word
 //   - the plus: a pasted text, a PDF, a company; a long paste is the article's text
 //   - on a phone the box is one line until it is used, and stands on the keyboard
 //   - the page opens at the newest message, or at the start of an open one that is longer than the screen
@@ -210,13 +213,13 @@ export const ADD_JS = String.raw`
   var ask = D.querySelector(".ask"), chips = box.querySelector(".chips"), words = box.elements.message, text = box.elements.input, pdf = box.elements.pdf;
   var err = box.querySelector(".er"), send = box.querySelector(".send"), plus = box.querySelector(".plus"), hint = box.querySelector(".gt span"), noText = box.querySelector("[data-do=notext]"), co = D.querySelector(".co");
   var wide = window.matchMedia("(min-width:1120px)"), mouse = window.matchMedia("(hover:hover) and (pointer:fine)");
-  var link = "", low = false, going = false, early = false, hinted = hint.textContent;
+  var links = [], MOST = 5, low = false, going = false, early = false, hinted = hint.textContent;
   noText.hidden = false;
   co.querySelector("[data-do=noco]").hidden = false;
   var count = function (s) { return (s.match(/\S+/g) || []).length; };
   var file = function () { return pdf.files && pdf.files[0]; };
   // An address in the words that names a page. A front page or an address without http stays where it was typed: the server reads it there.
-  var LINK = /https?:\/\/[^\s<>"“”\/]+\/[^\s<>"“”]+/i;
+  var LINK = /https?:\/\/[^\s<>"“”\/]+\/[^\s<>"“”]+/gi, FILLER = /^(?:[\s,;&+•*·–—|\/-]|and\b|or\b|\d{1,2}[.)])*$/i, LINE = /^(?:[\s,;&+•*·–—|\/<>()[\]"“”'‘’«»→►▪-]|and\b|or\b|\d{1,2}[.)])*$/i;
   var trim = function (u) {
     u = u.replace(/[.,;:!?'’»]+$/, "");
     while (/\)$/.test(u) && u.split(")").length > u.split("(").length) u = u.slice(0, -1);
@@ -224,7 +227,7 @@ export const ADD_JS = String.raw`
   };
   var bottom = function () { return R.scrollHeight - window.innerHeight - window.pageYOffset; };
   var down = function () { window.scrollTo(0, R.scrollHeight); };
-  var ready = function () { return Boolean(link || file() || text.value.trim() || /\S\.\S+\/\S/.test(words.value)); };
+  var ready = function () { return Boolean(links.length || file() || text.value.trim() || /[^\s.]\.[a-z]{2}/i.test(words.value)); };
   var el = function (tag, cls, t) { var e = D.createElement(tag); if (cls) e.className = cls; if (t) e.textContent = t; return e; };
   var chip = function (mark, small, big, off, name) {
     var c = el("span", "chip"), i = el("i", "", mark), s = el("span"), x = noText.cloneNode(true);
@@ -238,39 +241,123 @@ export const ADD_JS = String.raw`
   var used = function (on) { box.classList.toggle("rest", !on && !wide.matches && !ask.classList.contains("first")); grow(); };
   var draw = function () {
     chips.textContent = "";
-    if (link) {
+    links.forEach(function (link) {
       var host = "", last = "";
       try { var u = new URL(link); host = u.hostname.replace(/^www\./, ""); last = decodeURIComponent(u.pathname.split("/").filter(Boolean).pop() || ""); } catch (_) {}
-      chip((host || "?").charAt(0).toUpperCase(), host || link, last.length > 60 ? last.slice(0, 59) + "…" : last, function () { link = ""; }, "the link");
-    }
+      chip((host || "?").charAt(0).toUpperCase(), host || link, last.length > 60 ? last.slice(0, 59) + "…" : last, function () { drop(link); }, "the link");
+    });
     if (file()) chip("PDF", Math.max(1, Math.round(file().size / 1024)).toLocaleString("en-US") + " KB", file().name, function () { pdf.value = ""; }, "the PDF");
     var can = ready();
     send.classList.toggle("can", can);
     if (can && early) { err.textContent = ""; early = false; }
-    hint.textContent = can ? "None yet, so it goes without one" : hinted;
-    words.placeholder = can ? "Why it matters, and what you would grade it" : "Paste a link and say why it matters";
+    var loose = {}; linksIn().forEach(function (x) { if (links.indexOf(x.u) < 0) loose[x.u] = 1; }); loose = Object.keys(loose).length;
+    hint.textContent = loose && loose + links.length > 1 ? (links.length ? "For the link" + (links.length > 1 ? "s" : "") + " above. One in a sentence asks for its own" : "A link in a sentence asks for its own grade") : links.length > 1 ? "One grade for all " + links.length + ". Change one on its own card" : can ? "None yet, so it goes without one" : hinted;
+    words.placeholder = can ? "Why it matters, and what you would grade it" : "Paste up to five links and say why they matter";
     if (can || words.value.trim()) used(true); else grow();
   };
-  // Takes the first link out of the words. whole: also one that nothing follows yet, which may still be being typed. An address without
-  // http before it stays the article, as the server reads it.
-  var take = function (whole) {
-    var m = link ? null : LINK.exec(words.value);
-    if (!m || (!whole && !/\s/.test(words.value.charAt(m.index + m[0].length))) || /\S\.\S+\/\S/.test(words.value.slice(0, m.index))) return;
-    var u = trim(m[0]), a = words.value.slice(0, m.index).replace(/[ \t]+$/, ""), b = words.value.slice(m.index + u.length), at = words.selectionStart - m.index - u.length, tail = b.replace(/^[ \t]+/, "");
-    if (!a || /\n$/.test(a)) tail = tail.replace(/^\n+/, "");
-    var join = !a || !tail || /[\n]$/.test(a) || /^[\n.,;:!?)]/.test(tail) ? "" : " ";
-    if (a && !tail && !/\n$/.test(a)) join = " ";
-    link = u;
-    words.value = a + join + tail;
-    var to = at < 0 ? Math.min(words.value.length, a.length) : Math.max(0, words.value.length - (b.length - at));
-    try { words.setSelectionRange(to, to); } catch (_) {}
+  // full: the message. hid: its parts that the chips stand for, [{ from, to, us }]. done: the links in it that are finished, [{ at, u }].
+  // block: where the last link of a pasted list stands: words typed straight after it begin a line of their own.
+  var full = "", view = "", hid = [], done = [], block = -1, more = false;
+  // The links in the message: [{ at, end, u, own (nothing but links on its line), ends (a space follows) }]. None after an address without
+  // http, which the server reads first; more: there is one.
+  var linksIn = function () {
+    var out = [], m, bare = full.replace(LINK, function (x) { return x.replace(/\S/g, "-"); });
+    more = /\S\.\S+\/\S/.test(bare); LINK.lastIndex = 0;
+    while ((m = LINK.exec(full))) {
+      var u = trim(m[0]);
+      if (!/\S\.\S+\/\S/.test(bare.slice(0, m.index))) out.push({ at: m.index, end: m.index + u.length, u: u, ends: /\s/.test(full.charAt(m.index + m[0].length)) });
+    }
+    out.forEach(function (x) {
+      var from = full.lastIndexOf("\n", x.at - 1) + 1, to = full.indexOf("\n", x.end), left = "";
+      if (to < 0) to = full.length;
+      out.forEach(function (y) { if (y.at >= from && y.end <= to) { left += full.slice(from, y.at); from = y.end; } });
+      x.own = LINE.test(left + full.slice(from, to));
+    });
+    return out;
   };
-  // The whole message again, its link first.
-  var whole = function () { if (!link) return; words.value = link + (words.value.trim() ? "\n" + words.value : ""); link = ""; };
+  // Of these links, those the grade is meant for.
+  var meant = function (all) {
+    var gap = function (i) { return full.slice(i ? all[i - 1].end : 0, all[i].at); }, own = all.filter(function (x) { return x.own; }), n = 0;
+    if (!more && all.every(function (x) { return x.u === all[0].u; })) return all;
+    if (own.length) return own;
+    while (n < all.length && FILLER.test(gap(n))) n++;
+    if (n) return all.slice(0, n);
+    return !more && all.every(function (x, i) { return !i || (FILLER.test(gap(i)) && gap(i).indexOf("\n") < 0); }) ? all : [];
+  };
+  // Finds the chips again, up to five, and what is left to show without them. whole: also a link that nothing follows yet, which may
+  // otherwise still be being typed.
+  var arrange = function (whole) {
+    var all = linksIn(), p = 0, out = "", isDone = function (x) { return done.some(function (d) { return d.at === x.at; }); };
+    done = all.filter(function (x) { return whole || x.ends || isDone(x); });
+    links = []; hid = [];
+    meant(all).filter(isDone).forEach(function (x) {
+      if (links.indexOf(x.u) < 0) { if (links.length >= MOST) return; links.push(x.u); }
+      var g = hid[hid.length - 1];
+      if (g && FILLER.test(full.slice(g.end, x.at))) { g.end = x.end; g.us.push(x); } else hid.push({ at: x.at, end: x.end, us: [x] });
+    });
+    hid.forEach(function (g) {
+      // What only stands there for the links goes with them: a bullet, a bracket, the space.
+      var from = g.at, to = g.end, before = full.slice(p, from), row = before.slice(before.lastIndexOf("\n") + 1), shut = /^[)\]>"”'’»]+/.exec(full.slice(to));
+      if ((!p || before !== row || full.charAt(p - 1) === "\n") && row && LINE.test(row)) { from -= row.length; if (shut) to += shut[0].length; }
+      var left = from, right = to;
+      while (left > p && /[ \t]/.test(full.charAt(left - 1))) left--;
+      while (/[ \t]/.test(full.charAt(right))) right++;
+      before = out + full.slice(p, left);
+      if (!before || /\n$/.test(before)) { from = left; to = right; while (full.charAt(to) === "\n") to++; }
+      else if (right >= full.length) to = right;
+      else if (/[\n.,;:!?)]/.test(full.charAt(right))) { from = left; to = right; }
+      else if (right > to) from = left;
+      out += full.slice(p, from); g.from = from; g.to = p = to;
+    });
+    view = out + full.slice(p);
+    if (words.value !== view) words.value = view;
+  };
+  // A place in the view as one in the message, after the chips that stand there (before: ahead of them), and back.
+  var inFull = function (at, before) { hid.forEach(function (g) { if (before ? g.from < at : g.from <= at) at += g.to - g.from; }); return at; };
+  var inView = function (at) { var off = 0; hid.forEach(function (g) { if (g.from < at) off += Math.min(at, g.to) - g.from; }); return at - off; };
+  // Puts t in the place of a part of the message, and moves what stands behind it.
+  var put = function (from, to, t) {
+    var by = t.length - (to - from), on = function (at) { return at >= to ? at + by : at; };
+    full = full.slice(0, from) + t + full.slice(to);
+    done.forEach(function (d) { d.at = d.at >= from && d.at < to ? -1 : on(d.at); }); if (block >= 0) block = on(block);
+    hid.forEach(function (g) { g.from = on(g.from); g.to = on(g.to); });
+  };
+  // Brings into the message what was just changed in the view: the cursor stands at the end of it.
+  var typed = function (whole) {
+    var now = words.value, at = words.selectionStart, tail = now.length - at, p = 0;
+    if (tail > view.length || view.slice(view.length - tail) !== now.slice(at)) { tail = 0; while (tail < Math.min(now.length, view.length) && now.charAt(now.length - 1 - tail) === view.charAt(view.length - 1 - tail)) tail++; }
+    while (p < Math.min(now.length, view.length) - tail && now.charAt(p) === view.charAt(p)) p++;
+    var ins = now.slice(p, now.length - tail), q = view.length - tail, chipped = hid.reduce(function (list, g) { return list.concat(g.us); }, []);
+    chipped = done.filter(function (d) { return chipped.some(function (x) { return x.at === d.at; }); });
+    // Letters put straight after a word belong to it, and stand before a chip that follows.
+    var to = q === p && p && /\S/.test(view.charAt(p - 1)) && /^\S/.test(ins) ? inFull(p, true) : inFull(q === p ? p : q - 1) + (q === p ? 0 : 1);
+    for (var i = q - 1; i >= p; i--) { var c = inFull(i); put(c, c + 1, ""); to--; }
+    put(to, to, ins); to += ins.length;
+    if (whole) { var list = linksIn().filter(function (x) { return x.at >= to - ins.length && x.at < to; }); if (list.length > 1) block = list[list.length - 1].at; }
+    // Words never grow onto the address of a chip.
+    chipped.forEach(function (d) {
+      var end = d.at + d.u.length, rest = full.slice(end);
+      if (d.at < 0 || !rest || /^\s/.test(rest) || /^[.,;:!?)\]>"”'’»]*(?:\s|$)/.test(rest)) return;
+      put(end, end, d.at === block ? "\n" : " "); if (to > end) to++;
+    });
+    arrange(whole);
+    if (view !== now) cursor(inView(to));
+  };
+  var cursor = function (to) { try { words.setSelectionRange(to, to); } catch (_) {} };
+  // A chip taken away: its link goes out of the message, everywhere.
+  var drop = function (u) {
+    var g, x, one = function (h) { return h.us.some(function (y) { return y.u === u; }); };
+    while ((g = hid.filter(one)[0])) {
+      var i = g.us.findIndex(function (y) { return y.u === u; });
+      x = g.us[i];
+      if (g.us.length < 2) put(g.from, g.to, ""); else if (i) put(g.us[i - 1].end, x.end, ""); else put(x.at, g.us[1].at, "");
+      arrange(false);
+    }
+  };
   var asText = function (t) { text.value = t; box.classList.add("with-text"); };
 
   // What the server refused stays said until something is changed.
-  words.addEventListener("input", function (e) { if (!early) err.textContent = ""; take(/paste|drop|replace/i.test(e.inputType || "")); draw(); });
+  words.addEventListener("input", function (e) { if (!early) err.textContent = ""; typed(/paste|drop|replace/i.test(e.inputType || "")); draw(); });
   words.addEventListener("paste", function (e) {
     var d = e.clipboardData, t = d ? d.getData("text/plain") : "";
     if (count(t) <= 120 || text.value.trim()) return;
@@ -278,19 +365,19 @@ export const ADD_JS = String.raw`
   });
   words.addEventListener("keydown", function (e) {
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing && mouse.matches) { e.preventDefault(); if (box.requestSubmit) box.requestSubmit(); else send.click(); }
-    if (e.key === "Backspace" && !e.repeat && link && !words.value) { e.preventDefault(); link = ""; draw(); }
+    if (e.key === "Backspace" && !e.repeat && links.length && !words.value) { e.preventDefault(); drop(links[links.length - 1]); draw(); }
   });
   text.addEventListener("input", draw);
   pdf.addEventListener("change", function () { setTimeout(function () { used(true); draw(); }, 0); });
   box.addEventListener("submit", function (e) {
     if (going) { e.preventDefault(); return; }
-    take(true);
+    if (words.value !== view) typed(true); else arrange(true);
     if (!ready()) {
       e.preventDefault(); draw(); early = true; err.textContent = "Add the article first: its link, its text or a PDF.";
       words.focus({ preventScroll: true }); return;
     }
     going = true; box.classList.add("busy");
-    whole(); chips.textContent = "";
+    words.value = view = full; chips.textContent = "";
   });
   // The box changes its height on a finished click only, or the click would miss what it was meant for.
   words.addEventListener("focus", function () { used(true); });
@@ -326,9 +413,10 @@ export const ADD_JS = String.raw`
   }
   // Also when the browser brings the page back with what was typed.
   var begin = function () {
+    if (going || words.value !== view) { full = words.value; done = []; hid = []; block = -1; }
     going = false; box.classList.remove("busy");
     if (text.value.trim()) box.classList.add("with-text");
-    take(true); used(ready() || Boolean(words.value.trim()) || Boolean(err.textContent)); draw();
+    arrange(true); used(ready() || Boolean(words.value.trim()) || Boolean(err.textContent)); draw();
   };
   begin();
   tall = box.offsetHeight;

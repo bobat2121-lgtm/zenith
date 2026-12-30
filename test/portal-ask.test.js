@@ -138,7 +138,7 @@ test("PA-3: send, change, grade", async () => {
   const URL1 = "https://paper.example.com/port", TITLE = "Testco wins a made-up port contract";
   await withWeb({ [URL1]: htmlPage({ og: TITLE, body: `<p>${"Testco said it won a made-up contract to run a port. ".repeat(10)}</p>` }) }, async () => {
     const added = await go(w, { kind: "miss", send_id: "s2", input: URL1, ticker: "RCAT", why: "First port customer", want_score: "85", grade_why: "New market" });
-    assert.equal(added.ans[0], "Zenith missed this and is adding it now.");
+    assert.equal(added.ans[0], "Zenith missed this and is adding it now, with your 85.");
     assert.match(added.ans[1], /^Saved as z-R2\. Read \d+ words\. Nothing more to do\. You can close this\.$/);
     assert.match(added.lines.Article, /^You said 85\. Zenith's grade: normally by \d+:\d\d [AP]M/);
     assert.deepEqual(Object.keys(added.lines), ["Article", "Learned"]);
@@ -164,7 +164,7 @@ test("PA-4: the words of every other answer", async () => {
   let n = 0;
   const say = async (input, map = {}, form = {}) => withWeb(map, () => go(w, { kind: "miss", send_id: `s${n++}`, input, ...form }));
   const locked = await say("https://locked.example.net/z", { "https://locked.example.net/z": 403 });
-  assert.deepEqual(locked.ans, ["We could not open this page.", "Type its headline, or paste the text."]);
+  assert.deepEqual(locked.ans, ["locked.example.net does not let Zenith open this page.", "Zenith had not collected this page. Paste the article's text, or attach its PDF. Its headline alone is enough to add it."]);
   for (const name of ["title", "text", "link", "pdf"]) assert.match(locked.text, new RegExp(`name="${name}"`), name);
   assert.deepEqual((await say("https://x.com/someone/status/1")).ans, ["This is a post.", "Add the link behind it, or paste the text."]);
   assert.match((await say("Synthetic story for another company https://locked.example.net/y")).lines.Article, /Zenith has only its headline\. Paste the text to have all of it read\.$/);
@@ -484,7 +484,7 @@ test("PA-16: the search's lines, what stands first, and the PDF check", async ()
   // Where the grader does not read sent texts, the page asks for a headline and says so.
   const off = world({ ASK_TEXT: "off" });
   await send(off.env, { kind: "miss", input: "https://locked.example.net/z" }, { net: web({ "https://locked.example.net/z": 403 }) });
-  assert.deepEqual((await view(off, 1)).ans, ["We could not open this page.", "Type its headline. A pasted text is saved, but Zenith's grader does not read it yet."]);
+  assert.deepEqual((await view(off, 1)).ans, ["locked.example.net does not let Zenith open this page.", "Zenith had not collected this page. Type its headline. A pasted text is saved, but Zenith's grader does not read it yet."]);
 
   // The script: over the limit, the box is emptied and the reason stands beside it; a second file takes the reason away.
   let change;
@@ -514,12 +514,12 @@ test("PA-17: a second request, a request that needs the analyst, and true words"
   assert.deepEqual([w.rows("SELECT ticker, state FROM items"), w.rows("SELECT id FROM aux_items")], [[{ ticker: "RCAT", state: "pending" }], []]);
   // Why it needs the analyst stays, whatever was changed since.
   const { change } = await import("./helpers/ask.js"), LOCKED = "https://locked.example.net/z", TEXT = `A made-up story sent as a text\n${"Its synthetic words go on for a while. ".repeat(12)}`;
-  for (const [env, body, head] of [[{}, { input: LOCKED }, "We could not open this page."], [{}, { input: "https://x.com/someone/status/1" }, "This is a post."],
+  for (const [env, body, head] of [[{}, { input: LOCKED }, "locked.example.net does not let Zenith open this page."], [{}, { input: "https://x.com/someone/status/1" }, "This is a post."],
     [{}, { pdf: new File(["no such file"], "a.pdf") }, "This file is not a PDF."], [{ ASK_TEXT: "off" }, { input: TEXT }, "Your text is saved, but it has no headline."]]) {
     const v = world(env), a = await send(v.env, { kind: "miss", ...body }, { net: web({ [LOCKED]: 403 }) }), was = (await view(v, a.request.id)).ans;
     assert.equal(was[0], head);
     await change(v.env, a.request.id, "edit", { want_score: "80", why: "Ports" });
-    assert.deepEqual((await view(v, a.request.id)).ans, was);
+    assert.deepEqual((await view(v, a.request.id)).ans, [was[0], `${was[1]} Your 80 is saved for it.`]);
   }
   // Under 40 nothing is looked for, so nothing is promised; the newest grade on the article decides.
   const s = world({ ASK_EXTEND: "soon" }), low = await send(s.env, { kind: "miss", input: U, want_score: "10", keep_finding: "1" }, { net: story() });
@@ -540,7 +540,7 @@ test("PA-17: a second request, a request that needs the analyst, and true words"
 
 test("PA-18: on the headline only", async () => {
   const { change } = await import("./helpers/ask.js"), { settleAsk } = await import("../worker/src/ask.js"), TEXT = `${STORY}\n${"Its synthetic words go on for a while. ".repeat(12)}`;
-  const ONLY = /Graded on the headline only\./, PASTE = /Paste the text to have all of it read\./;
+  const ONLY = /Graded on the headline only\./, PASTE = /Paste the text (?:or attach the PDF )?to have all of it read\./;
   // Request 1 adds the article by its headline. Request 2 brings the text, and Zenith grades it again.
   const w = world(), net = web({ [U]: 403 }), one = await send(w.env, { kind: "miss", send_id: "a", input: `${STORY} ${U}`, ticker: "TST", want_score: "90" }, { net }), at = async (id = 1) => (await view(w, id)).lines.Article;
   assert.match(await at(), /Zenith has only its headline\. Paste the text/);
@@ -605,9 +605,9 @@ test("PA-19: the switches of the main Zenith", async () => {
   assert.doesNotMatch((await view(t, 1)).text, /only its headline/);
   // A PDF is not stored, so the page does not say that it is; a post asks for the link behind it.
   const bad = () => new File(["no such file"], "a.pdf"), KEPT = /The PDF itself is not kept; your reasons and grade are\./, LOST = /Nothing you sent is lost/;
-  for (const [body, net, ans, kept] of [[{ pdf: bad() }, web({}), ["This file is not a PDF.", "Add its link, or type its headline. A pasted text is saved, but Zenith's grader does not read it yet."], KEPT],
-    [{ input: U, pdf: bad() }, web({ [U]: 403 }), ["This file is not a PDF. We could not open this page.", "Type its headline. A pasted text is saved, but Zenith's grader does not read it yet."], KEPT],
-    [{ input: "https://x.com/someone/status/1" }, web({}), ["This is a post.", "Add the link behind it, or type its headline. A pasted text is saved, but Zenith's grader does not read it yet."], LOST]]) {
+  for (const [body, net, ans, kept] of [[{ pdf: bad() }, web({}), ["This file is not a PDF.", "Add its link, or type its headline. A pasted text is saved, but Zenith's grader does not read it yet. Your 85 is saved for it."], KEPT],
+    [{ input: U, pdf: bad() }, web({ [U]: 403 }), ["This file is not a PDF. paper.example.com does not let Zenith open this page.", "Zenith had not collected this page. Type its headline. A pasted text is saved, but Zenith's grader does not read it yet. Your 85 is saved for it."], KEPT],
+    [{ input: "https://x.com/someone/status/1" }, web({}), ["This is a post.", "Add the link behind it, or type its headline. A pasted text is saved, but Zenith's grader does not read it yet. Your 85 is saved for it."], LOST]]) {
     const v = world(MAIN); await send(v.env, { kind: "miss", ...G, ...body }, { net });
     const p = await view(v, 1);
     assert.deepEqual(p.ans, ans);
@@ -742,7 +742,7 @@ test("PA-23: the answer as a conversation", async () => {
   const reading = await view(r, 1);
   assert.deepEqual([reading.ans, sentOf(reading.text)[0]], [["Still reading it.", "Saved as z-R1. Nothing more to do. You can close this."], SENT]);
   const shut = await say(world(), {}, { net: web({ [`${U}?utm_source=mail`]: 403 }) });
-  assert.deepEqual([shut.ans[0], shut.sent[0]], ["We could not open this page.", SENT]);
+  assert.deepEqual([shut.ans[0], shut.sent[0]], ["paper.example.com does not let Zenith open this page.", SENT]);
   // What came with it. The message is shown as it was sent, also after the reason was changed.
   const { change } = await import("./helpers/ask.js"), t = world(), TEXT = `A made-up story\n${"Its synthetic words go on for a while. ".repeat(12)}`;
   assert.deepEqual((await say(t, { message: "First port order", input: TEXT })).sent, ["First port order", "With the article’s text"]);

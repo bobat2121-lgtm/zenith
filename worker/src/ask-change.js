@@ -1,5 +1,6 @@
 // What an analyst may change on a request they sent (POST /p/api/ask/change, switch ASK): { request_id, do, ...fields }.
-//   add_to        a text, a PDF, a link, a headline or another company, in any state (ask-send.js reads them)
+//   add_to        a text, a PDF, a link, a headline or another company, in any state (ask-send.js reads them). Another link than the one of a
+//                 request that has its article is another article, and a request of its own (otherLink)
 //   edit          the grade and both reasons, whichever of the three the form holds
 //   cancel        until its search is live: nothing more happens for it, and the article stays an ordinary card
 //   not_same      the article Zenith matched by its headline or by nearly its address is another one: add this one
@@ -7,21 +8,22 @@
 //   remove_grade  the analyst's grade on this article is taken back
 //   undo, narrow, take_everything, stop_source, resume_source, keep_source, keep_rule, rule_off   ask-source-change.js
 // Each compares what it would write with what is stored, so a second tap changes nothing. DO is the whole list: a step that needs
-// another module puts its own handler in. A handler gets (ctx, r, body) and gives { changed } or { error, status }.
+// another module puts its own handler in. A handler gets (ctx, r, body) and gives { changed, id? (another request than r, which the answer is about) } or { error, status }.
 import { json, nowIso } from "./lib.js";
 import { sha256Hex } from "./ledger.js";
 import { askOn, extendMode, ASK_MAX } from "./ask-mode.js";
 import { draftsEnd, gradeChanges, gradeInForce, postsGo, rulesEnd, rulesFollow, searchEnds, searchOf, unfile, unfileOn } from "./ask-article.js";
-import { ASK_SOURCE, askedOf, byId, cleanUrl, contextOf, getRequest, headlineOk, keyOf, moveToCoverage, original, readBody, refuse, requestAnswer, requestsAbout } from "./ask.js";
+import { ASK_SOURCE, askedOf, byId, cleanUrl, contextOf, getRequest, headlineOk, keyOf, moveToCoverage, newHeadline, original, parse, readBody, refuse, requestAnswer, requestsAbout, wentOn } from "./ask.js";
 import { release, stopInFeed } from "./ask-apply.js";
 import { SOURCE_DO } from "./ask-source-change.js";
-import { CLAIMED, markPdf, publisherOf, read, readFile, readLink, takeOff, textFits, textOf, textStmt } from "./ask-send.js";
+import { CLAIMED, articleUrl, markPdf, publisherOf, read, readFile, readLink, save, takeOff, textFits, textOf, textStmt } from "./ask-send.js";
 
 const same = { changed: false }, done = { changed: true };
 const event = (ctx, id, name, detail = {}) => ctx.env.DB.prepare("INSERT INTO ask_events (request_id, at, actor, event, detail_json) VALUES (?1, ?2, ?3, ?4, ?5)")
   .bind(id, nowIso(ctx.now), ctx.actor, name, JSON.stringify(detail));
 const articleOf = (r) => (r.item_id && r.pipeline ? { pipeline: r.pipeline, item_id: r.item_id } : null);
 const zenithsGrade = async (db, a) => { const row = await byId(db, a.pipeline, a.item_id); return row ? (await original(db, row)).score : null; };
+const GRADING = "Claude is grading that article now. Try again in a few minutes";
 const empty = (v) => v === undefined || v === null || v === "";
 
 async function addTo(ctx, r, body) {
@@ -42,6 +44,13 @@ async function addTo(ctx, r, body) {
 
   const a = articleOf(r), row = a && await byId(db, a.pipeline, a.item_id), added = row?.source_key === ASK_SOURCE;
   if (a && !added && (f.title || url || to)) return refuse("Zenith collected this article itself, so its headline, link and company stay. You can paste its text", 409);
+  const had = articleUrl(r), linkKey = link.link ? await keyOf(cleanUrl(link.link)) : null;
+  if (link.site && had) return refuse("add the link of an article: this request has one already, and a website alone says no more");
+  if (linkKey && had && ![r.url_key, ...await Promise.all([had, row?.url].filter(Boolean).map((u) => keyOf(cleanUrl(u))))].includes(linkKey)) {
+    if (r.read_state === "reading") return refuse("Zenith is still reading this one. Try again in a few minutes", 409);
+    // One that found nothing to read has no article yet: it goes on here with the new link.
+    if (r.read_state !== "needs_text") return otherLink(ctx, r, a, { ...f, file, link: link.link, to });
+  }
   let moved = false;
   if (to && row) {
     const m = await changeCompany(ctx, r, row, to === "OTHER" ? null : to);
@@ -57,7 +66,7 @@ async function addTo(ctx, r, body) {
   const set = to && !row ? (to === "OTHER" ? r.ticker !== null : r.ticker !== to) : false;
   if (!set && !Object.values(fresh).some(Boolean)) return { changed: moved };
   // The new link is the key a later request finds this article by; a site alone names the publisher and is no key.
-  const key = fresh.link && link.link ? await keyOf(cleanUrl(link.link)) : null;
+  const key = fresh.link ? linkKey : null;
   await db.batch([
     db.prepare(`UPDATE ask_requests SET title = COALESCE(?2, title), url = COALESCE(?3, url), url_key = COALESCE(?4, url_key), ticker = CASE WHEN ?5 = 1 THEN ?6 ELSE ticker END,
         text_origin = CASE WHEN ?7 = 1 THEN 'pasted' ELSE text_origin END, read_state = 'reading', read_tries = 1, updated_at = ?8 WHERE id = ?1 AND cancelled_at IS NULL`)
@@ -71,8 +80,40 @@ async function addTo(ctx, r, body) {
   return done;
 }
 
-// A shown headline was made from the title: it goes when the title changes.
-const newHeadline = (row, from) => ["headline", "headline_tag"].map((c) => `${c} = CASE WHEN ${row}.title IS ${from}.title THEN ${row}.${c} END`).join(", ");
+// Another link is another article: what the analyst sent goes on as a new request with that link (its grade, reasons, message, and the text and
+// headline that were typed), read from the start like any other. This one is cancelled and keeps its article, an ordinary card without the
+// grade: whatever becomes of that card, settleAsk still finds it here. f: the form's fields, file, link, to (a company, OTHER, or null).
+async function otherLink(ctx, r, a, f) {
+  const db = ctx.env.DB, at = nowIso(ctx.now), s = a && await searchOf(db, a);
+  if (s?.state === "live" && s.request_id === r.id) return refuse("this request already brings stories, so its link stays. Send the other link on its own", 409);
+  // What it brought to an article that was there before goes off it, as with "Not the same article".
+  if (a && !await takeOff(ctx, r)) return refuse(GRADING, 409);
+  const events = (await db.prepare("SELECT event, detail_json FROM ask_events WHERE request_id = ?1 AND event IN ('message', 'added_to', 'other_link')").bind(r.id).all()).results || [];
+  const of = (name) => events.filter((e) => e.event === name).map((e) => parse(e.detail_json)), typed = of("added_to").some((d) => d.title); // else its headline can be the first page's
+  const ends = a && r.want_score != null ? await gradeChanges(db, a, r.id, null, await zenithsGrade(db, a), at, ctx.actor) : [];
+  const kept = f.input || f.file ? null : await textOf(db, r.id), message = of("message")[0] ?? null, title = f.title ?? (typed ? r.title : null);
+  const next = await save(ctx, { send_id: `another link than ${r.id}`, label: r.input, input: null, url: f.link, link: f.link, title, why: r.why, want_score: r.want_score, grade_why: r.grade_why, keep_finding: r.keep_finding, created_at: r.created_at,
+    // With an article its company can be one that Zenith found in the text.
+    ticker: f.to ? (f.to === "OTHER" ? null : f.to) : a ? null : r.ticker, entity: a || f.to ? null : r.entity, text: f.input ?? kept?.text ?? "", kept, origin: r.text_origin === "pdf" ? "pdf" : "pasted", file: f.file,
+    message: message && f.file ? { ...message, file: f.file.name || "PDF" } : message }, (key) => {
+    const its = (name, detail) => db.prepare(`INSERT INTO ask_events (request_id, at, actor, event, detail_json) SELECT r.id, ?2, ?3, ?4, ?5 FROM ask_requests r WHERE r.id = ?1 AND r.cancelled_at IS NULL`).bind(r.id, at, ctx.actor, name, JSON.stringify(detail));
+    return [...unfile(db, [r.id], at), ...rulesEnd(db, r.id, at, ctx.actor), ...ends, ...(a ? [its("not_same", a)] : []),
+      db.prepare(`INSERT INTO ask_events (request_id, at, actor, event, detail_json) SELECT r.id, ?3, ?4, 'went_on', json_object('to', n.id) FROM ask_requests r JOIN ask_requests n ON n.send_key = ?2 WHERE r.id = ?1 AND r.cancelled_at IS NULL`).bind(r.id, key, at, ctx.actor),
+      db.prepare(`INSERT INTO ask_events (request_id, at, actor, event, detail_json) SELECT n.id, ?2, ?3, 'other_link', ?4 FROM ask_requests n WHERE n.send_key = ?1 AND NOT EXISTS (SELECT 1 FROM ask_events e WHERE e.request_id = n.id AND e.event = 'other_link')`)
+        .bind(key, at, ctx.actor, JSON.stringify({ from: [...(of("other_link")[0]?.from ?? []), r.id], ...(a ? { card: true } : {}), ...(kept ? { text: true } : {}) })),
+      // Its own search ends. Another request about that article keeps its wish, and gets a search of its own.
+      db.prepare("UPDATE ask_extend SET state = 'undone', lease_run = NULL, lease_until = NULL, next_at = NULL WHERE request_id = ?1 AND state NOT IN ('live','undone')").bind(r.id),
+      db.prepare("UPDATE ask_requests SET cancelled_at = ?2, updated_at = ?2 WHERE id = ?1 AND cancelled_at IS NULL").bind(r.id, at)];
+  });
+  await postsEnd(ctx, r.id, a);
+  if (next.fresh) await read(ctx, next.id, f.file);
+  return { changed: true, id: next.id };
+}
+// The request is cancelled whatever becomes of its posts: their table may be missing.
+async function postsEnd(ctx, id, a) {
+  try { for (const s of postsGo(ctx.env, id, a)) await s.run(); } catch (e) { console.error("ask: the posts of a cancelled request stay", e?.name || "Error"); }
+}
+
 // Puts an added article under another covered company (ticker), or under no covered one (null).
 async function changeCompany(ctx, r, row, ticker) {
   const db = ctx.env.DB, at = nowIso(ctx.now), id = row.item_id;
@@ -83,11 +124,6 @@ async function changeCompany(ctx, r, row, ticker) {
   // A grade that was filed belongs to the card it leaves: taken back, and filed again after the new grading.
   if (row.pipeline === "aux") {
     await db.batch([
-      // It stood on Coverage before: the same row comes back under the company chosen now, as the article reads now.
-      db.prepare(`UPDATE OR IGNORE items AS i SET url = a.url FROM aux_items a WHERE a.id = ?1 AND i.nm_rowid = a.nm_rowid AND i.state = 'skipped' AND i.named_via = 'owner:moved'`).bind(id),
-      db.prepare(`UPDATE items AS i SET ticker = ?2, affects = ?2, state = 'pending', skip_reason = NULL, named_via = NULL, attempts = 0, title = a.title, ${newHeadline("i", "a")},
-          excerpt = a.excerpt, excerpt_status = a.excerpt_status, excerpt_at = CASE WHEN i.excerpt IS a.excerpt THEN i.excerpt_at ELSE ?3 END
-        FROM aux_items a WHERE a.id = ?1 AND i.nm_rowid = a.nm_rowid AND i.state = 'skipped' AND i.named_via = 'owner:moved'`).bind(id, ticker, at),
       ...moveToCoverage(db, id, ticker, at, ctx.actor),
       db.prepare(`UPDATE aux_items SET state = 'skipped', skip_reason = 'on_coverage', claim_id = NULL, claimed_until = NULL WHERE id = ?1 AND ${free}`).bind(id, at),
     ]);
@@ -147,19 +183,20 @@ async function cancel(ctx, r) {
     ...unfile(db, [r.id], at), ...rulesEnd(db, r.id, at, ctx.actor), ...(a ? [...rulesFollow(db, a, await gradeInForce(db, a, { id: r.id, want_score: null }), await zenithsGrade(db, a), at, ctx.actor), ...searchEnds(db, a)] : []),
     event(ctx, r.id, "cancelled"),
   ]);
-  // The request is cancelled whatever becomes of its posts: their table may be missing.
-  try { for (const s of postsGo(ctx.env, r.id, a)) await s.run(); } catch (e) { console.error("ask: the posts of a cancelled request stay", e?.name || "Error"); }
+  await postsEnd(ctx, r.id, a);
   return done;
 }
 
 async function notSame(ctx, r) {
   const db = ctx.env.DB, at = nowIso(ctx.now), a = articleOf(r);
-  const { by } = await askedOf(db, r.id);
-  if (!a || (by !== "title" && by !== "near")) return (await db.prepare("SELECT 1 AS x FROM ask_events WHERE request_id = ?1 AND event = 'not_same'").bind(r.id).first()) ? same : refuse("this is the article you sent", 409);
+  const { by } = await askedOf(db, r.id), row = a && await byId(db, a.pipeline, a.item_id);
+  // Also when its very link was given later, on a request that a headline had led there (not when this request put its own link on it).
+  const its = row && r.url_key && r.url_key === await keyOf(cleanUrl(row.url)) && !parse((await db.prepare("SELECT brought_json FROM ask_requests WHERE id = ?1").bind(r.id).first()).brought_json).set?.url;
+  if (!a || its || (by !== "title" && by !== "near")) return (await db.prepare("SELECT 1 AS x FROM ask_events WHERE request_id = ?1 AND event = 'not_same'").bind(r.id).first()) ? same : refuse("this is the article you sent", 409);
   // A source that its own search found for the wrong article goes, as with Undo. Another request's search is that request's.
   const s = await searchOf(db, a), mine = s?.state === "live" && s.request_id === r.id ? await release(ctx.env, r.id, at) : { keys: [], stmts: [] };
   // The text, headline or link this request brought goes with it. First, so that the grades are compared as they are then.
-  if (!await takeOff(ctx, r)) return refuse("Claude is grading that article now. Try again in a few minutes", 409);
+  if (!await takeOff(ctx, r)) return refuse(GRADING, 409);
   await db.batch([
     ...unfile(db, [r.id], at), ...rulesEnd(db, r.id, at, ctx.actor), ...mine.stmts,
     ...(r.want_score == null ? [] : await gradeChanges(db, a, r.id, null, await zenithsGrade(db, a), at, ctx.actor)),
@@ -219,7 +256,10 @@ export async function askChange(env, body, who, deps = {}) {
   const r = Number.isSafeInteger(id) && id > 0 ? await getRequest(env.DB, id, ctx.universe) : null;
   if (!r) return json({ error: "no such request" }, 404);
   if (r.kind === "list") return json({ error: "this request is for a company, not an article" }, 409);
-  if (r.cancelled_at && body.do !== "cancel" && body.do !== "undo") return json({ error: "this request is cancelled; send the article again" }, 409);
+  if (r.cancelled_at && body.do !== "cancel" && body.do !== "undo") {
+    const next = (await wentOn(env, [r.id])).get(r.id);
+    return json({ error: next ? `you gave another link, so this goes on as ${next.number}` : "this request is cancelled; send the article again" }, 409);
+  }
   const out = await run(ctx, r, body);
-  return out.error ? json({ error: out.error }, out.status) : requestAnswer(ctx, who, r.id, out.changed ? { do: body.do } : null);
+  return out.error ? json({ error: out.error }, out.status) : requestAnswer(ctx, who, out.id ?? r.id, out.changed ? { do: body.do } : null);
 }

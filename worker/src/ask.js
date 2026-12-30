@@ -40,6 +40,7 @@ import { askOn, ASK_KINDS, ASK_MAX } from "./ask-mode.js";
 import { gradeInForce, isNoise, rulesFollow, searchOf, unfileOn } from "./ask-article.js";
 import { learnedOf, speaker } from "./ask-learned.js";
 import { followPage } from "./ask-follow.js";
+import { addressTitle } from "./ask-message.js";
 import { readPaste, squash } from "./ask-paste.js";
 export { bareLink, readPaste, squash } from "./ask-paste.js";
 
@@ -267,17 +268,38 @@ async function atAddress(env, cleans, near = false) {
   return { by: near ? "near" : "news", nm: Number(newest.nm), seen: collected.map((c) => c.first_seen).filter(Boolean).sort()[0] ?? null, title: newest.title, outcome: newest.nm > await passedBoth(env.DB) ? "waiting" : "filtered" };
 }
 
-// The same headline, over the last HEADLINE_DAYS days of both tables.
-async function atHeadline(env, titles, now) {
-  const since = nowIso(now - HEADLINE_DAYS * DAY_MS);
+// The same headline, over the last HEADLINE_DAYS days of both tables. except: the nm_rowids and addresses of articles that are no answer (the
+// two rows of one that moved to Coverage share them).
+async function atHeadline(env, titles, now, except = []) {
+  const out = (r) => except.includes(r.nm_rowid) || except.includes(r.url), since = nowIso(now - HEADLINE_DAYS * DAY_MS);
   const wanted = titles.map(headlineForms).filter((f) => f.size);
   const patterns = new Set(titles.filter((t) => headlineForms(t).size).map(headlinePattern));
   for (const pattern of patterns) {
     const near = await fromBoth(env.DB, `i.nm_first_seen >= ?1 AND i.title LIKE ?2 ORDER BY i.nm_first_seen DESC LIMIT ${HEADLINE_ROWS}`, [since, pattern]);
-    const hits = near.filter((r) => { const f = headlineForms(r.title); return wanted.some((w) => shares(w, f)); });
-    if (hits.length) return { by: "title", row: await best(env.DB, hits) };
+    const hits = near.filter((r) => { const f = headlineForms(r.title); return !out(r) && wanted.some((w) => shares(w, f)); });
+    const row = hits.length ? await best(env.DB, hits) : null;
+    if (row && !out(row)) return { by: "title", row };
   }
   return null;
+}
+
+// Stored news close to an article Zenith does not have: up to three rows that share half of its headline's longer words, three at the
+// least, those that share most and have the higher grade first. Only shown, as a likeness: nothing is ever matched or added by it, and a
+// search that fails is none. [{ pipeline, item_id }].
+const NEAR_DAYS = 100, NEAR_MAX = 3, NEAR_WORDS = 8;
+const COMMON = new Set("about after again announces before could first their there these those today under until which while would years".split(" "));
+export async function relatedTo(env, title, now) {
+  const words = [...new Set(normTitle(title).split(" "))].filter((w) => w.length > 4 && new TextEncoder().encode(w).length <= LIKE_BYTES - 2 && !COMMON.has(w)).slice(0, NEAR_WORDS);
+  if (words.length < 3) return [];
+  const hits = words.map((_, i) => `(i.title LIKE ?${i + 3})`).join(" + ");
+  const of = (p) => env.DB.prepare(`SELECT * FROM (SELECT '${p}' AS pipeline, i.id AS item_id, i.nm_rowid, g.score, ${hits} AS hits FROM ${TABLE[p]} i LEFT JOIN ${p === "aux" ? "aux_grades" : "grades"} g ON g.id = i.grade_id
+      WHERE i.nm_first_seen >= ?1 AND i.state != 'skipped' AND i.source_key != '${ASK_SOURCE}' AND COALESCE(g.band, '') NOT IN ('duplicate', 'covered')) WHERE hits >= ?2 ORDER BY hits DESC, score DESC LIMIT ${NEAR_MAX}`)
+    .bind(nowIso(now - NEAR_DAYS * DAY_MS), Math.max(3, Math.ceil(words.length / 2)), ...words.map((w) => `%${w}%`));
+  let rows = [];
+  try { rows = (await env.DB.batch([of("coverage"), of("aux")])).flatMap((r) => r.results || []); } catch (e) { console.error("ask: no close news", e?.name || "Error"); }
+  // One article that stands in both lists is shown once.
+  const seen = new Set();
+  return rows.sort((a, b) => b.hits - a.hits || (b.score ?? -1) - (a.score ?? -1)).filter((r) => !seen.has(r.nm_rowid) && seen.add(r.nm_rowid)).slice(0, NEAR_MAX).map(({ pipeline, item_id }) => ({ pipeline, item_id }));
 }
 
 // What a page says about itself: { title, canonical, site (the name of the publication) }.
@@ -338,10 +360,12 @@ export async function readPdf(bytes) {
 // one whose page cannot be read, so its text can be pasted. The main Zenith reads it through the earnings reader's own door
 // (earnings-net.js sitePage), which spaces and counts its requests and obeys its pauses; what gets no turn there counts the same.
 const ofTranscripts = (host) => `.${host.replace(/\.$/, "")}`.endsWith(`.${SA_HOST}`);
+// The answers of a page that is there and lets no reader in. One that is gone (404, 410) is another matter.
+const REFUSED = new Set([401, 402, 403, 429, 451]);
 // The page behind a typed link: { url (the last address), read, html, title, canonical, site }. With deps.pdf a link to a PDF is
 // read too, and gives pages and text; why says why it was not. read: its own page came back, not a
-// refusal, a bot check or a wall; a page titled as the headline (said) is never a wall. A refusal still gives the address a
-// short link led to; a wall's own address is worth nothing, so url is then the link.
+// refusal, a bot check or a wall; a page titled as the headline (said) is never a wall. refused: the site lets no reader in.
+// A refusal still gives the address a short link led to; a wall's own address is worth nothing, so url is then the link.
 export async function openPage(env, link, said, deps) {
   const its = deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {};
   let r = await safeFetch(httpsOf(link), { closed: ofTranscripts, ...(deps.pdf ? { pdf: true } : {}), ...its });
@@ -355,7 +379,7 @@ export async function openPage(env, link, said, deps) {
   }
   const facts = r.ok && !isBlockPage(r.text) ? pageFacts(r.text) : null;
   const wall = facts && !alike(said, facts.title) && isWall(httpsOf(link), r.url, facts.title);
-  return facts && !wall ? { url: r.url, read: true, html: r.text, ...facts } : { url: wall ? link : r.url || link, read: false, html: "", title: "", canonical: null, site: "" };
+  return facts && !wall ? { url: r.url, read: true, html: r.text, ...facts } : { url: wall ? link : r.url || link, read: false, refused: Boolean(wall) || r.ok || REFUSED.has(r.status), html: "", title: "", canonical: null, site: "" };
 }
 
 export const siteOf = (u) => new URL(u).hostname.replace(/^(?:www|m|mobile|amp)\./, "");
@@ -375,7 +399,7 @@ export function isArticle(link, said, page, now) {
 }
 
 // The answer to a paste: { outcome, by, row?, nm?, reason?, site?, read?, title, found?, page? }, found: the headline of the article
-// that matched, page: what the link's page gave, when it was opened. With deps.exact only the same address counts, never a headline. The first step that matches wins:
+// that matched, page: what the link's page gave, when it was opened. With deps.exact only the same address counts, never a headline; deps.except: articles that no headline finds. The first step that matches wins:
 //   1 the same address (or collected there and kept by neither table)   2 the same headline
 //   3 the page itself, read once for its last address, its own canonical link and its title, then 1 and 2 again with those
 //   4 nearly the same address.
@@ -384,7 +408,7 @@ export async function lookUp(env, { link, headline }, deps, now) {
     reason: hit.row ? reasonOf(hit.row) : null, title: title || hit.row?.title || hit.title || "", found: hit.row?.title || hit.title || "" });
   const first = link ? cleanUrl(link) : null;
   const titles = headline ? [headline] : [];
-  const sameHeadline = (list) => (deps.exact ? null : atHeadline(env, list, now));
+  const sameHeadline = (list) => (deps.exact ? null : atHeadline(env, list, now, deps.except));
   let hit = (first && await atAddress(env, [first])) || await sameHeadline(titles);
   if (hit) return answer(hit, headline);
   if (!link) return { outcome: "not_collected", by: null, title: headline };
@@ -437,10 +461,11 @@ async function asNow(env, list) {
   }
   return out;
 }
-// A request sent as one message (ask-send.js readMessage) keeps the message in input, as it was sent, and after it, on lines of its own, the
+// A request sent as one message (ask-message.js) keeps the message in input, as it was sent, and after it, on lines of its own, the
 // headline or link that stood beside it. The words of the message are the reason and are never read as a headline. Its message event says
 // how to read input, without any of the words: { beside: how many characters the last part has, text: true when a text came with it, file:
-// the PDF's name }. This gives { words, beside, text?, file? }; null for any other request.
+// the PDF's name, apart: true when its link stood inside a sentence, so that the message's grade is not on it }. This gives { words, beside,
+// text?, file?, apart? }; null for any other request.
 export async function messageOf(db, id) {
   const e = await db.prepare("SELECT e.detail_json, r.input FROM ask_events e JOIN ask_requests r ON r.id = e.request_id WHERE e.request_id = ?1 AND e.event = 'message' LIMIT 1").bind(id).first();
   if (!e) return null;
@@ -572,7 +597,7 @@ async function ask(ctx, f) {
 }
 // What the 'asked' event keeps of an answer.
 export const askedDetail = (a) => ({ outcome: a.outcome, by: a.by, ...(a.row ? { pipeline: a.row.pipeline, item_id: a.row.item_id } : {}), ...(a.nm ? { nm: a.nm } : {}), ...(a.nm && a.seen ? { seen: a.seen } : {}),
-    ...(a.reason ? { reason: a.reason } : {}), ...(a.site ? { site: true } : {}), ...(a.read === false ? { read: false } : {}) });
+    ...(a.reason ? { reason: a.reason } : {}), ...(a.site ? { site: true } : {}), ...(a.read === false ? { read: false } : {}), ...(a.near?.length ? { near: a.near } : {}) });
 
 // --- Add --------------------------------------------------------------------------------------------
 export const OTHER = Object.freeze({ entity_key: ASK_SOURCE, entity_name: "Other company", status: "unknown" });
@@ -689,7 +714,8 @@ async function addArticle(ctx, r, asked, f) {
 // The added row another request holds under this key, or null.
 export const knownAdd = (db, key, id) => db.prepare(ADD_SQL.known).bind(key, id).first();
 // Stores the article of request r and makes the request a miss, in one batch. a: { url, key, title, published, excerpt, status,
-// ticker or to (its Auxiliary entity), known (the added row there is), read }. before and after: more statements
+// ticker or to (its Auxiliary entity), known (the added row there is), read, guessed (its headline is only its address's: the article has it,
+// and the request none, so that a better one can take its place) }. before and after: more statements
 // of the same step. The request as it is then, or null when it was not made a miss.
 export async function insertArticle(ctx, r, a, { before = [], after: then = [] } = {}) {
   const { env } = ctx, at = nowIso(ctx.now), { url, known, title, ticker, to } = a;
@@ -698,7 +724,7 @@ export async function insertArticle(ctx, r, a, { before = [], after: then = [] }
     ...before,
     to ? env.DB.prepare(ADD_SQL.aux).bind(...row, to.entity_key, to.entity_name, to.status)
       : env.DB.prepare(ADD_SQL.coverage).bind(...row, ticker, isSecItem({ url }) ? null : "media"),
-    env.DB.prepare(ADD_SQL.request).bind(r.id, at, url, known?.pipeline ?? null, known?.item_id ?? null, a.key, title, ticker, to ? to.entity_name : null),
+    env.DB.prepare(ADD_SQL.request).bind(r.id, at, url, known?.pipeline ?? null, known?.item_id ?? null, a.key, a.guessed ? null : title, ticker, to ? to.entity_name : null),
     env.DB.prepare(ADD_SQL.event).bind(r.id, at, ctx.actor, a.read ? 1 : 0),
     ...["coverage", "aux"].map((p) => env.DB.prepare(ADD_SQL.requeue(p)).bind(r.id)),
     ...then,
@@ -735,7 +761,8 @@ const SPENT = `((i.state = 'skipped' AND i.skip_reason = 'grading_failed')
 const openSql = (p) => `SELECT r.id, r.item_id, i.state AS item_state, i.source_key, i.grade_id, ${p === "aux" ? "g.band, g.covered_ticker" : "NULL AS band, NULL AS covered_ticker"}, ${SPENT} AS spent,
     (SELECT json_extract(e.detail_json, '$.grade_id') FROM ask_events e WHERE e.request_id = r.id AND e.event = 'grade_again'
         AND json_extract(e.detail_json, '$.pipeline') = r.pipeline AND json_extract(e.detail_json, '$.item_id') = r.item_id ORDER BY e.id DESC LIMIT 1) AS old_grade,
-    EXISTS (SELECT 1 FROM ask_events e WHERE e.request_id = r.id AND e.event = 'moved') AS moved
+    EXISTS (SELECT 1 FROM ask_events e WHERE e.request_id = r.id AND e.event = 'moved'
+        AND e.id > COALESCE((SELECT MAX(n.id) FROM ask_events n WHERE n.request_id = r.id AND n.event = 'not_same'), 0)) AS moved
   FROM ask_requests r LEFT JOIN ${TABLE[p]} i ON i.id = r.item_id${p === "aux" ? " LEFT JOIN aux_grades g ON g.id = i.grade_id" : ""}
  WHERE r.state = 'queued' AND r.item_id IS NOT NULL AND r.pipeline = '${p}' ORDER BY r.id LIMIT ${SETTLE_MAX}`;
 // An article that "Not the same article" put back in the queue has no request behind it any more, only that event: when its grading
@@ -760,13 +787,19 @@ function verdict(r) {
 
 // The Coverage row of an added Auxiliary one: made from it, or an earlier one at the same address.
 const SAME = `i.source_key = '${ASK_SOURCE}' AND (i.nm_rowid = a.nm_rowid OR i.url = a.url)`;
+// A shown headline was made from the title: it goes when the title changes.
+export const newHeadline = (row, from) => ["headline", "headline_tag"].map((c) => `${c} = CASE WHEN ${row}.title IS ${from}.title THEN ${row}.${c} END`).join(", ");
 // Puts an added Auxiliary article on a covered company's Coverage page: one new pending row with the same text, made once, and
-// every request about the article points at it. Its Auxiliary row stays where it is; a grade filed on that one is taken back, to
+// every request about the article points at it. When the analyst had taken it off Coverage before, that same row comes back, as the article reads now. Its Auxiliary row stays where it is; a grade filed on that one is taken back, to
 // be filed on the new one.
 export const moveToCoverage = (db, itemId, ticker, at, actor) => [
   db.prepare(`INSERT INTO items (nm_rowid, source_key, ticker, affects, role, url, title, published, nm_first_seen, ingested_at, state, attempts, excerpt, excerpt_status, excerpt_at)
     SELECT a.nm_rowid, a.source_key, ?2, ?2, 'media', a.url, a.title, a.published, a.nm_first_seen, ?3, 'pending', 0, a.excerpt, a.excerpt_status, ?3
       FROM aux_items a WHERE a.id = ?1 AND a.source_key = '${ASK_SOURCE}' ON CONFLICT DO NOTHING`).bind(itemId, ticker, at),
+  db.prepare(`UPDATE OR IGNORE items AS i SET url = a.url FROM aux_items a WHERE a.id = ?1 AND i.nm_rowid = a.nm_rowid AND i.state = 'skipped' AND i.named_via = 'owner:moved'`).bind(itemId),
+  db.prepare(`UPDATE items AS i SET ticker = ?2, affects = ?2, state = 'pending', skip_reason = NULL, named_via = NULL, attempts = 0, title = a.title, ${newHeadline("i", "a")},
+      excerpt = a.excerpt, excerpt_status = a.excerpt_status, excerpt_at = CASE WHEN i.excerpt IS a.excerpt THEN i.excerpt_at ELSE ?3 END
+    FROM aux_items a WHERE a.id = ?1 AND i.nm_rowid = a.nm_rowid AND i.state = 'skipped' AND i.named_via = 'owner:moved'`).bind(itemId, ticker, at),
   ...unfileOn(db, { pipeline: "aux", item_id: itemId }, at),
   db.prepare(`INSERT INTO ask_events (request_id, at, actor, event, detail_json)
     SELECT r.id, ?2, ?3, 'moved', json_object('pipeline', 'coverage', 'item_id', i.id) FROM aux_items a JOIN items i ON ${SAME}
@@ -850,17 +883,41 @@ async function queuedAt(db, ids) {
     .bind(JSON.stringify(ids)).all()).results || []).map((e) => [e.request_id, e.at]));
 }
 
+// The requests that went on with another link (ask-change.js otherLink): Map of id to the number of the one that took their place.
+export async function wentOn(env, ids) {
+  if (!ids.length) return new Map();
+  return new Map(((await env.DB.prepare("SELECT request_id, json_extract(detail_json, '$.to') AS next FROM ask_events WHERE event = 'went_on' AND request_id IN (SELECT value FROM json_each(?1))")
+    .bind(JSON.stringify(ids)).all()).results || []).map((e) => [e.request_id, { id: e.next, number: shownNumber(env, e.next) }]));
+}
+const TOGETHER_SQL = REQUEST_SQL.replace("SELECT ", "SELECT EXISTS (SELECT 1 FROM ask_events e WHERE e.request_id = r.id AND e.event = 'message' AND json_extract(e.detail_json, '$.apart') = 1) AS apart, ")
+  + " AND r.created_at = ?2 AND r.input = ?3 AND r.id != ?4 AND r.kind != 'list' ORDER BY r.id LIMIT 10";
+// Whether the page of the request's link refused to be read, as it stands now: an earlier link's refusal says nothing about this one.
+function refusedOf(r, events) {
+  const last = r.text_origin !== "headline" ? null : events.filter((e) => e.event === "read_text").map((e) => parse(e.detail_json)).find((d) => d.state === "refused" || d.state === "opened");
+  return last?.state === "refused" && last.link === r.url ? { state: "refused", address: !r.title && r.item_title === addressTitle(last.link) } : {};
+}
+function leftOf(events) {
+  const details = (name) => events.filter((e) => e.event === name).map((e) => parse(e.detail_json)), [its] = details("other_link");
+  return { card: Boolean(its?.card), text: Boolean(its?.text) && !details("added_to").some((d) => d.text || d.pdf) };
+}
+const whyOf = async (db, row) => (row.grade_id && row.score != null ? (await db.prepare(`SELECT why FROM ${row.pipeline === "aux" ? "aux_grades" : "grades"} WHERE id = ?1`).bind(row.grade_id).first())?.why ?? null : null);
+
 // What the Add news page draws: { needs_you: [request...], recent: [request...] (the newest others), current | null }. Each request
 // has number, answer and queued_at. current: { request, asked, card, stuck, needs (why it could not be read, while it waits for the
 // analyst), pdf (why the last PDF could not be read, when the read went on with the link), sent (whether a text was sent), search (its article's: { state, request_id, made_at }), noise (the grade in force says
-// that nothing like it is looked for), message (messageOf), since (when Zenith first saw what it answered the request with), on (the article its grade is compared with: { score, copy }), learned (ask-learned.js) }.
+// that nothing like it is looked for), message (messageOf), since (when Zenith first saw what it answered the request with), on (the article its grade is compared with: { score, copy, why (the grade's own sentence) }), learned (ask-learned.js), near (the stored news close
+// to it that its look-up found), together (the other requests of the same message; apart: messageOf), refused ({ state, address: its headline is
+// its address's }, when the site of its link did not let it be read), left (what is left of a request with another link whose place it took: { card, text: whether the text of that one came along and is still the one }) }. A cancelled request has went, the one that took its place, if any.
 export async function askPage(env, { id = null, who = null, now = Date.now() } = {}) {
   const universe = universeOf(who), db = env.DB;
   const stored = Number.isSafeInteger(id) && id > 0 ? await getRequest(db, id, universe) : null;
   const lists = await Promise.all([NEEDS_YOU, `NOT ${NEEDS_YOU}`].map((w) => db.prepare(`${REQUEST_SQL} AND ${w} ORDER BY r.id DESC LIMIT ${RECENT}`).bind(universe).all()));
   const [needsYou, recent] = lists.map((x) => x.results || []);
   const queued = await queuedAt(db, [...needsYou, ...recent, ...(stored ? [stored] : [])].map((r) => r.id));
-  const numbered = async (list) => (await asNow(env, list)).map((r) => ({ ...r, number: shownNumber(env, r.id), queued_at: queued.get(r.id) ?? r.created_at }));
+  const numbered = async (list) => {
+    const went = await wentOn(env, list.filter((r) => r.cancelled_at).map((r) => r.id));
+    return (await asNow(env, list)).map((r) => ({ ...r, number: shownNumber(env, r.id), queued_at: queued.get(r.id) ?? r.created_at, went: went.get(r.id) ?? null }));
+  };
   const out = { needs_you: await numbered(needsYou), recent: await numbered(recent), current: null };
   if (!stored) return { ...out, ...await followPage(env, { universe, now }) };
   const [r] = await numbered([stored]);
@@ -872,14 +929,17 @@ export async function askPage(env, { id = null, who = null, now = Date.now() } =
   if (card) await addLines(env, [card], r.pipeline);
   const row = r.item_id && r.item_state ? await byId(db, r.pipeline, r.item_id) : null, on = row && await original(db, row);
   const about = on ? await requestsAbout(db, on) : [], learned = await learnedOf(env, r, on, now, about);
-  const asked = detail("asked");
+  const asked = detail("asked"), near = asked.near ?? [], close = near.length ? await rowsAt(db, near) : null;
   // What the look-up found may be another row than the request's article now: one that was left out, and then added.
   const seen = !asked.item_id ? (r.kind === "miss" ? null : r.item_seen) : asked.item_id === r.item_id && asked.pipeline === r.pipeline ? r.item_seen : (await byId(db, asked.pipeline, asked.item_id))?.nm_first_seen;
   out.current = { request: r, asked, message: await messageOf(db, id), since: seen ?? asked.seen ?? null, card, stuck: r.state === "stuck" ? detail("stuck").reason || null : null,
     needs: r.read_state === "needs_text" ? detail("read_text").why || null : null, pdf: noPdf?.event === "read_text" ? parse(noPdf.detail_json).why : null, sent: Boolean(await db.prepare("SELECT 1 AS x FROM ask_texts WHERE request_id = ?1").bind(id).first()),
-    search: r.item_id ? await searchOf(db, r) : null, noise: isNoise((speaker(about.filter((x) => x.item_id === r.item_id)) ?? r).want_score), on: on ? { score: on.score ?? null, copy: on.item_id !== r.item_id } : null,
+    search: r.item_id ? await searchOf(db, r) : null, noise: isNoise((speaker(about.filter((x) => x.item_id === r.item_id)) ?? r).want_score), on: on ? { score: on.score ?? null, copy: on.item_id !== r.item_id, why: await whyOf(db, on) } : null,
     learned: learned.by ? { ...learned, by: shownNumber(env, learned.by) } : learned, undone: events.some((e) => e.event === "undone") ? detail("undone") : null,
-    listed: detail("answered").answer ?? null };
+    listed: detail("answered").answer ?? null,
+    near: near.length ? near.map((x) => close.get(placeKey(x))).filter(Boolean).map((x) => ({ title: x.title, url: x.url, score: x.score, seen: x.nm_first_seen })) : [],
+    together: r.kind === "list" ? [] : await numbered((await db.prepare(TOGETHER_SQL).bind(universe, r.created_at, r.input, r.id).all()).results || []),
+    refused: refusedOf(r, events), left: leftOf(events) };
   Object.assign(out, await followPage(env, { r, search: out.current.search, universe, now }));
   return out;
 }
