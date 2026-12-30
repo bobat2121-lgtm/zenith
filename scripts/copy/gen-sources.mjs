@@ -12,6 +12,7 @@
 //                     imports, what it never opens, and the rivals map. Company, status, role and covered names come straight from each
 //                     row and never from words in a key, and a row that cannot be used stops the build: no row is
 //                     ever dropped in silence.
+// adapter json is an official list in JSON, sitemap a website's own site map: reader-settings.mjs has their config.
 // Run alone it writes the copy's out/pool-rows.json and out/subscriptions.json, and prints counts only:
 //   node scripts/copy/gen-sources.mjs --copy=<id> --folder=<dir> --start=<ISO time>
 // --start is the moment of onboarding. Each new source starts 14 days before it; a source already in
@@ -24,13 +25,14 @@ import { buildMediaAccounts, buildPlaces, isRecordSource, ROLES } from "../sync-
 import { headlineOnly } from "../../worker/src/no-open.js";
 import { hostOf } from "../../worker/src/domain.js";
 import { ownChannels } from "./release-sites.mjs";
+import { settingsProblem } from "./reader-settings.mjs";
 import { sourceKey, canonicalConfig, canonicalEndpoint } from "./source-key.mjs";
 import { LANES, isLane } from "./lanes.mjs";
 import { openCopy, parseArgs, runScript, Stop, jsonText } from "./common.mjs";
 
 export const LISTS = ["covered", "aux", "program"];
 export const STATUSES = ["public", "private", "program", "media"];
-export const ADAPTERS = ["edgar", "rss", "wp_json", "html"];
+export const ADAPTERS = ["edgar", "rss", "wp_json", "html", "json", "sitemap"];
 const FIELDS = ["name", "entity", "ticker", "list", "status", "lane", "adapter", "endpoint", "config", "affects", "role", "terms", "insider_buys", "transcript_listing", "headline_only"];
 const ENTITY = /^[a-z][a-z0-9_]{1,63}$/;
 const TICKER = /^[A-Z0-9][A-Z0-9.]{0,9}$/;
@@ -63,6 +65,8 @@ function rowProblems(row) {
   if (row.headline_only !== undefined && row.headline_only !== true) out.push("headline_only must be true, or left out");
   if (out.length) return out;
 
+  const settings = settingsProblem(row);
+  if (settings) out.push(settings);
   if (row.headline_only && row.adapter === "edgar") out.push("headline_only is not for an SEC row: its filings are always read");
   if (row.insider_buys !== undefined && !(row.list === "covered" && row.adapter === "edgar")) out.push("insider_buys is for a covered company's SEC row only");
   if (row.transcript_listing != null && (row.status !== "public" || row.list === "program")) out.push("transcript_listing is for a public company only");

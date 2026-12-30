@@ -4,6 +4,7 @@ import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { openCopy, parseArgs } from "../scripts/copy/common.mjs";
 import { create } from "../scripts/copy/create.mjs";
 import { crowdedLines } from "../scripts/copy/pool.mjs";
@@ -11,7 +12,7 @@ import { compareSets, lastPack, main, publish, savePack, setOf, wordsOf } from "
 import { sourceKey } from "../scripts/copy/source-key.mjs";
 import { bare, besideCopies, buildStep, cloud, ioFor, repo } from "./helpers/copy-cloud.js";
 import { copyFolder, dropTemp, editJson, tempDir } from "./helpers/copies.js";
-import { realPoolSql } from "./stubs/pool.js";
+import { LIST_READERS_REPO, realPoolSql } from "./stubs/pool.js";
 
 after(dropTemp);
 const passes = async () => ({ passed: 1, failed: 0, results: [{ name: "health", ok: true }] });
@@ -245,4 +246,37 @@ test("publish with news-monitor's own pool: its rows arrive, and a refusal names
   assert.deepEqual(rows.map((x) => x.key), r.followed(), "the feed follows exactly what the pool reads");
   assert.deepEqual(rows.filter((x) => x.insider_buys).map((x) => x.key), ["edgar_1234"]);
   assert.ok((await r.go()).includes("a00: 11 sources in the pool (0 new, 0 started again, 0 read more often, 11 as they were)"));
+});
+
+test("publish with news-monitor's own pool: a JSON list goes in, and a site map only counts once the pool's registry has added it", { skip: LIST_READERS_REPO ? false : "no news-monitor checkout whose pool reads JSON lists and site maps" }, async () => {
+  const r = await running({ newsMonitor: LIST_READERS_REPO, poolSql: realPoolSql(LIST_READERS_REPO) });
+  const row = (over) => ({ ...KITES, affects: [], role: null, config: {}, ...over });
+  const list = row({ name: "Example Register", entity: "example_register", adapter: "json", endpoint: "https://register.example.com/api/cases?q=tst", config: { list: "data.items", title: "{name} ({id})", link: "/case/{id}", date: "filed" } });
+  const map = row({ name: "Example Maps", entity: "example_maps", adapter: "sitemap", endpoint: "https://maps.example.com/sitemap.xml" });
+  r.rows((rows) => { for (const x of rows) if (x.adapter === "html") x.config.linkPrefix ??= `${x.endpoint}/`; rows.push(list, map); });
+  const named = ["--add=example_port,standards_board,example_register,example_maps", "--drop=example_port,standards_board"], count = () => r.pool.rows("SELECT COUNT(*) AS n FROM pool_sources")[0].n;
+  const refused = async (re) => { await assert.rejects(r.go(named), /the pool refused 1 of 13 sources, so nothing was loaded or built/); assert.ok(r.lines.some((l) => l.startsWith(`refused  Example Maps, ${map.endpoint}: `) && re.test(l)), r.lines.join("\n")); };
+  await refused(/unsupported \(the loading script takes no site map, .* its live registry has to add it first\)/);
+  assert.equal(count(), 0);
+
+  // As the registry adds it.
+  const key = sourceKey(map), { upsertSource } = await import(pathToFileURL(join(LIST_READERS_REPO, "src", "pool", "registry.js")).href), real = globalThis.fetch;
+  globalThis.fetch = async () => new Response('<urlset><url><loc>https://maps.example.com/news/tst-opens-a-plant</loc></url></urlset>');
+  try {
+    const { name, entity, ticker, lane, adapter, endpoint, config } = map;
+    assert.deepEqual(await upsertSource({ DB: r.pool }, { client: "zenith-feed" }, { name, entity, ticker, lane, adapter, endpoint, config }), { key, result: "added" }, "under the key the list gives it");
+  } finally { globalThis.fetch = real; }
+  r.pool.exec("UPDATE pool_sources SET status = 'stopped'");
+  await refused(/start it again: it is stopped/);
+  r.pool.exec("UPDATE pool_sources SET status = 'active'; INSERT INTO pool_holds (target, reason, held_at) VALUES ('maps.example.com', 'made up', 'x')");
+  await refused(/: held \(maps\.example\.com is held: made up\)/);
+  r.pool.exec("DELETE FROM pool_holds");
+  const said = await r.go(named);
+  assert.ok(said.includes("a00: 13 sources in the pool (12 new, 0 started again, 0 read more often, 1 as they were)"), said.join("\n"));
+  assert.deepEqual(r.pool.rows("SELECT key FROM pool_sources ORDER BY key").map((x) => x.key), r.followed(), "the feed follows both");
+  assert.deepEqual(JSON.parse(r.pool.rows(`SELECT config_json AS c FROM pool_sources WHERE key = '${sourceKey(list)}'`)[0].c), list.config);
+
+  // A website closed to the pool: out of the list, as for every other kind.
+  r.rows((rows) => { rows.at(-1).endpoint = "https://www.nasdaq.com/sitemap.xml"; });
+  await assert.rejects(r.go(["--add=example_maps", "--drop=example_maps"]), /1 on closed websites moved from sources\.json to cannot-read\.md/);
 });

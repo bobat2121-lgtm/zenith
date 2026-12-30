@@ -3,6 +3,8 @@
 //
 // A source the pool refuses stops everything before a build, and is named with its reason. One on a website that is
 // closed to the pool can never be read there, so its row also moves from sources.json to the folder's cannot-read.md.
+// A site map gets in another way: the pool reads it once before it adds it, which only its live registry can do, so the
+// loading script takes none. One that the pool has as the list asks is fine here; any other stops with the reason.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -16,7 +18,24 @@ export const NEWS_MONITOR = join(REPO, "..", "news-monitor-repo");
 async function poolCode(newsMonitor) {
   const load = (...path) => import(pathToFileURL(join(newsMonitor, ...path)).href);
   if (!existsSync(join(newsMonitor, "scripts", "pool-admit.mjs"))) throw new Stop(`no source pool in ${newsMonitor}: give a news-monitor checkout with --news-monitor=<dir>`);
-  return { planRows: (await load("scripts", "pool-admit.mjs")).planRows, stateSql: (await load("src", "pool", "admission.js")).ADMISSION_STATE_SQL };
+  const admission = await load("src", "pool", "admission.js");
+  return { planRows: (await load("scripts", "pool-admit.mjs")).planRows, stateSql: admission.ADMISSION_STATE_SQL, admission };
+}
+
+// The refused rows, with the pool's own checks asked about each site map that its loading script did not take. -> those left
+const NO_SCRIPT = "the loading script takes no site map, because the pool reads one once before it adds it: its live registry has to";
+async function withoutHeldMaps(refused, state, { checkRow, admit, parseAdmissionState }) {
+  const left = [];
+  for (const r of refused) {
+    if (r.row.adapter !== "sitemap" || r.reason !== "unsupported") { left.push(r); continue; }
+    const checked = await checkRow(r.row, { origin: "onboarding", adapters: ["sitemap"] });
+    if (checked.refused) { left.push({ row: r.row, ...checked.refused }); continue; }
+    const { action, reason, detail } = admit(checked.row, parseAdmissionState(state));
+    if (action === "refuse") left.push({ row: r.row, reason, detail });
+    else if (action === "insert") left.push({ row: r.row, reason: "unsupported", detail: `${NO_SCRIPT} add it first` });
+    else if (action !== "none") left.push({ row: r.row, reason: "unsupported", detail: `${NO_SCRIPT} start it again: it is stopped, on a slower lane, or on a part of the pool that is off` });
+  }
+  return left;
 }
 
 const every = (minutes) => (minutes < 120 ? `${minutes} minutes` : `${Math.round(minutes / 6) / 10} hours`);
@@ -46,10 +65,11 @@ function moveClosed(folder, refused) {
 // Puts out/pool-rows.json's rows into the pool. checkOnly: the checks alone, and nothing is written there.
 export async function admitToPool(opened, io, rows, { checkOnly = false, newsMonitor = NEWS_MONITOR } = {}) {
   const { copy, folder } = opened;
-  const { planRows, stateSql } = await poolCode(newsMonitor);
+  const { planRows, stateSql, admission } = await poolCode(newsMonitor);
   mkdirSync(join(folder, "out"), { recursive: true });
   const wrangler = wranglerFor(opened, io, { noBuild: true });
-  const { sql, refused, counts, crowded } = await planRows(rows, d1(wrangler, POOL_DB, stateSql));
+  const state = d1(wrangler, POOL_DB, stateSql), { sql, refused: notTaken, counts, crowded } = await planRows(rows, state);
+  const refused = await withoutHeldMaps(notTaken, state, admission), unchanged = counts.unchanged + notTaken.length - refused.length;
   for (const { row, reason, detail } of refused) io.log(`refused  ${row.name}, ${row.endpoint || "SEC filings"}: ${reason} (${detail})`);
   if (refused.length) {
     const moved = moveClosed(folder, refused), left = refused.length - moved;
@@ -63,5 +83,5 @@ export async function admitToPool(opened, io, rows, { checkOnly = false, newsMon
     writeFileSync(file, `${sql.join("\n")}\n`);
     wrangler(["d1", "execute", POOL_DB, "--remote", "--yes", "--file", file]);
   }
-  io.log(`${copy}: ${rows.length} sources in the pool (${counts.added} new, ${counts.restarted} started again, ${counts.raised} read more often, ${counts.unchanged} as they were)`);
+  io.log(`${copy}: ${rows.length} sources in the pool (${counts.added} new, ${counts.restarted} started again, ${counts.raised} read more often, ${unchanged} as they were)`);
 }

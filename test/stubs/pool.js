@@ -2,6 +2,7 @@
 // stand-in with the tables the feed reads; and a registry that answers "added". Exports only.
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { FakeD1 } from "../helpers/worker-env.js";
 
 export const POOL_SQL = `
@@ -19,6 +20,10 @@ export function realPoolSql(repo = process.env.NEWS_MONITOR_REPO) {
   const file = repo ? join(repo, "pool", "migrations", "0001_pool.sql") : null;
   return file && existsSync(file) ? readFileSync(file, "utf8") : null;
 }
+// The first checkout whose pool reads JSON lists and site maps: the one that is named, else one beside this clone. Or undefined.
+const beside = (up) => fileURLToPath(new URL(`${up}news-monitor-repo`, import.meta.url));
+export const LIST_READERS_REPO = [process.env.NEWS_MONITOR_REPO, beside("../../../"), beside("../../../../")]
+  .find((p) => p && ["adapters-pool-list.js", "adapters-pool-map.js"].every((f) => existsSync(join(p, "src", f))));
 export function poolDb(sql = realPoolSql() ?? POOL_SQL) {
   const d1 = new FakeD1();
   d1.exec(sql);
