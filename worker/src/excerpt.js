@@ -1001,6 +1001,8 @@ async function readExcerpt(env, item, ctx, budget) {
   // then names the page's own document (NULL = the item's URL).
   if (page.status === "ok" || page.status === "pdf") return { ...page, source: page.source ?? null, replaceSource: true };
   if (page.status === "deferred_pdf") return page;
+  // A PDF on a host that is never opened (no-open.js) was not asked for: it says nothing of the item's own page, which may be opened.
+  if (feedPdf.status === HEADLINE_ONLY) return { ...page, source: null, replaceSource: true };
   // Both failed: the result that gets another try, else the PDF's.
   const again = (s) => (RETRYABLE(s) ? 2 : REFUSED(s) ? 1 : 0);
   return again(page.status) > again(feedPdf.status) ? page : feedPdf;

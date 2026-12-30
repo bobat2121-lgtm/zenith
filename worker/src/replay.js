@@ -69,7 +69,7 @@ import { WARGOV_HOLD_MINUTES } from "./wargov.js";
 import { auxTextShown } from "./text-class.js";
 import { AUX_TEXT_HOLD_MINUTES } from "./aux-text.js";
 import { isBlockPage } from "./excerpt.js";
-import { headlineOnly } from "./no-open.js";
+import { neverOpen } from "./no-open.js";
 import { isOfficialRecord } from "./records.js";
 import { avFloorDue } from "./av-report.js";
 import { packsOn, loadPack, loadPackSafe, ensureBundlePack } from "./packs.js";
@@ -273,7 +273,7 @@ function claimItem(g, floors) {
     title: g.title, url: g.url ?? null, published: g.published ?? null, first_seen: g.first_seen,
     seen_after_days: sightingAgeDays(g.published, g.first_seen), admit: g.admit ?? null,
     record: isOfficialRecord({ source_key: g.source_key, url: g.url }), excerpt: g.excerpt ?? null, excerpt_status: g.excerpt_status ?? null,
-    ...(due ? { floor_due: due } : {}), ...(headlineOnly(g) ? { no_open: true } : {}),
+    ...(due ? { floor_due: due } : {}), ...(neverOpen(g) ? { no_open: true } : {}),
   };
 }
 

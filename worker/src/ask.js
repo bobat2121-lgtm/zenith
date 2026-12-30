@@ -13,7 +13,7 @@
 //   - its nm_rowid is minus the request's id. Every negative nm_rowid belongs to this module; a collected row's is positive.
 //   - its source_key is ask_added, it skips the age and name gates, and it carries no story key, URL key or story_of, so the
 //     same story collected later is graded as it would have been and never held as a copy of it.
-//   - excerpt_status is set at once ('ok' or 'skipped_ask'), so the page readers, which follow redirects without the checks
+//   - excerpt_status is set at once (readStatus), so the page readers, which follow redirects without the checks
 //     of safe-fetch.js, never fetch a typed link.
 //   - on Auxiliary it borrows a place in the list (order_rowid; dup-fold.js auxPlaceSql).
 // news-monitor-db is read only (NEWS: SELECT). why and want_score never reach the grader before the article has its grade, so
@@ -32,7 +32,7 @@ import { SA_HOST } from "./earnings-sources.js";
 import { copyId } from "./copy-guard.js";
 import { CLOSED, safeFetch } from "./safe-fetch.js";
 import { NO_OPEN } from "./no-open.generated.js";
-import { sourceClosed } from "./no-open.js";
+import { HEADLINE_ONLY, PASTED_ONLY, sourceClosed, urlClosed } from "./no-open.js";
 import { isOfficialRecord, isRegisterSource, OFFICIAL_HOST_RE } from "./records.js";
 import { onList } from "./source-lists.js";
 import { andLive, labelRemoveOn } from "./label-live.js";
@@ -364,17 +364,26 @@ export async function readPdf(bytes) {
 const ofTranscripts = (host) => `.${host.replace(/\.$/, "")}`.endsWith(`.${SA_HOST}`);
 // The answers of a page that is there and lets no reader in. One that is gone (404, 410) is another matter.
 const REFUSED = new Set([401, 402, 403, 429, 451]);
-// An article that came from a source whose pages are never opened (no-open.js) is not opened from here either; a host that is
-// never opened answers CLOSED (safe-fetch.js). Both count as a page that cannot be read, so the text can be pasted.
-const unopened = async (env, link) => NO_OPEN.sources.length > 0 && (await newsAt(env.NEWS, cleanUrl(link))).some((r) => sourceClosed(r.source_key));
+// An article that came from a source whose pages are never opened (no-open.js) is not opened from here either, also when a short link
+// leads there; a host that is never opened answers CLOSED (safe-fetch.js). Both count as a page that cannot be read, so the text can be
+// pasted, and the page says closed: its article is stored with a status that every claim shows (readStatus).
+export const unopened = async (env, link) => NO_OPEN.sources.length > 0 && (await newsAt(env.NEWS, cleanUrl(link))).some((r) => sourceClosed(r.source_key));
+// The excerpt_status of an added article. closed: its page is never opened, whether or not a text was pasted.
+export const readStatus = (excerpt, closed) => (closed ? (excerpt ? PASTED_ONLY : HEADLINE_ONLY) : excerpt ? "ok" : "skipped_ask");
 // The page behind a typed link: { url (the last address), read, html, title, canonical, site }. With deps.pdf a link to a PDF is
 // read too, and gives pages and text; why says why it was not. read: its own page came back, not a
 // refusal, a bot check or a wall; a page titled as the headline (said) is never a wall. refused: the site lets no reader in.
+// closed: the page, or one the link leads to, is never opened (no-open.js).
 // A refusal still gives the address a short link led to; a wall's own address is worth nothing, so url is then the link.
 export async function openPage(env, link, said, deps) {
-  if (await unopened(env, link)) return { url: link, read: false, refused: false, html: "", title: "", canonical: null, site: "" };
+  const shut = (url) => ({ url, read: false, refused: false, closed: true, html: "", title: "", canonical: null, site: "" });
+  if (await unopened(env, link)) return shut(link);
   const its = deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {};
-  let r = await safeFetch(httpsOf(link), { closed: ofTranscripts, ...(deps.pdf ? { pdf: true } : {}), ...its });
+  // Each address on the way is asked for too. One that cannot be looked up is not opened.
+  let closed = false;
+  const leaves = async (host, url) => ofTranscripts(host) || (closed = await unopened(env, url).catch(() => true));
+  let r = await safeFetch(httpsOf(link), { closed: leaves, ...(deps.pdf ? { pdf: true } : {}), ...its });
+  if (closed || (r.reason === CLOSED && urlClosed(r.url))) return shut(r.url);
   if (r.reason === CLOSED && !copyId(env)) {
     r = await sitePage(env, r.url, { ...its, ...(typeof deps.now === "function" ? { now: deps.now() } : {}), ...(deps.sleep ? { sleep: deps.sleep } : {}) });
   }
@@ -682,6 +691,7 @@ async function addArticle(ctx, r, asked, f) {
   const message = await messageOf(env.DB, r.id), pasted = readPaste(message ? message.beside : r.input).headline;
   const said = f.title || (headlineOk(pasted) ? pasted : "");
   let page = await openPage(env, r.url, said, ctx.deps);
+  const closed = Boolean(page.closed);
   if (page.read && !isArticle(r.url, said, page, now)) page = { read: false, html: "", title: "" };
   const url = page.read ? page.url : r.url;
   const titles = [page.title, r.title].map(squash);
@@ -692,7 +702,7 @@ async function addArticle(ctx, r, asked, f) {
   const text = htmlToText(page.html), heading = firstHeading(page.html);
   const cut = excerptInfo(text, page.title || title, heading);
   const excerpt = cut.excerpt.length >= MIN_BODY_CHARS ? cut.excerpt : null;
-  const status = excerpt ? "ok" : "skipped_ask";
+  const status = readStatus(excerpt, closed);
   let known = await knownAdd(env.DB, key, r.id);
   if (known?.hidden) {
     if (!f.ticker) return refuse("the grader says this is about a company you cover; choose that company", 409);
@@ -717,12 +727,16 @@ async function addArticle(ctx, r, asked, f) {
   return { id: r.id };
 }
 
+// Marks an added article as one whose page is never opened, with the text it has or without.
+export const closeStatement = (db, pipeline, id) => db.prepare(`UPDATE ${TABLE[pipeline]} SET excerpt_status = CASE WHEN excerpt IS NULL THEN '${HEADLINE_ONLY}' ELSE '${PASTED_ONLY}' END
+  WHERE id = ?1 AND source_key = '${ASK_SOURCE}'`).bind(id);
 // The added row another request holds under this key, or null.
 export const knownAdd = (db, key, id) => db.prepare(ADD_SQL.known).bind(key, id).first();
 // Stores the article of request r and makes the request a miss, in one batch. a: { url, key, title, published, excerpt, status,
 // ticker or to (its Auxiliary entity), known (the added row there is), read, guessed (its headline is only its address's: the article has it,
 // and the request none, so that a better one can take its place) }. before and after: more statements
-// of the same step. The request as it is then, or null when it was not made a miss.
+// of the same step. An added row that is there already takes the mark of a page that is never opened. The request as it is then, or null
+// when it was not made a miss.
 export async function insertArticle(ctx, r, a, { before = [], after: then = [] } = {}) {
   const { env } = ctx, at = nowIso(ctx.now), { url, known, title, ticker, to } = a;
   const row = [r.id, at, url, known?.item_id ?? null, title, a.published ?? null, a.excerpt, a.status];
@@ -733,6 +747,7 @@ export async function insertArticle(ctx, r, a, { before = [], after: then = [] }
     env.DB.prepare(ADD_SQL.request).bind(r.id, at, url, known?.pipeline ?? null, known?.item_id ?? null, a.key, a.guessed ? null : title, ticker, to ? to.entity_name : null),
     env.DB.prepare(ADD_SQL.event).bind(r.id, at, ctx.actor, a.read ? 1 : 0),
     ...["coverage", "aux"].map((p) => env.DB.prepare(ADD_SQL.requeue(p)).bind(r.id)),
+    ...(known && [HEADLINE_ONLY, PASTED_ONLY].includes(a.status) ? [closeStatement(env.DB, known.pipeline, known.item_id)] : []),
     ...then,
   ]);
   const after = await getRequest(env.DB, r.id, ctx.universe);

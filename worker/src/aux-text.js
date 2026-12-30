@@ -31,7 +31,7 @@ import { fetchExcerpt, secLeaseHeld, RETRYABLE, REFUSED, MAX_TRIES, FORBIDDEN_TR
 import { textClass, auxTextPerTick, auxTextPress, TEXT_BUDGET, NO_FETCH_HOSTS, noFetch } from "./text-class.js";
 import { regDomain, hostOf } from "./domain.js";
 import { WARGOV_PARAGRAPH_KEY } from "./claimable.js";
-import { HEADLINE_ONLY, headlineOnly } from "./no-open.js";
+import { headlineOnly } from "./no-open.js";
 
 export const AUX_TEXT_HOLD_MINUTES = 45;
 const PICK_LIMIT = 20;

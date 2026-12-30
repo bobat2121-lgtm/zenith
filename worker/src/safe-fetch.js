@@ -40,7 +40,7 @@ export async function safeFetch(url, { maxBytes = 2_000_000, pdf = false, timeou
       const bad = pasteHopProblem(u);
       if (bad) return no(bad);
       at.url = u.href;
-      if (hostClosed(u.hostname) || closed?.(u.hostname)) return no(CLOSED); // also when a redirect leads there
+      if (hostClosed(u.hostname) || await closed?.(u.hostname, u.href)) return no(CLOSED); // also when a redirect leads there
       if (isSec(u.hostname)) await secPace();
       const r = await fetchImpl(u.href, { headers: { "user-agent": PAGE_UA, accept: pdf ? PDF_ACCEPT : ACCEPT }, redirect: "manual", signal: ctl.signal });
       at.status = r.status;

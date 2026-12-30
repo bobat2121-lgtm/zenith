@@ -85,7 +85,7 @@ import { rerouteNamed } from "./reroute-named.js"; // ROUTE_NAMED: POST /v1/admi
 // Phase 0 gates: the daily grading budget (held rows) and the admin rescue.
 import { releaseHeld, rescueSkipped } from "./budget.js";
 // Phase 2: exact-key story dedup (story.js): the key backfill, orphaned copies and the copies' rollback.
-import { storyOrphans, storyRelease, isStoryOrphanTick } from "./budget.js";
+import { freeCopies, storyOrphans, storyRelease, isStoryOrphanTick } from "./budget.js";
 import { storyBackfill } from "./story.js";
 import { isOfficialRecord, tagLastSql, tagLastProbe, wideNetListSql, recordCounterpartyKeys, coverageProgramKeys } from "./records.js";
 import { enrichAuxWargov } from "./wargov.js";
@@ -1536,6 +1536,8 @@ export default {
       if (isStoryOrphanTick(event.scheduledTime)) {
         try { console.log("story orphans", JSON.stringify(await storyOrphans(env, { now: event.scheduledTime }))); } catch (e) { console.error("story orphans failed", e?.stack || e); }
       }
+      // The open copies of a story whose first copy is never opened (budget.js; a private copy only).
+      try { const freed = await freeCopies(env, { now: event.scheduledTime }); if (freed) console.log("closed story copies", JSON.stringify(freed)); } catch (e) { console.error("closed story copies failed", e?.stack || e); }
       // Phase 0 gates: release held rows under the daily grading budget (budget.js).
       // INTAKE_DEFAULTS: an unset GATE_* secret reads as the no-ceiling value (intake-gates.js).
       try { released = await releaseHeld(gateEnv(env)); console.log("gate budget", JSON.stringify(released)); } catch (e) { console.error("gate budget failed", e?.stack || e); }

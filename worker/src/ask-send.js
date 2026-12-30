@@ -20,8 +20,9 @@ import { PDF_MAX_BYTES } from "./safe-fetch.js";
 import { underLease } from "./minute-tick.js";
 import { askOn, textsOn, extendMode, ASK_MAX } from "./ask-mode.js";
 import { gradeChanges, openSearches } from "./ask-article.js";
-import { ASK_SOURCE, OTHER, TABLE, alike, askSubmit, askedDetail, askedOf, best, byId, cleanUrl, contextOf, dateOf, entityFor, fromBoth, getRequest, headlineOk, hiddenAdd, httpsOf,
-  insertArticle, isArticle, keyOf, knownAdd, lookUp, messageOf, openPage, original, outcomeOf, passedBoth, readBody, readPdf, reasonOf, relatedTo, refuse, requestAnswer, siteOf } from "./ask.js";
+import { ASK_SOURCE, OTHER, TABLE, alike, askSubmit, askedDetail, askedOf, best, byId, cleanUrl, closeStatement, contextOf, dateOf, entityFor, fromBoth, getRequest, headlineOk, hiddenAdd, httpsOf,
+  insertArticle, isArticle, keyOf, knownAdd, lookUp, messageOf, openPage, original, outcomeOf, passedBoth, readBody, readPdf, readStatus, reasonOf, relatedTo, refuse, requestAnswer, siteOf, unopened } from "./ask.js";
+import { neverOpen, urlClosed } from "./no-open.js";
 import { LINKS_MAX, addressTitle, readMessage } from "./ask-message.js";
 import { ADDRESS, isSite, readPaste, readSent, squash } from "./ask-paste.js";
 export { readSent } from "./ask-paste.js";
@@ -277,7 +278,7 @@ async function step(ctx, id, file = null) {
 
   // Zenith does not have it, or left it out: add it.
   let page = a.page ?? (link ? await openPage(env, link, said, deps) : null);
-  const why = page?.why;
+  const why = page?.why, closed = Boolean(page?.closed);
   if (page && (!page.read || (!page.pages && !isArticle(link, said, page, now) && !(loose && dateOf(page.html, now) !== null)))) page = null;
   const mine = !sent || !textsOn(env) ? [] : [sent.title, sent.origin === "pdf" ? (message ? message.file ?? "" : input) : ""]; // the first line and the file's name are sent text too
   const collected = a.by === "url" || a.by === "news" ? a.found : ""; // left out, and at this very address
@@ -290,7 +291,7 @@ async function step(ctx, id, file = null) {
   const body = bodyOf(env, sent, page, title), cut = excerptOf(body, title);
   const ticker = known ? known.ticker ?? null : r.ticker ?? firstNamed(nameText({ title, body: body.text }), deps.tickers || []);
   const to = ticker ? null : known ? { ...OTHER, entity_name: known.entity_name } : publisherOf(r, page);
-  const at = nowIso(now), status = cut.excerpt ? "ok" : "skipped_ask";
+  const at = nowIso(now), status = readStatus(cut.excerpt, closed);
   const stmt = (p) => db.prepare(`UPDATE ${TABLE[p]} SET excerpt = ?2, excerpt_status = ?3${p === "coverage" ? ", excerpt_at = ?4" : ""} WHERE state = 'pending' AND source_key = '${ASK_SOURCE}' AND ?2 IS NOT NULL
       AND id = (SELECT item_id FROM ask_requests WHERE id = ?1 AND pipeline = '${p}' AND kind = 'miss')`).bind(id, cut.excerpt, status, ...(p === "coverage" ? [at] : []));
   const after = await insertArticle(ctx, r, { url, key, title, published: page?.html ? dateOf(page.html, now) : null, excerpt: cut.excerpt, status, ticker, to, known, read: Boolean(page), guessed: title === named },
@@ -378,12 +379,14 @@ async function bringTo(ctx, r, sent) {
   // A headline that is only the words of the article's address gives way to the one of a text or of the page.
   const guessed = added && !r.title && row.title === addressTitle(row.url), its = guessed && sent && textsOn(env) ? squash(sent.title) : "";
   const said = (added && r.title) || (headlineOk(its) ? its : ""), known = said || (guessed ? "" : row?.title) || "";
-  let page = null, shut = null;
+  let page = null, shut = null, closed = Boolean(row) && neverOpen(row); // closed: the page of its address is never opened (no-open.js)
   if (row && link && !row.excerpt && added && !isEnough(env, sent, said || row.title)) {
     page = await openPage(env, link, known, { ...ctx.deps, pdf: true });
     shut = shutStmt(ctx, r.id, link, Boolean(page.refused));
+    closed = Boolean(page.closed) || (closed && !page.read);
     if (page.why || !page.read || (!page.pages && !isArticle(link, known, page, now))) page = null;
   }
+  if (added && link && !closed) closed = urlClosed(link) || await unopened(env, link); // its text is there, so its page was not asked for
   const title = (said || (guessed && [page?.title].map(squash).find(headlineOk)) || row?.title || "").slice(0, ASK_MAX.title);
   const body = bodyOf(env, sent, page, title), cut = excerptOf(body, title);
   const newText = cut.excerpt && cut.excerpt !== row?.excerpt, newTitle = row && title !== row.title;
@@ -397,16 +400,17 @@ async function bringTo(ctx, r, sent) {
     db.prepare(`INSERT INTO ask_events (request_id, at, actor, event, detail_json) SELECT ?1, ?3, ?4, 'grade_again', json_object('pipeline', '${r.pipeline}', 'item_id', i.id, 'grade_id', i.grade_id)
       FROM ${T} i WHERE i.id = ?2 AND i.state = 'graded'`).bind(r.id, r.item_id, at, ctx.actor),
     db.prepare(`UPDATE ${T} SET state = 'pending', skip_reason = NULL, claim_id = NULL, claimed_until = NULL, attempts = 0, title = ?2${newTitle ? ", headline = NULL, headline_tag = NULL" : ""}
-      ${newText ? `, excerpt = ?4, excerpt_status = 'ok'${r.pipeline === "coverage" ? ", excerpt_at = ?3" : ""}` : ""} WHERE id = ?1 AND NOT ${CLAIMED.replace("?", "?3")}`).bind(r.item_id, title, at, ...(newText ? [cut.excerpt] : [])),
+      ${newText ? `, excerpt = ?4, excerpt_status = '${readStatus(cut.excerpt, closed)}'${r.pipeline === "coverage" ? ", excerpt_at = ?3" : ""}` : ""} WHERE id = ?1 AND NOT ${CLAIMED.replace("?", "?3")}`).bind(r.item_id, title, at, ...(newText ? [cut.excerpt] : [])),
     db.prepare(`UPDATE ask_requests SET state = 'queued', kind = CASE kind WHEN 'miss' THEN 'miss' ELSE 'grade' END, outcome = CASE kind WHEN 'miss' THEN 'added' ELSE 'adjusted' END
       WHERE id = ?1 AND ${OPEN} AND EXISTS ${back}`).bind(r.id, r.item_id, at)] : []),
   ...(url ? [db.prepare(`UPDATE OR IGNORE ${T} SET url = ?2 WHERE id = ?1 AND url LIKE 'zenith://%'`).bind(r.item_id, url)] : []),
+  ...(added && closed && !newText ? [closeStatement(db, r.pipeline, r.item_id)] : []),
   ...(entity ? [db.prepare("UPDATE aux_items SET entity_key = ?2, entity_name = ?3, status = ?4 WHERE id = ?1 AND entity_key = ?5").bind(r.item_id, entity.entity_key, entity.entity_name, entity.status, OTHER.entity_key)] : []),
   ...(shut ? [shut] : []),
   db.prepare(`UPDATE ask_requests SET read_state = 'ok', updated_at = ?3, text_origin = COALESCE(?4, text_origin), words_read = COALESCE(?5, words_read) WHERE id = ?1 AND ${OPEN} AND EXISTS ${back}`)
     .bind(r.id, r.item_id, at, cut.excerpt ? body.origin : sent && !textsOn(env) ? (row?.excerpt ? "page" : "headline") : null, cut.excerpt ? wordCount(body.text) : sent && textsOn(env) ? wordCount(sent.text) : null)];
   await db.batch(done);
-  if (newText) await keepText(env, { pipeline: r.pipeline, item_id: r.item_id, at, title, status: "ok" }, body, cut, now);
+  if (newText) await keepText(env, { pipeline: r.pipeline, item_id: r.item_id, at, title, status: readStatus(cut.excerpt, closed) }, body, cut, now);
   return true;
 }
 // Whether the page of a request's link refused to be read, for its page: written when it refuses, and when it opens after all.

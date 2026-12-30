@@ -8,7 +8,7 @@ import { hookJsonImports, zenithDb, newsDb, TOKENS, request } from "./helpers/wo
 import { serveWorker, runGrader } from "./helpers/aux-e2e.js";
 import { addAuxItem as auxRow, addItem as covRow, insertRow, releaseHtml, rows as earningsRows } from "./helpers/earnings-fixtures.js";
 import { ownTempDir } from "./helpers/temp.js";
-import { world, web, page, send } from "./helpers/ask.js";
+import { world, web, page, send, change } from "./helpers/ask.js";
 
 hookJsonImports();
 const { NO_OPEN } = await import("../worker/src/no-open.generated.js");
@@ -17,8 +17,10 @@ const { default: worker } = await import("../worker/src/index.js");
 const { fetchExcerpt, fetchPage, enrich, feedSummary } = await import("../worker/src/excerpt.js");
 const { fetchCapped } = await import("../worker/src/fetch-capped.js");
 const { CLOSED, safeFetch } = await import("../worker/src/safe-fetch.js");
-const { feedFields } = await import("../worker/src/ingest.js");
+const { feedFields, ingest } = await import("../worker/src/ingest.js");
 const { enrichAuxText } = await import("../worker/src/aux-text.js");
+const { ingestAux } = await import("../worker/src/auxiliary.js");
+const { freeCopies, rescueSkipped } = await import("../worker/src/budget.js");
 const { billLinesPass } = await import("../worker/src/bill-lines.js");
 const { earningsTick } = await import("../worker/src/earnings-tick.js");
 const { findPlaces } = await import("../worker/src/ask-find.js");
@@ -207,6 +209,197 @@ test("bill texts: a closed host ends the read at once", () => closing({ hosts: [
   addItem(env.DB, { source_key: key, url: "https://www.govinfo.gov/app/details/BILLS-119hr3838rh", ingested_at: new Date().toISOString() });
   const { out, calls } = await net(() => billLinesPass(env));
   assert.deepEqual([calls, out.items.map((i) => [i.status, i.error])], [[], [["failed", "headline_only"]]]);
+}));
+
+// --- An article added by hand whose page was not opened ---------------------------------------------
+const ORDER = "A made-up order of widgets", MINE = "https://paper.example.com/a-made-up-order", SHORT = "https://short.example.com/x";
+const PASTED = `${ORDER}\n${"The made-up order is worth $5 million this term. ".repeat(20)}`;
+const claims = async (env, path = "/v1/queue/claim") => (await request(worker, { ...env, ...TOKENS }, "POST", path, { role: "grader", body: { limit: 10 } })).body.items;
+const mark = (i) => [i.source_key, i.url, i.excerpt_status, Boolean(i.excerpt), i.no_open === true];
+const ways = {
+  "an article of a closed source, collected and left out": { lists: { sources: [KEY] }, link: MINE, asked: [], found: "filtered", setUp: (w) => w.cursors(w.news(MINE, ORDER, { key: KEY }) + 5) },
+  "a short link that ends at a closed host": { lists: { hosts: [HOST] }, link: SHORT, asked: [SHORT, SHORT], found: "not_collected" },
+  "a short link that ends at an article of a closed source": { lists: { sources: [KEY] }, link: SHORT, asked: [SHORT, SHORT], found: "filtered", to: MINE, setUp: (w) => w.cursors(w.news(MINE, ORDER, { key: KEY }) + 5) },
+};
+const wayTo = (x) => web({ [SHORT]: { to: x.to ?? `https://${HOST}/a` }, [`https://${HOST}/a`]: page({ og: ORDER, body: HTML }), [MINE]: page({ og: ORDER, body: HTML }) });
+
+for (const [name, x] of Object.entries(ways)) {
+  test(`Add it: ${name} is stored as one whose page is never opened, and its claims say so`, () => closing(x.lists, async () => {
+    for (const [ticker, path] of [["TST", "/v1/queue/claim"], ["other", "/v1/aux/claim"]]) {
+      const w = world(), n = wayTo(x);
+      x.setUp?.(w);
+      const f = await send(w.env, { kind: "find", input: x.link }, { net: n });
+      assert.equal(f.outcome, x.found);
+      assert.equal((await send(w.env, { kind: "miss", request_id: f.request.id, ticker, title: ORDER }, { net: n })).outcome, "added");
+      assert.deepEqual(n.calls.filter((u) => u !== SHORT), []);
+      assert.deepEqual((await claims(w.env, path)).map(mark), [["ask_added", x.link, "headline_only", false, true]], path);
+    }
+  }));
+  test(`A message: ${name} keeps the mark, alone, with its text, and with a text that comes later`, () => closing(x.lists, async () => {
+    const at = (w) => claims(w.env, "/v1/aux/claim");
+    const sent = async (message, more = {}) => { const w = world(); x.setUp?.(w); await send(w.env, { kind: "miss", send_id: "s", message, title: ORDER, ...more }, { net: wayTo(x) }); return w; };
+    const w = await sent(x.link);
+    await change(w.env, 1, "add_to", { text: PASTED }, { net: wayTo(x) });
+    assert.deepEqual((await at(w)).map(mark), [["ask_added", x.link, "pasted_only", true, true]]);
+    const [row] = w.rows("SELECT excerpt FROM aux_items");
+    assert.match(row.excerpt, /worth \$5 million/);
+    assert.deepEqual((await at(await sent(x.link))).map(mark), [["ask_added", x.link, "headline_only", false, true]]);
+  }));
+}
+
+test("a text without a link, then the link of an article of a closed source: the text stays and the mark comes", () => closing({ sources: [KEY] }, async () => {
+  const w = world(), n = web({ [MINE]: page({ og: ORDER, body: HTML }) });
+  w.cursors(w.news(MINE, ORDER, { key: KEY }) + 5);
+  await send(w.env, { kind: "miss", send_id: "s", input: PASTED }, { net: n });
+  assert.equal(w.rows("SELECT excerpt_status AS s FROM aux_items")[0].s, "ok");
+  await change(w.env, 1, "add_to", { link: MINE }, { net: n });
+  assert.deepEqual([(await claims(w.env, "/v1/aux/claim")).map(mark), n.calls], [[["ask_added", MINE, "pasted_only", true, true]], []]);
+}));
+
+test("a link that comes after the headline alone: a page that is not opened marks the article; an open one does not", () => closing({ hosts: [HOST] }, async () => {
+  for (const [to, want] of [[`https://${HOST}/a`, ["headline_only", true]], ["https://gone.example.com/a", ["skipped_ask", false]]]) {
+    const w = world(), n = web({ [SHORT]: { to }, "https://gone.example.com/a": 403 });
+    await send(w.env, { kind: "miss", send_id: "s", title: ORDER, message: ORDER }, { net: n });
+    await change(w.env, 1, "add_to", { link: SHORT }, { net: n });
+    const [i] = await claims(w.env, "/v1/aux/claim");
+    assert.deepEqual([i.url, i.excerpt_status, i.no_open === true], [SHORT, ...want]);
+  }
+}));
+
+test("Add news on the main Zenith: a page that refuses is stored as before, and nothing is marked", async () => {
+  const w = world(), n = web({ [MINE]: 403 });
+  const f = await send(w.env, { kind: "find", input: MINE }, { net: n });
+  await send(w.env, { kind: "miss", request_id: f.request.id, ticker: "TST", title: ORDER }, { net: n });
+  assert.deepEqual((await claims(w.env)).map(mark), [["ask_added", MINE, "skipped_ask", false, false]]);
+});
+
+// --- Copies of one story ----------------------------------------------------------------------------
+const DEAL = "Testco signs a made-up fleet deal with Synthco", HOUR = 3_600_000, hoursAgo = (n) => new Date(Date.now() - n * HOUR).toISOString();
+const A = "https://closed.example.net/a", B = "https://open.example.com/b", C1 = "volvo_autonomous", C2 = "aur_rel"; // two sources of one covered company
+function lanes() {
+  const env = { DB: zenithDb(), NEWS: newsDb(), ...TOKENS, AUX_TEXT_SHOW: "1", AUX_TEXT_PRESS: "1" };
+  env.DB.db.prepare("INSERT INTO meta (key, value) VALUES ('nm_cursor', '0'), ('aux_nm_cursor', '0'), ('aux_cs_cursor', 'done'), ('aux_rv_cursor', 'done')").run();
+  const nm = (key, url, h, title = DEAL) => env.NEWS.db.prepare("INSERT INTO items (source_key, url, title, published, category, first_seen, notified) VALUES (?, ?, ?, ?, NULL, ?, 1)").run(key, url, title, hoursAgo(h), hoursAgo(h));
+  for (const k of [C1, C2, "kratos", "managed_widgetco_news"]) nm(k, `https://old.example.com/${k}`, 960, `An earlier made-up row of ${k}`);
+  const of = (table) => env.DB.rows(`SELECT url, source_key AS k, state, skip_reason AS r, admit FROM ${table} WHERE nm_first_seen > ? ORDER BY nm_rowid`, hoursAgo(48)).map((x) => [x.k, x.r ?? (x.admit ? `held ${x.admit}` : x.state)]);
+  return { env, nm, of };
+}
+
+test("Coverage: a first copy whose page is never opened does not hold a second one that can be opened, in the database or in one batch", async () => {
+  for (const lists of [{ hosts: [HOST] }, { sources: [C1] }]) for (const apart of [true, false]) await closing(lists, async () => {
+    const { env, nm, of } = lanes();
+    nm(C1, A, 3); if (apart) await ingest(env);
+    nm(C2, B, 2); await ingest(env);
+    assert.deepEqual(of("items"), [[C1, "pending"], [C2, "pending"]], JSON.stringify([lists, apart]));
+    const { calls } = await net(() => enrich(env));
+    assert.deepEqual(calls.map((c) => c.split(" ")[1]).filter((u) => !u.includes("old.example.com")), [B]);
+    const got = (await claims(env)).filter((i) => i.title === DEAL).map((i) => [i.url, i.no_open === true, Boolean(i.excerpt)]).sort();
+    assert.deepEqual(got, [[A, true, false], [B, false, true]]);
+    // A third copy is held again: a closed one or an open one, each behind a row of its story.
+    nm(C2, `${B}/3`, 1); nm(C1, `${A}/4`, 1); await ingest(env);
+    assert.deepEqual(of("items").slice(2), [[C2, "story_dup"], [C1, "story_dup"]]);
+  });
+});
+
+test("Coverage: with nothing closed, and with an open first copy, the later copy is held as before", async () => {
+  for (const [lists, first, second] of [[{}, [C1, A], [C2, B]], [{ hosts: [HOST] }, [C2, B], [C1, A]]]) await closing(lists, async () => {
+    const { env, nm, of } = lanes();
+    nm(...first, 3); nm(...second, 2); await ingest(env);
+    assert.deepEqual(of("items").map((x) => x[1]), ["pending", "story_dup"]);
+  });
+});
+
+test("Auxiliary: one address or one title from a closed and an open source, in the database and in one batch", async () => {
+  const URL1 = "https://wire.example.com/r/1", OTHER_TITLE = "Widgetco newsroom partner deal announced today";
+  for (const apart of [true, false]) await closing({ sources: ["kratos"] }, async () => {
+    const { env, nm, of } = lanes();
+    nm("kratos", URL1, 3); if (apart) await ingestAux(env);
+    nm("managed_widgetco_news", URL1, 2, OTHER_TITLE); await ingestAux(env);
+    assert.deepEqual(of("aux_items"), [["kratos", "pending"], ["managed_widgetco_news", "pending"]], String(apart));
+    const { calls } = await net(() => enrichAuxText(env));
+    assert.deepEqual(calls.map((c) => c.split(" ")[1]), [URL1]);
+  });
+  const { env, nm, of } = lanes();
+  nm("kratos", URL1, 3); nm("managed_widgetco_news", URL1, 2, OTHER_TITLE); await ingestAux(env);
+  assert.deepEqual(of("aux_items").map((x) => x[1]), ["pending", "story_dup"]);
+});
+
+test("while nothing is closed, the pass over held copies reads nothing", async () => {
+  assert.equal(await freeCopies({ DB: { prepare() { throw new Error("a read"); } } }), null);
+});
+
+test("the copy decision: closed never holds or replaces open, and closed is held as any other row", async () => {
+  const { decideCopy } = await import("../worker/src/story.js"), first = "2026-03-01T00:00:00.000Z", later = "2026-03-01T01:00:00.000Z";
+  const row = (o) => ({ nm_rowid: 2, first_seen: later, rank: 0, has_text: false, admit: null, closed: false, ...o });
+  const cand = (o) => ({ id: 1, nm_rowid: 1, nm_first_seen: first, rank: 0, has_text: false, held: false, closed: false, ...o });
+  const says = (r, ...c) => { const d = decideCopy(row(r), c.map(cand)); return [d.action, d.canonical?.nm_rowid ?? null]; };
+  assert.deepEqual(says({}, { closed: true }), ["none", null]);
+  assert.deepEqual(says({}, { closed: true, rank: 3, has_text: true }), ["none", null]);
+  assert.deepEqual(says({}, { closed: true }, { nm_rowid: 5 }), ["hold", 5], "the open one behind it holds");
+  assert.deepEqual(says({ closed: true }, { closed: true }), ["hold", 1]);
+  assert.deepEqual(says({ closed: true }, {}), ["hold", 1]);
+  assert.deepEqual(says({}, { closed: true, held: true }), ["swap", 1]);
+  assert.deepEqual(says({ closed: true, rank: 3 }, { held: true }), ["none", null], "an open copy that waits is not folded into a closed one");
+});
+
+test("a first copy that turns out to lead to a closed host lets its open copies go, in both lists", () => closing({ hosts: [HOST] }, async () => {
+  assert.match(src("index.js"), /freeCopies\(env[\s\S]*releaseHeld\(gateEnv\(env\)\)/, "each full tick, before the held rows are released");
+  const LINK = "https://links.example.org/1", far = { [LINK]: to(A) };
+  const { env, nm, of } = lanes();
+  nm(C1, LINK, 3); nm(C2, B, 2); nm(C1, `${A}/2`, 1); await ingest(env);
+  assert.deepEqual(of("items").map((x) => x[1]), ["pending", "story_dup", "story_dup"]);
+  await net(() => enrich(env), far); await freeCopies(env); await freeCopies(env);
+  assert.deepEqual(of("items").map((x) => x[1]), ["pending", "held rescue", "story_dup"]);
+  const x = lanes();
+  x.nm("kratos", LINK, 3); x.nm("kratos", B, 2); await ingestAux(x.env);
+  assert.deepEqual(x.of("aux_items").map((r) => r[1]), ["pending", "story_dup"]);
+  await net(() => enrichAuxText(x.env), far); await freeCopies(x.env);
+  assert.deepEqual(x.of("aux_items").map((r) => r[1]), ["pending", "held rescue"]);
+}));
+
+test("the rescue: a closed live copy does not keep an open row out", async () => {
+  for (const [lists, want] of [[{ hosts: [HOST] }, [1, 0]], [{}, [0, 1]]]) await closing(lists, async () => {
+    const { env, nm } = lanes();
+    nm(C1, A, 3); nm(C2, B, 2, "Another made-up line for now"); await ingest(env);
+    env.DB.db.prepare("UPDATE items SET state = 'skipped', skip_reason = 'stale_on_arrival', title = ?, story_key = NULL WHERE url = ?").run(DEAL, B);
+    const r = await rescueSkipped(env, { since: hoursAgo(48).slice(0, 10), reasons: ["stale_on_arrival"], kind: "coverage", dry_run: true });
+    assert.deepEqual([r.held?.coverage, r.has_live_copy?.coverage], want, JSON.stringify(r));
+  });
+});
+
+// --- Every claim ------------------------------------------------------------------------------------
+test("a golden item whose page led to a closed host says no_open in a replay claim, as one at a closed host does", () => closing({ hosts: [HOST] }, async () => {
+  const env = { DB: zenithDb(), ...TOKENS, REPLAY_BATCH: "10", REPLAY_DAILY: "20", REPLAY_WEEKLY: "100" }, at = "2026-01-05T01:00:00Z", now = new Date().toISOString();
+  const { RUBRIC_VERSION } = await import("../worker/src/rubric.generated.js");
+  const urls = [[SHORT, "headline_only"], [A, "headline_only"], [`${SHORT}/2`, "pasted_only"], [OPEN, "ok"]];
+  urls.forEach(([url, s], i) => insertRow(env.DB, "golden_items", { code: `G${i}`, class: "anchor", basis: "rule", ticker: "RCAT", source_key: "redcat", title: `Synthetic golden item ${i}`, url, first_seen: at,
+    first_seen_rule: "published_plus_1h", published: "2026-01-05T00:00:00Z", excerpt: s === "headline_only" ? null : "Text.", excerpt_status: s, expect: '{"RCAT":[40,60]}', active: 1, added_at: now }));
+  const armed = await request(worker, env, "POST", "/v1/admin/replay", { body: { action: "arm", kind: "baseline" } });
+  assert.equal(armed.status, 200, JSON.stringify(armed.body));
+  insertRow(env.DB, "runs", { id: "run-idle", started_at: now, last_seen_at: now, claimed: 0 });
+  const { body } = await request(worker, env, "POST", "/v1/replay/claim", { role: "grader", body: { limit: 10, run_id: "run-idle", local: { live: RUBRIC_VERSION, candidate: null } } });
+  assert.deepEqual(body.items.map((i) => [i.url, i.no_open === true]).sort(), [[SHORT, true], [A, true], [`${SHORT}/2`, true], [OPEN, false]].sort(), JSON.stringify(body));
+}));
+
+test("the headline pass marks what the live claim marks, an Auxiliary page that led to a closed host included", () => closing({ hosts: [HOST] }, async () => {
+  const env = { DB: zenithDb(), ...TOKENS }, at = new Date().toISOString(), { default: COVERED } = await import("../worker/src/covered.json"), ticker = COVERED.tickers[0];
+  const grade = (table, grades, id, more) => env.DB.db.prepare(`UPDATE ${table} SET state = 'graded', grade_id = ? WHERE id = ?`).run(insertRow(env.DB, grades, { item_id: id, run_id: "syn", score: 80, band: "digest", why: "Synthetic", flags: "[]", graded_at: at, ...more }), id);
+  for (const [n, s] of [[1, "headline_only"], [2, "pasted_only"], [3, "ok"]]) {
+    const id = addItem(env.DB, { url: `${SHORT}/${n}`, ticker, title: `Testco ships widgets ${n}`, nm_first_seen: at, ingested_at: at, excerpt_status: s });
+    grade("items", "grades", id, { ticker, rubric_version: "r-syn", model: "syn" });
+  }
+  const aux = addAuxItem(env.DB, { url: `${SHORT}/4`, title: "Synthco ships widgets", nm_first_seen: at, ingested_at: at });
+  env.DB.db.prepare("UPDATE aux_items SET page_status = 'headline_only' WHERE id = ?").run(aux);
+  grade("aux_items", "aux_grades", aux, { entity: "Synthco", reads_through: "[]" });
+  const items = await claims(env, "/v1/headlines/claim");
+  assert.deepEqual(items.map((i) => [i.url.slice(-1), i.no_open === true]).sort(), [["1", true], ["2", true], ["3", false], ["4", true]]);
+  assert.ok(items.every((i) => !("read" in i) && !("page" in i) && !("source_key" in i)));
+}));
+
+test("a PDF on a closed host that a feed names does not close the item's own page", () => closing({ hosts: [HOST] }, async () => {
+  const deck = { id: 1, title: "Testco ships widgets", excerpt_tries: 0, source_key: "src_other", url: OPEN, excerpt_source: `https://${HOST}/d.pdf` };
+  const { out, calls } = await net(() => fetchExcerpt({}, deck), { [OPEN]: "<p>Nothing here.</p>" });
+  assert.deepEqual([out.status, out.replaceSource, out.source, calls], ["skipped_empty", true, null, [`manual ${OPEN}`]]);
 }));
 
 // Every request to an address that is not Zenith's own passes a reader that asks the rule. A new one has to be added here on purpose.
