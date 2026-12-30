@@ -150,6 +150,7 @@ import { copyId } from "./copy-guard.js"; // which private copy this Worker is; 
 import { claimLastKeys, isClaimLast, loadAddedForPage, onList } from "./source-lists.js"; // the sources a private copy added by itself
 import { compareWithFeed, undatedBack } from "./added-upkeep.js";
 import { idleState, setupState } from "./copy-setup.js";
+import { graderSilentOn, graderSilentTick, silentNotice } from "./grader-silent.js";
 import { feedPull } from "./feed-pull.js"; // FEED_PULL, a private copy only: its news arrives just before ingest reads it; on the main Worker nothing
 import { publicPortalAnswer } from "./portal-gate.js"; // PORTAL_PUBLIC: the portal on this Worker's own address (on | redirect | off)
 import { linkText } from "./portal-feed.js"; // the app's link text, for holding_title
@@ -1281,6 +1282,8 @@ export async function portalRequest(request, env, ctx, gate = null) {
     pushKick: () => pushSoon(env, ctx, "tests"), pushReady: () => pushReady(env),
     copy: copyId(env), // an analyst's copy: one-time codes and no pairing; null on the main Zenith, where nothing changes
     setup, idle,
+    // GRADER_SILENT: the line that grading has stopped, on every page while it lasts.
+    ...(graderSilentOn(env) ? { silent: (now) => silentNotice(env, now) } : {}),
     ...(gate ? { gate } : {}) });
 }
 
@@ -1581,6 +1584,7 @@ export default {
       // GRADER_FIRE: start the grader routine early for priority rows (grader-fire.js); off (the default): no statement and no log.
       try { const r = await graderFireTick(env); if (r.ran && r.changed) console.log("grader fire", JSON.stringify(r)); }
       catch (e) { console.warn("grader fire unavailable", String(e?.message || e).slice(0, 200)); }
+      await graderSilentTick(env, { push: { ready: pushReady, tick: pushTick } }); // GRADER_SILENT: grading has stopped, or is back (grader-silent.js; it never throws); off: no statement
       await opsWatchdog(env); // the alarm checker has gone silent (ops-alert.js); OPS_TOKEN unset, or a private copy: nothing
       // Phone alerts: the sweep, last on every tick as on minute ticks (GRADED above; push off: nothing).
       await callHook(GRADED, env, { now: tickStart });
