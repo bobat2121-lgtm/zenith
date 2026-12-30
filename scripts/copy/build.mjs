@@ -22,9 +22,9 @@ import { REPO, Stop, checkSwitches, copiesBeside, copyVars, fence, fillConfig, j
 
 // The files a build takes from the commit, and those it makes itself instead.
 const EXPORTED = /^(?:worker|scripts|rubric-template)\/|^package\.json$/;
-const CATALOG = ["covered.json", "aux-sources.json", "site-sources.json", "segments.json", "grader-priority.json"];
+const CATALOG = ["covered.json", "aux-sources.json", "site-sources.json", "source-places.json", "segments.json", "grader-priority.json"];
 const GENERATED = ["rubric", "relations", "calendar", "copy-id"].map((n) => `${n}.generated.js`);
-// What of a build is the analyst's: the nine files of its Worker made from their lists and rules.
+// What of a build is the analyst's: the ten files of its Worker made from their lists and rules.
 export const PACK = Object.freeze([...CATALOG, ...GENERATED]);
 const OWN = new Set(["worker/wrangler.toml", ...[...CATALOG, ...GENERATED].map((f) => `worker/src/${f}`)]);
 

@@ -74,6 +74,8 @@ database_id = "d9217220-a23b-4715-b4ab-c7ddd057415c"
 # look only (worker/src/look-mode.js, portal-opening.js). Off: no page holds anything of it.
 # Optional setting ACT_RAISE (on | off; unset = off): the last check of a grading run (worker/src/act-raise.js; migration 0066).
 # Off: the run is told there is nothing to check, before any statement, and every grade stands as it was given.
+# Optional setting OUTAGE_LIST (off; unset or anything else = on): the news sources that are out, under Phone alerts, on
+# /p/outages and GET /v1/outages, and saved once a day at 17:00 New York time (worker/src/outage-list.js). Off: no statement.
 # Optional setting ASK (on | off; unset = off): the portal's "Add news" tab and GET /v1/ask (worker/src/ask.js, ask-send.js,
 # ask-change.js). Needs migrations 0061 and 0062. Turn it off only once no request in ask_requests is still 'queued'.
 # Optional setting ASK_EXAMPLES (on | file | off; unset = off): the analyst's grade on an article sent on that tab is filed as a

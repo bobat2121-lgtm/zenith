@@ -26,6 +26,7 @@
     "replay.js",
     "reroute-named.js",
     "search.js",
+    "source-health.js",
     "sec-parties.js",
     "source-lists.js",
     "story.js",
@@ -52,6 +53,7 @@
     "ledger-checks.js": { "uses": 2 },
     "ops-health.js": { "uses": 1 },
     "recall-standing.js": { "uses": 6 },
+    "source-health.js": { "uses": 1 },
     "recommend.js": { "uses": 8 },
     "source-signals.js": { "uses": 20 },
     "views-page.js": { "uses": 1 }

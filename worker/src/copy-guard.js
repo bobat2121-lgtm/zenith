@@ -20,6 +20,7 @@
 // only for the two database bindings and the id it was given for: Cloudflare may keep an isolate when only the bindings
 // change, and the databases it then has are read again. The main Zenith keeps its one read.
 import { BUILD_COPY_ID } from "./copy-id.generated.js";
+import { copyIdOf } from "./copy-id.js";
 import { bindSecGap } from "./excerpt.js";
 import { json } from "./lib.js";
 
@@ -48,7 +49,7 @@ export function makeGuard(build = BUILD_COPY_ID, { ownerReadMs = OWNER_READ_MS, 
   const holds = (env) => { if (!memory || now() >= memory.until) return false; const is = wiring(env); return !memory.of || memory.of.every((x, i) => x === is[i]); };
 
   // The copy this Worker says it is, or null for the main Zenith. No database read.
-  const copyId = (env) => set(env?.COPY_ID) || set(build) || null;
+  const copyId = (env) => copyIdOf(env, build);
 
   // What is wrong with one database of copy id, or null.
   async function problem(db, id, kind, reason) {
