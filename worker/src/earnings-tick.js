@@ -44,7 +44,8 @@ import { classifyItem, parsePeriod, noticePeriod, noticeText, releasePeriod, sam
 import { HOSTS, fetchCapped, ownHost, hostOf, exhibitsFromIndex, earningsHtmlText, capText, REMARKS_RE, hostOpen, robotsAllowed, releaseHosts,
   hostGet, isBlock, suffixHit, NEVER_AUTO, pasteUrlCheck, pasteHopProblem, ROBOTS_MAX_BYTES, keepStreak } from "./earnings-net.js";
 import { secGap } from "./sec-pace.js";
-import { HEADLINE_ONLY, addressClosed, headlineOnly, hostClosed } from "./no-open.js";
+import { HEADLINE_ONLY, headlineOnly, hostClosed } from "./no-open.js";
+import { addressClosed } from "./closed-address.js";
 import { copyId } from "./copy-guard.js";
 import { earningsMs } from "./earnings-settings.js";
 import { deskCheckIn, deskOwn, hasDesk } from "./reader-desk.js";
@@ -511,7 +512,9 @@ async function pasteOne(env, ctx, p) {
   const host = hostOf(url);
   const owner = p.via === "portal" || p.via === "app";
   if (!owner && suffixHit(host, NEVER_AUTO)) return { value: "denylisted" };
-  if (await addressClosed(env.DB, url)) return { value: HEADLINE_ONLY }; // a page a private copy never opens (no-open.js)
+  // A page a private copy never opens (no-open.js), here and at every redirect, by the same reading of an address as Add news.
+  if (await addressClosed(env, url)) return { value: HEADLINE_ONLY };
+  const closedUrl = async (at) => at !== url && await addressClosed(env, at);
   // An event with no release yet takes no paste (the route refuses one); never fetched.
   if (!p.release_at) return { value: "not_released" };
   const hopOk = (u) => !pasteHopProblem(u);
@@ -527,7 +530,7 @@ async function pasteOne(env, ctx, p) {
   };
   let page, reached = url;
   if (host === SA_HOST && env.FEED) {
-    const got = await feedPaste(env, ctx, p, w);
+    const got = await feedPaste(env, ctx, p, w, { closedUrl });
     if (!got.page) return got;
     ({ page, url: reached } = got);
   } else if (host === SA_HOST) {
@@ -536,7 +539,7 @@ async function pasteOne(env, ctx, p) {
     if (HELD.includes(gate.refused)) return { wait: gate.refused };
     if (gate.refused) return { value: gate.refused };
     if (!robotsAllowed(gate.row, url)) return { value: "robots_disallowed" };
-    const got = await hostGet(env, ctx, SA_HOST, SA, url, { allowUrl: pageHopOk(gate.row) });
+    const got = await hostGet(env, ctx, SA_HOST, SA, url, { allowUrl: pageHopOk(gate.row), closedUrl });
     if (got.refused) return { wait: got.refused };
     page = got.res;
   } else {
@@ -554,7 +557,7 @@ async function pasteOne(env, ctx, p) {
     if (sec) ctx.budget.sec--;
     // robots.txt of the pasted host only: a redirect off the host is not followed (robots_unreadable).
     const robots = await fetchCapped(`https://${host}/robots.txt`, { ua, accept: "text/plain,*/*;q=0.5", timeoutMs: PASTE.timeoutMs,
-      maxBytes: ROBOTS_MAX_BYTES, sameHostRedirects: true, auto: !owner, closed: hostClosed, allowUrl: hopOk, fetchImpl: ctx.fetchImpl });
+      maxBytes: ROBOTS_MAX_BYTES, sameHostRedirects: true, auto: !owner, closed: hostClosed, closedUrl, allowUrl: hopOk, fetchImpl: ctx.fetchImpl });
     const readable = robots.status === "ok" ? "ok" : robots.status === "http_404" || robots.status === "http_410" ? robots.status : null;
     if (!readable) return { value: "robots_unreadable" };
     const row = { robots_status: readable, robots_text: readable === "ok" ? String(robots.html ?? "").slice(0, ROBOTS_MAX_BYTES) : "" };
@@ -562,7 +565,7 @@ async function pasteOne(env, ctx, p) {
     if (!enough()) return { wait: "deadline" };
     if (sec) ctx.budget.sec--;
     page = await fetchCapped(url, { ua, timeoutMs: PASTE.timeoutMs, maxBytes: PASTE.maxBytes, sameHostRedirects: true, auto: !owner,
-      closed: hostClosed, allowUrl: pageHopOk(row), fetchImpl: ctx.fetchImpl });
+      closed: hostClosed, closedUrl, allowUrl: pageHopOk(row), fetchImpl: ctx.fetchImpl });
   }
   if (page.status === "refused" && robotsHop) return { value: "robots_disallowed", fetched: true };
   if (page.status !== "ok") return { value: pageValue(page), fetched: true };

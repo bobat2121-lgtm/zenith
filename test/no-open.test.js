@@ -9,6 +9,7 @@ import { serveWorker, runGrader } from "./helpers/aux-e2e.js";
 import { addAuxItem as auxRow, addItem as covRow, insertRow, releaseHtml, rows as earningsRows } from "./helpers/earnings-fixtures.js";
 import { ownTempDir } from "./helpers/temp.js";
 import { world, web, page, send, change } from "./helpers/ask.js";
+import { LINK as SENT, TITLE as SENT_TITLE, SITE as DAILY, pickWorld } from "./helpers/pick.js";
 
 hookJsonImports();
 const { NO_OPEN } = await import("../worker/src/no-open.generated.js");
@@ -25,6 +26,8 @@ const { billLinesPass } = await import("../worker/src/bill-lines.js");
 const { earningsTick } = await import("../worker/src/earnings-tick.js");
 const { findPlaces } = await import("../worker/src/ask-find.js");
 const { articleFor } = await import("../worker/src/ask-extend.js");
+const { addressClosed } = await import("../worker/src/closed-address.js");
+const { earningsAction } = await import("../worker/src/earnings-actions.js");
 
 const HOST = "closed.example.net", KEY = "src_closed000000", OPEN = "https://open.example.com/story";
 const HTML = `<html><body><h1>Testco ships widgets</h1><p>${"Testco said it shipped four hundred made-up widgets worth $5 million this term. ".repeat(12)}</p></body></html>`;
@@ -115,6 +118,17 @@ test("the auxiliary page reader: closed rows of any class end without a request 
   assert.ok(!("no_open" in of(d)) && of(d).excerpt);
 }));
 
+test("an auxiliary page that ended at a closed host: the claim says no_open with page text shown or not, and with the feed's words", () => closing({ hosts: [HOST] }, async () => {
+  for (const AUX_TEXT_SHOW of ["1", "0"]) {
+    const env = { DB: zenithDb(), ...TOKENS, AUX_TEXT_SHOW }, now = new Date().toISOString(), row = { nm_first_seen: now, ingested_at: now };
+    const add = (n, status, o = {}) => { const id = addAuxItem(env.DB, { title: `Testco ships widgets ${n}`, url: `https://moved.example.org/${n}`, ...row, ...o }); env.DB.db.prepare("UPDATE aux_items SET page_status = ? WHERE id = ?").run(status, id); return id; };
+    const ids = [add(1, "headline_only"), add(2, "headline_only", { excerpt: "The feed's line.", excerpt_status: "feed_summary" }), add(3, "blocked")];
+    const { body } = await request(worker, env, "POST", "/v1/aux/claim", { role: "grader", body: { limit: 10 } });
+    const got = ids.map((id) => { const i = body.items.find((x) => x.item_id === id); return [i.excerpt, i.excerpt_status, i.no_open === true, "page_status" in i || "page_excerpt" in i]; });
+    assert.deepEqual(got, [[null, "headline_only", true, false], ["The feed's line.", "headline_only", true, false], [null, null, false, false]], `AUX_TEXT_SHOW ${AUX_TEXT_SHOW}`);
+  }
+}));
+
 test("the grader's CLI says under the link that it is not to be opened, in every claim, and only there", async () => {
   const env = { DB: zenithDb(), NEWS: newsDb(), ...TOKENS }, now = new Date().toISOString();
   addItem(env.DB, { url: `https://${HOST}/a`, title: "Testco ships closed widgets", ingested_at: now, excerpt: "The feed's line.", excerpt_status: "headline_only" });
@@ -178,13 +192,43 @@ test("the earnings watch: a release on a closed page is given up at once, and a 
   }
 });
 
-test("a pasted address: closed by its host, or because a closed source brought it", async () => {
-  const DB = zenithDb();
-  addItem(DB, { source_key: KEY, url: OPEN }); addAuxItem(DB, { source_key: KEY, url: `${OPEN}/aux` }); addItem(DB, { source_key: "src_other", url: `${OPEN}/2` });
-  assert.equal(await N.addressClosed({ prepare() { throw new Error("no read while nothing is closed"); } }, OPEN), false);
+test("a typed address: closed by its host, or because a closed source brought it, in any form of the address", async () => {
+  const DB = zenithDb(), NEWS = newsDb(), NONE = { prepare() { throw new Error("no read while nothing is closed"); } };
+  addItem(DB, { source_key: KEY, url: OPEN }); addAuxItem(DB, { source_key: KEY, url: `${OPEN}/aux?utm_source=feed#top` }); addItem(DB, { source_key: "src_other", url: `${OPEN}/2` });
+  for (const [key, url] of [[KEY, `${OPEN}/news`], ["src_other", `${OPEN}/3`]]) NEWS.db.prepare("INSERT INTO items (source_key, url, title, first_seen, notified) VALUES (?, ?, 'Testco ships widgets', '2026-01-05T00:00:00Z', 1)").run(key, url);
+  assert.equal(await addressClosed({ DB: NONE, NEWS: NONE }, OPEN), false);
+  const forms = (u) => [u, `${u}/`, `${u}?utm_source=mail`, `${u}#a`, u.replace("https://", "https://www."), u.replace("https://open.example.com", "https://OPEN.example.com."), u.replace("https:", "http:")];
   await closing({ hosts: [HOST], sources: [KEY] }, async () => {
-    for (const [u, want] of [[OPEN, true], [`${OPEN}/aux`, true], [`${OPEN}/2`, false], [`https://${HOST}/x`, true]]) assert.equal(await N.addressClosed(DB, u), want, u);
+    for (const u of [OPEN, `${OPEN}/aux`, `${OPEN}/news`]) for (const f of forms(u)) assert.equal(await addressClosed({ DB, NEWS }, f), true, f);
+    for (const u of [`${OPEN}/2`, `${OPEN}/3`, `${OPEN}/au`, `${OPEN}?page=2`, "https://open.example.com/", "no address"]) assert.equal(await addressClosed({ DB, NEWS }, u), false, u);
+    assert.equal(await addressClosed({ DB, NEWS }, `https://${HOST}/x`), true);
+    assert.equal(await addressClosed({ DB }, OPEN), true);
   });
+});
+
+test("the earnings watch: a pasted link to an article of a closed source is not asked for, in any form of its address and after a redirect", async () => {
+  const REL = "2026-11-10T21:05:00.000Z", now = Date.parse(REL) + 600_000, CALLS = "https://transcripts.example.com/calls", CALL = `${CALLS}/testco-q3-2026`, SA = "https://stockanalysis.com/stocks/tst/transcripts";
+  const paste = async (url, { article = CALL, from = KEY, answers = {} } = {}) => {
+    const env = { DB: zenithDb(), NEWS: newsDb(), EARNINGS: "detect", CONTACT_EMAIL: "ops@example.com" };
+    for (const [key, value] of [["cursor_cov", "9"], ["cursor_aux", "9"], ["terms_next_at", "2026-12-31T00:00:00Z"]]) insertRow(env.DB, "earnings_state", { key, value });
+    const watch_id = insertRow(env.DB, "earnings_watch", earningsRows.watch({ transcript_status: "ok" }));
+    insertRow(env.DB, "earnings_hosts", earningsRows.host({ robots_text: "User-agent: *\nDisallow: /e/\n", robots_at: new Date(now - 60_000).toISOString(), hour_key: null, hour_count: 0 }));
+    const event_id = insertRow(env.DB, "earnings_events", earningsRows.event({ watch_id, period_key: "FY2026Q3", release_at: REL, release_src: "sec", poll_next_at: "2026-11-20T00:00:00Z" }));
+    if (from === "news") env.NEWS.db.prepare("INSERT INTO items (source_key, url, title, first_seen, notified) VALUES (?, ?, 'Testco call', ?, 1)").run(KEY, article, REL);
+    else addItem(env.DB, { source_key: from, url: article, title: "Testco call", nm_first_seen: REL, ingested_at: REL });
+    const said = await earningsAction(env, { action: "paste_url", event_id, url }, { actor: "app", via: "app" }, { now });
+    assert.equal(said.status, 200, await said.clone().text());
+    const { calls } = await net((f) => closing({ sources: [KEY] }, () => earningsTick(env, { now, fetchImpl: f, sleep: async () => {} })), answers);
+    return [env.DB.rows("SELECT value FROM earnings_actions WHERE action = 'paste_result'").map((r) => r.value), calls.map((c) => c.split(" ")[1])];
+  };
+  for (const from of [KEY, "news"]) for (const u of [CALL, `${CALL}?utm_source=mail`, `${CALL}/`, `${CALL}#a`, CALL.replace("//", "//www.")]) assert.deepEqual(await paste(u, { from }), [["headline_only"], []], `${from} ${u}`);
+  const robots = "https://transcripts.example.com/robots.txt", hop = { [robots]: "User-agent: *", [`${CALLS}/1`]: to(`${CALLS}/2`), [`${CALLS}/2`]: to(`${CALL}?utm_source=mail`) };
+  assert.deepEqual(await paste(`${CALLS}/1`, { answers: hop }), [["headline_only"], [robots, `${CALLS}/1`, `${CALLS}/2`]]);
+  // The transcript site has a door of its own.
+  assert.deepEqual(await paste(`${SA}/1001-q2-2026/`, { article: `${SA}/1003-q3-2026/`, answers: { [`${SA}/1001-q2-2026/`]: to(`${SA}/1003-q3-2026/?utm_source=mail`) } }), [["headline_only"], [`${SA}/1001-q2-2026/`]]);
+  // An open source's article is read as before.
+  const [value, asked] = await paste(CALL, { from: "src_other", answers: { [robots]: "User-agent: *" } });
+  assert.ok(!value.includes("headline_only") && asked.includes(CALL));
 });
 
 test("Add news: a closed host and an article of a closed source are not opened, neither to add them nor to look for places like them", async () => {
@@ -200,8 +244,38 @@ test("Add news: a closed host and an article of a closed source are not opened, 
   assert.ok(!n.calls.includes(mine));
   const id = w.cov(mine, "A made-up order of widgets", { key: KEY });
   const asked = { request_id: 1, pipeline: "coverage", item_id: id, plan: {}, input_url: mine };
-  assert.equal((await closing({ sources: [KEY] }, () => articleFor(w.env.DB, asked))).closed, true);
-  assert.ok(!("closed" in await articleFor(w.env.DB, asked)));
+  assert.equal((await closing({ sources: [KEY] }, () => articleFor(w.env, asked))).closed, true);
+  assert.ok(!("closed" in await articleFor(w.env, asked)));
+});
+
+test("Add news: the search for news like an added article does not open one whose page is closed, nor does the grading session", async () => {
+  const short = "https://short.example.com/x", site = { [short]: { to: SENT } }, html = DAILY[SENT];
+  const run = async ({ input = SENT, late = false, open = false, ticker }) => {
+    const w = pickWorld({ site }), lists = { sources: open ? [] : [KEY] };
+    w.env.NEWS.db.prepare("INSERT INTO items (pool_id, source_key, url, title, first_seen, notified) VALUES (1, ?, ?, ?, '2026-03-18T10:00:00Z', 1)").run(KEY, SENT, SENT_TITLE);
+    w.cursors(9); // collected, and left out by both lists: it is added by hand
+    const add = () => w.ask({ input, title: SENT_TITLE, ...(ticker ? { ticker } : {}) });
+    const id = late ? await add() : await closing(lists, add);
+    const [r] = w.rows("SELECT r.pipeline, r.item_id, r.url FROM ask_requests r WHERE id = ?", id), table = r.pipeline === "aux" ? "aux_items" : "items";
+    const [row] = w.rows(`SELECT source_key, excerpt_status AS s FROM ${table} WHERE id = ?`, r.item_id);
+    return closing(lists, async () => {
+      w.graded(id); w.net.calls.length = 0;
+      await w.find();
+      const found = w.net.calls.splice(0), places = w.rows("SELECT n FROM ask_tested WHERE request_id = ?", id).length;
+      const took = await w.take();
+      return { row, found, places, took: w.net.calls.splice(0), links: took.requests[0]?.quoted.links.length ?? null };
+    });
+  };
+  assert.ok(html);
+  const open = await run({ open: true });
+  assert.ok(open.found.includes(SENT) && open.took.includes(SENT) && open.links > 0, "an open one is opened, or this test shows nothing");
+  for (const o of [{}, { ticker: "TST" }, { input: short }, { late: true }]) {
+    const x = await run(o), says = JSON.stringify([o, x]);
+    assert.equal(x.row.source_key, "ask_added", says);
+    if (!o.late) assert.equal(x.row.s, "headline_only", says);
+    assert.ok(![...x.found, ...x.took].some((u) => u === SENT || u === short), says);
+    if (x.links !== null) assert.equal(x.links, 0, says);
+  }
 });
 
 test("bill texts: a closed host ends the read at once", () => closing({ hosts: ["govinfo.gov", "congress.gov"] }, async () => {

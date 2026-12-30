@@ -6,8 +6,8 @@
 // transcript_listing ("<exchange>/<TICKER>", such as tsx/TST, may be left out) is for a public company whose home listing is
 // abroad: its calls' transcripts are found there. One row of the company is enough; earnings-watch.mjs reads it.
 // headline_only (true, or left out) is for a source whose website allows its headlines and not the pages they link to: the copy
-// never opens those pages, wherever they are (worker/src/no-open.js). The list page or feed itself is still read. never_open in
-// copy.json does the same for hosts, whoever links there. Not for an SEC row.
+// never opens those pages for this source's items, on any host (worker/src/no-open.js). The list page or feed itself is still read. never_open in
+// copy.json closes a host for every source. Not for an SEC row.
 //   buildSources  ->  the rows for the source pool, the copy's subscriptions, the six catalog files its Worker
 //                     imports, what it never opens, and the rivals map. Company, status, role and covered names come straight from each
 //                     row and never from words in a key, and a row that cannot be used stops the build: no row is

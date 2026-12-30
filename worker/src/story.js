@@ -25,7 +25,9 @@
 import COVERED from "./covered.json";
 import { isSecItem, isHttpUrl, nowIso } from "./lib.js";
 import { HEADLINE_ONLY, headlineOnly, neverOpen, readAsSql } from "./no-open.js";
+import { canonUrl } from "./page-address.js";
 import { isOfficialRecord, isRegisterSource, isWideNetSource } from "./records.js";
+export { canonUrl };
 
 // The grader's own "recent" window for duplicates (grader/GRADER.md).
 export const STORY_WINDOW_DAYS = 14;
@@ -57,21 +59,6 @@ export function normTitle(t) {
   s = s.replace(/^(\[[^\]]{1,40}\]\s*)+/, "");
   s = s.replace(/^\([^)]{1,60}\)\s*/, "");
   return s.toLowerCase().replace(/[^a-z0-9$%.]+/g, " ").replace(/\s+/g, " ").trim();
-}
-
-// https, no leading www., no utm_*/fbclid/gclid/mc_* parameters, no trailing
-// slash; the fragment is kept (Legistar #vote- and FPDS fragments are records
-// of their own). A URL that does not parse is returned as given.
-export function canonUrl(u) {
-  try {
-    const x = new URL(u);
-    x.protocol = "https:";
-    x.hostname = x.hostname.replace(/^www\./, "");
-    for (const k of [...x.searchParams.keys()]) if (/^(utm_|fbclid|gclid|mc_)/i.test(k)) x.searchParams.delete(k);
-    return `${x.hostname}${x.pathname.replace(/\/+$/, "")}${x.search}${x.hash}`;
-  } catch {
-    return String(u ?? "");
-  }
 }
 
 // An address as it is stored in a long list: itself, or a hash of its canonical form when it is longer than ADDRESS_BYTES.
