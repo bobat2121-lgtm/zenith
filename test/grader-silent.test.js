@@ -13,6 +13,8 @@ import { copyDbs } from "./helpers/copy-dbs.js";
 hookJsonImports();
 const S = await import("../worker/src/grader-silent.js");
 const { SQL: PUSH_SQL, pushReady, pushTick } = await import("../worker/src/push.js");
+const { HEALTH_SQL } = await import("../worker/src/ops-health.js");
+const { CARRY_SQL } = await import("../worker/src/reroute-named.js");
 const { PAYLOAD_MAX_BYTES } = await import("../worker/src/push-rules.js");
 const { pushTopic } = await import("../worker/src/webpush.js");
 const { withNotices } = await import("../worker/src/portal-notice.js");
@@ -86,7 +88,7 @@ test("a start call that was answered and that no run followed: one message after
   assert.equal(w.got.length, 1);
   const m = w.got[0];
   assert.deepEqual([m.title, m.body, m.url], ["Grading has stopped",
-    "Nothing graded since Mon 14 Dec 23:07 ET. 3 items wait, the first since Mon 14 Dec 23:47 ET. You can read them in Latest. Often the grader's Claude account is out of usage.", "/p/coverage?mode=latest"]);
+    "Nothing graded since Mon 14 Dec 23:07 ET. 3 items wait, the oldest since Mon 14 Dec 23:47 ET. You can read them in Latest. The usual cause: the grader's Claude account is out of usage.", "/p/coverage?mode=latest"]);
   assert.equal(m.topic, pushTopic(m.tag));
   // Twelve hours, more start calls, more items: no second message.
   for (let h = 1; h < 12; h++) { fire(env, T0 + h * HOUR + 30 * MIN); await waits(env, T0 + h * HOUR); }
@@ -110,7 +112,7 @@ test("no start call at all: no run for 90 minutes while something waits, or long
   assert.equal((await w.run(T0 + 5 * MIN, T0 + 5 * HOUR)).state, "fine", "a quiet night");
   await waits(env, T0 + 5 * HOUR);
   assert.deepEqual(await w.tick(T0 + 5 * HOUR + 5 * MIN), { state: "silent", why: "run", waiting: 1, told: "told" });
-  assert.match(w.got[0].body, /1 item waits, the first since Tue 15 Dec 04:37 ET\./);
+  assert.match(w.got[0].body, /1 item waits since Tue 15 Dec 04:37 ET\./);
   const f = { n: 1, seen: T0 }, why = (min, every = 60, start = NaN) => S.silentWhy(f, start, T0 + min * MIN, every);
   assert.deepEqual([why(89), why(90), why(149, 120), why(150, 120)], [null, "run", null, "run"]);
   assert.deepEqual([why(40, 60, T0 + 21 * MIN), why(41, 60, T0 + 21 * MIN)], [null, "start"]);
@@ -139,7 +141,7 @@ test("a Zenith without a routine says nothing; one whose first start call came t
   fire(env, T0 + 300 * HOUR);
   assert.equal((await tick(T0 + 301 * HOUR)).out.why, "start");
   assert.equal(sent.length, 1);
-  assert.equal(sent[0].body, "Nothing has been graded yet. 1 item waits, the first since Mon 14 Dec 23:37 ET. You can read them in Latest.", "an analyst is not told of the account");
+  assert.equal(sent[0].body, "Nothing has been graded yet. 1 item waits since Mon 14 Dec 23:37 ET. You can read them in Latest.", "an analyst is not told of the account");
 });
 
 test("a message that no phone took is tried again, and one stop never gives two messages", async () => {
@@ -214,11 +216,56 @@ test("a run with nothing left to grade also ends it; a stop message still under 
   assert.equal(w.got.length, 1);
 });
 
+test("a grade that an admin call carries over is no sign of the grader: neither before a stop nor during one", async () => {
+  const w = await world(), { env } = w, db = env.DB.db;
+  // A graded Coverage item parked as not named, and its Auxiliary row that waits: what reroute-named.js carries from and to.
+  const carry = async (run, at) => {
+    const id = await waits(env, at);
+    await graded(env, id, T0 - 30 * MIN);
+    db.prepare("UPDATE items SET state = 'skipped', skip_reason = 'not_named', grade_id = (SELECT id FROM grades WHERE item_id = ?1) WHERE id = ?1").run(id);
+    auxWaits(env, at, { nm_rowid: nm });
+    assert.equal(db.prepare(CARRY_SQL).run(id, run, "[]", iso(at)).changes, 1);
+  };
+  await carry("a", T0 + 60 * MIN);
+  assert.equal((await w.tick(T0 + 85 * MIN)).state, "fine");
+  assert.equal((await w.tick(T0 + 90 * MIN)).state, "silent", "90 minutes from the last run, not from the carried grade");
+  assert.match(w.got[0].body, /^Nothing graded since Mon 14 Dec 23:07 ET\./);
+  await carry("b", T0 + 100 * MIN);
+  assert.equal((await w.tick(T0 + 105 * MIN)).state, "silent");
+  assert.match((await S.silentNotice(env, T0 + 105 * MIN)).since, /23:07 ET/);
+  insertRow(env.DB, "aux_grades", { item_id: 1, run_id: "r9", entity: "Test Entity", score: 50, band: "borderline", graded_at: iso(T0 + 106 * MIN) });
+  assert.equal((await w.tick(T0 + 110 * MIN)).state, "back", "a grade of a run is one");
+  assert.equal(w.got.length, 2);
+});
+
+test("a stop that nobody looked at for over two hours is closed without a message; one that was watched, or still lasts, is told as it is", async () => {
+  for (const [gap, told] of [[2 * HOUR, true], [2 * HOUR + 5 * MIN, false], [9 * 24 * HOUR, false]]) {
+    const w = await world(), { env } = w, id = await waits(env, T0 + MIN), last = T0 + 5 * HOUR;
+    await w.run(T0 + 90 * MIN, last);
+    // Then the switch is off; grading comes back meanwhile.
+    env.GRADER_SILENT = "off";
+    await graded(env, id, last + 30 * MIN); run(env, last + 30 * MIN);
+    assert.equal((await w.tick(last + 60 * MIN)).state, "off");
+    env.GRADER_SILENT = "on";
+    assert.deepEqual(await w.tick(last + gap), { state: "back", waiting: 0, told }, `${gap / MIN}`);
+    assert.equal(w.got.length, told ? 2 : 1);
+    assert.deepEqual(rowsOf(env, "SELECT resolved_at IS NOT NULL AS over, recovery_detail FROM incidents"), [{ over: 1, recovery_detail: JSON.stringify({ waiting: 0, ...(told ? {} : { unwatched: true }) }) }]);
+    assert.equal((await w.tick(last + gap + 5 * MIN)).state, "fine");
+  }
+  // Nothing was graded while nobody looked: the stop goes on, and its length is true.
+  const w = await world(), { env } = w, id = await waits(env, T0 + MIN);
+  await w.tick(T0 + 90 * MIN);
+  assert.equal((await w.tick(T0 + 20 * HOUR)).state, "silent");
+  await graded(env, id, T0 + 20 * HOUR + 2 * MIN);
+  assert.equal((await w.tick(T0 + 20 * HOUR + 5 * MIN)).told, true);
+  assert.match(w.got[1].body, /^Nothing was graded for 20h 35m, since Mon 14 Dec 23:07 ET\./);
+});
+
 test("an item that is old in the queue, sent back for a new grade, does not say it waited for weeks", async () => {
   const w = await world(), { env } = w;
   await waits(env, T0 - 20 * 24 * HOUR);
   await w.tick(T0 + 90 * MIN);
-  assert.match(w.got[0].body, /1 item waits, the first since Mon 14 Dec 23:07 ET/);
+  assert.match(w.got[0].body, /1 item waits since Mon 14 Dec 23:07 ET/);
 });
 
 test("the notification fits, whatever the numbers; its reads use their indexes", () => {
@@ -227,6 +274,9 @@ test("the notification fits, whatever the numbers; its reads use their indexes",
   assert.equal(S.stoppedPayload(1, { ...f, coverage: 0 }).url, "/p/aux?mode=latest");
   const plan = (sql, ...a) => zenithDb().rows(`EXPLAIN QUERY PLAN ${sql}`, ...a).map((r) => r.detail).join(" | ");
   assert.match(plan(S.SILENT_SQL.open), /idx_incidents_open/);
+  // The newest grade from the end of the table, with nothing sorted, as the read with the carried ones has it.
+  assert.equal(plan(HEALTH_SQL.auxGiven), plan(HEALTH_SQL.auxGraded));
+  assert.doesNotMatch(plan(HEALTH_SQL.auxGiven), /TEMP B-TREE/);
   assert.match(plan(S.SILENT_SQL.start, ""), /grader_fires_at/);
   assert.match(plan(PUSH_SQL.dueOps, "x", "x"), /push_alerts_due/);
 });
@@ -255,9 +305,34 @@ frozen("every page of both looks says it once while it lasts, with the way to th
       if (n) assert.ok(r.text.indexOf('data-grading="stopped"') < r.text.indexOf("</main>") && r.text.indexOf('data-grading="stopped"') > r.text.indexOf("</header>"), name);
     }
     const text = (await site.get(site.pages.coverage)).text;
-    assert.match(text, /<b>Grading has stopped\.<\/b> Nothing graded since [^<]+ ET\. \d+ items? waits?, the first since [^<]+ ET\. Read them in Latest: <a href="\/p\/(coverage|aux)\?mode=latest">\d+ in (Coverage|Auxiliary)<\/a>/);
+    assert.match(text, /<b>Grading has stopped\.<\/b> Nothing graded since [^<]+ ET\. (1 item waits|\d+ items wait, the oldest) since [^<]+ ET\. Read them in Latest: <a href="\/p\/(coverage|aux)\?mode=latest">\d+ in (Coverage|Auxiliary)<\/a>/);
     db.exec("UPDATE incidents SET resolved_at = '2026-12-31T00:00:00.000Z'");
     assert.doesNotMatch((await site.get(site.pages.coverage)).text, /data-grading/);
+  }
+});
+
+frozen("while it lasts a card that waits says that it is not graded yet, on every page, from the page's one read of the stop", async () => {
+  for (const LOOK of ["on", "off"]) {
+    const site = lookSite(worker, { LOOK, GRADER_SILENT: "on" }), db = site.env.DB, spy = spyDb(db);
+    site.env.DB = spy;
+    const paths = ["/p/coverage?mode=latest&wide=low", `/p/item?kind=coverage&id=${site.ids.wait}`, "/p/search?q=synthetic+notice", ...Object.values(site.pages)];
+    const texts = async () => { const out = {}; for (const p of paths) out[p] = (await site.get(p)).text; return out; };
+    const n = (t, re) => t.match(re)?.length ?? 0;
+    const fine = await texts();
+    db.db.prepare("INSERT INTO incidents (key, opened_at, detail) VALUES ('grader_silent', ?, '{}')").run(iso(NOW - HOUR));
+    const stopped = await texts();
+    for (const p of paths) {
+      assert.equal(n(stopped[p], /grading…/g), 0, `${LOOK} ${p}`);
+      assert.equal(n(stopped[p], />not graded yet</g), n(fine[p], />grading…</g), `${LOOK} ${p}`);
+    }
+    for (const p of ["/p/coverage?mode=latest", "/p/aux?mode=latest"]) {
+      assert.equal(n(stopped[p], />not graded yet</g), 1, p);
+      assert.match(fine[p], /<span>0 low relevance · 0 awaiting grade<\/span>/);
+      assert.match(stopped[p], /<span>0 low relevance · none waiting in the wide net<\/span>/, "no 0 that waits below a line that counts what waits");
+      spy.seen.length = 0;
+      await site.get(p);
+      for (const q of [S.SILENT_SQL.open, HEALTH_SQL.auxGiven]) assert.equal(spy.seen.filter((x) => x === q).length, 1, p);
+    }
   }
 });
 

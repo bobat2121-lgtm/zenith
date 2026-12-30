@@ -263,7 +263,7 @@ async function pair(request, env, url, auth, deps, now) {
   const { draw } = deps;
   if (auth.mode !== "session") return notFound(draw);
   const nonce = newNonce();
-  const drawn = await noted(deps, now);
+  const drawn = noted(deps, await silentOf(deps, now));
   const done = (body) => htmlResponse(drawn({ title: "Pair a device", active: "", body, nonce, mode: auth.mode, recs: deps.recsOn === true,
     earnings: earningsOn(env), ...(askOn(env) ? { ask: true } : {}), ...(lookOn(env) && pushOn(env) ? { alerts: true } : {}), ...(openingOn(env) ? { opening: "seen" } : {}) }), nonce);
   if (request.method !== "POST") {
@@ -536,11 +536,10 @@ async function askPost(what, request, env, url, auth, deps, now) {
 }
 
 // --- Views --------------------------------------------------------------------------
-// The template with the line that grading has stopped, while it has (deps.silent, GRADER_SILENT on); else the template itself.
-async function noted(deps, now) {
-  const silent = typeof deps.silent === "function" ? await deps.silent(now) : null;
-  return silent ? withNotices(deps.draw, { silent }) : deps.draw;
-}
+// That grading has stopped, while it has (deps.silent, GRADER_SILENT on), else null; and the template with that line, else the
+// template itself.
+const silentOf = async (deps, now) => (typeof deps.silent === "function" ? await deps.silent(now) : null);
+const noted = (deps, silent) => (silent ? withNotices(deps.draw, { silent }) : deps.draw);
 
 // form: a refused Ask form, drawn again (askPost).
 async function renderView(name, request, env, url, auth, deps, now, form = null) {
@@ -550,9 +549,11 @@ async function renderView(name, request, env, url, auth, deps, now, form = null)
   const removeHere = deps.removeOn === true && REMOVE_VIEWS.has(name);
   let res;
   try {
+    const silent = await silentOf(deps, now);
     const vctx = { env, url, request, auth, who: await whoForPortal(auth, request), tickers: deps.tickers || [], muted: deps.muted, wide: deps.wide, now, nonce,
       recsOn: deps.recsOn === true, grade: deps.ownerOn === true ? ownerScale() : null, feeds: deps.feeds || null, earnings: deps.earnings || null, ask: deps.ask || null,
       ...(deps.support === true ? { support: true } : {}), ...(deps.setup ? { setup: deps.setup } : {}), ...(deps.idle ? { idle: deps.idle } : {}),
+      ...(silent ? { silent } : {}), // the same read as the page's line: the words of the cards that wait
       addBriefLines, // CARD_LINES: the Brief's lines (portal-brief.js import closure is pinned)
       pushReady: typeof deps.pushReady === "function" ? deps.pushReady : null, ...(form ? { form } : {}),
       // LABEL_REMOVE: only the REMOVE_VIEWS get the control (and the page its style and script); absent elsewhere.
@@ -562,7 +563,7 @@ async function renderView(name, request, env, url, auth, deps, now, form = null)
     const out = await view(vctx);
     const status = out?.status || 200;
     // head and rail: the feed tabs' For You / Latest switch and their right rail (counts and Next up).
-    const doc = (await noted(deps, now))({ title: out?.title, active: out?.active ?? name, body: out?.body, nonce, mode: auth.mode,
+    const doc = noted(deps, silent)({ title: out?.title, active: out?.active ?? name, body: out?.body, nonce, mode: auth.mode,
       recs: deps.recsOn === true, head: out?.head || "", rail: out?.rail || "", now, earnings: earningsOn(env), copy: deps.copy || null, ...(removeHere ? { remove: true } : {}),
       // ASK on: the Ask tab, and its style on the Ask page.
       ...(askOn(env) ? { ask: true } : {}),

@@ -8,7 +8,9 @@
 //   start  a start call (grader_fires, 'sent') that nothing followed for START_MIN: no run was seen and no grade came;
 //   run    no run and no grade for RUN_MIN, or half an hour over the cadence where GRADER_EVERY_MIN sets a longer one.
 // A Zenith that never had a run, a grade or an answered start call has no routine: nothing is said there.
-// Back: a grade given after it was noticed, or a run since then with nothing left to grade.
+// Back: a grade given after it was noticed, or a run since then with nothing left to grade. A grade that an admin call carried
+// over (reroute-named.js) is none. Nobody knows when grading came back if no tick looked at the stop for over WATCH_MIN (the
+// switch was off, or the cron stood still): such a stop is closed without a message. Its last look is detail.checked.
 //
 // One stop is one row of incidents (key grader_silent; its unique index allows one open row). The messages are push_alerts
 // rows of the category grader_silent, for every device with any phone alert on, as ask_done is. item_id is the incident's
@@ -27,6 +29,7 @@ export const START_MIN = 20;
 export const RUN_MIN = 90;
 export const RETRY_MIN = 30;
 export const CALM_MIN = 120;
+export const WATCH_MIN = 120;
 export const BACK = 99;
 const PER_STOP = 100;
 
@@ -39,6 +42,7 @@ export const SILENT_SQL = Object.freeze({
   begin: `INSERT OR IGNORE INTO incidents (key, opened_at, detail) VALUES ('${GRADER_SILENT}', ?1, ?2)`,
   end: "UPDATE incidents SET resolved_at = ?2, recovery_detail = ?3 WHERE id = ?1 AND resolved_at IS NULL",
   told: "UPDATE incidents SET alerted_at = ?2 WHERE id = ?1 AND alerted_at IS NULL",
+  looked: "UPDATE incidents SET detail = ?2 WHERE id = ?1 AND resolved_at IS NULL",
   // The first answered start call after the last sign of the grader (?1).
   start: "SELECT MIN(at) AS t FROM grader_fires WHERE outcome = 'sent' AND at > ?1",
   // This stop's messages are the numbers ?1 to ?2.
@@ -63,7 +67,7 @@ const DEFAULTS = JSON.stringify(CATEGORIES.map((c) => [c.key, PUSH_DEFAULTS[c.ke
 // wait, so its wait counts from the last grade at the earliest.
 const max = (...ms) => { const known = ms.filter(Number.isFinite); return known.length ? Math.max(...known) : null; };
 async function factsNow(env, now) {
-  const g = gradingOf(await env.DB.batch(gradingReads(env, now)));
+  const g = gradingOf(await env.DB.batch(gradingReads(env, now, { carried: false })));
   const at = (v) => Date.parse(v ?? "");
   const graded = max(at(g.coverage.graded_at), at(g.aux.graded_at));
   const waits = [g.coverage, g.aux].filter((l) => l.waiting).map((l) => at(l.oldest_at)).filter(Number.isFinite);
@@ -81,11 +85,11 @@ export function silentWhy({ n, seen }, startAt, now, every) {
 // --- Words ----------------------------------------------------------------------------------------------------------
 const items = (n) => (n === 1 ? "1 item waits" : `${n} items wait`);
 const since = (f) => (f.graded === null ? "Nothing has been graded yet." : `Nothing graded since ${fmtEt(f.graded)}.`);
-const waiting = (f) => (f.n ? `${items(f.n)}${f.first === null ? "" : `, the first since ${fmtEt(f.first)}`}.` : "Nothing waits right now.");
+const waiting = (f) => (f.n ? `${items(f.n)}${f.first === null ? "" : `${f.n === 1 ? "" : ", the oldest"} since ${fmtEt(f.first)}`}.` : "Nothing waits right now.");
 // own: an analyst's copy, whose reader has no hand in the grader's account.
 export function stoppedPayload(id, f, { own = false } = {}) {
   return { v: 2, title: "Grading has stopped", tag: silentTopic(id), renotify: true, url: `/p/${f.coverage || !f.aux ? "coverage" : "aux"}?mode=latest`,
-    body: `${since(f)} ${waiting(f)} You can read them in Latest.${own ? "" : " Often the grader's Claude account is out of usage."}` };
+    body: `${since(f)} ${waiting(f)} You can read them in Latest.${own ? "" : " The usual cause: the grader's Claude account is out of usage."}` };
 }
 export function backPayload(id, f, from, now) {
   return { v: 2, title: "Grading is back", tag: silentTopic(id), renotify: true, url: "/p/coverage",
@@ -133,17 +137,19 @@ export async function graderSilentTick(env, { now = Date.now(), push } = {}) {
       inc = await db.prepare(SILENT_SQL.open).first();
       if (!inc) return { state: "fine" };
     }
-    const opened = Date.parse(inc.opened_at);
+    const opened = Date.parse(inc.opened_at), was = detailOf(inc);
     if (!(f.graded > opened || (f.n === 0 && f.seen > opened))) {
+      await db.prepare(SILENT_SQL.looked).bind(inc.id, JSON.stringify({ ...was, checked: nowIso(now) })).run();
       const told = await tell(env, inc, f, now, push);
-      console.log("grader silent", JSON.stringify({ why: detailOf(inc).why, waiting: f.n, told }));
-      return { state: "silent", why: detailOf(inc).why, waiting: f.n, told };
+      console.log("grader silent", JSON.stringify({ why: was.why, waiting: f.n, told }));
+      return { state: "silent", why: was.why, waiting: f.n, told };
     }
     const low = inc.id * PER_STOP, high = low + BACK - 1;
-    const told = Boolean(inc.alerted_at || await db.prepare(SILENT_SQL.reached).bind(low, high).first()) && await push.ready(env);
-    const from = Date.parse(detailOf(inc).since ?? "");
+    const watched = now - Date.parse(was.checked ?? inc.opened_at) <= WATCH_MIN * MIN;
+    const told = watched && Boolean(inc.alerted_at || await db.prepare(SILENT_SQL.reached).bind(low, high).first()) && await push.ready(env);
+    const from = Date.parse(was.since ?? "");
     // One batch, so an end is never written down without its message.
-    await db.batch([db.prepare(SILENT_SQL.end).bind(inc.id, nowIso(now), JSON.stringify({ waiting: f.n })), db.prepare(SILENT_SQL.settle).bind(low, high),
+    await db.batch([db.prepare(SILENT_SQL.end).bind(inc.id, nowIso(now), JSON.stringify({ waiting: f.n, ...(watched ? {} : { unwatched: true }) })), db.prepare(SILENT_SQL.settle).bind(low, high),
       ...(told ? [db.prepare(SILENT_SQL.add).bind(low + BACK, JSON.stringify(backPayload(low + BACK, f, Number.isFinite(from) ? from : opened, now)), nowIso(now))] : [])]);
     if (told) await sendNow(env, now, push);
     console.log("grader silent", JSON.stringify({ back: true, waiting: f.n, told }));

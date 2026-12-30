@@ -93,6 +93,8 @@ export const HEALTH_SQL = Object.freeze({
   aux: `SELECT ${QUEUED} FROM aux_items i WHERE ${AUX_WAITING}`,
   graded: "SELECT graded_at AS t FROM grades ORDER BY id DESC LIMIT 1",
   auxGraded: "SELECT graded_at AS t FROM aux_grades ORDER BY id DESC LIMIT 1",
+  // The same without the grades that an admin call carries over (reroute-named.js CARRY_SQL): those are no sign of the grader.
+  auxGiven: "SELECT graded_at AS t FROM aux_grades WHERE run_id NOT LIKE 'reroute:%' ORDER BY id DESC LIMIT 1",
   run: "SELECT MAX(last_seen_at) AS t FROM (SELECT last_seen_at FROM runs ORDER BY started_at DESC LIMIT 20)",
   beats: `SELECT key, value FROM meta WHERE key IN ('ops_beat:since', ${BEAT_NAMES.map((b) => `'ops_beat:${b}'`).join(", ")})`,
   // ?1 the limit of covered_sec, ?2 that of the two other covered lanes. A source never polled counts from when the copy
@@ -132,12 +134,12 @@ const TIME_RE = /^\d{4}-\d\d-\d\d[T ]\d\d:\d\d/;
 const timeOf = (v) => { const ms = TIME_RE.test(v ?? "") ? Date.parse(v) : NaN; return Number.isFinite(ms) ? nowIso(ms) : null; };
 const listOf = (waiting, graded) => ({ waiting: Number(first(waiting).n) || 0, oldest_at: timeOf(first(waiting).t), graded_at: timeOf(first(graded).t) });
 
-// The reads of the "grading" part, and that part from their results: also what grader-silent.js looks at.
-export const gradingReads = (env, now) => [
+// The reads of the "grading" part, and that part from their results: also what grader-silent.js looks at (carried: false).
+export const gradingReads = (env, now, { carried = true } = {}) => [
   env.DB.prepare(HEALTH_SQL.coverage).bind(nowIso(now), nowIso(now - HOLD_MINUTES * MIN)),
   env.DB.prepare(HEALTH_SQL.aux).bind(nowIso(now), nowIso(now - WARGOV_HOLD_MINUTES * MIN), MAX_ATTEMPTS, auxTextShown(env) ? nowIso(now - AUX_TEXT_HOLD_MINUTES * MIN) : NEVER,
     routeNamedOn(env) ? nowIso(now - STUB_READ_HOLD_MINUTES * MIN) : NEVER),
-  ...[HEALTH_SQL.graded, HEALTH_SQL.auxGraded, HEALTH_SQL.run].map((q) => env.DB.prepare(q))];
+  ...[HEALTH_SQL.graded, carried ? HEALTH_SQL.auxGraded : HEALTH_SQL.auxGiven, HEALTH_SQL.run].map((q) => env.DB.prepare(q))];
 export const gradingOf = ([cov, aux, graded, auxGraded, run]) => ({ coverage: listOf(cov, graded), aux: listOf(aux, auxGraded), run_at: timeOf(first(run).t) });
 
 // The reader's row as { cause, since }, or null when nothing is stuck. A row that cannot be read says nothing.
