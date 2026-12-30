@@ -56,6 +56,7 @@
   {"name": "GRADER_FIRE_PER_HOUR", "kind": "var", "owner_default": "12", "copy_value": null},
   {"name": "GRADER_FIRE_TOKEN", "kind": "secret", "owner_default": null, "copy_value": null},
   {"name": "GRADER_FIRE_URL", "kind": "secret", "owner_default": null, "copy_value": null},
+  {"name": "GRADER_SILENT", "kind": "var", "owner_default": "off", "copy_value": "off"},
   {"name": "GRADER_TOKEN", "kind": "secret", "owner_default": null, "copy_value": "made"},
   {"name": "GRADE_CHECKS", "kind": "var", "owner_default": "off", "copy_value": null},
   {"name": "GROUND_CHECK", "kind": "var", "owner_default": "off", "copy_value": null},
