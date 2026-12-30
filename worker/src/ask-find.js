@@ -295,7 +295,7 @@ function ownerOf(host, html, companies) {
 export async function findPlaces(article, { fetchImpl = fetch, sec = false, filers = [] } = {}) {
   const reader = politeReader({ fetchImpl }), places = [], refused = [], perSite = new Map();
   const start = article.url ? safeHttpsUrl(article.url) : null;
-  const page = start ? await reader.page(start.href) : null;
+  const page = start && !article.closed ? await reader.page(start.href) : null;
   const text = `${article.title ?? ""}\n${article.text ?? ""}`, companies = companiesIn(text);
   // What may stand in an address besides names: only words that the public page holds itself.
   const publicWords = page ? titleWords(titleOf(page.html), text) : [];

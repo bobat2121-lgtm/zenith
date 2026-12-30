@@ -90,6 +90,7 @@ import { storyBackfill } from "./story.js";
 import { isOfficialRecord, tagLastSql, tagLastProbe, wideNetListSql, recordCounterpartyKeys, coverageProgramKeys } from "./records.js";
 import { enrichAuxWargov } from "./wargov.js";
 import { enrichAuxText } from "./aux-text.js";
+import { markNoOpen } from "./no-open.js"; // pages a private copy never opens; the main Zenith has none
 import { deliveryTick } from "./delivery.js";
 import { isReportCron, runReportSlots, briefRoute, calendarRoute, calibrationRoute } from "./brief.js";
 import { mobile } from "./mobile.js";
@@ -460,6 +461,7 @@ async function dressItems(env, items, now) {
   // aux grade (prior_aux_grade: entity, score), so the grader sees it and the server floors the regrade (submitGrades).
   if (routeNamedOn(env)) await namedFields(env, items);
   if (cutOn(env, "coverage")) await attachCut(env, "coverage", items, { now }); // CLAIM_CUT: what the excerpt left out
+  markNoOpen(items);
 }
 
 // The stories of a second grading (again-grades.js), each as a claim prints it, but never with an earlier grade.

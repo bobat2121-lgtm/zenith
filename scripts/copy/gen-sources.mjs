@@ -1,12 +1,15 @@
 // One list of sources in, everything a private copy of Zenith needs out. The list is the copy folder's sources.json:
 // { "rows": [{ name, entity, ticker, list, status, lane, adapter, endpoint, config, affects, role, terms, insider_buys,
-// transcript_listing }] }.
+// transcript_listing, headline_only }] }.
 // insider_buys (0 or 1, may be left out: 0) is for a covered company's SEC row: 1 keeps its insiders' open-market
 // purchases, which the pool drops otherwise. resolve-names.mjs sets it.
 // transcript_listing ("<exchange>/<TICKER>", such as tsx/TST, may be left out) is for a public company whose home listing is
 // abroad: its calls' transcripts are found there. One row of the company is enough; earnings-watch.mjs reads it.
+// headline_only (true, or left out) is for a source whose website allows its headlines and not the pages they link to: the copy
+// never opens those pages, wherever they are (worker/src/no-open.js). The list page or feed itself is still read. never_open in
+// copy.json does the same for hosts, whoever links there. Not for an SEC row.
 //   buildSources  ->  the rows for the source pool, the copy's subscriptions, the six catalog files its Worker
-//                     imports, and the rivals map. Company, status, role and covered names come straight from each
+//                     imports, what it never opens, and the rivals map. Company, status, role and covered names come straight from each
 //                     row and never from words in a key, and a row that cannot be used stops the build: no row is
 //                     ever dropped in silence.
 // Run alone it writes the copy's out/pool-rows.json and out/subscriptions.json, and prints counts only:
@@ -17,7 +20,10 @@
 // the list gives now.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { buildChannels, buildMediaAccounts, buildPlaces, isRecordSource, ROLES } from "../sync-covered.mjs";
+import { buildMediaAccounts, buildPlaces, isRecordSource, ROLES } from "../sync-covered.mjs";
+import { headlineOnly } from "../../worker/src/no-open.js";
+import { hostOf } from "../../worker/src/domain.js";
+import { ownChannels } from "./release-sites.mjs";
 import { sourceKey, canonicalConfig, canonicalEndpoint } from "./source-key.mjs";
 import { LANES, isLane } from "./lanes.mjs";
 import { openCopy, parseArgs, runScript, Stop, jsonText } from "./common.mjs";
@@ -25,7 +31,7 @@ import { openCopy, parseArgs, runScript, Stop, jsonText } from "./common.mjs";
 export const LISTS = ["covered", "aux", "program"];
 export const STATUSES = ["public", "private", "program", "media"];
 export const ADAPTERS = ["edgar", "rss", "wp_json", "html"];
-const FIELDS = ["name", "entity", "ticker", "list", "status", "lane", "adapter", "endpoint", "config", "affects", "role", "terms", "insider_buys", "transcript_listing"];
+const FIELDS = ["name", "entity", "ticker", "list", "status", "lane", "adapter", "endpoint", "config", "affects", "role", "terms", "insider_buys", "transcript_listing", "headline_only"];
 const ENTITY = /^[a-z][a-z0-9_]{1,63}$/;
 const TICKER = /^[A-Z0-9][A-Z0-9.]{0,9}$/;
 const LISTING = /^[a-z]{2,8}\/[A-Z0-9][A-Z0-9.-]{0,11}$/;
@@ -54,8 +60,10 @@ function rowProblems(row) {
   if (row.terms != null && !(Array.isArray(row.terms) && row.terms.length && row.terms.every(isText))) out.push("terms must be a list of words, or null");
   if (row.insider_buys !== undefined && ![0, 1].includes(row.insider_buys)) out.push("insider_buys must be 0 or 1");
   if (row.transcript_listing != null && !LISTING.test(row.transcript_listing)) out.push("transcript_listing must be <exchange>/<TICKER>, such as tsx/TST");
+  if (row.headline_only !== undefined && row.headline_only !== true) out.push("headline_only must be true, or left out");
   if (out.length) return out;
 
+  if (row.headline_only && row.adapter === "edgar") out.push("headline_only is not for an SEC row: its filings are always read");
   if (row.insider_buys !== undefined && !(row.list === "covered" && row.adapter === "edgar")) out.push("insider_buys is for a covered company's SEC row only");
   if (row.transcript_listing != null && (row.status !== "public" || row.list === "program")) out.push("transcript_listing is for a public company only");
   if (row.lane === "covered_sec" && row.adapter !== "edgar") out.push("lane covered_sec is for SEC rows only");
@@ -73,9 +81,9 @@ function rowProblems(row) {
 }
 
 // rows: the list. keyAccounts: rubric/key-accounts.json. start: the moment of onboarding (ISO), needed only for
-// subscriptions (null without it). before: subscriptions already made, whose dates are kept.
-// -> { poolRows, subscriptions, catalog: { file name: object }, rivals, tickers }
-export function buildSources({ copy, rows, keyAccounts = {}, start = null, before = [] }) {
+// subscriptions (null without it). before: subscriptions already made, whose dates are kept. neverOpen: copy.json's never_open.
+// -> { poolRows, subscriptions, catalog: { file name: object }, noOpen: { hosts, sources }, rivals, tickers }
+export function buildSources({ copy, rows, keyAccounts = {}, start = null, before = [], neverOpen = [] }) {
   if (!Array.isArray(rows)) throw new Stop('sources.json must be {"rows": [...]}');
   const problems = [];
   const say = (i, p) => problems.push(`row ${i + 1} (${isText(rows[i]?.name) ? rows[i].name : "no name"}) ${p}`);
@@ -138,8 +146,9 @@ export function buildSources({ copy, rows, keyAccounts = {}, start = null, befor
   const catalog = {
     "covered.json": {
       generated_from: from, tickers, sources: covered, counterparty, records: [],
-      // A company's own channel only: a feed filtered by words, or a program's, is someone else's page.
-      channels: buildChannels(list.filter((r) => !r.terms && r.list !== "program")),
+      // A company's own channel only: a feed filtered by words, or a program's, is someone else's page, and so is a website
+      // that carries the releases of many (release-sites.mjs).
+      channels: ownChannels(list, (r) => !r.terms && r.list !== "program"),
       media_accounts: buildMediaAccounts(keyAccounts, tickers),
       holdings: {},
     },
@@ -153,6 +162,9 @@ export function buildSources({ copy, rows, keyAccounts = {}, start = null, befor
       entities: [],
     },
   };
+
+  const noOpen = { hosts: [...(neverOpen ?? [])].sort(), sources: list.filter((r) => r.headline_only).map((r) => r.key) };
+  requireClosed(list, noOpen);
 
   const poolRows = list.map(({ key, adapter, endpoint, config, name, entity, ticker, lane, insider_buys }) =>
     ({ key, adapter, endpoint, config, name, entity, ticker: ticker ?? null, lane, origin: "onboarding", insider_buys: insider_buys ?? 0 }));
@@ -168,7 +180,20 @@ export function buildSources({ copy, rows, keyAccounts = {}, start = null, befor
       terms: r.terms ?? null, polls_per_hour: LANES[r.lane].charge, origin: "onboarding", status: "active",
     }));
   }
-  return { poolRows, subscriptions, catalog, rivals: byKey(rivals), tickers };
+  return { poolRows, subscriptions, catalog, noOpen, rivals: byKey(rivals), tickers };
+}
+
+// Asks the Worker's own rule, with the lists that go into the build, whether an item of each marked source stays closed,
+// whatever address it has. build.mjs asks again with the file it wrote.
+export function requireClosed(list, noOpen) {
+  const open = list.filter((r) => r.headline_only && !headlineOnly({ source_key: r.key ?? sourceKey(r), url: "https://example.com/" }, noOpen));
+  if (open.length) throw new Stop(`${open.length} source${open.length === 1 ? " is" : "s are"} marked headline_only, and the copy would open the pages all the same, first ${open[0].name}`);
+}
+// Rows on the website of a marked one that are not marked and whose host is not on never_open: [text]. Said, never decided here.
+export function looseBeside(rows, noOpen) {
+  const on = (r) => hostOf(r.endpoint), marked = new Map(rows.filter((r) => r.headline_only).map((r) => [on(r), r]));
+  return rows.flatMap((r, i) => (r.adapter !== "edgar" && !r.headline_only && marked.has(on(r)) && !headlineOnly({ url: r.endpoint }, noOpen)
+    ? [`row ${i + 1} (${r.name}) reads ${on(r)}, where another row is headline_only, and its own pages are opened`] : []));
 }
 
 const readJson = (file) => JSON.parse(readFileSync(file, "utf8"));
@@ -178,12 +203,12 @@ export const keyAccountsOf = (folder) => {
 };
 
 // Writes the two files. fresh: every source starts at `start`, whatever dates the files hold (a copy that never had news).
-export function writeSources({ copy, folder, sources }, io, { start, fresh = false }) {
+export function writeSources({ copy, folder, config, sources }, io, { start, fresh = false }) {
   const out = join(folder, "out");
   const subsFile = join(out, "subscriptions.json");
   const before = existsSync(subsFile) ? readJson(subsFile) : [];
   if (before.some((s) => s?.copy_id !== copy)) throw new Stop("out/subscriptions.json belongs to another copy");
-  const built = buildSources({ copy, rows: sources, keyAccounts: keyAccountsOf(folder), start, before: fresh ? [] : before });
+  const built = buildSources({ copy, rows: sources, keyAccounts: keyAccountsOf(folder), start, before: fresh ? [] : before, neverOpen: config?.never_open });
   mkdirSync(out, { recursive: true });
   writeFileSync(subsFile, jsonText(built.subscriptions));
   writeFileSync(join(out, "pool-rows.json"), jsonText(built.poolRows));
@@ -191,6 +216,9 @@ export function writeSources({ copy, folder, sources }, io, { start, fresh = fal
   io.log(`${copy}: ${built.poolRows.length} sources for ${built.tickers.length} covered names (${built.poolRows.length - kept} new, ${before.length - kept} no longer listed)`);
   const sec = built.poolRows.filter((r) => r.adapter === "edgar" && r.lane.startsWith("covered_"));
   io.log(`${copy}: insider purchases are kept for ${sec.filter((r) => r.insider_buys).length} of ${sec.length} covered companies with SEC filings`);
+  const { hosts, sources: closed } = built.noOpen;
+  if (hosts.length + closed.length) io.log(`${copy}: the pages of ${closed.length} source${closed.length === 1 ? "" : "s"} and of ${hosts.length} host${hosts.length === 1 ? "" : "s"} are never opened`);
+  for (const l of looseBeside(sources, built.noOpen)) io.log(`note: ${l}`);
   return built;
 }
 

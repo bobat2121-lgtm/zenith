@@ -22,6 +22,7 @@ import { httpsOf, parse } from "./ask.js";
 import { articleUrl, textOf } from "./ask-send.js";
 import { WEEK_MS, findStep, stateOf, TESTED_SQL } from "./ask-find.js";
 import { findSilent } from "./ask-apply.js";
+import { sourceClosed } from "./no-open.js";
 
 export const FIND_LEASE = "tick_lease:ask_find";
 export const RUNS = 2;                    // the first and one more
@@ -41,11 +42,12 @@ export const EXTEND_SQL = Object.freeze({
   failed: "UPDATE ask_extend SET next_at = ?3, lease_run = NULL WHERE request_id = ?1 AND lease_run = ?2",
 });
 
-// What the finder gets of a request: the address that was sent, else the one its article was collected at.
+// What the finder gets of a request: the address that was sent, else the one its article was collected at. closed: its source's
+// pages are never opened (no-open.js), so the finder looks at the website and not at the article.
 export async function articleFor(db, r) {
-  const row = await db.prepare(`SELECT url, title, excerpt FROM ${r.pipeline === "aux" ? "aux_items" : "items"} WHERE id = ?1`).bind(r.item_id).first();
+  const row = await db.prepare(`SELECT url, title, excerpt, source_key FROM ${r.pipeline === "aux" ? "aux_items" : "items"} WHERE id = ?1`).bind(r.item_id).first();
   const url = articleUrl(r) ?? (/^https?:/i.test(row?.url ?? "") ? row.url : r.url);
-  return { url: url ? httpsOf(url) : null, title: row?.title ?? r.title ?? "", text: (await textOf(db, r.request_id))?.text || row?.excerpt || "", reasons: [r.why, r.grade_why].filter(Boolean).join("\n") };
+  return { url: url ? httpsOf(url) : null, title: row?.title ?? r.title ?? "", text: (await textOf(db, r.request_id))?.text || row?.excerpt || "", reasons: [r.why, r.grade_why].filter(Boolean).join("\n"), ...(sourceClosed(row?.source_key) ? { closed: true } : {}) };
 }
 
 // options: as ask-find.js findStep. -> null while ASK or ASK_EXTEND is not on, else { looked } or { skipped: "lease" }. Never throws.

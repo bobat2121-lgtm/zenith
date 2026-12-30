@@ -143,7 +143,7 @@ async function handOut(env, x, run, { fetchImpl, now }) {
   const db = env.DB;
   try {
     const article = await articleFor(db, x), grades = await gradesOf(db, x), places = (await db.prepare(PICK_SQL.places).bind(x.request_id).all()).results || [];
-    const links = x.state === "live" ? [] : await linksOn(articleUrl(x), { fetchImpl }).catch(() => []);
+    const links = x.state === "live" || article.closed ? [] : await linksOn(articleUrl(x), { fetchImpl }).catch(() => []);
     await db.prepare(PICK_SQL.links).bind(x.request_id, run, JSON.stringify(links)).run();
     return { request_id: x.request_id, ...(x.state === "live" ? { started_already: true } : {}), grade: { analyst: shownGrade(env, grades.mine, now), zenith: grades.zeniths },
       rule: grades.direction && reasonsOf(x).length ? (grades.direction === "raise" ? "higher" : "lower") : null, tries: links.length ? TRIES_MAX : 0,

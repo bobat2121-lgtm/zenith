@@ -187,6 +187,14 @@ function printFloor(i) {
   if (others.length) console.log(`ALSO GRADE: ${others.map((t) => `"${i.item_id}#${t}"`).join(", ")} at the same floor, also when that company did not move (leave one out only when that company has its own card, or already this grade, for the same report)`);
 }
 
+// A private copy never opens the pages of some websites (worker/src/no-open.js); the main Zenith has none, so no such line. It
+// stands on its own: the procedure and the rules say in general to open a link when the text is short.
+const NEVER_OPEN = "NEVER OPEN this link, nor another page of its website, with any tool: the website does not allow it, whatever rule says to open the URL. Grade on the title and the text given here; where the rules want the page read first, flag no_figures and keep confidence at or below 0.5.";
+function printUrl(i) {
+  console.log(`URL: ${i.url}`);
+  if (i.no_open === true) console.log(NEVER_OPEN);
+}
+
 // One claimed coverage item (claim and replay-claim print the same block).
 function printItem(i, counterpartySections = "core.md section 9") {
   console.log(`\n### item_id=${i.item_id} ticker=${i.ticker} source=${i.source_key} first_seen=${i.first_seen} published=${i.published ?? "-"} seen_after_days=${i.seen_after_days ?? "unknown"} admit=${i.admit ?? "-"} record=${i.record ? "yes" : "no"}`);
@@ -197,7 +205,7 @@ function printItem(i, counterpartySections = "core.md section 9") {
   if (i.named != null) console.log(`NAMED: ${i.named || "-"}${i.named_by === "aux" ? " (aux grader: body)" : ""}`);
   if (i.prior_aux_grade && i.prior_aux_grade.score != null) console.log(`PRIOR AUX GRADE: ${i.prior_aux_grade.entity ?? "-"} ${i.prior_aux_grade.score} (zenith-core keeps this item's own grade at or above it)`);
   console.log(`TITLE: ${i.title}`);
-  console.log(`URL: ${i.url}`);
+  printUrl(i);
   console.log(i.excerpt ? `EXCERPT (${i.excerpt_status}):\n${quoted(i.excerpt)}` : `EXCERPT: none (${i.excerpt_status ?? "not fetched yet"})`);
 }
 
@@ -222,7 +230,7 @@ function printAuxItem(i) {
   if (i.prior_grade && i.prior_grade.score != null) console.log(`PRIOR COVERAGE GRADE: ${i.prior_grade.ticker} ${i.prior_grade.score} (moved from Coverage; zenith-core keeps this score when a regrade is lower)`);
   if (Array.isArray(i.body_names) && i.body_names.length) console.log(`BODY NAMES: ${i.body_names.join(",")} (a candidate only: names:<T> needs T named in full as a party, not in a list)`);
   console.log(`TITLE: ${i.title}`);
-  console.log(`URL: ${i.url}`);
+  printUrl(i);
   console.log(i.excerpt ? `EXCERPT (${i.excerpt_status}):\n${quoted(i.excerpt)}` : `EXCERPT: none (${i.excerpt_status ?? "no feed text"})`);
 }
 
@@ -744,7 +752,7 @@ if (cmd === "last-check") {
     const who = i.kind === "aux" ? `entity=${i.entity}` : `ticker=${i.ticker}`;
     console.log(`\n### kind=${i.kind} item_id=${i.item_id} ${who} ${i.band ?? "-"}${i.score == null ? "" : ` ${i.score}`} published=${i.published ?? "-"} first_seen=${i.first_seen}`);
     console.log(`TITLE: ${one(i.title)}`);
-    console.log(`URL: ${i.url}`);
+    printUrl(i);
     if (i.why) console.log(`WHY: ${one(i.why)}`);
     console.log(i.excerpt ? `EXCERPT: ${one(i.excerpt)}` : "EXCERPT: none");
   }

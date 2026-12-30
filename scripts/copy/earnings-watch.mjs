@@ -2,7 +2,8 @@
 //   node scripts/copy/earnings-watch.mjs --copy=<id> --folder=<dir> [--only=<ticker>] [--apply]
 // Coverage is every covered company, named as its sheet names it. Auxiliary is every other public company of sources.json,
 // once, and never one that is covered. Each row holds the ticker, the SEC number, the company's source keys, its short
-// names (company_names in rubric/key-accounts.json), the websites its own releases come from, and where its calls'
+// names (company_names in rubric/key-accounts.json), the websites its own releases come from (its release pages and its own
+// newsroom, whichever covered lane reads them; never a release site, release-sites.mjs, and never one that is not opened), and where its calls'
 // transcripts are:
 //   transcript_listing in sources.json    its home listing abroad
 //   a US exchange in names.json           its ticker
@@ -25,6 +26,8 @@ import { sourceKey } from "./source-key.mjs";
 import { isOwnAddress } from "./smoke.mjs";
 import { MAX_IR_HOSTS, MAX_UPSERT_ROWS, RESCAN_MAX_HOURS, sheetIdentity } from "../../worker/src/earnings-admin.js";
 import { irHostValid } from "../../worker/src/earnings-net.js";
+import { regDomain } from "../../worker/src/domain.js";
+import { headlineOnly, hostClosed } from "../../worker/src/no-open.js";
 
 const TIMEOUT_MS = 30_000;
 const PIPELINES = ["coverage", "aux"];
@@ -33,18 +36,24 @@ const cikOf = (v) => (/^\d{1,10}$/.test(String(v ?? "")) ? String(v).padStart(10
 const hostOf = (r) => { try { return new URL(r.endpoint).hostname.toLowerCase().replace(/^www\./, ""); } catch { return null; } };
 
 // The websites a company's own releases come from: the whole domain, as the main Zenith has it, or the one host when
-// another company of the list has a page on the same domain. None that is shared, or that is a wire's or a news site's.
-function hostsOf(own, rows, channels) {
+// another company of the list has a page on the same domain. None that is shared, or that is a wire's or a news site's. On a
+// website of many companies the channel is one host already, or a path, which no host can stand for.
+function hostsOf(own, rows, channels, noOpen) {
   const others = rows.filter((r) => r.entity !== own[0]?.entity), out = new Set();
-  const free = (h) => irHostValid(h) && !others.some((r) => { const o = hostOf(r); return o && (o === h || o.endsWith(`.${h}`)); });
-  for (const r of own) { const domain = channels[sourceKey(r)], h = domain && [domain, hostOf(r)].find((x) => x && free(x)); if (h) out.add(h); }
+  const free = (h) => irHostValid(h, { tenants: true }) && !hostClosed(h, noOpen) && !others.some((r) => { const o = hostOf(r); return o && (o === h || o.endsWith(`.${h}`)); });
+  for (const r of own) {
+    const at = channels[sourceKey(r)];
+    if (!at || at.includes("/") || headlineOnly({ source_key: sourceKey(r), url: r.endpoint }, noOpen)) continue;
+    const h = [at, regDomain(at) === at ? hostOf(r) : null].find((x) => x && free(x));
+    if (h) out.add(h);
+  }
   return [...out].sort().slice(0, MAX_IR_HOSTS);
 }
 
 // opened: openCopy's answer. -> { rows, without: [{ name, why }], unsure: [name] }. rows: what watch_upsert takes.
 // without: no transcript source. unsure: the ticker is taken as a US one, because names.json does not have the company.
 export function watchList({ copy, folder, config, sources }) {
-  const { catalog, tickers } = buildSources({ copy, rows: sources, keyAccounts: keyAccountsOf(folder) }), channels = catalog["covered.json"].channels;
+  const { catalog, tickers, noOpen } = buildSources({ copy, rows: sources, keyAccounts: keyAccountsOf(folder), neverOpen: config.never_open }), channels = catalog["covered.json"].channels;
   const file = join(folder, "names.json"), short = keyAccountsOf(folder).company_names ?? {};
   let known;
   try { known = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")).names ?? [] : []; } catch { throw new Stop("names.json is not valid JSON"); }
@@ -55,7 +64,7 @@ export function watchList({ copy, folder, config, sources }) {
     const name = known.find((n) => (number ? n.cik === number : symbol && [n.ticker, ...(n.tickers ?? [])].includes(symbol)));
     const ticker = symbol ?? name?.ticker ?? null, cik = number ?? name?.cik ?? null;
     const row = { pipeline, subject, display_name: (sheet.display_name ?? own[0].name).slice(0, 120), ticker, cik, source_keys: own.map(sourceKey).sort(), aliases,
-      ir_hosts: hostsOf(own.filter(release), sources, channels), transcript_source: null };
+      ir_hosts: hostsOf(own.filter(release), sources, channels, noOpen), transcript_source: null };
     const home = own.find((r) => r.transcript_listing)?.transcript_listing;
     const none = (why) => without.push({ name: `${row.display_name}${ticker ? ` (${ticker})` : ""}`, why });
     if (config.transcripts === "none") return row;
@@ -71,7 +80,7 @@ export function watchList({ copy, folder, config, sources }) {
   const rows = tickers.map((t) => {
     const sheet = join(folder, "rubric", "companies", `${t}.md`);
     return make("coverage", t, sources.filter((r) => r.list === "covered" && r.ticker === t),
-      { sheet: existsSync(sheet) ? sheetIdentity(readFileSync(sheet, "utf8")) : {}, aliases: short[t] ?? [], release: (r) => r.lane === "covered_release" && page(r) });
+      { sheet: existsSync(sheet) ? sheetIdentity(readFileSync(sheet, "utf8")) : {}, aliases: short[t] ?? [], release: (r) => ["covered_release", "covered_wire"].includes(r.lane) && page(r) });
   });
   const taken = new Set(rows.map((r) => r.cik).filter(Boolean)); // gen-sources.mjs has refused a covered entity or ticker here
   const other = Map.groupBy(sources.filter((r) => r.list === "aux" && r.status === "public"), (r) => r.entity);

@@ -36,6 +36,8 @@ import { pdfText } from "./pdf-text.js";
 import { minuteMode } from "./minute-tick.js";
 import { bindSecGap, secGap, secPace } from "./sec-pace.js";
 import { PAGE_UA } from "./fetch-capped.js";
+import { HEADLINE_ONLY, headlineOnly, urlClosed } from "./no-open.js";
+import { openPageAt } from "./open-page.js";
 
 // --- Document store (DOC_STORE) ---------------------------------------------------------------
 // The full text a read fetched, kept privately by doc-store.js. noteDoc records it against the item
@@ -402,6 +404,13 @@ export function feedText(body, title, budget = EXCERPT_CHARS) {
   const excerpt = picked.length >= MIN_BODY_CHARS ? picked : null;
   const full = Boolean(excerpt) && text.length >= FEED_FULL_CHARS && !TEASER_RE.test(text.slice(-300));
   return { excerpt, full };
+}
+
+// What a feed says of an item whose page is never opened (no-open.js): all there will be, so also a line or two. null when
+// it says nothing, or only repeats the title.
+export function feedSummary(body, title, budget = EXCERPT_CHARS) {
+  const text = dropFeedChrome(String(body || "").trim().replace(WP_FOOTER_RE, "").trim(), title).trim();
+  return normalize(text) && normalize(text) !== normalize(title) ? pickText(cutTail(text), budget) || null : null;
 }
 
 // The excerpt for an item whose feed carried its text, or null when the text
@@ -784,17 +793,19 @@ const isPdfBytes = (buf) => {
 // server does not serve byte ranges.
 async function fetchTail(url, ua, signal) {
   try {
-    const r = await fetch(url, { headers: { "user-agent": ua, accept: "application/pdf", range: `bytes=-${PDF_TAIL_BYTES}` }, redirect: "follow", signal });
+    const { r } = await openPageAt(url, { headers: { "user-agent": ua, accept: "application/pdf", range: `bytes=-${PDF_TAIL_BYTES}` }, signal });
     if (r.status !== 206) { try { await r.body?.cancel(); } catch {} return null; }
     return (await readBody(r.body, PDF_TAIL_BYTES)).buf;
   } catch { return null; }
 }
 
-// One page: { status: "ok", html, finalUrl } or { status: http_<code> | skipped_* | error* }.
+// One page: { status: "ok", html, finalUrl } or { status: http_<code> | skipped_* | error* }. A page that is never opened,
+// or that leads to one, is "headline_only" (no-open.js): no request goes there.
 // With opts.pdf a PDF response is read too, as { status: "ok", pdf: [head, tail?],
 // finalUrl }, while opts.budget has a download left (else "deferred_pdf").
 export async function fetchPage(url, ua, opts = {}) {
   const path = new URL(url).pathname;
+  if (urlClosed(url)) return { status: HEADLINE_ONLY };
   if (/\.(xlsx?|docx?|zip|pptx?)$/i.test(path) || (PDF_PATH_RE.test(path) && !opts.pdf)) return { status: "skipped_binary" };
   // A known PDF takes one of this tick's downloads before it is requested (the
   // fetches run concurrently); a request that brings no PDF gives it back.
@@ -810,10 +821,10 @@ export async function fetchPage(url, ua, opts = {}) {
   const timer = setTimeout(() => ctl.abort("timeout"), opts.pdf ? PDF_TIMEOUT_MS : 9000);
   try {
     const accept = opts.accept || (opts.pdf ? "text/html,application/xhtml+xml,application/pdf;q=0.9,*/*;q=0.8" : "text/html,application/xhtml+xml,*/*");
-    const r = await fetch(url, { headers: { "user-agent": ua, accept }, redirect: "follow", signal: ctl.signal });
+    const { r, url: finalUrl, closed } = await openPageAt(url, { headers: { "user-agent": ua, accept }, signal: ctl.signal });
+    if (closed) return { status: HEADLINE_ONLY };
     if (!r.ok) return { status: `http_${r.status}` };
     const type = r.headers.get("content-type") || "";
-    const finalUrl = r.url || url;
     const pdfLike = /application\/(?:x-)?pdf/i.test(type) ||
       (/octet-stream|binary|download/i.test(type) && (PDF_PATH_RE.test(path) || PDF_PATH_RE.test(new URL(finalUrl).pathname)));
     if (pdfLike) {
@@ -950,7 +961,8 @@ async function fetchSecExcerpt(env, item, budget = EXCERPT_CHARS) {
 // ctx.budget: the excerpt's character budget (EXCERPT_CHARS by default); a
 // result with an excerpt carries cap, the budget applied (UNANCHORED_CHARS for
 // a page whose article was not found). ctx.noFetch(url): true for a URL that
-// must not be fetched ('skipped_policy', no request).
+// must not be fetched ('skipped_policy', no request). An item whose page this copy
+// never opens is 'headline_only' before any request, a PDF its feed names included.
 export async function fetchExcerpt(env, item, ctx = {}) {
   const budget = Number.isInteger(ctx.budget) && ctx.budget > 0 ? ctx.budget : EXCERPT_CHARS;
   const r = await readExcerpt(env, item, ctx, budget);
@@ -959,6 +971,7 @@ export async function fetchExcerpt(env, item, ctx = {}) {
 
 async function readExcerpt(env, item, ctx, budget) {
   if (!isHttpUrl(item.url)) return { status: "skipped_bad_url" };
+  if (headlineOnly(item)) return { status: HEADLINE_ONLY };
   if (typeof ctx.noFetch === "function" && ctx.noFetch(item.url)) return { status: "skipped_policy" };
   const url = new URL(item.url);
   if (isSecUrl(url)) {
@@ -1037,10 +1050,11 @@ export const NO_CONTACT_WAIT_MINUTES = 720;
 // teaser) as excerpt_status 'feed_summary'. excerpt_source is kept unless the
 // result names another document (or, with replaceSource, the item's URL).
 // excerpt_cap (phase 2) is the budget the read applied, so cut rates can be
-// measured per budget.
-const finalStatement = (env, sourceSql) => env.DB.prepare(
+// measured per budget. An item whose page is never opened keeps its own status
+// (no-open.js) beside the feed's summary: nothing failed, and nothing is to be read.
+const finalStatement = (env, sourceSql, status) => env.DB.prepare(
   `UPDATE items SET excerpt = COALESCE(?1, excerpt_fallback),
-      excerpt_status = CASE WHEN ?1 IS NULL AND excerpt_fallback IS NOT NULL THEN 'feed_summary' ELSE ?2 END,
+      excerpt_status = ${status === HEADLINE_ONLY ? "?2" : "CASE WHEN ?1 IS NULL AND excerpt_fallback IS NOT NULL THEN 'feed_summary' ELSE ?2 END"},
       excerpt_tries = ?3, excerpt_at = ?4, excerpt_source = ${sourceSql}, excerpt_cap = ?7 WHERE id = ?6`,
 );
 function resultStatement(env, { item, status, excerpt, source, replaceSource, cap, budget }, now) {
@@ -1052,7 +1066,7 @@ function resultStatement(env, { item, status, excerpt, source, replaceSource, ca
     return env.DB.prepare("UPDATE items SET excerpt_next_at = ? WHERE id = ?").bind(nowIso(Date.now() + PDF_WAIT_MINUTES * 60_000), item.id);
   }
   const tries = (item.excerpt_tries || 0) + 1;
-  const final = () => finalStatement(env, replaceSource ? "?5" : "COALESCE(?5, excerpt_source)")
+  const final = () => finalStatement(env, replaceSource ? "?5" : "COALESCE(?5, excerpt_source)", status)
     .bind(excerpt || null, status, tries, now, source || null, item.id, cap ?? budget ?? EXCERPT_CHARS);
   // A PDF's text, or one with none: final. excerpt_source names the PDF when
   // it is not the item's own URL.

@@ -19,6 +19,7 @@ import { AV_FLOOR, avRefusal, avFloorOf, avFloorDue } from "./av-report.js";
 import { auxRoute } from "./aux-route.js";
 import { loadForIngest, BATCH, MAX_BATCHES, newsRows, newsRowsByIds, feedFields, getMeta, setMeta, initialCursor, storedArchiveCounts, seedMap, isSeedRow, gateContext, parkGroupStatement,
   coverageOwner, storedOwner, decideOnce, NOT_NAMED, markMirror } from "./ingest.js";
+import { HEADLINE_ONLY, markNoOpen } from "./no-open.js";
 import { routeNamedOn, namedTickers, nameText } from "./own-names.js";
 import { isOfficialRecord, tagLastSql, tagLastProbe, wideNetListSql } from "./records.js";
 import { LEFT_AT, claimLastKeys, isAdded, missesWords, onList } from "./source-lists.js"; // the sources a private copy added by itself
@@ -419,7 +420,7 @@ async function storeAuxRows(db, news, routed, { cursor, hi, now, muted, fastCap,
     if (reason) c.skipped++;
     if (admit) c.held++;
     if (!reason && !admit && !stored?.has(r.nm_rowid)) fast.add(r);
-    if (feed.status) c.fromFeed++;
+    if (feed.status && feed.excerpt) c.fromFeed++;
     const subject = route.coverage_subject === true;
     if (d.action === "hold") holds.push(stmts.length);
     // The rival catch-up also marks a stored row it would have routed this way (never its story columns).
@@ -609,7 +610,7 @@ function showPageText(env, items) {
     if (it.excerpt == null && it.page_excerpt) {
       it.excerpt = classBudgets(env) ? it.page_excerpt : pickText(it.page_excerpt, EXCERPT_CHARS, LEAD_CHARS);
       it.excerpt_status = it.page_status;
-    }
+    } else if (it.excerpt == null && it.page_status === HEADLINE_ONLY) it.excerpt_status = HEADLINE_ONLY;
     delete it.page_excerpt;
     delete it.page_status;
   }
@@ -657,6 +658,7 @@ async function dressAux(env, items, now, claimId) {
     }
   }
   if (cutOn(env, "aux")) await attachCut(env, "aux", items, { now }); // CLAIM_CUT: what the excerpt left out
+  markNoOpen(items);
 }
 
 // --- Grades -----------------------------------------------------------------

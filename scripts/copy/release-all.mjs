@@ -196,7 +196,7 @@ export async function releaseEveryone(top, io, { ref = "origin/main", repo = REP
         if (!live?.commit) throw new Stop("it runs a version that its folder has no record of");
         const lists = listsOf(c, live), was = known(live.commit);
         const { switches, moved } = settingsFor(c.copy, lists.settings.switches, c.config.switches, { list, before: was?.[SWITCHES] ? JSON.parse(was[SWITCHES].toString("utf8")) : list });
-        const config = { ...c.config, ...lists.settings, switches }; // every setting is the running set's, never the folder's
+        const config = { ...c.config, never_open: undefined, ...lists.settings, switches }; // every setting is the running set's, never the folder's
         const opened = { copy: c.copy, folder: c.folder, config, sources: lists.rows };
         const step = { c, opened, live, lists, blank: isBlank(live), moved, has: live.commit === commit && outHolds(c.folder, live) };
         if (!step.has) {

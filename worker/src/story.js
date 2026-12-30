@@ -24,6 +24,7 @@
 // No fetch, and nothing from delivery.js or discord.js.
 import COVERED from "./covered.json";
 import { isSecItem, isHttpUrl, nowIso } from "./lib.js";
+import { HEADLINE_ONLY } from "./no-open.js";
 import { isOfficialRecord, isRegisterSource, isWideNetSource } from "./records.js";
 
 // The grader's own "recent" window for duplicates (grader/GRADER.md).
@@ -151,8 +152,9 @@ export function rankOf(row) {
 }
 
 // Whether the ingest feed fields (ingest.js feedFields) carry text: the
-// release itself (status 'feed') or a summary kept as the fallback.
-export const hasFeedText = (f) => Boolean((f?.status === "feed" && f?.excerpt) || f?.fallback);
+// release itself (status 'feed'), a summary kept as the fallback, or what the
+// feed gave of an item whose page is never opened (no-open.js).
+export const hasFeedText = (f) => Boolean((["feed", HEADLINE_ONLY].includes(f?.status) && f?.excerpt) || f?.fallback);
 
 // Pure. row: { nm_rowid, first_seen, rank, has_text, admit } (admit: its own
 // gate decision). cands: { id, nm_rowid, nm_first_seen, rank, has_text, held,

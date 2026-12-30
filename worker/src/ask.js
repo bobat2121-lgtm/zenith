@@ -31,6 +31,8 @@ import { pasteHopProblem, sitePage } from "./earnings-net.js";
 import { SA_HOST } from "./earnings-sources.js";
 import { copyId } from "./copy-guard.js";
 import { CLOSED, safeFetch } from "./safe-fetch.js";
+import { NO_OPEN } from "./no-open.generated.js";
+import { sourceClosed } from "./no-open.js";
 import { isOfficialRecord, isRegisterSource, OFFICIAL_HOST_RE } from "./records.js";
 import { onList } from "./source-lists.js";
 import { andLive, labelRemoveOn } from "./label-live.js";
@@ -123,7 +125,7 @@ export function headlinePattern(title) {
 
 // --- Stored rows ------------------------------------------------------------------------------------
 export const TABLE = Object.freeze({ coverage: "items", aux: "aux_items" });
-const BODY = "(i.excerpt IS NOT NULL AND COALESCE(i.excerpt_status, '') != 'feed_summary') AS body"; // more than a headline or a teaser was read
+const BODY = "(i.excerpt IS NOT NULL AND COALESCE(i.excerpt_status, '') NOT IN ('feed_summary','headline_only')) AS body"; // more than a headline or a teaser was read
 const ROWS = {
   coverage: `SELECT 'coverage' AS pipeline, i.id AS item_id, i.nm_rowid, i.state, i.skip_reason, i.story_of, i.source_key, i.url, i.title, i.published, i.nm_first_seen, ${BODY}, i.grade_id,
       g.score, g.band, CAST(g.dup_of AS INTEGER) AS dup_of FROM items i LEFT JOIN grades g ON g.id = i.grade_id`,
@@ -362,11 +364,15 @@ export async function readPdf(bytes) {
 const ofTranscripts = (host) => `.${host.replace(/\.$/, "")}`.endsWith(`.${SA_HOST}`);
 // The answers of a page that is there and lets no reader in. One that is gone (404, 410) is another matter.
 const REFUSED = new Set([401, 402, 403, 429, 451]);
+// An article that came from a source whose pages are never opened (no-open.js) is not opened from here either; a host that is
+// never opened answers CLOSED (safe-fetch.js). Both count as a page that cannot be read, so the text can be pasted.
+const unopened = async (env, link) => NO_OPEN.sources.length > 0 && (await newsAt(env.NEWS, cleanUrl(link))).some((r) => sourceClosed(r.source_key));
 // The page behind a typed link: { url (the last address), read, html, title, canonical, site }. With deps.pdf a link to a PDF is
 // read too, and gives pages and text; why says why it was not. read: its own page came back, not a
 // refusal, a bot check or a wall; a page titled as the headline (said) is never a wall. refused: the site lets no reader in.
 // A refusal still gives the address a short link led to; a wall's own address is worth nothing, so url is then the link.
 export async function openPage(env, link, said, deps) {
+  if (await unopened(env, link)) return { url: link, read: false, refused: false, html: "", title: "", canonical: null, site: "" };
   const its = deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {};
   let r = await safeFetch(httpsOf(link), { closed: ofTranscripts, ...(deps.pdf ? { pdf: true } : {}), ...its });
   if (r.reason === CLOSED && !copyId(env)) {
@@ -857,7 +863,7 @@ const REQUEST_SQL = `SELECT ${REQUEST_COLS.map((c) => `r.${c}`).join(", ")}, COA
     COALESCE(i.url, a.url) AS item_url, COALESCE(i.title, a.title) AS item_title, i.ticker AS item_ticker, COALESCE(i.source_key, a.source_key) AS item_source, COALESCE(i.published, a.published) AS item_published,
     COALESCE(i.nm_first_seen, a.nm_first_seen) AS item_seen, COALESCE(g.score, ag.score) AS score, COALESCE(g.band, ag.band) AS band, ag.covered_ticker,
     COALESCE(g.read_source, ag.read_source) AS read_source, CASE WHEN COALESCE(i.id, a.id) IS NULL THEN NULL WHEN COALESCE(i.excerpt, a.excerpt) IS NULL THEN 'none'
-      WHEN COALESCE(i.excerpt_status, a.excerpt_status) IS 'feed_summary' THEN 'summary' ELSE 'text' END AS item_text
+      WHEN COALESCE(i.excerpt_status, a.excerpt_status) IN ('feed_summary','headline_only') THEN 'summary' ELSE 'text' END AS item_text
   FROM ask_requests r LEFT JOIN items i ON r.pipeline = 'coverage' AND i.id = r.item_id LEFT JOIN grades g ON g.id = i.grade_id
   LEFT JOIN aux_items a ON r.pipeline = 'aux' AND a.id = r.item_id LEFT JOIN aux_grades ag ON ag.id = a.grade_id WHERE r.universe_id = ?1`;
 

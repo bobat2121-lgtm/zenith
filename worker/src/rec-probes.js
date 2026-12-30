@@ -15,6 +15,7 @@
 // A target probed in the last 30 days reuses its rows with no fetch.
 // Imports ./lib.js, ./rec-meta.js and ./excerpt.js only.
 import { json, nowIso, dedupeKey, candidateName } from "./lib.js";
+import { hostClosed } from "./no-open.js";
 import { getMeta, setMeta, recsOn, safeHttpsUrl, hostAllowed, registrableDomain, nameInDomain } from "./rec-meta.js";
 import { PAGE_UA, fetchPage, secUserAgent, takeSecLease, releaseSecLease, secLeaseUntil } from "./excerpt.js";
 import { ROBOTS_AGENT, ROBOTS_RULES_MAX, ROBOTS_RULE_MAX, ROBOTS_PATH_MAX, robotsRuleMatches, robotsAllows } from "./excerpt.js";
@@ -88,7 +89,7 @@ export async function probeFetch(url, { accept = "text/html,application/xhtml+xm
   const timer = setTimeout(() => ctl.abort("timeout"), timeoutMs);
   try {
     for (let hops = 0; ; hops++) {
-      const why = hop(u, hops);
+      const why = hostClosed(u.hostname) ? "never_opened" : hop(u, hops); // no-open.js
       if (why) return { status: "refused", why, finalUrl: u.href };
       const r = await fetchImpl(u.href, { headers: { "user-agent": PAGE_UA, accept }, redirect: "manual", signal: ctl.signal });
       if (r.status >= 300 && r.status < 400 && r.headers.get("location")) {

@@ -15,7 +15,8 @@
 //   bounds    at most AUX_TEXT_PER_TICK (4) fetches a tick, at most one
 //             sec.gov row (none while the SEC lease is held), at most one row
 //             per registrable domain, never a host on NO_FETCH_HOSTS
-//             ('skipped_policy'); no PDF is read. So at most 2 x 4 + 2 page
+//             ('skipped_policy') and never an item whose page a private copy
+//             never opens ('headline_only', no-open.js); no PDF is read. So at most 2 x 4 + 2 page
 //             requests a call (a Federal Register row takes 2, a sec.gov row 4)
 //   retries   the coverage reader's rules: 429, 5xx and errors up to
 //             MAX_TRIES, a 403 or block page once more, 20/120/720 minutes
@@ -30,6 +31,7 @@ import { fetchExcerpt, secLeaseHeld, RETRYABLE, REFUSED, MAX_TRIES, FORBIDDEN_TR
 import { textClass, auxTextPerTick, auxTextPress, TEXT_BUDGET, NO_FETCH_HOSTS, noFetch } from "./text-class.js";
 import { regDomain, hostOf } from "./domain.js";
 import { WARGOV_PARAGRAPH_KEY } from "./claimable.js";
+import { HEADLINE_ONLY, headlineOnly } from "./no-open.js";
 
 export const AUX_TEXT_HOLD_MINUTES = 45;
 const PICK_LIMIT = 20;
@@ -61,7 +63,7 @@ function resultStatement(db, { row, status, excerpt, cap }, now, nowMs) {
       .bind(nowIso(nowMs + NO_CONTACT_WAIT_MINUTES * 60_000), row.id) };
   }
   // No request was made for a no-fetch host: no try is spent.
-  const tries = (row.page_tries || 0) + (status === "skipped_policy" ? 0 : 1);
+  const tries = (row.page_tries || 0) + (status === "skipped_policy" || headlineOnly(row) ? 0 : 1);
   if ((RETRYABLE(status) && tries < MAX_TRIES) || (REFUSED(status) && tries < FORBIDDEN_TRIES)) {
     const wait = RETRY_MINUTES[Math.min(tries - 1, RETRY_MINUTES.length - 1)];
     return { kind: "retry", stmt: db.prepare("UPDATE aux_items SET page_tries = ?, page_next_at = ? WHERE id = ? AND page_status IS NULL")
@@ -86,6 +88,7 @@ export async function enrichAuxText(env, { now = Date.now(), noFetchHosts = NO_F
   let fetching = 0, sec = 0;
   for (const row of rows) {
     const cls = textClass(row);
+    if (headlineOnly(row)) { take.push({ row, cls }); continue; } // final without a request, as a no-fetch host below
     if (cls === "press" && !press) {
       stmts.push(finalStatement(db).bind(null, "skipped_class", row.page_tries || 0, at, null, row.id));
       out.skipped_class++;
@@ -118,7 +121,7 @@ export async function enrichAuxText(env, { now = Date.now(), noFetchHosts = NO_F
   for (const r of results) {
     const { kind, stmt } = resultStatement(db, r, at, now);
     stmts.push(stmt);
-    if (r.status === "skipped_policy") { out.policy++; continue; }
+    if (r.status === "skipped_policy" || headlineOnly(r.row)) { out.policy++; continue; }
     if (kind === "deferred") { out.sec_deferred++; continue; }
     out.tried++;
     if (kind === "retry") out.retry++;

@@ -38,6 +38,8 @@
 // grading does not wait for it. A 404 says the same. Once it was "not up yet", an
 // error at a later look changes nothing; only two refusals (403) in a row end it early.
 import { nowIso, isHttpUrl } from "./lib.js";
+import { HEADLINE_ONLY, headlineOnly } from "./no-open.js";
+import { openPageAt } from "./open-page.js";
 
 export const BILL_SOURCES = ["drv_govinfo_defense_bills", "govinfo_passed_bills"];
 export const BILL_SOURCES_SQL = `(${BILL_SOURCES.map((s) => `'${s}'`).join(", ")})`;
@@ -624,7 +626,8 @@ export async function readBillLines(url) {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort("timeout"), TIMEOUT_MS);
   try {
-    const r = await fetch(src, { headers: { "user-agent": UA, accept: pkg.startsWith("BILLS-") ? "application/xml,text/xml" : "text/html" }, signal: ctl.signal });
+    const { r, closed } = await openPageAt(src, { headers: { "user-agent": UA, accept: pkg.startsWith("BILLS-") ? "application/xml,text/xml" : "text/html" }, signal: ctl.signal });
+    if (closed) return { status: "failed", error: HEADLINE_ONLY, final: true }; // a host a private copy never opens
     if (!r.ok) {
       try { await r.body?.cancel(); } catch {}
       const error = `http_${r.status}`;
@@ -689,7 +692,7 @@ export async function billLinesPass(env, { limit = PER_TICK } = {}) {
     const prev = parseStored(row.bill_lines);
     const tries = (prev?.tries || 0) + 1;
     const t0 = Date.now();
-    const res = await readBillLines(row.url);
+    const res = headlineOnly(row) ? { status: "failed", error: HEADLINE_ONLY, final: true } : await readBillLines(row.url);
     let stored;
     if (res.status === "ok") stored = { ...res, tries, ms: Date.now() - t0 };
     // Not when the next look would come after the last day: then it is a failure.

@@ -18,7 +18,8 @@ import { MATCH, COVERED_NAMES } from "./rubric.generated.js";
 import { copyId } from "./copy-guard.js";
 import { LEFT_AT, isAdded, loadAdded, onList } from "./source-lists.js"; // the sources a private copy added by itself
 import { nowIso, isHttpUrl, routeCounterparty, phraseRegex, chunk, isArchiveCandidate, archiveGroupKey, archiveSeedGroups, arrivalGate, isSecItem } from "./lib.js";
-import { feedText, pdfLinkIn, isDocumentTitle, EXCERPT_CHARS } from "./excerpt.js";
+import { feedText, feedSummary, pdfLinkIn, isDocumentTitle, EXCERPT_CHARS } from "./excerpt.js";
+import { HEADLINE_ONLY, headlineOnly } from "./no-open.js";
 import { textClass, visibleBudgets } from "./text-class.js";
 import { mutedSources } from "./tuning.js";
 import { isOfficialRecord, isFpdsSource, isRegisterSource, groupAffects, isCoverageProgram } from "./records.js";
@@ -108,11 +109,15 @@ export async function newsRowsByIds(news, ids) {
 // title with one, gets the PDF as excerpt_source for enrich to read first.
 // budget: the excerpt's characters (phase 2: the row's text class budget,
 // 2,500 unless TEXT_BUDGETS=class).
+// An item whose page is never opened (no-open.js) is final here: status
+// 'headline_only', with what the feed says of it as the excerpt, however short.
 export function feedFields(r, route, now, { budget = EXCERPT_CHARS } = {}) {
   const none = { excerpt: null, status: null, at: null, source: null, fallback: null };
-  if (!r.body || typeof r.body !== "string") return none;
+  const closed = headlineOnly(r) ? { ...none, status: HEADLINE_ONLY, at: now } : null;
+  if (!r.body || typeof r.body !== "string") return closed ?? none;
   const feed = feedText(r.body, r.title, budget);
   if (feed.full) return { ...none, excerpt: feed.excerpt, status: "feed", at: now };
+  if (closed) return { ...closed, excerpt: feed.excerpt ?? feedSummary(r.body, r.title, budget) };
   const pdf = route.role ? null : pdfLinkIn(r.body);
   return { ...none, fallback: feed.excerpt, source: pdf && (!feed.excerpt || isDocumentTitle(r.title)) ? pdf : null };
 }
@@ -588,7 +593,7 @@ async function ingestWindows(env, trace, { again = null, end = null } = {}) {
       if (reason) skipped++;
       if (admit) held++;
       if (!reason && !admit) fast.add(r);
-      if (feed.status) fromFeed++;
+      if (feed.excerpt) fromFeed++;
       if (d.action === "hold") holds.push(stmts.length);
       inserts.push([r.nm_rowid, stmts.length]);
       // ROUTE_NAMED: the gate's verdict (named, named_via 'title'); off, today's statement.
