@@ -174,6 +174,16 @@ node scripts/build-relations.mjs --root=<dir>               # a missing list rea
 
 Both flags refuse a git checkout, so they cannot touch this repo's own bundle. `--strict-sheets` takes only `core.md`, `auxiliary.md`, `peers.md`, `peers.json`, `key-accounts.json`, `own-names.json` and `companies/` in `rubric/`: any other file there stops the build. So does an unknown flag. The sheet layout (`layout: 1`, its keys and its headings) is `scripts/sheet-layout.mjs`; this repo's own sheets keep their older layout and are never checked against it. A ticker is up to 10 capital letters, digits and dots (`worker/src/ticker.js`); `--strict-sheets` refuses one that starts with a digit, because the feed and the pages drop it without an error.
 
+### Grading has stopped (GRADER_SILENT)
+A start call (`GRADER_FIRE`) that is answered 200 says only that a session was made: when the grader's Claude account is out of usage, no run follows and nothing here fails. `worker/src/grader-silent.js` looks at it on every full tick, after the start call's own stage.
+- *Stopped*, only while an item waits that a run could take now: an answered start call that no run and no grade followed within 20 minutes, or no run and no grade for 90 minutes (half an hour over `GRADER_EVERY_MIN` where that is longer). A Zenith that never had a run, a grade or an answered start call has no routine, and nothing is said. *Back*: a grade given after that, or a run with nothing left to grade.
+- *The phone*: one alert when it stops and one when it is back, with how many items wait and since when, through the phone alerts, to every device with any of their four choices on. A message that no phone took is tried again after half an hour. A new stop is not told within two hours of the last one that was, and an end only if its stop was. It needs `PUSH_ENABLED` and the alert keys, no other secret and no binding.
+- *The pages*: while it lasts every portal page says it at the top, with links to Latest of both tabs, where the waiting items stand. One statement a page while grading runs.
+- One stop is one row of `incidents` (key `grader_silent`), so there is no migration. `GET /v1/ops` gains `grader_silent: {open: null | {since, why: start|run, told_at}}`.
+- The alarm checker (`ops/`) has its own alarm for grading that stopped. With both on, a stop is told by each.
+- It runs on the Worker's own cron: a cron that stopped is told by nothing here.
+- `GRADER_SILENT` (`on`; unset or anything else is off). Off: no statement, no message, no line and no key.
+
 ### The list of news sources that are out (OUTAGE_LIST)
 
 `worker/src/source-health.js` reads the collectors' own state (in a private copy its mirror), `worker/src/outage-list.js` makes the list, `worker/src/portal-outages.js` shows it. Code alone, no Claude routine and no migration.

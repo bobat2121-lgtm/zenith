@@ -132,6 +132,14 @@ const TIME_RE = /^\d{4}-\d\d-\d\d[T ]\d\d:\d\d/;
 const timeOf = (v) => { const ms = TIME_RE.test(v ?? "") ? Date.parse(v) : NaN; return Number.isFinite(ms) ? nowIso(ms) : null; };
 const listOf = (waiting, graded) => ({ waiting: Number(first(waiting).n) || 0, oldest_at: timeOf(first(waiting).t), graded_at: timeOf(first(graded).t) });
 
+// The reads of the "grading" part, and that part from their results: also what grader-silent.js looks at.
+export const gradingReads = (env, now) => [
+  env.DB.prepare(HEALTH_SQL.coverage).bind(nowIso(now), nowIso(now - HOLD_MINUTES * MIN)),
+  env.DB.prepare(HEALTH_SQL.aux).bind(nowIso(now), nowIso(now - WARGOV_HOLD_MINUTES * MIN), MAX_ATTEMPTS, auxTextShown(env) ? nowIso(now - AUX_TEXT_HOLD_MINUTES * MIN) : NEVER,
+    routeNamedOn(env) ? nowIso(now - STUB_READ_HOLD_MINUTES * MIN) : NEVER),
+  ...[HEALTH_SQL.graded, HEALTH_SQL.auxGraded, HEALTH_SQL.run].map((q) => env.DB.prepare(q))];
+export const gradingOf = ([cov, aux, graded, auxGraded, run]) => ({ coverage: listOf(cov, graded), aux: listOf(aux, auxGraded), run_at: timeOf(first(run).t) });
+
 // The reader's row as { cause, since }, or null when nothing is stuck. A row that cannot be read says nothing.
 function stuckOf(copy, value, now) {
   let r = null;
@@ -159,9 +167,7 @@ export async function opsHealth(env, props, args, { now = Date.now(), guard = co
     if (!who) return null;
     const db = env.DB, nm = env.NEWS, S = HEALTH_SQL, copy = who.copy;
     const at = (min) => nowIso(now - min * MIN);
-    const reads = [db.prepare(S.coverage).bind(nowIso(now), at(HOLD_MINUTES)),
-      db.prepare(S.aux).bind(nowIso(now), at(WARGOV_HOLD_MINUTES), MAX_ATTEMPTS, auxTextShown(env) ? at(AUX_TEXT_HOLD_MINUTES) : NEVER, routeNamedOn(env) ? at(STUB_READ_HOLD_MINUTES) : NEVER),
-      ...[S.graded, S.auxGraded, S.run, S.beats].map((q) => db.prepare(q))];
+    const reads = [...gradingReads(env, now), db.prepare(S.beats)];
     const on = earningsOn(env), writes = summarizeOn(env); // detect reads transcripts and writes no card
     if (on) reads.push(db.prepare(S.reader).bind(copy ? "reader" : "desk"));
     if (writes) reads.push(db.prepare(S.cards).bind(at(BACKSTOP_DAYS * 24 * 60), at(CARD_LATE_MIN)));
@@ -181,7 +187,7 @@ export async function opsHealth(env, props, args, { now = Date.now(), guard = co
     const beat = new Map(rowsOf(beats).map((r) => [r.key.slice("ops_beat:".length), r.value]));
     return {
       v: 1, copy,
-      grading: { coverage: listOf(cov, graded), aux: listOf(aux, auxGraded), run_at: timeOf(first(run).t) },
+      grading: gradingOf([cov, aux, graded, auxGraded, run]),
       sources, feed,
       crons: Object.fromEntries(["since", ...BEAT_NAMES].map((k) => [k, timeOf(beat.get(k))])),
       earnings: on ? { stuck: stuckOf(copy, first(reader).value, now),

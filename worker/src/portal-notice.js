@@ -1,5 +1,6 @@
 // The lines the portal puts at the top of a page: the support bar (a support visitor behind the sign-in gate,
-// portal-gate.js) and, on a private copy, that it is still being set up (copy-setup.js). And the answer to a write from a
+// portal-gate.js), that grading has stopped (grader-silent.js) and, on a private copy, that it is still being set up
+// (copy-setup.js). And the answer to a write from a
 // visitor who may only read. A page with neither is drawn by the template alone, so its bytes are the template's own.
 import { html, raw } from "./portal-html.js";
 import { messagePage, portalHeaders } from "./portal-shell.js";
@@ -19,6 +20,7 @@ export const SETUP_LINES = Object.freeze({
 });
 
 const STYLE = `.nt{margin:0 0 14px;padding:10px 14px;border-radius:10px;border:1px solid rgba(232,199,123,.45);background:rgba(232,199,123,.1);color:var(--text);font-size:14px;line-height:1.45}
+.nt.gs{border-color:var(--red);background:rgba(255,69,58,.12)}.nt.gs a{color:var(--text)}
 .nt.sv{position:sticky;top:calc(var(--safe,0px) + 6px);z-index:4;display:flex;flex-wrap:wrap;align-items:center;gap:2px 12px;background:#3a2f14}.nt.sv span{color:var(--text2)}.nt.sv div{display:flex;gap:18px;margin:-8px 0 -8px auto}.nt.sv form{margin:0}.nt.sv a,.nt.sv button{display:inline-flex;align-items:center;min-height:44px;color:var(--text)}
 .nt.sv button{padding:0;border:0;background:none;font:inherit;cursor:pointer;text-decoration:underline;text-decoration-thickness:1px;text-decoration-color:var(--under);text-underline-offset:3px}
 /* clear of what stays at the top of a phone: For You and Latest, and the title of Add news, whose page is as high as the screen */
@@ -32,13 +34,19 @@ html:has(.ask) .nt.sv{top:calc(var(--safe,0px) + 66px)}}
 
 const supportBar = (copy) => html`<div class="nt sv" data-view-only="support"><b>View only: support</b><span>${copy ? `Zenith ${copy}` : "Main Zenith"}</span><div><a href="${SUPPORT_PATH}">Choose a Zenith</a><form method="post" action="${LOGOUT_PATH}"><button type="submit">Sign out</button></form></div></div>`;
 
-// The page template with those lines before the page's own body. The setup line is not said on a bare page (a sign-in, an
-// error). setup: "list" | "sources" | null.
-export function withNotices(draw, { support = false, setup = null, copy = null } = {}) {
+// silent: { coverage, aux, since, waiting } (grader-silent.js silentNotice). The items that wait stand in Latest, one tap away.
+const silentLine = ({ coverage, aux, since, waiting }) => {
+  const links = [coverage ? html`<a href="/p/coverage?mode=latest">${coverage} in Coverage</a>` : "", aux ? html`<a href="/p/aux?mode=latest">${aux} in Auxiliary</a>` : ""].filter(Boolean);
+  return html`<p class="nt su gs" role="status" data-grading="stopped"><b>Grading has stopped.</b> ${since} ${waiting}${links.length ? html` Read them in Latest: ${links[0]}${links[1] ? html`, ${links[1]}` : ""}.` : ""}</p>`;
+};
+
+// The page template with those lines before the page's own body. Only the support bar is said on a bare page (a sign-in,
+// an error). setup: "list" | "sources" | null.
+export function withNotices(draw, { support = false, setup = null, copy = null, silent = null } = {}) {
   const line = Object.hasOwn(SETUP_LINES, setup || "") ? SETUP_LINES[setup] : null;
-  if (!support && !line) return draw;
+  if (!support && !line && !silent) return draw;
   return (page) => {
-    const said = line && !page.bare ? html`<p class="nt su" data-setup="${setup}">${line}</p>` : "";
+    const said = page.bare || !(line || silent) ? "" : html`${silent ? silentLine(silent) : ""}${line ? html`<p class="nt su" data-setup="${setup}">${line}</p>` : ""}`;
     if (!support && !said) return draw(page);
     return draw({ ...page, body: html`<style nonce="${page.nonce}">${raw(STYLE)}</style>${support ? supportBar(copy) : ""}${said}${page.body}` });
   };

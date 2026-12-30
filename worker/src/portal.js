@@ -263,7 +263,8 @@ async function pair(request, env, url, auth, deps, now) {
   const { draw } = deps;
   if (auth.mode !== "session") return notFound(draw);
   const nonce = newNonce();
-  const done = (body) => htmlResponse(draw({ title: "Pair a device", active: "", body, nonce, mode: auth.mode, recs: deps.recsOn === true,
+  const drawn = await noted(deps, now);
+  const done = (body) => htmlResponse(drawn({ title: "Pair a device", active: "", body, nonce, mode: auth.mode, recs: deps.recsOn === true,
     earnings: earningsOn(env), ...(askOn(env) ? { ask: true } : {}), ...(lookOn(env) && pushOn(env) ? { alerts: true } : {}), ...(openingOn(env) ? { opening: "seen" } : {}) }), nonce);
   if (request.method !== "POST") {
     const res = done(html`<p>A pairing code signs in one more device (for example this phone's home-screen app). It works once, for 10 minutes.</p>
@@ -535,6 +536,12 @@ async function askPost(what, request, env, url, auth, deps, now) {
 }
 
 // --- Views --------------------------------------------------------------------------
+// The template with the line that grading has stopped, while it has (deps.silent, GRADER_SILENT on); else the template itself.
+async function noted(deps, now) {
+  const silent = typeof deps.silent === "function" ? await deps.silent(now) : null;
+  return silent ? withNotices(deps.draw, { silent }) : deps.draw;
+}
+
 // form: a refused Ask form, drawn again (askPost).
 async function renderView(name, request, env, url, auth, deps, now, form = null) {
   const { draw } = deps;
@@ -555,7 +562,7 @@ async function renderView(name, request, env, url, auth, deps, now, form = null)
     const out = await view(vctx);
     const status = out?.status || 200;
     // head and rail: the feed tabs' For You / Latest switch and their right rail (counts and Next up).
-    const doc = draw({ title: out?.title, active: out?.active ?? name, body: out?.body, nonce, mode: auth.mode,
+    const doc = (await noted(deps, now))({ title: out?.title, active: out?.active ?? name, body: out?.body, nonce, mode: auth.mode,
       recs: deps.recsOn === true, head: out?.head || "", rail: out?.rail || "", now, earnings: earningsOn(env), copy: deps.copy || null, ...(removeHere ? { remove: true } : {}),
       // ASK on: the Ask tab, and its style on the Ask page.
       ...(askOn(env) ? { ask: true } : {}),
@@ -587,6 +594,7 @@ async function renderView(name, request, env, url, auth, deps, now, form = null)
 //         copy? (the id of the analyst's copy this Worker is; null or absent: not a copy),
 //         setup? ("list" | "sources": what a copy still waits for, copy-setup.js; null or absent: nothing),
 //         idle? ("list" | "grader": why a copy's grader never ran, copy-setup.js; null or absent: it did, or the main Zenith),
+//         silent?(now) (that grading has stopped, or null: grader-silent.js silentNotice, only while GRADER_SILENT is on),
 //         gate? (the checked principal, when the request came through the sign-in gate: portal-gate.js) }
 export async function portal(request, env, url, given = {}) {
   if (url.pathname.startsWith("/s/")) return staticResponse(request, url, env);
