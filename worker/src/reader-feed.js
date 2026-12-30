@@ -165,8 +165,9 @@ function readerOf(value) {
 // The copy reads the page itself, on a place of the shared reader's hour for the page and for each redirect, robots.txt checked for
 // each. Nothing of the link reaches the shared reader. A link that gets no place waits, and goes on later from the address it had
 // reached: no address is asked for twice. What the page answers, a 403 too, is this link's own answer.
+// closedUrl: as fetchCapped takes it, asked for each address.
 // p: a row of PENDING_PASTES_APART_SQL. -> { page, url } | { value, url?, fetched? } | { wait }.
-export async function feedPaste(env, ctx, p, w) {
+export async function feedPaste(env, ctx, p, w, { closedUrl = null } = {}) {
   if (![...ctx.watches.values()].some((x) => x.enabled && x.transcript_source)) return { value: "refused" };   // this copy reads no transcripts
   const first = pasteUrlCheck(p.url, { callPage: true }).url;
   let { url, hops, asked: before } = reachedOf(p.reached) ?? { url: first, hops: 0, asked: [] };
@@ -182,8 +183,8 @@ export async function feedPaste(env, ctx, p, w) {
     }
     if (!(ctx.left() > SA_POLICY.timeoutMs + 500)) { await done("not_sent"); return { wait: "deadline" }; }
     asked.add(url);
-    const page = await fetchCapped(url, { ua: PAGE_UA, timeoutMs: SA_POLICY.timeoutMs, maxBytes: SA_POLICY.maxBytes, allowHost: (h) => h === SA_HOST, closed: hostClosed, follow: false, fetchImpl: ctx.fetchImpl });
-    await done(page.status, page.retryAfterMs ?? null);
+    const page = await fetchCapped(url, { ua: PAGE_UA, timeoutMs: SA_POLICY.timeoutMs, maxBytes: SA_POLICY.maxBytes, allowHost: (h) => h === SA_HOST, closed: hostClosed, closedUrl, follow: false, fetchImpl: ctx.fetchImpl });
+    await done(page.reason === "headline_only" ? "not_sent" : page.status, page.retryAfterMs ?? null);
     if (page.status !== "redirect") return { page, url };
     const next = pasteUrlCheck(page.url, { callPage: true });
     if (next.error || hostOf(next.url) !== SA_HOST || asked.has(next.url) || hops >= HOPS) return { value: "refused", fetched: true };

@@ -142,7 +142,7 @@ export async function askTake(env, body, { now = Date.now(), fetchImpl = fetch }
 async function handOut(env, x, run, { fetchImpl, now }) {
   const db = env.DB;
   try {
-    const article = await articleFor(db, x), grades = await gradesOf(db, x), places = (await db.prepare(PICK_SQL.places).bind(x.request_id).all()).results || [];
+    const article = await articleFor(env, x), grades = await gradesOf(db, x), places = (await db.prepare(PICK_SQL.places).bind(x.request_id).all()).results || [];
     const links = x.state === "live" || article.closed ? [] : await linksOn(articleUrl(x), { fetchImpl }).catch(() => []);
     await db.prepare(PICK_SQL.links).bind(x.request_id, run, JSON.stringify(links)).run();
     return { request_id: x.request_id, ...(x.state === "live" ? { started_already: true } : {}), grade: { analyst: shownGrade(env, grades.mine, now), zenith: grades.zeniths },
@@ -172,7 +172,7 @@ export async function askTry(env, body, { now = Date.now(), fetchImpl = fetch } 
   const link = Number.isSafeInteger(body.link) ? (parse(x.done_json).links ?? [])[body.link - 1] : null;
   if (!link) return bad("no_such_link", 422);
   if (!(await db.prepare(PICK_SQL.tried).bind(x.request_id, nowIso(now), JSON.stringify({ link: body.link }), x.made_at).run()).meta.changes) return json({ error: "no_tries_left", left: 0 }, 409);
-  const left = TRIES_MAX - Number((await db.prepare(PICK_SQL.triedN).bind(x.request_id, x.made_at).first()).n), article = await articleFor(db, x);
+  const left = TRIES_MAX - Number((await db.prepare(PICK_SQL.triedN).bind(x.request_id, x.made_at).first()).n), article = await articleFor(env, x);
   const at = await placeAt(link.url, article, { fetchImpl });
   if (!at.place) return json({ place: null, why: ["robots", "redirect", "other_website"].includes(at.why) ? "closed" : "cannot_be_read", left });
   const got = await tryPlace(env, x.request_id, at.place, article, { now });
@@ -248,7 +248,7 @@ export async function askAnswer(env, body, { now = Date.now() } = {}) {
   if (extendMode(env) !== "on") return json({ ok: false });
   const db = env.DB, x = await holding(db, body, now);
   if (!x) return NOT_YOURS();
-  const at = nowIso(now), id = x.request_id, article = await articleFor(db, x), grades = await gradesOf(db, x), places = (await db.prepare(PICK_SQL.places).bind(id).all()).results || [];
+  const at = nowIso(now), id = x.request_id, article = await articleFor(env, x), grades = await gradesOf(db, x), places = (await db.prepare(PICK_SQL.places).bind(id).all()).results || [];
   const asked = JSON.stringify((Array.isArray(body.picks) ? body.picks : []).slice(0, PICKS_MAX).map((p) => p?.place).filter(Number.isSafeInteger));
   for (const t of (await db.prepare(PICK_SQL.posts).bind(id, BUSY_A_DAY, asked).all()).results || []) for (const p of places) if (p.n === t.n) p.items_json = t.items_json;
   const a = readAnswer(body, { places, article, x, grades, companies: namesOf(article) }), last = x.tries + 1 >= REFUSED_MAX;

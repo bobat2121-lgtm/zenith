@@ -31,8 +31,9 @@ import { pasteHopProblem, sitePage } from "./earnings-net.js";
 import { SA_HOST } from "./earnings-sources.js";
 import { copyId } from "./copy-guard.js";
 import { CLOSED, safeFetch } from "./safe-fetch.js";
-import { NO_OPEN } from "./no-open.generated.js";
-import { HEADLINE_ONLY, PASTED_ONLY, sourceClosed, urlClosed } from "./no-open.js";
+import { FORMS, NEWS_FORM_ROWS, cleanUrl, formsOf, noFragment, urlOf } from "./page-address.js";
+import { unopened } from "./closed-address.js";
+import { HEADLINE_ONLY, PASTED_ONLY, urlClosed } from "./no-open.js";
 import { isOfficialRecord, isRegisterSource, OFFICIAL_HOST_RE } from "./records.js";
 import { onList } from "./source-lists.js";
 import { andLive, labelRemoveOn } from "./label-live.js";
@@ -45,11 +46,11 @@ import { followPage } from "./ask-follow.js";
 import { addressTitle } from "./ask-message.js";
 import { readPaste, squash } from "./ask-paste.js";
 export { bareLink, readPaste, squash } from "./ask-paste.js";
+export { NEWS_FORM_ROWS, cleanUrl, unopened };
 
 export { askOn };
 export const ASK_SOURCE = "ask_added";
 export const HEADLINE_DAYS = 30; // how far back a headline is looked up
-export const NEWS_FORM_ROWS = 50; // rows read per form of an address
 const HEADLINE_ROWS = 200;
 const LIKE_BYTES = 50; // D1 refuses a longer LIKE pattern
 const HEAD_CHARS = 300_000; // where a page states its title, address and date
@@ -69,24 +70,6 @@ export function requestNumber(env, id) {
 export const shownNumber = (env, id) => (String(env?.COPY_ID ?? "").trim() ? `R${Number(id)}` : requestNumber(env, id));
 
 // --- Addresses and headlines ------------------------------------------------------------------------
-// Share and campaign codes canonUrl (utm_*, fbclid, gclid, mc_*) does not drop. Only names that never pick an article.
-const TRACKING = new Set(["igshid", "msclkid", "dclid", "yclid", "twclid", "ttclid", "gbraid", "wbraid", "srsltid", "gad_source", "li_fat_id",
-  "cmpid", "ncid", "icid", "smid", "s_cid", "sr_share", "xtor", "wt_mc", "mkt_tok", "_hsenc", "_hsmi", "hsctatracking", "vero_id", "oly_enc_id",
-  "oly_anon_id", "guccounter", "guce_referrer", "guce_referrer_sig", "ref_src", "ref_url", "trk", "trkinfo", "fb_action_ids", "fb_action_types"]);
-
-// An address in the form two copies of one article share: story.js canonUrl, less the codes above and a text-highlight fragment.
-export function cleanUrl(u) {
-  try {
-    const x = new URL(u);
-    for (const k of [...x.searchParams.keys()]) if (TRACKING.has(k.toLowerCase())) x.searchParams.delete(k);
-    x.hash = x.hash.replace(/:~:.*$/, "").replace(/^#$/, "");
-    return canonUrl(x.href);
-  } catch {
-    return canonUrl(u);
-  }
-}
-// The cleaned address without its fragment (a place on the page). One that starts with / or ! picks the page, so it stays.
-const noFragment = (clean) => (/^[^#]*#[/!]/.test(clean) ? clean : clean.split("#")[0]);
 // On a government site the fragment can be the record itself (one vote of a matter), so there it is part of the key.
 export const keyOf = async (clean) => `u:${(await sha256Hex(OFFICIAL_HOST_RE.test(clean.split(/[/?#]/)[0]) ? clean : noFragment(clean))).slice(0, 16)}`;
 
@@ -201,11 +184,9 @@ export async function best(db, rows) {
 }
 
 // --- Find -------------------------------------------------------------------------------------------
-const FORMS = ["https://", "https://www.", "http://", "http://www."];
 // The rows whose url starts with ?1 (a range on the url index); ?2 sorts after every such url.
 const startsWith = (news, sql, start) => news.prepare(sql).bind(start, `${start}\u{10FFFF}`);
 
-const urlOf = (clean) => { try { return new URL(`https://${clean}`); } catch { return null; } };
 // A last path part that names one article ("story-one", "7002"), unlike "news" or "index".
 const picksArticle = (u) => /[-_\d]/.test(u.pathname.replace(/\/+$/, "").split("/").pop());
 // Nearly the same address: the pasted one is the stored one with another fragment or more in its query (?page=2).
@@ -220,12 +201,9 @@ function nearly(pasted, stored) {
 // the cleaned query and without any. The fragment on a pasted link is a place on the page and is ignored; the one on a
 // record source's stored address is the record itself, so it has to be equal. near: those at nearly the same address.
 async function newsAt(news, clean, near = false) {
-  const u = urlOf(clean);
-  if (!u) return [];
-  const path = `${u.hostname}${u.pathname.replace(/\/+$/, "")}`;
-  const starts = [...new Set([`${path}${u.search}`, path])];
+  if (!urlOf(clean)) return [];
   const sql = `SELECT rowid AS nm, url, title, source_key, first_seen FROM items WHERE url >= ?1 AND url < ?2 ORDER BY url LIMIT ${NEWS_FORM_ROWS}`;
-  const res = await news.batch(FORMS.flatMap((f) => starts.map((s) => startsWith(news, sql, f + s))));
+  const res = await news.batch(formsOf(clean).map((start) => startsWith(news, sql, start)));
   const bare = noFragment(clean);
   const same = (r) => {
     const stored = cleanUrl(r.url);
@@ -364,10 +342,9 @@ export async function readPdf(bytes) {
 const ofTranscripts = (host) => `.${host.replace(/\.$/, "")}`.endsWith(`.${SA_HOST}`);
 // The answers of a page that is there and lets no reader in. One that is gone (404, 410) is another matter.
 const REFUSED = new Set([401, 402, 403, 429, 451]);
-// An article that came from a source whose pages are never opened (no-open.js) is not opened from here either, also when a short link
-// leads there; a host that is never opened answers CLOSED (safe-fetch.js). Both count as a page that cannot be read, so the text can be
-// pasted, and the page says closed: its article is stored with a status that every claim shows (readStatus).
-export const unopened = async (env, link) => NO_OPEN.sources.length > 0 && (await newsAt(env.NEWS, cleanUrl(link))).some((r) => sourceClosed(r.source_key));
+// An article that came from a source whose pages are never opened (closed-address.js) is not opened from a typed link either, also when a
+// short link leads there; a host that is never opened answers CLOSED (safe-fetch.js). Both count as a page that cannot be read, so the
+// text can be pasted, and the page says closed: its article is stored with a status that every claim shows (readStatus).
 // The excerpt_status of an added article. closed: its page is never opened, whether or not a text was pasted.
 export const readStatus = (excerpt, closed) => (closed ? (excerpt ? PASTED_ONLY : HEADLINE_ONLY) : excerpt ? "ok" : "skipped_ask");
 // The page behind a typed link: { url (the last address), read, html, title, canonical, site }. With deps.pdf a link to a PDF is

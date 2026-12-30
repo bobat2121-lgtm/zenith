@@ -21,13 +21,14 @@ export function charsetOfE(contentType, head) {
 // retryAfterMs: a 429 or 503 answer's Retry-After header (seconds or an HTTP date), in ms from now, when it has one.
 // auto (default true): an automatic fetch, refused for a NEVER_AUTO host (reason "denylisted").
 // closed(host): the hosts this Zenith never opens, asked for every hop (reason "headline_only"): no-open.js hostClosed, which every
-// caller of the main Worker hands over. This file is part of another Worker too and holds no list.
+// caller of the main Worker hands over, but for requests to www.sec.gov alone. closedUrl(url): the same for the whole address, and it
+// may answer later (a pasted link: closed-address.js addressClosed). This file is part of another Worker too and holds no list.
 // allowHost(host): checked for the first URL and every redirect hop before any request (reason "host_not_allowed").
 // allowUrl(url): the same for the whole parsed URL (reason "url_not_allowed").
 // follow (default true): false makes one request and no more. A redirect then answers { status: "redirect", url: the address it
 // names, http: NNN }, so a caller that has to count and space every request can go on by itself; it checks that address.
 export async function fetchCapped(url, { ua, accept = "text/html,application/xhtml+xml,*/*;q=0.8", timeoutMs = 8000, maxBytes = 2_000_000,
-  sameHostRedirects = false, allowHost = null, allowUrl = null, closed = null, auto = true, follow = true, fetchImpl = fetch } = {}) {
+  sameHostRedirects = false, allowHost = null, allowUrl = null, closed = null, closedUrl = null, auto = true, follow = true, fetchImpl = fetch } = {}) {
   const ctl = new AbortController();
   let timer, since, left = timeoutMs, late;
   const timeout = new Promise((resolve) => { late = () => { try { ctl.abort("timeout"); } catch {} resolve({ status: "error_timeout" }); }; });
@@ -43,7 +44,7 @@ export async function fetchCapped(url, { ua, accept = "text/html,application/xht
       const h = u.hostname.toLowerCase().replace(/\.$/, "");
       if (u.protocol !== "https:" || hostRefused(h)) return { status: "refused", reason: "bad_host" };
       if (auto && suffixHit(h, NEVER_AUTO)) return { status: "refused", reason: "denylisted" };
-      if (closed?.(h)) return { status: "refused", reason: "headline_only", host: h };
+      if (closed?.(h) || (closedUrl && await closedUrl(u.href))) return { status: "refused", reason: "headline_only", host: h };
       if (allowHost && !allowHost(h)) return { status: "refused", reason: "host_not_allowed", host: h };
       if (allowUrl && !allowUrl(u)) return { status: "refused", reason: "url_not_allowed", host: h };
       if (firstHost == null) firstHost = h;

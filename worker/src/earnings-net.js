@@ -412,10 +412,10 @@ export async function hostFetch(env, ctx, host, policy, url, { page = false, res
 }
 
 // One request to a capped host (hostFetch), then its effect on the host (noteResult). -> { res } | { refused }.
-// opts: { page } for a transcript page, { allowUrl } for a paste's hops, { reserve } for an auxiliary name's request (takeSlots).
+// opts: { page } for a transcript page, { allowUrl, closedUrl } for a paste's hops, { reserve } for an auxiliary name's request (takeSlots).
 // follow: false for a caller that asks for each redirect itself.
-export async function hostGet(env, ctx, host, policy, url, { page = false, allowUrl, reserve = 0, follow } = {}) {
-  const got = await hostFetch(env, ctx, host, policy, url, { page, reserve, ...(allowUrl ? { allowUrl } : {}), ...(follow === false ? { follow } : {}) });
+export async function hostGet(env, ctx, host, policy, url, { page = false, allowUrl, closedUrl, reserve = 0, follow } = {}) {
+  const got = await hostFetch(env, ctx, host, policy, url, { page, reserve, ...(allowUrl ? { allowUrl } : {}), ...(closedUrl ? { closedUrl } : {}), ...(follow === false ? { follow } : {}) });
   if (got.res) await noteResult(env, ctx, host, got.res, policy);
   return got;
 }

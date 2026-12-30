@@ -332,7 +332,7 @@ async function applyOne(env, x, now) {
     Object.assign(x, { state: "applying", answer_json: JSON.stringify(plan) });
   }
   x.plan = parse(x.answer_json);
-  const picks = Array.isArray(x.plan.picks) ? x.plan.picks : (x.plan.picks = []), article = await articleFor(db, x), stmts = [];
+  const picks = Array.isArray(x.plan.picks) ? x.plan.picks : (x.plan.picks = []), article = await articleFor(env, x), stmts = [];
   for (const p of picks) {
     if (live(p) && p.more) stmts.push(...await addWords(env, x, p, now));
     if (!todo(p) || (p.next && p.next > at)) continue;
@@ -407,7 +407,7 @@ export async function findSilent(env, { now = Date.now(), ...options } = {}) {
     WHERE x.state = 'live' AND x.next_at IS NULL AND r.cancelled_at IS NULL AND json_extract(x.done_json, '$.silent.state') IN ('looking','testing') ORDER BY json_extract(x.done_json, '$.silent.at') LIMIT 1`).first();
   if (!x) return false;
   const done = parse(x.done_json), plan = parse(x.answer_json), old = plan.picks.find((p) => p.n === done.silent.n && live(p)), at = nowIso(now);
-  const s = old ? await findStep(env, x.request_id, await articleFor(db, x), { now, again: done.silent.state === "looking", ...options }) : { state: "nothing" };
+  const s = old ? await findStep(env, x.request_id, await articleFor(env, x), { now, again: done.silent.state === "looking", ...options }) : { state: "nothing" };
   // The analyst may have stopped it, also while the places were read.
   if (old && Number((await db.prepare(APPLY_SQL.stopped).bind(JSON.stringify([old.key])).first()).n)) {
     await db.prepare("UPDATE ask_extend SET done_json = json_remove(done_json, '$.silent') WHERE request_id = ?1").bind(x.request_id).run();

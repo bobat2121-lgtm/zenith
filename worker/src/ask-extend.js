@@ -22,7 +22,8 @@ import { httpsOf, parse } from "./ask.js";
 import { articleUrl, textOf } from "./ask-send.js";
 import { WEEK_MS, findStep, stateOf, TESTED_SQL } from "./ask-find.js";
 import { findSilent } from "./ask-apply.js";
-import { sourceClosed } from "./no-open.js";
+import { neverOpen, readAsSql } from "./no-open.js";
+import { addressClosed } from "./closed-address.js";
 
 export const FIND_LEASE = "tick_lease:ask_find";
 export const RUNS = 2;                    // the first and one more
@@ -42,12 +43,14 @@ export const EXTEND_SQL = Object.freeze({
   failed: "UPDATE ask_extend SET next_at = ?3, lease_run = NULL WHERE request_id = ?1 AND lease_run = ?2",
 });
 
-// What the finder gets of a request: the address that was sent, else the one its article was collected at. closed: its source's
-// pages are never opened (no-open.js), so the finder looks at the website and not at the article.
-export async function articleFor(db, r) {
-  const row = await db.prepare(`SELECT url, title, excerpt, source_key FROM ${r.pipeline === "aux" ? "aux_items" : "items"} WHERE id = ?1`).bind(r.item_id).first();
+// What the finder gets of a request: the address that was sent, else the one its article was collected at. closed: its page is
+// never opened (no-open.js), by the article's own mark or its address, so the finder looks at the website and not at the article. An
+// address that cannot be looked up is not opened.
+export async function articleFor(env, r) {
+  const db = env.DB, row = await db.prepare(`SELECT url, title, excerpt, source_key, ${readAsSql(r.pipeline)} AS excerpt_status FROM ${r.pipeline === "aux" ? "aux_items" : "items"} WHERE id = ?1`).bind(r.item_id).first();
   const url = articleUrl(r) ?? (/^https?:/i.test(row?.url ?? "") ? row.url : r.url);
-  return { url: url ? httpsOf(url) : null, title: row?.title ?? r.title ?? "", text: (await textOf(db, r.request_id))?.text || row?.excerpt || "", reasons: [r.why, r.grade_why].filter(Boolean).join("\n"), ...(sourceClosed(row?.source_key) ? { closed: true } : {}) };
+  const closed = neverOpen(row) || (url ? await addressClosed(env, url).catch(() => true) : false);
+  return { url: url ? httpsOf(url) : null, title: row?.title ?? r.title ?? "", text: (await textOf(db, r.request_id))?.text || row?.excerpt || "", reasons: [r.why, r.grade_why].filter(Boolean).join("\n"), ...(closed ? { closed: true } : {}) };
 }
 
 // options: as ask-find.js findStep. -> null while ASK or ASK_EXTEND is not on, else { looked } or { skipped: "lease" }. Never throws.
@@ -67,7 +70,7 @@ export async function findTick(env, { now = Date.now, clock = Date.now, lease = 
         if (!(await db.prepare(EXTEND_SQL.begin).bind(r.request_id, r.state, r.tries, r.lease_run, run).run()).meta.changes) continue;
         looked++;
         try {
-          const s = r.tries >= RUNS ? await giveUp(db, r, now()) : await findStep(env, r.request_id, await articleFor(db, r), { now: now(), clock, again: r.state === "nothing" && Boolean(parse(r.answer_json).nothing), ...options });
+          const s = r.tries >= RUNS ? await giveUp(db, r, now()) : await findStep(env, r.request_id, await articleFor(env, r), { now: now(), clock, again: r.state === "nothing" && Boolean(parse(r.answer_json).nothing), ...options });
           if (s.state === "ready" && parse(r.answer_json).nothing && !await isNew(db, r)) Object.assign(s, { state: "nothing", next_at: nowIso(now() + WEEK_MS) });
           await db.prepare(EXTEND_SQL.end).bind(r.request_id, run, s.state, s.state === "ready" ? null : s.next_at, s.state !== "nothing" && r.state === "nothing" ? nowIso(now()) : null, nowIso(now())).run();
         } catch (e) {
