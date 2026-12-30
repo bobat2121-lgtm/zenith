@@ -6,7 +6,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { hookJsonImports } from "./helpers/worker-env.js";
-import { buildCovered, buildAux, buildChannels, shortName, humanize, FILTER_ADAPTERS, OPS_ADAPTERS, FPDS, isRecordSource, isFilterSource, RECORD_ADAPTERS, OFFICIAL_HOST_RE, REGISTER_ADAPTERS, REGISTERS, GROUP_ROUTED_ADAPTERS, buildRegisterGroups, isCoverageProgram } from "../scripts/sync-covered.mjs";
+import { buildCovered, buildAux, buildChannels, buildPlaces, shortName, humanize, FILTER_ADAPTERS, OPS_ADAPTERS, FPDS, isRecordSource, isFilterSource, RECORD_ADAPTERS, OFFICIAL_HOST_RE, REGISTER_ADAPTERS, REGISTERS, GROUP_ROUTED_ADAPTERS, buildRegisterGroups, isCoverageProgram } from "../scripts/sync-covered.mjs";
 
 hookJsonImports();
 const { makeAuxRoute } = await import("../worker/src/aux-route.js");
@@ -33,6 +33,11 @@ test("covered keys come from the covered lane and from coveredTicker", () => {
   assert.equal(sources.ondas_presentations, "ONDS");
   assert.equal(sources.edgar_rcat, "RCAT");
   assert.equal(sources.maymobility_news, undefined, "watchlist peers are not graded");
+});
+
+test("each source's address, without its query, and none for a shadow source or a page without one", () => {
+  assert.deepEqual(Object.entries(buildPlaces([{ key: "b", endpoint: "https://www.example.com/news" }, { key: "a", url: "https://a.example.com/newsroom/" }, { key: "q", endpoint: "https://q.example.com/news?token=x" },
+    { key: "c" }, { key: "s", endpoint: "https://s.example.com", shadow: true }])), [["a", "a.example.com/newsroom"], ["b", "example.com/news"], ["q", "q.example.com"]]);
 });
 
 test("role and affects are read from every source, the counterparty list and the existing routing", () => {

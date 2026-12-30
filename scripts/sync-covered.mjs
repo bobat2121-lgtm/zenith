@@ -61,7 +61,7 @@ import { writeFileSync, existsSync, readFileSync } from "node:fs";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { join, dirname } from "node:path";
 import { buildSiteSources } from "./site-sources.mjs";
-import { regDomain, hostOf } from "../worker/src/domain.js";
+import { regDomain, hostOf, placeOf } from "../worker/src/domain.js";
 
 export const ROLES = ["relationship", "customer", "program", "rival", "index_event", "media"];
 const upper = (t) => String(t ?? "").trim().toUpperCase();
@@ -473,6 +473,15 @@ export function buildChannels(sourceList) {
     out[key] = domain;
   }
   return Object.fromEntries(Object.keys(out).sort().map((k) => [k, out[k]]));
+}
+
+// source-places.json of a private copy (scripts/copy/gen-sources.mjs): each source's address as a person reads it
+// ("example.com/newsroom", domain.js placeOf), for the list of sources that are out (worker/src/outage-list.js). This script does
+// not write it: the main Zenith reads the addresses from the collector. A shadow source has none. Keys sorted.
+export function buildPlaces(sourceList) {
+  const shadow = shadowKeys(sourceList || []);
+  const all = (sourceList || []).filter((s) => s?.key && !shadow.has(s.key)).map((s) => [s.key, placeOf(s.endpoint || s.url)]).filter(([, place]) => place);
+  return Object.fromEntries(all.sort(([a], [b]) => (a < b ? -1 : 1)));
 }
 
 // covered.json media_accounts (phase 5 media gate): { TICKER: [terms] } from

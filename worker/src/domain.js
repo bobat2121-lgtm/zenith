@@ -21,3 +21,17 @@ export function regDomain(host) {
 export function hostOf(url) {
   try { return new URL(String(url ?? "")).hostname.toLowerCase(); } catch { return ""; }
 }
+
+// Hosts that serve other people's sites: their names say nothing to a person.
+const CLOUD_HOST = /(?:^|\.)(?:amazonaws\.com|elastic-cloud\.com|contentstack\.io|cloudfront\.net|windows\.net|azurewebsites\.net|workers\.dev)$/;
+// A source's address as a person reads it: "example.com/newsroom", without www and without a query. Only the host when the
+// rest says nothing to a person (a query, a data file, a very long path). null when it is no public web address, or a cloud
+// provider's.
+export function placeOf(url) {
+  const s = String(url ?? "").trim();
+  let u;
+  try { u = new URL(/^[a-z][a-z0-9+.-]*:/i.test(s) ? s : `https://${s}`); } catch { return null; }
+  const host = u.hostname.toLowerCase().replace(/^www\./, ""), path = u.pathname.replace(/\/+$/, "");
+  if (!/^https?:$/.test(u.protocol) || !host.includes(".") || CLOUD_HOST.test(host)) return null;
+  return u.search || path.length > 40 || /\.(?:xml|json|php|aspx?|txt|csv|js)$/i.test(path) ? host : host + path;
+}

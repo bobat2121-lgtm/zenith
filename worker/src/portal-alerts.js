@@ -9,12 +9,14 @@
 // /p/api/push/prefs. Without JavaScript the page says so. Every string goes through `html` interpolation.
 // Estimates: one read of each tab's own list (portal-feed.js feedQuery, the same lists the alerts follow, at most
 // MAX_LIMIT cards each) through vctx.feeds; a failed read says "estimate unavailable", nothing else changes.
+// OUTAGE_LIST not off: under the choices, the news sources that are out now (portal-outages.js).
 // RECS on: one quiet link to Recommendations at the foot, its only link in the newer look (More does not hold it there).
 // Imports no sender: push.js and webpush.js are imported only by index.js.
 import { html, raw } from "./portal-html.js";
 import { feedQuery, MAX_LIMIT } from "./portal-feed.js";
 import { CATEGORIES, SHOW_SCORE, OPS_ALARM, opsOn, prefKeysOf, pushDefaultsOf } from "./push-routes.js";
 import { PUSH_MAX_LAG_HOURS } from "./push-rules.js";
+import { outagesPart } from "./portal-outages.js";
 
 export const ALERTS_PATH = "/p/alerts";
 export const ESTIMATE_DAYS = 7;
@@ -102,6 +104,7 @@ export async function alertsView(vctx) {
   }
   const { env, now, feeds } = vctx;
   const est = await Promise.all(CATEGORIES.map((c) => estimate(feeds, c, now)));
+  const outages = await outagesPart(env, now);
   let ready = true;
   try { ready = typeof vctx.pushReady === "function" ? (await vctx.pushReady()) !== false : true; } catch { ready = false; }
   const on = pushDefaultsOf(env);
@@ -120,6 +123,7 @@ ${groups}${opsOn(env) ? html`
 <p class="meta al-note">One alert per story: a copy of a story already alerted never alerts again, and an item that moves from Latest to For You alerts once more only if both are on. Items first seen more than 3 days ago, or found more than 3 days after they were published, never alert.</p>${
     vctx.recsOn === true ? html`
 <style nonce="${vctx.nonce}">${raw(RECS_STYLE)}</style><p class="al-recs"><a href="/p/recs">Recommendations</a></p>` : ""}
-</section>`;
+</section>${outages ? html`
+<section>${outages}</section>` : ""}`;
   return { title: "Phone alerts", active: "alerts", body };
 }

@@ -5,7 +5,7 @@
 // purchases, which the pool drops otherwise. resolve-names.mjs sets it.
 // transcript_listing ("<exchange>/<TICKER>", such as tsx/TST, may be left out) is for a public company whose home listing is
 // abroad: its calls' transcripts are found there. One row of the company is enough; earnings-watch.mjs reads it.
-//   buildSources  ->  the rows for the source pool, the copy's subscriptions, the five catalog files its Worker
+//   buildSources  ->  the rows for the source pool, the copy's subscriptions, the six catalog files its Worker
 //                     imports, and the rivals map. Company, status, role and covered names come straight from each
 //                     row and never from words in a key, and a row that cannot be used stops the build: no row is
 //                     ever dropped in silence.
@@ -17,7 +17,7 @@
 // the list gives now.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { buildChannels, buildMediaAccounts, isRecordSource, ROLES } from "../sync-covered.mjs";
+import { buildChannels, buildMediaAccounts, buildPlaces, isRecordSource, ROLES } from "../sync-covered.mjs";
 import { sourceKey, canonicalConfig, canonicalEndpoint } from "./source-key.mjs";
 import { LANES, isLane } from "./lanes.mjs";
 import { openCopy, parseArgs, runScript, Stop, jsonText } from "./common.mjs";
@@ -145,6 +145,7 @@ export function buildSources({ copy, rows, keyAccounts = {}, start = null, befor
     },
     "aux-sources.json": { generated_from: from, sources: aux, exclude: {} },
     "site-sources.json": { generated_from: from, sites: {}, probes: {} },
+    "source-places.json": { generated_from: from, places: buildPlaces(list) },
     "segments.json": { ai_apps: [] },
     "grader-priority.json": {
       about: "Source keys and entity keys outside coverage whose new rows start the grader early: the sources on the fast auxiliary lane.",
