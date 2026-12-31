@@ -10,6 +10,7 @@
 //   OPS_SEEN    on the main Zenith each answer is stamped in meta (its only write), so that the watchdog (ops-alert.js)
 //               notices when zenith-ops itself stops asking.
 import COVERED from "./covered.json";
+import PLACES from "./source-places.json";
 import { MAX_ATTEMPTS, nowIso, routeNamedOn, tokenMatches, universeSql } from "./lib.js";
 import { auxClaimableSql, coverageClaimableSql, STUB_READ_HOLD_MINUTES } from "./claimable.js";
 import { HOLD_MINUTES } from "./bill-lines.js";
@@ -98,10 +99,11 @@ export const HEALTH_SQL = Object.freeze({
   run: "SELECT MAX(last_seen_at) AS t FROM (SELECT last_seen_at FROM runs ORDER BY started_at DESC LIMIT 20)",
   beats: `SELECT key, value FROM meta WHERE key IN ('ops_beat:since', ${BEAT_NAMES.map((b) => `'ops_beat:${b}'`).join(", ")})`,
   // ?1 the limit of covered_sec, ?2 that of the two other covered lanes. A source never polled counts from when the copy
-  // began to follow it; a paused one is not late.
+  // began to follow it; a paused one is not late. ?3 the sources that come by e-mail: nobody polls them, so they are not counted.
   copySources: `SELECT COUNT(*) AS n, COALESCE(SUM(COALESCE(s.last_ok, m.subscribed_at) < CASE m.lane WHEN 'covered_sec' THEN ?1 ELSE ?2 END), 0) AS late
     FROM mirror_sources m LEFT JOIN source_state s ON s.key = m.source_key
-   WHERE m.status IN ('active','trial') AND m.lane IN ('covered_release','covered_wire','covered_sec')`,
+   WHERE m.status IN ('active','trial') AND m.lane IN ('covered_release','covered_wire','covered_sec')
+     AND m.source_key NOT IN (SELECT value FROM json_each(?3))`,
   feed: "SELECT key, value FROM mirror_meta WHERE key IN ('feed_last_ok_at', 'sources_unknown', 'feed_hold_since')",
   // Every source past ?1, or failing with no good poll since ?2; the covered ones are picked below.
   ownerSources: "SELECT key FROM source_state WHERE next_poll_at < ?1 OR (fail_count > 0 AND (last_ok IS NULL OR last_ok < ?2))",
@@ -176,7 +178,7 @@ export async function opsHealth(env, props, args, { now = Date.now(), guard = co
     const [cov, aux, graded, auxGraded, run, beats, reader, cards] = await db.batch(copy ? reads : [...reads, db.prepare(S.stamp).bind(nowIso(now))]);
     let sources, feed = null;
     if (copy) {
-      const [s, f] = await nm.batch([nm.prepare(S.copySources).bind(at(LATE_MIN.covered_sec), at(LATE_MIN.covered_release)), nm.prepare(S.feed)]);
+      const [s, f] = await nm.batch([nm.prepare(S.copySources).bind(at(LATE_MIN.covered_sec), at(LATE_MIN.covered_release), JSON.stringify(PLACES.mailed ?? [])), nm.prepare(S.feed)]);
       const kept = new Map(rowsOf(f).map((r) => [r.key, r.value]));
       // While the feed says to wait the mirror's poll times stand still, so none is late. A hold that is left on stops
       // the feed's own time after an hour (feed-pull.js), and that is the alarm then.

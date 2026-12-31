@@ -13,6 +13,9 @@
 //                     row and never from words in a key, and a row that cannot be used stops the build: no row is
 //                     ever dropped in silence.
 // adapter json is an official list in JSON, sitemap a website's own site map: reader-settings.mjs has their config.
+// adapter mail is an e-mail list that zenith-mail files in the pool under this row's key (README, "E-mail lists"). endpoint is the
+// list's own page and only names it: nobody reads it, so the row is a subscription and in the catalog, and never a row of the pool, which
+// would read that page. headline_only has to stand on it, because such a list is there for a website no program may read.
 // Run alone it writes the copy's out/pool-rows.json and out/subscriptions.json, and prints counts only:
 //   node scripts/copy/gen-sources.mjs --copy=<id> --folder=<dir> --start=<ISO time>
 // --start is the moment of onboarding. Each new source starts 14 days before it; a source already in
@@ -32,7 +35,7 @@ import { openCopy, parseArgs, runScript, Stop, jsonText } from "./common.mjs";
 
 export const LISTS = ["covered", "aux", "program"];
 export const STATUSES = ["public", "private", "program", "media"];
-export const ADAPTERS = ["edgar", "rss", "wp_json", "html", "json", "sitemap"];
+export const ADAPTERS = ["edgar", "rss", "wp_json", "html", "json", "sitemap", "mail"];
 const FIELDS = ["name", "entity", "ticker", "list", "status", "lane", "adapter", "endpoint", "config", "affects", "role", "terms", "insider_buys", "transcript_listing", "headline_only"];
 const ENTITY = /^[a-z][a-z0-9_]{1,63}$/;
 const TICKER = /^[A-Z0-9][A-Z0-9.]{0,9}$/;
@@ -68,6 +71,8 @@ function rowProblems(row) {
   const settings = settingsProblem(row);
   if (settings) out.push(settings);
   if (row.headline_only && row.adapter === "edgar") out.push("headline_only is not for an SEC row: its filings are always read");
+  if (row.adapter === "mail" && row.headline_only !== true) out.push("comes by e-mail, so it needs headline_only: true: the pages of its website are not to be opened");
+  if (row.adapter === "mail" && Object.keys(row.config).length) out.push("comes by e-mail, so its config must be empty");
   if (row.insider_buys !== undefined && !(row.list === "covered" && row.adapter === "edgar")) out.push("insider_buys is for a covered company's SEC row only");
   if (row.transcript_listing != null && (row.status !== "public" || row.list === "program")) out.push("transcript_listing is for a public company only");
   if (row.lane === "covered_sec" && row.adapter !== "edgar") out.push("lane covered_sec is for SEC rows only");
@@ -146,6 +151,8 @@ export function buildSources({ copy, rows, keyAccounts = {}, start = null, befor
     };
   }
 
+  // Sources that come by e-mail: nobody polls them, so the Worker does not wait for a poll (source-health.js, ops-health.js).
+  const mailed = list.filter((r) => r.adapter === "mail").map((r) => r.key);
   const from = "the copy's own list of sources (scripts/copy/gen-sources.mjs)";
   const catalog = {
     "covered.json": {
@@ -158,7 +165,7 @@ export function buildSources({ copy, rows, keyAccounts = {}, start = null, befor
     },
     "aux-sources.json": { generated_from: from, sources: aux, exclude: {} },
     "site-sources.json": { generated_from: from, sites: {}, probes: {} },
-    "source-places.json": { generated_from: from, places: buildPlaces(list) },
+    "source-places.json": { generated_from: from, places: buildPlaces(list), ...(mailed.length ? { mailed } : {}) },
     "segments.json": { ai_apps: [] },
     "grader-priority.json": {
       about: "Source keys and entity keys outside coverage whose new rows start the grader early: the sources on the fast auxiliary lane.",
@@ -170,7 +177,7 @@ export function buildSources({ copy, rows, keyAccounts = {}, start = null, befor
   const noOpen = { hosts: [...(neverOpen ?? [])].sort(), sources: list.filter((r) => r.headline_only).map((r) => r.key) };
   requireClosed(list, noOpen);
 
-  const poolRows = list.map(({ key, adapter, endpoint, config, name, entity, ticker, lane, insider_buys }) =>
+  const poolRows = list.filter((r) => r.adapter !== "mail").map(({ key, adapter, endpoint, config, name, entity, ticker, lane, insider_buys }) =>
     ({ key, adapter, endpoint, config, name, entity, ticker: ticker ?? null, lane, origin: "onboarding", insider_buys: insider_buys ?? 0 }));
   let subscriptions = null;
   if (start !== null) {
@@ -216,10 +223,12 @@ export function writeSources({ copy, folder, config, sources }, io, { start, fre
   mkdirSync(out, { recursive: true });
   writeFileSync(subsFile, jsonText(built.subscriptions));
   writeFileSync(join(out, "pool-rows.json"), jsonText(built.poolRows));
-  const kept = before.filter((s) => built.poolRows.some((r) => r.key === s.source_key)).length;
-  io.log(`${copy}: ${built.poolRows.length} sources for ${built.tickers.length} covered names (${built.poolRows.length - kept} new, ${before.length - kept} no longer listed)`);
+  const all = built.subscriptions, kept = before.filter((s) => all.some((r) => r.source_key === s.source_key)).length;
+  io.log(`${copy}: ${all.length} sources for ${built.tickers.length} covered names (${all.length - kept} new, ${before.length - kept} no longer listed)`);
   const sec = built.poolRows.filter((r) => r.adapter === "edgar" && r.lane.startsWith("covered_"));
   io.log(`${copy}: insider purchases are kept for ${sec.filter((r) => r.insider_buys).length} of ${sec.length} covered companies with SEC filings`);
+  const mailed = all.length - built.poolRows.length;
+  if (mailed) io.log(`${copy}: ${mailed} of them ${mailed === 1 ? "comes" : "come"} by e-mail: zenith-mail's rules must name ${mailed === 1 ? "its key" : "their keys"}`);
   const { hosts, sources: closed } = built.noOpen;
   if (hosts.length + closed.length) io.log(`${copy}: the pages of ${closed.length} source${closed.length === 1 ? "" : "s"} and of ${hosts.length} host${hosts.length === 1 ? "" : "s"} are never opened`);
   for (const l of looseBeside(sources, built.noOpen)) io.log(`note: ${l}`);
