@@ -528,7 +528,8 @@ async function askPost(what, request, env, url, auth, deps, now) {
     console.error("portal view failed", `ask-${what}`);
     return type === "json" ? jsonP({ error: "not sent" }, 500) : errorPage(undefined, draw);
   }
-  if (res.status >= 200 && res.status < 300) return redirect(`${pathOf("ask")}?r=${out.request.id}`, 303);
+  // A message just sent with several articles opens at its start (portal-ask.js here), a changed article at itself.
+  if (res.status >= 200 && res.status < 300) return redirect(`${pathOf("ask")}?r=${out.request.id}${out.requests && lookOn(env) ? "&all=1" : ""}`, 303);
   // Refused: the same form again, with everything typed. A page cannot put a chosen file back.
   const said = String(out.error || `HTTP ${res.status}`).replace(/^./, (c) => c.toUpperCase()).replace(/([^.?!])$/, "$1.");
   const id = what === "change" && /^\d{1,15}$/.test(String(body.request_id ?? "")) ? String(body.request_id) : null;

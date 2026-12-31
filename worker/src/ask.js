@@ -40,10 +40,10 @@ import { andLive, labelRemoveOn } from "./label-live.js";
 import { addLines } from "./current-lines.js"; // CARD_LINES
 import { ownerGradesOn } from "./owner-grades.js";
 import { askOn, ASK_KINDS, ASK_MAX } from "./ask-mode.js";
-import { gradeInForce, isNoise, rulesFollow, searchOf, unfileOn } from "./ask-article.js";
+import { gradeInForce, isNoise, rulesFollow, searchesOf, unfileOn } from "./ask-article.js";
 import { learnedOf, speaker } from "./ask-learned.js";
 import { followPage } from "./ask-follow.js";
-import { addressTitle } from "./ask-message.js";
+import { LINKS_MAX, addressTitle } from "./ask-message.js";
 import { readPaste, squash } from "./ask-paste.js";
 export { bareLink, readPaste, squash } from "./ask-paste.js";
 export { NEWS_FORM_ROWS, cleanUrl, unopened };
@@ -462,9 +462,11 @@ async function asNow(env, list) {
 // text?, file?, apart? }; null for any other request.
 export async function messageOf(db, id) {
   const e = await db.prepare("SELECT e.detail_json, r.input FROM ask_events e JOIN ask_requests r ON r.id = e.request_id WHERE e.request_id = ?1 AND e.event = 'message' LIMIT 1").bind(id).first();
-  if (!e) return null;
-  const { beside = 0, ...more } = parse(e.detail_json);
-  return { ...more, words: beside ? e.input.slice(0, -beside - 1) : e.input, beside: beside ? e.input.slice(-beside) : "" };
+  return e ? messageIn(e.input, e.detail_json) : null;
+}
+function messageIn(input, detail) {
+  const { beside = 0, ...more } = parse(detail);
+  return { ...more, words: beside ? input.slice(0, -beside - 1) : input, beside: beside ? input.slice(-beside) : "" };
 }
 // Whether "Add it" applies (r from asNow): the paste holds a link, and nothing was found, or it was left out, or the match
 // was only by a headline or a nearly equal address.
@@ -861,15 +863,15 @@ const REQUEST_SQL = `SELECT ${REQUEST_COLS.map((c) => `r.${c}`).join(", ")}, COA
   FROM ask_requests r LEFT JOIN items i ON r.pipeline = 'coverage' AND i.id = r.item_id LEFT JOIN grades g ON g.id = i.grade_id
   LEFT JOIN aux_items a ON r.pipeline = 'aux' AND a.id = r.item_id LEFT JOIN aux_grades ag ON ag.id = a.grade_id WHERE r.universe_id = ?1`;
 
-// The article's card, with the label in force on it.
+// The cards of articles, each with the label in force on it.
 function cardSql(p, live, owner) {
   const cols = `i.id AS item_id, COALESCE(i.headline, i.title) AS title, i.title AS orig_title, i.headline_tag, i.url, i.source_key, i.nm_first_seen,
       g.score, g.band, g.event_type, g.why, g.read_source, f.label${owner ? ", f.owner_score" : ""}`;
   return p === "aux"
     ? `SELECT ${cols}, COALESCE(g.entity, i.entity_name) AS entity_name, i.entity_key, i.status FROM aux_items i LEFT JOIN aux_grades g ON g.id = i.grade_id
-      LEFT JOIN aux_feedback f ON f.id = (SELECT MAX(x.id) FROM aux_feedback x WHERE x.item_id = i.id${andLive(live, "x", "aux")}) WHERE i.id = ?1`
+      LEFT JOIN aux_feedback f ON f.id = (SELECT MAX(x.id) FROM aux_feedback x WHERE x.item_id = i.id${andLive(live, "x", "aux")}) WHERE i.id IN (SELECT value FROM json_each(?1))`
     : `SELECT ${cols}, i.ticker, g.ticker AS grade_ticker, i.role FROM items i LEFT JOIN grades g ON g.id = i.grade_id
-      LEFT JOIN feedback f ON f.id = (SELECT MAX(x.id) FROM feedback x WHERE x.item_id = i.id AND x.ticker = COALESCE(g.ticker, i.ticker)${andLive(live, "x", "coverage")}) WHERE i.id = ?1`;
+      LEFT JOIN feedback f ON f.id = (SELECT MAX(x.id) FROM feedback x WHERE x.item_id = i.id AND x.ticker = COALESCE(g.ticker, i.ticker)${andLive(live, "x", "coverage")}) WHERE i.id IN (SELECT value FROM json_each(?1))`;
 }
 
 // Requests that wait for the analyst: nothing could be read, or their article was given up on. They stand first, whatever their age.
@@ -900,7 +902,27 @@ function leftOf(events) {
   const details = (name) => events.filter((e) => e.event === name).map((e) => parse(e.detail_json)), [its] = details("other_link");
   return { card: Boolean(its?.card), text: Boolean(its?.text) && !details("added_to").some((d) => d.text || d.pdf) };
 }
-const whyOf = async (db, row) => (row.grade_id && row.score != null ? (await db.prepare(`SELECT why FROM ${row.pipeline === "aux" ? "aux_grades" : "grades"} WHERE id = ?1`).bind(row.grade_id).first())?.why ?? null : null);
+// The rows that a statement with one list of ids gives for the articles of each pipeline: a Map of "pipeline:id" to its row. The rows name their id item_id.
+async function ofBoth(db, sql, places) {
+  const of = ["coverage", "aux"].map((p) => [p, [...new Set(places.filter((a) => a.pipeline === p).map((a) => a.item_id))]]).filter(([, ids]) => ids.length);
+  const res = of.length ? await db.batch(of.map(([p, ids]) => db.prepare(sql(p)).bind(JSON.stringify(ids)))) : [];
+  return new Map(res.flatMap((r, i) => (r.results || []).map((x) => [placeKey({ pipeline: of[i][0], item_id: x.item_id }), x])));
+}
+
+// Which requests are one message: those of one Send have its words and its time to the millisecond (ask-send.js), and one that goes on with
+// another link keeps both (ask-change.js otherLink). A company asked for is always alone. TOGETHER_SQL asks the same.
+const messageKey = (r) => (r.kind === "list" ? `list:${r.id}` : `${r.created_at} ${r.input}`);
+// The requests of one message as they were sent. One that went on with another link has given its place to that one, and follows it: earlier.
+function asSent(list) {
+  const rows = [...list].sort((a, b) => a.id - b.id), before = new Map(rows.filter((r) => rows.some((x) => x.id === r.went?.id)).map((r) => [r.went.id, r]));
+  const of = new Set([...before.values()]), out = [];
+  const first = (r) => { let x = r; while (before.has(x.id)) x = before.get(x.id); return x.id; };
+  for (const r of rows.filter((x) => !of.has(x)).sort((a, b) => first(a) - first(b))) {
+    out.push(r);
+    for (let x = before.get(r.id); x; x = before.get(x.id)) out.push({ ...x, earlier: true });
+  }
+  return out;
+}
 
 // What the Add news page draws: { needs_you: [request...], recent: [request...] (the newest others), current | null }. Each request
 // has number, answer and queued_at. current: { request, asked, card, stuck, needs (why it could not be read, while it waits for the
@@ -908,40 +930,71 @@ const whyOf = async (db, row) => (row.grade_id && row.score != null ? (await db.
 // that nothing like it is looked for), message (messageOf), since (when Zenith first saw what it answered the request with), on (the article its grade is compared with: { score, copy, why (the grade's own sentence) }), learned (ask-learned.js), near (the stored news close
 // to it that its look-up found), together (the other requests of the same message; apart: messageOf), refused ({ state, address: its headline is
 // its address's }, when the site of its link did not let it be read), left (what is left of a request with another link whose place it took: { card, text: whether the text of that one came along and is still the one }) }. A cancelled request has went, the one that took its place, if any.
-export async function askPage(env, { id = null, who = null, now = Date.now() } = {}) {
+// look: for the newer look, which draws a message as one: messages, in place of recent ([request...] each, as asSent gives them; the newest message
+// first, and every one that needs_you names among them), and open, one current for each request of the open message, in that order, with its sources and its rule (ask-follow.js).
+export async function askPage(env, { id = null, who = null, now = Date.now(), look = false } = {}) {
   const universe = universeOf(who), db = env.DB;
   const stored = Number.isSafeInteger(id) && id > 0 ? await getRequest(db, id, universe) : null;
-  const lists = await Promise.all([NEEDS_YOU, `NOT ${NEEDS_YOU}`].map((w) => db.prepare(`${REQUEST_SQL} AND ${w} ORDER BY r.id DESC LIMIT ${RECENT}`).bind(universe).all()));
+  // A message is LINKS_MAX articles at most, so these rows hold RECENT messages; with links that were corrected it can be a few less.
+  const lists = await Promise.all([[NEEDS_YOU, RECENT], [`NOT ${NEEDS_YOU}`, look ? RECENT * LINKS_MAX : RECENT]].map(([w, most]) => db.prepare(`${REQUEST_SQL} AND ${w} ORDER BY r.id DESC LIMIT ${most}`).bind(universe).all()));
   const [needsYou, recent] = lists.map((x) => x.results || []);
-  const queued = await queuedAt(db, [...needsYou, ...recent, ...(stored ? [stored] : [])].map((r) => r.id));
+  let rows = [...needsYou, ...recent, ...(stored ? [stored] : [])];
+  const shown = look ? new Set([...new Set(recent.map(messageKey))].slice(0, RECENT).concat(needsYou.map(messageKey))) : null;
+  if (look && rows.length) {
+    // Every request of those messages, whatever its age and state.
+    const wanted = new Map(rows.map((r) => [messageKey(r), r.created_at])), keys = new Set([...shown, ...(stored ? [messageKey(stored)] : [])]);
+    rows = ((await db.prepare(`${REQUEST_SQL} AND r.created_at IN (SELECT value FROM json_each(?2))`).bind(universe, JSON.stringify([...new Set([...keys].map((k) => wanted.get(k)))])).all()).results || []).filter((r) => keys.has(messageKey(r)));
+  }
   const numbered = async (list) => {
-    const went = await wentOn(env, list.filter((r) => r.cancelled_at).map((r) => r.id));
+    const ids = list.map((r) => r.id), queued = await queuedAt(db, ids), went = await wentOn(env, list.filter((r) => r.cancelled_at).map((r) => r.id));
     return (await asNow(env, list)).map((r) => ({ ...r, number: shownNumber(env, r.id), queued_at: queued.get(r.id) ?? r.created_at, went: went.get(r.id) ?? null }));
   };
-  const out = { needs_you: await numbered(needsYou), recent: await numbered(recent), current: null };
-  if (!stored) return { ...out, ...await followPage(env, { universe, now }) };
-  const [r] = await numbered([stored]);
-  const events = (await db.prepare("SELECT event, detail_json FROM ask_events WHERE request_id = ?1 ORDER BY id DESC LIMIT 50").bind(id).all()).results || [];
-  const detail = (name) => parse(events.find((e) => e.event === name)?.detail_json);
-  const noPdf = events.find((e) => e.event === "added_to" || (e.event === "read_text" && parse(e.detail_json).state === "link"));
-  const card = r.item_id && r.pipeline && r.item_state && r.item_state !== "skipped"
-    ? await db.prepare(cardSql(r.pipeline, labelRemoveOn(env), ownerGradesOn(env))).bind(r.item_id).first() : null;
-  if (card) await addLines(env, [card], r.pipeline);
-  const row = r.item_id && r.item_state ? await byId(db, r.pipeline, r.item_id) : null, on = row && await original(db, row);
-  const about = on ? await requestsAbout(db, on) : [], learned = await learnedOf(env, r, on, now, about);
-  const asked = detail("asked"), near = asked.near ?? [], close = near.length ? await rowsAt(db, near) : null;
-  // What the look-up found may be another row than the request's article now: one that was left out, and then added.
-  const seen = !asked.item_id ? (r.kind === "miss" ? null : r.item_seen) : asked.item_id === r.item_id && asked.pipeline === r.pipeline ? r.item_seen : (await byId(db, asked.pipeline, asked.item_id))?.nm_first_seen;
-  out.current = { request: r, asked, message: await messageOf(db, id), since: seen ?? asked.seen ?? null, card, stuck: r.state === "stuck" ? detail("stuck").reason || null : null,
-    needs: r.read_state === "needs_text" ? detail("read_text").why || null : null, pdf: noPdf?.event === "read_text" ? parse(noPdf.detail_json).why : null, sent: Boolean(await db.prepare("SELECT 1 AS x FROM ask_texts WHERE request_id = ?1").bind(id).first()),
-    search: r.item_id ? await searchOf(db, r) : null, noise: isNoise((speaker(about.filter((x) => x.item_id === r.item_id)) ?? r).want_score), on: on ? { score: on.score ?? null, copy: on.item_id !== r.item_id, why: await whyOf(db, on) } : null,
-    learned: learned.by ? { ...learned, by: shownNumber(env, learned.by) } : learned, undone: events.some((e) => e.event === "undone") ? detail("undone") : null,
-    listed: detail("answered").answer ?? null,
-    near: near.length ? near.map((x) => close.get(placeKey(x))).filter(Boolean).map((x) => ({ title: x.title, url: x.url, score: x.score, seen: x.nm_first_seen })) : [],
-    together: r.kind === "list" ? [] : await numbered((await db.prepare(TOGETHER_SQL).bind(universe, r.created_at, r.input, r.id).all()).results || []),
-    refused: refusedOf(r, events), left: leftOf(events) };
-  Object.assign(out, await followPage(env, { r, search: out.current.search, universe, now }));
+  const all = new Map((await numbered([...new Map(rows.map((r) => [r.id, r])).values()])).map((r) => [r.id, r])), said = (list) => list.map((r) => all.get(r.id)).filter(Boolean);
+  const out = { needs_you: said(needsYou), ...(look ? {} : { recent: said(recent) }), current: null };
+  const messages = look ? Map.groupBy(all.values(), messageKey) : null;
+  if (look) out.messages = [...shown].map((k) => asSent(messages.get(k) ?? [])).filter((m) => m.length).sort((a, b) => Math.max(...b.map((r) => r.id)) - Math.max(...a.map((r) => r.id)));
+  const mine = stored ? all.get(stored.id) : null, open = !mine ? [] : look ? asSent(messages.get(messageKey(mine))) : [mine];
+  const currents = await currentsOf(env, open, { universe, now });
+  if (look) out.open = currents;
+  const at = open.findIndex((r) => r.id === mine?.id);
+  if (at >= 0) {
+    const { sources, rule, nothing, stopped, starting, ...current } = currents[at];
+    if (!look) current.together = mine.kind === "list" ? [] : await numbered((await db.prepare(TOGETHER_SQL).bind(universe, mine.created_at, mine.input, mine.id).all()).results || []);
+    Object.assign(out, { current, sources, rule, nothing, stopped, starting });
+  }
+  out.mine = currents.mine;
   return out;
+}
+
+// What the page says of each of these requests (askPage current), its sources among it (ask-follow.js); mine on the list itself: every followed source.
+// However many there are, the number of reads is the same.
+async function currentsOf(env, list, { universe, now }) {
+  const db = env.DB, ids = JSON.stringify(list.map((r) => r.id)), placed = list.filter((r) => r.item_id && r.pipeline && r.item_state);
+  if (!list.length) return Object.assign([], { mine: (await followPage(env, { universe, now })).mine });
+  const [ev, texts] = (await db.batch([db.prepare("SELECT request_id, event, detail_json FROM ask_events WHERE request_id IN (SELECT value FROM json_each(?1)) ORDER BY id DESC").bind(ids),
+    db.prepare("SELECT request_id FROM ask_texts WHERE request_id IN (SELECT value FROM json_each(?1))").bind(ids)])).map((x) => x.results || []);
+  const eventsOf = Map.groupBy(ev, (e) => e.request_id), withText = new Set(texts.map((t) => t.request_id));
+  const said = list.map((r) => { const events = eventsOf.get(r.id) ?? [], detail = (name) => parse(events.find((e) => e.event === name)?.detail_json); return { r, events, detail, asked: detail("asked") }; });
+  const shown = placed.filter((r) => r.item_state !== "skipped"), cards = await ofBoth(db, (p) => cardSql(p, labelRemoveOn(env), ownerGradesOn(env)), shown);
+  if (cards.size) { const kind = new Map([...cards].map(([k, c]) => [c, k.split(":")[0]])); await addLines(env, [...kind.keys()], (c) => kind.get(c)); }
+  const stored = await rowsAt(db, [...placed, ...said.flatMap(({ asked }) => [...(asked.near ?? []), ...(asked.item_id ? [asked] : [])])]);
+  // The article each grade is compared with: of a copy, the first one.
+  const held = placed.map((r) => stored.get(placeKey(r))).filter(Boolean), firsts = await originals(db, held), on = new Map(held.map((row, i) => [placeKey(row), firsts[i]]));
+  const about = await requestsOn(db, [...new Map(firsts.map((f) => [placeKey(f), f])).values()]), why = await ofBoth(db, (p) => `SELECT i.id AS item_id, g.why FROM ${TABLE[p]} i JOIN ${p === "aux" ? "aux_grades" : "grades"} g ON g.id = i.grade_id WHERE i.id IN (SELECT value FROM json_each(?1))`, firsts.filter((f) => f.grade_id && f.score != null));
+  const each = said.map((x) => { const its = x.r.item_id && x.r.item_state ? on.get(placeKey(x.r)) ?? null : null; return { ...x, on: its, about: its ? about.get(placeKey(its)) ?? [] : [] }; });
+  const learned = await learnedOf(env, each, now), searches = await searchesOf(db, list.filter((r) => r.item_id && r.pipeline));
+  const search = (r) => (r.item_id ? searches.get(placeKey(r)) ?? null : null), follow = await followPage(env, { open: list.map((r) => ({ r, search: search(r) })), universe, now });
+  return Object.assign(each.map(({ r, events, detail, asked, on, about }, i) => {
+    const noPdf = events.find((e) => e.event === "added_to" || (e.event === "read_text" && parse(e.detail_json).state === "link")), message = events.findLast((e) => e.event === "message");
+    // What the look-up found may be another row than the request's article now: one that was left out, and then added.
+    const seen = !asked.item_id ? (r.kind === "miss" ? null : r.item_seen) : asked.item_id === r.item_id && asked.pipeline === r.pipeline ? r.item_seen : stored.get(placeKey(asked))?.nm_first_seen;
+    return { request: r, asked, message: message ? messageIn(r.input, message.detail_json) : null, since: seen ?? asked.seen ?? null, card: r.item_id && r.item_state && r.item_state !== "skipped" ? cards.get(placeKey(r)) ?? null : null, stuck: r.state === "stuck" ? detail("stuck").reason || null : null,
+      needs: r.read_state === "needs_text" ? detail("read_text").why || null : null, pdf: noPdf?.event === "read_text" ? parse(noPdf.detail_json).why : null, sent: withText.has(r.id),
+      search: search(r), noise: isNoise((speaker(about.filter((x) => x.item_id === r.item_id)) ?? r).want_score), on: on ? { score: on.score ?? null, copy: on.item_id !== r.item_id, why: why.get(placeKey(on))?.why ?? null } : null,
+      learned: learned[i].by ? { ...learned[i], by: shownNumber(env, learned[i].by) } : learned[i], undone: events.some((e) => e.event === "undone") ? detail("undone") : null,
+      listed: detail("answered").answer ?? null, near: (asked.near ?? []).map((x) => stored.get(placeKey(x))).filter(Boolean).map((x) => ({ title: x.title, url: x.url, score: x.score, seen: x.nm_first_seen })),
+      refused: refusedOf(r, events), left: leftOf(events), ...follow.open[i] };
+  }), { mine: follow.mine });
 }
 
 // GET /v1/ask?since=<ISO>: the requests changed since then (without it, the last 200), oldest first, each with its events.
