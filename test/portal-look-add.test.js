@@ -286,6 +286,7 @@ test("LA-12: the card of the open message folds its talk up and unfolds it again
   assert.equal(card.fire("click", { button: 0, ctrlKey: true }).stopped, undefined, "a new tab stays the browser's own");
   assert.equal(talk.hidden, false);
   assert.doesNotMatch(ADD_STYLE, /\.here[^{}]*\{display:none\}/, "the open card is never hidden");
+  assert.match(ADD_STYLE, /\.box:first-child,\.talk\[hidden\]:first-child\+\.box\{grid-row:2\}/, "on a laptop the box stays at the foot when the talk before it is folded");
 });
 
 frozen("LA-9: each grade under its heading, and Pending while there is none", async () => {
