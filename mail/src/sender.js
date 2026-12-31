@@ -47,9 +47,9 @@ export function verdictOf(fields) {
   return long && late ? null : found;
 }
 
-// The domain of the one address in a From field, or null. A name that looks like an address is only a name. The field is read as it is
+// The one address in a From field, in small letters, or null. A name that looks like an address is only a name. The field is read as it is
 // written, encoded words too: a stranger can put his own address inside one.
-export function fromDomain(value) {
+export function fromAddress(value) {
   let out = "", depth = 0, quoted = false;
   for (let i = 0; i < value.length; i++) { // without comments, and a quoted name as one quote
     const c = value[i];
@@ -62,8 +62,9 @@ export function fromDomain(value) {
   const angles = [...out.matchAll(/<([^<>]*)>/g)];
   if (quoted || depth || /[,:;]/.test(out) || angles.length > 1 || (angles.length && !/>\s*$/.test(out)) || (!angles.length && /[<>]/.test(out))) return null;
   const mail = (angles.length ? angles[0][1] : out).trim();
-  return /^[^@\s"\\[\]]+@[^@\s"\\[\]]+$/.test(mail) ? domain(mail) : null;
+  return /^[^@\s"\\[\]]+@[^@\s"\\[\]]+$/.test(mail) && domain(mail) ? mail.toLowerCase() : null;
 }
+export const fromDomain = (value) => { const mail = fromAddress(value); return mail && domain(mail); };
 
 // Fields whose value is used. A signature covers the lowest field of a name, and the first one is read here: a second one put on
 // top of a genuine mail leaves its signature good.

@@ -4,14 +4,14 @@
 // to Cloudflare, which then answers the sender with a temporary error (4xx), and the sender tries again. setReject would be a permanent one (5xx) and
 // lose the mail, so it is never called (developers.cloudflare.com/email-service/api/route-emails/email-handler/, "Error
 // handling"). Once it is stored nothing here fails towards the sender: the mail waits with a next_at, and the cron judges
-// it again from its raw form. That holds for a pool that does not answer, for rules that are missing or wrong, and for a
+// it again from its raw form. That holds for a pool that does not answer, for an address whose rule is void, and for a
 // run that was cut off. A mail that comes twice is filed once, because both give the pool the same address.
 //
 // Log lines hold counts and state words, never an address, a subject or a text.
-import { rulesOf } from "./rules.js";
+import { readRule } from "./rules.js";
 import { field, readMail, readable } from "./mime.js";
 import { checkSender } from "./sender.js";
-import { BODY_MAX, storyOf, titleKey } from "./story.js";
+import { BODY_MAX, confirms, storyOf, titleKey } from "./story.js";
 import { shown } from "./text.js";
 
 export const RAW_MAX = 1_800_000; // bytes as D1 stores them: 2,000,000 is its limit for a row
@@ -25,6 +25,7 @@ export const SQL = Object.freeze({
   store: `INSERT INTO mails (received_at, rcpt, envelope_from, size, cut, next_at, raw) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)`,
   due: "SELECT id, next_at, tries FROM mails WHERE next_at <= ?1 AND raw IS NOT NULL ORDER BY next_at LIMIT ?2",
   claim: "UPDATE mails SET tries = tries + 1, next_at = ?3 WHERE id = ?1 AND next_at = ?2",
+  rule: "SELECT rule FROM rules WHERE address = ?1",
   one: "SELECT id, rcpt, envelope_from, received_at, raw FROM mails WHERE id = ?1",
   // Takes a title, unless another story has it, of whatever source (two sources can be one company's) and whatever number. Looked up
   // and taken in one statement, because two mails can come at the same moment.
@@ -92,12 +93,15 @@ async function titled(db, id, { titles, mark }) {
 
 // Judges a stored mail, files it and writes down what became of it. Returns the state.
 async function settle(env, { id, rcpt, envelope_from, received_at, raw }, now) {
-  const rules = rulesOf(env), mail = readMail(raw), rule = rules?.get(rcpt);
+  const row = await env.DB.prepare(SQL.rule).bind(rcpt).first(), { rule, problem } = row ? readRule(rcpt, row.rule) : {}, mail = readMail(raw);
   const sender = checkSender(mail, rule?.from ?? [], envelope_from), received = Date.parse(received_at);
-  let state = "kept", story = null, again = 0;
-  let reason = !rules ? "rules" : !rule ? "no_rule" : sender.reason;
-  if (!rules) again = 1;
-  const most = rules && reason ? STRANGER_MAX : null;
+  let state = "kept", story = null, again = problem ? 1 : 0;
+  let reason = !row ? "no_rule" : problem ? "bad_rule" : sender.reason;
+  if (problem) console.error("mail rule void:", problem);
+  // From somebody proved, and not the company's sender: a sign-up is often answered from another address than its news, and at first the
+  // sender of the news is not known at all.
+  if (rule?.kind === "company" && reason === "other_sender") reason = confirms(mail, true) ? "confirm" : rule.from.length ? reason : "no_check";
+  const most = reason && ["no_rule", sender.reason].includes(reason) ? STRANGER_MAX : null;
   if (!reason) {
     story = await storyOf(mail, rule, received);
     reason = story.reason ?? null;
@@ -128,8 +132,7 @@ export async function take(message, env, { now = Date.now() } = {}) {
 export async function tick(env, { now = Date.now() } = {}) {
   const states = {};
   try {
-    // Without rules nothing can be judged; what waits is due the moment they are right.
-    const due = rulesOf(env) ? (await env.DB.prepare(SQL.due).bind(iso(now), PER_TICK).all()).results : [];
+    const due = (await env.DB.prepare(SQL.due).bind(iso(now), PER_TICK).all()).results;
     for (const { id, next_at, tries } of due) {
       // Taken first, with its next turn already written: a mail that breaks this run does not hold up the others.
       if (!(await env.DB.prepare(SQL.claim).bind(id, next_at, iso(now + pause(tries + 1))).run()).meta.changes) continue;

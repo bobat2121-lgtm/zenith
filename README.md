@@ -244,6 +244,7 @@ Every script needs `--copy=<id>` and `--folder=<dir>` and has no default for eit
 | `release-all.mjs --everyone [--commit=<ref>] [--apply]`, or `--only=<id> [--add=<a,b>] [--drop=<a,b>] [--set=<code>] [--apply]` | The one command that brings updates to the copies (below) |
 | `rollback.mjs [--to=<version>] [--apply]` | The version before the last deploy. Works without a valid build. Before it goes back to code that does not know the sources a copy added itself, it pauses them in the feed; the next tick of newer code starts them again |
 | `requests.mjs [--copy=<id>] [--done=<number> --answer=added\|already\|cannot] [--try-again] [--apply]` | The daily look at the Add news tab, for every copy beside `--folder`: what is open and since when, companies asked for, pages of covered companies that are not on the copy's list, the added sources, the sites that could not be read. `--done` closes a request for a company with a fixed sentence; `--try-again` makes the unreadable sites due after the collector learned to read more. It prints what analysts typed, so its output stays on this computer |
+| `mail-lists.mjs --register=<file> [--apply]`, or `--status [--subjects]` | The e-mail lists of all copies, from one private register to the rules of zenith-mail ("E-mail lists" below). It needs no `--copy` |
 | `backup.mjs [--apply]` | Both databases as one checked pair, in the folder's `backups/<time>/`. A database answers nobody while it is exported: at night, one copy at a time |
 | `restore.mjs --pair=<time> [--apply]` | Puts one pair back, both databases or neither, and first saves what is there now. It refuses a mixed, changed or other copy's pair, holds the copy's news while it loads, deploys the build in `out/` at the end so that no running Worker keeps what it knew of the old databases, puts the watched companies in again while `EARNINGS` is on, and goes on when run again after a failure. When only that last list failed, run `earnings-watch.mjs --apply` instead: the restore is complete, and a second one would load the old pair again |
 | `code.mjs --label=computer\|phone` | A one-time sign-in code (below). The owner runs it, never a Claude session |
@@ -393,13 +394,18 @@ Cloudflare Email Routing hands it each mail; it stores the mail, whole but with 
 table `mails`) and then files it as one row of the source pool, from where `zenith-feed` hands it to the copies that follow that
 source. It has no public address, never replies, never forwards and never opens a link.
 
-- **What is filed**: only a mail to an address of the secret `MAIL_RULES` (`mail/src/rules.js` shows its form) whose sender
-  Cloudflare has proved (DMARC for the From address, or a DKIM signature) for a domain of that rule. Everything else is `kept` with
-  a `reason`: no rule or no proof of the sender, a signature that covers only the start of the text (`partly_signed`), a header that
-  can be read in two ways (`field_twice`, `broken_header`, `header_too_long`), a mail that came back (`bounce`), and a request to
-  confirm the subscription (`confirm`): read that one in `mails` and open its link yourself. Nobody is told of a kept mail, so look
-  there after a new list is added. Only the fixed forms of list servers are told from a notice; any other request is filed as a
-  story without its link, and its text with the link is in `mails` too.
+- **What is filed**: only a mail to an address with a row in the table `rules` (`mail/src/rules.js` shows its form;
+  `mail-lists.mjs` writes it, below) whose sender Cloudflare has proved (DMARC for the From address, or a DKIM signature) for a
+  domain of that rule. Everything else is `kept` with a `reason`: no rule (`no_rule`), a void one (`bad_rule`: it stops its own
+  address only) or no proof of the sender, a signature that covers only the start of the text (`partly_signed`), a header that can be read in two ways (`field_twice`, `broken_header`, `header_too_long`), a mail that came back (`bounce`), and a request to
+  confirm the subscription (`confirm`): read that one in `mails` and open its link yourself. Nobody is told of a kept mail, so ask
+  `mail-lists.mjs --status` after a new list is added. Of a body's list only the fixed forms of list servers are told from a notice;
+  any other request is filed as a story without its link, and its text with the link is in `mails` too.
+- **A company's own list** (`kind: "company"`) has more to pass (`mail/src/company.js`), because a vendor sends for many
+  companies and anybody can type an address into another company's form. The sender must be the company's own domain alone, or a
+  vendor's domain with the exact address in From or the exact List-Id (`company_sender`, `company_list`), and the subject must
+  begin with the company's full name, after the fixed prefix that the rule may name (`company_name`). What the text says is never a
+  proof. A digest for several is kept (`digest`), and so is every mail while the sender is not known yet (`no_check`).
 - **What the pool gets**: the subject as it came, but for `Re:` and `Fwd:` in front. The HTML version of the text, and below it the
   plain one when that has a word that the HTML lacks. The text comes without the words about leaving the list and their link (the rest
   of their line stays), without the address the mail came to, and with links to the rule's `link_hosts` only. No link that acts for
@@ -410,24 +416,37 @@ source. It has no public address, never replies, never forwards and never opens 
   grades one of several stories with one address or one title within 14 days, so each address ends in a mark of its mail
   (`#mail-...`), and a title that another mail has gets its day. A mail more than five days old on arrival is dated by its arrival,
   and its title says when it was sent.
-- **Nothing is lost**: when its database does not take a mail, the sender is told to try again. When the pool does not, or the rules
-  are missing or wrong, the mail waits and the cron judges it again. To have a kept mail judged again after a change of the rules,
-  set its `next_at` to a time that has passed; that works for 30 days, then raw mail and text go, and the row after 180. Of a mail
+- **Nothing is lost**: when its database does not take a mail, the sender is told to try again. When the pool does not, or the
+  rule is void, the mail waits and the cron judges it again. Kept mails to an address are judged again when `mail-lists.mjs` writes
+  its rule, or when you set their `next_at` to a time that has passed; that works for 30 days, then raw mail and text go, and the row after 180. Of a mail
   without a rule or a proved sender only the first 50,000 characters are kept.
 - **Before it goes live**: create the database and put its id into `mail/wrangler.toml` (it holds a placeholder), apply
-  `mail/migrations`, set `MAIL_RULES`, and only then point an address at it in Email Routing. Look at the `DKIM-Signature` fields of
+  `mail/migrations`, write the rules (`mail-lists.mjs`), deploy, and only then point an address at it in Email Routing. Look at the `DKIM-Signature` fields of
   the first real mail (`raw` in `mails`). With an `l=` tag the signature covers only the start of the text: every such mail is kept
   (`partly_signed`), so that list cannot be used. Its `h=` must name From, Subject, Date and Content-Type, and
   Content-Transfer-Encoding when the mail has one, else anybody can change them, and with the last two what the text reads as: do not
-  switch the list on without. Give every route a `match` on the form of the list's own subjects, not only on its List-Id, and check
+  switch the list on without. List-Id has to be in it too when a company's check rests on `list_id`. Give every route a `match` on the form of the list's own subjects, not only on its List-Id, and check
   whether the list's server answers commands sent by mail from the same signing domain: such an answer repeats a stranger's words
   and is signed as the list's own.
 - **On the copies' side**: a row of `sources.json` with `"adapter": "mail"`, the list's own page as `endpoint`, `"config": {}` and
-  `"headline_only": true`. `publish.mjs` then makes it a subscription and a source of the build, and never a row of the pool, which
-  would read that page. Its key, which `MAIL_RULES` must name, is the `source_key` in the copy's `out/subscriptions.json`, the same in
-  every copy that names the same page. Nobody polls such a source: it is not in the list of sources that are out nor
-  counted as late, and nothing tells when a list falls silent. Its first mail ever comes about 10 minutes later than the
-  others (`SEED_WAIT_MS`).
+  `"headline_only": true` or a `closed_site` (the website that must be on `never_open`, else the build stops). `publish.mjs` then
+  makes it a subscription and a source of the build, and never a row of the pool, which would read that page. The key is made from
+  the page, so it is the same in every copy that names the same page. Nobody polls such a source: it is not in the list of sources
+  that are out nor counted as late, and nothing tells when a list falls silent.
+- **The register**: one private JSON file outside every repo, with one entry for each company or list: whose it is, its page, its
+  address, its sender and the copies that should get it. The head of `scripts/copy/mail-lists.mjs` has every field. Two copies that
+  follow one company share one entry and one address. The script compares it with every copy's folder and with what the feed
+  delivers now, and stops, with nothing written, when two entries share an address, a key or a page, when a copy does not cover the
+  company, when a copy gets a list that the register does not give it, or when an address was another list's before. An entry that is
+  over stays, with `retired` and no copies.
+- **Adding a company**. `LISTS` stands for `node scripts/copy/mail-lists.mjs --register=<file> --folder=<zenith-ops>`:
+  1. Write its entry without `check`, with a new unguessable address. Run `LISTS`, read what it says, then `LISTS --apply`.
+  2. Run the routing command that `LISTS` printed for the new address before `--apply`. The script never does.
+  3. For each copy put the printed row into `sources.json` and the website into `never_open`, then `publish.mjs` as always. `LISTS`
+     then says that the copy gets it.
+  4. Sign the address up on the company's page. `LISTS --status` shows the request to confirm; its link is in `mails` (`body`).
+  5. When the first news is in, `LISTS --status --subjects` shows sender, List-Id and subject. Look at its signature (above),
+     write `check` (and `prefix`) into the entry, then `LISTS` and `LISTS --apply`: the mails kept so far are judged again.
 
 ### Alarms about Zenith itself (`ops/`)
 

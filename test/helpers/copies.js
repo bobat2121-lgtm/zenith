@@ -54,7 +54,8 @@ export function copyFolder(copy, { edit, sources = true, parent = tempDir(), nam
 export function writePool(copy, dir) {
   const { rows } = JSON.parse(readFileSync(join(dir, "sources.json"), "utf8"));
   mkdirSync(join(dir, "out"), { recursive: true });
-  const built = buildSources({ copy, rows, keyAccounts: keyAccountsOf(dir), start: START });
+  const { never_open: neverOpen } = JSON.parse(readFileSync(join(dir, "copy.json"), "utf8"));
+  const built = buildSources({ copy, rows, keyAccounts: keyAccountsOf(dir), start: START, neverOpen });
   writeFileSync(join(dir, "out", "pool-rows.json"), jsonText(built.poolRows));
   writeFileSync(join(dir, "out", "subscriptions.json"), jsonText(built.subscriptions));
   return built;

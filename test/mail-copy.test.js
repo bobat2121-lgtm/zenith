@@ -8,7 +8,7 @@ import { buildSources, writeSources } from "../scripts/copy/gen-sources.mjs";
 import { sourceKey } from "../scripts/copy/source-key.mjs";
 import { FAKE_TOKENS, REPO, START, builtCopy, copyDbs, copyFolder, dropTemp, editJson, loadBuilt, varsOf } from "./helpers/copies.js";
 import { TOKENS, binding, feedEnv, quiet, subscribe, tap } from "./helpers/feed.js";
-import { DAY, MINUTE, arrive, items, mailEnv, rulesText } from "./helpers/mail.js";
+import { DAY, MINUTE, arrive, items, mailEnv, setRule } from "./helpers/mail.js";
 
 after(dropTemp);
 const iso = (ms) => new Date(ms).toISOString();
@@ -36,7 +36,7 @@ test("a row with adapter mail: a subscription, a catalog entry and closed pages,
 test("gen-sources counts it and says that zenith-mail must know it", () => {
   const folder = copyFolder("a00", { sources: false }), lines = [];
   writeSources({ copy: "a00", folder, config: {}, sources: [...rowsOf(), AUX] }, { log: (l) => lines.push(l) }, { start: START });
-  assert.deepEqual([lines[0], lines[2]], ["a00: 12 sources for 2 covered names (12 new, 0 no longer listed)", "a00: 1 of them comes by e-mail: zenith-mail's rules must name its key"]);
+  assert.deepEqual([lines[0], lines[2]], ["a00: 12 sources for 2 covered names (12 new, 0 no longer listed)", "a00: 1 of them comes by e-mail: mail-lists.mjs says whether zenith-mail has its rule"]);
 });
 
 test("mails of one list under one subject all reach the grader, and the copy does not wait for a poll of the list", async () => {
@@ -50,7 +50,7 @@ test("mails of one list under one subject all reach the grader, and the copy doe
   subscribe(feed, "a00", keys[1], { ...old, lane: "covered_release" });
   const mail = mailEnv({ POOL: tap(feed.POOL) });
   for (const key of keys) {
-    mail.MAIL_RULES = rulesText({ routes: [{ source_key: key }] });
+    setRule(mail, { routes: [{ source_key: key }] });
     for (const day of [3, 2, 1]) {
       const at = now - day * DAY, r = await arrive(mail, { head: { Subject: "Daily TST harbor summary", Date: new Date(at).toUTCString() }, body: `Ships on day ${day}: ${day * 7}. https://www.example.org/daily` }, { now: at });
       assert.equal(r.state, "filed");
@@ -66,7 +66,7 @@ test("mails of one list under one subject all reach the grader, and the copy doe
   const PAGE = "https://www.example.org/notices", notices = [[keys[0], "TST crane collapses at pier 4", `${PAGE}?utm_source=mail&utm_campaign=c3`, 3], [keys[0], "TST gate stays shut today", `${PAGE}?utm_source=mail&utm_campaign=c2`, 2],
     [keys[0], "TST tug service resumes early", `${PAGE}?utm_source=mail&utm_campaign=c1`, 1], [keys[0], "TST dredging moves to night", PAGE, 1], [keys[0], "TST pilots change the channel", `${PAGE}/`, 1], [other, "TST ferry strike begins", PAGE, 2]];
   for (const [key, Subject, link, day] of notices) {
-    mail.MAIL_RULES = rulesText({ routes: [{ source_key: key }] });
+    setRule(mail, { routes: [{ source_key: key }] });
     const at = now - day * DAY, one = { head: { Subject, Date: new Date(at).toUTCString() }, body: `${Subject}. ${link}` };
     assert.deepEqual([(await arrive(mail, one, { now: at })).state, (await arrive(mail, one, { now: at })).state], ["filed", "known"], Subject);
   }

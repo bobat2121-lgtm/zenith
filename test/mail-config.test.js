@@ -24,7 +24,7 @@ test("no public address, one cron a minute, its own database and the pool's, and
 });
 
 test("nothing real in the public files: no source key, and only example addresses", () => {
-  for (const f of ["mail/wrangler.toml", "mail/migrations/0001_mail.sql", ...src.map((s) => `mail/src/${s}`)]) {
+  for (const f of ["mail/wrangler.toml", "mail/migrations/0001_mail.sql", "mail/migrations/0002_rules.sql", ...src.map((s) => `mail/src/${s}`)]) {
     const text = read(f);
     assert.doesNotMatch(text, /src_[0-9a-z]{6}/, f);
     for (const [, host] of text.matchAll(/[\w.-]+@([\w-]+(?:\.[\w-]+)+)/g)) assert.match(host, /^(?:[\w-]+\.)*example\.(?:com|org|net)$/, f);

@@ -4,10 +4,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { POOL_SQL, RAW_MAX, SQL, STRANGER_MAX, take } from "../mail/src/take.js";
-import { readRules } from "../mail/src/rules.js";
+import { readRule } from "../mail/src/rules.js";
 import { pull } from "../feed/src/pull.js";
 import { poolDb } from "./stubs/pool.js";
-import { FAIL, KEY, LIST, MINUTE, NOW, DAY, BRIDGE_KEY, PASS, RULE, arrive, items, mailEnv, mails, mailText, messageOf, rulesText, runTick } from "./helpers/mail.js";
+import { FAIL, KEY, LIST, MINUTE, NOW, DAY, BRIDGE_KEY, PASS, RULE, arrive, items, mailEnv, mails, mailText, messageOf, runTick, setRule } from "./helpers/mail.js";
 import { feedEnv, quiet, subscribe, tap, TOKENS, iso } from "./helpers/feed.js";
 
 const pool = (reply) => ({ prepare: () => ({ bind: () => ({ run: async () => reply(), first: async () => reply() }) }) });
@@ -29,7 +29,7 @@ test("a mail goes by its subject or its list to the first route that fits, and i
   const env = mailEnv();
   assert.equal((await arrive(env, { head: { Subject: "Planned BRIDGE work at TST" } })).source_key, BRIDGE_KEY);
   assert.equal((await arrive(env)).source_key, KEY);
-  env.MAIL_RULES = rulesText({ routes: [{ match: "tst-l.lists.example.org", source_key: BRIDGE_KEY }] });
+  setRule(env, { routes: [{ match: "tst-l.lists.example.org", source_key: BRIDGE_KEY }] });
   assert.equal((await arrive(env)).source_key, BRIDGE_KEY, "by the List-Id");
   const row = await arrive(env, { head: { "List-Id": null } });
   assert.deepEqual([row.state, row.reason, items(env).length], ["kept", "no_route", 3]);
@@ -140,9 +140,9 @@ test("mails under one subject have titles of their own, and a mail that is judge
 });
 
 test("an older mail that is judged after a newer one does not take its title", async () => {
-  const env = mailEnv({ MAIL_RULES: rulesText({ routes: [{ match: "nothing", source_key: KEY }] }) }), daily = (day) => arrive(env, { head: { Subject: "Daily TST harbor summary", Date: `${day} Mar 2026 08:00:00 +0000` }, body: `Ships on day ${day}.` }, { now: NOW + (day - 4) * DAY });
+  const env = mailEnv({ rule: { routes: [{ match: "nothing", source_key: KEY }] } }), daily = (day) => arrive(env, { head: { Subject: "Daily TST harbor summary", Date: `${day} Mar 2026 08:00:00 +0000` }, body: `Ships on day ${day}.` }, { now: NOW + (day - 4) * DAY });
   assert.equal((await daily(4)).reason, "no_route");
-  env.MAIL_RULES = rulesText();
+  setRule(env);
   assert.equal((await daily(5)).title, "Daily TST harbor summary");
   env.DB.exec(`UPDATE mails SET next_at = '${iso(NOW)}' WHERE id = 1`);
   await runTick(env, NOW + 2 * DAY);
@@ -199,7 +199,7 @@ test("a date far in the past, or none: the time of arrival, also when the cron f
   assert.deepEqual(items(env).map((i) => i.published), [iso(NOW), iso(NOW)]);
 });
 
-test("a mail from a stranger keeps the start of its raw form only, one that waits for rules all of it", async () => {
+test("a mail from a stranger keeps the start of its raw form only, one that waits for a rule put right all of it", async () => {
   const env = mailEnv(), big = { body: "x".repeat(200_000) };
   for (const [mail, opts] of [[big, { to: "other@mail.example.com" }], [{ ...big, auth: FAIL }, {}]]) {
     const row = await arrive(env, mail, opts);
@@ -209,7 +209,7 @@ test("a mail from a stranger keeps the start of its raw form only, one that wait
   assert.deepEqual([small.cut, small.raw.endsWith("open again.\r\n")], [0, true]);
   const accepted = await arrive(env, big);
   assert.deepEqual([accepted.state, accepted.cut, accepted.raw.length > 200_000], ["filed", 0, true]);
-  env.MAIL_RULES = "";
+  setRule(env, "{");
   assert.ok((await arrive(env, big)).raw.length > 200_000);
 });
 
@@ -259,33 +259,56 @@ test("its own database is down: the error reaches Cloudflare, which tells the se
   assert.deepEqual(env.POOL.log, []);
 });
 
-test("rules missing or wrong: every mail is kept, none is filed, and all are judged once they are right", async () => {
-  const env = mailEnv({ MAIL_RULES: undefined });
-  for (const text of [undefined, "", "{", "[]", rulesText({ to: "" })]) {
-    env.MAIL_RULES = text;
+test("a void rule stops its own address only: its mails are kept and judged once it is right", async () => {
+  const env = mailEnv(), other = "tst-other@mail.example.com", bad = ["", "{", "null", "[]", JSON.stringify({ ...RULE, from: [] })];
+  setRule(env, {}, other);
+  for (const text of bad) {
+    setRule(env, text);
     const row = await arrive(env);
-    assert.deepEqual([row.state, row.reason], ["kept", "rules"], String(text));
+    assert.deepEqual([row.state, row.reason, row.next_at], ["kept", "bad_rule", iso(NOW + 2 * MINUTE)], text);
+    assert.equal(row.lines.filter((l) => l.startsWith("mail rule void: ")).length, 1);
   }
+  assert.deepEqual(env.POOL.log, []);
+  assert.equal((await arrive(env, {}, { to: other })).state, "filed");
+  await runTick(env, NOW + 3 * MINUTE);
+  assert.deepEqual([mails(env).map((m) => m.tries), items(env).length], [[1, 1, 1, 1, 1, 0], 1]);
+  setRule(env);
   await runTick(env, NOW + 10 * MINUTE);
-  assert.deepEqual([env.POOL.log, mails(env).map((m) => m.tries)], [[], [0, 0, 0, 0, 0]]);
-  env.MAIL_RULES = rulesText();
-  await runTick(env, NOW + 11 * MINUTE);
-  assert.deepEqual([mails(env).map((m) => m.state), items(env).length], [Array(5).fill("filed"), 5]);
+  assert.deepEqual([mails(env).map((m) => m.state), items(env).length], [Array(6).fill("filed"), 6]);
 });
 
-test("rules are read strictly: anything that is not exactly a rule makes them void, and the complaint names no value", () => {
-  assert.equal(readRules(rulesText()).rules.size, 1);
+test("judging a mail costs one indexed read of the rules, with a thousand lists and more", async () => {
+  const env = mailEnv(), log = [];
+  for (let i = 0; i < 1500; i++) setRule(env, {}, `tst-${i}@mail.example.com`);
+  env.DB = tap(env.DB, { log });
+  assert.equal((await arrive(env, {}, { to: "tst-1499@mail.example.com" })).state, "filed");
+  assert.equal(log.filter((sql) => /\brules\b/.test(sql)).length, 1);
+  assert.match(JSON.stringify(env.DB.rows(`EXPLAIN QUERY PLAN ${SQL.rule}`, LIST)), /SEARCH rules USING PRIMARY KEY/);
+});
+
+test("before the table of rules is there, a mail waits and is not lost", async () => {
+  const env = mailEnv();
+  env.DB.exec("ALTER TABLE rules RENAME TO later");
+  assert.equal((await arrive(env)).state, "waiting");
+  env.DB.exec("ALTER TABLE later RENAME TO rules");
+  await runTick(env, NOW + 3 * MINUTE);
+  assert.equal(items(env).length, 1);
+});
+
+test("a rule is read strictly: anything that is not exactly one is void, and the complaint names no value", () => {
+  const read = (over, to = LIST) => readRule(to, JSON.stringify({ ...RULE, ...over }));
+  assert.equal(read().rule.to, LIST);
+  for (const to of ["Upper@example.com", "a@b@example.com", "nobody", ""]) assert.deepEqual(read({}, to), { problem: "address" });
   const route = (r) => ({ routes: [{ source_key: KEY, ...r }] }), notice = (n) => route({ notice: { ...RULE.routes[1].notice, ...n } });
-  const wrong = { "rule 1": [{ extra: 1 }], "rule 1 to": [{ to: "Upper@example.com" }, { to: "a@b@example.com" }, { to: 5 }, { to: "nobody" }],
-    "rule 1 from": [{ from: [] }, { from: "lists.example.org" }, { from: ["org"] }, { from: ["*.example.org"] }, { from: [null] }, { from: undefined }],
-    "rule 1 link_hosts": [{ link_hosts: ["https://www.example.org"] }, { link_hosts: undefined }],
-    "rule 1 fallback_url": [{ fallback_url: "http://www.example.org/" }, { fallback_url: "https://www.example.org/#x" }, { fallback_url: undefined }],
-    "rule 1 routes": [{ routes: [] }, { routes: undefined }], "rule 1 route 1": [route({ sourcekey: "x" }), { routes: [null] }],
-    "rule 1 route 1 source_key": [route({ source_key: "edgar_1" }), route({ source_key: undefined })], "rule 1 route 1 match": [route({ match: "(" }), route({ match: "" }), route({ match: null })],
-    "rule 1 route 1 notice pattern": [notice({ pattern: "TST" }), notice({ pattern: "(a)(b)" }), notice({ pattern: "(" })],
-    "rule 1 route 1 notice url": [notice({ url: "https://www.example.org/n" }), notice({ url: "https://{number}.example.org/" }), notice({ url: "http://www.example.org/{number}" })], "rule 1 route 1 notice": [route({ notice: null })] };
-  for (const [problem, list] of Object.entries(wrong)) for (const over of list) assert.deepEqual(readRules(rulesText(over)), { problem }, JSON.stringify(over));
-  assert.deepEqual(readRules(JSON.stringify([RULE, RULE])), { problem: "an address twice" });
+  const wrong = { rule: [{ extra: 1 }], id: [{ id: "" }, { id: 5 }, { id: undefined }], kind: [{ kind: "other" }, { kind: undefined }],
+    "from": [{ from: [] }, { from: "lists.example.org" }, { from: ["org"] }, { from: ["*.example.org"] }, { from: [null] }, { from: undefined }],
+    "link_hosts": [{ link_hosts: ["https://www.example.org"] }, { link_hosts: undefined }],
+    "fallback_url": [{ fallback_url: "http://www.example.org/" }, { fallback_url: "https://www.example.org/#x" }, { fallback_url: undefined }],
+    "routes": [{ routes: [] }, { routes: undefined }], "route 1": [route({ sourcekey: "x" }), { routes: [null] }],
+    "route 1 source_key": [route({ source_key: "edgar_1" }), route({ source_key: undefined })], "route 1 match": [route({ match: "(" }), route({ match: "" }), route({ match: null })],
+    "route 1 notice pattern": [notice({ pattern: "TST" }), notice({ pattern: "(a)(b)" }), notice({ pattern: "(" })],
+    "route 1 notice url": [notice({ url: "https://www.example.org/n" }), notice({ url: "https://{number}.example.org/" }), notice({ url: "http://www.example.org/{number}" })], "route 1 notice": [route({ notice: null })] };
+  for (const [problem, list] of Object.entries(wrong)) for (const over of list) assert.deepEqual(read(over), { problem }, JSON.stringify(over));
 });
 
 test("a mail that asks to confirm is kept, whole, for the operator, and a notice that looks like one is filed", async () => {
@@ -353,7 +376,7 @@ test("the pool is sent one INSERT into items and one SELECT of the same row, and
 test("log lines hold words and counts, never an address, a subject or a text", async () => {
   const env = mailEnv(), secret = { head: { Subject: "Hidden subject" }, body: "Hidden text" }, lines = [];
   lines.push(...(await arrive(env, secret)).lines, ...(await arrive(env, { ...secret, auth: FAIL })).lines);
-  lines.push(...(await arrive({ ...env, POOL: down() }, secret)).lines, ...(await arrive({ ...env, MAIL_RULES: '[{"to":"hidden@example.com"}]' }, secret)).lines, ...(await runTick(env, NOW + DAY)).lines);
+  lines.push(...(await arrive({ ...env, POOL: down() }, secret)).lines, ...(setRule(env, '{"id":"hidden@example.com"}'), await arrive(env, secret)).lines, ...(await runTick(env, NOW + DAY)).lines);
   assert.ok(lines.length >= 6);
   assert.deepEqual(lines[0], 'mail {"state":"filed","reason":null,"cut":false}');
   assert.doesNotMatch(lines.join("\n"), /hidden|@|example/i);

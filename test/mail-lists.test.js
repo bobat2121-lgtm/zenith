@@ -1,0 +1,236 @@
+// scripts/copy/mail-lists.mjs: the private register against two made-up copies, the feed's live subscriptions and zenith-mail's rules, behind
+// a stand-in for Wrangler; and the whole way of a mail, from the register to the two copies' own databases. Made up, no network.
+import test, { after } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
+import { main, seedSql } from "../scripts/copy/mail-lists.mjs";
+import { buildSources } from "../scripts/copy/gen-sources.mjs";
+import { sourceKey } from "../scripts/copy/source-key.mjs";
+import { readRule } from "../mail/src/rules.js";
+import { FAKE_TOKENS, REPO, START, builtCopy, copyDbs, copyFolder, dropTemp, editJson, loadBuilt, opsIn, tempDir, varsOf } from "./helpers/copies.js";
+import { TOKENS, addRow, binding, feedEnv, quiet, subscribe, tap } from "./helpers/feed.js";
+import { DAY, MINUTE, arrive, items, mailDb, runTick } from "./helpers/mail.js";
+
+after(dropTemp);
+const iso = (ms) => new Date(ms).toISOString(), NOW = Date.parse("2026-12-20T12:00:00.000Z"), VENDOR = "vendor.example.net";
+// a00 covers TST and TSX, a99 covers TST and TSO (test/fixtures/copies). The two others are followed by one copy each, TST by both.
+const company = (id, name, over = {}) => ({ id, kind: "company", names: [name], signup_page: `https://${VENDOR}/${id}`, page: `https://${VENDOR}/alerts?c=${id}`, address: `k7${id.toLowerCase()}q@mail.example.com`,
+  website: `${id.toLowerCase()}.example.org`, link_hosts: [`${id.toLowerCase()}.example.org`], fallback_url: `https://${id.toLowerCase()}.example.org/news`, check: { domains: [VENDOR], sender: `alerts@${VENDOR}` }, copies: [], ...over });
+const A = () => company("TSX", "Samplex Systems", { copies: ["a00"] }), B = () => company("TSO", "Orchard Robotics", { copies: ["a99"] }), BOTH = () => company("TST", "Testco Holdings", { copies: ["a00", "a99"] });
+const GRID = (over) => ({ id: "tst-grid", kind: "list", name: "Example Grid", signup_page: "https://grid.example.org/lists", address: "k7grid@mail.example.com", from: ["lists.example.org"], link_hosts: [], fallback_url: "https://grid.example.org/lists",
+  copies: ["a00"], routes: [{ match: "outage", page: "https://grid.example.org/lists/outage" }, { page: "https://grid.example.org/lists/all" }], ...over });
+const keyOf = (e) => sourceKey({ adapter: "mail", endpoint: e.page, config: {} });
+
+// The three databases behind Wrangler, and the copies' folders. edit: { a00(dir), a99(dir) }.
+function world({ entries = [A(), B(), BOTH()], edit = {}, feed = feedEnv() } = {}) {
+  const parent = tempDir("zenith-mail-test-"), ops = opsIn(parent), folders = Object.fromEntries(["a00", "a99"].map((c) => [c, copyFolder(c, { parent, edit: edit[c], sources: false })]));
+  const register = join(parent, "register.json"), DB = mailDb(), dbs = { "zenith-mail-db": DB, "zenith-feed-db": feed.DB, "news-pool-db": feed.POOL }, writes = [], lines = [];
+  const run = (args) => {
+    assert.deepEqual([args[0], args[1], args[3], args[4]], ["d1", "execute", "--remote", "--yes"]);
+    const db = dbs[args[2]];
+    if (args[5] === "--file") { const sql = readFileSync(args[6], "utf8"); writes.push([args[2], sql]); db.exec(sql); return { status: 0, stdout: "", stderr: "" }; }
+    assert.match(args[7], /^SELECT /, "a read changes nothing");
+    try { return { status: 0, stdout: JSON.stringify([{ results: db.rows(args[7]), success: true }]), stderr: "" }; } catch (e) { return { status: 1, stdout: "", stderr: String(e.message) }; }
+  };
+  const w = { feed, DB, ops, folders, register, writes, lines, now: NOW,
+    put: (list) => writeFileSync(register, JSON.stringify({ entries: list })),
+    say: (...argv) => { lines.length = 0; assert.equal(main([`--register=${register}`, `--folder=${ops}`, ...argv], { log: (l) => lines.push(l), run, now: () => w.now }), 0); return lines.join("\n"); },
+    rules: () => DB.rows("SELECT address, rule FROM rules ORDER BY address").map((r) => ({ ...r })) };
+  w.put(entries);
+  return w;
+}
+const stops = (w, want, ...argv) => { const before = JSON.stringify(w.rules()), n = w.writes.length; assert.throws(() => w.say(...(argv.length ? argv : ["--apply"])), want); assert.deepEqual([JSON.stringify(w.rules()), w.writes.length], [before, n], "nothing was written"); };
+const mailRow = (dir, row) => editJson(join(dir, "sources.json"), (s) => { s.rows.push(row); });
+const rowOf = (text, copy) => text.split("\n").filter((l) => l.startsWith(`for sources.json of ${copy}: `)).map((l) => JSON.parse(l.slice(l.indexOf("{"))));
+
+test("a dry run says who should get what, prints rows and routing commands, and changes nothing; --apply writes what is new or changed", () => {
+  const w = world(), dry = w.say();
+  assert.ok(dry.includes(`TSX (Samplex Systems): ${keyOf(A())}, rule new\n  should get it: a00; gets it: nobody\n  missing: a00 has no row for it\n  missing: never_open of a00 lacks tsx.example.org`), dry);
+  assert.match(dry, /should get it: a00, a99; gets it: nobody/);
+  assert.match(dry, /email routing rules create example\.com --name "TSX" --match-type literal --match-field to --match-value "k7tsxq@mail\.example\.com" --action-type worker --action-value zenith-mail$/m);
+  assert.match(dry, /3 rules to write, 0 to take away\. Nothing was written \(--apply\)$/);
+  assert.deepEqual([w.writes, w.rules(), rowOf(dry, "a00").map((r) => r.ticker), rowOf(dry, "a99").map((r) => r.ticker)], [[], [], ["TSX", "TST"], ["TSO", "TST"]]);
+  assert.deepEqual(rowOf(dry, "a00")[0], { name: "Samplex Systems, Inc.", entity: "samplex", ticker: "TSX", list: "covered", status: "public", lane: "covered_release", adapter: "mail", endpoint: A().page, config: {}, affects: [], role: null, terms: null, closed_site: "tsx.example.org" });
+  assert.match(w.say("--apply"), /3 rules to write, 0 to take away: done$/);
+  for (const r of w.rules()) assert.ok(readRule(r.address, r.rule).rule, r.rule);
+  assert.deepEqual(w.feed.POOL.rows("SELECT key, seeded_at FROM source_seeds ORDER BY key").map((r) => [r.key, r.seeded_at]), [A(), B(), BOTH()].map((e) => [keyOf(e), iso(NOW)]).sort());
+  const again = w.say("--apply");
+  assert.match(again, /0 rules to write/);
+  assert.doesNotMatch(again, /email routing/, "the address is no longer new");
+  assert.equal(w.writes.length, 2, "nothing new, nothing written");
+  w.put([{ ...A(), names: ["Samplex Systems", "Samplex"] }, B(), BOTH()]);
+  assert.match(w.say("--apply"), /TSX \(Samplex Systems\): src_\w+, rule changed[\s\S]*1 rule to write/);
+  assert.equal(w.writes.at(-1)[1].match(/INSERT INTO rules/g).length, 1, "only the one that changed");
+});
+
+test("kept mails to an address are judged again when its rule is written, and a source's first-poll record is never later than its first mail", async () => {
+  const waiting = { ...A(), check: undefined }, w = world({ entries: [waiting] }), key = keyOf(A());
+  addRow(w.feed, key, { first_seen: "2026-12-01T00:00:00.000Z" });
+  assert.match(w.say("--apply"), /no check yet: its mails are kept/);
+  assert.equal(w.feed.POOL.rows("SELECT seeded_at FROM source_seeds")[0].seeded_at, "2026-12-01T00:00:00.000Z");
+  const env = { DB: w.DB, POOL: tap(w.feed.POOL) }, mail = release("Samplex Systems Opens a Crane", NOW);
+  assert.equal((await arrive(env, mail, { to: A().address, now: NOW })).reason, "no_check");
+  w.put([A()]);
+  w.now = NOW + DAY;
+  w.say("--apply");
+  await runTick(env, NOW + DAY);
+  assert.deepEqual(w.DB.rows("SELECT state, source_key FROM mails").map((r) => ({ ...r })), [{ state: "filed", source_key: key }]);
+  assert.equal(seedSql(GRID(), iso(NOW)).length, 2);
+});
+
+test("it stops, and writes nothing, on every mistake that could lead a mail to a wrong copy", () => {
+  const w = world(), of = (...entries) => { w.put(entries); return w; };
+  stops(of(A(), { ...B(), address: A().address }), /share one address/);
+  stops(of(A(), { ...B(), page: A().page }), /share one page: each source/);
+  stops(of({ ...A(), page: `https://${VENDOR}/alerts#a` }, { ...B(), page: `https://${VENDOR}/alerts#b` }), /share one page \(what differs only behind #/);
+  stops(of({ ...A(), page: `https://${VENDOR}/a` }, { ...B(), page: `https://${VENDOR}/a/` }), /share one page \(/);
+  stops(of(A(), { ...A(), address: "k7new@mail.example.com", page: `https://${VENDOR}/other` }), /TSX \(Samplex Systems\) is there twice/);
+  stops(of(GRID(), { ...A(), page: "https://grid.example.org/lists/all" }), /share one page/);
+  stops(of({ ...A(), copies: ["a00", "a99"] }), /TSX \(Samplex Systems\) is for a99, which does not cover it/);
+  stops(of({ ...A(), copies: ["a55"] }), /for a55, and there is no such copy/);
+  stops(of({ ...A(), names: ["Alpha Widgets"] }), /a00 covers TSX under the name "Samplex Systems, Inc\."/);
+  // What two senders have in common.
+  stops(of({ ...A(), check: { own_domain: VENDOR } }, B()), /one sending domain, and it is the own_domain of one/);
+  stops(of({ ...A(), check: { own_domain: "prnewswire.com" } }), /nobody's own_domain/);
+  stops(of(A(), { ...B(), subject_without_name: true }), /has subject_without_name, and TSX .* may have the same sender/);
+  const list = (e, id) => ({ ...e, check: { domains: [VENDOR], list_id: id } });
+  stops(of(list(A(), "one.example.net"), list(B(), "one.example.net")), /have one list_id/);
+  stops(of({ ...A(), names: ["Samplex Systems", "Orchard"] }, B()), /"Orchard Robotics" of TSO .* begins with "Orchard" of TSX/);
+  w.put([{ ...list(A(), "a.example.net"), names: ["Samplex Systems", "Orchard"] }, list(B(), "b.example.net")]);
+  assert.match(w.say(), /2 rules to write/, "their own List-Ids tell them apart");
+  assert.deepEqual(w.writes, []);
+});
+
+test("an address is one list's for good: retired it stays in the register, and its rule goes away", () => {
+  const w = world();
+  w.say("--apply");
+  w.put([B(), BOTH()]);
+  stops(w, /has a rule of TSX for an address that the register does not have/);
+  w.put([{ ...B(), address: A().address }, BOTH()]);
+  stops(w, /the address of TSO \(Orchard Robotics\) was TSX's: a new list needs a new address/);
+  const over = { ...A(), copies: [], retired: "2026-12-19" };
+  w.put([over, B(), BOTH()]);
+  assert.match(w.say("--apply"), /0 rules to write, 1 to take away: done/);
+  assert.equal(w.rules().length, 2);
+  w.put([over, { ...B(), address: A().address }, BOTH()]);
+  stops(w, /share one address/);
+  w.put([over, { ...A(), address: "k7new@mail.example.com" }, B(), BOTH()]);
+  assert.match(w.say(), /TSX \(Samplex Systems\): src_\w+, rule new/, "the same company at a new address keeps its source");
+  w.put([{ ...over, id: "TSY" }, A(), B(), BOTH()]);
+  stops(w, /share one/);
+});
+
+test("a copy that has a mail source the register does not give it stops everything, in its list and live", () => {
+  const w = world(), [row] = rowOf(w.say(), "a00");
+  mailRow(w.folders.a99, { ...row });
+  stops(w, /a99 has a mail row for TSX \(Samplex Systems\), and the register does not give it to a99/);
+  editJson(join(w.folders.a99, "sources.json"), (s) => { s.rows.pop(); });
+  subscribe(w.feed, "a99", keyOf(A()));
+  stops(w, /a99 gets TSX \(Samplex Systems\) live, and the register does not give it to a99/);
+  w.feed.DB.exec("UPDATE subscriptions SET status = 'removed'");
+  mailRow(w.folders.a00, { ...row, endpoint: `${row.endpoint}&x=1` });
+  stops(w, /no entry has that page, spelled the same/);
+  editJson(join(w.folders.a00, "sources.json"), (s) => { s.rows.splice(-1, 1, { ...row, ticker: "TST", entity: "testco" }); });
+  stops(w, /a00 has the mail row of TSX \(Samplex Systems\) under another company or list/);
+  editJson(join(w.folders.a00, "sources.json"), (s) => { s.rows.splice(-1, 1, row); });
+  subscribe(w.feed, "a00", keyOf(A()), { status: "paused" });
+  assert.match(w.say(), /missing: a00 has paused it/);
+  w.feed.DB.exec("UPDATE subscriptions SET status = 'active' WHERE copy_id = 'a00'");
+  assert.match(w.say(), /should get it: a00; gets it: a00\n  missing: never_open of a00 lacks tsx\.example\.org\n/);
+  // Nobody's key in the register, but in a rule that is live.
+  w.DB.db.prepare("INSERT INTO rules VALUES ('k7tsxq@mail.example.com', ?, 'x')").run(JSON.stringify({ id: "TSX", source_key: "src_gone00000001" }));
+  subscribe(w.feed, "a99", "src_gone00000001");
+  stops(w, /a99 gets src_gone00000001 live/);
+});
+
+test("a list with several routes: a source each, and a route may have copies of its own", () => {
+  const w = world({ entries: [GRID()] }), dry = w.say();
+  assert.equal(dry.match(/tst-grid \(Example Grid\): src_/g).length, 2);
+  w.put([GRID({ routes: [{ ...GRID().routes[0], copies: ["a99"] }, GRID().routes[1]] })]);
+  assert.match(w.say("--apply"), /should get it: a99[\s\S]*should get it: a00/);
+  const { rule } = readRule(GRID().address, w.rules()[0].rule);
+  assert.deepEqual([rule.kind, rule.routes.length, rule.routes[1].subject], ["list", 2, null]);
+});
+
+test("the register is read strictly and only outside a repo; the script says no path", () => {
+  const w = world(), bad = [[{ kind: "x" }, /kind must be/], [{ adress: "x" }, /a field nobody reads: adress/], [{ id: "tsx" }, /its ticker or its SEC number/], [{ copies: "a00" }, /copies must be a list/], [{ copies: ["a00", "a00"] }, /copies must be a list/],
+    [{ page: "http://example.com" }, /page: the endpoint must be an https address/], [{ website: "https://a.example.org" }, /website must be a plain host/], [{ website: "co.uk" }, /website must be/], [{ names: undefined }, /makes no rule: names/], [{ address: "A@mail.example.com" }, /makes no rule: address/],
+    [{ check: { domains: [VENDOR] } }, /makes no rule: check needs sender or list_id/], [{ retired: "2026-12-01" }, /is retired, so copies must be empty/], [{ headline_only: false }, /headline_only/], [{ signup_page: "form" }, /signup_page/]];
+  for (const [over, want] of bad) { w.put([{ ...A(), ...over }]); stops(w, want); }
+  for (const text of ["{", "[]", '{"entries":{}}']) { writeFileSync(w.register, text); stops(w, /the register/); }
+  w.put([A()]);
+  const io = { log: () => {}, run: () => assert.fail("nothing may run") };
+  assert.throws(() => main([`--register=${join(REPO, "package.json")}`, `--folder=${w.ops}`], io), /inside a git work tree/);
+  for (const [argv, want] of [[[`--folder=${w.ops}`], /--register=<file> is required/], [[`--register=${w.register}`], /--folder=<dir> is required/], [[`--register=${w.register}`, `--folder=${w.ops}`, "--subjects"], /goes with --status/],
+    [[`--register=${w.register}`, `--folder=${w.ops}`, "--status", "--apply"], /only reads/], [[`--register=${w.register}x`, `--folder=${w.ops}`], /names no file/]]) assert.throws(() => main(argv, io), want);
+  assert.ok(!w.say().includes(basename(w.ops)));
+  w.DB.exec("DROP TABLE rules");
+  assert.throws(() => w.say(), /has no table of rules: apply mail\/migrations first/);
+  assert.match(execFileSync(process.execPath, ["-e", "import('./scripts/copy/mail-lists.mjs').then(() => console.log('loads'))"], { cwd: REPO, encoding: "utf8" }), /loads/);
+});
+
+// A company's release as its vendor sends it.
+const release = (Subject, at, { body = `${Subject}. The port of TST has a new crane.`, from = `alerts@${VENDOR}` } = {}) => ({ auth: `mx.cloudflare.net; dkim=pass header.d=${VENDOR} header.s=s1 header.b=abc123; dmarc=pass header.from=${VENDOR} policy.dmarc=none; spf=pass smtp.mailfrom=b@${VENDOR}`,
+  head: { From: `News <${from}>`, Subject, "List-Id": null, Date: new Date(at).toUTCString() }, body });
+
+test("--status: counts, reasons, names and ages; subjects only when asked; void rules and strangers named without an address", async () => {
+  const w = world(), env = { DB: w.DB, POOL: tap(w.feed.POOL) };
+  w.say("--apply");
+  await arrive(env, release("Samplex Systems Opens a Crane", NOW), { to: A().address, now: NOW - 3 * 60 * MINUTE });
+  await arrive(env, release("Hidden Subject", NOW), { to: A().address, now: NOW - 2 * DAY });
+  await arrive(env, release("Please confirm your subscription", NOW), { to: B().address, now: NOW - 30 * MINUTE });
+  await arrive(env, release("Hello", NOW), { to: "stranger@mail.example.com", now: NOW });
+  w.DB.exec(`UPDATE rules SET rule = '{"id":"TST"}' WHERE address = '${BOTH().address}'`);
+  const n = w.writes.length, text = w.say("--status");
+  assert.equal(text, ["TSX (Samplex Systems): 1 filed, the last 3 h ago", "  kept, company_name: 1, 2 days old", "TSO (Orchard Robotics): nothing filed yet", "  sign-up to confirm: 1, 30 min old",
+    "VOID: the rule of TST (Testco Holdings): kind", "TST (Testco Holdings): nothing filed yet", "to no address of the register: nothing filed yet", "  kept, no_rule: 1, 0 min old"].join("\n"));
+  assert.match(w.say("--status", "--subjects"), /mail 2, 2 days old, company_name: Hidden Subject\n      from News <alerts@vendor\.example\.net>; list none; spf=pass dkim=pass/);
+  assert.equal(w.writes.length, n);
+});
+
+test("closed_site: the build stops while never_open lacks the company's website", () => {
+  const rows = JSON.parse(readFileSync(join(REPO, "test", "fixtures", "copies", "a00", "sources.json"), "utf8")).rows, [row] = rowOf(world().say(), "a00");
+  const build = (r, neverOpen) => buildSources({ copy: "a00", rows: [...rows, r], start: START, neverOpen });
+  for (const list of [undefined, [], ["other.example.org"], ["x.tsx.example.org"]]) assert.throws(() => build(row, list), /needs tsx\.example\.org closed: put it on never_open/);
+  for (const list of [["tsx.example.org"], ["example.org"]]) assert.equal(build(row, list).catalog["covered.json"].sources[sourceKey(row)], "TSX");
+  assert.deepEqual([build(row, ["example.org"]).noOpen.sources, build({ ...row, headline_only: true }, ["example.org"]).noOpen.sources], [[], [sourceKey(row)]]);
+  assert.throws(() => build({ ...row, closed_site: undefined }, []), /needs headline_only: true or closed_site/);
+  assert.throws(() => build({ ...row, closed_site: "https://tsx.example.org" }, []), /closed_site must be a plain host/);
+});
+
+test("end to end, two copies: each company's mail reaches the copies that follow it within its next look, and never another", async () => {
+  const parent = tempDir("zenith-mail-e2e-"), first = world().say(), copies = {}, feed = feedEnv(), now = Date.now();
+  for (const copy of ["a00", "a99"]) {
+    const b = await builtCopy(copy, { parent, edit: (dir) => { editJson(join(dir, "copy.json"), (c) => { c.never_open = ["example.org"]; }); for (const r of rowOf(first, copy)) mailRow(dir, r); } });
+    for (const s of JSON.parse(readFileSync(join(b.folder, "out", "subscriptions.json"), "utf8"))) subscribe(feed, copy, s.source_key, { lane: s.lane, start_at: iso(now - 14 * DAY), subscribed_at: iso(now - DAY) });
+    copies[copy] = { ...(await loadBuilt(b.dir)), dbs: copyDbs(copy), dir: b.dir };
+  }
+  // The register goes in through the script, against these very folders.
+  const w = world({ feed });
+  w.now = now - MINUTE;
+  for (const copy of ["a00", "a99"]) for (const r of rowOf(first, copy)) { mailRow(w.folders[copy], r); editJson(join(w.folders[copy], "copy.json"), (c) => { c.never_open = ["example.org"]; }); }
+  assert.doesNotMatch(w.say("--apply"), /missing/);
+  const env = { DB: w.DB, POOL: tap(feed.POOL) }, send = async (Subject, to, over) => { const r = await arrive(env, release(Subject, now, over), { to: to.address, now }); return r.reason ?? r.state; };
+  assert.deepEqual([await send("Samplex Systems Opens a Crane", A()), await send("Orchard Robotics Opens a Barn", B()), await send("Testco Holdings Opens a Port", BOTH())], ["filed", "filed", "filed"]);
+  const wrong = [await send("Orchard Robotics Shuts a Barn", A()), await send("Orchard Robotics Signs a Deal With Samplex Systems", A()), await send("Orchard Robotics Signs a Deal", A(), { body: "Samplex Systems and Orchard Robotics signed." }),
+    await send("Samplex Tools Opens a Mill", A()), await send("Your alerts: Samplex Systems, Orchard Robotics", A()), await send("Samplex Systems Shuts a Crane", B())];
+  assert.deepEqual([wrong, items(env).length], [Array(6).fill("company_name"), 3]);
+  const real = globalThis.fetch;
+  globalThis.fetch = async () => new Response("", { status: 404 });
+  try {
+    await quiet(async () => {
+      for (const [copy, { worker, dbs, dir }] of Object.entries(copies)) {
+        const waits = [], vars = varsOf(dir), e = { ...vars, ...FAKE_TOKENS, ...dbs, FEED: binding(feed, copy), FEED_TOKEN: TOKENS[copy] };
+        await worker.scheduled({ cron: "* * * * *", scheduledTime: Math.floor(now / (5 * MINUTE)) * 5 * MINUTE + Number(vars.TICK_OFFSET_MIN) * MINUTE }, e, { waitUntil: (p) => waits.push(p), passThroughOnException() {} });
+        while (waits.length) await waits.shift();
+      }
+    });
+  } finally { globalThis.fetch = real; }
+  const got = (copy) => copies[copy].dbs.DB.rows("SELECT ticker, title FROM items ORDER BY ticker").map((r) => [r.ticker, r.title]);
+  assert.deepEqual(got("a00"), [["TST", "Testco Holdings Opens a Port"], ["TSX", "Samplex Systems Opens a Crane"]]);
+  assert.deepEqual(got("a99"), [["TSO", "Orchard Robotics Opens a Barn"], ["TST", "Testco Holdings Opens a Port"]]);
+  for (const [copy, other] of [["a00", "Orchard"], ["a99", "Samplex"]]) for (const db of Object.values(copies[copy].dbs)) for (const { name } of db.rows("SELECT name FROM sqlite_master WHERE type = 'table'")) assert.ok(!JSON.stringify(db.rows(`SELECT * FROM "${name}"`)).includes(`${other} `), `${copy} ${name}`);
+  assert.ok(existsSync(w.register));
+});

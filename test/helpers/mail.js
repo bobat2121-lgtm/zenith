@@ -8,17 +8,25 @@ import { take, tick } from "../../mail/src/take.js";
 
 export const NOW = Date.parse("2026-03-04T15:00:00.000Z"), MINUTE = 60_000, DAY = 86_400_000;
 export const LIST = "tst-list@mail.example.com", KEY = "src_mail00000001", BRIDGE_KEY = "src_mail00000002";
-export const RULE = Object.freeze({ to: LIST, from: ["lists.example.org"], routes: [
+export const RULE = Object.freeze({ id: "tst-lists", kind: "list", from: ["lists.example.org"], routes: [
   { match: "bridge", source_key: BRIDGE_KEY }, { source_key: KEY, notice: { pattern: "Bulletin (\\d{4}-\\d{1,4})", url: "https://www.example.org/bulletins/{number}" } }],
 link_hosts: ["www.example.org"], fallback_url: "https://www.example.org/lists" });
-export const rulesText = (over = {}) => JSON.stringify([{ ...RULE, ...over }]);
 
 export function mailDb() {
   const d1 = new FakeD1(), dir = new URL("../../mail/migrations/", import.meta.url);
   for (const f of readdirSync(dir).sort()) d1.exec(readFileSync(new URL(f, dir), "utf8"));
   return d1;
 }
-export const mailEnv = (over = {}) => ({ DB: mailDb(), POOL: tap(poolDb()), MAIL_RULES: rulesText(), ...over });
+// The rule of an address: RULE with other fields, a text as it is, or null for none.
+export function setRule(env, over = {}, address = LIST) {
+  env.DB.db.prepare("DELETE FROM rules WHERE address = ?").run(address);
+  if (over !== null) env.DB.db.prepare("INSERT INTO rules (address, rule, updated_at) VALUES (?, ?, '2026-01-01T00:00:00.000Z')").run(address, typeof over === "string" ? over : JSON.stringify({ ...RULE, ...over }));
+}
+export function mailEnv({ rule = {}, ...over } = {}) {
+  const env = { DB: mailDb(), POOL: tap(poolDb()), ...over };
+  if (env.DB.db) setRule(env, rule);
+  return env;
+}
 
 // Cloudflare's field, as it stands on top of a mail.
 export const PASS = "mx.cloudflare.net; dkim=pass header.d=lists.example.org header.s=s1 header.b=abc123; dmarc=pass header.from=lists.example.org policy.dmarc=none; spf=pass (mx.cloudflare.net: domain of bounce@lists.example.org designates 192.0.2.1 as permitted sender) smtp.mailfrom=bounce@lists.example.org";
