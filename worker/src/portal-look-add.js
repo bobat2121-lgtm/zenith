@@ -61,8 +61,9 @@ const chip = ({ href = null, host, title }) => {
 export const sentMessage = ({ article, words, more, grade, find }) => html`<div class="sent" role="group" aria-label="Your message">${article ? chip(article) : ""}${words ? html`<p>${words}</p>` : ""}${more}
 <p class="mg">${grade ? html`<span class="z-${grade.zone.band}"><b>${grade.v}</b> ${grade.zone.label}</span>` : html`<span>No grade</span>`}${find === null ? "" : html`<span>${find ? "Find more like this" : "Only this one"}</span>`}</p></div>`;
 
-// One earlier message: { href, z, you (a number, or null), zone, status, me (it needs the reader), title, detail, day, here }.
-const row = (r) => html`<li${r.here ? html` class="here"` : ""}><a href="${r.href}"${r.here ? html` aria-current="true"` : ""}><span class="gr">${r.status ? html`<span class="st${r.me ? " me" : ""}">${r.status}</span>` : html`<b class="z${r.zone ? ` z-${r.zone.band}` : ""}">${r.z ?? "·"}</b><b>${r.you ?? "·"}</b>`}</span><span class="t">${r.title}${r.detail ? html`<small>${r.detail}</small>` : ""}</span><span class="day">${r.day}</span></a></li>`;
+// One earlier message: { href, z, you (a number, or null), zone, status, me (it needs the reader), title, detail, day, here, fold }.
+// here: its talk is open. Its card then leads to the page without it (fold), and with ADD_JS it folds and unfolds the talk in place.
+const row = (r) => html`<li${r.here ? html` class="here"` : ""}><a href="${r.here ? r.fold : r.href}"${r.here ? html` aria-current="true" aria-expanded="true" data-other="${r.href}"` : ""}><span class="gr">${r.status ? html`<span class="st${r.me ? " me" : ""}">${r.status}</span>` : html`<b class="z${r.zone ? ` z-${r.zone.band}` : ""}">${r.z ?? "·"}</b><b>${r.you ?? "·"}</b>`}</span><span class="t">${r.title}${r.detail ? html`<small>${r.detail}</small>` : ""}</span><span class="day">${r.day}${r.here ? DOWN : ""}</span></a></li>`;
 const needsLine = ({ href, what, title }, head) => html`<a href="${href}">${head}<span>${what}: ${title}</span></a>`;
 function needsBar(list) {
   if (!list.length) return "";
@@ -109,10 +110,10 @@ html:has(.ask){--kb:0px;scroll-padding:128px 0 calc(var(--dock) + 84px)}main:has
 /* the two grades, .gr in the heading and in every row: an unseen "Claude" and "100" hold both columns open, so they stand under each other and apart at any text size */
 .past .gr{flex:none;display:grid;grid-template-columns:max-content max-content;align-items:baseline}.past .gr::before,.past .gr::after{grid-row:1;align-self:start;height:0;overflow:hidden;visibility:hidden}.past .gr::before{content:"Claude";grid-column:1;padding-right:1.5em;font:400 12px/1.3 var(--f-ui)}.past .gr::after{content:"100";grid-column:2;font:640 19px/1 var(--f-head);letter-spacing:-.03em;font-variant-numeric:tabular-nums lining-nums}
 .past .gr>*{grid-row:1;white-space:nowrap}.past .gr>:first-child{grid-column:1}.past .gr>:last-child{grid-column:2}.past .hd{padding:6px 8px 5px;font-size:12px;line-height:1.3;color:var(--text3)}
-.past ol{display:flex;flex-direction:column-reverse;list-style:none;margin:0;padding:0}.past li{margin:0;border-top:1px solid var(--line)}.past li.here,.past:not(:has(li:not(.here))){display:none}
+.past ol{display:flex;flex-direction:column-reverse;list-style:none;margin:0;padding:0}.past li{margin:0;border-top:1px solid var(--line)}.past li.here{order:-1}.ask:has(.past .here) .talk{border-top:0}
 .past a{position:relative;display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline;min-height:46px;padding:11px 8px;font-size:14.5px;line-height:1.36;text-decoration:none}
 .past b{font:640 19px/1 var(--f-head);letter-spacing:-.03em;font-variant-numeric:tabular-nums lining-nums}.past .z{color:var(--zc,var(--text3))}.past .gr>.st{grid-column:1/-1;width:0;min-width:100%;white-space:normal;font-size:12.5px;font-weight:600;color:var(--text2)}.past .st.me{color:var(--red-text)}
-.past .t{flex:1 1 8em;min-width:0;color:var(--body);text-wrap:pretty;overflow-wrap:anywhere}.past .t small{display:block}.past a:hover .t{color:var(--text)}.past .day{margin-left:auto;font-size:12.5px;color:var(--text3);white-space:nowrap}
+.past .t{flex:1 1 8em;min-width:0;color:var(--body);text-wrap:pretty;overflow-wrap:anywhere}.past .t small{display:block}.past a:hover .t{color:var(--text)}.past .day{margin-left:auto;font-size:12.5px;color:var(--text3);white-space:nowrap}.past .day svg{display:none;margin-left:8px}.past .here .day svg{display:inline;transform:rotate(180deg)}.past .here .t{font-weight:600;color:var(--text)}.past .here .t small{font-weight:400}
 
 /* one message and its answer: a small flat dot before each part of the answer */
 .talk{padding:0 0 14px;border-top:1px solid var(--line)}.past~.talk,.talk:first-child{border-top:0}.talk>.day{margin:12px 0 10px;font-size:12.5px;text-align:center;color:var(--text3)}.talk>:not(.day,.sent){margin-left:var(--in)}
@@ -179,7 +180,7 @@ main:has(.ask){display:block;padding-bottom:0}.ask{--in:34px;display:grid;grid-t
 .ask>*{grid-column:1}.needs{top:78px;margin:0 0 8px}.ask .side{display:block;grid-column:2;grid-row:1/span 9;align-self:start;position:sticky;top:0;z-index:6;margin-top:-64px;max-height:100vh;overflow-y:auto;scrollbar-width:none;padding:0 0 20px}.ask .side::-webkit-scrollbar{display:none}
 .talk,.ask>.ans{align-self:end}.talk{border:0}.talk>.day{margin:8px 0 12px}.ans>b{font-size:19px}.ans p{font-size:15px}.ans::before{top:9px}.lines>li{grid-template-columns:92px minmax(0,1fr)}.lines .btns details[open]>form{margin-left:0}.lines .w{font-size:15px}.talk .btns{gap:0 26px}.sent{max-width:520px}
 .box:first-child{grid-row:2}.box{align-self:end;bottom:18px;margin-bottom:18px;padding:8px 10px 10px;box-shadow:inset 0 0 0 1px var(--line2),0 -10px 14px 2px var(--bg),0 22px 0 4px var(--bg)}.box:focus-within{box-shadow:inset 0 0 0 1px var(--under),0 -10px 14px 2px var(--bg),0 22px 0 4px var(--bg)}.box .grade{margin:0 8px}.box .fine{text-wrap:wrap}
-.past:not(:has(li:not(.here))){display:block}.past{padding:6px 8px 4px;border-radius:12px;background:var(--card);box-shadow:inset 0 0 0 1px var(--line)}.past ol{flex-direction:column}.past li.here{display:block}.past a:hover{background:var(--hover)}.past .here .t{font-weight:600;color:var(--text)}.past .here .t small{font-weight:400}.past .here a::before{content:"";position:absolute;left:-8px;top:11px;width:3px;height:19px;background:var(--red)}
+.past{padding:6px 8px 4px;border-radius:12px;background:var(--card);box-shadow:inset 0 0 0 1px var(--line)}.past ol{flex-direction:column}.past li.here{order:0}.past a:hover{background:var(--hover)}.past .here a::before{content:"";position:absolute;left:-8px;top:11px;width:3px;height:19px;background:var(--red)}
 .co,.co[open]{margin-top:10px}.js .co:not([open]){display:block}.co:not([open])>summary{width:fit-content;border-radius:10px;background:var(--card)}.co>summary:hover{color:var(--text)}.sources{margin-top:20px}
 .first.ask{display:block;min-height:0;padding:0}.first .side{position:static;max-width:680px;margin:0 auto;padding:0}.first .box{position:relative;bottom:auto;max-width:680px;margin:24px auto 0;box-shadow:inset 0 0 0 1px var(--line2)}.eg{max-width:680px;margin:0 auto;padding:22px 0 0}
 .alerts .btns,.alerts>p,.alerts>.meta{margin-left:22px;margin-right:22px}}
@@ -398,6 +399,20 @@ export const ADD_JS = String.raw`
   });
   wide.addEventListener("change", function () { used(ready() || Boolean(words.value.trim())); });
 
+  // The card of the open message folds its talk up and, pressed again, unfolds it. Nothing is loaded, so what was typed stays.
+  var card = D.querySelector(".past .here a"), open = D.querySelector(".talk");
+  if (card && open) card.addEventListener("click", function (e) {
+    if (e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    e.preventDefault();
+    var fold = !open.hidden, to = card.href;
+    open.hidden = fold; card.parentNode.classList.toggle("here", !fold); card.setAttribute("aria-expanded", String(!fold));
+    if (fold) card.removeAttribute("aria-current"); else card.setAttribute("aria-current", "true");
+    card.href = card.dataset.other; card.dataset.other = to;
+    window.history.replaceState(window.history.state, "", to);
+    card.scrollIntoView({ block: fold || wide.matches ? "nearest" : "start" });
+    low = bottom() < 60;
+  });
+
   // The foot of the talk stays where it is while the box grows, for a reader who is there.
   window.addEventListener("scroll", function () { low = bottom() < 60; }, { passive: true });
   var tall = 0; // the box's height, so that its first report, which is no change, moves nothing
@@ -426,7 +441,7 @@ export const ADD_JS = String.raw`
     var talk = D.querySelector(".talk"), bad = err.textContent;
     down();
     if (talk && !bad) {
-      var top = talk.getBoundingClientRect().top, needs = D.querySelector(".needs"), head = needs ? needs.getBoundingClientRect().bottom : wide.matches ? 68 : 62;
+      var top = (!wide.matches && card ? card : talk).getBoundingClientRect().top, needs = D.querySelector(".needs"), head = needs ? needs.getBoundingClientRect().bottom : wide.matches ? 68 : 62;
       if (top < head) window.scrollBy(0, top - head);
     }
     low = bottom() < 60;

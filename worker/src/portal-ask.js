@@ -468,7 +468,7 @@ function lookRow(r, now, open, idle = null) {
   const [status, detail, me] = rowWords(r, now, idle), at = standing(r), sent = sentWhen(r, now), graded = isNum(r.score) && (at === "graded" || at === "waiting");
   const word = (at === "graded" || at === "waiting") && (graded || isNum(r.want_score)) ? null : at === "waiting" ? "Pending" : status;
   return { href: here(r.id), z: graded ? r.score : null, zone: graded ? zoneFor(Number(r.score)) : null, you: isNum(r.want_score) ? r.want_score : null, status: word, me,
-    title: titleOf(r), detail: me || (at === "graded" && graded) ? "" : detail.replace(sent, "").trim(), day: shortDay(Date.parse(r.created_at), now), here: r.id === open };
+    title: titleOf(r), detail: me || (at === "graded" && graded) ? "" : detail.replace(sent, "").trim(), day: shortDay(Date.parse(r.created_at), now), here: r.id === open, fold: PATH };
 }
 function lookView({ vctx, cur, param, needsYou, recent, mine, find }) {
   const { env, now } = vctx, form = vctx.form ?? null, copy = String(env?.COPY_ID ?? "").trim(), reads = textsOn(env);
