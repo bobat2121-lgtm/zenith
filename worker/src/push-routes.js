@@ -53,6 +53,10 @@ export const pushDefaultsOf = (env) => (opsOn(env) ? OPS_PUSH_DEFAULTS : PUSH_DE
 // ask_done: a request of the Add news tab has its answer (ask-done.js). No choice of its own: it goes to every device that has
 // one of CATEGORIES on.
 export const ASK_DONE = "ask_done";
+// grader_silent: grading has stopped, or is back (grader-silent.js, switch GRADER_SILENT). To the same devices as ask_done.
+export const GRADER_SILENT = "grader_silent";
+// That grading stopped, its tries and that it is back are one notification (grader-silent.js: 100 numbers for each stop).
+export const silentTopic = (id) => `grading${Math.floor(Number(id) / 100)}`;
 export const categoryOf = (key) => CATEGORIES.find((c) => c.key === key) || null;
 
 // prefsOf(rows, env) -> { <pref>: 0|1 } from push_prefs rows, the defaults filling what is missing.

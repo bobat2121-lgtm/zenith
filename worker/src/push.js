@@ -14,7 +14,8 @@
 //               once. 404/410 revoke the device; 429, 5xx and timeouts retry at +1, +5 minutes (3 attempts).
 //   tests       queued test notifications, each to its own person's devices.
 // A sixth choice, ops_alarm, has no feed and no candidates: ops-alert.js writes its rows and sends them (scope ops), and a
-// tick's own sweep sends one it meets first. It exists only while OPS_TOKEN is set.
+// tick's own sweep sends one it meets first. It exists only while OPS_TOKEN is set. grader-silent.js does the same with
+// grader_silent, which is no choice: it goes to every device with any of the four on, as ask_done does.
 // Callable from the cron's full and minute ticks (index.js ARRIVALS and GRADED hooks: right after each ingest, scope
 // coverage or aux, and once more at the end of the tick, scope all) and from the grade-submit requests (GRADED, scope
 // coverage-graded or aux-graded, through ctx.waitUntil), every minute and at once:
@@ -29,7 +30,7 @@
 // grade never sends "New" for an item that was already on Latest.
 // Logs (written by the caller) carry counts only (and the push service's reason codes, counts.reasons): never an item,
 // a title, an endpoint, a key or a JWT.
-import { pushOn, allowedEndpoint, PUSH_SUBS_PER_ACTOR, OPS_ALARM, ASK_DONE } from "./push-routes.js";
+import { pushOn, allowedEndpoint, PUSH_SUBS_PER_ACTOR, OPS_ALARM, ASK_DONE, GRADER_SILENT, silentTopic } from "./push-routes.js";
 import { sendPush, vapidKeysMatch, validSubject } from "./webpush.js";
 import { feedQuery } from "./portal-feed.js";
 import {
@@ -121,9 +122,9 @@ export const SQL = {
     ON CONFLICT (universe_id, category, item_id) DO NOTHING`,
   due: `SELECT id, category, item_id, story_ids, payload, payload_score, attempts, created_at FROM push_alerts
     WHERE status IN ('pending','partial') AND next_at <= ?1 AND created_at >= ?2 ORDER BY next_at, id LIMIT ${DUE_LIMIT}`,
-  // Scope ops: the alarms about Zenith itself and nothing else.
+  // Scope ops: the alarms about Zenith itself, and that grading stopped or is back, and nothing else.
   dueOps: `SELECT id, category, item_id, story_ids, payload, payload_score, attempts, created_at FROM push_alerts
-    WHERE status IN ('pending','partial') AND next_at <= ?1 AND created_at >= ?2 AND category = '${OPS_ALARM}' ORDER BY next_at, id LIMIT ${DUE_LIMIT}`,
+    WHERE status IN ('pending','partial') AND next_at <= ?1 AND created_at >= ?2 AND category IN ('${OPS_ALARM}', '${GRADER_SILENT}') ORDER BY next_at, id LIMIT ${DUE_LIMIT}`,
   lease: "UPDATE push_alerts SET lease = ?1, next_at = ?2 WHERE id = ?3 AND status IN ('pending','partial') AND next_at <= ?4",
   renew: "UPDATE push_alerts SET next_at = ?1 WHERE id = ?2 AND lease = ?3",
   // Alerts decided before ?1 and still not finished are never sent: 'sent' when a device already got them, else 'stale'.
@@ -365,7 +366,7 @@ async function sendDue(env, devices, { fetchImpl, counts, clock, sendCap, over, 
       if (hit && hit.status === "pending") { await run(env, SQL.free, iso(clock()), a.id, lease); counts.deferred++; continue; }
       if (hit) { await run(env, SQL.fold, hit.id, a.id, lease); counts.folded++; continue; }
     }
-    const targets = devices.filter((d) => (a.category === ASK_DONE ? CATEGORIES.some((c) => d.prefs[c.key] === 1) : d.prefs[a.category] === 1) && String(d.created_at) <= String(a.created_at));
+    const targets = devices.filter((d) => (a.category === ASK_DONE || a.category === GRADER_SILENT ? CATEGORIES.some((c) => d.prefs[c.key] === 1) : d.prefs[a.category] === 1) && String(d.created_at) <= String(a.created_at));
     const missing = targets.map((d) => d.id).filter((id) => !subCache.has(id));
     if (missing.length) {
       for (const id of missing) subCache.set(id, null);
@@ -400,7 +401,7 @@ async function sendDue(env, devices, { fetchImpl, counts, clock, sendCap, over, 
       }
       budget--;
       const payload = JSON.parse((d.prefs[SHOW_SCORE] === 1 && a.payload_score) || a.payload);
-      const status = await sendOne(env, sub, payload, { fetchImpl, now: clock(), topic: a.category === OPS_ALARM ? opsTopic(a.item_id) : a.category === ASK_DONE ? `ask${Number(a.item_id)}` : topicOf(a.category, a.item_id), counts });
+      const status = await sendOne(env, sub, payload, { fetchImpl, now: clock(), topic: a.category === OPS_ALARM ? opsTopic(a.item_id) : a.category === GRADER_SILENT ? silentTopic(a.item_id) : a.category === ASK_DONE ? `ask${Number(a.item_id)}` : topicOf(a.category, a.item_id), counts });
       await run(env, SQL.sent, status, iso(clock()), a.id, d.id);
       day.set(d.id, (day.get(d.id) || 0) + 1);
     }

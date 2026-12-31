@@ -327,6 +327,17 @@ test("LW-3: the portal: one compact row at the top of Latest with the counts, op
   assert.equal(noNonce(fy), noNonce(mainOf((await send({ ...env, WIDE_COLLAPSE: "off" }, "/p/coverage", { cookie })).text)));
 }));
 
+test("LW-3: while grading has stopped, the row says whose count its own is", () => frozen(async () => {
+  const { env, g } = seed();
+  env.DB.db.prepare("INSERT INTO incidents (key, opened_at, detail) VALUES ('grader_silent', ?, '{}')").run(ago(HOUR));
+  const cookie = await sessionCookie(env, NOW), facts = async (over) => /in 24 hours<\/a><span>([^<]*)<\/span>/.exec((await send({ ...env, ...over }, "/p/coverage?mode=latest", { cookie })).text)?.[1];
+  assert.equal(await facts(), "3 low relevance · 1 awaiting grade", "the switch off");
+  assert.equal(await facts({ GRADER_SILENT: "on" }), "3 low relevance · 1 waiting in the wide net");
+  for (const id of g.coverage) if (env.DB.rows("SELECT grade_id FROM items WHERE id = ?", id)[0].grade_id === null) covGrade(env, id, { score: 20 });
+  assert.equal(await facts(), "4 low relevance · 0 awaiting grade");
+  assert.equal(await facts({ GRADER_SILENT: "on" }), "4 low relevance · none waiting in the wide net");
+}));
+
 test("LW-4: Auxiliary behaves the same", () => frozen(async () => {
   const { env, a, g } = seed();
   const all = await getJson(env, `${LATEST.aux}&limit=200`);

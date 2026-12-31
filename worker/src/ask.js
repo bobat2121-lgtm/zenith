@@ -358,11 +358,13 @@ export async function openPage(env, link, said, deps) {
   const its = deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {};
   // Each address on the way is asked for too. One that cannot be looked up is not opened.
   let closed = false;
-  const leaves = async (host, url) => ofTranscripts(host) || (closed = await unopened(env, url).catch(() => true));
+  const closedUrl = async (url) => (closed = await unopened(env, url).catch(() => true));
+  const leaves = async (host, url) => await closedUrl(url) || ofTranscripts(host);
   let r = await safeFetch(httpsOf(link), { closed: leaves, ...(deps.pdf ? { pdf: true } : {}), ...its });
   if (closed || (r.reason === CLOSED && urlClosed(r.url))) return shut(r.url);
   if (r.reason === CLOSED && !copyId(env)) {
-    r = await sitePage(env, r.url, { ...its, ...(typeof deps.now === "function" ? { now: deps.now() } : {}), ...(deps.sleep ? { sleep: deps.sleep } : {}) });
+    r = await sitePage(env, r.url, { ...its, closedUrl, ...(typeof deps.now === "function" ? { now: deps.now() } : {}), ...(deps.sleep ? { sleep: deps.sleep } : {}) });
+    if (closed) return shut(r.url);
   }
   if (r.pdf) {
     // A part of a PDF is never read: its fonts and its list of pages often stand at its end.

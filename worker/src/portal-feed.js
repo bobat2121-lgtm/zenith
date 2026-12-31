@@ -91,7 +91,8 @@ const isNum = (v) => typeof v === "number" && Number.isFinite(v);
 const DUP_BADGE = { kept: "Best source of its story", owner: "Copy shown: you graded it", target_scope: "Duplicate of a card under another name",
   target_earlier: "Copy of an earlier card" };
 
-// One feed row as the itemCard row plus its badges and meta, as the app's card_html draws it.
+// One feed row as the itemCard row plus its badges and meta, as the app's card_html draws it. idle: nothing is being graded
+// now (a copy whose grader never ran, or grading has stopped), so an ungraded card does not say that it is.
 export function cardOf(it, kind, idle = false) {
   const aux = kind === "aux";
   // The source itself is the card's source line now (in plain words); a counterparty role stays a tag. An aux
@@ -244,8 +245,10 @@ function countsTile(items) {
 // row that opens the wide net's view, with the counts of the last 24 hours when the feed read them (the window is in the
 // link's own text, so the link reads whole out of context). On that view (wide=low): a link back to Latest and what the
 // view lists (every age); past its first cards (before=), a link to its newest. If the feed did not honour it
-// (WIDE_COLLAPSE off), it says the list is all of Latest. Existing classes only (line-note, loadmore: a 44px tap target).
-function wideLine(page, st, data) {
+// (WIDE_COLLAPSE off), it says the list is all of Latest. While grading has stopped (vctx.silent) the line at the top counts
+// everything that waits, so this row says whose count its own is. Existing classes only (line-note, loadmore:
+// a 44px tap target).
+function wideLine(page, st, data, stopped = false) {
   if (st.mode !== "latest") return "";
   const latest = hrefOf(page.path, { mode: "latest", limit: PAGE_SIZE });
   if (st.wide === "low") {
@@ -259,7 +262,7 @@ function wideLine(page, st, data) {
   const ok = c && typeof c === "object" && Number.isInteger(c.low) && Number.isInteger(c.awaiting);
   const href = hrefOf(page.path, { mode: "latest", limit: PAGE_SIZE, wide: "low" });
   const hours = ok && Number.isInteger(c.hours) ? c.hours : 24;
-  const facts = ok ? `${c.low} low relevance · ${c.awaiting} awaiting grade` : "Graded under 40 or awaiting a grade";
+  const facts = ok ? `${c.low} low relevance · ${stopped ? `${c.awaiting || "none"} waiting in the wide net` : `${c.awaiting} awaiting grade`}` : "Graded under 40 or awaiting a grade";
   return html`<p class="line-note"><a class="loadmore" href="${href}">Wide net, low relevance${ok ? ` · ${c.low + c.awaiting} in ${hours} hours` : ""}</a><span>${facts}</span></p>`;
 }
 
@@ -300,7 +303,7 @@ function feedView(key) {
     // Duplicates shown on their own come outside the feed's limit: only the other cards say whether a full page came back.
     const fetched = items.filter((it) => !it?.dup_check).length;
     const cards = grouped(items, st.mode, now, (it) => {
-      const c = cardOf(it, page.kind, Boolean(vctx.idle));
+      const c = cardOf(it, page.kind, Boolean(vctx.idle || vctx.silent));
       const copies = dupsBlock(it, page.kind, now);
       const options = { kind: page.kind, now, extra: c.extra, returnTo, grade: ctx.grade, remove: vctx.remove === true };
       return look ? cardFor(true)(c.row, { ...options, copies }) : html`${itemCard(c.row, options)}${copies}`;
@@ -320,7 +323,7 @@ function feedView(key) {
     // known here, and no statement is run for it.
     const count = look && cards.length && fetched < st.limit && st.wide !== "low" ? html`<i>${items.length}</i>` : "";
     return { title: page.title, active: key, head: headOf(count), rail: rail(items),
-      body: html`${top}${wideLine(page, st, data)}${cards.length ? cards : empty}${more}${strip ? strip.sheet : ""}` };
+      body: html`${top}${wideLine(page, st, data, Boolean(vctx.silent))}${cards.length ? cards : empty}${more}${strip ? strip.sheet : ""}` };
   };
 }
 

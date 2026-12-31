@@ -13,7 +13,8 @@
 //   watch); its requests for www.sec.gov alone pass nothing, because that host cannot be on the list
 //   safe-fetch.js safeFetch (Add news)   rec-probes.js probeFetch (the places Add news looks for, the recommender)
 // Only recall-standing.js does not: it reads one index of sec.gov, which cannot be on the list. A new way to fetch a page has to
-// ask too (test/no-open.test.js finds one that does not).
+// ask too (test/no-open.test.js finds one that does not), and one that starts from a typed link has to ask closed-address.js about each
+// address (ask.js openPage, ask-find.js politeReader, earnings-tick.js pasteOne, rec-probes.js recProbeRoute).
 import { NO_OPEN } from "./no-open.generated.js";
 
 export const HEADLINE_ONLY = "headline_only";

@@ -13,9 +13,10 @@
 // an error body is read. Every non-SEC request carries PAGE_UA (never the contact address); SEC
 // requests go through fetchPage with the SEC agent, secPace and the SEC lease.
 // A target probed in the last 30 days reuses its rows with no fetch.
-// Imports ./lib.js, ./rec-meta.js and ./excerpt.js only.
+// Imports ./lib.js, ./rec-meta.js, ./excerpt.js and the rule for pages that are never opened only.
 import { json, nowIso, dedupeKey, candidateName } from "./lib.js";
 import { hostClosed } from "./no-open.js";
+import { keptShut } from "./closed-address.js";
 import { getMeta, setMeta, recsOn, safeHttpsUrl, hostAllowed, registrableDomain, nameInDomain } from "./rec-meta.js";
 import { PAGE_UA, fetchPage, secUserAgent, takeSecLease, releaseSecLease, secLeaseUntil } from "./excerpt.js";
 import { ROBOTS_AGENT, ROBOTS_RULES_MAX, ROBOTS_RULE_MAX, ROBOTS_PATH_MAX, robotsRuleMatches, robotsAllows } from "./excerpt.js";
@@ -80,16 +81,17 @@ async function readCapped(body, limit) {
 }
 
 // One non-SEC request with PAGE_UA, redirects followed by hand. hop(url, n) -> null to go on, or a
-// refusal text; it runs before every request (n = 0 for the first). -> { status: "ok" | "http" | "refused" | "error",
-// http, body, type, finalUrl, why }
-export async function probeFetch(url, { accept = "text/html,application/xhtml+xml,*/*", hop = () => null, fetchImpl = fetch, timeoutMs = PROBE_FETCH_MS } = {}) {
+// refusal text; it runs before every request (n = 0 for the first). closed(url), for an address that was typed or that a typed one
+// leads to: whether it is a page that is never opened (closed-address.js keptShut), asked of each that hop lets go on.
+// -> { status: "ok" | "http" | "refused" | "error", http, body, type, finalUrl, why }
+export async function probeFetch(url, { accept = "text/html,application/xhtml+xml,*/*", hop = () => null, closed = null, fetchImpl = fetch, timeoutMs = PROBE_FETCH_MS } = {}) {
   let u = safeHttpsUrl(url);
   if (!u) return { status: "refused", why: "url" };
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort("timeout"), timeoutMs);
   try {
     for (let hops = 0; ; hops++) {
-      const why = hostClosed(u.hostname) ? "never_opened" : hop(u, hops); // no-open.js
+      const why = hostClosed(u.hostname) ? "never_opened" : hop(u, hops) || (closed && await closed(u.href) ? "never_opened" : null); // no-open.js
       if (why) return { status: "refused", why, finalUrl: u.href };
       const r = await fetchImpl(u.href, { headers: { "user-agent": PAGE_UA, accept }, redirect: "manual", signal: ctl.signal });
       if (r.status >= 300 && r.status < 400 && r.headers.get("location")) {
@@ -650,16 +652,16 @@ export async function recProbeRoute(env, body, who, { fetchImpl = fetch, now = D
       return json({ status: row.status, http: row.http, detail: parse(row.detail, null) });
     } finally { await releaseSecLease(env.DB, until); }
   }
-  const u = safeHttpsUrl(typeof b.url === "string" ? b.url : "");
+  const u = safeHttpsUrl(typeof b.url === "string" ? b.url : ""), closed = keptShut(env);
   if (!u) return json({ error: "url must be an https URL with no port, IP literal, localhost or workers.dev host" }, 400);
-  const rb = await probeFetch(`https://${u.hostname}/robots.txt`, { accept: "text/plain,*/*", hop: sameDomain(u.hostname), fetchImpl });
+  const rb = await probeFetch(`https://${u.hostname}/robots.txt`, { accept: "text/plain,*/*", hop: sameDomain(u.hostname), closed, fetchImpl });
   const text = rb.status === "ok" ? rb.body : "";
   const path = u.pathname + u.search;
   if (kind === "robots") return json({ status: rb.status === "http" && (rb.http === 403 || rb.http === 429) ? "blocked" : "ok", http: rb.http ?? null, detail: { allows: robotsAllows(text, path) } });
   if (rb.status === "http" && (rb.http === 403 || rb.http === 429)) return json({ status: "blocked", http: rb.http, detail: null });
   if (!robotsAllows(text, path)) return json({ status: "robots", http: null, detail: { why: "robots.txt" } });
   const sameHost = (x) => (x.hostname === u.hostname ? null : "another host");
-  const res = await probeFetch(u.href, { hop: sameHost, fetchImpl });
+  const res = await probeFetch(u.href, { hop: sameHost, closed, fetchImpl });
   if (res.status !== "ok") return json({ status: res.status === "http" ? (res.http === 404 ? "not_found" : "error") : res.status === "refused" ? "off_domain" : "error", http: res.http ?? null, detail: { why: res.why ?? null } });
   const feed = feedOf(res.body);
   if (feed) return json({ status: "ok", http: res.http, detail: { ...feed, feed_host: u.hostname } });
@@ -667,7 +669,7 @@ export async function recProbeRoute(env, body, who, { fetchImpl = fetch, now = D
   const f = href ? feedUrl(href, res.finalUrl) : null;
   if (!f) return json({ status: "not_feed", http: res.http, detail: { discovered: null } });
   if (f.off) return json({ status: "off_domain", http: res.http, detail: { discovered: f.off } });
-  const fr = await probeFetch(f.url, { hop: (x) => (registrableDomain(x.hostname) === registrableDomain(u.hostname) ? null : "off_domain"), fetchImpl });
+  const fr = await probeFetch(f.url, { hop: (x) => (registrableDomain(x.hostname) === registrableDomain(u.hostname) ? null : "off_domain"), closed, fetchImpl });
   const ff = fr.status === "ok" ? feedOf(fr.body) : null;
   return json({ status: ff ? "ok" : "not_feed", http: fr.http ?? null, detail: ff ? { ...ff, feed_host: new URL(fr.finalUrl).hostname, url: f.url } : { discovered: f.url } });
 }

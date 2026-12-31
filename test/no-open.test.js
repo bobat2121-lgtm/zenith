@@ -249,7 +249,7 @@ test("Add news: a closed host and an article of a closed source are not opened, 
 });
 
 test("Add news: the search for news like an added article does not open one whose page is closed, nor does the grading session", async () => {
-  const short = "https://short.example.com/x", site = { [short]: { to: SENT } }, html = DAILY[SENT];
+  const short = "https://short.example.com/x", site = { "https://short.example.com/robots.txt": "User-agent: *", [short]: { to: SENT } }, html = DAILY[SENT];
   const run = async ({ input = SENT, late = false, open = false, ticker }) => {
     const w = pickWorld({ site }), lists = { sources: open ? [] : [KEY] };
     w.env.NEWS.db.prepare("INSERT INTO items (pool_id, source_key, url, title, first_seen, notified) VALUES (1, ?, ?, ?, '2026-03-18T10:00:00Z', 1)").run(KEY, SENT, SENT_TITLE);
@@ -267,14 +267,106 @@ test("Add news: the search for news like an added article does not open one whos
     });
   };
   assert.ok(html);
-  const open = await run({ open: true });
-  assert.ok(open.found.includes(SENT) && open.took.includes(SENT) && open.links > 0, "an open one is opened, or this test shows nothing");
+  for (const input of [SENT, short]) {
+    const open = await run({ open: true, input });
+    assert.ok([input, SENT].every((u) => open.found.includes(u) && open.took.includes(u)) && open.links > 0, `an open one is opened, or this test shows nothing: ${input}`);
+  }
   for (const o of [{}, { ticker: "TST" }, { input: short }, { late: true }]) {
     const x = await run(o), says = JSON.stringify([o, x]);
     assert.equal(x.row.source_key, "ask_added", says);
     if (!o.late) assert.equal(x.row.s, "headline_only", says);
     assert.ok(![...x.found, ...x.took].some((u) => u === SENT || u === short), says);
     if (x.links !== null) assert.equal(x.links, 0, says);
+  }
+});
+
+// An address on the way to a closed article: each stands in a request whose own address says nothing. SENT is the closed source's.
+const TINY = "https://short.example.com/x", REPOST = "https://repost.example.edu/robot-crane/", ROUND = "https://paper.example.net/week-in-cranes/";
+const onTheWay = {
+  ...Object.fromEntries([TINY, REPOST, ROUND].map((u) => [new URL("/robots.txt", u).href, "User-agent: *"])),
+  [TINY]: { to: SENT },
+  [REPOST]: page({ title: SENT_TITLE, canonical: SENT, body: "<p>The harbour paid for a made-up crane.</p>" }),
+  [ROUND]: page({ title: "A made-up week in cranes", body: `<link rel="alternate" type="application/rss+xml" href="/feed/"><p>The harbour paid for a made-up crane.</p><a href="${SENT}">The order</a><a href="${TINY}">The same order</a><a href="${new URL(SENT).origin}/newsroom/">Newsroom</a>` }),
+  "https://paper.example.net/feed/": "<rss></rss>",
+};
+const sentWorld = (site = {}) => {
+  const w = pickWorld({ site: { ...onTheWay, ...site } });
+  w.env.NEWS.db.prepare("INSERT INTO items (pool_id, source_key, url, title, first_seen, notified) VALUES (1, ?, ?, ?, '2026-03-18T10:00:00Z', 1)").run(KEY, SENT, SENT_TITLE);
+  w.cursors(9);
+  return w;
+};
+const routes = {
+  "the text first, and a short link to it later": { via: TINY, add: async (w, lists) => {
+    const id = await closing(lists, () => w.ask({ input: `${SENT_TITLE}\n${"The harbour paid for a made-up crane. ".repeat(20)}`, title: SENT_TITLE }));
+    assert.equal((await closing(lists, () => w.change(id, "add_to", { link: TINY }))).status, 200);
+    return id;
+  } },
+  "a short link that was added before its source was closed": { via: TINY, add: (w) => w.ask({ input: TINY, title: SENT_TITLE }) },
+  "an open copy that names the closed article as its original": { via: REPOST, add: (w, lists) => closing(lists, () => w.ask({ input: REPOST, title: SENT_TITLE })), sessionToo: false },
+};
+for (const [name, x] of Object.entries(routes)) test(`Add news, the search for more: ${name}`, async () => {
+  for (const lists of [{}, { sources: [KEY] }]) {
+    const w = sentWorld(), id = await x.add(w, lists), shut = Boolean(lists.sources);
+    w.graded(id); w.net.calls.length = 0;
+    await closing(lists, () => w.find());
+    const found = w.net.calls.splice(0);
+    await closing(lists, () => w.take());
+    const took = w.net.calls.splice(0), says = JSON.stringify([shut, found, took]);
+    assert.ok(found.includes(x.via), `it looked there: ${says}`);
+    assert.equal(found.includes(SENT), !shut, says);
+    if (x.sessionToo !== false) assert.equal(took.includes(SENT), !shut, says);
+  }
+});
+
+test("Add news: a grading session's try of a link that is, or leads to, a closed article is refused; the page's other links are read", async () => {
+  for (const lists of [{}, { sources: [KEY] }]) await closing(lists, async () => {
+    const w = sentWorld(), id = await w.ask({ input: ROUND, title: "A made-up week in cranes" });
+    w.graded(id); await w.find();
+    const { links } = (await w.take()).requests[0].quoted, shut = Boolean(lists.sources);
+    for (const [address, closed] of [[SENT, shut], [TINY, shut], [`${new URL(SENT).origin}/newsroom/`, false]]) {
+      w.net.calls.length = 0;
+      const r = await w.try(id, links.find((l) => l.address === address).link), says = JSON.stringify([address, r, w.net.calls]);
+      assert.equal(r.status, 200, says);
+      assert.equal(r.why === "closed", closed, says);
+      assert.equal(w.net.calls.includes(address === TINY ? SENT : address), !closed, says);
+    }
+  });
+});
+
+test("the finder's reader: each address is asked for, robots.txt's own redirect too; one that cannot be looked up is closed, and nothing is read while nothing is closed", async () => {
+  const { linksOn, placeAt } = await import("../worker/src/ask-find.js"), broken = { DB: { prepare() { throw new Error("no answer"); } } }, article = { url: ROUND, title: "A made-up week in cranes", text: "" };
+  const all = (env, n) => Promise.all([findPlaces(article, { env, fetchImpl: n.fetchImpl }), linksOn(ROUND, { env, fetchImpl: n.fetchImpl }), placeAt(ROUND, article, { env, fetchImpl: n.fetchImpl })]);
+  const open = web(onTheWay), [places, links, at] = await all(broken, open);
+  assert.ok(places.places.length && links.length && at.place && open.calls.includes(ROUND), "with empty lists the database is not asked");
+  const shut = web(onTheWay), got = await closing({ sources: [KEY] }, () => all(broken, shut));
+  assert.deepEqual([got[0].places, got[1], got[2], shut.calls], [[], [], { why: "redirect" }, []]);
+  const w = sentWorld(), n = web({ ...onTheWay, "https://paper.example.net/robots.txt": { to: "/x" } }), ours = "https://paper.example.net/x";
+  w.env.NEWS.db.prepare("INSERT INTO items (pool_id, source_key, url, title, first_seen, notified) VALUES (2, ?, ?, 'Testco', '2026-03-18T10:00:00Z', 1)").run(KEY, ours);
+  await closing({ sources: [KEY] }, () => linksOn(ROUND, { env: w.env, fetchImpl: n.fetchImpl }));
+  assert.deepEqual(n.calls, ["https://paper.example.net/robots.txt"]);
+});
+
+test("Add news: a link that leads to the transcript site is asked for there too, and a closed call marks the article", async () => {
+  const SITE = "https://stockanalysis.com/stocks/tst/transcripts", CALL = `${SITE}/1-q3-2026/`, OTHER = `${SITE}/1-b/`;
+  const { openPage } = await import("../worker/src/ask.js");
+  for (const [COPY_ID, link, to] of [["a00", TINY, CALL], [undefined, TINY, CALL], [undefined, OTHER, CALL]]) for (const lists of [{}, { sources: [KEY] }]) {
+    const w = world(COPY_ID ? { COPY_ID } : {}), n = web({ [link]: { to }, [CALL]: page({ title: ORDER, body: HTML }) }), at = new Date().toISOString();
+    w.news(CALL, "Testco call", { key: KEY });
+    insertRow(w.env.DB, "earnings_hosts", earningsRows.host({ robots_status: "ok", robots_text: "User-agent: *\nDisallow: /e/\n", robots_at: at, hour_key: null, hour_count: 0, last_fetch_at: null }));
+    const p = await closing(lists, () => openPage(w.env, link, "", { fetchImpl: n.fetchImpl, sleep: async () => {} })), says = JSON.stringify([COPY_ID, link, lists, n.calls]);
+    assert.equal(Boolean(p.closed), Boolean(lists.sources), says);
+    assert.equal(n.calls.includes(CALL), !lists.sources && !COPY_ID, says);
+  }
+});
+
+test("the recommender's test of one typed address does not open a closed article, there or after a redirect", async () => {
+  const { recProbeRoute } = await import("../worker/src/rec-probes.js"), { DB, NEWS } = world().env, moved = "https://open.example.com/moved", robots = "https://open.example.com/robots.txt";
+  addItem(DB, { source_key: KEY, url: OPEN });
+  for (const lists of [{}, { sources: [KEY] }]) for (const url of [OPEN, moved]) {
+    const n = web({ [robots]: "User-agent: *", [moved]: { to: OPEN }, [OPEN]: HTML });
+    const r = await (await closing(lists, () => recProbeRoute({ DB, NEWS, RECS: "on" }, { kind: "ir_page", url }, { actor: "admin" }, { fetchImpl: n.fetchImpl }))).json();
+    assert.equal(n.calls.includes(OPEN), !lists.sources, JSON.stringify([url, r]));
+    if (lists.sources) assert.equal(r.detail.why, "never_opened");
   }
 });
 

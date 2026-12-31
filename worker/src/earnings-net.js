@@ -479,8 +479,9 @@ export async function keepStreak(env, ctx) {
 // The time is less than the lease of a tick lasts, so a tick never takes the host over while this still reads.
 export const SITE_PAGE_MS = 14_000;
 const SITE_REQUESTS = 5;                                   // robots.txt, the page, three redirects
+// closedUrl: as fetchCapped takes it, asked for each address before it takes a turn.
 // -> { ok: true, status, url, text } | { ok: false, status: 0, url, text: "" }: any refusal is a page that could not be read. Never throws.
-export async function sitePage(env, link, { now = Date.now(), fetchImpl = fetch, sleep = null } = {}) {
+export async function sitePage(env, link, { now = Date.now(), fetchImpl = fetch, sleep = null, closedUrl = null } = {}) {
   let url = String(link);
   const unread = () => ({ ok: false, status: 0, url, text: "" });
   const until = Date.now() + SITE_PAGE_MS;
@@ -505,6 +506,7 @@ export async function sitePage(env, link, { now = Date.now(), fetchImpl = fetch,
     for (let hop = 0; next && hop <= 3; hop++) {
       if (!robotsAllowed(gate.row, next)) return unread();
       url = next;
+      if (await closedUrl?.(url)) return unread();
       const { res } = await hostGet(env, ctx, SA_HOST, SA_POLICY, url, { follow: false });
       if (res?.status === "ok" && !res.html.startsWith("%PDF")) return { ok: true, status: 200, url: res.finalUrl, text: res.html };
       if (res?.status !== "redirect") return unread();
