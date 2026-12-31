@@ -13,7 +13,8 @@
 // With the newer look on (vctx.look, LOOK) the same data, words, forms and fields are drawn as one talk: the parts are
 // portal-look-add.js, and lookView below hands them what they show. There a message of several articles is one card and one talk
 // (vctx.look asks ask.js askPage for it): what was sent once, then every article with its own answer, card, lines and buttons
-// (parts), and what would be the same for all of them once, at the start or at the end. An address still names one article: the page opens at it.
+// (parts), and what would be the same for all of them once, at the start or at the end. An address names one article, and the page opens
+// at it, the first one too; with &all=1 (from the message's card, and after a Send) it opens at the start of the message.
 import { html, coName, safeHref, decoded, TICKER_RE, BARE_SCALE, zoneFor } from "./portal-html.js";
 import { cardFor } from "./portal-look-cards.js";
 import { addPage, addBox, companyBox as lookCompany, messagePart, sentMessage, lookScale } from "./portal-look-add.js";
@@ -24,7 +25,7 @@ import { etParts, addDays, fmtDay } from "./et.js";
 
 const PATH = "/p/ask";
 export const ASK_PATH = "/p/api/ask", CHANGE_PATH = "/p/api/ask/change";
-const here = (id) => `${PATH}?r=${id}`;
+const here = (id, all = false) => `${PATH}?r=${id}${all ? "&all=1" : ""}`; // all: the message of that article, from its start
 
 // Why a collected row was left out (items.skip_reason, aux_items.skip_reason): [in a list, a sentence].
 const REASON = {
@@ -366,7 +367,7 @@ function learnedWords(cur, now, idle = null) {
 const readWords = (r, unread) => (isNum(r.words_read) && (!unread || r.text_origin === "page") ? `Read ${Number(r.words_read).toLocaleString("en-US")} word${Number(r.words_read) === 1 ? "" : "s"}${unread ? " of its page" : { pasted: " of your text", pdf: " of your PDF" }[r.text_origin] || ""}.` : "");
 // Of a PDF only its text is ever stored.
 const keptWords = (cur) => (cur.pdf || String(cur.needs).startsWith("pdf_") ? "The PDF itself is not kept; your reasons and grade are." : cur.request.text_origin === "pdf" ? (cur.sent ? "The PDF’s text is kept, the PDF itself is not." : "The PDF itself is not kept; your reasons and grade are.") : "Nothing you sent is lost.");
-const asOf = (r, now) => html`<p class="hint">As of ${clock(now, now)} ET. <a href="${here(r.id)}">Check now</a></p>`;
+const asOf = (r, now, all = false) => html`<p class="hint">As of ${clock(now, now)} ET. <a href="${here(r.id, all)}">Check now</a></p>`;
 // The answer to a request for a company (scripts/copy/requests.mjs).
 const LISTED = { added: "This company is on your list now.", already: "This company was on your list already.", cannot: "This company cannot be followed." };
 const CLOSE = "Nothing more to do. You can close this.";
@@ -494,13 +495,14 @@ function lookRow(r, now, open, idle = null) {
 }
 // A message of several articles (ask.js asSent) as one card: the headline and both grades of the one Claude graded highest, else of the first; under it
 // how many there are and every grade of Claude's, in the order sent, then how many have none. One that needs the reader says so in place of the grades, as
-// it does on a card of its own. It leads to the start of its message; while that is open, to the article that is open.
+// it does on a card of its own. It leads to the start of its message; while that is open, to the address
+// it was opened by (whole: from its start).
 const COUNT = ["no", "one", "two", "three", "four", "five"], counted = (n) => COUNT[n] ?? String(n);
 const UNGRADED = { waiting: "pending", reading: "being read", needs_text: "to complete", stuck: "not graded", moving: "moving", left: "left out", cancelled: "cancelled", none: "not collected", graded: "in Zenith already", review: "in review" };
-function messageRow(all, now, open, idle = null) {
+function messageRow(all, now, open, whole, idle = null) {
   const list = all.filter((r) => !r.earlier), its = all.find((r) => r.id === open), n = list.length, at = (r) => lookRow(r, now, open, idle), grade = (r) => (at(r).z === null ? null : Number(r.score));
   const best = list.reduce((a, r) => (grade(r) !== null && (a === null || grade(r) > grade(a)) ? r : a), null), top = best ?? list.find((r) => standing(r) !== "cancelled") ?? list[0], row = at(top);
-  const place = { href: here((its ?? list[0]).id), here: Boolean(its) };
+  const place = { href: here((its ?? list[0]).id, its ? whole : all.length > 1), here: Boolean(its) };
   if (n === 1) return { ...row, ...place };
   const need = list.map(at).find((x) => x.me), left = Map.groupBy(list.filter((r) => grade(r) === null), (r) => UNGRADED[standing(r)]);
   const due = !best && left.size === 1 && left.has("pending") ? at(list.reduce((a, r) => (queued(r) > queued(a) ? r : a))).detail : "";
@@ -508,8 +510,9 @@ function messageRow(all, now, open, idle = null) {
     detail: due ? `${n} articles. ${due}` : `${n} articles: ${[...list.map(grade).filter((g) => g !== null), ...[...left].map(([word, l]) => `${counted(l.length)} ${word}`)].join(", ")}` };
 }
 // The open message, of any number of articles: what was sent, every article in the order sent, and once what they share. form: a refused change of one of them.
+// whole: it opens at its start, else at the article of cur.
 function messageTalk(list, cur, vctx) {
-  const { form } = vctx, mine = (c) => c.request.id === cur.request.id, own = (c) => ({ ...vctx, form: mine(c) ? form : null }), alert = form ? html`<div class="ans me" role="alert"><b>Not saved.</b><p>${form.error}</p></div>` : "";
+  const { form, whole } = vctx, mine = (c) => c.request.id === cur.request.id, own = (c) => ({ ...vctx, form: mine(c) ? form : null }), alert = form ? html`<div class="ans me" role="alert"><b>Not saved.</b><p>${form.error}</p></div>` : "";
   const articles = list.filter((c) => !c.request.earlier), n = articles.length, many = n > 1, sent = sentOnce(articles, list, vctx);
   if (list.length === 1) return html`${alert}${current(cur, vctx, sent, "")}`;
   const cards = new Set(), parts = list.map((c) => {
@@ -527,11 +530,11 @@ function messageTalk(list, cur, vctx) {
   const once = (p) => (p.lines ?? []).filter((l) => p.no && shared.some((x) => x.key === l.key)), hints = Map.groupBy(parts.flatMap((p) => [p.kept, p.soon].filter(Boolean)), (x) => x), apart = (x) => x && hints.get(x).length < 2;
   const part = (p) => {
     const r = p.cur.request, title = titleOf(r), href = safeHref(r.url), gone = once(p), lines = (p.lines ?? []).filter((l) => !gone.includes(l));
-    return messagePart({ at: mine(p.cur) && (p !== parts[0] || Boolean(form)), label: !p.no ? `Earlier link: ${title}` : many ? `Article ${p.no} of ${n}: ${title}` : title, head: !p.no ? "Earlier link" : many ? `${p.no} of ${n}` : "", number: many && p.no ? r.number : "",
+    return messagePart({ at: mine(p.cur) && !whole, label: !p.no ? `Earlier link: ${title}` : many ? `Article ${p.no} of ${n}: ${title}` : title, head: !p.no ? "Earlier link" : many ? `${p.no} of ${n}` : "", number: many && p.no ? r.number : "",
       title: p.card || !(many || !p.no) ? null : { words: title, href }, body: html`${mine(p.cur) ? alert : ""}${missed && p.missed ? p.missed.under : p.ans}${p.card ?? ""}${panel(lines)}${[p.kept, p.soon].filter(apart).map((x) => html`<p class="hint">${x}</p>`)}${buttonRow([...gone.flatMap((l) => l.buttons), ...p.buttons])}` });
   };
   const for_ = Map.groupBy(shared, (l) => l.of), notes = [...hints].filter(([, l]) => l.length > 1).map(([x]) => x).concat(many && its.some((p) => p.close) && !its.some((p) => p.needs) ? [CLOSE] : []);
-  return html`${sent}${start}${parts.map(part)}${[...for_].map(([k, lines]) => messagePart({ head: k === n ? `For ${all}` : `For ${counted(k)} of the ${counted(n)}`, body: panel(lines) }))}${notes.map((x) => html`<p class="hint">${x}</p>`)}${its.some((p) => p.open) ? asOf(cur.request, vctx.now) : ""}`;
+  return html`${sent}${start}${parts.map(part)}${[...for_].map(([k, lines]) => messagePart({ head: k === n ? `For ${all}` : `For ${counted(k)} of the ${counted(n)}`, body: panel(lines) }))}${notes.map((x) => html`<p class="hint">${x}</p>`)}${its.some((p) => p.open) ? asOf(cur.request, vctx.now, whole) : ""}`;
 }
 function lookView({ vctx, cur, open, param, needsYou, messages, mine, find }) {
   const { env, now } = vctx, form = vctx.form ?? null, copy = String(env?.COPY_ID ?? "").trim(), reads = textsOn(env);
@@ -539,12 +542,12 @@ function lookView({ vctx, cur, open, param, needsYou, messages, mine, find }) {
   const said = form ? `Not saved. ${form.error}` : "", list = form?.body.kind === "list", typed = form && !form.request && !list ? form.body : {}, v = asMessage(typed);
   const box = addBox({ action: ASK_PATH, v, sendId: v.send_id || crypto.randomUUID(), keep: find ? !(v.send_id && !v.keep_finding) : null, pdf: PDF_BOX, reads, notRead: NOT_READ,
     readBy: copy ? " The owner can read what you send." : "", error: form && !form.request && !list ? said : "" });
-  const talk = cur ? messageTalk(open, cur, { ...vctx, form, readsTexts: reads }) : param ? answer("No such request.", form ? form.error : "Send the article again.") : "";
+  const whole = !form && vctx.url.searchParams.has("all"), talk = cur ? messageTalk(open, cur, { ...vctx, form, whole, readsTexts: reads }) : param ? answer("No such request.", form ? form.error : "Send the article again.") : "";
   const sent = cur && Date.parse(cur.request.created_at);
   return addPage({ needs: needsYou.map((r) => ({ href: here(r.id), what: standing(r) === "stuck" ? "Not graded" : "Add what is missing", title: titleOf(r) })), questions: html`${(mine ?? []).filter((s) => s.ask).map((s) => question(s, now))}`,
     day: cur ? `${daysAgo(sent, now) === 1 ? "Yesterday" : shortDay(sent, now)} ${clock(sent, sent)}` : "", talk, box,
     company: lookCompany({ action: ASK_PATH, max: ASK_MAX.input, when: `${companyWhen(env)}${find ? " To get more of something, send one article like it." : ""}`, typed: list ? form.body.input ?? "" : "", error: list ? said : "" }),
-    sources: mine?.length ? html`<section class="sources">${mySources(mine, now)}</section>` : "", rows: messages.map((m) => messageRow(m, now, cur?.request.id, vctx.idle)) });
+    sources: mine?.length ? html`<section class="sources">${mySources(mine, now)}</section>` : "", rows: messages.map((m) => messageRow(m, now, cur?.request.id, whole, vctx.idle)) });
 }
 
 export async function askView(vctx) {

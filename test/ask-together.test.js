@@ -2,7 +2,8 @@
 // and messageTalk, portal-look-add.js messagePart). Everything is made up.
 //   TG-1  one card per message: the headline and the two grades of its best article, and every grade in the order sent
 //   TG-2  every address of the message opens all of it: what was sent once, each article in the order sent, shared words once, one "Check now"
-//   TG-3  an address that names a later article marks it, and the page opens there; a refused change stands at its article only
+//   TG-3  an address that names an article marks it, the first one too, and the page opens there; the message's card and a Send open it at its
+//         start; a refused change stands at its article only
 //   TG-4  each article's forms are its own, and no id is there twice
 //   TG-5  an article that needs the reader, one that was cancelled and a website are all there, and the card says so
 //   TG-6  the list's limit neither cuts a message nor shows fewer; two Sends with the same words stay two messages
@@ -68,14 +69,23 @@ test("TG-2: the whole message in one view, from every address", async () => {
 
 test("TG-3: the article that was named, and a refused change", async () => {
   const w = world(); await say(w, [link(1), link(2), link(3)]);
-  assert.deepEqual(parts(await view(w, 1)).map((p) => p.at), [false, false, false, false], "the first needs no jump");
+  // The first one too: on a phone the chips of a long message fill the screen above it.
+  assert.deepEqual(parts(await view(w, 1)).map((p) => p.at), [true, false, false, false]);
   assert.deepEqual(parts(await view(w, 2)).map((p) => p.at), [false, true, false, false]);
+  // The card opens the message at its start; folded, unfolded and checked again it keeps the address it was opened by.
+  const [{ href }] = cards(await view(w));
+  assert.equal(href, "/p/ask?r=1&amp;all=1");
+  const whole = await view(w, "1&all=1");
+  assert.deepEqual(parts(whole).map((p) => p.at), [false, false, false, false]);
+  for (const [html, to] of [[whole, href], [await view(w, 1), "/p/ask?r=1"], [await view(w, 3), "/p/ask?r=3"]]) {
+    assert.equal(/data-other="([^"]*)"/.exec(html)[1], to); assert.equal(/<a href="([^"]*)">Check now/.exec(html)[1], to);
+  }
   assert.match(ADD_JS, /talk\.querySelector\("\.at"\)/);
   const refused = (id) => view(w, id, { form: { request: id, error: "Type the whole headline (three words or more).", body: { do: "add_to", request_id: String(id), title: "Two words" } } });
   for (const id of [1, 3]) {
     const html = await refused(id), its = parts(html);
     assert.deepEqual(its.filter((p) => p.html.includes('role="alert"')).map((p) => p.label), [`Article ${id} of 3: ${TITLES[id - 1]}`]);
-    assert.deepEqual(its.filter((p) => p.at).map((p) => p.text.slice(0, 6)), [`${id} of 3`], "the first one too, when something is said at it");
+    assert.deepEqual(its.filter((p) => p.at).map((p) => p.text.slice(0, 6)), [`${id} of 3`], "the page opens where it was refused");
     assert.equal(times(html, "Type the whole headline (three words or more)."), 1);
     assert.deepEqual(its.filter((p) => p.html.includes('value="Two words"')).map((p) => p.text.slice(0, 6)), [`${id} of 3`], "what was typed stands in its form alone");
   }
