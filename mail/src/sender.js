@@ -74,7 +74,10 @@ const under = (list, d) => d !== null && list.some((x) => d === x || d.endsWith(
 // { reason: null when the mail is from a domain of the rule, auth: the verdict in short }. Accepted: DMARC passed for the From
 // address, or a DKIM signature of the domain itself, because a list server may put its own address into From.
 export function checkSender({ fields, problem }, allowed, envelope = "") {
-  const all = (name) => fields.filter((f) => f.name === name), plain = PLAIN.test(envelope) && !all("dkim-signature").some((f) => CODED.test(f.value));
+  const all = (name) => fields.filter((f) => f.name === name);
+  // A field that was cut hides its end, and a signature allows any number of spaces in one. A genuine one is never that long.
+  const whole = !["from", "dkim-signature", ...ONCE].some((name) => all(name).some((f) => f.cut));
+  const plain = whole && PLAIN.test(envelope) && !all("dkim-signature").some((f) => CODED.test(f.value));
   const v = plain ? verdictOf(fields) : null;
   if (!v) return { reason: "no_verdict", auth: null };
   const auth = [...v.spf.map((w) => `spf=${w}`), ...["dkim", "dmarc"].flatMap((k) => v[k].map((r) => `${k}=${r.word}${r.domain ? `(${r.domain})` : ""}`))].join(" ").slice(0, 500);

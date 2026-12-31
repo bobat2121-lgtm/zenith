@@ -397,11 +397,15 @@ source. It has no public address, never replies, never forwards and never opens 
   Cloudflare has proved (DMARC for the From address, or a DKIM signature) for a domain of that rule. Everything else is `kept`
   with a `reason`: no rule or no proof of the sender, a header that can be read in two ways (`field_twice`, `broken_header`,
   `header_too_long`), a mail that came back (`bounce`), and a request to confirm the subscription (`confirm`): read that one in `mails`
-  and open its link yourself. Nobody is told of a kept mail, so look at the reasons there after a new list is added.
-- **What the pool gets**: the text without the list's own sentences, without the address the mail came to, and with links to
-  the rule's `link_hosts` only. No link that acts for the subscriber reaches it. A copy grades one of several stories with one
-  title within 14 days, so a mail that repeats an earlier title gets its day there when it is another story: another text, or the same
-  one more than three hours later (an alert issued again). A notice with a number stays the same story as long as its text is the same.
+  and open its link yourself. Nobody is told of a kept mail, so look there after a new list is added. Only a plain request is told
+  from a notice; an unusual one is filed as a story without its link, and its text with the link is in `mails` too.
+- **What the pool gets**: the text without the sentences about leaving the list, without the address the mail came to, and with links to
+  the rule's `link_hosts` only. No link that acts for the subscriber reaches it.
+- **One mail, one story**: two mails are one only when the Date as written, the subject and all that follows the fields are the same.
+  Then the second is `known`, however late it comes: a mail of a public list can be sent again by anybody. Everything else is
+  a story of its own, an alert or a numbered notice that is issued again too. A copy grades one of several stories with one address or
+  one title within 14 days, so each address ends in a mark of its mail (`#mail-...`), and a title that another mail has gets its day.
+  A mail more than five days old on arrival is dated by its arrival, and its title says when it was sent.
 - **Nothing is lost**: when its database does not take a mail, the sender is told to try again. When the pool does not, or
   the rules are missing or wrong, the mail waits and the cron judges it again. To have a kept mail judged again after a
   change of the rules, set its `next_at` to a time that has passed; that works for 30 days, then raw mail and text go, and the row

@@ -108,8 +108,9 @@ function headProblem(raw) {
   return head.length > HEAD_MAX ? "header_too_long" : null;
 }
 
-// { fields, text, more, problem }. text: with the marks of text.js. more: the same text in the versions that were not taken.
+// { fields, body, text, more, problem }. body: all that follows the fields, as it came. text: with the marks of text.js. more: the
+// same text in the versions that were not taken.
 export function readMail(raw) {
   const mail = open(raw.replaceAll("\r\n", "\n")), { text, more } = textOf(mail, 0, { parts: PARTS_MAX });
-  return { fields: mail.fields, text, more, problem: headProblem(raw) };
+  return { fields: mail.fields, body: mail.body, text, more, problem: headProblem(raw) };
 }

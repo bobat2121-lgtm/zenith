@@ -17,7 +17,8 @@ test("an accepted mail becomes one row of the pool, as the pool's own reader wri
   const env = mailEnv();
   const row = await arrive(env, { head: { Subject: "[TST-L] Bulletin 2026-117: crane open" } });
   assert.deepEqual([row.state, row.reason, row.next_at, row.source_key, row.tries, row.cut], ["filed", null, null, KEY, 0, 0]);
-  assert.deepEqual(items(env), [{ id: 1, source_key: KEY, url: "https://www.example.org/bulletins/2026-117", title: "Bulletin 2026-117: crane open", published: "2026-03-04T14:30:00.000Z",
+  assert.match(row.pool_url, /^https:\/\/www\.example\.org\/bulletins\/2026-117#mail-[0-9a-f]{16}$/);
+  assert.deepEqual(items(env), [{ id: 1, source_key: KEY, url: row.pool_url, title: "Bulletin 2026-117: crane open", published: "2026-03-04T14:30:00.000Z",
     category: null, first_seen: iso(NOW), notified: 0, body: "The TST harbor crane is open again." }]);
   assert.equal(row.auth, "spf=pass dkim=pass(lists.example.org) dmarc=pass(lists.example.org)");
   assert.equal(row.header_from, "TST Lists <notices@lists.example.org>");
@@ -43,21 +44,37 @@ test("a wrong recipient, a sender without proof and a look-alike field: kept wit
   assert.equal((await arrive(env, {}, { to: LIST.toUpperCase() })).state, "filed");
 });
 
-test("the same notice twice is known; another story under a taken address gets one of its own", async () => {
-  const env = mailEnv(), notice = { head: { Subject: "Bulletin 2026-117: crane open" } };
+test("the same mail twice is known; any other mail is a story with an address and a title of its own", async () => {
+  const env = mailEnv(), notice = { head: { Subject: "Bulletin 2026-117: crane open", "Message-ID": "<1@lists.example.org>" } };
   await arrive(env, notice);
-  assert.equal((await arrive(env, { ...notice, body: "The TST harbor  crane is\nopen again.\n\nTo unsubscribe: https://lists.example.org/u/2" })).state, "known", "the same with a footer");
+  for (const over of [{}, { "Message-ID": "<2@lists.example.org>" }, { "X-Seen": "1" }]) assert.equal((await arrive(env, { head: { ...notice.head, ...over } }, { now: NOW + DAY })).state, "known", JSON.stringify(over));
   const fixed = await arrive(env, { ...notice, body: "CORRECTION: the crane stays closed until June." });
   assert.deepEqual([fixed.state, fixed.title], ["filed", "Bulletin 2026-117: crane open (4 Mar 2026)"], "a correction under the same number and subject");
-  assert.match(fixed.pool_url, /^https:\/\/www\.example\.org\/bulletins\/2026-117#mail-[0-9a-f]{16}$/);
-  assert.equal((await arrive(env, { head: { Subject: "Bulletin 2026-117: crane closed again" } })).state, "filed");
+  assert.equal((await arrive(env, notice)).state, "known", "the first one once more, after the correction");
+  const again = await arrive(env, { head: { ...notice.head, Date: "Thu, 5 Mar 2026 08:30:00 -0600" } }, { now: NOW + DAY });
+  assert.deepEqual([again.state, again.title], ["filed", "Bulletin 2026-117: crane open (5 Mar 2026)"], "issued again");
   const daily = (day) => ({ head: { Subject: "Daily TST summary" }, body: `Load on day ${day}. https://www.example.org/daily` });
-  const first = await arrive(env, daily(1)), second = await arrive(env, daily(2));
-  assert.deepEqual([first.state, first.pool_url, second.state], ["filed", "https://www.example.org/daily", "filed"]);
-  assert.match(second.pool_url, /^https:\/\/www\.example\.org\/daily#mail-[0-9a-f]{16}$/);
-  const text = mailText({ body: "No link." });
-  assert.deepEqual([(await arrive(env, text)).state, (await arrive(env, text)).state], ["filed", "known"], "a second delivery of one mail");
-  assert.equal(items(env).length, 6);
+  const pages = [await arrive(env, daily(1)), await arrive(env, daily(2))].map((r) => { assert.equal(r.state, "filed"); return r.pool_url; });
+  for (const url of pages) assert.match(url, /^https:\/\/www\.example\.org\/daily#mail-[0-9a-f]{16}$/);
+  const all = items(env);
+  assert.deepEqual([all.length, new Set(all.map((i) => i.url)).size, new Set(all.map((i) => i.title)).size], [5, 5, 5]);
+});
+
+test("a mail that a stranger sends again, days or weeks later, is filed once; an old mail never seen before says how old it is", async () => {
+  for (const [subject, body] of [["TST grid emergency", "Load is shed."], ["TST grid emergency", "Load is shed. https://www.example.org/alerts"], ["Bulletin 2026-120: grid emergency", "Load is shed."]]) {
+    const env = mailEnv(), raw = mailText({ head: { Subject: subject }, body });
+    assert.equal((await arrive(env, raw)).state, "filed");
+    await arrive(env, { head: { Subject: subject, Date: "Wed, 4 Mar 2026 08:50:00 -0600" }, body: "CORRECTION: no load is shed." });
+    for (const days of [1, 4, 6, 30]) {
+      assert.equal((await arrive(env, raw, { now: NOW + days * DAY })).state, "known", `${days}: ${subject}`);
+      assert.equal((await arrive(env, raw.replace("Date: Wed, 4", "Date: Wed,\r\n  4").replace("Load is", "Load  is"), { now: NOW + days * DAY })).state, "known", "with spaces that a signature allows");
+    }
+    env.DB.exec("DELETE FROM mails");
+    assert.equal((await arrive(env, raw, { now: NOW + 200 * DAY })).state, "known", "when only the pool remembers it");
+    assert.equal(items(env).length, 2);
+  }
+  const env = mailEnv(), old = await arrive(env, { head: { Subject: "TST grid emergency" } }, { now: NOW + 30 * DAY });
+  assert.deepEqual([old.state, old.title, old.published], ["filed", "TST grid emergency (sent 4 Mar 2026)", iso(NOW + 30 * DAY)]);
 });
 
 test("mails under one subject have titles of their own, and a mail that is judged again keeps its title", async () => {
@@ -68,37 +85,57 @@ test("mails under one subject have titles of their own, and a mail that is judge
   env.DB.exec(`UPDATE mails SET next_at = '${iso(NOW)}'`);
   await runTick(env, NOW + 3 * DAY);
   assert.deepEqual([mails(env).map((m) => [m.title, m.state]), items(env).length], [titles.map((t) => [t, "known"]), 3]);
-  const number = { head: { Subject: "Bulletin 2026-118: ferry", Date: null } };
-  await arrive(env, number);
-  const later = await arrive(env, { ...number, body: "Another text under the same number." }, { now: NOW + 20 * DAY });
-  assert.deepEqual([later.state, later.title, later.pool_url.includes("/2026-118#mail-")], ["filed", "Bulletin 2026-118: ferry (24 Mar 2026)", true], "weeks later");
-  assert.equal((await arrive(env, number, { now: NOW + 100 * DAY })).state, "filed", "the first text again, after another one");
-  assert.match(JSON.stringify(env.DB.rows(`EXPLAIN QUERY PLAN ${SQL.earlier}`, "x", 1)), /USING INDEX mails_title/);
+  assert.match(JSON.stringify(env.DB.rows(`EXPLAIN QUERY PLAN ${SQL.title}`, 1, "t", "x", "m")), /USING (?:COVERING )?INDEX mails_title/);
 });
 
-test("an alert that comes again in the same words is a new story; one mail sent to two addresses, or twice, is not", async () => {
-  const HOUR = 60 * MINUTE;
+test("an older mail that is judged after a newer one does not take its title", async () => {
+  const env = mailEnv({ MAIL_RULES: rulesText({ routes: [{ match: "nothing", source_key: KEY }] }) }), daily = (day) => arrive(env, { head: { Subject: "Daily TST harbor summary", Date: `${day} Mar 2026 08:00:00 +0000` }, body: `Ships on day ${day}.` }, { now: NOW + (day - 4) * DAY });
+  assert.equal((await daily(4)).reason, "no_route");
+  env.MAIL_RULES = rulesText();
+  assert.equal((await daily(5)).title, "Daily TST harbor summary");
+  env.DB.exec(`UPDATE mails SET next_at = '${iso(NOW)}' WHERE id = 1`);
+  await runTick(env, NOW + 2 * DAY);
+  assert.deepEqual(mails(env).map((m) => [m.state, m.title]), [["filed", "Daily TST harbor summary (4 Mar 2026)"], ["filed", "Daily TST harbor summary"]]);
+});
+
+test("mails under one subject that come at the same moment do not take the same title", async () => {
+  const slow = (db) => ({ prepare: (sql) => ({ bind: (...args) => { const s = db.prepare(sql).bind(...args), late = (how) => async () => { await new Promise((ok) => setTimeout(ok, 5)); const out = await s[how](); await new Promise((ok) => setTimeout(ok, 5)); return out; }; return { run: late("run"), first: late("first"), all: late("all") }; } }) });
+  const env = mailEnv(), delayed = { ...env, DB: slow(env.DB) };
+  await quiet(() => Promise.all([0, 0, 3].map(async (ms, i) => {
+    await new Promise((ok) => setTimeout(ok, ms));
+    await take(messageOf(mailText({ head: { Subject: "New TST notice" }, body: `Text ${i}` })), delayed, { now: NOW + ms });
+  })));
+  assert.deepEqual(items(env).map((i) => i.title).sort(), ["New TST notice", "New TST notice (4 Mar 2026)", "New TST notice (4 Mar 2026, 14:30 UTC)"]);
+  const same = mailText({ body: "One mail, sent to two addresses." });
+  await quiet(() => Promise.all([1, 2].map(() => take(messageOf(same), delayed, { now: NOW }))));
+  assert.deepEqual([items(env).length, mails(env).slice(-2).map((m) => m.state).sort()], [4, ["filed", "known"]]);
+});
+
+test("an alert that comes again in the same words is a new story, however soon, also after its cancellation", async () => {
   for (const body of ["TST grid alert in effect. https://www.example.org/alerts", "TST grid alert in effect."]) {
-    const env = mailEnv(), send = (hours, head = {}) => arrive(env, { head: { Subject: "TST grid alert", Date: new Date(NOW + hours * HOUR).toUTCString(), ...head }, body }, { now: NOW + hours * HOUR }), titles = [];
-    for (const hours of [0, 2, 4, 24, 40 * 24, 200 * 24]) {
-      const r = await send(hours);
+    const env = mailEnv(), send = (minutes, Subject = "TST grid alert issued") => arrive(env, { head: { Subject, Date: new Date(NOW + minutes * MINUTE).toUTCString() }, body }, { now: NOW + minutes * MINUTE }), titles = [];
+    for (const [minutes, subject] of [[0], [60, "TST grid alert cancelled"], [150], [40 * 24 * 60]]) {
+      const r = await send(minutes, subject);
+      assert.equal(r.state, "filed", `${minutes}: ${body}`);
       titles.push(r.title);
-      if (hours !== 2) assert.equal(r.state, "filed", `${hours}: ${body}`);
-      else assert.equal(r.state, body.includes("http") ? "known" : "filed", "by the title a copy holds it back");
     }
-    assert.deepEqual(titles, ["TST grid alert", "TST grid alert", "TST grid alert (4 Mar 2026)", "TST grid alert (5 Mar 2026)", "TST grid alert (13 Apr 2026)", "TST grid alert (20 Sep 2026)"], "one each two hours does not go on as one story");
-    env.DB.exec("DELETE FROM mails");
-    assert.equal((await send(400 * 24)).state, "filed", "when only the pool remembers it");
+    assert.deepEqual(titles, ["TST grid alert issued", "TST grid alert cancelled", "TST grid alert issued (4 Mar 2026)", "TST grid alert issued (13 Apr 2026)"]);
   }
   // Open, closed, open within the hour; and a sender without a Date who uses one Message-ID for all.
   const env = mailEnv(), one = { Subject: "TST harbor notice", "Message-ID": "<1@lists.example.org>", Date: null };
   const say = (minutes, text) => arrive(env, { head: one, body: `The crane is ${text}. https://www.example.org/crane` }, { now: NOW + minutes * MINUTE });
   assert.deepEqual([await say(0, "open"), await say(20, "closed"), await say(40, "open")].map((r) => [r.state, r.title]),
     [["filed", "TST harbor notice"], ["filed", "TST harbor notice (4 Mar 2026)"], ["filed", "TST harbor notice (4 Mar 2026, 15:40 UTC)"]]);
-  const bare = { head: { Subject: "TST gate notice", "Message-ID": null, Date: null }, body: "The gate is shut." };
-  assert.deepEqual([(await arrive(env, bare)).state, (await arrive(env, bare, { now: NOW + DAY })).state], ["filed", "filed"], "no link, no id, no date");
-  const numbered = { head: { Subject: "Bulletin 2026-119: gate" } };
-  assert.deepEqual([(await arrive(env, numbered)).state, (await arrive(env, { head: { ...numbered.head, Date: null } }, { now: NOW + 40 * DAY })).state], ["filed", "known"], "a number stays the same notice");
+});
+
+test("two notices that differ only in a link elsewhere or in an attached file are two stories", async () => {
+  const file = (name) => ({ type: 'multipart/mixed; boundary="b"', body: `--b\n\nPlease see the attached file.\n--b\nContent-Type: application/pdf; name="${name}"\nContent-Disposition: attachment; filename="${name}"\n\nTST\n--b--\n` });
+  const link = (n) => ({ body: `A new outage report is available: https://reports.example.net/outage/${n}` });
+  for (const [a, b] of [[link(7), link(8)], [file("north.pdf"), file("south.pdf")]]) for (const minutes of [0, 60]) {
+    const env = mailEnv(), send = (mail, m) => arrive(env, { ...mail, head: { Subject: "TST: new outage report posted", Date: new Date(NOW + m * MINUTE).toUTCString() } }, { now: NOW + m * MINUTE });
+    const [first, second] = [await send(a, 0), await send(b, minutes)];
+    assert.deepEqual([first.state, second.state, second.title], ["filed", "filed", "TST: new outage report posted (4 Mar 2026)"]);
+  }
 });
 
 test("a date far in the past, or none: the time of arrival, also when the cron files the mail later", async () => {
@@ -250,7 +287,7 @@ test("clean-up: text gone after 30 days, the row after 180, in small steps, and 
 test("the pool is sent one INSERT into items and one SELECT of the same row, and nothing else", async () => {
   assert.deepEqual(POOL_SQL, {
     file: "INSERT OR IGNORE INTO items (source_key, url, title, published, category, first_seen, notified, body)\n  VALUES (?1, ?2, ?3, ?4, NULL, ?5, 0, ?6)",
-    same: "SELECT title, published, body FROM items WHERE source_key = ?1 AND url = ?2" });
+    same: "SELECT id FROM items WHERE source_key = ?1 AND url = ?2" });
   const src = new URL("../mail/src/", import.meta.url), code = readdirSync(src).map((f) => readFileSync(new URL(f, src), "utf8").replace(/^\s*\/\/.*$/gm, "")).join("\n");
   assert.equal((code.match(/POOL\b(?!_)/g) ?? []).length, 1, "the binding is handed to one function");
   assert.deepEqual([...code.matchAll(/pool\.prepare\((.*?)\)/g)].map((m) => m[1]), ["POOL_SQL.file", "POOL_SQL.same"]);
@@ -276,7 +313,7 @@ test("end to end: a mail that came in is handed by zenith-feed to the copy that 
   await arrive(env, { head: { Subject: "[TST-L] Bulletin 2026-117: crane open", Date: new Date(now - 60 * MINUTE).toUTCString() } }, { now: now - 20 * MINUTE });
   const ask = async (copy) => (await quiet(() => pull(feed, { copy }, { token: TOKENS[copy], positions: {} }))).out.rows;
   const [row, ...more] = await ask("a00");
-  assert.deepEqual([row.source_key, row.url, row.title, row.body, more.length], [KEY, "https://www.example.org/bulletins/2026-117", "Bulletin 2026-117: crane open", "The TST harbor crane is open again.", 0]);
+  assert.deepEqual([row.source_key, row.url.split("#")[0], row.title, row.body, more.length], [KEY, "https://www.example.org/bulletins/2026-117", "Bulletin 2026-117: crane open", "The TST harbor crane is open again.", 0]);
   assert.deepEqual(await ask("a99"), []);
 });
 

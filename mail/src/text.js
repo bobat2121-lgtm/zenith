@@ -80,19 +80,28 @@ const THESE = "(?:these|this|our|such|further|future|any more|e-?mails?|messages
 const LISTED = "(?:(?:this|our)(?: [\\w-]+)? list|(?:(?:the|your|our|this) )?(?:[\\w-]+ ){0,2}(?:mailing|e-?mail|distribution) list)";
 // What only a list's own sentence goes on with: "to be removed from this list" can be a rule for a market.
 const ACT = "(?=,? (?:please |just |simply )?(?:click|visit|go to|follow|reply|send|use|open|see|e-?mail|write)\\b|\\W*(?:here\\W*)?$)";
-const LIST_LINE = new RegExp(["\\bunsubscribe\\b", "\\b(?:manage|update|change) (?:(?:your|e-?mail|mailing|list|subscription) )+(?:preferences|subscriptions?)\\b",
-  "\\bview (?:this|the) (?:e-?mail|message|mail) (?:in|with) (?:your|a) (?:web )?browser\\b", "\\byou(?: are|['’]re| were)? (?:receiving|received|getting) this (?:e-?mail|message|mail) because\\b",
-  `\\bno longer (?:wish|want) to receive ${THESE}\\b`, `\\bstop receiving ${THESE}\\b`,
+// A line about leaving the list is its own only in the form of one: "To unsubscribe, click", "Unsubscribe here", "Unsubscribe" with a
+// link behind it. Customers who want to unsubscribe from a tariff are news, and so is why somebody receives a mail. In doubt it stays.
+const LINKED = "\x01"; // a link, in the text that LIST_LINE reads: storyText takes such characters out of the mail first
+const LEAVE = "(?:unsubscribe|(?:manage|update|change) (?:(?:your|e-?mail|mailing|list|subscription) )+(?:preferences|subscriptions?))";
+const LIST_LINE = new RegExp([`^\\W*(?:to |if you (?:wish|want|would like) to |you (?:can|may)(?: also)? )?${LEAVE}(?: from(?: [\\w-]+){1,6}?)?(?: at any time)?(?:${ACT}|\\W{0,5}${LINKED}| here\\b| (?:or|and) (?:to )?(?:unsubscribe|manage|update|change)\\b| by (?:click|repl|visit|follow|send|e-?mail)[a-z]*\\b)`,
+  `\\b${LEAVE}(?: here| now)?\\W{0,5}${LINKED}`, `\\bclick\\b[^.!?|]{0,30}\\bto ${LEAVE}\\b`, "\\bunsubscribe here\\b",
+  "\\bview (?:this|the) (?:e-?mail|message|mail) (?:in|with) (?:your|a) (?:web )?browser\\b",
+  `\\bif you no longer (?:wish|want) to receive ${THESE}\\b`, `^\\W*to stop receiving ${THESE}\\b`,
   `^\\W*to opt[- ]?out(?: (?:of|from) (?:receiving )?(?:${THESE}(?: [\\w-]+){0,3}|${LISTED}))?${ACT}`, `^\\W*to (?:be (?:removed|taken off|deleted) from|leave) ${LISTED}${ACT}`,
-  `\\bif you (?:do(?: not|n['’]t) (?:wish|want)|(?:would )?prefer not) to (?:receive|get) (?:(?:these|this)(?=,)|(?:(?:any|these|this|our|such|further|future|more) ){1,3}(?:[\\w-]+ ){0,2}(?:e-?mails?|messages?|mailings?|newsletters?|alerts?|notices?|notifications?|updates?)\\b)`, "\\bthis (?:e-?mail|message|mail) (?:was|has been) (?:sent|delivered) to\\b"].join("|"), "i");
+  `\\bif you (?:do(?: not|n['’]t) (?:wish|want)|(?:would )?prefer not) to (?:receive|get) (?:(?:these|this)(?=,)|(?:(?:any|these|this|our|such|further|future|more) ){1,3}(?:[\\w-]+ ){0,2}(?:e-?mails?|messages?|mailings?|newsletters?|alerts?|notices?|notifications?|updates?)\\b)`].join("|"), "i");
 // What a link is called that acts for the reader.
 const LEAVE_LABEL = /^\W*(?:opt[- ]?out|(?:e-?mail |subscription |my |your )*(?:preferences|subscriptions?|subscription settings))\W*$/i;
 const CONFIRM_LABEL = /^\W*(?:yes\W{1,3})?(?:(?:click here to|please) )?(?:(?:confirm|activate|verify|validate)(?: (?:my|your|the|this))?(?: (?:subscription|registration|e-?mail(?: address)?|address|account|sign-?up|membership|request))?|subscribe(?: me)?(?: to (?:this|the) (?:mailing )?list)?)\W*$/i;
 const LABELLED = /\ue000([^\ue001]*)\ue001([^\ue000-\ue003]*)\ue002/g;
 
-// Whether a text holds a link that confirms, by its address or by what it is called.
-export const asksByLink = (text) => (text.match(ANY_LINK) ?? []).some((l) => confirms(address(l))) || [...text.matchAll(LABELLED)].some((m) => CONFIRM_LABEL.test(m[2]));
+// The text with each link that confirms, by its address or by what it is called, as CONFIRM, and any other as OTHER.
+export const CONFIRM = "\x01", OTHER = "\x02";
+export const answers = (text) => text.replace(/[\x00-\x09\x0b-\x1f]/g, " ").replace(LABELLED, (all, link, label) => (CONFIRM_LABEL.test(label) ? CONFIRM + label + CONFIRM : LINK + link + TARGET + label))
+  .replace(ANY_LINK, (l) => (confirms(address(l)) ? CONFIRM : OTHER)).replaceAll(CELL, " | ").replace(/[\ue000-\ue003]/g, " ");
 
+// A line that is nothing but a link, whatever stands on it: "click here". A headline is a story's.
+const ONLY_LINK = /^\W*(?:(?:please )?click(?: here| this link| the link| below)?|here|(?:this|the) (?:link|page)|link)?\W*$/i;
 const RULE_LINE = /^[-_=#*~ ]{3,}$/;
 const LEAD = 60; // characters: from there on a sentence began as something else than the list's own
 const quoted = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -129,12 +138,12 @@ export function storyText(text, { hosts = [], hide = "" } = {}) {
   const story = joined(even.split("\n").map((line) => {
     if (!line) return "";
     const words = linkless(line);
-    if (owed && words.length < line.length && words.replace(/[\s<>()[\]]/g, "").length <= (line.includes(LINK) ? 30 : 0)) { owed = false; return ""; }
+    if (owed && words.length < line.length && words.trim().length < 40 && ONLY_LINK.test(words.trim())) { owed = false; return ""; }
     return tidy(line.split(/(?<=[.!?|]) |\ue003/).map((s) => {
-      const said = linkless(s), at = said.search(LIST_LINE);
+      const said = linkless(s, LINKED), at = said.search(LIST_LINE);
       if (at === -1) { if (s.trim()) owed = false; return keepOwn(s); }
-      owed = said.length === s.length;
-      return at < LEAD ? "" : said.slice(0, at);
+      owed = !said.includes(LINKED);
+      return at < LEAD ? "" : said.slice(0, at).replaceAll(LINKED, " ");
     }).join(" "));
   }));
   // Nothing left: the story stood in one sentence with the list's words.

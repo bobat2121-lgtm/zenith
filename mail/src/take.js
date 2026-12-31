@@ -11,7 +11,7 @@
 import { rulesOf } from "./rules.js";
 import { field, readMail, readable } from "./mime.js";
 import { checkSender } from "./sender.js";
-import { BODY_MAX, near, storyOf, titleAmong, words } from "./story.js";
+import { BODY_MAX, storyOf, titleKey } from "./story.js";
 import { shown } from "./text.js";
 
 export const RAW_MAX = 1_800_000; // bytes as D1 stores them: 2,000,000 is its limit for a row
@@ -26,13 +26,15 @@ export const SQL = Object.freeze({
   due: "SELECT id, next_at, tries FROM mails WHERE next_at <= ?1 AND raw IS NOT NULL ORDER BY next_at LIMIT ?2",
   claim: "UPDATE mails SET tries = tries + 1, next_at = ?3 WHERE id = ?1 AND next_at = ?2",
   one: "SELECT id, rcpt, envelope_from, received_at, raw FROM mails WHERE id = ?1",
-  // The mails before this one with the same title, of whatever source: two sources can be one company's.
-  earlier: "SELECT title, text_key, published FROM mails WHERE title_key = ?1 AND id < ?2 ORDER BY id DESC LIMIT 200",
-  // ?14: 1 when the mail is to be looked at again; its next_at then stands. ?17: the most of raw that is kept, NULL for all.
+  // Takes a title, unless another story has it, of whatever source (two sources can be one company's) and whatever number. Looked up
+  // and taken in one statement, because two mails can come at the same moment.
+  title: `UPDATE mails SET title = ?2, title_key = ?3, mark = ?4 WHERE id = ?1
+  AND NOT EXISTS (SELECT 1 FROM mails WHERE title_key = ?3 AND mark <> ?4)`,
+  // ?13: 1 when the mail is to be looked at again; its next_at then stands. ?14: the most of raw that is kept, NULL for all.
   settle: `UPDATE mails SET state = ?2, reason = ?3, header_from = ?4, subject = ?5, message_id = ?6, list_id = ?7, auth = ?8, body = ?9,
-  source_key = ?10, pool_url = ?11, title = ?12, published = ?13, title_key = ?15, text_key = ?16,
-  cut = CASE WHEN length(raw) > ?17 THEN 1 ELSE cut END, raw = CASE WHEN length(raw) > ?17 THEN substr(raw, 1, ?17) ELSE raw END,
-  next_at = CASE ?14 WHEN 1 THEN next_at END WHERE id = ?1`,
+  source_key = ?10, pool_url = ?11, published = ?12,
+  cut = CASE WHEN length(raw) > ?14 THEN 1 ELSE cut END, raw = CASE WHEN length(raw) > ?14 THEN substr(raw, 1, ?14) ELSE raw END,
+  next_at = CASE ?13 WHEN 1 THEN next_at END WHERE id = ?1`,
   empty: `UPDATE mails SET raw = NULL, body = NULL WHERE id IN (SELECT id FROM mails
   WHERE raw IS NOT NULL AND next_at IS NULL AND received_at < ?1 ORDER BY received_at LIMIT ?2)`,
   drop: "DELETE FROM mails WHERE id IN (SELECT id FROM mails WHERE received_at < ?1 ORDER BY received_at LIMIT ?2)",
@@ -42,7 +44,7 @@ export const SQL = Object.freeze({
 export const POOL_SQL = Object.freeze({
   file: `INSERT OR IGNORE INTO items (source_key, url, title, published, category, first_seen, notified, body)
   VALUES (?1, ?2, ?3, ?4, NULL, ?5, 0, ?6)`,
-  same: "SELECT title, published, body FROM items WHERE source_key = ?1 AND url = ?2",
+  same: "SELECT id FROM items WHERE source_key = ?1 AND url = ?2",
 });
 
 const iso = (ms) => new Date(ms).toISOString();
@@ -65,40 +67,41 @@ export async function rawOf(stream, max = RAW_MAX) {
   }
 }
 
-// "filed" or "known", and the address. A link in a mail need not be this story's own (a list may link the same page every
-// day), a notice can be corrected under its number and subject, and an alert can come again in the same words. So an address that
-// is taken counts as this story only when title and text are the same too, and the time as well where there is no number. Else the mail gets an address of its own: a story twice is better than one that is missing.
+// "filed", or "known" when this very mail is there already: its address holds its mark (story.js).
 async function file(pool, s, now) {
-  const put = async (url) => (await pool.prepare(POOL_SQL.file).bind(s.source_key, url, s.title, s.published, iso(now), s.body).run()).meta.changes > 0;
-  if (await put(s.url)) return { state: "filed", url: s.url };
-  const had = await pool.prepare(POOL_SQL.same).bind(s.source_key, s.url).first();
-  if (!had) throw new Error("the pool neither took the row nor has it");
-  if (had.title === s.title && words(had.body) === words(s.body) && (s.numbered || near(had.published, s.published))) return { state: "known", url: s.url };
-  return { state: (await put(s.spare)) ? "filed" : "known", url: s.spare };
+  if ((await pool.prepare(POOL_SQL.file).bind(s.source_key, s.url, s.title, s.published, iso(now), s.body).run()).meta.changes) return "filed";
+  if (!(await pool.prepare(POOL_SQL.same).bind(s.source_key, s.url).first())) throw new Error("the pool neither took the row nor has it");
+  return "known";
+}
+
+// The first of its titles that no other story has. Of two stories with one title a copy grades one.
+async function titled(db, id, { titles, mark }) {
+  for (const title of titles) if ((await db.prepare(SQL.title).bind(id, title, titleKey(title), mark).run()).meta.changes) return title;
+  return titles.at(-1);
 }
 
 // Judges a stored mail, files it and writes down what became of it. Returns the state.
 async function settle(env, { id, rcpt, envelope_from, received_at, raw }, now) {
   const rules = rulesOf(env), mail = readMail(raw), rule = rules?.get(rcpt);
   const sender = checkSender(mail, rule?.from ?? [], envelope_from), received = Date.parse(received_at);
-  let state = "kept", url = null, story = null, again = 0;
+  let state = "kept", story = null, again = 0;
   let reason = !rules ? "rules" : !rule ? "no_rule" : sender.reason;
   if (!rules) again = 1;
   const most = rules && reason ? STRANGER_MAX : null;
   if (!reason) {
     story = await storyOf(mail, rule, received);
     reason = story.reason ?? null;
-    if (!reason) story.title = titleAmong(story, (await env.DB.prepare(SQL.earlier).bind(story.title_key, id).all()).results);
+    if (!reason) story.title = await titled(env.DB, id, story);
   }
   if (!reason) {
-    try { ({ state, url } = await file(env.POOL, story, now)); } catch (e) {
+    try { state = await file(env.POOL, story, now); } catch (e) {
       failed("filing", e);
       [state, reason, again] = ["waiting", "pool", 1];
     }
   }
   const said = (name, max) => readable(field(mail.fields, name)).slice(0, max) || null;
   await env.DB.prepare(SQL.settle).bind(id, state, reason, said("from", 500), said("subject", 1000), said("message-id", 500), said("list-id", 500), sender.auth,
-    shown(mail.text).slice(0, BODY_MAX), story?.source_key ?? null, url ?? story?.url ?? null, story?.title ?? null, story?.published ?? null, again, story?.title_key ?? null, story?.text_key ?? null, most).run();
+    shown(mail.text).slice(0, BODY_MAX), story?.source_key ?? null, story?.url ?? null, story?.published ?? null, again, most).run();
   return { state, reason };
 }
 

@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readMail, readable, decode, field, DEPTH_MAX, PARTS_MAX } from "../mail/src/mime.js";
 import { actsForReader, htmlText, linkless, shown, storyText as storyOfText, TEXT_MAX } from "../mail/src/text.js";
-import { asksToConfirm, publishedOf, storyOf, titleAmong, titleKey, titleOf } from "../mail/src/story.js";
+import { asksToConfirm, datesOf, storyOf, titleKey, titleOf, titlesOf } from "../mail/src/story.js";
 import { readRules } from "../mail/src/rules.js";
 import { DAY, LIST, NOW, rulesText } from "./helpers/mail.js";
 import { hookJsonImports } from "./helpers/worker-env.js";
@@ -75,7 +75,8 @@ test("broken and hostile mails are read in bounded time and never throw", () => 
     `Subject: ${"=?".repeat(5000)}\n\nx`, `From: ${"(".repeat(9000)}\n\nx`, `Subject: x\n${" y\n".repeat(50_000)}\n\nx`,
     `Content-Type: text/html\n\n${"<a href=".repeat(big / 8)}`, `Content-Type: text/html\n\n${"<style>".repeat(big / 7)}`, `Content-Type: text/html\n\n${"<!--".repeat(big / 4)}`, `Content-Type: text/html\n\n${"<p>".repeat(big / 3)}`,
     `Content-Type: multipart/mixed; boundary=b\n\n${"--b\n".repeat(big / 4)}`, `Content-Type: text/plain\n\n${" ".repeat(big)}x`, `Content-Type: text/plain\n\n${"http://".repeat(big / 7)}`, `Content-Type: text/plain\n\n${"https://urldefense.com/v3/__".repeat(big / 28)}`, `Content-Type: text/html\n\n${"<a href=https://a.b/c>".repeat(big / 22)}`, `Content-Type: text/html\n\n${"<td>".repeat(big / 4)}`, `X: ${"\r".repeat(big)}`,
-    `Content-Transfer-Encoding: quoted-printable\n\n${"= ".repeat(big / 2)}`]) {
+    `Content-Transfer-Encoding: quoted-printable\n\n${"= ".repeat(big / 2)}`, `Subject: x\n\n${"\n".repeat(big)}x`, `Subject: x\n\nTo unsubscribe:\nhttps://a.example.org/b${" .".repeat(big / 2)}x`,
+    `Subject: x\n\n${"unsubscribe ".repeat(big / 12)}`, `Subject: x\n\n${"confirm your subscription ".repeat(big / 26)}`]) {
     const m = readMail(raw);
     storyText(m.text);
     for (const f of m.fields) readable(f.value);
@@ -119,12 +120,14 @@ test("the title: no list name and no Re:, but a word about the notice stays", ()
 });
 
 test("the date: UTC, never later than the arrival nor many days older, and the arrival when there is none", () => {
-  const now = new Date(NOW).toISOString(), p = (d) => publishedOf(d, NOW);
+  const now = new Date(NOW).toISOString(), p = (d) => datesOf(d, NOW).published;
   assert.equal(p("Wed, 4 Mar 2026 08:30:00 -0600 (CST)"), "2026-03-04T14:30:00.000Z");
   assert.equal(p("4 Mar 2026 08:30 GMT"), "2026-03-04T08:30:00.000Z");
   assert.equal(p("Wed, 4 Mar 2026 08:30:00"), "2026-03-04T08:30:00.000Z");
   assert.equal(p("Fri, 27 Feb 2026 16:00:00 +0000"), "2026-02-27T16:00:00.000Z", "days on the way");
   for (const d of ["Thu, 1 Jan 1970 00:00:00 +0000", "Fri, 27 Feb 2026 14:00:00 +0000", "", "yesterday", "garbage 1", "99 Foo 2026 10:00:00 +0000", "Thu, 5 Mar 2026 08:30:00 -0600"]) assert.equal(p(d), now, d);
+  assert.deepEqual(datesOf("Fri, 27 Feb 2026 14:00:00 +0000", NOW), { published: now, sent: "2026-02-27T14:00:00.000Z", late: true }, "its real date is not lost");
+  for (const d of ["", "Thu, 5 Mar 2026 08:30:00 -0600", "Fri, 27 Feb 2026 16:00:00 +0000"]) assert.deepEqual([datesOf(d, NOW).late, datesOf(d, NOW).sent], [false, p(d)], d);
 });
 
 test("a list's link that acts goes, whatever its address: by its label, by its sentence, by the line before it", () => {
@@ -150,7 +153,7 @@ test("the story stays when it shares a line with the list's words", () => {
 });
 
 test("the address the mail came to is in no text, title or link", () => {
-  for (const text of [`The crane is open.\nThis email was sent to ${LIST} by TST.`, "The crane is open.\nYou're receiving this email because you joined the list."]) assert.equal(storyText(text), "The crane is open.");
+  assert.doesNotMatch(storyText(`The crane is open.\nThis email was sent to ${LIST} by TST.`), /@|mail\.example\.com/);
   assert.equal(storyText(`Dear ${LIST.toUpperCase()}, the crane is open. Reader: tst-list=mail.example.com`), "Dear , the crane is open. Reader:");
   assert.deepEqual(storyOfText("See https://www.example.org/n/1?r=tst-list%40mail.example.com now", WWW), { text: "See now", links: [] });
 });
@@ -192,7 +195,19 @@ test("a short notice with the list's footers is a story, whatever they say about
     assert.ok(!asksToConfirm({ subject, text: all }), `${subject}: ${all}`);
   assert.ok(!asksToConfirm({ subject: "You have been subscribed to TST-L", text: "Welcome to the list." }), "a welcome does little harm as a story");
   for (const text of ["Please confirm your\nsubscription here: https://lists.example.org/confirm/abc", "To be added to the TST-L mailing list, confirm here: https://lists.example.org/confirm/abc",
-    "To confirm that you want to be\nremoved from the TST-L mailing list, reply."]) assert.ok(asksToConfirm({ subject: "TST-L", text }), text);
+    "To confirm that you want to be\nremoved from the TST-L mailing list, reply.", "Please confirm your subscription.\n\nClick the link below:\nhttps://lists.example.org/confirm/abc",
+    htmlText('<p>Hello.</p><a href="https://t.example.net/x1">Confirm your subscription</a>')]) assert.ok(asksToConfirm({ subject: "TST-L", text }), text);
+});
+
+test("a notice that speaks of a subscription, a password or a confirmation is a story, with any footer", () => {
+  const footers = ["", "Manage your subscription: https://lists.example.org/u?token=1", "Your subscription was confirmed on 3 March 2025. Change it: https://lists.example.org/u?token=1",
+    "To verify your e-mail address or change your subscription: https://lists.example.org/u?token=1", "Confirm your subscription settings: https://lists.example.org/u?token=1", "This is the TST-L mailing list.\nTo unsubscribe: https://lists.example.org/unsubscribe?token=1", "Thank you for subscribing to TST alerts."];
+  for (const [subject, text] of [["API access", "All participants must verify their API subscription by June 1: https://www.example.org/verify"], ["Price feed", "Users with a subscription to the price feed must verify their address list at https://www.example.org/verify"],
+    ["New feed", "To subscribe to the new feed, verify access at https://www.example.org/verify"], ["Fake mails", "Beware of mails that say \"confirm your subscription\". Report them: https://www.example.org/verify"], ["Fake mails", "Mails ask readers to confirm your subscription. They are fake. Check at https://www.example.org/verify"],
+    ["Portal", "To change your password: log in and choose Profile."], ["Portal", "Reset your password: all users must do so before June 1."], ["Portal", "Your password: all users must reset it before June 1."],
+    ["Data", "Participants must complete the new data subscription form by June 1. Form: https://www.example.org/form"], ["Data subscription renewal", "Reply to this email by June 1 to confirm your contacts."],
+    ["Outage feed", "Each owner must verify its subscription to the outage feed. https://www.example.org/portal/verify"], ["Portal", "Verify your account administrators by June 1. https://www.example.org/portal/verify"], ["Portal", "Verify your e-mail address in the portal by June 1. Activation code: TST2026"]])
+    for (const footer of footers) for (const all of [`${text}\n\n${footer}`, `${footer}\n\n${text}`, htmlText(`<div>${text}</div><div>${footer}</div>`)]) assert.ok(!asksToConfirm({ subject, text: all }), `${subject}: ${all}`);
 });
 
 test("the other words for leaving a list go with their link, and a notice in the same words stays", () => {
@@ -205,45 +220,58 @@ test("the other words for leaving a list go with their link, and a notice in the
     "To be removed from the outage list, visit the port desk.", "Ships that want to leave this list must file.", "If you do not wish to receive power on 5 March, call the desk."]) assert.equal(storyText(s), s);
 });
 
-test("a title that a copy would take for an earlier one gets its day, then its time", async () => {
+test("news in the list's own words stays in the text, and so does a headline behind the list's sentence", () => {
+  for (const line of ["You are receiving this message because Unit 5 tripped at 10:00 and load was shed in the north zone.", "This message was sent to all participants in error: the 10:00 load shed order is cancelled.",
+    "This message was sent to ops@example.org in error: the 10:00 load shed order is cancelled.", "Customers who want to unsubscribe from the time-of-use tariff must file by June 1.", "To unsubscribe from the tariff, customers must file by June 1.",
+    "Customers who no longer wish to receive e-mail bills must file by June 1.", "Update your subscription by June 1, when the old price feed ends."])
+    for (const text of [line, `${line}\nRestoration is expected at noon.`, `The crane is open. ${line}`]) assert.equal(storyText(text), text);
+  const n = "https://www.example.org/n/7", headline = `<p><a href=${n}>Load shed ordered at 10:00</a></p>`;
+  for (const top of ["You are receiving this e-mail because you signed up.", "To unsubscribe, click here", "Click here to unsubscribe.", "Unsubscribe"]) {
+    const got = storyOfText(htmlText(`<p>${top}</p>${headline}`), WWW);
+    assert.match(got.text, /Load shed ordered at 10:00$/, top);
+    assert.deepEqual(got.links, [n], top);
+  }
+  const u = "https://www.example.org/u/8fa31c";
+  for (const line of [`You can update your preferences or unsubscribe from this list: ${u}`, `You may unsubscribe at any time by clicking ${u}`, `If you wish to unsubscribe, visit ${u}`, `Unsubscribe here: ${u}`, `Unsubscribe from the TST-L list: ${u}`, `Manage your subscription: ${u}`, `Click here to update your preferences: ${u}`])
+    assert.deepEqual(storyOfText(`The crane is open.\n${line}`, WWW), { text: "The crane is open.", links: [] }, line);
+});
+
+test("the titles a story may get: its own, its day, its time, its mark; an old mail always says when it was sent", async () => {
   hookJsonImports();
   const { normTitle } = await import("../worker/src/story.js");
   for (const t of ["[TST-L] [A] Daily “TST” Summary", "(note) Crane – 5.5% & $3", "ＴＳＴ  daily", "", "Größe"]) assert.equal(titleKey(t), normTitle(t), t);
-  const mail = (text_key, over = {}) => ({ title: "Daily TST summary", text_key, published: "2026-03-04T14:30:05.000Z", ...over });
-  const seen = [], add = (m) => { const title = titleAmong(m, seen); seen.unshift({ ...m, title }); return title; };
-  assert.equal(add(mail("a")), "Daily TST summary");
-  assert.equal(add(mail("a", { published: "2026-03-04T17:30:05.000Z" })), "Daily TST summary", "the same text within hours");
-  assert.equal(add(mail("b")), "Daily TST summary (4 Mar 2026)");
-  assert.equal(add(mail("c")), "Daily TST summary (4 Mar 2026, 14:30 UTC)");
-  assert.equal(add(mail("d")), "Daily TST summary (4 Mar 2026, 14:30:05 UTC)");
-  assert.equal(add(mail("e000000000")), "Daily TST summary (4 Mar 2026, 14:30:05 UTC, e00000)");
-  assert.equal(add(mail("b")), "Daily TST summary (4 Mar 2026)", "the same mail once more");
-  assert.equal(add(mail("a", { published: "2026-03-05T14:30:05.000Z" })), "Daily TST summary (5 Mar 2026)", "back to the first text, after others");
-  assert.ok(titleAmong(mail("z", { title: "x".repeat(300) }), [mail("y", { title: "x".repeat(300) })]).length <= 300);
+  const dates = { sent: "2026-03-04T14:30:05.000Z", late: false }, days = ["4 Mar 2026", "4 Mar 2026, 14:30 UTC", "4 Mar 2026, 14:30:05 UTC", "4 Mar 2026, 14:30:05 UTC, 0123456789abcdef"];
+  assert.deepEqual(titlesOf("Daily", dates, "0123456789abcdef"), ["Daily", ...days.map((d) => `Daily (${d})`)]);
+  assert.deepEqual(titlesOf("Daily", { ...dates, late: true }, "0123456789abcdef"), days.map((d) => `Daily (sent ${d})`));
+  assert.ok(titlesOf("x".repeat(300), { ...dates, late: true }, "0123456789abcdef").every((t) => t.length <= 300 && t.endsWith(")")));
 });
 
 test("the address: the notice's own, else the first good link, else the rule's page with a mark of the mail", async () => {
   const rule = readRules(rulesText()).rules.get(LIST);
-  const story = (subject, links = [], over = {}) => storyOf({ more: "", fields: Object.entries({ subject, "message-id": "<1@x>", ...over }).map(([name, value]) => ({ name, value })), text: `Text\n${links.join("\n")}` }, rule, NOW);
-  assert.equal((await story("Bulletin 2026-117 posted", ["https://www.example.org/other"])).url, "https://www.example.org/bulletins/2026-117");
+  const story = async (subject, links = [], over = {}, more = "") => { const text = `Text\n${links.join("\n")}`; return storyOf({ more: "", fields: Object.entries({ subject, ...over }).map(([name, value]) => ({ name, value })), text, body: text + more }, rule, NOW); };
+  const at = (s) => (s.url.endsWith(`mail-${s.mark}`) ? s.url.slice(0, -s.mark.length) : null);
+  assert.equal(at(await story("Bulletin 2026-117 posted", ["https://www.example.org/other"])), "https://www.example.org/bulletins/2026-117#mail-");
   const poor = ["http://www.example.org/plain", "https://www.example.org/", "https://www.example.org", "https://www.example.org/#top", "https://evil.example.net/a", "https://www.example.org.evil.example.net/a",
     "https://www.example.org@evil.example.net/a", "https://www.example.org/unsubscribe?u=1", "https://www.example.org/confirm/1", "https://www.example.org:8443/a", "javascript:alert(1)"];
-  assert.equal((await story("News", [...poor, "https://www.example.org/a?id=1", "https://www.example.org/b"])).url, "https://www.example.org/a?id=1");
+  assert.equal(at(await story("News", [...poor, "https://www.example.org/a?id=1", "https://www.example.org/b"])), "https://www.example.org/a?id=1#mail-");
+  assert.equal(at(await story("News", ["https://www.example.org/app#/notice/7"])), "https://www.example.org/app#/notice/7?mail-", "a page that its fragment picks");
   const bare = await story("News", poor);
   assert.match(bare.url, /^https:\/\/www\.example\.org\/lists#mail-[0-9a-f]{16}$/);
   assert.equal((await story("News", poor)).url, bare.url, "the same mail, the same address");
-  assert.notEqual((await story("News", poor, { "message-id": "<2@x>" })).url, bare.url);
-  assert.notEqual((await story("Other news", poor)).url, bare.url, "a message id used twice");
+  assert.equal((await story("News", poor, { "message-id": "<2@x>" })).url, bare.url, "a message id may be written by anybody");
+  assert.notEqual((await story("Other news", poor)).url, bare.url);
+  assert.notEqual((await story("News", poor, { date: "Wed, 4 Mar 2026 08:30:00 -0600" })).url, bare.url);
+  assert.notEqual((await story("News", poor, {}, "\nfile.pdf")).url, bare.url, "what is not read here");
 });
 
 test("of two versions of one text the plain one is the story, and a link that only the HTML has still counts", async () => {
   const rule = readRules(rulesText()).rules.get(LIST), mail = readMail(multi("alternative", [part("text/plain", "Plain story, long enough."), part("text/html", '<p>Plain story, long enough. <a href="https://www.example.org/r/7">Read</a></p>')]));
   const { url, body } = await storyOf(mail, rule, NOW);
-  assert.deepEqual([url, body], ["https://www.example.org/r/7", "Plain story, long enough."]);
+  assert.deepEqual([url.replace(/#mail-[0-9a-f]{16}$/, ""), body], ["https://www.example.org/r/7", "Plain story, long enough."]);
 });
 
 test("mail that came back and answers by a machine are no stories; a list's own automatic mail is", async () => {
-  const rule = readRules(rulesText()).rules.get(LIST), of = async (fields) => (await storyOf({ fields: Object.entries({ subject: "TST news", ...fields }).map(([name, value]) => ({ name, value })), text: "x", more: "" }, rule, NOW)).reason;
+  const rule = readRules(rulesText()).rules.get(LIST), of = async (fields) => (await storyOf({ fields: Object.entries({ subject: "TST news", ...fields }).map(([name, value]) => ({ name, value })), text: "x", more: "", body: "x" }, rule, NOW)).reason;
   for (const f of [{ "content-type": 'multipart/report; report-type=delivery-status; boundary="b"' }, { "auto-submitted": "auto-replied" }, { from: "Mail System <MAILER-DAEMON@lists.example.org>" }]) assert.equal(await of(f), "bounce", JSON.stringify(f));
   assert.equal(await of({ "auto-submitted": "auto-generated", from: "a@lists.example.org" }), undefined);
 });

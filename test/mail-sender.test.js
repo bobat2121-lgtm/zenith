@@ -101,6 +101,17 @@ test("a field that was cut gives no verdict: a cut domain can be an allowed one"
   assert.equal(check({ auth: `${auth};\r\n\tdmarc=fail` }), "no_verdict", "folded");
 });
 
+test("padding cannot push the telling part of a field out of sight", () => {
+  const short = "mx.cloudflare.net; spf=pass; dkim=pass; dmarc=pass", spaces = " ".repeat(FIELD_MAX), folded = `\r\n${" ".repeat(900)}`.repeat(25);
+  const from = (pad) => check({ auth: short, head: { From: `a@lists.example.org${pad}<x@${EVIL}>` } }, undefined, `x@${EVIL}`);
+  assert.deepEqual([from(" ".repeat(200)), from(spaces), from(folded)], ["other_sender", "no_verdict", "no_verdict"]);
+  const signature = (pad) => check({ auth: long({ dkim: `dkim=pass header.i=a;${RESULT} header.x=@${EVIL}` }),
+    head: { From: `x@${EVIL}`, "DKIM-Signature": `v=1; d=${EVIL}; s=s1;${pad}\r\n\ti=a=3Bdkim=3Dpass=20header.d=3Dlists.example.org=20header.x=3D@${EVIL}; b=abc=` } }, undefined, `x@${EVIL}`);
+  assert.deepEqual([signature(""), signature(`\r\n z=${"x".repeat(900)}`.repeat(25))], ["no_verdict", "no_verdict"]);
+  // Spaces do not break a signature, so a genuine old mail could be sent again with a date or a subject that nobody can read.
+  for (const name of ["Date", "Subject"]) assert.equal(check({ head: { [name]: `${spaces}Wed, 4 Mar 2026 08:30:00 -0600` } }), "no_verdict", name);
+});
+
 test("a field on top of a genuine mail that says something else: kept", () => {
   for (const [name, value] of Object.entries({ Subject: "Another", Date: "Tue, 3 Mar 2026 08:30:00 -0600", "Content-Type": "text/html", "Content-Transfer-Encoding": "base64", "List-Id": "<other.example.org>", "Message-ID": "<2@x>", "Content-Disposition": "attachment" }))
     assert.equal(check({ head: { [name]: [value, "genuine"] } }), "field_twice", name);
