@@ -70,6 +70,13 @@ test("HTML: scripts, styles and comments gone, paragraphs kept, links beside the
   assert.equal(storyText(htmlText("<p>a<style>never closed <p>b")), "a\n\nnever closed\n\nb".replace("a\n\nnever", "anever"), "an open style tag does not swallow the story");
 });
 
+test("HTML names of characters that nobody sees do not stand in front of the story", () => {
+  const news = "TST ordered 1,500 MW of load shed at 17:40.";
+  assert.equal(storyText(htmlText(`<div style="display:none">${"&#847;&zwnj;&nbsp;&#8199;&#65279;&shy;".repeat(200)}</div><p>${news}</p>`)), news);
+  assert.equal(storyText(htmlText(`<div>${"&zwj;&lrm;&rlm;&ensp;&emsp;&thinsp;".repeat(200)}</div><p>${news}</p>`)), news);
+  assert.equal(storyText(htmlText("<p>Load&shy;shed&ensp;now &raquo; north &laquo;</p>")), "Loadshed now » north «");
+});
+
 test("broken and hostile mails are read in bounded time and never throw", () => {
   const big = 1_800_000, start = performance.now();
   for (const raw of ["", "\n", "no field at all\nsecond line", ":::", "Content-Type: multipart/mixed\n\nno boundary", "Content-Type: multipart/mixed; boundary=\"\"\n\n----\n\nx", "Content-Type: text/html\n\n<<<<",
@@ -77,7 +84,7 @@ test("broken and hostile mails are read in bounded time and never throw", () => 
     `Content-Type: text/html\n\n${"<a href=".repeat(big / 8)}`, `Content-Type: text/html\n\n${"<style>".repeat(big / 7)}`, `Content-Type: text/html\n\n${"<!--".repeat(big / 4)}`, `Content-Type: text/html\n\n${"<p>".repeat(big / 3)}`,
     `Content-Type: multipart/mixed; boundary=b\n\n${"--b\n".repeat(big / 4)}`, `Content-Type: text/plain\n\n${" ".repeat(big)}x`, `Content-Type: text/plain\n\n${"http://".repeat(big / 7)}`, `Content-Type: text/plain\n\n${"https://urldefense.com/v3/__".repeat(big / 28)}`, `Content-Type: text/html\n\n${"<a href=https://a.b/c>".repeat(big / 22)}`, `Content-Type: text/html\n\n${"<td>".repeat(big / 4)}`, `X: ${"\r".repeat(big)}`,
     `Content-Transfer-Encoding: quoted-printable\n\n${"= ".repeat(big / 2)}`, `Subject: x\n\n${"\n".repeat(big)}x`, `Subject: x\n\nTo unsubscribe:\nhttps://a.example.org/b${" .".repeat(big / 2)}x`,
-    `Subject: x\n\n${"unsubscribe ".repeat(big / 12)}`, `Subject: x\n\n${"confirm your subscription ".repeat(big / 26)}`]) {
+    `Subject: x\n\n${"unsubscribe ".repeat(big / 12)}`, `Subject: x\n\n${"unsubscribe here ".repeat(big / 17)}`, `Subject: x\n\n${"if you no longer wish to receive these ".repeat(big / 39)}`, `Subject: x\n\n${"click here to unsubscribe http://a.b ".repeat(big / 37)}`, `Subject: x\n\n${"confirm your subscription ".repeat(big / 26)}`]) {
     const m = readMail(raw);
     storyText(m.text);
     for (const f of m.fields) readable(f.value);
@@ -148,7 +155,31 @@ test("the story stays when it shares a line with the list's words", () => {
   assert.equal(storyText(htmlText(`<table><tr><td>${story}</td><td><a href="${u}">Unsubscribe</a></td></tr></table>`)), story);
   assert.equal(storyText(htmlText(`<table><tr><td>${story}</td><td>Unsubscribe here</td></tr></table>`)), story);
   assert.equal(storyText(`${story}, says the port authority Unsubscribe ${u}\nTST Port, Harbor Street`), `${story}, says the port authority\nTST Port, Harbor Street`);
-  assert.equal(storyText(`Crane open Unsubscribe ${u}`), "Crane open Unsubscribe", "nothing else left: the text without its links");
+  assert.equal(storyText(`Crane open Unsubscribe ${u}`), "Crane open");
+  assert.equal(storyText(`Unsubscribe ${u}`), "Unsubscribe", "nothing else left: the text without its links");
+});
+
+test("a short alert in one line with the list's words stays whole, before them and behind them", () => {
+  const u = "https://t.example/u", desk = "\nTST Operations Desk";
+  for (const [text, story] of [[`EEA2 declared, shed load now - click here to unsubscribe ${u}`, "EEA2 declared, shed load now"], [`Unit 5 tripped, 900 MW lost (unsubscribe here: ${u})`, "Unit 5 tripped, 900 MW lost"],
+    [`View this message in your browser: ${u} TST ordered 1,500 MW of load shed at 17:40. Hospitals are exempt.`, "TST ordered 1,500 MW of load shed at 17:40. Hospitals are exempt."],
+    [`Unsubscribe: ${u} Unit 5 tripped, 900 MW lost`, "Unit 5 tripped, 900 MW lost"], [`To unsubscribe, visit ${u} The grid is short`, "The grid is short"], [`Click here to unsubscribe ${u} Go to shelter now`, "Go to shelter now"],
+    [`Click here to unsubscribe from this list: ${u} -5 °C at TST, shed load`, "-5 °C at TST, shed load"], [`If you no longer wish to receive these alerts, click ${u} EEA2 declared`, "EEA2 declared"],
+    [`Unit 5 tripped (unsubscribe here) and 900 MW are lost`, "Unit 5 tripped and 900 MW are lost"], [`Unsubscribe here: ${u} Unit 5 tripped - click here to unsubscribe ${u}`, "Unit 5 tripped"]]) {
+    assert.equal(storyText(text + desk), story + desk, text);
+    assert.equal(storyText(htmlText(`<p>${text}</p><p>TST Operations Desk</p>`)), `${story}\n\nTST Operations Desk`, text);
+  }
+  assert.equal(storyText(htmlText(`<p>EEA2 declared, shed load now - <a href="${u}">click here to unsubscribe</a></p><p>TST</p>`)), "EEA2 declared, shed load now -\n\nTST");
+  assert.equal(storyText(htmlText(`<p><a href="${u}">EEA2 declared, shed load now - click here to unsubscribe</a></p><p>TST</p>`)), "EEA2 declared, shed load now\n\nTST", "all of it in the link");
+  assert.equal(storyText(htmlText(`<p>To unsubscribe, <a href="${u}">click here</a>. Unit 5 tripped</p><p>TST</p>`)), "Unit 5 tripped\n\nTST");
+});
+
+test("the list's own sentence leaves no words of it behind, and what it goes on with stays", () => {
+  assert.equal(storyText("The crane is open.\n\nTo unsubscribe from the tariff, open a case by June 1."), "The crane is open.\n\nopen a case by June 1.");
+  const u = "https://t.example/u";
+  for (const line of [`If you no longer wish to receive these e-mails, click here to unsubscribe: ${u}`, `Click here to unsubscribe from all future TST alerts: ${u}`, `To stop receiving these messages, please click on this link: ${u}`, `To unsubscribe from this list, send an e-mail to leave-tst@lists.example.org`,
+    `If you do not wish to receive further TST alerts, please follow the link below: ${u}`, "Click here to unsubscribe.", `View this email in your browser ${u}`])
+    assert.equal(storyText(`The crane is open.\n\n${line}`), "The crane is open.", line);
 });
 
 test("the address the mail came to is in no text, title or link", () => {
@@ -167,8 +198,7 @@ test("a mail about the subscription itself, and real notices that look a little 
   for (const [subject, text] of [["Command confirmation request (AB12CD)", "Your command SUBSCRIBE TST-L needs a confirmation."],
     [`confirm ${token}`, "We have received a request."], [`[TST-L] confirm ${token}`, ""],
     ["Your request", `Mailing list subscription confirmation notice for mailing list TST-L\n\nWe have received a request for subscription of your email address, "${LIST}", to the list. To confirm that you want to be added to this mailing list, simply reply.`],
-    ["Subscription probe: TST-L - please confirm", 'You must reply to this message with "ok" to complete it.'],
-    ["Welcome to the TST-L mailing list", "You are now subscribed.\n\nYour password: abcdef"]]) assert.ok(asks(subject, text), subject);
+    ["Subscription probe: TST-L - please confirm", 'You must reply to this message with "ok" to complete it.']]) assert.ok(asks(subject, text), subject);
   const footer = "\n\n-- \nYou are subscribed to the TST-L mailing list. This is the TST-L mailing list.\nTo unsubscribe: https://lists.example.org/unsubscribe?token=1";
   for (const [subject, text] of [["Confirmation of Survey Results for 4 March", "The results are confirmed. Read them on the site. https://www.example.org/confirmed/4"],
     ["Verify your account address before June", "Participants must verify your account address in the portal. https://www.example.org/verify"],
@@ -198,6 +228,7 @@ test("a notice that speaks of a subscription, a password or a confirmation is a 
   for (const [subject, text] of [["API access", "All participants must verify their API subscription by June 1: https://www.example.org/verify"], ["Price feed", "Users with a subscription to the price feed must verify their address list at https://www.example.org/verify"],
     ["New feed", "To subscribe to the new feed, verify access at https://www.example.org/verify"], ["Fake mails", "Beware of mails that say \"confirm your subscription\". Report them: https://www.example.org/verify"], ["Fake mails", "Mails ask readers to confirm your subscription. They are fake. Check at https://www.example.org/verify"],
     ["Portal", "To change your password: log in and choose Profile."], ["Portal", "Reset your password: all users must do so before June 1."], ["Portal", "Your password: all users must reset it before June 1."],
+    ["Emergency call at 17:45", "TST declared EEA3. Join the call now.\nYour password: 482913\nThe mailing list desk"], ["Welcome to the TST-L mailing list", "You are now subscribed.\n\nYour password: abcdef"],
     ["Outage feed", "All owners: verify your subscription to the outage feed. https://www.example.org/verify"], ["Capacity", "To receive capacity payments, complete your sign-up by June 1: https://www.example.org/activate"],
     ["Demand response", "Demand response: activate your sign-up now, https://www.example.org/portal?token=1"], ["Outage feed", "Please confirm your subscription to the outage data feed by June 1 in the portal: https://www.example.org/portal/verify"],
     ["Outage list", "To confirm that you want to be removed from the outage mailing list, owners must file by June 1."], ["Outage list", "To be added to the new outage mailing list, please confirm at https://www.example.org/verify"], ["Demand response", "Thank you for signing up for demand response. Click the link below to activate your account by June 1: https://www.example.org/activate"],
@@ -209,7 +240,7 @@ test("a notice that speaks of a subscription, a password or a confirmation is a 
 test("the other words for leaving a list go with their link, and a notice in the same words stays", () => {
   const u = "https://www.example.org/u/8fa31c";
   for (const line of ["To opt out, click", "To opt out of these e-mails, please visit", "To opt-out:", "To be removed from this list, visit", "To be removed from our mailing list, go to", "If you do not wish to receive these e-mails, click",
-    "If you don't want to receive further TST alerts, click", "If you prefer not to receive these, click", "To leave this list", "To leave the TST-L mailing list, use"])
+    "If you don't want to receive further TST alerts, click", "If you prefer not to receive these, click", "To leave this list", "To leave the TST-L mailing list, use", "To opt out of this service, click here:"])
     for (const text of [`The crane is open.\n\n${line} ${u}`, `The crane is open.\n\n${line}\n${u}`, `The crane is open. ${line} <${u}>.`, htmlText(`<p>The crane is open.</p><p>${line} <a href="${u}">here</a></p>`)])
       assert.deepEqual(storyOfText(text, WWW), { text: "The crane is open.", links: [] }, text);
   for (const s of ["Opt-out customers must update settings by June.", "To opt out of the tariff, customers must file by June.", "To opt out of this program, visit the port desk.", "To be removed from this list, a unit must pass a test.",

@@ -47,11 +47,9 @@ export function verdictOf(fields) {
   return long && late ? null : found;
 }
 
-// The domain of the one address in a From field, or null. A name that looks like an address is only a name, and so is an encoded word:
-// "[" stands for it, which no address holds.
-const WORD = /=\?[^?\s]{1,60}\?[bq]\?[^?\s"\\()<>]*\?=/gi;
-export function fromDomain(from) {
-  const value = from.replace(WORD, "[");
+// The domain of the one address in a From field, or null. A name that looks like an address is only a name. The field is read as it is
+// written, encoded words too: a stranger can put his own address inside one.
+export function fromDomain(value) {
   let out = "", depth = 0, quoted = false;
   for (let i = 0; i < value.length; i++) { // without comments, and a quoted name as one quote
     const c = value[i];

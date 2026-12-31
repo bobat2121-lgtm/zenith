@@ -96,12 +96,18 @@ test("a signature that covers the start of the text only (l=) is no proof of the
   assert.equal(check({ ...signed("l=26"), auth: FAIL }), "not_authenticated");
 });
 
-test("a From name with a comma or a colon: read when it is an encoded word, and not needed when the list's own signature passed", () => {
+test("From is read as it is written: an address inside an encoded word is not passed over", () => {
+  const auth = "mx.cloudflare.net; spf=pass; dkim=pass; dmarc=pass", of = (From, more = {}) => check({ auth, head: { From }, ...more }, undefined, `x@${EVIL}`);
+  for (const From of [`=?<x@${EVIL}>?q??= <a@lists.example.org>`, `=?utf-8?Q?x@${EVIL},?= <a@lists.example.org>`, `=?utf-8?Q?x@x;dkim=pass_header.d=lists.example.org?= <x@${EVIL}>`]) assert.equal(of(From), "from_unclear", From);
+  for (const From of ["=?utf-8?Q?TST=3A_Notices=2C_all?= <a@lists.example.org>", "=?utf-8?B?VFNUOiBOb3RpY2Vz?= <a@lists.example.org>", "=?utf-8?Q?Doe=2C?=\r\n =?utf-8?B?SmFuZQ==?= <a@lists.example.org>"])
+    for (const a of [auth, PASS, "mx.cloudflare.net; dkim=none; dmarc=pass header.from=lists.example.org"]) assert.equal(of(From, { auth: a }), null, From);
+});
+
+test("a From name with a comma or a colon is not needed when the list's own signature passed", () => {
   const dmarc = "mx.cloudflare.net; dkim=none; dmarc=pass header.from=lists.example.org";
-  for (const From of ["=?utf-8?Q?TST:_Notices?= <a@lists.example.org>", "=?utf-8?Q?Doe,?=\r\n =?utf-8?B?SmFuZQ==?= <a@lists.example.org>"]) for (const auth of [PASS, dmarc]) assert.equal(check({ head: { From }, auth }), null, From);
-  for (const From of ["TST: Market Notices <a@lists.example.org>", "Doe, J <a@lists.example.org>", "=?utf-8?Q?M=C3=BCller?=, J <a@lists.example.org>"]) assert.deepEqual([check({ head: { From } }), check({ head: { From }, auth: dmarc }), check({ head: { From }, auth: DKIM(EVIL) })], [null, "from_unclear", "from_unclear"], From);
+  for (const From of ["=?utf-8?Q?TST:_Notices?= <a@lists.example.org>", "=?utf-8?Q?Doe,?=\r\n =?utf-8?B?SmFuZQ==?= <a@lists.example.org>", "TST: Market Notices <a@lists.example.org>", "Doe, J <a@lists.example.org>", "=?utf-8?Q?M=C3=BCller?=, J <a@lists.example.org>"]) assert.deepEqual([check({ head: { From } }), check({ head: { From }, auth: dmarc }), check({ head: { From }, auth: DKIM(EVIL) })], [null, "from_unclear", "from_unclear"], From);
   assert.equal(check({ head: { From: ["Doe, J <a@lists.example.org>", "Doe, J <a@lists.example.org>"] } }), "from_unclear", "two fields");
-  for (const s of ["a@=?utf-8?Q?x?=lists.example.org", "=?utf-8?Q?x?=a@lists.example.org", "=?utf-8?Q?a@lists.example.org?=", `=?utf-8?Q?"?= <a@lists.example.org> "x" <x@${EVIL}>`]) assert.equal(fromDomain(s), null, s);
+  for (const s of ["a@=?utf-8?Q?x?=lists.example.org", "=?utf-8?Q?a@lists.example.org?=", `=?utf-8?Q?"?= <a@lists.example.org> "x" <x@${EVIL}>`]) assert.equal(fromDomain(s), null, s);
   // What the sender writes there must not become the signature that then stands for it, also when somebody decodes it.
   for (const f of [`x@x;${RESULT}`, `Doe, J <x@x;${RESULT}>`, `Doe, J <x@=?utf-8?Q?x;dkim=3Dpass_header.d=3Dlists.example.org?=>`]) assert.equal(check({ auth: long({ from: `x;${RESULT}` }), head: { From: f } }, undefined, `x@${EVIL}`), "from_unclear", f);
 });

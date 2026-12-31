@@ -401,8 +401,9 @@ source. It has no public address, never replies, never forwards and never opens 
   there after a new list is added. Only the fixed forms of list servers are told from a notice; any other request is filed as a
   story without its link, and its text with the link is in `mails` too.
 - **What the pool gets**: the subject as it came, but for `Re:` and `Fwd:` in front. The HTML version of the text, and below it the
-  plain one when that has a word that the HTML lacks. The text comes without the sentences about leaving the list, without the
-  address the mail came to, and with links to the rule's `link_hosts` only. No link that acts for the subscriber reaches it.
+  plain one when that has a word that the HTML lacks. The text comes without the words about leaving the list and their link (the rest
+  of their line stays), without the address the mail came to, and with links to the rule's `link_hosts` only. No link that acts for
+  the subscriber reaches it.
 - **One mail, one story**: two mails are one only when the Date as written, the subject, all that follows the fields and the text as
   read here are the same, whatever their spacing. Then the second is `known`, however late it comes: a mail of a public list can be
   sent again by anybody. Everything else is a story of its own, an alert or a numbered notice that is issued again too. A copy
@@ -416,8 +417,11 @@ source. It has no public address, never replies, never forwards and never opens 
 - **Before it goes live**: create the database and put its id into `mail/wrangler.toml` (it holds a placeholder), apply
   `mail/migrations`, set `MAIL_RULES`, and only then point an address at it in Email Routing. Look at the `DKIM-Signature` fields of
   the first real mail (`raw` in `mails`). With an `l=` tag the signature covers only the start of the text: every such mail is kept
-  (`partly_signed`), so that list cannot be used. Its `h=` must name From, Subject and Date, else anybody can change them: do not
-  switch the list on without.
+  (`partly_signed`), so that list cannot be used. Its `h=` must name From, Subject, Date and Content-Type, and
+  Content-Transfer-Encoding when the mail has one, else anybody can change them, and with the last two what the text reads as: do not
+  switch the list on without. Give every route a `match` on the form of the list's own subjects, not only on its List-Id, and check
+  whether the list's server answers commands sent by mail from the same signing domain: such an answer repeats a stranger's words
+  and is signed as the list's own.
 - **On the copies' side**: a row of `sources.json` with `"adapter": "mail"`, the list's own page as `endpoint`, `"config": {}` and
   `"headline_only": true`. `publish.mjs` then makes it a subscription and a source of the build, and never a row of the pool, which
   would read that page. Its key, which `MAIL_RULES` must name, is the `source_key` in the copy's `out/subscriptions.json`, the same in

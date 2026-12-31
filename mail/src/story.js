@@ -36,17 +36,15 @@ export function datesOf(date, received) {
   return { published: iso(at <= received && !late ? at : received), sent: iso(at <= received ? at : received), late };
 }
 
-// Whether a mail asks to confirm a subscription, or holds the password of one. Only the fixed forms of list servers count. A real notice
+// Whether a mail asks to confirm a subscription. Only the fixed forms of list servers count. A real notice
 // that is held is worse than such a mail among the stories, and "verify your subscription" with a link can be either.
 const WANTED = /\bto confirm that you want to be (?:added to|removed from) this mailing list\b/i;
 const SUBJECTS = /^(?:\[[^\]]{1,80}\] ?)?confirm [0-9a-f]{16,}$|\bcommand confirmation request\b|\bmailing list memberships reminder\b/i;
 const NOTICE = /\bmailing list subscription confirmation notice\b/i;
-const PASSWORD = /^[^\w\n]*your (?:(?:mailing )?list )?password(?: is)? ?: ?\S+ *$/im;
 export function asksToConfirm({ subject, text }) {
-  const lines = linkless(text.slice(0, 20_000)), flat = lines.replace(/\s+/g, " ").slice(0, 5000);
+  const flat = linkless(text.slice(0, 20_000)).replace(/\s+/g, " ").slice(0, 5000);
   return SUBJECTS.test(subject) || NOTICE.test(flat) || WANTED.test(flat)
-    || (/\bsubscription\b/i.test(subject) && /\breply to this (?:message|e-?mail|mail) with\b.{0,20}["'“]ok["'”]/i.test(flat))
-    || (/\bmailing list\b/i.test(`${subject} ${flat}`) && PASSWORD.test(lines));
+    || (/\bsubscription\b/i.test(subject) && /\breply to this (?:message|e-?mail|mail) with\b.{0,20}["'“]ok["'”]/i.test(flat));
 }
 
 // A mail that came back, or an answer by a machine: it can carry a text that anybody sent there. Not told by an empty envelope sender
