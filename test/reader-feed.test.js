@@ -14,6 +14,7 @@ import { insertRow, rows, addItem, filing, edgarIndexHtml, releaseHtml, remarksH
 import { virtualTick, advance } from "./helpers/earnings-clock.js";
 import { pageHeader, parseTranscriptPage } from "../worker/src/transcript-pages.js";
 import { bindSecGap } from "../worker/src/sec-pace.js";
+import { NO_OPEN } from "../worker/src/no-open.generated.js";
 
 hookJsonImports();
 const { earningsTick } = await import("../worker/src/earnings-tick.js");
@@ -250,6 +251,15 @@ test("RF-6: a pasted link: call pages only, a place for the page and each redire
     r = await start({}, { [PAGE]: to(away) });
     assert.deepEqual([r.f.urls, answers(r.env)[0].value], [[PAGE], "refused"], away);
   }
+  // One to an article of a source whose pages are never opened: no request, and its place is given back.
+  NO_OPEN.sources.push("src_closed000000");
+  try {
+    const FEED = feed(), env = newEnv({ FEED }), id = released(env, { poll_next_at: null }), f = stub({ [PAGE]: to(`${B}?utm_source=mail`), [B]: { body: HTML } });
+    addItem(env.DB, { source_key: "src_closed000000", url: B, title: "Testco call", nm_first_seen: REL, ingested_at: REL });
+    await put(env, id, PAGE);
+    await tick(env, T0, { f });
+    assert.deepEqual([f.urls, answers(env)[0].value, FEED.of("done").map((d) => d.status)], [[PAGE], "headline_only", ["redirect", "not_sent"]]);
+  } finally { NO_OPEN.sources.length = 0; }
   r = await start({ slot: { answer: "ok", robots: { status: "ok", text: "User-agent: *\nDisallow: /stocks/tst/\n" } } }, {});
   assert.deepEqual([r.f.urls, answers(r.env)[0].value, r.FEED.of("done")], [[], "robots_disallowed", [{ status: "not_sent", retryAfterMs: null }]]);
 

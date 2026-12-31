@@ -43,6 +43,7 @@
     "auxiliary.js": { "uses": 22 },
     "brief-sections.js": { "uses": 2 },
     "brief.js": { "uses": 2 },
+    "closed-address.js": { "uses": 2 },
     "company.js": { "uses": 19 },
     "copy-guard.js": { "uses": 1 },
     "copy-setup.js": { "uses": 1 },

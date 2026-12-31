@@ -111,10 +111,10 @@ async function documents(env, kind, ids) {
 // A row's own text: { body, cut } or null. A feed's summary is only a stand-in (teaserOf).
 function ownText(row, doc) {
   const read = (doc && documentText(doc, row.title)) || (row.page_status === "ok" && excerptText(row.page_excerpt))
-    || (["ok", "pdf", "feed"].includes(row.excerpt_status) && excerptText(row.excerpt));
+    || (["ok", "pdf", "feed", "pasted_only"].includes(row.excerpt_status) && excerptText(row.excerpt));
   return read ? { body: read.text, cut: read.cut } : null;
 }
-const teaserOf = (row) => { const t = row.excerpt_status === "feed_summary" ? excerptText(row.excerpt) : null; return t && { from: "summary", body: t.text, cut: true }; };
+const teaserOf = (row) => { const t = ["feed_summary", "headline_only"].includes(row.excerpt_status) ? excerptText(row.excerpt) : null; return t && { from: "summary", body: t.text, cut: true }; };
 
 // The text each due row is printed with, by its place in rows: { from: text | story | summary, item_id?, title?, body, cut }.
 async function textsOf(env, kind, rows) {

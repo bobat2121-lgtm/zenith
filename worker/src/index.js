@@ -85,11 +85,12 @@ import { rerouteNamed } from "./reroute-named.js"; // ROUTE_NAMED: POST /v1/admi
 // Phase 0 gates: the daily grading budget (held rows) and the admin rescue.
 import { releaseHeld, rescueSkipped } from "./budget.js";
 // Phase 2: exact-key story dedup (story.js): the key backfill, orphaned copies and the copies' rollback.
-import { storyOrphans, storyRelease, isStoryOrphanTick } from "./budget.js";
+import { freeCopies, storyOrphans, storyRelease, isStoryOrphanTick } from "./budget.js";
 import { storyBackfill } from "./story.js";
 import { isOfficialRecord, tagLastSql, tagLastProbe, wideNetListSql, recordCounterpartyKeys, coverageProgramKeys } from "./records.js";
 import { enrichAuxWargov } from "./wargov.js";
 import { enrichAuxText } from "./aux-text.js";
+import { markNoOpen } from "./no-open.js"; // pages a private copy never opens; the main Zenith has none
 import { deliveryTick } from "./delivery.js";
 import { isReportCron, runReportSlots, briefRoute, calendarRoute, calibrationRoute } from "./brief.js";
 import { mobile } from "./mobile.js";
@@ -461,6 +462,7 @@ async function dressItems(env, items, now) {
   // aux grade (prior_aux_grade: entity, score), so the grader sees it and the server floors the regrade (submitGrades).
   if (routeNamedOn(env)) await namedFields(env, items);
   if (cutOn(env, "coverage")) await attachCut(env, "coverage", items, { now }); // CLAIM_CUT: what the excerpt left out
+  markNoOpen(items);
 }
 
 // The stories of a second grading (again-grades.js), each as a claim prints it, but never with an earlier grade.
@@ -1537,6 +1539,8 @@ export default {
       if (isStoryOrphanTick(event.scheduledTime)) {
         try { console.log("story orphans", JSON.stringify(await storyOrphans(env, { now: event.scheduledTime }))); } catch (e) { console.error("story orphans failed", e?.stack || e); }
       }
+      // The open copies of a story whose first copy is never opened (budget.js; a private copy only).
+      try { const freed = await freeCopies(env, { now: event.scheduledTime }); if (freed) console.log("closed story copies", JSON.stringify(freed)); } catch (e) { console.error("closed story copies failed", e?.stack || e); }
       // Phase 0 gates: release held rows under the daily grading budget (budget.js).
       // INTAKE_DEFAULTS: an unset GATE_* secret reads as the no-ceiling value (intake-gates.js).
       try { released = await releaseHeld(gateEnv(env)); console.log("gate budget", JSON.stringify(released)); } catch (e) { console.error("gate budget failed", e?.stack || e); }

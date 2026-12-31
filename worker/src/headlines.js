@@ -10,6 +10,7 @@
 // grading claim and a headline claim can hold the same item at once, and
 // nothing here can change a score, band or state.
 import COVERED from "./covered.json";
+import { neverOpen, readAsSql } from "./no-open.js";
 import { json, nowIso, chunk, normalizeHeadline, universeSql, auxBandShownSql, LEASE_MINUTES } from "./lib.js";
 
 export const HEADLINE_MAX_CLAIM = 60;
@@ -64,11 +65,12 @@ export async function headlineClaim(env, body) {
   for (const [kind, k] of Object.entries(KINDS)) {
     const rows = (await env.DB.prepare(
       `SELECT '${kind}' AS kind, i.id AS item_id, ${k.name}, i.title, i.url, i.published, i.nm_first_seen AS first_seen,
-              substr(i.excerpt, 1, ${EXCERPT_CHARS}) AS excerpt, g.score, g.band, g.why
+              substr(i.excerpt, 1, ${EXCERPT_CHARS}) AS excerpt, g.score, g.band, g.why, i.source_key, ${readAsSql(kind, "i.")} AS read
          FROM ${k.table} i LEFT JOIN ${k.grades} g ON g.id = i.grade_id
         WHERE i.headline_claim_id = ? AND i.headline IS NULL ORDER BY i.nm_first_seen DESC, i.id DESC`,
     ).bind(claimId).all()).results || [];
-    items.push(...rows);
+    // What the pass prints. no_open only for an item whose page is never opened (no-open.js).
+    for (const { source_key, read, ...it } of rows) items.push(neverOpen({ source_key, url: it.url, excerpt_status: read }) ? { ...it, no_open: true } : it);
     const left = await env.DB.prepare(`SELECT COUNT(*) AS n FROM ${k.table} WHERE ${waiting(k)} AND ${FREE}`).bind(since, now).first();
     remaining += left?.n || 0;
   }

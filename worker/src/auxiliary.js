@@ -19,6 +19,7 @@ import { AV_FLOOR, avRefusal, avFloorOf, avFloorDue } from "./av-report.js";
 import { auxRoute } from "./aux-route.js";
 import { loadForIngest, BATCH, MAX_BATCHES, newsRows, newsRowsByIds, feedFields, getMeta, setMeta, initialCursor, storedArchiveCounts, seedMap, isSeedRow, gateContext, parkGroupStatement,
   coverageOwner, storedOwner, decideOnce, NOT_NAMED, markMirror } from "./ingest.js";
+import { HEADLINE_ONLY, markNoOpen } from "./no-open.js";
 import { routeNamedOn, namedTickers, nameText } from "./own-names.js";
 import { isOfficialRecord, tagLastSql, tagLastProbe, wideNetListSql } from "./records.js";
 import { LEFT_AT, claimLastKeys, isAdded, missesWords, onList } from "./source-lists.js"; // the sources a private copy added by itself
@@ -419,7 +420,7 @@ async function storeAuxRows(db, news, routed, { cursor, hi, now, muted, fastCap,
     if (reason) c.skipped++;
     if (admit) c.held++;
     if (!reason && !admit && !stored?.has(r.nm_rowid)) fast.add(r);
-    if (feed.status) c.fromFeed++;
+    if (feed.status && feed.excerpt) c.fromFeed++;
     const subject = route.coverage_subject === true;
     if (d.action === "hold") holds.push(stmts.length);
     // The rival catch-up also marks a stored row it would have routed this way (never its story columns).
@@ -567,11 +568,11 @@ export async function auxClaim(env, body) {
                     ORDER BY ${order} LIMIT ?5)
         AND (state='pending' OR (state='claimed' AND claimed_until < ?4))`,
   ).bind(old, claimId, until, now, limit, wargovFrom, ...(show ? [holdFrom] : []), ...(named ? [stubFrom] : [])).run();
-  let items = (await env.DB.prepare(`SELECT ${CLAIM_COLS}${show ? ", i.page_excerpt, i.page_status" : ""} FROM aux_items i WHERE i.claim_id = ?2 ORDER BY ${order}`)
+  let items = (await env.DB.prepare(`SELECT ${CLAIM_COLS}${show ? ", i.page_excerpt" : ""}, i.page_status FROM aux_items i WHERE i.claim_id = ?2 ORDER BY ${order}`)
     .bind(old, claimId).all()).results || [];
   // AUX_TEXT_SHOW=1: a row without feed text shows its page text (cut to 2,500
-  // while TEXT_BUDGETS is legacy); the page_* keys never reach the payload.
-  if (show) showPageText(env, items);
+  // while TEXT_BUDGETS is legacy); the page_* keys never reach the payload. Without the switch only page_status is read.
+  showPageText(env, items);
   // Phase 2 (claim text budget): with max_chars, keep items in CLAIM_ORDER (the
   // SELECT's order) while their excerpts (+200 a frame) fit, always at least one;
   // the rest go back to the queue with the attempt refunded. No added read.
@@ -610,6 +611,7 @@ function showPageText(env, items) {
       it.excerpt = classBudgets(env) ? it.page_excerpt : pickText(it.page_excerpt, EXCERPT_CHARS, LEAD_CHARS);
       it.excerpt_status = it.page_status;
     }
+    if (it.page_status === HEADLINE_ONLY) it.excerpt_status = HEADLINE_ONLY; // the page led to one that is never opened, whether or not page text is shown
     delete it.page_excerpt;
     delete it.page_status;
   }
@@ -618,9 +620,9 @@ function showPageText(env, items) {
 // The stories of a second grading (again-grades.js), each as a claim prints it, but never with an earlier grade.
 export async function auxAgainItems(env, ids, now = nowIso()) {
   const show = auxTextShown(env);
-  const items = (await env.DB.prepare(`SELECT ${CLAIM_COLS}${show ? ", i.page_excerpt, i.page_status" : ""} FROM aux_items i WHERE i.id IN (SELECT value FROM json_each(?1))`)
+  const items = (await env.DB.prepare(`SELECT ${CLAIM_COLS}${show ? ", i.page_excerpt" : ""}, i.page_status FROM aux_items i WHERE i.id IN (SELECT value FROM json_each(?1))`)
     .bind(JSON.stringify(ids)).all()).results || [];
-  if (show) showPageText(env, items);
+  showPageText(env, items);
   await dressAux(env, items, now, null);
   for (const it of items) delete it.prior_grade;
   return items;
@@ -657,6 +659,7 @@ async function dressAux(env, items, now, claimId) {
     }
   }
   if (cutOn(env, "aux")) await attachCut(env, "aux", items, { now }); // CLAIM_CUT: what the excerpt left out
+  markNoOpen(items);
 }
 
 // --- Grades -----------------------------------------------------------------

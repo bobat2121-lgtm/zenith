@@ -4,7 +4,7 @@ import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { REPO, checkSwitches, copyVars, fence, fillConfig, mainValues, openCopy, parseArgs, scanSettings, scrub, workerSources } from "../scripts/copy/common.mjs";
+import { REPO, checkSwitches, copyVars, fence, fillConfig, mainValues, openCopy, parseArgs, scanSettings, scrub, workerSources, settingsOf } from "../scripts/copy/common.mjs";
 import { copyFolder, dropTemp, editJson, tempDir } from "./helpers/copies.js";
 
 after(dropTemp);
@@ -51,7 +51,7 @@ test("settings: the list is sorted, complete and gives no copy a Discord address
 });
 
 test("settings: the values of a copy, and copy.json's own choices over them", () => {
-  assert.deepEqual(copyVars(config(), LIST), { ACT_RAISE: "off", ASK: "on", ASK_EXAMPLES: "on", ASK_EXTEND: "soon", ASK_TEXT: "on", COPY_ID: "a00", EARNINGS: "off", EARNINGS_CARD: "seven_four", EARNINGS_MS: "50000", EARNINGS_RETRY_MIN: "60", ENTITY_TAGS: "off", FEED_PULL: "on", GRADER_FIRE: "off", GRADER_SILENT: "off", LOGIN_LIMIT: "on", LOOK: "on", MINUTE_TICK: "on",
+  assert.deepEqual(copyVars(config(), LIST), { ACT_RAISE: "off", ASK: "on", ASK_EXAMPLES: "on", ASK_EXTEND: "soon", ASK_TEXT: "on", AUX_TEXT_PRESS: "1", AUX_TEXT_SHOW: "1", COPY_ID: "a00", EARNINGS: "off", EARNINGS_CARD: "seven_four", EARNINGS_MS: "50000", EARNINGS_RETRY_MIN: "60", ENTITY_TAGS: "off", FEED_PULL: "on", GRADER_FIRE: "off", GRADER_SILENT: "off", LOGIN_LIMIT: "on", LOOK: "on", MINUTE_TICK: "on",
     OWNER_NUMBER: "reach", PAST_GRADES: "off", RECS: "off", ROUTE_NAMED: "on", SEC_GAP_MS: "5000", SEGMENT_FILTER: "off", TICK_OFFSET_MIN: "3", WORKER_NAME: "zn-0a0b0c0d0e0f" });
   const own = copyVars(config({ OWNER_GRADES: "on", SEC_GAP_MS: "2000" }), LIST);
   assert.equal(own.OWNER_GRADES, "on");
@@ -95,10 +95,16 @@ test("the folder: both arguments are required, copy.json must agree, and no fold
     [(c) => { c.tick_offset_min = 0; }, /1 to 4/], [(c) => { c.tick_offset_min = 5; }, /1 to 4/], [(c) => { c.core_db_id = "zenith-a00-db"; }, /not a database id/], [(c) => { c.extra = 1; }, /unknown field/],
     ...["zenith-a00", "zn-0A0B0C0D0E0F", "zn-0a0b0c0d0e0", "zn-0a0b0c0d0e0f-a00", ""].map((w) => [(c) => { c.worker = w; }, /worker must be zn-/]),
     [(c) => { c.mirror_db_id = c.core_db_id; }, /the same/], [(c) => { c.core_db_id = mainValues().ids[0]; }, /main Zenith/], [(c) => { c.origin = "https://a.example.com/x"; }, /without a path/],
+    ...[["example.com", /must be a list/], [["https://example.com"], /plain hosts/], [["www.example.com"], /plain hosts/], [["Example.com"], /plain hosts/], [["example.com/a"], /plain hosts/], [["10.0.0.1"], /plain hosts/],
+      [["com"], /plain hosts/], [["co.uk"], /is an ending/], [["www2.sec.gov"], /sec\.gov/], [["a.example.com", "a.example.com"], /twice/]].map(([v, re]) => [(c) => { c.never_open = v; }, re]),
   ]) {
     const dir = copyFolder("a00", { edit: (d) => editJson(join(d, "copy.json"), change) });
     assert.throws(() => openCopy({ copy: "a00", folder: dir }), re);
   }
+  // never_open belongs to the set; without one the set's settings, and so its hash, are what they were.
+  const { config } = openCopy({ copy: "a00", folder });
+  assert.ok(!("never_open" in settingsOf(config)) && !("never_open" in settingsOf({ ...config, never_open: [] })));
+  assert.deepEqual(settingsOf({ ...config, never_open: ["b.example.com", "a.example.com"] }).never_open, ["a.example.com", "b.example.com"]);
 });
 
 test("arguments: an unknown one stops, and nothing long enough to be a token is repeated", () => {

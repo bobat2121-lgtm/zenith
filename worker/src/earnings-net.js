@@ -16,6 +16,9 @@ import { PAGE_UA, fetchCapped } from "./fetch-capped.js";
 import { ROBOTS_MAX_BYTES, ROBOTS_READABLE, ROBOTS_TTL_MS, robotsAllowed } from "./robots.js";
 import { backoffNow, blockPause, blockStep, isBlock, parseBackoff } from "./block-steps.js";
 import { capText } from "./cap-text.js";
+import { BUILD_COPY_ID } from "./copy-id.generated.js";
+import { tenantHost } from "./release-sites.js";
+import { hostClosed } from "./no-open.js";
 import { SA_HOST, SA_POLICY } from "./transcript-pages.js";
 import { STATE_GET_SQL, STATE_PUT_SQL, SA_FAIL_STREAK } from "./earnings-store.js";
 import { deskDone, deskKeep, deskSlot, hasDesk } from "./reader-desk.js";
@@ -40,17 +43,21 @@ export const THIRD_PARTY_HOSTS = ["nasdaq.com", "medium.com", "substack.com", "m
   "gcs-web.com", "contentstack.io", "globenewswire.com", "businesswire.com", "prnewswire.com", "accessnewswire.com",
   "accesswire.com", "newsfilecorp.com", "einpresswire.com", "newswire.ca", "stocktitan.net", "yahoo.com", "marketwatch.com",
   "benzinga.com", "tipranks.com", "marketscreener.com", "x.com", "twitter.com", "linkedin.com", "youtube.com"];
+// Of a private copy the company's own subdomain of an investor-page platform (acme.gcs-web.com, release-sites.js) is its own host;
+// the main Zenith takes none, as before.
+const thirdParty = (h, tenants) => suffixHit(h, THIRD_PARTY_HOSTS) && !(tenants && tenantHost(h));
 // A listed own host: valid shape, not denylisted, not third-party, not a host with its own policy (stockanalysis.com, sec.gov).
-export function irHostValid(h) {
+// tenants: for scripts/copy/earnings-watch.mjs, which asks on behalf of a copy.
+export function irHostValid(h, { tenants = BUILD_COPY_ID !== null } = {}) {
   return typeof h === "string" && /^(?=.{3,253}$)[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/.test(h)
     && !/^\d+(?:\.\d+)*$/.test(h) && !/(?:^|\.)(?:localhost|local|internal)$/.test(h)
-    && !suffixHit(h, NEVER_AUTO) && !suffixHit(h, THIRD_PARTY_HOSTS) && !suffixHit(h, ["stockanalysis.com", "sec.gov"]);
+    && !suffixHit(h, NEVER_AUTO) && !thirdParty(h, tenants) && !suffixHit(h, ["stockanalysis.com", "sec.gov"]);
 }
 // True only when `host` (lowercased, trailing dot dropped) equals or is a subdomain of an entry of irHosts and is itself allowed.
 export function ownHost(host, irHosts) {
   const h = String(host || "").toLowerCase().replace(/\.$/, "");
   return Array.isArray(irHosts) && irHosts.some((d) => irHostValid(d) && (h === d || h.endsWith("." + d)))
-    && !suffixHit(h, NEVER_AUTO) && !suffixHit(h, THIRD_PARTY_HOSTS);
+    && !suffixHit(h, NEVER_AUTO) && !thirdParty(h, BUILD_COPY_ID !== null);
 }
 
 // --- EDGAR exhibits -------------------------------------------------------------------------------
@@ -374,7 +381,7 @@ export async function hostFetch(env, ctx, host, policy, url, { page = false, res
   ctx.sent ||= {};
   ctx.sent[host] = (ctx.sent[host] || 0) + 1;
   const how = { ua: PAGE_UA, timeoutMs: policy.timeoutMs, maxBytes: policy.maxBytes, sameHostRedirects: true,
-    allowHost: (h) => h === host, fetchImpl: ctx.fetchImpl, ...opts };
+    allowHost: (h) => h === host, closed: hostClosed, fetchImpl: ctx.fetchImpl, ...opts };
   let res;
   if (!desk) res = await fetchCapped(url, how);
   else {
@@ -405,10 +412,10 @@ export async function hostFetch(env, ctx, host, policy, url, { page = false, res
 }
 
 // One request to a capped host (hostFetch), then its effect on the host (noteResult). -> { res } | { refused }.
-// opts: { page } for a transcript page, { allowUrl } for a paste's hops, { reserve } for an auxiliary name's request (takeSlots).
+// opts: { page } for a transcript page, { allowUrl, closedUrl } for a paste's hops, { reserve } for an auxiliary name's request (takeSlots).
 // follow: false for a caller that asks for each redirect itself.
-export async function hostGet(env, ctx, host, policy, url, { page = false, allowUrl, reserve = 0, follow } = {}) {
-  const got = await hostFetch(env, ctx, host, policy, url, { page, reserve, ...(allowUrl ? { allowUrl } : {}), ...(follow === false ? { follow } : {}) });
+export async function hostGet(env, ctx, host, policy, url, { page = false, allowUrl, closedUrl, reserve = 0, follow } = {}) {
+  const got = await hostFetch(env, ctx, host, policy, url, { page, reserve, ...(allowUrl ? { allowUrl } : {}), ...(closedUrl ? { closedUrl } : {}), ...(follow === false ? { follow } : {}) });
   if (got.res) await noteResult(env, ctx, host, got.res, policy);
   return got;
 }
@@ -472,8 +479,9 @@ export async function keepStreak(env, ctx) {
 // The time is less than the lease of a tick lasts, so a tick never takes the host over while this still reads.
 export const SITE_PAGE_MS = 14_000;
 const SITE_REQUESTS = 5;                                   // robots.txt, the page, three redirects
+// closedUrl: as fetchCapped takes it, asked for each address before it takes a turn.
 // -> { ok: true, status, url, text } | { ok: false, status: 0, url, text: "" }: any refusal is a page that could not be read. Never throws.
-export async function sitePage(env, link, { now = Date.now(), fetchImpl = fetch, sleep = null } = {}) {
+export async function sitePage(env, link, { now = Date.now(), fetchImpl = fetch, sleep = null, closedUrl = null } = {}) {
   let url = String(link);
   const unread = () => ({ ok: false, status: 0, url, text: "" });
   const until = Date.now() + SITE_PAGE_MS;
@@ -498,6 +506,7 @@ export async function sitePage(env, link, { now = Date.now(), fetchImpl = fetch,
     for (let hop = 0; next && hop <= 3; hop++) {
       if (!robotsAllowed(gate.row, next)) return unread();
       url = next;
+      if (await closedUrl?.(url)) return unread();
       const { res } = await hostGet(env, ctx, SA_HOST, SA_POLICY, url, { follow: false });
       if (res?.status === "ok" && !res.html.startsWith("%PDF")) return { ok: true, status: 200, url: res.finalUrl, text: res.html };
       if (res?.status !== "redirect") return unread();

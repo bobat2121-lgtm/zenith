@@ -29,6 +29,7 @@ import { COVERED_NAMES } from "./rubric.generated.js";
 import { dedupeKey, nowIso } from "./lib.js";
 import { sha256Hex } from "./ledger.js";
 import { entityFor } from "./ask.js";
+import { keptShut } from "./closed-address.js";
 import { SA_HOST, decodeEntities } from "./earnings-sources.js";
 import { registrableDomain, safeHttpsUrl } from "./rec-meta.js";
 import { WIRE_HOSTS, feedUrl, probeFetch, robotsAllows } from "./rec-probes.js";
@@ -59,17 +60,18 @@ export const STEP_MS = 60_000;       // no new test starts later than this in on
 // -> { visit(url), page(url) }. Every answer is kept for as long as the reader is.
 //   visit   where an address leads: { status, url, html }, url being the last address. status: "ok"; "http" or "error", it
 //           gives no page now; "robots", it or an address it leads to is closed; "redirect", it leads where nobody can
-//           follow; "budget", PAGES_MAX is used up.
+//           follow, or it is a page that is never opened (closed-address.js); "budget", PAGES_MAX is used up.
 //   page    { url, html } of a page that can be read, or null.
-export function politeReader({ fetchImpl = fetch } = {}) {
-  const robots = new Map(), steps = new Map();
+// env: for that rule, asked about every address before a request, robots.txt's own redirects included.
+export function politeReader({ env, fetchImpl = fetch } = {}) {
+  const robots = new Map(), steps = new Map(), closed = keptShut(env);
   let left = PAGES_MAX;
   // robots.txt of a host: its text, "" when it has none, null when it closes the host or cannot be read now.
   const robotsOf = (host) => {
     if (!robots.has(host)) {
       robots.set(host, (async () => {
         const own = (u) => (registrableDomain(u.hostname) === registrableDomain(host) ? null : "off_domain");
-        const r = await probeFetch(`https://${host}/robots.txt`, { accept: "text/plain,*/*", hop: own, fetchImpl });
+        const r = await probeFetch(`https://${host}/robots.txt`, { accept: "text/plain,*/*", hop: own, closed, fetchImpl });
         if (r.status === "ok") return r.body;
         return r.status === "http" && r.http >= 400 && r.http < 500 && ![401, 403, 429].includes(r.http) ? "" : null;
       })());
@@ -85,6 +87,7 @@ export function politeReader({ fetchImpl = fetch } = {}) {
   };
   // One request. A redirect stops here first, so its own robots.txt is asked before it is followed: { next }.
   async function step(at) {
+    if (await closed(at)) return { status: "redirect", url: at };
     if (!await allows(at)) return { status: "robots", url: at };
     if (left <= 0) return { status: "budget", url: at };
     left--;
@@ -289,13 +292,13 @@ function ownerOf(host, html, companies) {
 }
 
 // article: { url or null, title, text }.
-// options: fetchImpl; sec with filers [{ name, cik }], companies the text names whose SEC number is known.
+// options: env, for the pages that are never opened; fetchImpl; sec with filers [{ name, cik }], companies the text names whose SEC number is known.
 // -> { places: [{ step, source, host, status_label, official }], refused: [{ endpoint, why }] }
 // why: robots, redirect or budget, as in politeReader, other_website or too_long.
-export async function findPlaces(article, { fetchImpl = fetch, sec = false, filers = [] } = {}) {
-  const reader = politeReader({ fetchImpl }), places = [], refused = [], perSite = new Map();
+export async function findPlaces(article, { env, fetchImpl = fetch, sec = false, filers = [] } = {}) {
+  const reader = politeReader({ env, fetchImpl }), places = [], refused = [], perSite = new Map();
   const start = article.url ? safeHttpsUrl(article.url) : null;
-  const page = start ? await reader.page(start.href) : null;
+  const page = start && !article.closed ? await reader.page(start.href) : null;
   const text = `${article.title ?? ""}\n${article.text ?? ""}`, companies = companiesIn(text);
   // What may stand in an address besides names: only words that the public page holds itself.
   const publicWords = page ? titleWords(titleOf(page.html), text) : [];
@@ -508,7 +511,7 @@ export async function findStep(env, requestId, article, { now = Date.now(), agai
   const all = await placesOf(env, requestId), of = article.url ? canonUrl(article.url) : "";
   const before = all.filter((r) => (JSON.parse(r.source_json).of ?? of) === of), stale = all.filter((r) => !before.includes(r));
   if (!before.length || again) {
-    const { places } = await findPlaces(article, options), has = new Set(before.map((r) => { const { source } = JSON.parse(r.source_json); return `${source.adapter} ${source.endpoint} ${source.config?.cik ?? ""}`; }));
+    const { places } = await findPlaces(article, { ...options, env }), has = new Set(before.map((r) => { const { source } = JSON.parse(r.source_json); return `${source.adapter} ${source.endpoint} ${source.config?.cik ?? ""}`; }));
     const fresh = places.filter(({ source }) => !has.has(`${source.adapter} ${source.endpoint} ${source.config?.cik ?? ""}`));
     // A number is never given twice, also not after its place has gone: the feed keeps one answer a number.
     const from = Math.max(all.at(-1)?.n ?? 0, Number((await env.DB.prepare(TESTED_SQL.used).bind(requestId).first())?.pick_no) || 0);
@@ -554,9 +557,9 @@ export async function readAgain(env, requestId, n, { now = Date.now(), look = nu
 export const LINKS_MAX = 40;
 const looksLikeArticle = (u) => { const last = u.pathname.split("/").filter(Boolean).at(-1) ?? ""; return last.split("-").length > 4 || /\d{4,}/.test(last); };
 // The links of the article's page that could be a place, in the page's order: [{ url, text }]. No page: none.
-export async function linksOn(address, { fetchImpl = fetch } = {}) {
+export async function linksOn(address, { env, fetchImpl = fetch } = {}) {
   if (!address || !safeHttpsUrl(address)) return [];
-  const page = await politeReader({ fetchImpl }).page(address);
+  const page = await politeReader({ env, fetchImpl }).page(address);
   if (!page) return [];
   const here = canonUrl(page.url), seen = new Set([here]), out = [];
   for (const { url, text } of linksOf(page)) {
@@ -572,8 +575,8 @@ export async function linksOn(address, { fetchImpl = fetch } = {}) {
 
 // What a link leads to, as a place: the first feed its page names, else the page itself as a list. -> { place } or { why }, why as
 // in findPlaces, or "http" when it gives no page now.
-export async function placeAt(url, article, { fetchImpl = fetch } = {}) {
-  const r = await politeReader({ fetchImpl }).visit(url);
+export async function placeAt(url, article, { env, fetchImpl = fetch } = {}) {
+  const r = await politeReader({ env, fetchImpl }).visit(url);
   if (r.status !== "ok") return { why: r.status === "error" ? "http" : r.status };
   const at = new URL(r.url), companies = companiesIn(`${article.title ?? ""}\n${article.text ?? ""}`), feed = /^\s*(?:<\?xml[^>]*>\s*)?(?:<!--[\s\S]{0,2000}?-->\s*)?<(?:rss|feed|rdf:RDF)\b/i.test(r.html);
   at.hash = "";
@@ -581,7 +584,7 @@ export async function placeAt(url, article, { fetchImpl = fetch } = {}) {
   const { lane, status_label, official = 0, name, entity } = ownerOf(at.hostname, feed ? "" : r.html, companies), found = feed ? null : feedsOf(r)[0];
   const source = { adapter: feed || found ? "rss" : "html", endpoint: feed ? at.href : found?.url ?? at.href, config: feed || found ? {} : { linkPrefix: `${at.origin}${at.pathname.replace(/\/?$/, "/")}` },
     name: String(name).slice(0, NAME_CHARS), entity, ticker: null, lane };
-  if (found) { const f = await politeReader({ fetchImpl }).visit(found.url); if (["robots", "redirect", "budget"].includes(f.status) || site(new URL(f.url).hostname) !== site(at.hostname)) return { why: f.status === "ok" ? "other_website" : f.status }; source.endpoint = f.url; }
+  if (found) { const f = await politeReader({ env, fetchImpl }).visit(found.url); if (["robots", "redirect", "budget"].includes(f.status) || site(new URL(f.url).hostname) !== site(at.hostname)) return { why: f.status === "ok" ? "other_website" : f.status }; source.endpoint = f.url; }
   return { place: { step: "link", host: new URL(source.endpoint).hostname, status_label, official, source } };
 }
 

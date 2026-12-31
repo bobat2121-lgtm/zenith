@@ -24,7 +24,10 @@
 // No fetch, and nothing from delivery.js or discord.js.
 import COVERED from "./covered.json";
 import { isSecItem, isHttpUrl, nowIso } from "./lib.js";
+import { HEADLINE_ONLY, headlineOnly, neverOpen, readAsSql } from "./no-open.js";
+import { canonUrl } from "./page-address.js";
 import { isOfficialRecord, isRegisterSource, isWideNetSource } from "./records.js";
+export { canonUrl };
 
 // The grader's own "recent" window for duplicates (grader/GRADER.md).
 export const STORY_WINDOW_DAYS = 14;
@@ -56,21 +59,6 @@ export function normTitle(t) {
   s = s.replace(/^(\[[^\]]{1,40}\]\s*)+/, "");
   s = s.replace(/^\([^)]{1,60}\)\s*/, "");
   return s.toLowerCase().replace(/[^a-z0-9$%.]+/g, " ").replace(/\s+/g, " ").trim();
-}
-
-// https, no leading www., no utm_*/fbclid/gclid/mc_* parameters, no trailing
-// slash; the fragment is kept (Legistar #vote- and FPDS fragments are records
-// of their own). A URL that does not parse is returned as given.
-export function canonUrl(u) {
-  try {
-    const x = new URL(u);
-    x.protocol = "https:";
-    x.hostname = x.hostname.replace(/^www\./, "");
-    for (const k of [...x.searchParams.keys()]) if (/^(utm_|fbclid|gclid|mc_)/i.test(k)) x.searchParams.delete(k);
-    return `${x.hostname}${x.pathname.replace(/\/+$/, "")}${x.search}${x.hash}`;
-  } catch {
-    return String(u ?? "");
-  }
 }
 
 // An address as it is stored in a long list: itself, or a hash of its canonical form when it is longer than ADDRESS_BYTES.
@@ -151,13 +139,15 @@ export function rankOf(row) {
 }
 
 // Whether the ingest feed fields (ingest.js feedFields) carry text: the
-// release itself (status 'feed') or a summary kept as the fallback.
-export const hasFeedText = (f) => Boolean((f?.status === "feed" && f?.excerpt) || f?.fallback);
+// release itself (status 'feed'), a summary kept as the fallback, or what the
+// feed gave of an item whose page is never opened (no-open.js).
+export const hasFeedText = (f) => Boolean((["feed", HEADLINE_ONLY].includes(f?.status) && f?.excerpt) || f?.fallback);
 
-// Pure. row: { nm_rowid, first_seen, rank, has_text, admit } (admit: its own
-// gate decision). cands: { id, nm_rowid, nm_first_seen, rank, has_text, held,
-// in_batch }. A candidate with the row's own nm_rowid (a catch-up rescan), one
-// first seen after the row, or more than windowDays before it, is ignored.
+// Pure. row: { nm_rowid, first_seen, rank, has_text, admit, closed } (admit: its
+// own gate decision; closed: its page is never opened, no-open.js). cands: { id,
+// nm_rowid, nm_first_seen, rank, has_text, held, closed, in_batch }. A candidate
+// with the row's own nm_rowid (a catch-up rescan), one first seen after the row,
+// or more than windowDays before it, is ignored.
 //   hold: a claimable (not held) candidate the row does not outrank, unless
 //         the row has feed text and the candidate has none (the text guard).
 //         The canonical is the earliest such candidate.
@@ -166,6 +156,8 @@ export const hasFeedText = (f) => Boolean((f?.status === "feed" && f?.excerpt) |
 //         of the row (it does not outrank the row; text guard reversed). The
 //         row is stored plain and the held candidate becomes its copy.
 //   none: otherwise.
+// A closed row never holds, and never takes the place of, one whose page may be
+// opened, whatever its rank or text: the open copy is where the text is.
 export function decideCopy(row, cands, { windowDays = STORY_WINDOW_DAYS } = {}) {
   const seen = Date.parse(row?.first_seen ?? "");
   if (!Number.isFinite(seen)) return { action: "none" };
@@ -176,10 +168,10 @@ export function decideCopy(row, cands, { windowDays = STORY_WINDOW_DAYS } = {}) 
   };
   const order = (a, b) => String(a.nm_first_seen).localeCompare(String(b.nm_first_seen)) || (a.nm_rowid ?? 0) - (b.nm_rowid ?? 0);
   const near = (cands || []).filter(inWindow).sort(order);
-  const canonical = near.find((c) => !c.held && row.rank <= c.rank && !(row.has_text && !c.has_text));
+  const canonical = near.find((c) => !c.held && row.rank <= c.rank && !(row.has_text && !c.has_text) && !(c.closed && !row.closed));
   if (canonical) return { action: "hold", canonical };
   if (row.admit == null) {
-    const held = near.find((c) => c.held && c.rank <= row.rank && !(c.has_text && !row.has_text));
+    const held = near.find((c) => c.held && c.rank <= row.rank && !(c.has_text && !row.has_text) && !(row.closed && !c.closed));
     if (held) return { action: "swap", canonical: held };
   }
   return { action: "none" };
@@ -198,7 +190,8 @@ export const storyTable = (kind) => TABLES[kind] || null;
 // copies (story_of set) count too (the rescue's live-copy check). Each row
 // carries held (admitted, not yet released) and has_text: on coverage the
 // excerpt or the feed summary kept as excerpt_fallback (before enrich copies
-// it into the excerpt), the same text hasFeedText counts for a row in a batch.
+// it into the excerpt), the same text hasFeedText counts for a row in a batch;
+// and closed: its page is never opened, or its read ended at a closed one (read_as).
 export async function findCanonicals(db, kind, { storyKeys: sk = [], urlKeys: uk = [], since, anyCopy = false }) {
   const t = TABLES[kind];
   const s = [...new Set(sk.filter(Boolean))], u = kind === "aux" ? [...new Set(uk.filter(Boolean))] : [];
@@ -206,16 +199,17 @@ export async function findCanonicals(db, kind, { storyKeys: sk = [], urlKeys: uk
   const copies = anyCopy ? "" : " AND story_of IS NULL";
   const rows = kind === "aux"
     ? (await db.prepare(
-      `SELECT id, nm_rowid, source_key, url, entity_key, admit, released_at, nm_first_seen, (excerpt IS NOT NULL) AS has_text, story_key, url_key
+      `SELECT id, nm_rowid, source_key, url, entity_key, admit, released_at, nm_first_seen, (excerpt IS NOT NULL) AS has_text, story_key, url_key,
+              ${readAsSql(kind)} AS read_as
          FROM aux_items WHERE nm_first_seen >= ?3 AND state != 'skipped'${copies}
           AND (story_key IN (SELECT value FROM json_each(?1)) OR url_key IN (SELECT value FROM json_each(?2)))`,
     ).bind(JSON.stringify(s), JSON.stringify(u), since).all()).results || []
     : (await db.prepare(
-      `SELECT id, nm_rowid, source_key, url, ticker, admit, released_at, nm_first_seen, (excerpt IS NOT NULL OR excerpt_fallback IS NOT NULL) AS has_text, story_key
+      `SELECT id, nm_rowid, source_key, url, ticker, admit, released_at, nm_first_seen, (excerpt IS NOT NULL OR excerpt_fallback IS NOT NULL) AS has_text, story_key, ${readAsSql(kind)} AS read_as
          FROM items WHERE nm_first_seen >= ?2 AND state != 'skipped'${copies}
           AND story_key IN (SELECT value FROM json_each(?1))`,
     ).bind(JSON.stringify(s), since).all()).results || [];
-  return rows.map((r) => ({ ...r, has_text: Boolean(r.has_text), held: r.admit != null && r.released_at == null, rank: rankOf(r) }));
+  return rows.map(({ read_as, ...r }) => ({ ...r, has_text: Boolean(r.has_text), closed: neverOpen({ ...r, excerpt_status: read_as }), held: r.admit != null && r.released_at == null, rank: rankOf(r) }));
 }
 
 // Whether candidate c shares a key with keys k.
@@ -251,12 +245,12 @@ export async function storyPlanner(db, kind, entries, { on = true, windowDays = 
       const k = keys.get(e.r.nm_rowid) || { story_key: null, url_key: null };
       if (!e.live) return { keys: { story_key: null, url_key: null }, action: "none" };
       if (!on) return { keys: k, action: "none" };
-      const rank = rankOf(e.r);
+      const rank = rankOf(e.r), closed = headlineOnly(e.r);
       const cands = pool.filter((c) => !gone.has(c) && sharesKey(k, c));
-      const d = decideCopy({ nm_rowid: e.r.nm_rowid, first_seen: e.r.first_seen, rank, has_text: Boolean(e.has_text), admit }, cands, { windowDays });
+      const d = decideCopy({ nm_rowid: e.r.nm_rowid, first_seen: e.r.first_seen, rank, has_text: Boolean(e.has_text), admit, closed }, cands, { windowDays });
       if (d.action === "swap") gone.add(d.canonical);
       if (d.action !== "hold") {
-        pool.push({ nm_rowid: e.r.nm_rowid, nm_first_seen: e.r.first_seen, rank, has_text: Boolean(e.has_text),
+        pool.push({ nm_rowid: e.r.nm_rowid, nm_first_seen: e.r.first_seen, rank, has_text: Boolean(e.has_text), closed,
           held: d.action === "none" && admit != null, in_batch: true, ...k });
       }
       return { keys: k, ...d };

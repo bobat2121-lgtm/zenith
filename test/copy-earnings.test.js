@@ -104,7 +104,7 @@ test("the watch list: covered companies from their sheets, every other public co
   const folder = copyFolder("a00", { edit: more }), list = watchList(openCopy({ copy: "a00", folder })), { rows } = readJson(folder, "sources.json");
   const keys = (entity) => rows.filter((r) => r.entity === entity).map(sourceKey).sort();
   assert.deepEqual(list.rows.map((r) => `${r.pipeline} ${r.subject}`), ["coverage TST", "coverage TSX", "aux digit_robotics", "aux example_hurdles", "aux example_nordic", "aux example_port", "aux example_rowing", "aux example_sprint", "aux example_vaulting"]);
-  assert.deepEqual(of(list, "TST"), { pipeline: "coverage", subject: "TST", display_name: "Testco Holdings, Inc.", ticker: "TST", cik: "0000001234", source_keys: keys("testco"), aliases: ["Testco"], ir_hosts: ["ir.example.com"], transcript_source: "stockanalysis:tst" });
+  assert.deepEqual(of(list, "TST"), { pipeline: "coverage", subject: "TST", display_name: "Testco Holdings, Inc.", ticker: "TST", cik: "0000001234", source_keys: keys("testco"), aliases: ["Testco"], ir_hosts: ["example.net", "ir.example.com"], transcript_source: "stockanalysis:tst" });
   assert.deepEqual([of(list, "TSX").cik, of(list, "TSX").ir_hosts, of(list, "TSX").aliases], ["0000007005", ["samplex.example.org"], ["Samplex"]], "the number from names.json");
   assert.deepEqual(of(list, "example_rowing"), { pipeline: "aux", subject: "example_rowing", display_name: "Example Rowing", ticker: "TSR", cik: "0000007001", source_keys: keys("example_rowing"), aliases: [], ir_hosts: ["rowing.example"], transcript_source: "stockanalysis:tsr" });
   assert.equal(of(list, "example_hurdles").transcript_source, "stockanalysis:tsx/TSH");
@@ -124,6 +124,21 @@ test("the watch list: a covered company is never also auxiliary, the sheet's wor
   const list = watchList(openCopy({ copy: "a00", folder }));
   assert.ok(!of(list, "example_double"), "the SEC number of a covered company's sheet");
   assert.deepEqual([of(list, "TSX").display_name, of(list, "TSX").cik, of(list, "TSX").ir_hosts, of(list, "example_rowing").ir_hosts], ["Samplex Group plc", "0000000077", [], []]);
+});
+
+test("the watch list: a company's own newsroom counts on either covered lane, its own platform page too; a release site, a shared host and a closed one never", () => {
+  const cov = (name, ticker, endpoint, more = {}) => ({ name, entity: name.toLowerCase().replaceAll(" ", "_"), ticker, list: "covered", status: "public", lane: "covered_wire", adapter: "rss", endpoint, config: {}, affects: [], role: null, terms: null, ...more });
+  const hosts = (rows, never_open) => {
+    const folder = copyFolder("a00", { edit: (d) => { editJson(join(d, "sources.json"), (l) => { l.rows = l.rows.filter((r) => r.entity !== "samplex").concat(rows); }); if (never_open) editJson(join(d, "copy.json"), (j) => { j.never_open = never_open; }); } });
+    return of(watchList(openCopy({ copy: "a00", folder })), "TSX").ir_hosts;
+  };
+  const tsx = (endpoint, more) => cov("Samplex Systems, Inc.", "TSX", endpoint, { entity: "samplex", ...more });
+  assert.deepEqual(hosts([tsx("https://news.samplex-company.com/feed")]), ["samplex-company.com"]);
+  assert.deepEqual(hosts([tsx("https://samplex.gcs-web.com/rss.xml")]), ["samplex.gcs-web.com"]);
+  assert.deepEqual(hosts([tsx("https://www.stocktitan.net/rss/samplex.xml")]), []);
+  assert.deepEqual(hosts([tsx("https://news.example.net/samplex")]), [], "another covered company is read from there");
+  assert.deepEqual(hosts([tsx("https://news.samplex-company.com/feed", { headline_only: true })]), []);
+  assert.deepEqual(hosts([tsx("https://news.samplex-company.com/feed")], ["samplex-company.com"]), []);
 });
 
 test("release-only cards for a whole copy: transcripts none in copy.json, and nothing else is taken there", () => {
@@ -178,7 +193,7 @@ test("the list: nothing is sent without --apply, and no token to an address that
   const r = await running(), io = ioFor(r.c, { apply: false, fetch: () => assert.fail("asked") });
   await putWatch(r.open(), io);
   assert.equal(io.lines.at(-1), "nothing was sent (--apply)");
-  assert.ok(io.lines.includes("  on   coverage TST  Testco Holdings, Inc.  CIK 0000001234  stockanalysis:tst  ir.example.com"));
+  assert.ok(io.lines.includes("  on   coverage TST  Testco Holdings, Inc.  CIK 0000001234  stockanalysis:tst  example.net, ir.example.com"));
   const sent = [], stranger = ioFor(r.c, { fetch: async (url, init) => { sent.push(init?.headers?.authorization ?? null); return new Response("{}", { headers: { "x-zenith-copy": WORKERS.a99 } }); } });
   await assert.rejects(putWatch(r.open(), stranger), /does not answer as its Worker \(200\): no token was sent/);
   assert.deepEqual(sent, [null]);

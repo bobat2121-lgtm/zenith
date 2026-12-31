@@ -44,6 +44,8 @@ import { classifyItem, parsePeriod, noticePeriod, noticeText, releasePeriod, sam
 import { HOSTS, fetchCapped, ownHost, hostOf, exhibitsFromIndex, earningsHtmlText, capText, REMARKS_RE, hostOpen, robotsAllowed, releaseHosts,
   hostGet, isBlock, suffixHit, NEVER_AUTO, pasteUrlCheck, pasteHopProblem, ROBOTS_MAX_BYTES, keepStreak } from "./earnings-net.js";
 import { secGap } from "./sec-pace.js";
+import { HEADLINE_ONLY, headlineOnly, hostClosed } from "./no-open.js";
+import { addressClosed } from "./closed-address.js";
 import { copyId } from "./copy-guard.js";
 import { earningsMs } from "./earnings-settings.js";
 import { deskCheckIn, deskOwn, hasDesk } from "./reader-desk.js";
@@ -230,6 +232,8 @@ async function processCandidate(env, ctx, c) {
   const got = await releaseText(env, ctx, c, w);
   if (got.wait) return { wait: got.wait };
   if (got.retry) return setCandidate(env, ctx, c, "pending", got.retry, { nextAt: iso(ctx.now + RETRY_MINUTES[0] * MIN) }).then(() => ({ failed: true }));
+  // A page that is never opened is not asked for again: the event waits for another copy of the release.
+  if (got.fail === HEADLINE_ONLY) return setCandidate(env, ctx, c, "gave_up", HEADLINE_ONLY);
   if (got.fail) return failCandidate(env, ctx, c, got.fail);
   const rel = got.release;
   const firstMs = Date.parse(c.first_seen);
@@ -367,6 +371,7 @@ async function releaseText(env, ctx, c, w) {
     const rm = await fetchRemarks(env, ctx, ex.remarksRows);
     return { release, remarks: rm.remarks, note: rm.note };
   }
+  if (headlineOnly(c)) return { fail: HEADLINE_ONLY };
   if (c.src === "sec") {
     if (!env.CONTACT_EMAIL) return { retry: "no_contact" };
     const gate = await secGate(env, ctx);
@@ -391,8 +396,8 @@ async function releaseText(env, ctx, c, w) {
   if (ctx.budget.ir <= 0) return { wait: "ir_budget" };
   if (!timeFor(ctx, IR.timeoutMs)) return { wait: "deadline" };
   ctx.budget.ir--;
-  const page = await fetchCapped(c.url, { ua: PAGE_UA, timeoutMs: IR.timeoutMs, maxBytes: IR.maxBytes, allowHost: (h) => ownHost(h, w.ir_hosts), fetchImpl: ctx.fetchImpl });
-  if (page.status === "refused") return { fail: page.reason === "denylisted" ? "denylisted" : "ir_host_not_own" };
+  const page = await fetchCapped(c.url, { ua: PAGE_UA, timeoutMs: IR.timeoutMs, maxBytes: IR.maxBytes, allowHost: (h) => ownHost(h, w.ir_hosts), closed: hostClosed, fetchImpl: ctx.fetchImpl });
+  if (page.status === "refused") return { fail: ["denylisted", HEADLINE_ONLY].includes(page.reason) ? page.reason : "ir_host_not_own" };
   if (page.status !== "ok") return { fail: page.status };
   const t = earningsHtmlText(page.html);
   if (t.chars < MIN_FETCHED_CHARS) return { fail: "empty" };
@@ -443,7 +448,7 @@ async function fetchRemarks(env, ctx, rows) {
 //   "Earnings Call:" is also accepted when its date is near the release's (pastedCallOk). Stored in earnings_texts only (source owner_url; trust issuer only for
 //   remarks on one of the watch's own hosts); the event moves to transcript_found.
 // Values: stored | duplicate | too_short | rejected_entity | rejected_period | header_mismatch | robots_disallowed |
-// robots_unreadable | host_paused | denylisted | no_contact | not_released | redirect_other_host | refused | too_large |
+// robots_unreadable | host_paused | denylisted | headline_only | no_contact | not_released | redirect_other_host | refused | too_large |
 // http_NNN | error_timeout | error | interrupted (a lock left by a tick that never answered).
 async function pasteStage(env, ctx) {
   const db = env.DB;
@@ -494,7 +499,7 @@ async function pasteStage(env, ctx) {
   return out;
 }
 
-const PAGE_REFUSED = { cross_host_redirect: "redirect_other_host", denylisted: "denylisted" };
+const PAGE_REFUSED = { cross_host_redirect: "redirect_other_host", denylisted: "denylisted", [HEADLINE_ONLY]: HEADLINE_ONLY };
 const pageValue = (res) => (res.status === "refused" ? PAGE_REFUSED[res.reason] || "refused" : String(res.status || "error"));
 
 // One paste: -> { value, url?, fetched?, writes? } | { wait }.
@@ -507,6 +512,9 @@ async function pasteOne(env, ctx, p) {
   const host = hostOf(url);
   const owner = p.via === "portal" || p.via === "app";
   if (!owner && suffixHit(host, NEVER_AUTO)) return { value: "denylisted" };
+  // A page a private copy never opens (no-open.js), here and at every redirect, by the same reading of an address as Add news.
+  if (await addressClosed(env, url)) return { value: HEADLINE_ONLY };
+  const closedUrl = async (at) => at !== url && await addressClosed(env, at);
   // An event with no release yet takes no paste (the route refuses one); never fetched.
   if (!p.release_at) return { value: "not_released" };
   const hopOk = (u) => !pasteHopProblem(u);
@@ -522,7 +530,7 @@ async function pasteOne(env, ctx, p) {
   };
   let page, reached = url;
   if (host === SA_HOST && env.FEED) {
-    const got = await feedPaste(env, ctx, p, w);
+    const got = await feedPaste(env, ctx, p, w, { closedUrl });
     if (!got.page) return got;
     ({ page, url: reached } = got);
   } else if (host === SA_HOST) {
@@ -531,7 +539,7 @@ async function pasteOne(env, ctx, p) {
     if (HELD.includes(gate.refused)) return { wait: gate.refused };
     if (gate.refused) return { value: gate.refused };
     if (!robotsAllowed(gate.row, url)) return { value: "robots_disallowed" };
-    const got = await hostGet(env, ctx, SA_HOST, SA, url, { allowUrl: pageHopOk(gate.row) });
+    const got = await hostGet(env, ctx, SA_HOST, SA, url, { allowUrl: pageHopOk(gate.row), closedUrl });
     if (got.refused) return { wait: got.refused };
     page = got.res;
   } else {
@@ -549,7 +557,7 @@ async function pasteOne(env, ctx, p) {
     if (sec) ctx.budget.sec--;
     // robots.txt of the pasted host only: a redirect off the host is not followed (robots_unreadable).
     const robots = await fetchCapped(`https://${host}/robots.txt`, { ua, accept: "text/plain,*/*;q=0.5", timeoutMs: PASTE.timeoutMs,
-      maxBytes: ROBOTS_MAX_BYTES, sameHostRedirects: true, auto: !owner, allowUrl: hopOk, fetchImpl: ctx.fetchImpl });
+      maxBytes: ROBOTS_MAX_BYTES, sameHostRedirects: true, auto: !owner, closed: hostClosed, closedUrl, allowUrl: hopOk, fetchImpl: ctx.fetchImpl });
     const readable = robots.status === "ok" ? "ok" : robots.status === "http_404" || robots.status === "http_410" ? robots.status : null;
     if (!readable) return { value: "robots_unreadable" };
     const row = { robots_status: readable, robots_text: readable === "ok" ? String(robots.html ?? "").slice(0, ROBOTS_MAX_BYTES) : "" };
@@ -557,7 +565,7 @@ async function pasteOne(env, ctx, p) {
     if (!enough()) return { wait: "deadline" };
     if (sec) ctx.budget.sec--;
     page = await fetchCapped(url, { ua, timeoutMs: PASTE.timeoutMs, maxBytes: PASTE.maxBytes, sameHostRedirects: true, auto: !owner,
-      allowUrl: pageHopOk(row), fetchImpl: ctx.fetchImpl });
+      closed: hostClosed, closedUrl, allowUrl: pageHopOk(row), fetchImpl: ctx.fetchImpl });
   }
   if (page.status === "refused" && robotsHop) return { value: "robots_disallowed", fetched: true };
   if (page.status !== "ok") return { value: pageValue(page), fetched: true };

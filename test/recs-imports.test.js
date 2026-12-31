@@ -68,7 +68,7 @@ test("W-RE2-2: recommend.js, rec-probes.js and rec-sec-seed.js reach none of exp
   }
   // Their own import lines name only the allowed modules.
   const allowed = { "recommend.js": ["covered.json", "lib.js", "rec-meta.js", "registry.js", "expansion-decide.js", "rec-probes.js", "rec-sec-seed.js"],
-    "rec-probes.js": ["lib.js", "rec-meta.js", "excerpt.js"],
+    "rec-probes.js": ["lib.js", "rec-meta.js", "excerpt.js", "no-open.js", "closed-address.js"],
     "rec-sec-seed.js": ["covered.json", "lib.js", "rec-meta.js", "excerpt.js", "registry.js"],
     "rec-meta.js": ["lib.js"] };
   for (const [f, list] of Object.entries(allowed)) {

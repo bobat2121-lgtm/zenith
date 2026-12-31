@@ -123,6 +123,17 @@ test("build: the finished build is checked: a changed, missing or added file, an
   rmSync(join(b.dir, "worker", "src", "extra.js"));
   assert.throws(() => checkBuild({ ...b.opened, copy: "a99" }), /a00's build, not a99's/);
   assert.throws(() => checkBuild({ ...b.opened, config: { ...b.opened.config, tick_offset_min: 2 } }), /copy\.json changed after the build/);
+  assert.throws(() => checkBuild({ ...b.opened, config: { ...b.opened.config, never_open: ["wire.example.org"] } }), /never_open in copy\.json changed after the build/);
+});
+
+test("build: what the copy never opens is in its bundle, and a version that knows no such list is refused", async () => {
+  const edit = (d) => { editJson(join(d, "copy.json"), (j) => { j.never_open = ["wire.example.org"]; }); editJson(join(d, "sources.json"), (l) => { l.rows[1].headline_only = true; }); };
+  const b = await builtCopy("a00", { edit }), file = readFileSync(join(b.dir, "worker", "src", "no-open.generated.js"), "utf8");
+  assert.match(file, /export const NO_OPEN = \{"hosts":\["wire\.example\.org"\],"sources":\["src_7848e97e4993"\]\};/);
+  assert.ok(checkBuild(b.opened));
+  assert.match(readFileSync(join((await builtCopy("a00")).dir, "worker", "src", "no-open.generated.js"), "utf8"), /\{"hosts":\[\],"sources":\[\]\}/);
+  const { "worker/src/no-open.js": gone, ...files } = worktreeFiles();
+  await assert.rejects(buildCopy(b.opened, { files, commit: COMMIT }), /this version of the program opens every page/);
 });
 
 test("build: a setting the code reads and the list lacks stops the build", async () => {

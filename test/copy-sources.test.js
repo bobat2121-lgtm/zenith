@@ -6,9 +6,13 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { LANES, isLane } from "../scripts/copy/lanes.mjs";
 import { sourceKey, canonicalConfig, canonicalEndpoint } from "../scripts/copy/source-key.mjs";
-import { buildSources, main } from "../scripts/copy/gen-sources.mjs";
+import { buildSources, looseBeside, main, requireClosed } from "../scripts/copy/gen-sources.mjs";
+import { RELEASE_SITES } from "../worker/src/release-sites.js";
+import { hookJsonImports } from "./helpers/worker-env.js";
 import { REPO, START, copyFolder, dropTemp, editJson } from "./helpers/copies.js";
 
+hookJsonImports();
+const { textClass, WIRE_SERVICES } = await import("../worker/src/text-class.js");
 after(dropTemp);
 const fixture = (copy) => JSON.parse(readFileSync(join(REPO, "test", "fixtures", "copies", copy, "sources.json"), "utf8")).rows;
 const accounts = (copy) => JSON.parse(readFileSync(join(REPO, "test", "fixtures", "copies", copy, "rubric", "key-accounts.json"), "utf8"));
@@ -164,4 +168,59 @@ test("sources: insider purchases: the mark of a covered company's SEC row reache
   assert.deepEqual(catalog, built("a00").catalog);
   rows[0].insider_buys = 0;
   assert.deepEqual(built("a00", rows), built("a00"), "left out means 0");
+});
+
+// --- Pages that are never opened, and whose channel a website is -----------------------------------------------------
+const cov = (name, ticker, endpoint, more = {}) => ({ name, entity: name.toLowerCase().replaceAll(" ", "_"), ticker, list: "covered", status: "public", lane: "covered_release", adapter: "rss", endpoint, config: {}, affects: [], role: null, terms: null, ...more });
+const channelsOf = (rows) => { const b = built("a00", [...fixture("a00"), ...rows]); return rows.map((r) => b.catalog["covered.json"].channels[sourceKey(r)] ?? null); };
+
+test("headline_only: the row's key and the hosts of copy.json reach the build's list, and nothing else of the lists changes", () => {
+  const rows = fixture("a00"), marked = rows.map((r, i) => (i === 1 ? { ...r, headline_only: true } : r));
+  const a = built("a00", rows), b = buildSources({ copy: "a00", rows: marked, keyAccounts: accounts("a00"), start: START, neverOpen: ["wire.example.org", "a.example.net"] });
+  assert.deepEqual(a.noOpen, { hosts: [], sources: [] });
+  assert.deepEqual(b.noOpen, { hosts: ["a.example.net", "wire.example.org"], sources: [sourceKey(rows[1])] });
+  assert.deepEqual({ ...b, noOpen: null }, { ...a, noOpen: null });
+  for (const [over, re] of [[{ headline_only: "yes" }, /headline_only must be true/], [{ headline_only: false }, /headline_only must be true/]]) assert.throws(() => built("a00", rows.map((r, i) => (i === 1 ? { ...r, ...over } : r))), re);
+  assert.throws(() => built("a00", rows.map((r, i) => (i === 0 ? { ...r, headline_only: true } : r))), /headline_only is not for an SEC row/);
+  // The check asks the Worker's rule with the lists about to be written.
+  assert.throws(() => requireClosed(marked, { hosts: [], sources: [] }), /1 source is marked headline_only, and the copy would open the pages all the same, first Testco Holdings/);
+  requireClosed(marked, b.noOpen);
+  const beside = [...marked, cov("Example Sleds", "TSD", "https://ir.example.com/other.xml")];
+  assert.deepEqual(looseBeside(beside, b.noOpen).map((l) => l.replace(/^row \d+ /, "")), ["(Example Sleds) reads ir.example.com, where another row is headline_only, and its own pages are opened"]);
+  assert.deepEqual(looseBeside(beside, { hosts: ["example.com"], sources: [] }), []);
+});
+
+test("channels: a website that carries the releases of many is nobody's own, whatever the row", () => {
+  for (const site of RELEASE_SITES) assert.deepEqual(channelsOf([cov("Example Sleds", "TSD", `https://www.${site}/quote/TSD/news`)]), [null], site);
+  for (const w of WIRE_SERVICES) assert.ok(RELEASE_SITES.includes(w), w);
+  // A ticker in the address of a list page, or a query, is not enough: its articles stand among everybody's.
+  assert.deepEqual(channelsOf([cov("Example Sleds", "TSD", "https://markets.financialcontent.com/stocks/quote/news?Symbol=TSD"), cov("Example Sleds", "TSD", "https://finviz.com/stock?t=TSD")]), [null, null]);
+});
+
+test("channels: on such a website the place that is the company's alone, and only that place", () => {
+  assert.deepEqual(channelsOf([
+    cov("Example Sleds", "TSD", "https://sledsinc.gcs-web.com/rss/news.xml"), cov("Example Kayaks", "TSK", "https://www.gcs-web.com/rss/kayaks.xml"),
+    cov("Example Skates", "TSS", "https://skates.stocktitan.net/feed"), cov("Example Canoes", "TSC", "https://markets.stocktitan.net/feed"),
+    cov("Example Rafts", "TSRA", "https://www.prnewswire.com/news/rafts", { adapter: "html", config: { linkPrefix: "https://www.prnewswire.com/news/rafts-inc/" } }),
+    cov("Example Oars", "TSOA", "https://www.prnewswire.com/news/oars", { adapter: "html", config: { linkPrefix: "https://www.prnewswire.com/news-releases/" } }),
+  ]), ["sledsinc.gcs-web.com", null, "skates.stocktitan.net", null, "www.prnewswire.com/news/rafts-inc/", null]);
+  // Two companies on one platform host: nobody's.
+  assert.deepEqual(channelsOf([cov("Example Sleds", "TSD", "https://both.gcs-web.com/a.xml"), cov("Example Kayaks", "TSK", "https://both.gcs-web.com/b.xml")]), [null, null]);
+});
+
+test("channels: a host that rows of two covered companies are read from is neither's; one company's own stays the whole domain", () => {
+  const sleds = cov("Example Sleds", "TSD", "https://pages.example.org/sleds.xml"), kayaks = cov("Example Kayaks", "TSK", "https://pages.example.org/kayaks.xml");
+  assert.deepEqual(channelsOf([sleds, kayaks]), [null, null]);
+  // samplex.example.org is another covered company's: on their common domain each has its host.
+  assert.deepEqual(channelsOf([sleds, { ...sleds, endpoint: "https://www.pages.example.org/second.xml" }]), ["pages.example.org", "pages.example.org"]);
+  assert.deepEqual(channelsOf([cov("Example Sleds", "TSD", "https://news.sleds-company.com/feed")]), ["sleds-company.com"]);
+});
+
+const covered = JSON.parse(readFileSync(join(REPO, "worker", "src", "covered.json"), "utf8"));
+test("the Worker takes an item as the company's own only in the place its channel names", async () => {
+  const channels = { a: "sleds.gcs-web.com", b: "www.financialcontent.com/news/rafts-inc/", c: "sleds-company.com" };
+  const of = (source_key, url) => textClass({ source_key, url }, { covered: { ...covered, channels } });
+  const own = [["a", "https://sleds.gcs-web.com/x"], ["b", "https://www.financialcontent.com/news/rafts-inc/x.html"], ["c", "https://ir.sleds-company.com/x"]];
+  const not = [["a", "https://kayaks.gcs-web.com/x"], ["b", "https://www.financialcontent.com/news/other/x.html"], ["b", "https://www.financialcontent.com.example.net/news/rafts-inc/x"], ["c", "https://example.net/x"]];
+  assert.deepEqual([own.map((x) => of(...x)), not.map((x) => of(...x)).filter((x) => x === "issuer")], [["issuer", "issuer", "issuer"], []]);
 });

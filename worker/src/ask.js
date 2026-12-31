@@ -13,7 +13,7 @@
 //   - its nm_rowid is minus the request's id. Every negative nm_rowid belongs to this module; a collected row's is positive.
 //   - its source_key is ask_added, it skips the age and name gates, and it carries no story key, URL key or story_of, so the
 //     same story collected later is graded as it would have been and never held as a copy of it.
-//   - excerpt_status is set at once ('ok' or 'skipped_ask'), so the page readers, which follow redirects without the checks
+//   - excerpt_status is set at once (readStatus), so the page readers, which follow redirects without the checks
 //     of safe-fetch.js, never fetch a typed link.
 //   - on Auxiliary it borrows a place in the list (order_rowid; dup-fold.js auxPlaceSql).
 // news-monitor-db is read only (NEWS: SELECT). why and want_score never reach the grader before the article has its grade, so
@@ -31,6 +31,9 @@ import { pasteHopProblem, sitePage } from "./earnings-net.js";
 import { SA_HOST } from "./earnings-sources.js";
 import { copyId } from "./copy-guard.js";
 import { CLOSED, safeFetch } from "./safe-fetch.js";
+import { FORMS, NEWS_FORM_ROWS, cleanUrl, formsOf, noFragment, urlOf } from "./page-address.js";
+import { unopened } from "./closed-address.js";
+import { HEADLINE_ONLY, PASTED_ONLY, urlClosed } from "./no-open.js";
 import { isOfficialRecord, isRegisterSource, OFFICIAL_HOST_RE } from "./records.js";
 import { onList } from "./source-lists.js";
 import { andLive, labelRemoveOn } from "./label-live.js";
@@ -43,11 +46,11 @@ import { followPage } from "./ask-follow.js";
 import { addressTitle } from "./ask-message.js";
 import { readPaste, squash } from "./ask-paste.js";
 export { bareLink, readPaste, squash } from "./ask-paste.js";
+export { NEWS_FORM_ROWS, cleanUrl, unopened };
 
 export { askOn };
 export const ASK_SOURCE = "ask_added";
 export const HEADLINE_DAYS = 30; // how far back a headline is looked up
-export const NEWS_FORM_ROWS = 50; // rows read per form of an address
 const HEADLINE_ROWS = 200;
 const LIKE_BYTES = 50; // D1 refuses a longer LIKE pattern
 const HEAD_CHARS = 300_000; // where a page states its title, address and date
@@ -67,24 +70,6 @@ export function requestNumber(env, id) {
 export const shownNumber = (env, id) => (String(env?.COPY_ID ?? "").trim() ? `R${Number(id)}` : requestNumber(env, id));
 
 // --- Addresses and headlines ------------------------------------------------------------------------
-// Share and campaign codes canonUrl (utm_*, fbclid, gclid, mc_*) does not drop. Only names that never pick an article.
-const TRACKING = new Set(["igshid", "msclkid", "dclid", "yclid", "twclid", "ttclid", "gbraid", "wbraid", "srsltid", "gad_source", "li_fat_id",
-  "cmpid", "ncid", "icid", "smid", "s_cid", "sr_share", "xtor", "wt_mc", "mkt_tok", "_hsenc", "_hsmi", "hsctatracking", "vero_id", "oly_enc_id",
-  "oly_anon_id", "guccounter", "guce_referrer", "guce_referrer_sig", "ref_src", "ref_url", "trk", "trkinfo", "fb_action_ids", "fb_action_types"]);
-
-// An address in the form two copies of one article share: story.js canonUrl, less the codes above and a text-highlight fragment.
-export function cleanUrl(u) {
-  try {
-    const x = new URL(u);
-    for (const k of [...x.searchParams.keys()]) if (TRACKING.has(k.toLowerCase())) x.searchParams.delete(k);
-    x.hash = x.hash.replace(/:~:.*$/, "").replace(/^#$/, "");
-    return canonUrl(x.href);
-  } catch {
-    return canonUrl(u);
-  }
-}
-// The cleaned address without its fragment (a place on the page). One that starts with / or ! picks the page, so it stays.
-const noFragment = (clean) => (/^[^#]*#[/!]/.test(clean) ? clean : clean.split("#")[0]);
 // On a government site the fragment can be the record itself (one vote of a matter), so there it is part of the key.
 export const keyOf = async (clean) => `u:${(await sha256Hex(OFFICIAL_HOST_RE.test(clean.split(/[/?#]/)[0]) ? clean : noFragment(clean))).slice(0, 16)}`;
 
@@ -123,7 +108,7 @@ export function headlinePattern(title) {
 
 // --- Stored rows ------------------------------------------------------------------------------------
 export const TABLE = Object.freeze({ coverage: "items", aux: "aux_items" });
-const BODY = "(i.excerpt IS NOT NULL AND COALESCE(i.excerpt_status, '') != 'feed_summary') AS body"; // more than a headline or a teaser was read
+const BODY = "(i.excerpt IS NOT NULL AND COALESCE(i.excerpt_status, '') NOT IN ('feed_summary','headline_only')) AS body"; // more than a headline or a teaser was read
 const ROWS = {
   coverage: `SELECT 'coverage' AS pipeline, i.id AS item_id, i.nm_rowid, i.state, i.skip_reason, i.story_of, i.source_key, i.url, i.title, i.published, i.nm_first_seen, ${BODY}, i.grade_id,
       g.score, g.band, CAST(g.dup_of AS INTEGER) AS dup_of FROM items i LEFT JOIN grades g ON g.id = i.grade_id`,
@@ -199,11 +184,9 @@ export async function best(db, rows) {
 }
 
 // --- Find -------------------------------------------------------------------------------------------
-const FORMS = ["https://", "https://www.", "http://", "http://www."];
 // The rows whose url starts with ?1 (a range on the url index); ?2 sorts after every such url.
 const startsWith = (news, sql, start) => news.prepare(sql).bind(start, `${start}\u{10FFFF}`);
 
-const urlOf = (clean) => { try { return new URL(`https://${clean}`); } catch { return null; } };
 // A last path part that names one article ("story-one", "7002"), unlike "news" or "index".
 const picksArticle = (u) => /[-_\d]/.test(u.pathname.replace(/\/+$/, "").split("/").pop());
 // Nearly the same address: the pasted one is the stored one with another fragment or more in its query (?page=2).
@@ -218,12 +201,9 @@ function nearly(pasted, stored) {
 // the cleaned query and without any. The fragment on a pasted link is a place on the page and is ignored; the one on a
 // record source's stored address is the record itself, so it has to be equal. near: those at nearly the same address.
 async function newsAt(news, clean, near = false) {
-  const u = urlOf(clean);
-  if (!u) return [];
-  const path = `${u.hostname}${u.pathname.replace(/\/+$/, "")}`;
-  const starts = [...new Set([`${path}${u.search}`, path])];
+  if (!urlOf(clean)) return [];
   const sql = `SELECT rowid AS nm, url, title, source_key, first_seen FROM items WHERE url >= ?1 AND url < ?2 ORDER BY url LIMIT ${NEWS_FORM_ROWS}`;
-  const res = await news.batch(FORMS.flatMap((f) => starts.map((s) => startsWith(news, sql, f + s))));
+  const res = await news.batch(formsOf(clean).map((start) => startsWith(news, sql, start)));
   const bare = noFragment(clean);
   const same = (r) => {
     const stored = cleanUrl(r.url);
@@ -362,15 +342,29 @@ export async function readPdf(bytes) {
 const ofTranscripts = (host) => `.${host.replace(/\.$/, "")}`.endsWith(`.${SA_HOST}`);
 // The answers of a page that is there and lets no reader in. One that is gone (404, 410) is another matter.
 const REFUSED = new Set([401, 402, 403, 429, 451]);
+// An article that came from a source whose pages are never opened (closed-address.js) is not opened from a typed link either, also when a
+// short link leads there; a host that is never opened answers CLOSED (safe-fetch.js). Both count as a page that cannot be read, so the
+// text can be pasted, and the page says closed: its article is stored with a status that every claim shows (readStatus).
+// The excerpt_status of an added article. closed: its page is never opened, whether or not a text was pasted.
+export const readStatus = (excerpt, closed) => (closed ? (excerpt ? PASTED_ONLY : HEADLINE_ONLY) : excerpt ? "ok" : "skipped_ask");
 // The page behind a typed link: { url (the last address), read, html, title, canonical, site }. With deps.pdf a link to a PDF is
 // read too, and gives pages and text; why says why it was not. read: its own page came back, not a
 // refusal, a bot check or a wall; a page titled as the headline (said) is never a wall. refused: the site lets no reader in.
+// closed: the page, or one the link leads to, is never opened (no-open.js).
 // A refusal still gives the address a short link led to; a wall's own address is worth nothing, so url is then the link.
 export async function openPage(env, link, said, deps) {
+  const shut = (url) => ({ url, read: false, refused: false, closed: true, html: "", title: "", canonical: null, site: "" });
+  if (await unopened(env, link)) return shut(link);
   const its = deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {};
-  let r = await safeFetch(httpsOf(link), { closed: ofTranscripts, ...(deps.pdf ? { pdf: true } : {}), ...its });
+  // Each address on the way is asked for too. One that cannot be looked up is not opened.
+  let closed = false;
+  const closedUrl = async (url) => (closed = await unopened(env, url).catch(() => true));
+  const leaves = async (host, url) => await closedUrl(url) || ofTranscripts(host);
+  let r = await safeFetch(httpsOf(link), { closed: leaves, ...(deps.pdf ? { pdf: true } : {}), ...its });
+  if (closed || (r.reason === CLOSED && urlClosed(r.url))) return shut(r.url);
   if (r.reason === CLOSED && !copyId(env)) {
-    r = await sitePage(env, r.url, { ...its, ...(typeof deps.now === "function" ? { now: deps.now() } : {}), ...(deps.sleep ? { sleep: deps.sleep } : {}) });
+    r = await sitePage(env, r.url, { ...its, closedUrl, ...(typeof deps.now === "function" ? { now: deps.now() } : {}), ...(deps.sleep ? { sleep: deps.sleep } : {}) });
+    if (closed) return shut(r.url);
   }
   if (r.pdf) {
     // A part of a PDF is never read: its fonts and its list of pages often stand at its end.
@@ -676,6 +670,7 @@ async function addArticle(ctx, r, asked, f) {
   const message = await messageOf(env.DB, r.id), pasted = readPaste(message ? message.beside : r.input).headline;
   const said = f.title || (headlineOk(pasted) ? pasted : "");
   let page = await openPage(env, r.url, said, ctx.deps);
+  const closed = Boolean(page.closed);
   if (page.read && !isArticle(r.url, said, page, now)) page = { read: false, html: "", title: "" };
   const url = page.read ? page.url : r.url;
   const titles = [page.title, r.title].map(squash);
@@ -686,7 +681,7 @@ async function addArticle(ctx, r, asked, f) {
   const text = htmlToText(page.html), heading = firstHeading(page.html);
   const cut = excerptInfo(text, page.title || title, heading);
   const excerpt = cut.excerpt.length >= MIN_BODY_CHARS ? cut.excerpt : null;
-  const status = excerpt ? "ok" : "skipped_ask";
+  const status = readStatus(excerpt, closed);
   let known = await knownAdd(env.DB, key, r.id);
   if (known?.hidden) {
     if (!f.ticker) return refuse("the grader says this is about a company you cover; choose that company", 409);
@@ -711,12 +706,16 @@ async function addArticle(ctx, r, asked, f) {
   return { id: r.id };
 }
 
+// Marks an added article as one whose page is never opened, with the text it has or without.
+export const closeStatement = (db, pipeline, id) => db.prepare(`UPDATE ${TABLE[pipeline]} SET excerpt_status = CASE WHEN excerpt IS NULL THEN '${HEADLINE_ONLY}' ELSE '${PASTED_ONLY}' END
+  WHERE id = ?1 AND source_key = '${ASK_SOURCE}'`).bind(id);
 // The added row another request holds under this key, or null.
 export const knownAdd = (db, key, id) => db.prepare(ADD_SQL.known).bind(key, id).first();
 // Stores the article of request r and makes the request a miss, in one batch. a: { url, key, title, published, excerpt, status,
 // ticker or to (its Auxiliary entity), known (the added row there is), read, guessed (its headline is only its address's: the article has it,
 // and the request none, so that a better one can take its place) }. before and after: more statements
-// of the same step. The request as it is then, or null when it was not made a miss.
+// of the same step. An added row that is there already takes the mark of a page that is never opened. The request as it is then, or null
+// when it was not made a miss.
 export async function insertArticle(ctx, r, a, { before = [], after: then = [] } = {}) {
   const { env } = ctx, at = nowIso(ctx.now), { url, known, title, ticker, to } = a;
   const row = [r.id, at, url, known?.item_id ?? null, title, a.published ?? null, a.excerpt, a.status];
@@ -727,6 +726,7 @@ export async function insertArticle(ctx, r, a, { before = [], after: then = [] }
     env.DB.prepare(ADD_SQL.request).bind(r.id, at, url, known?.pipeline ?? null, known?.item_id ?? null, a.key, a.guessed ? null : title, ticker, to ? to.entity_name : null),
     env.DB.prepare(ADD_SQL.event).bind(r.id, at, ctx.actor, a.read ? 1 : 0),
     ...["coverage", "aux"].map((p) => env.DB.prepare(ADD_SQL.requeue(p)).bind(r.id)),
+    ...(known && [HEADLINE_ONLY, PASTED_ONLY].includes(a.status) ? [closeStatement(env.DB, known.pipeline, known.item_id)] : []),
     ...then,
   ]);
   const after = await getRequest(env.DB, r.id, ctx.universe);
@@ -857,7 +857,7 @@ const REQUEST_SQL = `SELECT ${REQUEST_COLS.map((c) => `r.${c}`).join(", ")}, COA
     COALESCE(i.url, a.url) AS item_url, COALESCE(i.title, a.title) AS item_title, i.ticker AS item_ticker, COALESCE(i.source_key, a.source_key) AS item_source, COALESCE(i.published, a.published) AS item_published,
     COALESCE(i.nm_first_seen, a.nm_first_seen) AS item_seen, COALESCE(g.score, ag.score) AS score, COALESCE(g.band, ag.band) AS band, ag.covered_ticker,
     COALESCE(g.read_source, ag.read_source) AS read_source, CASE WHEN COALESCE(i.id, a.id) IS NULL THEN NULL WHEN COALESCE(i.excerpt, a.excerpt) IS NULL THEN 'none'
-      WHEN COALESCE(i.excerpt_status, a.excerpt_status) IS 'feed_summary' THEN 'summary' ELSE 'text' END AS item_text
+      WHEN COALESCE(i.excerpt_status, a.excerpt_status) IN ('feed_summary','headline_only') THEN 'summary' ELSE 'text' END AS item_text
   FROM ask_requests r LEFT JOIN items i ON r.pipeline = 'coverage' AND i.id = r.item_id LEFT JOIN grades g ON g.id = i.grade_id
   LEFT JOIN aux_items a ON r.pipeline = 'aux' AND a.id = r.item_id LEFT JOIN aux_grades ag ON ag.id = a.grade_id WHERE r.universe_id = ?1`;
 

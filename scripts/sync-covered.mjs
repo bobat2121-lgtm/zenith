@@ -461,6 +461,9 @@ export function buildAux(sourceList, covered, peers = [], { groups = [], warning
 // copy elsewhere. Left out: filter adapters (third-party feeds filtered for a
 // company), ops sources, probe_* and site_* keys, Bing and Google searches,
 // and sources with no endpoint URL. Keys sorted.
+// Two rules of the private copies are not here, so the main Zenith's files stay as they are: a website that carries many
+// companies' releases is nobody's channel (scripts/copy/release-sites.mjs), and a source whose pages are never opened
+// (headline_only, scripts/copy/gen-sources.mjs). This script writes neither, and the main Zenith's no-open.generated.js is empty.
 const SEARCH_DOMAINS = ["bing.com", "google.com"];
 export function buildChannels(sourceList) {
   const out = {};

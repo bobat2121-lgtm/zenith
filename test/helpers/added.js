@@ -56,8 +56,9 @@ export function hold(c, key, holders) {
 }
 export const post = (c, key, title, over = {}) => addRow(c.feed, key, { title, first_seen: ago(2 * MIN), ...over });
 
-// An Auxiliary row waits a while for the page of its Coverage copy: here every page has been tried.
-export const pagesTried = (c) => c.dbs.DB.exec("UPDATE items SET excerpt_status = 'http_404' WHERE state = 'skipped' AND excerpt_status IS NULL");
+// An Auxiliary row waits a while for its page, and for the page of its Coverage copy: here every page has been tried.
+export const pagesTried = (c) => c.dbs.DB.exec(`UPDATE items SET excerpt_status = 'http_404' WHERE state = 'skipped' AND excerpt_status IS NULL;
+  UPDATE aux_items SET page_status = 'http_404' WHERE state = 'pending' AND excerpt_status IS NULL AND page_status IS NULL`);
 const one = (rows) => (rows.length ? { ...rows[0] } : null);
 // Where an article is, in both lists.
 export const placeOf = (c, title) => ({

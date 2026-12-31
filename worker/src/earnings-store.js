@@ -58,7 +58,7 @@ export const EVENT_ITEM_SQL = `INSERT INTO earnings_event_items (event_id, pipel
 // Due release candidates, oldest next_at first, with the item's story key (the canonical copy's id).
 export const RELEASE_PER_TICK = 3;
 export const DUE_CANDIDATES_SQL = `SELECT c.id, c.universe_id, c.watch_id, c.pipeline, c.item_id, c.role, c.src, c.form, c.title, c.url, c.first_seen,
-  c.ingested_at, c.tries, c.last_status, COALESCE(i.story_of, a.story_of) AS story_of
+  c.ingested_at, c.tries, c.last_status, COALESCE(i.story_of, a.story_of) AS story_of, COALESCE(i.source_key, a.source_key) AS source_key
   FROM earnings_candidates c
   LEFT JOIN items i ON c.pipeline = 'coverage' AND i.id = c.item_id
   LEFT JOIN aux_items a ON c.pipeline = 'aux' AND a.id = c.item_id

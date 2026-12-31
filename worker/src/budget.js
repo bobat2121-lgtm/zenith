@@ -31,6 +31,8 @@ import { HELD_SQL, universeSql, nowIso, chunk, sightingAgeDays, ARCHIVE_SEED_MIN
 import { coverageOwner, OLD_OR_UNDATED_SQL, isOwnLane, decideOnce } from "./ingest.js";
 import { isOfficialRecord, isWideNetSource, tagLastSql, wideNetListSql } from "./records.js";
 import { mutedSources } from "./tuning.js";
+import { NO_OPEN } from "./no-open.generated.js";
+import { HEADLINE_ONLY, headlineOnly, readAsSql } from "./no-open.js";
 import { storyKeys, findCanonicals, sharesKey, STORY_WINDOW_DAYS } from "./story.js";
 
 export const GATE_BUDGET_TOTAL = 20;
@@ -340,7 +342,8 @@ export async function rescueSkipped(env, body, { now = Date.now(), who } = {}) {
   // counted as has_live_copy: the story is already in the queue. One
   // findCanonicals statement per table. Phase 5 (wide net): a live wide-net
   // copy (records.js isWideNetSource) never blocks another source's pick; a
-  // wide-net pick is still blocked by any live copy.
+  // wide-net pick is still blocked by any live copy. Nor does a live copy whose
+  // page is never opened (no-open.js) block a pick whose page may be.
   const hasLiveCopy = { coverage: 0, aux: 0 };
   const windowMs = STORY_WINDOW_DAYS * 86_400_000;
   const unique = [];
@@ -353,7 +356,7 @@ export async function rescueSkipped(env, body, { now = Date.now(), who } = {}) {
     for (const r of mine) {
       const t = Date.parse(r.nm_first_seen);
       const copy = live.some((c) => c.id !== r.id && c.nm_rowid !== r.nm_rowid && sharesKey(r.keys, c) && Math.abs(Date.parse(c.nm_first_seen) - t) <= windowMs
-        && !(isWideNetSource(c.source_key) && !isWideNetSource(r.source_key)));
+        && !(isWideNetSource(c.source_key) && !isWideNetSource(r.source_key)) && !(c.closed && !headlineOnly(r)));
       if (copy) hasLiveCopy[kind]++;
       else unique.push(r);
     }
@@ -420,6 +423,55 @@ const DAY_MS = 86_400_000;
 const REPEND_COPY = `state = 'pending', skip_reason = NULL, admit = 'rescue', released_at = NULL, attempts = 0, claim_id = NULL, claimed_until = NULL`;
 const COPY_GUARD = "state = 'skipped' AND skip_reason = 'story_dup'";
 
+const WIDE_LIST = wideNetListSql();
+
+// One group of copies (rows of the reads here, the earliest first): its earliest unmuted copy goes back to the queue, held, and the others
+// point to it. -> { id, repointed }, or null when none could go.
+async function promoteCopy(db, t, group, { muted, since }) {
+  // Phase 5 (wide net): the earliest unmuted copy of another source before
+  // any wide-net copy (records.js), so a promoted wide-net copy never
+  // becomes the canonical of another source's copy (story.js rankOf).
+  const pick = group.find((r) => !muted.has(r.source_key) && !isWideNetSource(r.source_key)) ?? group.find((r) => !muted.has(r.source_key));
+  if (!pick) return null;
+  // A wide-net pick re-points the group's wide-net copies only; with no wide-net key, today's text.
+  const onlyWide = WIDE_LIST && isWideNetSource(pick.source_key) ? ` AND source_key IN ${WIDE_LIST}` : "";
+  const res = await db.prepare(`UPDATE ${t} SET ${REPEND_COPY}, story_of = NULL WHERE id = ?1 AND ${COPY_GUARD}`).bind(pick.id).run();
+  if (!(res.meta?.changes > 0)) return null;
+  // Every other copy of the group, muted ones and those past the 50 read
+  // here included: by canonical (story_of index), or by key in the window
+  // (story_key index) when story_of is NULL.
+  const others = pick.story_of != null
+    ? await db.prepare(`UPDATE ${t} SET story_of = ?1 WHERE story_of = ?2 AND id != ?1 AND ${COPY_GUARD}${onlyWide}`).bind(pick.id, pick.story_of).run()
+    : pick.story_key != null
+      ? await db.prepare(`UPDATE ${t} SET story_of = ?1 WHERE story_key = ?2 AND nm_first_seen >= ?3 AND story_of IS NULL AND id != ?1 AND ${COPY_GUARD}${onlyWide}`)
+        .bind(pick.id, pick.story_key, since).run()
+      : null;
+  return { id: pick.id, repointed: others?.meta?.changes || 0 };
+}
+
+// Every full tick, before releaseHeld: a first copy whose page is known by now to be one that is never opened (no-open.js: its link led
+// to a closed host) held its copies when they were stored, before anyone knew. The earliest copy whose page may be opened goes back to
+// the queue as an orphan's does, and the group's others point to it. Nothing is read while nothing is closed, as in the main Zenith.
+export async function freeCopies(env, { now = Date.now() } = {}) {
+  if (!NO_OPEN.hosts.length && !NO_OPEN.sources.length) return null;
+  const db = env.DB, since = nowIso(now - STORY_WINDOW_DAYS * DAY_MS), muted = await mutedSources(db), freed = { coverage: [], aux: [] };
+  for (const [kind, t] of STORY_TABLES) {
+    const rows = ((await db.prepare(
+      `SELECT d.id, d.story_of, d.story_key, d.source_key, d.url FROM ${t} d JOIN ${t} c ON c.id = d.story_of
+        WHERE d.state = 'skipped' AND d.skip_reason = 'story_dup' AND d.nm_first_seen >= ?1 AND ${readAsSql(kind, "c.")} = '${HEADLINE_ONLY}'
+        ORDER BY d.nm_first_seen, d.id`,
+    ).bind(since).all()).results || []).filter((r) => !headlineOnly(r));
+    for (const id of new Set(rows.map((r) => r.story_of))) {
+      const got = await promoteCopy(db, t, rows.filter((r) => r.story_of === id), { muted, since });
+      if (got) freed[kind].push(got.id);
+    }
+  }
+  if (freed.coverage.length + freed.aux.length) {
+    await audit(db, { actor: "cron", via: "cron", request_id: null }, { action: "rescue", target_kind: "items", target_id: "story_closed", after: { mode: "story_closed", ids: freed } });
+  }
+  return { coverage: freed.coverage.length, aux: freed.aux.length };
+}
+
 // The cron tick that runs storyOrphans: the */5 tick at 00:00-00:04 UTC, once
 // a day, with no meta read.
 export const isStoryOrphanTick = (scheduledTime) => {
@@ -445,7 +497,6 @@ export const isStoryOrphanTick = (scheduledTime) => {
 // source's copy (muted, or past the 50 read) stays an orphan for a later pass,
 // so a promoted wide-net copy never becomes another source's canonical.
 export const ORPHAN_LIMIT = 50;
-const WIDE_LIST = wideNetListSql();
 export async function storyOrphans(env, { now = Date.now() } = {}) {
   const db = env.DB;
   const muted = await mutedSources(db);
@@ -473,26 +524,10 @@ export async function storyOrphans(env, { now = Date.now() } = {}) {
       groups.get(g).push(r);
     }
     for (const group of groups.values()) {
-      // Phase 5 (wide net): the earliest unmuted copy of another source before
-      // any wide-net copy (records.js), so a promoted wide-net copy never
-      // becomes the canonical of another source's copy (story.js rankOf).
-      const pick = group.find((r) => !muted.has(r.source_key) && !isWideNetSource(r.source_key)) ?? group.find((r) => !muted.has(r.source_key));
-      if (!pick) continue;
-      // A wide-net pick re-points the group's wide-net copies only; with no wide-net key, today's text.
-      const onlyWide = WIDE_LIST && isWideNetSource(pick.source_key) ? ` AND source_key IN ${WIDE_LIST}` : "";
-      const res = await db.prepare(`UPDATE ${t} SET ${REPEND_COPY}, story_of = NULL WHERE id = ?1 AND ${COPY_GUARD}`).bind(pick.id).run();
-      if (!(res.meta?.changes > 0)) continue;
-      promoted[kind].push(pick.id);
-      // Every other copy of the group, muted ones and those past the 50 read
-      // here included: by canonical (story_of index), or by key in the window
-      // (story_key index) when story_of is NULL.
-      const others = pick.story_of != null
-        ? await db.prepare(`UPDATE ${t} SET story_of = ?1 WHERE story_of = ?2 AND id != ?1 AND ${COPY_GUARD}${onlyWide}`).bind(pick.id, pick.story_of).run()
-        : pick.story_key != null
-          ? await db.prepare(`UPDATE ${t} SET story_of = ?1 WHERE story_key = ?2 AND nm_first_seen >= ?3 AND story_of IS NULL AND id != ?1 AND ${COPY_GUARD}${onlyWide}`)
-            .bind(pick.id, pick.story_key, since).run()
-          : null;
-      repointed[kind] += others?.meta?.changes || 0;
+      const got = await promoteCopy(db, t, group, { muted, since });
+      if (!got) continue;
+      promoted[kind].push(got.id);
+      repointed[kind] += got.repointed;
     }
   }
   const moved = promoted.coverage.length + promoted.aux.length;

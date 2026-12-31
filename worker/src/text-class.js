@@ -5,7 +5,8 @@
 //           or a government or register host (records.js OFFICIAL_HOST_RE)
 //   wire    a newswire copy of an issuer's own release (WIRE_SERVICES)
 //   issuer  the company's own channel: the source's own registrable domain
-//           (covered.json channels), or a runtime company key (managed_*, or
+//           (covered.json channels; a private copy also names one host or one
+//           path there, on a website that many companies share), or a runtime company key (managed_*, or
 //           ia_* but not ia_media_*, aux-route.js)
 //   press   anything else: search results, filtered third-party feeds,
 //           industry media, aggregators
@@ -23,7 +24,7 @@
 //   AUX_TEXT_PRESS     0 (default): press rows are never read; 1 reads them
 import COVERED from "./covered.json";
 import { OFFICIAL_HOST_RE, isOfficialRecord } from "./records.js";
-import { regDomain, hostOf } from "./domain.js";
+import { regDomain, hostOf, inPlace } from "./domain.js";
 import { UNANCHORED_CHARS } from "./excerpt.js";
 
 export const TEXT_CLASSES = ["record", "wire", "issuer", "press"];
@@ -78,7 +79,7 @@ export function textClass(row, { covered = COVERED } = {}) {
   const domain = regDomain(host);
   if (domain && WIRE_SERVICES.includes(domain)) return "wire";
   const channels = covered?.channels;
-  if (domain && own(channels, key) && channels[key] === domain) return "issuer";
+  if (domain && own(channels, key) && (channels[key] === domain || inPlace(row?.url, channels[key]))) return "issuer";
   if (/^managed_./.test(key) || (/^ia_./.test(key) && !/^ia_media_/.test(key))) return "issuer";
   return "press";
 }

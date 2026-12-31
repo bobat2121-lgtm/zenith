@@ -28,6 +28,7 @@ test("back to an older version and forward again: no row is lost, none keeps a m
     await c.tick();
     assert.equal(placeOf(c, titles.graded).coverage, null);
     assert.equal(placeOf(c, titles.graded).aux.status, "unknown");
+    pagesTried(c);
     const claim = await c.call("/v1/aux/claim", "GRADER", { run_id: "old-run", model: "made-up", limit: 50 });
     const base = { read_source: true, confidence: 0.8, reads_through: [], why: "A made-up reason.", headline: "A made-up headline", tag: "News" };
     const r = await c.call("/v1/aux/grades", "GRADER", { claim_id: claim.claim_id, run_id: "old-run", model: "made-up", grades: claim.items.map((i) => (i.title === titles.hidden

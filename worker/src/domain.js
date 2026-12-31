@@ -22,6 +22,16 @@ export function hostOf(url) {
   try { return new URL(String(url ?? "")).hostname.toLowerCase(); } catch { return ""; }
 }
 
+// Whether an address lies in a place that is less than a whole domain: one host ("acme.example.com"), or a path on one
+// ("example.com/acme/"). False for a registrable domain, which is compared as it is.
+export function inPlace(url, place) {
+  const at = String(place ?? "").indexOf("/"), host = at < 0 ? String(place ?? "") : place.slice(0, at);
+  if (!host || (at < 0 && regDomain(host) === host)) return false;
+  const h = hostOf(url);
+  if (h !== host && !(at < 0 && h.endsWith(`.${host}`))) return false;
+  return at < 0 || new URL(url).pathname.startsWith(place.slice(at));
+}
+
 // Hosts that serve other people's sites: their names say nothing to a person.
 const CLOUD_HOST = /(?:^|\.)(?:amazonaws\.com|elastic-cloud\.com|contentstack\.io|cloudfront\.net|windows\.net|azurewebsites\.net|workers\.dev)$/;
 // A source's address as a person reads it: "example.com/newsroom", without www and without a query. Only the host when the

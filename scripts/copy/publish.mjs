@@ -52,7 +52,7 @@ export function setOf(dir) {
     if (r.list === "covered") { company.set(r.ticker, who); put(`covered ${r.ticker}`, `covered company ${r.ticker} (${r.name})`, who); }
     else put(`other ${r.entity}`, `${r.list === "program" ? "program" : "other name"} ${r.name}`, who);
     put(`source ${key}`, `source of ${r.name}: ${r.endpoint || "SEC filings"}`, [...who, key]);
-    changes.set(`source ${key}`, { ...Object.fromEntries(["name", "ticker", "list", "status", "lane", "affects", "role", "terms", "transcript_listing"].map((f) => [f, r[f] ?? null])), insider_buys: r.insider_buys ?? 0 });
+    changes.set(`source ${key}`, { ...Object.fromEntries(["name", "ticker", "list", "status", "lane", "affects", "role", "terms", "transcript_listing", "headline_only"].map((f) => [f, r[f] ?? null])), insider_buys: r.insider_buys ?? 0 });
   }
   const of = (ticker) => company.get(ticker) ?? [ticker], rubric = join(dir, "rubric");
   const files = existsSync(rubric) ? listFiles(rubric) : {};
@@ -66,9 +66,10 @@ export function setOf(dir) {
   for (const [t, list] of Object.entries(accounts)) for (const a of list) put(`account ${t} ${a.name}`, `key account of ${t}: ${a.name}`, [...of(t), a.name]);
   for (const [t, list] of Object.entries(company_names)) for (const n of list) put(`company name ${t} ${n}`, `company name of ${t}: ${n}`, [...of(t), n]);
   for (const [t, list] of Object.entries(readJson(dir, "rubric/own-names.json", {}).names ?? {})) for (const n of list) put(`own name ${t} ${n.phrase}`, `own name of ${t}: ${n.phrase}`, [...of(t), n.phrase]);
-  const { switches, transcripts } = readJson(dir, "copy.json", {});
+  const { switches, transcripts, never_open } = readJson(dir, "copy.json", {});
   for (const [k, v] of Object.entries(switches ?? {})) changes.set(`setting ${k}`, { value: v });
   changes.set("setting transcripts", { value: transcripts === "none" ? "no source" : "from their sources" });
+  changes.set("setting never_open", { value: [...(never_open ?? [])].sort().join(", ") || "no host" });
   return { items, changes };
 }
 const plainLabel = (s) => String(s).normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "_").replace(/^_+|_+$/g, "");
@@ -93,7 +94,7 @@ export function compareSets(before, after, { add = [], drop = [] } = {}) {
 }
 
 // --- The good sets ------------------------------------------------------------------------------------------------
-// packs/<time>/ holds the ten files of a build that are the analyst's, and in from/ the lists they were made from.
+// packs/<time>/ holds the eleven files of a build that are the analyst's, and in from/ the lists they were made from.
 export function packsOf(folder) { // the oldest first
   const all = join(folder, "packs");
   return existsSync(all) ? readdirSync(all).filter((n) => existsSync(join(all, n, "from", "sources.json"))).sort().map((n) => join(all, n)) : [];
@@ -127,7 +128,7 @@ export async function publish(opened, io, { add = [], drop = [], ref = "HEAD", r
   const { copy, folder, config } = opened, paused = Boolean(config.paused);
   const pack = lastPack(folder);
   if (!pack) throw new Stop("there is no good set to compare with yet: add-analyst.mjs keeps the first one");
-  buildSources({ copy, rows: opened.sources, keyAccounts: keyAccountsOf(folder) }); // stops on a row that cannot be used
+  buildSources({ copy, rows: opened.sources, keyAccounts: keyAccountsOf(folder), neverOpen: config.never_open }); // stops on a row that cannot be used
   const asked = setOf(folder), diff = compareSets(setOf(join(pack, "from")), asked, { add, drop });
   for (const i of diff.dropped) io.log(`gone     ${i.text}`);
   for (const i of diff.added) io.log(`new      ${i.text}`);
