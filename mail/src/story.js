@@ -1,6 +1,6 @@
 // What an accepted mail is: a story for the pool, or a request to confirm the subscription.
 import { field, readable } from "./mime.js";
-import { CONFIRM, OTHER, answers, linkless, storyText, without } from "./text.js";
+import { linkless, storyText, without } from "./text.js";
 
 export const BODY_MAX = 20_000; // characters, as the pool's own reader stores
 const TITLE_MAX = 300, NUMBER_MAX = 60, DAY = 86_400_000;
@@ -9,20 +9,9 @@ export const LATE_DAYS = 5; // mail servers give up on a mail by then
 const oneLine = (s, max) => (s.length > max ? `${s.slice(0, max - 1).trimEnd()}…` : s);
 const hash = async (s) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s)))].slice(0, 8).map((b) => b.toString(16).padStart(2, "0")).join("");
 
-// The subject without "Re:" and "[LIST-NAME]", the first bracket and its repeats. A later one is the sender's own word, and so
-// is a first one that says what became of the notice.
-const NEWS_WORD = /\b(?:updat|correct|cancel|revis|amend|withdr|urgent|emergency|final|draft|resolved)/i;
-export function titleOf(subject, text) {
-  let s = subject, list = null;
-  for (let was = null; was !== s;) {
-    was = s;
-    const m = /^(?:(?:re|fwd?)\s?:|\[([^\]]{1,80})\])\s*(?=\S)/i.exec(s), name = m?.[1]?.toLowerCase();
-    if (!m || (name !== undefined && (NEWS_WORD.test(name) || (list ?? name) !== name))) continue;
-    list ??= name ?? null;
-    s = s.slice(m[0].length);
-  }
-  return oneLine(s || text.split("\n", 1)[0] || "(no subject)", TITLE_MAX);
-}
+// The subject without "Re:" and "Fwd:". A word in brackets stays, also when it is only the list's name: it may be [DRILL] or [Postponed],
+// and the subject stands nowhere else.
+export const titleOf = (subject, text) => oneLine(subject.replace(/^(?:(?:re|fwd?)\s?:\s*(?=\S))+/i, "") || text.split("\n", 1)[0] || "(no subject)", TITLE_MAX);
 
 // What a copy takes for the same title (worker/src/story.js normTitle; test/mail-read.test.js holds the two together): of two
 // stories with one such title within 14 days it grades the first only.
@@ -47,27 +36,15 @@ export function datesOf(date, received) {
   return { published: iso(at <= received && !late ? at : received), sent: iso(at <= received ? at : received), late };
 }
 
-// Whether a mail asks to confirm a subscription. A real notice that is held is worse than such a mail among the stories, so only
-// the forms of list servers count, and the plain request "confirm your subscription" with its own link or code right behind it, in
-// the same sentence or after "click the link below". Any other use of these words is a story: notices speak of subscriptions,
-// passwords and confirmations, and carry a footer about the list with a link of its own.
-const LIST = "(?:mailing|e-?mail|distribution) list\\b";
-const CODE = "(?:confirmation|verification|activation|one-time) code(?: is)?\\s?:?\\s?(?=[A-Z]*\\d)[A-Z0-9]{4,12}\\b";
-const GAP = `[\\s.!?:|<>()${OTHER}]{0,10}`, REST = `[^.!?|${CONFIRM}${OTHER}]`;
-const REQUEST = new RegExp(`(?:\\b(?:confirm|activate|verify|validate|complete) your (?:e-?mail(?: address)? (?:and|to) (?:start|activate|complete|confirm) your )?(?:(?:mailing |e-?mail )?list |e-?mail |newsletter )?(?:subscription|sign[- ]?up)`
-  + `(?=\\s*(?:[.,:;!|<(${CONFIRM}${OTHER}-]|$)| (?:to|by|for|here|now|open|click|follow|request|and|please|using|via|with|within)\\b)`
-  + `|\\bto be (?:added to|removed from) [^.!?|]{0,40}\\b${LIST},? (?:please )?confirm\\b)${REST}{0,120}${GAP}`
-  + `(?:(?:please |just |simply )?(?:click|tap|press|follow|open|use|visit|go to|copy|paste)\\b${REST}{0,80}${GAP})?(?:${CONFIRM}|${CODE})`, "i");
-const WANTED = new RegExp(`\\bto confirm that you want to be (?:added to|removed from) [^.!?|]{0,60}\\b${LIST}`, "i");
-const SUBJECTS = /^confirm [0-9a-f]{16,}$|\bcommand confirmation request\b|\bmailing list memberships reminder\b/i;
-const TEXTS = [/\bmailing list subscription confirmation notice\b/i,
-  /\b(?:thank you|thanks) for signing up\b.{0,30}\bclick\b.{0,40}\bto (?:confirm|activate|verify) your (?:e-?mail|account|address|registration)\b/i];
+// Whether a mail asks to confirm a subscription, or holds the password of one. Only the fixed forms of list servers count. A real notice
+// that is held is worse than such a mail among the stories, and "verify your subscription" with a link can be either.
+const WANTED = /\bto confirm that you want to be (?:added to|removed from) this mailing list\b/i;
+const SUBJECTS = /^(?:\[[^\]]{1,80}\] ?)?confirm [0-9a-f]{16,}$|\bcommand confirmation request\b|\bmailing list memberships reminder\b/i;
+const NOTICE = /\bmailing list subscription confirmation notice\b/i;
 const PASSWORD = /^[^\w\n]*your (?:(?:mailing )?list )?password(?: is)? ?: ?\S+ *$/im;
 export function asksToConfirm({ subject, text }) {
-  const start = text.slice(0, 20_000), lines = linkless(start), flat = lines.replace(/\s+/g, " ").slice(0, 5000);
-  // Its sentences: a table cell ends one, and so does a line, unless the next line goes on in small letters.
-  const said = `${subject} | ${answers(start).replace(/\n(?=[a-z])/g, " ").replace(/\n/g, " | ").replace(/\s+/g, " ").slice(0, 5000)}`;
-  return SUBJECTS.test(titleOf(subject, "")) || TEXTS.some((re) => re.test(flat)) || WANTED.test(said) || REQUEST.test(said)
+  const lines = linkless(text.slice(0, 20_000)), flat = lines.replace(/\s+/g, " ").slice(0, 5000);
+  return SUBJECTS.test(subject) || NOTICE.test(flat) || WANTED.test(flat)
     || (/\bsubscription\b/i.test(subject) && /\breply to this (?:message|e-?mail|mail) with\b.{0,20}["'“]ok["'”]/i.test(flat))
     || (/\bmailing list\b/i.test(`${subject} ${flat}`) && PASSWORD.test(lines));
 }
@@ -79,7 +56,8 @@ const bounced = (fields) => /^multipart\/report\b/i.test(field(fields, "content-
 
 // { reason } for a mail that is kept, else { source_key, url, titles, mark, published, body }.
 // mark: what makes two mails one, the same mail delivered twice or sent again by a stranger: the Date as it is written, the subject
-// and all that follows the fields, also what is not read here (a link elsewhere, an attached file). Not the message id, which a
+// and all that follows the fields, also what is not read here (a link elsewhere, an attached file), and its text as read here: a field on
+// top that makes it read in another way must not pass for the genuine mail. Not the message id, which a
 // signature may leave open. Everything else is a story of its own: the same alert again is news.
 // url: the notice's own page, else the first link to a page of the rule's websites, else the rule's page, always with the mark. A copy
 // takes two stories with one address for the same, from whatever source, and a list may link one page in every mail.
@@ -94,7 +72,7 @@ export async function storyOf({ fields, body: whole, text, more }, rule, receive
   if (!number && asksToConfirm({ subject, text: `${text}\n${more}` })) return { reason: "confirm" };
   const clean = (t) => storyText(t, { hosts: rule.link_hosts, hide: rule.to }), story = clean(text);
   const link = [...story.links, ...clean(more).links].find((l) => { const u = new URL(l); return u.pathname !== "/" || u.search; });
-  const dates = datesOf(date, received), mark = await hash([readable(date) || dates.published, subject, whole.replace(/\s+/g, " ").trim().slice(0, MARK_MAX)].join("\n"));
+  const dates = datesOf(date, received), mark = await hash([readable(date) || dates.published, subject, ...[whole, text].map((s) => s.replace(/\s+/g, " ").trim().slice(0, MARK_MAX))].join("\n"));
   const page = number ? route.notice.url(number) : link ?? rule.fallback_url;
   return { source_key: route.source_key, url: `${page}${page.includes("#") ? "?" : "#"}mail-${mark}`, mark, published: dates.published,
     titles: titlesOf(titleOf(without(subject, rule.to).trim(), story.text), dates, mark), body: story.text.slice(0, BODY_MAX) || null };

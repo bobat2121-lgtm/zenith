@@ -22,15 +22,15 @@ test("a plain mail, with CRLF or LF, folded fields and no content type", () => {
   assert.equal(body("Subject: x\n\nbare"), "bare");
 });
 
-test("multipart: the plain text of an alternative, the HTML when the plain one says nothing, the parts of a mixed mail together", () => {
-  const html = `<p>${"The long story of the TST crane. ".repeat(12)}</p>`;
-  const alt = (plain) => multi("alternative", [part("text/plain", plain), part("text/html", html)], "in");
-  assert.equal(body(multi("alternative", [part("text/plain", "Plain story, long enough."), part("text/html", "<p>HTML story</p>")])), "Plain story, long enough.");
-  assert.match(body(alt("Please use a mail program that shows HTML.")), /^The long story/);
-  assert.equal(body(alt("x".repeat(300))), "x".repeat(300));
-  const nested = multi("mixed", [multi("related", [alt("y".repeat(300)), part("image/png", "AAAA", "Content-Transfer-Encoding: base64\n")], "mid"), part("text/plain", "List footer"),
+test("multipart: of an alternative the HTML, with the plain text below it when that says more, and the parts of a mixed mail together", () => {
+  const alt = (plain, html = "<p>The TST crane is open.</p>") => multi("alternative", [part("text/plain", plain), part("text/html", html)], "in"), tidy = (raw) => storyText(readMail(raw).text);
+  assert.equal(tidy(alt("The TST crane\nis open.")), "The TST crane is open.", "the same words once");
+  assert.equal(tidy(alt("The TST crane is open. It closes at noon.")), "The TST crane is open.\n\nThe TST crane is open. It closes at noon.");
+  for (const html of ['<img src="a.png">', '<a href="https://www.example.org/a"><img src="a.png"></a>', "<p>Port of TST</p>"]) assert.match(tidy(alt("The crane fell at 10:00.", html)), /(?:^|\n)The crane fell at 10:00\.$/, html);
+  assert.equal(tidy(alt("", "<p>Only here.</p>")), "Only here.");
+  const nested = multi("mixed", [multi("related", [alt("The TST crane is open."), part("image/png", "AAAA", "Content-Transfer-Encoding: base64\n")], "mid"), part("text/plain", "List footer"),
     part("text/plain", "a file", "Content-Disposition: attachment; filename=a.txt\n")]);
-  assert.equal(body(nested), `${"y".repeat(300)}\n\nList footer`);
+  assert.equal(tidy(nested), "The TST crane is open.\n\nList footer");
   assert.equal(body(multi("digest", [`\nSubject: Inner\n\nInner text\n`])), "Inner\n\nInner text");
   // A boundary that begins like the outer one, and a mail that ends before its last line.
   assert.equal(body(multi("mixed", [multi("mixed", [part("text/plain", "deep")], "b1x"), part("text/plain", "after")])), "deep\n\nafter");
@@ -52,6 +52,7 @@ test("encoded words: Q and B, a letter cut in two, raw UTF-8, and words that are
   assert.equal(readable("=?utf-8?Q?Caf=C3=A9_open?= now"), "Café open now");
   assert.equal(readable("=?UTF-8?B?R3LDtg==?=\r\n =?UTF-8?B?w59l?="), "Größe");
   assert.equal(readable("=?utf-8?Q?a=C3?= =?utf-8?Q?=A9b?="), "aéb");
+  assert.equal(readable(`=?utf-8?Q?TST_emer?=${" ".repeat(25)}=?utf-8?Q?gency?=`), "TST emergency", "however far apart");
   assert.equal(readable("=?iso-8859-1?Q?=E9?= =?windows-1252*en?Q?=96?="), "é–");
   assert.equal(readable(bin(Buffer.from("Größe"))), "Größe");
   for (const s of ["=?utf-8?X?abc?=", "=?utf-8?Q?abc", "a =? b"]) assert.equal(readable(s), s);
@@ -72,7 +73,7 @@ test("HTML: scripts, styles and comments gone, paragraphs kept, links beside the
 test("broken and hostile mails are read in bounded time and never throw", () => {
   const big = 1_800_000, start = performance.now();
   for (const raw of ["", "\n", "no field at all\nsecond line", ":::", "Content-Type: multipart/mixed\n\nno boundary", "Content-Type: multipart/mixed; boundary=\"\"\n\n----\n\nx", "Content-Type: text/html\n\n<<<<",
-    `Subject: ${"=?".repeat(5000)}\n\nx`, `From: ${"(".repeat(9000)}\n\nx`, `Subject: x\n${" y\n".repeat(50_000)}\n\nx`,
+    `Subject: ${"=?".repeat(5000)}\n\nx`, `Subject: ?=${" ".repeat(19_000)}x\n\n${"a \t".repeat(big / 3)}`, `Subject: ${"Re: ".repeat(5000)}\n\n${" ".repeat(big)}`, `From: ${"(".repeat(9000)}\n\nx`, `Subject: x\n${" y\n".repeat(50_000)}\n\nx`,
     `Content-Type: text/html\n\n${"<a href=".repeat(big / 8)}`, `Content-Type: text/html\n\n${"<style>".repeat(big / 7)}`, `Content-Type: text/html\n\n${"<!--".repeat(big / 4)}`, `Content-Type: text/html\n\n${"<p>".repeat(big / 3)}`,
     `Content-Type: multipart/mixed; boundary=b\n\n${"--b\n".repeat(big / 4)}`, `Content-Type: text/plain\n\n${" ".repeat(big)}x`, `Content-Type: text/plain\n\n${"http://".repeat(big / 7)}`, `Content-Type: text/plain\n\n${"https://urldefense.com/v3/__".repeat(big / 28)}`, `Content-Type: text/html\n\n${"<a href=https://a.b/c>".repeat(big / 22)}`, `Content-Type: text/html\n\n${"<td>".repeat(big / 4)}`, `X: ${"\r".repeat(big)}`,
     `Content-Transfer-Encoding: quoted-printable\n\n${"= ".repeat(big / 2)}`, `Subject: x\n\n${"\n".repeat(big)}x`, `Subject: x\n\nTo unsubscribe:\nhttps://a.example.org/b${" .".repeat(big / 2)}x`,
@@ -106,14 +107,12 @@ test("a list's own sentences and links leave the text, and the story stays", () 
   assert.deepEqual(storyOfText("Details: https://www.example.org/news/service-activation-4-march\nAll news: https://www.example.org/news", WWW).links, ["https://www.example.org/news/service-activation-4-march", "https://www.example.org/news"]);
 });
 
-test("the title: no list name and no Re:, but a word about the notice stays", () => {
+test("the title: the subject as it is, but for Re: and Fwd: in front; a word in brackets can be the news", () => {
   const t = (s, text = "") => titleOf(s, text);
-  assert.equal(t("[TST-L] Re: FW: [TST-L] Crane open"), "Crane open");
-  assert.equal(t("[TST-L] [UPDATED] Crane open"), "[UPDATED] Crane open");
-  assert.equal(t("[TST-L] [Traffic Alert] North zone"), "[Traffic Alert] North zone", "a second, other bracket is the sender's");
-  assert.equal(t("[TST-L]"), "[TST-L]");
+  for (const s of ["[TEST] Load shed ordered in north zone", "[DRILL] Load shed ordered in north zone", "[Load Restored] TST north zone status", "[EEA Level 3] Grid conditions at TST", "[Postponed] TST vote", "[EXTERNAL] [TST-L] Unit trip", "[TST-L] [UPDATED] Crane open", "[TST-L]", "Results: 5", "Re:"])
+    assert.equal(t(s), s);
+  assert.equal(t("RE: Fwd:FW : [Rescinded] TST order"), "[Rescinded] TST order");
   assert.equal(t("Re:Fwd: x"), "x");
-  assert.equal(t("Results: 5"), "Results: 5");
   assert.equal(t("", "First line\nsecond"), "First line");
   assert.equal(t("", ""), "(no subject)");
   assert.equal(t("x".repeat(400)).length, 300);
@@ -165,14 +164,10 @@ test("a link that a mail filter wrapped is read as what it was", () => {
 
 test("a mail about the subscription itself, and real notices that look a little like it", () => {
   const asks = (subject, text) => asksToConfirm({ subject, text }), token = "3f2a9bd0c1e24f5a6b7c8d9e0f1a2b3c4d5e6f70";
-  for (const [subject, text] of [["Please confirm your subscription to TST notices", "Click below to confirm your subscription.\nhttps://lists.example.org/confirm/abc"],
-    ["Command confirmation request (AB12CD)", "Your command SUBSCRIBE TST-L needs a confirmation."],
-    ["TST alerts", "Use this code to verify your e-mail address and start your subscription. Verification code: 123456"],
+  for (const [subject, text] of [["Command confirmation request (AB12CD)", "Your command SUBSCRIBE TST-L needs a confirmation."],
     [`confirm ${token}`, "We have received a request."], [`[TST-L] confirm ${token}`, ""],
     ["Your request", `Mailing list subscription confirmation notice for mailing list TST-L\n\nWe have received a request for subscription of your email address, "${LIST}", to the list. To confirm that you want to be added to this mailing list, simply reply.`],
     ["Subscription probe: TST-L - please confirm", 'You must reply to this message with "ok" to complete it.'],
-    ["Welcome to TST Notifications", htmlText('<p>Thank you for signing up. Please click the button below to activate your account and set your password.</p><a href="https://t.example.net/x">Go</a>')],
-    ["Almost done", htmlText('<p>One step to complete your sign-up.</p><a href="https://t.example.net/x1">Yes, subscribe me to this list</a>')],
     ["Welcome to the TST-L mailing list", "You are now subscribed.\n\nYour password: abcdef"]]) assert.ok(asks(subject, text), subject);
   const footer = "\n\n-- \nYou are subscribed to the TST-L mailing list. This is the TST-L mailing list.\nTo unsubscribe: https://lists.example.org/unsubscribe?token=1";
   for (const [subject, text] of [["Confirmation of Survey Results for 4 March", "The results are confirmed. Read them on the site. https://www.example.org/confirmed/4"],
@@ -194,9 +189,7 @@ test("a short notice with the list's footers is a story, whatever they say about
   for (const [subject, text] of plain) for (const footer of footers) for (const all of [`${text}\n\n${footer}`, `${footer}\n\n${text}`, `${text}\n${footer}`, htmlText(`<div>${text}</div><div>${footer}</div>`), htmlText(`<table><tr><td>${text}</td><td>${footer}</td></tr></table>`)])
     assert.ok(!asksToConfirm({ subject, text: all }), `${subject}: ${all}`);
   assert.ok(!asksToConfirm({ subject: "You have been subscribed to TST-L", text: "Welcome to the list." }), "a welcome does little harm as a story");
-  for (const text of ["Please confirm your\nsubscription here: https://lists.example.org/confirm/abc", "To be added to the TST-L mailing list, confirm here: https://lists.example.org/confirm/abc",
-    "To confirm that you want to be\nremoved from the TST-L mailing list, reply.", "Please confirm your subscription.\n\nClick the link below:\nhttps://lists.example.org/confirm/abc",
-    htmlText('<p>Hello.</p><a href="https://t.example.net/x1">Confirm your subscription</a>')]) assert.ok(asksToConfirm({ subject: "TST-L", text }), text);
+  assert.ok(asksToConfirm({ subject: "TST-L", text: "To confirm that you want to be\nremoved from this mailing list, reply." }));
 });
 
 test("a notice that speaks of a subscription, a password or a confirmation is a story, with any footer", () => {
@@ -205,6 +198,9 @@ test("a notice that speaks of a subscription, a password or a confirmation is a 
   for (const [subject, text] of [["API access", "All participants must verify their API subscription by June 1: https://www.example.org/verify"], ["Price feed", "Users with a subscription to the price feed must verify their address list at https://www.example.org/verify"],
     ["New feed", "To subscribe to the new feed, verify access at https://www.example.org/verify"], ["Fake mails", "Beware of mails that say \"confirm your subscription\". Report them: https://www.example.org/verify"], ["Fake mails", "Mails ask readers to confirm your subscription. They are fake. Check at https://www.example.org/verify"],
     ["Portal", "To change your password: log in and choose Profile."], ["Portal", "Reset your password: all users must do so before June 1."], ["Portal", "Your password: all users must reset it before June 1."],
+    ["Outage feed", "All owners: verify your subscription to the outage feed. https://www.example.org/verify"], ["Capacity", "To receive capacity payments, complete your sign-up by June 1: https://www.example.org/activate"],
+    ["Demand response", "Demand response: activate your sign-up now, https://www.example.org/portal?token=1"], ["Outage feed", "Please confirm your subscription to the outage data feed by June 1 in the portal: https://www.example.org/portal/verify"],
+    ["Outage list", "To confirm that you want to be removed from the outage mailing list, owners must file by June 1."], ["Outage list", "To be added to the new outage mailing list, please confirm at https://www.example.org/verify"], ["Demand response", "Thank you for signing up for demand response. Click the link below to activate your account by June 1: https://www.example.org/activate"],
     ["Data", "Participants must complete the new data subscription form by June 1. Form: https://www.example.org/form"], ["Data subscription renewal", "Reply to this email by June 1 to confirm your contacts."],
     ["Outage feed", "Each owner must verify its subscription to the outage feed. https://www.example.org/portal/verify"], ["Portal", "Verify your account administrators by June 1. https://www.example.org/portal/verify"], ["Portal", "Verify your e-mail address in the portal by June 1. Activation code: TST2026"]])
     for (const footer of footers) for (const all of [`${text}\n\n${footer}`, `${footer}\n\n${text}`, htmlText(`<div>${text}</div><div>${footer}</div>`)]) assert.ok(!asksToConfirm({ subject, text: all }), `${subject}: ${all}`);
@@ -264,10 +260,10 @@ test("the address: the notice's own, else the first good link, else the rule's p
   assert.notEqual((await story("News", poor, {}, "\nfile.pdf")).url, bare.url, "what is not read here");
 });
 
-test("of two versions of one text the plain one is the story, and a link that only the HTML has still counts", async () => {
-  const rule = readRules(rulesText()).rules.get(LIST), mail = readMail(multi("alternative", [part("text/plain", "Plain story, long enough."), part("text/html", '<p>Plain story, long enough. <a href="https://www.example.org/r/7">Read</a></p>')]));
+test("a version of the text that adds no word to the story still counts for its link", async () => {
+  const rule = readRules(rulesText()).rules.get(LIST), mail = readMail(multi("alternative", [part("text/plain", "Read the report: https://www.example.org/r/7"), part("text/html", '<p><a href="https://click.example.net/x">Read the report</a></p>')]));
   const { url, body } = await storyOf(mail, rule, NOW);
-  assert.deepEqual([url.replace(/#mail-[0-9a-f]{16}$/, ""), body], ["https://www.example.org/r/7", "Plain story, long enough."]);
+  assert.deepEqual([url.replace(/#mail-[0-9a-f]{16}$/, ""), body], ["https://www.example.org/r/7", "Read the report"]);
 });
 
 test("mail that came back and answers by a machine are no stories; a list's own automatic mail is", async () => {

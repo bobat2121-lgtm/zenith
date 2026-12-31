@@ -1,9 +1,10 @@
--- zenith-mail-db: every mail as it came in, and what became of it.
+-- zenith-mail-db: every mail that came in, and what became of it.
 -- state: waiting (not judged yet, or the pool did not take it), filed (a row in the pool), known (the pool had it
 -- already), kept (not a story: reason says why). next_at: when the cron looks at it again, NULL once it is settled. To have
 -- a mail judged again after a change of the rules, set its next_at to a time that has passed, as long as raw is there.
--- raw: one character per byte, cut at about 1.8 MB (cut = 1), because D1 holds 2 MB a row, and at 50,000 when no rule knows the
--- address or the sender. body: its text, links included. title: as filed. title_key: the same as a copy compares titles.
+-- raw: one character per byte, with one space for each run of spaces and tabs, cut at about 1.8 MB (cut = 1), because D1 holds
+-- 2 MB a row, and at 50,000 when no rule knows the address or the sender. body: its text, links included. title: as filed.
+-- title_key: the same as a copy compares titles.
 -- mark: a hash that is the same for the same mail only (src/story.js). No two marks share a title_key, else a copy holds one back.
 CREATE TABLE mails (
   id INTEGER PRIMARY KEY AUTOINCREMENT,

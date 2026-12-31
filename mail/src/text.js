@@ -72,7 +72,6 @@ const steps = (link) => {
 };
 const CONFIRMS = /^(?:(?:confirm|verify|activate|validate)(?:[-_]?(?:e?-?mail|address|account|subscription|sign[-_]?up|registration|opt-?in|list|user))?|opt[-_]?in)$/, ANSWERS = /[?&](?:ok|token)=/i;
 const LEAVES = /unsubscr|^(?:unsub|sign[-_]?off|opt[-_]?out|subed\d*|(?:(?:e?-?mail|manage|update|list|user|account|my)[-_]?)?(?:(?:re-?)?subscri(?:be|bers?|ptions?)|preferences))$/;
-export const confirms = (link) => { const s = steps(link); return !s.some((w) => LEAVES.test(w)) && (s.some((w) => CONFIRMS.test(w)) || ANSWERS.test(link)); };
 // A link that changes a subscription. Whoever opens it acts for the subscriber, so it never leaves this Worker.
 export const actsForReader = (link) => steps(link).some((w) => LEAVES.test(w) || CONFIRMS.test(w)) || ANSWERS.test(link) || /\/mailman\/options\//i.test(link);
 
@@ -94,11 +93,6 @@ const LIST_LINE = new RegExp([`^\\W*(?:to |if you (?:wish|want|would like) to |y
 const LEAVE_LABEL = /^\W*(?:opt[- ]?out|(?:e-?mail |subscription |my |your )*(?:preferences|subscriptions?|subscription settings))\W*$/i;
 const CONFIRM_LABEL = /^\W*(?:yes\W{1,3})?(?:(?:click here to|please) )?(?:(?:confirm|activate|verify|validate)(?: (?:my|your|the|this))?(?: (?:subscription|registration|e-?mail(?: address)?|address|account|sign-?up|membership|request))?|subscribe(?: me)?(?: to (?:this|the) (?:mailing )?list)?)\W*$/i;
 const LABELLED = /\ue000([^\ue001]*)\ue001([^\ue000-\ue003]*)\ue002/g;
-
-// The text with each link that confirms, by its address or by what it is called, as CONFIRM, and any other as OTHER.
-export const CONFIRM = "\x01", OTHER = "\x02";
-export const answers = (text) => text.replace(/[\x00-\x09\x0b-\x1f]/g, " ").replace(LABELLED, (all, link, label) => (CONFIRM_LABEL.test(label) ? CONFIRM + label + CONFIRM : LINK + link + TARGET + label))
-  .replace(ANY_LINK, (l) => (confirms(address(l)) ? CONFIRM : OTHER)).replaceAll(CELL, " | ").replace(/[\ue000-\ue003]/g, " ");
 
 // A line that is nothing but a link, whatever stands on it: "click here". A headline is a story's.
 const ONLY_LINK = /^\W*(?:(?:please )?click(?: here| this link| the link| below)?|here|(?:this|the) (?:link|page)|link)?\W*$/i;

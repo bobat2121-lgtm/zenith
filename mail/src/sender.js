@@ -8,6 +8,9 @@
 // after spf=, too), the domain of From, and parts of the signatures. Written there as it came, a ")" or ";" in one of them
 // ends its place, and the rest reads as a result. So the field is read by its exact form, anything else gives no verdict, and
 // neither do such characters where they come from.
+
+import { readable } from "./mime.js";
+
 export const SERVER = "mx.cloudflare.net";
 const DOMAIN = /^(?:[a-z0-9_](?:[a-z0-9_-]*[a-z0-9_])?\.)+[a-z0-9-]*[a-z0-9]$/;
 const domain = (v) => { const d = String(v ?? "").toLowerCase().replace(/^.*@/, "").replace(/\.$/, ""); return DOMAIN.test(d) ? d : null; };
@@ -44,8 +47,11 @@ export function verdictOf(fields) {
   return long && late ? null : found;
 }
 
-// The domain of the one address in a From field, or null. A name that looks like an address is only a name.
-export function fromDomain(value) {
+// The domain of the one address in a From field, or null. A name that looks like an address is only a name, and so is an encoded word:
+// "[" stands for it, which no address holds.
+const WORD = /=\?[^?\s]{1,60}\?[bq]\?[^?\s"\\()<>]*\?=/gi;
+export function fromDomain(from) {
+  const value = from.replace(WORD, "[");
   let out = "", depth = 0, quoted = false;
   for (let i = 0; i < value.length; i++) { // without comments, and a quoted name as one quote
     const c = value[i];
@@ -63,28 +69,32 @@ export function fromDomain(value) {
 
 // Fields whose value is used. A signature covers the lowest field of a name, and the first one is read here: a second one put on
 // top of a genuine mail leaves its signature good.
-const ONCE = ["subject", "date", "message-id", "list-id", "content-type", "content-transfer-encoding", "content-disposition"];
+const ONCE = ["subject", "date", "message-id", "list-id", "content-type", "content-transfer-encoding"];
 // "=" may stand in an envelope sender (many lists write the reader's address into it); it starts no result by itself.
 const PLAIN = /^[^\s"\\()<>;,[\]\x00-\x1f\x7f]*$/;
-// The identity of a signature may be written with codes (=3B for ";"), which come out as the characters in Cloudflare's field.
-const CODED = /(?:^|;)\s*i\s*=[^;]*=/i;
+// The tags of a DKIM-Signature field. Those that Cloudflare's field repeats: a domain or selector is plain characters, else a space in it
+// could end its place; the identity may be written with codes (=3B for ";"), which come out as the characters.
+const tagsOf = (value) => value.split(";").map((t) => { const at = t.indexOf("="); return [t.slice(0, Math.max(at, 0)).trim().toLowerCase(), t.slice(at + 1).trim()]; });
+const odd = ([name, value]) => (/^[ds]$/.test(name) && !/^[\w.-]*$/.test(value)) || (name === "i" && value.includes("="));
 
 const under = (list, d) => d !== null && list.some((x) => d === x || d.endsWith(`.${x}`));
 
 // { reason: null when the mail is from a domain of the rule, auth: the verdict in short }. Accepted: DMARC passed for the From
-// address, or a DKIM signature of the domain itself, because a list server may put its own address into From.
+// address, or a DKIM signature of the domain itself, because a list server may put its own address into From. For the signature From
+// need not be read, only be there once and hold no "=", without which it writes no result into Cloudflare's field.
+// partly_signed: a signature with l= covers the start of the text only, and anybody can add to the rest.
 export function checkSender({ fields, problem }, allowed, envelope = "") {
   const all = (name) => fields.filter((f) => f.name === name);
   // A field that was cut hides its end, and a signature allows any number of spaces in one. A genuine one is never that long.
   const whole = !["from", "dkim-signature", ...ONCE].some((name) => all(name).some((f) => f.cut));
-  const plain = whole && PLAIN.test(envelope) && !all("dkim-signature").some((f) => CODED.test(f.value));
+  const tags = all("dkim-signature").flatMap((f) => tagsOf(f.value)), plain = whole && PLAIN.test(envelope) && !tags.some(odd);
   const v = plain ? verdictOf(fields) : null;
   if (!v) return { reason: "no_verdict", auth: null };
   const auth = [...v.spf.map((w) => `spf=${w}`), ...["dkim", "dmarc"].flatMap((k) => v[k].map((r) => `${k}=${r.word}${r.domain ? `(${r.domain})` : ""}`))].join(" ").slice(0, 500);
   const from = all("from"), own = from.length === 1 ? fromDomain(from[0].value) : null, [dmarc, ...more] = v.dmarc;
-  if (own === null) return { reason: "from_unclear", auth };
+  const signed = v.dkim.filter((r) => r.word === "pass"), listed = signed.some((r) => under(allowed, r.domain));
+  if (own === null && !(listed && from.length === 1 && !readable(from[0].value).includes("="))) return { reason: "from_unclear", auth };
   const passed = dmarc?.word === "pass" && !more.length && (dmarc.bare || dmarc.domain === own);
-  const signed = v.dkim.filter((r) => r.word === "pass");
-  if (!(passed && under(allowed, own)) && !signed.some((r) => under(allowed, r.domain))) return { reason: passed || signed.length ? "other_sender" : "not_authenticated", auth };
-  return { reason: problem ?? (ONCE.some((name) => all(name).length > 1) ? "field_twice" : null), auth };
+  if (!(passed && under(allowed, own)) && !listed) return { reason: passed || signed.length ? "other_sender" : "not_authenticated", auth };
+  return { reason: problem ?? (ONCE.some((name) => all(name).length > 1) ? "field_twice" : tags.some(([name]) => name === "l") ? "partly_signed" : null), auth };
 }

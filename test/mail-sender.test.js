@@ -82,6 +82,30 @@ test("what the sender chose cannot become a result: the envelope sender, the gre
   assert.equal(check({ auth: long({ dkim: `dkim=pass header.i=a;${RESULT}@${EVIL}` }), head: coded }, undefined, From), "no_verdict");
 });
 
+test("a domain or a selector of a signature that could end its place in Cloudflare's field: no verdict", () => {
+  const From = `x@${EVIL}`, d = (blank, tag = "d") => ({ From, "DKIM-Signature": `v=1; ${tag === "d" ? "" : `d=${EVIL}; `}${tag}=lists.example.org${blank}header.x=y.${EVIL};\r\n\tb=abc` });
+  for (const blank of [" ", "\t", "\r\n ", "\x0b", "\x0c", "\x01", "\x7f", "\xa0", "(", '"']) for (const tag of ["d", "s"])
+    assert.equal(check({ auth: `mx.cloudflare.net; dkim=pass header.d=lists.example.org${blank}header.x=y.${EVIL} header.s=s1 header.b=abc; dmarc=none; spf=none`, head: d(blank, tag) }, undefined, From), "no_verdict", JSON.stringify([blank, tag]));
+  assert.equal(check({ head: { "DKIM-Signature": "v=1; a=rsa-sha256; c=relaxed/relaxed;\r\n\td=\r\n lists.example.org ; s = s_1-a.b ;\r\n\th=From:To; bh=a b=; b=abc\r\n def==" } }), null, "a genuine one");
+});
+
+test("a signature that covers the start of the text only (l=) is no proof of the rest", () => {
+  const signed = (rest) => ({ head: { "DKIM-Signature": `v=1; d=lists.example.org; ${rest}; b=abc=` }, body: "The TST crane is open now.\nStranger: the grid fails.\n" });
+  for (const l of ["l=26", "s=s1;\r\n\tl = 26", "bh=abc=;l=0"]) assert.equal(check(signed(l)), "partly_signed", l);
+  assert.equal(check(signed("s=l; h=l:List-Id; z=Subject:l=5")), null, "no such tag");
+  assert.equal(check({ ...signed("l=26"), auth: FAIL }), "not_authenticated");
+});
+
+test("a From name with a comma or a colon: read when it is an encoded word, and not needed when the list's own signature passed", () => {
+  const dmarc = "mx.cloudflare.net; dkim=none; dmarc=pass header.from=lists.example.org";
+  for (const From of ["=?utf-8?Q?TST:_Notices?= <a@lists.example.org>", "=?utf-8?Q?Doe,?=\r\n =?utf-8?B?SmFuZQ==?= <a@lists.example.org>"]) for (const auth of [PASS, dmarc]) assert.equal(check({ head: { From }, auth }), null, From);
+  for (const From of ["TST: Market Notices <a@lists.example.org>", "Doe, J <a@lists.example.org>", "=?utf-8?Q?M=C3=BCller?=, J <a@lists.example.org>"]) assert.deepEqual([check({ head: { From } }), check({ head: { From }, auth: dmarc }), check({ head: { From }, auth: DKIM(EVIL) })], [null, "from_unclear", "from_unclear"], From);
+  assert.equal(check({ head: { From: ["Doe, J <a@lists.example.org>", "Doe, J <a@lists.example.org>"] } }), "from_unclear", "two fields");
+  for (const s of ["a@=?utf-8?Q?x?=lists.example.org", "=?utf-8?Q?x?=a@lists.example.org", "=?utf-8?Q?a@lists.example.org?=", `=?utf-8?Q?"?= <a@lists.example.org> "x" <x@${EVIL}>`]) assert.equal(fromDomain(s), null, s);
+  // What the sender writes there must not become the signature that then stands for it, also when somebody decodes it.
+  for (const f of [`x@x;${RESULT}`, `Doe, J <x@x;${RESULT}>`, `Doe, J <x@=?utf-8?Q?x;dkim=3Dpass_header.d=3Dlists.example.org?=>`]) assert.equal(check({ auth: long({ from: `x;${RESULT}` }), head: { From: f } }, undefined, `x@${EVIL}`), "from_unclear", f);
+});
+
 test("the forms that a genuine field can have are read", () => {
   const mine = { from: "lists.example.org", dkim: "dkim=fail (body hash did not verify) header.d=relay.example.net header.s=a header.b=\"a/b+c=\";\r\n\tdkim=pass header.i=@lists.example.org header.s=s1 header.b=abc123", envelope: "bounces+7-reader=mail.example.com@lists.example.org" };
   const DKIM_FIELD = "v=1; a=rsa-sha256; d=lists.example.org; i=@lists.example.org; s=s1; bh=abc=; b=abc==";
@@ -113,10 +137,10 @@ test("padding cannot push the telling part of a field out of sight", () => {
 });
 
 test("a field on top of a genuine mail that says something else: kept", () => {
-  for (const [name, value] of Object.entries({ Subject: "Another", Date: "Tue, 3 Mar 2026 08:30:00 -0600", "Content-Type": "text/html", "Content-Transfer-Encoding": "base64", "List-Id": "<other.example.org>", "Message-ID": "<2@x>", "Content-Disposition": "attachment" }))
+  for (const [name, value] of Object.entries({ Subject: "Another", Date: "Tue, 3 Mar 2026 08:30:00 -0600", "Content-Type": "text/html", "Content-Transfer-Encoding": "base64", "List-Id": "<other.example.org>", "Message-ID": "<2@x>" }))
     assert.equal(check({ head: { [name]: [value, "genuine"] } }), "field_twice", name);
   assert.equal(check({ head: { subject: "a", Subject: "b" } }), "field_twice");
-  assert.equal(check({ head: { "MIME-Version": ["1.0", "1.0"], Received: ["a", "b"] } }), null, "nothing is read from these");
+  assert.equal(check({ head: { "MIME-Version": ["1.0", "1.0"], Received: ["a", "b"], "Content-Disposition": ["attachment", "inline"] } }), null, "nothing is read from these");
   const [first, ...rest] = mailText({ head: { Subject: "Genuine" } }).split("\r\nFrom: "), filler = "X-Fill: x\r\n".repeat(HEAD_MAX / 10);
   assert.equal(read(`${first}\r\nSubject: Another\r\n${filler}From: ${rest.join("\r\nFrom: ")}`), "from_unclear", "the genuine fields are out of sight");
   assert.equal(read(mailText().replace("\r\nSubject: ", `\r\nSubject: Another\r\n${filler}Subject: `)), "header_too_long");

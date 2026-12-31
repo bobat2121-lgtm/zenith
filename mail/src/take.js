@@ -1,7 +1,7 @@
 // One mail, from its arrival to the pool, and the cron that takes up what did not get there.
 //
-// A mail is stored as it came before anything is read from it. If that fails, the error goes on to Cloudflare, which then
-// answers the sender with a temporary error (4xx), and the sender tries again. setReject would be a permanent one (5xx) and
+// A mail is stored before anything is read from it, as it came but for its spacing (rawOf). If that fails, the error goes on
+// to Cloudflare, which then answers the sender with a temporary error (4xx), and the sender tries again. setReject would be a permanent one (5xx) and
 // lose the mail, so it is never called (developers.cloudflare.com/email-service/api/route-emails/email-handler/, "Error
 // handling"). Once it is stored nothing here fails towards the sender: the mail waits with a next_at, and the cron judges
 // it again from its raw form. That holds for a pool that does not answer, for rules that are missing or wrong, and for a
@@ -51,15 +51,25 @@ const iso = (ms) => new Date(ms).toISOString();
 const pause = (tries) => PAUSES_MIN[Math.min(tries, PAUSES_MIN.length - 1)] * 60_000;
 const failed = (what, e) => console.error(`mail ${what} failed`, e?.name || "Error");
 
-// The mail as one character per byte, and whether it was cut. A byte over 127 takes two in the database.
+// The mail as one character per byte, and whether it was cut. A byte over 127 takes two in the database. Of a run of spaces and tabs one
+// space is kept, before anything is counted: a signature allows any number of them, so whoever sends a genuine mail again could
+// push its text past a limit and make another mail of it.
 export async function rawOf(stream, max = RAW_MAX) {
   const reader = stream.getReader(), out = [], text = () => out.join("").replaceAll("\0", " "); // SQLite ends a text at a zero
+  let blank = false;
   for (let room = max; ;) {
     const { done, value } = await reader.read();
     if (done) return { raw: text(), cut: false };
-    let end = 0;
-    while (end < value.length && room > 1) room -= value[end++] > 127 ? 2 : 1;
-    for (let i = 0; i < end; i += 8192) out.push(String.fromCharCode(...value.subarray(i, Math.min(end, i + 8192))));
+    const kept = new Uint8Array(value.length);
+    let end = 0, n = 0;
+    for (; end < value.length && room > 1; end++) {
+      const b = value[end], was = blank;
+      blank = b === 32 || b === 9;
+      if (blank && was) continue;
+      kept[n++] = blank ? 32 : b;
+      room -= b > 127 ? 2 : 1;
+    }
+    for (let i = 0; i < n; i += 8192) out.push(String.fromCharCode(...kept.subarray(i, Math.min(n, i + 8192))));
     if (end < value.length) {
       await reader.cancel().catch(() => {});
       return { raw: text(), cut: true };

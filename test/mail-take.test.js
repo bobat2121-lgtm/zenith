@@ -18,7 +18,7 @@ test("an accepted mail becomes one row of the pool, as the pool's own reader wri
   const row = await arrive(env, { head: { Subject: "[TST-L] Bulletin 2026-117: crane open" } });
   assert.deepEqual([row.state, row.reason, row.next_at, row.source_key, row.tries, row.cut], ["filed", null, null, KEY, 0, 0]);
   assert.match(row.pool_url, /^https:\/\/www\.example\.org\/bulletins\/2026-117#mail-[0-9a-f]{16}$/);
-  assert.deepEqual(items(env), [{ id: 1, source_key: KEY, url: row.pool_url, title: "Bulletin 2026-117: crane open", published: "2026-03-04T14:30:00.000Z",
+  assert.deepEqual(items(env), [{ id: 1, source_key: KEY, url: row.pool_url, title: "[TST-L] Bulletin 2026-117: crane open", published: "2026-03-04T14:30:00.000Z",
     category: null, first_seen: iso(NOW), notified: 0, body: "The TST harbor crane is open again." }]);
   assert.equal(row.auth, "spf=pass dkim=pass(lists.example.org) dmarc=pass(lists.example.org)");
   assert.equal(row.header_from, "TST Lists <notices@lists.example.org>");
@@ -77,11 +77,62 @@ test("a mail that a stranger sends again, days or weeks later, is filed once; an
   assert.deepEqual([old.state, old.title, old.published], ["filed", "TST grid emergency (sent 4 Mar 2026)", iso(NOW + 30 * DAY)]);
 });
 
+test("spaces that a signature allows, however many and wherever, never make another mail or hide a word of the first", async () => {
+  const words = "The load shed order is not in force. It was sent in error. All units stay on.", html = `<p>${words}</p>`;
+  const alternative = `--b\nContent-Type: text/plain\n\nUse an HTML program.\n--b\nContent-Type: text/html\n\n${html}\n--b--\n`;
+  const kinds = { plain: [{ body: words }, words], html: [{ body: html, type: "text/html" }, words], alternative: [{ body: alternative, type: "multipart/alternative; boundary=b" }, `${words}\n\nUse an HTML program.`] };
+  for (const [kind, [mail, text]] of Object.entries(kinds)) {
+    const raw = mailText({ ...mail, head: { Subject: "=?utf-8?Q?TST_grid_emer?= =?utf-8?Q?gency_in_the_north?=" } });
+    const pads = [["order is ", `order is${" ".repeat(1_800_000)}`], ["order is ", `order is${" \t".repeat(125_000)}`], ["It was sent ", `It was sent${" ".repeat(1_800_000)}`], ["emer?= =?", `emer?=${" ".repeat(25)}=?`], ["Subject: ", `Subject:${" ".repeat(400_000)}`],
+      ["north?=\r\n", `north?=${" ".repeat(400_000)}\r\n`], ["on.", `on.`.concat(kind === "plain" ? "  \r\n".repeat(400_000) : "")]];
+    if (kind === "alternative") pads.push(["text/html\r\n\r\n", "text/html\r\n \r\n"], ["text/plain\r\n\r\n", "text/plain\r\n\t \r\n"]);
+    for (const [at, pad] of pads) {
+      assert.ok(raw.includes(at), at);
+      const replay = raw.replace(at, pad);
+      for (const order of [[raw, replay], [replay, raw]]) {
+        const env = mailEnv(), states = [];
+        for (const m of order) states.push((await arrive(env, m, { now: NOW + states.length * 30 * DAY })).state);
+        assert.deepEqual([states, items(env).map((i) => [i.title, i.body])], [["filed", "known"], [["TST grid emergency in the north", text]]], `${kind}: ${at}`);
+      }
+    }
+  }
+});
+
+test("a field that a stranger puts on top of a genuine mail hides no word of it, whichever comes first", async () => {
+  for (const [text, page] of [["No link here, load is shed at noon.", "lists"], ["Load is shed. https://www.example.org/alerts", "alerts"]]) {
+    const raw = mailText({ body: text, type: null }), top = (line) => raw.replace("\r\nFrom: ", `\r\n${line}\r\nFrom: `);
+    for (const line of ["Content-Disposition: attachment", "Content-Transfer-Encoding: base64", "Content-Type: image/png"]) for (const order of [[raw, top(line)], [top(line), raw]]) {
+      const env = mailEnv();
+      for (const m of order) await arrive(env, m);
+      const all = items(env);
+      assert.equal(all.filter((i) => i.body === text && i.url.startsWith(`https://www.example.org/${page}#mail-`)).length, 1, line);
+      assert.equal(all.length, line.includes("Disposition") ? 1 : 2);
+    }
+  }
+});
+
+test("a plain part that only says to open the HTML does not stand for the story", async () => {
+  const env = mailEnv(), story = "Rolling outages were ordered in the north zone at 10:00. They last until noon at the latest. Hospitals are exempt.", footer = "<p>TST Lists, 1 Harbor Street</p><p><a href='https://lists.example.org/unsubscribe/1'>Unsubscribe</a></p>";
+  const start = "This message contains graphics. If you do not see the graphics, click here to view:", links = " https://lists.example.org/view/1";
+  for (const size of [83, 161, 245, 270]) for (const end of ["", footer]) for (const times of [1, 6]) {
+    const plain = start.padEnd(size, " TST Lists, 1 Harbor Street, Port of TST."), html = `<p>${story}</p>`.repeat(times) + end;
+    const row = await arrive(env, { type: 'multipart/alternative; boundary="b"', body: `--b\nContent-Type: text/plain\n\n${plain}${links}\n--b\nContent-Type: text/html\n\n${html}\n--b--\n` });
+    assert.equal(row.state, "filed");
+    assert.ok(items(env).pop().body.startsWith(story), `${size} ${times}`);
+  }
+});
+
+test("a word in brackets before the subject reaches the grader", async () => {
+  const env = mailEnv(), titles = [];
+  for (const Subject of ["Load shed ordered in north zone", "[DRILL] Load shed ordered in north zone", "[Load Shed] TST north zone status", "[Load Restored] TST north zone status"]) titles.push((await arrive(env, { head: { Subject } })).title);
+  assert.deepEqual(titles, ["Load shed ordered in north zone", "[DRILL] Load shed ordered in north zone (4 Mar 2026)", "[Load Shed] TST north zone status", "[Load Restored] TST north zone status (4 Mar 2026)"]);
+});
+
 test("mails under one subject have titles of their own, and a mail that is judged again keeps its title", async () => {
   const env = mailEnv(), daily = (day, over) => arrive(env, { head: { Subject: "[TST-L] Daily TST summary", Date: `${day} Mar 2026 08:00:00 +0000` }, body: `Load on day ${day}.` }, { now: NOW + (day - 4) * DAY, ...over });
   const titles = [];
   for (const day of [4, 5, 6]) titles.push((await daily(day)).title);
-  assert.deepEqual(titles, ["Daily TST summary", "Daily TST summary (5 Mar 2026)", "Daily TST summary (6 Mar 2026)"]);
+  assert.deepEqual(titles, ["[TST-L] Daily TST summary", "[TST-L] Daily TST summary (5 Mar 2026)", "[TST-L] Daily TST summary (6 Mar 2026)"]);
   env.DB.exec(`UPDATE mails SET next_at = '${iso(NOW)}'`);
   await runTick(env, NOW + 3 * DAY);
   assert.deepEqual([mails(env).map((m) => [m.title, m.state]), items(env).length], [titles.map((t) => [t, "known"]), 3]);
@@ -239,7 +290,7 @@ test("rules are read strictly: anything that is not exactly a rule makes them vo
 
 test("a mail that asks to confirm is kept, whole, for the operator, and a notice that looks like one is filed", async () => {
   const env = mailEnv(), link = "https://lists.example.org/confirm/abc123";
-  const ask = { head: { Subject: "Please confirm your subscription to TST-L" }, body: `To confirm your subscription open this link:\n${link}\n` };
+  const ask = { head: { Subject: "Please confirm your request" }, body: `Mailing list subscription confirmation notice for mailing list TST-L\n\nTo confirm that you want to be added to this mailing list, open this link:\n${link}\n` };
   const row = await arrive(env, ask);
   assert.deepEqual([row.state, row.reason, row.next_at], ["kept", "confirm", null]);
   assert.ok(row.body.includes(link));
@@ -247,8 +298,10 @@ test("a mail that asks to confirm is kept, whole, for the operator, and a notice
   const notice = await arrive(env, { ...ask, head: { Subject: "Bulletin 2026-117 Please confirm your subscription to survey data" } });
   assert.equal(notice.state, "filed", "it has a notice number");
   assert.ok(!items(env)[0].body.includes("confirm/abc123"), "the link stays here");
+  const unusual = await arrive(env, { head: { Subject: "Welcome" }, body: `Please confirm your subscription: ${link}` });
+  assert.deepEqual([unusual.state, items(env).pop().body, unusual.body.includes(link)], ["filed", "Please confirm your subscription:", true], "filed without its link, which the operator finds here");
   assert.equal((await arrive(env, { head: { Subject: "Confirmation of Survey Results" }, body: "Results are confirmed.\n\nTo unsubscribe: https://lists.example.org/unsubscribe/1" })).state, "filed");
-  assert.equal(items(env)[1].body, "Results are confirmed.");
+  assert.equal(items(env).pop().body, "Results are confirmed.");
 });
 
 test("a mail too big for a row is cut, noted, and still a story", async () => {
@@ -313,7 +366,7 @@ test("end to end: a mail that came in is handed by zenith-feed to the copy that 
   await arrive(env, { head: { Subject: "[TST-L] Bulletin 2026-117: crane open", Date: new Date(now - 60 * MINUTE).toUTCString() } }, { now: now - 20 * MINUTE });
   const ask = async (copy) => (await quiet(() => pull(feed, { copy }, { token: TOKENS[copy], positions: {} }))).out.rows;
   const [row, ...more] = await ask("a00");
-  assert.deepEqual([row.source_key, row.url.split("#")[0], row.title, row.body, more.length], [KEY, "https://www.example.org/bulletins/2026-117", "Bulletin 2026-117: crane open", "The TST harbor crane is open again.", 0]);
+  assert.deepEqual([row.source_key, row.url.split("#")[0], row.title, row.body, more.length], [KEY, "https://www.example.org/bulletins/2026-117", "[TST-L] Bulletin 2026-117: crane open", "The TST harbor crane is open again.", 0]);
   assert.deepEqual(await ask("a99"), []);
 });
 

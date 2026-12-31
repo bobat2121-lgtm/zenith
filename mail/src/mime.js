@@ -26,7 +26,7 @@ export const unquote = (s) => s.replace(/=[ \t]{0,20}\n/g, "").replace(/=([0-9a-
 const WORD = /=\?([^?\s]{1,60})\?([bq])\?([^?]*)\?=/gi;
 export function readable(value) {
   const s = /[\x80-\xff]/.test(value) ? decode(value) : value;
-  return s.replace(/\?=\s{1,20}(?==\?)/g, "?=").replace(/(?:=\?[^?\s]{1,60}\?[bq]\?[^?]*\?=)+/gi, (run) => {
+  return s.replace(/\?=\s+(?==\?)/g, "?=").replace(/(?:=\?[^?\s]{1,60}\?[bq]\?[^?]*\?=)+/gi, (run) => {
     let out = "", held = "", set = "";
     for (const [, charset, how, text] of run.matchAll(WORD)) {
       const name = charset.split("*")[0].toLowerCase();
@@ -70,17 +70,24 @@ function pieces(body, boundary) {
   return out;
 }
 
-// Of versions of one text the plain one, unless it only says that the other should be read. The others go into more.
+// Of versions of one text the HTML first, because the plain one may only say that the other should be read. A version with a word that
+// none before it has goes below it: the HTML may be nothing but a picture. One that adds no word goes into more.
 function choose(read) {
-  const plain = read.find((r) => r.text && !r.html), html = read.findLast((r) => r.text && r.html), size = (r) => linkless(r.text).trim().length;
-  const best = plain && !(html && size(plain) < 200 && size(html) > 3 * size(plain)) ? plain : html;
-  return best ? { ...best, more: [best.more, ...read.filter((r) => r !== best).flatMap((r) => [r.text, r.more])].filter(Boolean).join("\n\n") } : NOTHING;
+  const seen = new Set(), text = [], more = [];
+  for (const r of [...read.filter((v) => v.html), ...read.filter((v) => !v.html)]) {
+    const words = linkless(r.text).toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+    (words.some((w) => !seen.has(w)) ? text : more).push(r.text);
+    for (const w of words) seen.add(w);
+    more.push(r.more);
+  }
+  return { text: text.join("\n\n"), more: more.filter(Boolean).join("\n\n"), html: read.some((r) => r.html) };
 }
 
 const NOTHING = Object.freeze({ text: "", more: "", html: false });
 const together = (read, of) => read.map((r) => r[of]).filter(Boolean).join("\n\n");
 function textOf({ fields, body }, depth, left, usual = "text/plain") {
-  if (left.parts-- <= 0 || /^attachment/i.test(field(fields, "content-disposition"))) return NOTHING;
+  // Of the whole mail the disposition says nothing: anybody could put that field on top of a genuine one.
+  if (left.parts-- <= 0 || (depth && /^attachment/i.test(field(fields, "content-disposition")))) return NOTHING;
   const type = field(fields, "content-type"), name = /^[\w.+-]+\/[\w.+-]+/.exec(type)?.[0].toLowerCase() ?? usual;
   if (name.startsWith("multipart/") && depth < DEPTH_MAX) {
     const boundary = setting(type, "boundary"), parts = boundary ? pieces(body, boundary) : [];
@@ -108,9 +115,12 @@ function headProblem(raw) {
   return head.length > HEAD_MAX ? "header_too_long" : null;
 }
 
-// { fields, body, text, more, problem }. body: all that follows the fields, as it came. text: with the marks of text.js. more: the
-// same text in the versions that were not taken.
+// { fields, body, text, more, problem }. body: all that follows the fields. A space at the end of its lines is gone: a signature
+// allows one to be added there, and an empty line with a space on it no longer ends the fields of a part. text: with the marks of
+// text.js. more: the versions of the same text that add no word to it.
 export function readMail(raw) {
-  const mail = open(raw.replaceAll("\r\n", "\n")), { text, more } = textOf(mail, 0, { parts: PARTS_MAX });
+  const mail = open(raw.replaceAll("\r\n", "\n"));
+  mail.body = mail.body.replaceAll(/(?<![ \t])[ \t]+\n/g, "\n");
+  const { text, more } = textOf(mail, 0, { parts: PARTS_MAX });
   return { fields: mail.fields, body: mail.body, text, more, problem: headProblem(raw) };
 }

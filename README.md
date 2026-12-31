@@ -389,29 +389,35 @@ request of either reader. The main Zenith asks it through `READER_DESK` (entrypo
 ### E-mail lists (`mail/`)
 
 A small private Worker, `zenith-mail`, takes in the public e-mail lists of sources whose website no program may read.
-Cloudflare Email Routing hands it each mail; it stores the mail as it came in its own database (`zenith-mail-db`, table
-`mails`) and then files it as one row of the source pool, from where `zenith-feed` hands it to the copies that follow that
+Cloudflare Email Routing hands it each mail; it stores the mail, whole but with even spacing, in its own database (`zenith-mail-db`,
+table `mails`) and then files it as one row of the source pool, from where `zenith-feed` hands it to the copies that follow that
 source. It has no public address, never replies, never forwards and never opens a link.
 
 - **What is filed**: only a mail to an address of the secret `MAIL_RULES` (`mail/src/rules.js` shows its form) whose sender
-  Cloudflare has proved (DMARC for the From address, or a DKIM signature) for a domain of that rule. Everything else is `kept`
-  with a `reason`: no rule or no proof of the sender, a header that can be read in two ways (`field_twice`, `broken_header`,
-  `header_too_long`), a mail that came back (`bounce`), and a request to confirm the subscription (`confirm`): read that one in `mails`
-  and open its link yourself. Nobody is told of a kept mail, so look there after a new list is added. Only a plain request is told
-  from a notice; an unusual one is filed as a story without its link, and its text with the link is in `mails` too.
-- **What the pool gets**: the text without the sentences about leaving the list, without the address the mail came to, and with links to
-  the rule's `link_hosts` only. No link that acts for the subscriber reaches it.
-- **One mail, one story**: two mails are one only when the Date as written, the subject and all that follows the fields are the same.
-  Then the second is `known`, however late it comes: a mail of a public list can be sent again by anybody. Everything else is
-  a story of its own, an alert or a numbered notice that is issued again too. A copy grades one of several stories with one address or
-  one title within 14 days, so each address ends in a mark of its mail (`#mail-...`), and a title that another mail has gets its day.
-  A mail more than five days old on arrival is dated by its arrival, and its title says when it was sent.
-- **Nothing is lost**: when its database does not take a mail, the sender is told to try again. When the pool does not, or
-  the rules are missing or wrong, the mail waits and the cron judges it again. To have a kept mail judged again after a
-  change of the rules, set its `next_at` to a time that has passed; that works for 30 days, then raw mail and text go, and the row
-  after 180. Of a mail without a rule or a proved sender only the first 50,000 characters are kept.
+  Cloudflare has proved (DMARC for the From address, or a DKIM signature) for a domain of that rule. Everything else is `kept` with
+  a `reason`: no rule or no proof of the sender, a signature that covers only the start of the text (`partly_signed`), a header that
+  can be read in two ways (`field_twice`, `broken_header`, `header_too_long`), a mail that came back (`bounce`), and a request to
+  confirm the subscription (`confirm`): read that one in `mails` and open its link yourself. Nobody is told of a kept mail, so look
+  there after a new list is added. Only the fixed forms of list servers are told from a notice; any other request is filed as a
+  story without its link, and its text with the link is in `mails` too.
+- **What the pool gets**: the subject as it came, but for `Re:` and `Fwd:` in front. The HTML version of the text, and below it the
+  plain one when that has a word that the HTML lacks. The text comes without the sentences about leaving the list, without the
+  address the mail came to, and with links to the rule's `link_hosts` only. No link that acts for the subscriber reaches it.
+- **One mail, one story**: two mails are one only when the Date as written, the subject, all that follows the fields and the text as
+  read here are the same, whatever their spacing. Then the second is `known`, however late it comes: a mail of a public list can be
+  sent again by anybody. Everything else is a story of its own, an alert or a numbered notice that is issued again too. A copy
+  grades one of several stories with one address or one title within 14 days, so each address ends in a mark of its mail
+  (`#mail-...`), and a title that another mail has gets its day. A mail more than five days old on arrival is dated by its arrival,
+  and its title says when it was sent.
+- **Nothing is lost**: when its database does not take a mail, the sender is told to try again. When the pool does not, or the rules
+  are missing or wrong, the mail waits and the cron judges it again. To have a kept mail judged again after a change of the rules,
+  set its `next_at` to a time that has passed; that works for 30 days, then raw mail and text go, and the row after 180. Of a mail
+  without a rule or a proved sender only the first 50,000 characters are kept.
 - **Before it goes live**: create the database and put its id into `mail/wrangler.toml` (it holds a placeholder), apply
-  `mail/migrations`, set `MAIL_RULES`, and only then point an address at it in Email Routing.
+  `mail/migrations`, set `MAIL_RULES`, and only then point an address at it in Email Routing. Look at the `DKIM-Signature` fields of
+  the first real mail (`raw` in `mails`). With an `l=` tag the signature covers only the start of the text: every such mail is kept
+  (`partly_signed`), so that list cannot be used. Its `h=` must name From, Subject and Date, else anybody can change them: do not
+  switch the list on without.
 - **On the copies' side**: a row of `sources.json` with `"adapter": "mail"`, the list's own page as `endpoint`, `"config": {}` and
   `"headline_only": true`. `publish.mjs` then makes it a subscription and a source of the build, and never a row of the pool, which
   would read that page. Its key, which `MAIL_RULES` must name, is the `source_key` in the copy's `out/subscriptions.json`, the same in
