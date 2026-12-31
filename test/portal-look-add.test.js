@@ -8,6 +8,7 @@
 //   LA-6  the browser's part: the link as a chip, and one whole message again before it is sent; the plus; nothing without an article
 //   LA-7  what is typed by others is text
 //   LA-8  Phone alerts ends with sign out and pairing, and More holds three pages
+//   LA-12 the open message's card folds its talk up and unfolds it
 //   LA-9  the earlier messages: Claude's grade and the reader's under their own headings, and "Pending" where there is neither
 import test, { mock } from "node:test";
 import assert from "node:assert/strict";
@@ -81,7 +82,7 @@ frozen("LA-4: an opened request", async () => {
   assert.match(plain(/<div class="sent"[^]*?<\/div>/.exec(talk)[0]), /First widget orders at ports/, "the words that were sent");
   assert.match(plain(talk), /Zenith 94/);
   assert.ok(!t.includes("Add another article"), "the box stands under it");
-  assert.match(t, new RegExp(`<li class="here"><a href="/p/ask\\?r=${s.ids.ask1}" aria-current="true">`));
+  assert.match(t, new RegExp(`<li class="here"><a href="/p/ask" aria-current="true" aria-expanded="true" data-other="/p/ask\\?r=${s.ids.ask1}">`), "its card leads to the page without it");
   assert.equal((await s.get("/p/ask?r=999")).status, 404);
   assert.match(plain(main((await s.get("/p/ask?r=999")).text)), /No such request\./);
 });
@@ -109,14 +110,14 @@ class El {
   getBoundingClientRect() { return { top: 0, bottom: 0 }; }
   focus() {} scrollIntoView() {} click() { this.clicked = true; }
 }
-function box({ message = "", input = "", error = "", first = false } = {}) {
+function box({ message = "", input = "", error = "", first = false, parts = {}, history = null } = {}) {
   const chips = new El(), words = new El({ value: message }), text = new El({ value: input }), pdf = new El({ files: [] }), er = new El({ textContent: error }), send = new El(), plus = new El({ firstElementChild: new El() });
   Object.defineProperty(chips, "textContent", { get: () => "", set() { chips.kids = []; } });
   const form = new El({ elements: { message: words, input: text, pdf, want_score: new El() }, parts: { ".chips": chips, ".er": er, ".send": send, ".plus": plus, ".gt span": new El({ textContent: "Slide it" }), "[data-do=notext]": new El() } });
   const co = new El({ parts: { "[data-do=noco]": new El({ hidden: true }), textarea: new El() }, firstElementChild: new El() }), ask = new El({ cls: new Set(first ? ["first"] : []) });
-  const D = new El({ documentElement: new El({ scrollHeight: 800 }), parts: { ".box": form, ".ask": ask, ".co": co } });
+  const D = new El({ documentElement: new El({ scrollHeight: 800 }), parts: { ".box": form, ".ask": ask, ".co": co, ...parts } });
   D.createElement = (tag) => new El({ tag });
-  const window = new El({ innerHeight: 800, pageYOffset: 0, scrollTo() {}, scrollBy() {}, matchMedia: () => new El({ matches: false }) });
+  const window = new El({ history, innerHeight: 800, pageYOffset: 0, scrollTo() {}, scrollBy() {}, matchMedia: () => new El({ matches: false }) });
   new Function("document", "window", "performance", "URL", "setTimeout", ADD_JS)(D, window, { getEntriesByType: () => [] }, URL, (f) => f());
   const said = (c) => c.kids[1].kids.map((k) => k.textContent);
   return { form, words, text, pdf, er, co, plus, window, chips: () => chips.kids.map(said), off: (i) => chips.kids[i].kids[2].fire("click"),
@@ -269,6 +270,23 @@ frozen("LA-8: Phone alerts and More", async () => {
   assert.ok(!(await s.get("/p/coverage")).text.includes('class="acct"'));
   const more = /<div class="more-in"[^]*?<\/div>/.exec(t)[0];
   assert.deepEqual([...more.matchAll(/<a href="([^"]+)"/g)].map((m) => m[1]), ["/p/search", "/p/earnings", "/p/alerts"]);
+});
+
+test("LA-12: the card of the open message folds its talk up and unfolds it again, on a phone too", () => {
+  const li = new El({ cls: new Set(["here"]) }), talk = new El(), urls = [];
+  const card = new El({ parentNode: li, href: "/p/ask", dataset: { other: "/p/ask?r=7" }, attrs: { "aria-current": "true", "aria-expanded": "true" } });
+  const b = box({ parts: { ".past .here a": card, ".talk": talk }, history: { state: null, replaceState: (_s, _t, u) => urls.push(u) } });
+  b.type("half a thought");
+  assert.equal(card.fire("click", { button: 0 }).stopped, true, "nothing is loaded");
+  assert.deepEqual([talk.hidden, li.cls.has("here"), card.attrs["aria-expanded"], card.attrs["aria-current"], card.href], [true, false, "false", undefined, "/p/ask?r=7"]);
+  assert.equal(b.words.value, "half a thought");
+  card.fire("click", { button: 0 });
+  assert.deepEqual([talk.hidden, li.cls.has("here"), card.attrs["aria-expanded"], card.attrs["aria-current"], card.href], [false, true, "true", "true", "/p/ask"]);
+  assert.deepEqual(urls, ["/p/ask", "/p/ask?r=7"], "a reload shows what is on the screen");
+  assert.equal(card.fire("click", { button: 0, ctrlKey: true }).stopped, undefined, "a new tab stays the browser's own");
+  assert.equal(talk.hidden, false);
+  assert.doesNotMatch(ADD_STYLE, /\.here[^{}]*\{display:none\}/, "the open card is never hidden");
+  assert.match(ADD_STYLE, /\.box:first-child,\.talk\[hidden\]:first-child\+\.box\{grid-row:2\}/, "on a laptop the box stays at the foot when the talk before it is folded");
 });
 
 frozen("LA-9: each grade under its heading, and Pending while there is none", async () => {
