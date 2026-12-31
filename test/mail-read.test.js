@@ -163,7 +163,7 @@ test("a short alert in one line with the list's words stays whole, before them a
   const u = "https://t.example/u", desk = "\nTST Operations Desk";
   for (const [text, story] of [[`EEA2 declared, shed load now - click here to unsubscribe ${u}`, "EEA2 declared, shed load now"], [`Unit 5 tripped, 900 MW lost (unsubscribe here: ${u})`, "Unit 5 tripped, 900 MW lost"],
     [`View this message in your browser: ${u} TST ordered 1,500 MW of load shed at 17:40. Hospitals are exempt.`, "TST ordered 1,500 MW of load shed at 17:40. Hospitals are exempt."],
-    [`Unsubscribe: ${u} Unit 5 tripped, 900 MW lost`, "Unit 5 tripped, 900 MW lost"], [`To unsubscribe, visit ${u} The grid is short`, "The grid is short"], [`Click here to unsubscribe ${u} Go to shelter now`, "Go to shelter now"],
+    [`Unsubscribe: ${u} Unit 5 tripped, 900 MW lost`, "Unit 5 tripped, 900 MW lost"], [`To unsubscribe, visit ${u} The grid is short`, "The grid is short"], [`Click here to unsubscribe ${u} Go to shelter now`, "Go to shelter now"], [`Unsubscribe: ${u} Here is the order: shed 500 MW`, "Here is the order: shed 500 MW"],
     [`Click here to unsubscribe from this list: ${u} -5 °C at TST, shed load`, "-5 °C at TST, shed load"], [`If you no longer wish to receive these alerts, click ${u} EEA2 declared`, "EEA2 declared"],
     [`Unit 5 tripped (unsubscribe here) and 900 MW are lost`, "Unit 5 tripped and 900 MW are lost"], [`Unsubscribe here: ${u} Unit 5 tripped - click here to unsubscribe ${u}`, "Unit 5 tripped"]]) {
     assert.equal(storyText(text + desk), story + desk, text);

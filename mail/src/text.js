@@ -94,7 +94,7 @@ const LIST_LINE = new RegExp(`(?:${[`^\\W*(?:to |if you (?:wish|want|would like)
   `\\bif you no longer (?:wish|want) to receive ${THESE}\\b${ON}`, `^\\W*to stop receiving ${THESE}\\b${ON}`,
   `^\\W*to opt[- ]?out(?: (?:of|from) (?:receiving )?(?:${THESE}(?: [\\w-]+){0,2}? ${MAILS}\\b|${LISTED}|${THESE}(?: [\\w-]+){0,3}?(?=[^${LINKED}]{0,40}(?:${LINKED}|:$))))?${ACT}`, `^\\W*to (?:be (?:removed|taken off|deleted) from|leave) ${LISTED}${ACT}`,
   `\\bif you (?:do(?: not|n['’]t) (?:wish|want)|(?:would )?prefer not) to (?:receive|get) (?:(?:these|this)(?=,)|(?:(?:any|these|this|our|such|further|future|more) ){1,3}(?:[\\w-]+ ){0,2}${MAILS}\\b)${ON}`].join("|")})
-  (?: from (?:${LISTED}|(?:(?:any|all|these|this|our|such|further|future) ){1,3}(?:[\\w-]+ ){0,2}${MAILS}))?(?:${HERE})?(?:\\W{0,5}${LINKED})?(?:(?<=${LINKED})(?:click here|here|(?:this|the) link)\\b)?`.replace(/\n +/g, ""), "i");
+  (?: from (?:${LISTED}|(?:(?:any|all|these|this|our|such|further|future) ){1,3}(?:[\\w-]+ ){0,2}${MAILS}))?(?:(?<!${LINKED})${HERE})?(?:\\W{0,5}${LINKED})?(?:(?<=${LINKED})(?:click here|here|(?:this|the) link)\\b)?`.replace(/\n +/g, ""), "i");
 // What a link is called that acts for the reader.
 const LEAVE_LABEL = /^\W*(?:opt[- ]?out|(?:e-?mail |subscription |my |your )*(?:preferences|subscriptions?|subscription settings))\W*$/i;
 const CONFIRM_LABEL = /^\W*(?:yes\W{1,3})?(?:(?:click here to|please) )?(?:(?:confirm|activate|verify|validate)(?: (?:my|your|the|this))?(?: (?:subscription|registration|e-?mail(?: address)?|address|account|sign-?up|membership|request))?|subscribe(?: me)?(?: to (?:this|the) (?:mailing )?list)?)\W*$/i;
