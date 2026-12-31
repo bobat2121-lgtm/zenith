@@ -396,11 +396,12 @@ source. It has no public address, never replies, never forwards and never opens 
 - **What is filed**: only a mail to an address of the secret `MAIL_RULES` (`mail/src/rules.js` shows its form) whose sender
   Cloudflare has proved (DMARC for the From address, or a DKIM signature) for a domain of that rule. Everything else is `kept`
   with a `reason`: no rule or no proof of the sender, a header that can be read in two ways (`field_twice`, `broken_header`,
-  `header_too_long`), a mail that came back (`bounce`), and a mail about the subscription itself (`confirm`): read that one in `mails`
+  `header_too_long`), a mail that came back (`bounce`), and a request to confirm the subscription (`confirm`): read that one in `mails`
   and open its link yourself. Nobody is told of a kept mail, so look at the reasons there after a new list is added.
 - **What the pool gets**: the text without the list's own sentences, without the address the mail came to, and with links to
   the rule's `link_hosts` only. No link that acts for the subscriber reaches it. A copy grades one of several stories with one
-  title within 14 days, so a mail that repeats an earlier subject with another text gets its day in the title.
+  title within 14 days, so a mail that repeats an earlier title gets its day there when it is another story: another text, or the same
+  one more than three hours later (an alert issued again). A notice with a number stays the same story as long as its text is the same.
 - **Nothing is lost**: when its database does not take a mail, the sender is told to try again. When the pool does not, or
   the rules are missing or wrong, the mail waits and the cron judges it again. To have a kept mail judged again after a
   change of the rules, set its `next_at` to a time that has passed; that works for 30 days, then raw mail and text go, and the row

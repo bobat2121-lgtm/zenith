@@ -44,7 +44,7 @@ test("mails of one list under one subject all reach the grader, and the copy doe
   const b = await builtCopy("a00", { edit: (dir) => editJson(join(dir, "sources.json"), (s) => { s.rows.push(AUX, COVERED); }) });
   const { worker, imp } = await loadBuilt(b.dir), feed = feedEnv(), dbs = copyDbs("a00"), now = Date.now();
   const env = { ...varsOf(b.dir), ...FAKE_TOKENS, ...dbs, FEED: binding(feed, "a00"), FEED_TOKEN: TOKENS.a00 };
-  const old = { start_at: iso(now - 20 * DAY), subscribed_at: iso(now - 6 * DAY) };
+  const old = { start_at: iso(now - 50 * DAY), subscribed_at: iso(now - 6 * DAY) };
   subscribe(feed, "a00", keys[0], old);
   subscribe(feed, "a00", keys[1], { ...old, lane: "covered_release" });
   const mail = mailEnv({ POOL: tap(feed.POOL) });
@@ -54,8 +54,13 @@ test("mails of one list under one subject all reach the grader, and the copy doe
       const at = now - day * DAY, r = await arrive(mail, { head: { Subject: "Daily TST harbor summary", Date: new Date(at).toUTCString() }, body: `Ships on day ${day}: ${day * 7}. https://www.example.org/daily` }, { now: at });
       assert.equal(r.state, "filed");
     }
+    // One standard alert, again after a day and after 40 days: with a link of its own, and without any.
+    for (const link of ["", " https://www.example.org/alerts"]) for (const day of [41, 40, 1]) {
+      const at = now - day * DAY, r = await arrive(mail, { head: { Subject: `TST standard grid alert${link && " page"}`, Date: new Date(at).toUTCString() }, body: `The TST grid alert is in effect.${link}` }, { now: at });
+      assert.equal(r.state, "filed");
+    }
   }
-  assert.equal(items(mail).length, 6);
+  assert.equal(items(mail).length, 18);
   const waits = [], real = globalThis.fetch;
   globalThis.fetch = async () => new Response("", { status: 404 });
   try {
@@ -66,8 +71,12 @@ test("mails of one list under one subject all reach the grader, and the copy doe
   } finally { globalThis.fetch = real; }
   for (const [table, key] of [["aux_items", keys[0]], ["items", keys[1]]]) {
     const rows = dbs.DB.rows(`SELECT title, state, skip_reason FROM ${table} WHERE source_key = ?`, key).map((r) => ({ ...r }));
-    assert.deepEqual([new Set(rows.map((r) => r.title)).size, rows.map((r) => r.skip_reason)], [3, [null, null, null]], JSON.stringify(rows));
+    assert.deepEqual([new Set(rows.map((r) => r.title)).size, rows.map((r) => r.skip_reason)], [9, Array(9).fill(null)], JSON.stringify(rows));
   }
+  // The company page neither counts it nor says that it was never polled; it says that nobody looks.
+  const { companyData } = await imp("company.js"), { out: page } = await quiet(() => companyData(env, "TST", { now }));
+  assert.ok(page.quiet.available);
+  assert.deepEqual([JSON.stringify([page.quiet, page.sections.source_health]).includes(keys[1]), page.quiet.text.match(/By e-mail.*/)?.[0]], [false, "By e-mail, never checked here: 1."]);
   // Nobody polls the two: neither out, nor late, nor not started, and the list says that it does not know.
   const { readHealth } = await imp("source-health.js"), { listOf, linesOf } = await imp("outage-list.js"), { HEALTH_SQL } = await imp("ops-health.js");
   const { out: health } = await quiet(() => readHealth(env, now));

@@ -58,7 +58,7 @@ export function htmlText(html) {
 // A text as the operator reads it, links included, and one without any link.
 export const shown = (text) => text.replace(/\ue000([^\ue001]*)\ue001/g, "<$1> ").replace(/[\ue000-\ue003]/g, " ");
 const ANY_LINK = /\ue000[^\ue001]*\ue001|<?\b(?:https?:\/\/|mailto:|www\.)[^\s<>"'\ue000-\ue003]{1,2000}>?/gi;
-export const linkless = (text) => text.replace(ANY_LINK, " ").replace(/[\ue000-\ue003]/g, " ");
+export const linkless = (text, by = " ") => text.replace(ANY_LINK, by).replaceAll(CELL, by).replace(/[\ue000-\ue003]/g, " ");
 
 const address = (found) => found.replace(/^[\ue000<]|[\ue001>]$/g, "").replace(/[.,;:!?)\]}]{1,20}$/, "").replace(/^www\./i, "https://$&");
 // What a mail filter (Proofpoint) made of a link, back to the link.
@@ -77,9 +77,14 @@ export const confirms = (link) => { const s = steps(link); return !s.some((w) =>
 export const actsForReader = (link) => steps(link).some((w) => LEAVES.test(w) || CONFIRMS.test(w)) || ANSWERS.test(link) || /\/mailman\/options\//i.test(link);
 
 const THESE = "(?:these|this|our|such|further|future|any more|e-?mails?|messages?|mailings?)";
+const LISTED = "(?:(?:this|our)(?: [\\w-]+)? list|(?:(?:the|your|our|this) )?(?:[\\w-]+ ){0,2}(?:mailing|e-?mail|distribution) list)";
+// What only a list's own sentence goes on with: "to be removed from this list" can be a rule for a market.
+const ACT = "(?=,? (?:please |just |simply )?(?:click|visit|go to|follow|reply|send|use|open|see|e-?mail|write)\\b|\\W*(?:here\\W*)?$)";
 const LIST_LINE = new RegExp(["\\bunsubscribe\\b", "\\b(?:manage|update|change) (?:(?:your|e-?mail|mailing|list|subscription) )+(?:preferences|subscriptions?)\\b",
   "\\bview (?:this|the) (?:e-?mail|message|mail) (?:in|with) (?:your|a) (?:web )?browser\\b", "\\byou(?: are|['’]re| were)? (?:receiving|received|getting) this (?:e-?mail|message|mail) because\\b",
-  `\\bno longer (?:wish|want) to receive ${THESE}\\b`, `\\bstop receiving ${THESE}\\b`, "\\bthis (?:e-?mail|message|mail) (?:was|has been) (?:sent|delivered) to\\b"].join("|"), "i");
+  `\\bno longer (?:wish|want) to receive ${THESE}\\b`, `\\bstop receiving ${THESE}\\b`,
+  `^\\W*to opt[- ]?out(?: (?:of|from) (?:receiving )?(?:${THESE}(?: [\\w-]+){0,3}|${LISTED}))?${ACT}`, `^\\W*to (?:be (?:removed|taken off|deleted) from|leave) ${LISTED}${ACT}`,
+  `\\bif you (?:do(?: not|n['’]t) (?:wish|want)|(?:would )?prefer not) to (?:receive|get) (?:(?:these|this)(?=,)|(?:(?:any|these|this|our|such|further|future|more) ){1,3}(?:[\\w-]+ ){0,2}(?:e-?mails?|messages?|mailings?|newsletters?|alerts?|notices?|notifications?|updates?)\\b)`, "\\bthis (?:e-?mail|message|mail) (?:was|has been) (?:sent|delivered) to\\b"].join("|"), "i");
 // What a link is called that acts for the reader.
 const LEAVE_LABEL = /^\W*(?:opt[- ]?out|(?:e-?mail |subscription |my |your )*(?:preferences|subscriptions?|subscription settings))\W*$/i;
 const CONFIRM_LABEL = /^\W*(?:yes\W{1,3})?(?:(?:click here to|please) )?(?:(?:confirm|activate|verify|validate)(?: (?:my|your|the|this))?(?: (?:subscription|registration|e-?mail(?: address)?|address|account|sign-?up|membership|request))?|subscribe(?: me)?(?: to (?:this|the) (?:mailing )?list)?)\W*$/i;

@@ -27,6 +27,8 @@ test("refused: failed or missing verdicts, other domains, and SPF alone", () => 
   for (const d of ["evil-lists.example.org", "lists.example.org.evil.example.net", "example.org"]) assert.equal(check({ auth: DKIM(d) }), "other_sender", d);
   assert.equal(check({ auth: DKIM("sender.example.net", "dmarc=fail header.from=lists.example.org") }), "other_sender", "signed by somebody else");
   assert.equal(check({ auth: "mx.cloudflare.net; dmarc=pass header.from=sender.example.net" }), "not_authenticated", "a verdict about another address");
+  for (const rest of ["header.from=x", 'header.from=""', "header.from=a..example.org", "header.from= policy.dmarc=none", "policy.dmarc=none"])
+    assert.equal(check({ auth: `mx.cloudflare.net; dmarc=pass ${rest}` }), "not_authenticated", `an address that cannot be read: ${rest}`);
 });
 
 test("a field that only looks like Cloudflare's: further down, under another name, or inside a value", () => {
@@ -48,8 +50,8 @@ test("two From fields, none, two addresses, and a name that looks like an addres
   assert.equal(fromDomain('"a@lists.example.org" <x@evil.example.net>'), "evil.example.net");
   assert.equal(fromDomain("a@lists.example.org <x@evil.example.net>"), "evil.example.net");
   assert.equal(fromDomain("x@evil.example.net (a@lists.example.org)"), "evil.example.net");
-  assert.equal(fromDomain("A <a@LISTS.example.org.>"), "lists.example.org");
-  for (const s of [`${good}, x@evil.example.net`, `<${good}> <x@evil.example.net>`, "Group: a@lists.example.org;", "nobody", "", '"open', "a@b@lists.example.org", "<a@lists.example.org", '"a"@lists.example.org', "a@[192.0.2.1]"]) assert.equal(fromDomain(s), null, s);
+  for (const s of ["A <a@LISTS.example.org.>", "<a@lists.example.org> (a list) "]) assert.equal(fromDomain(s), "lists.example.org", s);
+  for (const s of [`${good}, x@evil.example.net`, `<${good}> <x@evil.example.net>`, "Group: a@lists.example.org;", "nobody", "", '"open', "a@b@lists.example.org", "<a@lists.example.org", '"a"@lists.example.org', "a@[192.0.2.1]", `<${good}> x@evil.example.net`, `A <${good}> b`, `<${good}>"x"`]) assert.equal(fromDomain(s), null, s);
   assert.equal(check({ head: { From: '"a@lists.example.org" <x@evil.example.net>' }, auth: "mx.cloudflare.net; dmarc=pass header.from=evil.example.net" }), "other_sender");
 });
 

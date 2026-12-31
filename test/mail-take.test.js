@@ -71,9 +71,34 @@ test("mails under one subject have titles of their own, and a mail that is judge
   const number = { head: { Subject: "Bulletin 2026-118: ferry", Date: null } };
   await arrive(env, number);
   const later = await arrive(env, { ...number, body: "Another text under the same number." }, { now: NOW + 20 * DAY });
-  assert.deepEqual([later.state, later.title, later.pool_url.includes("/2026-118#mail-")], ["filed", "Bulletin 2026-118: ferry", true], "weeks later");
-  assert.equal((await daily(28)).title, "Daily TST summary", "the last one is weeks old");
-  assert.match(JSON.stringify(env.DB.rows(`EXPLAIN QUERY PLAN ${SQL.earlier}`, "x", 1, iso(NOW))), /USING INDEX mails_title/);
+  assert.deepEqual([later.state, later.title, later.pool_url.includes("/2026-118#mail-")], ["filed", "Bulletin 2026-118: ferry (24 Mar 2026)", true], "weeks later");
+  assert.equal((await arrive(env, number, { now: NOW + 100 * DAY })).state, "filed", "the first text again, after another one");
+  assert.match(JSON.stringify(env.DB.rows(`EXPLAIN QUERY PLAN ${SQL.earlier}`, "x", 1)), /USING INDEX mails_title/);
+});
+
+test("an alert that comes again in the same words is a new story; one mail sent to two addresses, or twice, is not", async () => {
+  const HOUR = 60 * MINUTE;
+  for (const body of ["TST grid alert in effect. https://www.example.org/alerts", "TST grid alert in effect."]) {
+    const env = mailEnv(), send = (hours, head = {}) => arrive(env, { head: { Subject: "TST grid alert", Date: new Date(NOW + hours * HOUR).toUTCString(), ...head }, body }, { now: NOW + hours * HOUR }), titles = [];
+    for (const hours of [0, 2, 4, 24, 40 * 24, 200 * 24]) {
+      const r = await send(hours);
+      titles.push(r.title);
+      if (hours !== 2) assert.equal(r.state, "filed", `${hours}: ${body}`);
+      else assert.equal(r.state, body.includes("http") ? "known" : "filed", "by the title a copy holds it back");
+    }
+    assert.deepEqual(titles, ["TST grid alert", "TST grid alert", "TST grid alert (4 Mar 2026)", "TST grid alert (5 Mar 2026)", "TST grid alert (13 Apr 2026)", "TST grid alert (20 Sep 2026)"], "one each two hours does not go on as one story");
+    env.DB.exec("DELETE FROM mails");
+    assert.equal((await send(400 * 24)).state, "filed", "when only the pool remembers it");
+  }
+  // Open, closed, open within the hour; and a sender without a Date who uses one Message-ID for all.
+  const env = mailEnv(), one = { Subject: "TST harbor notice", "Message-ID": "<1@lists.example.org>", Date: null };
+  const say = (minutes, text) => arrive(env, { head: one, body: `The crane is ${text}. https://www.example.org/crane` }, { now: NOW + minutes * MINUTE });
+  assert.deepEqual([await say(0, "open"), await say(20, "closed"), await say(40, "open")].map((r) => [r.state, r.title]),
+    [["filed", "TST harbor notice"], ["filed", "TST harbor notice (4 Mar 2026)"], ["filed", "TST harbor notice (4 Mar 2026, 15:40 UTC)"]]);
+  const bare = { head: { Subject: "TST gate notice", "Message-ID": null, Date: null }, body: "The gate is shut." };
+  assert.deepEqual([(await arrive(env, bare)).state, (await arrive(env, bare, { now: NOW + DAY })).state], ["filed", "filed"], "no link, no id, no date");
+  const numbered = { head: { Subject: "Bulletin 2026-119: gate" } };
+  assert.deepEqual([(await arrive(env, numbered)).state, (await arrive(env, { head: { ...numbered.head, Date: null } }, { now: NOW + 40 * DAY })).state], ["filed", "known"], "a number stays the same notice");
 });
 
 test("a date far in the past, or none: the time of arrival, also when the cron files the mail later", async () => {
@@ -225,7 +250,7 @@ test("clean-up: text gone after 30 days, the row after 180, in small steps, and 
 test("the pool is sent one INSERT into items and one SELECT of the same row, and nothing else", async () => {
   assert.deepEqual(POOL_SQL, {
     file: "INSERT OR IGNORE INTO items (source_key, url, title, published, category, first_seen, notified, body)\n  VALUES (?1, ?2, ?3, ?4, NULL, ?5, 0, ?6)",
-    same: "SELECT title, body FROM items WHERE source_key = ?1 AND url = ?2" });
+    same: "SELECT title, published, body FROM items WHERE source_key = ?1 AND url = ?2" });
   const src = new URL("../mail/src/", import.meta.url), code = readdirSync(src).map((f) => readFileSync(new URL(f, src), "utf8").replace(/^\s*\/\/.*$/gm, "")).join("\n");
   assert.equal((code.match(/POOL\b(?!_)/g) ?? []).length, 1, "the binding is handed to one function");
   assert.deepEqual([...code.matchAll(/pool\.prepare\((.*?)\)/g)].map((m) => m[1]), ["POOL_SQL.file", "POOL_SQL.same"]);

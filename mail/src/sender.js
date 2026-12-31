@@ -18,7 +18,7 @@ const VALUE = '(?:"[^\\s"\\\\();]*"|[^\\s"\\\\();]+)';
 const RESULT = new RegExp(`;\\s*(?:none|([a-z][a-z0-9-]*)(?:/1)?\\s*=\\s*([a-z]+)(?=[\\s;(]|$)\\s*(\\([^()"\\\\]*\\))?((?:\\s+[a-z]+\\.[a-z-]+\\s*=\\s*${VALUE})*))?\\s*(?=;|$)`, "iy");
 const PROPERTY = new RegExp(`([a-z]+\\.[a-z-]+)\\s*=\\s*(${VALUE})`, "gi");
 
-// { spf: [words], dkim: [{ word, domain }], dmarc: [{ word, domain }] } from Cloudflare's own field, or null.
+// { spf: [words], dkim and dmarc: [{ word, domain, bare: it says nothing but the word }] } from Cloudflare's own field, or null.
 export function verdictOf(fields) {
   const own = fields.find((f) => f.name === "authentication-results"), head = HEAD.exec(own?.value ?? "");
   if (!head || own.cut) return null;
@@ -37,7 +37,7 @@ export function verdictOf(fields) {
     if (method === "spf") found.spf.push(word);
     else if (method === "dkim" || method === "dmarc") {
       late ||= found.spf.length > 0;
-      found[method].push({ word, domain: domain(method === "dkim" ? said["header.d"] ?? said["header.i"] : said["header.from"]) });
+      found[method].push({ word, bare: !m[4], domain: domain(method === "dkim" ? said["header.d"] ?? said["header.i"] : said["header.from"]) });
     }
   }
   // With its details, Cloudflare writes spf last: a result behind it can come out of its comment.
@@ -56,7 +56,7 @@ export function fromDomain(value) {
     else if (!depth) { out += c; quoted = c === '"'; }
   }
   const angles = [...out.matchAll(/<([^<>]*)>/g)];
-  if (quoted || depth || /[,:;]/.test(out) || angles.length > 1 || (!angles.length && /[<>]/.test(out))) return null;
+  if (quoted || depth || /[,:;]/.test(out) || angles.length > 1 || (angles.length && !/>\s*$/.test(out)) || (!angles.length && /[<>]/.test(out))) return null;
   const mail = (angles.length ? angles[0][1] : out).trim();
   return /^[^@\s"\\[\]]+@[^@\s"\\[\]]+$/.test(mail) ? domain(mail) : null;
 }
@@ -80,7 +80,7 @@ export function checkSender({ fields, problem }, allowed, envelope = "") {
   const auth = [...v.spf.map((w) => `spf=${w}`), ...["dkim", "dmarc"].flatMap((k) => v[k].map((r) => `${k}=${r.word}${r.domain ? `(${r.domain})` : ""}`))].join(" ").slice(0, 500);
   const from = all("from"), own = from.length === 1 ? fromDomain(from[0].value) : null, [dmarc, ...more] = v.dmarc;
   if (own === null) return { reason: "from_unclear", auth };
-  const passed = dmarc?.word === "pass" && !more.length && (dmarc.domain === null || dmarc.domain === own);
+  const passed = dmarc?.word === "pass" && !more.length && (dmarc.bare || dmarc.domain === own);
   const signed = v.dkim.filter((r) => r.word === "pass");
   if (!(passed && under(allowed, own)) && !signed.some((r) => under(allowed, r.domain))) return { reason: passed || signed.length ? "other_sender" : "not_authenticated", auth };
   return { reason: problem ?? (ONCE.some((name) => all(name).length > 1) ? "field_twice" : null), auth };

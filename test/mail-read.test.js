@@ -181,20 +181,44 @@ test("a mail about the subscription itself, and real notices that look a little 
     ["Email address change - please confirm", "The harbor desk has a new address. Please confirm that you have it."]]) assert.ok(!asks(subject, text + footer), subject);
 });
 
+test("a short notice with the list's footers is a story, whatever they say about the subscription", () => {
+  const verify = "https://www.example.org/verify", plain = [
+    ["Unit 5 outage", `Unit 5 was added to the outage list. Confirm status at ${verify}`], ["Unit 5 outage", `Unit 5 was added to the outage list, confirm status at ${verify}`],
+    ["Unit 5 outage", `Confirm the outage at ${verify}`], ["Crane TST", "The crane is open."], ["TST workshop", `Sign up by Friday. Confirm your seat at ${verify}`],
+    ["TST workshop moved", "Please reply to this message to confirm your seat."], ["Queue form", `To confirm that you want to be added to the port queue, use ${verify}`]];
+  const footers = ["You have been subscribed to TST-L.", "You are now subscribed to TST-L.", "You are receiving this because you have been subscribed to the TST-L mailing list.", "You were added to the TST-L mailing list.",
+    "Manage your subscription: https://lists.example.org/u?token=1", "To change your subscription, visit https://lists.example.org/u?token=1", "Thank you for subscribing to TST alerts."];
+  for (const [subject, text] of plain) for (const footer of footers) for (const all of [`${text}\n\n${footer}`, `${footer}\n\n${text}`, `${text}\n${footer}`, htmlText(`<div>${text}</div><div>${footer}</div>`), htmlText(`<table><tr><td>${text}</td><td>${footer}</td></tr></table>`)])
+    assert.ok(!asksToConfirm({ subject, text: all }), `${subject}: ${all}`);
+  assert.ok(!asksToConfirm({ subject: "You have been subscribed to TST-L", text: "Welcome to the list." }), "a welcome does little harm as a story");
+  for (const text of ["Please confirm your\nsubscription here: https://lists.example.org/confirm/abc", "To be added to the TST-L mailing list, confirm here: https://lists.example.org/confirm/abc",
+    "To confirm that you want to be\nremoved from the TST-L mailing list, reply."]) assert.ok(asksToConfirm({ subject: "TST-L", text }), text);
+});
+
+test("the other words for leaving a list go with their link, and a notice in the same words stays", () => {
+  const u = "https://www.example.org/u/8fa31c";
+  for (const line of ["To opt out, click", "To opt out of these e-mails, please visit", "To opt-out:", "To be removed from this list, visit", "To be removed from our mailing list, go to", "If you do not wish to receive these e-mails, click",
+    "If you don't want to receive further TST alerts, click", "If you prefer not to receive these, click", "To leave this list", "To leave the TST-L mailing list, use"])
+    for (const text of [`The crane is open.\n\n${line} ${u}`, `The crane is open.\n\n${line}\n${u}`, `The crane is open. ${line} <${u}>.`, htmlText(`<p>The crane is open.</p><p>${line} <a href="${u}">here</a></p>`)])
+      assert.deepEqual(storyOfText(text, WWW), { text: "The crane is open.", links: [] }, text);
+  for (const s of ["Opt-out customers must update settings by June.", "To opt out of the tariff, customers must file by June.", "To opt out of this program, visit the port desk.", "To be removed from this list, a unit must pass a test.",
+    "To be removed from the outage list, visit the port desk.", "Ships that want to leave this list must file.", "If you do not wish to receive power on 5 March, call the desk."]) assert.equal(storyText(s), s);
+});
+
 test("a title that a copy would take for an earlier one gets its day, then its time", async () => {
   hookJsonImports();
   const { normTitle } = await import("../worker/src/story.js");
   for (const t of ["[TST-L] [A] Daily “TST” Summary", "(note) Crane – 5.5% & $3", "ＴＳＴ  daily", "", "Größe"]) assert.equal(titleKey(t), normTitle(t), t);
-  const mail = (text_key, over = {}) => ({ title: "Daily TST summary", text_key, message_id: `<${text_key}>`, published: "2026-03-04T14:30:05.000Z", ...over });
+  const mail = (text_key, over = {}) => ({ title: "Daily TST summary", text_key, published: "2026-03-04T14:30:05.000Z", ...over });
   const seen = [], add = (m) => { const title = titleAmong(m, seen); seen.unshift({ ...m, title }); return title; };
   assert.equal(add(mail("a")), "Daily TST summary");
-  assert.equal(add(mail("a", { message_id: "<other>" })), "Daily TST summary", "the same text");
+  assert.equal(add(mail("a", { published: "2026-03-04T17:30:05.000Z" })), "Daily TST summary", "the same text within hours");
   assert.equal(add(mail("b")), "Daily TST summary (4 Mar 2026)");
   assert.equal(add(mail("c")), "Daily TST summary (4 Mar 2026, 14:30 UTC)");
   assert.equal(add(mail("d")), "Daily TST summary (4 Mar 2026, 14:30:05 UTC)");
   assert.equal(add(mail("e000000000")), "Daily TST summary (4 Mar 2026, 14:30:05 UTC, e00000)");
   assert.equal(add(mail("b")), "Daily TST summary (4 Mar 2026)", "the same mail once more");
-  assert.equal(add(mail("a", { message_id: "<3>", published: "2026-03-05T14:30:05.000Z" })), "Daily TST summary (5 Mar 2026)", "back to the first text, after others");
+  assert.equal(add(mail("a", { published: "2026-03-05T14:30:05.000Z" })), "Daily TST summary (5 Mar 2026)", "back to the first text, after others");
   assert.ok(titleAmong(mail("z", { title: "x".repeat(300) }), [mail("y", { title: "x".repeat(300) })]).length <= 300);
 });
 

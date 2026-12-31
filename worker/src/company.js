@@ -33,6 +33,7 @@
 // walk, test/portal-imports.test.js).
 import COVERED from "./covered.json";
 import AUX from "./aux-sources.json";
+import PLACES from "./source-places.json";
 import { isRecordSource, isWideNetSource } from "./records.js";
 import { isHttpUrl, json, ownNewsSql, movedOffSql } from "./lib.js";
 import { noticeDate, occurrences, councilAgendas } from "./calendar.js";
@@ -827,6 +828,9 @@ const GROUP_LABELS = { own: "own channels", sec: "SEC", registers: "registers", 
 const SECTION_LABELS = { own: "own", filings: "filings", ownership: "ownership", registers: "registers", rivals: "rivals", key_accounts: "key accounts",
   holdings: "holdings" };
 
+// The sources that come by e-mail (a private copy's only): nobody polls them, so nothing here can say how they are.
+const MAILED = new Set(PLACES.mailed ?? []);
+
 function healthOf(row, managed, now) {
   if (!row || !row.last_ok) return "never";
   if (String(row.last_error || "").toLowerCase().startsWith("disabled")) return "disabled";
@@ -838,10 +842,12 @@ function healthOf(row, managed, now) {
 
 // newBy: per row section, the shown rows first seen in the last 24 hours (counted before the display cut).
 function quietLine(T, ch, news, { managedKeys, entitySources, now, newBy }) {
-  const groupKeys = {
+  const allKeys = {
     own: ch.own, sec: ch.sec, registers: ch.registers, key_accounts: ch.key_accounts,
     rivals: [...new Set([...ch.rivals, ...entitySources, ...managedKeys])],
   };
+  const groupKeys = Object.fromEntries(Object.entries(allKeys).map(([g, keys]) => [g, keys.filter((k) => !MAILED.has(k))]));
+  const mailed = new Set(Object.values(allKeys).flat().filter((k) => MAILED.has(k))).size;
   const since = now - DAY_MS;
   const new24 = Object.values(newBy).reduce((a, b) => a + b, 0);
   const lead = new24
@@ -891,6 +897,7 @@ function quietLine(T, ch, news, { managedKeys, entitySources, now, newBy }) {
   let text = `${lead} Checked: ${parts.join(", ")}.`;
   if (notChecked.length) text += ` Not checked: ${notChecked.join("; ")}.`;
   if (alerts.length) text += ` Open alerts: ${alerts.join("; ")}.`;
+  if (mailed) text += ` By e-mail, never checked here: ${mailed}.`;
   return { new_24h: new24, available: true, groups, text, rows };
 }
 
