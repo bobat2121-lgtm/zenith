@@ -120,10 +120,14 @@ frozen("on: not one database statement more, or another", async () => {
   const count = async (extra) => {
     const s = lookSite(worker, extra), seen = [], db = s.env.DB, prepare = db.prepare.bind(db);
     db.prepare = (q) => { seen.push(q); return prepare(q); };
-    for (const path of Object.values(s.pages)) await s.get(path);
-    return seen;
+    for (const path of Object.values(s.pages).filter((p) => p !== "/p/ask")) await s.get(path);
+    const others = [...seen];
+    seen.length = 0; await s.get("/p/ask");
+    return { others, ask: seen.length };
   };
-  assert.deepEqual(await count({ LOOK: "on" }), await count({}));
+  const on = await count({ LOOK: "on" }), off = await count({});
+  assert.deepEqual(on.others, off.others);
+  assert.equal(on.ask, off.ask + 1, "Add news: one more, the other articles of its messages");
 });
 
 frozen("on: a card has one link to its article, the headline", async () => {

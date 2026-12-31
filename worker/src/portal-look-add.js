@@ -1,6 +1,6 @@
 // The newer look's Add news and Phone alerts pages, the More menu and the foot that signs out (switch LOOK). The base style
 // is portal-look-base.js; the colours are its variables. What a request holds and says is portal-ask.js, which hands it to the drawing
-// functions here (addPage, addBox, companyBox, sentMessage, lookScale); the Phone alerts markup is portal-alerts.js.
+// functions here (addPage, addBox, companyBox, sentMessage, messagePart, lookScale); the Phone alerts markup is portal-alerts.js.
 import { html } from "./portal-html.js";
 import { ARROW } from "./portal-look-cards.js";
 
@@ -57,9 +57,15 @@ const chip = ({ href = null, host, title }) => {
   const inside = html`${tile(host)}<span><small>${host}</small>${title ? html`<b>${title}</b>` : ""}</span>`;
   return href ? html`<a class="chip" href="${href}" target="_blank" rel="noopener noreferrer">${inside}</a>` : html`<span class="chip">${inside}</span>`;
 };
-// What was sent: its article ({ href, host, title } or null), the words, the grade ({ v, zone } or null), and what came with it.
-export const sentMessage = ({ article, words, more, grade, find }) => html`<div class="sent" role="group" aria-label="Your message">${article ? chip(article) : ""}${words ? html`<p>${words}</p>` : ""}${more}
-<p class="mg">${grade ? html`<span class="z-${grade.zone.band}"><b>${grade.v}</b> ${grade.zone.label}</span>` : html`<span>No grade</span>`}${find === null ? "" : html`<span>${find ? "Find more like this" : "Only this one"}</span>`}</p></div>`;
+// What was sent: its article ({ href, host, title }, a list of them, or null), the words, the grade ({ v, zone }, { each: true } when its articles have
+// grades of their own, or null), and what came with it.
+export const sentMessage = ({ article, words, more, grade, find }) => html`<div class="sent" role="group" aria-label="Your message">${[article ?? []].flat().map(chip)}${words ? html`<p>${words}</p>` : ""}${more}
+<p class="mg">${grade?.each ? html`<span>Graded one by one</span>` : grade ? html`<span class="z-${grade.zone.band}"><b>${grade.v}</b> ${grade.zone.label}</span>` : html`<span>No grade</span>`}${find === null ? "" : html`<span>${find ? "Find more like this" : "Only this one"}</span>`}</p></div>`;
+
+// One article of an open message of several, or what stands once for them. head: its place ("2 of 5"); number: its request's; title ({ words, href or null }):
+// what it is about, where no card says it; at: the page opens here; label: its name for a screen reader (else head).
+export const messagePart = ({ label, head, number = "", title = null, at = false, body }) => html`<section class="part${at ? " at" : ""}" aria-label="${label ?? head}">${head ? html`<h2>${head}${number ? html`<span>${number}</span>` : ""}</h2>` : ""}${
+  title ? html`<p class="pt">${title.href ? html`<a href="${title.href}" target="_blank" rel="noopener noreferrer">${title.words}</a>` : title.words}</p>` : ""}${body}</section>`;
 
 // One earlier message: { href, z, you (a number, or null), zone, status, me (it needs the reader), title, detail, day, here, fold }.
 // here: its talk is open. Its card then leads to the page without it (fold), and with ADD_JS it folds and unfolds the talk in place.
@@ -128,6 +134,10 @@ html:has(.ask){--kb:0px;scroll-padding:128px 0 calc(var(--dock) + 84px)}main:has
 .ask .k{font-size:13.5px;color:var(--text3)}.lines .w{min-width:0;font-size:14.5px;line-height:1.46;color:var(--text2);overflow-wrap:anywhere;text-wrap:pretty}.lines .w b{font-weight:600;color:var(--text)}
 
 .near{margin:4px 0 0;padding-left:18px;font-size:14.5px;line-height:1.42;color:var(--text2)}.near li{margin:0 0 4px;overflow-wrap:anywhere}
+
+/* one article of several: a line and its place before it, then its own answer as if it were alone */
+.sent .chip+.chip{margin-top:6px}.part{padding:12px 0 6px;border-top:1px solid var(--line)}.sent+.part{border-top:0;padding-top:0}.ask .part>h2{display:flex;align-items:baseline;gap:10px;margin:0 0 10px;font:600 13.5px/1.4 var(--f-ui);letter-spacing:0;color:var(--text)}.part>h2 span{margin-left:auto;font-size:12.5px;font-weight:400;color:var(--text3)}
+.pt{margin:0 0 10px;font-size:15px;line-height:1.4;font-weight:560;color:var(--body);overflow-wrap:anywhere;text-wrap:pretty}.pt a{color:inherit;text-decoration-color:var(--under);text-underline-offset:3px}.part>.hint{margin-top:10px}.part>.card:has(>.ic){width:auto}
 
 /* what can be changed: quiet words, their boxes open in place */
 .ans .btns{margin-top:10px}.talk .btns{gap:0 20px;margin-top:0}.talk .btns form{margin:0}.talk .btns .pill{min-height:44px;padding:0;border-radius:4px;background:none;box-shadow:none;font-size:14px;font-weight:560;color:var(--text2)}.talk .btns .pill:hover,.talk details[open]>.pill{color:var(--text);box-shadow:none}.talk details[open]>.pill{text-decoration:underline;text-decoration-color:var(--under);text-underline-offset:5px}
@@ -206,7 +216,8 @@ export const MORE_JS = `
 //     only shows it without its chips (view): what goes to the server, and what the browser's back button brings, is the whole message, word for word
 //   - the plus: a pasted text, a PDF, a company; a long paste is the article's text
 //   - on a phone the box is one line until it is used, and stands on the keyboard
-//   - the page opens at the newest message, or at the start of an open one that is longer than the screen
+//   - the page opens at the newest message, or at the start of an open one that is longer than the screen; at one of its articles when the address
+//     names that one (messagePart at)
 export const ADD_JS = String.raw`
 (function () {
   var D = document, R = D.documentElement, box = D.querySelector(".box");
@@ -438,10 +449,10 @@ export const ADD_JS = String.raw`
   window.addEventListener("pageshow", begin);
   var nav = window.performance && performance.getEntriesByType ? performance.getEntriesByType("navigation")[0] : null;
   if (!nav || nav.type === "navigate") {
-    var talk = D.querySelector(".talk"), bad = err.textContent;
+    var talk = D.querySelector(".talk"), bad = err.textContent, at = talk && talk.querySelector(".at");
     down();
     if (talk && !bad) {
-      var top = (!wide.matches && card ? card : talk).getBoundingClientRect().top, needs = D.querySelector(".needs"), head = needs ? needs.getBoundingClientRect().bottom : wide.matches ? 68 : 62;
+      var top = (at || (!wide.matches && card ? card : talk)).getBoundingClientRect().top, needs = D.querySelector(".needs"), head = needs ? needs.getBoundingClientRect().bottom : wide.matches ? 68 : 62;
       if (top < head) window.scrollBy(0, top - head);
     }
     low = bottom() < 60;

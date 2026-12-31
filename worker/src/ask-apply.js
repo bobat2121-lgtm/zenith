@@ -77,7 +77,7 @@ export const APPLY_SQL = Object.freeze({
     SELECT ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 'paused', ?1, ?13, ?14 WHERE ${WANTED}
     ON CONFLICT (source_key) DO UPDATE SET state = 'paused', stopped_at = NULL, first_n = NULL, tested_request = excluded.tested_request, tested_n = excluded.tested_n, title_only = excluded.title_only,
       posts_a_day = excluded.posts_a_day, about_json = excluded.about_json WHERE added_sources.state = 'stopped' AND NOT EXISTS (SELECT 1 FROM meta m WHERE m.key = '${STOP_KEY}' || added_sources.source_key)`,
-  byReader: `SELECT 1 AS x FROM added_sources s JOIN meta m ON m.key = '${STOP_KEY}' || s.source_key WHERE s.source_key = ?1 AND s.state = 'stopped'`,
+  byReader: `SELECT s.source_key FROM added_sources s JOIN meta m ON m.key = '${STOP_KEY}' || s.source_key WHERE s.source_key IN (SELECT value FROM json_each(?1)) AND s.state = 'stopped'`,
   holder: `INSERT INTO source_holders (source_key, request_id) SELECT ?2, ?1 WHERE ${WANTED} ON CONFLICT (source_key, request_id) DO UPDATE SET released_at = NULL`,
   wordsOff: "UPDATE ask_words SET removed_at = ?3 WHERE source_key = ?2 AND request_id = ?1 AND removed_at IS NULL",
   words: `INSERT INTO ask_words (source_key, word, request_id) SELECT ?2, w.value, ?1 FROM json_each(?3) w WHERE ${WANTED} ON CONFLICT (source_key, word, request_id) DO UPDATE SET removed_at = NULL`,
@@ -197,7 +197,13 @@ const failed = (p, why) => { p.state = "failed"; p.why = String(why).slice(0, 40
 // While the copy goes back to an older version nothing is switched on (scripts/copy/added.mjs).
 export const onHold = async (env, now) => Boolean(copyId(env)) && await getMeta(env.DB, HOLD_KEY) > nowIso(now);
 // Whether the analyst has stopped a source and not started it again. loadAdded first. One of the copy's own list is stopped by its mute alone.
-export const stoppedByReader = async (db, key) => (await mutedSources(db)).has(key) || (!isBuildListed(key) && Boolean(await db.prepare(APPLY_SQL.byReader).bind(key).first()));
+export const stoppedByReader = async (db, key) => (await stoppedOf(db, [key])).has(key);
+// Of these sources, a Set of those.
+export async function stoppedOf(db, keys) {
+  const muted = await mutedSources(db), added = keys.filter((k) => !muted.has(k) && !isBuildListed(k));
+  const off = added.length ? (await db.prepare(APPLY_SQL.byReader).bind(JSON.stringify(added)).all()).results || [] : [];
+  return new Set([...keys.filter((k) => muted.has(k)), ...off.map((r) => r.source_key)]);
+}
 // The places of this request that led to a source, for stoppedOnWebsite: they may not be stored yet.
 const ledTo = (picks, rows) => picks.filter((p) => p.key).map((p) => { const row = rows.find((r) => r.n === p.n); return { key: p.key, endpoint: row ? JSON.parse(row.source_json).source.endpoint : null }; });
 // The feed gives up what it was asked for in vain, unless the source is the list's or goes on for a request.

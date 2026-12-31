@@ -63,13 +63,13 @@ export async function overtaken(db, pairs, live) {
 export const cardSince = async (db, on, id, live) => (await overtaken(db, [{ id, on }], live)).has(id);
 
 const LABEL_SQL = {
-  coverage: (live) => `SELECT f.label, f.owner_score, f.created_at, f.item_id, g.score AS graded_score, f.id IN (${inForceIds(live, "coverage")}) AS live,
+  coverage: (live) => `SELECT f.id, f.label, f.owner_score, f.created_at, f.item_id, g.score AS graded_score, f.id IN (${inForceIds(live, "coverage")}) AS live,
       cg.score AS current_score FROM feedback f JOIN items i ON i.id = f.item_id LEFT JOIN grades g ON g.id = f.grade_id
       LEFT JOIN grades cg ON cg.id = CASE WHEN f.ticker IS NULL OR f.ticker = i.ticker THEN i.grade_id ELSE (SELECT MAX(x.id) FROM grades x WHERE x.item_id = i.id AND x.ticker = f.ticker) END
-     WHERE f.id = ?1`,
-  aux: (live) => `SELECT f.label, f.owner_score, f.created_at, f.item_id, g.score AS graded_score, f.id IN (${inForceIds(live, "aux")}) AS live,
+     WHERE f.id IN (SELECT value FROM json_each(?1))`,
+  aux: (live) => `SELECT f.id, f.label, f.owner_score, f.created_at, f.item_id, g.score AS graded_score, f.id IN (${inForceIds(live, "aux")}) AS live,
       cg.score AS current_score FROM aux_feedback f JOIN aux_items i ON i.id = f.item_id LEFT JOIN aux_grades g ON g.id = f.grade_id
-      LEFT JOIN aux_grades cg ON cg.id = i.grade_id WHERE f.id = ?1`,
+      LEFT JOIN aux_grades cg ON cg.id = i.grade_id WHERE f.id IN (SELECT value FROM json_each(?1))`,
 };
 
 // Whose grade counts on an article: the newest request that is not cancelled and has one. about: newest first.
@@ -77,9 +77,17 @@ export const speaker = (about) => about.find((x) => !x.cancelled_at && x.want_sc
 
 // r: the request. on: the article its grade counts on (a row of ask.js; the first one, when r's is a copy), or null while the
 // article is in neither list. about: every request about it, the newest first (ask.js requestsAbout).
-// { code, score?, copy?, by?, trial?, near? }.
-export async function learnedOf(env, r, on, now, about) {
-  const db = env.DB, mine = r.want_score ?? null, copy = Boolean(on) && on.item_id !== r.item_id;
+// list: any number of { r, on, about }, read together. A code for each, in their order: { code, score?, copy?, by?, trial?, near? }.
+export async function learnedOf(env, list, now) {
+  const db = env.DB, live = labelRemoveOn(env), graded = ownerGradesOn(env) ? list.filter(({ r, on }) => r.want_score != null && on) : [];
+  const of = ["coverage", "aux"].map((p) => [p, graded.filter(({ r }) => r.label_id && r.pipeline === p).map(({ r }) => r.label_id)]).filter(([, ids]) => ids.length);
+  const labels = new Map(of.length ? (await db.batch(of.map(([p, ids]) => db.prepare(LABEL_SQL[p](live)).bind(JSON.stringify(ids))))).flatMap((res, i) => (res.results || []).map((l) => [`${of[i][0]}:${l.id}`, l])) : []);
+  const late = await overtaken(db, graded.filter(({ r }) => !r.filed_at).map(({ r, on }) => ({ id: r.id, on })), live);
+  return list.map((x) => codeOf(env, x, now, labels.get(`${x.r.pipeline}:${x.r.label_id}`), late.has(x.r.id)));
+}
+// l: the label row it was filed as. late: its card has a newer one.
+function codeOf(env, { r, on, about }, now, l, late) {
+  const mine = r.want_score ?? null, copy = Boolean(on) && on.item_id !== r.item_id;
   if (mine === null && !r.why && !r.grade_why) return { code: "none" };
   const past = pastGradesOn(env), mode = past ? "on" : ownerNumberMode(env), files = filesOn(env), saved = (code) => ({ code: files ? code : "later" });
   if (mine === null) return { code: examplesOn(env) ? "reasons" : "later" };
@@ -87,20 +95,17 @@ export async function learnedOf(env, r, on, now, about) {
   if (!on) return saved("wait");
   const last = speaker(about);
   if (last && last.id > r.id) return { code: "newer", by: last.id };
-  if (r.label_id) {
-    const l = await db.prepare(LABEL_SQL[r.pipeline](labelRemoveOn(env))).bind(r.label_id).first();
-    if (l) {
-      const score = past ? l.graded_score ?? l.current_score : l.current_score, at = { score, copy: l.item_id !== r.item_id };
-      const listed = past ? lessonGapOf({ label: l.label, owner_score: l.owner_score, seen: l.graded_score, now_score: l.current_score }) != null : isListed(l, mode);
-      if (!l.live) return { code: "card", ...at };
-      if (!past && now - Date.parse(l.created_at) > USED_DAYS * DAY) return { code: "over", ...at };
-      return { code: score == null ? "no_score" : listed ? "used" : "range", ...at, near: mode === "on" };
-    }
+  if (l) {
+    const score = past ? l.graded_score ?? l.current_score : l.current_score, at = { score, copy: l.item_id !== r.item_id };
+    const listed = past ? lessonGapOf({ label: l.label, owner_score: l.owner_score, seen: l.graded_score, now_score: l.current_score }) != null : isListed(l, mode);
+    if (!l.live) return { code: "card", ...at };
+    if (!past && now - Date.parse(l.created_at) > USED_DAYS * DAY) return { code: "over", ...at };
+    return { code: score == null ? "no_score" : listed ? "used" : "range", ...at, near: mode === "on" };
   }
   if (on.band === "covered" && r.state === "queued") return saved("wait"); // on its way to that company's page, and graded there
   const kept = keptAs(on);
   if (kept) return saved(kept);
-  if (!r.filed_at && await cardSince(db, on, r.id, labelRemoveOn(env))) return { code: "card", score: on.score, copy };
+  if (late) return { code: "card", score: on.score, copy };
   if (!files) return { code: "later", trial: mode === "alternate" && wouldList(mine, on.score, "on") && wouldList(mine, on.score, "off") };
   return { code: "filing", score: on.score, copy };
 }

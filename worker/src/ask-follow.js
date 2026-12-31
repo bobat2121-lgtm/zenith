@@ -4,10 +4,10 @@
 import { nowIso } from "./lib.js";
 import { copyId } from "./copy-guard.js";
 import { countsFrom, extendMode } from "./ask-mode.js";
-import { lastReads, stoppedByReader } from "./ask-apply.js";
+import { lastReads, stoppedOf } from "./ask-apply.js";
 import { OFFERS_MAX, REFUSED_MAX, takesWords } from "./ask-pick.js";
 import { whyNothing } from "./ask-done.js";
-import { ruleOf, stoppedPlaces } from "./ask-source-change.js";
+import { rulesOf, stoppedPlaces } from "./ask-source-change.js";
 import { countWords } from "./ask-find.js";
 import { parse } from "./ask.js";
 import { isBuildListed, loadAddedForPage } from "./source-lists.js";
@@ -33,8 +33,11 @@ export const FOLLOW_SQL = Object.freeze({
     FROM aux_items i LEFT JOIN aux_grades g ON g.id = i.grade_id JOIN json_each(?1) k ON i.source_key = json_extract(k.value, '$[0]') AND i.ingested_at >= json_extract(k.value, '$[1]') GROUP BY i.source_key`,
   coverage: `SELECT i.source_key, SUM(i.state != 'skipped') AS n, MAX(g.score) AS best, SUM(i.state IN ('pending','claimed')) AS open
     FROM items i LEFT JOIN grades g ON g.id = i.grade_id JOIN json_each(?1) k ON i.source_key = json_extract(k.value, '$[0]') AND i.ingested_at >= json_extract(k.value, '$[1]') GROUP BY i.source_key`,
-  titles: `SELECT title, url FROM aux_items WHERE source_key = ?1 AND state = 'skipped' AND skip_reason = 'own_words' AND ingested_at >= ?2 ORDER BY id DESC LIMIT ${TITLES}`,
-  tested: "SELECT n, result, source_json, title_only, words_json, headlines_json FROM ask_tested WHERE request_id = ?1",
+  // The newest ones that the words left out, of each source ([key, since]).
+  titles: `SELECT source_key, title, url FROM (SELECT i.id, i.source_key, i.title, i.url, ROW_NUMBER() OVER (PARTITION BY i.source_key ORDER BY i.id DESC) AS nth FROM json_each(?1) k CROSS JOIN aux_items i
+    ON i.source_key = json_extract(k.value, '$[0]') AND i.ingested_at >= json_extract(k.value, '$[1]') WHERE i.state = 'skipped' AND i.skip_reason = 'own_words') WHERE nth <= ${TITLES} ORDER BY id DESC`,
+  tested: "SELECT request_id, n, result, source_json, title_only, words_json, headlines_json FROM ask_tested WHERE request_id IN (SELECT value FROM json_each(?1))",
+  plans: "SELECT request_id, answer_json FROM ask_extend WHERE request_id IN (SELECT value FROM json_each(?1))",
 });
 
 // Every live source of the universe's requests, the newest request first.
@@ -74,34 +77,40 @@ function choicesOf(row, words) {
     choices: [...words.map((w) => ({ word: w, posts: counted.get(w.toLowerCase()) ?? own.get(w) ?? 0, on: true })), ...rest.map((w) => ({ word: w.word, posts: w.posts, on: false }))].slice(0, Math.max(CHOICES, words.length)) };
 }
 
-// For ask.js askPage. r: the open request or null; search: its article's search. ->
-//   { mine: every followed source, sources: the open request's, rule, nothing: why nothing was found,
-//     stopped: its places that the analyst had stopped (off: still), starting: the one of them that a tap has just started again }
-export async function followPage(env, { r = null, search = null, universe, now }) {
-  const none = { mine: [], sources: [], rule: null, nothing: null, stopped: [], starting: null };
+// For ask.js askPage. open: the requests of the open message, each { r, search: its article's search }. ->
+//   { mine: every followed source, open: for each of them, in their order,
+//     { sources: its own, rule, nothing: why nothing was found, stopped: its places that the analyst had stopped (off: still), starting: the one of them that a tap has just started again } }
+export async function followPage(env, { open = [], universe, now }) {
+  const none = { mine: [], open: open.map(() => ({ sources: [], rule: null, nothing: null, stopped: [], starting: null })) };
   if (!copyId(env) && extendMode(env) !== "on") return none;
   try {
     const db = env.DB, all = await following(env, universe, now), bare = ({ key, ...s }) => s;
-    const out = { ...none, mine: all.filter((s) => s.said).map(bare) };
-    if (!r) return out;
-    out.rule = await ruleOf(db, r);
-    if (search?.state === "live") {
-      const tested = new Map(rowsOf(await db.prepare(FOLLOW_SQL.tested).bind(search.request_id).all()).map((t) => [t.n, t]));
-      for (const s of all.filter((x) => x.request_id === search.request_id)) {
-        const titles = s.left_out ? rowsOf(await db.prepare(FOLLOW_SQL.titles).bind(s.key, s.since).all()) : [];
-        out.sources.push({ ...bare(s), ...choicesOf(tested.get(s.n), s.words), titles });
-      }
-    } else if (search?.state === "nothing" || search?.state === "applying") {
-      const plan = parse((await db.prepare("SELECT answer_json FROM ask_extend WHERE request_id = ?1").bind(search.request_id).first())?.answer_json), place = (p) => ({ n: p.n, name: p.name ?? p.host ?? "This site", host: p.host ?? null });
-      if (search.state === "applying") {
+    const mine = all.filter((s) => s.said).map(bare);
+    if (!open.length) return { mine, open: [] };
+    const read = async (sql, ids) => (ids.length ? rowsOf(await db.prepare(sql).bind(JSON.stringify([...new Set(ids)])).all()) : []);
+    const ids = (...states) => open.filter((x) => states.includes(x.search?.state)).map((x) => x.search.request_id), live = new Set(ids("live"));
+    const rules = await rulesOf(db, open.map((x) => x.r)), plans = new Map((await read(FOLLOW_SQL.plans, ids("nothing", "applying"))).map((x) => [x.request_id, parse(x.answer_json)]));
+    const tested = Map.groupBy(await read(FOLLOW_SQL.tested, ids("live", "nothing")), (t) => t.request_id);
+    // One source can be followed for two requests, since two times: the titles are asked for from the earlier one.
+    const from = new Map();
+    for (const s of all) if (live.has(s.request_id) && s.left_out && !(from.get(s.key) < s.since)) from.set(s.key, s.since);
+    const titles = Map.groupBy(from.size ? rowsOf(await db.prepare(FOLLOW_SQL.titles).bind(JSON.stringify([...from])).all()) : [], (t) => t.source_key);
+    const places = [...plans.values()].flatMap(stoppedPlaces);
+    if (places.length) await loadAddedForPage(env);
+    const stopped = places.length ? await stoppedOf(db, places.map((p) => p.of)) : new Set(), place = (p) => ({ n: p.n, name: p.name ?? p.host ?? "This site", host: p.host ?? null });
+    return { mine, open: open.map(({ r, search }, i) => {
+      const out = { ...none.open[i], rule: rules.get(r.id) ?? null }, rows = tested.get(search?.request_id) ?? [], plan = plans.get(search?.request_id) ?? {};
+      if (search?.state === "live") {
+        out.sources = all.filter((s) => s.request_id === search.request_id).map((s) => ({ ...bare(s), ...choicesOf(rows.find((t) => t.n === s.n), s.words), titles: s.left_out ? titles.get(s.key) ?? [] : [] }));
+      } else if (search?.state === "applying") {
         const p = (plan.picks ?? []).find((o) => o.again && o.state === "todo");
-        return { ...out, starting: p ? place(p) : null };
+        out.starting = p ? place(p) : null;
+      } else if (search?.state === "nothing") {
+        out.stopped = stoppedPlaces(plan).map((p) => ({ ...place(p), off: stopped.has(p.of) }));
+        out.nothing = whyNothing(plan.nothing, extendMode(env) === "on" && !plan.nothing && rows.length);
       }
-      await loadAddedForPage(env);
-      for (const p of stoppedPlaces(plan)) out.stopped.push({ ...place(p), off: await stoppedByReader(db, p.of) });
-      out.nothing = whyNothing(plan.nothing, extendMode(env) === "on" && !plan.nothing && rowsOf(await db.prepare(FOLLOW_SQL.tested).bind(search.request_id).all()).length);
-    }
-    return out;
+      return out;
+    }) };
   } catch (e) {
     console.error("ask: the sources of the page could not be read", e?.name || "Error");
     return none;
