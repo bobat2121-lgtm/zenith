@@ -354,6 +354,18 @@ test("PA-12: the form's limits", async () => {
   assert.equal((await pfetch(worker, env, "/p/api/earnings", { method: "POST", cookie: await sessionCookie(env), origin: ORIGIN, form: { action: "x", note: "x".repeat(9000) } })).status, 413);
 });
 
+test("PA-12b: in the newer look several articles just sent open at the start of their message, a changed one at itself", async () => {
+  const where = async (look, links) => {
+    const w = make(), env = { ...w.env, ...(look ? { LOOK: "on" } : {}) }, cookie = await sessionCookie(env);
+    const form = (path, fields) => withWeb({}, async () => (await pfetch(worker, env, path, { method: "POST", cookie, origin: ORIGIN, form: fields })).headers.get("location"));
+    return [await form("/p/api/ask", { kind: "miss", send_id: "s1", message: `${links.map((n) => `https://s${n}.example.com/made-up/${n}`).join("\n")}\nWords.` }),
+      await form("/p/api/ask/change", { request_id: "1", do: "edit", why: "A better reason", grade_why: "", want_score: "61" })];
+  };
+  assert.deepEqual(await where(true, [1, 2]), ["/p/ask?r=1&all=1", "/p/ask?r=1"]);
+  assert.deepEqual(await where(true, [1]), ["/p/ask?r=1", "/p/ask?r=1"]);
+  assert.deepEqual(await where(false, [1, 2]), ["/p/ask?r=1", "/p/ask?r=1"]);
+});
+
 test("PA-13: a change by a form", async () => {
   const w = make();
   const sent = await withWeb({}, () => go(w, { kind: "miss", input: "Synthetic story for another company" }));

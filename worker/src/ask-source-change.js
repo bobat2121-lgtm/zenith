@@ -207,13 +207,19 @@ async function keepSource(ctx, r, body) {
 // --- The rule ---------------------------------------------------------------------------------------------------------------
 // The newest rule about the article of a request, whichever request it came from. tap: the analyst ended it; why: what else did
 // (ask-article.js closeRules).
-export async function ruleOf(db, r) {
-  const k = await db.prepare(`SELECT k.id, k.request_id, k.direction, k.text, k.state,
+export const ruleOf = async (db, r) => (await rulesOf(db, [r])).get(r.id) ?? null;
+// The same for any number of requests in one read: Map of the request's id to the rule.
+export async function rulesOf(db, requests) {
+  const out = new Map();
+  for (const { asked, ended, ...rule } of (await db.prepare(`SELECT json_extract(j.value, '$[0]') AS asked, k.id, k.request_id, k.direction, k.text, k.state,
      (SELECT e.detail_json FROM ask_events e WHERE e.request_id = k.request_id AND e.event IN ('rule_off','rule_withdrawn') AND json_extract(e.detail_json, '$.rule') = k.id ORDER BY e.id DESC LIMIT 1) AS ended
-   FROM kept_rules k WHERE k.request_id = ?1 OR k.request_id IN (SELECT o.id FROM ask_requests o WHERE o.pipeline = ?2 AND o.item_id = ?3 AND o.cancelled_at IS NULL) ORDER BY k.id DESC LIMIT 1`).bind(r.id, r.pipeline ?? null, r.item_id ?? null).first();
-  if (!k) return null;
-  const { ended, ...rule } = k, { tap = null, why = null } = parse(ended);
-  return { ...rule, tap, why };
+   FROM json_each(?1) j CROSS JOIN kept_rules k WHERE k.request_id = json_extract(j.value, '$[0]')
+     OR k.request_id IN (SELECT o.id FROM ask_requests o WHERE o.pipeline = json_extract(j.value, '$[1]') AND o.item_id = json_extract(j.value, '$[2]') AND o.cancelled_at IS NULL)
+   ORDER BY k.id DESC`).bind(JSON.stringify(requests.map((r) => [r.id, r.pipeline ?? null, r.item_id ?? null]))).all()).results || []) {
+    const { tap = null, why = null } = parse(ended);
+    if (!out.has(asked)) out.set(asked, { ...rule, tap, why });
+  }
+  return out;
 }
 
 async function keepRule(ctx, r) {

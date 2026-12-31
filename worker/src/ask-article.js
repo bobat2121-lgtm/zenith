@@ -58,6 +58,17 @@ export const postsGo = (env, id, a) => (extendMode(env) !== "on" ? [] : [
 ]);
 export const searchOf = (db, a) => db.prepare(`SELECT x.request_id, x.state, x.made_at, r.created_at FROM ask_extend x JOIN ask_requests r ON r.id = x.request_id
     WHERE r.pipeline = ?1 AND r.item_id = ?2 ORDER BY x.state IN ${OPEN} DESC, x.request_id DESC LIMIT 1`).bind(a.pipeline, a.item_id).first();
+// The same for any number of articles in one read: Map of "pipeline:item_id" to the search.
+export async function searchesOf(db, articles) {
+  const out = new Map();
+  if (!articles.length) return out;
+  for (const { pipeline, item_id, ...s } of (await db.prepare(`SELECT r.pipeline, r.item_id, x.request_id, x.state, x.made_at, r.created_at FROM json_each(?1) j
+      CROSS JOIN ask_requests r ON r.pipeline = json_extract(j.value, '$[0]') AND r.item_id = json_extract(j.value, '$[1]') JOIN ask_extend x ON x.request_id = r.id
+    ORDER BY x.state IN ${OPEN} DESC, x.request_id DESC`).bind(JSON.stringify(articles.map((a) => [a.pipeline, a.item_id]))).all()).results || []) {
+    if (!out.has(`${pipeline}:${item_id}`)) out.set(`${pipeline}:${item_id}`, s);
+  }
+  return out;
+}
 
 // Makes the search row of every request that wants one and whose article is in a list. One guarded insert each, so two
 // requests about one article make one row. Returns how many were made.

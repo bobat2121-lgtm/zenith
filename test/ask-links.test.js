@@ -152,8 +152,8 @@ test("ML-12: another link is another article", async () => {
   assert.deepEqual(rows(w).map((r) => [r.id, r.url, r.want_score, r.outcome, r.item_id]), [[2, A, 80, "added", 2]]);
   assert.equal(w.rows("SELECT feedback_id FROM label_removals WHERE item_id = 1").length, 1, "the grade that was filed on the first one is taken back");
   for (const look of [true, false]) {
-    const { text } = await say(w, 2, { look }); has(text, "Zenith missed this and is adding it now, with your 80.", "The article of your earlier link stays an ordinary card.", "Another link", "It goes on as z-R2."); assert.doesNotMatch(text, /did not let Zenith open|came along/);
-    has((await say(w, 1, { look })).text, "z-R1 goes on as z-R2.", "You gave another link. The article of this one stays an ordinary card, without your grade.", "Open z-R2");
+    const { text } = await say(w, 2, { look }); has(text, "Zenith missed this and is adding it now, with your 80.", "The article of your earlier link stays an ordinary card.", ...(look ? ["Earlier link"] : ["Another link", "It goes on as z-R2."])); assert.doesNotMatch(text, /did not let Zenith open|came along/);
+    has((await say(w, 1, { look })).text, "z-R1 goes on as z-R2.", "You gave another link. The article of this one stays an ordinary card, without your grade.", ...(look ? [] : ["Open z-R2"]));
   }
   const again = await correct(w, 1, { link: B }); assert.deepEqual([again.status, again.error], [409, "you gave another link, so this goes on as z-R2"]);
   // Back to the first link: its own card again, found by its address, with the grade and any text.
@@ -400,8 +400,8 @@ test("ML-6: a slow page leaves the others to the tick", async () => {
 test("ML-7: the page says it", async () => {
   const w = world({ ASK_EXAMPLES: "file" }), id = w.cov("https://news.example.com/cranes/1", RELEASE); w.grade("coverage", id, 58);
   await send(w.env, { kind: "miss", send_id: "s", message: M, want_score: "81" }, shut);
-  for (const look of [true, false]) has((await say(w, 1, { look })).text, "Zenith missed this and is adding it now, with your 81.", "files.example.com did not let Zenith open the page, so its headline is taken from its address.",
-    "Paste the text or attach the PDF to have all of it read.", "Zenith has news close to it:", `${RELEASE}, graded 58, since`, "Also in this message");
+  for (const look of [true, false]) has((await say(w, 1, { look })).text, look ? "Zenith missed both and is adding them now, with your 81." : "Zenith missed this and is adding it now, with your 81.", "files.example.com did not let Zenith open the page, so its headline is taken from its address.",
+    "Paste the text or attach the PDF to have all of it read.", "Zenith has news close to it:", `${RELEASE}, graded 58, since`, look ? "2 of 2" : "Also in this message");
 });
 
 test("ML-8: compared with", async () => {
@@ -413,16 +413,18 @@ test("ML-8: compared with", async () => {
   await fileTick(w.env, { now: NOW + 60_000 });
   assert.deepEqual(w.rows("SELECT * FROM feedback WHERE item_id = ?", old), [], "no correction on the one it was compared with");
   const ASK = "Its link stood inside your sentence, so your grade was not put on it. What would you grade it?";
-  const first = await say(w, 1), second = await say(w, 2);
+  const first = await say(w, 1, { look: false }), second = await say(w, 2, { look: false }), one = await say(w, 1);
   assert.ok(!first.text.includes(ASK));
   has(first.text, "Zenith missed this and is adding it now, with your 90.", "It has no grade from you yet.");
+  // The newer look has the two in one view: the second one asks, and only that one.
+  assert.equal(one.text.split(ASK).length, 2); assert.ok(one.text.indexOf(ASK) > one.text.indexOf("2 of 2"));
   has(second.text, "graded 60.", ASK);
   has(second.text, "worth 90, much better than paper.example.org/made-up-rail, which Zenith graded too high");
   assert.match(second.html, /<details open><summary class="pill">Add my grade<\/summary>/);
   // Once it has one, nothing asks any more.
   await change(w.env, 2, "edit", { want_score: "40" });
   assert.ok(!(await say(w, 2)).text.includes(ASK));
-  assert.ok(!(await say(w, 1)).text.includes("It has no grade from you yet."));
+  assert.ok(!(await say(w, 1, { look: false })).text.includes("It has no grade from you yet."));
   // Without a grade in the message there is none that was left off.
   const v = world(); await send(v.env, { kind: "miss", send_id: "s", message: `${A} beats ${B}` }, { net: both() });
   has((await say(v, 2)).text, "Nothing more to do.");
