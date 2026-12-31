@@ -1,0 +1,225 @@
+// zenith-mail reads a mail by hand (mail/src/mime.js, text.js) and makes a story of it (story.js). Made-up mails only.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readMail, readable, decode, field, DEPTH_MAX, PARTS_MAX } from "../mail/src/mime.js";
+import { actsForReader, htmlText, linkless, shown, storyText as storyOfText, TEXT_MAX } from "../mail/src/text.js";
+import { asksToConfirm, publishedOf, storyOf, titleAmong, titleKey, titleOf } from "../mail/src/story.js";
+import { readRules } from "../mail/src/rules.js";
+import { DAY, LIST, NOW, rulesText } from "./helpers/mail.js";
+import { hookJsonImports } from "./helpers/worker-env.js";
+
+const WWW = { hosts: ["www.example.org"], hide: LIST };
+const storyText = (text, opts = WWW) => storyOfText(text, opts).text;
+const bin = (bytes) => Buffer.from(bytes).toString("latin1");
+const part = (type, body, more = "") => `Content-Type: ${type}\n${more}\n${body}\n`;
+const multi = (kind, parts, b = "b1") => part(`multipart/${kind}; boundary="${b}"`, `preamble\n${parts.map((p) => `--${b}\n${p}`).join("")}--${b}--\nepilogue`);
+const body = (raw) => readMail(raw).text.trim();
+
+test("a plain mail, with CRLF or LF, folded fields and no content type", () => {
+  const m = readMail("From: a@example.com\r\nSubject: One\r\n two\r\n\tthree\r\n\r\nLine 1\r\n\r\nLine 2\r\n");
+  assert.equal(readable(field(m.fields, "subject")), "One two three");
+  assert.equal(m.text, "Line 1\n\nLine 2\n");
+  assert.equal(body("Subject: x\n\nbare"), "bare");
+});
+
+test("multipart: the plain text of an alternative, the HTML when the plain one says nothing, the parts of a mixed mail together", () => {
+  const html = `<p>${"The long story of the TST crane. ".repeat(12)}</p>`;
+  const alt = (plain) => multi("alternative", [part("text/plain", plain), part("text/html", html)], "in");
+  assert.equal(body(multi("alternative", [part("text/plain", "Plain story, long enough."), part("text/html", "<p>HTML story</p>")])), "Plain story, long enough.");
+  assert.match(body(alt("Please use a mail program that shows HTML.")), /^The long story/);
+  assert.equal(body(alt("x".repeat(300))), "x".repeat(300));
+  const nested = multi("mixed", [multi("related", [alt("y".repeat(300)), part("image/png", "AAAA", "Content-Transfer-Encoding: base64\n")], "mid"), part("text/plain", "List footer"),
+    part("text/plain", "a file", "Content-Disposition: attachment; filename=a.txt\n")]);
+  assert.equal(body(nested), `${"y".repeat(300)}\n\nList footer`);
+  assert.equal(body(multi("digest", [`\nSubject: Inner\n\nInner text\n`])), "Inner\n\nInner text");
+  // A boundary that begins like the outer one, and a mail that ends before its last line.
+  assert.equal(body(multi("mixed", [multi("mixed", [part("text/plain", "deep")], "b1x"), part("text/plain", "after")])), "deep\n\nafter");
+  assert.equal(body(part("multipart/mixed; boundary=b1", "--b1\nContent-Type: text/plain\n\ncut off he")), "cut off he");
+});
+
+test("transfer encodings and character sets", () => {
+  const b64 = (s) => Buffer.from(s, "utf8").toString("base64").replace(/.{20}/g, "$&\n");
+  assert.equal(body(part("text/plain; charset=UTF-8", b64("Größe: 5 € – fertig"), "Content-Transfer-Encoding: BASE64\n")), "Größe: 5 € – fertig");
+  assert.equal(body(part("text/plain; charset=windows-1252", "Price =96 5 =80, caf=E9, one=\n line=  \n.", "Content-Transfer-Encoding: quoted-printable\n")), "Price – 5 €, café, one line.");
+  assert.equal(body(`Content-Type: text/plain\n\n${bin([0x63, 0x61, 0x66, 0xe9])}`), "café", "no charset and not UTF-8");
+  assert.equal(body(`Content-Type: text/plain; charset=us-ascii\n\n${bin(Buffer.from("café"))}`), "café", "UTF-8 under another name");
+  assert.equal(body(`Content-Type: text/plain; charset=no-such-set\n\ncafé`.replace("é", bin(Buffer.from("é")))), "café");
+  assert.equal(decode(bin([0xb1, 0xe2]), "iso-8859-2"), "ąâ");
+  assert.equal(body(part("text/plain", "TST*", "Content-Transfer-Encoding: base64\n")).length, 2, "broken base64 is read as far as it goes");
+});
+
+test("encoded words: Q and B, a letter cut in two, raw UTF-8, and words that are none", () => {
+  assert.equal(readable("=?utf-8?Q?Caf=C3=A9_open?= now"), "Café open now");
+  assert.equal(readable("=?UTF-8?B?R3LDtg==?=\r\n =?UTF-8?B?w59l?="), "Größe");
+  assert.equal(readable("=?utf-8?Q?a=C3?= =?utf-8?Q?=A9b?="), "aéb");
+  assert.equal(readable("=?iso-8859-1?Q?=E9?= =?windows-1252*en?Q?=96?="), "é–");
+  assert.equal(readable(bin(Buffer.from("Größe"))), "Größe");
+  for (const s of ["=?utf-8?X?abc?=", "=?utf-8?Q?abc", "a =? b"]) assert.equal(readable(s), s);
+  assert.equal(readable("=?utf-8?Q?a=0D=0AX-Evil:_1?="), "a X-Evil: 1", "no line break gets out");
+});
+
+test("HTML: scripts, styles and comments gone, paragraphs kept, links beside the text", () => {
+  const text = htmlText(`<html><head><title>T</title><style>p{}</style></head><body><!-- <p>no</p> --><script>if (a<b) x("</p>")</script>
+    <h1>Crane&nbsp;TST</h1><p>5 &lt; 6 &amp; it&#146;s <b>b</b>ack&hellip; <a class=x href="https://www.example.org/a?x=1&amp;y=2">read</a></p>
+    <div>one<br>two</div><table><tr><td>a</td><td>b</td></tr></table><a href='mailto:x@example.org'>m</a> 3 < 4</body></html>`);
+  assert.equal(storyText(text), "Crane TST\n\n5 < 6 & it’s back… read\n\none\ntwo\n\na b\n\nm 3 < 4");
+  assert.deepEqual(storyOfText(text, WWW).links, ["https://www.example.org/a?x=1&y=2"]);
+  assert.match(shown(text), /back… <https:\/\/www\.example\.org\/a\?x=1&y=2> read/, "the operator sees where a link leads");
+  assert.equal(storyText(htmlText("<p>a&#xe000;&#57345;b</p>\ue002")).replace("\ue002", ""), "ab", "a mail has no marks of its own");
+  assert.equal(storyText(htmlText("<p>a<style>never closed <p>b")), "a\n\nnever closed\n\nb".replace("a\n\nnever", "anever"), "an open style tag does not swallow the story");
+});
+
+test("broken and hostile mails are read in bounded time and never throw", () => {
+  const big = 1_800_000, start = performance.now();
+  for (const raw of ["", "\n", "no field at all\nsecond line", ":::", "Content-Type: multipart/mixed\n\nno boundary", "Content-Type: multipart/mixed; boundary=\"\"\n\n----\n\nx", "Content-Type: text/html\n\n<<<<",
+    `Subject: ${"=?".repeat(5000)}\n\nx`, `From: ${"(".repeat(9000)}\n\nx`, `Subject: x\n${" y\n".repeat(50_000)}\n\nx`,
+    `Content-Type: text/html\n\n${"<a href=".repeat(big / 8)}`, `Content-Type: text/html\n\n${"<style>".repeat(big / 7)}`, `Content-Type: text/html\n\n${"<!--".repeat(big / 4)}`, `Content-Type: text/html\n\n${"<p>".repeat(big / 3)}`,
+    `Content-Type: multipart/mixed; boundary=b\n\n${"--b\n".repeat(big / 4)}`, `Content-Type: text/plain\n\n${" ".repeat(big)}x`, `Content-Type: text/plain\n\n${"http://".repeat(big / 7)}`, `Content-Type: text/plain\n\n${"https://urldefense.com/v3/__".repeat(big / 28)}`, `Content-Type: text/html\n\n${"<a href=https://a.b/c>".repeat(big / 22)}`, `Content-Type: text/html\n\n${"<td>".repeat(big / 4)}`, `X: ${"\r".repeat(big)}`,
+    `Content-Transfer-Encoding: quoted-printable\n\n${"= ".repeat(big / 2)}`]) {
+    const m = readMail(raw);
+    storyText(m.text);
+    for (const f of m.fields) readable(f.value);
+    assert.ok(m.text.length <= TEXT_MAX);
+    asksToConfirm({ subject: "x", text: m.text });
+  }
+  assert.equal(body("no field at all\nsecond line"), "no field at all\nsecond line");
+  assert.equal(body("Content-Type: multipart/mixed\n\nno boundary"), "no boundary");
+  let deep = part("text/plain", "bottom");
+  for (let i = 0; i < DEPTH_MAX + 5; i++) deep = multi("mixed", [deep], `d${i}x`);
+  assert.equal(typeof body(deep), "string");
+  assert.ok(body(multi("mixed", Array(PARTS_MAX + 50).fill(part("text/plain", "p")))).split("p").length <= PARTS_MAX + 1);
+  assert.ok(performance.now() - start < 20_000, "linear");
+});
+
+test("a list's own sentences and links leave the text, and the story stays", () => {
+  const text = "The closure ends at noon.\n\nSee https://www.example.org/n/1 and https://lists.example.org/confirm/abc.\n\n####\n\nTo unsubscribe from the TST-L list:\nhttps://lists.example.org/list?SUBED1=TST-L&A=1\n<mailto:tst-l-unsubscribe-request@lists.example.org>\n####\n";
+  const out = storyText(text);
+  assert.match(out, /^The closure ends at noon\.\n\nSee https:\/\/www\.example\.org\/n\/1 and/);
+  assert.doesNotMatch(out, /unsubscribe|SUBED1|confirm|#/);
+  assert.equal(storyText("Prices rose. Click here to unsubscribe. More tomorrow."), "Prices rose. More tomorrow.");
+  assert.equal(storyText("Opt-out customers must update settings by June."), "Opt-out customers must update settings by June.");
+  for (const l of ["unsub%73cribe?u=1", "a?OK=1", "a?x=1&token=abc", "verify/2", "confirm/abc", "confirm-subscription?u=1", "activate", "email-preferences.php", "subscribe", "opt-out", "a?action=unsubscribe", "a?SUBED1=x", "mailman/options/tst/me"])
+    assert.ok(actsForReader(`https://x.example.org/${l}`), l);
+  for (const l of ["bulletins/closure-7?id=5", "news/service-activation-4-march", "news/line-activated", "news/verified-visitor-report", "subscription-prices-2026", "bulletins/7?ticket=8", "news/unsubsidised-ferries", "confirmed/4", "ok/news", "verification"])
+    assert.ok(!actsForReader(`https://www.example.org/${l}`), l);
+  assert.deepEqual(storyOfText("Details: https://www.example.org/news/service-activation-4-march\nAll news: https://www.example.org/news", WWW).links, ["https://www.example.org/news/service-activation-4-march", "https://www.example.org/news"]);
+});
+
+test("the title: no list name and no Re:, but a word about the notice stays", () => {
+  const t = (s, text = "") => titleOf(s, text);
+  assert.equal(t("[TST-L] Re: FW: [TST-L] Crane open"), "Crane open");
+  assert.equal(t("[TST-L] [UPDATED] Crane open"), "[UPDATED] Crane open");
+  assert.equal(t("[TST-L] [Traffic Alert] North zone"), "[Traffic Alert] North zone", "a second, other bracket is the sender's");
+  assert.equal(t("[TST-L]"), "[TST-L]");
+  assert.equal(t("Re:Fwd: x"), "x");
+  assert.equal(t("Results: 5"), "Results: 5");
+  assert.equal(t("", "First line\nsecond"), "First line");
+  assert.equal(t("", ""), "(no subject)");
+  assert.equal(t("x".repeat(400)).length, 300);
+});
+
+test("the date: UTC, never later than the arrival nor many days older, and the arrival when there is none", () => {
+  const now = new Date(NOW).toISOString(), p = (d) => publishedOf(d, NOW);
+  assert.equal(p("Wed, 4 Mar 2026 08:30:00 -0600 (CST)"), "2026-03-04T14:30:00.000Z");
+  assert.equal(p("4 Mar 2026 08:30 GMT"), "2026-03-04T08:30:00.000Z");
+  assert.equal(p("Wed, 4 Mar 2026 08:30:00"), "2026-03-04T08:30:00.000Z");
+  assert.equal(p("Fri, 27 Feb 2026 16:00:00 +0000"), "2026-02-27T16:00:00.000Z", "days on the way");
+  for (const d of ["Thu, 1 Jan 1970 00:00:00 +0000", "Fri, 27 Feb 2026 14:00:00 +0000", "", "yesterday", "garbage 1", "99 Foo 2026 10:00:00 +0000", "Thu, 5 Mar 2026 08:30:00 -0600"]) assert.equal(p(d), now, d);
+});
+
+test("a list's link that acts goes, whatever its address: by its label, by its sentence, by the line before it", () => {
+  const u = "https://www.example.org/u/8fa31c", clean = (text) => storyOfText(text, WWW);
+  for (const text of [`The crane is open.\n\nTo unsubscribe, click here:\n${u}`, `The crane is open.\n\nUnsubscribe\n\n<${u}>`, `The crane is open.\nIf you no longer wish to receive these, click ${u}`, `The crane is open.\nTo stop receiving these messages click here:\n${u}`,
+    htmlText(`<p>The crane is open.</p><a href="${u}">Unsubscribe</a>`), htmlText(`<p>The crane is open.</p><a href="${u}">Manage your preferences</a> <a href="${u}">Confirm my subscription</a>`),
+    htmlText(`<p>The crane is open.</p><p>To unsubscribe, <a href="${u}">click here</a>.</p>`), htmlText(`<p>The crane is open.</p><p>To unsubscribe:</p><p><a href="${u}">click here</a></p>`)])
+    assert.deepEqual(clean(text), { text: "The crane is open.", links: [] }, text);
+  assert.deepEqual(clean(htmlText(`<p><a href="${u}">Read the report</a> <a href="${u}2">Unsubscribe</a> <a href="${u}3">Confirm my subscription</a></p>`)), { text: "Read the report", links: [u] }, "side by side");
+  // On another website than the rule's it goes in any case: there it may be a counter of the list.
+  const other = clean("Details at https://click.example.net/x/abc and https://www.example.org/n/1\nmore");
+  assert.deepEqual(other, { text: "Details at and https://www.example.org/n/1\nmore", links: ["https://www.example.org/n/1"] });
+  assert.equal(clean("The island will stop receiving ferries on 5 March.").text, "The island will stop receiving ferries on 5 March.");
+  assert.deepEqual(clean(htmlText(`<p><a href="${u}">Read the report</a> | <a href="${u}2">Unsubscribe</a></p>`)).links, [u]);
+});
+
+test("the story stays when it shares a line with the list's words", () => {
+  const story = "Crane TST stopped at 10:00 and stays closed until Friday", u = "https://lists.example.org/u/1";
+  assert.equal(storyText(htmlText(`<table><tr><td>${story}</td><td><a href="${u}">Unsubscribe</a></td></tr></table>`)), story);
+  assert.equal(storyText(htmlText(`<table><tr><td>${story}</td><td>Unsubscribe here</td></tr></table>`)), story);
+  assert.equal(storyText(`${story}, says the port authority Unsubscribe ${u}\nTST Port, Harbor Street`), `${story}, says the port authority\nTST Port, Harbor Street`);
+  assert.equal(storyText(`Crane open Unsubscribe ${u}`), "Crane open Unsubscribe", "nothing else left: the text without its links");
+});
+
+test("the address the mail came to is in no text, title or link", () => {
+  for (const text of [`The crane is open.\nThis email was sent to ${LIST} by TST.`, "The crane is open.\nYou're receiving this email because you joined the list."]) assert.equal(storyText(text), "The crane is open.");
+  assert.equal(storyText(`Dear ${LIST.toUpperCase()}, the crane is open. Reader: tst-list=mail.example.com`), "Dear , the crane is open. Reader:");
+  assert.deepEqual(storyOfText("See https://www.example.org/n/1?r=tst-list%40mail.example.com now", WWW), { text: "See now", links: [] });
+});
+
+test("a link that a mail filter wrapped is read as what it was", () => {
+  assert.deepEqual(storyOfText("The report: https://urldefense.com/v3/__https://www.example.org/reports/7__;!!AbC!xyz$ is out", WWW), { text: "The report: https://www.example.org/reports/7 is out", links: ["https://www.example.org/reports/7"] });
+  assert.equal(linkless("a https://x.example.org b"), "a   b");
+});
+
+test("a mail about the subscription itself, and real notices that look a little like it", () => {
+  const asks = (subject, text) => asksToConfirm({ subject, text }), token = "3f2a9bd0c1e24f5a6b7c8d9e0f1a2b3c4d5e6f70";
+  for (const [subject, text] of [["Please confirm your subscription to TST notices", "Click below to confirm your subscription.\nhttps://lists.example.org/confirm/abc"],
+    ["Command confirmation request (AB12CD)", "Your command SUBSCRIBE TST-L needs a confirmation."],
+    ["TST alerts", "Use this code to verify your e-mail address and start your subscription. Verification code: 123456"],
+    [`confirm ${token}`, "We have received a request."], [`[TST-L] confirm ${token}`, ""],
+    ["Your request", `Mailing list subscription confirmation notice for mailing list TST-L\n\nWe have received a request for subscription of your email address, "${LIST}", to the list. To confirm that you want to be added to this mailing list, simply reply.`],
+    ["Subscription probe: TST-L - please confirm", 'You must reply to this message with "ok" to complete it.'],
+    ["Welcome to TST Notifications", htmlText('<p>Thank you for signing up. Please click the button below to activate your account and set your password.</p><a href="https://t.example.net/x">Go</a>')],
+    ["Almost done", htmlText('<p>One step to complete your sign-up.</p><a href="https://t.example.net/x1">Yes, subscribe me to this list</a>')],
+    ["Welcome to the TST-L mailing list", "You are now subscribed.\n\nYour password: abcdef"]]) assert.ok(asks(subject, text), subject);
+  const footer = "\n\n-- \nYou are subscribed to the TST-L mailing list. This is the TST-L mailing list.\nTo unsubscribe: https://lists.example.org/unsubscribe?token=1";
+  for (const [subject, text] of [["Confirmation of Survey Results for 4 March", "The results are confirmed. Read them on the site. https://www.example.org/confirmed/4"],
+    ["Verify your account address before June", "Participants must verify your account address in the portal. https://www.example.org/verify"],
+    ["Subscription fees change", "The subscription for survey data costs more."],
+    ["Action required: confirm your account contacts by June 1", "Participants must verify your account contacts before June 1 or access is suspended."],
+    ["Participant address verification deadline moved", "To complete the request, participants use the portal: https://www.example.org/verification"],
+    ["Action required: verify account administrators", "Each participant must verify its administrators."],
+    ["Email address change - please confirm", "The harbor desk has a new address. Please confirm that you have it."]]) assert.ok(!asks(subject, text + footer), subject);
+});
+
+test("a title that a copy would take for an earlier one gets its day, then its time", async () => {
+  hookJsonImports();
+  const { normTitle } = await import("../worker/src/story.js");
+  for (const t of ["[TST-L] [A] Daily “TST” Summary", "(note) Crane – 5.5% & $3", "ＴＳＴ  daily", "", "Größe"]) assert.equal(titleKey(t), normTitle(t), t);
+  const mail = (text_key, over = {}) => ({ title: "Daily TST summary", text_key, message_id: `<${text_key}>`, published: "2026-03-04T14:30:05.000Z", ...over });
+  const seen = [], add = (m) => { const title = titleAmong(m, seen); seen.unshift({ ...m, title }); return title; };
+  assert.equal(add(mail("a")), "Daily TST summary");
+  assert.equal(add(mail("a", { message_id: "<other>" })), "Daily TST summary", "the same text");
+  assert.equal(add(mail("b")), "Daily TST summary (4 Mar 2026)");
+  assert.equal(add(mail("c")), "Daily TST summary (4 Mar 2026, 14:30 UTC)");
+  assert.equal(add(mail("d")), "Daily TST summary (4 Mar 2026, 14:30:05 UTC)");
+  assert.equal(add(mail("e000000000")), "Daily TST summary (4 Mar 2026, 14:30:05 UTC, e00000)");
+  assert.equal(add(mail("b")), "Daily TST summary (4 Mar 2026)", "the same mail once more");
+  assert.equal(add(mail("a", { message_id: "<3>", published: "2026-03-05T14:30:05.000Z" })), "Daily TST summary (5 Mar 2026)", "back to the first text, after others");
+  assert.ok(titleAmong(mail("z", { title: "x".repeat(300) }), [mail("y", { title: "x".repeat(300) })]).length <= 300);
+});
+
+test("the address: the notice's own, else the first good link, else the rule's page with a mark of the mail", async () => {
+  const rule = readRules(rulesText()).rules.get(LIST);
+  const story = (subject, links = [], over = {}) => storyOf({ more: "", fields: Object.entries({ subject, "message-id": "<1@x>", ...over }).map(([name, value]) => ({ name, value })), text: `Text\n${links.join("\n")}` }, rule, NOW);
+  assert.equal((await story("Bulletin 2026-117 posted", ["https://www.example.org/other"])).url, "https://www.example.org/bulletins/2026-117");
+  const poor = ["http://www.example.org/plain", "https://www.example.org/", "https://www.example.org", "https://www.example.org/#top", "https://evil.example.net/a", "https://www.example.org.evil.example.net/a",
+    "https://www.example.org@evil.example.net/a", "https://www.example.org/unsubscribe?u=1", "https://www.example.org/confirm/1", "https://www.example.org:8443/a", "javascript:alert(1)"];
+  assert.equal((await story("News", [...poor, "https://www.example.org/a?id=1", "https://www.example.org/b"])).url, "https://www.example.org/a?id=1");
+  const bare = await story("News", poor);
+  assert.match(bare.url, /^https:\/\/www\.example\.org\/lists#mail-[0-9a-f]{16}$/);
+  assert.equal((await story("News", poor)).url, bare.url, "the same mail, the same address");
+  assert.notEqual((await story("News", poor, { "message-id": "<2@x>" })).url, bare.url);
+  assert.notEqual((await story("Other news", poor)).url, bare.url, "a message id used twice");
+});
+
+test("of two versions of one text the plain one is the story, and a link that only the HTML has still counts", async () => {
+  const rule = readRules(rulesText()).rules.get(LIST), mail = readMail(multi("alternative", [part("text/plain", "Plain story, long enough."), part("text/html", '<p>Plain story, long enough. <a href="https://www.example.org/r/7">Read</a></p>')]));
+  const { url, body } = await storyOf(mail, rule, NOW);
+  assert.deepEqual([url, body], ["https://www.example.org/r/7", "Plain story, long enough."]);
+});
+
+test("mail that came back and answers by a machine are no stories; a list's own automatic mail is", async () => {
+  const rule = readRules(rulesText()).rules.get(LIST), of = async (fields) => (await storyOf({ fields: Object.entries({ subject: "TST news", ...fields }).map(([name, value]) => ({ name, value })), text: "x", more: "" }, rule, NOW)).reason;
+  for (const f of [{ "content-type": 'multipart/report; report-type=delivery-status; boundary="b"' }, { "auto-submitted": "auto-replied" }, { from: "Mail System <MAILER-DAEMON@lists.example.org>" }]) assert.equal(await of(f), "bounce", JSON.stringify(f));
+  assert.equal(await of({ "auto-submitted": "auto-generated", from: "a@lists.example.org" }), undefined);
+});

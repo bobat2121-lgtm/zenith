@@ -1,0 +1,80 @@
+// An e-mail list in a private copy: a row of sources.json becomes a subscription and a source of the build, never a row of the pool,
+// and mails that zenith-mail files under its key come through the real feed and ingest into the grader's queue. Made up.
+import test, { after } from "node:test";
+import assert from "node:assert/strict";
+import { join } from "node:path";
+import { readFileSync } from "node:fs";
+import { buildSources, writeSources } from "../scripts/copy/gen-sources.mjs";
+import { sourceKey } from "../scripts/copy/source-key.mjs";
+import { FAKE_TOKENS, REPO, START, builtCopy, copyDbs, copyFolder, dropTemp, editJson, loadBuilt, varsOf } from "./helpers/copies.js";
+import { TOKENS, binding, feedEnv, quiet, subscribe, tap } from "./helpers/feed.js";
+import { DAY, MINUTE, arrive, items, mailEnv, rulesText } from "./helpers/mail.js";
+
+after(dropTemp);
+const iso = (ms) => new Date(ms).toISOString();
+const row = (over) => ({ name: "Example Port List", entity: "example_port_list", ticker: null, list: "aux", status: "public", lane: "aux_public", adapter: "mail", endpoint: "https://www.example.org/lists", config: {}, affects: [], role: null, terms: null, headline_only: true, ...over });
+const AUX = row(), COVERED = row({ name: "Testco Holdings, Inc.", entity: "testco", ticker: "TST", list: "covered", lane: "covered_release", endpoint: "https://www.example.org/lists/testco" });
+const rowsOf = () => JSON.parse(readFileSync(join(REPO, "test", "fixtures", "copies", "a00", "sources.json"), "utf8")).rows;
+const built = (rows) => buildSources({ copy: "a00", rows, start: START });
+
+test("a row with adapter mail: a subscription, a catalog entry and closed pages, and no row for the pool", () => {
+  const without = built(rowsOf()), b = built([...rowsOf(), AUX, COVERED]), keys = [AUX, COVERED].map(sourceKey);
+  assert.deepEqual(b.poolRows, without.poolRows);
+  for (const key of keys) {
+    assert.match(key, /^src_[0-9a-f]{12}$/);
+    assert.equal(b.subscriptions.filter((s) => s.source_key === key && s.status === "active").length, 1);
+  }
+  assert.ok(b.catalog["aux-sources.json"].sources[keys[0]]);
+  assert.equal(b.catalog["covered.json"].sources[keys[1]], "TST");
+  assert.deepEqual([b.noOpen.sources, b.catalog["source-places.json"].mailed], [[...keys].sort(), [...keys].sort()]);
+  assert.ok(!("mailed" in without.catalog["source-places.json"]));
+  assert.notEqual(sourceKey({ ...AUX, adapter: "rss" }), keys[0], "a source the pool reads at that address is another one");
+  assert.throws(() => built([...rowsOf(), row({ headline_only: undefined })]), /comes by e-mail, so it needs headline_only: true/);
+  assert.throws(() => built([...rowsOf(), row({ config: { minItems: 1 } })]), /config must be empty/);
+});
+
+test("gen-sources counts it and says that zenith-mail must know it", () => {
+  const folder = copyFolder("a00", { sources: false }), lines = [];
+  writeSources({ copy: "a00", folder, config: {}, sources: [...rowsOf(), AUX] }, { log: (l) => lines.push(l) }, { start: START });
+  assert.deepEqual([lines[0], lines[2]], ["a00: 12 sources for 2 covered names (12 new, 0 no longer listed)", "a00: 1 of them comes by e-mail: zenith-mail's rules must name its key"]);
+});
+
+test("mails of one list under one subject all reach the grader, and the copy does not wait for a poll of the list", async () => {
+  const keys = [AUX, COVERED].map(sourceKey);
+  const b = await builtCopy("a00", { edit: (dir) => editJson(join(dir, "sources.json"), (s) => { s.rows.push(AUX, COVERED); }) });
+  const { worker, imp } = await loadBuilt(b.dir), feed = feedEnv(), dbs = copyDbs("a00"), now = Date.now();
+  const env = { ...varsOf(b.dir), ...FAKE_TOKENS, ...dbs, FEED: binding(feed, "a00"), FEED_TOKEN: TOKENS.a00 };
+  const old = { start_at: iso(now - 20 * DAY), subscribed_at: iso(now - 6 * DAY) };
+  subscribe(feed, "a00", keys[0], old);
+  subscribe(feed, "a00", keys[1], { ...old, lane: "covered_release" });
+  const mail = mailEnv({ POOL: tap(feed.POOL) });
+  for (const key of keys) {
+    mail.MAIL_RULES = rulesText({ routes: [{ source_key: key }] });
+    for (const day of [3, 2, 1]) {
+      const at = now - day * DAY, r = await arrive(mail, { head: { Subject: "Daily TST harbor summary", Date: new Date(at).toUTCString() }, body: `Ships on day ${day}: ${day * 7}. https://www.example.org/daily` }, { now: at });
+      assert.equal(r.state, "filed");
+    }
+  }
+  assert.equal(items(mail).length, 6);
+  const waits = [], real = globalThis.fetch;
+  globalThis.fetch = async () => new Response("", { status: 404 });
+  try {
+    await quiet(async () => {
+      await worker.scheduled({ cron: "* * * * *", scheduledTime: Math.floor(now / (5 * MINUTE)) * 5 * MINUTE + Number(env.TICK_OFFSET_MIN) * MINUTE }, env, { waitUntil: (p) => waits.push(p), passThroughOnException() {} });
+      while (waits.length) await waits.shift();
+    });
+  } finally { globalThis.fetch = real; }
+  for (const [table, key] of [["aux_items", keys[0]], ["items", keys[1]]]) {
+    const rows = dbs.DB.rows(`SELECT title, state, skip_reason FROM ${table} WHERE source_key = ?`, key).map((r) => ({ ...r }));
+    assert.deepEqual([new Set(rows.map((r) => r.title)).size, rows.map((r) => r.skip_reason)], [3, [null, null, null]], JSON.stringify(rows));
+  }
+  // Nobody polls the two: neither out, nor late, nor not started, and the list says that it does not know.
+  const { readHealth } = await imp("source-health.js"), { listOf, linesOf } = await imp("outage-list.js"), { HEALTH_SQL } = await imp("ops-health.js");
+  const { out: health } = await quiet(() => readHealth(env, now));
+  assert.deepEqual([health.mailed, health.paused, keys.some((k) => health.seen.has(k) || health.notStarted.includes(k))], [2, 0, false]);
+  const list = listOf(health, now);
+  assert.deepEqual([list.mailed, list.out], [2, []]);
+  assert.match(linesOf(list).at(-1), /2 sources come by e-mail, and nothing here can tell when one stops\.$/);
+  const late = (mailed) => ({ ...dbs.NEWS.rows(HEALTH_SQL.copySources, iso(now - 60 * MINUTE), iso(now - 60 * MINUTE), JSON.stringify(mailed))[0] });
+  assert.deepEqual([late(keys), late([])], [{ n: 0, late: 0 }, { n: 1, late: 1 }]);
+});

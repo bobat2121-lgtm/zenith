@@ -8,10 +8,13 @@
 // A fault: the last good read is FAULT_H hours old and the newest try failed (or the source is not tried any more, or it needs
 // a key). A source that is read once a day and is well has no fault between two reads. A collector that stands still, is far
 // behind or cannot be read is a state of its own (lanes): nothing is known of the sources it did not try.
+// A source that comes by e-mail (source-places.json mailed, a private copy's only) is polled by nobody, so nothing here can say how it
+// is: it is counted (mailed) and never judged.
 // Read by the list of sources that are out (outage-list.js).
 import COVERED from "./covered.json";
 import AUX_SOURCES from "./aux-sources.json";
 import SITE_SOURCES from "./site-sources.json";
+import PLACES from "./source-places.json";
 import { nowIso } from "./lib.js";
 import { copyIdOf } from "./copy-id.js";
 import { sourceLabel } from "./portal-html.js";
@@ -126,8 +129,11 @@ function readers(nm, copy) {
   } };
 }
 
+const MAILED = new Set(PLACES.mailed ?? []);
+
 // -> { lanes: { <collector>: ok | empty | stopped | held | late | unreadable }, seen: Map key -> { state, kind, name, lane, ... },
-//   first, notStarted: [key] (listed, and no collector has tried it), paused: how many a copy has paused }.
+//   first, notStarted: [key] (listed, and no collector has tried it), paused: how many a copy has paused,
+//   mailed: how many come by e-mail }.
 // seen also holds one entry a collector, "~<collector>" with lane "~".
 // first: since when a source of the main collector that never had a good read is known ({ key: time }), for a caller that keeps it. Its
 // row may prove an earlier time (traceOf), so one that nobody tries any more is a fault without that help too.
@@ -135,13 +141,14 @@ export async function readHealth(env, now, first = {}) {
   const read = readers(env.NEWS, copyIdOf(env));
   const got = Object.fromEntries(await Promise.all(Object.entries(read).map(async ([lane, fn]) => [lane, await readLane(lane, fn)])));
   const seen = new Map(), asleep = new Set(), lanes = {}, kept = {}, notStarted = [];
-  let paused = 0;
+  let paused = 0, mailed = 0;
   for (const [lane, g] of Object.entries(got)) {
     const stopped = g && !g.empty && now - msOf(g.tick) > STOPPED_MIN * MIN;
     lanes[lane] = !g ? "unreadable" : g.empty ? "empty" : stopped ? "stopped" : g.held ? "held" : "ok";
     for (const r of g?.rows ?? []) {
       if (lane === "main" && !listed(r.key) && !(now - (msOf(r.last_attempt) ?? 0) < RETIRED_H * HOUR)) continue;
       if (r.asleep) { asleep.add(r.key); if (r.status !== "removed") paused++; continue; }
+      if (MAILED.has(r.key)) { asleep.add(r.key); mailed++; continue; }
       if (lane === "managed" && r.fail_count == null) notStarted.push(r.key); // no health row yet
       const known = lane !== "main" ? r.known : r.last_ok == null ? (kept[r.key] = nowIso(Math.min(msOf(first[r.key]) ?? now, traceOf(r, now)))) : null;
       seen.set(r.key, { ...judge(r, known, now), lane, name: lane === "managed" ? managedName(r.name, r.key) : mainName(r.key), known, endpoint: r.endpoint ?? null,
@@ -156,5 +163,5 @@ export async function readHealth(env, now, first = {}) {
   const names = new Map();
   for (const x of seen.values()) if (x.state === "fault") names.set(x.name, (names.get(x.name) || 0) + 1);
   for (const [key, x] of seen) if (names.get(x.name) > 1) x.name = x.lane === "managed" ? `${x.name} (second collector)` : `${x.name} (${spaced(key)})`;
-  return { lanes, seen, first: got.main ? kept : first, notStarted, paused }; // an unread collector says nothing about since when
+  return { lanes, seen, first: got.main ? kept : first, notStarted, paused, mailed }; // an unread collector says nothing about since when
 }

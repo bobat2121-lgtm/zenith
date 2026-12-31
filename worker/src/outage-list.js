@@ -85,7 +85,7 @@ const dueOf = (x) => msOf(x.next_poll_at) ?? msOf(x.last_attempt) ?? msOf(x.know
 
 // health: readHealth's answer. hosts: { key: host } of the sources a copy added by itself.
 // -> { v, as_of, complete, unreadable, trouble: [text], out: [{ line, place, sources, reason, since, keys, names }], checked, watched, unread, paused, not_started }
-export function listOf({ lanes, seen, notStarted = [], paused = 0 }, now, { places = PLACES.places ?? {}, hosts = {} } = {}) {
+export function listOf({ lanes, seen, notStarted = [], paused = 0, mailed = 0 }, now, { places = PLACES.places ?? {}, hosts = {} } = {}) {
   const rows = [...seen].filter(([, x]) => x.lane !== "~").map(([key, x]) => ({ key, ...x, place: placeOf(x.endpoint) ?? (Object.hasOwn(places, key) ? places[key] : placeOf(hosts[key])) }));
   const trouble = [];
   const behind = {}; // lane -> whether its waiting sources are told in one line
@@ -134,7 +134,7 @@ export function listOf({ lanes, seen, notStarted = [], paused = 0 }, now, { plac
   }).sort((a, b) => (b.latest ?? 0) - (a.latest ?? 0) || (a.place < b.place ? -1 : 1)).map(({ latest: _, ...o }) => o);
   const isWatched = (x) => !isOut(x) && (x.state === "between" || x.state === "fault") && !(x.idle && behind[x.lane]);
   return { v: 1, as_of: nowIso(now), complete: !trouble.length, unreadable: Object.values(lanes).includes("unreadable"), trouble, out, checked: rows.length,
-    watched: rows.filter(isWatched).length, unread: rows.filter((x) => x.state === "new").length, paused, not_started: notStarted.filter((k) => !seen.has(k)).length };
+    watched: rows.filter(isWatched).length, unread: rows.filter((x) => x.state === "new").length, paused, not_started: notStarted.filter((k) => !seen.has(k)).length, ...(mailed ? { mailed } : {}) };
 }
 
 // The closing line: what the list does not say by itself. Never "nothing is out" over a state that was not read.
@@ -142,7 +142,8 @@ function closing(l) {
   const n = l.out.reduce((t, o) => t + o.sources, 0);
   const rest = [l.watched ? `${count(l.watched, "source")} failed or missed the last read, not long enough to count as out` : "",
     l.unread ? `${count(l.unread, "source")} ${l.unread === 1 ? "waits" : "wait"} for a first read` : "",
-    l.not_started ? `${l.not_started} more on the list ${l.not_started === 1 ? "is" : "are"} not read by any collector yet` : ""].filter(Boolean);
+    l.not_started ? `${l.not_started} more on the list ${l.not_started === 1 ? "is" : "are"} not read by any collector yet` : "",
+    l.mailed ? `${count(l.mailed, "source")} ${l.mailed === 1 ? "comes" : "come"} by e-mail, and nothing here can tell when one stops` : ""].filter(Boolean);
   const all = n ? `${n} of ${count(l.checked, "source")} out.`
     : !l.complete ? (l.checked ? "No other source is known to be out, but this list is not complete." : "")
     : l.checked ? `No source is out. ${count(l.checked, "source")} checked.`

@@ -190,6 +190,7 @@ A start call (`GRADER_FIRE`) that is answered 200 says only that a session was m
 
 - A line: `example.com/newsroom - site refuses our reader (403) - out since Dec 26, 3:10am.` Sources of one website with one reason share a line. Out: the newest tries failed and there was no good read for 24 hours, or 3 failed tries in a row and none for 2 hours. One that was never read counts from its last try or its passed due time, and one that needs a key and was never read is out at once. The time is the last good read, in New York. A source that reads well and has nothing new is not out.
 - An address is shown without its query. The main Zenith reads it from the collector's `source_diagnostics` table; a private copy has its own in `worker/src/source-places.json`, which its build fills and which is empty in this repo. A source without one is listed by its name.
+- A source that comes by e-mail ("E-mail lists") is polled by nobody: it is counted in the closing line and never listed as out.
 - Shown on `/p/alerts` and `/p/outages`, read again at each look, and in `GET /v1/outages`.
 - Saved once a day: the first full tick from 17:00 New York time, summer and winter, writes `meta` `outage_list:<day>`, kept 30 days. A list whose state could not be read says so and is replaced by the ticks of the next two hours.
 - It never says that nothing is out unless it read every collector: one that cannot be read, stands still, is on hold or is far behind is the first line, and up to 10 of its sources that had already waited for more than a day are named below it.
@@ -233,7 +234,7 @@ Every script needs `--copy=<id>` and `--folder=<dir>` and has no default for eit
 | `resolve-names.mjs [--list=<file>]` | A list of names (`names.txt`, one company name or ticker a line) to `names.json`: SEC number, exchange, former names, last yearly revenue and share count, market value. It also sets `insider_buys` on the SEC rows of `sources.json`: 1 for a company worth under $2 billion or of unknown value, whose insiders' open-market purchases are then kept. Run it again each quarter for that. A name that fits no company or several is printed as unclear, never guessed (exit code 2) |
 | `add-analyst.mjs [--paused] [--from=live\|grading\|earnings] [--alarms=off] [--news-monitor=<dir>] [--apply]` | The one order for a new copy; it runs the scripts below. Without `--from`: `copy.json` with a free tick minute and all of `create.mjs --prepare` (it stops there until `sources.json` and `rubric/` are in the folder), the source pool, the first deploy, the feed, the checks until the first news is in (up to 25 minutes), the first good set, and `zenith-ops` in its own folder beside the copies', which watches the copy as `dry`. It ends with what only the owner can do, with the `secret put` commands for that Worker: two for the grader (not in a test copy) and two for the earnings routine (also in `a00`). `--from=grading`, after the first graded run: early starts on by one publish (not in a test copy), then the alarms `on` after ten clean minutes. `--from=earnings`: its earnings cards (below). `--alarms=off`: a test copy between two tests. Each finished step is a line in `steps.jsonl`, and a run that failed goes on after the last one. Once the checks have passed, changed lists go live with `publish.mjs` only |
 | `earnings-watch.mjs [--only=<ticker>] [--apply]` | The companies whose results the copy watches, from the folder's lists into the running copy: every covered company, and every other public company of `sources.json` once. A company that left the lists is switched off, and the last seven days are read again. It prints each company that has no call transcripts. `--only`: every other company stays off, for a first look at one. Run it again without it for all of them: a publish switches them on only when it changes something. It works with `EARNINGS` off |
-| `gen-sources.mjs --start=<ISO>` | `sources.json` to `out/pool-rows.json` and `out/subscriptions.json`. A row that cannot be used stops it. `adapter` is `edgar`, `rss`, `wp_json`, `html`, `json` (an official list in JSON) or `sitemap` (a website's own site map); `reader-settings.mjs` has the settings of the last two. The pool's loading script takes no site map, because the pool reads one once before it adds it: its live registry adds it, and until then `add-analyst.mjs` and `publish.mjs` stop at the pool and say so. It prints of how many sources and hosts no page is ever opened |
+| `gen-sources.mjs --start=<ISO>` | `sources.json` to `out/pool-rows.json` and `out/subscriptions.json`. A row that cannot be used stops it. `adapter` is `edgar`, `rss`, `wp_json`, `html`, `json` (an official list in JSON), `sitemap` (a website's own site map) or `mail` (an e-mail list, "E-mail lists" below: never a row of the pool); `reader-settings.mjs` has the settings of `json` and `sitemap`. The pool's loading script takes no site map, because the pool reads one once before it adds it: its live registry adds it, and until then `add-analyst.mjs` and `publish.mjs` stop at the pool and say so. It prints of how many sources and hosts no page is ever opened |
 | `build.mjs [--commit=<ref>] [--empty]` | The commit's code, the copy's catalog and rubric, to `out/build/` and `out/manifest.json` (a SHA-256 a file); `out/lists/` keeps the lists it was made from. The same commit and folder give the same manifest. It stops when a database number in `copy.json` or a sheet is another copy's, byte for byte. `--empty`: a copy with no rubric yet |
 | `create.mjs --prepare [--apply]` | From a `copy.json` that holds `copy` and `tick_offset_min`: the Worker's name, the switches a new copy starts with, two databases, the address, six tokens, the alert keys. No Worker is online yet, and the grader's environment is complete: it prints `ZENITH_API` (`origin`) and `ZENITH_COPY` (`worker`), and `GRADER_TOKEN` is in `secrets.local.json` |
 | `create.mjs [--apply]` | The same, or what is left of it, then build, migrations, seal and the first deploy, which carries every secret in a file that is deleted right after and stops when Cloudflare printed another address. After a failure, run it again |
@@ -384,6 +385,34 @@ request of either reader. The main Zenith asks it through `READER_DESK` (entrypo
 - **Deploy.** The feed first, then the main Worker's binding to its desk (The desk, above). Migration `0003_transcripts.sql` adds
   `transcript_pages`, `desk_requests` and `desk` to `zenith-feed-db`, before the feed that reads them. The feed bundles some
   files of `worker/src/`: a change in one of them is a change of the feed, which is then deployed again.
+
+### E-mail lists (`mail/`)
+
+A small private Worker, `zenith-mail`, takes in the public e-mail lists of sources whose website no program may read.
+Cloudflare Email Routing hands it each mail; it stores the mail as it came in its own database (`zenith-mail-db`, table
+`mails`) and then files it as one row of the source pool, from where `zenith-feed` hands it to the copies that follow that
+source. It has no public address, never replies, never forwards and never opens a link.
+
+- **What is filed**: only a mail to an address of the secret `MAIL_RULES` (`mail/src/rules.js` shows its form) whose sender
+  Cloudflare has proved (DMARC for the From address, or a DKIM signature) for a domain of that rule. Everything else is `kept`
+  with a `reason`: no rule or no proof of the sender, a header that can be read in two ways (`field_twice`, `broken_header`,
+  `header_too_long`), a mail that came back (`bounce`), and a mail about the subscription itself (`confirm`): read that one in `mails`
+  and open its link yourself. Nobody is told of a kept mail, so look at the reasons there after a new list is added.
+- **What the pool gets**: the text without the list's own sentences, without the address the mail came to, and with links to
+  the rule's `link_hosts` only. No link that acts for the subscriber reaches it. A copy grades one of several stories with one
+  title within 14 days, so a mail that repeats an earlier subject with another text gets its day in the title.
+- **Nothing is lost**: when its database does not take a mail, the sender is told to try again. When the pool does not, or
+  the rules are missing or wrong, the mail waits and the cron judges it again. To have a kept mail judged again after a
+  change of the rules, set its `next_at` to a time that has passed; that works for 30 days, then raw mail and text go, and the row
+  after 180. Of a mail without a rule or a proved sender only the first 50,000 characters are kept.
+- **Before it goes live**: create the database and put its id into `mail/wrangler.toml` (it holds a placeholder), apply
+  `mail/migrations`, set `MAIL_RULES`, and only then point an address at it in Email Routing.
+- **On the copies' side**: a row of `sources.json` with `"adapter": "mail"`, the list's own page as `endpoint`, `"config": {}` and
+  `"headline_only": true`. `publish.mjs` then makes it a subscription and a source of the build, and never a row of the pool, which
+  would read that page. Its key, which `MAIL_RULES` must name, is the `source_key` in the copy's `out/subscriptions.json`, the same in
+  every copy that names the same page. Nobody polls such a source: it is not in the list of sources that are out nor
+  counted as late, and nothing tells when a list falls silent. Its first mail ever comes about 10 minutes later than the
+  others (`SEED_WAIT_MS`).
 
 ### Alarms about Zenith itself (`ops/`)
 
