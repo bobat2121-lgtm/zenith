@@ -295,9 +295,9 @@ async function oneByOne(top, io, { ready, out, leftOut, record, commit, repo, as
 // The same lists can ask the pool and the feed for something else under a new version (a lane, say). A release changes neither,
 // so such a copy needs a publish. Both sides are made from the lists it runs: once by the code of the version it runs, once by
 // the new one's. What lies in out/ says nothing here, because a publish that was refused has written over it.
-async function requireSameRows(c, live, { from, rows }, codeAt) {
+async function requireSameRows(c, live, { from, rows, settings }, codeAt) {
   if (!codeAt) throw new Stop("this clone lacks the version it runs, so nothing says whether the new one reads its sources in the same way: git fetch, then run this again");
-  const asked = (build) => { const b = build({ copy: c.copy, rows, keyAccounts: keyAccountsOf(from), start: "2000-01-01T00:00:00.000Z" }); return jsonText([b.poolRows, asks(b.subscriptions)]); };
+  const asked = (build) => { const b = build({ copy: c.copy, rows, keyAccounts: keyAccountsOf(from), start: "2000-01-01T00:00:00.000Z", neverOpen: settings.never_open }); return jsonText([b.poolRows, asks(b.subscriptions)]); };
   if (asked((await codeAt(live.commit)).buildSources) === asked(buildSources)) return;
   const draft = draftIn(c, live, { from });
   throw new Stop(`this version reads the same sources in another way, so the pool and the feed must hear of it: bring it live with publish.mjs from its folder${draft ? `. That takes the lists as they lie there, and there is ${draft}: if it is not to go live too, first put back the lists it runs (packs/${basename(dirname(from))}/from)` : ""}`);
