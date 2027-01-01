@@ -69,11 +69,11 @@ test("PN-2 (gate): a coverage_program first-poll row up to 3 days old takes the 
 });
 
 test("PN-3 (ingest): a new program feed's first poll: today's item is pending, claimable and on the feed once graded; a 6-day-old one is held seed_fresh", async () => {
-  const env = setup({ ROUTE_NAMED: "on" });
+  const env = setup({ ROUTE_NAMED: "on" }), seen = iso(HOUR); // one poll has one first_seen, to the millisecond
   insertNews(env.NEWS, [
-    { source_key: KEY, seed: true, title: `${TAG} Department announces eight drone program pathways`, published: iso(2 * HOUR), first_seen: iso(HOUR) },
-    { source_key: KEY, seed: true, title: "[RCAT/PUSA/UMAC/DPRO/ONDS] Department reviews an older drone program", published: iso(6 * DAY + HOUR), first_seen: iso(HOUR) },
-    { source_key: "ssen_news", seed: true, title: "SSEN picks Synthondo Systems drones", published: iso(2 * HOUR), first_seen: iso(HOUR) },
+    { source_key: KEY, seed: true, title: `${TAG} Department announces eight drone program pathways`, published: iso(2 * HOUR), first_seen: seen },
+    { source_key: KEY, seed: true, title: "[RCAT/PUSA/UMAC/DPRO/ONDS] Department reviews an older drone program", published: iso(6 * DAY + HOUR), first_seen: seen },
+    { source_key: "ssen_news", seed: true, title: "SSEN picks Synthondo Systems drones", published: iso(2 * HOUR), first_seen: seen },
   ]);
   await ingest(env);
   const by = (re) => rows(env, "SELECT * FROM items").find((x) => re.test(x.title));
