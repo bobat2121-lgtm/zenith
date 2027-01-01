@@ -2583,6 +2583,24 @@
       "record": true,
       "coverage_program": true
     },
+    "pn_wargov_publications": {
+      "entity": "pn_wargov_publications",
+      "name": "War.gov publications",
+      "status": "program",
+      "lane": "strategic_noncompany",
+      "coverage_subject": true,
+      "affects": [
+        "RCAT",
+        "PUSA",
+        "UMAC",
+        "DPRO",
+        "ONDS",
+        "AXON",
+        "PDYN"
+      ],
+      "record": true,
+      "coverage_program": true
+    },
     "pn_wargov_releases": {
       "entity": "pn_wargov_releases",
       "name": "War.gov releases",

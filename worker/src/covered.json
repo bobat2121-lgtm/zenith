@@ -1746,6 +1746,19 @@
       ],
       "coverage_program": true
     },
+    "pn_wargov_publications": {
+      "role": "program",
+      "affects": [
+        "RCAT",
+        "PUSA",
+        "UMAC",
+        "DPRO",
+        "ONDS",
+        "AXON",
+        "PDYN"
+      ],
+      "coverage_program": true
+    },
     "avss": {
       "role": "rival",
       "affects": [

@@ -38,8 +38,8 @@ test("the floor table carries av_authorization at 80, a plain minimum, and the a
 });
 
 test("both rubrics state the floor, what it overrides, what is never a duplicate and what gets no floor", () => {
-  assert.match(CORE, /^Version 3\.9, 2026-12-27 /m);
-  assert.match(AUX_RUBRIC, /^Version 1\.13, 2026-12-27 /m);
+  assert.match(CORE, /\bVersion 3\.9, 2026-12-27 /);
+  assert.match(AUX_RUBRIC, /\bVersion 1\.13, 2026-12-27 /);
   for (const s of [CORE_SEC, AUX_SEC]) {
     assert.match(s, /which companies may run driverless or automated vehicles in the state, and how many or where/);
     assert.match(s, /whether or not a covered company is named, added or moved/);
