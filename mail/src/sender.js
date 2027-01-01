@@ -78,7 +78,8 @@ const odd = ([name, value]) => (/^[ds]$/.test(name) && !/^[\w.-]*$/.test(value))
 
 const under = (list, d) => d !== null && list.some((x) => d === x || d.endsWith(`.${x}`));
 
-// { reason: null when the mail is from a domain of the rule, auth: the verdict in short }. Accepted: DMARC passed for the From
+// { reason: null when the mail is from a domain of the rule, auth: the verdict in short, fromProved: whether the From address itself is proved,
+// by DMARC or, where its domain has none, by a signature of exactly that domain }. Accepted: DMARC passed for the From
 // address, or a DKIM signature of the domain itself, because a list server may put its own address into From. For the signature From
 // need not be read, only be there once and hold no "=", without which it writes no result into Cloudflare's field.
 // partly_signed: a signature with l= covers the start of the text only, and anybody can add to the rest.
@@ -95,5 +96,6 @@ export function checkSender({ fields, problem }, allowed, envelope = "") {
   if (own === null && !(listed && from.length === 1 && !readable(from[0].value).includes("="))) return { reason: "from_unclear", auth };
   const passed = dmarc?.word === "pass" && !more.length && (dmarc.bare || dmarc.domain === own);
   if (!(passed && under(allowed, own)) && !listed) return { reason: passed || signed.length ? "other_sender" : "not_authenticated", auth };
-  return { reason: problem ?? (ONCE.some((name) => all(name).length > 1) ? "field_twice" : tags.some(([name]) => name === "l") ? "partly_signed" : null), auth };
+  const fromProved = passed || (own !== null && dmarc?.word !== "fail" && signed.some((r) => r.domain === own));
+  return { fromProved, reason: problem ?? (ONCE.some((name) => all(name).length > 1) ? "field_twice" : tags.some(([name]) => name === "l") ? "partly_signed" : null), auth };
 }

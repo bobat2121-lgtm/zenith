@@ -77,13 +77,24 @@ test("it stops, and writes nothing, on every mistake that could lead a mail to a
   const w = world(), of = (...entries) => { w.put(entries); return w; };
   stops(of(A(), { ...B(), address: A().address }), /share one address/);
   stops(of(A(), { ...B(), page: A().page }), /share one page: each source/);
-  stops(of({ ...A(), page: `https://${VENDOR}/alerts#a` }, { ...B(), page: `https://${VENDOR}/alerts#b` }), /share one page \(what differs only behind #/);
+  stops(of({ ...A(), page: `https://${VENDOR}/alerts#a` }, { ...B(), page: `https://${VENDOR}/alerts#b` }), /share one page \(two spellings of it, or only what stands behind #/);
   stops(of({ ...A(), page: `https://${VENDOR}/a` }, { ...B(), page: `https://${VENDOR}/a/` }), /share one page \(/);
   stops(of(A(), { ...A(), address: "k7new@mail.example.com", page: `https://${VENDOR}/other` }), /TSX \(Samplex Systems\) is there twice/);
   stops(of(GRID(), { ...A(), page: "https://grid.example.org/lists/all" }), /share one page/);
+  // One page in two spellings; two routes of one list with one page.
+  for (const [a, b] of [["/alerts/%41", "/alerts/A"], ["/a?x=1&y=2", "/a?y=2&x=1"], ["/a?", "/a"], ["/a/?c=1", "/a?c=1"]]) stops(of({ ...A(), page: `https://${VENDOR}${a}` }, { ...B(), page: `https://${VENDOR}${b}` }), /share one page \(/);
+  const routes = (a, b, to = ["a99"]) => GRID({ routes: [{ match: "north", page: `https://grid.example.org/lists${a}`, copies: ["a00"] }, { match: "south", page: `https://grid.example.org/lists${b}`, copies: to }] });
+  for (const [a, b] of [["#north", "#south"], ["", ""], ["", "/"]]) stops(of(routes(a, b)), /tst-grid \(Example Grid\) has two routes with one page/);
+  stops(of(routes("#north", "#south", ["a00"])), /two routes with one page/);
+  w.put([routes("", "", ["a00"])]);
+  assert.match(w.say(), /1 rule to write/, "one page, one text, the same copies");
   stops(of({ ...A(), copies: ["a00", "a99"] }), /TSX \(Samplex Systems\) is for a99, which does not cover it/);
   stops(of({ ...A(), copies: ["a55"] }), /for a55, and there is no such copy/);
   stops(of({ ...A(), names: ["Alpha Widgets"] }), /a00 covers TSX under the name "Samplex Systems, Inc\."/);
+  // Whose sender it is.
+  for (const own_domain of ["gmail.com", "sendgrid.net", "q4inc.com", VENDOR, "sx.example.org"]) stops(of({ ...A(), check: { own_domain } }), /TSX \(Samplex Systems\): own_domain .* is not its website tsx\.example\.org/);
+  for (const check of [{ own_domain: "news.tsx.example.org" }, { own_domain: "samplex.example.com", sender: "ir@samplex.example.com" }]) { w.put([{ ...A(), check }]); assert.match(w.say(), /1 rule to write/); }
+  stops(of({ ...A(), check: { domains: [VENDOR], sender: "ir@tsx.example.org" } }), /its sender is at none of the domains of its check/);
   // What two senders have in common.
   stops(of({ ...A(), check: { own_domain: VENDOR } }, B()), /one sending domain, and it is the own_domain of one/);
   stops(of({ ...A(), check: { own_domain: "prnewswire.com" } }), /nobody's own_domain/);
@@ -94,6 +105,30 @@ test("it stops, and writes nothing, on every mistake that could lead a mail to a
   w.put([{ ...list(A(), "a.example.net"), names: ["Samplex Systems", "Orchard"] }, list(B(), "b.example.net")]);
   assert.match(w.say(), /2 rules to write/, "their own List-Ids tell them apart");
   assert.deepEqual(w.writes, []);
+});
+
+test("a name that another company's begins with stops the script, whether that company has an entry, a check or neither; a short one is pointed out", () => {
+  const other = (list, over = {}) => ({ a99: (dir) => mailRow(dir, { name: "Samplex Tools, Inc.", entity: "samplex_tools", ticker: list === "covered" ? "TSQ" : null, list, status: "public", lane: `${list === "covered" ? "covered" : "aux"}_release`, adapter: "rss", endpoint: "https://example.com/sq.xml", config: {}, affects: [], role: null, terms: null, ...over }) });
+  const short = { ...A(), names: ["Samplex"] }, two = { ...A(), names: ["Samplex Systems", "Orchard Robotics"] };
+  for (const list of ["covered", "aux"]) {
+    const w = world({ entries: [short], edit: other(list) });
+    stops(w, /"Samplex Tools, Inc\." \(a99\) begins with "Samplex" of TSX \(Samplex\)/);
+    w.put([{ ...short, check: undefined }]);
+    assert.match(w.say(), /look: "Samplex Tools, Inc\." \(a99\) begins with "Samplex"/, "nothing is filed yet, so it is only said");
+    for (const over of [{ check: { domains: [VENDOR], list_id: "tsx.example.net" } }, { check: { own_domain: "tsx.example.org" } }, { subject_without_name: true }]) { w.put([{ ...short, ...over }]); assert.match(w.say(), /1 rule to write/); }
+    w.put([A()]);
+    assert.doesNotMatch(w.say(), /look:/);
+  }
+  const w = world({ entries: [two] });
+  stops(w, /"Orchard Robotics Corp\." \(a99\) begins with "Orchard Robotics" of TSX/);
+  w.put([two, { ...B(), check: undefined }]);
+  stops(w, /begins with "Orchard Robotics" of TSX/);
+  w.put([{ ...A(), names: ["Samplex Systems", "Orc"] }, { ...B(), check: undefined, names: ["Orchard Robotics", "Orc Machines"] }]);
+  stops(w, /"Orc Machines" of TSO \(Orchard Robotics\) begins with "Orc" of TSX/);
+  w.put([two, { ...B(), check: { domains: [VENDOR], sender: `orchard@${VENDOR}` } }]);
+  assert.match(w.say(), /2 rules to write/, "its exact sender is another one");
+  w.put([short]);
+  assert.match(w.say(), /look: "Samplex" is shorter than the name it is covered under, "Samplex Systems, Inc\.": every company whose name begins so passes/);
 });
 
 test("an address is one list's for good: retired it stays in the register, and its rule goes away", () => {
@@ -181,6 +216,37 @@ test("--status: counts, reasons, names and ages; subjects only when asked; void 
     "VOID: the rule of TST (Testco Holdings): kind", "TST (Testco Holdings): nothing filed yet", "to no address of the register: nothing filed yet", "  kept, no_rule: 1, 0 min old"].join("\n"));
   assert.match(w.say("--status", "--subjects"), /mail 2, 2 days old, company_name: Hidden Subject\n      from News <alerts@vendor\.example\.net>; list none; spf=pass dkim=pass/);
   assert.equal(w.writes.length, n);
+});
+
+test("--file lets one kept mail pass, and never one whose sender does not fit; --again has one judged again by its rule", async () => {
+  const w = world(), env = { DB: w.DB, POOL: tap(w.feed.POOL) }, state = () => w.DB.rows("SELECT state, reason FROM mails ORDER BY id").map((r) => r.reason ?? r.state);
+  w.say("--apply");
+  const send = (Subject, over) => arrive(env, release(Subject, NOW, over), { to: A().address, now: NOW - 3 * MINUTE });
+  for (const s of ["Samplex Systems to Publish Weekly News", "Confirm Your Account, Samplex Systems Tells Port", "Crane Opens at Samplex Systems"]) await send(s);
+  await send("Samplex Systems Opens a Crane", { from: `other@${VENDOR}` });
+  await send("Samplex Systems Shuts a Crane");
+  assert.deepEqual(state(), ["digest", "confirm", "company_name", "company_sender", "filed"]);
+  const n = w.writes.length;
+  assert.match(w.say("--file=1"), /^mail 1 to TSX \(Samplex Systems\), kept, digest: Samplex Systems to Publish Weekly News\nit would be judged again: filed if its sender or List-Id fits\. Nothing was written \(--apply\)$/);
+  assert.equal(w.writes.length, n);
+  for (const id of [1, 2, 3]) assert.match(w.say(`--file=${id}`, "--apply"), /judged again within two minutes/);
+  for (const [argv, want] of [[["--file=4"], /mail 4 is kept for company_sender, which --file does not pass over/], [["--file=5"], /mail 5 is not kept/], [["--file=99"], /no such mail/], [["--file=x"], /number of one mail/], [["--file=1", "--again=1"], /one of the two/], [["--file=1", "--status"], /--status only reads/]]) stops(w, want, ...argv, "--apply");
+  await runTick(env, NOW + MINUTE);
+  assert.deepEqual([state(), items(env).length], [["filed", "filed", "filed", "company_sender", "filed"], 4]);
+  // Judged again for another cause, it still passes its name and not its sender.
+  w.put([{ ...A(), check: { domains: [VENDOR], sender: `other@${VENDOR}` } }, B(), BOTH()]);
+  w.say("--apply");
+  const [{ pool_url: url }] = w.DB.rows("SELECT pool_url FROM mails WHERE id = 5");
+  assert.match(w.say(`--again=${url}`, "--apply"), /^mail 5 to TSX \(Samplex Systems\), filed: Samplex Systems Shuts a Crane\n/);
+  w.say("--again=1", "--apply");
+  await runTick(env, NOW + MINUTE);
+  assert.deepEqual(state(), ["company_sender", "filed", "filed", "filed", "company_sender"]);
+  w.put([A(), B(), BOTH()]);
+  w.say("--apply");
+  await runTick(env, NOW + MINUTE);
+  assert.deepEqual(state(), ["digest", "filed", "filed", "filed", "known"], "--again takes back what --file allowed");
+  w.DB.exec("UPDATE mails SET raw = NULL");
+  stops(w, /its text is gone/, "--again=1", "--apply");
 });
 
 test("closed_site: the build stops while never_open lacks the company's website", () => {

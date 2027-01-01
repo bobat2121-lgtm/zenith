@@ -15,8 +15,9 @@
 //   prefix: "Press Release:"             what the sender puts before each subject. May be left out
 //   check: { own_domain: "alpha.example.com" }       the company's own domain sends it, and no other may; or
 //          { domains: ["vendor.example.net"], sender: "alpha@vendor.example.net", list_id: "alpha.vendor.example.net" }
-//                                        a vendor sends it: its domains, and the exact address in From, the exact List-Id, or
-//                                        both. Left out: the sender is not known yet, and every mail is kept for a look
+//                                        a vendor sends it: its domains, and the exact address in From (which has to be proved
+//                                        itself, sender.js), the exact List-Id, or both. Left out: the sender is not known yet,
+//                                        and every mail is kept for a look
 //   subject_without_name: true           the subjects never name the company. Then sender or list_id, which must be that
 //                                        company's alone, has to stand in check
 // A row that is not exactly this is void: the mails to that address are kept and judged once the row is right. Half a rule could

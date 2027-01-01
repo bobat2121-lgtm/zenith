@@ -66,7 +66,7 @@ async function places(c, words, ids) {
   const out = await look(c), get = async (path, opts) => { const r = await c.fetch(path, opts); out.push({ path, text: r.text }); };
   const both = ["search?q=reports", "archive", "archive?pipeline=aux", ...ids.map(([kind, id]) => `item?kind=${kind}&id=${id}`)];
   for (const p of [...both, "feed?limit=200&mode=latest", "feed?limit=200&include_skipped=1", "feed?limit=200&state=skipped", "aux/feed?limit=200&include_skipped=1", "aux/feed?limit=200&state=skipped", "left-out?kind=aux", "labels?run_id=r9",
-    "aux/labels?run_id=r9", "aux/recent?entity=example_kites", "recent?ticker=TST&run_id=r9", "company?ticker=TSX", "left-out?sort=triage", "left-out?sort=triage&kind=aux", "earnings?days=30"]) await get(`/v1/${p}`, { token: c.env.ADMIN_TOKEN });
+    "aux/labels?run_id=r9", "aux/recent?entity=example_kites", "recent?ticker=TST&run_id=r9", "company?ticker=TSX", "left-out?sort=triage", "left-out?sort=triage&kind=aux", "earnings?days=30", "expansion/candidates?status=rejected"]) await get(`/v1/${p}`, { token: c.env.ADMIN_TOKEN });
   for (const p of [...both, "coverage?view=latest", "coverage?band=all", "aux?view=latest", "c/TSX", "earnings", `earnings?e=${c.event ?? 1}`]) await get(`/p/${p}`, { cookie: c.cookie });
   return words.map((w) => [...new Set(out.filter((o) => o.text.includes(w)).map((o) => o.path))]);
 }
@@ -82,7 +82,9 @@ test("a graded item on each list: named on many pages before, on none after, in 
   for (const copy of COPIES) {
     const c = p[copy], db = c.dbs.DB;
     await twoTicks(c);
-    await grade(c);
+    // A company that only the wrong items name, and one that an item which stays names too.
+    const names = { zzcov: ["Delta Foundry", "Echo Mills"], zzaux: ["Delta Foundry", "Golf Kilns"], zzstay: ["Echo Mills"] };
+    await grade(c, (x) => ({ relations: (names[word(x.title)] ?? []).map((name) => ({ type: "supplier", name, evidence: x.item_id, about: `Casts parts ${word(x.title)}about` })) }));
     const [i, a] = [rowOf(c, "items", "zzcov"), rowOf(c, "aux_items", "zzaux")];
     await c.call("/v1/feedback", "APP", { item_id: i.id, label: "too_high", note: "A note zzcovnote" });
     await c.call("/v1/aux/feedback", "APP", { item_id: a.id, label: "too_high", note: "A note zzauxnote" });
@@ -104,8 +106,8 @@ test("a graded item on each list: named on many pages before, on none after, in 
     c.event = card.event_id;
     c.ids = [["coverage", i.id], ["aux", a.id]];
     const [x, y] = await places(c, ["zzcov", "zzaux"], c.ids);
-    for (const path of ["/v1/feed", "/v1/labels", "/v1/archive", "/v1/search?q=reports", "/p/archive", "/p/search?q=reports", "/v1/earnings?days=30", "/p/earnings", `/p/earnings?e=${c.event}`, "/p/brief", ...(copy === "a00" ? ["/p/c/TSX"] : []), `/p/item?kind=coverage&id=${i.id}`]) assert.ok(x.includes(path), `${path}: ${x}`);
-    for (const path of ["/v1/aux/feed", "/v1/aux/labels", "/v1/archive?pipeline=aux", "/v1/search?q=reports", "/p/archive?pipeline=aux", `/p/item?kind=aux&id=${a.id}`]) assert.ok(y.includes(path), `${path}: ${y}`);
+    for (const path of ["/v1/feed", "/v1/labels", "/v1/archive", "/v1/search?q=reports", "/p/archive", "/p/search?q=reports", "/v1/earnings?days=30", "/p/earnings", `/p/earnings?e=${c.event}`, "/p/brief", "/v1/expansion/candidates", ...(copy === "a00" ? ["/p/c/TSX"] : []), `/p/item?kind=coverage&id=${i.id}`]) assert.ok(x.includes(path), `${path}: ${x}`);
+    for (const path of ["/v1/aux/feed", "/v1/aux/labels", "/v1/archive?pipeline=aux", "/v1/search?q=reports", "/v1/expansion/candidates", "/p/archive?pipeline=aux", `/p/item?kind=aux&id=${a.id}`]) assert.ok(y.includes(path), `${path}: ${y}`);
   }
 
   // Without --apply it says where it is and changes nothing.
@@ -124,6 +126,7 @@ test("a graded item on each list: named on many pages before, on none after, in 
     const [x, y, reason, ...rest] = await places(c, ["zzcov", "zzaux", "taken_back", "zzstay", "zzkite"], c.ids);
     assert.deepEqual([x, y, reason], [[], [], []], copy);
     assert.ok(rest.every((on) => on.length > 5), "the others stay");
+    assert.deepEqual(db.rows("SELECT name, json_array_length(seen) AS n, json_array_length(evidence) AS e, about FROM expansion_candidates ORDER BY name").map((r) => ({ ...r })), [{ name: "Echo Mills", n: 1, e: 1, about: null }]);
     assert.deepEqual([(await grade(c)).filter((t) => /zzcov|zzaux/.test(t)), db.rows("SELECT id FROM push_alerts WHERE status IN ('pending', 'partial') AND item_id = ?", c.ids[0][1])], [[], []]);
     const brief = JSON.parse(db.rows("SELECT contents FROM brief_days WHERE day = '2026-01-02'")[0].contents);
     assert.deepEqual([brief.leads_digests[0].items.map((r) => r.title), brief.counterparty.map((r) => r.title), brief.industry.items, brief.competitors.below.length], [["Else"], ["Else"], [], 1], "the other pipeline's row with this address stays");
@@ -190,35 +193,39 @@ test("a rule put right after a misfiled mail, then take-back: gone from the wron
 
 test("from the register to both copies: entries that let other companies' mails in, put right, judged again, taken back", async () => {
   const p = await running(), now = Date.now(), mail = { DB: mailDb(), POOL: tap(p.feed.POOL) }, register = join(parent, "register.json"), key = Object.fromEntries([...OWN.a00, ...OWN.a99].map((r) => [r.ticker, sourceKey(r)]));
-  const say = (...entries) => {
+  const tell = (...words) => {
     const lines = [], run = wranglerOver({ "zenith-mail-db": mail.DB, "zenith-feed-db": p.feed.DB, "news-pool-db": p.feed.POOL });
-    writeFileSync(register, JSON.stringify({ entries }));
-    assert.equal(lists([`--register=${register}`, `--folder=${built.a00.folder}`, "--apply"], { log: (l) => lines.push(l), run, now: () => now - 20 * MIN }), 0);
+    assert.equal(lists([`--register=${register}`, `--folder=${built.a00.folder}`, "--apply", ...words], { log: (l) => lines.push(l), run, now: () => now - 20 * MIN }), 0);
     assert.doesNotMatch(lines.join("\n"), /missing/);
   };
+  const say = (...entries) => { writeFileSync(register, JSON.stringify({ entries })); tell(); };
   const company = (id, names, copies) => ({ id, kind: "company", names, signup_page: "https://vendor.example.net/", page: page(id), address: `k7${id.toLowerCase()}@mail.example.com`, website: site(id), link_hosts: [site(id)], fallback_url: `https://${site(id)}/news`,
     check: { domains: ["vendor.example.net"], sender: "alerts@vendor.example.net" }, copies });
   const desk = (match) => ({ id: "tst-desk", kind: "list", name: "Example Desk", signup_page: "https://www.example.org/lists", address: "k7desk@mail.example.com", from: ["lists.example.org"], link_hosts: [], fallback_url: "https://www.example.org/lists", copies: [],
     routes: [{ match, page: LIST.a00.endpoint, copies: ["a00"] }, { page: LIST.a99.endpoint, copies: ["a99"] }] });
-  // Samplex's entry lets every Samplex in, Testco's has a name of Orchard, whose own sender is not known yet, and the desk's first route takes too much.
+  // Samplex's entry lets every Samplex in, and the desk's first route takes too much. Testco's rule has a name of Orchard: the script writes no such
+  // rule, so it is one from before Orchard was covered.
   const tsx = company("TSX", ["Samplex Systems"], ["a00"]), tst = company("TST", ["Testco Holdings"], ["a00", "a99"]), tso = company("TSO", ["Orchard Robotics"], ["a99"]);
-  say({ ...tsx, names: ["Samplex Systems", "Samplex"] }, { ...tst, names: ["Testco Holdings", "Orchard"] }, { ...tso, check: undefined }, desk("planned"));
+  const first = [{ ...tsx, names: ["Samplex Systems", "Samplex"] }, { ...tso, check: undefined }, desk("planned")], wide = { ...tst, names: ["Testco Holdings", "Orchard"] };
+  assert.throws(() => say(...first, wide), /"Orchard Robotics Corp\." \(a99\) begins with "Orchard" of TST/);
+  say(...first, tst);
+  mail.DB.exec(`UPDATE rules SET rule = json_insert(rule, '$.names[#]', 'Orchard') WHERE address = '${tst.address}'`);
   const release = (Subject, to, minutes) => arrive(mail, { auth: PASS.replaceAll("lists.example.org", "vendor.example.net"), head: { From: "News <alerts@vendor.example.net>", "List-Id": null, Subject, Date: new Date(now - 20 * MIN).toUTCString() }, body: `${Subject}. More soon.` }, { to: to.address, now: now - minutes * MIN });
   const barn = "Orchard Robotics opens zzbarn and reports sales";
-  const first = [await release("Samplex Tools opens zzmill and reports sales", tsx, 15), await release(barn, tst, 15), await release("Testco Holdings opens zzport and reports sales", tst, 15),
+  const came = [await release("Samplex Tools opens zzmill and reports sales", tsx, 15), await release(barn, tst, 15), await release("Testco Holdings opens zzport and reports sales", tst, 15),
     await arrive(mail, { head: { Subject: "Unplanned stop zzstop reports", Date: new Date(now - 20 * MIN).toUTCString() } }, { to: "k7desk@mail.example.com", now: now - 15 * MIN })];
-  assert.deepEqual(first.map((m) => [m.state, m.source_key]), [["filed", key.TSX], ["filed", key.TST], ["filed", key.TST], ["filed", sourceKey(LIST.a00)]]);
+  assert.deepEqual(came.map((m) => [m.state, m.source_key]), [["filed", key.TSX], ["filed", key.TST], ["filed", key.TST], ["filed", sourceKey(LIST.a00)]]);
   const WORDS = ["zzmill", "zzbarn", "zzstop", "zzport"], on = async (c, ids = []) => (await places(c, WORDS, ids)).map((x) => x.length > 0);
   for (const c of COPIES) { await twoTicks(p[c]); await grade(p[c]); }
   assert.deepEqual([await on(p.a00), await on(p.a99)], [[true, true, true, true], [false, true, false, true]], "the wrong ones are there");
 
   // Orchard gets its check: not before Testco's entry is right. What was filed is judged again when it is told to, and Orchard's own copy comes in.
   const wrong = ["zzmill", "zzbarn", "zzstop"].map((w) => items(mail).find((r) => r.title.includes(w)));
-  assert.throws(() => say(tsx, { ...tst, names: ["Testco Holdings", "Orchard"] }, tso, desk("^planned")), /"Orchard Robotics" of TSO .* begins with "Orchard" of TST/);
+  assert.throws(() => say(tsx, wide, tso, desk("^planned")), /"Orchard Robotics" of TSO .* begins with "Orchard" of TST/);
   say(tsx, tst, tso, desk("^planned"));
   await runTick(mail, now - 12 * MIN);
   assert.deepEqual(mails(mail).map((m) => m.state), Array(4).fill("filed"), "a filed mail is not judged again by itself");
-  mail.DB.exec(`UPDATE mails SET next_at = '${iso(now - 12 * MIN)}' WHERE subject NOT LIKE '%zzport%'`);
+  for (const w of wrong) tell(`--again=${w.url}`);
   await runTick(mail, now - 11 * MIN);
   assert.deepEqual(mails(mail).map((m) => [m.state, m.reason, m.source_key]), [["kept", "company_name", null], ["kept", "company_name", null], ["filed", null, key.TST], ["filed", null, sourceKey(LIST.a99)]]);
   assert.deepEqual(await release(barn, tso, 10).then((m) => [m.state, m.source_key]), ["filed", key.TSO]);

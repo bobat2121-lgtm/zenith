@@ -56,6 +56,19 @@ test("the exact sender, and the exact List-Id, count where the rule names them",
   for (const id of [`alphabet.${VENDOR}`, `x.alpha.${VENDOR}`, `bravo.${VENDOR}`, null]) assert.equal(await at(list, mail(subject, { list: id })), "company_list", String(id));
 });
 
+test("the exact sender counts only when From itself is proved, not by any signature of the vendor", async () => {
+  const subject = "Alpha Widgets Opens a Crane", auth = (d, dmarc, from) => `mx.cloudflare.net; dkim=pass header.d=${d} header.s=s1 header.b=abc123; dmarc=${dmarc} header.from=${from} policy.dmarc=none; spf=none`;
+  const own = env({ domains: [VENDOR], sender: "ir@alpha.example.com" }), from = (address, text) => ({ ...mail(subject, { from: address }), auth: text });
+  assert.equal(await at(own, from("ir@alpha.example.com", auth(VENDOR, "fail", "alpha.example.com"))), "from_unproved");
+  assert.equal(await at(own, from("ir@alpha.example.com", auth(VENDOR, "none", "alpha.example.com"))), "from_unproved", "another domain's signature says nothing of From");
+  assert.equal(await at(own, from("ir@alpha.example.com", auth(VENDOR, "pass", "alpha.example.com"))), KEYS[ALPHA]);
+  const unnamed = env({ domains: [VENDOR], sender: "ir@alpha.example.com" }, { subject_without_name: true });
+  assert.equal(await at(unnamed, { ...mail("Third quarter", { from: "ir@alpha.example.com" }), auth: auth(VENDOR, "fail", "alpha.example.com") }), "from_unproved");
+  const e = env();
+  for (const [d, dmarc, want] of [[`bravo.${VENDOR}`, "fail", "from_unproved"], [`bravo.${VENDOR}`, "none", "from_unproved"], [VENDOR, "fail", "from_unproved"], [VENDOR, "none", KEYS[ALPHA]], [VENDOR, "pass", KEYS[ALPHA]]])
+    assert.equal(await at(e, from(`alerts@${VENDOR}`, auth(d, dmarc, VENDOR))), want, `${d} ${dmarc}`);
+});
+
 test("subjects that never name the company: filed by its exact List-Id or sender, and no rule can go without one", async () => {
   const e = env({ domains: [VENDOR], list_id: `alpha.${VENDOR}` }, { subject_without_name: true });
   assert.equal(await at(e, mail("Third Quarter Results", { list: `alpha.${VENDOR}` })), KEYS[ALPHA]);
@@ -80,6 +93,40 @@ test("a digest for several companies is kept, and one release in two versions is
   const both = `--b\nContent-Type: text/plain\n\n${wire("PORT A", "Alpha Widgets")} Plain only.\n--b\nContent-Type: text/html\n\n<p>${wire("PORT A", "<b>Alpha Widgets</b>")}</p>\n--b--\n`;
   assert.equal(await at(e, mail("Alpha Widgets Opens a Crane", { type: "multipart/alternative; boundary=b", body: both })), KEYS[ALPHA]);
   assert.equal(await at(e, mail("Alpha Widgets Gives Monthly Update on 3 New Cranes")), KEYS[ALPHA]);
+});
+
+test("two whole releases in one mail are a digest in the mark of every wire, and one release in two versions is not", async () => {
+  const e = env(), day = "March 4, 2026", marks = [(c) => `${c}--(BUSINESS WIRE)--`, (c) => `${c}, ${day} (GLOBE NEWSWIRE) -- `, (c) => `${c}, ${day} /PRNewswire/ -- `, (c) => `${c}, ${day} /CNW/ - `, (c) => `${c}, ${day} /CNW Telbec/ - `,
+    (c) => `${c} / ACCESSWIRE / ${day} / `, (c) => `${c} / ACCESS\nNewswire / March 4,\n2026 / `, (c) => `${c}--(Newsfile Corp. - ${day}) - `];
+  const one = (mark, name) => `${mark("PORT A")}${name}, a maker of made-up things in the port of TST, today said that its crane is open.`;
+  for (const mark of marks) {
+    assert.equal(await at(e, mail("Alpha Widgets Opens a Crane", { body: `${one(mark, "Alpha Widgets")}\n\n${one(mark, "Bravo Tools")}` })), "digest", mark("X"));
+    const both = `--b\nContent-Type: text/plain\n\n${one(mark, "Alpha Widgets")} Plain only.\n--b\nContent-Type: text/html\n\n<p>${one(mark, "<b>Alpha Widgets</b>")}</p>\n--b--\n`;
+    assert.equal(await at(e, mail("Alpha Widgets Opens a Crane", { type: "multipart/alternative; boundary=b", body: both })), KEYS[ALPHA], mark("X"));
+  }
+});
+
+test("a subject that counts or lists several companies is a digest's", async () => {
+  const e = env();
+  for (const s of ["Alpha Widgets, Bravo Tools: new press releases", "Alpha Widgets, Bravo Tools: 2 press releases", "Alpha Widgets, Bravo Tools and 3 others", "Alpha Widgets and 2 others published news", "Alpha Widgets | Bravo Tools | Charlie Mills",
+    "Alpha Widgets; Bravo Tools", "Alpha Widgets, Inc. (TST); Bravo Tools; Charlie Mills"]) assert.equal(await at(e, mail(s)), "digest", s);
+  for (const s of ["Alpha Widgets | Third Quarter Results", "Alpha Widgets Reports Third Quarter; Raises Outlook; Names a Chair", "Alpha Widgets Opens 3 Cranes and 2 Ports", "Alpha Widgets Press Release"]) assert.equal(await at(e, mail(s)), KEYS[ALPHA], s);
+});
+
+test("a release that speaks of confirming something is a release when sender and name fit", async () => {
+  const e = env(), subject = "Alpha Widgets Opens a Crane", footers = ["To verify your e-mail address or change alerts, log in to your account.", "You receive this because you asked us to activate your account. Unsubscribe here.",
+    "Shareholders must validate your account at the meeting.", "To stop these mails or verify your subscription visit https://vendor.example.net/x"];
+  for (const body of footers) assert.equal(await at(e, mail(subject, { body: `Short headline. ${body}` })), KEYS[ALPHA], body);
+  for (const s of ["Alpha Widgets Launches Address Verification", "Alpha Widgets Announces Account Activation", "Alpha Widgets Wins Award for E-mail Validation"]) assert.equal(await at(e, mail(s)), KEYS[ALPHA], s);
+  for (const s of ["Confirm your subscription", "Action required: verify your e-mail address", "Validate Account", "Email Alert Subscription Confirmation", "Alpha Widgets: confirm your subscription", "Alpha Widgets - Please activate your alerts", "Alpha Widgets Email Alerts Confirmation"]) assert.equal(await at(e, mail(s)), "confirm", s);
+  assert.equal(await at(e, mail("Welcome to our alerts", { body: footers[0] })), "confirm", "no release: then the text counts");
+  assert.equal(await at(e, mail("Alpha Widgets Digest", { body: footers[0] })), "digest");
+});
+
+test("a release with Fwd in front or a character nobody sees is known by its name, and no other name is", async () => {
+  const e = env(SHARED, { prefix: "News" });
+  for (const s of ["FW: Alpha Widgets Opens", "\u200bAlpha Widgets Opens", "News Alpha Widgets Opens"]) assert.equal(await at(e, mail(s)), KEYS[ALPHA], JSON.stringify(s));
+  for (const s of ["Alpha Widgets\u2212Omega Opens", "Alpha Widgets\u200bOmega Opens", "Alpha Widgets & Omega Opens", "NewsAlpha Widgets Opens"]) assert.equal(await at(e, mail(s)), "company_name", JSON.stringify(s));
 });
 
 test("a request to confirm the sign-up is known before the company is checked, from whatever proved sender, and keeps its text", async () => {
@@ -108,6 +155,18 @@ test("before the sender is known every mail is kept whole, and is judged once th
   e.DB.exec("UPDATE mails SET next_at = received_at WHERE state = 'kept'");
   await runTick(e, NOW + DAY);
   assert.deepEqual(e.DB.rows("SELECT state, reason FROM mails").map((r) => ({ ...r })), [{ state: "filed", reason: null }, { state: "kept", reason: "confirm" }]);
+});
+
+test("a wrong domain in the check cuts nothing: put right, the whole release is filed", async () => {
+  const e = env({ ...SHARED, domains: ["wrong.example.net"] }), body = `<style>${".a{color:red}".repeat(6000)}</style><p>The crane is open in TST.</p>`;
+  const row = await arrive(e, mail("Alpha Widgets Opens a Crane", { type: "text/html", body }), { to: ALPHA });
+  assert.deepEqual([row.reason, row.cut, row.raw.length > 78_000], ["other_sender", 0, true]);
+  setRule(e, JSON.stringify(rule(ALPHA, ["Alpha Widgets"], SHARED)), ALPHA);
+  e.DB.exec("UPDATE mails SET next_at = received_at");
+  await runTick(e, NOW + DAY);
+  assert.deepEqual(items(e).map((i) => i.body), ["The crane is open in TST."]);
+  const stranger = await arrive(e, { ...mail("Alpha Widgets Opens a Crane", { body: "x".repeat(80_000) }), auth: "mx.cloudflare.net; none" }, { to: ALPHA });
+  assert.deepEqual([stranger.reason, stranger.cut, stranger.raw.length], ["not_authenticated", 1, 50_000]);
 });
 
 test("a company's rule is read strictly", () => {

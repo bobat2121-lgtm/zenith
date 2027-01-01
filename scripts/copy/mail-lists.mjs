@@ -7,9 +7,15 @@
 //   ... --status [--subjects]
 //       What came in for each list: counts, reasons and ages, sign-ups that wait to be confirmed, rules that are void. --subjects
 //       adds number, subject, sender, List-Id and proof of the mails that were kept, which is what a company's check is made from.
+//   ... --file=<mail number> [--apply]
+//       One kept mail that is a release after all (digest, confirm or company_name): judged again without those three checks. Its sender
+//       or List-Id still has to fit.
+//   ... --again=<mail number or its address in the pool> [--apply]
+//       One mail judged again by its rule as it is now, also one that was filed, or let pass with --file.
 // --folder: the folder of any copy, or zenith-ops beside them. The register is one JSON file outside every repo:
 //   { "entries": [{
-//     id            whose list it is. Of a company its ticker or its SEC number (digits); of any other list a short name
+//     id            whose list it is. Of a company its ticker or its SEC number (digits); of any other list a short name. It stays for
+//                   good: a ticker can change, and then the address counts as another company's. The SEC number never does
 //     kind          "company": one company, one source. "list": a body such as a grid operator, with one or several lists
 //     signup_page   where the list is ordered
 //     address       where its mails come in, private and unguessable. One address is one entry's for good
@@ -32,6 +38,7 @@ import { dirname, join, resolve } from "node:path";
 import { beginsWith } from "../../mail/src/company.js";
 import { readRule } from "../../mail/src/rules.js";
 import { regDomain } from "../../worker/src/domain.js";
+import { normalizeName } from "../../worker/src/entity-names.js";
 import { hostClosed } from "../../worker/src/no-open.js";
 import { releaseSiteOf } from "../../worker/src/release-sites.js";
 import { COPY_RE, Stop, WRANGLER, copiesUnder, d1, folderOf, gitTreeOf, parseArgs, runScript, topOf, wranglerFor } from "./common.mjs";
@@ -51,6 +58,11 @@ const areCopies = (v) => Array.isArray(v) && v.every((c) => COPY_RE.test(c)) && 
 const keyOf = (page) => sourceKey({ adapter: "mail", endpoint: page, config: {} });
 const pick = (o, names) => Object.fromEntries(names.filter((k) => o[k] !== undefined).map((k) => [k, o[k]]));
 const under = (a, b) => a === b || a.endsWith(`.${b}`);
+// A page without what makes no other page: what stands behind "#", a "/" at the end, the order of its query and how letters are written.
+function samePage(page) {
+  const u = new URL(canonicalEndpoint({ endpoint: page })), plain = (s) => { try { return decodeURIComponent(s); } catch { return s; } };
+  return `${u.host}${plain(u.pathname).replace(/\/$/, "")}?${[...u.searchParams].map((p) => p.join("=")).sort().join("&")}`;
+}
 const many = (n, one) => `${n} ${one}${n === 1 ? "" : "s"}`;
 
 // --- The register ---------------------------------------------------------------------------------------------------
@@ -124,16 +136,27 @@ function clashes(entries, say) {
   }
   // The same company may have a retired entry, with an address that is no longer good, beside the one in use.
   const pages = new Map();
-  for (const e of entries) for (const { key, page } of sourcesOf(e)) for (const at of [key, canonicalEndpoint({ endpoint: page }).replace(/\/$/, "")]) {
-    const other = pages.get(at);
-    if (!other) pages.set(at, { e, page });
-    else if (other.e !== e && (other.e.id !== e.id || other.e.kind !== e.kind)) {
-      say(`${titleOf(e)} and ${titleOf(other.e)} share one page${page !== other.page ? " (what differs only behind # or in a / at the end is the same page)" : ""}: each source needs a page of its own`);
-      break;
+  for (const e of entries) for (const { page } of sourcesOf(e)) {
+    const other = pages.get(samePage(page));
+    if (!other) pages.set(samePage(page), { e, page });
+    else if (other.e !== e && (other.e.id !== e.id || other.e.kind !== e.kind)) say(`${titleOf(e)} and ${titleOf(other.e)} share one page${page !== other.page ? " (two spellings of it, or only what stands behind # differs)" : ""}: each source needs a page of its own`);
+  }
+  // Routes with one page are one source, so they must go to the same copies.
+  for (const e of entries.filter((x) => x.kind === "list")) {
+    const routes = new Map(), to = (r) => [...(r.copies ?? e.copies)].sort().join();
+    for (const r of e.routes) {
+      const at = samePage(r.page), other = routes.get(at) ?? r;
+      if (other.page !== r.page || to(other) !== to(r)) say(`${titleOf(e)} has two routes with one page, in two spellings or for other copies: ${r.page}`);
+      routes.set(at, other);
     }
   }
   const active = entries.filter((e) => e.kind === "company" && !e.retired && e.check);
-  for (const e of active) if (e.check.own_domain && releaseSiteOf(e.check.own_domain)) say(`${titleOf(e)}: ${e.check.own_domain} sends for many companies, so it is nobody's own_domain`);
+  for (const e of active) {
+    const { own_domain: own, domains, sender } = e.check;
+    if (own && releaseSiteOf(own)) say(`${titleOf(e)}: ${own} sends for many companies, so it is nobody's own_domain`);
+    else if (own && !sender && !under(own, e.website)) say(`${titleOf(e)}: own_domain ${own} is not its website ${e.website} nor under it. If it is the company's all the same, name its exact sender too`);
+    if (sender && !(domains ?? [own]).some((d) => under(sender.split("@")[1], d))) say(`${titleOf(e)}: its sender is at none of the domains of its check, so name that domain there`);
+  }
   active.forEach((a, i) => active.slice(i + 1).forEach((b) => {
     const both = `${titleOf(a)} and ${titleOf(b)}`, near = (x, y) => under(x, y) || under(y, x);
     const [da, db] = [a, b].map((e) => (e.check.own_domain ? [e.check.own_domain] : e.check.domains));
@@ -149,21 +172,49 @@ function clashes(entries, say) {
   }));
 }
 
+// A company's names against those of every other company in the copies' lists: where the sender does not tell them apart, a name must not
+// begin another's. Two entries with a check are left to clashes, which knows both senders. -> what is only to be looked at.
+function nameClashes(entries, copies, { say, isOf, coveredBy }) {
+  const look = new Set(), companies = entries.filter((e) => e.kind === "company" && !e.retired), all = copies.flatMap((c) => c.rows.filter((r) => typeof r?.name === "string").map((r) => ({ c, r })));
+  // The rows of an entry's company: by its id, and those of that name or, in the same copy, of that entity.
+  const mine = new Map(companies.map((e) => {
+    const own = all.filter(({ r }) => isOf(e, r)), names = new Set((own.length ? own.map(({ r }) => r.name) : [e.names[0]]).map(normalizeName)), entities = new Set(own.map(({ c, r }) => `${c.copy} ${r.entity}`));
+    return [e, new Set(all.filter(({ c, r }) => isOf(e, r) || names.has(normalizeName(r.name)) || entities.has(`${c.copy} ${r.entity}`)))];
+  }));
+  for (const e of companies) {
+    if (e.check?.list_id || e.check?.own_domain || e.subject_without_name) continue;
+    const others = companies.filter((o) => o !== e), known = others.filter((o) => e.check && o.check).map((o) => mine.get(o));
+    const names = [...all.filter((x) => !mine.get(e).has(x) && !known.some((rows) => rows.has(x))).map(({ c, r }) => ({ name: r.name, whose: `(${c.copy})` })),
+      ...others.filter((o) => !(e.check && o.check)).flatMap((o) => o.names.map((name) => ({ name, whose: `of ${titleOf(o)}` })))];
+    for (const n of e.names) {
+      for (const { name, whose } of names) if (beginsWith(name, n)) {
+        const text = `"${name}" ${whose} begins with "${n}" of ${titleOf(e)}: with the sender alone to tell them apart, ${e.id} needs its list_id, or subject_without_name when that sender is its alone`;
+        if (e.check) say(text); else look.add(text);
+      }
+      const longer = copies.map((c) => coveredBy(e, c)?.name).find((name) => name && normalizeName(name).startsWith(`${normalizeName(n)} `));
+      if (longer) look.add(`"${n}" is shorter than the name it is covered under, "${longer}": every company whose name begins so passes`);
+    }
+  }
+  return [...look];
+}
+
 // What is, against what should be. copies: [{ copy, rows, neverOpen }]. subs: the feed's subscriptions that are not removed. live: the
-// rows of the table rules. -> { lists, changed, gone, fresh }, or a Stop with everything that is wrong.
+// rows of the table rules. -> { lists, changed, gone, fresh, look }, or a Stop with everything that is wrong. look: what may be wrong.
 export function planOf({ entries, copies, subs, live }) {
   const problems = [], say = (p) => { if (!problems.includes(p)) problems.push(p); };
   clashes(entries, say);
   const of = new Map(copies.map((c) => [c.copy, c])), sources = new Map(); // key -> { e, page, copies }
   for (const e of entries) for (const s of sourcesOf(e)) if (!sources.has(s.key) || !e.retired) sources.set(s.key, { ...s, e });
 
-  const coveredBy = (e, c) => c.rows.filter((r) => r?.list === "covered" && (CIK.test(e.id) ? r.adapter === "edgar" && Number(r.config?.cik) === Number(e.id) : r.ticker === e.id))[0];
+  const isOf = (e, r) => (CIK.test(e.id) ? r?.adapter === "edgar" && Number(r.config?.cik) === Number(e.id) : r?.ticker === e.id);
+  const coveredBy = (e, c) => c.rows.find((r) => r?.list === "covered" && isOf(e, r));
   for (const e of entries) for (const id of new Set(sourcesOf(e).flatMap((s) => s.copies))) {
     const c = of.get(id), own = c && e.kind === "company" ? coveredBy(e, c) : null;
     if (!c) say(`${titleOf(e)} is for ${id}, and there is no such copy`);
     else if (e.kind === "company" && !own) say(`${titleOf(e)} is for ${id}, which does not cover it`);
     else if (own && !e.names.some((n) => beginsWith(own.name, n))) say(`${titleOf(e)}: ${id} covers ${e.id} under the name "${own.name}", which begins with none of its names: is it the same company?`);
   }
+  const look = nameClashes(entries, copies, { say, isOf, coveredBy });
   // Every copy that has a mail source, in its list or live, against the register.
   const mailKeys = new Set(sources.keys());
   for (const c of copies) for (const r of c.rows.filter((x) => x?.adapter === "mail")) {
@@ -203,7 +254,7 @@ export function planOf({ entries, copies, subs, live }) {
     }
     return { e, key, should, gets, missing, rows };
   }));
-  return { lists, changed: active.filter((e) => has.get(e.address) !== ruleOf(e)), gone: entries.filter((e) => e.retired && has.has(e.address)), fresh: active.filter((e) => !has.has(e.address)) };
+  return { lists, look, changed: active.filter((e) => has.get(e.address) !== ruleOf(e)), gone: entries.filter((e) => e.retired && has.has(e.address)), fresh: active.filter((e) => !has.has(e.address)) };
 }
 // The row of sources.json. What only the copy knows of a list that is no company's is left for the reader to fill in.
 function rowFor(e, page, own) {
@@ -222,6 +273,21 @@ export const ruleSql = ({ changed, gone }, at) => [
   ...changed.flatMap((e) => [`INSERT INTO rules (address, rule, updated_at) VALUES (${[e.address, ruleOf(e), at].map(q).join(", ")}) ON CONFLICT (address) DO UPDATE SET rule = excluded.rule, updated_at = excluded.updated_at;`,
     `UPDATE mails SET next_at = ${q(at)} WHERE rcpt = ${q(e.address)} AND state = 'kept' AND raw IS NOT NULL;`]),
   ...gone.map((e) => `DELETE FROM rules WHERE address = ${q(e.address)};`)];
+
+// One mail, looked at by the operator. file: let it pass; else its rule alone decides. Returns the lines to say.
+const PASSES = ["digest", "confirm", "company_name"];
+function judgeAgain({ file, mail, entries, read, write, at }) {
+  const byNumber = /^[1-9]\d{0,14}$/.test(mail);
+  if (!byNumber && (file || !/^https:\/\/\S+$/.test(mail))) throw new Stop(file ? "--file takes the number of one mail (--status --subjects)" : "--again takes the number of one mail, or its address in the pool");
+  const [m] = read(`SELECT id, rcpt, state, reason, subject, raw IS NULL AS empty FROM mails WHERE ${byNumber ? `id = ${mail}` : `pool_url = ${q(mail)}`} ORDER BY id LIMIT 1`);
+  if (!m) throw new Stop("there is no such mail");
+  if (m.empty) throw new Stop(`mail ${m.id} is too old: its text is gone`);
+  if (file && m.state !== "kept") throw new Stop(`mail ${m.id} is not kept, so there is nothing to let pass`);
+  if (file && !PASSES.includes(m.reason)) throw new Stop(`mail ${m.id} is kept for ${m.reason}, which --file does not pass over`);
+  const e = entries.find((x) => x.address === m.rcpt);
+  write([`UPDATE mails SET released = ${file ? 1 : 0}, next_at = ${q(at)} WHERE id = ${m.id};`]);
+  return [`mail ${m.id} to ${e ? titleOf(e) : "no address of the register"}, ${m.state}${m.reason ? `, ${m.reason}` : ""}: ${said(m.subject)}`, file ? "filed if its sender or List-Id fits" : "its rule decides, as it is now"];
+}
 
 // --- What came in ---------------------------------------------------------------------------------------------------
 const COUNTS = "SELECT rcpt, state, reason, COUNT(*) AS n, MIN(received_at) AS first, MAX(received_at) AS last FROM mails GROUP BY rcpt, state, reason ORDER BY rcpt, state, reason";
@@ -259,10 +325,12 @@ function readCopies(folder) {
 }
 
 export function main(argv, io) {
-  const args = parseArgs(argv, { values: ["register"], flags: ["status", "subjects", "apply"] }), now = io.now?.() ?? Date.now(), at = new Date(now).toISOString();
+  const args = parseArgs(argv, { values: ["register", "file", "again"], flags: ["status", "subjects", "apply"] }), now = io.now?.() ?? Date.now(), at = new Date(now).toISOString();
   if (!args.folder) throw new Stop("--folder=<dir> is required: any copy's, or zenith-ops");
   if (!args.register) throw new Stop("--register=<file> is required");
-  if (args.apply && args.status) throw new Stop("--status only reads");
+  const mail = args.file ?? args.again;
+  if (args.status && (args.apply || mail !== undefined)) throw new Stop("--status only reads");
+  if (args.file !== undefined && args.again !== undefined) throw new Stop("--file or --again, one of the two");
   if (args.subjects && !args.status) throw new Stop("--subjects goes with --status");
   const file = resolve(args.register);
   if (!existsSync(file)) throw new Stop("--register names no file that is there");
@@ -278,6 +346,14 @@ export function main(argv, io) {
       return 0;
     }
     const plan = planOf({ entries, copies: readCopies(args.folder), live, subs: d1(wrangler, FEED_DB, "SELECT copy_id, source_key, status FROM subscriptions WHERE status != 'removed'") });
+    const run = (db, sql) => { if (!sql.length) return; const f = join(dir, "out", "run.sql"); writeFileSync(f, `${sql.join("\n")}\n`); wrangler(["d1", "execute", db, "--remote", "--yes", "--file", f]); };
+    if (mail !== undefined) {
+      const [what, then] = judgeAgain({ file: args.file !== undefined, mail, entries, at, read: (sql) => d1(wrangler, MAIL_DB, sql), write: (sql) => { if (args.apply) run(MAIL_DB, sql); } });
+      io.log(what);
+      io.log(args.apply ? `judged again within two minutes: ${then}` : `it would be judged again: ${then}. Nothing was written (--apply)`);
+      return 0;
+    }
+    for (const l of plan.look) io.log(`look: ${l}`);
     for (const { e, key, should, gets, missing } of plan.lists) {
       io.log(`${titleOf(e)}: ${key}, rule ${plan.fresh.includes(e) ? "new" : plan.changed.includes(e) ? "changed" : "as it was"}${e.kind === "company" && !e.check ? ", no check yet: its mails are kept" : ""}`);
       io.log(`  should get it: ${should.join(", ") || "nobody"}; gets it: ${gets.join(", ") || "nobody"}`);
@@ -287,7 +363,6 @@ export function main(argv, io) {
     for (const e of plan.fresh) io.log(`leads the address of ${titleOf(e)} to ${WORKER}, once its rule is written: npx ${WRANGLER} email routing rules create ${regDomain(e.address.split("@")[1])} --name "${e.id}" --match-type literal --match-field to --match-value "${e.address}" --action-type worker --action-value ${WORKER}`);
     const what = `${many(plan.changed.length, "rule")} to write, ${plan.gone.length} to take away`;
     if (!args.apply) { io.log(`${what}. Nothing was written (--apply)`); return 0; }
-    const run = (db, sql) => { if (!sql.length) return; const f = join(dir, "out", "run.sql"); writeFileSync(f, `${sql.join("\n")}\n`); wrangler(["d1", "execute", db, "--remote", "--yes", "--file", f]); };
     run(POOL_DB, plan.changed.flatMap((e) => seedSql(e, at)));
     run(MAIL_DB, ruleSql(plan, at));
     io.log(`${what}: done`);

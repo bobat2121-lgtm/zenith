@@ -10,7 +10,8 @@
 // row, as every row that a copy leaves out, with the reason taken_back and that same date: the pages, the digest and the grader's
 // queue pass over skipped rows, the search and the list of left-out items read a time that it is not in, and the few places that
 // do neither pass over the reason (worker/src/lib.js notTakenBack). With it go its labels, its alerts that wait, its lines in the
-// stored morning briefs, and a results event that was made from it alone. A copy of the same story that stood behind it comes
+// stored morning briefs, a results event that was made from it alone, and its mention as the proof of a company that Zenith has no source for
+// (the company goes too while nobody has decided on it and no other item names it). A copy of the same story that stood behind it comes
 // back to the queue at once.
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -41,6 +42,7 @@ function statements(r, briefs, now) {
     const at = /^.*\]/.exec(path)?.[0]; // the row of a list that it stands in
     if (at) byDay.set(`${day} ${kind}`, [...new Set([...(byDay.get(`${day} ${kind}`) ?? []), at])]);
   }
+  const key = `'${l.pipeline}:${id}'`, sees = `EXISTS (SELECT 1 FROM json_each(seen) WHERE value = ${key})`;
   // The last of a list first, so that the others keep their places.
   const order = (a, b) => b.localeCompare(a, "en", { numeric: true });
   return [
@@ -50,6 +52,10 @@ function statements(r, briefs, now) {
     `INSERT INTO label_removals (pipeline, feedback_id, item_id, ticker, label, universe_id, removed_at) SELECT '${l.pipeline}', f.id, f.item_id, ${l.ticker}, f.label, f.universe_id, '${now}' FROM ${l.labels} f WHERE f.item_id = ${id} ON CONFLICT (pipeline, feedback_id) DO NOTHING`,
     `UPDATE push_alerts SET status = 'stale', next_at = NULL, lease = NULL WHERE item_id = ${id} AND category IN ('${l.pipeline}_foryou', '${l.pipeline}_latest') AND status IN ('pending', 'partial', 'folded')`,
     `UPDATE earnings_candidates SET status = 'not_results', title = '${GONE}', url = '', last_status = '${GONE}', updated_at = '${now}' WHERE pipeline = '${l.pipeline}' AND item_id = ${id}`,
+    `DELETE FROM expansion_candidates WHERE status = 'pending' AND ${sees} AND json_array_length(seen) = 1`,
+    // about can be this item's words, and the page then shows what the next one says.
+    `UPDATE expansion_candidates SET about = NULL, seen = (SELECT json_group_array(value) FROM json_each(seen) WHERE value <> ${key}),
+      evidence = (SELECT json_group_array(json(value)) FROM json_each(evidence) WHERE NOT (json_extract(value, '$.kind') IS '${l.pipeline}' AND json_extract(value, '$.item_id') IS ${id})) WHERE ${sees}`,
     // Another name for its period, so that the company's real results make an event of their own.
     `UPDATE earnings_events SET state = 'closed', close_reason = '${GONE}', period_key = 'out-' || id, release_at = NULL, call_at = NULL, expected_date = NULL, poll_next_at = NULL, updated_at = '${now}' WHERE id IN (${eventsOf(l, id, true)})`,
     ...[...byDay].map(([at, paths]) => `UPDATE brief_days SET contents = json_remove(contents, ${paths.sort(order).map(quoted).join(", ")}) WHERE day = '${at.split(" ")[0]}' AND kind = '${at.split(" ")[1]}'`),

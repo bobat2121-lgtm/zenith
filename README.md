@@ -244,7 +244,7 @@ Every script needs `--copy=<id>` and `--folder=<dir>` and has no default for eit
 | `release-all.mjs --everyone [--commit=<ref>] [--apply]`, or `--only=<id> [--add=<a,b>] [--drop=<a,b>] [--set=<code>] [--apply]` | The one command that brings updates to the copies (below) |
 | `rollback.mjs [--to=<version>] [--apply]` | The version before the last deploy. Works without a valid build. Before it goes back to code that does not know the sources a copy added itself, it pauses them in the feed; the next tick of newer code starts them again |
 | `requests.mjs [--copy=<id>] [--done=<number> --answer=added\|already\|cannot] [--try-again] [--apply]` | The daily look at the Add news tab, for every copy beside `--folder`: what is open and since when, companies asked for, pages of covered companies that are not on the copy's list, the added sources, the sites that could not be read. `--done` closes a request for a company with a fixed sentence; `--try-again` makes the unreadable sites due after the collector learned to read more. It prints what analysts typed, so its output stays on this computer |
-| `mail-lists.mjs --register=<file> [--apply]`, or `--status [--subjects]` | The e-mail lists of all copies, from one private register to the rules of zenith-mail ("E-mail lists" below). It needs no `--copy` |
+| `mail-lists.mjs --register=<file> [--apply]`, or `--status [--subjects]`, or `--file=<mail>` or `--again=<mail>` `[--apply]` | The e-mail lists of all copies, from one private register to the rules of zenith-mail ("E-mail lists" below). It needs no `--copy` |
 | `take-back.mjs --pool-id=<n>\|--url=<address> [--apply]` | Takes one misfiled item out of every copy that got it, such as an e-mail filed under the wrong company. Put the rule or the source right first. Without `--apply` it reads the live databases and says which copies hold the item, on which list and whether it was graded. With it the item is handed to no copy any more, and in each copy it goes off every page, search, list, digest and morning brief, out of the grader's queue and the alerts that wait. An alert that a phone has, and backups, keep it. It never touches the main Zenith, and a copy must run a version that knows it: it says when one does not |
 | `who-gets-what.mjs [--out=<file>]` | Each company with the copies that get its news, by every kind of source, from the live feed. "both" stands before a company of several copies, "LOOK" before a source that a copy gets and that is not on its list. Trade press, programs, topic feeds and pages read for some words can name any company and stand apart. It only reads. The answer holds the analysts' lists: `--out` refuses a file inside a repo |
 | `backup.mjs [--apply]` | Both databases as one checked pair, in the folder's `backups/<time>/`. A database answers nobody while it is exported: at night, one copy at a time |
@@ -405,9 +405,15 @@ source. It has no public address, never replies, never forwards and never opens 
   any other request is filed as a story without its link, and its text with the link is in `mails` too.
 - **A company's own list** (`kind: "company"`) has more to pass (`mail/src/company.js`), because a vendor sends for many
   companies and anybody can type an address into another company's form. The sender must be the company's own domain alone, or a
-  vendor's domain with the exact address in From or the exact List-Id (`company_sender`, `company_list`), and the subject must
+  vendor's domain with the exact address in From or the exact List-Id (`company_sender`, `company_list`). Where the address counts,
+  From itself must be proved (`from_unproved`): the vendor's signature alone could be that of another customer. And the subject must
   begin with the company's full name, after the fixed prefix that the rule may name (`company_name`). What the text says is never a
-  proof. A digest for several is kept (`digest`), and so is every mail while the sender is not known yet (`no_check`).
+  proof. Of a sender that puts other words in front, such as "CORRECTING and REPLACING Alpha Widgets", put that whole form into
+  `names`. A digest for several is kept (`digest`), and so is every mail while the sender is not known yet (`no_check`). One digest
+  is not seen: headlines without a wire's mark under a subject that only lists names with commas, the company's own first. The
+  exact `list_id` closes that where the vendor has one.
+- **A kept mail that is a release after all** (`digest`, `confirm` or `company_name`): `mail-lists.mjs --file=<mail number> --apply`,
+  with the number from `--status --subjects`. Its sender or List-Id still has to fit.
 - **What the pool gets**: the subject as it came, but for `Re:` and `Fwd:` in front. The HTML version of the text, and below it the
   plain one when that has a word that the HTML lacks. The text comes without the words about leaving the list and their link (the rest
   of their line stays), without the address the mail came to, and with links to the rule's `link_hosts` only. No link that acts for
@@ -420,12 +426,11 @@ source. It has no public address, never replies, never forwards and never opens 
   and its title says when it was sent.
 - **Nothing is lost**: when its database does not take a mail, the sender is told to try again. When the pool does not, or the
   rule is void, the mail waits and the cron judges it again. Kept mails to an address are judged again when `mail-lists.mjs` writes
-  its rule, or when you set their `next_at` to a time that has passed; that works for 30 days, then raw mail and text go, and the row
-  after 180. Of a mail without a rule or a proved sender only the first 50,000 characters are kept.
-- **A mail that was filed under the wrong company or list**: put the entry right, `mail-lists.mjs --apply`, then set the `next_at` of
-  that mail to a time that has passed, because a filed mail is not judged again by itself (`pool_url` in `mails` is the address that
-  the copies show). A minute later it is kept, or filed under the right list. Then `take-back.mjs` takes the wrong row out of the
-  copies. When the mail was filed again, both rows have one address: name the wrong one with `--pool-id`.
+  its rule. Do that within about three weeks: after that a copy leaves the mail out as old, after 30 days raw mail and text go, and
+  the row after 180. Of a mail without a rule or a proved sender only the first 50,000 characters are kept.
+- **A mail that was filed under the wrong company or list**: put the entry right, `mail-lists.mjs --apply`, then
+  `mail-lists.mjs "--again=<its address, as a copy shows it>" --apply`, because a filed mail is not judged again by itself. Two minutes
+  later it is kept, or filed under the right list. Then `take-back.mjs` takes the wrong row out of the copies. When the mail was filed again, both rows have one address: name the wrong one with `--pool-id`.
 - **Before it goes live**: create the database and put its id into `mail/wrangler.toml` (it holds a placeholder), apply
   `mail/migrations`, write the rules (`mail-lists.mjs`), deploy, and only then point an address at it in Email Routing. Look at the `DKIM-Signature` fields of
   the first real mail (`raw` in `mails`). With an `l=` tag the signature covers only the start of the text: every such mail is kept
@@ -442,9 +447,11 @@ source. It has no public address, never replies, never forwards and never opens 
 - **The register**: one private JSON file outside every repo, with one entry for each company or list: whose it is, its page, its
   address, its sender and the copies that should get it. The head of `scripts/copy/mail-lists.mjs` has every field. Two copies that
   follow one company share one entry and one address. The script compares it with every copy's folder and with what the feed
-  delivers now, and stops, with nothing written, when two entries share an address, a key or a page, when a copy does not cover the
-  company, when a copy gets a list that the register does not give it, or when an address was another list's before. An entry that is
-  over stays, with `retired` and no copies.
+  delivers now, and stops, with nothing written, when two entries share an address, a key or a page, when two routes with one page go
+  to different copies, when a copy does not cover the company, when a copy gets a list that the register does not give it, when an
+  address was another list's before, when `own_domain` is not the company's website, or when another company in any copy's list has a
+  name that begins with one of the entry's and only the sender could tell the two apart. Lines with `look:` name what may be wrong.
+  An entry that is over stays, with `retired` and no copies.
 - **Adding a company**. `LISTS` stands for `node scripts/copy/mail-lists.mjs --register=<file> --folder=<zenith-ops>`:
   1. Write its entry without `check`, with a new unguessable address. Run `LISTS`, read what it says, then `LISTS --apply`.
   2. Run the routing command that `LISTS` printed for the new address before `--apply`. The script never does.

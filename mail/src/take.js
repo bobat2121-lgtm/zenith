@@ -26,7 +26,7 @@ export const SQL = Object.freeze({
   due: "SELECT id, next_at, tries FROM mails WHERE next_at <= ?1 AND raw IS NOT NULL ORDER BY next_at LIMIT ?2",
   claim: "UPDATE mails SET tries = tries + 1, next_at = ?3 WHERE id = ?1 AND next_at = ?2",
   rule: "SELECT rule FROM rules WHERE address = ?1",
-  one: "SELECT id, rcpt, envelope_from, received_at, raw FROM mails WHERE id = ?1",
+  one: "SELECT id, rcpt, envelope_from, received_at, raw, released FROM mails WHERE id = ?1",
   // Takes a title, unless another story has it, of whatever source (two sources can be one company's) and whatever number. Looked up
   // and taken in one statement, because two mails can come at the same moment.
   title: `UPDATE mails SET title = ?2, title_key = ?3, mark = ?4 WHERE id = ?1
@@ -92,7 +92,7 @@ async function titled(db, id, { titles, mark }) {
 }
 
 // Judges a stored mail, files it and writes down what became of it. Returns the state.
-async function settle(env, { id, rcpt, envelope_from, received_at, raw }, now) {
+async function settle(env, { id, rcpt, envelope_from, received_at, raw, released }, now) {
   const row = await env.DB.prepare(SQL.rule).bind(rcpt).first(), { rule, problem } = row ? readRule(rcpt, row.rule) : {}, mail = readMail(raw);
   const sender = checkSender(mail, rule?.from ?? [], envelope_from), received = Date.parse(received_at);
   let state = "kept", story = null, again = problem ? 1 : 0;
@@ -100,10 +100,12 @@ async function settle(env, { id, rcpt, envelope_from, received_at, raw }, now) {
   if (problem) console.error("mail rule void:", problem);
   // From somebody proved, and not the company's sender: a sign-up is often answered from another address than its news, and at first the
   // sender of the news is not known at all.
-  if (rule?.kind === "company" && reason === "other_sender") reason = confirms(mail, true) ? "confirm" : rule.from.length ? reason : "no_check";
-  const most = reason && ["no_rule", sender.reason].includes(reason) ? STRANGER_MAX : null;
+  const unknown = rule?.kind === "company" && reason === "other_sender";
+  if (unknown) reason = !released && confirms(mail) ? "confirm" : rule.from.length ? reason : "no_check";
+  // All of such a mail stays: with the check put right it can be a release.
+  const most = reason && !unknown && ["no_rule", sender.reason].includes(reason) ? STRANGER_MAX : null;
   if (!reason) {
-    story = await storyOf(mail, rule, received);
+    story = await storyOf(mail, rule, received, { fromProved: sender.fromProved, released: Boolean(released) });
     reason = story.reason ?? null;
     if (!reason) story.title = await titled(env.DB, id, story);
   }
