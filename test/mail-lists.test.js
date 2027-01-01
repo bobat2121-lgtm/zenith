@@ -84,7 +84,11 @@ test("a sign-up that waits to be confirmed is never filed by writing the check, 
   assert.deepEqual(reasons(), [...Array(5).fill("confirm"), "no_check"]);
   w.put([A()]);
   w.now = NOW + MINUTE;
+  // Kept mails of another address, however many, hide none of this one's.
+  w.DB.exec("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 600) INSERT INTO mails (received_at, rcpt, envelope_from, state, reason, raw) SELECT '2026-12-20T12:00:00.000Z', 'other@mail.example.com', '', 'kept', 'no_route', 'x' FROM n");
   const dry = w.say();
+  w.DB.exec("DELETE FROM mails WHERE rcpt = 'other@mail.example.com'");
+  assert.equal(dry.match(/^stays a sign-up for TSX \(Samplex Systems\): mail \d \(--file if it is a release\): /gm).length, 5);
   assert.deepEqual(dry.split("\n").filter((l) => l.startsWith("judged again")), ["judged again for TSX (Samplex Systems): mail 6, no_check: Samplex Systems Opens a Crane"]);
   w.say("--apply");
   await runTick(env, NOW + DAY);

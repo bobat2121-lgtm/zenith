@@ -294,7 +294,7 @@ const q = (v) => `'${String(v).replaceAll("'", "''")}'`;
 export const seedSql = (e, at) => sourcesOf(e).map(({ key }) => `INSERT OR IGNORE INTO source_seeds (key, seeded_at) VALUES (${q(key)}, COALESCE((SELECT MIN(first_seen) FROM items WHERE source_key = ${q(key)}), ${q(at)}));`);
 // A kept mail to an address whose rule changed is due at once: the first ones come before the check is written. Not a sign-up that waits
 // to be confirmed: it can come from the sender of the news and begin with the company's name, and would then be filed as its release.
-const AGAIN = "state = 'kept' AND raw IS NOT NULL AND reason IS NOT 'confirm'";
+const AGAIN = "state = 'kept' AND raw IS NOT NULL AND reason IS NOT 'confirm'", SHOWN = 200;
 export const ruleSql = ({ changed, gone }, at) => [
   ...changed.flatMap((e) => [`INSERT INTO rules (address, rule, updated_at) VALUES (${[e.address, ruleOf(e), at].map(q).join(", ")}) ON CONFLICT (address) DO UPDATE SET rule = excluded.rule, updated_at = excluded.updated_at;`,
     `UPDATE mails SET next_at = ${q(at)} WHERE rcpt = ${q(e.address)} AND ${AGAIN};`]),
@@ -388,8 +388,11 @@ export function main(argv, io) {
     }
     for (const { copy, row } of plan.lists.flatMap((l) => l.rows)) io.log(`for sources.json of ${copy}: ${JSON.stringify(row)}`);
     for (const e of plan.fresh) io.log(`leads the address of ${titleOf(e)} to ${WORKER}, once its rule is written: npx ${WRANGLER} email routing rules create ${regDomain(e.address.split("@")[1])} --name "${e.id}" --match-type literal --match-field to --match-value "${e.address}" --action-type worker --action-value ${WORKER}`);
-    const again = plan.changed.length ? d1(wrangler, MAIL_DB, `SELECT id, rcpt, reason, subject FROM mails WHERE ${AGAIN} ORDER BY id DESC LIMIT 500`) : [];
-    for (const e of plan.changed) for (const m of again.filter((x) => x.rcpt === e.address)) io.log(`judged again for ${titleOf(e)}: mail ${m.id}, ${m.reason ?? "not judged yet"}: ${said(m.subject)}`);
+    for (const e of plan.changed) {
+      const kept = d1(wrangler, MAIL_DB, `SELECT id, reason, subject FROM mails WHERE rcpt = ${q(e.address)} AND state = 'kept' AND raw IS NOT NULL ORDER BY id DESC LIMIT ${SHOWN + 1}`);
+      for (const m of kept.slice(0, SHOWN)) io.log(m.reason === "confirm" ? `stays a sign-up for ${titleOf(e)}: mail ${m.id} (--file if it is a release): ${said(m.subject)}` : `judged again for ${titleOf(e)}: mail ${m.id}, ${m.reason ?? "not judged yet"}: ${said(m.subject)}`);
+      if (kept.length > SHOWN) io.log(`more than ${SHOWN} kept mails for ${titleOf(e)}: the older ones are not named here, and are judged again too`);
+    }
     const what = `${many(plan.changed.length, "rule")} to write, ${plan.gone.length} to take away`;
     if (!args.apply) { io.log(`${what}. Nothing was written (--apply)`); return 0; }
     run(POOL_DB, plan.changed.flatMap((e) => seedSql(e, at)));
