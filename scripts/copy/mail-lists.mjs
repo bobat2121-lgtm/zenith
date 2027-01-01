@@ -204,6 +204,7 @@ function nameClashes(entries, copies, { say, isOf, coveredBy }) {
       if (short !== n && !e.names.some((m) => beginsWith(short, m))) look.add(`${titleOf(e)}: a subject that leaves out or writes otherwise what ends "${n}" is kept: add "${short}" to names`);
       if (covered.length && !covered.some((name) => beginsWith(name, n) || normalizeName(n).includes(normalizeName(name)))) look.add(`"${n}" of ${titleOf(e)} is not the name it is covered under, "${covered[0]}": whatever begins with it is filed as its release`);
     }
+    if (e.subject_without_name && e.check && !e.check.list_id) look.add(`every mail from ${e.check.sender} to the address of ${titleOf(e)} is filed, whatever company it names: right only if that sender is its alone; else it needs its list_id`);
     if (e.check?.list_id || e.check?.own_domain || e.subject_without_name) continue;
     const others = companies.filter((o) => o !== e), known = others.filter((o) => e.check && o.check).map((o) => mine.get(o));
     const names = [...all.filter((x) => !mine.get(e).has(x) && !known.some((rows) => rows.has(x))).map(({ c, r }) => ({ name: r.name, whose: `(${c.copy})` })),

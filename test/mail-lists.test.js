@@ -144,6 +144,7 @@ test("names and a prefix that keep a company's own releases, or let another's pa
   assert.equal(said({ names: ["Samplex Systems, Inc."] }), 'look: TSX (Samplex Systems, Inc.): a subject that leaves out or writes otherwise what ends "Samplex Systems, Inc." is kept: add "Samplex Systems" to names');
   for (const over of [{ names: ["Samplex Systems, Inc.", "Samplex Systems"] }, { names: ["Samplex Systems", "CORRECTING and REPLACING Samplex Systems"] }, { names: ["Samplex Systems, Inc."], check: { domains: [VENDOR], list_id: "tsx.example.net" }, subject_without_name: true }, { prefix: "Press Release:" }]) assert.equal(said(over), "");
   assert.match(said({ names: ["Samplex Systems", "Zeta Mills"] }), /^look: "Zeta Mills" of TSX \(Samplex Systems\) is not the name it is covered under, "Samplex Systems, Inc\."[^\n]*$/);
+  assert.match(said({ subject_without_name: true }), /^look: every mail from alerts@vendor\.example\.net to the address of TSX \(Samplex Systems\) is filed, whatever company it names[^\n]*$/);
   assert.match(said({ prefix: "Orchard Robotics:" }), /^look: the prefix of TSX \(Samplex Systems\) begins with another company's name, "Orchard Robotics Corp\."$/);
 });
 

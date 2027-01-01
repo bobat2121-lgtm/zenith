@@ -455,6 +455,8 @@ source. It has no public address, never replies, never forwards and never opens 
   address was another list's before, when `own_domain` is not the company's website, or when another company in any copy's list has a
   name that begins with one of the entry's and only the sender could tell the two apart. Lines with `look:` name what may be wrong,
   such as a name that is only there with its "Inc.": then a subject without it is kept.
+  `subject_without_name` is for a company whose subjects never name it: every mail of its sender to that address is then filed,
+  whatever company it names, so give such an entry its `list_id` unless that sender writes for this company alone.
   An entry that is over stays, with `retired` and no copies.
 - **Adding a company**. `LISTS` stands for `node scripts/copy/mail-lists.mjs --register=<file> --folder=<zenith-ops>`:
   1. Write its entry without `check`, with a new unguessable address. Run `LISTS`, read what it says, then `LISTS --apply`.
