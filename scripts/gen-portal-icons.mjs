@@ -1,9 +1,9 @@
 // Builds the portal's home-screen and browser-tab icons (and, through gen-portal-fonts.mjs, its self-hosted fonts) into
 // worker/src/portal-icons.generated.js from the
 // committed files in worker/assets/icons/. The app icon is Ember seen close up: a black hole that runs off the square, its
-// ring of glowing orange gas sweeping past it on off-gray. The browser tab has the same view without the square, on a clear
-// ground, drawn for each size by itself. The mark is the whole ring, on a clear ground. The module holds
-// each file as base64 with the first 8 hex of its SHA-256 (the ?v= cache key), so the output depends only on those files.
+// ring of glowing orange gas sweeping past it on off-gray, which the gas warms where it is near. The browser tab has the same
+// view without the square, on a clear ground, drawn for each size by itself. The mark is the whole ring, on a clear ground.
+// The module holds each file as base64 with the first 8 hex of its SHA-256 (the ?v= cache key), so the output depends only on those files.
 // Usage: node scripts/gen-portal-icons.mjs [--check]
 //   --check  exits 1 when the committed file differs from a fresh build.
 import { readFileSync, writeFileSync, existsSync } from "node:fs";
