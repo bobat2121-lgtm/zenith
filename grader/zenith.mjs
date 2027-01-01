@@ -8,7 +8,7 @@
 //   node grader/zenith.mjs rubric                  -> .zenith/rubric/{core.md,<TICKER>.md,peers.md,VERSION}
 //   node grader/zenith.mjs labels [days=30]        -> analyst labels (incl. too_high / too_low, with reason=<code>) that disagree with the current grade
 //   node grader/zenith.mjs recent <TICKER> [days]  -> recently graded items (duplicate / already-covered checks)
-//   node grader/zenith.mjs recent floor:<id> [days] -> the items graded with that floor, under any ticker (floor:new_challenge, floor:av_authorization)
+//   node grader/zenith.mjs recent floor:<id> [days] -> the items graded with that floor, under any ticker (floor:new_challenge, floor:av_authorization, floor:autonomy_order)
 //   node grader/zenith.mjs claim [limit=20]        -> .zenith/claim.json, prints the batch ("NOTHING WAITING" when empty)
 //   node grader/zenith.mjs submit <grades.json>    -> posts grades for the current claim (safe to resubmit)
 // Second grading of what was graded with past grades in play (the very first commands of a run; neither ever ends the run):

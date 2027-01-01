@@ -96,6 +96,9 @@ A stop condition above ends the whole run.
      An official state vehicle authorization report or list change (core.md 4.2.6; its claim prints
      a `FLOOR:` line) is never a duplicate. For a press story about one, look with
      `recent floor:av_authorization 60`.
+     For an official order for Project Agincourt or the Autonomous Warfare Command (core.md
+     4.2.7), run `recent floor:autonomy_order 60`, then `recent <TICKER> 60`: a copy is a
+     duplicate only of one graded 90 or more.
    - **Other companies:** when an item names a customer, partner, competitor or
      acquirer, look it up with `grep -i -A5 "<name>" .zenith/rubric/peers.md` (do not
      read the whole file). A peer's own news counts for a covered company only
@@ -135,6 +138,14 @@ A stop condition above ends the whole run.
      moved; add a `"<item_id>#<TICKER>"` grade for another covered company it names, unless that
      company has its own card of the same report. The claim's `ALSO GRADE:` line lists these
      grades. No Driver line is needed for them.
+     When the item is an official Department of War order, memo or directive for Project
+     Agincourt or the Autonomous Warfare Command, the Department's release on it, or the first
+     credible report of it (core.md 4.2.7), the bare grade takes `floor:autonomy_order` and scores
+     90 or more, with or without a company named and however late it was first seen; so does a
+     `"<item_id>#<TICKER>"` grade for every other ticker in `affects` whose sheet has the "DoW drone
+     program pathways" lines, whatever product line the order names (with a `NAMED:` line, only for
+     a ticker the item names). A speech, event, interview, opinion or later story about the command
+     is not an order: grade it as before.
    - **Sources:** each claimed item may carry the text of its release or filing
      (`EXCERPT (ok)`, or `EXCERPT (feed)` when it came from the company's own feed,
      `EXCERPT (pdf)` when it was read from the deck, letter or stats sheet): the lead
@@ -249,7 +260,10 @@ A stop condition above ends the whole run.
      under way is the start. An item that prints a `FLOOR:` line is an official state vehicle
      authorization report or list change (aux.md section 3): score it at least that number with
      `floor:av_authorization`, never `duplicate` and never `reason:covered_name`. For a press story
-     about one, look with `aux-recent floor:av_authorization 60`.
+     about one, look with `aux-recent floor:av_authorization 60`. For an official order for Project
+     Agincourt or the Autonomous Warfare Command (aux.md section 3, `floor:autonomy_order`, 90 or
+     more, never `stale`), look with `aux-recent floor:autonomy_order 60`: a copy is a duplicate
+     only of one graded 90 or more.
    - **Sources:** grade from the title and the excerpt. Open a URL only for a would-be
      Lead that lacks its deciding fact (aux.md section 7); do not search the web for
      auxiliary items.

@@ -26,8 +26,8 @@ const AUX_SEC = between(AUX_RUBRIC, "### New defense challenges", "## 4. Stage")
 test("the floor table carries new_challenge at 60, a plain minimum; the aux check reads the same number; the award floor is unchanged", () => {
   assert.deepEqual(FLOORS.new_challenge, { floor: 60, fixed: false, undisclosed: null });
   assert.deepEqual(FLOORS.unmanned_award, { floor: 65, fixed: false, undisclosed: null });
-  assert.deepEqual(AUX_FLOOR_IDS, ["unmanned_award", "new_challenge", "av_authorization"]);
-  assert.deepEqual({ ...AUX_FLOORS }, { unmanned_award: 65, new_challenge: 60, av_authorization: 80 });
+  assert.deepEqual(AUX_FLOOR_IDS, ["unmanned_award", "new_challenge", "av_authorization", "autonomy_order"]);
+  assert.deepEqual({ ...AUX_FLOORS }, { unmanned_award: 65, new_challenge: 60, av_authorization: 80, autonomy_order: 90 });
 });
 
 test("both rubrics state the two levels, the no-company rule, what the floor overrides and what gets none", () => {
