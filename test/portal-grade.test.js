@@ -172,12 +172,12 @@ function seed(extra = {}) {
 
 // --- Requests -----------------------------------------------------------------------------------------------
 const nonceOf = (res) => (/'nonce-([^']+)'/.exec(res.headers.get("content-security-policy") || "") || [])[1] || null;
-// The favicon line was added to every page head after these pages were recorded; it is taken out
-// before comparing, so the recording still pins every other byte (portal-static.test.js checks the line).
-const FAVICON = "\n<link rel=\"icon\" type=\"image/png\" sizes=\"32x32\" href=\"/s/icon-32.png\">";
+// The favicon lines were added to every page head after these pages were recorded; they are taken out
+// before comparing, so the recording still pins every other byte (portal-static.test.js checks the lines).
+const FAVICON = /\n<link rel="icon" type="image\/png" sizes="(\d+)x\1" href="\/s\/icon-\1\.png">/g;
 // The icon links gained a ?v=<hash> after these pages were recorded; it is taken out too.
-const ICON_V = /(\/s\/icon-(?:180|32)\.png)\?v=[0-9a-f]{8}/g;
-const normNonce = (text, nonce) => (nonce ? text.split(nonce).join("NONCE") : text).replace(ICON_V, "$1").split(FAVICON).join("");
+const ICON_V = /(\/s\/icon-\d+\.png)\?v=[0-9a-f]{8}/g;
+const normNonce = (text, nonce) => (nonce ? text.split(nonce).join("NONCE") : text).replace(ICON_V, "$1").replace(FAVICON, "");
 
 // A page through portal.js as index.js calls it, with the synthetic universe.
 async function openPage(env, path, depsOver = {}, M = W) {
