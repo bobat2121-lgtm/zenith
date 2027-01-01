@@ -227,7 +227,7 @@ A private copy is this code with another analyst's coverage: its own Worker, dat
 
 All copies' folders lie in one private folder. An analyst's folder can have any name: the scripts find every copy by the id in its `copy.json`, and stop when two folders have the same one. Beside them lies `zenith-ops/`, the alarm checker's folder, which also holds the folders of the made-up copies (`a00`, `a99`) and one `shared.local.json`, which the owner writes once: `contact_email` (the SEC asks for one with every request) and `workers_dev` (`<account>.workers.dev`, the account's part of every address). A folder one level deeper, such as `zenith-ops/closed/<id>/`, no longer counts as a copy. Because a folder can bear an analyst's name, no script prints its path: it says `a01's folder`, also in the commands it prints, where you put the real path.
 
-Every script needs `--copy=<id>` and `--folder=<dir>` and has no default for either (`release-all.mjs`: `--folder` is `zenith-ops`, and the copy is named with `--only`). Those that reach Cloudflare print their commands; `--apply` runs them.
+Every script needs `--copy=<id>` and `--folder=<dir>` and has no default for either (`release-all.mjs`: `--folder` is `zenith-ops`, and the copy is named with `--only`; `take-back.mjs` and `who-gets-what.mjs` go through all copies and take `--folder` alone). Those that reach Cloudflare print their commands; `--apply` runs them.
 
 | Script | What |
 |---|---|
@@ -240,10 +240,13 @@ Every script needs `--copy=<id>` and `--folder=<dir>` and has no default for eit
 | `create.mjs [--apply]` | The same, or what is left of it, then build, migrations, seal and the first deploy, which carries every secret in a file that is deleted right after and stops when Cloudflare printed another address. After a failure, run it again |
 | `migrate.mjs`, `seal.mjs` `[--apply]` | The build's migrations on both databases; the one row that says whose they are |
 | `deploy.mjs [--apply]` | Deploys the build and compares the live Worker with it. The commit must be on `origin/main` |
-| `publish.mjs [--add=<a,b>] [--drop=<a,b>] [--news-monitor=<dir>] [--apply]` | Brings changed lists, sheets, rules or settings live in that one copy; it runs only from inside the copy's folder. It compares them with the last good set (`packs/<time>/`: the eleven files of a build that are the analyst's, and in `from/` the lists they came from), prints every name and source that is new or gone, and stops on any that `--add` or `--drop` does not name (a ticker, a key of `sources.json`, or a name with `_` between its words). Then: the source pool (`pool.mjs`, which runs the pool's own checks from a news-monitor checkout, by default `news-monitor-repo` beside this one, and says which crowded websites are read less often), build, deploy, the feed, `smoke.mjs`'s checks for up to 8 minutes, `earnings-watch.mjs` while `EARNINGS` is on and something changed, one line in `publishes.jsonl`. A source the pool refuses stops it before the build; one on a website closed to the pool moves to `cannot-read.md`. When sources only go away, the feed drops them first. An analyst's copy waits while the feed serves the test copies only (`TEST_COPIES_ONLY`) |
+| `publish.mjs [--add=<a,b>] [--drop=<a,b>] [--news-monitor=<dir>] [--apply]` | Brings changed lists, sheets, rules or settings live in that one copy; it runs only from inside the copy's folder. It compares them with the last good set (`packs/<time>/`: the eleven files of a build that are the analyst's, and in `from/` the lists they came from), prints every name and source that is new or gone, and stops on any that `--add` or `--drop` does not name (a ticker, a key of `sources.json`, or a name with `_` between its words). Then: the source pool (`pool.mjs`, which runs the pool's own checks from a news-monitor checkout, by default `news-monitor-repo` beside this one, and says which crowded websites are read less often), build, deploy, the feed, `smoke.mjs`'s checks for up to 8 minutes, `earnings-watch.mjs` while `EARNINGS` is on and something changed, one line in `publishes.jsonl`. A source the pool refuses stops it before the build; one on a website closed to the pool moves to `cannot-read.md`. A website that the pool's operator holds stops only a new or changed source: what the pool has there already counts as unchanged, and is not read until the hold ends. When sources only go away, the feed drops them first. An analyst's copy waits while the feed serves the test copies only (`TEST_COPIES_ONLY`) |
 | `release-all.mjs --everyone [--commit=<ref>] [--apply]`, or `--only=<id> [--add=<a,b>] [--drop=<a,b>] [--set=<code>] [--apply]` | The one command that brings updates to the copies (below) |
 | `rollback.mjs [--to=<version>] [--apply]` | The version before the last deploy. Works without a valid build. Before it goes back to code that does not know the sources a copy added itself, it pauses them in the feed; the next tick of newer code starts them again |
 | `requests.mjs [--copy=<id>] [--done=<number> --answer=added\|already\|cannot] [--try-again] [--apply]` | The daily look at the Add news tab, for every copy beside `--folder`: what is open and since when, companies asked for, pages of covered companies that are not on the copy's list, the added sources, the sites that could not be read. `--done` closes a request for a company with a fixed sentence; `--try-again` makes the unreadable sites due after the collector learned to read more. It prints what analysts typed, so its output stays on this computer |
+| `mail-lists.mjs --register=<file> [--apply]`, or `--status [--subjects]`, or `--file=<mail>` or `--again=<mail>` `[--apply]` | The e-mail lists of all copies, from one private register to the rules of zenith-mail ("E-mail lists" below). It needs no `--copy` |
+| `take-back.mjs --pool-id=<n>\|--url=<address> [--apply]` | Takes one misfiled item out of every copy that got it, such as an e-mail filed under the wrong company. Put the rule or the source right first. Without `--apply` it reads the live databases and says which copies hold the item, on which list and whether it was graded. With it the item is handed to no copy any more, and in each copy it goes off every page, search, list, digest and morning brief, out of the grader's queue and the alerts that wait. An alert that a phone has, and backups, keep it. It never touches the main Zenith, and a copy must run a version that knows it: it says when one does not |
+| `who-gets-what.mjs [--out=<file>]` | Each company with the copies that get its news, by every kind of source, from the live feed. "both" stands before a company of several copies, "LOOK" before a source that a copy gets and that is not on its list. Trade press, programs, topic feeds and pages read for some words can name any company and stand apart. It only reads. The answer holds the analysts' lists: `--out` refuses a file inside a repo |
 | `backup.mjs [--apply]` | Both databases as one checked pair, in the folder's `backups/<time>/`. A database answers nobody while it is exported: at night, one copy at a time |
 | `restore.mjs --pair=<time> [--apply]` | Puts one pair back, both databases or neither, and first saves what is there now. It refuses a mixed, changed or other copy's pair, holds the copy's news while it loads, deploys the build in `out/` at the end so that no running Worker keeps what it knew of the old databases, puts the watched companies in again while `EARNINGS` is on, and goes on when run again after a failure. When only that last list failed, run `earnings-watch.mjs --apply` instead: the restore is complete, and a second one would load the old pair again |
 | `code.mjs --label=computer\|phone` | A one-time sign-in code (below). The owner runs it, never a Claude session |
@@ -393,13 +396,26 @@ Cloudflare Email Routing hands it each mail; it stores the mail, whole but with 
 table `mails`) and then files it as one row of the source pool, from where `zenith-feed` hands it to the copies that follow that
 source. It has no public address, never replies, never forwards and never opens a link.
 
-- **What is filed**: only a mail to an address of the secret `MAIL_RULES` (`mail/src/rules.js` shows its form) whose sender
-  Cloudflare has proved (DMARC for the From address, or a DKIM signature) for a domain of that rule. Everything else is `kept` with
-  a `reason`: no rule or no proof of the sender, a signature that covers only the start of the text (`partly_signed`), a header that
-  can be read in two ways (`field_twice`, `broken_header`, `header_too_long`), a mail that came back (`bounce`), and a request to
-  confirm the subscription (`confirm`): read that one in `mails` and open its link yourself. Nobody is told of a kept mail, so look
-  there after a new list is added. Only the fixed forms of list servers are told from a notice; any other request is filed as a
-  story without its link, and its text with the link is in `mails` too.
+- **What is filed**: only a mail to an address with a row in the table `rules` (`mail/src/rules.js` shows its form;
+  `mail-lists.mjs` writes it, below) whose sender Cloudflare has proved (DMARC for the From address, or a DKIM signature) for a
+  domain of that rule. Everything else is `kept` with a `reason`: no rule (`no_rule`), a void one (`bad_rule`: it stops its own
+  address only) or no proof of the sender, a signature that covers only the start of the text (`partly_signed`), a header that can be read in two ways (`field_twice`, `broken_header`, `header_too_long`), a mail that came back (`bounce`), and a request to
+  confirm the subscription (`confirm`): read that one in `mails` and open its link yourself. Nobody is told of a kept mail, so ask
+  `mail-lists.mjs --status` after a new list is added. Of a body's list only the fixed forms of list servers are told from a notice;
+  any other request is filed as a story without its link, and its text with the link is in `mails` too.
+- **A company's own list** (`kind: "company"`) has more to pass (`mail/src/company.js`), because a vendor sends for many
+  companies and anybody can type an address into another company's form. The sender must be the company's own domain alone, or a
+  vendor's domain with the exact address in From or the exact List-Id (`company_sender`, `company_list`). Where the address counts,
+  From itself must be proved (`from_unproved`): the vendor's signature alone could be that of another customer. And the subject must
+  begin with the company's full name, after the fixed prefix that the rule may name (`company_name`). What the text says is never a
+  proof. Of a sender that puts other words in front, such as "CORRECTING and REPLACING Alpha Widgets", put that whole form into
+  `names`. A digest for several is kept (`digest`), and so is every mail while the sender is not known yet (`no_check`). A digest is
+  known by its subject ("3 new alerts", "and 3 more", names divided by `;`, `|`, `/` or `•`) or by the texts of several companies
+  behind the marks of the usual wires. Any other form is not seen and is filed when the company's own name comes first, such as names
+  divided by commas or hyphens over headlines without a mark. The exact `list_id` closes that where the vendor has one. A release whose
+  subject has three parts divided by `|` is kept too: free it as below.
+- **A kept mail that is a release after all** (`digest`, `confirm` or `company_name`): `mail-lists.mjs --file=<mail number> --apply`,
+  with the number from `--status --subjects`. Its sender or List-Id still has to fit.
 - **What the pool gets**: the subject as it came, but for `Re:` and `Fwd:` in front. The HTML version of the text, and below it the
   plain one when that has a word that the HTML lacks. The text comes without the words about leaving the list and their link (the rest
   of their line stays), without the address the mail came to, and with links to the rule's `link_hosts` only. No link that acts for
@@ -410,24 +426,47 @@ source. It has no public address, never replies, never forwards and never opens 
   grades one of several stories with one address or one title within 14 days, so each address ends in a mark of its mail
   (`#mail-...`), and a title that another mail has gets its day. A mail more than five days old on arrival is dated by its arrival,
   and its title says when it was sent.
-- **Nothing is lost**: when its database does not take a mail, the sender is told to try again. When the pool does not, or the rules
-  are missing or wrong, the mail waits and the cron judges it again. To have a kept mail judged again after a change of the rules,
-  set its `next_at` to a time that has passed; that works for 30 days, then raw mail and text go, and the row after 180. Of a mail
-  without a rule or a proved sender only the first 50,000 characters are kept.
+- **Nothing is lost**: when its database does not take a mail, the sender is told to try again. When the pool does not, or the
+  rule is void, the mail waits and the cron judges it again. Kept mails to an address are judged again when `mail-lists.mjs` writes
+  its rule, and its dry run names them; a sign-up that waits to be confirmed is not. Do that within two weeks: after that a copy can
+  leave the mail out as old, after 30 days raw mail and text go, and
+  the row after 180. Of a mail without a rule or a proved sender only the first 50,000 characters are kept.
+- **A mail that was filed under the wrong company or list**: put the entry right, `mail-lists.mjs --apply`, then
+  `mail-lists.mjs "--again=<its address, as a copy shows it>" --apply`, because a filed mail is not judged again by itself. When several
+  mails have that address it lists their numbers, and wants one. Two minutes
+  later it is kept, or filed under the right list. Then `take-back.mjs` takes the wrong row out of the copies. When the mail was filed again, both rows have one address: name the wrong one with `--pool-id`.
 - **Before it goes live**: create the database and put its id into `mail/wrangler.toml` (it holds a placeholder), apply
-  `mail/migrations`, set `MAIL_RULES`, and only then point an address at it in Email Routing. Look at the `DKIM-Signature` fields of
+  `mail/migrations`, write the rules (`mail-lists.mjs`), deploy, and only then point an address at it in Email Routing. Look at the `DKIM-Signature` fields of
   the first real mail (`raw` in `mails`). With an `l=` tag the signature covers only the start of the text: every such mail is kept
   (`partly_signed`), so that list cannot be used. Its `h=` must name From, Subject, Date and Content-Type, and
   Content-Transfer-Encoding when the mail has one, else anybody can change them, and with the last two what the text reads as: do not
-  switch the list on without. Give every route a `match` on the form of the list's own subjects, not only on its List-Id, and check
+  switch the list on without. List-Id has to be in it too when a company's check rests on `list_id`. Give every route a `match` on the form of the list's own subjects, not only on its List-Id, and check
   whether the list's server answers commands sent by mail from the same signing domain: such an answer repeats a stranger's words
   and is signed as the list's own.
 - **On the copies' side**: a row of `sources.json` with `"adapter": "mail"`, the list's own page as `endpoint`, `"config": {}` and
-  `"headline_only": true`. `publish.mjs` then makes it a subscription and a source of the build, and never a row of the pool, which
-  would read that page. Its key, which `MAIL_RULES` must name, is the `source_key` in the copy's `out/subscriptions.json`, the same in
-  every copy that names the same page. Nobody polls such a source: it is not in the list of sources that are out nor
-  counted as late, and nothing tells when a list falls silent. Its first mail ever comes about 10 minutes later than the
-  others (`SEED_WAIT_MS`).
+  `"headline_only": true` or a `closed_site` (the website that must be on `never_open`, else the build stops). `publish.mjs` then
+  makes it a subscription and a source of the build, and never a row of the pool, which would read that page. The key is made from
+  the page, so it is the same in every copy that names the same page. Nobody polls such a source: it is not in the list of sources
+  that are out nor counted as late, and nothing tells when a list falls silent.
+- **The register**: one private JSON file outside every repo, with one entry for each company or list: whose it is, its page, its
+  address, its sender and the copies that should get it. The head of `scripts/copy/mail-lists.mjs` has every field. Two copies that
+  follow one company share one entry and one address. The script compares it with every copy's folder and with what the feed
+  delivers now, and stops, with nothing written, when two entries share an address, a key or a page, when two routes with one page go
+  to different copies, when a copy does not cover the company, when a copy gets a list that the register does not give it, when an
+  address was another list's before, when `own_domain` is not the company's website, or when another company in any copy's list has a
+  name that begins with one of the entry's and only the sender could tell the two apart. Lines with `look:` name what may be wrong,
+  such as a name that is only there with its "Inc.": then a subject without it is kept.
+  `subject_without_name` is for a company whose subjects never name it: every mail of its sender to that address is then filed,
+  whatever company it names, so give such an entry its `list_id` unless that sender writes for this company alone.
+  An entry that is over stays, with `retired` and no copies.
+- **Adding a company**. `LISTS` stands for `node scripts/copy/mail-lists.mjs --register=<file> --folder=<zenith-ops>`:
+  1. Write its entry without `check`, with a new unguessable address. Run `LISTS`, read what it says, then `LISTS --apply`.
+  2. Run the routing command that `LISTS` printed for the new address before `--apply`. The script never does.
+  3. For each copy put the printed row into `sources.json` and the website into `never_open`, then `publish.mjs` as always. `LISTS`
+     then says that the copy gets it.
+  4. Sign the address up on the company's page. `LISTS --status` shows the request to confirm; its link is in `mails` (`body`).
+  5. When the first news is in, `LISTS --status --subjects` shows sender, List-Id and subject. Look at its signature (above),
+     write `check` (and `prefix`) into the entry, then `LISTS` and `LISTS --apply`: the mails kept so far are judged again.
 
 ### Alarms about Zenith itself (`ops/`)
 

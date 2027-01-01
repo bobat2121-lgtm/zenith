@@ -26,7 +26,7 @@
 //     stored why keeps only the first 400 characters ({ chars, stored_chars, text }), else null; fullwhys is "ok",
 //     or "unavailable" when the read throws (then every why_full is null and the rest is unchanged).
 // Imports lib.js, grade-current.js, dup-fold.js and view-switches.js only (the portal import rule, S18, allows all four).
-import { json, HELD_SQL, GATE_DROP_REASONS, routeNamedOn } from "./lib.js";
+import { json, HELD_SQL, TAKEN_BACK, GATE_DROP_REASONS, routeNamedOn } from "./lib.js";
 import { coverageStatusSql, auxStatusSql, ledgerUniverse } from "./grade-current.js";
 // DUP_FOLD: the feeds' duplicate guard (dup-fold.js imports lib.js only; view-switches.js nothing). The item page
 // (portal-item.js) takes the switch and the guard words from here.
@@ -478,14 +478,14 @@ function itemPart(kind, r, tickers) {
 }
 
 // loadItemRecord(db, { kind, id, tickers, muted, wide, universe }) -> the record, or null for an unknown
-// item (or one of another universe). R1 first; the rest in parallel. Throws only when R1, R2, R3 or
+// item (one of another universe, or one that was taken back, lib.js TAKEN_BACK). R1 first; the rest in parallel. Throws only when R1, R2, R3 or
 // the twin's reads throw (itemRoute answers 500).
 export async function loadItemRecord(db, { kind, id, tickers = [], muted, wide, universe = "u1", fold = false, fullWhy = false, reads = false, checks: checksOn = false,
   routeNamed = false, labelLive = true } = {}) {
   if (!ITEM_KINDS.includes(kind) || !Number.isInteger(id)) return null;
   const aux = kind === "aux";
   const r = await db.prepare(aux ? auxItemSql(muted) : itemSql(muted)).bind(id, universe).first();
-  if (!r) return null;
+  if (!r || r.skip_reason === TAKEN_BACK) return null;
   const item = itemPart(kind, r, tickers);
   const [own, twin, copies, dups, audit] = await Promise.all([
     gradesAndLabels(db, kind, id, universe, { ticker: r.ticker }, labelLive),

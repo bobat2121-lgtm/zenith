@@ -79,7 +79,7 @@ import { enrich, enrichFresh, refreshSecExcerpts } from "./excerpt.js";
 import { avFloorDue, avMissingGrades } from "./av-report.js"; // the floor a state vehicle authorization report is held to
 import { json, roleFor, nowIso, universeSql, normalizeGrade, parseItemRef, chunk, parseFloors, sightingAgeDays, olderEventDate, labelReason, ownerRank, ownerPick, TO_LABEL_DAYS, TO_LABEL_ORDER, LABELS, MAX_CLAIM, LEASE_MINUTES, MAX_ATTEMPTS, HELD_SQL, onlyIdsJson } from "./lib.js";
 // Phase 1: the audit log (migration 0017): who did what, for every human or token action that changes state.
-import { audit, whoFor, universeOf, routeNamedOn, movedOffSql, bandFor } from "./lib.js";
+import { audit, whoFor, universeOf, routeNamedOn, movedOffSql, notTakenBack, bandFor } from "./lib.js";
 import { namedTickers, nameText } from "./own-names.js"; // ROUTE_NAMED: the #T check
 import { rerouteNamed } from "./reroute-named.js"; // ROUTE_NAMED: POST /v1/admin/requeue {mode: "reroute_named"}
 // Phase 0 gates: the daily grading budget (held rows) and the admin rescue.
@@ -772,6 +772,7 @@ async function feed(env, url, opts = {}) {
   const state = q.get("state");
   if (state) { where.push("i.state = ?"); binds.push(state); }
   if (q.get("include_skipped") !== "1" && !state) where.push("i.state != 'skipped'");
+  else where.push(notTakenBack("i"));
   // Phase 0 gates: held rows (waiting for the daily grading budget) only with include_held=1.
   if (q.get("include_held") !== "1") where.push(`NOT ${HELD_SQL("i.")}`);
   if (q.get("unlabeled") === "1" || toLabel) where.push(`NOT EXISTS (SELECT 1 FROM feedback f WHERE ${LABEL_OF})`);

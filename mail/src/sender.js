@@ -47,9 +47,9 @@ export function verdictOf(fields) {
   return long && late ? null : found;
 }
 
-// The domain of the one address in a From field, or null. A name that looks like an address is only a name. The field is read as it is
+// The one address in a From field, in small letters, or null. A name that looks like an address is only a name. The field is read as it is
 // written, encoded words too: a stranger can put his own address inside one.
-export function fromDomain(value) {
+export function fromAddress(value) {
   let out = "", depth = 0, quoted = false;
   for (let i = 0; i < value.length; i++) { // without comments, and a quoted name as one quote
     const c = value[i];
@@ -62,8 +62,9 @@ export function fromDomain(value) {
   const angles = [...out.matchAll(/<([^<>]*)>/g)];
   if (quoted || depth || /[,:;]/.test(out) || angles.length > 1 || (angles.length && !/>\s*$/.test(out)) || (!angles.length && /[<>]/.test(out))) return null;
   const mail = (angles.length ? angles[0][1] : out).trim();
-  return /^[^@\s"\\[\]]+@[^@\s"\\[\]]+$/.test(mail) ? domain(mail) : null;
+  return /^[^@\s"\\[\]]+@[^@\s"\\[\]]+$/.test(mail) && domain(mail) ? mail.toLowerCase() : null;
 }
+export const fromDomain = (value) => { const mail = fromAddress(value); return mail && domain(mail); };
 
 // Fields whose value is used. A signature covers the lowest field of a name, and the first one is read here: a second one put on
 // top of a genuine mail leaves its signature good.
@@ -77,7 +78,8 @@ const odd = ([name, value]) => (/^[ds]$/.test(name) && !/^[\w.-]*$/.test(value))
 
 const under = (list, d) => d !== null && list.some((x) => d === x || d.endsWith(`.${x}`));
 
-// { reason: null when the mail is from a domain of the rule, auth: the verdict in short }. Accepted: DMARC passed for the From
+// { reason: null when the mail is from a domain of the rule, auth: the verdict in short, fromProved: whether the From address itself is proved,
+// by DMARC or, where its domain has none, by a signature of exactly that domain }. Accepted: DMARC passed for the From
 // address, or a DKIM signature of the domain itself, because a list server may put its own address into From. For the signature From
 // need not be read, only be there once and hold no "=", without which it writes no result into Cloudflare's field.
 // partly_signed: a signature with l= covers the start of the text only, and anybody can add to the rest.
@@ -94,5 +96,6 @@ export function checkSender({ fields, problem }, allowed, envelope = "") {
   if (own === null && !(listed && from.length === 1 && !readable(from[0].value).includes("="))) return { reason: "from_unclear", auth };
   const passed = dmarc?.word === "pass" && !more.length && (dmarc.bare || dmarc.domain === own);
   if (!(passed && under(allowed, own)) && !listed) return { reason: passed || signed.length ? "other_sender" : "not_authenticated", auth };
-  return { reason: problem ?? (ONCE.some((name) => all(name).length > 1) ? "field_twice" : tags.some(([name]) => name === "l") ? "partly_signed" : null), auth };
+  const fromProved = passed || (own !== null && dmarc?.word !== "fail" && signed.some((r) => r.domain === own));
+  return { fromProved, reason: problem ?? (ONCE.some((name) => all(name).length > 1) ? "field_twice" : tags.some(([name]) => name === "l") ? "partly_signed" : null), auth };
 }

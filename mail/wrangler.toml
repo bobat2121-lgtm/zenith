@@ -2,8 +2,9 @@
 # source pool, for sources that offer a public list and whose website no program may read. From there zenith-feed hands it on.
 # It has no public address: no workers.dev host, no preview hosts and no route, and fetch answers 404. Which address
 # receives mail is set in Email Routing, not here.
-# One secret, MAIL_RULES (src/rules.js): which addresses, senders, sources and links. Without it every mail is kept and
-# none is filed. Never write a real address, sender or source key into this file.
+# Which senders, sources and links each address has stands in the table rules (src/rules.js), written by
+# scripts/copy/mail-lists.mjs. A mail to an address without a row is kept. Never write a real address, sender or source key into
+# this file.
 name = "zenith-mail"
 main = "src/main.js"
 compatibility_date = "2026-07-09"

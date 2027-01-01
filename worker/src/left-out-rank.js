@@ -12,7 +12,7 @@
 // no score of the current version, each item Left out's own fields (blocked and gradeable as leftOut) plus
 // triage { score, hits }, next the after of the following page (null on the last). Without the table:
 // 200 { available: false, items: [] }.
-import { json } from "./lib.js";
+import { json, notTakenBack } from "./lib.js";
 import { leftKind, mutedWait, mutedSources, TWIN_FROM } from "./tuning.js";
 import { triageVersion } from "./triage.js";
 import { universeFor } from "./ledger.js";
@@ -52,14 +52,14 @@ export async function leftOutRanked(env, url) {
               (SELECT t.state ${TWIN_FROM[k.other]("i.nm_rowid")} LIMIT 1) AS twin_state,
               s.score AS triage_score, s.hits AS triage_hits
          FROM skip_triage s JOIN ${k.table} i ON i.id = s.item_id
-        WHERE s.universe_id = ?1 AND s.pipeline = ?2 AND i.state = 'skipped' AND ${k.where}${where.map((w) => ` AND ${w}`).join("")}
+        WHERE s.universe_id = ?1 AND s.pipeline = ?2 AND i.state = 'skipped' AND ${notTakenBack("i")} AND ${k.where}${where.map((w) => ` AND ${w}`).join("")}
         ORDER BY s.score DESC, s.item_id DESC LIMIT ?${binds.length}`,
     ).bind(...binds).all()).results || [];
     counts = Object.fromEntries(((await env.DB.prepare(
-      `SELECT COALESCE(i.skip_reason, 'unknown') AS r, COUNT(*) AS n FROM ${k.table} i WHERE i.state = 'skipped' AND ${k.where} GROUP BY 1 ORDER BY n DESC, r`,
+      `SELECT COALESCE(i.skip_reason, 'unknown') AS r, COUNT(*) AS n FROM ${k.table} i WHERE i.state = 'skipped' AND ${notTakenBack("i")} AND ${k.where} GROUP BY 1 ORDER BY n DESC, r`,
     ).all()).results || []).map((r) => [r.r, r.n]));
     unscored = Number((await env.DB.prepare(
-      `SELECT COUNT(*) AS n FROM ${k.table} i WHERE i.state = 'skipped' AND ${k.where}${reason ? " AND i.skip_reason = ?4" : ""}
+      `SELECT COUNT(*) AS n FROM ${k.table} i WHERE i.state = 'skipped' AND ${notTakenBack("i")} AND ${k.where}${reason ? " AND i.skip_reason = ?4" : ""}
           AND NOT EXISTS (SELECT 1 FROM skip_triage s WHERE s.universe_id = ?1 AND s.pipeline = ?2 AND s.item_id = i.id AND s.version = ?3)`,
     ).bind(universe, kind, version, ...(reason ? [reason] : [])).first())?.n) || 0;
   } catch (e) {

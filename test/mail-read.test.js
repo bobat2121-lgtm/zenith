@@ -4,8 +4,8 @@ import assert from "node:assert/strict";
 import { readMail, readable, decode, field, DEPTH_MAX, PARTS_MAX } from "../mail/src/mime.js";
 import { actsForReader, htmlText, linkless, shown, storyText as storyOfText, TEXT_MAX } from "../mail/src/text.js";
 import { asksToConfirm, datesOf, storyOf, titleKey, titleOf, titlesOf } from "../mail/src/story.js";
-import { readRules } from "../mail/src/rules.js";
-import { DAY, LIST, NOW, rulesText } from "./helpers/mail.js";
+import { readRule } from "../mail/src/rules.js";
+import { DAY, LIST, NOW, RULE } from "./helpers/mail.js";
 import { hookJsonImports } from "./helpers/worker-env.js";
 
 const WWW = { hosts: ["www.example.org"], hide: LIST };
@@ -274,7 +274,7 @@ test("the titles a story may get: its own, its day, its time, its mark; an old m
 });
 
 test("the address: the notice's own, else the first good link, else the rule's page with a mark of the mail", async () => {
-  const rule = readRules(rulesText()).rules.get(LIST);
+  const rule = readRule(LIST, JSON.stringify(RULE)).rule;
   const story = async (subject, links = [], over = {}, more = "") => { const text = `Text\n${links.join("\n")}`; return storyOf({ more: "", fields: Object.entries({ subject, ...over }).map(([name, value]) => ({ name, value })), text, body: text + more }, rule, NOW); };
   const at = (s) => (s.url.endsWith(`mail-${s.mark}`) ? s.url.slice(0, -s.mark.length) : null);
   assert.equal(at(await story("Bulletin 2026-117 posted", ["https://www.example.org/other"])), "https://www.example.org/bulletins/2026-117#mail-");
@@ -292,13 +292,13 @@ test("the address: the notice's own, else the first good link, else the rule's p
 });
 
 test("a version of the text that adds no word to the story still counts for its link", async () => {
-  const rule = readRules(rulesText()).rules.get(LIST), mail = readMail(multi("alternative", [part("text/plain", "Read the report: https://www.example.org/r/7"), part("text/html", '<p><a href="https://click.example.net/x">Read the report</a></p>')]));
+  const rule = readRule(LIST, JSON.stringify(RULE)).rule, mail = readMail(multi("alternative", [part("text/plain", "Read the report: https://www.example.org/r/7"), part("text/html", '<p><a href="https://click.example.net/x">Read the report</a></p>')]));
   const { url, body } = await storyOf(mail, rule, NOW);
   assert.deepEqual([url.replace(/#mail-[0-9a-f]{16}$/, ""), body], ["https://www.example.org/r/7", "Read the report"]);
 });
 
 test("mail that came back and answers by a machine are no stories; a list's own automatic mail is", async () => {
-  const rule = readRules(rulesText()).rules.get(LIST), of = async (fields) => (await storyOf({ fields: Object.entries({ subject: "TST news", ...fields }).map(([name, value]) => ({ name, value })), text: "x", more: "", body: "x" }, rule, NOW)).reason;
+  const rule = readRule(LIST, JSON.stringify(RULE)).rule, of = async (fields) => (await storyOf({ fields: Object.entries({ subject: "TST news", ...fields }).map(([name, value]) => ({ name, value })), text: "x", more: "", body: "x" }, rule, NOW)).reason;
   for (const f of [{ "content-type": 'multipart/report; report-type=delivery-status; boundary="b"' }, { "auto-submitted": "auto-replied" }, { from: "Mail System <MAILER-DAEMON@lists.example.org>" }]) assert.equal(await of(f), "bounce", JSON.stringify(f));
   assert.equal(await of({ "auto-submitted": "auto-generated", from: "a@lists.example.org" }), undefined);
 });

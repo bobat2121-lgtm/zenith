@@ -5,6 +5,8 @@
 // closed to the pool can never be read there, so its row also moves from sources.json to the folder's cannot-read.md.
 // A site map gets in another way: the pool reads it once before it adds it, which only its live registry can do, so the
 // loading script takes none. One that the pool has as the list asks is fine here; any other stops with the reason.
+// So with a website that the pool's operator holds: a source that the pool has as the list asks stays as it is, unread until
+// the hold ends, and a new or changed one is refused.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -22,20 +24,24 @@ async function poolCode(newsMonitor) {
   return { planRows: (await load("scripts", "pool-admit.mjs")).planRows, stateSql: admission.ADMISSION_STATE_SQL, admission };
 }
 
-// The refused rows, with the pool's own checks asked about each site map that its loading script did not take. -> those left
+// The refused rows, with the pool's own checks asked again about each site map, which its loading script does not take, and about
+// each row on a held website, which it refuses before it looks whether the row is there. -> { left, held }: those that stay
+// refused, and those that are there on a held website.
 const NO_SCRIPT = "the loading script takes no site map, because the pool reads one once before it adds it: its live registry has to";
-async function withoutHeldMaps(refused, state, { checkRow, admit, parseAdmissionState }) {
-  const left = [];
+async function askAgain(refused, state, { checkRow, admit, parseAdmissionState }) {
+  const left = [], held = [];
   for (const r of refused) {
-    if (r.row.adapter !== "sitemap" || r.reason !== "unsupported") { left.push(r); continue; }
-    const checked = await checkRow(r.row, { origin: "onboarding", adapters: ["sitemap"] });
+    if (r.reason !== "held" && (r.row.adapter !== "sitemap" || r.reason !== "unsupported")) { left.push(r); continue; }
+    const checked = await checkRow(r.row, { origin: "onboarding", adapters: [r.row.adapter] });
     if (checked.refused) { left.push({ row: r.row, ...checked.refused }); continue; }
-    const { action, reason, detail } = admit(checked.row, parseAdmissionState(state));
-    if (action === "refuse") left.push({ row: r.row, reason, detail });
+    const at = parseAdmissionState(state), { action, reason, detail } = admit(checked.row, at);
+    // "move": there as well, on a part of the pool that is off.
+    if (reason === "held" && ["none", "move"].includes(admit(checked.row, { ...at, holds: [] }).action)) held.push(r.row);
+    else if (action === "refuse") left.push({ row: r.row, reason, detail });
     else if (action === "insert") left.push({ row: r.row, reason: "unsupported", detail: `${NO_SCRIPT} add it first` });
     else if (action !== "none") left.push({ row: r.row, reason: "unsupported", detail: `${NO_SCRIPT} start it again: it is stopped, on a slower lane, or on a part of the pool that is off` });
   }
-  return left;
+  return { left, held };
 }
 
 const every = (minutes) => (minutes < 120 ? `${minutes} minutes` : `${Math.round(minutes / 6) / 10} hours`);
@@ -69,8 +75,9 @@ export async function admitToPool(opened, io, rows, { checkOnly = false, newsMon
   mkdirSync(join(folder, "out"), { recursive: true });
   const wrangler = wranglerFor(opened, io, { noBuild: true });
   const state = d1(wrangler, POOL_DB, stateSql), { sql, refused: notTaken, counts, crowded } = await planRows(rows, state);
-  const refused = await withoutHeldMaps(notTaken, state, admission), unchanged = counts.unchanged + notTaken.length - refused.length;
+  const { left: refused, held } = await askAgain(notTaken, state, admission), unchanged = counts.unchanged + notTaken.length - refused.length;
   for (const { row, reason, detail } of refused) io.log(`refused  ${row.name}, ${row.endpoint || "SEC filings"}: ${reason} (${detail})`);
+  for (const row of held) io.log(`held     ${row.name}, ${row.endpoint || "SEC filings"}: in the pool already, and not read while it is held`);
   if (refused.length) {
     const moved = moveClosed(folder, refused), left = refused.length - moved;
     throw new Stop([`the pool refused ${refused.length} of ${rows.length} sources, so nothing was loaded or built`,

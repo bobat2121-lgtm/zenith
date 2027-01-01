@@ -38,15 +38,17 @@ const COLS = `e.id, e.pipeline, e.subject, e.period_label, e.state, e.release_at
        s.id AS summary_id, s.version, s.stage, s.card_json, s.submitted_at,
        EXISTS (SELECT 1 FROM earnings_actions a WHERE a.event_id = e.id AND a.action = 'mark_wrong' AND a.summary_id = s.id) AS marked_wrong`;
 const LATEST = "s.version = (SELECT MAX(s2.version) FROM earnings_summaries s2 WHERE s2.event_id = e.id)";
+// Not an event that was made from a misfiled item (scripts/copy/take-back.mjs).
+const NOT_TAKEN_BACK = "e.close_reason IS NOT 'taken_back'";
 // ?1 from ?2 to (submitted_at) ?3 pipeline. Index earnings_summaries_at.
 export const BAND_SQL = `SELECT ${COLS}
   FROM earnings_summaries s JOIN earnings_events e ON e.id = s.event_id LEFT JOIN earnings_watch w ON w.id = e.watch_id
- WHERE s.submitted_at >= ?1 AND s.submitted_at < ?2 AND e.pipeline = ?3 AND ${LATEST}
+ WHERE s.submitted_at >= ?1 AND s.submitted_at < ?2 AND e.pipeline = ?3 AND ${NOT_TAKEN_BACK} AND ${LATEST}
  ORDER BY s.submitted_at DESC, s.id DESC LIMIT ${BAND_LIMIT}`;
 // ?1 the ticker. Index earnings_events_subject.
 export const COMPANY_SQL = `SELECT ${COLS}
   FROM earnings_events e LEFT JOIN earnings_watch w ON w.id = e.watch_id LEFT JOIN earnings_summaries s ON s.event_id = e.id AND ${LATEST}
- WHERE e.pipeline = 'coverage' AND e.subject = ?1 AND e.state <> 'expected'
+ WHERE e.pipeline = 'coverage' AND e.subject = ?1 AND e.state <> 'expected' AND ${NOT_TAKEN_BACK}
  ORDER BY COALESCE(e.release_at, e.created_at) DESC, e.id DESC LIMIT ${COMPANY_LIMIT}`;
 // ?1 pipeline ?2 item id. UNIQUE (pipeline, item_id, role).
 export const ITEM_SQL = `SELECT ${COLS}

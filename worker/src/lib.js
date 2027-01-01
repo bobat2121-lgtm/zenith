@@ -87,6 +87,10 @@ export const rivalOnCoverageSql = (a) => `EXISTS (SELECT 1 FROM items c WHERE c.
       AND ((c.role = 'rival' AND COALESCE(c.named_via, '') NOT LIKE 'aux:%') OR (c.named_via LIKE 'aux:%' AND c.state = 'graded')))`;
 export const gateDroppedSql = rivalDroppedSql;
 export const twinShownSql = rivalOnCoverageSql;
+// A misfiled item that scripts/copy/take-back.mjs took out of a private copy. Its row is skipped and dated before everything, so a
+// read of the rows that are shown, or of a time, never meets it. The others ask this.
+export const TAKEN_BACK = "taken_back";
+export const notTakenBack = (a) => `${a}.skip_reason IS NOT '${TAKEN_BACK}'`;
 // The aux band hides of the feed: duplicate always; covered unless its rival
 // twin was gate-dropped; and every copy whose rival twin is on Coverage.
 export const auxBandShownSql = (a, band) =>

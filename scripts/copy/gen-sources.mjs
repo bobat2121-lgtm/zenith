@@ -1,6 +1,6 @@
 // One list of sources in, everything a private copy of Zenith needs out. The list is the copy folder's sources.json:
 // { "rows": [{ name, entity, ticker, list, status, lane, adapter, endpoint, config, affects, role, terms, insider_buys,
-// transcript_listing, headline_only }] }.
+// transcript_listing, headline_only, closed_site }] }.
 // insider_buys (0 or 1, may be left out: 0) is for a covered company's SEC row: 1 keeps its insiders' open-market
 // purchases, which the pool drops otherwise. resolve-names.mjs sets it.
 // transcript_listing ("<exchange>/<TICKER>", such as tsx/TST, may be left out) is for a public company whose home listing is
@@ -8,6 +8,7 @@
 // headline_only (true, or left out) is for a source whose website allows its headlines and not the pages they link to: the copy
 // never opens those pages for this source's items, on any host (worker/src/no-open.js). The list page or feed itself is still read. never_open in
 // copy.json closes a host for every source. Not for an SEC row.
+// closed_site (a host, may be left out) is a website that this row needs closed: the build stops unless never_open has it.
 //   buildSources  ->  the rows for the source pool, the copy's subscriptions, the six catalog files its Worker
 //                     imports, what it never opens, and the rivals map. Company, status, role and covered names come straight from each
 //                     row and never from words in a key, and a row that cannot be used stops the build: no row is
@@ -15,7 +16,8 @@
 // adapter json is an official list in JSON, sitemap a website's own site map: reader-settings.mjs has their config.
 // adapter mail is an e-mail list that zenith-mail files in the pool under this row's key (README, "E-mail lists"). endpoint is the
 // list's own page and only names it: nobody reads it, so the row is a subscription and in the catalog, and never a row of the pool, which
-// would read that page. headline_only has to stand on it, because such a list is there for a website no program may read.
+// would read that page. Such a list is there for a website no program may read, so headline_only has to stand on it, or closed_site.
+// mail-lists.mjs prints the row of a company's list.
 // Run alone it writes the copy's out/pool-rows.json and out/subscriptions.json, and prints counts only:
 //   node scripts/copy/gen-sources.mjs --copy=<id> --folder=<dir> --start=<ISO time>
 // --start is the moment of onboarding. Each new source starts 14 days before it; a source already in
@@ -25,7 +27,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { buildMediaAccounts, buildPlaces, isRecordSource, ROLES } from "../sync-covered.mjs";
-import { headlineOnly } from "../../worker/src/no-open.js";
+import { headlineOnly, hostClosed } from "../../worker/src/no-open.js";
 import { hostOf } from "../../worker/src/domain.js";
 import { ownChannels } from "./release-sites.mjs";
 import { settingsProblem } from "./reader-settings.mjs";
@@ -36,9 +38,10 @@ import { openCopy, parseArgs, runScript, Stop, jsonText } from "./common.mjs";
 export const LISTS = ["covered", "aux", "program"];
 export const STATUSES = ["public", "private", "program", "media"];
 export const ADAPTERS = ["edgar", "rss", "wp_json", "html", "json", "sitemap", "mail"];
-const FIELDS = ["name", "entity", "ticker", "list", "status", "lane", "adapter", "endpoint", "config", "affects", "role", "terms", "insider_buys", "transcript_listing", "headline_only"];
+const FIELDS = ["name", "entity", "ticker", "list", "status", "lane", "adapter", "endpoint", "config", "affects", "role", "terms", "insider_buys", "transcript_listing", "headline_only", "closed_site"];
 const ENTITY = /^[a-z][a-z0-9_]{1,63}$/;
 const TICKER = /^[A-Z0-9][A-Z0-9.]{0,9}$/;
+export const HOST = /^(?:[a-z0-9-]+\.)+[a-z][a-z0-9-]+$/;
 const LISTING = /^[a-z]{2,8}\/[A-Z0-9][A-Z0-9.-]{0,11}$/;
 export const HISTORY_DAYS = 14;
 
@@ -66,12 +69,13 @@ function rowProblems(row) {
   if (row.insider_buys !== undefined && ![0, 1].includes(row.insider_buys)) out.push("insider_buys must be 0 or 1");
   if (row.transcript_listing != null && !LISTING.test(row.transcript_listing)) out.push("transcript_listing must be <exchange>/<TICKER>, such as tsx/TST");
   if (row.headline_only !== undefined && row.headline_only !== true) out.push("headline_only must be true, or left out");
+  if (row.closed_site !== undefined && !HOST.test(row.closed_site)) out.push("closed_site must be a plain host such as example.com");
   if (out.length) return out;
 
   const settings = settingsProblem(row);
   if (settings) out.push(settings);
   if (row.headline_only && row.adapter === "edgar") out.push("headline_only is not for an SEC row: its filings are always read");
-  if (row.adapter === "mail" && row.headline_only !== true) out.push("comes by e-mail, so it needs headline_only: true: the pages of its website are not to be opened");
+  if (row.adapter === "mail" && !row.headline_only && !row.closed_site) out.push("comes by e-mail, so it needs headline_only: true or closed_site: the pages of its website are not to be opened");
   if (row.adapter === "mail" && Object.keys(row.config).length) out.push("comes by e-mail, so its config must be empty");
   if (row.insider_buys !== undefined && !(row.list === "covered" && row.adapter === "edgar")) out.push("insider_buys is for a covered company's SEC row only");
   if (row.transcript_listing != null && (row.status !== "public" || row.list === "program")) out.push("transcript_listing is for a public company only");
@@ -116,6 +120,7 @@ export function buildSources({ copy, rows, keyAccounts = {}, start = null, befor
       if (row.ticker && tickers.includes(row.ticker)) say(i, `is on the ${row.list} list with ticker ${row.ticker}, which is covered: ${own}`);
       else if (coveredEntities.has(row.entity)) say(i, `is on the ${row.list} list as ${row.entity}, which is a covered company: ${own}`);
     }
+    if (row.closed_site && !hostClosed(row.closed_site, { hosts: neverOpen ?? [] })) say(i, `needs ${row.closed_site} closed: put it on never_open in copy.json`);
     for (const t of row.affects) if (!tickers.includes(t)) say(i, `affects ${t}, which is not covered`);
     // The name is what the copy's pages show for that company or program, so one entity has one name.
     const known = names.get(row.entity);
@@ -228,7 +233,7 @@ export function writeSources({ copy, folder, config, sources }, io, { start, fre
   const sec = built.poolRows.filter((r) => r.adapter === "edgar" && r.lane.startsWith("covered_"));
   io.log(`${copy}: insider purchases are kept for ${sec.filter((r) => r.insider_buys).length} of ${sec.length} covered companies with SEC filings`);
   const mailed = all.length - built.poolRows.length;
-  if (mailed) io.log(`${copy}: ${mailed} of them ${mailed === 1 ? "comes" : "come"} by e-mail: zenith-mail's rules must name ${mailed === 1 ? "its key" : "their keys"}`);
+  if (mailed) io.log(`${copy}: ${mailed} of them ${mailed === 1 ? "comes" : "come"} by e-mail: mail-lists.mjs says whether zenith-mail has ${mailed === 1 ? "its rule" : "their rules"}`);
   const { hosts, sources: closed } = built.noOpen;
   if (hosts.length + closed.length) io.log(`${copy}: the pages of ${closed.length} source${closed.length === 1 ? "" : "s"} and of ${hosts.length} host${hosts.length === 1 ? "" : "s"} are never opened`);
   for (const l of looseBeside(sources, built.noOpen)) io.log(`note: ${l}`);
