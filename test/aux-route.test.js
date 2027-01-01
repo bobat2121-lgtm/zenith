@@ -161,8 +161,9 @@ test("the committed aux-sources.json agrees with covered.json and the spec's spo
   // Drone contracts, drone news and state permit lists (Dec 27 2026): +cadmv_av_permits (a register), fpds_civil_drones, ted_eu_awards,
   // flightbrief_contracts, ukmod_news and resilience_media (each kept by its words) and flightbrief_news (by the site's tags), so 182;
   // eos_news is Electro Optic Systems' own channel, a plain auxiliary name.
-  assert.equal(Object.values(aux.sources).filter((e) => e.coverage_subject).length, 182);
-  for (const key of ["pn_breakingdefense", "pn_defensescoop", "pn_defensenews_unmanned", "pn_wargov_news", "pn_wargov_releases"]) {
+  // War.gov publications (Dec 31 2026): +pn_wargov_publications, the Department's memos and fact sheets, kept by the program words, so 183.
+  assert.equal(Object.values(aux.sources).filter((e) => e.coverage_subject).length, 183);
+  for (const key of ["pn_breakingdefense", "pn_defensescoop", "pn_defensenews_unmanned", "pn_wargov_news", "pn_wargov_publications", "pn_wargov_releases"]) {
     assert.equal(aux.sources[key]?.coverage_program, true, `${key}: coverage_program on the auxiliary entry`);
     assert.equal(covered.counterparty[key]?.coverage_program, true, `${key}: coverage_program on the counterparty entry`);
   }

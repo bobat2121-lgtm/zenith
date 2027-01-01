@@ -121,11 +121,15 @@ export const STALE_DAYS = 14;
 // (89, Digest) with the flag undated_capped_from_<score>. It overrides the
 // floors (buyout, lead_order, deal_transformational at 90 included): the
 // event's date is unknown, so the card cannot be shown as new. The owner's
-// High still pins it (ownerRank). Returns the score to store; pushes the flag
-// onto flags.
+// High still pins it (ownerRank). One floor is above it: an order for the named
+// autonomous warfare programs (core.md 4.2.7) keeps its score undated too; the
+// card still never pins as a fresh Lead. Returns the score to store; pushes the
+// flag onto flags.
 export const UNDATED_CAP = 89;
+export const ORDER_FLOOR = "autonomy_order";
 export function capUndated(score, published, flags) {
   if (score == null || Number.isFinite(Date.parse(published || ""))) return score;
+  if (flags.includes(`floor:${ORDER_FLOOR}`)) return score;
   if (score >= 90) {
     flags.push(`undated_capped_from_${score}`);
     return UNDATED_CAP;
@@ -317,9 +321,10 @@ export { parseFloors } from "./floors.js";
 const NO_FLOOR_REASONS = ["stale", "off_entity", "duplicate", "already_covered", "late_repost"];
 const NO_FLOOR_FLAGS = ["late_first_sighting", "archive_burst"];
 // The floors a late_first_sighting keeps (core.md 4.2.5: a challenge still open, or a gauntlet still running, when
-// first seen; core.md 4.2.6: a state vehicle authorization report takes no late deduction). Every other floor is
-// unchecked with that flag. auxiliary.js reads the same list.
-export const LATE_KEEPS_FLOOR = ["new_challenge", AV_FLOOR];
+// first seen; core.md 4.2.6: a state vehicle authorization report takes no late deduction; core.md 4.2.7: nor does an
+// order for the named autonomous warfare programs). Every other floor is unchecked with that flag. auxiliary.js reads
+// the same list.
+export const LATE_KEEPS_FLOOR = ["new_challenge", AV_FLOOR, ORDER_FLOOR];
 export const lateKeepsFloor = (id, flags) => LATE_KEEPS_FLOOR.includes(id) && !flags.includes("archive_burst");
 // floor:investor_day needs the company's own words (core.md section 6).
 export const INVESTOR_DAY_RE = /\b(?:investor|analyst)s?['’]?[\s-]+days?\b/i;

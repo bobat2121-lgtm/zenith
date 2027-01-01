@@ -34,7 +34,7 @@ import { pickText, EXCERPT_CHARS, LEAD_CHARS } from "./excerpt.js";
 import { storyPlanner, storyDedupOn, hasFeedText, storyOfSql, storyOfArgs, swapStatement } from "./story.js";
 import { json, nowIso, bandFor, chunk, isHttpUrl, archiveGroupKey, archiveSeedGroups, arrivalGate, sightingAgeDays, LATE_SIGHTING_DAYS, lateKeepsFloor,
   olderEventDate, normalizeHeadline, normalizeRelations, labelReason, ownerRank, ownerPick, rivalDroppedSql, rivalOnCoverageSql, auxBandShownSql, LABELS, LEASE_MINUTES, MAX_ATTEMPTS, TO_LABEL_DAYS, TO_LABEL_ORDER,
-  HELD_SQL, capUndated, audit, universeOf, onlyIdsJson } from "./lib.js";
+  HELD_SQL, capUndated, ORDER_FLOOR, audit, universeOf, onlyIdsJson } from "./lib.js";
 import { mutedSources, MUTED_SQL, DEMOTED_SQL, DEMOTE_POINTS } from "./tuning.js";
 import { auxEntitySighting, upsertAfterGrades, relationSightings } from "./expansion.js";
 // DUP_FOLD: duplicates under their original in the aux feed (dup-fold.js; on unless "off").
@@ -69,6 +69,7 @@ const AUX_FLOOR_TEXT = {
   unmanned_award: ["Unmanned-system awards", "the award is not for an unmanned, uncrewed or autonomous system or its counter"],
   new_challenge: ["New defense challenges", "the item is not the opening of a challenge, prize competition or solicitation by a defense innovation or prize office, or had already closed when first seen, and is not a U.S. gauntlet for unmanned or autonomous systems opening for entries or starting"],
   [AV_FLOOR]: ["State vehicle authorization reports", "the item is not a state's own report or list, or a change to it, of the companies that may run driverless vehicles"],
+  [ORDER_FLOOR]: ["Autonomous warfare orders", "the item is not an official order, memo or directive of the President or the Department of War for Project Agincourt or the Autonomous Warfare Command, the White House's or the Department's own release on it, or the first credible report of it"],
 };
 export const AUX_FLOOR_IDS = Object.keys(AUX_FLOOR_TEXT);
 const CORE_FLOORS = parseFloors(CORE);
