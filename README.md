@@ -409,9 +409,11 @@ source. It has no public address, never replies, never forwards and never opens 
   From itself must be proved (`from_unproved`): the vendor's signature alone could be that of another customer. And the subject must
   begin with the company's full name, after the fixed prefix that the rule may name (`company_name`). What the text says is never a
   proof. Of a sender that puts other words in front, such as "CORRECTING and REPLACING Alpha Widgets", put that whole form into
-  `names`. A digest for several is kept (`digest`), and so is every mail while the sender is not known yet (`no_check`). One digest
-  is not seen: headlines without a wire's mark under a subject that only lists names with commas, the company's own first. The
-  exact `list_id` closes that where the vendor has one.
+  `names`. A digest for several is kept (`digest`), and so is every mail while the sender is not known yet (`no_check`). A digest is
+  known by its subject ("3 new alerts", "and 3 more", names divided by `;`, `|`, `/` or `•`) or by the texts of several companies
+  behind the marks of the usual wires. Any other form is not seen and is filed when the company's own name comes first, such as names
+  divided by commas or hyphens over headlines without a mark. The exact `list_id` closes that where the vendor has one. A release whose
+  subject has three parts divided by `|` is kept too: free it as below.
 - **A kept mail that is a release after all** (`digest`, `confirm` or `company_name`): `mail-lists.mjs --file=<mail number> --apply`,
   with the number from `--status --subjects`. Its sender or List-Id still has to fit.
 - **What the pool gets**: the subject as it came, but for `Re:` and `Fwd:` in front. The HTML version of the text, and below it the
@@ -429,7 +431,8 @@ source. It has no public address, never replies, never forwards and never opens 
   its rule. Do that within about three weeks: after that a copy leaves the mail out as old, after 30 days raw mail and text go, and
   the row after 180. Of a mail without a rule or a proved sender only the first 50,000 characters are kept.
 - **A mail that was filed under the wrong company or list**: put the entry right, `mail-lists.mjs --apply`, then
-  `mail-lists.mjs "--again=<its address, as a copy shows it>" --apply`, because a filed mail is not judged again by itself. Two minutes
+  `mail-lists.mjs "--again=<its address, as a copy shows it>" --apply`, because a filed mail is not judged again by itself. When several
+  mails have that address it lists their numbers, and wants one. Two minutes
   later it is kept, or filed under the right list. Then `take-back.mjs` takes the wrong row out of the copies. When the mail was filed again, both rows have one address: name the wrong one with `--pool-id`.
 - **Before it goes live**: create the database and put its id into `mail/wrangler.toml` (it holds a placeholder), apply
   `mail/migrations`, write the rules (`mail-lists.mjs`), deploy, and only then point an address at it in Email Routing. Look at the `DKIM-Signature` fields of
@@ -450,7 +453,8 @@ source. It has no public address, never replies, never forwards and never opens 
   delivers now, and stops, with nothing written, when two entries share an address, a key or a page, when two routes with one page go
   to different copies, when a copy does not cover the company, when a copy gets a list that the register does not give it, when an
   address was another list's before, when `own_domain` is not the company's website, or when another company in any copy's list has a
-  name that begins with one of the entry's and only the sender could tell the two apart. Lines with `look:` name what may be wrong.
+  name that begins with one of the entry's and only the sender could tell the two apart. Lines with `look:` name what may be wrong,
+  such as a name that is only there with its "Inc.": then a subject without it is kept.
   An entry that is over stays, with `retired` and no copies.
 - **Adding a company**. `LISTS` stands for `node scripts/copy/mail-lists.mjs --register=<file> --folder=<zenith-ops>`:
   1. Write its entry without `check`, with a new unguessable address. Run `LISTS`, read what it says, then `LISTS --apply`.

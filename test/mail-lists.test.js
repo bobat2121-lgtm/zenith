@@ -131,6 +131,22 @@ test("a name that another company's begins with stops the script, whether that c
   assert.match(w.say(), /look: "Samplex" is shorter than the name it is covered under, "Samplex Systems, Inc\.": every company whose name begins so passes/);
 });
 
+test("a namesake with another ticker is another company, unless its whole name is the same: then it is pointed out", () => {
+  const namesake = (name, over = {}) => ({ a99: (dir) => mailRow(dir, { name, entity: "samplex_two", ticker: "SSH", list: "covered", status: "public", lane: "covered_release", adapter: "rss", endpoint: "https://example.com/sh.xml", config: {}, affects: [], role: null, terms: null, ...over }) });
+  for (const name of ["Samplex Systems Holdings Ltd.", "Samplex Systems Corp."]) stops(world({ entries: [A()], edit: namesake(name) }), /"Samplex Systems (?:Holdings Ltd|Corp)\." \(a99\) begins with "Samplex Systems" of TSX .*spell its name alike/);
+  const same = world({ entries: [A()], edit: namesake("Samplex Systems Inc") }).say();
+  assert.match(same, /look: "Samplex Systems Inc" \(a99\) has the ticker SSH[\s\S]*1 rule to write/);
+  for (const over of [{ ticker: null, list: "aux", lane: "aux_release" }, { ticker: "TSX" }]) assert.doesNotMatch(world({ entries: [A()], edit: namesake("Samplex Systems Holdings Ltd.", over) }).say(), /look:/);
+});
+
+test("names and a prefix that keep a company's own releases, or let another's pass, are pointed out", () => {
+  const w = world(), said = (over) => { w.put([{ ...A(), ...over }]); return w.say().split("\n").filter((l) => l.startsWith("look:")).join("\n"); };
+  assert.equal(said({ names: ["Samplex Systems, Inc."] }), 'look: TSX (Samplex Systems, Inc.): a subject that leaves out or writes otherwise what ends "Samplex Systems, Inc." is kept: add "Samplex Systems" to names');
+  for (const over of [{ names: ["Samplex Systems, Inc.", "Samplex Systems"] }, { names: ["Samplex Systems", "CORRECTING and REPLACING Samplex Systems"] }, { names: ["Samplex Systems, Inc."], check: { domains: [VENDOR], list_id: "tsx.example.net" }, subject_without_name: true }, { prefix: "Press Release:" }]) assert.equal(said(over), "");
+  assert.match(said({ names: ["Samplex Systems", "Zeta Mills"] }), /^look: "Zeta Mills" of TSX \(Samplex Systems\) is not the name it is covered under, "Samplex Systems, Inc\."[^\n]*$/);
+  assert.match(said({ prefix: "Orchard Robotics:" }), /^look: the prefix of TSX \(Samplex Systems\) begins with another company's name, "Orchard Robotics Corp\."$/);
+});
+
 test("an address is one list's for good: retired it stays in the register, and its rule goes away", () => {
   const w = world();
   w.say("--apply");
@@ -245,6 +261,8 @@ test("--file lets one kept mail pass, and never one whose sender does not fit; -
   w.say("--apply");
   await runTick(env, NOW + MINUTE);
   assert.deepEqual(state(), ["digest", "filed", "filed", "filed", "known"], "--again takes back what --file allowed");
+  w.DB.exec(`UPDATE mails SET pool_url = '${url}' WHERE id IN (2, 5)`);
+  stops(w, /2 mails have that address, so give a number: 2 to TSX \(Samplex Systems\), filed; 5 to TSX \(Samplex Systems\), known/, `--again=${url}`, "--apply");
   w.DB.exec("UPDATE mails SET raw = NULL");
   stops(w, /its text is gone/, "--again=1", "--apply");
 });

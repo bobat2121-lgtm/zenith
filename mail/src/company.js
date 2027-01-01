@@ -4,9 +4,10 @@
 // a proof, because other companies' releases name this one. In doubt a mail is kept, with a reason of its own.
 import { linkless } from "./text.js";
 
-const plain = (s) => s.replace(/[®™℠]/g, "").normalize("NFKC").replace(/[‘’]/g, "'").replace(/[\u00ad\u034f\u200b-\u200f\u2060\ufeff]/g, "").replace(/[\u2010-\u2015\u2212]/g, "-").replace(/\s+/g, " ").trim().toLowerCase();
-// What makes the name another one: "Alphabet", "Alpha-Omega", "Alpha & Sons" and "Alpha.com" are not Alpha. "Alpha's" is.
-const GOES_ON = /^(?:(?:[-.&+@/_]| & )?[\p{L}\p{N}\p{M}]|'(?!s(?![\p{L}\p{N}]))[\p{L}\p{N}])/u;
+const plain = (s) => s.replace(/[®™℠]|\((?:r|tm|sm)\)/gi, "").normalize("NFKC").replace(/[‘’]/g, "'").replace(/[\u034f\p{Cf}]/gu, "").replace(/[\u2010-\u2015\u2212]/g, "-").replace(/\s+/g, " ").trim().toLowerCase();
+// What makes the name another one: a letter behind it, also after any sign but those that end a name. "Alphabet", "Alpha-Omega",
+// "Alpha & Sons" and "Alpha.com" are not Alpha. "Alpha's" is.
+const GOES_ON = /^(?:(?:[^\s,:;()'!?|"“”]| [&+] )?[\p{L}\p{N}\p{M}]|'(?!s(?![\p{L}\p{N}]))[\p{L}\p{N}])/u;
 // What stands behind the name, or null when the text does not begin with it.
 function restOf(text, name) {
   const s = plain(text), n = plain(name), rest = s.slice(n.length);
@@ -21,16 +22,20 @@ export function withoutPrefix(subject, prefix) {
   return subject.replace(new RegExp(`^\\s*${words}(?<![\\p{L}\\p{N}](?=[\\p{L}\\p{N}]))\\s*(?=\\S)`, "iu"), "");
 }
 
-// A mail with the news of several. In the subject: words of a digest, a count, or a list of names with | or ; between them. In the text:
-// a wire's mark at the start of each release, with another beginning behind it (one release can stand there twice, as HTML and as plain text).
-const MANY = /\bdigest\b|\b(?:daily|weekly|monthly) (?:e-?mail |news )?(?:alerts?|news|summary|headlines|e-?mail)\b|\b\d+ new (?:alerts|items|stories|headlines|(?:press |news )?releases|updates)\b|\b(?:new|\d+) (?:press|news) releases\b|\band (?:\d+ others|1 other)\b/i;
-const NAMES = /^(?:,? (?:inc|corp|co|ltd|llc|plc)\b\.?)?(?: \([^()]*\))?\s*(?:;|\|[^|]*\|)/;
-const ACCESS = "access(?:wire|\\s+newswire)", DASH = "\\s*[-\\u2013\\u2014]";
-const WIRE = new RegExp(`\\((?:business\\s+wire|globe\\s+newswire|${ACCESS}|newsfile\\s+corp\\.?)(?:${DASH}[^()]{1,40})?\\)${DASH}|/(?:prnewswire|cnw(?:\\s+telbec)?|accesswire)/${DASH}|/\\s?${ACCESS}\\s?/[^/]{1,40}/`, "gi");
+// A mail with the news of several. In the subject: words of a digest, a count, or a list of names with ; | / or a dot between them. In the
+// text: a wire's mark at the start of each release, with different texts behind the marks that are not all the company's own. One release
+// can stand there twice, as HTML and as plain text, and an earlier one or the note on a correction (CORRECTS) beside it.
+const MANY = /\bdigest\b|\b(?:daily|weekly|monthly) (?:e-?mail |news )?(?:alerts?|news|summary|headlines|e-?mail)\b|\b\d+ new (?:alerts|items|stories|headlines|(?:press |news )?releases|updates)\b|\b(?:new|\d+) (?:press|news) releases\b|\band (?:\d+ others|1 other)\b|(?:\band|\+) \d+ more(?:\W*$| (?:companies|alerts|(?:press |news )?releases)\b)|\(\+\d+\)\W*$|\bcompanies on your watch ?list\b/i;
+const NAMES = /^(?:,? (?:inc|corp|co|ltd|llc|plc)\b\.?)?(?: \([^()]*\))?\s*(?:;|\|[^|]*\||([/•·]) .* \1 )/;
+const ACCESS = "access(?:wire|\\s+newswire)", DASH = "\\s*[-\\u2013\\u2014]", MORE = `(?:${DASH}|\\s+via\\s)`;
+const WIRE = new RegExp(`\\((?:business\\s+wire|globe\\s*newswire|${ACCESS}|newsfile\\s+corp\\.?)(?:${MORE}[^()]{1,40})?\\)${DASH}|/(?:prnewswire(?:${MORE}[^/]{1,40})?|cnw(?:\\s+telbec)?|accesswire|einpresswire(?:\\.com)?|3bl)/${DASH}|/\\s?(?:${ACCESS}|thenewswire)\\s?/[^/]{1,40}/`, "gi");
+const CORRECTS = /^(?:in (?:a|the) (?:press |news )?release\b|please replace the\b)/;
 function severalIn({ subject, type, text }, names) {
   if (MANY.test(subject) || names.some((n) => NAMES.test(restOf(subject, n) ?? "")) || /^multipart\/digest\b/i.test(type)) return true;
-  const flat = linkless(text);
-  return new Set([...flat.matchAll(WIRE)].map((m) => plain(flat.slice(m.index + m[0].length, m.index + m[0].length + 300)).replace(/[^\p{L}\p{N}]/gu, "").slice(0, 40))).size > 1;
+  const flat = linkless(text).replace(/\[\d{1,3}\]/g, ""); // the numbers that a plain version gives its links
+  const texts = [...flat.matchAll(WIRE)].map((m, i, all) => plain(flat.slice(m.index + m[0].length, all[i + 1]?.index).slice(0, 300)).replace(/^[^\p{L}\p{N}]+/u, ""));
+  const own = (t) => names.some((n) => beginsWith(t, n) || (CORRECTS.test(t) && t.includes(plain(n))));
+  return !texts.every(own) && new Set(texts.map((t) => t.replace(/\([^()]*\)/g, "").normalize("NFKD").replace(/[^\p{L}\p{N}]/gu, "").slice(0, 40))).size > 1;
 }
 
 // null, or why it is kept. from: the address in From. fromProved: whether that address itself is proved (sender.js). listId: the field as

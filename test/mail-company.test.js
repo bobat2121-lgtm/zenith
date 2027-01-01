@@ -22,8 +22,8 @@ const env = (check = SHARED, over = {}) => {
 const at = async (e, m, to = ALPHA) => { const r = await arrive(e, m, { to }); return r.reason ?? r.source_key; };
 
 test("a name counts whole and at the start only", () => {
-  for (const s of ["Alpha Widgets", "ALPHA  WIDGETS reports", "Alpha Widgets, Inc. Reports", "Alpha Widgets® Reports", "Alpha Widgets’s crane", "Alpha Widgets' crane", "Alpha Widgets: news", "Alpha Widgets - news", "Alpha\u00a0Widgets (TST) news"]) assert.ok(beginsWith(s, "Alpha Widgets"), s);
-  for (const s of ["", "Alpha", "Alpha Widgetsmith Reports", "Alpha Widgets-Omega Reports", "Alpha Widgets.com Reports", "Alpha Widgets&Sons", "Alpha Widgets2", "Alpha Tools Reports", "The Alpha Widgets", "Bravo signs with Alpha Widgets"]) assert.ok(!beginsWith(s, "Alpha Widgets"), s);
+  for (const s of ["Alpha Widgets", "ALPHA  WIDGETS reports", "Alpha Widgets, Inc. Reports", "Alpha Widgets® Reports", "Alpha Widgets’s crane", "Alpha Widgets' crane", "Alpha Widgets: news", "Alpha Widgets - news", "Alpha\u00a0Widgets (TST) news", "Alpha(R) Widgets(TM) news", "Alpha Widgets\"s"]) assert.ok(beginsWith(s, "Alpha Widgets"), s);
+  for (const s of ["", "Alpha", "Alpha Widgetsmith Reports", "Alpha Widgets-Omega Reports", "Alpha Widgets.com Reports", "Alpha Widgets&Sons", "Alpha Widgets2", "Alpha Widgets·Bravo", "Alpha Widgets・Bravo", "Alpha Widgets~Omega", "Alpha Widgets\u2062Bravo", "Alpha Widgets\u202cBravo", "Alpha Widgets + Bravo", "Alpha Tools Reports", "The Alpha Widgets", "Bravo signs with Alpha Widgets"]) assert.ok(!beginsWith(s, "Alpha Widgets"), s);
 });
 
 test("the company's own domain sends it: filed under its name only", async () => {
@@ -106,11 +106,32 @@ test("two whole releases in one mail are a digest in the mark of every wire, and
   }
 });
 
+test("two texts behind a wire's marks that both are the company's own are no digest, however their letters differ", async () => {
+  const e = env(), mark = "PORT A--(BUSINESS WIRE)--", globe = "PORT A, March 4, 2026 (GLOBE NEWSWIRE) -- ", rest = " today opened a made-up crane in the port.";
+  const sent = (plain, html) => at(e, mail("Alpha Widgets Opens a Crane", { type: "multipart/alternative; boundary=b", body: `--b\nContent-Type: text/plain; charset=utf-8\n\n${plain}\n--b\nContent-Type: text/html; charset=utf-8\n\n<p>${html}</p>\n--b--\n` }));
+  for (const [plain, html] of [["Alpha Widgets(R) (NYSE: TST)", "Alpha Widgets&reg; (NYSE: TST)"], ["Alpha Widgets(TM)", "Alpha Widgets&trade;"], ["[1]Alpha Widgets, Inc. (NYSE: [2]TST)", '<a href="https://www.example.org/a">Alpha Widgets, Inc.</a> (NYSE: <a href="https://www.example.org/b">TST</a>)'],
+    ["*Alpha Widgets* (TST)", "<b>Alpha Widgets</b> (NYSE: TST)"], ["Montreal's Alpha Widgets", "Montr&#233;al's Alpha Widgets"], ["The maker (TST) Alpha Widgets(R)", "The maker (NYSE: TST) Alpha Widgets&reg;"]]) assert.equal(await sent(mark + plain + rest, mark + html + rest), KEYS[ALPHA], plain);
+  const own = `${globe}Alpha Widgets, a maker of made-up things,${rest}`, one = (...texts) => at(e, mail("Alpha Widgets Opens a Crane", { body: texts.join("\n\n") }));
+  assert.equal(await one(own, `${globe}Alpha Widgets said last month that the crane was late.`), KEYS[ALPHA], "its earlier release below");
+  const corrects = (name) => `${globe}In a release issued today by ${name} (TST), please note that the port was wrong. The corrected release follows:`;
+  assert.equal(await one(corrects("Alpha Widgets"), own), KEYS[ALPHA]);
+  assert.equal(await one(corrects("Bravo Tools"), own), "digest");
+  assert.equal(await one(own, `${globe}Alpha Widgetsmith${rest}`), "digest");
+});
+
+test("more forms of a wire's mark tell a digest", async () => {
+  const e = env();
+  for (const mark of [" /PRNewswire-PRWeb/ -- ", " (GlobeNewswire via COMTEX) -- ", " /EINPresswire.com/ -- ", " /3BL/ - ", " / TheNewswire / March 4, 2026 / "])
+    assert.equal(await at(e, mail("Alpha Widgets Opens", { body: ["Alpha Widgets", "Bravo Tools"].map((n) => `PORT A, March 4, 2026${mark}${n} today opened a crane.`).join("\n\n") })), "digest", mark);
+});
+
 test("a subject that counts or lists several companies is a digest's", async () => {
   const e = env();
   for (const s of ["Alpha Widgets, Bravo Tools: new press releases", "Alpha Widgets, Bravo Tools: 2 press releases", "Alpha Widgets, Bravo Tools and 3 others", "Alpha Widgets and 2 others published news", "Alpha Widgets | Bravo Tools | Charlie Mills",
-    "Alpha Widgets; Bravo Tools", "Alpha Widgets, Inc. (TST); Bravo Tools; Charlie Mills"]) assert.equal(await at(e, mail(s)), "digest", s);
-  for (const s of ["Alpha Widgets | Third Quarter Results", "Alpha Widgets Reports Third Quarter; Raises Outlook; Names a Chair", "Alpha Widgets Opens 3 Cranes and 2 Ports", "Alpha Widgets Press Release"]) assert.equal(await at(e, mail(s)), KEYS[ALPHA], s);
+    "Alpha Widgets; Bravo Tools", "Alpha Widgets, Inc. (TST); Bravo Tools; Charlie Mills", "Alpha Widgets and 3 more", "Alpha Widgets, Bravo Tools + 3 more companies", "Alpha Widgets (+2)", "Alpha Widgets, 4 companies on your watchlist",
+    "Alpha Widgets / Bravo Tools / Charlie Mills", "Alpha Widgets • Bravo Tools • Charlie"]) assert.equal(await at(e, mail(s)), "digest", s);
+  for (const s of ["Alpha Widgets | Third Quarter Results", "Alpha Widgets Reports Third Quarter; Raises Outlook; Names a Chair", "Alpha Widgets Opens 3 Cranes and 2 Ports", "Alpha Widgets Press Release",
+    "Alpha Widgets Opens 5 Cranes and 3 More in 2027", "Alpha Widgets / Results for 9/30/2026", "Alpha Widgets Adds Radar, Lidar and More"]) assert.equal(await at(e, mail(s)), KEYS[ALPHA], s);
 });
 
 test("a release that speaks of confirming something is a release when sender and name fit", async () => {

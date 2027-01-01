@@ -38,7 +38,7 @@ import { dirname, join, resolve } from "node:path";
 import { beginsWith } from "../../mail/src/company.js";
 import { readRule } from "../../mail/src/rules.js";
 import { regDomain } from "../../worker/src/domain.js";
-import { normalizeName } from "../../worker/src/entity-names.js";
+import { NAME_SUFFIXES, normalizeName } from "../../worker/src/entity-names.js";
 import { hostClosed } from "../../worker/src/no-open.js";
 import { releaseSiteOf } from "../../worker/src/release-sites.js";
 import { COPY_RE, Stop, WRANGLER, copiesUnder, d1, folderOf, gitTreeOf, parseArgs, runScript, topOf, wranglerFor } from "./common.mjs";
@@ -62,6 +62,12 @@ const under = (a, b) => a === b || a.endsWith(`.${b}`);
 function samePage(page) {
   const u = new URL(canonicalEndpoint({ endpoint: page })), plain = (s) => { try { return decodeURIComponent(s); } catch { return s; } };
   return `${u.host}${plain(u.pathname).replace(/\/$/, "")}?${[...u.searchParams].map((p) => p.join("=")).sort().join("&")}`;
+}
+// A name without the legal form at its end.
+function endless(name) {
+  const words = name.trim().split(/\s+/);
+  while (words.length > 1 && NAME_SUFFIXES.includes(words.at(-1).toLowerCase().replace(/[^\p{L}\p{N}]/gu, ""))) words.pop();
+  return words.join(" ").replace(/[\s,&]+$/, "");
 }
 const many = (n, one) => `${n} ${one}${n === 1 ? "" : "s"}`;
 
@@ -176,22 +182,38 @@ function clashes(entries, say) {
 // begin another's. Two entries with a check are left to clashes, which knows both senders. -> what is only to be looked at.
 function nameClashes(entries, copies, { say, isOf, coveredBy }) {
   const look = new Set(), companies = entries.filter((e) => e.kind === "company" && !e.retired), all = copies.flatMap((c) => c.rows.filter((r) => typeof r?.name === "string").map((r) => ({ c, r })));
-  // The rows of an entry's company: by its id, and those of that name or, in the same copy, of that entity.
+  const spelled = (name) => name.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+  // The rows of an entry's company: by its id, those of that entity in the same copy, and those of that name. With another ticker the name
+  // has to be the same to its end, and it is pointed out: "Alpha Inc." and "Alpha Holdings Ltd." can be two companies.
   const mine = new Map(companies.map((e) => {
-    const own = all.filter(({ r }) => isOf(e, r)), names = new Set((own.length ? own.map(({ r }) => r.name) : [e.names[0]]).map(normalizeName)), entities = new Set(own.map(({ c, r }) => `${c.copy} ${r.entity}`));
-    return [e, new Set(all.filter(({ c, r }) => isOf(e, r) || names.has(normalizeName(r.name)) || entities.has(`${c.copy} ${r.entity}`)))];
+    const own = all.filter(({ r }) => isOf(e, r)), called = own.length ? own.map(({ r }) => r.name) : [e.names[0]], names = new Set(called.map(normalizeName)), whole = new Set(called.map(spelled));
+    const entities = new Set(own.map(({ c, r }) => `${c.copy} ${r.entity}`)), tickers = new Set([CIK.test(e.id) ? null : e.id, ...own.map(({ r }) => r.ticker)].filter(Boolean));
+    return [e, new Set(all.filter(({ c, r }) => {
+      if (isOf(e, r) || entities.has(`${c.copy} ${r.entity}`)) return true;
+      if (!names.has(normalizeName(r.name))) return false;
+      if (!r.ticker || !tickers.size || tickers.has(r.ticker)) return true;
+      if (whole.has(spelled(r.name))) look.add(`"${r.name}" (${c.copy}) has the ticker ${r.ticker}, and is taken for ${titleOf(e)} because its name is the same`);
+      return whole.has(spelled(r.name));
+    }))];
   }));
   for (const e of companies) {
+    const covered = copies.map((c) => coveredBy(e, c)?.name).filter(Boolean), led = e.prefix && all.find((x) => !mine.get(e).has(x) && beginsWith(e.prefix, endless(x.r.name)));
+    if (led) look.add(`the prefix of ${titleOf(e)} begins with another company's name, "${led.r.name}"`);
+    if (!e.subject_without_name) for (const n of e.names) {
+      const short = endless(n);
+      if (short !== n && !e.names.some((m) => beginsWith(short, m))) look.add(`${titleOf(e)}: a subject that leaves out or writes otherwise what ends "${n}" is kept: add "${short}" to names`);
+      if (covered.length && !covered.some((name) => beginsWith(name, n) || normalizeName(n).includes(normalizeName(name)))) look.add(`"${n}" of ${titleOf(e)} is not the name it is covered under, "${covered[0]}": whatever begins with it is filed as its release`);
+    }
     if (e.check?.list_id || e.check?.own_domain || e.subject_without_name) continue;
     const others = companies.filter((o) => o !== e), known = others.filter((o) => e.check && o.check).map((o) => mine.get(o));
     const names = [...all.filter((x) => !mine.get(e).has(x) && !known.some((rows) => rows.has(x))).map(({ c, r }) => ({ name: r.name, whose: `(${c.copy})` })),
       ...others.filter((o) => !(e.check && o.check)).flatMap((o) => o.names.map((name) => ({ name, whose: `of ${titleOf(o)}` })))];
     for (const n of e.names) {
       for (const { name, whose } of names) if (beginsWith(name, n)) {
-        const text = `"${name}" ${whose} begins with "${n}" of ${titleOf(e)}: with the sender alone to tell them apart, ${e.id} needs its list_id, or subject_without_name when that sender is its alone`;
+        const text = `"${name}" ${whose} begins with "${n}" of ${titleOf(e)}: with the sender alone to tell them apart, ${e.id} needs its list_id, or subject_without_name when that sender is its alone. If it is the same company, spell its name alike in both copies`;
         if (e.check) say(text); else look.add(text);
       }
-      const longer = copies.map((c) => coveredBy(e, c)?.name).find((name) => name && normalizeName(name).startsWith(`${normalizeName(n)} `));
+      const longer = covered.find((name) => normalizeName(name).startsWith(`${normalizeName(n)} `));
       if (longer) look.add(`"${n}" is shorter than the name it is covered under, "${longer}": every company whose name begins so passes`);
     }
   }
@@ -279,14 +301,15 @@ const PASSES = ["digest", "confirm", "company_name"];
 function judgeAgain({ file, mail, entries, read, write, at }) {
   const byNumber = /^[1-9]\d{0,14}$/.test(mail);
   if (!byNumber && (file || !/^https:\/\/\S+$/.test(mail))) throw new Stop(file ? "--file takes the number of one mail (--status --subjects)" : "--again takes the number of one mail, or its address in the pool");
-  const [m] = read(`SELECT id, rcpt, state, reason, subject, raw IS NULL AS empty FROM mails WHERE ${byNumber ? `id = ${mail}` : `pool_url = ${q(mail)}`} ORDER BY id LIMIT 1`);
+  const found = read(`SELECT id, rcpt, state, reason, subject, raw IS NULL AS empty FROM mails WHERE ${byNumber ? `id = ${mail}` : `pool_url = ${q(mail)}`} ORDER BY id LIMIT 20`), [m] = found;
+  const whose = (x) => { const e = entries.find((y) => y.address === x.rcpt); return e ? titleOf(e) : "no address of the register"; };
   if (!m) throw new Stop("there is no such mail");
+  if (found.length > 1) throw new Stop(`${found.length} mails have that address, so give a number: ${found.map((x) => `${x.id} to ${whose(x)}, ${x.state}`).join("; ")}`);
   if (m.empty) throw new Stop(`mail ${m.id} is too old: its text is gone`);
   if (file && m.state !== "kept") throw new Stop(`mail ${m.id} is not kept, so there is nothing to let pass`);
   if (file && !PASSES.includes(m.reason)) throw new Stop(`mail ${m.id} is kept for ${m.reason}, which --file does not pass over`);
-  const e = entries.find((x) => x.address === m.rcpt);
   write([`UPDATE mails SET released = ${file ? 1 : 0}, next_at = ${q(at)} WHERE id = ${m.id};`]);
-  return [`mail ${m.id} to ${e ? titleOf(e) : "no address of the register"}, ${m.state}${m.reason ? `, ${m.reason}` : ""}: ${said(m.subject)}`, file ? "filed if its sender or List-Id fits" : "its rule decides, as it is now"];
+  return [`mail ${m.id} to ${whose(m)}, ${m.state}${m.reason ? `, ${m.reason}` : ""}: ${said(m.subject)}`, file ? "filed if its sender or List-Id fits" : "its rule decides, as it is now"];
 }
 
 // --- What came in ---------------------------------------------------------------------------------------------------
