@@ -122,12 +122,15 @@ export const bare = (copy = "a00", opts = {}) => copyFolder(copy, { ...opts, edi
 
 // --- The pool and the feed beside the copies ----------------------------------------------------------------------
 // A news-monitor checkout with only what a copy's scripts read of it: a pool that takes every row, except one whose
-// address holds "closed" (its website is closed to the pool) or "held", and that calls one website crowded.
+// address holds "closed" (its website is closed to the pool) or "held" (by its operator), and that calls one website crowded.
 export function poolCheckout() {
   const dir = tempDir("zenith-pool-");
   mkdirSync(join(dir, "scripts")); mkdirSync(join(dir, "src", "pool"), { recursive: true });
   writeFileSync(join(dir, "package.json"), '{"type":"module"}');
-  writeFileSync(join(dir, "src", "pool", "admission.js"), 'export const ADMISSION_STATE_SQL = "SELECT key FROM pool_sources ORDER BY key";\n');
+  writeFileSync(join(dir, "src", "pool", "admission.js"), `export const ADMISSION_STATE_SQL = "SELECT key FROM pool_sources ORDER BY key";
+export const parseAdmissionState = (rows) => ({ sources: rows, holds: null }), checkRow = async (row) => ({ row });
+export const admit = (row, { sources, holds }) => (holds === null ? { action: "refuse", reason: "held", detail: "made up" } : { action: sources.some((s) => s.key === row.key) ? "none" : "insert" });
+`);
   writeFileSync(join(dir, "scripts", "pool-admit.mjs"), `export async function planRows(rows, state) {
   const have = new Set(state.map((s) => s.key)), refused = [], sql = [];
   for (const row of rows) {

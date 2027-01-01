@@ -21,7 +21,7 @@
 //     route answers 500 instead of a page whose next_cursor it would then refuse.
 //   - A bad parameter is 400 with one fixed message per parameter, and no statement runs.
 // Imports lib.js, et.js and grade-current.js only (the portal import rule, S18, allows all three).
-import { json, HELD_SQL } from "./lib.js";
+import { json, HELD_SQL, notTakenBack } from "./lib.js";
 import { etToUtc, addDays } from "./et.js";
 import { coverageCurrentSql, coverageStatusSql, auxCurrentSql, auxStatusSql, ledgerUniverse } from "./grade-current.js";
 
@@ -133,7 +133,7 @@ export function hydrateSql(pipeline, { bandResidual = false, current = null, mut
        a.title, a.headline, a.url, a.source_key, a.published, a.nm_first_seen AS first_seen, a.state, a.skip_reason,
        ${HELD_SQL("a.")} AS held, (a.source_key IN ${mutedIn(muted)}) AS muted_source
   FROM aux_grades g CROSS JOIN aux_items a ON a.id = g.item_id
- WHERE g.id IN (SELECT value FROM json_each(?1)) AND g.universe_id = ?2${currentClause(auxCurrentSql("g", "a"), current)}`;
+ WHERE g.id IN (SELECT value FROM json_each(?1)) AND g.universe_id = ?2 AND ${notTakenBack("a")}${currentClause(auxCurrentSql("g", "a"), current)}`;
   }
   if (pipeline !== "coverage") throw new TypeError(`archive: bad pipeline ${pipeline}`);
   return `SELECT g.id AS grade_id, g.item_id, g.ticker, i.ticker AS item_ticker, g.score, g.band, g.rung, g.event_type, g.why,
@@ -141,7 +141,7 @@ export function hydrateSql(pipeline, { bandResidual = false, current = null, mut
        i.title, i.headline, i.url, i.source_key, i.role, i.published, i.nm_first_seen AS first_seen, i.state, i.skip_reason,
        ${HELD_SQL("i.")} AS held, (i.source_key IN ${mutedIn(muted)}) AS muted_source
   FROM grades g CROSS JOIN items i ON i.id = g.item_id
- WHERE g.id IN (SELECT value FROM json_each(?1)) AND g.universe_id = ?2${bandResidual ? " AND +g.band = ?3" : ""}${
+ WHERE g.id IN (SELECT value FROM json_each(?1)) AND g.universe_id = ?2 AND ${notTakenBack("i")}${bandResidual ? " AND +g.band = ?3" : ""}${
   currentClause(coverageCurrentSql("g", "i"), current)}`;
 }
 
