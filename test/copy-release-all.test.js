@@ -76,11 +76,12 @@ before(async () => {
 
   const upload = c.handlers.upload;
   c.handlers.upload = (args, cwd) => { const v = upload(args, cwd); rules.set(v.id, [...new Set(readFileSync(join(cwd, "src", "rubric.generated.js"), "utf8").match(/(?:RULE|DRAFT)-\d/g) ?? [])].sort().join(" ")); return v; };
-  // a00, a99 and a02 have lists, a01 is blank. a99 is paused, and one database change ahead of the others.
+  // a00, a99 and a02 have lists, a01 is blank. A source of a02 needs a website closed, as a company's e-mail list does. a99 is paused, and one database change ahead of the others.
   for (const [i, copy] of ["a00", "a99", "a01", "a02"].entries()) {
     mainAt("V2", copy === "a99" ? "V2" : "V1");
     F[copy] = bare(copy, { parent, name: FOLDERS[copy], from: copy === "a99" ? "a99" : "a00", sources: copy !== "a01", edit: (d) => {
-      editJson(join(d, "copy.json"), (j) => { j.copy = copy; j.tick_offset_min = i + 1; j.origin = null; if (copy === "a99") j.paused = true; if (copy === "a02") j.switches = { [OLD_NAME]: "40" }; });
+      editJson(join(d, "copy.json"), (j) => { j.copy = copy; j.tick_offset_min = i + 1; j.origin = null; if (copy === "a99") j.paused = true; if (copy === "a02") { j.switches = { [OLD_NAME]: "40" }; j.never_open = ["closed.example.org"]; } });
+      if (copy === "a02") editJson(join(d, "sources.json"), (s) => { s.rows[0].closed_site = "closed.example.org"; });
       if (copy === "a01") { rmSync(join(d, "rubric"), { recursive: true }); writeFileSync(join(d, "sources.json"), '{"rows":[]}'); }
       else if (i > 1) for (const t of ["TST", "TSX"]) appendFileSync(join(d, "rubric", "companies", `${t}.md`), `- A made-up note of ${copy}.\n`);
     } });
