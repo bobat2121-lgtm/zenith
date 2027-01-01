@@ -19,7 +19,7 @@ const SRC = join(root, "worker", "assets", "icons");
 // The manifest's background_color and theme_color: the newer look's page colour (LOOK_BG, worker/src/portal-look-base.js).
 const ICON_COLOR = "#181716";
 
-// name -> expected size. 16 to 48: the browser tab, which takes the size its screen needs. A maskable icon fills the square and still looks right cropped to its central circle.
+// name -> expected size. 16 to 48: the browser tab (Edge takes the 32 and shrinks it; the others are for browsers that choose by size). A maskable icon fills the square and still looks right cropped to its central circle.
 const ICONS = [
   ["icon-16.png", 16],
   ["icon-24.png", 24],
