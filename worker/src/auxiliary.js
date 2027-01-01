@@ -34,7 +34,7 @@ import { pickText, EXCERPT_CHARS, LEAD_CHARS } from "./excerpt.js";
 import { storyPlanner, storyDedupOn, hasFeedText, storyOfSql, storyOfArgs, swapStatement } from "./story.js";
 import { json, nowIso, bandFor, chunk, isHttpUrl, archiveGroupKey, archiveSeedGroups, arrivalGate, sightingAgeDays, LATE_SIGHTING_DAYS, lateKeepsFloor,
   olderEventDate, normalizeHeadline, normalizeRelations, labelReason, ownerRank, ownerPick, rivalDroppedSql, rivalOnCoverageSql, auxBandShownSql, LABELS, LEASE_MINUTES, MAX_ATTEMPTS, TO_LABEL_DAYS, TO_LABEL_ORDER,
-  HELD_SQL, capUndated, audit, universeOf, onlyIdsJson } from "./lib.js";
+  HELD_SQL, capUndated, audit, universeOf, onlyIdsJson, notTakenBack } from "./lib.js";
 import { mutedSources, MUTED_SQL, DEMOTED_SQL, DEMOTE_POINTS } from "./tuning.js";
 import { auxEntitySighting, upsertAfterGrades, relationSightings } from "./expansion.js";
 // DUP_FOLD: duplicates under their original in the aux feed (dup-fold.js; on unless "off").
@@ -1167,6 +1167,7 @@ export async function auxFeed(env, url, opts = {}) {
   const state = q.get("state");
   if (state) { where.push("i.state = ?"); binds.push(state); }
   if (q.get("include_skipped") !== "1" && !state) where.push("i.state != 'skipped'");
+  else where.push(notTakenBack("i"));
   // Held rows (waiting for the daily grading budget, budget.js) only with include_held=1.
   if (q.get("include_held") !== "1") where.push(`NOT ${HELD_SQL("i.")}`);
   // The card's labels; LABEL_REMOVE: a removed label is skipped (label-live.js), every pass included.

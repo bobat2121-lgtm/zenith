@@ -404,7 +404,7 @@ const eventsSql = (where, tail) => `SELECT e.id AS event_id, e.pipeline, e.subje
   FROM earnings_events e JOIN earnings_watch w ON w.id = e.watch_id
   LEFT JOIN earnings_texts tx ON tx.id = (SELECT MAX(t.id) FROM earnings_texts t WHERE t.event_id = e.id AND ${FULL_SOURCE_SQL})
   LEFT JOIN earnings_summaries s ON s.id = (SELECT s2.id FROM earnings_summaries s2 WHERE s2.event_id = e.id ORDER BY s2.version DESC LIMIT 1)
-  WHERE ${where} ${tail}`;
+  WHERE e.close_reason IS NOT 'taken_back' AND ${where} ${tail}`; // taken_back: made from a misfiled item (scripts/copy/take-back.mjs)
 // ?1 released since ?2 pipeline or NULL ?3 ticker or NULL
 export const LIST_SQL = eventsSql("e.release_at >= ?1 AND (?2 IS NULL OR e.pipeline = ?2) AND (?3 IS NULL OR w.ticker = ?3 OR e.subject = ?3)",
   `ORDER BY e.release_at DESC, e.id DESC LIMIT ${LIST_MAX}`);

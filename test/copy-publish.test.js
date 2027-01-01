@@ -161,8 +161,9 @@ test("publish: a source the pool refuses stops before the build, and one on a cl
   assert.ok(r.lines.includes("refused  Example Held, https://held.example.com/feed: held (made up)"));
   assert.deepEqual(r.steps(), []);
   assert.match(readFileSync(join(r.a00, "cannot-read.md"), "utf8"), /^# Sources that cannot be read\n\n- Example Closed: https:\/\/closed\.example\.com\/feed, a website/);
-  r.rows((rows) => { assert.equal(rows.length, 12, "the closed one is out, the held one stays"); return rows.filter((x) => x.entity !== "example_held"); });
-  await r.go();
+  r.rows((rows) => { assert.equal(rows.length, 12, "the closed one is out, the held one stays"); });
+  r.pool.exec(`INSERT INTO pool_sources (key) VALUES ('${sourceKey(held)}')`);
+  assert.ok((await r.go(["--add=example_held"])).includes("held     Example Held, https://held.example.com/feed: in the pool already, and not read while it is held"), "once the pool has it, the list goes through");
   assert.deepEqual(crowdedLines([{ website: "w.example.com", slower: [{ key: "a", from: 5, to: 130 }, { key: "b", from: 5, to: 130 }, { key: "c", from: 60, to: 90 }, { key: "z", from: 1, to: 2 }] }, { website: "x.example.com", slower: [{ key: "z", from: 1, to: 2 }] }], ["a", "b", "c"]),
     ["crowded  w.example.com: 2 sources read every 2.2 hours instead of 5 minutes, 1 source read every 90 minutes instead of 60 minutes"]);
 });
@@ -245,7 +246,28 @@ test("publish with news-monitor's own pool: its rows arrive, and a refusal names
   const rows = r.pool.rows("SELECT key, insider_buys, status FROM pool_sources ORDER BY key");
   assert.deepEqual(rows.map((x) => x.key), r.followed(), "the feed follows exactly what the pool reads");
   assert.deepEqual(rows.filter((x) => x.insider_buys).map((x) => x.key), ["edgar_1234"]);
-  assert.ok((await r.go()).includes("a00: 11 sources in the pool (0 new, 0 started again, 0 read more often, 11 as they were)"));
+  const same = "a00: 11 sources in the pool (0 new, 0 started again, 0 read more often, 11 as they were)";
+  assert.ok((await r.go()).includes(same));
+
+  // The pool's operator holds a website: what is there stays as it is, and a copy that has it can go on being published.
+  const kites = "https://kites.example.com/feed", key = r.pool.rows(`SELECT key FROM pool_sources WHERE endpoint = '${kites}'`)[0].key, stored = () => r.pool.rows("SELECT * FROM pool_sources ORDER BY key").map((x) => ({ ...x })), before = stored();
+  r.pool.exec("INSERT INTO pool_holds (target, reason, held_at) VALUES ('kites.example.com', 'made up', 'x')");
+  const again = await r.go();
+  assert.ok(again.includes(same) && again.includes(`held     Example Kites, ${kites}: in the pool already, and not read while it is held`), again.join("\n"));
+  assert.deepEqual(stored(), before);
+  r.pool.exec(`UPDATE pool_holds SET target = '${key}'`);
+  assert.ok((await r.go()).includes(same), "held by its key");
+  // A new one there, one on a faster lane, and one that was stopped: refused as before.
+  const refused = async (name, n = 11) => { await assert.rejects(r.go(["--add=example_kites"]), new RegExp(`the pool refused 1 of ${n} sources`)); assert.match(r.lines.find((l) => l.startsWith("refused")), new RegExp(`${name}: held \\(`)); };
+  r.pool.exec("UPDATE pool_holds SET target = 'kites.example.com'");
+  r.rows((list) => { list.push({ ...list.find((x) => x.endpoint === kites), endpoint: `${kites}/two` }); });
+  await refused("feed/two", 12);
+  r.rows((list) => { list.pop(); list.find((x) => x.endpoint === kites).lane = "aux_fast"; });
+  await refused("kites\\.example\\.com/feed");
+  r.rows((list) => { list.find((x) => x.endpoint === kites).lane = "aux_private"; });
+  r.pool.exec(`UPDATE pool_sources SET status = 'stopped' WHERE key = '${key}'`);
+  await refused("kites\\.example\\.com/feed");
+  assert.deepEqual(stored(), before.map((x) => (x.key === key ? { ...x, status: "stopped" } : x)));
 });
 
 test("publish with news-monitor's own pool: a JSON list goes in, and a site map only counts once the pool's registry has added it", { skip: LIST_READERS_REPO ? false : "no news-monitor checkout whose pool reads JSON lists and site maps" }, async () => {
@@ -269,10 +291,9 @@ test("publish with news-monitor's own pool: a JSON list goes in, and a site map 
   r.pool.exec("UPDATE pool_sources SET status = 'stopped'");
   await refused(/start it again: it is stopped/);
   r.pool.exec("UPDATE pool_sources SET status = 'active'; INSERT INTO pool_holds (target, reason, held_at) VALUES ('maps.example.com', 'made up', 'x')");
-  await refused(/: held \(maps\.example\.com is held: made up\)/);
-  r.pool.exec("DELETE FROM pool_holds");
   const said = await r.go(named);
   assert.ok(said.includes("a00: 13 sources in the pool (12 new, 0 started again, 0 read more often, 1 as they were)"), said.join("\n"));
+  assert.ok(said.includes(`held     Example Maps, ${map.endpoint}: in the pool already, and not read while it is held`));
   assert.deepEqual(r.pool.rows("SELECT key FROM pool_sources ORDER BY key").map((x) => x.key), r.followed(), "the feed follows both");
   assert.deepEqual(JSON.parse(r.pool.rows(`SELECT config_json AS c FROM pool_sources WHERE key = '${sourceKey(list)}'`)[0].c), list.config);
 

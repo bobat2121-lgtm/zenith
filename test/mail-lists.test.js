@@ -11,7 +11,7 @@ import { sourceKey } from "../scripts/copy/source-key.mjs";
 import { readRule } from "../mail/src/rules.js";
 import { FAKE_TOKENS, REPO, START, builtCopy, copyDbs, copyFolder, dropTemp, editJson, loadBuilt, opsIn, tempDir, varsOf } from "./helpers/copies.js";
 import { TOKENS, addRow, binding, feedEnv, quiet, subscribe, tap } from "./helpers/feed.js";
-import { DAY, MINUTE, arrive, items, mailDb, runTick } from "./helpers/mail.js";
+import { DAY, MINUTE, arrive, items, mailDb, runTick, wranglerOver } from "./helpers/mail.js";
 
 after(dropTemp);
 const iso = (ms) => new Date(ms).toISOString(), NOW = Date.parse("2026-12-20T12:00:00.000Z"), VENDOR = "vendor.example.net";
@@ -26,14 +26,7 @@ const keyOf = (e) => sourceKey({ adapter: "mail", endpoint: e.page, config: {} }
 // The three databases behind Wrangler, and the copies' folders. edit: { a00(dir), a99(dir) }.
 function world({ entries = [A(), B(), BOTH()], edit = {}, feed = feedEnv() } = {}) {
   const parent = tempDir("zenith-mail-test-"), ops = opsIn(parent), folders = Object.fromEntries(["a00", "a99"].map((c) => [c, copyFolder(c, { parent, edit: edit[c], sources: false })]));
-  const register = join(parent, "register.json"), DB = mailDb(), dbs = { "zenith-mail-db": DB, "zenith-feed-db": feed.DB, "news-pool-db": feed.POOL }, writes = [], lines = [];
-  const run = (args) => {
-    assert.deepEqual([args[0], args[1], args[3], args[4]], ["d1", "execute", "--remote", "--yes"]);
-    const db = dbs[args[2]];
-    if (args[5] === "--file") { const sql = readFileSync(args[6], "utf8"); writes.push([args[2], sql]); db.exec(sql); return { status: 0, stdout: "", stderr: "" }; }
-    assert.match(args[7], /^SELECT /, "a read changes nothing");
-    try { return { status: 0, stdout: JSON.stringify([{ results: db.rows(args[7]), success: true }]), stderr: "" }; } catch (e) { return { status: 1, stdout: "", stderr: String(e.message) }; }
-  };
+  const register = join(parent, "register.json"), DB = mailDb(), dbs = { "zenith-mail-db": DB, "zenith-feed-db": feed.DB, "news-pool-db": feed.POOL }, writes = [], lines = [], run = wranglerOver(dbs, writes);
   const w = { feed, DB, ops, folders, register, writes, lines, now: NOW,
     put: (list) => writeFileSync(register, JSON.stringify({ entries: list })),
     say: (...argv) => { lines.length = 0; assert.equal(main([`--register=${register}`, `--folder=${ops}`, ...argv], { log: (l) => lines.push(l), run, now: () => w.now }), 0); return lines.join("\n"); },
