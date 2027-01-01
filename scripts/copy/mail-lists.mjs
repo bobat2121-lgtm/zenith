@@ -3,7 +3,8 @@
 //       Reads the register, every copy's sources.json and never_open, the live subscriptions of the feed and the live rules. Prints
 //       each list with its key, the copies that should get it, those that do and what is missing; the rows that sources.json still
 //       needs; and for each new address the one command that leads it to zenith-mail. This script never touches Email Routing.
-//       --apply writes the rules that are new or changed, and has the kept mails to those addresses judged again.
+//       --apply writes the rules that are new or changed, and has the kept mails to those addresses judged again, which a dry run
+//       names by number and subject. A sign-up that waits to be confirmed stays what it is: only --file or --again has it judged again.
 //   ... --status [--subjects]
 //       What came in for each list: counts, reasons and ages, sign-ups that wait to be confirmed, rules that are void. --subjects
 //       adds number, subject, sender, List-Id and proof of the mails that were kept, which is what a company's check is made from.
@@ -291,10 +292,12 @@ const q = (v) => `'${String(v).replaceAll("'", "''")}'`;
 // The first-poll record, which nobody else writes for a source that nobody polls: without it the feed holds the first mail back for
 // ten minutes (feed/src/pull.js). Not later than a mail that is there already.
 export const seedSql = (e, at) => sourcesOf(e).map(({ key }) => `INSERT OR IGNORE INTO source_seeds (key, seeded_at) VALUES (${q(key)}, COALESCE((SELECT MIN(first_seen) FROM items WHERE source_key = ${q(key)}), ${q(at)}));`);
-// A kept mail to an address whose rule changed is due at once: the first ones come before the check is written.
+// A kept mail to an address whose rule changed is due at once: the first ones come before the check is written. Not a sign-up that waits
+// to be confirmed: it can come from the sender of the news and begin with the company's name, and would then be filed as its release.
+const AGAIN = "state = 'kept' AND raw IS NOT NULL AND reason IS NOT 'confirm'";
 export const ruleSql = ({ changed, gone }, at) => [
   ...changed.flatMap((e) => [`INSERT INTO rules (address, rule, updated_at) VALUES (${[e.address, ruleOf(e), at].map(q).join(", ")}) ON CONFLICT (address) DO UPDATE SET rule = excluded.rule, updated_at = excluded.updated_at;`,
-    `UPDATE mails SET next_at = ${q(at)} WHERE rcpt = ${q(e.address)} AND state = 'kept' AND raw IS NOT NULL;`]),
+    `UPDATE mails SET next_at = ${q(at)} WHERE rcpt = ${q(e.address)} AND ${AGAIN};`]),
   ...gone.map((e) => `DELETE FROM rules WHERE address = ${q(e.address)};`)];
 
 // One mail, looked at by the operator. file: let it pass; else its rule alone decides. Returns the lines to say.
@@ -385,6 +388,8 @@ export function main(argv, io) {
     }
     for (const { copy, row } of plan.lists.flatMap((l) => l.rows)) io.log(`for sources.json of ${copy}: ${JSON.stringify(row)}`);
     for (const e of plan.fresh) io.log(`leads the address of ${titleOf(e)} to ${WORKER}, once its rule is written: npx ${WRANGLER} email routing rules create ${regDomain(e.address.split("@")[1])} --name "${e.id}" --match-type literal --match-field to --match-value "${e.address}" --action-type worker --action-value ${WORKER}`);
+    const again = plan.changed.length ? d1(wrangler, MAIL_DB, `SELECT id, rcpt, reason, subject FROM mails WHERE ${AGAIN} ORDER BY id DESC LIMIT 500`) : [];
+    for (const e of plan.changed) for (const m of again.filter((x) => x.rcpt === e.address)) io.log(`judged again for ${titleOf(e)}: mail ${m.id}, ${m.reason ?? "not judged yet"}: ${said(m.subject)}`);
     const what = `${many(plan.changed.length, "rule")} to write, ${plan.gone.length} to take away`;
     if (!args.apply) { io.log(`${what}. Nothing was written (--apply)`); return 0; }
     run(POOL_DB, plan.changed.flatMap((e) => seedSql(e, at)));

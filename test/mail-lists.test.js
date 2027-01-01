@@ -73,6 +73,25 @@ test("kept mails to an address are judged again when its rule is written, and a 
   assert.equal(seedSql(GRID(), iso(NOW)).length, 2);
 });
 
+test("a sign-up that waits to be confirmed is never filed by writing the check, and a dry run names the mails that are judged again", async () => {
+  const w = world({ entries: [{ ...A(), check: undefined }] }), env = { DB: w.DB, POOL: tap(w.feed.POOL) };
+  w.say("--apply");
+  const ask = "Open the link to confirm your subscription: https://vendor.example.net/c/1";
+  const sent = [["Samplex Systems Investor Email Alerts", ask], ["Samplex Systems, Inc. Investor Alerts: Activation Required", ask], ["Samplex Systems - Confirm Email Alert Subscription", ask], ["Samplex Systems Email Alert Sign Up", ask],
+    ["Samplex Systems: Thank you for subscribing"], ["Samplex Systems Opens a Crane"]];
+  for (const [subject, body] of sent) await arrive(env, release(subject, NOW, body ? { body } : {}), { to: A().address, now: NOW });
+  const reasons = () => w.DB.rows("SELECT state, reason FROM mails ORDER BY id").map((r) => r.reason ?? r.state);
+  assert.deepEqual(reasons(), [...Array(5).fill("confirm"), "no_check"]);
+  w.put([A()]);
+  w.now = NOW + MINUTE;
+  const dry = w.say();
+  assert.deepEqual(dry.split("\n").filter((l) => l.startsWith("judged again")), ["judged again for TSX (Samplex Systems): mail 6, no_check: Samplex Systems Opens a Crane"]);
+  w.say("--apply");
+  await runTick(env, NOW + DAY);
+  assert.deepEqual([reasons(), items(env).map((i) => i.title)], [[...Array(5).fill("confirm"), "filed"], ["Samplex Systems Opens a Crane"]]);
+  assert.doesNotMatch(w.say(), /judged again/, "nothing changed");
+});
+
 test("it stops, and writes nothing, on every mistake that could lead a mail to a wrong copy", () => {
   const w = world(), of = (...entries) => { w.put(entries); return w; };
   stops(of(A(), { ...B(), address: A().address }), /share one address/);

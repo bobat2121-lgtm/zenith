@@ -428,7 +428,8 @@ source. It has no public address, never replies, never forwards and never opens 
   and its title says when it was sent.
 - **Nothing is lost**: when its database does not take a mail, the sender is told to try again. When the pool does not, or the
   rule is void, the mail waits and the cron judges it again. Kept mails to an address are judged again when `mail-lists.mjs` writes
-  its rule. Do that within about three weeks: after that a copy leaves the mail out as old, after 30 days raw mail and text go, and
+  its rule, and its dry run names them; a sign-up that waits to be confirmed is not. Do that within two weeks: after that a copy can
+  leave the mail out as old, after 30 days raw mail and text go, and
   the row after 180. Of a mail without a rule or a proved sender only the first 50,000 characters are kept.
 - **A mail that was filed under the wrong company or list**: put the entry right, `mail-lists.mjs --apply`, then
   `mail-lists.mjs "--again=<its address, as a copy shows it>" --apply`, because a filed mail is not judged again by itself. When several

@@ -56,7 +56,7 @@ export function companyProblem({ subject, from, fromProved, listId, type, text }
 // no release by its sender and name: there the words count anywhere in the subject, and in a short text. A release may have them in its footer.
 const ACT = "(?:confirm|verify|validate|activate)", WHAT = "(?:subscriptions?|sign-?up|registration|e-?mails?(?: address| alerts?)?|address|account|alerts?|opt-?in)", NOUN = "(?:confirmation|verification|validation|activation)";
 const YOURS = `${ACT} (?:your|my) (?:[\\w-]+ ){0,3}${WHAT}\\b`, START = "(?:please |action required\\W+|click (?:here )?to )*";
-const SUBJECT = new RegExp(`(?:^|[^\\w\\s]\\s*)${START}${YOURS}|^${START}${ACT} (?:[\\w-]+ ){0,3}${WHAT}\\W*$|^${WHAT} ${NOUN}\\b|\\b(?:subscription|sign-?up|opt-?in|alerts?) ${NOUN}\\W*$`, "i");
+const SUBJECT = new RegExp(`(?:^|[^\\w\\s]\\s*)${START}${YOURS}|^${START}${ACT} (?:[\\w-]+ ){0,3}${WHAT}\\W*$|^${WHAT} ${NOUN}\\b|\\b(?:subscription|sign-?up|opt-?in|alerts?) ${NOUN}\\W*$|\\bthank(?:s| you) for (?:subscribing|signing up|registering|your (?:subscription|registration))\\b`, "i");
 const ASKS = new RegExp(`\\b${YOURS}|\\b${WHAT} ${NOUN}\\W*$`, "i");
 const TEXT_ASKS = new RegExp(`\\b${ACT} (?:your|this|the) (?:[\\w-]+ ){0,3}(?:subscription|sign-?up|e-?mail|account|alerts?)\\b(?! (?:settings|preferences|options))`, "i");
 const SHORT = 2000;
