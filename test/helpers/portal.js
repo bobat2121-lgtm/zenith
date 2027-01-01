@@ -26,7 +26,8 @@ export const UA = {
 // Every page head links two icons by the hash of their file (?v=). A digest of a page recorded with the earlier icons is
 // compared with those two hashes put back, so it still pins every other byte (portal-static.test.js checks the links).
 const RECORDED_ICONS = { 180: "aef74b1c", 32: "6ef1051a" };
-export const iconsAsRecorded = (text) => text.replace(/(\/s\/icon-(180|32)\.png\?v=)[0-9a-f]{8}/g, (m, link, size) => link + RECORDED_ICONS[size]);
+// The other sizes of the browser tab (16, 24, 48) came later and are left out.
+export const iconsAsRecorded = (text) => text.replace(/<link rel="icon" type="image\/png" sizes="(16|24|48)x\1" href="\/s\/icon-\1\.png\?v=[0-9a-f]{8}">\n/g, "").replace(/(\/s\/icon-(180|32)\.png\?v=)[0-9a-f]{8}/g, (m, link, size) => link + RECORDED_ICONS[size]);
 
 // Loads worker/src as test/helpers/worker.js does (JSON imports rewritten), but
 // returns the whole index.js module (for ALLOW) and an importer for its siblings,

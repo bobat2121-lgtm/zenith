@@ -12,7 +12,8 @@ import { DIRECTION_POINTS } from "./lib.js";
 // Icon links carry the file's hash (?v=), so a phone re-adding the home-screen shortcut fetches a changed icon
 // instead of a copy cached under the same address (the files are served immutable for 7 days).
 const ICON_180 = `/s/icon-180.png?v=${ICONS["icon-180.png"].sha8}`;
-const ICON_32 = `/s/icon-32.png?v=${ICONS["icon-32.png"].sha8}`;
+const TAB_ICONS = [16, 24, 32, 48].map((n) => html`<link rel="icon" type="image/png" sizes="${n}x${n}" href="/s/icon-${n}.png?v=${ICONS[`icon-${n}.png`].sha8}">
+`);
 export const THEME_BG = "#05080F";
 
 // [view key, label, href]. The three tabs lead (Coverage, Auxiliary, Search): the phone tab bar shows them
@@ -1311,8 +1312,7 @@ export const headTags = (title, bg = THEME_BG) => html`<meta charset="utf-8">
 <meta name="theme-color" content="${bg}">
 <link rel="manifest" href="/s/manifest.webmanifest" crossorigin="use-credentials">
 <link rel="apple-touch-icon" href="${ICON_180}">
-<link rel="icon" type="image/png" sizes="32x32" href="${ICON_32}">
-<meta name="apple-mobile-web-app-capable" content="yes">
+${TAB_ICONS}<meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Zenith">
 <title>${title ? `${title} · Zenith` : "Zenith"}</title>`;
 

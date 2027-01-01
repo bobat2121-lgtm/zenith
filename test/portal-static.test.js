@@ -77,35 +77,36 @@ test("S16: the committed icon module matches a fresh build (gen-portal-icons --c
   }
 });
 
-test("S17: every page head links the 32 px favicon once, after the home-screen icon, and /s/icon-32.png is a public 32x32 PNG", async () => {
+test("S17: every page head links the browser-tab icon once in each size, after the home-screen icon, and each is a public PNG of its size", async () => {
   const { page } = await import("../worker/src/portal-shell.js");
   for (const args of [{ title: "T", body: "b", nonce: "n", mode: "session" }, { title: "T", body: "b", nonce: "n", mode: "" }, { title: "T", body: "b", nonce: "n", bare: true }]) {
     const html = page(args);
-    const fav = `<link rel="icon" type="image/png" sizes="32x32" href="/s/icon-32.png?v=${ICONS["icon-32.png"].sha8}">`;
     const touch = `<link rel="apple-touch-icon" href="/s/icon-180.png?v=${ICONS["icon-180.png"].sha8}">`;
     assert.equal(html.split(touch).length, 2, "one home-screen icon link, versioned by the file hash");
-    assert.equal(html.split(fav).length, 2, "one favicon link");
-    assert.ok(html.indexOf(touch) < html.indexOf(fav), "after the home-screen icon");
+    assert.equal(html.split('<link rel="icon"').length, 5, "four sizes, no other");
+    for (const n of [16, 24, 32, 48]) {
+      const fav = `<link rel="icon" type="image/png" sizes="${n}x${n}" href="/s/icon-${n}.png?v=${ICONS[`icon-${n}.png`].sha8}">`;
+      assert.equal(html.split(fav).length, 2, `one link of ${n} px`);
+      assert.ok(html.indexOf(touch) < html.indexOf(fav), "after the home-screen icon");
+    }
   }
   const env = sessionEnv();
-  const r = await pfetch(worker, env, "/s/icon-32.png");
-  assert.equal(r.status, 200);
-  assert.equal(r.headers.get("content-type"), "image/png");
-  assert.equal(ICONS["icon-32.png"].size, 32);
-  const bytes = Buffer.from(ICONS["icon-32.png"].b64, "base64");
-  assert.deepEqual([bytes.readUInt32BE(16), bytes.readUInt32BE(20)], [32, 32]);
+  for (const n of [16, 24, 32, 48]) {
+    const r = await pfetch(worker, env, `/s/icon-${n}.png`);
+    assert.deepEqual([r.status, r.headers.get("content-type"), ICONS[`icon-${n}.png`].size], [200, "image/png", n]);
+  }
   for (const [name, icon] of Object.entries(ICONS)) {
     const b = Buffer.from(icon.b64, "base64");
     assert.deepEqual([b.readUInt32BE(16), b.readUInt32BE(20)], [icon.size, icon.size], name);
   }
 });
 
-test("the icon files hold a picture and nothing else: no text, date or other metadata, and no see-through part (a phone fills one with a colour of its own)", () => {
+test("the icon files hold a picture and nothing else: no text, date or other metadata, and no see-through part but round the browser tab's (a phone fills one with a colour of its own)", () => {
   for (const [name, icon] of Object.entries(ICONS)) {
     const b = Buffer.from(icon.b64, "base64"), kinds = new Set();
     for (let at = 8; at < b.length; at += 12 + b.readUInt32BE(at)) kinds.add(b.toString("latin1", at + 4, at + 8));
     assert.deepEqual([...kinds], ["IHDR", "IDAT", "IEND"], name);
-    assert.equal(b[25], 2, `${name}: colour without transparency`);
+    assert.equal(b[25], icon.size < 100 ? 6 : 2, `${name}: colour, with transparency only for the browser tab`);
   }
 });
 
