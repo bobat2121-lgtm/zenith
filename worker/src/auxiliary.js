@@ -69,7 +69,7 @@ const AUX_FLOOR_TEXT = {
   unmanned_award: ["Unmanned-system awards", "the award is not for an unmanned, uncrewed or autonomous system or its counter"],
   new_challenge: ["New defense challenges", "the item is not the opening of a challenge, prize competition or solicitation by a defense innovation or prize office, or had already closed when first seen, and is not a U.S. gauntlet for unmanned or autonomous systems opening for entries or starting"],
   [AV_FLOOR]: ["State vehicle authorization reports", "the item is not a state's own report or list, or a change to it, of the companies that may run driverless vehicles"],
-  [ORDER_FLOOR]: ["Autonomous warfare orders", "the item is not an official Department of War order, memo or directive for Project Agincourt or the Autonomous Warfare Command, the Department's own release on it, or the first credible report of it"],
+  [ORDER_FLOOR]: ["Autonomous warfare orders", "the item is not an official order, memo or directive of the President or the Department of War for Project Agincourt or the Autonomous Warfare Command, the White House's or the Department's own release on it, or the first credible report of it"],
 };
 export const AUX_FLOOR_IDS = Object.keys(AUX_FLOOR_TEXT);
 const CORE_FLOORS = parseFloors(CORE);
